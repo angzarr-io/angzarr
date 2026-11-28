@@ -135,6 +135,7 @@ mutants-diff base="main":
 selftest:
     @{{justfile_directory()}}/gates/selftest/drop-worktree.selftest.sh
     @{{justfile_directory()}}/gates/selftest/mutants-verdict.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/cherenkov-outcomes.selftest.sh
     @{{justfile_directory()}}/gates/selftest/pre-push.selftest.sh
 
 # Wire lefthook's git hooks into the repository's .git/hooks. Worktrees share

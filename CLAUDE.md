@@ -124,6 +124,14 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
   Then a business outcome; no UI steps, conditionals or hard-coded data.
 - **Mutation**: after every new test. `just mutants-staged`, `mutants-push`,
   `mutants-all`; `MUTANTS_ONLY="crate ..." just mutants-all` for a few crates.
+  The pre-push gate (`mutants-push`, run by `gates/pre-push.sh` under the shared
+  mutation lock) runs **Cherenkov** (debugger-driven; `cherenkov run`), scoped by
+  FILE (`-f` for each changed `.rs` source, never `--in-diff`, which mutated files
+  outside its diff), per family with the family's `.cargo/mutants*.toml`; it fails
+  if a mutant is judged outside the changed files or the tree is changed beyond
+  `target/`. `mutants-staged` and `mutants-all` still run cargo-mutants. Its
+  verdict is the same: not-called and not-reached mutants count as missed,
+  unsupported ones neither way (listed in `unsupported.txt`).
   Host `cargo mutants` outside `just` is **forbidden** (it must run in a scratch
   copy, never `--in-place` on your tree). Kill rate 90% (`angzarr-codegen` 100%).
   A survivor gets a test; an equivalent mutant gets an `exclude_re` in its

@@ -38,7 +38,7 @@
 # and this recipe, which the hooks call: `lint` (clippy, through `_run`).
 #
 # Needs bash, git, jq, flock, setsid, ps and pkill (util-linux, procps),
-# cargo-nextest, cargo-deny, cargo-mutants, gitleaks and lefthook. A missing
+# cargo-nextest, cargo-deny, cargo-mutants (cherenkov for mutants-push), gitleaks and lefthook. A missing
 # tool fails its gate; nothing skips.
 
 gates_root := justfile_directory()
@@ -413,33 +413,36 @@ _require-nextest gate:
         exit 1
     fi
 
-# Mutation-test what a push would add, by hand: no git hook runs mutation (it
-# runs while tests are written and judged, at the end of an unattended run,
-# and in the scheduled full pass, `mutants-all`). It reads git's pre-push refs
-# on stdin, as `push-check` does; for the current branch against origin:
+# Mutation-test what a push would add: `pre-push.sh` runs it under the shared
+# mutation lock, and it can be run by hand. It reads git's pre-push refs on
+# stdin, as `push-check` does; for the current branch against origin:
 #
 #     echo "refs/heads/B $(git rev-parse HEAD) refs/heads/B 0" | just mutants-push origin
 #
-# For each ref given, `cargo mutants --in-diff` over the diff
-# from the base `_push-base` names to the commit pushed, in that commit's tree
-# checked out alone (`_commit-tree`), judged by `mutation_thresholds` per
-# crate path; the push is refused with the per-tier verdict and the surviving
-# mutants listed. A deleted ref, and a ref whose diff touches no Rust source,
-# pass at once. cargo-mutants' own output is the log, and its mutants.out is
-# kept in target/logs/mutants-push/ (the last ref judged); its config
-# (excludes, test_workspace) is the repository's .cargo/mutants.toml. A
-# missing cargo-mutants fails rather than skipping: a mutation run that passes
-# by not running tested nothing. `lefthook` is ignored.
+# For each ref given, Cherenkov (debugger-driven mutation testing,
+# `cherenkov run`) over the `.rs` source files (not `*.test.rs`) the push
+# changes between the base `_push-base` names and the commit pushed, in that
+# commit's tree checked out alone (`_commit-tree`), judged by
+# `mutation_thresholds` per crate path; the push is refused with the per-tier
+# verdict and the surviving mutants listed. The run is scoped BY FILE (`-f`,
+# one per changed file), never by `--in-diff`, which has mutated files outside
+# the diff. A deleted ref, and a ref whose diff touches no Rust source, pass
+# at once. Cherenkov's events are the log, converted to the verdict's input
+# (`gates/cherenkov-outcomes.sh`) and kept in target/logs/mutants-push/ (the
+# last ref judged); its config (excludes, test_workspace) is the family's
+# .cargo/mutants*.toml, which Cherenkov reads as cargo-mutants does. A missing
+# cherenkov fails rather than skipping: a mutation run that passes by not
+# running tested nothing. `lefthook` is ignored.
 #
 # A red commit fails it, on every branch: when the pushed commit's tests fail
-# unmutated (cargo-mutants' baseline, exit 4), no mutant can be judged, and a
-# run that judged nothing has shown nothing. No hook runs it, so failing it
-# keeps no red commit off a branch (`push-check` allows those); judge the
-# commit that turns the tests green.
+# unmutated (Cherenkov's `program.failed`, exit 4 here), no mutant can be
+# judged, and a run that judged nothing has shown nothing. No hook runs it on
+# a red commit's behalf, so failing it keeps no red commit off a branch
+# (`push-check` allows those); judge the commit that turns the tests green.
 #
 # A pushed commit is judged by its own tree's recipes, so a commit from before
-# this recipe existed cannot be: rebase it first. A non-empty `feature_rules`
-# is refused before anything runs (`_mutants-no-features`).
+# this recipe existed cannot be: merge or rebase it first. A non-empty
+# `feature_rules` is refused before anything runs (`_mutants-no-features`).
 [positional-arguments]
 [no-exit-message]
 mutants-push remote *lefthook: (_mutants-no-features "mutants-push")
@@ -447,7 +450,7 @@ mutants-push remote *lefthook: (_mutants-no-features "mutants-push")
     set -euo pipefail
     root='{{gates_root}}'
     remote=$1
-    just --justfile "$root/justfile" _require-mutants mutants-push
+    just --justfile "$root/justfile" _require-cherenkov mutants-push
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     pushed=0
@@ -461,13 +464,13 @@ mutants-push remote *lefthook: (_mutants-no-features "mutants-push")
             exit 1
         }
         range="$(git -C "$root" rev-parse --short "$base")..$(git -C "$root" rev-parse --short "$local_sha") to $remote/$target"
-        if [ -z "$(git -C "$root" diff --name-only "$base" "$local_sha" -- '*.rs' ':(exclude)*.test.rs')" ]; then
+        # The changed source files that still exist at the commit pushed.
+        git -C "$root" diff --name-only --no-renames --diff-filter=d "$base" "$local_sha" -- '*.rs' ':(exclude)*.test.rs' > "$work/push.files"
+        if [ ! -s "$work/push.files" ]; then
             echo "ok   mutants-push ($range: no mutants, the push touches no Rust source)"
             continue
         fi
-        git -C "$root" diff --no-color --no-ext-diff --no-renames --src-prefix=a/ --dst-prefix=b/ \
-            "$base" "$local_sha" -- '*.rs' > "$work/push.patch"
-        just --justfile "$root/justfile" _commit-tree "$local_sha" _mutants-pushed "$range" "$work/push.patch"
+        just --justfile "$root/justfile" _commit-tree "$local_sha" _cherenkov-pushed "$range" "$work/push.files"
     done
     [ "$pushed" = 1 ] || echo "ok   mutants-push (no commit pushed, only deletions or nothing: nothing to mutate)"
 
@@ -501,12 +504,150 @@ _push-base remote local_sha remote_sha="":
     echo "$local_sha shares no history with $default"
     exit 1
 
-# Inside a pushed commit's tree (`_commit-tree`): `_mutants-judge` over the
-# push's diff, run as the gate.
+# Inside a pushed commit's tree (`_commit-tree`): `_cherenkov-judge` over the
+# push's changed files, run as the gate.
 [positional-arguments]
 [no-exit-message]
-_mutants-pushed scope patch:
-    @just --justfile '{{gates_root}}/justfile' _run mutants-push "$1" mutants just --justfile '{{gates_root}}/justfile' _mutants-judge mutants-push "$2"
+_cherenkov-pushed scope files:
+    @just --justfile '{{gates_root}}/justfile' _run mutants-push "$1" mutants just --justfile '{{gates_root}}/justfile' _cherenkov-judge mutants-push "$2"
+
+# Run Cherenkov over exactly the files listed in `files` (one path a line,
+# relative to the tree's root), in place in this throwaway tree, and judge each
+# tier's kill rate (`_mutants-verdict`) as `gate`, whose log directory
+# (<GATE_LOG_DIR>/<gate>/) holds the events, the converted mutants.out and
+# verdict.txt. One Cherenkov run per family (`mutation_families`), each with its
+# family's config (.cargo/mutants.<family>.toml; the crates of no family are
+# the default's, .cargo/mutants.toml) and a `-f` for each changed file of its
+# crates; a file belongs to the crate whose directory is its longest prefix.
+# Exit 4 when the tree's tests fail unmutated (`program.failed`).
+#
+# Two guards on the tool itself: a mutant decided in a file outside the list
+# fails the gate (exit 5: `cherenkov run --in-diff` was seen to mutate files
+# outside its diff, so scope is checked, not trusted), and so does any change
+# to the tree beyond target/ once the run ends (exit 7): Cherenkov mutates in
+# the debugger and must leave every file as it found it. A mutant it cannot run
+# (`unsupported`) counts neither way, as an unviable one does, and is listed in
+# unsupported.txt; a run whose every mutant is such judged nothing and fails.
+#
+# The run is in a session of its own (setsid), and whatever is left in it when
+# it ends, or when the gate is interrupted, is killed (`reap`) and named in the
+# log, as `_mutants-judge` does.
+[positional-arguments]
+[no-exit-message]
+_cherenkov-judge gate files: (_mutants-no-features gate)
+    #!/usr/bin/env bash
+    set -euo pipefail
+    gate=$1
+    root='{{gates_root}}'
+    out=${GATE_LOG_DIR:-$root/target/logs}/$gate
+    rm -rf "$out"
+    mkdir -p "$out" "$out/events"
+    work=$(mktemp -d)
+    session="$work/session"
+    reap() {
+        local sid left
+        sid=$(cat "$session" 2>/dev/null) || return 0
+        [ -n "$sid" ] || return 0
+        left=$(ps -o pid=,args= -s "$sid" 2>/dev/null) || true
+        if [ -n "$left" ]; then
+            echo "$gate: killed what the run left running:"
+            sed 's/^ */  /' <<< "$left"
+            pkill -KILL -s "$sid" || true
+        fi
+    }
+    trap 'reap; rm -rf "$work"' EXIT
+    trap 'exit 130' INT TERM HUP
+    cp "$2" "$out/files.txt"
+    # package name -> directory, and the family of each package.
+    declare -A family_of=() dir_of=()
+    for entry in {{mutation_families}}; do
+        for crate in $(tr ',' ' ' <<< "${entry#*=}"); do family_of[$crate]=${entry%%=*}; done
+    done
+    while read -r name dir; do dir_of[$name]=${dir#"$root"/}; done < <(
+        cargo metadata --format-version 1 --no-deps --offline --manifest-path "$root/Cargo.toml" \
+            | jq -r '.packages[] | "\(.name) \(.manifest_path | sub("/Cargo.toml$"; ""))"')
+    declare -A files_of=()
+    while IFS= read -r file; do
+        [ -n "$file" ] || continue
+        best= bestlen=0
+        for name in "${!dir_of[@]}"; do
+            d=${dir_of[$name]}
+            if [[ $file == "$d"/* && ${#d} -gt $bestlen ]]; then best=$name bestlen=${#d}; fi
+        done
+        fam=default
+        [ -z "$best" ] || fam=${family_of[$best]:-default}
+        files_of[$fam]+="$file"$'\n'
+    done < "$2"
+    rc=0
+    for fam in "${!files_of[@]}"; do
+        config=$root/.cargo/mutants.toml
+        [ "$fam" = default ] || config=$root/.cargo/mutants.$fam.toml
+        scope=()
+        while IFS= read -r file; do [ -z "$file" ] || scope+=(-f "$file"); done <<< "${files_of[$fam]}"
+        fam_rc=0
+        setsid --wait bash -c 'echo $$ > "$1"; shift; exec "$@"' cherenkov-session "$session" \
+            cherenkov run --format json --ephemeral --config "$config" "${scope[@]}" "$root" \
+            > "$out/events/$fam.jsonl" 2> "$out/events/$fam.stderr" 9>&- &
+        wait "$!" || fam_rc=$?
+        reap
+        if [ "$fam_rc" -ne 0 ] || jq -e 'select(.event == "program.failed" or (.event == "run.finished" and .status == "failed"))' "$out/events/$fam.jsonl" >/dev/null 2>&1; then
+            if jq -e 'select(.event == "program.failed" and .output_tail != null)' "$out/events/$fam.jsonl" >/dev/null 2>&1; then
+                # A test program failed unmutated and said what it printed: a red baseline.
+                rc=4
+                mkdir -p "$out/mutants.out/log"
+                jq -r 'select(.event == "program.failed") | (.reason // ""), (.output_tail // "")' "$out/events/$fam.jsonl" >> "$out/mutants.out/log/baseline.log"
+            else
+                # The debugger could not run a program (no test output): not a verdict on the tests.
+                jq -r 'select(.event == "program.failed") | "cherenkov could not run \(.program // "a test program"): \(.reason)"' "$out/events/$fam.jsonl" >> "$out/run-failure.txt" 2>/dev/null || true
+                [ "$rc" = 4 ] || rc=1
+                echo "cherenkov ($fam) exit $fam_rc; stderr tail:" >> "$out/run-failure.txt"
+                tail -n 20 "$out/events/$fam.stderr" >> "$out/run-failure.txt"
+            fi
+        fi
+    done
+    # A file `cherenkov plan` has mutants for but the run planned none of is a
+    # file the run did not build (a cargo feature off, a cfg): its mutants were
+    # not judged, and a gate that passes by not judging has shown nothing.
+    if [ "$rc" = 0 ]; then
+        for fam in "${!files_of[@]}"; do
+            config=$root/.cargo/mutants.toml
+            [ "$fam" = default ] || config=$root/.cargo/mutants.$fam.toml
+            scope=()
+            while IFS= read -r file; do [ -z "$file" ] || scope+=(-f "$file"); done <<< "${files_of[$fam]}"
+            cherenkov plan --names --no-config --exclude '*.test.rs' "${scope[@]}" "$root" 2>/dev/null | grep -E '^[^ ]+\.rs:[0-9]+:[0-9]+: replace ' | cut -d: -f1 | sort -u > "$work/expected"
+            jq -r 'select(.event == "mutant.planned") | .file' "$out/events/$fam.jsonl" | sort -u > "$work/got"
+            comm -23 "$work/expected" "$work/got" >> "$out/unbuilt.txt"
+        done
+        if [ -s "$out/unbuilt.txt" ]; then
+            { echo "cherenkov planned mutants for these files but the run judged none of them (feature-gated or cfg'd out of the build?):"; sed 's/^/  /' "$out/unbuilt.txt"; } | tee "$out/verdict.txt"
+            exit 8
+        fi
+    fi
+    # The tree must be as it was: Cherenkov leaves every file alone.
+    dirty=$(git -C "$root" status --porcelain --untracked-files=all | grep -v ' target/' || true)
+    if [ -n "$dirty" ]; then
+        { echo "cherenkov changed the tree beyond target/ (it must leave every file as it found it):"; sed 's/^/  /' <<< "$dirty"; } | tee "$out/verdict.txt"
+        exit 7
+    fi
+    if [ "$rc" = 0 ] || [ "$rc" = 4 ]; then
+        events=("$out"/events/*.jsonl)
+        conv=0
+        if [ "$rc" = 0 ]; then
+            gates/cherenkov-outcomes.sh "$out/files.txt" "$out" "${events[@]}" || conv=$?
+        fi
+        case "$conv" in
+            0) ;;
+            5) { echo "cherenkov judged files outside the push's changed files:"; sed 's/^/  /' "$out/outside.txt"; } | tee "$out/verdict.txt"; exit 5 ;;
+            *) { echo "cherenkov could not judge or errored on mutants:"; sed 's/^/  /' "$out/errors.txt"; } | tee "$out/verdict.txt"; exit 1 ;;
+        esac
+    else
+        { echo "cherenkov failed before a verdict"; cat "$out/run-failure.txt" 2>/dev/null; } | tee "$out/verdict.txt"
+        exit 1
+    fi
+    if [ -s "$out/mutants.out/unsupported.txt" ]; then
+        echo "$gate: $(wc -l < "$out/mutants.out/unsupported.txt") mutants cherenkov could not run (counted neither way): see $out/mutants.out/unsupported.txt"
+    fi
+    just --justfile "$root/justfile" _mutants-verdict "$gate" "$out" "$rc"
 
 # Mutation-test what the commit will contain, by hand: `cargo mutants
 # --in-diff` over the staged diff, in the STAGED tree (`_staged-tree`), judged
@@ -554,6 +695,18 @@ mutants-all: (_mutants-no-features "mutants-all")
 [no-exit-message]
 _mutants-whole:
     @just --justfile '{{gates_root}}/justfile' _run mutants-all workspace mutants just --justfile '{{gates_root}}/justfile' _mutants-judge mutants-all ""
+
+# Fail, never skip, when cherenkov is missing (the debugger-driven mutation
+# tester, on PATH; it needs gdb 14 or later).
+[positional-arguments]
+_require-cherenkov gate:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! cherenkov --version >/dev/null 2>&1; then
+        echo "FAIL $1: cherenkov is not installed; the mutation gate cannot pass by not running." >&2
+        echo "Install cherenkov (on PATH, with gdb 14 or later)." >&2
+        exit 1
+    fi
 
 # Fail, never skip, when cargo-mutants is missing (`cargo install
 # cargo-mutants --locked`).
@@ -720,12 +873,12 @@ _mutants-verdict gate out rc thresholds=mutation_thresholds:
     case "$rc" in
         0|2|3) ;;
         4)
-            verdict "the tree's tests fail unmutated (cargo-mutants baseline); fix them first" \
+            verdict "the tree's tests fail unmutated (mutation baseline); fix them first" \
                 "baseline log: target/logs/$gate/mutants.out/log/baseline.log"
             # cargo-mutants' own code for it, which every caller fails on.
             exit 4 ;;
         *)
-            verdict "cargo mutants failed before a verdict (exit $rc)"
+            verdict "the mutation run failed before a verdict (exit $rc)"
             exit 1 ;;
     esac
     if [ ! -f "$outcomes" ] || [ "$(jq '.total_mutants // 0' "$outcomes")" -eq 0 ]; then
@@ -1104,11 +1257,12 @@ _extract-mutants log rc:
     #!/usr/bin/env bash
     set -euo pipefail
     dir=${1%.log}
-    if [ -s "$dir/verdict.txt" ]; then cat "$dir/verdict.txt"; else echo "cargo mutants failed (exit $2)"; fi
+    if [ -s "$dir/verdict.txt" ]; then cat "$dir/verdict.txt"; else echo "the mutation run failed (exit $2)"; fi
     missed=$dir/mutants.out/missed.txt timeout=$dir/mutants.out/timeout.txt
     if [ -s "$missed" ]; then
         echo "surviving mutants (no test failed with the change applied):"
-        sed 's/^/  /' "$missed"
+        sed -n '1,40p' "$missed" | sed 's/^/  /'
+        [ "$(wc -l < "$missed")" -le 40 ] || echo "  +$(( $(wc -l < "$missed") - 40 )) more (full list: $missed)"
     fi
     if [ -s "$timeout" ]; then
         echo "timed out (counted killed):"
