@@ -591,17 +591,38 @@ _cherenkov-judge gate files: (_mutants-no-features gate)
         wait "$!" || fam_rc=$?
         reap
         if [ "$fam_rc" -ne 0 ] || jq -e 'select(.event == "program.failed" or (.event == "run.finished" and .status == "failed"))' "$out/events/$fam.jsonl" >/dev/null 2>&1; then
-            if jq -e 'select(.event == "program.failed")' "$out/events/$fam.jsonl" >/dev/null 2>&1; then
+            if jq -e 'select(.event == "program.failed" and .output_tail != null)' "$out/events/$fam.jsonl" >/dev/null 2>&1; then
+                # A test program failed unmutated and said what it printed: a red baseline.
                 rc=4
                 mkdir -p "$out/mutants.out/log"
                 jq -r 'select(.event == "program.failed") | (.reason // ""), (.output_tail // "")' "$out/events/$fam.jsonl" >> "$out/mutants.out/log/baseline.log"
             else
+                # The debugger could not run a program (no test output): not a verdict on the tests.
+                jq -r 'select(.event == "program.failed") | "cherenkov could not run \(.program // "a test program"): \(.reason)"' "$out/events/$fam.jsonl" >> "$out/run-failure.txt" 2>/dev/null || true
                 [ "$rc" = 4 ] || rc=1
                 echo "cherenkov ($fam) exit $fam_rc; stderr tail:" >> "$out/run-failure.txt"
                 tail -n 20 "$out/events/$fam.stderr" >> "$out/run-failure.txt"
             fi
         fi
     done
+    # A file `cherenkov plan` has mutants for but the run planned none of is a
+    # file the run did not build (a cargo feature off, a cfg): its mutants were
+    # not judged, and a gate that passes by not judging has shown nothing.
+    if [ "$rc" = 0 ]; then
+        for fam in "${!files_of[@]}"; do
+            config=$root/.cargo/mutants.toml
+            [ "$fam" = default ] || config=$root/.cargo/mutants.$fam.toml
+            scope=()
+            while IFS= read -r file; do [ -z "$file" ] || scope+=(-f "$file"); done <<< "${files_of[$fam]}"
+            cherenkov plan --names --no-config --exclude '*.test.rs' "${scope[@]}" "$root" 2>/dev/null | grep -E '^[^ ]+\.rs:[0-9]+:[0-9]+: replace ' | cut -d: -f1 | sort -u > "$work/expected"
+            jq -r 'select(.event == "mutant.planned") | .file' "$out/events/$fam.jsonl" | sort -u > "$work/got"
+            comm -23 "$work/expected" "$work/got" >> "$out/unbuilt.txt"
+        done
+        if [ -s "$out/unbuilt.txt" ]; then
+            { echo "cherenkov planned mutants for these files but the run judged none of them (feature-gated or cfg'd out of the build?):"; sed 's/^/  /' "$out/unbuilt.txt"; } | tee "$out/verdict.txt"
+            exit 8
+        fi
+    fi
     # The tree must be as it was: Cherenkov leaves every file alone.
     dirty=$(git -C "$root" status --porcelain --untracked-files=all | grep -v ' target/' || true)
     if [ -n "$dirty" ]; then
