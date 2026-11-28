@@ -1,6 +1,11 @@
 use angzarr_ports::{Arg, StoreError};
 
-use super::{causes, damaged, unavailable, Damage, SqlError};
+use sqlx::Connection;
+
+use super::{
+    bad_root, causes, damage_sample, damaged, no_data_version, unavailable, Damage, Driven,
+    SqlError,
+};
 use angzarr_ports::coded_diagnostic::code;
 
 /// An error's `Display` is its code, then its args (` name=value` each),
@@ -229,4 +234,74 @@ async fn sqlites_error_carries_its_primary_code_and_its_text() {
         panic!("unavailable");
     };
     assert_eq!(cause.args, expected, "the migrator's, the driver's within");
+}
+
+/// The sample damage report the catalog test uses holds its two problems, in
+/// order (an empty report would break the "at least one" the type promises).
+#[test]
+fn the_sample_damage_reports_two_problems_in_order() {
+    assert_eq!(damage_sample().problems(), ["x", "y"]);
+}
+
+/// A stored root of the wrong length is the store's failure, with the length
+/// found, under its own code.
+#[test]
+fn a_root_of_the_wrong_length_is_a_failure_naming_its_length() {
+    let StoreError::Unavailable(cause) = bad_root(3) else {
+        panic!("unavailable");
+    };
+    assert_eq!(cause.code, code!("bad-root"));
+    assert_eq!(cause.args, [("length", Arg::Uint(3))]);
+}
+
+/// SQLite answering no row to `PRAGMA data_version` is the store's failure
+/// under its own code, with no args.
+#[test]
+fn no_data_version_is_a_failure_under_its_own_code() {
+    let StoreError::Unavailable(cause) = no_data_version() else {
+        panic!("unavailable");
+    };
+    assert_eq!(cause.code, code!("no-data-version"));
+    assert!(cause.args.is_empty(), "{:?}", cause.args);
+}
+
+/// A database error's `errno` is SQLite's PRIMARY result code: a missing
+/// table is code 1, and a unique violation, whose extended code is 1555, is
+/// reported as 19 (the low byte).
+#[tokio::test]
+async fn a_database_error_carries_sqlites_primary_result_code() {
+    let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let missing = sqlx::query("SELECT * FROM nowhere")
+        .execute(&mut conn)
+        .await
+        .unwrap_err();
+    assert_eq!(Driven::errno(&missing), Some(1));
+    sqlx::query("CREATE TABLE t (a INTEGER PRIMARY KEY)")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO t VALUES (1)")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let twice = sqlx::query("INSERT INTO t VALUES (1)")
+        .execute(&mut conn)
+        .await
+        .unwrap_err();
+    assert_eq!(Driven::errno(&twice), Some(19));
+    assert_eq!(
+        Driven::errno(&sqlx::Error::PoolTimedOut),
+        None,
+        "no code where the driver gave none"
+    );
+}
+
+/// A failure that is not the database's (a bare message) has no result code,
+/// and its text is itself.
+#[test]
+fn an_error_that_is_not_the_databases_has_no_result_code() {
+    assert_eq!(Driven::errno(&"pool timed out"), None);
+    assert_eq!(Driven::text(&"pool timed out"), "pool timed out");
 }
