@@ -588,10 +588,7 @@ _cherenkov-judge gate files: (_mutants-no-features gate)
         # A crate kills its own mutants: each mutant is judged by its own
         # package's tests alone (`--test-workspace false`, whatever the family's
         # config says), as the thresholds judge whether a crate tests itself and
-        # as cargo-mutants' default does. It also means no other crate's test
-        # binary is started, so Cherenkov's debugger timeout on a macro crate's
-        # binary ("stop at main: dap timed out waiting for event stopped",
-        # macros expanding at compile time, before the debugger) is never met.
+        # as cargo-mutants' default does.
         setsid --wait bash -c 'echo $$ > "$1"; shift; exec "$@"' cherenkov-session "$session" \
             cherenkov run --format json --ephemeral --config "$config" --test-workspace false "${scope[@]}" "$root" \
             > "$out/events/$fam.jsonl" 2> "$out/events/$fam.stderr" 9>&- &
