@@ -585,8 +585,15 @@ _cherenkov-judge gate files: (_mutants-no-features gate)
         scope=()
         while IFS= read -r file; do [ -z "$file" ] || scope+=(-f "$file"); done <<< "${files_of[$fam]}"
         fam_rc=0
+        # A crate kills its own mutants: each mutant is judged by its own
+        # package's tests alone (`--test-workspace false`, whatever the family's
+        # config says), as the thresholds judge whether a crate tests itself and
+        # as cargo-mutants' default does. It also means no other crate's test
+        # binary is started, so Cherenkov's debugger timeout on a macro crate's
+        # binary ("stop at main: dap timed out waiting for event stopped",
+        # macros expanding at compile time, before the debugger) is never met.
         setsid --wait bash -c 'echo $$ > "$1"; shift; exec "$@"' cherenkov-session "$session" \
-            cherenkov run --format json --ephemeral --config "$config" "${scope[@]}" "$root" \
+            cherenkov run --format json --ephemeral --config "$config" --test-workspace false "${scope[@]}" "$root" \
             > "$out/events/$fam.jsonl" 2> "$out/events/$fam.stderr" 9>&- &
         wait "$!" || fam_rc=$?
         reap
