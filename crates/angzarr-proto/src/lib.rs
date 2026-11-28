@@ -48,8 +48,9 @@
 //! `event` options), and [`FILE_DESCRIPTOR_SET`] their compiled descriptors,
 //! for a gRPC reflection server.
 //!
-//! A dependency leaf (beyond prost, only `bytes` and `uuid` without default
-//! features) that builds for `wasm32-unknown-unknown`.
+//! A dependency leaf (beyond prost, only `bytes`, `uuid` without default
+//! features and rust-support's pure `migrate` registry) that builds for
+//! `wasm32-unknown-unknown`.
 //!
 //! Module nesting mirrors proto package segments exactly so prost's
 //! cross-package `super::` references resolve.

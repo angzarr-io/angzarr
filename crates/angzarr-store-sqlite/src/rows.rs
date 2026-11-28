@@ -5,7 +5,7 @@ use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
 use angzarr_ports::{DeadLetter, DeadLetterAt, StoreError};
 use prost::Message;
 
-use crate::error::{bad_root, undecodable, SqlError};
+use crate::error::{bad_root, undecodable, undecodable_text, SqlError};
 use crate::Dialect;
 
 /// A page's stored bytes, decoded as the wire version that wrote them and
@@ -64,7 +64,7 @@ fn wire_error(error: WireError, cover: &Cover, sequence: u64) -> StoreError {
         WireError::Undecodable(e) => StoreError::Unreadable {
             stream: Box::new(cover.clone()),
             sequence,
-            reason: undecodable(e),
+            reason: undecodable_text(e),
         },
     }
 }

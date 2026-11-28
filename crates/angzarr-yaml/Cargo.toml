@@ -17,10 +17,22 @@ publish = false
 coded-diagnostic = { workspace = true }
 # The strict decode (src/decode.rs) is a serde Deserializer over Value.
 serde = { version = "1.0.228", default-features = false, features = ["std"] }
+# The YAML form of the suite's migration registry (src/form.rs): optional, so
+# a user of the reader alone links none of the JSON, TOML and file seams.
+migrate-files = { workspace = true, optional = true }
+
+[features]
+# `form::Yaml`: this crate's reader as a `migrate_files::Loader`.
+migrate-files = ["dep:migrate-files"]
 
 [dev-dependencies]
 # The decode's tests derive their types.
 serde = { version = "1.0.228", features = ["derive"] }
+# The form's tests, on the feature, through the registry and a real file seam.
+angzarr-yaml = { path = ".", features = ["migrate-files"] }
+migrate = { workspace = true }
+file-system = { workspace = true, features = ["test-support"] }
+os = { workspace = true }
 
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.

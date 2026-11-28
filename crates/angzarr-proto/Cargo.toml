@@ -18,6 +18,9 @@ prost-types = "0.14"
 # UUID text form and v5 derivation for the generated `UUID` type. No default
 # features (no std, no RNG), so it stays wasm32-safe; `v5` adds sha1_smol.
 uuid = { version = "1", default-features = false, features = ["v5"] }
+# The wire's version steps are the suite's migration registry's (src/wire.rs):
+# pure, depending on coded-diagnostic alone.
+migrate = { workspace = true, features = ["prost"] }
 
 # No features, and no tonic (decision 1.12, restored by 14.64): the services
 # are angzarr-proto-component's and the transports' crates', beside this one.

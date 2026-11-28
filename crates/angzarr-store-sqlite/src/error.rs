@@ -324,10 +324,13 @@ pub(crate) fn damaged(errno: u64, detail: String) -> StoreError {
 /// A stored value that does not decode (`Recovery::Bug`, as `Unreadable`),
 /// with prost's text.
 pub(crate) fn undecodable(error: prost::DecodeError) -> Cause {
-    SqlError::Undecodable {
-        detail: error.to_string(),
-    }
-    .cause()
+    undecodable_text(error.to_string())
+}
+
+/// [`undecodable`] with the decoder's words already text (a wire version's
+/// load, which carries prost's text as a string).
+pub(crate) fn undecodable_text(detail: String) -> Cause {
+    SqlError::Undecodable { detail }.cause()
 }
 
 #[cfg(test)]

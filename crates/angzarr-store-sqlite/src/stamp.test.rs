@@ -81,7 +81,7 @@ async fn before_the_stamp(path: &std::path::Path, pages: &[Vec<u8>], snapshot: b
 }
 
 fn new_bytes(sequence: u64) -> Vec<u8> {
-    angzarr_ports::angzarr_proto::wire::upgrade::event_page(old_page(sequence)).encode_to_vec()
+    angzarr_ports::angzarr_proto::v1::EventPage::from(old_page(sequence)).encode_to_vec()
 }
 
 #[tokio::test]
@@ -352,7 +352,7 @@ async fn detecting_counts_current_pages_and_snapshots_and_each_unrecognised_one(
     put_snapshot(
         &db,
         2,
-        angzarr_ports::angzarr_proto::wire::upgrade::snapshot(old_snapshot()).encode_to_vec(),
+        angzarr_ports::angzarr_proto::v1::Snapshot::from(old_snapshot()).encode_to_vec(),
     )
     .await;
     put_snapshot(&db, 3, vec![0xff]).await;
@@ -471,7 +471,7 @@ async fn a_store_of_both_versions_is_stamped_from_the_oldest_to_the_newest() {
     put_snapshot(
         &db,
         1,
-        angzarr_ports::angzarr_proto::wire::upgrade::snapshot(old_snapshot()).encode_to_vec(),
+        angzarr_ports::angzarr_proto::v1::Snapshot::from(old_snapshot()).encode_to_vec(),
     )
     .await;
     assert_eq!(stamped(&db).await, (WireVersion::V0, WireVersion::V1));
@@ -481,7 +481,7 @@ async fn a_store_of_both_versions_is_stamped_from_the_oldest_to_the_newest() {
     put_snapshot(
         &db,
         1,
-        angzarr_ports::angzarr_proto::wire::upgrade::snapshot(old_snapshot()).encode_to_vec(),
+        angzarr_ports::angzarr_proto::v1::Snapshot::from(old_snapshot()).encode_to_vec(),
     )
     .await;
     assert_eq!(stamped(&db).await, (WireVersion::V0, WireVersion::V1));

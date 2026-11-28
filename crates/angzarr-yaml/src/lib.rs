@@ -80,6 +80,8 @@
 pub mod decode;
 pub mod edit;
 mod error;
+#[cfg(feature = "migrate-files")]
+pub mod form;
 pub mod versioned;
 pub mod write_back;
 

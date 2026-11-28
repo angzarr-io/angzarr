@@ -33,7 +33,7 @@ fn old_page(sequence: u64, fact: Option<&str>) -> v0::EventPage {
 }
 
 fn new_page(sequence: u64) -> v1::EventPage {
-    crate::wire::upgrade::event_page(old_page(sequence, None))
+    v1::EventPage::from(old_page(sequence, None))
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn a_snapshot_is_told_by_its_second_field() {
             rules_version: "1".into(),
         };
         assert_eq!(shape_of_snapshot(&old.encode_to_vec()), Shape::V0);
-        let new = upgrade::snapshot(old);
+        let new = v1::Snapshot::from(old);
         assert_eq!(shape_of_snapshot(&new.encode_to_vec()), Shape::V1);
     }
     let bare = v0::Snapshot {

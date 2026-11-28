@@ -14,11 +14,22 @@
 //! file the pin may not yet carry; a frozen package never changes, so the
 //! copy cannot drift.
 //!
+//! The versions are the suite's migration registry's (rust-support's
+//! `migrate`): [`pages`] and [`snapshots`] are `Registry`s whose `forward[0]`
+//! is the v0 to v1 crossing, an ordinary `From` (so `TryFrom`) between the
+//! two versions' types, and a stored row of a known version is loaded by the
+//! registry's protobuf form ([`decode_page`], [`decode_snapshot`]) with the
+//! store's `wire` column as the version. The next break is `forward[1]`.
+//!
 //! [`shape_of_page`] and [`shape_of_snapshot`] tell a stored blob's version
-//! from its bytes alone, for a store with no stamp. [`decode_page`] and
-//! [`decode_snapshot`] are the one way a stored row becomes a current type.
+//! from its bytes alone, for a store with no stamp: the backfill's detector,
+//! which the registry does not replace (a protobuf message carries no
+//! version of its own).
 
-use prost::Message;
+use std::sync::OnceLock;
+
+use migrate::prost::{self as form, Decoders};
+use migrate::{MigrateError, Registry};
 
 use crate::v1;
 
@@ -70,8 +81,8 @@ impl Shape {
 pub enum WireError {
     /// A version this build has no decoder for.
     Unknown(u8),
-    /// The bytes are not that version's message.
-    Undecodable(prost::DecodeError),
+    /// The bytes are not that version's message; the decoder's words.
+    Undecodable(String),
 }
 
 /// The frozen `io.angzarr.v0` stored set.
@@ -128,59 +139,125 @@ pub mod v0 {
     }
 }
 
-/// Each package's one step to its successor: `v0` to `v1`.
-pub mod upgrade {
+/// The v0 to v1 crossing: each stored message's `From` its v0 copy, and so
+/// its `TryFrom` (the registry's step is a `TryFrom`; nothing here fails).
+mod from_v0 {
     use super::v0;
     use crate::v1::{self, event_meta::Causation};
 
-    pub fn uuid(old: v0::Uuid) -> v1::Uuid {
-        v1::Uuid { value: old.value }
+    impl From<v0::Uuid> for v1::Uuid {
+        fn from(old: v0::Uuid) -> v1::Uuid {
+            v1::Uuid { value: old.value }
+        }
     }
 
-    pub fn fact_origin(old: v0::FactOrigin) -> v1::FactOrigin {
-        v1::FactOrigin {
-            external_id: old.external_id,
-            description: old.description,
+    impl From<v0::FactOrigin> for v1::FactOrigin {
+        fn from(old: v0::FactOrigin) -> v1::FactOrigin {
+            v1::FactOrigin {
+                external_id: old.external_id,
+                description: old.description,
+            }
         }
     }
 
     /// A fact's cause carries its command id and its origin; any other
     /// event's is its command's. (v0 recorded `command_id` on every
     /// persisted event and `fact` iff a Fact produced it.)
-    pub fn event_meta(old: v0::EventMeta) -> v1::EventMeta {
-        let command_id = old.command_id.map(uuid);
-        let causation = match (old.fact, command_id) {
-            (Some(origin), command_id) => Some(Causation::Fact(v1::FactCause {
-                command_id,
-                origin: Some(fact_origin(origin)),
-            })),
-            (None, Some(command_id)) => Some(Causation::Command(v1::CommandCause {
-                command_id: Some(command_id),
-            })),
-            (None, None) => None,
-        };
-        v1::EventMeta {
-            causation,
-            correlation_id: old.correlation_id.map(uuid),
-            recorded_at: old.recorded_at,
-            rules_version: old.rules_version,
+    impl From<v0::EventMeta> for v1::EventMeta {
+        fn from(old: v0::EventMeta) -> v1::EventMeta {
+            let command_id = old.command_id.map(v1::Uuid::from);
+            let causation = match (old.fact, command_id) {
+                (Some(origin), command_id) => Some(Causation::Fact(v1::FactCause {
+                    command_id,
+                    origin: Some(origin.into()),
+                })),
+                (None, Some(command_id)) => Some(Causation::Command(v1::CommandCause {
+                    command_id: Some(command_id),
+                })),
+                (None, None) => None,
+            };
+            v1::EventMeta {
+                causation,
+                correlation_id: old.correlation_id.map(v1::Uuid::from),
+                recorded_at: old.recorded_at,
+                rules_version: old.rules_version,
+            }
         }
     }
 
-    pub fn event_page(old: v0::EventPage) -> v1::EventPage {
-        v1::EventPage {
-            body: old.payload.map(v1::event_page::Body::Event),
-            meta: old.meta.map(event_meta),
-            sequence: old.sequence,
+    impl From<v0::EventPage> for v1::EventPage {
+        fn from(old: v0::EventPage) -> v1::EventPage {
+            v1::EventPage {
+                body: old.payload.map(v1::event_page::Body::Event),
+                meta: old.meta.map(v1::EventMeta::from),
+                sequence: old.sequence,
+            }
         }
     }
 
-    pub fn snapshot(old: v0::Snapshot) -> v1::Snapshot {
-        v1::Snapshot {
-            sequence: old.sequence,
-            state: old.state,
-            rules_version: old.rules_version,
+    impl From<v0::Snapshot> for v1::Snapshot {
+        fn from(old: v0::Snapshot) -> v1::Snapshot {
+            v1::Snapshot {
+                sequence: old.sequence,
+                state: old.state,
+                rules_version: old.rules_version,
+            }
         }
+    }
+}
+
+/// The pages' registry: version 0 to the current, `forward[0]` the crossing.
+pub fn pages() -> &'static Registry<v1::EventPage> {
+    static PAGES: OnceLock<Registry<v1::EventPage>> = OnceLock::new();
+    PAGES.get_or_init(|| {
+        Registry::<v1::EventPage>::builder(
+            u32::from(WireVersion::V0.0),
+            u32::from(WireVersion::CURRENT.0),
+        )
+        .forward::<v0::EventPage, v1::EventPage>(u32::from(WireVersion::V0.0))
+        .build()
+        .unwrap_or_else(|e| panic!("the wire's page registry is built wrong: {e}"))
+    })
+}
+
+/// The snapshots' registry, as [`pages`].
+pub fn snapshots() -> &'static Registry<v1::Snapshot> {
+    static SNAPSHOTS: OnceLock<Registry<v1::Snapshot>> = OnceLock::new();
+    SNAPSHOTS.get_or_init(|| {
+        Registry::<v1::Snapshot>::builder(
+            u32::from(WireVersion::V0.0),
+            u32::from(WireVersion::CURRENT.0),
+        )
+        .forward::<v0::Snapshot, v1::Snapshot>(u32::from(WireVersion::V0.0))
+        .build()
+        .unwrap_or_else(|e| panic!("the wire's snapshot registry is built wrong: {e}"))
+    })
+}
+
+fn page_decoders() -> &'static Decoders {
+    static DECODERS: OnceLock<Decoders> = OnceLock::new();
+    DECODERS.get_or_init(|| {
+        Decoders::new()
+            .at::<v0::EventPage>(u32::from(WireVersion::V0.0))
+            .at::<v1::EventPage>(u32::from(WireVersion::V1.0))
+    })
+}
+
+fn snapshot_decoders() -> &'static Decoders {
+    static DECODERS: OnceLock<Decoders> = OnceLock::new();
+    DECODERS.get_or_init(|| {
+        Decoders::new()
+            .at::<v0::Snapshot>(u32::from(WireVersion::V0.0))
+            .at::<v1::Snapshot>(u32::from(WireVersion::V1.0))
+    })
+}
+
+/// A load's failure as the wire's: the bytes that are not the version's
+/// message, or a version nothing here decodes.
+fn wire_error(error: MigrateError, wire: u8) -> WireError {
+    match error {
+        MigrateError::Undecodable { ext_err_txt, .. } => WireError::Undecodable(ext_err_txt),
+        _ => WireError::Unknown(wire),
     }
 }
 
@@ -190,25 +267,17 @@ pub mod upgrade {
 /// [`WireError::Unknown`] for a version this build does not know,
 /// [`WireError::Undecodable`] for bytes that are not that version's page.
 pub fn decode_page(wire: u8, bytes: &[u8]) -> Result<v1::EventPage, WireError> {
-    match wire {
-        0 => v0::EventPage::decode(bytes)
-            .map(upgrade::event_page)
-            .map_err(WireError::Undecodable),
-        1 => v1::EventPage::decode(bytes).map_err(WireError::Undecodable),
-        other => Err(WireError::Unknown(other)),
-    }
+    form::load(pages(), page_decoders(), bytes, u32::from(wire))
+        .map(|loaded| loaded.object)
+        .map_err(|e| wire_error(e, wire))
 }
 
 /// A stored snapshot of `wire`, as the current type; errors as
 /// [`decode_page`].
 pub fn decode_snapshot(wire: u8, bytes: &[u8]) -> Result<v1::Snapshot, WireError> {
-    match wire {
-        0 => v0::Snapshot::decode(bytes)
-            .map(upgrade::snapshot)
-            .map_err(WireError::Undecodable),
-        1 => v1::Snapshot::decode(bytes).map_err(WireError::Undecodable),
-        other => Err(WireError::Unknown(other)),
-    }
+    form::load(snapshots(), snapshot_decoders(), bytes, u32::from(wire))
+        .map(|loaded| loaded.object)
+        .map_err(|e| wire_error(e, wire))
 }
 
 const VARINT: u8 = 0;
