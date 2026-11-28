@@ -63,15 +63,15 @@ angzarr-project = { git = "https://github.com/angzarr-io/angzarr-project", rev =
 # errors, their rendering at the driving edge, a test's scratch directory, and the
 # platform seams (os, file-system) the SQLite store's opener opens files through. One
 # commit of one repository, pinned by full hash.
-coded-diagnostic = { git = "https://github.com/benjaminabbitt/rust-support", rev = "40729526edbf536800266e3d8313e68abf12e0d5" }
-presentation = { git = "https://github.com/benjaminabbitt/rust-support", rev = "40729526edbf536800266e3d8313e68abf12e0d5" }
-test-dir = { git = "https://github.com/benjaminabbitt/rust-support", rev = "40729526edbf536800266e3d8313e68abf12e0d5" }
-os = { git = "https://github.com/benjaminabbitt/rust-support", rev = "40729526edbf536800266e3d8313e68abf12e0d5" }
-file-system = { git = "https://github.com/benjaminabbitt/rust-support", rev = "40729526edbf536800266e3d8313e68abf12e0d5" }
-# The suite's migration registry (pure) and its file forms, for the wire's
-# version steps and the YAML form of a versioned document.
-migrate = { git = "https://github.com/benjaminabbitt/rust-support", rev = "40729526edbf536800266e3d8313e68abf12e0d5" }
-migrate-files = { git = "https://github.com/benjaminabbitt/rust-support", rev = "40729526edbf536800266e3d8313e68abf12e0d5" }
+coded-diagnostic = { git = "https://github.com/benjaminabbitt/rust-support", rev = "a23f001a25048d01e67f033770ccbfb6971b45fd" }
+presentation = { git = "https://github.com/benjaminabbitt/rust-support", rev = "a23f001a25048d01e67f033770ccbfb6971b45fd" }
+test-dir = { git = "https://github.com/benjaminabbitt/rust-support", rev = "a23f001a25048d01e67f033770ccbfb6971b45fd" }
+os = { git = "https://github.com/benjaminabbitt/rust-support", rev = "a23f001a25048d01e67f033770ccbfb6971b45fd" }
+file-system = { git = "https://github.com/benjaminabbitt/rust-support", rev = "a23f001a25048d01e67f033770ccbfb6971b45fd" }
+# The suite's versioned-document registry (pure) and its protobuf form, for the
+# wire's version steps (tidemark, rust-support).
+tidemark = { git = "https://github.com/benjaminabbitt/rust-support", rev = "a23f001a25048d01e67f033770ccbfb6971b45fd" }
+tidemark-prost = { git = "https://github.com/benjaminabbitt/rust-support", rev = "a23f001a25048d01e67f033770ccbfb6971b45fd" }
 
 # Third-party (from platform, build and router; one entry each, no conflicts).
 serde = { version = "1", features = ["derive"] }

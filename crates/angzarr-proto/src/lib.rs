@@ -49,7 +49,7 @@
 //! for a gRPC reflection server.
 //!
 //! A dependency leaf (beyond prost, only `bytes`, `uuid` without default
-//! features and rust-support's pure `migrate` registry) that builds for
+//! features and rust-support's pure `tidemark` registry) that builds for
 //! `wasm32-unknown-unknown`.
 //!
 //! Module nesting mirrors proto package segments exactly so prost's

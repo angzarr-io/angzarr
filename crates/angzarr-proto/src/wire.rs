@@ -14,8 +14,8 @@
 //! file the pin may not yet carry; a frozen package never changes, so the
 //! copy cannot drift.
 //!
-//! The versions are the suite's migration registry's (rust-support's
-//! `migrate`): [`pages`] and [`snapshots`] are `Registry`s whose `forward[0]`
+//! The versions are the suite's versioned-document registry's (rust-support's
+//! `tidemark`): [`pages`] and [`snapshots`] are `Registry`s whose `forward[0]`
 //! is the v0 to v1 crossing, an ordinary `From` (so `TryFrom`) between the
 //! two versions' types, and a stored row of a known version is loaded by the
 //! registry's protobuf form ([`decode_page`], [`decode_snapshot`]) with the
@@ -28,8 +28,8 @@
 
 use std::sync::OnceLock;
 
-use migrate::prost::{self as form, Decoders};
-use migrate::{MigrateError, Registry};
+use tidemark::{MigrateError, Registry};
+use tidemark_prost::{self as form, Decoders};
 
 use crate::v1;
 
