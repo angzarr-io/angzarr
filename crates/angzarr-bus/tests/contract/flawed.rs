@@ -14,9 +14,10 @@ use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Mutex;
 
+use angzarr_bus::contract::{Brokerish, Carry};
 use angzarr_bus::{
-    Body, Feed, Flow, MaybeSend, Next, Opening, OrderingKey, Pages, PullTransport, Recover,
-    Recovered, Resolve, Settle, Sink as BusSink, StorePages, Transport,
+    Body, Feed, MaybeSend, Opening, OrderingKey, Pages, PullTransport, Recover, Recovered, Resolve,
+    Settle, Sink as BusSink, Stop, StorePages, Transport,
 };
 
 use super::*;
@@ -80,8 +81,19 @@ enum Flaw {
     Renames,
     /// A held delivery's delay is ignored.
     IgnoresDelay,
-    /// It answers idle at once, and again, never waiting for anything.
-    Chatters,
+    // ---- stopping
+    /// A transport returns at once, stopped or not.
+    Quits,
+    /// A transport returns the moment it is stopped, with what is in flight
+    /// unsettled.
+    Abandons,
+    /// A transport never sees the stop.
+    IgnoresStop,
+    /// Reports are held back and made at the end of the serve.
+    Batches,
+    /// A feed counts a delivery taken as soon as it has it: an ask dropped
+    /// after it took one loses it.
+    DropsOnCancel,
 }
 
 /// The reference run, with a flaw. See the module.
@@ -115,7 +127,7 @@ impl Broken {
         }
     }
 
-    fn hub<T>(&self, transport: T) -> BrokenBus<'_, T> {
+    fn hub<T>(&self, transport: T, carry: Carry) -> BrokenBus<'_, T> {
         let letters = match self.is(Flaw::NoLetters) {
             true => &self.spare,
             false => &self.run.letters,
@@ -133,7 +145,10 @@ impl Broken {
             invents: self.is(Flaw::Fabricates),
         };
         let transport = Pushed {
-            inner: Pumped::new(transport),
+            inner: Halting {
+                inner: Brokerish::new(Pumped::new(transport), carry),
+                flaw: self.flaw,
+            },
             flaw: self.flaw,
         };
         let retry = match self.is(Flaw::HoldsBugs) {
@@ -148,7 +163,8 @@ impl Broken {
     }
 }
 
-type BrokenBus<'h, T> = Hub<'h, Pushed<Pumped<T>>, Store, Flawed<'h>, Reads<'h>>;
+type BrokenBus<'h, T> =
+    Hub<'h, Pushed<Halting<Brokerish<Pumped<T>>>>, Store, Flawed<'h>, Reads<'h>>;
 
 // ---------------------------------------------------------------- the bus
 
@@ -201,32 +217,95 @@ impl<B: angzarr_bus::Bus> angzarr_bus::Bus for Wrapped<B> {
         }
     }
 
-    fn serve<M: FnMut(&angzarr_bus::Served) -> bool + MaybeSend>(
+    fn serve(
         &mut self,
-        more: M,
-    ) -> impl Future<Output = Result<(), B::Error>> + MaybeSend {
-        let mislabels = self.flaw == Some(Flaw::Mislabels);
-        let mut more = more;
-        self.inner
-            .serve(move |served: &angzarr_bus::Served| match mislabels {
-                false => more(served),
-                true => {
-                    let mut relabeled = angzarr_bus::Served::new();
-                    relabeled.add_handled(served.handled());
-                    for failed in served.failures() {
-                        let outcome = match failed.outcome {
-                            angzarr_bus::Outcome::Held => angzarr_bus::Outcome::Passed,
-                            _ => angzarr_bus::Outcome::Held,
-                        };
-                        relabeled.push(angzarr_bus::Failed {
-                            outcome,
-                            ..failed.clone()
-                        });
+        stop: Stop,
+        report: impl FnMut(&angzarr_bus::Report<'_>) + MaybeSend,
+    ) -> impl Future<Output = Result<angzarr_bus::Served, B::Error>> + MaybeSend {
+        let flaw = self.flaw;
+        let kept: Arc<Mutex<Vec<Owned>>> = Arc::default();
+        let report = Arc::new(Mutex::new(report));
+        let serving = {
+            let (kept, report) = (kept.clone(), report.clone());
+            self.inner
+                .serve(stop, move |reported: &angzarr_bus::Report<'_>| {
+                    let mut report = report.lock().unwrap();
+                    match (flaw, reported) {
+                        (Some(Flaw::Mislabels), angzarr_bus::Report::Failed(failed)) => {
+                            report(&angzarr_bus::Report::Failed(&relabel(failed)));
+                        }
+                        (Some(Flaw::Batches), _) => kept.lock().unwrap().push(Owned::of(reported)),
+                        _ => report(reported),
                     }
-                    more(&relabeled)
-                }
+                })
+        };
+        async move {
+            let served = serving.await?;
+            let mut report = report.lock().unwrap();
+            for owned in std::mem::take(&mut *kept.lock().unwrap()) {
+                owned.report(&mut *report);
+            }
+            Ok(match flaw {
+                Some(Flaw::Mislabels) => mislabeled(&served),
+                _ => served,
             })
+        }
     }
+}
+
+/// A report, owned.
+enum Owned {
+    Handled(String, Cover, u64),
+    Failed(angzarr_bus::Failed),
+}
+
+impl Owned {
+    fn of(report: &angzarr_bus::Report<'_>) -> Owned {
+        match report {
+            angzarr_bus::Report::Handled {
+                subscription,
+                stream,
+                sequence,
+            } => Owned::Handled((*subscription).to_string(), (*stream).clone(), *sequence),
+            angzarr_bus::Report::Failed(failed) => Owned::Failed((*failed).clone()),
+        }
+    }
+
+    /// Made to `report`, late.
+    fn report(&self, report: &mut impl FnMut(&angzarr_bus::Report<'_>)) {
+        match self {
+            Owned::Handled(subscription, stream, sequence) => {
+                report(&angzarr_bus::Report::Handled {
+                    subscription,
+                    stream,
+                    sequence: *sequence,
+                });
+            }
+            Owned::Failed(failed) => report(&angzarr_bus::Report::Failed(failed)),
+        }
+    }
+}
+
+/// `failed` as what it did not become.
+fn relabel(failed: &angzarr_bus::Failed) -> angzarr_bus::Failed {
+    let outcome = match failed.outcome {
+        angzarr_bus::Outcome::Held => angzarr_bus::Outcome::Passed,
+        _ => angzarr_bus::Outcome::Held,
+    };
+    angzarr_bus::Failed {
+        outcome,
+        ..failed.clone()
+    }
+}
+
+/// The totals `served`, its failures as what they did not become.
+fn mislabeled(served: &angzarr_bus::Served) -> angzarr_bus::Served {
+    let mut relabeled = angzarr_bus::Served::new();
+    relabeled.add_handled(served.handled());
+    for failed in served.failures() {
+        relabeled.push(relabel(failed));
+    }
+    relabeled
 }
 
 // ---------------------------------------------------------------- dispatch
@@ -355,19 +434,59 @@ impl<T: Transport> Transport for Pushed<T> {
         &'a self,
         opening: Opening<'a>,
         sink: &'a K,
+        stop: Stop,
     ) -> impl Future<Output = Result<(), T::Error>> + MaybeSend + 'a {
+        let flaw = self.flaw;
+        async move {
+            let mangled = Mangled { inner: sink, flaw };
+            self.inner.run(opening, &mangled, stop).await
+        }
+    }
+}
+
+/// A transport that gets stopping wrong, as its flaw says.
+struct Halting<T> {
+    inner: T,
+    flaw: Option<Flaw>,
+}
+
+impl<T: Transport> Transport for Halting<T> {
+    type Error = T::Error;
+
+    fn run<'a, K: BusSink>(
+        &'a self,
+        opening: Opening<'a>,
+        sink: &'a K,
+        stop: Stop,
+    ) -> impl Future<Output = Result<(), T::Error>> + MaybeSend + 'a {
+        let flaw = self.flaw;
         let instances = opening.credit.instances().get();
-        let credit = match self.flaw {
+        let credit = match flaw {
             Some(Flaw::Greedy) => credit(instances * 4),
             Some(Flaw::Narrow) => credit(1),
             _ => opening.credit,
         };
-        let flaw = self.flaw;
+        let opening = Opening { credit, ..opening };
         async move {
-            let mangled = Mangled { inner: sink, flaw };
-            self.inner
-                .run(Opening { credit, ..opening }, &mangled)
-                .await
+            match flaw {
+                Some(Flaw::Quits) => Ok(()),
+                Some(Flaw::IgnoresStop) => {
+                    let (_handle, never) = angzarr_bus::stop();
+                    self.inner.run(opening, sink, never).await
+                }
+                Some(Flaw::Abandons) => {
+                    let mut run = Box::pin(self.inner.run(opening, sink, stop.clone()));
+                    let mut fired = Box::pin(stop.fired());
+                    std::future::poll_fn(|cx| {
+                        if fired.as_mut().poll(cx).is_ready() {
+                            return std::task::Poll::Ready(Ok(()));
+                        }
+                        run.as_mut().poll(cx)
+                    })
+                    .await
+                }
+                _ => self.inner.run(opening, sink, stop).await,
+            }
         }
     }
 }
@@ -384,10 +503,6 @@ impl<K: BusSink> BusSink for Mangled<'_, K> {
             (Some(Flaw::NoDelay), Settle::Held { after: Some(_) }) => Settle::Held { after: None },
             (_, settle) => settle,
         }
-    }
-
-    async fn idle(&self) -> Flow {
-        self.inner.idle().await
     }
 }
 
@@ -474,7 +589,7 @@ impl Harness for Broken {
         self.run.domains()
     }
 
-    fn bus(&self, wake: Wake) -> Self::Bus<'_> {
+    fn bus(&self, wake: Wake, carry: Carry) -> Self::Bus<'_> {
         let timer: &'static dyn Timer = match wake {
             Wake::Poll => &Soon,
             Wake::CommitOnly => &Never,
@@ -483,11 +598,11 @@ impl Harness for Broken {
         if !self.is(Flaw::Deaf) {
             transport = transport.pushed_by(self.run.memory());
         }
-        self.wrapped(self.hub(transport))
+        self.wrapped(self.hub(transport, carry))
     }
 
-    fn bus_over(&self, transport: Scripted) -> Self::Scripted<'_> {
-        self.wrapped(self.hub(transport))
+    fn bus_over(&self, transport: Scripted, carry: Carry) -> Self::Scripted<'_> {
+        self.wrapped(self.hub(transport, carry))
     }
 
     fn projector(&self, name: &str, sink: Arc<dyn Sink>) -> Self::Projector {
@@ -567,21 +682,11 @@ impl<T: PullTransport> PullTransport for Pulled<T> {
         Self: 't;
 
     async fn open<'t>(&'t self, opening: Opening<'_>) -> Result<Self::Feed<'t>, T::Error> {
-        let instances = opening.credit.instances().get();
-        let credit = match self.flaw {
-            Some(Flaw::Greedy) => credit(instances * 4),
-            Some(Flaw::Narrow) => credit(1),
-            _ => opening.credit,
-        };
         let name = match self.flaw {
             Some(Flaw::Renames) => "forgotten",
             _ => opening.name,
         };
-        let opened = Opening {
-            name,
-            credit,
-            ..opening
-        };
+        let opened = Opening { name, ..opening };
         Ok(PulledFeed {
             inner: self.inner.open(opened).await?,
             flaw: self.flaw,
@@ -598,37 +703,42 @@ where
     type Token = F::Token;
     type Error = F::Error;
 
-    async fn next(&self) -> Result<Next<F::Token>, F::Error> {
-        if self.flaw == Some(Flaw::Chatters) {
-            return Ok(Next::Idle);
-        }
-        let (token, mut delivery) = match self.inner.next().await? {
-            Next::Delivery(token, delivery) => (token, delivery),
-            Next::Idle => return Ok(Next::Idle),
-        };
-        let at = (delivery.key.clone(), delivery.sequence);
-        let again = !self.seen.lock().unwrap().insert(at.clone());
-        if self.flaw == Some(Flaw::Forgets) && again {
-            self.inner.settle(token, Settle::Handled).await?;
-            return Ok(Next::Idle);
-        }
-        let times = {
-            let mut delivered = self.delivered.lock().unwrap();
-            let times = delivered.entry(at).or_default();
-            *times += 1;
-            *times - 1
-        };
-        match self.flaw {
-            Some(Flaw::WrongSequence) => delivery.sequence += 1,
-            Some(Flaw::WrongKey) => delivery.key = OrderingKey::of(&stream("elsewhere", 9)),
-            Some(Flaw::WrongBody) => {
-                delivery.body = Body::Event(Box::default());
+    async fn next(&self) -> Result<(F::Token, Box<angzarr_bus::Delivery>), F::Error> {
+        loop {
+            let (token, mut delivery) = self.inner.next().await?;
+            let at = (delivery.key.clone(), delivery.sequence);
+            if self.flaw == Some(Flaw::DropsOnCancel) {
+                if !self.seen.lock().unwrap().insert(at.clone()) {
+                    // Taken by an ask that was dropped: it is gone.
+                    self.inner.settle(token, Settle::Handled).await?;
+                    continue;
+                }
+                yield_once().await;
+                self.seen.lock().unwrap().remove(&at);
             }
-            Some(Flaw::EarlyAttempt) => delivery.attempt = Some(1),
-            Some(Flaw::WrongAttempt) => delivery.attempt = Some(times * 2),
-            _ => {}
+            let again = !self.seen.lock().unwrap().insert(at.clone());
+            if self.flaw == Some(Flaw::Forgets) && again {
+                self.inner.settle(token, Settle::Handled).await?;
+                continue;
+            }
+            let times = {
+                let mut delivered = self.delivered.lock().unwrap();
+                let times = delivered.entry(at).or_default();
+                *times += 1;
+                *times - 1
+            };
+            match self.flaw {
+                Some(Flaw::WrongSequence) => delivery.sequence += 1,
+                Some(Flaw::WrongKey) => delivery.key = OrderingKey::of(&stream("elsewhere", 9)),
+                Some(Flaw::WrongBody) => {
+                    delivery.body = Body::Event(Box::default());
+                }
+                Some(Flaw::EarlyAttempt) => delivery.attempt = Some(1),
+                Some(Flaw::WrongAttempt) => delivery.attempt = Some(times * 2),
+                _ => {}
+            }
+            return Ok((token, delivery));
         }
-        Ok(Next::Delivery(token, delivery))
     }
 
     async fn settle(&self, token: F::Token, settle: Settle) -> Result<(), F::Error> {
@@ -640,20 +750,28 @@ where
         };
         self.inner.settle(token, settle).await
     }
+
+    async fn close(self) -> Result<(), F::Error> {
+        self.inner.close().await
+    }
 }
 
 impl TransportHarness for Broken {
-    type Transport<'h> = Pulled<StoreTransport<'h, Store>>;
+    type Transport<'h> = Halting<Brokerish<Pumped<Pulled<StoreTransport<'h, Store>>>>>;
 
     fn domain(&self) -> String {
         self.run.domain()
     }
 
-    fn transport(&self) -> Self::Transport<'_> {
-        Pulled {
+    fn transport(&self, carry: Carry) -> Self::Transport<'_> {
+        let pulled = Pulled {
             inner: self.run.transport(&Soon),
             flaw: self.flaw,
             seen: self.seen.clone(),
+        };
+        Halting {
+            inner: Brokerish::new(Pumped::new(pulled), carry),
+            flaw: self.flaw,
         }
     }
 
@@ -693,6 +811,20 @@ fn stream(domain: &str, n: u8) -> Cover {
         root: Some(angzarr_proto::v1::Uuid::from_bytes([n; 16])),
         edition: None,
     }
+}
+
+/// Pending once, waking itself: a point where an ask may be dropped.
+async fn yield_once() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            return std::task::Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+    .await;
 }
 
 /// What `check` panicked with, if it did.
@@ -964,6 +1096,47 @@ mod bus_checks {
         let check = kit::a_held_delivery_carries_its_delay;
         catches(Flaw::NoDelay, "held with a delay", check).await;
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_nothing_to_serve_check_fails_a_bus_that_ends_on_its_own() {
+        let check = kit::a_serve_with_nothing_to_serve_ends_only_when_it_is_stopped;
+        catches(Flaw::Quits, "it ended before it was stopped", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_drain_check_fails_a_bus_that_ends_with_a_delivery_in_its_handler() {
+        let check = kit::a_stop_settles_what_is_in_flight_and_takes_nothing_new;
+        catches(
+            Flaw::Abandons,
+            "it ended with a delivery in its handler",
+            check,
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_drain_check_fails_a_bus_that_never_sees_the_stop() {
+        let check = kit::a_stop_settles_what_is_in_flight_and_takes_nothing_new;
+        catches(Flaw::IgnoresStop, "drained: timed out", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_stopped_before_check_fails_a_bus_that_never_sees_the_stop() {
+        let check = kit::a_stop_fired_before_the_serve_delivers_nothing;
+        catches(Flaw::IgnoresStop, "stopped: timed out", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_report_check_fails_a_bus_that_reports_at_the_end() {
+        let check = kit::each_delivery_is_reported_as_it_settles;
+        catches(Flaw::Batches, "each, in its turn, as it settled", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_positions_check_fails_a_bus_that_forgets_what_it_handled() {
+        let check = kit::a_stopped_serve_leaves_its_positions_for_the_next;
+        catches(Flaw::Forgetful, "every one handled is recorded", check).await;
+    }
 }
 
 mod transport_checks {
@@ -1033,9 +1206,33 @@ mod transport_checks {
 
     #[cfg(feature = "purge")]
     #[tokio::test(start_paused = true)]
-    async fn every_check_that_waits_fails_a_feed_that_only_answers_idle() {
+    async fn the_purge_check_fails_a_wrong_sequence() {
         let check = kit::a_purged_stream_delivers_its_tombstone_then_what_follows;
-        catches(Flaw::Chatters, "timed out", check).await;
+        catches(Flaw::WrongSequence, "left == right", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_nothing_to_deliver_check_fails_a_transport_that_ends_on_its_own() {
+        let check = kit::a_transport_with_nothing_to_deliver_ends_only_when_it_is_stopped;
+        catches(Flaw::Quits, "it ended before it was stopped", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_drain_check_fails_a_transport_that_ends_with_a_delivery_unsettled() {
+        let check = kit::a_stop_drains_what_is_in_flight_and_delivers_nothing_new;
+        catches(Flaw::Abandons, "it ended with a delivery unsettled", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_cancel_check_fails_a_feed_that_loses_what_a_dropped_ask_took() {
+        let check = kit::a_delivery_taken_as_the_stop_fires_is_not_lost;
+        catches(Flaw::DropsOnCancel, "timed out", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_stopped_before_check_fails_a_transport_that_never_sees_the_stop() {
+        let check = kit::a_stop_fired_before_the_run_delivers_nothing;
+        catches(Flaw::IgnoresStop, "stopped: timed out", check).await;
     }
 }
 

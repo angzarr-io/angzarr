@@ -1,10 +1,11 @@
 //! What a bus served.
 
 use angzarr_proto::v1::Cover;
-use coded_diagnostic::Report;
+use coded_diagnostic::Report as Cause;
 
-/// What a bus served since it last asked: how many items its handlers
-/// returned handled, and every failure.
+/// What a bus served in one [`Bus::serve`](crate::Bus::serve), the totals
+/// of what it reported ([`Report`]): how many items its handlers returned
+/// handled, and every failure.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Served {
     handled: u64,
@@ -37,9 +38,27 @@ pub struct Failed {
     /// The event's sequence.
     pub sequence: Option<u64>,
     /// Why.
-    pub cause: Report,
+    pub cause: Cause,
     /// What became of it.
     pub outcome: Outcome,
+}
+
+/// What a serve reports, as each delivery settles (not batched, and not at
+/// any idle moment: a broker has none to give). The reference is the bus's,
+/// for the call.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Report<'a> {
+    /// An item was returned handled: its position is recorded.
+    Handled {
+        /// The subscription's name.
+        subscription: &'a str,
+        /// The stream.
+        stream: &'a Cover,
+        /// The event's sequence.
+        sequence: u64,
+    },
+    /// An item failed, and what became of it.
+    Failed(&'a Failed),
 }
 
 impl Served {
@@ -71,6 +90,14 @@ impl Served {
     /// `failed` too.
     pub fn push(&mut self, failed: Failed) {
         self.failures.push(failed);
+    }
+
+    /// `report` too: a handled item counted, a failure kept.
+    pub fn record(&mut self, report: &Report<'_>) {
+        match report {
+            Report::Handled { .. } => self.handled += 1,
+            Report::Failed(failed) => self.failures.push((*failed).clone()),
+        }
     }
 }
 

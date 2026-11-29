@@ -8,7 +8,7 @@
 //!
 //! What the generic bus does (positions as a mark and a window, every
 //! delivery settled after its answer, dedup by the window, order and
-//! references from the store, credit, idleness) is angzarr core's. What
+//! references from the store, credit, stop and drain) is angzarr core's. What
 //! this module adds is the kernel:
 //!
 //! - **A projector's item** is upcast (a failed upcast is held), handed as
@@ -289,11 +289,13 @@ where
         self.hub.subscribe(subscription)
     }
 
-    fn serve<M: FnMut(&angzarr_bus::Served) -> bool + angzarr_bus::MaybeSend>(
+    fn serve(
         &mut self,
-        more: M,
-    ) -> impl Future<Output = Result<(), KernelError>> + angzarr_bus::MaybeSend {
-        self.hub.serve(more)
+        stop: angzarr_bus::Stop,
+        report: impl FnMut(&angzarr_bus::Report<'_>) + angzarr_bus::MaybeSend,
+    ) -> impl Future<Output = Result<angzarr_bus::Served, KernelError>> + angzarr_bus::MaybeSend
+    {
+        self.hub.serve(stop, report)
     }
 }
 

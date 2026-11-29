@@ -13,14 +13,25 @@
 //! push consumer) implement it directly, and start only once attached to
 //! a live sink.
 //!
+//! **No idle.** A transport never says it is caught up: no broker can
+//! (a RabbitMQ push consumer is given no empty signal, a Kafka `poll`
+//! returns nothing and says no more, SQS counts are eventually
+//! consistent), so the contract carries no such signal and a bus may not
+//! wait on one. What every broker can do is stop consuming and leave
+//! cleanly, which is the one way a run ends: see [`Transport::run`].
+//! Deliveries may repeat (at least once: a duplicate is answered by the
+//! bus, never handed again), and only a stream's own deliveries are in
+//! order: nothing orders two streams.
+//!
 //! **Pull, pumped.** A pull-shaped source (JetStream pull, SQS, Kafka's
 //! `poll`, the event store) implements [`PullTransport`] and its [`Feed`]
-//! (`next` then `settle(token, ..)`), and is served by [`Pumped`], which
-//! asks for a delivery only when a slot is free and settles each by its
-//! call's answer: no event-carrying queue in front of the handlers. The
-//! pump's slots set the broker's window (prefetch, `MaxAckPending` at least
-//! as many). A feed is opened per serve, so a token from an earlier serve
-//! (its epoch) can never be settled through a later one.
+//! (`next` then `settle(token, ..)`, `close` at the end), and is served by
+//! [`Pumped`], which asks for a delivery only when a slot is free and
+//! settles each by its call's answer: no event-carrying queue in front of
+//! the handlers. The pump's slots set the broker's window (prefetch,
+//! `MaxAckPending` at least as many). A feed is opened per serve, so a token
+//! from an earlier serve (its epoch) can never be settled through a later
+//! one.
 //!
 //! A transport delivers; the bus decides. Positions, ordering, dedup and
 //! the reading of predecessors are the bus's ([`Hub`](crate::Hub)), so a
@@ -33,7 +44,7 @@ use std::time::Duration;
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
 use angzarr_proto::v1::{Cover, EventPage};
 
-use super::{Credit, Scope};
+use super::{Credit, Scope, Stop};
 
 /// The key a stream's deliveries are ordered and partitioned by, derived
 /// from the stream alone (domain, edition, root), never chosen by a
@@ -110,16 +121,6 @@ pub enum Settle {
     DeadLettered,
 }
 
-/// What a feed answers.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Next<T> {
-    /// A delivery, and the handle it is settled by.
-    Delivery(T, Box<Delivery>),
-    /// Nothing is owed now but what is held or unsettled: the feed is
-    /// caught up. Asked again, it waits for something to change.
-    Idle,
-}
-
 /// The subscription a feed is opened for.
 #[derive(Clone, Copy, Debug)]
 pub struct Opening<'a> {
@@ -137,23 +138,11 @@ pub struct Opening<'a> {
     pub resume: bool,
 }
 
-/// Whether a sink wants its transport to go on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Flow {
-    /// Go on, waiting for more.
-    Continue,
-    /// Stop: [`Transport::run`] returns.
-    Stop,
-}
-
 /// What a transport delivers into: one subscription of a bus.
 pub trait Sink: MaybeSend + MaybeSync {
     /// One delivery: its settlement, once its turn in its stream has been
     /// handled. The call may wait; its delivery stays unsettled meanwhile.
     fn deliver(&self, delivery: Delivery) -> impl Future<Output = Settle> + MaybeSend + '_;
-
-    /// The transport has nothing more now (caught up).
-    fn idle(&self) -> impl Future<Output = Flow> + MaybeSend + '_;
 }
 
 /// A transport: runs one subscription's deliveries into a sink.
@@ -161,15 +150,28 @@ pub trait Transport: MaybeSend + MaybeSync {
     /// Why it failed.
     type Error;
 
-    /// Deliver `opening`'s events into `sink` until it says stop or an
+    /// Deliver `opening`'s events into `sink` until `stop` fires, or an
     /// error: at most `opening.credit.instances()` calls of
     /// [`Sink::deliver`] at once, and one of a stream, each settled by its
-    /// answer before its slot is used again. Dropped, it is a crash: what
-    /// was not settled is delivered again.
+    /// answer before its slot is used again.
+    ///
+    /// **When `stop` fires, drain**, in this order: take no new delivery;
+    /// let every call in progress finish and settle with the broker as its
+    /// answer says (a call is never cut short: the bus has recorded its
+    /// position before it answers); close the transport's own resources by
+    /// the broker's graceful path (RabbitMQ `basic.cancel`, then close the
+    /// channel; Kafka commit, then `close`; JetStream `drain`; SQS stop
+    /// polling); then return `Ok`. A stop already fired when `run` is
+    /// called delivers nothing. What was delivered and not settled is
+    /// delivered again by the next run.
+    ///
+    /// Dropped, it is a crash, not a stop: nothing is closed, and what was
+    /// not settled is delivered again.
     fn run<'a, K: Sink>(
         &'a self,
         opening: Opening<'a>,
         sink: &'a K,
+        stop: Stop,
     ) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend + 'a;
 }
 
@@ -202,10 +204,14 @@ pub trait Feed: MaybeSend + MaybeSync {
     /// Why it failed.
     type Error;
 
-    /// The next delivery within the credit, or [`Next::Idle`] when nothing
-    /// more is owed now; after `Idle`, waits for a change (a commit, its
-    /// poll, a settlement).
-    fn next(&self) -> impl Future<Output = Result<Next<Self::Token>, Self::Error>> + MaybeSend;
+    /// The next delivery within the credit, and the handle it is settled
+    /// by. It waits for one: a feed says nothing when it has none (a broker
+    /// has no way to say it is caught up). It is dropped, to stop, while it
+    /// waits, so it must lose nothing then: a delivery it was about to
+    /// return is delivered again by the next feed.
+    fn next(
+        &self,
+    ) -> impl Future<Output = Result<(Self::Token, Box<Delivery>), Self::Error>> + MaybeSend;
 
     /// Settle the delivery `token` names.
     fn settle(
@@ -213,6 +219,14 @@ pub trait Feed: MaybeSend + MaybeSync {
         token: Self::Token,
         settle: Settle,
     ) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend;
+
+    /// Close it, gracefully: every delivery taken has been settled and
+    /// [`Feed::next`] is not awaited. Commit what is to be committed, cancel
+    /// the consumer, release the connection. Called once, when the pump
+    /// stops; not called when a feed fails or is dropped (a crash).
+    fn close(self) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend
+    where
+        Self: Sized;
 }
 
 /// A timer, the caller's: what a transport that polls polls on.

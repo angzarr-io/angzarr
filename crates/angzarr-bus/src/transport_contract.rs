@@ -1,6 +1,14 @@
 //! The transport's conformance checks: what any transport (a broker
 //! adapter, the store's own) must do under the bus, whatever the bus.
 //!
+//! A transport is driven as the bus drives it: [`Transport::run`] into a
+//! [`Sink`] the checks script, each delivery answered by its call's
+//! [`Settle`], and stopped as a serve is, by firing a [`Stop`](crate::Stop). A pull-shaped
+//! transport is pumped ([`Pumped`](crate::Pumped)) by its harness, so the
+//! one suite holds both shapes. Nothing here waits for a transport to say it
+//! is caught up (none can): each check ends on what was delivered, or on its
+//! deadline.
+//!
 //! | Check | Holds |
 //! |---|---|
 //! | [`a_delivery_carries_its_stream_sequence_key_and_body`] | what a broker needs to settle it, and the body or a reference the store resolves |
@@ -10,36 +18,59 @@
 //! | [`a_held_delivery_waits_out_its_delay`] | held with a delay honoured |
 //! | [`credit_bounds_what_is_unsettled`] | instances, and one of a stream |
 //! | [`a_purged_stream_delivers_its_tombstone_then_what_follows`] | purged streams |
+//! | [`a_transport_with_nothing_to_deliver_ends_only_when_it_is_stopped`] | no idle: a run ends when it is stopped |
+//! | [`a_stop_drains_what_is_in_flight_and_delivers_nothing_new`] | the drain: settle what is in flight, take nothing new |
+//! | [`a_stop_fired_before_the_run_delivers_nothing`] | a stop already fired |
+//! | [`a_delivery_taken_as_the_stop_fires_is_not_lost`] | `Feed::next` is cancel-safe: a delivery a cancelled ask had taken is delivered again, never lost and never settled |
+//!
+//! **Broker-like.** [`transport_contract!`](crate::transport_contract) runs
+//! every check twice: exact, and with the harness [`Brokered`]: the transport
+//! redelivers what was settled (a lost ack), and each stream's deliveries
+//! lag by their own amount, and the consumer is slow to take and to settle.
+//! A delivery of what was settled handled and recorded is then a duplicate
+//! the bus answers, not a failure; exact, it is one.
 //!
 //! [`transport_contract!`](crate::transport_contract) stamps one test per
 //! check.
 
-use std::future::Future;
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::{poll_fn, Future};
 use std::num::NonZeroUsize;
 use std::pin::{pin, Pin};
-use std::task::{Context, Poll, Waker};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
+use angzarr_ports::CommitSignal;
 use angzarr_proto::v1::{Cover, EventPage, Uuid};
 
-use crate::transport::{Body, Delivery, Feed, Next, Opening, OrderingKey, PullTransport, Settle};
+use super::Carry;
+use crate::stop::{stop, StopHandle};
+use crate::transport::{Body, Delivery, Opening, OrderingKey, Settle, Sink, Transport};
 use crate::{Credit, Scope};
 
 /// A transport implementation, as the checks drive it.
 pub trait TransportHarness {
-    /// The transport.
-    type Transport<'h>: PullTransport
+    /// The transport: a push one, or a pull one pumped.
+    type Transport<'h>: Transport
     where
         Self: 'h;
 
+    /// How the transport carries deliveries: what the checks pass to
+    /// [`TransportHarness::transport`]. Exact unless the suite runs
+    /// broker-like ([`Brokered`]).
+    fn carry(&self) -> Carry {
+        Carry::Exact
+    }
     /// A domain whose streams the checks append to.
     fn domain(&self) -> String;
     /// A new transport over the harness's durable state: built again after
     /// another is dropped, it is that transport reopened. Held deliveries
-    /// are delivered again within the deadline.
-    fn transport(&self) -> Self::Transport<'_>;
+    /// are delivered again within the deadline. The harness wraps what it
+    /// delivers through in [`Brokerish::new`](super::Brokerish::new)`(transport, carry)`.
+    fn transport(&self, carry: Carry) -> Self::Transport<'_>;
     /// Commit one event at `stream`'s head.
     fn append(&self, stream: &Cover) -> impl Future<Output = ()>;
     /// Purge `stream`.
@@ -53,19 +84,75 @@ pub trait TransportHarness {
     fn deadline(&self) -> Pin<Box<dyn Future<Output = ()> + '_>>;
 }
 
+/// A harness run broker-like: the same harness, its transport carried as a
+/// broker would carry it ([`Carry::Broker`]).
+pub struct Brokered<H>(H);
+
+impl<H> Brokered<H> {
+    /// `harness`, run broker-like.
+    pub fn new(harness: H) -> Brokered<H> {
+        Brokered(harness)
+    }
+}
+
+impl<H: TransportHarness> TransportHarness for Brokered<H> {
+    type Transport<'h>
+        = H::Transport<'h>
+    where
+        Self: 'h;
+
+    fn carry(&self) -> Carry {
+        Carry::Broker
+    }
+
+    fn domain(&self) -> String {
+        self.0.domain()
+    }
+
+    fn transport(&self, carry: Carry) -> Self::Transport<'_> {
+        self.0.transport(carry)
+    }
+
+    fn append(&self, stream: &Cover) -> impl Future<Output = ()> {
+        self.0.append(stream)
+    }
+
+    #[cfg(feature = "purge")]
+    fn purge(&self, stream: &Cover) -> impl Future<Output = ()> {
+        self.0.purge(stream)
+    }
+
+    fn stored(&self, stream: &Cover, sequence: u64) -> impl Future<Output = Option<EventPage>> {
+        self.0.stored(stream, sequence)
+    }
+
+    fn record(&self, name: &str, stream: &Cover, mark: u64) -> impl Future<Output = ()> {
+        self.0.record(name, stream, mark)
+    }
+
+    fn deadline(&self) -> Pin<Box<dyn Future<Output = ()> + '_>> {
+        self.0.deadline()
+    }
+}
+
 /// The subscription the checks open.
 const NAME: &str = "feed";
+
+/// How often a check yields to let a transport run to the point of waiting,
+/// or to show it takes nothing it should not.
+const WAITS: usize = 64;
 
 /// Each delivery names its stream and sequence, its key is its stream's,
 /// and its body is the stored event or a reference the store resolves.
 pub async fn a_delivery_carries_its_stream_sequence_key_and_body<H: TransportHarness>(harness: H) {
     let a = stream(&harness.domain(), 1);
     append(&harness, &a, 2).await;
-    let transport = harness.transport();
+    let transport = harness.transport(harness.carry());
     let scope = Scope::domain(&harness.domain());
-    let feed = open(&transport, &scope, credit(4)).await;
-    for sequence in 0..2 {
-        let delivery = delivered(&harness, &feed, "a delivery").await;
+    let sink = Taking::handling();
+    let wait = received(&harness, &sink, 2, "two deliveries");
+    running(&harness, &transport, (&scope, credit(4)), &sink, |_| wait).await;
+    for (delivery, sequence) in (sink.received().into_iter().take(2)).zip(0..) {
         assert_eq!((&delivery.stream, delivery.sequence), (&a, sequence));
         assert_eq!(delivery.key, OrderingKey::of(&a));
         assert!(
@@ -77,11 +164,11 @@ pub async fn a_delivery_carries_its_stream_sequence_key_and_body<H: TransportHar
             Body::Event(page) => assert_eq!(Some(*page), stored),
             Body::Reference => assert!(stored.is_some(), "a reference resolves"),
         }
-        settle(&feed, delivery.token, Settle::Handled).await;
     }
 }
 
-/// A delivery never settled, its transport reopened, is delivered again.
+/// A delivery never settled, its transport dropped (a crash) and reopened,
+/// is delivered again.
 pub async fn an_unsettled_delivery_is_delivered_again_after_reopening<H: TransportHarness>(
     harness: H,
 ) {
@@ -89,36 +176,55 @@ pub async fn an_unsettled_delivery_is_delivered_again_after_reopening<H: Transpo
     append(&harness, &a, 1).await;
     let scope = Scope::domain(&harness.domain());
     {
-        let transport = harness.transport();
-        let feed = open(&transport, &scope, credit(1)).await;
-        let first = delivered(&harness, &feed, "the first delivery").await;
-        assert_eq!(first.sequence, 0);
+        let transport = harness.transport(harness.carry());
+        let sink = Taking::manual();
+        let wait = received(&harness, &sink, 1, "the first delivery");
+        crashing(&harness, &transport, (&scope, credit(1)), &sink, wait).await;
+        assert_eq!(sink.received()[0].sequence, 0);
     }
-    let transport = harness.transport();
-    let feed = open(&transport, &scope, credit(1)).await;
-    let again = delivered(&harness, &feed, "the delivery again").await;
+    let transport = harness.transport(harness.carry());
+    let sink = Taking::handling();
+    let wait = received(&harness, &sink, 1, "the delivery again");
+    running(&harness, &transport, (&scope, credit(1)), &sink, |_| wait).await;
+    let again = sink.received().remove(0);
     assert_eq!((again.stream, again.sequence), (a, 0));
 }
 
 /// A delivery settled handled, its position recorded, is not delivered
-/// again when its transport is reopened: the feed is idle.
+/// again when its transport is reopened: what is delivered is what is new.
+/// Broker-like, a duplicate of it may come, and the bus answers it.
 pub async fn a_handled_and_recorded_delivery_is_not_delivered_again<H: TransportHarness>(
     harness: H,
 ) {
     let a = stream(&harness.domain(), 1);
     append(&harness, &a, 1).await;
     let scope = Scope::domain(&harness.domain());
-    {
-        let transport = harness.transport();
-        let feed = open(&transport, &scope, credit(1)).await;
-        let first = delivered(&harness, &feed, "the delivery").await;
-        harness.record(NAME, &a, 1).await;
-        settle(&feed, first.token, Settle::Handled).await;
-    }
-    let transport = harness.transport();
-    let feed = open(&transport, &scope, credit(1)).await;
-    let next = bounded(&harness, feed.next(), "an idle feed").await;
-    assert!(matches!(next, Ok(Next::Idle)), "nothing is owed");
+    let handled = {
+        let transport = harness.transport(harness.carry());
+        let sink = Taking::manual();
+        let steps = |_: StopHandle| async {
+            received(&harness, &sink, 1, "the delivery").await;
+            harness.record(NAME, &a, 1).await;
+            sink.answer(0, Settle::Handled);
+        };
+        running(&harness, &transport, (&scope, credit(1)), &sink, steps).await;
+        sink.received().remove(0)
+    };
+    append(&harness, &a, 1).await;
+    let transport = harness.transport(harness.carry());
+    let sink = Taking::handling().knowing(&handled);
+    let wait = received(&harness, &sink, 1, "what is new");
+    running(&harness, &transport, (&scope, credit(1)), &sink, |_| wait).await;
+    let delivered_again = sink.duplicates() > 0 && harness.carry() == Carry::Exact;
+    assert!(
+        !delivered_again,
+        "nothing is owed once handled and recorded"
+    );
+    assert_eq!(
+        sink.received()[0].sequence,
+        1,
+        "nothing is owed but what is new"
+    );
 }
 
 /// A delivery settled held with no delay is delivered again, its attempt
@@ -126,15 +232,16 @@ pub async fn a_handled_and_recorded_delivery_is_not_delivered_again<H: Transport
 pub async fn a_held_delivery_is_delivered_again_one_attempt_more<H: TransportHarness>(harness: H) {
     let a = stream(&harness.domain(), 1);
     append(&harness, &a, 1).await;
-    let transport = harness.transport();
+    let transport = harness.transport(harness.carry());
     let scope = Scope::domain(&harness.domain());
-    let feed = open(&transport, &scope, credit(1)).await;
-    let first = delivered(&harness, &feed, "the delivery").await;
     let held = Settle::Held {
         after: Some(Duration::ZERO),
     };
-    settle(&feed, first.token, held).await;
-    let again = delivered(&harness, &feed, "the delivery again").await;
+    let sink = Taking::scripted(vec![held]);
+    let wait = received(&harness, &sink, 2, "the delivery again");
+    running(&harness, &transport, (&scope, credit(1)), &sink, |_| wait).await;
+    let delivered = sink.received();
+    let (first, again) = (&delivered[0], &delivered[1]);
     assert_eq!(again.sequence, 0);
     if let Some(attempt) = again.attempt {
         assert_eq!(attempt, first.attempt.unwrap_or_default() + 1);
@@ -146,16 +253,20 @@ pub async fn a_held_delivery_is_delivered_again_one_attempt_more<H: TransportHar
 pub async fn a_held_delivery_waits_out_its_delay<H: TransportHarness>(harness: H) {
     let a = stream(&harness.domain(), 1);
     append(&harness, &a, 2).await;
-    let transport = harness.transport();
+    let transport = harness.transport(harness.carry());
     let scope = Scope::domain(&harness.domain());
-    let feed = open(&transport, &scope, credit(1)).await;
-    let first = delivered(&harness, &feed, "the delivery").await;
     let held = Settle::Held {
         after: Some(Duration::from_secs(3600)),
     };
-    settle(&feed, first.token, held).await;
-    assert!(
-        !delivers_now(&feed),
+    let sink = Taking::scripted(vec![held]);
+    let steps = |_: StopHandle| async {
+        received(&harness, &sink, 1, "the delivery").await;
+        yields(WAITS).await;
+    };
+    running(&harness, &transport, (&scope, credit(1)), &sink, steps).await;
+    assert_eq!(
+        sink.received().len(),
+        1,
         "held for its delay, its stream with it"
     );
 }
@@ -171,16 +282,23 @@ pub async fn credit_bounds_what_is_unsettled<H: TransportHarness>(harness: H) {
     for s in [&a, &b, &c] {
         append(&harness, s, 2).await;
     }
-    let transport = harness.transport();
+    let transport = harness.transport(harness.carry());
     let scope = Scope::domain(&harness.domain());
-    let feed = open(&transport, &scope, credit(2)).await;
-    let first = delivered(&harness, &feed, "the first").await;
-    let second = delivered(&harness, &feed, "the second").await;
-    assert_ne!(first.stream, second.stream, "one of a stream at a time");
-    assert!(!delivers_now(&feed), "two instances, two unsettled");
-    settle(&feed, first.token, Settle::Handled).await;
-    let third = delivered(&harness, &feed, "the third").await;
-    assert_ne!(third.stream, second.stream, "one of a stream at a time");
+    let sink = Taking::manual();
+    let steps = |_: StopHandle| async {
+        received(&harness, &sink, 2, "the first two").await;
+        yields(WAITS).await;
+        let (first, second) = (sink.received()[0].clone(), sink.received()[1].clone());
+        assert_ne!(first.stream, second.stream, "one of a stream at a time");
+        assert_eq!(sink.received().len(), 2, "two instances, two unsettled");
+        sink.answer(0, Settle::Handled);
+        received(&harness, &sink, 3, "the third").await;
+        sink.answer(1, Settle::Handled);
+        sink.answer(2, Settle::Handled);
+        let third = sink.received()[2].clone();
+        assert_ne!(third.stream, second.stream, "one of a stream at a time");
+    };
+    running(&harness, &transport, (&scope, credit(2)), &sink, steps).await;
 }
 
 #[cfg(feature = "purge")]
@@ -196,36 +314,154 @@ pub async fn a_purged_stream_delivers_its_tombstone_then_what_follows<H: Transpo
     harness.record(NAME, &a, 1).await;
     harness.purge(&a).await;
     append(&harness, &a, 1).await;
-    let transport = harness.transport();
+    let transport = harness.transport(harness.carry());
     let scope = Scope::domain(&harness.domain());
-    let feed = open(&transport, &scope, credit(1)).await;
-    let tombstone = delivered(&harness, &feed, "the tombstone").await;
+    let sink = Taking::handling();
+    let wait = received(&harness, &sink, 2, "the tombstone, then what follows it");
+    running(&harness, &transport, (&scope, credit(1)), &sink, |_| wait).await;
+    let delivered = sink.received();
+    let (tombstone, next) = (&delivered[0], &delivered[1]);
     assert_eq!((&tombstone.stream, tombstone.sequence), (&a, 1));
     let stored = harness.stored(&a, 1).await;
     assert!(stored.as_ref().is_some_and(tombstone::is), "{stored:?}");
-    settle(&feed, tombstone.token, Settle::Handled).await;
-    let next = delivered(&harness, &feed, "what follows it").await;
     assert_eq!((&next.stream, next.sequence), (&a, 2));
+}
+
+/// A transport with nothing to deliver does not end by itself: it ends when
+/// it is stopped. One that returns because nothing is owed has an idle
+/// moment no broker can give it.
+pub async fn a_transport_with_nothing_to_deliver_ends_only_when_it_is_stopped<
+    H: TransportHarness,
+>(
+    harness: H,
+) {
+    let transport = harness.transport(harness.carry());
+    let scope = Scope::domain(&harness.domain());
+    let sink = Taking::handling();
+    let (handle, stopped) = stop();
+    let mut run = pin!(transport.run(opening(&scope, credit(1)), &sink, stopped));
+    let mut driven = Driven::new(&harness, run.as_mut());
+    let mut polls = 0;
+    let waited = driven.until("waiting", || bump(&mut polls, WAITS)).await;
+    assert!(waited.is_none(), "it ended before it was stopped");
+    handle.fire();
+    let ended = driven.until("stopped", || false).await;
+    assert!(
+        ended.is_some_and(|ended| ended.is_ok()),
+        "it ends, cleanly, once stopped"
+    );
+    assert!(sink.received().is_empty(), "nothing was delivered");
+}
+
+/// A stop fired while a delivery is unsettled takes nothing new, waits for
+/// that delivery to be settled, and then ends: the drain.
+pub async fn a_stop_drains_what_is_in_flight_and_delivers_nothing_new<H: TransportHarness>(
+    harness: H,
+) {
+    let a = stream(&harness.domain(), 1);
+    append(&harness, &a, 3).await;
+    let transport = harness.transport(harness.carry());
+    let scope = Scope::domain(&harness.domain());
+    let sink = Taking::manual();
+    let (handle, stopped) = stop();
+    let mut run = pin!(transport.run(opening(&scope, credit(1)), &sink, stopped));
+    let mut driven = Driven::new(&harness, run.as_mut());
+    let first = driven
+        .until("the first delivery", || sink.count() == 1)
+        .await;
+    assert!(first.is_none(), "it ended with a delivery to come");
+    handle.fire();
+    let mut polls = 0;
+    let waited = driven.until("draining", || bump(&mut polls, WAITS)).await;
+    assert!(waited.is_none(), "it ended with a delivery unsettled");
+    sink.answer(0, Settle::Handled);
+    let ended = driven.until("drained", || false).await;
+    assert!(ended.is_some_and(|ended| ended.is_ok()), "it ends, cleanly");
+    assert_eq!(sink.received().len(), 1, "nothing new was taken");
+}
+
+/// A stop fired while the transport is waiting for a delivery that is about
+/// to arrive loses nothing: whatever the stop cancelled (a pull feed's
+/// pending `next` is dropped by the pump) was not settled, and the next run,
+/// opened over what was recorded, is delivered what the first did not
+/// receive. A broker that counts a delivery taken on receipt would lose it.
+pub async fn a_delivery_taken_as_the_stop_fires_is_not_lost<H: TransportHarness>(harness: H) {
+    let a = stream(&harness.domain(), 1);
+    let scope = Scope::domain(&harness.domain());
+    let transport = harness.transport(harness.carry());
+    let sink = Taking::handling();
+    let steps = |_: StopHandle| async {
+        yields(WAITS).await;
+        harness.append(&a).await;
+        // Let the transport take it, then stop it with the ask pending.
+        yields(1).await;
+    };
+    running(&harness, &transport, (&scope, credit(1)), &sink, steps).await;
+    let taken = sink.received().len();
+    assert!(taken <= 1, "one event was written");
+    harness.record(NAME, &a, taken as u64).await;
+    let transport = harness.transport(harness.carry());
+    let again = Taking::handling();
+    let wait = received(&harness, &again, 1 - taken, "what the stop cancelled");
+    running(&harness, &transport, (&scope, credit(1)), &again, |_| wait).await;
+    let owed = taken == 0;
+    let delivered = again
+        .received()
+        .first()
+        .map(|d| (d.stream.clone(), d.sequence));
+    assert!(!owed || delivered == Some((a, 0)), "nothing was lost");
+}
+
+/// A stop fired before the run begins delivers nothing: it ends at once.
+pub async fn a_stop_fired_before_the_run_delivers_nothing<H: TransportHarness>(harness: H) {
+    let a = stream(&harness.domain(), 1);
+    append(&harness, &a, 2).await;
+    let transport = harness.transport(harness.carry());
+    let scope = Scope::domain(&harness.domain());
+    let sink = Taking::handling();
+    let (handle, stopped) = stop();
+    handle.fire();
+    let mut run = pin!(transport.run(opening(&scope, credit(1)), &sink, stopped));
+    let mut driven = Driven::new(&harness, run.as_mut());
+    let ended = driven.until("stopped", || false).await;
+    assert!(ended.is_some_and(|ended| ended.is_ok()), "it ends, cleanly");
+    assert!(sink.received().is_empty(), "nothing was delivered");
 }
 
 /// One test per check, under the caller's test attribute, each on a fresh
 /// harness from the last argument.
+///
+/// Every check runs twice: exact, and again in a `broker_like_transport`
+/// module beside it ([`Brokered`]: the transport redelivers what was settled, its
+/// streams lag apart, its consumer is slow, and it never says idle). An
+/// implementation cannot take the first without the second.
 #[macro_export]
 macro_rules! transport_contract {
     ($(#[$t:meta])+, $f:expr) => {
-        $crate::transport_contract!(@each [$(#[$t])+], $f;
+        $crate::transport_contract!(@both broker_like_transport, [$(#[$t])+], $f;
             a_delivery_carries_its_stream_sequence_key_and_body,
             an_unsettled_delivery_is_delivered_again_after_reopening,
             a_handled_and_recorded_delivery_is_not_delivered_again,
             a_held_delivery_is_delivered_again_one_attempt_more,
             a_held_delivery_waits_out_its_delay,
             credit_bounds_what_is_unsettled,
+            a_transport_with_nothing_to_deliver_ends_only_when_it_is_stopped,
+            a_stop_drains_what_is_in_flight_and_delivers_nothing_new,
+            a_stop_fired_before_the_run_delivers_nothing,
+            a_delivery_taken_as_the_stop_fires_is_not_lost,
         );
     };
     (purge, $(#[$t:meta])+, $f:expr) => {
-        $crate::transport_contract!(@each [$(#[$t])+], $f;
+        $crate::transport_contract!(@both broker_like_transport_purge, [$(#[$t])+], $f;
             a_purged_stream_delivers_its_tombstone_then_what_follows,
         );
+    };
+    (@both $module:ident, [$($a:tt)*], $f:expr; $($check:ident,)*) => {
+        $crate::transport_contract!(@each [$($a)*], $f; $($check,)*);
+        mod $module {
+            use super::*;
+            $crate::transport_contract!(@each_brokered [$($a)*], $f; $($check,)*);
+        }
     };
     (@each [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {
         $($a)*
@@ -235,6 +471,17 @@ macro_rules! transport_contract {
         $crate::transport_contract!(@each [$($a)*], $f; $($rest,)*);
     };
     (@each [$($a:tt)*], $f:expr;) => {};
+    (@each_brokered [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {
+        $($a)*
+        async fn $check() {
+            $crate::contract::transport::$check(
+                $crate::contract::transport::Brokered::new($f),
+            )
+            .await;
+        }
+        $crate::transport_contract!(@each_brokered [$($a)*], $f; $($rest,)*);
+    };
+    (@each_brokered [$($a:tt)*], $f:expr;) => {};
 }
 
 /// Every check's name, in [`transport_contract!`](crate::transport_contract)'s
@@ -248,6 +495,10 @@ pub const CHECKS: &[&str] = &[
     "credit_bounds_what_is_unsettled",
     #[cfg(feature = "purge")]
     "a_purged_stream_delivers_its_tombstone_then_what_follows",
+    "a_transport_with_nothing_to_deliver_ends_only_when_it_is_stopped",
+    "a_stop_drains_what_is_in_flight_and_delivers_nothing_new",
+    "a_stop_fired_before_the_run_delivers_nothing",
+    "a_delivery_taken_as_the_stop_fires_is_not_lost",
 ];
 
 fn stream(domain: &str, n: u8) -> Cover {
@@ -262,117 +513,283 @@ fn credit(instances: usize) -> Credit {
     Credit::new(NonZeroUsize::new(instances).unwrap_or(NonZeroUsize::MIN))
 }
 
+fn opening(scope: &Scope, credit: Credit) -> Opening<'_> {
+    Opening {
+        name: NAME,
+        scope,
+        credit,
+        resume: true,
+    }
+}
+
 async fn append<H: TransportHarness>(harness: &H, stream: &Cover, count: u64) {
     for _ in 0..count {
         harness.append(stream).await;
     }
 }
 
-async fn open<'t, T: PullTransport>(
-    transport: &'t T,
-    scope: &Scope,
-    credit: Credit,
-) -> T::Feed<'t> {
-    let opening = Opening {
-        name: NAME,
-        scope,
-        credit,
-        resume: true,
+/// How the checks answer what a transport delivers.
+enum Answering {
+    /// Handled, at once.
+    Handling,
+    /// As scripted, by the order of the deliveries (handled past its end).
+    Script(Vec<Settle>),
+    /// Never, until the check answers ([`Taking::answer`]).
+    Manual,
+}
+
+/// The sink the checks drive a transport into: it keeps each delivery it
+/// is called with, answers it as its [`Answering`] says, and counts what
+/// a broker would send twice: a delivery of what it settled handled.
+struct Taking {
+    answering: Answering,
+    state: Mutex<Taken>,
+    /// Rung at every delivery and every answer.
+    bell: CommitSignal,
+}
+
+#[derive(Default)]
+struct Taken {
+    /// Each delivery, in the order it came, but those of what was settled
+    /// handled already.
+    received: Vec<Delivery>,
+    answers: BTreeMap<usize, Settle>,
+    /// What was settled handled: a delivery of it is a duplicate.
+    settled: BTreeSet<(OrderingKey, u64)>,
+    duplicates: usize,
+}
+
+impl Taking {
+    fn with(answering: Answering) -> Taking {
+        Taking {
+            answering,
+            state: Mutex::default(),
+            bell: CommitSignal::new(),
+        }
+    }
+
+    fn handling() -> Taking {
+        Taking::with(Answering::Handling)
+    }
+
+    fn manual() -> Taking {
+        Taking::with(Answering::Manual)
+    }
+
+    fn scripted(script: Vec<Settle>) -> Taking {
+        Taking::with(Answering::Script(script))
+    }
+
+    /// As if `delivery` was settled handled by an earlier run.
+    fn knowing(self, delivery: &Delivery) -> Taking {
+        let settled = (delivery.key.clone(), delivery.sequence);
+        self.lock().settled.insert(settled);
+        self
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Taken> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn received(&self) -> Vec<Delivery> {
+        self.lock().received.clone()
+    }
+
+    fn count(&self) -> usize {
+        self.lock().received.len()
+    }
+
+    fn duplicates(&self) -> usize {
+        self.lock().duplicates
+    }
+
+    /// Answer the `at`th delivery received, for a manual sink.
+    fn answer(&self, at: usize, settle: Settle) {
+        self.lock().answers.insert(at, settle);
+        self.bell.notify();
+    }
+
+    /// How delivery `at` is answered, once it is.
+    async fn answered(&self, at: usize) -> Settle {
+        match &self.answering {
+            Answering::Handling => Settle::Handled,
+            Answering::Script(script) => script.get(at).copied().unwrap_or(Settle::Handled),
+            Answering::Manual => loop {
+                let rung = self.bell.wait();
+                if let Some(settle) = self.lock().answers.get(&at).copied() {
+                    return settle;
+                }
+                rung.await;
+            },
+        }
+    }
+}
+
+impl Sink for Taking {
+    async fn deliver(&self, delivery: Delivery) -> Settle {
+        let id = (delivery.key.clone(), delivery.sequence);
+        let at = {
+            let mut state = self.lock();
+            if state.settled.contains(&id) {
+                state.duplicates += 1;
+                return Settle::Handled;
+            }
+            state.received.push(delivery);
+            state.received.len() - 1
+        };
+        self.bell.notify();
+        let settle = self.answered(at).await;
+        if settle == Settle::Handled {
+            self.lock().settled.insert(id);
+        }
+        self.bell.notify();
+        settle
+    }
+}
+
+/// A run being driven by hand, bounded by the harness's deadline.
+struct Driven<'a, F> {
+    run: Pin<&'a mut F>,
+    deadline: Pin<Box<dyn Future<Output = ()> + 'a>>,
+}
+
+impl<'a, F: Future> Driven<'a, F> {
+    fn new<H: TransportHarness>(harness: &'a H, run: Pin<&'a mut F>) -> Driven<'a, F> {
+        Driven {
+            run,
+            deadline: harness.deadline(),
+        }
+    }
+
+    /// Poll the run until `holds` (`None`, the run still going) or it ends
+    /// (`Some`: what it returned), by the deadline otherwise. It keeps the
+    /// runtime polling while it waits.
+    async fn until(&mut self, what: &str, mut holds: impl FnMut() -> bool) -> Option<F::Output> {
+        self.polling(what, |_| holds()).await
+    }
+
+    /// As [`Driven::until`], `holds` given the context the run is polled
+    /// with: a future of the check polled beside it.
+    async fn polling(
+        &mut self,
+        what: &str,
+        mut holds: impl FnMut(&mut Context<'_>) -> bool,
+    ) -> Option<F::Output> {
+        poll_fn(|cx| {
+            if let Poll::Ready(ended) = self.run.as_mut().poll(cx) {
+                return Poll::Ready(Some(ended));
+            }
+            if holds(cx) {
+                return Poll::Ready(None);
+            }
+            cx.waker().wake_by_ref();
+            match self.deadline.as_mut().poll(cx) {
+                Poll::Ready(()) => panic!("{what}: timed out"),
+                Poll::Pending => Poll::Pending,
+            }
+        })
+        .await
+    }
+}
+
+/// Count one, and whether `limit` is reached.
+fn bump(count: &mut usize, limit: usize) -> bool {
+    *count += 1;
+    *count >= limit
+}
+
+/// Run `transport` into `sink` while `steps` does its work, then stop it
+/// and require it to drain and end cleanly. A run that ends before it is
+/// stopped, or fails, fails the check.
+async fn running<H, T, F>(
+    harness: &H,
+    transport: &T,
+    (scope, credit): (&Scope, Credit),
+    sink: &Taking,
+    steps: impl FnOnce(StopHandle) -> F,
+) where
+    H: TransportHarness,
+    T: Transport,
+    F: Future<Output = ()>,
+{
+    let (handle, stopped) = stop();
+    let mut run = pin!(transport.run(opening(scope, credit), sink, stopped));
+    let mut driven = Driven::new(harness, run.as_mut());
+    let mut steps = pin!(steps(handle.clone()));
+    let early = driven
+        .polling("the check", |cx| steps.as_mut().poll(cx).is_ready())
+        .await;
+    assert!(early.is_none(), "the transport ended before it was stopped");
+    handle.fire();
+    let ended = driven.until("the drain", || false).await;
+    assert!(
+        ended.is_some_and(|ended| ended.is_ok()),
+        "the stopped transport ends, cleanly"
+    );
+}
+
+/// Run `transport` into `sink` while `steps` does its work, then drop it
+/// mid-run: a crash.
+async fn crashing<H, T, F>(
+    harness: &H,
+    transport: &T,
+    (scope, credit): (&Scope, Credit),
+    sink: &Taking,
+    steps: F,
+) where
+    H: TransportHarness,
+    T: Transport,
+    F: Future<Output = ()>,
+{
+    let (_handle, stopped) = stop();
+    let mut run = pin!(transport.run(opening(scope, credit), sink, stopped));
+    let mut driven = Driven::new(harness, run.as_mut());
+    let mut steps = pin!(steps);
+    let early = driven
+        .polling("the check", |cx| steps.as_mut().poll(cx).is_ready())
+        .await;
+    assert!(early.is_none(), "the transport ended before it crashed");
+}
+
+/// Resolves once `sink` has been delivered `count` deliveries, or panics at
+/// the harness's deadline.
+async fn received<H: TransportHarness>(harness: &H, sink: &Taking, count: usize, what: &str) {
+    let waiting = async {
+        loop {
+            let rung = sink.bell.wait();
+            if sink.count() >= count {
+                return;
+            }
+            rung.await;
+        }
     };
-    match transport.open(opening).await {
-        Ok(feed) => feed,
-        Err(_) => panic!("the feed opens"),
-    }
-}
-
-async fn settle<F: Feed>(feed: &F, token: F::Token, how: Settle) {
-    if feed.settle(token, how).await.is_err() {
-        panic!("the delivery settles");
-    }
-}
-
-/// `future`, bounded by the harness's deadline.
-async fn bounded<H: TransportHarness, F: Future>(harness: &H, future: F, what: &str) -> F::Output {
-    let mut future = pin!(future);
+    let mut waiting = pin!(waiting);
     let mut deadline = harness.deadline();
-    std::future::poll_fn(|cx| {
-        if let Poll::Ready(out) = future.as_mut().poll(cx) {
-            return Poll::Ready(out);
+    poll_fn(|cx| {
+        if waiting.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(());
         }
         match deadline.as_mut().poll(cx) {
             Poll::Ready(()) => panic!("{what}: timed out"),
             Poll::Pending => Poll::Pending,
         }
     })
-    .await
-}
-
-/// A delivery and its token.
-struct Delivered<T> {
-    token: T,
-    stream: Cover,
-    sequence: u64,
-    attempt: Option<u32>,
-    key: OrderingKey,
-    body: Body,
-}
-
-/// The feed's next delivery, skipping idle answers, all within one
-/// deadline: a feed that goes on answering idle fails the check.
-async fn delivered<H: TransportHarness, F: Feed>(
-    harness: &H,
-    feed: &F,
-    what: &str,
-) -> Delivered<F::Token> {
-    let next = async {
-        loop {
-            match feed.next().await {
-                Ok(Next::Delivery(token, delivery)) => {
-                    let Delivery {
-                        stream,
-                        sequence,
-                        attempt,
-                        key,
-                        body,
-                    } = *delivery;
-                    return Delivered {
-                        token,
-                        stream,
-                        sequence,
-                        attempt,
-                        key,
-                        body,
-                    };
-                }
-                Ok(Next::Idle) => yield_now().await,
-                Err(_) => panic!("{what}: the feed failed"),
-            }
-        }
-    };
-    bounded(harness, next, what).await
-}
-
-/// Pending once, waking itself: lets everything else run, and the deadline
-/// fire, between a feed's answers.
-async fn yield_now() {
-    let mut yielded = false;
-    std::future::poll_fn(|cx| {
-        if yielded {
-            return Poll::Ready(());
-        }
-        yielded = true;
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    })
     .await;
 }
 
-/// Whether the feed hands a delivery at once, polled once.
-fn delivers_now<F: Feed>(feed: &F) -> bool {
-    let mut next = pin!(feed.next());
-    let mut cx = Context::from_waker(Waker::noop());
-    matches!(
-        next.as_mut().poll(&mut cx),
-        Poll::Ready(Ok(Next::Delivery(..)))
-    )
+/// Pending `times` times, waking itself: lets everything else polled beside
+/// it run.
+async fn yields(times: usize) {
+    for _ in 0..times {
+        let mut yielded = false;
+        poll_fn(|cx| {
+            if yielded {
+                return Poll::Ready(());
+            }
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+        .await;
+    }
 }

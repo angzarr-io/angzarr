@@ -13,8 +13,8 @@ use std::task::Poll;
 
 use angzarr_bus::contract::Scripted;
 use angzarr_bus::{
-    Body, Bus, Credit, Pages, Recover, Recovered, Resolve, Served, Settle, StorePages,
-    Subscription, MISSING,
+    drain_to_heads, stop, Body, Bus, Credit, Pages, Recover, Recovered, Report as Reported,
+    Resolve, Served, Settle, StorePages, Subscription, MISSING,
 };
 use angzarr_ports::{BoxFuture, Cause};
 
@@ -228,6 +228,9 @@ struct Probe {
     renumbers: Mutex<Option<u64>>,
     /// Fail the recovery once as it reaches this sequence.
     fails_at: Mutex<Option<u64>>,
+    /// The events below this sequence are gone, and the one at it is a
+    /// tombstone: what a purge leaves, whatever the build.
+    purged_below: Mutex<Option<u64>>,
 }
 
 struct SpyReads<'h> {
@@ -276,6 +279,13 @@ impl Pages for SpyPages<'_> {
             }
             if *self.probe.skips.lock().unwrap() == Some(sequence) {
                 continue;
+            }
+            let purged = *self.probe.purged_below.lock().unwrap();
+            if purged.is_some_and(|below| sequence < below) {
+                continue;
+            }
+            if purged == Some(sequence) {
+                recovered.body = Body::Event(Box::new(angzarr_ports::tombstone::page(sequence)));
             }
             if *self.probe.renumbers.lock().unwrap() == Some(sequence) {
                 recovered.sequence += 100;
@@ -360,15 +370,63 @@ impl Rig {
     }
 }
 
-/// Serve `bus` until `more` says no, within `hang`'s bounds.
-async fn serve<B: Bus>(bus: &mut B, more: impl FnMut(&Served) -> bool + Send) {
-    tokio::select! {
-        served = bus.serve(more) => {
-            if let Err(error) = served {
-                panic!("the bus stopped: {}", Report::of(&error));
-            }
+/// Serve `bus` until `done` holds (asked after each poll), then stop it and
+/// let it drain: what it served, within `hang`'s bounds.
+async fn serve<B: Bus>(bus: &mut B, done: impl FnMut() -> bool) -> Served {
+    let (handle, stopped) = stop();
+    serve_stopped(bus, (handle, stopped), |_: &Reported<'_>| {}, done).await
+}
+
+/// Serve `bus` until `done` holds, as [`serve`] does, with its own stop and
+/// reports.
+async fn serve_stopped<B: Bus>(
+    bus: &mut B,
+    (handle, stopped): (angzarr_bus::StopHandle, angzarr_bus::Stop),
+    report: impl FnMut(&Reported<'_>) + Send,
+    mut done: impl FnMut() -> bool,
+) -> Served {
+    let mut serving = std::pin::pin!(bus.serve(stopped, report));
+    let mut deadline = hang();
+    let mut fired = false;
+    let ended = std::future::poll_fn(|cx| {
+        if let Poll::Ready(ended) = serving.as_mut().poll(cx) {
+            return Poll::Ready(Some(ended));
         }
-        () = hang() => panic!("timed out"),
+        if !fired && done() {
+            fired = true;
+            handle.fire();
+        }
+        deadline.as_mut().poll(cx).map(|()| None)
+    })
+    .await;
+    match ended {
+        Some(Ok(served)) => served,
+        Some(Err(error)) => panic!("the bus stopped: {}", Report::of(&error)),
+        None => panic!("timed out"),
+    }
+}
+
+/// Serve `bus` what the store holds for subscription `name` over `DOMAIN`
+/// now, then stop it.
+async fn serve_to_heads<B: Bus>(bus: &mut B, run: &Run, name: &str) -> Served {
+    let scope = Scope::domain(DOMAIN);
+    let (stopped, mut watching) = drain_to_heads(run.memory(), &[(name, &scope)])
+        .await
+        .unwrap();
+    let report = move |report: &Reported<'_>| watching(report);
+    let mut serving = std::pin::pin!(bus.serve(stopped, report));
+    let mut deadline = hang();
+    let ended = std::future::poll_fn(|cx| {
+        if let Poll::Ready(ended) = serving.as_mut().poll(cx) {
+            return Poll::Ready(Some(ended));
+        }
+        deadline.as_mut().poll(cx).map(|()| None)
+    })
+    .await;
+    match ended {
+        Some(Ok(served)) => served,
+        Some(Err(error)) => panic!("the bus stopped: {}", Report::of(&error)),
+        None => panic!("timed out"),
     }
 }
 
@@ -386,13 +444,75 @@ async fn a_projectors_position_is_the_hubs_and_a_policys_its_dispatchs() {
     let policy = Subscription::policy(one(), "policy".to_string());
     assert!(hub.subscribe(policy).is_ok());
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.handed().len() < 4).await;
+    serve(&mut hub, move || spy.handed().len() >= 4).await;
     assert_eq!(rig.position("projector").await, 2, "the hub's write");
     assert_eq!(
         rig.position("policy").await,
         0,
         "a policy's position is written with its outputs, by its dispatch"
     );
+}
+
+/// What a purge leaves, in any build: the reads recover a tombstone where
+/// the events below it were. A delivery past them is handed after it.
+#[tokio::test(start_paused = true)]
+async fn a_delivery_past_events_the_reads_no_longer_hold_recovers_from_their_tombstone() {
+    let rig = Rig::with(4).await;
+    *rig.probe.purged_below.lock().unwrap() = Some(2);
+    let script = Scripted::new([reference(3)]);
+    let mut hub = rig.hub(script);
+    rig.project(&mut hub, "projector", 1);
+    let spy = rig.spy.clone();
+    let served = serve(&mut hub, move || spy.handed().len() >= 2).await;
+    assert_eq!(rig.spy.handed(), [2, 3], "the tombstone, then the event");
+    assert!(rig.spy.letters().is_empty(), "no miss");
+    assert!(served.failures().is_empty(), "nothing failed");
+    assert_eq!(rig.position("projector").await, 4);
+}
+
+/// A gap whose next recovered page is not a tombstone is a miss, not a
+/// restart: it is held, and never handed past.
+#[tokio::test(start_paused = true)]
+async fn a_gap_whose_next_page_is_no_tombstone_is_a_miss() {
+    let rig = Rig::with(4).await;
+    *rig.probe.skips.lock().unwrap() = Some(1);
+    let script = Scripted::new([reference(3)]);
+    let policy = RetryPolicy {
+        cap: Some(1),
+        ..RetryPolicy::default()
+    };
+    let mut hub = rig.hub(script).retrying(policy, || 0.0);
+    rig.project(&mut hub, "projector", 1);
+    let spy = rig.spy.clone();
+    serve(&mut hub, move || !spy.letters().is_empty()).await;
+    assert_eq!(rig.spy.handed(), [0]);
+    assert_eq!(rig.spy.letters(), [(3, 1)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hub_hands_back_its_dispatch_and_its_transport() {
+    let rig = Rig::with(1).await;
+    let script = Scripted::new([reference(0)]);
+    let mut hub = rig.hub(script.clone());
+    rig.project(&mut hub, "projector", 1);
+    let spy = rig.spy.clone();
+    serve(&mut hub, move || !spy.handed().is_empty()).await;
+    assert!(Arc::ptr_eq(&hub.dispatch().0, &rig.spy), "its dispatch");
+    let kept = hub.transport().inner().settled();
+    assert!(!kept.is_empty(), "its transport, the scripted one");
+    assert_eq!(kept, script.settled());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hub_names_its_subscriptions_and_scopes_and_its_store() {
+    let rig = Rig::with(0).await;
+    let mut hub = rig.hub(rig.run.transport(&Soon));
+    let two = Subscription::projector(Scope::of(DOMAIN, &["second"]), credit(1), "two".to_string());
+    rig.project(&mut hub, "one", 1);
+    assert!(hub.subscribe(two).is_ok());
+    let (one, both) = (Scope::domain(DOMAIN), Scope::of(DOMAIN, &["second"]));
+    assert_eq!(hub.subscriptions(), [("one", &one), ("two", &both)]);
+    assert!(std::ptr::eq(hub.store(), &rig.run.store), "the hub's store");
 }
 
 #[tokio::test(start_paused = true)]
@@ -402,7 +522,7 @@ async fn deliveries_ahead_of_the_mark_wait_up_to_the_room_and_the_rest_are_held(
     let mut hub = rig.hub(script.clone()).ahead(2);
     rig.project(&mut hub, "projector", 4);
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.handed().len() < 4).await;
+    serve(&mut hub, move || spy.handed().len() >= 4).await;
     assert_eq!(rig.spy.handed(), [0, 1, 2, 3], "in order, once each");
     let first = |sequence: u64| {
         let settled = script.settled();
@@ -424,24 +544,33 @@ async fn deliveries_ahead_of_the_mark_wait_up_to_the_room_and_the_rest_are_held(
 }
 
 #[tokio::test(start_paused = true)]
-async fn more_is_asked_only_once_nothing_is_in_flight_and_something_was_handled() {
+async fn a_report_is_made_once_per_event_after_its_handler_answered_and_the_totals_are_returned() {
     let rig = Rig::with(1).await;
     let script = Scripted::new([reference(0)]);
     let mut hub = rig.hub(script);
     rig.project(&mut hub, "projector", 2);
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let (spy, record) = (rig.spy.clone(), asked.clone());
-    serve(&mut hub, move |served| {
+    let reported = Arc::new(Mutex::new(Vec::new()));
+    let (spy, record) = (rig.spy.clone(), reported.clone());
+    let report = move |report: &Reported<'_>| {
         let in_flight = spy.in_flight.load(Ordering::SeqCst);
-        record.lock().unwrap().push((served.handled(), in_flight));
-        false
+        let at = match report {
+            Reported::Handled { sequence, .. } => Some(*sequence),
+            Reported::Failed(_) => None,
+        };
+        record.lock().unwrap().push((at, in_flight));
+    };
+    let (handle, stopped) = stop();
+    let spy = rig.spy.clone();
+    let served = serve_stopped(&mut hub, (handle, stopped), report, move || {
+        !spy.handed().is_empty()
     })
     .await;
     assert_eq!(
-        *asked.lock().unwrap(),
-        [(1, 0)],
-        "asked once, after the one event, with nothing in flight"
+        *reported.lock().unwrap(),
+        [(Some(0), 0)],
+        "reported once, after the one event, with nothing in flight"
     );
+    assert_eq!(served.handled(), 1, "the totals are what was reported");
 }
 
 #[tokio::test(start_paused = true)]
@@ -451,7 +580,7 @@ async fn a_gap_is_recovered_as_a_stream_and_only_the_arrived_delivery_is_resolve
     let mut hub = rig.hub(script);
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.handed().len() < 6).await;
+    serve(&mut hub, move || spy.handed().len() >= 6).await;
     assert_eq!(rig.spy.handed(), [0, 1, 2, 3, 4, 5]);
     assert_eq!(rig.probe.recovers.load(Ordering::SeqCst), 1, "0 to 5, once");
     assert_eq!(
@@ -471,7 +600,7 @@ async fn an_arrived_event_is_handed_as_it_came_and_a_reference_is_resolved() {
     let mut hub = rig.hub(script);
     rig.project(&mut hub, "projector", 2);
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.handed().len() < 2).await;
+    serve(&mut hub, move || spy.handed().len() >= 2).await;
     assert_eq!(rig.spy.markers(), ["delivered", "resolved"]);
 }
 
@@ -483,7 +612,7 @@ async fn a_recovered_event_is_handed_as_recovered() {
     let mut hub = rig.hub(script);
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.handed().len() < 3).await;
+    serve(&mut hub, move || spy.handed().len() >= 3).await;
     assert_eq!(rig.spy.markers(), ["recovered", "recovered", "resolved"]);
 }
 
@@ -494,16 +623,11 @@ async fn a_recovery_that_fails_midway_holds_the_stream_and_resumes_from_the_mark
     let script = Scripted::new([reference(3)]);
     let mut hub = rig.hub(script.clone());
     rig.project(&mut hub, "projector", 1);
-    let failures = Arc::new(Mutex::new(Vec::new()));
-    let (spy, kept) = (rig.spy.clone(), failures.clone());
-    serve(&mut hub, move |served| {
-        kept.lock().unwrap().extend_from_slice(served.failures());
-        spy.handed().len() < 4
-    })
-    .await;
+    let spy = rig.spy.clone();
+    let served = serve(&mut hub, move || spy.handed().len() >= 4).await;
     assert_eq!(rig.spy.handed(), [0, 1, 2, 3], "nothing handed twice");
     assert!(rig.spy.letters().is_empty(), "a failed read is no miss");
-    let failures = failures.lock().unwrap();
+    let failures = served.failures();
     let read = failures.iter().find(|failed| failed.sequence == Some(2));
     let read = read.expect("the failed read is reported at its sequence");
     assert!(
@@ -528,7 +652,7 @@ async fn a_recovery_that_skips_a_sequence_holds_there_and_is_never_handed_past_i
     let mut hub = rig.hub(script).retrying(policy, || 0.0);
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.letters().is_empty()).await;
+    serve(&mut hub, move || !spy.letters().is_empty()).await;
     assert_eq!(rig.spy.handed(), [0], "held at the missing sequence");
     assert_eq!(rig.spy.letters(), [(2, 1)], "its letter names it");
 }
@@ -541,7 +665,7 @@ async fn a_failing_event_in_a_recovery_is_handed_again_before_any_after_it() {
     let mut hub = rig.hub(script);
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.handed().len() < 3).await;
+    serve(&mut hub, move || spy.handed().len() >= 3).await;
     assert_eq!(rig.spy.handed(), [0, 1, 2]);
     assert_eq!(rig.spy.seen.lock().unwrap().calls, 4, "1 failed once");
 }
@@ -554,7 +678,7 @@ async fn a_failing_event_that_arrived_is_handed_again_before_any_after_it() {
     let mut hub = rig.hub(script);
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.handed().len() < 3).await;
+    serve(&mut hub, move || spy.handed().len() >= 3).await;
     assert_eq!(rig.spy.handed(), [0, 1, 2]);
     assert_eq!(rig.spy.seen.lock().unwrap().calls, 4, "0 failed once");
 }
@@ -574,7 +698,7 @@ async fn every_delivery_waiting_on_a_held_stream_is_held_for_the_retry_delay() {
     let mut hub = rig.hub(script.clone()).retrying(policy, || 0.0);
     rig.project(&mut hub, "projector", 2);
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.handed().len() < 3).await;
+    serve(&mut hub, move || spy.handed().len() >= 3).await;
     let held = |after| Settle::Held {
         after: Some(Duration::from_millis(after)),
     };
@@ -606,7 +730,7 @@ async fn a_hold_with_no_delay_does_not_starve_the_runtime() {
         spy.failing_always.store(false, Ordering::SeqCst);
     };
     let seen = rig.spy.clone();
-    let serving = serve(&mut hub, move |_| seen.handed().is_empty());
+    let serving = serve(&mut hub, move || !seen.handed().is_empty());
     tokio::join!(serving, beside);
     assert_eq!(rig.spy.handed(), [0]);
 }
@@ -623,7 +747,7 @@ async fn a_recovery_that_numbers_an_event_wrongly_holds_there_and_is_never_hande
     let mut hub = rig.hub(script).retrying(policy, || 0.0);
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.letters().is_empty()).await;
+    serve(&mut hub, move || !spy.letters().is_empty()).await;
     assert_eq!(rig.spy.handed(), [0], "held at the misnumbered one");
     assert_eq!(rig.spy.letters(), [(2, 1)]);
 }
@@ -635,7 +759,7 @@ async fn a_delivery_at_the_mark_is_never_past_the_room() {
     let mut hub = rig.hub(script.clone()).ahead(2);
     rig.project(&mut hub, "projector", 3);
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.handed().len() < 3).await;
+    serve(&mut hub, move || spy.handed().len() >= 3).await;
     let held_at_mark = (script.settled().into_iter())
         .any(|(_, sequence, _, settle)| sequence == 0 && matches!(settle, Settle::Held { .. }));
     assert!(!held_at_mark, "{:?}", script.settled());
@@ -648,10 +772,10 @@ async fn a_purged_streams_tombstone_is_handed_as_an_event_and_the_position_moves
     let mut hub = rig.hub(rig.run.transport(&Soon));
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.handed().len() < 2).await;
+    serve(&mut hub, move || spy.handed().len() >= 2).await;
     Harness::purge(&rig.run, &stream()).await;
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.handed().len() < 3).await;
+    serve(&mut hub, move || spy.handed().len() >= 3).await;
     let handed = rig.spy.handed();
     assert_eq!(handed.last().copied(), Some(2));
     assert_eq!(rig.position("projector").await, 3, "past the tombstone");
@@ -670,7 +794,7 @@ async fn a_delivery_past_a_purged_streams_deleted_events_recovers_from_its_tombs
     let mut hub = rig.hub(script);
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.handed().len() < 2).await;
+    serve(&mut hub, move || spy.handed().len() >= 2).await;
     assert_eq!(rig.spy.handed(), [2, 3], "the tombstone, then the event");
     assert_eq!(rig.position("projector").await, 4);
 }
@@ -686,15 +810,10 @@ async fn a_delivery_at_a_deleted_sequence_moves_the_mark_to_the_tombstone() {
     let script = Scripted::new([reference(0), reference(2)]);
     let mut hub = rig.hub(script.clone());
     rig.project(&mut hub, "projector", 1);
-    let failed = Arc::new(Mutex::new(Vec::new()));
-    let (spy, kept) = (rig.spy.clone(), failed.clone());
-    serve(&mut hub, move |served| {
-        kept.lock().unwrap().extend_from_slice(served.failures());
-        spy.handed().is_empty()
-    })
-    .await;
+    let spy = rig.spy.clone();
+    let served = serve(&mut hub, move || !spy.handed().is_empty()).await;
     assert_eq!(rig.spy.handed(), [2]);
-    assert!(failed.lock().unwrap().is_empty(), "no miss");
+    assert!(served.failures().is_empty(), "no miss");
     assert_eq!(rig.position("projector").await, 3);
     let first = script.settled().into_iter().find(|(_, s, _, _)| *s == 0);
     assert_eq!(first.map(|(_, _, _, settle)| settle), Some(Settle::Handled));
@@ -752,7 +871,7 @@ async fn a_subscription_with_its_own_tracker_loads_once_and_records_each_handled
         .positions(tracker.clone());
     assert!(hub.subscribe(own).is_ok());
     let spy = rig.spy.clone();
-    serve(&mut hub, move |_| spy.handed().len() < 3).await;
+    serve(&mut hub, move || spy.handed().len() >= 3).await;
     assert_eq!(
         tracker.begun.load(Ordering::SeqCst),
         1,
@@ -799,7 +918,7 @@ impl Lcg {
 
 /// What a projector is handed, per stream and in order, when the history of
 /// `seed` (commits, purges and rewrites of five streams) is followed with
-/// `run`'s store transport, served to idle after each step.
+/// `run`'s store transport, served to the store's heads after each step.
 async fn trail(run: Run, seed: u64) -> Vec<(u8, u64)> {
     let rig = Rig {
         run,
@@ -826,7 +945,7 @@ async fn trail(run: Run, seed: u64) -> Vec<(u8, u64)> {
                 }
             }
         }
-        serve(&mut hub, |_| false).await;
+        serve_to_heads(&mut hub, &rig.run, "projector").await;
     }
     let trail = rig.spy.seen.lock().unwrap().trail.clone();
     trail

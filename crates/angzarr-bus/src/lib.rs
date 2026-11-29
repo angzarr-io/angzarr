@@ -35,6 +35,12 @@
 //! - **A failure is held and handed again**, or, for a policy, what its
 //!   router's bug setting says (dead-lettered, the position past it, or
 //!   held).
+//! - **A serve ends when it is stopped**, never on a quiet moment: no
+//!   broker can say a consumer is caught up. [`stop`] makes the signal; on it
+//!   the bus takes no new delivery, settles what is in flight (positions
+//!   recorded first) and closes its transports, and returns what it
+//!   reported ([`Report`], as each delivery settles). [`drain_to_heads`] is
+//!   the stop for "what is there now".
 //! - **A purged stream** is no special case: its tombstone
 //!   ([`angzarr_ports::tombstone`]) is an event delivered at its sequence, a
 //!   projector's reset and nothing a policy is called for.
@@ -50,8 +56,8 @@
 //! positions, dedup by the mark, order and gaps recovered through a
 //! [`Recover`] (the event store's, [`StoreRead`], unless the transport
 //! re-sends), references resolved through a [`Resolve`], attempts and the
-//! [`RetryPolicy`], credit, and idleness; its handlers are reached through
-//! a [`Dispatch`]. A transport is assembled from shared components: the
+//! [`RetryPolicy`], credit, and the stop and drain of a serve; its
+//! handlers are reached through a [`Dispatch`]. A transport is assembled from shared components: the
 //! [`CreditGate`], [`Delayed`] for held deliveries, and the recovery and
 //! resolution above.
 //!
@@ -67,12 +73,14 @@
 //!   [`transport_contract!`](crate::transport_contract) for a transport.
 
 mod credit;
+mod drain;
 mod hub;
 mod positions;
 mod pump;
 mod recovery;
 mod retry;
 mod served;
+mod stop;
 mod store;
 mod subscription;
 mod transport;
@@ -83,17 +91,18 @@ pub mod contract;
 use std::future::Future;
 
 pub use credit::CreditGate;
+pub use drain::drain_to_heads;
 pub use hub::{Admitted, Answer, Dispatch, Hub, Item, AHEAD, MISSING};
 pub use positions::{DurablePositions, MemoryPositions, Positions};
 pub use pump::Pumped;
 pub use recovery::{Pages, Recover, Recovered, Resolve, StorePages, StoreRead};
 pub use retry::{Delayed, RetryPolicy};
-pub use served::{Failed, Outcome, Served};
+pub use served::{Failed, Outcome, Report, Served};
+pub use stop::{stop, Fired, Stop, StopHandle};
 pub use store::{ChangeSource, Following, StoreFeed, StoreToken, StoreTransport};
 pub use subscription::{Credit, Handler, Scope, Subscription};
 pub use transport::{
-    Body, Delivery, Feed, Flow, Next, Opening, OrderingKey, PullTransport, Settle, Sink, Timer,
-    Transport,
+    Body, Delivery, Feed, Opening, OrderingKey, PullTransport, Settle, Sink, Timer, Transport,
 };
 
 /// The ports' bounds that differ by target, as the bus uses them.
@@ -124,13 +133,21 @@ pub trait Bus {
         subscription: Subscription<Self::Projector, Self::Policy>,
     ) -> Result<(), Self::Refused>;
 
-    /// Serve every subscription until `more`, asked with what was served
-    /// since it was last asked each time the bus is idle (nothing in
-    /// flight, nothing owed but what failed), says no; or until an error
-    /// the bus cannot hold. Dropping the future is a crash: the next serve
-    /// hands again what the stored positions do not cover.
-    fn serve<M: FnMut(&Served) -> bool + MaybeSend>(
+    /// Serve every subscription until `stop` fires, then drain: take no new
+    /// delivery, settle what is in flight (each position recorded before
+    /// its delivery is settled), close the transports, and return what was
+    /// served. A serve has no other end but an error the bus cannot hold,
+    /// which ends it at once with nothing drained. Dropping the future is a
+    /// crash, not a stop: the next serve hands again what the stored
+    /// positions do not cover.
+    ///
+    /// `report` is called as each delivery settles (not batched, and never
+    /// at an "idle" moment: no broker has one), one call at a time, from
+    /// whichever task settled it. It may fire the [`StopHandle`] of `stop`
+    /// (see `drain_to_heads` for the ready-made one).
+    fn serve(
         &mut self,
-        more: M,
-    ) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend;
+        stop: Stop,
+        report: impl FnMut(&Report<'_>) + MaybeSend,
+    ) -> impl Future<Output = Result<Served, Self::Error>> + MaybeSend;
 }

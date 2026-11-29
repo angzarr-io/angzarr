@@ -36,6 +36,21 @@
 //! | [`a_poison_event_recovered_from_the_store_is_dead_lettered_at_the_cap`] | attempts counted across sources |
 //! | [`a_long_gap_is_recovered_within_credit`] | recovery within credit |
 //! | [`a_held_delivery_carries_its_delay`] | held with the retry policy's delay |
+//! | [`a_serve_with_nothing_to_serve_ends_only_when_it_is_stopped`] | no idle: a serve ends when it is stopped |
+//! | [`a_stop_settles_what_is_in_flight_and_takes_nothing_new`] | the drain: settle, record, take nothing new |
+//! | [`a_stop_fired_before_the_serve_delivers_nothing`] | a stop already fired |
+//! | [`each_delivery_is_reported_as_it_settles`] | reports as each delivery settles, not at the end |
+//! | [`a_stopped_serve_leaves_its_positions_for_the_next`] | positions recorded across a stop |
+//!
+//! **Broker-like.** [`bus_contract!`](crate::bus_contract) runs every check
+//! twice: exact, and with the harness [`Brokered`]: its transports redeliver
+//! what was settled (duplicates), say nothing when caught up (no transport
+//! can), deliver no two streams in step (no global order), and are slow
+//! (what is in flight stays in flight). The contract may assume only what
+//! RabbitMQ, Kafka, JetStream and SQS all honour, and the in-process bus may
+//! not give its hosts more. **No check ends on a quiet moment**: each ends
+//! on what was handled, a probe, or the harness's deadline, by firing a
+//! stop.
 //!
 //! **The invariant every check keeps:** events missing or out of order are
 //! recovered and applied in stream order; the transport's own copies,
@@ -51,6 +66,11 @@ pub mod transport;
 #[path = "positions_contract.rs"]
 pub mod positions;
 
+#[path = "broker_like_contract.rs"]
+mod broker_like;
+
+pub use broker_like::{Brokerish, Carry};
+
 use std::collections::{BTreeMap, VecDeque};
 use std::future::{poll_fn, Future};
 use std::num::NonZeroUsize;
@@ -61,12 +81,13 @@ use std::task::Poll;
 use angzarr_ports::{BoxFuture, CommitSignal, MaybeSend, MaybeSync, StoreError};
 use angzarr_proto::ids::policy_command_id;
 use angzarr_proto::v1::{event_meta::Causation, Cover, EventPage, EventRef, Uuid};
-use coded_diagnostic::Report;
+use coded_diagnostic::Report as Cause;
 
+use super::stop::stop;
 use super::transport::{
-    Body, Delivery as Carried, Feed, Next, Opening, OrderingKey, PullTransport, Settle,
+    Body, Delivery as Carried, Feed, Opening, OrderingKey, PullTransport, Settle,
 };
-use super::{Bus, Credit, Failed, MemoryPositions, Outcome, Scope, Served, Subscription};
+use super::{Bus, Credit, Failed, MemoryPositions, Outcome, Report, Scope, Served, Subscription};
 
 /// How a bus the suite builds wakes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,9 +129,9 @@ pub enum Delivery {
 pub enum Failing {
     /// A retryable failure (UNAVAILABLE): retried, then dead-lettered at the
     /// bus's retry cap.
-    Retryable(Report),
+    Retryable(Cause),
     /// A bug (INTERNAL): dead-lettered at once, the event passed.
-    Bug(Report),
+    Bug(Cause),
 }
 
 /// The suite's projector: what a harness serves as its bus's
@@ -125,7 +146,7 @@ pub trait React: MaybeSend + MaybeSync {
     /// The outputs for `trigger`, as the roots of the target domain's
     /// streams each goes to, in order (one output each); an error is the
     /// policy's bug.
-    fn react(&self, trigger: &EventRef) -> BoxFuture<'_, Result<Vec<Uuid>, Report>>;
+    fn react(&self, trigger: &EventRef) -> BoxFuture<'_, Result<Vec<Uuid>, Cause>>;
 }
 
 /// A bus implementation, as the suite drives it.
@@ -145,12 +166,20 @@ pub trait Harness {
 
     /// The domains the suite writes to.
     fn domains(&self) -> Domains;
+    /// How the transports of the buses it builds carry deliveries: what the
+    /// checks pass to [`Harness::bus`] and [`Harness::bus_over`]. Exact
+    /// unless the suite runs broker-like ([`Brokered`]).
+    fn carry(&self) -> Carry {
+        Carry::Exact
+    }
     /// A new bus with no subscription, over the harness's state: built
-    /// again after another is dropped, it is that bus re-served.
-    fn bus(&self, wake: Wake) -> Self::Bus<'_>;
+    /// again after another is dropped, it is that bus re-served. Its
+    /// transport is carried as `carry` says: the harness wraps what it
+    /// delivers through in [`Brokerish::new`]`(transport, carry)`.
+    fn bus(&self, wake: Wake, carry: Carry) -> Self::Bus<'_>;
     /// A new bus over the harness's state whose deliveries `transport`
-    /// makes, in the order it is scripted.
-    fn bus_over(&self, transport: Scripted) -> Self::Scripted<'_>;
+    /// makes, in the order it is scripted, carried as `carry` says.
+    fn bus_over(&self, transport: Scripted, carry: Carry) -> Self::Scripted<'_>;
     /// `sink` as the bus's projector named `name`.
     fn projector(&self, name: &str, sink: Arc<dyn Sink>) -> Self::Projector;
     /// `react` as the bus's policy named `name`, over `source`'s events,
@@ -217,6 +246,8 @@ const BOTH: &str = "both";
 const RELAY: &str = "relay";
 /// How often a sink yields before it answers, so instances overlap.
 const YIELDS: usize = 3;
+/// How often a check yields to let a bus run to the point of waiting.
+const WAITS: usize = 16;
 /// The code of a scripted failure.
 const SCRIPTED: &str = "angzarr-bus-contract-scripted-failure";
 
@@ -234,13 +265,13 @@ pub async fn a_crash_hands_again_exactly_what_the_stored_position_does_not_cover
     let scope = Scope::domain(&domains.first);
     let stuck = Probe::new();
     stuck.lock().stuck.push(event(&a, 1));
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     project(&harness, &mut bus, PROBE, scope.clone(), credit(4), &stuck);
     let crash = until(|| async { harness.position(PROBE, &a).await == 1 });
     crash_when(&harness, &mut bus, "the first recorded", crash).await;
     drop(bus);
     let probe = Probe::new();
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     project(&harness, &mut bus, PROBE, scope, credit(4), &probe);
     serve(&harness, &mut bus, "re-served", |t| t.handled >= 2).await;
     assert_eq!(
@@ -260,7 +291,7 @@ pub async fn a_re_served_policy_delivers_nothing_twice<H: Harness>(harness: H) {
     let targets = [stream(&domains.target, 11), stream(&domains.target, 12)];
     append(&harness, &a, 2).await;
     let relay = Relay::to(&targets);
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     react(&harness, &mut bus, RELAY, &domains.first, &relay);
     serve(&harness, &mut bus, "the policy", |t| t.handled >= 2).await;
     for (index, target) in targets.iter().enumerate() {
@@ -270,7 +301,7 @@ pub async fn a_re_served_policy_delivers_nothing_twice<H: Harness>(harness: H) {
     }
     drop(bus);
     harness.rewind(RELAY, &a, 0).await;
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     react(&harness, &mut bus, RELAY, &domains.first, &relay);
     serve(&harness, &mut bus, "re-served", |t| t.handled >= 2).await;
     assert_eq!(relay.triggers().len(), 4, "the policy runs again");
@@ -290,7 +321,7 @@ pub async fn several_subscriptions_on_one_bus_are_each_served_their_scope<H: Har
     append(&harness, &b, 3).await;
     let (first, second, both) = (Probe::new(), Probe::new(), Probe::new());
     let relay = Relay::to(&[]);
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     let one = credit(2);
     let scope_both = Scope::of(&domains.first, &[&domains.second]);
     project(
@@ -348,7 +379,7 @@ pub async fn a_streams_events_are_handed_one_at_a_time_in_order_by_default<H: Ha
     append(&harness, &b, 5).await;
     let probe = Probe::new();
     let relay = Relay::to(&[]);
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     let scope = Scope::domain(&domains.first);
     project(
         &harness,
@@ -386,7 +417,7 @@ pub async fn credit_bounds_what_is_in_flight<H: Harness>(harness: H) {
         append(&harness, s, 2).await;
     }
     let probe = Probe::meeting(INSTANCES);
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     let scope = Scope::domain(&domains.first);
     project(&harness, &mut bus, PROBE, scope, credit(INSTANCES), &probe);
     serve(&harness, &mut bus, "two instances", |t| t.handled >= 8).await;
@@ -406,7 +437,7 @@ pub async fn a_policys_position_moves_only_with_its_outputs<H: Harness>(harness:
     append(&harness, &a, 1).await;
     let relay = Relay::to(&targets);
     harness.fail_position_commit(targets.len());
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     react(&harness, &mut bus, RELAY, &domains.first, &relay);
     let handed = serve(&harness, &mut bus, "a failed commit, handed again", |t| {
         !t.failures.is_empty() && t.handled >= 1
@@ -436,7 +467,7 @@ pub async fn a_held_failure_is_handed_again<H: Harness>(harness: H) {
     append(&harness, &a, 1).await;
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     let scope = Scope::domain(&domains.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let tally = serve(&harness, &mut bus, "handed again", |t| t.handled >= 1).await;
@@ -463,11 +494,10 @@ pub async fn a_projectors_bug_is_dead_lettered_and_its_stream_goes_on<H: Harness
     append(&harness, &a, 2).await;
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), true));
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     let scope = Scope::domain(&domains.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
-    let passed = |t: &Tally| t.handled >= 1 && t.idles >= 3;
-    let tally = serve(&harness, &mut bus, "a projector's bug", passed).await;
+    let tally = serve(&harness, &mut bus, "a projector's bug", |t| t.handled >= 1).await;
     let reported: Vec<_> = (tally.failures.iter())
         .map(|f| (f.subscription.as_str(), &f.stream, f.sequence))
         .collect();
@@ -487,9 +517,15 @@ pub async fn a_policys_bug_is_dead_lettered_or_held<H: Harness>(harness: H) {
     append(&harness, &a, 1).await;
     let relay = Relay::to(&[]);
     relay.lock().failing = true;
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     react(&harness, &mut bus, RELAY, &domains.first, &relay);
-    let enough = |t: &Tally| !t.failures.is_empty() && t.idles >= 3;
+    // Passed (its position moved past it), or held and run again: either
+    // ends on what was reported or run, never on a quiet moment.
+    let watched = relay.clone();
+    let enough = move |t: &Tally| {
+        let passed = t.failures.iter().any(|f| f.outcome == Outcome::Passed);
+        passed || (!t.failures.is_empty() && watched.triggers().len() >= 2)
+    };
     let tally = serve(&harness, &mut bus, "a policy's bug", enough).await;
     for failed in &tally.failures {
         let at = (
@@ -512,6 +548,181 @@ pub async fn a_policys_bug_is_dead_lettered_or_held<H: Harness>(harness: H) {
     }
 }
 
+/// A serve with nothing to serve does not end by itself: it ends when it is
+/// stopped, having served nothing. A bus that returns because nothing is
+/// owed has an idle moment no broker can give it.
+pub async fn a_serve_with_nothing_to_serve_ends_only_when_it_is_stopped<H: Harness>(harness: H) {
+    let domains = harness.domains();
+    let probe = Probe::new();
+    let mut bus = bus_of(&harness, Wake::Poll);
+    let scope = Scope::domain(&domains.first);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    let (handle, stop) = stop();
+    let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
+    let mut run = Driven::new(&harness, serving.as_mut());
+    let mut polls = 0;
+    let waited = run.until("waiting", || bump(&mut polls, WAITS * 4)).await;
+    assert!(waited.is_none(), "it ended before it was stopped");
+    handle.fire();
+    let ended = run.until("stopped", || false).await;
+    match ended {
+        Some(Ok(served)) => assert!(served.is_empty(), "nothing was served"),
+        Some(Err(error)) => panic!("stopped: the bus stopped: {}", Cause::of(&error)),
+        None => panic!("stopped: it did not end"),
+    }
+}
+
+/// A stop fired while a delivery is in its handler takes nothing new, waits
+/// for that delivery to settle (its position recorded), and then returns:
+/// the drain, in a serve that is never told it is caught up.
+pub async fn a_stop_settles_what_is_in_flight_and_takes_nothing_new<H: Harness>(harness: H) {
+    let domains = harness.domains();
+    let a = stream(&domains.first, 1);
+    append(&harness, &a, 3).await;
+    let probe = Probe::gated(1);
+    let mut bus = bus_of(&harness, Wake::Poll);
+    let scope = Scope::domain(&domains.first);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    let (handle, stop) = stop();
+    let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
+    let mut run = Driven::new(&harness, serving.as_mut());
+    let early = run
+        .until("the first is in its handler", || probe.handed().len() == 1)
+        .await;
+    assert!(early.is_none(), "it ended with a delivery to come");
+    handle.fire();
+    let mut polls = 0;
+    let waited = run.until("draining", || bump(&mut polls, WAITS * 4)).await;
+    assert!(waited.is_none(), "it ended with a delivery in its handler");
+    probe.release();
+    let ended = run.until("drained", || false).await;
+    let served = match ended {
+        Some(Ok(served)) => served,
+        Some(Err(error)) => panic!("drained: the bus stopped: {}", Cause::of(&error)),
+        None => panic!("drained: it did not end"),
+    };
+    assert_eq!(probe.handed(), [event(&a, 0)], "nothing new was taken");
+    assert_eq!(probe.done(), [event(&a, 0)], "what was in flight finished");
+    assert_eq!(served.handled(), 1, "and was served");
+    assert_eq!(
+        harness.position(PROBE, &a).await,
+        1,
+        "its position recorded"
+    );
+}
+
+/// A stop fired before the serve begins delivers nothing: the serve returns
+/// at once, nothing handed, no position moved.
+pub async fn a_stop_fired_before_the_serve_delivers_nothing<H: Harness>(harness: H) {
+    let domains = harness.domains();
+    let a = stream(&domains.first, 1);
+    append(&harness, &a, 2).await;
+    let probe = Probe::new();
+    let mut bus = bus_of(&harness, Wake::Poll);
+    let scope = Scope::domain(&domains.first);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    let (handle, stop) = stop();
+    handle.fire();
+    let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
+    let mut run = Driven::new(&harness, serving.as_mut());
+    let served = match run.until("stopped", || false).await {
+        Some(Ok(served)) => served,
+        Some(Err(error)) => panic!("stopped: the bus stopped: {}", Cause::of(&error)),
+        None => panic!("stopped: it did not end"),
+    };
+    assert!(served.is_empty(), "nothing served");
+    assert!(probe.handed().is_empty(), "nothing handed");
+    assert_eq!(harness.position(PROBE, &a).await, 0, "no position moved");
+}
+
+/// Each delivery is reported as it settles, not at the end of the serve:
+/// when a handled event is reported its handler has answered and the next
+/// has not, and a failure is reported at its turn with what became of it.
+pub async fn each_delivery_is_reported_as_it_settles<H: Harness>(harness: H) {
+    let domains = harness.domains();
+    let a = stream(&domains.first, 1);
+    append(&harness, &a, 3).await;
+    let probe = Probe::new();
+    probe.lock().failing.push((event(&a, 1), true));
+    let mut bus = bus_of(&harness, Wake::Poll);
+    let scope = Scope::domain(&domains.first);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    let (handle, stop) = stop();
+    let log: Arc<Mutex<Vec<(String, usize)>>> = Arc::default();
+    let tally = Shared::default();
+    let (watched, kept, mut absorbing) = (probe.clone(), log.clone(), tally.reporting());
+    let report = move |report: &Report<'_>| {
+        let answered = watched.done().len();
+        let what = match report {
+            Report::Handled { sequence, .. } => format!("handled {sequence}"),
+            Report::Failed(f) => format!("failed {:?} {:?}", f.sequence, f.outcome),
+        };
+        kept.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((what, answered));
+        absorbing(report);
+    };
+    let mut serving = pin!(bus.serve(stop, report));
+    let mut run = Driven::new(&harness, serving.as_mut());
+    let early = run.until("two handled", || probe.done().len() >= 2).await;
+    assert!(early.is_none(), "it ended before it was stopped");
+    handle.fire();
+    let served = match run.until("stopped", || false).await {
+        Some(Ok(served)) => served,
+        Some(Err(error)) => panic!("stopped: the bus stopped: {}", Cause::of(&error)),
+        None => panic!("stopped: it did not end"),
+    };
+    agrees("the totals", &served, &tally);
+    let log = log.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let expected = [
+        ("handled 0", 1),
+        ("failed Some(1) Passed", 1),
+        ("handled 2", 2),
+    ];
+    let expected: Vec<(String, usize)> = (expected.into_iter())
+        .map(|(what, answered)| (what.to_string(), answered))
+        .collect();
+    assert_eq!(log, expected, "each, in its turn, as it settled");
+}
+
+/// A serve stopped leaves every position it handled recorded: served again,
+/// the bus hands exactly what was not handled, nothing twice and nothing
+/// skipped.
+pub async fn a_stopped_serve_leaves_its_positions_for_the_next<H: Harness>(harness: H) {
+    let domains = harness.domains();
+    let a = stream(&domains.first, 1);
+    append(&harness, &a, 4).await;
+    let scope = Scope::domain(&domains.first);
+    let (first, second) = (Probe::new(), Probe::new());
+    let mut bus = bus_of(&harness, Wake::Poll);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &first);
+    serve(&harness, &mut bus, "the first serve", |t| t.handled >= 2).await;
+    let handled = first.done();
+    assert!(handled.len() >= 2, "stopped once two were handled");
+    assert_eq!(
+        harness.position(PROBE, &a).await,
+        handled.len() as u64,
+        "every one handled is recorded"
+    );
+    drop(bus);
+    let mut bus = bus_of(&harness, Wake::Poll);
+    let scope = Scope::domain(&domains.first);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &second);
+    let owed = 4 - handled.len() as u64;
+    serve(&harness, &mut bus, "the next serve", move |t| {
+        t.handled >= owed
+    })
+    .await;
+    let mut all = handled;
+    all.extend(second.done());
+    assert_eq!(
+        all,
+        events(&a, 0..4),
+        "each once, in order, across the stop"
+    );
+    assert_eq!(harness.position(PROBE, &a).await, 4);
+}
+
 #[cfg(feature = "purge")]
 /// A stream a projector handled is purged: sequences never restart, so the
 /// projector is handed the tombstone at the next sequence, then what is
@@ -523,7 +734,7 @@ pub async fn a_purged_stream_hands_a_projector_its_tombstone_then_what_follows<H
     let a = stream(&domains.first, 1);
     append(&harness, &a, 2).await;
     let probe = Probe::new();
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     let scope = Scope::domain(&domains.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     serve(&harness, &mut bus, "before the purge", |t| t.handled >= 2).await;
@@ -537,18 +748,23 @@ pub async fn a_purged_stream_hands_a_projector_its_tombstone_then_what_follows<H
     assert_eq!(harness.position(PROBE, &a).await, 4);
 }
 
-/// A bus that is never polled, idle, is woken by a commit and hands the
+/// A bus that is never polled, waiting, is woken by a commit and hands the
 /// event committed, of a stream it had never seen.
 pub async fn a_commit_wakes_the_bus_with_no_poll<H: Harness>(harness: H) {
     let domains = harness.domains();
     let a = stream(&domains.first, 1);
     let probe = Probe::new();
-    let mut bus = harness.bus(Wake::CommitOnly);
+    let mut bus = bus_of(&harness, Wake::CommitOnly);
     let scope = Scope::domain(&domains.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let tally = Shared::default();
     let commit = async {
-        until(|| async { tally.lock().idles >= 1 }).await;
+        // The bus has no way to say it is waiting: a cooperative runtime has
+        // run it to the point of waiting once everything else has yielded
+        // many times, and no poll will fire to find the commit.
+        for _ in 0..WAITS {
+            YieldNow::default().await;
+        }
         harness.append(&a).await;
     };
     serve_beside(
@@ -583,7 +799,7 @@ pub async fn out_of_order_deliveries_are_served_in_stream_order_from_the_store<H
     };
     let script = Scripted::new([(a.clone(), 2, Body::Reference), late(0), late(1)]);
     let probe = Probe::new();
-    let mut bus = harness.bus_over(script.clone());
+    let mut bus = bus_over(&harness, script.clone());
     let scope = Scope::domain(&domains.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
@@ -617,7 +833,7 @@ pub async fn a_policys_out_of_order_triggers_are_reacted_to_in_stream_order<H: H
         (a.clone(), 0, Body::Reference),
     ]);
     let relay = Relay::to(&[]);
-    let mut bus = harness.bus_over(script.clone());
+    let mut bus = bus_over(&harness, script.clone());
     react(&harness, &mut bus, RELAY, &domains.first, &relay);
     let all = script.clone();
     serve(&harness, &mut bus, "out of order", move |_| {
@@ -637,7 +853,7 @@ pub async fn a_held_delivery_is_settled_held_and_delivered_again<H: Harness>(har
     let script = Scripted::new([(a.clone(), 0, Body::Reference)]);
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
-    let mut bus = harness.bus_over(script.clone());
+    let mut bus = bus_over(&harness, script.clone());
     let scope = Scope::domain(&domains.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
@@ -663,7 +879,7 @@ pub async fn seventy_delivered_last_first_are_handled_in_order<H: Harness>(harne
     append(&harness, &a, 70).await;
     let script = Scripted::new((0..70).rev().map(|n| (a.clone(), n, Body::Reference)));
     let probe = Probe::new();
-    let mut bus = harness.bus_over(script.clone());
+    let mut bus = bus_over(&harness, script.clone());
     let scope = Scope::domain(&domains.first);
     project(&harness, &mut bus, PROBE, scope, credit(4), &probe);
     let all = script.clone();
@@ -692,7 +908,7 @@ pub async fn a_missing_predecessor_holds_and_is_never_skipped<H: Harness>(harnes
     let orphan = Body::Event(Box::new(pages[1].clone()));
     let script = Scripted::new([(b.clone(), 1, orphan)]);
     let probe = Probe::new();
-    let mut bus = harness.bus_over(script.clone());
+    let mut bus = bus_over(&harness, script.clone());
     let scope = Scope::domain(&domains.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
@@ -727,7 +943,7 @@ pub async fn a_poison_event_recovered_from_the_store_is_dead_lettered_at_the_cap
     for _ in 0..=cap {
         probe.lock().failing.push((event(&a, 0), false));
     }
-    let mut bus = harness.bus_over(script.clone());
+    let mut bus = bus_over(&harness, script.clone());
     let scope = Scope::domain(&domains.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let (watched, second) = (probe.clone(), event(&a, 1));
@@ -755,7 +971,7 @@ pub async fn a_long_gap_is_recovered_within_credit<H: Harness>(harness: H) {
         (b.clone(), 0, Body::Reference),
     ]);
     let probe = Probe::new();
-    let mut bus = harness.bus_over(script.clone());
+    let mut bus = bus_over(&harness, script.clone());
     let scope = Scope::domain(&domains.first);
     project(&harness, &mut bus, PROBE, scope, credit(2), &probe);
     let all = script.clone();
@@ -784,7 +1000,7 @@ pub async fn a_held_delivery_carries_its_delay<H: Harness>(harness: H) {
     let script = Scripted::new([(a.clone(), 0, Body::Reference)]);
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
-    let mut bus = harness.bus_over(script.clone());
+    let mut bus = bus_over(&harness, script.clone());
     let scope = Scope::domain(&domains.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
@@ -814,7 +1030,7 @@ pub async fn an_ephemeral_projector_starts_at_zero_each_serve_and_stores_no_posi
     append(&harness, &a, 3).await;
     let scope = Scope::domain(&domains.first);
     let first = Probe::new();
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     project_ephemeral(&harness, &mut bus, PROBE, scope.clone(), credit(2), &first);
     serve(&harness, &mut bus, "the first serve", |t| t.handled >= 3).await;
     assert_eq!(first.handed(), events(&a, 0..3), "from 0, in order");
@@ -822,7 +1038,7 @@ pub async fn an_ephemeral_projector_starts_at_zero_each_serve_and_stores_no_posi
     assert_eq!(harness.position(PROBE, &a).await, 0);
     drop(bus);
     let second = Probe::new();
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     project_ephemeral(&harness, &mut bus, PROBE, scope, credit(2), &second);
     serve(&harness, &mut bus, "the restart", |t| t.handled >= 3).await;
     assert_eq!(second.handed(), events(&a, 0..3), "the history again");
@@ -835,7 +1051,7 @@ pub async fn an_ephemeral_projector_starts_at_zero_each_serve_and_stores_no_posi
 pub async fn an_ephemeral_policy_is_refused<H: Harness>(harness: H) {
     let domains = harness.domains();
     let relay = Relay::to(&[]);
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     let policy = harness.policy(RELAY, &domains.first, relay.clone());
     let tracker = Arc::new(MemoryPositions::new());
     let ephemeral = Subscription::policy(NonZeroUsize::MIN, policy).positions(tracker);
@@ -858,7 +1074,7 @@ pub async fn an_ephemeral_projector_recovers_out_of_order_deliveries<H: Harness>
         (a.clone(), 1, Body::Reference),
     ]);
     let probe = Probe::new();
-    let mut bus = harness.bus_over(script.clone());
+    let mut bus = bus_over(&harness, script.clone());
     let scope = Scope::domain(&domains.first);
     project_ephemeral(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
@@ -882,7 +1098,7 @@ pub async fn an_ephemeral_projector_holds_and_dead_letters_as_a_durable_one<H: H
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
     probe.lock().failing.push((event(&a, 1), true));
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     let scope = Scope::domain(&domains.first);
     project_ephemeral(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let tally = serve(&harness, &mut bus, "failures", |t| t.handled >= 2).await;
@@ -911,7 +1127,7 @@ pub async fn a_durable_and_an_ephemeral_projector_share_a_bus<H: Harness>(harnes
     append(&harness, &a, 2).await;
     let scope = Scope::domain(&domains.first);
     let (durable, ephemeral) = (Probe::new(), Probe::new());
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     project(
         &harness,
         &mut bus,
@@ -942,7 +1158,7 @@ pub async fn a_durable_and_an_ephemeral_projector_share_a_bus<H: Harness>(harnes
     drop(bus);
     append(&harness, &a, 1).await;
     let (durable, ephemeral) = (Probe::new(), Probe::new());
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     project(
         &harness,
         &mut bus,
@@ -966,7 +1182,7 @@ pub async fn a_failure_is_reported_with_what_became_of_it<H: Harness>(harness: H
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
     probe.lock().failing.push((event(&a, 1), true));
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     let scope = Scope::domain(&domains.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let tally = serve(&harness, &mut bus, "failures", |t| t.handled >= 2).await;
@@ -990,7 +1206,7 @@ pub async fn a_missing_predecessor_is_reported_held_then_dead_lettered<H: Harnes
     let orphan = Body::Event(Box::new(pages[1].clone()));
     let script = Scripted::new([(b.clone(), 1, orphan)]);
     let probe = Probe::new();
-    let mut bus = harness.bus_over(script.clone());
+    let mut bus = bus_over(&harness, script.clone());
     let scope = Scope::domain(&domains.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
@@ -1017,7 +1233,7 @@ pub async fn a_policys_failure_is_reported_by_what_became_of_its_position<H: Har
     append(&harness, &a, 1).await;
     let relay = Relay::to(&[]);
     relay.lock().failing = true;
-    let mut bus = harness.bus(Wake::Poll);
+    let mut bus = bus_of(&harness, Wake::Poll);
     react(&harness, &mut bus, RELAY, &domains.first, &relay);
     let enough = |t: &Tally| !t.failures.is_empty();
     let tally = serve(&harness, &mut bus, "a policy's bug", enough).await;
@@ -1031,6 +1247,99 @@ pub async fn a_policys_failure_is_reported_by_what_became_of_its_position<H: Har
     }
 }
 
+// ---------------------------------------------------------------- broker-like
+
+/// A harness run broker-like: the same harness, its buses' transports
+/// carried as a broker would carry them ([`Carry::Broker`]). What
+/// [`bus_contract!`](crate::bus_contract) wraps each harness in for its
+/// second run of every check.
+pub struct Brokered<H>(H);
+
+impl<H> Brokered<H> {
+    /// `harness`, run broker-like.
+    pub fn new(harness: H) -> Brokered<H> {
+        Brokered(harness)
+    }
+}
+
+impl<H: Harness> Harness for Brokered<H> {
+    type Projector = H::Projector;
+    type Policy = H::Policy;
+    type Bus<'h>
+        = H::Bus<'h>
+    where
+        Self: 'h;
+    type Scripted<'h>
+        = H::Scripted<'h>
+    where
+        Self: 'h;
+
+    fn domains(&self) -> Domains {
+        self.0.domains()
+    }
+
+    fn carry(&self) -> Carry {
+        Carry::Broker
+    }
+
+    fn bus(&self, wake: Wake, carry: Carry) -> Self::Bus<'_> {
+        self.0.bus(wake, carry)
+    }
+
+    fn bus_over(&self, transport: Scripted, carry: Carry) -> Self::Scripted<'_> {
+        self.0.bus_over(transport, carry)
+    }
+
+    fn projector(&self, name: &str, sink: Arc<dyn Sink>) -> Self::Projector {
+        self.0.projector(name, sink)
+    }
+
+    fn policy(&self, name: &str, source: &str, react: Arc<dyn React>) -> Self::Policy {
+        self.0.policy(name, source, react)
+    }
+
+    fn append(&self, stream: &Cover) -> impl Future<Output = ()> {
+        self.0.append(stream)
+    }
+
+    #[cfg(feature = "purge")]
+    fn purge(&self, stream: &Cover) -> impl Future<Output = ()> {
+        self.0.purge(stream)
+    }
+
+    fn landed(&self, stream: &Cover) -> impl Future<Output = Vec<EventPage>> {
+        self.0.landed(stream)
+    }
+
+    fn position(&self, name: &str, stream: &Cover) -> impl Future<Output = u64> {
+        self.0.position(name, stream)
+    }
+
+    fn position_rows(&self, name: &str) -> impl Future<Output = usize> {
+        self.0.position_rows(name)
+    }
+
+    fn rewind(&self, name: &str, stream: &Cover, to: u64) -> impl Future<Output = ()> {
+        self.0.rewind(name, stream, to)
+    }
+
+    fn fail_position_commit(&self, outputs: usize) {
+        self.0.fail_position_commit(outputs);
+    }
+
+    fn retry_cap(&self) -> u32 {
+        self.0.retry_cap()
+    }
+
+    fn dead_letters(&self) -> impl Future<Output = usize> {
+        self.0.dead_letters()
+    }
+
+    fn deadline(&self) -> Pin<Box<dyn Future<Output = ()> + '_>> {
+        self.0.deadline()
+    }
+}
+
 // ---------------------------------------------------------------- the macro
 
 /// One test per check, under the caller's test attribute (its runtime),
@@ -1038,10 +1347,15 @@ pub async fn a_policys_failure_is_reported_by_what_became_of_its_position<H: Har
 /// once per test, inside its `async fn`. Several attributes may be given,
 /// as `#[tokio::test] #[ignore = "..."]`. Tests are named after their
 /// checks.
+///
+/// Every check runs twice: exact, and again in a `broker_like` module
+/// beside it, the harness carried as a broker would carry it
+/// ([`Brokered`]: duplicates, no global order, a slow consumer, never an
+/// idle signal). An implementation cannot take the first without the second.
 #[macro_export]
 macro_rules! bus_contract {
     ($(#[$t:meta])+, $f:expr) => {
-        $crate::bus_contract!(@each [$(#[$t])+], $f;
+        $crate::bus_contract!(@both broker_like, [$(#[$t])+], $f;
             a_crash_hands_again_exactly_what_the_stored_position_does_not_cover,
             a_re_served_policy_delivers_nothing_twice,
             several_subscriptions_on_one_bus_are_each_served_their_scope,
@@ -1068,12 +1382,24 @@ macro_rules! bus_contract {
             a_failure_is_reported_with_what_became_of_it,
             a_missing_predecessor_is_reported_held_then_dead_lettered,
             a_policys_failure_is_reported_by_what_became_of_its_position,
+            a_serve_with_nothing_to_serve_ends_only_when_it_is_stopped,
+            a_stop_settles_what_is_in_flight_and_takes_nothing_new,
+            a_stop_fired_before_the_serve_delivers_nothing,
+            each_delivery_is_reported_as_it_settles,
+            a_stopped_serve_leaves_its_positions_for_the_next,
         );
     };
     (purge, $(#[$t:meta])+, $f:expr) => {
-        $crate::bus_contract!(@each [$(#[$t])+], $f;
+        $crate::bus_contract!(@both broker_like_purge, [$(#[$t])+], $f;
             a_purged_stream_hands_a_projector_its_tombstone_then_what_follows,
         );
+    };
+    (@both $module:ident, [$($a:tt)*], $f:expr; $($check:ident,)*) => {
+        $crate::bus_contract!(@each [$($a)*], $f; $($check,)*);
+        mod $module {
+            use super::*;
+            $crate::bus_contract!(@each_brokered [$($a)*], $f; $($check,)*);
+        }
     };
     (@each [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {
         $($a)*
@@ -1083,6 +1409,14 @@ macro_rules! bus_contract {
         $crate::bus_contract!(@each [$($a)*], $f; $($rest,)*);
     };
     (@each [$($a:tt)*], $f:expr;) => {};
+    (@each_brokered [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {
+        $($a)*
+        async fn $check() {
+            $crate::contract::$check($crate::contract::Brokered::new($f)).await;
+        }
+        $crate::bus_contract!(@each_brokered [$($a)*], $f; $($rest,)*);
+    };
+    (@each_brokered [$($a:tt)*], $f:expr;) => {};
 }
 
 /// Every check's name, in [`bus_contract!`](crate::bus_contract)'s order.
@@ -1115,6 +1449,11 @@ pub const CHECKS: &[&str] = &[
     "a_failure_is_reported_with_what_became_of_it",
     "a_missing_predecessor_is_reported_held_then_dead_lettered",
     "a_policys_failure_is_reported_by_what_became_of_its_position",
+    "a_serve_with_nothing_to_serve_ends_only_when_it_is_stopped",
+    "a_stop_settles_what_is_in_flight_and_takes_nothing_new",
+    "a_stop_fired_before_the_serve_delivers_nothing",
+    "each_delivery_is_reported_as_it_settles",
+    "a_stopped_serve_leaves_its_positions_for_the_next",
 ];
 
 // ---------------------------------------------------------------- scripted
@@ -1140,7 +1479,6 @@ struct ScriptState {
     next: u64,
     out: BTreeMap<u64, (Cover, u64, Body, u32)>,
     settled: Vec<(Cover, u64, u32, Settle)>,
-    told_idle: bool,
 }
 
 impl Scripted {
@@ -1184,7 +1522,7 @@ impl Feed for ScriptedFeed<'_> {
     type Token = u64;
     type Error = StoreError;
 
-    async fn next(&self) -> Result<Next<u64>, StoreError> {
+    async fn next(&self) -> Result<(u64, Box<Carried>), StoreError> {
         loop {
             let changed = self.0 .0.signal.wait();
             {
@@ -1194,7 +1532,6 @@ impl Feed for ScriptedFeed<'_> {
                     state.next += 1;
                     let out = (stream.clone(), sequence, body.clone(), attempt);
                     state.out.insert(token, out);
-                    state.told_idle = false;
                     let carried = Carried {
                         key: OrderingKey::of(&stream),
                         stream,
@@ -1202,10 +1539,7 @@ impl Feed for ScriptedFeed<'_> {
                         attempt: None,
                         body,
                     };
-                    return Ok(Next::Delivery(token, Box::new(carried)));
-                }
-                if !std::mem::replace(&mut state.told_idle, true) {
-                    return Ok(Next::Idle);
+                    return Ok((token, Box::new(carried)));
                 }
             }
             changed.await;
@@ -1223,9 +1557,12 @@ impl Feed for ScriptedFeed<'_> {
                     state.queue.push_back((stream, sequence, body, attempt + 1));
                 }
             }
-            state.told_idle = false;
         }
         self.0 .0.signal.notify();
+        Ok(())
+    }
+
+    async fn close(self) -> Result<(), StoreError> {
         Ok(())
     }
 }
@@ -1261,6 +1598,11 @@ struct ProbeState {
     meet: usize,
     /// `meet` were in the handler at once.
     met: bool,
+    /// The first this many deliveries stay in the handler until
+    /// [`Probe::release`].
+    gate: usize,
+    /// The gate is open.
+    released: bool,
 }
 
 impl Probe {
@@ -1273,6 +1615,19 @@ impl Probe {
         let probe = Probe::new();
         probe.lock().meet = n;
         probe
+    }
+
+    /// A probe whose first `n` deliveries wait in the handler until
+    /// [`Probe::release`].
+    fn gated(n: usize) -> Arc<Probe> {
+        let probe = Probe::new();
+        probe.lock().gate = n;
+        probe
+    }
+
+    /// Let the gated deliveries answer.
+    fn release(&self) {
+        self.lock().released = true;
     }
 
     fn lock(&self) -> MutexGuard<'_, ProbeState> {
@@ -1297,9 +1652,10 @@ impl Probe {
 
     /// Take `delivery` into the handler: whether it sticks, and whether it
     /// fails (a bug, or retryably), and whether it waits to meet the others.
-    fn enter(&self, delivery: &Delivery, key: &str) -> (bool, Option<bool>, bool) {
+    fn enter(&self, delivery: &Delivery, key: &str) -> (bool, Option<bool>, bool, bool) {
         let mut state = self.lock();
         let meets = state.handed.len() < state.meet;
+        let gated = state.handed.len() < state.gate;
         state.handed.push(delivery.clone());
         state.now += 1;
         let of_one = state.running.entry(key.to_string()).or_default();
@@ -1310,7 +1666,7 @@ impl Probe {
         let stuck = state.stuck.contains(delivery);
         let failing = state.failing.iter().position(|(f, _)| f == delivery);
         let fails = failing.map(|at| state.failing.remove(at).1);
-        (stuck, fails, meets)
+        (stuck, fails, meets, gated)
     }
 }
 
@@ -1318,9 +1674,12 @@ impl Sink for Probe {
     fn handle(&self, delivery: Delivery) -> BoxFuture<'_, Result<(), Failing>> {
         Box::pin(async move {
             let key = format!("{:?}", stream_of(&delivery));
-            let (stuck, fails, meets) = self.enter(&delivery, &key);
+            let (stuck, fails, meets, gated) = self.enter(&delivery, &key);
             if stuck {
                 std::future::pending::<()>().await;
+            }
+            if gated {
+                until(|| async { self.lock().released }).await;
             }
             if meets {
                 until(|| async { self.met() }).await;
@@ -1335,8 +1694,8 @@ impl Sink for Probe {
                     *of_one -= 1;
                 }
                 match fails {
-                    Some(true) => Err(Failing::Bug(Report::new(SCRIPTED))),
-                    Some(false) => Err(Failing::Retryable(Report::new(SCRIPTED))),
+                    Some(true) => Err(Failing::Bug(Cause::new(SCRIPTED))),
+                    Some(false) => Err(Failing::Retryable(Cause::new(SCRIPTED))),
                     None => {
                         state.done.push(delivery);
                         Ok(())
@@ -1382,11 +1741,11 @@ impl Relay {
 }
 
 impl React for Relay {
-    fn react(&self, trigger: &EventRef) -> BoxFuture<'_, Result<Vec<Uuid>, Report>> {
+    fn react(&self, trigger: &EventRef) -> BoxFuture<'_, Result<Vec<Uuid>, Cause>> {
         let mut state = self.lock();
         state.triggers.push(trigger.clone());
         let answer = match state.failing {
-            true => Err(Report::new(SCRIPTED)),
+            true => Err(Cause::new(SCRIPTED)),
             false => Ok(state.roots.clone()),
         };
         Box::pin(std::future::ready(answer))
@@ -1395,20 +1754,20 @@ impl React for Relay {
 
 // ---------------------------------------------------------------- driving
 
-/// What a serve saw, summed over every time it asked: how many items were
-/// handled, what failed, and how often it was idle.
+/// What a serve reported, summed: how many items were handled, and what
+/// failed.
 #[derive(Default)]
 struct Tally {
     handled: u64,
     failures: Vec<Failed>,
-    idles: u64,
 }
 
 impl Tally {
-    fn absorb(&mut self, served: &Served) {
-        self.handled += served.handled();
-        self.failures.extend_from_slice(served.failures());
-        self.idles += 1;
+    fn absorb(&mut self, report: &Report<'_>) {
+        match report {
+            Report::Handled { .. } => self.handled += 1,
+            Report::Failed(failed) => self.failures.push((*failed).clone()),
+        }
     }
 }
 
@@ -1424,12 +1783,18 @@ impl Shared {
     fn take(&self) -> Tally {
         std::mem::take(&mut *self.lock())
     }
+
+    /// A report callback that adds to this tally.
+    fn reporting(&self) -> impl FnMut(&Report<'_>) + MaybeSend {
+        let shared = self.clone();
+        move |report: &Report<'_>| shared.lock().absorb(report)
+    }
 }
 
 /// Subscribe `subscription`, which the bus must take.
 fn subscribe<B: Bus>(bus: &mut B, subscription: Subscription<B::Projector, B::Policy>) {
     if let Err(refused) = bus.subscribe(subscription) {
-        panic!("the subscription is refused: {}", Report::of(&refused));
+        panic!("the subscription is refused: {}", Cause::of(&refused));
     }
 }
 
@@ -1473,8 +1838,21 @@ fn react<H: Harness, B: Bus<Projector = H::Projector, Policy = H::Policy>>(
     subscribe(bus, Subscription::policy(NonZeroUsize::MIN, policy));
 }
 
-/// Serve `bus` until `done` says what it served since this call began is
-/// enough (asked each time it is idle): what it served.
+/// `bus` as the harness's carried (exact, or broker-like).
+fn bus_of<H: Harness>(harness: &H, wake: Wake) -> H::Bus<'_> {
+    harness.bus(wake, harness.carry())
+}
+
+/// `bus` over `transport`, as the harness's carried.
+fn bus_over<H: Harness>(harness: &H, transport: Scripted) -> H::Scripted<'_> {
+    harness.bus_over(transport, harness.carry())
+}
+
+/// Serve `bus` until `done` says what it reported since this call began is
+/// enough, then stop it and let it drain: what it served. `done` is asked
+/// after each poll of the serve, so what it reads (the tally, a probe, a
+/// transport's own record) is as the poll left it: a check ends on what was
+/// handled, never on a quiet moment.
 async fn serve<H: Harness, B: Bus>(
     harness: &H,
     bus: &mut B,
@@ -1487,7 +1865,7 @@ async fn serve<H: Harness, B: Bus>(
 }
 
 /// Serve `bus` as [`serve`] does, into `tally`, with `beside` run alongside
-/// it until it ends.
+/// it until it ends. The totals the serve returns are what it reported.
 async fn serve_beside<H: Harness, B: Bus>(
     harness: &H,
     bus: &mut B,
@@ -1496,15 +1874,11 @@ async fn serve_beside<H: Harness, B: Bus>(
     mut done: impl FnMut(&Tally) -> bool + MaybeSend,
     beside: impl Future<Output = ()>,
 ) {
-    let shared = tally.clone();
-    let more = move |served: &Served| {
-        let mut tally = shared.lock();
-        tally.absorb(served);
-        !done(&tally)
-    };
-    let mut serving = pin!(bus.serve(more));
+    let (handle, stop) = stop();
+    let mut serving = pin!(bus.serve(stop, tally.reporting()));
     let mut beside = pin!(beside);
     let mut beside_done = false;
+    let mut stopped = false;
     let mut deadline = harness.deadline();
     let served = poll_fn(|cx| {
         if let Poll::Ready(served) = serving.as_mut().poll(cx) {
@@ -1513,14 +1887,75 @@ async fn serve_beside<H: Harness, B: Bus>(
         if !beside_done && beside.as_mut().poll(cx).is_ready() {
             beside_done = true;
         }
+        if !stopped && done(&tally.lock()) {
+            stopped = true;
+            handle.fire();
+        }
         deadline.as_mut().poll(cx).map(|()| None)
     })
     .await;
     match served {
-        Some(Ok(())) => {}
-        Some(Err(error)) => panic!("{what}: the bus stopped: {}", Report::of(&error)),
+        Some(Ok(served)) => agrees(what, &served, tally),
+        Some(Err(error)) => panic!("{what}: the bus stopped: {}", Cause::of(&error)),
         None => panic!("{what}: timed out"),
     }
+}
+
+/// What the serve returned is what it reported, in the order it did.
+fn agrees(what: &str, served: &Served, tally: &Shared) {
+    let tally = tally.lock();
+    assert_eq!(
+        served.handled(),
+        tally.handled,
+        "{what}: the totals are the handled reports"
+    );
+    assert_eq!(
+        served.failures(),
+        &tally.failures[..],
+        "{what}: the totals are the failed reports, in order"
+    );
+}
+
+/// A serve being driven by hand, bounded by the harness's deadline.
+struct Driven<'a, F> {
+    serving: Pin<&'a mut F>,
+    deadline: Pin<Box<dyn Future<Output = ()> + 'a>>,
+}
+
+impl<'a, F: Future> Driven<'a, F> {
+    fn new<H: Harness>(harness: &'a H, serving: Pin<&'a mut F>) -> Driven<'a, F> {
+        Driven {
+            serving,
+            deadline: harness.deadline(),
+        }
+    }
+
+    /// Poll the serve until `holds` (`None`, the serve still going) or it
+    /// ends (`Some`: what it returned), by the deadline otherwise. A check
+    /// that must see what a serve does while it waits polls it this way: it
+    /// asks after each poll, and keeps the runtime polling.
+    async fn until(&mut self, what: &str, mut holds: impl FnMut() -> bool) -> Option<F::Output> {
+        poll_fn(|cx| {
+            if let Poll::Ready(ended) = self.serving.as_mut().poll(cx) {
+                return Poll::Ready(Some(ended));
+            }
+            if holds() {
+                return Poll::Ready(None);
+            }
+            cx.waker().wake_by_ref();
+            match self.deadline.as_mut().poll(cx) {
+                Poll::Ready(()) => panic!("{what}: timed out"),
+                Poll::Pending => Poll::Pending,
+            }
+        })
+        .await
+    }
+}
+
+/// Count one, and whether `limit` is reached.
+fn bump(count: &mut usize, limit: usize) -> bool {
+    *count += 1;
+    *count >= limit
 }
 
 /// Serve `bus` until `crash` resolves, then drop it mid-serve.
@@ -1530,7 +1965,8 @@ async fn crash_when<H: Harness>(
     what: &str,
     crash: impl Future<Output = ()>,
 ) {
-    let mut serving = pin!(bus.serve(|_: &Served| true));
+    let (_handle, stop) = stop();
+    let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
     let mut crash = pin!(crash);
     let mut deadline = harness.deadline();
     let crashed = poll_fn(|cx| {

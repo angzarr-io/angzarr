@@ -249,17 +249,46 @@ async fn soon<F: Future>(future: F) -> F::Output {
         .expect("the bus kept waiting")
 }
 
-/// Serve until the bus is idle, then stop: what it served, each time asked.
+/// Serve what the store holds now for every subscription, then stop: what
+/// it served, as one answer (a bus is never told it is caught up; it is told
+/// where the store's streams end).
 async fn drain<S: ReadStore + crate::Store + crate::Outbox + Processed + Watch>(
     bus: &mut Bus<'_, S>,
 ) -> Vec<angzarr_bus::Served> {
-    let mut asked = Vec::new();
-    let more = |served: &angzarr_bus::Served| {
-        asked.push(served.clone());
-        false
+    let (stop, mut watching) = {
+        let hub = &bus.hub;
+        angzarr_bus::drain_to_heads(hub.store(), &hub.subscriptions())
+            .await
+            .unwrap()
     };
-    soon(bus.serve(more)).await.unwrap();
-    asked
+    let report = move |report: &angzarr_bus::Report<'_>| watching(report);
+    vec![soon(bus.serve(stop, report)).await.unwrap()]
+}
+
+/// Serve until `done` holds of what was reported so far (asked after each
+/// poll), then stop: what it served.
+async fn serve_until<B: angzarr_bus::Bus>(
+    bus: &mut B,
+    mut done: impl FnMut(&angzarr_bus::Served) -> bool,
+) -> angzarr_bus::Served {
+    let (handle, stop) = angzarr_bus::stop();
+    let reported = Arc::new(std::sync::Mutex::new(angzarr_bus::Served::new()));
+    let sum = reported.clone();
+    let report = move |report: &angzarr_bus::Report<'_>| sum.lock().unwrap().record(report);
+    let mut serving = std::pin::pin!(bus.serve(stop, report));
+    let mut fired = false;
+    let ended = soon(std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(ended) = serving.as_mut().poll(cx) {
+            return std::task::Poll::Ready(ended);
+        }
+        if !fired && done(&reported.lock().unwrap()) {
+            fired = true;
+            handle.fire();
+        }
+        std::task::Poll::Pending
+    }))
+    .await;
+    ended.unwrap()
 }
 
 /// How many items were handled over every ask.
@@ -334,14 +363,12 @@ async fn a_store_that_does_not_push_is_polled() {
     let kernel = kernel(&registry);
     let mut bus = Bus::new(Host::new(&store, &kernel, &clock, &Soon, EVERY, FULL));
     work(&mut bus, &worker, 1).unwrap();
-    let more = |_: &angzarr_bus::Served| worker.done().len() < 2;
-    let serve = bus.serve(more);
+    let serve = serve_until(&mut bus, |_| worker.done().len() >= 2);
     let write = async {
         tokio::task::yield_now().await;
         opened(&store.inner, &registry, 1, 5);
     };
-    let (served, ()) = soon(async { tokio::join!(serve, write) }).await;
-    served.unwrap();
+    tokio::join!(serve, write);
     assert_eq!(worker.done_of(&cover("account", 1)), [vec![0], vec![1]]);
 }
 
@@ -358,12 +385,7 @@ async fn a_failed_event_holds_its_stream_and_is_handed_again() {
     let kernel = kernel(&registry);
     let mut bus = bus_on(&store, &kernel, &Soon);
     work(&mut bus, &worker, 2).unwrap();
-    let mut asked = Vec::new();
-    let more = |served: &angzarr_bus::Served| {
-        asked.push(served.clone());
-        !served.failures().is_empty()
-    };
-    soon(bus.serve(more)).await.unwrap();
+    let asked = [serve_until(&mut bus, |served| served.handled() >= 4).await];
     assert_eq!(
         failures(&asked),
         [("worker".to_string(), cover("account", 1), Some(0))]
@@ -404,12 +426,7 @@ async fn a_retryable_failure_is_retried_then_dead_lettered_at_the_cap() {
     let kernel = Kernel::new(&registry).on_retryable(retry).wait_with(&Soon);
     let mut bus = bus_on(&store, &kernel, &Soon);
     work(&mut bus, &worker, 1).unwrap();
-    let mut asked = Vec::new();
-    let more = |served: &angzarr_bus::Served| {
-        asked.push(served.clone());
-        handled(&asked) < 1
-    };
-    soon(bus.serve(more)).await.unwrap();
+    let asked = [serve_until(&mut bus, |served| served.handled() >= 1).await];
     let held = (failures(&asked).into_iter())
         .filter(|(_, stream, at)| *stream == at_cap && *at == Some(0));
     assert_eq!(
@@ -547,12 +564,7 @@ async fn a_failed_tombstone_book_is_held_and_handed_again() {
     work(&mut bus, &worker, 1).unwrap();
     drain(&mut bus).await;
     store.purge(sref(&purged), 2).ready().unwrap();
-    let mut asked = Vec::new();
-    let more = |served: &angzarr_bus::Served| {
-        asked.push(served.clone());
-        handled(&asked) == 0
-    };
-    soon(bus.serve(more)).await.unwrap();
+    let asked = [serve_until(&mut bus, |served| served.handled() >= 1).await];
     assert_eq!(
         failures(&asked),
         [("worker".to_string(), purged.clone(), Some(2))]
@@ -747,6 +759,31 @@ async fn a_policy_moved_from_inline_to_the_bus_keeps_its_place() {
     assert_eq!(position(&store, "bookkeeping", &cover("account", 1)), 3);
 }
 
+/// A tombstone written to a stream (whatever wrote it) is no event a policy
+/// is called for: its position moves past it, alone, and nothing is
+/// recorded for it. This holds in every build, purge or not.
+#[tokio::test]
+async fn a_policy_is_not_called_for_a_tombstone_written_to_its_stream() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, 5);
+    let kernel = Kernel::new(&registry);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    bus.subscribe(bookkeeping()).unwrap();
+    assert_eq!(handled(&drain(&mut bus).await), 2);
+    let stream = cover("account", 1);
+    let page = [crate::angzarr_ports::tombstone::page(2)];
+    store
+        .write(Write::append(sref(&stream), 2, &page))
+        .ready()
+        .unwrap();
+    let asked = drain(&mut bus).await;
+    assert!(failures(&asked).is_empty());
+    assert_eq!(handled(&asked), 1, "passed, not held");
+    assert_eq!(position(&store, "bookkeeping", &stream), 3);
+    assert_eq!(ledger_records(&store), [0, 1], "no record for it");
+}
+
 #[cfg(feature = "purge")]
 /// A purged stream's tombstone is no event a policy is called for: it is
 /// passed, and the position moves past it.
@@ -887,7 +924,9 @@ async fn a_policys_failed_step_is_reported() {
     let unlucky = BusPolicy::new(crate::toys::Unlucky);
     bus.subscribe(angzarr_bus::Subscription::policy(n(1), unlucky))
         .unwrap();
-    let asked = drain(&mut bus).await;
+    // Held at its step, the stream never reaches its head: the serve ends
+    // on what it reported.
+    let asked = [serve_until(&mut bus, |served| !served.failures().is_empty()).await];
     assert_eq!(
         failures(&asked).first(),
         Some(&("unlucky".to_string(), cover("account", 1), Some(1)))
@@ -903,7 +942,7 @@ fn a_serve_is_send() {
     let registry = registry();
     let kernel = Kernel::new(&registry);
     let mut bus = bus_on(&store, &kernel, &Never);
-    send(bus.serve(|_| false));
+    send(bus.serve(angzarr_bus::stop().1, |_: &angzarr_bus::Report<'_>| {}));
 }
 
 /// A coordinator that is never reached.
@@ -1109,13 +1148,12 @@ async fn a_missing_predecessor_is_dead_lettered_naming_what_is_missing() {
             true => bus.subscribe(bookkeeping()).unwrap(),
         }
         let all = script.clone();
-        let more = move |_: &angzarr_bus::Served| {
+        let dead = move |_: &angzarr_bus::Served| {
             let settles = all.settled().into_iter();
-            !settles
-                .map(|(_, _, _, settle)| settle)
+            (settles.map(|(_, _, _, settle)| settle))
                 .any(|settle| settle == angzarr_bus::Settle::DeadLettered)
         };
-        soon(bus.serve(more)).await.unwrap();
+        serve_until(&mut bus, dead).await;
         assert!(worker.handed().is_empty(), "never handed past its gap");
         let letters = store.dead_letters(sref(&orphan)).ready().unwrap();
         assert_eq!(letters.len(), 1, "{letters:?}");

@@ -43,9 +43,7 @@ use angzarr_proto::v1::Cover;
 
 use super::credit::CreditGate;
 use super::retry::Delayed;
-use super::transport::{
-    Body, Delivery, Feed, Next, Opening, OrderingKey, PullTransport, Settle, Timer,
-};
+use super::transport::{Body, Delivery, Feed, Opening, OrderingKey, PullTransport, Settle, Timer};
 use super::Scope;
 
 /// The store as a transport, polled on a `W`. See the module.
@@ -169,7 +167,6 @@ impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> PullTransport
                 held: BTreeSet::new(),
                 gate: CreditGate::new(opening.credit),
                 stale: true,
-                told_idle: false,
                 token: None,
                 cursor,
                 commit,
@@ -260,8 +257,6 @@ struct State {
     gate: CreditGate,
     /// Something may have been committed since the streams were read.
     stale: bool,
-    /// It answered idle, and nothing changed since.
-    told_idle: bool,
     /// The store's change token at the last read.
     token: Option<ChangeToken>,
     /// Where the store's change feed was at the last refresh, if it has one.
@@ -510,11 +505,6 @@ impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> StoreFeed<'_, S, W> {
         Some((token, Box::new(delivery)))
     }
 
-    /// Whether anything is owed, credit aside.
-    fn owes(&self) -> bool {
-        !self.lock().owed.is_empty()
-    }
-
     /// Release every stream held with no delay (`due` `None`: a poll), or
     /// those of `due`, whose delay passed.
     fn release(&self, due: Option<&[Key]>) {
@@ -564,7 +554,7 @@ impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> Feed for StoreFeed<'_,
     type Token = StoreToken;
     type Error = StoreError;
 
-    async fn next(&self) -> Result<Next<StoreToken>, StoreError> {
+    async fn next(&self) -> Result<(StoreToken, Box<Delivery>), StoreError> {
         let transport = self.transport;
         let mut timer = transport.timer.after(transport.every);
         let mut check = Check::Nothing;
@@ -585,23 +575,15 @@ impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> Feed for StoreFeed<'_,
             if self.lock().stale {
                 self.scan().await?;
             }
-            if let Some((token, delivery)) = self.pick() {
-                self.lock().told_idle = false;
-                return Ok(Next::Delivery(token, delivery));
+            if let Some(picked) = self.pick() {
+                return Ok(picked);
             }
             if self.rung() {
                 // Rung while this call read: read what it changed first.
-                self.lock().told_idle = false;
                 continue;
             }
-            let idle = !self.owes() && !std::mem::replace(&mut self.lock().told_idle, true);
-            if idle {
-                return Ok(Next::Idle);
-            }
             match self.woken(&mut timer, &mut settled).await {
-                Woken::Commit => {
-                    self.lock().told_idle = false;
-                }
+                Woken::Commit | Woken::Settled => {}
                 Woken::Tick => {
                     timer = transport.timer.after(transport.every);
                     self.release(None);
@@ -609,13 +591,8 @@ impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> Feed for StoreFeed<'_,
                         Following::Changes(_) => Check::Refresh,
                         Following::FullScan => Check::Token,
                     };
-                    self.lock().told_idle = false;
                 }
-                Woken::Due(due) => {
-                    self.release(Some(&due));
-                    self.lock().told_idle = false;
-                }
-                Woken::Settled => {}
+                Woken::Due(due) => self.release(Some(&due)),
             }
         }
     }
@@ -648,6 +625,13 @@ impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> Feed for StoreFeed<'_,
             delayed.hold(key, after, self.transport.timer);
         }
         self.settled.notify();
+        Ok(())
+    }
+
+    /// Nothing is held beyond the feed's own memory: its cursor is the
+    /// subscription's stored positions, which the bus has written, and a
+    /// delivery unsettled is delivered again by the next feed.
+    async fn close(self) -> Result<(), StoreError> {
         Ok(())
     }
 }

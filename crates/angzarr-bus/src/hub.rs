@@ -33,12 +33,17 @@
 //!   hub's, in memory, per (subscription, stream, sequence), whatever
 //!   source delivered it; after a restart a count the transport does not
 //!   keep starts again.
-//! - **Idle**: `more` is asked each time every transport has reported idle
-//!   and no call is in progress.
+//! - **Stop**: a serve ends when its [`Stop`] fires, and drains: every
+//!   transport takes no new delivery, the calls in progress finish (their
+//!   positions are recorded before they answer) and settle, each transport
+//!   closes, and the serve returns what it served. The hub waits for no
+//!   transport to be idle: none can say it is.
+//! - **Reports**: each delivery's outcome is reported as it settles
+//!   ([`Report`]): handled with its position recorded, or failed with what
+//!   became of it. The totals are returned at the end.
 
 use std::collections::BTreeMap;
 use std::future::{poll_fn, Future};
-use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
@@ -48,14 +53,14 @@ use angzarr_ports::{
     CommitSignal, EventRead, EventStore, MaybeSend, MaybeSync, PositionStore, StoreError,
 };
 use angzarr_proto::v1::{Cover, EventPage};
-use coded_diagnostic::{Diagnostic, Report};
+use coded_diagnostic::{Diagnostic, Report as Cause};
 
 use super::positions::{DurablePositions, Positions};
 use super::recovery::{Pages, Recover, Resolve, StoreRead};
 use super::retry::RetryPolicy;
 use super::served::Outcome;
-use super::transport::{Body, Delivery, Flow, Opening, Settle, Sink, Transport};
-use super::{Bus, Credit, Failed, Handler, Scope, Served, Subscription};
+use super::transport::{Body, Delivery, Opening, Settle, Sink, Transport};
+use super::{Bus, Credit, Failed, Handler, Report, Scope, Served, Stop, Subscription};
 
 /// How many deliveries of one stream may wait ahead of its mark, unless
 /// the hub says otherwise ([`Hub::ahead`]). One more is answered held.
@@ -88,9 +93,9 @@ pub enum Answer {
     Handled,
     /// Failed and dead-lettered (its letter kept): the position moves past
     /// it all the same.
-    Passed(Report),
+    Passed(Cause),
     /// Failed and held: the position stays, and it is delivered again.
-    Held(Report),
+    Held(Cause),
 }
 
 /// A subscription as its dispatch reads its handler: its name and scope.
@@ -256,6 +261,21 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
         &self.dispatch
     }
 
+    /// Its store: where its positions are kept and its events read.
+    pub fn store(&self) -> &'h P {
+        self.positions
+    }
+
+    /// Each subscription's name and scope, in the order subscribed: what a
+    /// caller needs to say what a serve is to catch up on
+    /// ([`drain_to_heads`](crate::drain_to_heads)).
+    pub fn subscriptions(&self) -> Vec<(&str, &Scope)> {
+        let pools = self.pools.iter();
+        pools
+            .map(|pool| (pool.name.as_str(), &pool.scope))
+            .collect()
+    }
+
     /// Its transport.
     pub fn transport(&self) -> &T {
         &self.transport
@@ -302,10 +322,11 @@ where
         Ok(())
     }
 
-    fn serve<M: FnMut(&Served) -> bool + MaybeSend>(
+    fn serve(
         &mut self,
-        more: M,
-    ) -> impl Future<Output = Result<(), D::Error>> + MaybeSend {
+        stop: Stop,
+        report: impl FnMut(&Report<'_>) + MaybeSend,
+    ) -> impl Future<Output = Result<Served, D::Error>> + MaybeSend {
         let shared = Shared {
             durable: DurablePositions::new(self.positions),
             dispatch: &self.dispatch,
@@ -314,7 +335,7 @@ where
             draw: &*self.draw,
             ahead: self.ahead,
         };
-        serve(&self.transport, shared, &self.pools, more)
+        serve(&self.transport, shared, &self.pools, stop, report)
     }
 }
 
@@ -382,35 +403,12 @@ struct RunState {
     lanes: BTreeMap<Key, Lane>,
     /// Attempts the transport does not count, by stream and sequence.
     attempts: BTreeMap<(Key, u64), u32>,
-    /// Its transport reported idle since its last delivery.
-    idle: bool,
-    /// How many times its transport reported idle.
-    idles: u64,
-    /// Calls in progress.
-    calls: usize,
-    handled: u64,
-    failures: Vec<Failed>,
 }
 
 impl<P, Q> Run<'_, P, Q> {
     fn lock(&self) -> MutexGuard<'_, RunState> {
         // Nothing panics under the lock with the state half-changed.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn quiet(&self) -> bool {
-        let state = self.lock();
-        state.idle && state.calls == 0
-    }
-
-    fn fail(&self, stream: &Cover, sequence: Option<u64>, cause: Report, outcome: Outcome) {
-        self.lock().failures.push(Failed {
-            subscription: self.pool.name.clone(),
-            stream: stream.clone(),
-            sequence,
-            cause,
-            outcome,
-        });
     }
 
     /// The hub's count of `sequence` of `stream`'s attempts.
@@ -460,32 +458,37 @@ impl<P: EventStore + PositionStore, D, R> Shared<'_, P, D, R> {
 }
 
 /// What one serve shares.
-struct Serve<'s, P, D: Dispatch, R> {
+struct Serve<'s, P, D: Dispatch, R, F> {
     shared: Shared<'s, P, D, R>,
     runs: Vec<Run<'s, D::Projector, D::Policy>>,
-    /// Rung at every change: a call in or out, an idle, a lane moved.
+    /// Rung at every change: a lane moved, a slot was filled.
     bell: CommitSignal,
+    /// The caller's callback, called one report at a time.
+    reporter: Mutex<F>,
+    /// What was reported, summed.
+    served: Mutex<Served>,
 }
 
 /// Subscription `at` of a serve, as its transport's sink.
-struct Subscribed<'v, 's, P, D: Dispatch, R> {
-    serve: &'v Serve<'s, P, D, R>,
+struct Subscribed<'v, 's, P, D: Dispatch, R, F> {
+    serve: &'v Serve<'s, P, D, R, F>,
     at: usize,
 }
 
-async fn serve<'s, T, P, D, R, M>(
+async fn serve<'s, T, P, D, R, F>(
     transport: &'s T,
     shared: Shared<'s, P, D, R>,
     pools: &'s [Pool<D::Projector, D::Policy>],
-    mut more: M,
-) -> Result<(), D::Error>
+    stop: Stop,
+    report: F,
+) -> Result<Served, D::Error>
 where
+    F: FnMut(&Report<'_>) + MaybeSend,
     T: Transport,
     D::Error: From<T::Error> + From<<R as Recover>::Error>,
     P: EventStore + PositionStore,
     D: Dispatch,
     R: Recover + Resolve<Error = <R as Recover>::Error>,
-    M: FnMut(&Served) -> bool,
 {
     for pool in pools {
         shared.tracker(pool).begin();
@@ -497,13 +500,15 @@ where
             state: Mutex::default(),
         })
         .collect();
-    let serve: Serve<'s, P, D, R> = Serve {
+    let serve: Serve<'s, P, D, R, F> = Serve {
         shared,
         runs,
         bell: CommitSignal::new(),
+        reporter: Mutex::new(report),
+        served: Mutex::default(),
     };
     let serve = &serve;
-    let sinks: Vec<Subscribed<'_, 's, P, D, R>> = (0..pools.len())
+    let sinks: Vec<Subscribed<'_, 's, P, D, R, F>> = (0..pools.len())
         .map(|at| Subscribed { serve, at })
         .collect();
     let mut running: Vec<_> = (pools.iter().zip(&sinks))
@@ -514,59 +519,62 @@ where
                 credit: pool.credit,
                 resume: serve.shared.tracker(pool).resumes(),
             };
-            Box::pin(transport.run(opening, sink))
+            Some(Box::pin(transport.run(opening, sink, stop.clone())))
         })
         .collect();
-    let mut steering = pin!(serve.steer(&mut more));
+    if running.is_empty() {
+        stop.fired().await;
+    }
+    drain::<D::Error, _, T::Error>(&mut running).await?;
+    let served = std::mem::take(&mut *serve.total());
+    Ok(served)
+}
+
+/// Poll `running` until every transport has drained and returned, or one
+/// fails: its error ends the serve at once, the others dropped (a crash).
+async fn drain<E, F, X>(running: &mut [Option<std::pin::Pin<Box<F>>>]) -> Result<(), E>
+where
+    F: Future<Output = Result<(), X>>,
+    E: From<X>,
+{
     poll_fn(|cx| {
-        if let Poll::Ready(done) = steering.as_mut().poll(cx) {
-            return Poll::Ready(done);
-        }
-        for run in &mut running {
-            if let Poll::Ready(Err(error)) = run.as_mut().poll(cx) {
-                return Poll::Ready(Err(D::Error::from(error)));
+        let mut pending = false;
+        for slot in running.iter_mut() {
+            let Some(run) = slot.as_mut() else { continue };
+            match run.as_mut().poll(cx) {
+                Poll::Ready(Ok(())) => *slot = None,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(E::from(error))),
+                Poll::Pending => pending = true,
             }
         }
-        Poll::Pending
+        match pending {
+            true => Poll::Pending,
+            false => Poll::Ready(Ok(())),
+        }
     })
     .await
 }
 
-impl<P, D, R> Sink for Subscribed<'_, '_, P, D, R>
+impl<P, D, R, F> Sink for Subscribed<'_, '_, P, D, R, F>
 where
+    F: FnMut(&Report<'_>) + MaybeSend,
     D::Error: From<<R as Recover>::Error>,
     P: EventStore + PositionStore,
     D: Dispatch,
     R: Recover + Resolve<Error = <R as Recover>::Error>,
 {
     async fn deliver(&self, delivery: Delivery) -> Settle {
-        let run = &self.serve.runs[self.at];
-        {
-            let mut state = run.lock();
-            state.calls += 1;
-            state.idle = false;
-        }
         let stream = delivery.stream.clone();
         let settle = match self.serve.place(self.at, delivery).await {
             Ok(settle) => settle,
             Err(cause) => {
-                run.fail(&stream, None, cause, Outcome::Held);
+                self.serve
+                    .fail(self.at, &stream, None, cause, Outcome::Held);
                 Settle::Held { after: None }
             }
         };
-        run.lock().calls -= 1;
         self.serve.bell.notify();
         settle
-    }
-
-    async fn idle(&self) -> Flow {
-        {
-            let mut state = self.serve.runs[self.at].lock();
-            state.idle = true;
-            state.idles += 1;
-        }
-        self.serve.bell.notify();
-        Flow::Continue
     }
 }
 
@@ -588,44 +596,64 @@ enum Step {
     Recover(u64, u64),
 }
 
-impl<'s, P, D, R> Serve<'s, P, D, R>
+impl<'s, P, D, R, F> Serve<'s, P, D, R, F>
 where
+    F: FnMut(&Report<'_>) + MaybeSend,
     D::Error: From<<R as Recover>::Error>,
     P: EventStore + PositionStore,
     D: Dispatch,
     R: Recover + Resolve<Error = <R as Recover>::Error>,
 {
-    /// Ask `more` each time every subscription is quiet and a transport has
-    /// reported idle since it was last asked. Returns when it says no.
-    async fn steer(&self, more: &mut impl FnMut(&Served) -> bool) -> Result<(), D::Error> {
-        let mut asked = None;
-        loop {
-            let rung = self.bell.wait();
-            let idles: u64 = self.runs.iter().map(|run| run.lock().idles).sum();
-            if asked != Some(idles) && self.runs.iter().all(Run::quiet) {
-                asked = Some(idles);
-                let mut served = Served::new();
-                for run in &self.runs {
-                    let mut state = run.lock();
-                    served.add_handled(std::mem::take(&mut state.handled));
-                    std::mem::take(&mut state.failures)
-                        .into_iter()
-                        .for_each(|failed| served.push(failed));
-                }
-                if !more(&served) {
-                    return Ok(());
-                }
-            }
-            rung.await;
-        }
+    /// What was served so far.
+    fn total(&self) -> MutexGuard<'_, Served> {
+        // Nothing panics under the lock with the state half-changed.
+        self.served.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Report `report`, as it happens, and add it to the totals.
+    fn report(&self, report: &Report<'_>) {
+        self.total().record(report);
+        let mut reporter = self.reporter.lock().unwrap_or_else(PoisonError::into_inner);
+        (*reporter)(report);
+    }
+
+    /// Subscription `at`'s failure of `sequence` of `stream`, and what
+    /// became of it.
+    fn fail(
+        &self,
+        at: usize,
+        stream: &Cover,
+        sequence: Option<u64>,
+        cause: Cause,
+        outcome: Outcome,
+    ) {
+        let failed = Failed {
+            subscription: self.runs[at].pool.name.clone(),
+            stream: stream.clone(),
+            sequence,
+            cause,
+            outcome,
+        };
+        self.report(&Report::Failed(&failed));
+    }
+
+    /// Subscription `at` handled `sequence` of `stream`, its position moved
+    /// past it.
+    fn handled(&self, at: usize, stream: &Cover, sequence: u64) {
+        let subscription = &self.runs[at].pool.name;
+        self.report(&Report::Handled {
+            subscription,
+            stream,
+            sequence,
+        });
     }
 
     /// Place `delivery` in its stream: a duplicate is answered at once, a
     /// one past the lane's room held; else it waits
     /// for its turn, driving the fill when no other call does.
-    async fn place(&self, at: usize, delivery: Delivery) -> Result<Settle, Report> {
+    async fn place(&self, at: usize, delivery: Delivery) -> Result<Settle, Cause> {
         let run = &self.runs[at];
-        let report = |error: D::Error| Report::of(&error);
+        let report = |error: D::Error| Cause::of(&error);
         let stream = delivery.stream.clone();
         self.load(at, &stream).await.map_err(report)?;
         let sequence = delivery.sequence;
@@ -784,7 +812,7 @@ where
                 }
                 Some(Err(error)) => {
                     let error: D::Error = error.into();
-                    run.fail(stream, Some(expected), Report::of(&error), Outcome::Held);
+                    self.fail(at, stream, Some(expected), Cause::of(&error), Outcome::Held);
                     let attempt = run.attempt(stream, expected);
                     run.attempted(stream, expected);
                     let after = Some(self.after(attempt));
@@ -833,43 +861,69 @@ where
             last: self.shared.retry.last(attempt),
             page,
         };
-        let answer = self.hand(at, item).await;
-        match &answer {
-            Answer::Passed(cause) => {
-                run.fail(stream, Some(sequence), cause.clone(), Outcome::Passed)
+        let settle = match self.hand(at, item).await {
+            Answer::Held(cause) => {
+                self.holds(at, stream, (sequence, attempt), cause, waiters);
+                return Ok(false);
             }
-            Answer::Held(cause) => run.fail(stream, Some(sequence), cause.clone(), Outcome::Held),
-            Answer::Handled => {}
-        }
-        if let Answer::Held(_) = answer {
-            run.attempted(stream, sequence);
-            let held = Settle::Held {
-                after: Some(self.after(attempt)),
-            };
-            for waiter in waiters {
-                fill_slot(&waiter.slot, held);
-            }
-            self.hold_all(at, stream, held);
-            return Ok(false);
-        }
-        if !run.pool.is_policy() {
-            self.write(at, stream, sequence + 1).await?;
-        }
-        {
-            let mut state = run.lock();
-            state.handled += u64::from(answer == Answer::Handled);
-            state.attempts.remove(&(key(stream), sequence));
-        }
-        run.with_lane(stream, |lane| lane.mark = lane.mark.max(sequence + 1));
-        let settle = match answer {
-            Answer::Handled => Settle::Handled,
-            _ => Settle::DeadLettered,
+            answer => self.moves_past(at, stream, sequence, answer).await?,
         };
         for waiter in waiters {
             fill_slot(&waiter.slot, settle);
         }
         self.bell.notify();
         Ok(true)
+    }
+
+    /// `sequence` of `stream` failed held (its `attempt` counted): report
+    /// it, and hold the stream, every delivery waiting on it answered held
+    /// for the retry delay.
+    fn holds(
+        &self,
+        at: usize,
+        stream: &Cover,
+        (sequence, attempt): (u64, u32),
+        cause: Cause,
+        waiters: Vec<Waiter>,
+    ) {
+        self.fail(at, stream, Some(sequence), cause, Outcome::Held);
+        self.runs[at].attempted(stream, sequence);
+        let held = Settle::Held {
+            after: Some(self.after(attempt)),
+        };
+        for waiter in waiters {
+            fill_slot(&waiter.slot, held);
+        }
+        self.hold_all(at, stream, held);
+    }
+
+    /// `sequence` of `stream` was answered handled, or failed and
+    /// dead-lettered: its position moves past it (a policy's was moved with
+    /// its outputs), and what became of it is reported, once it is recorded.
+    /// How its deliveries are settled.
+    async fn moves_past(
+        &self,
+        at: usize,
+        stream: &Cover,
+        sequence: u64,
+        answer: Answer,
+    ) -> Result<Settle, D::Error> {
+        let run = &self.runs[at];
+        if !run.pool.is_policy() {
+            self.write(at, stream, sequence + 1).await?;
+        }
+        run.lock().attempts.remove(&(key(stream), sequence));
+        run.with_lane(stream, |lane| lane.mark = lane.mark.max(sequence + 1));
+        match answer {
+            Answer::Passed(cause) => {
+                self.fail(at, stream, Some(sequence), cause, Outcome::Passed);
+                Ok(Settle::DeadLettered)
+            }
+            _ => {
+                self.handled(at, stream, sequence);
+                Ok(Settle::Handled)
+            }
+        }
     }
 
     async fn hand(&self, at: usize, item: Item<'_>) -> Answer {
@@ -913,12 +967,12 @@ where
         let run = &self.runs[at];
         let attempt = run.attempt(stream, missing);
         run.attempted(stream, missing);
-        let cause = Report::new(MISSING).arg("sequence", missing);
+        let cause = Cause::new(MISSING).arg("sequence", missing);
         let outcome = match self.shared.retry.last(attempt) {
             true => Outcome::DeadLettered,
             false => Outcome::Held,
         };
-        run.fail(stream, Some(missing), cause, outcome);
+        self.fail(at, stream, Some(missing), cause, outcome);
         let waiting = run.with_lane(stream, |lane| std::mem::take(&mut lane.waiting));
         let mut all: Vec<(u64, Waiter)> = (waiters.into_iter())
             .map(|waiter| (missing, waiter))

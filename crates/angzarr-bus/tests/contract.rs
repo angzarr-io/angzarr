@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use angzarr_bus::coded_diagnostic::{Arg, Diagnostic, Report};
 use angzarr_bus::contract::transport::TransportHarness;
-use angzarr_bus::contract::{Delivery, Domains, Failing, Harness, React, Scripted, Sink, Wake};
+use angzarr_bus::contract::{
+    Brokerish, Carry, Delivery, Domains, Failing, Harness, React, Scripted, Sink, Wake,
+};
 use angzarr_bus::{
     Admitted, Answer, Dispatch, Following, Handler, Hub, Item, Pumped, RetryPolicy, Scope,
     StoreRead, StoreTransport, Timer,
@@ -252,12 +254,17 @@ fn page(sequence: u64, id: Option<angzarr_proto::v1::Uuid>) -> EventPage {
     }
 }
 
-/// A timer that fires as soon as the runtime has run everything else.
+/// A timer that fires as soon as the runtime has run everything else, for
+/// any wait up to the poll's (`EVERY`): a longer one (a held delivery's
+/// hour) never passes.
 struct Soon;
 
 impl Timer for Soon {
-    fn after(&self, _: Duration) -> BoxFuture<'_, ()> {
-        Box::pin(tokio::task::yield_now())
+    fn after(&self, after: Duration) -> BoxFuture<'_, ()> {
+        match after <= EVERY {
+            true => Box::pin(tokio::task::yield_now()),
+            false => Box::pin(std::future::pending()),
+        }
     }
 }
 
@@ -318,12 +325,13 @@ impl Run {
         self.store.inner()
     }
 
-    /// A hub over `transport`, pumped: its positions in the faulty store,
-    /// its recovery and resolution reading the memory store beneath, a
-    /// reader apart from the position store.
-    fn hub<T>(&self, transport: T) -> ReferenceBus<'_, T> {
+    /// A hub over `transport`, pumped and carried as `carry` says: its
+    /// positions in the faulty store, its recovery and resolution reading
+    /// the memory store beneath, a reader apart from the position store.
+    fn hub<T>(&self, transport: T, carry: Carry) -> ReferenceBus<'_, T> {
         let reads = StoreRead::new(self.memory());
-        let hub = Hub::reading(Pumped::new(transport), &self.store, self.reference(), reads);
+        let carried = Brokerish::new(Pumped::new(transport), carry);
+        let hub = Hub::reading(carried, &self.store, self.reference(), reads);
         hub.retrying(retry(), || 0.0)
     }
 
@@ -358,7 +366,8 @@ impl Run {
     }
 }
 
-type ReferenceBus<'h, T> = Hub<'h, Pumped<T>, Store, Reference<'h>, StoreRead<'h, MemoryStore>>;
+type ReferenceBus<'h, T> =
+    Hub<'h, Brokerish<Pumped<T>>, Store, Reference<'h>, StoreRead<'h, MemoryStore>>;
 
 impl Harness for Run {
     type Projector = (String, Arc<dyn Sink>);
@@ -374,16 +383,16 @@ impl Harness for Run {
         }
     }
 
-    fn bus(&self, wake: Wake) -> Self::Bus<'_> {
+    fn bus(&self, wake: Wake, carry: Carry) -> Self::Bus<'_> {
         let timer: &'static dyn Timer = match wake {
             Wake::Poll => &Soon,
             Wake::CommitOnly => &Never,
         };
-        self.hub(self.transport(timer))
+        self.hub(self.transport(timer), carry)
     }
 
-    fn bus_over(&self, transport: Scripted) -> Self::Scripted<'_> {
-        self.hub(transport)
+    fn bus_over(&self, transport: Scripted, carry: Carry) -> Self::Scripted<'_> {
+        self.hub(transport, carry)
     }
 
     fn projector(&self, name: &str, sink: Arc<dyn Sink>) -> Self::Projector {
@@ -470,14 +479,14 @@ async fn record(store: &MemoryStore, name: &str, stream: &Cover, mark: u64) {
 }
 
 impl TransportHarness for Run {
-    type Transport<'h> = StoreTransport<'h, Store>;
+    type Transport<'h> = Brokerish<Pumped<StoreTransport<'h, Store>>>;
 
     fn domain(&self) -> String {
         "first".to_string()
     }
 
-    fn transport(&self) -> Self::Transport<'_> {
-        Run::transport(self, &Soon)
+    fn transport(&self, carry: Carry) -> Self::Transport<'_> {
+        Brokerish::new(Pumped::new(Run::transport(self, &Soon)), carry)
     }
 
     async fn append(&self, stream: &Cover) {

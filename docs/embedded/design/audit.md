@@ -941,14 +941,15 @@ reads the predecessors from the store and hands them first.
   held (`Held { after }`, the retry policy's delay) and handed again, its
   stream waiting for it. Attempts are counted in memory: a restart
   resets them. A policy's failure is
-  its step's. Every failure is reported in what `more` is asked with. A
+  its step's. Every failure is reported as it happens (`Report::Failed`). A
   purged stream is handed its tombstone, an event at the next sequence (a
   policy is not called for it; its position moves past it); a stream with
   its events below a tombstone deleted is recovered from the tombstone; a
   fork page is never handed, though its sequence counts.
 - **Runtime-agnostic.** The instances run concurrently inside the serve's
-  one future, with no thread or task of its own; `more` is asked each
-  time every pool is idle, and the serve returns when it says no.
+  one future, with no thread or task of its own; it runs until its `Stop`
+  fires, then drains (no new delivery, what is in flight settled, its
+  position recorded) and returns the totals of what it reported.
 
 ### Re-runs
 

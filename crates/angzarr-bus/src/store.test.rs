@@ -115,8 +115,11 @@ where
     transport.open(opening).await.unwrap()
 }
 
+/// What a feed hands: the handle a delivery is settled by, and the delivery.
+type Handed<F> = Result<(<F as Feed>::Token, Box<Delivery>), <F as Feed>::Error>;
+
 /// What the feed answers when polled once, if it answers at once.
-fn now<F: Feed>(feed: &F) -> Option<Result<Next<F::Token>, F::Error>> {
+fn now<F: Feed>(feed: &F) -> Option<Handed<F>> {
     let mut next = pin!(feed.next());
     match next.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(answer) => Some(answer),
@@ -124,42 +127,33 @@ fn now<F: Feed>(feed: &F) -> Option<Result<Next<F::Token>, F::Error>> {
     }
 }
 
-/// The feed's next answer, within a deadline.
-async fn answer<F: Feed>(feed: &F) -> Next<F::Token>
-where
-    F::Error: std::fmt::Debug,
-{
-    let next = tokio::time::timeout(Duration::from_secs(300), feed.next());
-    next.await.expect("it answers").expect("it does not fail")
-}
-
-/// The feed's next delivery, skipping idle answers, within a deadline.
+/// The feed's next delivery, within a deadline.
 async fn delivery<F: Feed>(feed: &F) -> (F::Token, Delivery)
 where
     F::Error: std::fmt::Debug,
 {
-    let deliver = async {
-        loop {
-            if let Next::Delivery(token, delivery) = answer(feed).await {
-                return (token, *delivery);
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(300), deliver)
+    let next = tokio::time::timeout(Duration::from_secs(300), feed.next());
+    let (token, delivery) = next
         .await
         .expect("a delivery comes")
+        .expect("it does not fail");
+    (token, *delivery)
 }
 
-/// Whether the feed answers idle (and not with a delivery) the next `times`
-/// times it is asked.
-async fn stays_idle<F: Feed>(feed: &F, times: usize) -> bool
-where
-    F::Error: std::fmt::Debug,
-{
-    for _ in 0..times {
-        if !matches!(answer(feed).await, Next::Idle) {
+/// Whether the feed delivers nothing while it is asked, and the runtime
+/// yields, `yields` times: it waits, as a broker's consumer does, and says
+/// nothing. The ask is dropped after, as a stop drops it.
+async fn stays_quiet<F: Feed>(feed: &F, yields: usize) -> bool {
+    let mut next = pin!(feed.next());
+    for _ in 0..yields {
+        if next
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_ready()
+        {
             return false;
         }
+        tokio::task::yield_now().await;
     }
     true
 }
@@ -208,13 +202,13 @@ async fn a_purged_stream_is_delivered_from_the_mark_its_position_holds() {
         assert_eq!(next.sequence, expected, "the tombstone, then what follows");
         feed.settle(token, Settle::Handled).await.unwrap();
     }
-    assert!(stays_idle(&feed, 3).await);
+    assert!(stays_quiet(&feed, 3).await);
 }
 
 /// A feed of two instances' worth of streams with its one slot taken, and
-/// another stream owing: it must not say it is idle.
+/// another stream owing: it waits (it owes what its credit does not allow).
 #[tokio::test]
-async fn a_stream_owing_new_events_while_the_credit_is_full_keeps_the_feed_from_idling() {
+async fn a_stream_owing_new_events_while_the_credit_is_full_keeps_the_feed_waiting() {
     let store = MemoryStore::default();
     append(&store, &stream(1), 1).await;
     append(&store, &stream(2), 1).await;
@@ -233,7 +227,7 @@ async fn a_stream_owing_new_events_while_the_credit_is_full_keeps_the_feed_from_
 }
 
 #[tokio::test]
-async fn a_stream_owing_a_redelivery_while_the_credit_is_full_keeps_the_feed_from_idling() {
+async fn a_stream_owing_a_redelivery_while_the_credit_is_full_keeps_the_feed_waiting() {
     let store = MemoryStore::default();
     for n in 1..=3 {
         append(&store, &stream(n), 1).await;
@@ -296,7 +290,7 @@ async fn a_delivery_held_for_a_delay_is_not_released_by_the_poll() {
     };
     feed.settle(token, held).await.unwrap();
     assert!(
-        stays_idle(&feed, 10).await,
+        stays_quiet(&feed, 10).await,
         "polls pass, its delay does not"
     );
 }
@@ -338,8 +332,8 @@ async fn a_delivery_held_for_no_time_is_delivered_again_at_once() {
     };
     feed.settle(token, held).await.unwrap();
     match now(&feed).expect("it answers at once") {
-        Ok(Next::Delivery(_, again)) => assert_eq!(again.sequence, first.sequence),
-        _ => panic!("delivered again at once, on a timer that never fires"),
+        Ok((_, again)) => assert_eq!(again.sequence, first.sequence),
+        Err(_) => panic!("delivered again at once, on a timer that never fires"),
     }
 }
 
@@ -356,7 +350,7 @@ async fn a_poll_without_a_push_notices_what_was_committed_by_the_change_token() 
     let feed = open(&transport, &scope(), 1).await;
     let (token, _) = delivery(&feed).await;
     feed.settle(token, Settle::Handled).await.unwrap();
-    assert!(stays_idle(&feed, 2).await);
+    assert!(stays_quiet(&feed, 2).await);
     append(&store, &stream(1), 1).await;
     let (_, next) = delivery(&feed).await;
     assert_eq!(next.sequence, 1, "the commit is noticed by the poll");
@@ -379,7 +373,7 @@ async fn a_settlement_of_a_delivery_not_out_changes_nothing() {
         .await
         .unwrap();
     assert!(
-        stays_idle(&feed, 3).await,
+        stays_quiet(&feed, 3).await,
         "{} is settled once; a second settlement is nothing",
         first.sequence
     );
@@ -817,8 +811,8 @@ async fn a_call_dropped_while_the_change_feed_is_answering_loses_no_commit() {
     )
     .pushed_by(&store);
     let feed = open(&transport, &scope(), 1).await;
-    // Idle first, so the next call waits for a commit.
-    assert!(matches!(answer(&feed).await, Next::Idle));
+    // Waiting first, so the next call waits for a commit.
+    assert!(stays_quiet(&feed, 5).await);
     append(&store, &stream(1), 1).await;
     {
         // Polled until the change feed pauses mid-answer, then dropped.
@@ -846,7 +840,7 @@ async fn a_call_dropped_while_the_change_feed_is_answering_loses_no_commit() {
 }
 
 #[tokio::test]
-async fn a_feed_does_not_answer_idle_while_a_commit_landed_during_its_read_is_unread() {
+async fn a_commit_landed_during_the_feeds_read_is_delivered_not_left_unread() {
     use std::sync::atomic::AtomicBool;
     let store = MemoryStore::default();
     let pausing = Pausing {
@@ -862,7 +856,7 @@ async fn a_feed_does_not_answer_idle_while_a_commit_landed_during_its_read_is_un
     )
     .pushed_by(&store);
     let feed = open(&transport, &scope(), 1).await;
-    assert!(matches!(answer(&feed).await, Next::Idle));
+    assert!(stays_quiet(&feed, 5).await);
     let elsewhere = Cover {
         domain: "elsewhere".to_string(),
         ..stream(9)
@@ -877,9 +871,21 @@ async fn a_feed_does_not_answer_idle_while_a_commit_landed_during_its_read_is_un
         append(&store, &stream(1), 1).await;
         pausing.resume.store(true, Ordering::SeqCst);
     };
-    let (_, next) = tokio::join!(committing, answer(&feed));
-    assert!(
-        matches!(next, Next::Delivery(..)),
-        "delivered, not idle with a commit unread"
+    let (_, (_, next)) = tokio::join!(committing, delivery(&feed));
+    assert_eq!(
+        next.stream,
+        stream(1),
+        "delivered, not left with a commit unread"
     );
+}
+
+#[test]
+fn a_lane_is_kept_while_it_has_a_cursor_or_a_delivery_out() {
+    let fresh = Lane::new(stream(1), 0);
+    assert!(!fresh.kept(), "nothing delivered, nothing out");
+    let marked = Lane::new(stream(1), 3);
+    assert!(marked.kept(), "a mark past the start");
+    let mut out = Lane::new(stream(1), 0);
+    out.out = Some(0);
+    assert!(out.kept(), "a delivery unsettled");
 }

@@ -9,8 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_bus::contract::{Delivery, Domains, Failing, Harness, React, Scripted, Sink, Wake};
-use angzarr_bus::{Pumped, RetryPolicy};
+use angzarr_bus::contract::{
+    Brokerish, Carry, Delivery, Domains, Failing, Harness, React, Scripted, Sink, Wake,
+};
+use angzarr_bus::{Pumped, RetryPolicy, StoreTransport};
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_router::error::{CodedError, RetryableStatus};
 use angzarr_router::hpb::{self, ProjectRequest, ProjectResponse};
@@ -22,7 +24,7 @@ use crate::toys::{at, command, instant, ledger, no_retries, Account, AccountCmd,
 use crate::v1::{Cover, EventPage, EventRef};
 use crate::{
     pack, Bus, BusPolicy, Host, Kernel, MemoryDeadLetters, Payload as _, PositionKey, Processed,
-    Registry, Timestamp, Wait,
+    Registry, StoreFed, Timestamp, Wait,
 };
 
 /// The suite's sink, as the router's projector port.
@@ -189,8 +191,9 @@ impl Embedded {
 impl Harness for Embedded {
     type Projector = Box<dyn DynProjectorHandler>;
     type Policy = BusPolicy;
-    type Bus<'h> = crate::Bus<'h, FaultyStore<MemoryStore>>;
-    type Scripted<'h> = crate::Bus<'h, FaultyStore<MemoryStore>, Pumped<Scripted>>;
+    type Bus<'h> =
+        crate::Bus<'h, FaultyStore<MemoryStore>, Brokerish<StoreFed<'h, FaultyStore<MemoryStore>>>>;
+    type Scripted<'h> = crate::Bus<'h, FaultyStore<MemoryStore>, Brokerish<Pumped<Scripted>>>;
 
     fn domains(&self) -> Domains {
         Domains {
@@ -200,7 +203,7 @@ impl Harness for Embedded {
         }
     }
 
-    fn bus(&self, wake: Wake) -> Self::Bus<'_> {
+    fn bus(&self, wake: Wake, carry: Carry) -> Self::Bus<'_> {
         let wait: &dyn Wait = match wake {
             Wake::Poll => &Soon,
             Wake::CommitOnly => &Never,
@@ -209,18 +212,15 @@ impl Harness for Embedded {
             true => angzarr_bus::Following::Changes(self.memory()),
             false => angzarr_bus::Following::FullScan,
         };
-        let host = Host::new(
-            &self.store,
-            &self.kernel,
-            &clock,
-            wait,
-            Duration::from_secs(1),
-            following,
-        );
-        Bus::new(host.pushed_by(self.memory()).retrying(retry()))
+        let every = Duration::from_secs(1);
+        let host = Host::new(&self.store, &self.kernel, &clock, wait, every, following);
+        let store =
+            StoreTransport::new(&self.store, wait, every, following).pushed_by(self.memory());
+        let carried = Brokerish::new(Pumped::new(store), carry);
+        Bus::over(carried, host.pushed_by(self.memory()).retrying(retry()))
     }
 
-    fn bus_over(&self, transport: Scripted) -> Self::Scripted<'_> {
+    fn bus_over(&self, transport: Scripted, carry: Carry) -> Self::Scripted<'_> {
         let host = Host::new(
             &self.store,
             &self.kernel,
@@ -229,7 +229,10 @@ impl Harness for Embedded {
             Duration::from_secs(1),
             angzarr_bus::Following::FullScan,
         );
-        Bus::over(Pumped::new(transport), host.retrying(retry()))
+        Bus::over(
+            Brokerish::new(Pumped::new(transport), carry),
+            host.retrying(retry()),
+        )
     }
 
     fn projector(&self, name: &str, sink: Arc<dyn Sink>) -> Self::Projector {
