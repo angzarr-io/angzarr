@@ -8,7 +8,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,8 +18,8 @@ use angzarr_bus::contract::{
     Brokerish, Carry, Delivery, Domains, Failing, Harness, React, Scripted, Sink, Wake,
 };
 use angzarr_bus::{
-    Admitted, Answer, Dispatch, Following, Handler, Hub, Item, Pumped, RetryPolicy, Scope,
-    StoreRead, StoreTransport, Timer,
+    Admitted, Answer, Dispatch, Following, Handler, Hub, Item, Pumped, Recover, Recovered, Resolve,
+    RetryPolicy, Scope, StorePages, StoreRead, StoreTransport, Timer,
 };
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
@@ -268,6 +268,18 @@ impl Timer for Soon {
     }
 }
 
+/// A timer on the runtime's clock, which the checks pause: the bus's own
+/// waits (where it retries what it could not read) end when everything else
+/// is idle.
+#[derive(Clone, Copy)]
+struct Sleeps;
+
+impl Timer for Sleeps {
+    fn after(&self, after: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::time::sleep(after))
+    }
+}
+
 /// A timer that never fires.
 struct Never;
 
@@ -283,8 +295,77 @@ struct Run {
     store: Store,
     letters: AtomicUsize,
     commands: AtomicU64,
+    /// The next this many reads of the bus's recovery and resolution fail.
+    reads_down: AtomicU32,
     /// The store transport is told which streams a commit touched.
     incremental: bool,
+}
+
+/// The reads that recover and resolve for the bus, the store's, failing as
+/// many times as the run says: the authoritative store's `GetEvents` that
+/// cannot be reached.
+struct Faulted<'h> {
+    inner: StoreRead<'h, MemoryStore>,
+    down: &'h AtomicU32,
+}
+
+/// Whether one of `down` is left, spending it.
+fn spend(down: &AtomicU32) -> bool {
+    let spent = down.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+        left.checked_sub(1)
+    });
+    spent.is_ok()
+}
+
+fn unreachable() -> StoreError {
+    StoreError::Unavailable(angzarr_ports::Cause::new("angzarr-bus-test-store-down", []))
+}
+
+/// [`Faulted`]'s recovery.
+struct FaultedPages<'a> {
+    inner: StorePages<'a, MemoryStore>,
+    down: &'a AtomicU32,
+}
+
+impl Recover for Faulted<'_> {
+    type Error = StoreError;
+    type Pages<'a>
+        = FaultedPages<'a>
+    where
+        Self: 'a;
+
+    fn recover<'a>(&'a self, stream: &'a Cover, from: u64, to: u64) -> FaultedPages<'a> {
+        FaultedPages {
+            inner: self.inner.recover(stream, from, to),
+            down: self.down,
+        }
+    }
+}
+
+impl angzarr_bus::Pages for FaultedPages<'_> {
+    type Error = StoreError;
+
+    async fn next(&mut self) -> Option<Result<Recovered, StoreError>> {
+        match spend(self.down) {
+            true => Some(Err(unreachable())),
+            false => self.inner.next().await,
+        }
+    }
+}
+
+impl Resolve for Faulted<'_> {
+    type Error = StoreError;
+
+    async fn resolve(
+        &self,
+        stream: &Cover,
+        sequence: u64,
+    ) -> Result<Option<EventPage>, StoreError> {
+        match spend(self.down) {
+            true => Err(unreachable()),
+            false => self.inner.resolve(stream, sequence).await,
+        }
+    }
 }
 
 const EVERY: Duration = Duration::from_secs(1);
@@ -304,11 +385,15 @@ fn hang() -> Pin<Box<dyn Future<Output = ()>>> {
 /// The bus's retry cap in the reference run.
 const CAP: u32 = 2;
 
-/// The reference run's retry policy: two retries, at once.
+/// The reference run's retry policy: two retries, each a millisecond after
+/// (the store transport's timer is `Soon`: a longer hold would never pass).
 fn retry() -> RetryPolicy {
     RetryPolicy {
         cap: Some(CAP),
-        ..RetryPolicy::default()
+        initial: Duration::from_millis(1),
+        multiplier: 1.0,
+        max: Duration::from_millis(1),
+        jitter: 0.0,
     }
 }
 
@@ -329,10 +414,17 @@ impl Run {
     /// positions in the faulty store, its recovery and resolution reading
     /// the memory store beneath, a reader apart from the position store.
     fn hub<T>(&self, transport: T, carry: Carry) -> ReferenceBus<'_, T> {
-        let reads = StoreRead::new(self.memory());
+        let reads = self.reads();
         let carried = Brokerish::new(Pumped::new(transport), carry);
-        let hub = Hub::reading(carried, &self.store, self.reference(), reads);
+        let hub = Hub::reading(carried, &self.store, self.reference(), reads, Sleeps);
         hub.retrying(retry(), || 0.0)
+    }
+
+    fn reads(&self) -> Faulted<'_> {
+        Faulted {
+            inner: StoreRead::new(self.memory()),
+            down: &self.reads_down,
+        }
     }
 
     fn reference(&self) -> Reference<'_> {
@@ -366,8 +458,7 @@ impl Run {
     }
 }
 
-type ReferenceBus<'h, T> =
-    Hub<'h, Brokerish<Pumped<T>>, Store, Reference<'h>, StoreRead<'h, MemoryStore>>;
+type ReferenceBus<'h, T> = Hub<'h, Brokerish<Pumped<T>>, Store, Reference<'h>, Faulted<'h>>;
 
 impl Harness for Run {
     type Projector = (String, Arc<dyn Sink>);
@@ -450,6 +541,10 @@ impl Harness for Run {
     fn fail_position_commit(&self, outputs: usize) {
         let sound = std::iter::repeat_n(Fault::Sound, outputs.saturating_sub(1));
         self.store.fail(sound.chain([Fault::Unavailable]));
+    }
+
+    fn fail_reads(&self, times: u32) {
+        self.reads_down.store(times, Ordering::SeqCst);
     }
 
     fn retry_cap(&self) -> u32 {

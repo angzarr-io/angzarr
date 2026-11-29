@@ -32,9 +32,13 @@
 //! - **A policy's position moves with its outputs**: never past a trigger
 //!   whose outputs are not all durable, and a re-run delivers nothing
 //!   twice.
-//! - **A failure is held and handed again**, or, for a policy, what its
-//!   router's bug setting says (dead-lettered, the position past it, or
-//!   held).
+//! - **A handler's failure is held and handed again**, or, for a policy,
+//!   what its router's bug setting says (dead-lettered, the position past
+//!   it, or held). The retry and the dead-lettering are each transport's, by
+//!   its broker's own mechanism ([`Settle`]); the bus says only that the
+//!   delivery failed, or that it is poison. **The bus's own problems** (a
+//!   store that cannot be read) are never a redelivery: it retries them in
+//!   place, the delivery unsettled ([`Patience`]).
 //! - **A serve ends when it is stopped**, never on a quiet moment: no
 //!   broker can say a consumer is caught up. [`stop`] makes the signal; on it
 //!   the bus takes no new delivery, settles what is in flight (positions
@@ -56,7 +60,7 @@
 //! positions, dedup by the mark, order and gaps recovered through a
 //! [`Recover`] (the event store's, [`StoreRead`], unless the transport
 //! re-sends), references resolved through a [`Resolve`], attempts and the
-//! [`RetryPolicy`], credit, and the stop and drain of a serve; its
+//! [`RetryPolicy`], its own retries ([`Patience`]), credit, and the stop and drain of a serve; its
 //! handlers are reached through a [`Dispatch`]. A transport is assembled from shared components: the
 //! [`CreditGate`], [`Delayed`] for held deliveries, and the recovery and
 //! resolution above.
@@ -92,11 +96,11 @@ use std::future::Future;
 
 pub use credit::CreditGate;
 pub use drain::drain_to_heads;
-pub use hub::{Admitted, Answer, Dispatch, Hub, Item, AHEAD, MISSING};
+pub use hub::{Admitted, Answer, Dispatch, Hub, Item, MISSING};
 pub use positions::{DurablePositions, MemoryPositions, Positions};
 pub use pump::Pumped;
 pub use recovery::{Pages, Recover, Recovered, Resolve, StorePages, StoreRead};
-pub use retry::{Delayed, RetryPolicy};
+pub use retry::{Delayed, Patience, RetryPolicy};
 pub use served::{Failed, Outcome, Report, Served};
 pub use stop::{stop, Fired, Stop, StopHandle};
 pub use store::{ChangeSource, Following, StoreFeed, StoreToken, StoreTransport};
@@ -123,8 +127,11 @@ pub trait Bus {
     /// bus has (the name keys its positions and, for a policy, its
     /// outputs' ids), or a handler the bus cannot serve.
     type Refused: coded_diagnostic::Diagnostic;
-    /// Why serving stopped: what the bus cannot hold and hand again (a
-    /// store that fails).
+    /// Why serving stopped: what the bus cannot go on after, which is a
+    /// subscription that cannot be opened (a policy's pending outputs that
+    /// cannot be relayed) or a transport that fails. A store that fails inside
+    /// a delivery is not one: the bus retries it in place, and past its
+    /// patience lets the delivery go held and reports it ([`Failed`]).
     type Error: coded_diagnostic::Diagnostic;
 
     /// Serve `subscription` too, from the next [`Bus::serve`] on.

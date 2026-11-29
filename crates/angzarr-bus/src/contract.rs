@@ -41,6 +41,11 @@
 //! | [`a_stop_fired_before_the_serve_delivers_nothing`] | a stop already fired |
 //! | [`each_delivery_is_reported_as_it_settles`] | reports as each delivery settles, not at the end |
 //! | [`a_stopped_serve_leaves_its_positions_for_the_next`] | positions recorded across a stop |
+//! | [`a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport`] | the bus's own read failing stays in the bus |
+//! | [`a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_back`] | a store failure inside a delivery stays in the bus |
+//! | [`deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked`] | credit, not a nack, bounds what waits ahead |
+//! | [`a_handlers_failure_is_the_one_hold_the_transport_sees`] | only a handler's failure raises an attempt |
+//! | [`a_held_delivery_never_comes_back_at_once`] | no zero-delay hold |
 //!
 //! **Broker-like.** [`bus_contract!`](crate::bus_contract) runs every check
 //! twice: exact, and with the harness [`Brokered`]: its transports redeliver
@@ -200,6 +205,10 @@ pub trait Harness {
     /// Put subscription `name`'s stored position on `stream` back at `to`:
     /// a checkpoint lost after what it covered landed.
     fn rewind(&self, name: &str, stream: &Cover, to: u64) -> impl Future<Output = ()>;
+    /// The next `times` reads the bus makes of the stream store to fill a gap
+    /// or resolve a reference (a recovery, the `GetEvents` call of a remote
+    /// setup) fail: the store could not say.
+    fn fail_reads(&self, times: u32);
     /// The next commit that moves a policy's position past a trigger whose
     /// answer was `outputs` outputs fails, landing nothing.
     fn fail_position_commit(&self, outputs: usize);
@@ -721,6 +730,176 @@ pub async fn a_stopped_serve_leaves_its_positions_for_the_next<H: Harness>(harne
         "each once, in order, across the stop"
     );
     assert_eq!(harness.position(PROBE, &a).await, 4);
+}
+
+/// A fill the bus cannot read is the bus's own problem, not a failure of
+/// the delivery: the read of the authoritative store (a recovery, in a
+/// remote setup the `GetEvents` call) that fails is retried in the bus
+/// while the delivery stays unsettled, so the broker is never handed back a
+/// redelivery for it (which would count against its delivery limit). The
+/// delivery is settled once, handled, its attempt never raised.
+pub async fn a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport<H: Harness>(
+    harness: H,
+) {
+    let domains = harness.domains();
+    let a = stream(&domains.first, 1);
+    append(&harness, &a, 3).await;
+    let script = Scripted::new([(a.clone(), 2, Body::Reference)]);
+    let probe = Probe::new();
+    harness.fail_reads(3);
+    let mut bus = bus_over(&harness, script.clone());
+    let scope = Scope::domain(&domains.first);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    let all = script.clone();
+    serve(&harness, &mut bus, "a failed fill", move |_| {
+        !all.settled().is_empty()
+    })
+    .await;
+    assert_eq!(probe.handed(), events(&a, 0..3), "in order, once each");
+    let settled: Vec<_> = (script.settled().into_iter())
+        .map(|(_, sequence, attempt, settle)| (sequence, attempt, settle))
+        .collect();
+    assert_eq!(
+        settled,
+        [(2, 0, Settle::Handled)],
+        "settled once, no hold, no attempt counted"
+    );
+    assert_eq!(harness.position(PROBE, &a).await, 3);
+}
+
+/// A store failure inside a delivery (here a position that cannot be
+/// written) is the bus's own problem too: it is retried in the bus, the
+/// handler is not called again for it, and the transport sees no hold.
+pub async fn a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_back<H: Harness>(
+    harness: H,
+) {
+    let domains = harness.domains();
+    let a = stream(&domains.first, 1);
+    append(&harness, &a, 2).await;
+    let script = Scripted::new([
+        (a.clone(), 0, Body::Reference),
+        (a.clone(), 1, Body::Reference),
+    ]);
+    let probe = Probe::new();
+    harness.fail_position_commit(1);
+    let mut bus = bus_over(&harness, script.clone());
+    let scope = Scope::domain(&domains.first);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    let all = script.clone();
+    serve(&harness, &mut bus, "a store failure", move |_| {
+        all.settled().len() >= 2
+    })
+    .await;
+    assert_eq!(probe.handed(), events(&a, 0..2), "each handled once");
+    let settles = script.settled().into_iter();
+    let settled: Vec<_> = settles
+        .map(|(_, _, attempt, settle)| (attempt, settle))
+        .collect();
+    assert_eq!(
+        settled,
+        [(0, Settle::Handled), (0, Settle::Handled)],
+        "no hold, no attempt counted"
+    );
+    assert_eq!(harness.position(PROBE, &a).await, 2);
+}
+
+/// Deliveries that wait ahead of their stream's mark stay unsettled, within
+/// the credit (the broker's prefetch): none is handed back to the broker to
+/// make room, which would raise its attempt count with no handler having
+/// failed.
+pub async fn deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked<
+    H: Harness,
+>(
+    harness: H,
+) {
+    let domains = harness.domains();
+    let a = stream(&domains.first, 1);
+    append(&harness, &a, 10).await;
+    let script = Scripted::new((0..10).rev().map(|n| (a.clone(), n, Body::Reference)));
+    let probe = Probe::new();
+    let mut bus = bus_over(&harness, script.clone());
+    let scope = Scope::domain(&domains.first);
+    project(&harness, &mut bus, PROBE, scope, credit(10), &probe);
+    let all = script.clone();
+    serve(&harness, &mut bus, "ten ahead", move |_| {
+        all.settled().len() >= 10
+    })
+    .await;
+    assert_eq!(probe.handed(), events(&a, 0..10), "in order, once each");
+    let settled = script.settled();
+    assert_eq!(settled.len(), 10, "each settled once");
+    let untouched = settled
+        .iter()
+        .all(|(_, _, attempt, settle)| *attempt == 0 && *settle == Settle::Handled);
+    assert!(untouched, "none held, no attempt counted: {settled:?}");
+}
+
+/// What reaches a transport as a hold is a handler's failure alone: with
+/// reads failing meanwhile, the one event its handler fails once is the one
+/// hold the transport sees, and its attempt count rises by that one.
+pub async fn a_handlers_failure_is_the_one_hold_the_transport_sees<H: Harness>(harness: H) {
+    let domains = harness.domains();
+    let a = stream(&domains.first, 1);
+    append(&harness, &a, 3).await;
+    let script = Scripted::new([(a.clone(), 2, Body::Reference)]);
+    let probe = Probe::new();
+    probe.lock().failing.push((event(&a, 1), false));
+    harness.fail_reads(2);
+    let mut bus = bus_over(&harness, script.clone());
+    let scope = Scope::domain(&domains.first);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    let all = script.clone();
+    serve(&harness, &mut bus, "one failure", move |_| {
+        all.settled().len() >= 2
+    })
+    .await;
+    let settled: Vec<_> = (script.settled().into_iter())
+        .map(|(_, sequence, attempt, settle)| (sequence, attempt, settle))
+        .collect();
+    assert!(
+        matches!(
+            settled[..],
+            [(2, 0, Settle::Held { .. }), (2, 1, Settle::Handled)]
+        ),
+        "one hold, for the handler's failure: {settled:?}"
+    );
+    assert_eq!(harness.position(PROBE, &a).await, 3);
+}
+
+/// A hold is never immediate, whatever the retry policy: each is a delay of
+/// at least [`RetryPolicy::MIN_DELAY`](crate::RetryPolicy::MIN_DELAY), so a
+/// failing event cannot be redelivered at the broker's speed.
+pub async fn a_held_delivery_never_comes_back_at_once<H: Harness>(harness: H) {
+    let domains = harness.domains();
+    let a = stream(&domains.first, 1);
+    append(&harness, &a, 1).await;
+    let script = Scripted::new([(a.clone(), 0, Body::Reference)]);
+    let probe = Probe::new();
+    for _ in 0..2 {
+        probe.lock().failing.push((event(&a, 0), false));
+    }
+    let mut bus = bus_over(&harness, script.clone());
+    let scope = Scope::domain(&domains.first);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    let all = script.clone();
+    serve(&harness, &mut bus, "two holds", move |_| {
+        all.settled().len() >= 3
+    })
+    .await;
+    let holds: Vec<_> = (script.settled().into_iter())
+        .filter_map(|(_, _, _, settle)| match settle {
+            Settle::Held { after } => Some(after),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(holds.len(), 2, "held twice: {holds:?}");
+    for after in holds {
+        let delayed = after.is_some_and(|after| after >= crate::RetryPolicy::MIN_DELAY);
+        assert!(
+            delayed,
+            "a hold carries a delay of at least a moment: {after:?}"
+        );
+    }
 }
 
 #[cfg(feature = "purge")]
@@ -1327,6 +1506,10 @@ impl<H: Harness> Harness for Brokered<H> {
         self.0.fail_position_commit(outputs);
     }
 
+    fn fail_reads(&self, times: u32) {
+        self.0.fail_reads(times);
+    }
+
     fn retry_cap(&self) -> u32 {
         self.0.retry_cap()
     }
@@ -1387,6 +1570,11 @@ macro_rules! bus_contract {
             a_stop_fired_before_the_serve_delivers_nothing,
             each_delivery_is_reported_as_it_settles,
             a_stopped_serve_leaves_its_positions_for_the_next,
+            a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport,
+            a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_back,
+            deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked,
+            a_handlers_failure_is_the_one_hold_the_transport_sees,
+            a_held_delivery_never_comes_back_at_once,
         );
     };
     (purge, $(#[$t:meta])+, $f:expr) => {
@@ -1454,6 +1642,11 @@ pub const CHECKS: &[&str] = &[
     "a_stop_fired_before_the_serve_delivers_nothing",
     "each_delivery_is_reported_as_it_settles",
     "a_stopped_serve_leaves_its_positions_for_the_next",
+    "a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport",
+    "a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_back",
+    "deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked",
+    "a_handlers_failure_is_the_one_hold_the_transport_sees",
+    "a_held_delivery_never_comes_back_at_once",
 ];
 
 // ---------------------------------------------------------------- scripted
@@ -1479,6 +1672,7 @@ struct ScriptState {
     next: u64,
     out: BTreeMap<u64, (Cover, u64, Body, u32)>,
     settled: Vec<(Cover, u64, u32, Settle)>,
+    ack_wait: Option<std::time::Duration>,
 }
 
 impl Scripted {
@@ -1499,6 +1693,14 @@ impl Scripted {
         self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Declaring `ack_wait` as how long a delivery may stay unsettled
+    /// before its broker redelivers it ([`PullTransport::ack_wait`]); it
+    /// declares none otherwise.
+    pub fn declaring_ack_wait(self, ack_wait: std::time::Duration) -> Scripted {
+        self.lock().ack_wait = Some(ack_wait);
+        self
+    }
+
     /// Every settlement, in order: the stream, sequence, attempt, and how.
     pub fn settled(&self) -> Vec<(Cover, u64, u32, Settle)> {
         self.lock().settled.clone()
@@ -1512,6 +1714,10 @@ impl PullTransport for Scripted {
     type Token = u64;
     type Error = StoreError;
     type Feed<'t> = ScriptedFeed<'t>;
+
+    fn ack_wait(&self) -> Option<std::time::Duration> {
+        self.lock().ack_wait
+    }
 
     async fn open<'t>(&'t self, _: Opening<'_>) -> Result<ScriptedFeed<'t>, StoreError> {
         Ok(ScriptedFeed(self))

@@ -64,6 +64,10 @@ impl<T> Brokerish<T> {
 impl<T: Transport> Transport for Brokerish<T> {
     type Error = T::Error;
 
+    fn ack_wait(&self) -> Option<std::time::Duration> {
+        self.inner.ack_wait()
+    }
+
     async fn run<'a, K: Sink>(
         &'a self,
         opening: Opening<'a>,

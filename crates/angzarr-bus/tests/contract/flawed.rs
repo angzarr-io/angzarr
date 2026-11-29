@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use angzarr_bus::contract::{Brokerish, Carry};
 use angzarr_bus::{
     Body, Feed, MaybeSend, Opening, OrderingKey, Pages, PullTransport, Recover, Recovered, Resolve,
-    Settle, Sink as BusSink, Stop, StorePages, Transport,
+    Settle, Sink as BusSink, Stop, Transport,
 };
 
 use super::*;
@@ -48,6 +48,12 @@ enum Flaw {
     // ---- the hub's settlements
     /// A held delivery is settled with no delay.
     NoDelay,
+    /// A hold is settled with a delay of nothing.
+    ZeroDelay,
+    /// A delivery past the fourth waiting is handed back to make room.
+    NacksAhead,
+    /// The hub has no patience: what it cannot read it hands back at once.
+    GivesUp,
     // ---- what a failure is reported as
     /// A failure is reported as what it did not become.
     Mislabels,
@@ -141,7 +147,7 @@ impl Broken {
             real: &self.run.letters,
         };
         let reads = Reads {
-            inner: StoreRead::new(self.run.memory()),
+            inner: self.run.reads(),
             invents: self.is(Flaw::Fabricates),
         };
         let transport = Pushed {
@@ -159,7 +165,7 @@ impl Broken {
             },
             false => retry(),
         };
-        Hub::reading(transport, &self.run.store, dispatch, reads).retrying(retry, || 0.0)
+        Hub::reading(transport, &self.run.store, dispatch, reads, Sleeps).retrying(retry, || 0.0)
     }
 }
 
@@ -430,6 +436,10 @@ struct Pushed<T> {
 impl<T: Transport> Transport for Pushed<T> {
     type Error = T::Error;
 
+    fn ack_wait(&self) -> Option<Duration> {
+        self.inner.ack_wait()
+    }
+
     fn run<'a, K: BusSink>(
         &'a self,
         opening: Opening<'a>,
@@ -438,7 +448,11 @@ impl<T: Transport> Transport for Pushed<T> {
     ) -> impl Future<Output = Result<(), T::Error>> + MaybeSend + 'a {
         let flaw = self.flaw;
         async move {
-            let mangled = Mangled { inner: sink, flaw };
+            let mangled = Mangled {
+                inner: sink,
+                flaw,
+                waiting: AtomicUsize::new(0),
+            };
             self.inner.run(opening, &mangled, stop).await
         }
     }
@@ -452,6 +466,13 @@ struct Halting<T> {
 
 impl<T: Transport> Transport for Halting<T> {
     type Error = T::Error;
+
+    fn ack_wait(&self) -> Option<Duration> {
+        match self.flaw {
+            Some(Flaw::GivesUp) => Some(Duration::ZERO),
+            _ => self.inner.ack_wait(),
+        }
+    }
 
     fn run<'a, K: BusSink>(
         &'a self,
@@ -495,12 +516,24 @@ impl<T: Transport> Transport for Halting<T> {
 struct Mangled<'a, K> {
     inner: &'a K,
     flaw: Option<Flaw>,
+    /// The deliveries in the hub now.
+    waiting: AtomicUsize,
 }
 
 impl<K: BusSink> BusSink for Mangled<'_, K> {
     async fn deliver(&self, delivery: angzarr_bus::Delivery) -> Settle {
-        match (self.flaw, self.inner.deliver(delivery).await) {
+        let waiting = self.waiting.fetch_add(1, Ordering::SeqCst);
+        if self.flaw == Some(Flaw::NacksAhead) && waiting >= 4 {
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+            return Settle::Held { after: None };
+        }
+        let settle = self.inner.deliver(delivery).await;
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        match (self.flaw, settle) {
             (Some(Flaw::NoDelay), Settle::Held { after: Some(_) }) => Settle::Held { after: None },
+            (Some(Flaw::ZeroDelay), Settle::Held { after: Some(_) }) => Settle::Held {
+                after: Some(Duration::ZERO),
+            },
             (_, settle) => settle,
         }
     }
@@ -510,13 +543,13 @@ impl<K: BusSink> BusSink for Mangled<'_, K> {
 
 /// The reads that recover, inventing what they lack if flawed.
 struct Reads<'h> {
-    inner: StoreRead<'h, MemoryStore>,
+    inner: Faulted<'h>,
     invents: bool,
 }
 
 /// [`Reads`]'s recovery.
 struct Invented<'a> {
-    inner: StorePages<'a, MemoryStore>,
+    inner: FaultedPages<'a>,
     at: u64,
     to: u64,
     invents: bool,
@@ -640,6 +673,10 @@ impl Harness for Broken {
 
     fn fail_position_commit(&self, outputs: usize) {
         self.run.fail_position_commit(outputs);
+    }
+
+    fn fail_reads(&self, times: u32) {
+        self.run.fail_reads(times);
     }
 
     fn retry_cap(&self) -> u32 {
@@ -883,6 +920,63 @@ mod bus_checks {
     use angzarr_bus::contract as kit;
 
     use super::{allows, catches, Flaw};
+
+    #[tokio::test(start_paused = true)]
+    async fn the_fill_check_fails_a_bus_that_hands_back_a_read_it_could_not_make() {
+        let check = kit::a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport;
+        catches(
+            Flaw::GivesUp,
+            "settled once, no hold, no attempt counted",
+            check,
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_store_failure_check_fails_a_bus_that_hands_back_a_position_it_could_not_write() {
+        let check = kit::a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_back;
+        catches(Flaw::GivesUp, "each handled once", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_ahead_check_fails_a_bus_that_hands_back_deliveries_for_room() {
+        let check = kit::deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked;
+        catches(Flaw::NacksAhead, "each settled once", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_one_hold_check_fails_a_bus_that_hands_back_more_than_the_handlers_failure() {
+        let check = kit::a_handlers_failure_is_the_one_hold_the_transport_sees;
+        catches(Flaw::GivesUp, "one hold, for the handler's failure", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_one_hold_check_fails_a_bus_that_swallows_the_handlers_failure() {
+        let check = kit::a_handlers_failure_is_the_one_hold_the_transport_sees;
+        catches(Flaw::Swallows, "timed out", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_immediate_hold_check_fails_a_bus_that_holds_for_nothing() {
+        let check = kit::a_held_delivery_never_comes_back_at_once;
+        catches(
+            Flaw::ZeroDelay,
+            "a hold carries a delay of at least a moment",
+            check,
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_immediate_hold_check_fails_a_bus_that_holds_with_no_delay() {
+        let check = kit::a_held_delivery_never_comes_back_at_once;
+        catches(
+            Flaw::NoDelay,
+            "a hold carries a delay of at least a moment",
+            check,
+        )
+        .await;
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_crash_check_fails_a_bus_that_hands_events_twice() {

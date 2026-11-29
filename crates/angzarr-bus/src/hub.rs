@@ -17,22 +17,35 @@
 //! - **Dedup by the mark**: a delivery below it is answered handled without
 //!   its handler.
 //! - **One fill per stream** for catch-up and recovery: deliveries ahead of
-//!   the mark wait in the stream's lane (at most [`AHEAD`] of them; one
-//!   more is answered held, the transport its buffer), and one call drives
-//!   the stream from its mark: each sequence from an arrived delivery, or,
+//!   the mark wait in the stream's lane, unsettled (the transport's credit,
+//!   its prefetch, bounds how many; none is handed back to make room), and
+//!   one call drives the stream from its mark: each sequence from an arrived delivery, or,
 //!   where none arrived, from the [`Recover`] stream (the store's canonical
 //!   copy), every one handed the same way. An arrived delivery is a hint and
 //!   a settlement owed, never data the hub depends on, and it is settled
 //!   only once the mark has passed it.
-//! - **A miss holds**: a sequence no source has stops the fill there; every
-//!   waiting delivery is answered held (redelivered later); at the retry
-//!   cap each is dead-lettered, its letter naming the missing sequence, and
-//!   the stream stays held. Never skipped. A recovery that fails mid-way
-//!   holds the same way, and the next starts again from the mark.
-//! - **Attempts**: the transport's count where it keeps one, else the
-//!   hub's, in memory, per (subscription, stream, sequence), whatever
-//!   source delivered it; after a restart a count the transport does not
-//!   keep starts again.
+//! - **A miss holds**: a sequence the authoritative store lacks is a loss,
+//!   not a delay: the fill stops there; every waiting delivery is answered
+//!   held (redelivered later); at the retry cap each is dead-lettered, its
+//!   letter naming the missing sequence, and the stream stays held. Never
+//!   skipped, and no grace period.
+//! - **The hub's own problems stay in the hub.** A read of the store that
+//!   fails (a recovery, a resolution, a position read or written, a letter
+//!   kept) is no handler's failure and no reason for the broker to redeliver:
+//!   it is retried in place with a backoff ([`Patience`]), the delivery
+//!   unsettled meanwhile, a recovery started again from the sequence it
+//!   failed at. The retries of a stream add up to at most a share of the
+//!   transport's declared [`Transport::ack_wait`]; past it (the broker would
+//!   redeliver anyway) or on a stop, the stream's waiting deliveries are let
+//!   go held, and the failure is reported. With no ack wait declared the hub
+//!   retries until stopped.
+//! - **Attempts** are the handler's: the transport's count where it keeps
+//!   one, else the hub's, in memory, per (subscription, stream, sequence),
+//!   whatever source delivered it; after a restart a count the transport
+//!   does not keep starts again. Only a handler's failure and a miss raise
+//!   one: the hub's own retries never do. The transport retries and
+//!   dead-letters by its broker's own mechanism ([`Settle`]); the hub says
+//!   only "failed, hold it for the retry policy's delay" or "dead-letter it".
 //! - **Stop**: a serve ends when its [`Stop`] fires, and drains: every
 //!   transport takes no new delivery, the calls in progress finish (their
 //!   positions are recorded before they answer) and settle, each transport
@@ -56,15 +69,11 @@ use angzarr_proto::v1::{Cover, EventPage};
 use coded_diagnostic::{Diagnostic, Report as Cause};
 
 use super::positions::{DurablePositions, Positions};
-use super::recovery::{Pages, Recover, Resolve, StoreRead};
-use super::retry::RetryPolicy;
+use super::recovery::{Pages, Recover, Recovered, Resolve, StoreRead};
+use super::retry::{Patience, RetryPolicy};
 use super::served::Outcome;
-use super::transport::{Body, Delivery, Opening, Settle, Sink, Transport};
+use super::transport::{Body, Delivery, Opening, Settle, Sink, Timer, Transport};
 use super::{Bus, Credit, Failed, Handler, Report, Scope, Served, Stop, Subscription};
-
-/// How many deliveries of one stream may wait ahead of its mark, unless
-/// the hub says otherwise ([`Hub::ahead`]). One more is answered held.
-pub const AHEAD: usize = 4;
 
 /// The code of a missing sequence's failure, as served.
 pub const MISSING: &str = "angzarr-bus-predecessor-missing";
@@ -206,25 +215,39 @@ pub struct Hub<'h, T, P, D: Dispatch, R = StoreRead<'h, P>> {
     reads: R,
     retry: RetryPolicy,
     draw: Draw<'h>,
-    ahead: usize,
+    timer: Box<dyn Timer + 'h>,
+    patience: Patience,
     pools: Vec<Pool<D::Projector, D::Policy>>,
 }
 
 impl<'h, T, P: EventRead, D: Dispatch> Hub<'h, T, P, D> {
     /// Subscriptions delivered by `transport`, their positions and events
     /// in one local store (which recovers and resolves too), their handlers
-    /// reached through `dispatch`; held again at once, never given up, until
-    /// told ([`Hub::retrying`]).
-    pub fn new(transport: T, store: &'h P, dispatch: D) -> Hub<'h, T, P, D> {
-        Hub::reading(transport, store, dispatch, StoreRead::new(store))
+    /// reached through `dispatch`, waiting on `timer`; held as
+    /// [`RetryPolicy::default`] says, never given up, until told
+    /// ([`Hub::retrying`]).
+    pub fn new(
+        transport: T,
+        store: &'h P,
+        dispatch: D,
+        timer: impl Timer + 'h,
+    ) -> Hub<'h, T, P, D> {
+        Hub::reading(transport, store, dispatch, StoreRead::new(store), timer)
     }
 }
 
 impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
     /// Positions in `positions`, events recovered and resolved through
     /// `reads` (the store's, or a remote read service's): each local or
-    /// remote on its own.
-    pub fn reading(transport: T, positions: &'h P, dispatch: D, reads: R) -> Self {
+    /// remote on its own. The hub waits on `timer` where it retries its own
+    /// problems in place ([`Patience`]).
+    pub fn reading(
+        transport: T,
+        positions: &'h P,
+        dispatch: D,
+        reads: R,
+        timer: impl Timer + 'h,
+    ) -> Self {
         Hub {
             transport,
             positions,
@@ -232,7 +255,8 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
             reads,
             retry: RetryPolicy::default(),
             draw: Box::new(|| 0.0),
-            ahead: AHEAD,
+            timer: Box::new(timer),
+            patience: Patience::default(),
             pools: Vec::new(),
         }
     }
@@ -249,10 +273,10 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
         self
     }
 
-    /// At most `ahead` deliveries of one stream waiting ahead of its mark
-    /// (at least one).
-    pub fn ahead(mut self, ahead: usize) -> Self {
-        self.ahead = ahead.max(1);
+    /// Its own problems (a store that cannot be read) retried in place as
+    /// `patience` says.
+    pub fn patient(mut self, patience: Patience) -> Self {
+        self.patience = patience;
         self
     }
 
@@ -333,7 +357,10 @@ where
             reads: &self.reads,
             retry: self.retry,
             draw: &*self.draw,
-            ahead: self.ahead,
+            timer: &*self.timer,
+            patience: self.patience,
+            budget: self.patience.budget(self.transport.ack_wait()),
+            stop: stop.clone(),
         };
         serve(&self.transport, shared, &self.pools, stop, report)
     }
@@ -386,10 +413,6 @@ impl Lane {
             driving: false,
         }
     }
-
-    fn waiting(&self) -> usize {
-        self.waiting.values().map(Vec::len).sum()
-    }
 }
 
 /// One subscription in this serve.
@@ -403,6 +426,16 @@ struct RunState {
     lanes: BTreeMap<Key, Lane>,
     /// Attempts the transport does not count, by stream and sequence.
     attempts: BTreeMap<(Key, u64), u32>,
+    /// What the hub has waited out, retrying a stream's own problems, since
+    /// the stream last moved.
+    waited: BTreeMap<Key, Waited>,
+}
+
+/// How long, and how many times, the hub has waited on one stream.
+#[derive(Clone, Copy, Default)]
+struct Waited {
+    spent: Duration,
+    tries: u32,
 }
 
 impl<P, Q> Run<'_, P, Q> {
@@ -444,7 +477,14 @@ struct Shared<'s, P, D, R> {
     reads: &'s R,
     retry: RetryPolicy,
     draw: &'s (dyn Fn() -> f64 + Send + Sync),
-    ahead: usize,
+    /// What the hub waits on where it retries its own problems.
+    timer: &'s dyn Timer,
+    patience: Patience,
+    /// What the waits of one stream may add up to: a part of the
+    /// transport's ack wait, if it has one.
+    budget: Option<Duration>,
+    /// The serve's stop: it cuts a wait short.
+    stop: Stop,
 }
 
 impl<P: EventStore + PositionStore, D, R> Shared<'_, P, D, R> {
@@ -570,7 +610,7 @@ where
             Err(cause) => {
                 self.serve
                     .fail(self.at, &stream, None, cause, Outcome::Held);
-                Settle::Held { after: None }
+                self.serve.let_go()
             }
         };
         self.serve.bell.notify();
@@ -584,6 +624,16 @@ enum Placed {
     Answered(Settle),
     /// Waiting for its turn; driving the fill if it is to.
     Waiting(Slot, bool),
+}
+
+/// What a recovery's next read found at the sequence it was to.
+enum Read {
+    /// The event.
+    Page(Recovered),
+    /// A later sequence: what lay between is gone.
+    Gap,
+    /// Nothing more: the source has no more.
+    Absent,
 }
 
 /// What the driver does next.
@@ -648,22 +698,18 @@ where
         });
     }
 
-    /// Place `delivery` in its stream: a duplicate is answered at once, a
-    /// one past the lane's room held; else it waits
-    /// for its turn, driving the fill when no other call does.
+    /// Place `delivery` in its stream: a duplicate is answered at once;
+    /// else it waits for its turn (unsettled, as many as the transport's
+    /// credit lets arrive), driving the fill when no other call does.
     async fn place(&self, at: usize, delivery: Delivery) -> Result<Settle, Cause> {
         let run = &self.runs[at];
         let report = |error: D::Error| Cause::of(&error);
         let stream = delivery.stream.clone();
         self.load(at, &stream).await.map_err(report)?;
         let sequence = delivery.sequence;
-        let ahead = self.shared.ahead;
         let placed = run.with_lane(&stream, |lane| {
             if sequence < lane.mark {
                 return Placed::Answered(Settle::Handled);
-            }
-            if sequence > lane.mark && lane.waiting() >= ahead {
-                return Placed::Answered(Settle::Held { after: None });
             }
             let slot = Slot::default();
             lane.waiting.entry(sequence).or_default().push(Waiter {
@@ -681,8 +727,10 @@ where
         };
         loop {
             let rung = self.bell.wait();
-            if drives {
-                self.drive(at, &stream, &slot).await.map_err(report)?;
+            if drives && self.drive(at, &stream, &slot).await.is_err() {
+                // Let go, and reported, by the drive: what became of this
+                // delivery is in its slot.
+                return Ok(settled(&slot).unwrap_or_else(|| self.let_go()));
             }
             if let Some(settle) = settled(&slot) {
                 return Ok(settle);
@@ -702,6 +750,9 @@ where
     /// then hand the drive over.
     async fn drive(&self, at: usize, stream: &Cover, own: &Slot) -> Result<(), D::Error> {
         let driven = self.walk(at, stream, own).await;
+        if let Err(error) = &driven {
+            self.gave_up(at, stream, error);
+        }
         self.runs[at].with_lane(stream, |lane| lane.driving = false);
         self.bell.notify();
         driven
@@ -756,10 +807,17 @@ where
         let body = first.map_or(Body::Reference, |waiter| waiter.body.clone());
         let page = match body {
             Body::Event(page) => Some(*page),
-            _ => self.shared.reads.resolve(stream, sequence).await?,
+            _ => match self.resolved(at, stream, sequence).await {
+                Ok(page) => page,
+                Err(error) => return self.released(waiters, error),
+            },
         };
         let Some(page) = page else {
-            if self.restarts(at, stream, sequence).await? {
+            let restarts = match self.restarts(at, stream, sequence).await {
+                Ok(restarts) => restarts,
+                Err(error) => return self.released(waiters, error),
+            };
+            if restarts {
                 // Its events were deleted by a purge: the stream goes on
                 // from the tombstone. What waited below it is answered.
                 for waiter in waiters {
@@ -777,8 +835,12 @@ where
     /// events below it deleted by a purge: then its mark moves to the
     /// tombstone, which is handed in its turn like any event.
     async fn restarts(&self, at: usize, stream: &Cover, sequence: u64) -> Result<bool, D::Error> {
-        let mut pages = self.shared.reads.recover(stream, sequence, u64::MAX);
-        let Some(Ok(first)) = pages.next().await else {
+        let reads = self.shared.reads;
+        let read = || async move {
+            let mut pages = reads.recover(stream, sequence, u64::MAX);
+            pages.next().await.transpose()
+        };
+        let Some(first) = self.patiently(at, stream, read).await? else {
             return Ok(false);
         };
         let Body::Event(page) = first.body else {
@@ -794,38 +856,29 @@ where
     }
 
     /// Recover `from..to` of `stream` and hand each in order, stopping where
-    /// the stream is held. A short or skipping stream is a miss; an error
-    /// mid-way a hold, the next recovery starting again from the mark.
+    /// the stream is held. A short or skipping stream is a miss. A read that
+    /// fails is retried in place, from the sequence it failed at.
     async fn recover(&self, at: usize, stream: &Cover, from: u64, to: u64) -> Result<(), D::Error> {
         let run = &self.runs[at];
         let mut pages = self.shared.reads.recover(stream, from, to);
-        for expected in from..to {
-            let recovered = match pages.next().await {
-                Some(Ok(recovered)) if recovered.sequence == expected => recovered,
-                Some(Ok(recovered)) if recovered.sequence > expected => {
-                    // Events deleted by a purge, below a tombstone: the
-                    // stream goes on from it.
+        let mut expected = from;
+        while expected < to {
+            let next = self.next_page(at, &mut pages, (stream, expected, to));
+            let recovered = match next.await? {
+                Read::Page(recovered) => recovered,
+                // Events deleted by a purge, below a tombstone: the stream
+                // goes on from it.
+                Read::Gap => {
                     return match self.restarts(at, stream, expected).await? {
                         true => Ok(()),
                         false => self.missed(at, stream, expected, Vec::new()).await,
                     };
                 }
-                Some(Err(error)) => {
-                    let error: D::Error = error.into();
-                    self.fail(at, stream, Some(expected), Cause::of(&error), Outcome::Held);
-                    let attempt = run.attempt(stream, expected);
-                    run.attempted(stream, expected);
-                    let after = Some(self.after(attempt));
-                    self.hold_all(at, stream, Settle::Held { after });
-                    return Ok(());
-                }
-                _ => {
-                    return self.missed(at, stream, expected, Vec::new()).await;
-                }
+                Read::Absent => return self.missed(at, stream, expected, Vec::new()).await,
             };
             let page = match recovered.body {
                 Body::Event(page) => Some(*page),
-                _ => self.shared.reads.resolve(stream, expected).await?,
+                _ => self.resolved(at, stream, expected).await?,
             };
             let Some(page) = page else {
                 return self.missed(at, stream, expected, Vec::new()).await;
@@ -837,8 +890,143 @@ where
             if !(self.hand_at_mark(at, stream, (expected, counted), &page, waiters)).await? {
                 return Ok(());
             }
+            expected += 1;
         }
         Ok(())
+    }
+
+    /// The next of `pages`, which is to hold `expected` (of `stream`, up to
+    /// `to`). A read that fails is not the delivery's failure: it is retried
+    /// in place, a recovery started again from `expected`, until the
+    /// patience is spent.
+    async fn next_page<'p>(
+        &self,
+        at: usize,
+        pages: &mut <R as Recover>::Pages<'p>,
+        (stream, expected, to): (&'p Cover, u64, u64),
+    ) -> Result<Read, D::Error>
+    where
+        's: 'p,
+    {
+        loop {
+            match pages.next().await {
+                Some(Ok(recovered)) if recovered.sequence == expected => {
+                    return Ok(Read::Page(recovered));
+                }
+                Some(Ok(recovered)) if recovered.sequence > expected => return Ok(Read::Gap),
+                Some(Err(error)) => {
+                    if !self.pause(at, stream).await {
+                        return Err(error.into());
+                    }
+                    *pages = self.shared.reads.recover(stream, expected, to);
+                }
+                _ => return Ok(Read::Absent),
+            }
+        }
+    }
+
+    /// The event at `sequence` of `stream`, resolved from a reference: a
+    /// read that fails is retried in place.
+    async fn resolved(
+        &self,
+        at: usize,
+        stream: &Cover,
+        sequence: u64,
+    ) -> Result<Option<EventPage>, D::Error> {
+        let reads = self.shared.reads;
+        let read = || reads.resolve(stream, sequence);
+        Ok(self.patiently(at, stream, read).await?)
+    }
+
+    /// `attempt` until it succeeds: when it fails, the hub waits as its
+    /// patience says on `stream` and tries again, until the patience is
+    /// spent or the serve stopped, and then the last failure is the result.
+    /// The delivery the attempt is for stays unsettled meanwhile.
+    async fn patiently<A, E, Fut>(
+        &self,
+        at: usize,
+        stream: &Cover,
+        mut attempt: impl FnMut() -> Fut,
+    ) -> Result<A, E>
+    where
+        Fut: Future<Output = Result<A, E>>,
+    {
+        loop {
+            let error = match attempt().await {
+                Ok(done) => return Ok(done),
+                Err(error) => error,
+            };
+            if !self.pause(at, stream).await {
+                return Err(error);
+            }
+        }
+    }
+
+    /// Wait before another try of what failed on `stream`: whether to try
+    /// again (`false`: the patience of the stream is spent, or the serve is
+    /// stopped).
+    async fn pause(&self, at: usize, stream: &Cover) -> bool {
+        let run = &self.runs[at];
+        let mut waited = {
+            let state = run.lock();
+            state.waited.get(&key(stream)).copied().unwrap_or_default()
+        };
+        let mut step = self.shared.patience.wait(waited.tries);
+        if let Some(budget) = self.shared.budget {
+            let left = budget.saturating_sub(waited.spent);
+            if left.is_zero() {
+                return false;
+            }
+            step = step.min(left);
+        }
+        waited.tries = waited.tries.saturating_add(1);
+        waited.spent += step;
+        run.lock().waited.insert(key(stream), waited);
+        self.slept(step).await
+    }
+
+    /// Wait `step` on the timer, unless the serve is stopped first.
+    async fn slept(&self, step: Duration) -> bool {
+        let mut sleep = self.shared.timer.after(step);
+        let mut fired = std::pin::pin!(self.shared.stop.fired());
+        poll_fn(|cx| {
+            if fired.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(false);
+            }
+            sleep.as_mut().poll(cx).map(|()| true)
+        })
+        .await
+    }
+
+    /// What a delivery is let go with when the hub cannot go on with it: held
+    /// for the retry policy's first delay (never none, never nothing).
+    fn let_go(&self) -> Settle {
+        Settle::Held {
+            after: Some(self.after(0)),
+        }
+    }
+
+    /// `waiters` are let go, and `error` is why the fill stops.
+    fn released(&self, waiters: Vec<Waiter>, error: D::Error) -> Result<(), D::Error> {
+        self.release(waiters);
+        Err(error)
+    }
+
+    /// Let go of `waiters`.
+    fn release(&self, waiters: impl IntoIterator<Item = Waiter>) {
+        let held = self.let_go();
+        for waiter in waiters {
+            fill_slot(&waiter.slot, held);
+        }
+        self.bell.notify();
+    }
+
+    /// The hub's patience on `stream` is spent: report why, and let go of
+    /// every delivery waiting on it. Its next delivery starts afresh.
+    fn gave_up(&self, at: usize, stream: &Cover, error: &D::Error) {
+        self.fail(at, stream, None, Cause::of(error), Outcome::Held);
+        self.runs[at].lock().waited.remove(&key(stream));
+        self.hold_all(at, stream, self.let_go());
     }
 
     /// Hand `page` (its sequence the mark; the transport's attempt count if
@@ -866,7 +1054,10 @@ where
                 self.holds(at, stream, (sequence, attempt), cause, waiters);
                 return Ok(false);
             }
-            answer => self.moves_past(at, stream, sequence, answer).await?,
+            answer => match self.moves_past(at, stream, sequence, answer).await {
+                Ok(settle) => settle,
+                Err(error) => return self.released(waiters, error).map(|()| false),
+            },
         };
         for waiter in waiters {
             fill_slot(&waiter.slot, settle);
@@ -912,7 +1103,11 @@ where
         if !run.pool.is_policy() {
             self.write(at, stream, sequence + 1).await?;
         }
-        run.lock().attempts.remove(&(key(stream), sequence));
+        {
+            let mut state = run.lock();
+            state.attempts.remove(&(key(stream), sequence));
+            state.waited.remove(&key(stream));
+        }
         run.with_lane(stream, |lane| lane.mark = lane.mark.max(sequence + 1));
         match answer {
             Answer::Passed(cause) => {
@@ -990,11 +1185,14 @@ where
             return Ok(());
         }
         let (handler, name) = (&run.pool.handler, &run.pool.name);
-        for (sequence, waiter) in all {
-            let dispatch = self.shared.dispatch;
-            dispatch
-                .missing(handler, name, stream, sequence, missing)
-                .await?;
+        let dispatch = self.shared.dispatch;
+        let mut all = all.into_iter();
+        while let Some((sequence, waiter)) = all.next() {
+            let letter = || dispatch.missing(handler, name, stream, sequence, missing);
+            if let Err(error) = self.patiently(at, stream, letter).await {
+                let rest = all.map(|(_, waiter)| waiter);
+                return self.released(std::iter::once(waiter).chain(rest).collect(), error);
+            }
             fill_slot(&waiter.slot, Settle::DeadLettered);
         }
         self.bell.notify();
@@ -1008,7 +1206,8 @@ where
             return Ok(());
         }
         let tracker = self.shared.tracker(run.pool);
-        let mark = tracker.load(&run.pool.name, stream).await?;
+        let load = || tracker.load(&run.pool.name, stream);
+        let mark = self.patiently(at, stream, load).await?;
         let mut state = run.lock();
         state
             .lanes
@@ -1020,10 +1219,8 @@ where
     /// Put subscription `at`'s position on `stream` at `mark`.
     async fn write(&self, at: usize, stream: &Cover, mark: u64) -> Result<(), D::Error> {
         let pool = self.runs[at].pool;
-        self.shared
-            .tracker(pool)
-            .record(&pool.name, stream, mark)
-            .await?;
-        Ok(())
+        let tracker = self.shared.tracker(pool);
+        let record = || tracker.record(&pool.name, stream, mark);
+        Ok(self.patiently(at, stream, record).await?)
     }
 }

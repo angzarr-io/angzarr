@@ -200,6 +200,16 @@ impl angzarr_bus::Timer for dyn Wait + '_ {
     }
 }
 
+/// The host's [`Wait`] as the hub's timer: where it retries a read of the
+/// store that failed.
+struct Waiting<'h>(&'h dyn Wait);
+
+impl angzarr_bus::Timer for Waiting<'_> {
+    fn after(&self, after: Duration) -> BoxFuture<'_, ()> {
+        self.0.wait(after)
+    }
+}
+
 /// The store's own transport, polled on the host's timer, pumped: a pull
 /// feed woken by the store's commits.
 pub type StoreFed<'h, S> = Pumped<StoreTransport<'h, S, dyn Wait + 'h>>;
@@ -254,7 +264,7 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
         });
         let wait = host.wait;
         let reads = StoreRead::new(host.store);
-        let hub = Hub::reading(transport, host.store, dispatch, reads);
+        let hub = Hub::reading(transport, host.store, dispatch, reads, Waiting(wait));
         Bus {
             hub: hub.retrying(policy, move || wait.draw()),
         }

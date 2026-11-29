@@ -48,7 +48,61 @@ fn jitter_takes_up_to_its_part_off() {
         Duration::from_millis(50),
         "a draw past 1 is 1"
     );
-    assert_eq!(RetryPolicy::default().after(5, 0.3), Duration::ZERO);
+}
+
+#[test]
+fn a_hold_is_never_immediate_whatever_the_policy_says() {
+    let zero = RetryPolicy {
+        initial: Duration::ZERO,
+        max: Duration::ZERO,
+        ..policy()
+    };
+    assert_eq!(zero.after(0, 0.0), RetryPolicy::MIN_DELAY);
+    assert_eq!(zero.after(5, 0.9), RetryPolicy::MIN_DELAY);
+    let full_jitter = RetryPolicy {
+        jitter: 1.0,
+        ..policy()
+    };
+    assert_eq!(
+        full_jitter.after(0, 1.0),
+        RetryPolicy::MIN_DELAY,
+        "all jitter"
+    );
+}
+
+#[test]
+fn the_default_policy_backs_off_from_a_second_to_a_minute_and_never_gives_up() {
+    let policy = RetryPolicy::default();
+    assert_eq!(policy.cap, None);
+    assert_eq!(policy.after(0, 0.0), Duration::from_secs(1));
+    assert_eq!(policy.after(1, 0.0), Duration::from_secs(2));
+    assert_eq!(policy.after(30, 0.0), Duration::from_secs(60));
+    assert!(
+        policy.after(0, 0.99) >= Duration::from_millis(800),
+        "jitter takes a fifth"
+    );
+}
+
+#[test]
+fn patience_waits_grow_to_their_ceiling_and_the_budget_is_a_share_of_the_ack_wait() {
+    let patience = Patience::default();
+    assert_eq!(patience.wait(0), Duration::from_millis(100));
+    assert_eq!(patience.wait(1), Duration::from_millis(200));
+    assert_eq!(patience.wait(40), Duration::from_secs(5));
+    assert_eq!(patience.budget(None), None, "no ack wait, no bound");
+    assert_eq!(
+        patience.budget(Some(Duration::from_secs(30))),
+        Some(Duration::from_secs(15))
+    );
+    let all = Patience {
+        share: 7.0,
+        ..patience
+    };
+    assert_eq!(
+        all.budget(Some(Duration::from_secs(30))),
+        Some(Duration::from_secs(30)),
+        "never more than the ack wait"
+    );
 }
 
 /// A timer that has fired by the time it is asked, or never fires.

@@ -14,7 +14,7 @@ use std::task::Poll;
 use angzarr_bus::contract::Scripted;
 use angzarr_bus::{
     drain_to_heads, stop, Body, Bus, Credit, Pages, Recover, Recovered, Report as Reported,
-    Resolve, Served, Settle, StorePages, Subscription, MISSING,
+    Resolve, Served, Settle, StorePages, Subscription,
 };
 use angzarr_ports::{BoxFuture, Cause};
 
@@ -96,6 +96,8 @@ struct Spy {
     /// Every call fails while set.
     failing_always: AtomicBool,
     in_flight: AtomicUsize,
+    /// The next this many dead letters cannot be kept.
+    letter_fails: AtomicUsize,
 }
 
 impl Spy {
@@ -195,6 +197,9 @@ impl Dispatch for SpyDispatch {
         sequence: u64,
         missing: u64,
     ) -> Result<(), StoreError> {
+        if fails(&self.0.letter_fails) {
+            return Err(unavailable());
+        }
         self.0
             .seen
             .lock()
@@ -231,6 +236,14 @@ struct Probe {
     /// The events below this sequence are gone, and the one at it is a
     /// tombstone: what a purge leaves, whatever the build.
     purged_below: Mutex<Option<u64>>,
+    /// The next this many resolutions fail.
+    resolve_fails: AtomicUsize,
+    /// A resolution of this sequence finds nothing.
+    resolve_misses: Mutex<Option<u64>>,
+    /// Every recovery fails at its first event, while set.
+    recovery_down: AtomicBool,
+    /// The next this many events of a recovery fail to be read.
+    recovery_fails: AtomicUsize,
 }
 
 struct SpyReads<'h> {
@@ -264,6 +277,11 @@ impl Pages for SpyPages<'_> {
 
     async fn next(&mut self) -> Option<Result<Recovered, StoreError>> {
         loop {
+            if self.probe.recovery_down.load(Ordering::SeqCst) || fails(&self.probe.recovery_fails)
+            {
+                let cause = Cause::new("angzarr-bus-test-read-failed", []);
+                return Some(Err(StoreError::Unavailable(cause)));
+            }
             let mut recovered = match self.inner.next().await? {
                 Ok(recovered) => recovered,
                 Err(error) => return Some(Err(error)),
@@ -309,6 +327,19 @@ impl Resolve for SpyReads<'_> {
         sequence: u64,
     ) -> Result<Option<EventPage>, StoreError> {
         self.probe.resolves.fetch_add(1, Ordering::SeqCst);
+        let failing =
+            self.probe
+                .resolve_fails
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                });
+        if failing.is_ok() {
+            let cause = Cause::new("angzarr-bus-test-read-failed", []);
+            return Err(StoreError::Unavailable(cause));
+        }
+        if *self.probe.resolve_misses.lock().unwrap() == Some(sequence) {
+            return Ok(None);
+        }
         let page = self.inner.resolve(stream, sequence).await?;
         Ok(match self.probe.marks.load(Ordering::SeqCst) {
             true => page.map(|page| marked(page, "resolved")),
@@ -353,6 +384,7 @@ impl Rig {
             &self.run.store,
             SpyDispatch(self.spy.clone()),
             reads,
+            Sleeps,
         )
     }
 
@@ -515,31 +547,29 @@ async fn a_hub_names_its_subscriptions_and_scopes_and_its_store() {
     assert!(std::ptr::eq(hub.store(), &rig.run.store), "the hub's store");
 }
 
+/// What waits ahead of the mark stays unsettled, as many as the transport's
+/// credit lets arrive: none is answered held to make room.
 #[tokio::test(start_paused = true)]
-async fn deliveries_ahead_of_the_mark_wait_up_to_the_room_and_the_rest_are_held() {
-    let rig = Rig::with(4).await;
-    let script = Scripted::new([reference(3), reference(2), reference(1), reference(0)]);
-    let mut hub = rig.hub(script.clone()).ahead(2);
-    rig.project(&mut hub, "projector", 4);
+async fn deliveries_ahead_of_the_mark_all_wait_unsettled_and_none_is_held_for_room() {
+    let rig = Rig::with(10).await;
+    let last_first = (0..10).rev().map(reference);
+    let script = Scripted::new(last_first);
+    let mut hub = rig.hub(script.clone());
+    rig.project(&mut hub, "projector", 10);
     let spy = rig.spy.clone();
-    serve(&mut hub, move || spy.handed().len() >= 4).await;
-    assert_eq!(rig.spy.handed(), [0, 1, 2, 3], "in order, once each");
-    let first = |sequence: u64| {
-        let settled = script.settled();
-        let first = settled.into_iter().find(|(_, s, _, _)| *s == sequence);
-        first.map(|(_, _, attempt, settle)| (attempt, settle))
-    };
-    assert_eq!(first(3), Some((0, Settle::Handled)), "it drove the fill");
-    assert_eq!(first(2), Some((0, Settle::Handled)), "within the room");
+    serve(&mut hub, move || spy.handed().len() >= 10).await;
     assert_eq!(
-        first(1),
-        Some((0, Settle::Held { after: None })),
-        "past the room, held for the transport to deliver again"
+        rig.spy.handed(),
+        (0..10).collect::<Vec<_>>(),
+        "in order, once"
     );
-    assert_eq!(
-        first(0),
-        Some((0, Settle::Handled)),
-        "the delivery at the mark is never past the room"
+    let settled = script.settled();
+    assert_eq!(settled.len(), 10, "each settled once: {settled:?}");
+    assert!(
+        settled
+            .iter()
+            .all(|(_, _, attempt, settle)| *settle == Settle::Handled && *attempt == 0),
+        "no hold, no attempt counted: {settled:?}"
     );
 }
 
@@ -616,8 +646,11 @@ async fn a_recovered_event_is_handed_as_recovered() {
     assert_eq!(rig.spy.markers(), ["recovered", "recovered", "resolved"]);
 }
 
+/// The hub's own read failing is no handler's failure: it is retried in
+/// place, so the delivery waiting on it is never handed back to the
+/// transport to count an attempt.
 #[tokio::test(start_paused = true)]
-async fn a_recovery_that_fails_midway_holds_the_stream_and_resumes_from_the_mark() {
+async fn a_recovery_that_fails_midway_is_retried_in_the_hub_from_where_it_failed() {
     let rig = Rig::with(4).await;
     *rig.probe.fails_at.lock().unwrap() = Some(2);
     let script = Scripted::new([reference(3)]);
@@ -627,17 +660,15 @@ async fn a_recovery_that_fails_midway_holds_the_stream_and_resumes_from_the_mark
     let served = serve(&mut hub, move || spy.handed().len() >= 4).await;
     assert_eq!(rig.spy.handed(), [0, 1, 2, 3], "nothing handed twice");
     assert!(rig.spy.letters().is_empty(), "a failed read is no miss");
-    let failures = served.failures();
-    let read = failures.iter().find(|failed| failed.sequence == Some(2));
-    let read = read.expect("the failed read is reported at its sequence");
+    assert!(served.failures().is_empty(), "nothing failed: {served:?}");
+    assert_eq!(rig.probe.recovers.load(Ordering::SeqCst), 2, "once again");
+    let settled = script.settled();
     assert!(
-        !read.cause.to_string().starts_with(MISSING),
-        "as the read's failure, not a missing sequence: {}",
-        read.cause
+        settled
+            .iter()
+            .all(|(_, _, _, settle)| *settle == Settle::Handled),
+        "the transport saw no hold: {settled:?}"
     );
-    let held = (script.settled().into_iter())
-        .any(|(_, sequence, _, settle)| sequence == 3 && matches!(settle, Settle::Held { .. }));
-    assert!(held, "the waiting delivery is held");
 }
 
 #[tokio::test(start_paused = true)]
@@ -752,19 +783,6 @@ async fn a_recovery_that_numbers_an_event_wrongly_holds_there_and_is_never_hande
     assert_eq!(rig.spy.letters(), [(2, 1)]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_delivery_at_the_mark_is_never_past_the_room() {
-    let rig = Rig::with(3).await;
-    let script = Scripted::new([reference(2), reference(1), reference(0)]);
-    let mut hub = rig.hub(script.clone()).ahead(2);
-    rig.project(&mut hub, "projector", 3);
-    let spy = rig.spy.clone();
-    serve(&mut hub, move || spy.handed().len() >= 3).await;
-    let held_at_mark = (script.settled().into_iter())
-        .any(|(_, sequence, _, settle)| sequence == 0 && matches!(settle, Settle::Held { .. }));
-    assert!(!held_at_mark, "{:?}", script.settled());
-}
-
 #[cfg(feature = "purge")]
 #[tokio::test(start_paused = true)]
 async fn a_purged_streams_tombstone_is_handed_as_an_event_and_the_position_moves_past_it() {
@@ -826,6 +844,22 @@ struct Counting {
     loads: AtomicUsize,
     records: Mutex<Vec<u64>>,
     marks: angzarr_bus::MemoryPositions,
+    /// The next this many loads fail.
+    load_fails: AtomicUsize,
+    /// The next this many records fail.
+    record_fails: AtomicUsize,
+}
+
+/// Whether one of `fails` is left to fail with, spending it.
+fn fails(fails: &AtomicUsize) -> bool {
+    let spent = fails.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+        left.checked_sub(1)
+    });
+    spent.is_ok()
+}
+
+fn unavailable() -> StoreError {
+    StoreError::Unavailable(Cause::new("angzarr-bus-test-store-down", []))
 }
 
 impl angzarr_bus::Positions for Counting {
@@ -847,6 +881,9 @@ impl angzarr_bus::Positions for Counting {
         stream: &'a Cover,
     ) -> BoxFuture<'a, Result<u64, StoreError>> {
         self.loads.fetch_add(1, Ordering::SeqCst);
+        if fails(&self.load_fails) {
+            return Box::pin(std::future::ready(Err(unavailable())));
+        }
         self.marks.load(name, stream)
     }
 
@@ -856,6 +893,9 @@ impl angzarr_bus::Positions for Counting {
         stream: &'a Cover,
         mark: u64,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
+        if fails(&self.record_fails) {
+            return Box::pin(std::future::ready(Err(unavailable())));
+        }
         self.records.lock().unwrap().push(mark);
         self.marks.record(name, stream, mark)
     }
@@ -899,6 +939,286 @@ async fn a_policy_on_a_tracker_that_cannot_commit_with_outputs_is_refused_and_a_
     let projector = Subscription::projector(Scope::domain(DOMAIN), credit(1), "p".to_string())
         .positions(tracker);
     assert!(hub.subscribe(projector).is_ok());
+}
+
+// ------------------------------------------------ the hub's own problems stay in the hub
+
+/// A projector on `tracker`, over `script`.
+fn tracked<'r>(rig: &'r Rig, script: Scripted, tracker: &Arc<Counting>) -> impl Bus + 'r {
+    let mut hub = rig.hub(script);
+    let scope = Scope::domain(DOMAIN);
+    let own = Subscription::projector(scope, credit(1), "projector".to_string())
+        .positions(tracker.clone());
+    assert!(hub.subscribe(own).is_ok());
+    hub
+}
+
+/// Only a handler's failure is a hold the transport sees.
+fn holds(script: &Scripted) -> Vec<(u64, u32, Settle)> {
+    let settled = script.settled().into_iter();
+    let held = settled.filter(|(_, _, _, settle)| matches!(settle, Settle::Held { .. }));
+    held.map(|(_, sequence, attempt, settle)| (sequence, attempt, settle))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_position_that_cannot_be_read_is_retried_in_the_hub_not_handed_back() {
+    let rig = Rig::with(1).await;
+    let tracker = Arc::new(Counting::default());
+    tracker.load_fails.store(3, Ordering::SeqCst);
+    let script = Scripted::new([reference(0)]);
+    let mut hub = tracked(&rig, script.clone(), &tracker);
+    let spy = rig.spy.clone();
+    let served = serve(&mut hub, move || !spy.handed().is_empty()).await;
+    assert_eq!(rig.spy.handed(), [0]);
+    assert_eq!(
+        tracker.loads.load(Ordering::SeqCst),
+        4,
+        "three failed, one read"
+    );
+    assert_eq!(holds(&script), [], "the transport saw no hold");
+    assert!(served.failures().is_empty(), "{served:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_position_that_cannot_be_written_is_retried_in_the_hub_and_its_handler_is_not_called_again(
+) {
+    let rig = Rig::with(2).await;
+    let tracker = Arc::new(Counting::default());
+    tracker.record_fails.store(3, Ordering::SeqCst);
+    let script = Scripted::new([reference(0), reference(1)]);
+    let mut hub = tracked(&rig, script.clone(), &tracker);
+    let spy = rig.spy.clone();
+    serve(&mut hub, move || spy.handed().len() >= 2).await;
+    assert_eq!(rig.spy.seen.lock().unwrap().calls, 2, "each handled once");
+    assert_eq!(*tracker.records.lock().unwrap(), [1, 2]);
+    assert_eq!(holds(&script), [], "the transport saw no hold");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reference_that_cannot_be_resolved_is_retried_in_the_hub_not_handed_back() {
+    let rig = Rig::with(2).await;
+    rig.probe.resolve_fails.store(3, Ordering::SeqCst);
+    let script = Scripted::new([reference(0), reference(1)]);
+    let mut hub = rig.hub(script.clone());
+    rig.project(&mut hub, "projector", 2);
+    let spy = rig.spy.clone();
+    serve(&mut hub, move || spy.handed().len() >= 2).await;
+    assert_eq!(rig.spy.handed(), [0, 1]);
+    assert_eq!(holds(&script), [], "the transport saw no hold");
+}
+
+/// A read that fails while the hub asks whether a stream runs on from a
+/// tombstone is no proof there is none: the hub does not take it for a miss.
+#[tokio::test(start_paused = true)]
+async fn a_failed_read_while_looking_for_a_tombstone_is_not_taken_for_a_miss() {
+    let rig = Rig::with(4).await;
+    *rig.probe.purged_below.lock().unwrap() = Some(2);
+    *rig.probe.resolve_misses.lock().unwrap() = Some(0);
+    *rig.probe.fails_at.lock().unwrap() = Some(2);
+    let script = Scripted::new([reference(0), reference(3)]);
+    let mut hub = rig.hub(script.clone());
+    rig.project(&mut hub, "projector", 2);
+    let spy = rig.spy.clone();
+    let served = serve(&mut hub, move || spy.handed().len() >= 2).await;
+    assert_eq!(rig.spy.handed(), [2, 3], "from the tombstone");
+    assert!(rig.spy.letters().is_empty(), "no miss");
+    assert!(served.failures().is_empty(), "{served:?}");
+    assert_eq!(holds(&script), [], "the transport saw no hold");
+}
+
+/// A genuine loss stays one: the authoritative store lacks the predecessor,
+/// so it is held, then dead-lettered at the cap, with no grace period.
+#[tokio::test(start_paused = true)]
+async fn a_predecessor_the_store_lacks_is_a_loss_dead_lettered_at_the_cap() {
+    let rig = Rig::with(3).await;
+    *rig.probe.skips.lock().unwrap() = Some(1);
+    let script = Scripted::new([reference(2)]);
+    let policy = RetryPolicy {
+        cap: Some(1),
+        initial: Duration::from_millis(1),
+        multiplier: 1.0,
+        max: Duration::from_millis(1),
+        jitter: 0.0,
+    };
+    let mut hub = rig.hub(script.clone()).retrying(policy, || 0.0);
+    rig.project(&mut hub, "projector", 1);
+    let spy = rig.spy.clone();
+    serve(&mut hub, move || !spy.letters().is_empty()).await;
+    assert_eq!(rig.spy.letters(), [(2, 1)], "its letter names it");
+    let settled = script.settled();
+    assert_eq!(
+        settled
+            .iter()
+            .map(|(_, _, attempt, settle)| (*attempt, matches!(settle, Settle::DeadLettered)))
+            .collect::<Vec<_>>(),
+        [(0, false), (1, true)],
+        "held once, then dead-lettered: {settled:?}"
+    );
+}
+
+/// The hub retries within a part of what the transport says it can wait
+/// (its ack wait), and then lets the delivery go, held for a delay: past
+/// that the broker would redeliver it anyway.
+#[tokio::test(start_paused = true)]
+async fn a_fill_that_never_succeeds_is_let_go_within_the_transports_ack_wait() {
+    let rig = Rig::with(4).await;
+    rig.probe.recovery_down.store(true, Ordering::SeqCst);
+    let ack_wait = Duration::from_secs(2);
+    let script = Scripted::new([reference(3)]).declaring_ack_wait(ack_wait);
+    let patience = angzarr_bus::Patience {
+        share: 0.5,
+        ..angzarr_bus::Patience::default()
+    };
+    let mut hub = rig.hub(script.clone()).patient(patience);
+    rig.project(&mut hub, "projector", 1);
+    let began = tokio::time::Instant::now();
+    let probe = script.clone();
+    let served = serve(&mut hub, move || !holds(&probe).is_empty()).await;
+    let spent = began.elapsed();
+    assert!(
+        spent <= ack_wait.mul_f64(0.5) + Duration::from_millis(10),
+        "within half the ack wait: {spent:?}"
+    );
+    assert!(
+        rig.probe.recovers.load(Ordering::SeqCst) > 2,
+        "tried again meanwhile: {}",
+        rig.probe.recovers.load(Ordering::SeqCst)
+    );
+    let held = holds(&script);
+    assert!(
+        matches!(held.first(), Some((3, 0, Settle::Held { after: Some(after) })) if *after >= RetryPolicy::MIN_DELAY),
+        "let go held for a delay: {held:?}"
+    );
+    assert!(!served.failures().is_empty(), "reported: {served:?}");
+    assert!(rig.spy.handed().is_empty(), "nothing handed past the gap");
+}
+
+/// With no ack wait to keep inside, the hub retries until the serve is
+/// stopped, and the stop cuts the wait short: the call settles (held, to be
+/// delivered again by the next run) and the serve drains.
+#[tokio::test(start_paused = true)]
+async fn a_stop_cuts_the_hubs_retrying_short() {
+    let rig = Rig::with(4).await;
+    rig.probe.recovery_down.store(true, Ordering::SeqCst);
+    let script = Scripted::new([reference(3)]);
+    let mut hub = rig.hub(script.clone());
+    rig.project(&mut hub, "projector", 1);
+    let probe = rig.probe.clone();
+    serve(&mut hub, move || probe.recovers.load(Ordering::SeqCst) >= 4).await;
+    let held = holds(&script);
+    assert_eq!(held.len(), 1, "settled by the drain: {held:?}");
+}
+
+/// A position that stays unwritable past the ack wait is let go: the
+/// delivery is settled held for a delay, its handler having run once, and
+/// the next delivery tries again.
+#[tokio::test(start_paused = true)]
+async fn a_position_unwritable_past_the_ack_wait_is_let_go_held_and_tried_again_on_redelivery() {
+    let rig = Rig::with(1).await;
+    let tracker = Arc::new(Counting::default());
+    tracker.record_fails.store(usize::MAX, Ordering::SeqCst);
+    let script = Scripted::new([reference(0)]).declaring_ack_wait(Duration::from_secs(1));
+    let mut hub = tracked(&rig, script.clone(), &tracker);
+    let probe = script.clone();
+    let served = serve(&mut hub, move || holds(&probe).len() >= 2).await;
+    let held = holds(&script);
+    assert!(
+        matches!(held[0], (0, 0, Settle::Held { after: Some(after) }) if after >= RetryPolicy::MIN_DELAY),
+        "{held:?}"
+    );
+    assert!(
+        served.failures().len() >= 2,
+        "each let go is reported: {served:?}"
+    );
+    assert!(tracker.records.lock().unwrap().is_empty(), "never recorded");
+}
+
+/// A stream that is let go starts afresh: the redelivery is retried for the
+/// share of the ack wait again, not let go at its first failure.
+#[tokio::test(start_paused = true)]
+async fn a_stream_let_go_has_its_patience_again_on_redelivery() {
+    let rig = Rig::with(4).await;
+    rig.probe.recovery_down.store(true, Ordering::SeqCst);
+    let script = Scripted::new([reference(3)]).declaring_ack_wait(Duration::from_secs(2));
+    let mut hub = rig.hub(script.clone());
+    rig.project(&mut hub, "projector", 1);
+    let began = tokio::time::Instant::now();
+    let probe = script.clone();
+    serve(&mut hub, move || holds(&probe).len() >= 2).await;
+    assert!(
+        began.elapsed() >= Duration::from_millis(1900),
+        "two budgets of a second, not one: {:?}",
+        began.elapsed()
+    );
+}
+
+/// What a stream spent of its patience is given back when it moves: a second
+/// outage after progress is retried as long as the first was.
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_moves_has_its_patience_back() {
+    let rig = Rig::with(6).await;
+    rig.probe.recovery_fails.store(3, Ordering::SeqCst);
+    let script =
+        Scripted::new([reference(2), reference(5)]).declaring_ack_wait(Duration::from_secs(2));
+    let mut hub = rig.hub(script.clone());
+    rig.project(&mut hub, "projector", 1);
+    let (spy, probe) = (rig.spy.clone(), rig.probe.clone());
+    let mut again = false;
+    let served = serve(&mut hub, move || {
+        if !again && spy.handed().len() >= 3 {
+            again = true;
+            probe.recovery_fails.store(3, Ordering::SeqCst);
+        }
+        spy.handed().len() >= 6
+    })
+    .await;
+    assert_eq!(rig.spy.handed(), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(holds(&script), [], "no hold: {served:?}");
+}
+
+/// A position that cannot be read past the ack wait is let go too, reported
+/// once, the delivery answered held for a delay.
+#[tokio::test(start_paused = true)]
+async fn a_position_unreadable_past_the_ack_wait_is_let_go_held() {
+    let rig = Rig::with(1).await;
+    let tracker = Arc::new(Counting::default());
+    tracker.load_fails.store(usize::MAX, Ordering::SeqCst);
+    let script = Scripted::new([reference(0)]).declaring_ack_wait(Duration::from_secs(1));
+    let mut hub = tracked(&rig, script.clone(), &tracker);
+    let probe = script.clone();
+    let served = serve(&mut hub, move || !holds(&probe).is_empty()).await;
+    let held = holds(&script);
+    assert!(
+        matches!(held[0], (0, 0, Settle::Held { after: Some(after) }) if after >= RetryPolicy::MIN_DELAY),
+        "{held:?}"
+    );
+    assert!(!served.failures().is_empty(), "reported: {served:?}");
+    assert!(rig.spy.handed().is_empty(), "no handler ran");
+}
+
+/// A dead letter that cannot be kept is retried in the hub: the loss is
+/// still dead-lettered, once, with no hold beyond the miss's own.
+#[tokio::test(start_paused = true)]
+async fn a_letter_that_cannot_be_kept_is_retried_in_the_hub() {
+    let rig = Rig::with(3).await;
+    *rig.probe.skips.lock().unwrap() = Some(1);
+    rig.spy.letter_fails.store(3, Ordering::SeqCst);
+    let script = Scripted::new([reference(2)]);
+    let policy = RetryPolicy {
+        cap: Some(1),
+        initial: Duration::from_millis(1),
+        multiplier: 1.0,
+        max: Duration::from_millis(1),
+        jitter: 0.0,
+    };
+    let mut hub = rig.hub(script.clone()).retrying(policy, || 0.0);
+    rig.project(&mut hub, "projector", 1);
+    let spy = rig.spy.clone();
+    serve(&mut hub, move || !spy.letters().is_empty()).await;
+    assert_eq!(rig.spy.letters(), [(2, 1)], "kept once");
+    let held = holds(&script);
+    assert_eq!(held.len(), 1, "the miss's own hold, no more: {held:?}");
 }
 
 // ------------------------------------------------ the two ways of following agree

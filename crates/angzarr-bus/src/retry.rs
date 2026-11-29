@@ -1,6 +1,8 @@
 //! Retry scheduling: the bus's retry policy gives a held delivery its delay
 //! and says when it is the last; [`Delayed`] holds what a transport without
-//! broker-side delay redelivers when due.
+//! broker-side delay redelivers when due. [`Patience`] is the other waiting
+//! the bus does: how long it retries its own problems (a store that fails)
+//! in place, before the delivery is let go.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -29,14 +31,25 @@ pub struct RetryPolicy {
 }
 
 impl Default for RetryPolicy {
-    /// Never given up, held again at once.
+    /// Never given up, held again after a second, then two, four and so on
+    /// to a minute, a fifth of each delay taken off at random.
+    ///
+    /// A hold that comes back at once is a busy loop at the broker's speed
+    /// (JetStream redelivers a `nak` with no delay immediately, an SQS
+    /// message with visibility 0 is visible again at once), and a failure
+    /// worth retrying is one that something outside the handler may mend
+    /// (a downstream that is unavailable), which takes seconds, not
+    /// microseconds. A second keeps a poison event to one delivery a second
+    /// at first; the minute stays well inside what every broker can delay
+    /// (SQS caps a delay at 15 minutes, a visibility timeout at 12 hours),
+    /// so the delay never has to be cut by a transport.
     fn default() -> Self {
         RetryPolicy {
             cap: None,
-            initial: Duration::ZERO,
-            multiplier: 1.0,
-            max: Duration::ZERO,
-            jitter: 0.0,
+            initial: Duration::from_secs(1),
+            multiplier: 2.0,
+            max: Duration::from_secs(60),
+            jitter: 0.2,
         }
     }
 }
@@ -48,14 +61,85 @@ impl RetryPolicy {
         self.cap.is_some_and(|cap| attempt >= cap)
     }
 
+    /// The shortest delay a hold ever has, whatever the policy says: a hold
+    /// is never immediate (see [`RetryPolicy::default`]). A transport whose
+    /// broker counts in whole seconds (SQS) rounds it up.
+    pub const MIN_DELAY: Duration = Duration::from_millis(1);
+
     /// The delay before the retry after attempt `attempt`, `draw` uniform
-    /// in `[0, 1)`: `base * (1 - jitter * draw)`.
+    /// in `[0, 1)`: `base * (1 - jitter * draw)`, at least
+    /// [`RetryPolicy::MIN_DELAY`].
     pub fn after(&self, attempt: u32, draw: f64) -> Duration {
         let exponent = i32::try_from(attempt).unwrap_or(i32::MAX);
         let base = self.initial.as_secs_f64() * self.multiplier.powi(exponent);
         let base = base.min(self.max.as_secs_f64()).max(0.0);
         let jitter = self.jitter.clamp(0.0, 1.0) * draw.clamp(0.0, 1.0);
-        Duration::from_secs_f64(base * (1.0 - jitter))
+        Duration::from_secs_f64(base * (1.0 - jitter)).max(Self::MIN_DELAY)
+    }
+}
+
+/// How long the bus retries a problem of its own in place, with the
+/// delivery it is for still unsettled: a read of the authoritative store
+/// that fails (the `GetEvents` call of a remote setup), a position that
+/// cannot be read or written. None of these is the handler's failure, so
+/// none is handed back to the broker as a redelivery: it would count against
+/// the broker's delivery limit (JetStream `MaxDeliver`, RabbitMQ quorum
+/// `delivery-limit`, SQS `maxReceiveCount`) for an event no handler failed.
+///
+/// The `n`th wait is `initial` times `multiplier` to the `n`, at most `max`.
+/// The waits of one stream add up to at most `share` of the transport's
+/// declared ack wait ([`Transport::ack_wait`](crate::Transport::ack_wait)):
+/// past that the broker redelivers on its own, so the delivery is let go
+/// (held for the retry policy's first delay) rather than left to expire. A
+/// transport with no ack wait is retried until the serve is stopped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Patience {
+    /// The first wait.
+    pub initial: Duration,
+    /// Each wait over the one before.
+    pub multiplier: f64,
+    /// The longest wait.
+    pub max: Duration,
+    /// How much of the ack wait the waits of one stream may use, 0 to 1.
+    pub share: f64,
+}
+
+impl Default for Patience {
+    /// A tenth of a second, doubling to five, half the ack wait.
+    ///
+    /// A store that hiccups (a gRPC reconnect, a lock wait) is mended in
+    /// tens to hundreds of milliseconds, so the first retry is soon; the
+    /// five-second ceiling leaves several tries inside the shortest default
+    /// ack wait of the brokers (JetStream `AckWait` 30 s,
+    /// <https://docs.nats.io/learn/jetstream/acknowledgment>; an SQS
+    /// visibility timeout 30 s,
+    /// <https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html>;
+    /// a RabbitMQ consumer timeout 30 minutes,
+    /// <https://www.rabbitmq.com/docs/consumers>). Half is left for the
+    /// handler and the settlement that follow the fill.
+    fn default() -> Self {
+        Patience {
+            initial: Duration::from_millis(100),
+            multiplier: 2.0,
+            max: Duration::from_secs(5),
+            share: 0.5,
+        }
+    }
+}
+
+impl Patience {
+    /// The `n`th wait (from 0).
+    pub fn wait(&self, n: u32) -> Duration {
+        let exponent = i32::try_from(n).unwrap_or(i32::MAX);
+        let wait = self.initial.as_secs_f64() * self.multiplier.powi(exponent);
+        let longest = self.max.as_secs_f64();
+        Duration::from_secs_f64(wait.min(longest).max(0.0))
+    }
+
+    /// What the waits of one stream may add up to, given a transport's
+    /// `ack_wait`: `None` is no bound.
+    pub fn budget(&self, ack_wait: Option<Duration>) -> Option<Duration> {
+        ack_wait.map(|ack_wait| ack_wait.mul_f64(self.share.clamp(0.0, 1.0)))
     }
 }
 

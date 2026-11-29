@@ -33,6 +33,17 @@
 //! from an earlier serve (its epoch) can never be settled through a later
 //! one.
 //!
+//! **Settling is the broker's retry.** The bus answers each delivery with a
+//! [`Settle`]; the transport maps it onto its broker's own mechanism, and
+//! the bus never retries for the broker nor counts what the broker counts. A
+//! `Held` is a handler's failure and nothing else: the bus retries its own
+//! problems in place (a read of the store that fails), with the delivery
+//! unsettled, within the broker's declared [`Transport::ack_wait`]. A
+//! delivery waiting for its stream's turn is unsettled too, and the
+//! transport's credit (prefetch, `MaxAckPending`, `max.poll.records`, the
+//! receive batch) bounds how many: the bus never hands one back to make
+//! room.
+//!
 //! A transport delivers; the bus decides. Positions, ordering, dedup and
 //! the reading of predecessors are the bus's ([`Hub`](crate::Hub)), so a
 //! transport needs to keep nothing but its own cursor, and every
@@ -103,21 +114,72 @@ pub struct Delivery {
 
 /// How a delivery is settled: every delivery is, once, after its handler
 /// answered (there is no fire-and-forget path).
+///
+/// **A transport maps each settlement onto its broker's own mechanism.** The
+/// bus reports only what happened to the delivery, and the retry and the
+/// dead-lettering are the broker's. The bus keeps what is not the broker's
+/// to keep (the position, and the letter of a failure it dead-letters), and
+/// retries its own problems (a store that cannot be read) in place, so
+/// **a `Held` or a `DeadLettered` is a handler's failure** (or a miss: a
+/// predecessor the authoritative store lacks, which is a loss), not the bus's
+/// own trouble: a transport may count every one against its broker's
+/// delivery limit. The one exception is a bus whose patience is spent: past
+/// a share of the declared [`Transport::ack_wait`] the broker would
+/// redeliver anyway, so the bus lets the delivery go `Held` and reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Settle {
     /// Handled, or answered without its handler (already covered): dequeue
-    /// it. Kafka commits up to it, AMQP `basic.ack`, JetStream `ack`.
+    /// it. Kafka commits up to it
+    /// ([`KafkaConsumer`](https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html)),
+    /// RabbitMQ `basic.ack`
+    /// ([confirms](https://www.rabbitmq.com/docs/confirms)), JetStream `ack`
+    /// ([acknowledgment](https://docs.nats.io/learn/jetstream/acknowledgment)),
+    /// SQS `DeleteMessage`.
     Handled,
-    /// Failed, held: deliver it again, after `after` if given (the bus's
-    /// retry policy), else at the transport's own pace. Kafka routes it to
-    /// the retry topic of its delay band, AMQP to its delay exchange,
-    /// JetStream `nak` with the delay, SQS a visibility timeout.
+    /// The handler failed, and the failure is worth retrying: deliver it
+    /// again after `after`, its attempt one more. The bus always gives
+    /// `Some`, and never less than
+    /// [`RetryPolicy::MIN_DELAY`](crate::RetryPolicy::MIN_DELAY): a hold
+    /// that comes back at once is a busy loop at the broker's speed. A
+    /// transport:
+    ///
+    /// - redelivers it **no earlier than `after`**, and as soon after as its
+    ///   broker's granularity allows (a broker that counts in whole seconds
+    ///   rounds up, never down);
+    /// - raises the attempt by **exactly one** (where the broker counts, its
+    ///   own count is [`Delivery::attempt`]); the bus, not the broker, decides
+    ///   when the last attempt is, and answers [`Settle::DeadLettered`] then,
+    ///   so a broker-side limit must be set above the retry policy's cap;
+    /// - keeps no order across the retry (the bus orders from the store).
+    ///
+    /// JetStream: `nak` with the delay, `MaxDeliver` the limit
+    /// ([acknowledgment](https://docs.nats.io/learn/jetstream/acknowledgment)).
+    /// RabbitMQ quorum queues: `basic.nack` with requeue, `delivery-limit`
+    /// the limit, a delay exchange or a TTL queue dead-lettering back for the
+    /// delay ([quorum queues](https://www.rabbitmq.com/docs/quorum-queues),
+    /// [DLX](https://www.rabbitmq.com/docs/dlx)). SQS: `ChangeMessageVisibility`
+    /// to the delay, `maxReceiveCount` of the redrive policy the limit
+    /// ([visibility timeout](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html),
+    /// [dead-letter queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html)).
+    /// Kafka and RabbitMQ Streams, which have no per-message nack: publish
+    /// to the retry topic or stream of its delay band, keyed by its ordering
+    /// key, then commit or ack the source, and consume it again once due,
+    /// the attempt carried in the record.
+    ///
+    /// `None` is for a transport that asks nothing of a delay: the bus never
+    /// sends it.
     Held {
         /// How long to hold it first.
         after: Option<Duration>,
     },
-    /// Failed, dead-lettered by the bus: dequeue it. Kafka commits, AMQP
-    /// acks (or rejects to its dead-letter exchange), JetStream `term`.
+    /// The handler failed for good (a bug, or the last attempt), or a
+    /// predecessor is lost, and the bus has kept the letter: dequeue it,
+    /// never redeliver it. A transport that has a dead-letter mechanism of
+    /// its own may use it for the dequeue (RabbitMQ `basic.reject` without
+    /// requeue to a dead-letter exchange; a Kafka dead-letter topic); the
+    /// bus's letter is the record all the same. JetStream `term`
+    /// ([acknowledgment](https://docs.nats.io/learn/jetstream/acknowledgment)),
+    /// SQS `DeleteMessage`, Kafka commit, RabbitMQ `basic.ack`.
     DeadLettered,
 }
 
@@ -149,6 +211,22 @@ pub trait Sink: MaybeSend + MaybeSync {
 pub trait Transport: MaybeSend + MaybeSync {
     /// Why it failed.
     type Error;
+
+    /// How long a delivery may stay unsettled before the broker redelivers
+    /// it on its own: JetStream's `AckWait` (30 s by default,
+    /// <https://docs.nats.io/learn/jetstream/acknowledgment>), an SQS queue's
+    /// visibility timeout (30 s by default,
+    /// <https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html>),
+    /// a RabbitMQ consumer's delivery acknowledgement timeout (30 minutes by
+    /// default, <https://www.rabbitmq.com/docs/consumers>). The bus retries
+    /// its own problems (a store that cannot be read) in place within a part
+    /// of it ([`Patience`](crate::Patience)), then lets the delivery go held.
+    /// `None`: nothing redelivers an unsettled delivery (the store's own
+    /// transport, Kafka's consumer while it keeps polling), so the bus
+    /// retries until stopped.
+    fn ack_wait(&self) -> Option<Duration> {
+        None
+    }
 
     /// Deliver `opening`'s events into `sink` until `stop` fires, or an
     /// error: at most `opening.credit.instances()` calls of
@@ -186,6 +264,12 @@ pub trait PullTransport: MaybeSend + MaybeSync {
     type Feed<'t>: Feed<Token = Self::Token, Error = Self::Error>
     where
         Self: 't;
+
+    /// How long a delivery may stay unsettled before the broker redelivers
+    /// it on its own, as [`Transport::ack_wait`] says. `None`, by default.
+    fn ack_wait(&self) -> Option<Duration> {
+        None
+    }
 
     /// Open `opening`'s feed, delivering from where the subscription's
     /// stored positions (or the transport's own cursor) say.

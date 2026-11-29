@@ -133,13 +133,16 @@ impl Wait for Never {
     }
 }
 
-/// The bus's retry cap in this run: two retries, at once.
+/// The bus's retry cap in this run: two retries, a millisecond after.
 const CAP: u32 = 2;
 
 fn retry() -> RetryPolicy {
     RetryPolicy {
         cap: Some(CAP),
-        ..RetryPolicy::default()
+        initial: Duration::from_millis(1),
+        multiplier: 1.0,
+        max: Duration::from_millis(1),
+        jitter: 0.0,
     }
 }
 
@@ -225,7 +228,7 @@ impl Harness for Embedded {
             &self.store,
             &self.kernel,
             &clock,
-            &Never,
+            &Soon,
             Duration::from_secs(1),
             angzarr_bus::Following::FullScan,
         );
@@ -319,6 +322,12 @@ impl Harness for Embedded {
 
     fn retry_cap(&self) -> u32 {
         CAP
+    }
+
+    fn fail_reads(&self, times: u32) {
+        for nth in 1..=times {
+            self.store.fail_read(nth);
+        }
     }
 
     fn fail_position_commit(&self, _: usize) {

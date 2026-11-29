@@ -21,10 +21,11 @@ exclude_re = [
     # and the same read follows, one loop later. Every delivery and its order
     # are the same (checked by running the whole crate's tests against it).
     '''crates/angzarr-bus/src/store\.rs:\d+:\d+: replace StoreFeed<'_, S, W>::rung -> bool with false$''',
-    # The arm before it takes `recovered.sequence == expected`, so `>=` is
-    # `>`; and for a sequence below `expected` (a reader that goes back), `true`
-    # reads again through the same reader (`restarts`), whose first page is
-    # again not above `expected`: a miss either way.
-    '''crates/angzarr-bus/src/hub\.rs:\d+:\d+: replace > with >= in Serve<'s, P, D, R, F>::recover$''',
-    '''crates/angzarr-bus/src/hub\.rs:\d+:\d+: replace match guard recovered\.sequence > expected with true in Serve<'s, P, D, R, F>::recover$''',
+    # In `next_page`, the read of a recovery's next event: the arm before it
+    # takes `recovered.sequence == expected`, so `>=` is `>`; and for a
+    # sequence below `expected` (a reader that goes back), `true` reads again
+    # through the same reader (`restarts`), whose first page is again not above
+    # `expected`: a miss either way.
+    '''crates/angzarr-bus/src/hub\.rs:\d+:\d+: replace > with >= in Serve<'s, P, D, R, F>::next_page$''',
+    '''crates/angzarr-bus/src/hub\.rs:\d+:\d+: replace match guard recovered\.sequence > expected with true in Serve<'s, P, D, R, F>::next_page$''',
 ]

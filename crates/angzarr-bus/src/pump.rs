@@ -42,6 +42,10 @@ where
 {
     type Error = P::Error;
 
+    fn ack_wait(&self) -> Option<std::time::Duration> {
+        self.pull.ack_wait()
+    }
+
     /// Pumps until `stop` fires, then drains: the feed is asked for nothing
     /// more (the ask in progress is dropped, which a feed's `next` allows),
     /// every call in progress finishes and settles, and the feed is closed.
