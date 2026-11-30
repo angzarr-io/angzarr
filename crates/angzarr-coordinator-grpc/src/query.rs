@@ -25,6 +25,20 @@ pub trait Queries: Served + MaybeSend + MaybeSync {
         &'a self,
         query: &'a ReadQuery,
     ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>>;
+
+    /// Every stream of `domain` (every domain when `None`) the store holds,
+    /// for `ListStreams`; `None` for a read half that does not list (the RPC
+    /// is then UNIMPLEMENTED, as it always was). With the `tail` feature
+    /// [`ServedReads`] lists.
+    // The default body IS `None`: a mutant that replaces it is the same code.
+    #[cfg_attr(test, mutants::skip)]
+    fn streams<'a>(
+        &'a self,
+        domain: Option<&'a str>,
+    ) -> Option<BoxFuture<'a, Result<Vec<Cover>, ReadError>>> {
+        let _ = domain;
+        None
+    }
 }
 
 /// A [`Reads`] engine and the reach it serves each domain at.
@@ -52,6 +66,20 @@ impl<S: ReadPorts + MaybeSend + MaybeSync> Queries for ServedReads<S> {
         query: &'a ReadQuery,
     ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
         Box::pin(async move { self.reads.events(query).await })
+    }
+
+    #[cfg(feature = "tail")]
+    fn streams<'a>(
+        &'a self,
+        domain: Option<&'a str>,
+    ) -> Option<BoxFuture<'a, Result<Vec<Cover>, ReadError>>> {
+        Some(Box::pin(async move {
+            let mut covers = self.reads.list_streams().await?;
+            if let Some(domain) = domain {
+                covers.retain(|cover| cover.domain == domain);
+            }
+            Ok(covers)
+        }))
     }
 }
 
@@ -139,7 +167,19 @@ where
 
     type ListStreamsStream = Covers;
 
-    async fn list_streams(&self, _request: Request<()>) -> Result<Response<Covers>, Status> {
-        Err(unimplemented("list_streams"))
+    async fn list_streams(&self, request: Request<()>) -> Result<Response<Covers>, Status> {
+        if self.coordinator.reads().streams(None).is_none() {
+            return Err(unimplemented("list_streams"));
+        }
+        #[cfg(feature = "tail")]
+        {
+            let presented = Presented::of(&request)?;
+            crate::tail::listed(self, &presented, None).await
+        }
+        #[cfg(not(feature = "tail"))]
+        {
+            let _ = request;
+            Err(unimplemented("list_streams"))
+        }
     }
 }

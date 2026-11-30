@@ -40,7 +40,11 @@ fn tree(depth: Option<u32>) -> BTreeSet<String> {
         .collect()
 }
 
-const ALLOWED: [&str; 8] = [
+const ALLOWED: [&str; 10] = [
+    // The remote projector's `tail` feature (and its tests): the writer's
+    // `RemoteProjector` trait and the push's stubs.
+    "angzarr-bus",
+    "angzarr-proto-transport-tail",
     "angzarr-coordinator",
     "angzarr-coordinator-base",
     "angzarr-ports",
@@ -99,6 +103,9 @@ fn the_listener_links_no_third_party_crate_outside_the_tonic_stack() {
         .filter(|name| name != env!("CARGO_PKG_NAME"))
         .collect();
     let allowed: BTreeSet<_> = [
+        // The `tail` feature's: the writer's trait and the push's stubs.
+        "angzarr-bus",
+        "angzarr-proto-transport-tail",
         "angzarr-coordinator",
         "angzarr-coordinator-base",
         "coded-diagnostic",
@@ -107,6 +114,8 @@ fn the_listener_links_no_third_party_crate_outside_the_tonic_stack() {
         "angzarr-proto-transport-distributed",
         "angzarr-reads",
         "test-dir",
+        // Marks the one equivalent mutant (`Queries::streams`, test builds).
+        "mutants",
         // tonic's own body trait (a response body leased for its life).
         "http-body",
         "hyper-util",

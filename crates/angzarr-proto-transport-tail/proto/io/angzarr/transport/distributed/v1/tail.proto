@@ -1,0 +1,63 @@
+syntax = "proto3";
+package io.angzarr.transport.distributed.v1;
+
+// PROPOSAL (docs/design/remote-tail.md): this file is meant for
+// angzarr-project's proto/io/angzarr/transport/distributed/v1/ and is kept in
+// this crate until the spec is bumped there. Everything here is ADDITIVE.
+
+import "io/angzarr/v1/types.proto";
+
+option csharp_namespace = "Angzarr.Transport.Distributed";
+option go_package = "github.com/angzarr-io/angzarr-client-go/proto/io/angzarr/transport/distributed/v1;angzarrdistributed";
+option java_multiple_files = true;
+option java_package = "io.angzarr.transport.distributed";
+option ruby_package = "Angzarr::Transport::Distributed";
+
+// RemoteProjectorService: a REMOTE PROJECTOR's wire. A remote projector is a
+// projector registered with the writer's kernel whose fold runs in another
+// process: at the kernel's projector step (after the events are committed and
+// the policy chain has settled) the writer hands it the committed books, and
+// they are pushed down this stream, within the subscriber's credit. It is the
+// read-side counterpart of a remote aggregate (`Registry::remote`).
+//
+// Events only: a pushed book never carries a snapshot. A subscriber catches
+// up from ITS OWN persisted positions through EventQueryService.GetEvents and
+// ListStreams, then rejoins the push, de-duplicating by stream sequence.
+//
+// Every RPC presents the bearer the coordinator's gate identifies; Follow and
+// ListStreams need the read operations of those names (a valid bearer without
+// it is PERMISSION_DENIED, a bad one UNAUTHENTICATED), and answer only the
+// streams the identity owns (Gate::owns).
+service RemoteProjectorService {
+  // Follow: join the push of `domains`' committed books. Each answer is the
+  // committed EventBook of one stream, its pages in sequence order, pages of
+  // one stream in commit order; no order across streams. The writer never
+  // waits for a subscriber: when the subscriber's `credit` books are unsent
+  // (it is slow) the subscription is DROPPED and the stream ends
+  // RESOURCE_EXHAUSTED; a disconnected subscriber is simply not sent to. The
+  // subscriber then catches up and calls Follow again.
+  rpc Follow(FollowRequest) returns (stream io.angzarr.v1.EventBook);
+
+  // Every stream of `domain` (every domain when unset) the identity owns, in
+  // the store's order: domain, then main first, then edition and root. This
+  // is EventQueryService.ListStreams with an optional domain filter: when the
+  // spec carries tail.proto, ListStreamsRequest replaces google.protobuf.Empty
+  // as that RPC's request (wire-identical when the filter is unset).
+  rpc ListStreams(ListStreamsRequest) returns (stream io.angzarr.v1.Cover);
+}
+
+message FollowRequest {
+  // The remote projector's name: its durable identity (its positions, kept by
+  // the subscriber, are under it) and what the writer logs. Not a position.
+  string name = 1;
+  // At least one domain. Every edition's streams, as main's.
+  repeated string domains = 2;
+  // How many books the writer may hold unsent for this subscriber; the
+  // server caps it. Zero is the server's default.
+  uint32 credit = 3;
+}
+
+message ListStreamsRequest {
+  // Unset: every domain.
+  optional string domain = 1;
+}

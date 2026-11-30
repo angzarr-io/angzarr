@@ -316,11 +316,8 @@ async fn the_other_rpcs_are_unimplemented_with_a_typed_status() {
                 .await
                 .unwrap_err(),
         ),
-        (
-            "list_streams",
-            q.list_streams(bearing((), WRITER)).await.unwrap_err(),
-        ),
     ];
+
     for (operation, status) in statuses {
         assert_eq!(status.code(), Code::Unimplemented, "{operation}");
         let info = error_info(&status).expect("keyed");
@@ -379,4 +376,22 @@ async fn a_trusted_gate_serves_a_request_with_no_credential() {
 
     assert_eq!(answered.delivery(), DeliveryOutcome::Applied);
     running.shutdown().await.expect("stops");
+}
+
+/// Why: without the `tail` feature ListStreams is not served: it says so
+/// with a typed status, as every RPC this crate does not serve does (with
+/// `tail` it is served: docs/design/remote-tail.md §3).
+#[cfg(not(feature = "tail"))]
+#[tokio::test]
+async fn list_streams_is_unimplemented_without_the_tail_feature() {
+    use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
+
+    let dir = TestDir::new("list-streams-off");
+    let harness = serve(socket(&dir)).await;
+    let channel = support::uds(&harness.path).await;
+    let mut q = EventQueryServiceClient::new(channel.clone());
+    let status = q.list_streams(bearing((), WRITER)).await.unwrap_err();
+    assert_eq!(status.code(), Code::Unimplemented);
+    let info = error_info(&status).expect("keyed");
+    assert_eq!(info.reason, "angzarr-coordinator-unimplemented");
 }

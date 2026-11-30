@@ -16,7 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use angzarr_proto::v1::{
-    component_descriptor, AggregateDescriptor, ComponentDescriptor, ProcessManagerDescriptor,
+    component_descriptor, event_page, AggregateDescriptor, ComponentDescriptor,
+    ProcessManagerDescriptor,
 };
 use angzarr_router::domain::DomainDispatch;
 use angzarr_router::policy::PolicyDispatch;
@@ -66,6 +67,35 @@ pub(crate) struct ProjectorEntry {
     pub(crate) name: String,
     pub(crate) sources: Vec<String>,
     pub(crate) handler: Box<dyn DynProjectorHandler>,
+}
+
+/// A remote projector as the kernel runs it: a projector whose fold is
+/// elsewhere. Handed each committed book at the projector step, it publishes
+/// the book's events (the pages of the event arm; never a snapshot, never a
+/// fork's meta-event) and answers at once.
+struct Published<P>(P);
+
+impl<P: angzarr_bus::RemoteProjector> router::ProjectorHandler for Published<P> {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    async fn dispatch(
+        &self,
+        request: &angzarr_router::hpb::ProjectRequest,
+    ) -> Result<angzarr_router::hpb::ProjectResponse, angzarr_router::error::CodedError> {
+        if let Some(book) = &request.events {
+            let mut events = book.clone();
+            events.snapshot = None;
+            events
+                .pages
+                .retain(|page| matches!(page.body, Some(event_page::Body::Event(_))));
+            if !events.pages.is_empty() {
+                self.0.publish(&events);
+            }
+        }
+        Ok(angzarr_router::hpb::ProjectResponse::default())
+    }
 }
 
 /// A registered policy, as angzarr-router dispatches it, held in the
@@ -471,6 +501,25 @@ impl Registry {
             .map_or_else(D::State::default, |factory| factory())
     }
 
+    /// Register `projector`, a REMOTE PROJECTOR: a projector whose fold runs
+    /// in another process, the read-side counterpart of [`Registry::remote`]
+    /// (an aggregate in another coordinator). The kernel runs it at the
+    /// projector step, like any projector: after the events are committed
+    /// and the policy chain settled, `projector` is handed each committed
+    /// book of `sources`, once, in commit order per stream, with no snapshot
+    /// ([`RemoteProjector::publish`], which never blocks and never fails the
+    /// commit). A policy cannot be remote this way: its commands and outbox
+    /// are written in the writer's transaction. Refused as
+    /// [`Registry::projector_handler`] refuses: no source, a name taken, a
+    /// remote source. docs/design/remote-tail.md. RED SKELETON.
+    pub fn remote_projector(
+        &mut self,
+        sources: &[&str],
+        projector: impl angzarr_bus::RemoteProjector + 'static,
+    ) -> Result<&mut Self, Misconfigured> {
+        self.projector_handler(sources, Published(projector))
+    }
+
     /// Every projector, in registration order.
     pub(crate) fn projectors(&self) -> &[ProjectorEntry] {
         &self.projectors
@@ -535,3 +584,7 @@ impl Registry {
 #[cfg(test)]
 #[path = "registry.test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "remote_projector.test.rs"]
+mod remote_projector_tests;

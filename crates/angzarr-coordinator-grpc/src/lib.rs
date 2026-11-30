@@ -35,6 +35,12 @@
 //!   connection closed under it (its age cap) ends the stream; the
 //!   subscriber resumes from the last sequence it received + 1.
 //!   `CorrelationFrom` is UNIMPLEMENTED.
+//! - With `tail` (off by default; it needs `reads`), the
+//!   `RemoteProjectorService`: a remote projector's push (`Follow`: committed
+//!   books of some domains, within the subscriber's credit, never holding the
+//!   writer) and `ListStreams` with an optional domain filter, served by
+//!   [`Server::add_remote_projector`] for a read half that [`Tails`]. The
+//!   behaviour is docs/design/remote-tail.md.
 //! - [`Server`]: the builder. Services are added once and served on every
 //!   [`Listener`]; `grpc.health.v1.Health` is always served (SERVING once
 //!   bound, NOT_SERVING when shutdown begins; [`Running::health`] lets the
@@ -106,6 +112,8 @@ mod command;
 mod query;
 #[cfg(feature = "subscribe")]
 mod subscribe;
+#[cfg(feature = "tail")]
+mod tail;
 
 pub use arrival::{arrival_for_bind, arrival_of, Arrival, Reach};
 pub use bearer::{bearer, AuthorizationError, Bearer};
@@ -120,6 +128,8 @@ pub use status::{
 };
 #[cfg(feature = "subscribe")]
 pub use subscribe::{Follow, Follows};
+#[cfg(feature = "tail")]
+pub use tail::{TailHub, Tails, WithTail};
 
 /// This crate's en-US Fluent catalog, its name first: what a runtime that
 /// shows these errors embeds to render them (`locales/en-US/messages.ftl`,

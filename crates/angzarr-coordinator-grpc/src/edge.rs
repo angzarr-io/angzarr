@@ -119,3 +119,21 @@ impl crate::Server {
             .add_service(EventQueryServiceServer::new(edge))
     }
 }
+
+#[cfg(feature = "tail")]
+impl crate::Server {
+    /// Serve `edge` as the remote projector service (`Follow`, `ListStreams`), on every listener, beside
+    /// [`add_edge`](crate::Server::add_edge): for a read half that
+    /// [`Tails`](crate::Tails). `EventQueryService.ListStreams` is
+    /// `add_edge`'s, served by the same read half.
+    pub fn add_remote_projector<C, R, G>(self, edge: Edge<C, R, G>) -> crate::Server
+    where
+        C: Send + Sync + 'static,
+        R: crate::Tails + 'static,
+        G: Gate + 'static,
+        G::Identity: 'static,
+    {
+        use angzarr_proto_transport_tail::v1::remote_projector_service_server::RemoteProjectorServiceServer;
+        self.add_service(RemoteProjectorServiceServer::new(edge))
+    }
+}

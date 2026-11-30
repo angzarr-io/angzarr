@@ -91,15 +91,19 @@ dependencies = [
 name = "angzarr-coordinator-grpc"
 version = "0.1.0"
 dependencies = [
+ "angzarr-bus",
  "angzarr-coordinator",
  "angzarr-coordinator-base",
+ "angzarr-coordinator-grpc",
  "angzarr-ports",
  "angzarr-proto",
  "angzarr-proto-transport-distributed",
+ "angzarr-proto-transport-tail",
  "angzarr-reads",
  "coded-diagnostic",
  "http-body",
  "hyper-util",
+ "mutants",
  "prost",
  "prost-types",
  "rcgen",
@@ -300,6 +304,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-proto-transport-tail"
+version = "0.1.0"
+dependencies = [
+ "angzarr-project",
+ "angzarr-proto",
+ "prost",
+ "prost-build",
+ "prost-types",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+]
+
+[[package]]
 name = "angzarr-reads"
 version = "0.1.0"
 dependencies = [
@@ -352,6 +370,28 @@ dependencies = [
  "ring",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "angzarr-store-remote"
+version = "0.1.0"
+dependencies = [
+ "angzarr-bus",
+ "angzarr-coordinator",
+ "angzarr-coordinator-grpc",
+ "angzarr-embedded",
+ "angzarr-ports",
+ "angzarr-proto",
+ "angzarr-proto-transport-distributed",
+ "angzarr-proto-transport-tail",
+ "angzarr-reads",
+ "angzarr-store-remote",
+ "angzarr-store-sqlite",
+ "mutants",
+ "prost-types",
+ "test-dir",
+ "tokio",
+ "tonic",
 ]
 
 [[package]]
@@ -1971,6 +2011,12 @@ name = "multimap"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
+
+[[package]]
+name = "mutants"
+version = "0.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "add0ac067452ff1aca8c5002111bd6b1c895baee6e45fcbc44e0193aea17be56"
 
 [[package]]
 name = "nix"

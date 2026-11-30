@@ -1,0 +1,53 @@
+[package]
+name = "angzarr-store-remote"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"
+description = "The subscriber's half of a remote projector: angzarr-bus's push Transport over RemoteProjectorService.Follow, and EventRead over GetEvents and ListStreams, so a bus runs unchanged against a writer in another process"
+repository = "https://github.com/angzarr-io/angzarr"
+publish = false
+
+# A member of angzarr-core's workspace, with every package field set here:
+# the workspace declares no [workspace.package], so nothing is inherited.
+# docs/design/remote-tail.md is the design; tests/ is the contract.
+
+[features]
+# The purge capability, for the tests that purge a stream on the writer (the
+# suite's purge checks); off by default, as everywhere: the crate itself
+# never purges.
+purge = ["angzarr-ports/purge", "angzarr-bus/purge", "angzarr-store-sqlite/purge"]
+
+[dependencies]
+angzarr-ports = { path = "../angzarr-ports" }
+angzarr-proto = { path = "../angzarr-proto" }
+# `Follow` and `ListStreams` as tonic stubs.
+angzarr-proto-transport-tail = { path = "../angzarr-proto-transport-tail" }
+angzarr-bus = { path = "../angzarr-bus" }
+# `EventQueryService.ListStreams`' client.
+angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
+# The client's channel (no TLS: the caller hands the channel it made) and
+# the read unit's request stream and the doorbell's task. Already in the
+# lock: coordinator-grpc's tests use the same features.
+tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+# `purge` on for the tests: the bus contract's harness gains `purge` whenever
+# angzarr-bus has it, which feature unification across the workspace decides,
+# so the tests always compile, run and are mutated with it.
+angzarr-store-remote = { path = ".", features = ["purge"] }
+angzarr-ports = { path = "../angzarr-ports", features = ["contract", "memory", "faulty"] }
+angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
+angzarr-embedded = { path = "../angzarr-embedded", features = ["sqlite", "test-support"] }
+angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
+# The server a follower tails: group A, so a dev-dependency only.
+angzarr-coordinator = { path = "../angzarr-coordinator", default-features = false }
+angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", features = ["tail", "subscribe"] }
+angzarr-reads = { path = "../angzarr-reads" }
+prost-types = "0.14"
+test-dir.workspace = true
+mutants.workspace = true
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "sync"] }
+
+[lints]
+workspace = true

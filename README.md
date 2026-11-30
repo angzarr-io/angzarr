@@ -73,6 +73,8 @@ the `LICENSE-*` files, `deny.toml` and this table to it.
 | `angzarr-codegen` | C | `Apache-2.0 OR BSD-3-Clause` | the generator core |
 | `angzarr-embedded-macros` | C | `Apache-2.0 OR BSD-3-Clause` | proc-macros over aggregates, policies and projectors |
 | `archlint` | C | `Apache-2.0 OR BSD-3-Clause` | module-level architecture rules for a workspace |
+| `angzarr-proto-transport-tail` | C | `Apache-2.0 OR BSD-3-Clause` | the store tail's stubs (StoreTailService) |
+| `angzarr-store-remote` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | a remote store as a follower's ports: ReadStore, Changes, Watch, CommitNotify over StoreTailService |
 <!-- END licences.sh -->
 
 
