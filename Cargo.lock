@@ -668,7 +668,10 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "coded-diagnostic"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=a23f001a25048d01e67f033770ccbfb6971b45fd#a23f001a25048d01e67f033770ccbfb6971b45fd"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=72bb67a27dab8df9ef63e98be0f337a2345d87ff#72bb67a27dab8df9ef63e98be0f337a2345d87ff"
+dependencies = [
+ "tagma-core",
+]
 
 [[package]]
 name = "colorchoice"
@@ -1011,7 +1014,7 @@ checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 [[package]]
 name = "file-system"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=a23f001a25048d01e67f033770ccbfb6971b45fd#a23f001a25048d01e67f033770ccbfb6971b45fd"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=72bb67a27dab8df9ef63e98be0f337a2345d87ff#72bb67a27dab8df9ef63e98be0f337a2345d87ff"
 dependencies = [
  "coded-diagnostic",
  "os",
@@ -1106,6 +1109,11 @@ name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
+
+[[package]]
+name = "fnv-hash"
+version = "0.1.0"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=72bb67a27dab8df9ef63e98be0f337a2345d87ff#72bb67a27dab8df9ef63e98be0f337a2345d87ff"
 
 [[package]]
 name = "foldhash"
@@ -2057,6 +2065,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "occurrence"
+version = "0.1.0"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=72bb67a27dab8df9ef63e98be0f337a2345d87ff#72bb67a27dab8df9ef63e98be0f337a2345d87ff"
+dependencies = [
+ "coded-diagnostic",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2086,7 +2102,7 @@ dependencies = [
 [[package]]
 name = "os"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=a23f001a25048d01e67f033770ccbfb6971b45fd#a23f001a25048d01e67f033770ccbfb6971b45fd"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=72bb67a27dab8df9ef63e98be0f337a2345d87ff#72bb67a27dab8df9ef63e98be0f337a2345d87ff"
 dependencies = [
  "fs4",
  "junction",
@@ -2278,11 +2294,13 @@ dependencies = [
 [[package]]
 name = "presentation"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=a23f001a25048d01e67f033770ccbfb6971b45fd#a23f001a25048d01e67f033770ccbfb6971b45fd"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=72bb67a27dab8df9ef63e98be0f337a2345d87ff#72bb67a27dab8df9ef63e98be0f337a2345d87ff"
 dependencies = [
  "coded-diagnostic",
  "fluent-bundle 0.15.3",
  "fluent-langneg",
+ "fnv-hash",
+ "occurrence",
  "serde",
  "serde_json",
  "unic-langid",
@@ -3199,6 +3217,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "tagma-core"
+version = "0.1.0"
+source = "git+https://github.com/benjaminabbitt/tagma?rev=b2d972026df5836af28bdcff8744521ced955c06#b2d972026df5836af28bdcff8744521ced955c06"
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3224,7 +3247,7 @@ dependencies = [
 [[package]]
 name = "test-dir"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=a23f001a25048d01e67f033770ccbfb6971b45fd#a23f001a25048d01e67f033770ccbfb6971b45fd"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=72bb67a27dab8df9ef63e98be0f337a2345d87ff#72bb67a27dab8df9ef63e98be0f337a2345d87ff"
 
 [[package]]
 name = "textwrap"
@@ -3280,7 +3303,7 @@ dependencies = [
 [[package]]
 name = "tidemark"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=a23f001a25048d01e67f033770ccbfb6971b45fd#a23f001a25048d01e67f033770ccbfb6971b45fd"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=72bb67a27dab8df9ef63e98be0f337a2345d87ff#72bb67a27dab8df9ef63e98be0f337a2345d87ff"
 dependencies = [
  "coded-diagnostic",
 ]
@@ -3288,7 +3311,7 @@ dependencies = [
 [[package]]
 name = "tidemark-prost"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=a23f001a25048d01e67f033770ccbfb6971b45fd#a23f001a25048d01e67f033770ccbfb6971b45fd"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=72bb67a27dab8df9ef63e98be0f337a2345d87ff#72bb67a27dab8df9ef63e98be0f337a2345d87ff"
 dependencies = [
  "prost",
  "tidemark",
