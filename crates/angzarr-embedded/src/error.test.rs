@@ -310,3 +310,53 @@ fn every_forwarded_store_error_is_sampled() {
         assert!(sampled.iter().any(|c| c == code), "{code} is not sampled");
     }
 }
+
+/// Every message the crate's catalog defines has a sample under its code,
+/// so the catalog check judges each one; and the samples name the stream and
+/// domain they say they do.
+#[test]
+fn every_catalog_message_has_a_sample_and_the_samples_name_their_stream() {
+    let samples = crate::diagnostic_samples();
+    let sampled: std::collections::BTreeSet<&str> = samples.iter().map(|d| d.code()).collect();
+    let (_, text) = crate::EN_US;
+    for line in text.lines() {
+        let Some((id, _)) = line.split_once(" =") else {
+            continue;
+        };
+        if id.is_empty() || id.starts_with(' ') || id.starts_with('#') || id.ends_with("-fix") {
+            continue;
+        }
+        let code = id;
+        assert!(sampled.contains(code), "{code} has no sample");
+    }
+    let arg = |code: &str, key: &str| -> String {
+        let sample = samples
+            .iter()
+            .find(|d| d.code() == code)
+            .unwrap_or_else(|| panic!("{code} is sampled"));
+        match sample.args().into_iter().find(|(k, _)| *k == key) {
+            Some((_, coded_diagnostic::Arg::Str(text))) => text,
+            other => panic!("{code}.{key}: {other:?}"),
+        }
+    };
+    assert_eq!(
+        arg("angzarr-embedded-malformed-unknown-domain", "domain"),
+        "account"
+    );
+    let streams: Vec<String> = samples
+        .iter()
+        .flat_map(|d| d.args())
+        .filter_map(|(key, value)| match (key, value) {
+            ("stream", coded_diagnostic::Arg::Str(text)) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(!streams.is_empty(), "some sample names a stream");
+    assert!(
+        streams
+            .iter()
+            .filter(|s| *s != "1")
+            .all(|s| s == "account/07070707-0707-0707-0707-070707070707@what-if"),
+        "{streams:?}: the sampled stream is the account's what-if root 7"
+    );
+}

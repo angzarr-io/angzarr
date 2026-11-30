@@ -738,3 +738,46 @@ fn a_projector_not_named_that_fails_fails_the_call_as_handle_fails_it() {
     assert_eq!(log.letters().len(), 1, "dead-lettered, as Handle does");
     assert_eq!(balances.seen(), [2], "the named one applied");
 }
+
+/// A projector that panics.
+struct Panicking;
+
+impl angzarr_router::router::ProjectorHandler for Panicking {
+    fn name(&self) -> &str {
+        "boom"
+    }
+
+    async fn dispatch(&self, _: &hpb::ProjectRequest) -> Result<hpb::ProjectResponse, CodedError> {
+        panic!("the view is corrupt")
+    }
+}
+
+/// A named projector that panics fails the call as one that fails does,
+/// its decision committed; the panic never unwinds into the caller.
+#[test]
+fn a_named_projector_that_panics_fails_the_call_its_decision_committed() {
+    let mut registry = registry();
+    registry.projector_handler(&["account"], Panicking).unwrap();
+    let kernel = Kernel::new(&registry);
+    let store = store();
+
+    let failure = kernel
+        .handle_sync(&store, deposit(3, 25), &names(&["boom"]), &at(30))
+        .ready()
+        .err()
+        .unwrap();
+    let Failure::Kernel(KernelError::SyncProjectionFailed {
+        projector, cause, ..
+    }) = &failure
+    else {
+        panic!("a projection failure of the call: {failure:?}");
+    };
+    assert_eq!(projector, "boom");
+    assert!(
+        cause
+            .to_string()
+            .contains("angzarr-embedded-projector-panicked"),
+        "{cause}"
+    );
+    assert_eq!(account_sequences(&store), [0, 1, 2], "the decision stays");
+}

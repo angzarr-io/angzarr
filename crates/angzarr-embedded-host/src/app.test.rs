@@ -94,6 +94,25 @@ async fn run_handles_a_command_for_a_remote_domain() {
     );
 }
 
+/// The application's purge is the kernel's: a purge the host makes appends
+/// the tombstone through the same call that announces it to the registry's
+/// projectors, so no embedder purges on the store behind the kernel's back.
+#[cfg(feature = "purge")]
+#[tokio::test(flavor = "multi_thread")]
+async fn purge_removes_the_streams_events_and_leaves_its_tombstone() {
+    let mut config = player_config();
+    config.store.in_memory = true;
+    let app = run_config(&config, nothing).await.expect("the app runs");
+    app.handle(sit_down(1), &sampled(1)).await.unwrap();
+    let head = app.events(&player()).await.unwrap().len() as u64;
+
+    let removed = app.purge(&player(), head, &sampled(2)).await.unwrap();
+    assert_eq!(removed, head);
+    let pages = app.events(&player()).await.unwrap();
+    assert!(angzarr_ports::tombstone::is(pages.last().unwrap()));
+    app.shutdown().await;
+}
+
 /// `register` is called with the remote domains already registered, and
 /// what it registers is the kernel's too.
 #[tokio::test(flavor = "multi_thread")]

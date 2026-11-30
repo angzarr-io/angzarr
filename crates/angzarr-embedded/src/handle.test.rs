@@ -428,6 +428,193 @@ impl angzarr_router::router::ProjectorHandler for Deposits {
     }
 }
 
+/// A failing policy step answers the call with its failure, but the command's
+/// events are committed, so every inline projector must still fold them: a
+/// write is never left unannounced because a later step failed.
+#[test]
+fn a_failing_policy_step_still_hands_the_committed_events_to_the_projectors() {
+    let plain = registry();
+    let mut registry = registry();
+    registry.policy(Bookkeeping).unwrap();
+    let deposits = Deposits::default();
+    registry
+        .projector_handler(&["account"], deposits.clone())
+        .unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log);
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 0);
+
+    let failure = kernel
+        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
+        .ready()
+        .err()
+        .unwrap();
+    assert!(
+        matches!(failure, Failure::Downstream { .. }),
+        "the policy's failure is still the call's answer: {failure:?}"
+    );
+    assert_eq!(
+        deposits.seen(),
+        [LEDGER_LIMIT + 1],
+        "the committed deposit reached the projector"
+    );
+}
+
+/// A projector that panics on every book.
+struct Panicking;
+
+impl angzarr_router::router::ProjectorHandler for Panicking {
+    fn name(&self) -> &str {
+        "boom"
+    }
+
+    async fn dispatch(
+        &self,
+        _: &angzarr_router::hpb::ProjectRequest,
+    ) -> Result<angzarr_router::hpb::ProjectResponse, angzarr_router::error::CodedError> {
+        panic!("the view is corrupt")
+    }
+}
+
+/// A projector that panics is a bug of that projector alone: the call is
+/// answered a projection failure naming it, a dead letter is kept for its
+/// events, and the projectors registered after it still fold the commit.
+#[test]
+fn a_panicking_projector_is_reported_and_the_projectors_after_it_still_run() {
+    let plain = registry();
+    let mut registry = registry();
+    let deposits = Deposits::default();
+    registry.projector_handler(&["account"], Panicking).unwrap();
+    registry
+        .projector_handler(&["account"], deposits.clone())
+        .unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log);
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 0);
+
+    let failure = kernel
+        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .ready()
+        .err()
+        .unwrap();
+    let Failure::Projection { failures, .. } = &failure else {
+        panic!("a projection failure: {failure:?}");
+    };
+    assert_eq!(failures.len(), 1, "only the panicking projector failed");
+    assert_eq!(failures[0].0, "boom");
+    assert_eq!(
+        coded_diagnostic::Diagnostic::code(&failures[0].1),
+        "angzarr-embedded-projector-panicked"
+    );
+    assert_eq!(failure.recovery(), Recovery::Retry);
+    assert_eq!(deposits.seen(), [25], "the projector after it ran");
+    let letter = crate::toys::one_letter(log.letters());
+    assert_eq!(
+        letter.source_component_kind,
+        crate::v1::ComponentKind::Projector as i32
+    );
+    assert_eq!(letter.retry_count, 0, "a bug, never retried");
+}
+
+/// A projector that counts the tombstones it is handed.
+#[cfg(feature = "purge")]
+#[derive(Clone, Default)]
+struct Tombstones(std::sync::Arc<std::sync::Mutex<Vec<(u64, u64)>>>);
+
+#[cfg(feature = "purge")]
+impl angzarr_router::router::ProjectorHandler for Tombstones {
+    fn name(&self) -> &str {
+        "tombstones"
+    }
+
+    async fn dispatch(
+        &self,
+        request: &angzarr_router::hpb::ProjectRequest,
+    ) -> Result<angzarr_router::hpb::ProjectResponse, angzarr_router::error::CodedError> {
+        if let Some(book) = &request.events {
+            for page in book
+                .pages
+                .iter()
+                .filter(|p| angzarr_ports::tombstone::is(p))
+            {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((page.sequence, book.next_sequence));
+            }
+        }
+        Ok(angzarr_router::hpb::ProjectResponse::default())
+    }
+}
+
+/// A purge made through the kernel reaches every inline projector, as a
+/// commit does: its tombstone is a committed book, so a read model that
+/// folds inline forgets what was purged without waiting for a catch-up.
+#[cfg(feature = "purge")]
+#[test]
+fn a_purge_through_the_kernel_hands_its_tombstone_to_the_projectors() {
+    let plain = registry();
+    let mut registry = registry();
+    let seen = Tombstones::default();
+    registry
+        .projector_handler(&["account"], seen.clone())
+        .unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log);
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 5);
+
+    let removed = kernel
+        .purge(&store, crate::toys::sref(&cover("account", 1)), 2, &at(40))
+        .ready()
+        .unwrap();
+    assert_eq!(removed, 2, "the account's two events");
+    assert_eq!(seen.0.lock().unwrap().clone(), [(2, 3)], "announced once");
+    let stored = pages(&store, &cover("account", 1));
+    assert!(angzarr_ports::tombstone::is(stored.last().unwrap()));
+}
+
+/// A purge that removes nothing appends no tombstone, so there is nothing
+/// to announce; a purge refused as stale changes nothing and announces
+/// nothing, and is the call's failure.
+#[cfg(feature = "purge")]
+#[test]
+fn a_purge_that_changes_nothing_announces_nothing() {
+    let plain = registry();
+    let mut registry = registry();
+    let seen = Tombstones::default();
+    registry
+        .projector_handler(&["account"], seen.clone())
+        .unwrap();
+    let kernel = Kernel::new(&registry);
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 5);
+
+    let stale = kernel
+        .purge(&store, crate::toys::sref(&cover("account", 1)), 1, &at(40))
+        .ready()
+        .err()
+        .unwrap();
+    assert!(
+        matches!(stale, Failure::Kernel(KernelError::Store(_))),
+        "{stale:?}"
+    );
+    assert_eq!(seen.0.lock().unwrap().len(), 0);
+
+    kernel
+        .purge(&store, crate::toys::sref(&cover("account", 1)), 2, &at(41))
+        .ready()
+        .unwrap();
+    let again = kernel
+        .purge(&store, crate::toys::sref(&cover("account", 1)), 3, &at(42))
+        .ready()
+        .unwrap();
+    assert_eq!(again, 0, "nothing after the tombstone");
+    assert_eq!(seen.0.lock().unwrap().len(), 1, "no second tombstone");
+}
+
 /// Projectors run inline on what each step committed, of their sources'
 /// streams only: the command's events, not the ledger's the policy wrote.
 /// What the chain recorded is typed only when asked, from its pages.

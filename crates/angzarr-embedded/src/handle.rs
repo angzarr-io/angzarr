@@ -792,10 +792,11 @@ impl<'k> Kernel<'k> {
             Origin::Duplicate(events) => {
                 // A retry settles what its own events still owe, as the
                 // original would have: never the stream's older history.
+                let mut settled = Ok(());
                 if let Some(first) = events.pages.first() {
                     run.queue
                         .push_back((cover, Vec::new(), Some(first.sequence)));
-                    run.settle(port).await.map_err(downstream)?;
+                    settled = run.settle(port).await.map_err(downstream);
                 }
                 // A SIMPLE call's named projectors are handed the
                 // command's own events again, and waited for again.
@@ -803,13 +804,16 @@ impl<'k> Kernel<'k> {
                     steps: &run.recorded.steps,
                     again: Some(&events),
                 };
-                self.run_projectors(committed, port, letters, waited)
+                let folded = self
+                    .run_projectors(committed, port, letters, waited)
                     .await
                     .map_err(|failures| Failure::Projection {
                         committed: run.recorded.books,
                         failures,
                         dead_letters: Vec::new(),
-                    })?;
+                    });
+                settled?;
+                folded?;
                 Ok(Handled::Duplicate(events, Vec::new()))
             }
             Origin::Forwarded(Forwarded::Duplicate(events)) => {
@@ -824,9 +828,13 @@ impl<'k> Kernel<'k> {
                 run.queue.push_back((cover, Vec::new(), Some(head)));
                 let settled = run.settle(port).await.map_err(downstream);
                 let recorded = run.recorded;
+                // What committed is announced whether or not a later step
+                // failed; the chain's failure is the call's answer.
+                let folded = self
+                    .finish(Handled::Applied(recorded), port, letters, waited)
+                    .await;
                 settled?;
-                self.finish(Handled::Applied(recorded), port, letters, waited)
-                    .await
+                folded
             }
         }
     }
@@ -855,6 +863,56 @@ impl<'k> Kernel<'k> {
         }
     }
 
+    /// Purge `stream` of the events after its last tombstone, guarded by
+    /// the head the caller read (`expected`, as [`Purge::purge`] takes it),
+    /// and ANNOUNCE it: the tombstone the purge appended is handed, as a
+    /// committed book, to every registered projector of the stream's domain
+    /// before this returns, as a commit's events are, so an inline read
+    /// model forgets what was purged with no catch-up. Answers how many
+    /// events were removed. A purge that removed none appended no
+    /// tombstone and announces nothing; a refused one (a stale `expected`)
+    /// changed nothing and is the call's [`Failure::Kernel`].
+    ///
+    /// A projector that fails on the tombstone is the call's
+    /// [`Failure::Projection`], dead-lettered as a commit's is: the purge
+    /// COMMITTED, and a retry of the call is a stale purge, never a repeat.
+    ///
+    /// [`Purge::purge`] called on a store directly is not announced to any
+    /// projector: an application that folds inline purges here.
+    #[cfg(feature = "purge")]
+    pub async fn purge<S: Store + angzarr_ports::Purge>(
+        &self,
+        store: &S,
+        stream: StreamRef<'_>,
+        expected: u64,
+        sampled: &Sampled,
+    ) -> Result<u64, Failure<Infallible>> {
+        let removed = angzarr_ports::Purge::purge(store, stream, expected)
+            .await
+            .map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
+        if removed == 0 {
+            return Ok(0);
+        }
+        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let mut port = StorePort::new(store, &letters);
+        let book = EventBook {
+            cover: Some(stream.to_cover()),
+            snapshot: None,
+            next_sequence: expected + 1,
+            pages: vec![tombstone::page(expected)],
+        };
+        let recorded = Recorded {
+            books: vec![book.clone()],
+            steps: vec![book],
+            ..Recorded::default()
+        };
+        let announced = self
+            .finish(Handled::Applied(recorded), &mut port, &letters, None)
+            .await;
+        lettered(announced, letters.take())?;
+        Ok(removed)
+    }
+
     /// [`Kernel::resume`] on `port`.
     async fn resume_on<P: Port>(
         &self,
@@ -880,11 +938,11 @@ impl<'k> Kernel<'k> {
         }
         let settled = run.settle(port).await.map_err(downstream);
         let recorded = run.recorded;
-        settled?;
-        match self
+        let folded = self
             .finish(Handled::Applied(recorded), port, letters, None)
-            .await?
-        {
+            .await;
+        settled?;
+        match folded? {
             Handled::Applied(recorded) => Ok(recorded),
             Handled::Duplicate(..) => unreachable!("a resume answers what it recorded"),
         }
@@ -997,7 +1055,7 @@ impl<'k> Kernel<'k> {
         };
         let mut retries = 0;
         loop {
-            let error = match handler.dispatch(&request).await {
+            let error = match super::sync::guarded_dispatch(name, handler, &request).await {
                 Ok(_) => return Ok(()),
                 Err(error) => error,
             };
@@ -2070,6 +2128,10 @@ mod served;
 #[cfg(test)]
 #[path = "handle.test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "handle_retries.test.rs"]
+mod retries_tests;
 
 // Same-stream concurrency, optimistic: forced races on one stream.
 #[cfg(test)]

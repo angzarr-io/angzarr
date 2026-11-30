@@ -52,16 +52,17 @@ test-support = ["angzarr-ports/memory", "angzarr-ports/faulty"]
 # The purge capability: re-exports `Purge` and enables it on the ports and on
 # the SQLite store. OFF by default: the default build is append-only and has
 # no purge API. Reading a tombstone is in every build.
-purge = ["angzarr-ports/purge", "angzarr-store-sqlite?/purge"]
+purge = ["angzarr-ports/purge", "angzarr-bus/purge", "angzarr-store-sqlite?/purge"]
 
 # The kernel's tests run on angzarr-ports' MemoryStore and, on a tokio
 # runtime, on the shared SQLite adapter (sqlite.test.rs); and a decorated
 # aggregate (`src/decorated.test.rs`) through angzarr-embedded-macros, whose expansion
 # names `::angzarr-embedded`; with `sqlite` on, so the re-export is tested,
 # and `test-support`, its fixtures. The bus's tests run its instances
-# concurrently on tokio, each bounded by tokio's timer (`time`).
+# concurrently on tokio, each bounded by tokio's timer (`time`). `purge` is on
+# for the tests so the purge path is compiled, tested and mutated.
 [dev-dependencies]
-angzarr-embedded = { path = ".", features = ["sqlite", "test-support"] }
+angzarr-embedded = { path = ".", features = ["sqlite", "test-support", "purge"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty"] }
 # The bus interface's conformance suite, run against the hosted bus.
 angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }

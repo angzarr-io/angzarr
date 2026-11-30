@@ -51,7 +51,15 @@ default:
 # Tests and lint run in BOTH flavours: the default (append-only, no purge
 # capability) and the `purge` feature (the owner's rule: both are built and
 # released, and CI runs every suite in both).
-check: fmt-check lint lint-purge archlint lint-deps test test-purge selftest
+check: fmt-check lint lint-purge archlint lint-deps plain-purge test test-purge selftest
+
+# The default build has no purge: angzarr-embedded and angzarr-embedded-host
+# built without dev-dependencies (a probe crate on their default features)
+# have no `Purge`, `Kernel::purge`, `App::purge` or `App::purge_in`. Their own
+# tests build with purge on, so only this sees the plain build.
+[no-exit-message]
+plain-purge:
+    @just _run plain-purge workspace cargo {{justfile_directory()}}/scripts/plain-purge-check.sh
 
 # Build everything, tests included.
 [no-exit-message]
@@ -137,6 +145,7 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/mutants-verdict.selftest.sh
     @{{justfile_directory()}}/gates/selftest/cherenkov-outcomes.selftest.sh
     @{{justfile_directory()}}/gates/selftest/pre-push.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/plain-purge-check.selftest.sh
 
 # Wire lefthook's git hooks into the repository's .git/hooks. Worktrees share
 # .git/hooks, so this is once per clone, and again whenever lefthook.yml or

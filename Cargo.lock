@@ -156,6 +156,7 @@ name = "angzarr-embedded-host"
 version = "0.1.0"
 dependencies = [
  "angzarr-embedded",
+ "angzarr-embedded-host",
  "angzarr-embedded-host-config",
  "angzarr-ports",
  "angzarr-proto",

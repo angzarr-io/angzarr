@@ -211,7 +211,7 @@ pub use store::{
 #[cfg(any(test, feature = "test-support"))]
 pub use stream::execute::Executed;
 pub use stream::{Envelope, Stream};
-pub use sync::{DeadlinePassed, HandledSync, DEFAULT_SYNC_DEADLINE};
+pub use sync::{DeadlinePassed, HandledSync, ProjectorPanicked, DEFAULT_SYNC_DEADLINE};
 pub use target::{Answered, Coordinated, CoordinatorPort, Target};
 pub use upcast::{UpcastFn, UpcastPort, Upcaster};
 pub use wire::WireError;
@@ -277,6 +277,10 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.push(Box::new(policy::OutputNoBody));
     samples.push(Box::new(DeadlinePassed {
         deadline: std::time::Duration::from_millis(250),
+    }));
+    samples.push(Box::new(ProjectorPanicked {
+        name: "balances".to_string(),
+        message: "the view is corrupt".to_string(),
     }));
     samples.push(Box::new(markup::UndoTargetsCommand {
         step: "reserve stock",

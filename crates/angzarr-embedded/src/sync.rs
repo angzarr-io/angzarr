@@ -28,12 +28,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_ports::BoxFuture;
 use angzarr_proto::v1::{Cover, EventBook, Projection};
+use angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_router::router::DynProjectorHandler;
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
@@ -80,6 +82,91 @@ impl Diagnostic for DeadlinePassed {
         let millis = u64::try_from(self.deadline.as_millis()).unwrap_or(u64::MAX);
         vec![("deadline_ms", millis.into())]
     }
+}
+
+/// A projector panicked while handling a committed book: a bug of that
+/// projector, caught so that it unwinds into no caller and stops no other
+/// projector. It travels as the router's INTERNAL coded error under this
+/// code, `name` the projector and `message` the panic's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectorPanicked {
+    /// The projector that panicked.
+    pub name: String,
+    /// The panic's message, empty when it carried no text.
+    pub message: String,
+}
+
+impl fmt::Display for ProjectorPanicked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl Diagnostic for ProjectorPanicked {
+    fn code(&self) -> &str {
+        code!("projector-panicked")
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        vec![
+            ("name", self.name.as_str().into()),
+            ("message", self.message.as_str().into()),
+        ]
+    }
+}
+
+impl ProjectorPanicked {
+    /// This panic as the coded error a projector's failure travels as.
+    fn coded(&self) -> CodedError {
+        CodedError {
+            code: self.code().to_string(),
+            extras: [
+                ("name".to_string(), self.name.clone()),
+                ("message".to_string(), self.message.clone()),
+            ]
+            .into_iter()
+            .collect(),
+            grpc: GrpcCode::Internal,
+            refusal: None,
+        }
+    }
+}
+
+/// The text a panic carried, when it carried any.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
+}
+
+/// `handler` run over `request`, a panic of it (in the call or in any poll
+/// of its future) answered as [`ProjectorPanicked`]'s coded error, never
+/// unwound. A panicked future is not polled again.
+pub(crate) async fn guarded_dispatch(
+    name: &str,
+    handler: &dyn DynProjectorHandler,
+    request: &angzarr_router::hpb::ProjectRequest,
+) -> Result<angzarr_router::hpb::ProjectResponse, CodedError> {
+    let panicked = |payload: Box<dyn std::any::Any + Send>| {
+        ProjectorPanicked {
+            name: name.to_string(),
+            message: panic_message(payload.as_ref()),
+        }
+        .coded()
+    };
+    let mut work = match catch_unwind(AssertUnwindSafe(|| handler.dispatch(request))) {
+        Ok(work) => work,
+        Err(payload) => return Err(panicked(payload)),
+    };
+    std::future::poll_fn(
+        |cx| match catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx))) {
+            Ok(poll) => poll,
+            Err(payload) => Poll::Ready(Err(panicked(payload))),
+        },
+    )
+    .await
 }
 
 /// The projectors `projectors` names, each once, in the order first named,
@@ -166,7 +253,10 @@ impl<'w> Waited<'w> {
             projector: name.to_string(),
             cause,
         };
-        match self.within(handler.dispatch(&request)).await {
+        match self
+            .within(Box::pin(guarded_dispatch(name, handler, &request)))
+            .await
+        {
             Some(Ok(response)) => {
                 let next_sequence = book.pages.last().map_or(0, |page| page.sequence + 1);
                 self.answered

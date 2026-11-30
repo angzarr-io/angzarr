@@ -561,6 +561,30 @@ impl<R: Stores> App<R> {
         off_worker(kernel.handle_any(&store, book, sampled)).await
     }
 
+    /// Purges the stream `cover` names in the store of `key` of the events
+    /// after its last tombstone, guarded by the head `expected` the caller
+    /// read, and announces the tombstone to the registry's projectors
+    /// ([`Kernel::purge`]). The purge an embedder makes, never
+    /// [`Purge::purge`] on [`App::stores`]' store, which no projector hears.
+    /// Answers how many events were removed.
+    #[cfg(feature = "purge")]
+    pub async fn purge_in(
+        &self,
+        key: &R::Key,
+        cover: &Cover,
+        expected: u64,
+        sampled: &Sampled,
+    ) -> Result<u64, Failure<Infallible>>
+    where
+        R::Store: angzarr_embedded::Purge,
+    {
+        let stream =
+            StreamRef::try_from(cover).map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
+        let store = self.store_of(key).await.map_err(Failure::Kernel)?;
+        let kernel = self.kernel();
+        off_worker(kernel.purge(&store, stream, expected, sampled)).await
+    }
+
     /// Every event of the stream `cover` names in the store of `key`, in
     /// sequence order.
     pub async fn events_in(
@@ -644,6 +668,20 @@ impl<R: Stores<Key = ()>> App<R> {
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Rejected>> {
         self.handle_in(&(), book, sampled).await
+    }
+
+    /// [`App::purge_in`] the one store.
+    #[cfg(feature = "purge")]
+    pub async fn purge(
+        &self,
+        cover: &Cover,
+        expected: u64,
+        sampled: &Sampled,
+    ) -> Result<u64, Failure<Infallible>>
+    where
+        R::Store: angzarr_embedded::Purge,
+    {
+        self.purge_in(&(), cover, expected, sampled).await
     }
 
     /// [`App::events_in`] the one store.

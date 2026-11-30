@@ -318,6 +318,18 @@ pub trait Purge: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
 }
 
+/// A shared handle purges as the store it holds does.
+#[cfg(feature = "purge")]
+impl<T: Purge + ?Sized> Purge for Arc<T> {
+    fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
+        (**self).purge(stream, expected)
+    }
+}
+
 // =============================================================== editions
 
 /// Whether `page` is a stream's fork into its edition: its body is the

@@ -59,6 +59,8 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 # The kernel test runs on angzarr-ports' MemoryStore (the kernel's own
 # store contract, at its rev).
 [dev-dependencies]
+# `purge` on for the tests, so the application's purge is tested and mutated.
+angzarr-embedded-host = { path = ".", features = ["purge"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory"] }
 tonic = { version = "0.14", default-features = false, features = ["router"] }
 tokio-stream = { version = "0.1", features = ["net"] }
@@ -69,6 +71,11 @@ test-dir.workspace = true
 
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.
+[features]
+# The application's purge: `App::purge_in` over the kernel's announced purge
+# (angzarr-embedded's `Kernel::purge`). OFF by default, as the ports' is.
+purge = ["angzarr-embedded/purge", "angzarr-store-sqlite/purge"]
+
 [build-dependencies]
 coded-diagnostic = { workspace = true, features = ["build"] }
 
