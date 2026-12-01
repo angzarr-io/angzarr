@@ -28,9 +28,9 @@ use angzarr_ports::DeadLetterStore;
 #[cfg(feature = "purge")]
 use angzarr_ports::Purge;
 use angzarr_ports::{
-    Arg, CommitNotify, CommitWait, EventStore, Export, ExportRow, Migrations, Outbox, PositionKey,
-    PositionStore, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore,
-    StoreError, StreamRef, Watch,
+    Arg, ChangeCursor, Changed, Changes, CommitNotify, CommitWait, EventStore, Export, ExportRow,
+    Migrations, Outbox, PositionKey, PositionStore, ReadByCorrelation, ReadStore, ReadUnit,
+    ReadUntilTime, Slice, SnapshotStore, StoreError, StreamRef, Watch,
 };
 use prost::Message;
 use sqlx::migrate::Migrator;
@@ -440,6 +440,60 @@ fn beside(path: &Path, suffix: &str) -> u64 {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
     std::fs::metadata(PathBuf::from(name)).map_or(0, |meta| meta.len())
+}
+
+/// Why: the change feed's cursor names the feed it was taken from (its
+/// identity) and where it stood; a cursor of another feed, or of a position
+/// the feed does not hold, is told to start over (`Overflow`) rather than
+/// served as if it were this feed's, whatever position it names.
+#[tokio::test]
+async fn a_cursor_of_another_feed_overflows_and_this_feeds_own_is_served() {
+    let store = SqliteStore::open(&database()).await.unwrap();
+    let mine = store.changes_cursor().await.unwrap();
+    append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
+    let Changed::Streams { changes, .. } = store.changed_since(&mine, 10).await.unwrap() else {
+        panic!("a cursor of this feed is served");
+    };
+    assert_eq!(changes.len(), 1);
+    let (identity, head) = store.conn.exec().await.feed().await.unwrap();
+    for foreign in [
+        ChangeCursor::at(identity.wrapping_add(1), head),
+        ChangeCursor::at(0, 1),
+        ChangeCursor::at(1, 1),
+    ] {
+        assert!(
+            matches!(
+                store.changed_since(&foreign, 10).await.unwrap(),
+                Changed::Overflow { .. }
+            ),
+            "a cursor of another feed is never served as this one's"
+        );
+    }
+}
+
+/// Why: a read unit's own connection is read-only, and a read-only close
+/// removes no WAL. A unit ended just before its store's close and left to
+/// close on its driver's thread can close AFTER the store's writer, last,
+/// and so leave the log behind with no connection holding the file (the
+/// store is then not whole on its own). A unit's end closes its connection
+/// before the end returns, so the writer's close is always the last. The
+/// race is timing, so the round is repeated.
+#[tokio::test]
+async fn a_read_unit_ended_before_close_leaves_no_wal_behind() {
+    for round in 0..300 {
+        let path = database();
+        let store = SqliteStore::open(&path).await.unwrap();
+        append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
+        let mut unit = store.begin_read().await.unwrap();
+        unit.read(stream(1), 0, None).await.unwrap();
+        drop(unit);
+        store.close().await.unwrap();
+        assert_eq!(
+            beside(&path, "-wal"),
+            0,
+            "round {round}: a read connection closed after the writer left the log"
+        );
+    }
 }
 
 /// Why: a store closed and waited for has checkpointed its WAL into the

@@ -1535,10 +1535,12 @@ impl ReadStore for SqliteStore {
 
 /// The connection a read unit reads on.
 enum ReadConn<'s> {
-    /// One of its own, closed with the unit.
+    /// One of its own, closed when the unit ends.
     Own(Box<SqliteConnection>),
     /// The handle's, held until the unit is dropped.
     Handle(tokio::sync::MutexGuard<'s, SqliteConnection>),
+    /// The unit's own connection, already closed: only its end is left.
+    Closed,
 }
 
 impl std::ops::Deref for ReadConn<'_> {
@@ -1548,6 +1550,7 @@ impl std::ops::Deref for ReadConn<'_> {
         match self {
             ReadConn::Own(conn) => conn,
             ReadConn::Handle(guard) => guard,
+            ReadConn::Closed => unreachable!("a unit's connection is closed only as it ends"),
         }
     }
 }
@@ -1557,19 +1560,35 @@ impl DerefMut for ReadConn<'_> {
         match self {
             ReadConn::Own(conn) => conn,
             ReadConn::Handle(guard) => guard,
+            ReadConn::Closed => unreachable!("a unit's connection is closed only as it ends"),
         }
     }
 }
 
 /// A read-only unit: one SQLite read transaction, seeing the database as
-/// it began. Dropped, it ends, having written nothing.
+/// it began. Dropped, it ends, having written nothing, and its own
+/// connection (if it has one) is closed by then.
 pub struct SqliteRead<'s> {
     ex: Exec<'s, ReadConn<'s>>,
 }
 
 impl Drop for SqliteRead<'_> {
+    /// The unit's own connection is closed here and waited for, not left to
+    /// its driver's thread. SQLite removes a WAL only at the last close of
+    /// the file, and only a writing connection's close does: a read-only
+    /// connection that closes after the store's writer closes last, leaves
+    /// the log behind with no connection holding the file, and the store's
+    /// `close` returned already. Ending the unit is therefore ordered before
+    /// anything that follows it, the store's close among them. The wait is
+    /// the driver thread's answer to its shutdown, which the rollback queued
+    /// before it has run, so it holds no lock and needs no runtime.
     fn drop(&mut self) {
         <Sqlite as Database>::TransactionManager::start_rollback(&mut self.ex.conn);
+        if let ReadConn::Own(conn) = std::mem::replace(&mut self.ex.conn, ReadConn::Closed) {
+            // The unit wrote nothing and its end has no one to tell: a
+            // connection that fails to close is gone all the same.
+            let _ = futures_executor::block_on(conn.close());
+        }
     }
 }
 
