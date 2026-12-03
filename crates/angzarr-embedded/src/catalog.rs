@@ -414,6 +414,22 @@ impl Catalog {
         self.domains.get(domain)?.described().starting.clone()
     }
 
+    /// `pages` of a `domain` stream, read from the store, upcast through the
+    /// domain's rules (decision 14.39): what every reader of a stored stream
+    /// is handed, so a reader outside the kernel (an embedder's own read of a
+    /// stream) calls this rather than decode what the store holds. A domain
+    /// with no upcaster answers `pages` as they are.
+    pub async fn upcast_pages(
+        &self,
+        domain: &str,
+        pages: Vec<angzarr_proto::v1::EventPage>,
+    ) -> Result<Vec<angzarr_proto::v1::EventPage>, super::error::UpcastError> {
+        match self.upcast_port(domain) {
+            None => Ok(pages),
+            Some(port) => super::upcast::upcast_pages(port, domain, &pages).await,
+        }
+    }
+
     /// What `domain`'s incoming payloads are upcast through, if anything.
     pub(crate) fn upcast_port(&self, domain: &str) -> Option<&dyn UpcastPort> {
         self.domains.get(domain)?.upcast.as_deref()

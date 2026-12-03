@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use angzarr_embedded::v1::{command_page, Command, CommandBook, CommandPage, Cover, Uuid};
-use angzarr_embedded::{Any, Handled, Misconfigured, Registry, Sampled, Timestamp};
+use angzarr_embedded::{
+    Any, Handled, KernelError, Misconfigured, Registry, Sampled, StoreError, Timestamp,
+    UpcastError, Upcaster,
+};
 use coded_diagnostic::Report;
 
 use super::*;
@@ -110,6 +113,72 @@ async fn purge_removes_the_streams_events_and_leaves_its_tombstone() {
     assert_eq!(removed, head);
     let pages = app.events(&player()).await.unwrap();
     assert!(angzarr_ports::tombstone::is(pages.last().unwrap()));
+    app.shutdown().await;
+}
+
+/// The stream a domain's upcaster covers is read through it, as every other
+/// reader of the stream reads it: what the store holds is the old shape, and
+/// `events` answers the shape the domain's rules make of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn events_are_read_through_the_domains_upcaster() {
+    let mut config = player_config();
+    config.store.in_memory = true;
+    let app = run_config(&config, |registry: &mut Registry| {
+        registry.upcast_with(
+            "player",
+            Upcaster::new("player-upcaster", "player").on_event("test.player.v1.Noted", |old| {
+                Ok(Any {
+                    type_url: "/test.player.v1.NotedAgain".to_string(),
+                    value: old.value.clone(),
+                })
+            }),
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("the app runs");
+    app.handle(sit_down(1), &sampled(1)).await.unwrap();
+    let read: Vec<_> = app
+        .events(&player())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| angzarr_embedded::angzarr_router::page_event(&p).cloned())
+        .collect();
+    assert_eq!(
+        read,
+        [Some(Any {
+            type_url: "/test.player.v1.NotedAgain".to_string(),
+            ..noted(0)
+        })]
+    );
+    app.shutdown().await;
+}
+
+/// A rule that fails on a stored event is a refused read, named for its
+/// stream, never the event skipped or handed on as it was stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_whose_rule_fails_is_a_refused_read() {
+    let mut config = player_config();
+    config.store.in_memory = true;
+    let app = run_config(&config, |registry: &mut Registry| {
+        registry.upcast_with(
+            "player",
+            Upcaster::new("player-upcaster", "player")
+                .on_event("test.player.v1.Noted", |_| Err(UpcastError::AnswerKeys)),
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("the app runs");
+    app.handle(sit_down(1), &sampled(1)).await.unwrap();
+    assert!(matches!(
+        app.events(&player()).await,
+        Err(KernelError::Upcast {
+            error: UpcastError::AnswerKeys,
+            ..
+        })
+    ));
     app.shutdown().await;
 }
 

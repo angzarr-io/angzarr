@@ -56,8 +56,7 @@ use angzarr_embedded::v1::{CommandBook, Cover, EventBook, EventPage};
 use angzarr_embedded::{Answered, Catalog, Misconfigured};
 use angzarr_embedded::{
     DeadLetterLog, EventStore, Failure, Handled, Kernel, KernelError, Malformed, OnPolicyBug,
-    OnRetryable, Recorded, Registry, Rejected, Sampled, SnapshotPolicy, StoreError, StreamRef,
-    Wait,
+    OnRetryable, Recorded, Registry, Rejected, Sampled, SnapshotPolicy, StreamRef, Wait,
 };
 use angzarr_proto::v1::ComponentKind;
 use angzarr_store_sqlite::SqliteStore;
@@ -586,15 +585,26 @@ impl<R: Stores> App<R> {
     }
 
     /// Every event of the stream `cover` names in the store of `key`, in
-    /// sequence order.
+    /// sequence order, upcast through its domain's rules as the kernel's every
+    /// other reader's are (decision 14.39): the store holds the shapes it was
+    /// written in, and no reader is handed one. A rule that fails is
+    /// [`KernelError::Upcast`], the stream named.
     pub async fn events_in(
         &self,
         key: &R::Key,
         cover: &Cover,
-    ) -> Result<Vec<EventPage>, StoreError> {
+    ) -> Result<Vec<EventPage>, KernelError> {
         let stream = StreamRef::try_from(cover)?;
         let store = self.stores.store(key).await?;
-        Ok(store.read(stream, 0, None).await?.pages)
+        let pages = store.read(stream, 0, None).await?.pages;
+        self.registry
+            .catalog()
+            .upcast_pages(&cover.domain, pages)
+            .await
+            .map_err(|error| KernelError::Upcast {
+                stream: cover.clone(),
+                error,
+            })
     }
 
     /// The exposure seam ([`crate::exposure`]): one request to the host's
@@ -685,7 +695,7 @@ impl<R: Stores<Key = ()>> App<R> {
     }
 
     /// [`App::events_in`] the one store.
-    pub async fn events(&self, cover: &Cover) -> Result<Vec<EventPage>, StoreError> {
+    pub async fn events(&self, cover: &Cover) -> Result<Vec<EventPage>, KernelError> {
         self.events_in(&(), cover).await
     }
 
