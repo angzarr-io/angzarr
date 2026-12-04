@@ -87,7 +87,9 @@
 //! - [`status`]: a [`Coded`](angzarr_coordinator_base::Coded) or any
 //!   [`Refusal`](angzarr_coordinator_base::Refusal) as a `tonic::Status`:
 //!   its code, its key as the message, a `google.rpc.ErrorInfo` with the key
-//!   as reason and the args as metadata; [`unauthenticated`] for a
+//!   as reason and the args as metadata, then the typed refusal object
+//!   (`Coded::refusal`) as the next `Any` detail when there is one;
+//!   [`unauthenticated`] for a
 //!   credential that is malformed.
 //! - [`bearer`]: the bearer credential read from a request's metadata,
 //!   opaque and redacted ([`Bearer`]).

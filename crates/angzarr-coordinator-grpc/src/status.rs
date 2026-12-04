@@ -1,6 +1,8 @@
 //! A refusal as a `tonic::Status`: the status code of its [`Code`], the key
 //! as the message, and a `google.rpc.ErrorInfo` detail holding the key as
-//! its reason and the args as its metadata (decision 14.37).
+//! its reason and the args as its metadata (decision 14.37). A typed
+//! refusal's object rides the details after the `ErrorInfo`, as the `Any`
+//! it was packed in.
 
 use std::collections::BTreeMap;
 
@@ -63,12 +65,13 @@ pub fn tonic_code(code: Code) -> tonic::Code {
     }
 }
 
-/// A status of `code`, its message `key`, its detail an `ErrorInfo` of
-/// `key` and `args`.
+/// A status of `code`, its message `key`, its details an `ErrorInfo` of
+/// `key` and `args`, then `refusal`, a typed refusal object, if there is one.
 fn with_error_info(
     code: tonic::Code,
     key: &str,
     args: impl IntoIterator<Item = (String, String)>,
+    refusal: Option<&Any>,
 ) -> Status {
     let info = ErrorInfo {
         reason: key.to_string(),
@@ -78,21 +81,25 @@ fn with_error_info(
     let details = RpcStatus {
         code: code as i32,
         message: key.to_string(),
-        details: vec![Any {
+        details: std::iter::once(Any {
             type_url: ERROR_INFO_TYPE_URL.to_string(),
             value: info.encode_to_vec(),
-        }],
+        })
+        .chain(refusal.cloned())
+        .collect(),
     };
     Status::with_details(code, key, Bytes::from(details.encode_to_vec()))
 }
 
 /// `coded` as the status it answers: its code, its key as the message, an
-/// `ErrorInfo` with its key and args.
+/// `ErrorInfo` with its key and args, and its typed refusal object, if it
+/// has one, as the next detail.
 pub fn status(coded: &Coded) -> Status {
     with_error_info(
         tonic_code(coded.code),
         coded.status_message(),
         coded.args.clone(),
+        coded.refusal.as_ref(),
     )
 }
 
@@ -105,7 +112,7 @@ pub fn status_of(refusal: &dyn Refusal) -> Status {
 /// stale, revoked or malformed. Not a [`Code`] of a refusal (a refusal is
 /// never unauthenticated), so it has its own constructor.
 pub fn unauthenticated(key: &str, args: impl IntoIterator<Item = (String, String)>) -> Status {
-    with_error_info(tonic::Code::Unauthenticated, key, args)
+    with_error_info(tonic::Code::Unauthenticated, key, args, None)
 }
 
 /// The `ErrorInfo` a status carries, if it carries one.

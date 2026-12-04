@@ -119,3 +119,47 @@ fn a_status_without_an_errorinfo_has_none() {
     );
     assert_eq!(error_info(&status), None);
 }
+
+/// A typed refusal object with non-zero fields, as a domain's `refuses`
+/// message is: what the client must read back, not just its key.
+#[derive(Clone, PartialEq, Message)]
+struct LimitRefused {
+    #[prost(uint32, tag = "1")]
+    limit: u32,
+    #[prost(uint32, tag = "2")]
+    count: u32,
+}
+
+const LIMIT_REFUSED_URL: &str = "type.googleapis.com/test.LimitRefused";
+
+#[derive(Debug)]
+struct Limited;
+
+impl Refusal for Limited {
+    fn coded(&self) -> Coded {
+        Coded::new(
+            Code::FailedPrecondition,
+            "ANGZARR_REASON_COMMAND_REFUSED",
+            [("refusal_type".to_string(), "test.LimitRefused".to_string())],
+        )
+        .with_refusal(Any {
+            type_url: LIMIT_REFUSED_URL.to_string(),
+            value: LimitRefused { limit: 3, count: 7 }.encode_to_vec(),
+        })
+    }
+}
+
+/// Defect: an aggregate's typed refusal reached the client as its key alone,
+/// its fields read as 0. The status must carry the object in its details,
+/// beside the `ErrorInfo`.
+#[test]
+fn a_typed_refusal_object_rides_the_status_details() {
+    let status = status_of(&Limited);
+    let details = RpcStatus::decode(status.details()).unwrap().details;
+    let carried = details
+        .iter()
+        .find(|any| any.type_url == LIMIT_REFUSED_URL)
+        .expect("the typed refusal in the details");
+    let object = LimitRefused::decode(carried.value.as_slice()).unwrap();
+    assert_eq!(object, LimitRefused { limit: 3, count: 7 });
+}
