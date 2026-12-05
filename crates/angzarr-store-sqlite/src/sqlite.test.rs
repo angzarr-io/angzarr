@@ -667,7 +667,7 @@ async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
     let store = SqliteStore::open(&path).await.unwrap();
     let mut next = 0u8;
     let mut finished = false;
-    for polls in 0..64 {
+    for polls in 0..200 {
         let doomed = stream(next);
         next += 1;
         let doomed_pages = [page(0, 1)];
@@ -679,7 +679,10 @@ async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
                     finished = true;
                     break;
                 }
-                tokio::task::yield_now().await;
+                // Lets the driver's thread answer what was sent, so the polls
+                // reach the write's later steps; nothing asserted depends on
+                // how long it takes, only on where each drop falls.
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
         }
         let after = stream(next);

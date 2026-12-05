@@ -161,9 +161,43 @@ impl Conn {
     /// statements are added to.
     async fn exec(&self) -> Exec<'_, tokio::sync::MutexGuard<'_, SqliteConnection>> {
         Exec {
-            conn: self.lock.lock().await,
+            conn: self.acquire().await,
             sent: &self.sent,
         }
+    }
+
+    /// The connection, once no other call holds it, outside any
+    /// transaction. Every way into the handle's connection comes through
+    /// here, and nowhere else takes the lock.
+    ///
+    /// The invariant: whoever holds the lock has the connection at
+    /// transaction depth 0. Every unit of work opens its transaction after
+    /// taking the lock and ends it (commit, rollback, or the `Transaction`'s
+    /// drop) before releasing it, so a lock holder finding the connection
+    /// inside a transaction proves nobody owns that transaction.
+    ///
+    /// sqlx can break it from outside. `begin_with` sends the `BEGIN` to the
+    /// driver's thread, which counts the connection as inside a transaction,
+    /// and only then awaits a check that the `BEGIN` took; the `Transaction`
+    /// (whose drop rolls back) exists only after that await. A future
+    /// dropped at it, as hyper drops a handler whose client cancelled the
+    /// call, leaves a real `BEGIN IMMEDIATE` open with no owner, and every
+    /// later `begin_with` on the connection is refused for good (`attempted
+    /// to call begin_with at non-zero transaction depth`).
+    ///
+    /// So the lock is taken and the connection rolled back before use. This
+    /// restores the invariant; it is not a retry. The rollback is sent
+    /// whatever depth the driver reports: the orphan's `BEGIN` may still be
+    /// queued ahead of it, unseen in the depth, and the driver's thread runs
+    /// commands in order, so the rollback lands after it. At depth 0 the
+    /// driver answers it without touching SQLite. Cancelled itself, it
+    /// leaves the next acquirer to do it again.
+    async fn acquire(&self) -> tokio::sync::MutexGuard<'_, SqliteConnection> {
+        let mut conn = self.lock.lock().await;
+        // A rollback that fails means a connection gone: the caller's own
+        // first statement reports it, with the cause.
+        let _ = <Sqlite as Database>::TransactionManager::rollback(&mut conn).await;
+        conn
     }
 }
 
@@ -201,7 +235,7 @@ impl SqliteStore {
 
     /// The connection, once no other call holds it.
     pub(crate) async fn connection(&self) -> tokio::sync::MutexGuard<'_, SqliteConnection> {
-        self.conn.lock.lock().await
+        self.conn.acquire().await
     }
 
     /// The connection, the handle given up.
@@ -1515,7 +1549,7 @@ impl ReadStore for SqliteStore {
     async fn begin_read(&self) -> Result<SqliteRead<'_>, StoreError> {
         let conn = match &self.path {
             Some(path) => ReadConn::Own(Box::new(crate::migrations::reading(path).await?)),
-            None => ReadConn::Handle(self.conn.lock.lock().await),
+            None => ReadConn::Handle(self.conn.acquire().await),
         };
         let mut ex = Exec {
             conn,
