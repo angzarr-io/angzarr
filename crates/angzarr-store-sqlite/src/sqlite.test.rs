@@ -35,7 +35,7 @@ use angzarr_ports::{
 use prost::Message;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
-use sqlx::{ConnectOptions, Connection};
+use sqlx::{ConnectOptions, Connection, Sqlite, TransactionManager};
 
 use super::{into_wal, pause, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
 use crate::test_database::{database, database_in, Database};
@@ -619,6 +619,82 @@ async fn a_write_holds_no_transaction_open_after_it_returns() {
     assert_eq!(append(&b, s, 1, &[page(1, 2)]).await, Ok(2));
     assert_eq!(pages(&a, s).await.len(), 2);
     drop((a, b));
+}
+
+/// What sqlx leaves behind when a call is cancelled inside
+/// `begin_with("BEGIN IMMEDIATE")`: the `BEGIN` ran, the driver counts the
+/// connection at depth 1, and no `Transaction` exists to roll it back. The
+/// store on `path`'s own connection, put in that state with no timing.
+async fn orphaned(path: &Path) -> SqliteStore {
+    let mut conn = SqliteStore::open(path).await.unwrap().into_conn();
+    <Sqlite as sqlx::Database>::TransactionManager::begin(
+        &mut conn,
+        Some("BEGIN IMMEDIATE".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        <Sqlite as sqlx::Database>::TransactionManager::get_transaction_depth(&conn),
+        1,
+        "the fixture leaves the connection inside a transaction"
+    );
+    SqliteStore::on(conn, Some(path.to_path_buf()), &MIGRATOR)
+}
+
+/// A client that cancels a call drops the handler's future inside sqlx's
+/// `begin_with`, leaving a real `BEGIN IMMEDIATE` open on the handle's one
+/// connection with no owner; every later write then failed for good with
+/// "attempted to call begin_with at non-zero transaction depth". Whoever
+/// takes the connection must find it outside any transaction.
+#[tokio::test]
+async fn a_write_after_an_orphaned_transaction_lands() {
+    let path = database();
+    let s = stream(1);
+    let store = orphaned(&path).await;
+    assert_eq!(append(&store, s, 0, &[page(0, 1)]).await, Ok(1));
+    drop(store);
+    let reopened = SqliteStore::open(&path).await.unwrap();
+    assert_eq!(pages(&reopened, s).await, [page(0, 1)]);
+    drop(reopened);
+}
+
+/// The same, reached the way a client reaches it: a write future dropped
+/// after each successive poll, so some drops fall inside `begin_with` and
+/// some elsewhere in the write. After every one the next write lands.
+#[tokio::test]
+async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
+    let path = database();
+    let store = SqliteStore::open(&path).await.unwrap();
+    let mut next = 0u8;
+    let mut finished = false;
+    for polls in 0..64 {
+        let doomed = stream(next);
+        next += 1;
+        let doomed_pages = [page(0, 1)];
+        {
+            let mut write = std::pin::pin!(append(&store, doomed, 0, &doomed_pages));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            for _ in 0..polls {
+                if std::future::Future::poll(write.as_mut(), &mut cx).is_ready() {
+                    finished = true;
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }
+        let after = stream(next);
+        next += 1;
+        assert_eq!(
+            append(&store, after, 0, &[page(0, 2)]).await,
+            Ok(1),
+            "the write after a future dropped at poll {polls}"
+        );
+        if finished {
+            break;
+        }
+    }
+    assert!(finished, "the write ran to its end within the polls tried");
+    drop(store);
 }
 
 /// Two handles on one file writing one stream at once: SQLite's write lock
