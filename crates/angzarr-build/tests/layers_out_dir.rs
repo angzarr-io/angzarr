@@ -30,13 +30,25 @@ fn test_the_layers_adapters_and_json_are_written_into_out_dir() {
         std::fs::read_to_string(out.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"))
     };
     let wire: Vec<(&str, &str)> = DOMAIN.iter().map(|(p, _)| (*p, "crate::wire")).collect();
-    angzarr_build::markup_domain_with(SHAPES, &[&fixtures], &wire, DOMAIN).unwrap();
+    angzarr_build::markup_domain_with(
+        SHAPES,
+        &angzarr_build::Includes::embedded(&[&fixtures]),
+        &wire,
+        DOMAIN,
+    )
+    .unwrap();
     let order = read("shapes.order.v1.domain.rs");
     assert!(
         order.contains("Vec<crate::domain::catalog::Item>"),
         "{order}"
     );
-    angzarr_build::adapters_with(SHAPES, &[&fixtures], &[], DOMAIN).unwrap();
+    angzarr_build::adapters_with(
+        SHAPES,
+        &angzarr_build::Includes::embedded(&[&fixtures]),
+        &[],
+        DOMAIN,
+    )
+    .unwrap();
     let adapters = read("angzarr-adapters.rs");
     assert!(
         adapters.contains("use crate::domain::order::*;"),
@@ -44,7 +56,7 @@ fn test_the_layers_adapters_and_json_are_written_into_out_dir() {
     );
     angzarr_build::json(
         &["json/v1/json.proto"],
-        &[&fixtures],
+        &angzarr_build::Includes::embedded(&[&fixtures]),
         &[("json.v1", "crate::wire")],
     )
     .unwrap();

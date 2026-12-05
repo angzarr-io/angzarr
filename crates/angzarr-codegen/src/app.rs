@@ -858,10 +858,11 @@ fn build_script(files: &[&str], includes: &[String], domain: Option<&DomainCrate
          //! registers the in-process components angzarr.yaml lists.\n\
          \n\
          const PROTOS: &[&str] = {};\n\
-         const INCLUDES: &[&str] = {};\n\
+         const INCLUDES: angzarr_build::Includes<'static> =\n    \
+             angzarr_build::Includes::embedded({});\n\
          \n\
          fn main() -> Result<(), angzarr_build::BuildError> {{\n    \
-             angzarr_build::{call}(\"angzarr.yaml\", PROTOS, INCLUDES)\n\
+             angzarr_build::{call}(\"angzarr.yaml\", PROTOS, &INCLUDES)\n\
          }}\n",
         list(&files),
         list(includes)

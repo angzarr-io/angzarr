@@ -31,7 +31,12 @@ fn test_app_reads_the_crates_config_and_writes_into_out_dir() {
         .join("../angzarr-codegen/tests/fixtures")
         .display()
         .to_string();
-    angzarr_build::app("angzarr.yaml", &["shop/v1/shop.proto"], &[&fixtures]).unwrap();
+    angzarr_build::app(
+        "angzarr.yaml",
+        &["shop/v1/shop.proto"],
+        &angzarr_build::Includes::embedded(&[&fixtures]),
+    )
+    .unwrap();
     let register = std::fs::read_to_string(out.join("angzarr-register.rs")).unwrap();
     assert!(register.contains("adapters::Cart"), "{register}");
     // Over a domain crate: the same layer, but no wire types or domain
@@ -45,8 +50,12 @@ fn test_app_reads_the_crates_config_and_writes_into_out_dir() {
     .unwrap();
     // SAFETY: as above.
     unsafe { std::env::set_var("OUT_DIR", &over) };
-    angzarr_build::app_without_domain("angzarr.yaml", &["shop/v1/shop.proto"], &[&fixtures])
-        .unwrap();
+    angzarr_build::app_without_domain(
+        "angzarr.yaml",
+        &["shop/v1/shop.proto"],
+        &angzarr_build::Includes::embedded(&[&fixtures]),
+    )
+    .unwrap();
     assert!(over.join("angzarr-register.rs").exists());
     assert!(!over.join("shop.v1.domain.rs").exists());
     let layer = std::fs::read_to_string(over.join("angzarr-app.rs")).unwrap();

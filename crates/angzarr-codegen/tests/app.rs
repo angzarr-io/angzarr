@@ -153,7 +153,7 @@ fn an_app_over_a_domain_crate_reuses_its_domain_layer_and_generates_none() {
     );
     let build = &file(&files, "build.rs").source;
     assert!(
-        build.contains("angzarr_build::app_without_domain(\"angzarr.yaml\", PROTOS, INCLUDES)"),
+        build.contains("angzarr_build::app_without_domain(\"angzarr.yaml\", PROTOS, &INCLUDES)"),
         "{build}"
     );
     let manifest = &file(&files, "Cargo.toml").source;

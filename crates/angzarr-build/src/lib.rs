@@ -10,11 +10,10 @@
 //! needs none of it: a crate whose lints forbid `std::env` in its own code
 //! (a pure core) has a build script that is one call.
 //!
-//! Proto paths are import names, relative to one of `includes` (as a
-//! `.proto` file's own `import` names them). angzarr's protos are always
-//! importable: they come from angzarr-proto, unless an include holds the
-//! consumer's own copy of `io/angzarr/v1/options.proto`, which then is the
-//! one angzarr proto root and is read instead.
+//! Proto paths are import names, relative to one of the `includes` roots (as a
+//! `.proto` file's own `import` names them), given as [`Includes`]: the
+//! consumer's own roots, and where angzarr's protos come from
+//! ([`AngzarrProtos`]), angzarr-proto's embedded copy or the consumer's own.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -36,11 +35,56 @@ pub const EN_US: (&str, &str) = (
     include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
 );
 
+/// Where a build's proto imports come from: the consumer's own roots, and
+/// angzarr's protos, declared apart so a call site says which copy of
+/// angzarr's protos it reads. Proto paths are import names relative to a
+/// root of `own` or to angzarr's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Includes<'a> {
+    /// The consumer's own proto roots, searched first, in order.
+    pub own: &'a [&'a str],
+    /// Where `io/angzarr/v1/*` is imported from.
+    pub angzarr: AngzarrProtos<'a>,
+}
+
+impl<'a> Includes<'a> {
+    /// `own`, with angzarr's protos from angzarr-proto's embedded copy.
+    pub const fn embedded(own: &'a [&'a str]) -> Self {
+        Self {
+            own,
+            angzarr: AngzarrProtos::Embedded,
+        }
+    }
+
+    /// `own`, with angzarr's protos from the consumer's vendored root.
+    pub const fn vendored(own: &'a [&'a str], root: &'a str) -> Self {
+        Self {
+            own,
+            angzarr: AngzarrProtos::Vendored(root),
+        }
+    }
+}
+
+/// The source of the protos importable as `io/angzarr/v1/*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AngzarrProtos<'a> {
+    /// angzarr-proto's embedded copy, written under `OUT_DIR` and added
+    /// after the consumer's roots: every angzarr proto is importable.
+    Embedded,
+    /// The consumer's own copy, under this root (a directory holding
+    /// `io/angzarr/v1/options.proto`, checked: a root without it is
+    /// [`BuildError::NoVendoredOptions`]). No embedded copy is written, so
+    /// the build has the one `options.proto`; only what the root holds of
+    /// `io/angzarr/v1/*` is importable. Cargo reruns the build script when
+    /// its `options.proto` changes.
+    Vendored(&'a str),
+}
+
 /// The prost types of `protos`, by package (`<package>.rs` in `OUT_DIR`),
 /// with angzarr's settings: `prost::Name` on every message, ordered maps,
 /// and angzarr's own types taken from angzarr-proto; and `angzarr-wire.rs`,
 /// their modules nested as their packages are ([`wire_into`]).
-pub fn wire(protos: &[&str], includes: &[&str]) -> Result<(), BuildError> {
+pub fn wire(protos: &[&str], includes: &Includes<'_>) -> Result<(), BuildError> {
     wire_into(&out_dir()?, protos, includes)
 }
 
@@ -54,7 +98,7 @@ pub fn wire(protos: &[&str], includes: &[&str]) -> Result<(), BuildError> {
 /// compiled, with `angzarr-codegen-wire-bytes` or `angzarr-codegen-wire-map`.
 pub fn markup_domain(
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     wire: &[(&str, &str)],
 ) -> Result<(), BuildError> {
     markup_domain_into(&out_dir()?, protos, includes, wire)
@@ -64,7 +108,7 @@ pub fn markup_domain(
 pub fn markup_domain_into(
     out: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     wire: &[(&str, &str)],
 ) -> Result<(), BuildError> {
     markup_domain_with_into(out, protos, includes, wire, &[])
@@ -78,7 +122,7 @@ pub fn markup_domain_into(
 /// (`angzarr-codegen-no-domain-path`).
 pub fn markup_domain_with(
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     wire: &[(&str, &str)],
     domain: &[(&str, &str)],
 ) -> Result<(), BuildError> {
@@ -89,7 +133,7 @@ pub fn markup_domain_with(
 pub fn markup_domain_with_into(
     out: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     wire: &[(&str, &str)],
     domain: &[(&str, &str)],
 ) -> Result<(), BuildError> {
@@ -105,7 +149,11 @@ pub fn markup_domain_with_into(
 /// path, as [`markup_domain`]'s does. Opt-in: [`wire`] alone generates no
 /// JSON. The wire crate depends on `serde`, and on `prost-types` and
 /// `angzarr-proto` (the well-known types and angzarr's UUID).
-pub fn json(protos: &[&str], includes: &[&str], wire: &[(&str, &str)]) -> Result<(), BuildError> {
+pub fn json(
+    protos: &[&str],
+    includes: &Includes<'_>,
+    wire: &[(&str, &str)],
+) -> Result<(), BuildError> {
     json_into(&out_dir()?, protos, includes, wire)
 }
 
@@ -113,7 +161,7 @@ pub fn json(protos: &[&str], includes: &[&str], wire: &[(&str, &str)]) -> Result
 pub fn json_into(
     out: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     wire: &[(&str, &str)],
 ) -> Result<(), BuildError> {
     let bytes = build_descriptors(out, protos, includes)?;
@@ -125,7 +173,11 @@ pub fn json_into(
 /// The generated `register(&mut Registry)` for every component in
 /// `protos` (`angzarr-register.rs` in `OUT_DIR`), for the crate root to
 /// `include!`.
-pub fn register(protos: &[&str], includes: &[&str], remote: &[&str]) -> Result<(), BuildError> {
+pub fn register(
+    protos: &[&str],
+    includes: &Includes<'_>,
+    remote: &[&str],
+) -> Result<(), BuildError> {
     register_into(&out_dir()?, protos, includes, remote)
 }
 
@@ -134,7 +186,7 @@ pub fn register(protos: &[&str], includes: &[&str], remote: &[&str]) -> Result<(
 pub fn register_into(
     out: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     remote: &[&str],
 ) -> Result<(), BuildError> {
     let bytes = build_descriptors(out, protos, includes)?;
@@ -147,12 +199,16 @@ pub fn register_into(
 /// (`angzarr-stand-ins.rs` in `OUT_DIR`, see `angzarr_codegen::stand_ins`):
 /// its command set and its event set as a hand-written Rust policy names
 /// them, generated from its proto, for the crate root to `include!`.
-pub fn stand_ins(protos: &[&str], includes: &[&str]) -> Result<(), BuildError> {
+pub fn stand_ins(protos: &[&str], includes: &Includes<'_>) -> Result<(), BuildError> {
     stand_ins_into(&out_dir()?, protos, includes)
 }
 
 /// [`stand_ins`], into `out`.
-pub fn stand_ins_into(out: &Path, protos: &[&str], includes: &[&str]) -> Result<(), BuildError> {
+pub fn stand_ins_into(
+    out: &Path,
+    protos: &[&str],
+    includes: &Includes<'_>,
+) -> Result<(), BuildError> {
     let bytes = build_descriptors(out, protos, includes)?;
     let source = angzarr_codegen::stand_ins(&bytes, protos).map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-stand-ins.rs");
@@ -163,7 +219,11 @@ pub fn stand_ins_into(out: &Path, protos: &[&str], includes: &[&str]) -> Result<
 /// (`angzarr-adapters.rs` in `OUT_DIR`), the module `adapters` with the
 /// allowances it needs, for the crate root to `include!` (see
 /// `angzarr_codegen::adapters`).
-pub fn adapters(protos: &[&str], includes: &[&str], remote: &[&str]) -> Result<(), BuildError> {
+pub fn adapters(
+    protos: &[&str],
+    includes: &Includes<'_>,
+    remote: &[&str],
+) -> Result<(), BuildError> {
     adapters_into(&out_dir()?, protos, includes, remote)
 }
 
@@ -171,7 +231,7 @@ pub fn adapters(protos: &[&str], includes: &[&str], remote: &[&str]) -> Result<(
 pub fn adapters_into(
     out: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     remote: &[&str],
 ) -> Result<(), BuildError> {
     adapters_with_into(out, protos, includes, remote, &[])
@@ -182,7 +242,7 @@ pub fn adapters_into(
 /// places them (see `angzarr_codegen::adapters_with`).
 pub fn adapters_with(
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     remote: &[&str],
     domain: &[(&str, &str)],
 ) -> Result<(), BuildError> {
@@ -193,7 +253,7 @@ pub fn adapters_with(
 pub fn adapters_with_into(
     out: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     remote: &[&str],
     domain: &[(&str, &str)],
 ) -> Result<(), BuildError> {
@@ -220,7 +280,11 @@ impl fmt::Display for English<'_> {
 /// (`CARGO_PKG_VERSION`) its rules version, the `remote` domains (served
 /// by a child process) left to their process. Unversioned, the descriptors'
 /// rules version is empty, which the coordinator refuses.
-pub fn descriptors(protos: &[&str], includes: &[&str], remote: &[&str]) -> Result<(), BuildError> {
+pub fn descriptors(
+    protos: &[&str],
+    includes: &Includes<'_>,
+    remote: &[&str],
+) -> Result<(), BuildError> {
     descriptors_into(&out_dir()?, protos, includes, remote, &rules_version())
 }
 
@@ -233,7 +297,7 @@ fn rules_version() -> String {
 pub fn descriptors_into(
     out: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     remote: &[&str],
     rules_version: &str,
 ) -> Result<(), BuildError> {
@@ -250,7 +314,7 @@ pub fn descriptors_into(
 /// does.
 pub fn component_names(
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
 ) -> Result<Vec<angzarr_codegen::ComponentName>, BuildError> {
     let bytes = scaffold_descriptors(protos, includes)?;
     angzarr_codegen::component_names(&bytes, protos).map_err(BuildError::Codegen)
@@ -265,7 +329,7 @@ pub fn component_names(
 /// from a child process is its command and event sets
 /// (`CommandTarget`, `EventSource`). Cargo reruns it when the config
 /// changes.
-pub fn app(config: &str, protos: &[&str], includes: &[&str]) -> Result<(), BuildError> {
+pub fn app(config: &str, protos: &[&str], includes: &Includes<'_>) -> Result<(), BuildError> {
     app_into(&out_dir()?, &manifest_dir().join(config), protos, includes)
 }
 
@@ -277,7 +341,7 @@ pub fn app(config: &str, protos: &[&str], includes: &[&str]) -> Result<(), Build
 pub fn app_without_domain(
     config: &str,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
 ) -> Result<(), BuildError> {
     app_without_domain_into(&out_dir()?, &manifest_dir().join(config), protos, includes)
 }
@@ -294,7 +358,7 @@ pub fn app_into(
     out: &Path,
     config: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
 ) -> Result<(), BuildError> {
     app_layer_into(out, config, protos, includes, true)
 }
@@ -305,7 +369,7 @@ pub fn app_without_domain_into(
     out: &Path,
     config: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
 ) -> Result<(), BuildError> {
     app_layer_into(out, config, protos, includes, false)
 }
@@ -316,7 +380,7 @@ fn app_layer_into(
     out: &Path,
     config: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     domain: bool,
 ) -> Result<(), BuildError> {
     println!("cargo:rerun-if-changed={}", config.display());
@@ -389,7 +453,7 @@ fn packages(names: &[angzarr_codegen::ComponentName]) -> Vec<String> {
 pub fn app_scaffold_into(
     root: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     seed: &AppSeed,
 ) -> Result<Vec<Scaffolded>, BuildError> {
     let on_disk = |name: &str| -> Result<Option<String>, BuildError> {
@@ -412,7 +476,11 @@ pub fn app_scaffold_into(
 /// The lints of the host config at `config` against the components
 /// `protos` declare, and the protos' warnings (see
 /// `angzarr_codegen::lint_app`).
-pub fn lint_app(config: &Path, protos: &[&str], includes: &[&str]) -> Result<Linted, BuildError> {
+pub fn lint_app(
+    config: &Path,
+    protos: &[&str],
+    includes: &Includes<'_>,
+) -> Result<Linted, BuildError> {
     let text = std::fs::read_to_string(config).map_err(|e| io(config, &e))?;
     let bytes = scaffold_descriptors(protos, includes)?;
     angzarr_codegen::lint_app(&text, &bytes, protos).map_err(BuildError::Codegen)
@@ -452,7 +520,7 @@ pub enum Scaffolded {
 pub fn scaffold_into(
     src: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     existing: Existing,
 ) -> Result<Vec<Scaffolded>, BuildError> {
     let beside = src
@@ -474,7 +542,7 @@ pub fn scaffold_into(
 pub fn scaffold_with_into(
     src: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     existing: Existing,
     wire: &[(&str, &str)],
     domain: &[(&str, &str)],
@@ -501,7 +569,7 @@ pub fn host_scaffold(config: &Path) -> Result<ScaffoldConfig, BuildError> {
 pub fn scaffold_python_into(
     root: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     app: &PythonApp,
     existing: Existing,
 ) -> Result<Vec<Scaffolded>, BuildError> {
@@ -514,9 +582,9 @@ pub fn scaffold_python_into(
 /// protoc's descriptor set for a scaffold: `protos`, and every other proto
 /// in their directories, so a component a scaffolded message names (a
 /// policy, a projector) is found without being scaffolded.
-fn scaffold_descriptors(protos: &[&str], includes: &[&str]) -> Result<Vec<u8>, BuildError> {
+fn scaffold_descriptors(protos: &[&str], includes: &Includes<'_>) -> Result<Vec<u8>, BuildError> {
     let work = scratch_dir()?;
-    let inputs = with_siblings(protos, includes);
+    let inputs = with_siblings(protos, includes.own);
     let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
     let bytes = protoc_set(&work, &inputs, includes);
     let _ = std::fs::remove_dir_all(&work);
@@ -788,7 +856,7 @@ fn scratch_dir() -> Result<PathBuf, BuildError> {
 /// their packages do, so prost's `super::` paths resolve, with the
 /// allowances prost's output needs (see `angzarr_codegen::wire_modules`),
 /// for the crate root to `include!`.
-pub fn wire_into(out: &Path, protos: &[&str], includes: &[&str]) -> Result<(), BuildError> {
+pub fn wire_into(out: &Path, protos: &[&str], includes: &Includes<'_>) -> Result<(), BuildError> {
     let bytes = build_descriptors(out, protos, includes)?;
     let includes = with_angzarr(out, includes)?;
     prost_build::Config::new()
@@ -819,18 +887,25 @@ fn write_domain(out: &Path, generated: Vec<angzarr_codegen::Generated>) -> Resul
 fn build_descriptors(
     out: &Path,
     protos: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
 ) -> Result<Vec<u8>, BuildError> {
-    let vendored = vendored_options(includes);
+    let options = match includes.angzarr {
+        AngzarrProtos::Embedded => None,
+        AngzarrProtos::Vendored(root) => Some(vendored_options(root)?),
+    };
     let includes = with_angzarr(out, includes)?;
-    rerun_if_changed(protos, &includes, vendored.as_deref());
+    rerun_if_changed(protos, &includes, options.as_deref());
     let inputs = with_siblings(protos, &includes);
     let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
     protoc(out, &inputs, &includes)
 }
 
 /// protoc's descriptor set for `protos`, written under `work`.
-fn protoc_set(work: &Path, protos: &[&str], includes: &[&str]) -> Result<Vec<u8>, BuildError> {
+fn protoc_set(
+    work: &Path,
+    protos: &[&str],
+    includes: &Includes<'_>,
+) -> Result<Vec<u8>, BuildError> {
     protoc(work, protos, &with_angzarr(work, includes)?)
 }
 
@@ -865,43 +940,44 @@ fn out_dir() -> Result<PathBuf, BuildError> {
 /// the consumer's own copy of angzarr's protos.
 const OPTIONS_PROTO: &str = "io/angzarr/v1/options.proto";
 
-/// `includes`, then angzarr's protos and the codegen options
-/// (`angzarr_codegen::CODEGEN_PROTO`), written under `out`.
-///
-/// A consumer that vendors angzarr's spec (an include holding
-/// `io/angzarr/v1/options.proto`) has one copy of it in the build: that
-/// include is angzarr's proto root, and angzarr-proto's embedded copy is
-/// neither written nor added. Angzarr's other protos are importable only
-/// from what the consumer vendors then. Otherwise angzarr-proto's copy is
-/// added, so angzarr's protos are always importable.
-fn with_angzarr(out: &Path, includes: &[&str]) -> Result<Vec<PathBuf>, BuildError> {
-    let vendored = vendored_options(includes).is_some();
+/// `includes`' own roots, then angzarr's ([`AngzarrProtos`]), then the
+/// codegen options (`angzarr_codegen::CODEGEN_PROTO`), written under `out`.
+fn with_angzarr(out: &Path, includes: &Includes<'_>) -> Result<Vec<PathBuf>, BuildError> {
     let dir = out.join("angzarr-proto");
-    let angzarr = if vendored {
-        dir
-    } else {
-        angzarr_proto::protos::write_include_dir(&dir).map_err(|e| io(&dir, &e))?
+    let angzarr = match includes.angzarr {
+        AngzarrProtos::Embedded => {
+            angzarr_proto::protos::write_include_dir(&dir).map_err(|e| io(&dir, &e))?
+        }
+        AngzarrProtos::Vendored(root) => {
+            vendored_options(root)?;
+            PathBuf::from(root)
+        }
     };
     let (name, source) = angzarr_codegen::CODEGEN_PROTO;
-    let codegen = angzarr.join(name);
+    let codegen = dir.join(name);
     if let Some(parent) = codegen.parent() {
         std::fs::create_dir_all(parent).map_err(|e| io(parent, &e))?;
     }
     std::fs::write(&codegen, source).map_err(|e| io(&codegen, &e))?;
-    Ok(includes
-        .iter()
-        .map(PathBuf::from)
-        .chain(std::iter::once(angzarr))
-        .collect())
+    let mut roots: Vec<PathBuf> = includes.own.iter().map(PathBuf::from).collect();
+    roots.push(angzarr);
+    if matches!(includes.angzarr, AngzarrProtos::Vendored(_)) {
+        roots.push(dir);
+    }
+    Ok(roots)
 }
 
-/// The consumer's own copy of angzarr's options, in the first include
-/// holding one.
-fn vendored_options(includes: &[&str]) -> Option<PathBuf> {
-    includes
-        .iter()
-        .map(|include| Path::new(include).join(OPTIONS_PROTO))
-        .find(|path| path.is_file())
+/// The consumer's own copy of angzarr's options under `root`: the file
+/// that makes `root` angzarr's proto root, or why it is not.
+fn vendored_options(root: &str) -> Result<PathBuf, BuildError> {
+    let options = Path::new(root).join(OPTIONS_PROTO);
+    if options.is_file() {
+        Ok(options)
+    } else {
+        Err(BuildError::NoVendoredOptions {
+            root: root.to_string(),
+        })
+    }
 }
 
 /// Cargo reruns the build script when a proto changes: each proto, found
@@ -945,6 +1021,9 @@ pub enum BuildError {
     /// A generated file's path holds a file without the generated marker:
     /// edited by hand, or written by hand in its place. Never overwritten.
     GeneratedUnmarked { path: String },
+    /// A vendored angzarr proto root ([`AngzarrProtos::Vendored`]) does not
+    /// hold `io/angzarr/v1/options.proto`.
+    NoVendoredOptions { root: String },
     /// The generator refused the protos.
     Codegen(angzarr_codegen::CodegenError),
 }
@@ -984,6 +1063,7 @@ impl Diagnostic for BuildError {
             BuildError::Buf { .. } => code!("buf"),
             BuildError::Uv { .. } => code!("uv"),
             BuildError::GeneratedUnmarked { .. } => code!("generated-unmarked"),
+            BuildError::NoVendoredOptions { .. } => code!("no-vendored-options"),
             BuildError::Codegen(_) => code!("codegen"),
         }
     }
@@ -1002,6 +1082,7 @@ impl Diagnostic for BuildError {
                 vec![("detail", detail.as_str().into())]
             }
             BuildError::GeneratedUnmarked { path } => vec![("path", path.as_str().into())],
+            BuildError::NoVendoredOptions { root } => vec![("root", root.as_str().into())],
             BuildError::Codegen(error) => vec![("error", Arg::nested(error))],
         }
     }
@@ -1050,6 +1131,7 @@ fn error_samples() -> Vec<BuildError> {
         BuildError::Buf { detail: s() },
         BuildError::Uv { detail: s() },
         BuildError::GeneratedUnmarked { path: s() },
+        BuildError::NoVendoredOptions { root: s() },
         BuildError::Codegen(angzarr_codegen::UseError::NoWirePath { package: s() }.into()),
     ]
 }

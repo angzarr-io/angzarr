@@ -15,7 +15,12 @@ fn test_descriptors_writes_into_out_dir_with_the_crates_version() {
         .join("../angzarr-codegen/tests/fixtures")
         .display()
         .to_string();
-    angzarr_build::descriptors(&["orders/v1/orders.proto"], &[&fixtures], &[]).unwrap();
+    angzarr_build::descriptors(
+        &["orders/v1/orders.proto"],
+        &angzarr_build::Includes::embedded(&[&fixtures]),
+        &[],
+    )
+    .unwrap();
     let source = std::fs::read_to_string(out.join("angzarr-descriptors.rs")).unwrap();
     // The doc names the version, and so do the bytes.
     assert!(

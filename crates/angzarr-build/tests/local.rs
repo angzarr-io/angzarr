@@ -39,7 +39,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use angzarr_build::{
-    Existing, ScaffoldConfig, Scaffolded, host_scaffold, scaffold_into, scaffold_with_into,
+    Existing, Includes, ScaffoldConfig, Scaffolded, host_scaffold, scaffold_into,
+    scaffold_with_into,
 };
 
 use test_dir::TestDir;
@@ -127,7 +128,12 @@ fn cargo(app: &Path, args: &[&str]) -> Output {
 /// `app`'s components are the scaffold of today's protos: completing a
 /// copy of them adds nothing. (So the app is the scaffold's shape, not a
 /// hand-made one.)
-fn assert_complete_scaffold(app: &Path, protos: &[&str], components: &[&str], includes: &[&str]) {
+fn assert_complete_scaffold(
+    app: &Path,
+    protos: &[&str],
+    components: &[&str],
+    includes: &Includes<'_>,
+) {
     let src = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-test"));
     for file in components {
         std::fs::copy(app.join("src").join(file), src.join(file)).unwrap();
@@ -162,8 +168,18 @@ fn assert_complete_scaffold(app: &Path, protos: &[&str], components: &[&str], in
 
 #[test]
 fn test_the_apps_components_are_the_complete_scaffold() {
-    assert_complete_scaffold(&app("buyin-app"), BUYIN, BUYIN_COMPONENTS, &[&fixtures()]);
-    assert_complete_scaffold(&app("kinds-app"), KINDS, KINDS_COMPONENTS, &[&fixtures()]);
+    assert_complete_scaffold(
+        &app("buyin-app"),
+        BUYIN,
+        BUYIN_COMPONENTS,
+        &Includes::embedded(&[&fixtures()]),
+    );
+    assert_complete_scaffold(
+        &app("kinds-app"),
+        KINDS,
+        KINDS_COMPONENTS,
+        &Includes::embedded(&[&fixtures()]),
+    );
 }
 
 /// The generated adapters and register() compile against angzarr-embedded
@@ -307,7 +323,7 @@ fn assert_scaffold_type_checks(
     app: &Path,
     protos: &[&str],
     components: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
 ) {
     write_scaffold(app, protos, components, includes, &[], &[]);
     assert_type_checks(app);
@@ -323,7 +339,7 @@ fn write_scaffold(
     app: &Path,
     protos: &[&str],
     components: &[&str],
-    includes: &[&str],
+    includes: &Includes<'_>,
     wire: Paths,
     domain: Paths,
 ) {
@@ -384,7 +400,7 @@ fn test_the_blackjack_examples_generated_layer_and_scaffold_type_check() {
         &app("blackjack-app"),
         BLACKJACK,
         BLACKJACK_COMPONENTS,
-        &[&spec()],
+        &Includes::embedded(&[&spec()]),
     );
 }
 
@@ -397,7 +413,7 @@ fn test_a_domain_with_no_events_generated_layer_and_scaffold_type_check() {
         &app("bare-app"),
         &["bare/v1/bare.proto"],
         &["bare_state_impl.rs"],
-        &[&fixtures(), &spec()],
+        &Includes::embedded(&[&fixtures(), &spec()]),
     );
 }
 
@@ -436,7 +452,7 @@ fn test_state_anchors_of_two_packages_type_check_and_snapshot() {
         &app,
         SHAPES,
         &["catalog_state_impl.rs", "order_state_impl.rs"],
-        &[&fixtures()],
+        &Includes::embedded(&[&fixtures()]),
         SHAPES_WIRE,
         SHAPES_DOMAIN,
     );

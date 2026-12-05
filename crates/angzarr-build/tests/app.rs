@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use angzarr_build::{
-    AppSeed, BuildError, DomainCrate, RetrySeed, Scaffolded, app_into, app_scaffold_into,
+    AppSeed, BuildError, DomainCrate, Includes, RetrySeed, Scaffolded, app_into, app_scaffold_into,
     app_without_domain_into,
 };
 use angzarr_codegen::{AppError, CodegenError};
@@ -53,7 +53,7 @@ fn seed() -> AppSeed {
 }
 
 fn scaffold(root: &Path, protos: &[&str], seed: &AppSeed) -> Vec<Scaffolded> {
-    app_scaffold_into(root, protos, &[&fixtures()], seed).unwrap()
+    app_scaffold_into(root, protos, &Includes::embedded(&[&fixtures()]), seed).unwrap()
 }
 
 /// Each file's action, by its path under `root`, sorted by path.
@@ -155,7 +155,7 @@ fn a_build_script_without_the_marker_is_refused() {
     let root = empty_dir();
     scaffold(&root, SHOP, &seed());
     std::fs::write(root.join("build.rs"), "// mine\nfn main() {}\n").unwrap();
-    let refused = app_scaffold_into(&root, SHOP, &[&fixtures()], &seed());
+    let refused = app_scaffold_into(&root, SHOP, &Includes::embedded(&[&fixtures()]), &seed());
     assert!(
         matches!(&refused, Err(BuildError::GeneratedUnmarked { path }) if path.ends_with("build.rs")),
         "{refused:?}"
@@ -230,7 +230,7 @@ fn a_config_with_lints_is_refused_and_nothing_is_written() {
         languages: vec![("dealer".to_string(), "python".to_string())],
         ..seed()
     };
-    let refused = app_scaffold_into(&root, BUYIN, &[&fixtures()], &dealer);
+    let refused = app_scaffold_into(&root, BUYIN, &Includes::embedded(&[&fixtures()]), &dealer);
     assert!(
         matches!(
             &refused,
@@ -258,7 +258,7 @@ fn app_into_writes_the_whole_layer_the_configs_remote_domains_as_command_and_eve
          \n",
     )
     .unwrap();
-    app_into(&out, &config, BUYIN, &[&fixtures()]).unwrap();
+    app_into(&out, &config, BUYIN, &Includes::embedded(&[&fixtures()])).unwrap();
     for file in [
         "buyin.v1.rs",
         "buyin.v1.domain.rs",
@@ -315,7 +315,7 @@ fn app_without_domain_into_writes_the_layer_but_the_wire_types_and_domain_layer(
         "[package]\nname = \"x\"\n\n[package.metadata.angzarr.domain]\ncrate = \"buyin_proto\"\nwire = \"buyin_proto::v1\"\n",
     )
     .unwrap();
-    app_without_domain_into(&out, &config, BUYIN, &[&fixtures()]).unwrap();
+    app_without_domain_into(&out, &config, BUYIN, &Includes::embedded(&[&fixtures()])).unwrap();
     for file in [
         "angzarr-adapters.rs",
         "angzarr-descriptors.rs",
@@ -376,6 +376,6 @@ fn rescaffolding_follows_the_domain_crate_the_manifest_on_disk_names() {
 fn a_config_that_cannot_be_read_is_an_error_not_a_new_config() {
     let root = empty_dir();
     std::fs::create_dir_all(root.join("angzarr.yaml")).unwrap();
-    let refused = app_scaffold_into(&root, SHOP, &[&fixtures()], &seed());
+    let refused = app_scaffold_into(&root, SHOP, &Includes::embedded(&[&fixtures()]), &seed());
     assert!(matches!(refused, Err(BuildError::Io { .. })), "{refused:?}");
 }

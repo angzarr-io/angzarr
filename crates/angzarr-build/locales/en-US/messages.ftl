@@ -6,6 +6,7 @@ no-out-dir = OUT_DIR is unset: run this from a build script
 io = { $path }: { $detail }
 protoc = protoc failed: { $detail }
 prost = prost-build failed: { $detail }
+no-vendored-options = { $root } is named as angzarr's proto root, but does not hold io/angzarr/v1/options.proto: vendor angzarr's protos there, or take them from angzarr-proto's embedded copy (AngzarrProtos::Embedded)
 codegen = { $error }
 buf = buf generate failed: { $detail }
 uv = uv failed: { $detail }

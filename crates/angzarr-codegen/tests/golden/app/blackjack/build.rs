@@ -13,8 +13,8 @@ const PROTOS: &[&str] = &[
     "io/angzarr/examples/v1/player.proto",
     "io/angzarr/examples/v1/policies.proto",
 ];
-const INCLUDES: &[&str] = &["proto"];
+const INCLUDES: angzarr_build::Includes<'static> = angzarr_build::Includes::embedded(&["proto"]);
 
 fn main() -> Result<(), angzarr_build::BuildError> {
-    angzarr_build::app("angzarr.yaml", PROTOS, INCLUDES)
+    angzarr_build::app("angzarr.yaml", PROTOS, &INCLUDES)
 }

@@ -14,7 +14,11 @@ fn test_stand_ins_writes_into_out_dir() {
         .join("../angzarr-codegen/tests/fixtures")
         .display()
         .to_string();
-    angzarr_build::stand_ins(&["buyin/v1/wallet.proto"], &[&fixtures]).unwrap();
+    angzarr_build::stand_ins(
+        &["buyin/v1/wallet.proto"],
+        &angzarr_build::Includes::embedded(&[&fixtures]),
+    )
+    .unwrap();
     let source = std::fs::read_to_string(out.join("angzarr-stand-ins.rs")).unwrap();
     assert!(source.contains("impl CommandTarget for Wallet"), "{source}");
 }

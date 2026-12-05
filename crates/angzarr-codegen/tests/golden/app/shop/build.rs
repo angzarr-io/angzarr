@@ -9,8 +9,8 @@
 //! registers the in-process components angzarr.yaml lists.
 
 const PROTOS: &[&str] = &["shop/v1/shop.proto"];
-const INCLUDES: &[&str] = &["proto"];
+const INCLUDES: angzarr_build::Includes<'static> = angzarr_build::Includes::embedded(&["proto"]);
 
 fn main() -> Result<(), angzarr_build::BuildError> {
-    angzarr_build::app("angzarr.yaml", PROTOS, INCLUDES)
+    angzarr_build::app("angzarr.yaml", PROTOS, &INCLUDES)
 }

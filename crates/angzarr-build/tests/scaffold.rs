@@ -10,8 +10,8 @@
 use std::path::Path;
 
 use angzarr_build::{
-    BuildError, Existing, Notes, ScaffoldConfig, Scaffolded, adapters_into, host_scaffold,
-    markup_domain_into, register_into, scaffold_into,
+    BuildError, Existing, Includes, Notes, ScaffoldConfig, Scaffolded, adapters_into,
+    host_scaffold, markup_domain_into, register_into, scaffold_into,
 };
 use angzarr_codegen::{CodegenError, UseError};
 
@@ -42,7 +42,8 @@ fn empty_dir() -> TestDir {
 }
 
 fn scaffold(src: &Path, existing: Existing) -> Vec<Scaffolded> {
-    let mut done = scaffold_into(src, BUYIN, &[&fixtures()], existing).unwrap();
+    let mut done =
+        scaffold_into(src, BUYIN, &Includes::embedded(&[&fixtures()]), existing).unwrap();
     done.sort_by_key(|d| format!("{d:?}"));
     done
 }
@@ -159,8 +160,13 @@ fn test_scaffold_into_with_complete_refuses_an_input_the_proto_contradicts() {
         .unwrap()
         .replace("_fact: &HoldLost", "_cmd: &HoldLost");
     std::fs::write(&path, &mine).unwrap();
-    let error = scaffold_into(&src, BUYIN, &[&fixtures()], Existing::Complete)
-        .expect_err("a mismatched marker");
+    let error = scaffold_into(
+        &src,
+        BUYIN,
+        &Includes::embedded(&[&fixtures()]),
+        Existing::Complete,
+    )
+    .expect_err("a mismatched marker");
     assert!(
         matches!(
             &error,
@@ -175,7 +181,7 @@ fn test_scaffold_into_with_complete_refuses_an_input_the_proto_contradicts() {
 #[test]
 fn test_register_into_writes_the_generated_register() {
     let out = empty_dir();
-    register_into(&out, BUYIN, &[&fixtures()], &[]).unwrap();
+    register_into(&out, BUYIN, &Includes::embedded(&[&fixtures()]), &[]).unwrap();
     let source = std::fs::read_to_string(out.join("angzarr-register.rs")).expect("register");
     assert_eq!(
         source,
@@ -189,7 +195,7 @@ fn test_markup_domain_into_writes_the_markup_domain_layer_by_package() {
     markup_domain_into(
         &out,
         BUYIN,
-        &[&fixtures()],
+        &Includes::embedded(&[&fixtures()]),
         &[("buyin.v1", "::buyin_proto::v1")],
     )
     .unwrap();
@@ -203,7 +209,7 @@ fn test_markup_domain_into_writes_the_markup_domain_layer_by_package() {
 #[test]
 fn test_adapters_into_writes_the_generated_adapters() {
     let out = empty_dir();
-    adapters_into(&out, BUYIN, &[&fixtures()], &[]).unwrap();
+    adapters_into(&out, BUYIN, &Includes::embedded(&[&fixtures()]), &[]).unwrap();
     let source = std::fs::read_to_string(out.join("angzarr-adapters.rs")).expect("adapters");
     // Under the licence header's line (owner ruling 2026-10-31).
     let (header, source) = source.split_once('\n').unwrap();
@@ -268,7 +274,7 @@ fn player(root: &Path) -> Result<Vec<Scaffolded>, BuildError> {
     angzarr_build::scaffold_python_into(
         root,
         &["io/angzarr/examples/v1/player.proto"],
-        &[&spec()],
+        &Includes::embedded(&[&spec()]),
         &app,
         Existing::Keep,
     )
@@ -407,7 +413,13 @@ fn test_scaffold_into_writes_as_the_host_config_beside_src_says() {
     std::fs::create_dir_all(bare.join("src")).unwrap();
     for (root, snapshots) in [(&configured, true), (&bare, false)] {
         let src = root.join("src");
-        scaffold_into(&src, BUYIN, &[&fixtures()], Existing::Keep).unwrap();
+        scaffold_into(
+            &src,
+            BUYIN,
+            &Includes::embedded(&[&fixtures()]),
+            Existing::Keep,
+        )
+        .unwrap();
         let wallet = std::fs::read_to_string(src.join("wallet_state_impl.rs")).unwrap();
         assert_eq!(wallet.contains("fn snapshot(&self)"), snapshots, "{wallet}");
         let buy_in = std::fs::read_to_string(src.join("buy_in_state_impl.rs")).unwrap();
