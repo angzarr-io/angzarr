@@ -700,6 +700,31 @@ async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
     drop(store);
 }
 
+/// The default `health` is a `head` read, which takes the handle's one
+/// connection through the same lock as a write. A probe that read the
+/// wedged connection as it stood would report healthy while every write
+/// failed; this one finds it outside any transaction, so it reports the
+/// handle healthy only when a write after it lands. It pins that the
+/// default probe needs no override.
+#[tokio::test]
+async fn health_goes_through_the_lock_that_clears_an_orphaned_transaction() {
+    let path = database();
+    let s = stream(1);
+    let store = orphaned(&path).await;
+    assert_eq!(store.health().await, Ok(()));
+    // The lock taken raw, not through the handle's normalizing way in: the
+    // depth is what the probe itself left.
+    let conn = store.conn.lock.lock().await;
+    assert_eq!(
+        <Sqlite as sqlx::Database>::TransactionManager::get_transaction_depth(&conn),
+        0,
+        "the probe left the connection outside any transaction"
+    );
+    drop(conn);
+    assert_eq!(append(&store, s, 0, &[page(0, 1)]).await, Ok(1));
+    drop(store);
+}
+
 /// Two handles on one file writing one stream at once: SQLite's write lock
 /// takes them in turn, each checked against the length it expected, so
 /// one lands and the other is a conflict, nothing lost or doubled.
