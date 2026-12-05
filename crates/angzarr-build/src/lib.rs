@@ -929,9 +929,14 @@ fn protoc(work: &Path, protos: &[&str], includes: &[PathBuf]) -> Result<Vec<u8>,
 }
 
 fn out_dir() -> Result<PathBuf, BuildError> {
-    std::env::var_os("OUT_DIR")
-        .map(PathBuf::from)
-        .ok_or(BuildError::NoOutDir)
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").ok_or(BuildError::NoOutDir)?);
+    if out.is_absolute() {
+        Ok(out)
+    } else {
+        Err(BuildError::OutDirNotAbsolute {
+            path: out.display().to_string(),
+        })
+    }
 }
 
 /// The import name of angzarr's options: the file that marks an include as
@@ -1034,6 +1039,9 @@ fn io(path: &Path, error: &std::io::Error) -> BuildError {
 pub enum BuildError {
     /// Not run by Cargo: `OUT_DIR` is unset.
     NoOutDir,
+    /// `OUT_DIR` is empty or relative: Cargo's is absolute, and a relative one
+    /// would write the generated files into the process's working directory.
+    OutDirNotAbsolute { path: String },
     /// Reading or writing a file under `OUT_DIR`.
     Io { path: String, detail: String },
     /// protoc could not run, or refused the protos.
@@ -1087,6 +1095,7 @@ impl Diagnostic for BuildError {
     fn code(&self) -> &'static str {
         match self {
             BuildError::NoOutDir => code!("no-out-dir"),
+            BuildError::OutDirNotAbsolute { .. } => code!("out-dir-not-absolute"),
             BuildError::Io { .. } => code!("io"),
             BuildError::Protoc { .. } => code!("protoc"),
             BuildError::Prost { .. } => code!("prost"),
@@ -1114,7 +1123,9 @@ impl Diagnostic for BuildError {
             | BuildError::Uv { detail } => {
                 vec![("detail", detail.as_str().into())]
             }
-            BuildError::GeneratedUnmarked { path } => vec![("path", path.as_str().into())],
+            BuildError::OutDirNotAbsolute { path } | BuildError::GeneratedUnmarked { path } => {
+                vec![("path", path.as_str().into())]
+            }
             BuildError::NoVendoredOptions { root }
             | BuildError::OwnRootHoldsAngzarrOptions { root } => {
                 vec![("root", root.as_str().into())]
@@ -1158,6 +1169,7 @@ fn error_samples() -> Vec<BuildError> {
     let s = || "x".to_string();
     vec![
         BuildError::NoOutDir,
+        BuildError::OutDirNotAbsolute { path: s() },
         BuildError::Io {
             path: s(),
             detail: s(),
