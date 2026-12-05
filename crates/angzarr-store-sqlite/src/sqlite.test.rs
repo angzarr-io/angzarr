@@ -3093,3 +3093,26 @@ mod changes {
 
     angzarr_ports::changes_contract!(#[tokio::test], File::new());
 }
+
+/// A store that can serve a read is healthy: a probe that failed a working
+/// store would take a good daemon out of service.
+#[tokio::test]
+async fn a_working_store_is_healthy() {
+    let path = database();
+    let store = SqliteStore::open(&path).await.unwrap();
+    assert_eq!(store.health().await, Ok(()));
+}
+
+/// The health probe must go to the backing file: a database whose events
+/// table is gone answers unavailable, not healthy, so the daemon reports
+/// the persistence it cannot use.
+#[tokio::test]
+async fn a_store_whose_database_is_broken_is_unavailable() {
+    let path = database();
+    let store = SqliteStore::open(&path).await.unwrap();
+    tamper(&path, "DROP TABLE events").await;
+    assert!(
+        matches!(store.health().await, Err(StoreError::Unavailable(_))),
+        "a broken database is unavailable"
+    );
+}

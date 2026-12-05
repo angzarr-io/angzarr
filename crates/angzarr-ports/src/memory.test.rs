@@ -506,3 +506,12 @@ fn a_stream_written_under_held_read_units_reads_whole() {
         );
     }
 }
+
+/// The in-memory store has no backend to fail: it is healthy, and the probe
+/// writes nothing.
+#[test]
+fn a_memory_store_is_healthy_and_the_probe_writes_nothing() {
+    let store = MemoryStore::new();
+    assert_eq!(now(EventStore::health(&store)), Ok(()));
+    assert_eq!(now(store.covers("probe")), Ok(vec![]));
+}

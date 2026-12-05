@@ -179,7 +179,24 @@ pub trait EventStore: MaybeSend + MaybeSync {
         &self,
         domain: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
+
+    /// Whether the backing store can serve a read now: `Ok` or the failure
+    /// ([`StoreError::Unavailable`] for a closed, locked or corrupt backend).
+    /// By default a read of the head of a stream no one writes, through the
+    /// store's own connection, so the check holds for every adapter and
+    /// writes nothing. An adapter with a cheaper or truer probe overrides it.
+    fn health(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
+        async move {
+            self.head(StreamRef::main(HEALTH_PROBE_DOMAIN, Uuid::nil()))
+                .await
+                .map(|_| ())
+        }
+    }
 }
+
+/// The domain of the stream [`EventStore::health`] reads by default. A
+/// read of an absent stream is empty, so the probe creates nothing.
+const HEALTH_PROBE_DOMAIN: &str = "angzarr-health-probe";
 
 // ============================================================ read-only
 
@@ -751,6 +768,9 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
         domain: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend {
         (**self).covers(domain)
+    }
+    fn health(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
+        (**self).health()
     }
 }
 

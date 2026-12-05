@@ -47,6 +47,7 @@ pub trait DynEventStore: MaybeSend + MaybeSync {
         command_id: Uuid,
     ) -> BoxFuture<'a, Result<Vec<EventPage>, StoreError>>;
     fn covers<'a>(&'a self, domain: &'a str) -> BoxFuture<'a, Result<Vec<Cover>, StoreError>>;
+    fn health(&self) -> BoxFuture<'_, Result<(), StoreError>>;
 }
 
 /// [`SnapshotStore`], object-safe.
@@ -147,6 +148,9 @@ impl<T: EventStore> DynEventStore for T {
     }
     fn covers<'a>(&'a self, domain: &'a str) -> BoxFuture<'a, Result<Vec<Cover>, StoreError>> {
         Box::pin(EventStore::covers(self, domain))
+    }
+    fn health(&self) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(EventStore::health(self))
     }
 }
 
@@ -263,6 +267,9 @@ impl EventStore for dyn DynStore + '_ {
     }
     async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
         DynEventStore::covers(self, domain).await
+    }
+    async fn health(&self) -> Result<(), StoreError> {
+        DynEventStore::health(self).await
     }
 }
 
