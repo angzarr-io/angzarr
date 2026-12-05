@@ -288,3 +288,75 @@ fn test_stand_ins_into_writes_the_remote_domains_stand_in() {
     assert!(source.contains("impl CommandTarget for Wallet"), "{source}");
     assert!(source.contains("impl Decides<Hold> for Wallet"), "{source}");
 }
+
+/// The import name of angzarr's options, and where a build writes
+/// angzarr-proto's embedded copy of it under the output directory.
+const OPTIONS: &str = "io/angzarr/v1/options.proto";
+const EMBEDDED_OPTIONS: &str = "angzarr-proto/io/angzarr/v1/options.proto";
+
+/// A message only a consumer's own copy of the options declares, to tell
+/// which copy protoc read.
+const CONSUMER_MARK: &str = "ConsumerVendoredMark";
+
+/// A consumer's proto root holding its own copy of angzarr's options: the
+/// embedded file, plus a message of the consumer's own.
+fn consumer_root(dir: &Path) -> String {
+    let embedded = angzarr_proto::protos::FILES
+        .iter()
+        .find(|f| f.path == OPTIONS)
+        .expect("angzarr-proto embeds the options");
+    let path = dir.join(OPTIONS);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        format!("{}\nmessage {CONSUMER_MARK} {{}}\n", embedded.contents),
+    )
+    .unwrap();
+    dir.display().to_string()
+}
+
+#[test]
+fn test_wire_into_without_a_consumer_copy_writes_the_embedded_options() {
+    let out = out_dir();
+    wire_into(&out, &[SHOP], &[&fixtures()]).unwrap();
+    assert!(out.join(EMBEDDED_OPTIONS).exists());
+    let set = std::fs::read(out.join("angzarr.descriptors")).unwrap();
+    assert!(!String::from_utf8_lossy(&set).contains(CONSUMER_MARK));
+}
+
+#[test]
+fn test_wire_into_with_a_consumer_copy_reads_it_and_writes_no_second_copy() {
+    let out = out_dir();
+    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-consumer-root"));
+    let root = consumer_root(&root);
+    wire_into(&out, &[SHOP], &[&fixtures(), &root]).unwrap();
+    let set = std::fs::read(out.join("angzarr.descriptors")).unwrap();
+    assert!(
+        String::from_utf8_lossy(&set).contains(CONSUMER_MARK),
+        "the consumer's copy is the one protoc read"
+    );
+    assert!(
+        !out.join(EMBEDDED_OPTIONS).exists(),
+        "angzarr-proto's embedded options are not written beside the consumer's"
+    );
+}
+
+#[test]
+fn test_markup_domain_into_with_a_consumer_copy_still_imports_the_codegen_options() {
+    let out = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-consumer-codegen"));
+    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-consumer-codegen-root"));
+    let root = consumer_root(&root);
+    let probe = Path::new(&root).join("probe/v1/probe.proto");
+    std::fs::create_dir_all(probe.parent().unwrap()).unwrap();
+    std::fs::write(
+        &probe,
+        "syntax = \"proto3\";\npackage probe.v1;\n\
+         import \"io/angzarr/v1/options.proto\";\n\
+         import \"io/angzarr/codegen/v1/codegen.proto\";\n\
+         message Probe {}\n",
+    )
+    .unwrap();
+    markup_domain_into(&out, &["probe/v1/probe.proto"], &[&root], &[]).unwrap();
+    let set = std::fs::read(out.join("angzarr.descriptors")).unwrap();
+    assert!(String::from_utf8_lossy(&set).contains("io/angzarr/codegen/v1/codegen.proto"));
+}

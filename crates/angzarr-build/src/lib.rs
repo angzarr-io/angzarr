@@ -12,7 +12,9 @@
 //!
 //! Proto paths are import names, relative to one of `includes` (as a
 //! `.proto` file's own `import` names them). angzarr's protos are always
-//! importable: they come from angzarr-proto, never from a vendored copy.
+//! importable: they come from angzarr-proto, unless an include holds the
+//! consumer's own copy of `io/angzarr/v1/options.proto`, which then is the
+//! one angzarr proto root and is read instead.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -858,11 +860,29 @@ fn out_dir() -> Result<PathBuf, BuildError> {
         .ok_or(BuildError::NoOutDir)
 }
 
+/// The import name of angzarr's options: the file that marks an include as
+/// the consumer's own copy of angzarr's protos.
+const OPTIONS_PROTO: &str = "io/angzarr/v1/options.proto";
+
 /// `includes`, then angzarr's protos and the codegen options
 /// (`angzarr_codegen::CODEGEN_PROTO`), written under `out`.
+///
+/// A consumer that vendors angzarr's spec (an include holding
+/// `io/angzarr/v1/options.proto`) has one copy of it in the build: that
+/// include is angzarr's proto root, and angzarr-proto's embedded copy is
+/// neither written nor added. Angzarr's other protos are importable only
+/// from what the consumer vendors then. Otherwise angzarr-proto's copy is
+/// added, so angzarr's protos are always importable.
 fn with_angzarr(out: &Path, includes: &[&str]) -> Result<Vec<PathBuf>, BuildError> {
+    let vendored = includes
+        .iter()
+        .any(|include| Path::new(include).join(OPTIONS_PROTO).is_file());
     let dir = out.join("angzarr-proto");
-    let angzarr = angzarr_proto::protos::write_include_dir(&dir).map_err(|e| io(&dir, &e))?;
+    let angzarr = if vendored {
+        dir
+    } else {
+        angzarr_proto::protos::write_include_dir(&dir).map_err(|e| io(&dir, &e))?
+    };
     let (name, source) = angzarr_codegen::CODEGEN_PROTO;
     let codegen = angzarr.join(name);
     if let Some(parent) = codegen.parent() {
