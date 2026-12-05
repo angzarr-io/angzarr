@@ -1042,7 +1042,7 @@ fn io(path: &Path, error: &std::io::Error) -> BuildError {
 pub enum BuildError {
     /// Not run by Cargo: `OUT_DIR` is unset.
     NoOutDir,
-    /// `OUT_DIR` is empty or relative: Cargo's is absolute, and a relative one
+    /// The output directory is empty or relative: Cargo's `OUT_DIR` is absolute, and a relative one
     /// would write the generated files into the process's working directory.
     OutDirNotAbsolute { path: String },
     /// Reading or writing a file under `OUT_DIR`.

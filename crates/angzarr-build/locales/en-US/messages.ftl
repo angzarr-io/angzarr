@@ -3,7 +3,7 @@
 # (coded_diagnostic::build); the variables are its args.
 
 no-out-dir = OUT_DIR is unset: run this from a build script
-out-dir-not-absolute = OUT_DIR is "{ $path }", not an absolute path: Cargo's is absolute, and a relative one would write the generated files into the working directory
+out-dir-not-absolute = the output directory is "{ $path }", not an absolute path (Cargo's OUT_DIR is absolute): a relative one would write the generated files into the working directory
 io = { $path }: { $detail }
 protoc = protoc failed: { $detail }
 prost = prost-build failed: { $detail }
