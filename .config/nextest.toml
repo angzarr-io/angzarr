@@ -1,0 +1,15 @@
+# cargo-nextest (https://nexte.st): the runner of `just test`, `test-staged`
+# and `test-pkg` (gates/gates.just `_tests`).
+
+[profile.default]
+# Quiet output, set here and nowhere else (nextest's own keys; the command
+# line's flags override them): a passing test prints nothing, a failing one
+# prints its output once at the end, and the `Summary [` line stays. A FAIL
+# line per failing test is kept (status-level fail, final-status-level fail).
+# `_extract-tests` reads `Summary [`; nothing reads a PASS line. The progress
+# bar has no config key: `_tests` passes --hide-progress-bar. VERBOSE=1 names
+# nextest's own defaults over these.
+status-level = "fail"
+final-status-level = "fail"
+success-output = "never"
+failure-output = "final"

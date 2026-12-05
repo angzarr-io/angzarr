@@ -33,7 +33,7 @@ mutation_families := "embedded=angzarr-embedded,angzarr-embedded-catalog-check,a
 portable_crates := "angzarr-store-sqlite"
 
 # Staged paths outside any crate that test the whole workspace.
-workspace_wide := "Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml .cargo/config clippy.toml deny.toml"
+workspace_wide := "Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml .cargo/config .config/nextest.toml clippy.toml deny.toml"
 
 # angzarr-embedded has no path dependency outside its tree, so the staged tree can live
 # under target/.
