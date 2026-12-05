@@ -929,14 +929,9 @@ fn protoc(work: &Path, protos: &[&str], includes: &[PathBuf]) -> Result<Vec<u8>,
 }
 
 fn out_dir() -> Result<PathBuf, BuildError> {
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").ok_or(BuildError::NoOutDir)?);
-    if out.is_absolute() {
-        Ok(out)
-    } else {
-        Err(BuildError::OutDirNotAbsolute {
-            path: out.display().to_string(),
-        })
-    }
+    std::env::var_os("OUT_DIR")
+        .map(PathBuf::from)
+        .ok_or(BuildError::NoOutDir)
 }
 
 /// The import name of angzarr's options: the file that marks an include as
@@ -946,7 +941,10 @@ const OPTIONS_PROTO: &str = "io/angzarr/v1/options.proto";
 /// `includes`' own roots, then angzarr's ([`AngzarrProtos`]), then the
 /// codegen options (`angzarr_codegen::CODEGEN_PROTO`), written under `out`;
 /// and the vendored copy of angzarr's options, when declared, checked once
-/// here. An own root holding angzarr's options is refused
+/// here. An `out` that is not absolute is refused
+/// ([`BuildError::OutDirNotAbsolute`]) before anything is written: every
+/// generator reaches this first, and a relative one would write into the
+/// working directory (Cargo's `OUT_DIR` is absolute). An own root holding angzarr's options is refused
 /// ([`BuildError::OwnRootHoldsAngzarrOptions`]): protoc takes the first
 /// match, so it would shadow the declared copy.
 ///
@@ -957,6 +955,11 @@ fn with_angzarr(
     out: &Path,
     includes: &Includes<'_>,
 ) -> Result<(Vec<PathBuf>, Option<PathBuf>), BuildError> {
+    if !out.is_absolute() {
+        return Err(BuildError::OutDirNotAbsolute {
+            path: out.display().to_string(),
+        });
+    }
     if let Some(root) = includes
         .own
         .iter()
