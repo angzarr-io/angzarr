@@ -14,8 +14,8 @@ mod common;
 
 use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, AppError, AppLint, AppSeed, CodegenError, DomainCrate,
-    Exposure, Owner, RetrySeed, ScaffoldFile, Warning, app, app_layer, child_components, lint_app,
-    remote_domains,
+    Exposure, Owner, RetrySeed, ScaffoldFile, Warning, app, app_layer, child_components,
+    in_process_components, lint_app, remote_domains,
 };
 use common::*;
 
@@ -885,6 +885,35 @@ fn child_components_are_the_others_not_in_rust_or_given_a_launch() {
     assert_eq!(
         child_components(config).unwrap(),
         ["policy-table-player".to_string(), "table-view".to_string()]
+    );
+}
+
+/// What the host runs in process: every component in Rust with no
+/// `launch`, a domain included, by name and in the config's order.
+#[test]
+fn in_process_components_are_those_in_rust_with_no_launch() {
+    let config = "schema_version: 1\
+                  \ncomponent:\
+                  \n  - name: table\
+                  \n    kind: domain\
+                  \n    language: rust\
+                  \n  - name: player\
+                  \n    kind: domain\
+                  \n    language: python\
+                  \n  - name: policy-table-player\
+                  \n    kind: policy\
+                  \n    language: python\
+                  \n  - name: policy-player-table\
+                  \n    kind: policy\
+                  \n    language: rust\
+                  \n  - name: table-view\
+                  \n    kind: projector\
+                  \n    language: rust\
+                  \n    launch: [./view]\
+                  \n";
+    assert_eq!(
+        in_process_components(config).unwrap(),
+        ["table".to_string(), "policy-player-table".to_string()]
     );
 }
 
