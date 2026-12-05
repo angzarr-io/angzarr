@@ -155,3 +155,22 @@ fn a_coded_is_the_wire_diagnostic() {
         ]
     );
 }
+
+/// A refusal made with `new` carries no typed object; `with_refusal` adds
+/// the packed object and changes nothing else, so the key and args a
+/// code-based reader uses stay as they were.
+#[test]
+fn with_refusal_adds_the_typed_object_and_keeps_the_rest() {
+    let plain = Coded::new(Code::FailedPrecondition, "K", args([("a", "b")]));
+    assert_eq!(plain.refusal, None);
+    let object = Any {
+        type_url: "type.googleapis.com/test.Object".to_string(),
+        value: vec![1, 2, 3],
+    };
+    let typed = plain.clone().with_refusal(object.clone());
+    assert_eq!(typed.refusal, Some(object));
+    assert_eq!(
+        (typed.code, &typed.key, &typed.args),
+        (plain.code, &plain.key, &plain.args)
+    );
+}
