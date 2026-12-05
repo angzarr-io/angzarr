@@ -7,9 +7,9 @@ use std::path::Path;
 
 use angzarr_build::{
     AppSeed, BuildError, DomainCrate, Includes, RetrySeed, Scaffolded, app_into, app_scaffold_into,
-    app_without_domain_into,
+    app_without_domain_into, lint_app,
 };
-use angzarr_codegen::{AppError, CodegenError};
+use angzarr_codegen::{AppError, AppLint, CodegenError};
 
 use test_dir::TestDir;
 
@@ -378,4 +378,38 @@ fn a_config_that_cannot_be_read_is_an_error_not_a_new_config() {
     std::fs::create_dir_all(root.join("angzarr.yaml")).unwrap();
     let refused = app_scaffold_into(&root, SHOP, &Includes::embedded(&[&fixtures()]), &seed());
     assert!(matches!(refused, Err(BuildError::Io { .. })), "{refused:?}");
+}
+
+/// `lint_app` reads the host config at a path and lints it against the
+/// components of the protos.
+#[test]
+fn lint_app_reads_the_config_file_and_reports_its_lints() {
+    let root = empty_dir();
+    let config = root.join("angzarr.yaml");
+    std::fs::write(
+        &config,
+        "schema_version: 1\ncomponent:\n  - name: ghost\n    kind: domain\n    language: rust\n",
+    )
+    .unwrap();
+    let linted = lint_app(&config, SHOP, &Includes::embedded(&[&fixtures()])).unwrap();
+    assert_eq!(
+        linted.lints,
+        [
+            AppLint::UnknownComponent {
+                name: "ghost".to_string(),
+                kind: "domain".to_string()
+            },
+            AppLint::UnlistedDomain {
+                domain: "carts".to_string()
+            },
+        ]
+    );
+    assert!(matches!(
+        lint_app(
+            &root.join("absent.yaml"),
+            SHOP,
+            &Includes::embedded(&[&fixtures()])
+        ),
+        Err(BuildError::Io { .. })
+    ));
 }

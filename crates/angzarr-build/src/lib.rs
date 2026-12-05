@@ -1193,8 +1193,8 @@ mod tests {
     use coded_diagnostic::{Diagnostic, code};
 
     use super::{
-        AngzarrProtos, BuildError, EN_US, English, Includes, error_samples, rerun_directives,
-        with_angzarr,
+        AngzarrProtos, BuildError, EN_US, English, Includes, collect_python, error_samples,
+        rerun_directives, with_angzarr, with_siblings,
     };
 
     /// Every crate's catalog a build script shows, in Fluent.
@@ -1266,5 +1266,53 @@ mod tests {
         let lines = rerun_directives(&[], &roots, found.as_deref());
         assert!(!lines.contains(&want), "{lines:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A scaffold reads `protos` and every other proto of their directories,
+    /// each once: a listed one is not read twice, a sibling is added, and a
+    /// file that is not a proto is not.
+    #[test]
+    fn with_siblings_adds_each_other_proto_of_the_directory_once() {
+        let dir =
+            std::env::temp_dir().join(format!("angzarr-build-siblings-{}", std::process::id()));
+        let sub = dir.join("shop/v1");
+        std::fs::create_dir_all(&sub).unwrap();
+        for name in ["shop.proto", "b.proto", "a.proto", "notes.txt"] {
+            std::fs::write(sub.join(name), "").unwrap();
+        }
+        let includes = [dir.join("elsewhere"), dir.clone()];
+        let inputs = with_siblings(&["shop/v1/shop.proto", "missing/x.proto"], &includes);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            inputs,
+            [
+                "shop/v1/shop.proto",
+                "missing/x.proto",
+                "shop/v1/a.proto",
+                "shop/v1/b.proto",
+            ]
+        );
+    }
+
+    /// The Python modules of a tree are its `.py` and `.pyi` files, at any
+    /// depth, and nothing else.
+    #[test]
+    fn collect_python_finds_py_and_pyi_files_at_any_depth_and_nothing_else() {
+        let dir =
+            std::env::temp_dir().join(format!("angzarr-build-collect-{}", std::process::id()));
+        let sub = dir.join("pkg");
+        std::fs::create_dir_all(&sub).unwrap();
+        for path in ["a.py", "b.pyi", "c.pyc", "d.txt", "pkg/e.py", "pkg/f.rs"] {
+            std::fs::write(dir.join(path), "").unwrap();
+        }
+        let mut found = Vec::new();
+        collect_python(&dir, &mut found).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut names: Vec<String> = found
+            .iter()
+            .map(|p| p.strip_prefix(&dir).unwrap().display().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a.py", "b.pyi", "pkg/e.py"]);
     }
 }
