@@ -15,9 +15,9 @@ publish = false
 # The family's pins, as the other fixtures': angzarr-embedded and the router
 # it names, so the app has one router and one angzarr-proto.
 [dependencies]
-angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "434ccc0a8ae614e42c7b88af81ab32b5a4de8686" }
-angzarr-embedded-macros = { git = "https://github.com/angzarr-io/angzarr", rev = "434ccc0a8ae614e42c7b88af81ab32b5a4de8686" }
-angzarr-router = { git = "https://github.com/angzarr-io/angzarr", rev = "434ccc0a8ae614e42c7b88af81ab32b5a4de8686" }
+angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "66df97ceb80a2171d6586aede69cb1ede8633b25" }
+angzarr-embedded-macros = { git = "https://github.com/angzarr-io/angzarr", rev = "66df97ceb80a2171d6586aede69cb1ede8633b25" }
+angzarr-router = { git = "https://github.com/angzarr-io/angzarr", rev = "66df97ceb80a2171d6586aede69cb1ede8633b25" }
 prost = "0.14"
 
 [build-dependencies]
