@@ -821,8 +821,9 @@ fn build_descriptors(
     protos: &[&str],
     includes: &[&str],
 ) -> Result<Vec<u8>, BuildError> {
+    let vendored = vendored_options(includes);
     let includes = with_angzarr(out, includes)?;
-    rerun_if_changed(protos, &includes);
+    rerun_if_changed(protos, &includes, vendored.as_deref());
     let inputs = with_siblings(protos, &includes);
     let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
     protoc(out, &inputs, &includes)
@@ -874,9 +875,7 @@ const OPTIONS_PROTO: &str = "io/angzarr/v1/options.proto";
 /// from what the consumer vendors then. Otherwise angzarr-proto's copy is
 /// added, so angzarr's protos are always importable.
 fn with_angzarr(out: &Path, includes: &[&str]) -> Result<Vec<PathBuf>, BuildError> {
-    let vendored = includes
-        .iter()
-        .any(|include| Path::new(include).join(OPTIONS_PROTO).is_file());
+    let vendored = vendored_options(includes).is_some();
     let dir = out.join("angzarr-proto");
     let angzarr = if vendored {
         dir
@@ -896,9 +895,22 @@ fn with_angzarr(out: &Path, includes: &[&str]) -> Result<Vec<PathBuf>, BuildErro
         .collect())
 }
 
+/// The consumer's own copy of angzarr's options, in the first include
+/// holding one.
+fn vendored_options(includes: &[&str]) -> Option<PathBuf> {
+    includes
+        .iter()
+        .map(|include| Path::new(include).join(OPTIONS_PROTO))
+        .find(|path| path.is_file())
+}
+
 /// Cargo reruns the build script when a proto changes: each proto, found
-/// under the first include holding it.
-fn rerun_if_changed(protos: &[&str], includes: &[PathBuf]) {
+/// under the first include holding it, and the consumer's copy of angzarr's
+/// options (embedded, they change with this crate).
+fn rerun_if_changed(protos: &[&str], includes: &[PathBuf], options: Option<&Path>) {
+    if let Some(options) = options {
+        println!("cargo:rerun-if-changed={}", options.display());
+    }
     for proto in protos {
         if let Some(path) = includes.iter().map(|i| i.join(proto)).find(|p| p.exists()) {
             println!("cargo:rerun-if-changed={}", path.display());
