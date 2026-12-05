@@ -400,7 +400,7 @@ fn test_the_blackjack_examples_generated_layer_and_scaffold_type_check() {
         &app("blackjack-app"),
         BLACKJACK,
         BLACKJACK_COMPONENTS,
-        &Includes::embedded(&[&spec()]),
+        &Includes::vendored(&[], &spec()),
     );
 }
 
@@ -413,7 +413,7 @@ fn test_a_domain_with_no_events_generated_layer_and_scaffold_type_check() {
         &app("bare-app"),
         &["bare/v1/bare.proto"],
         &["bare_state_impl.rs"],
-        &Includes::embedded(&[&fixtures(), &spec()]),
+        &Includes::vendored(&[&fixtures()], &spec()),
     );
 }
 

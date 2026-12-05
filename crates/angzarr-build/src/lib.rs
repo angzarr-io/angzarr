@@ -858,7 +858,7 @@ fn scratch_dir() -> Result<PathBuf, BuildError> {
 /// for the crate root to `include!`.
 pub fn wire_into(out: &Path, protos: &[&str], includes: &Includes<'_>) -> Result<(), BuildError> {
     let bytes = build_descriptors(out, protos, includes)?;
-    let includes = with_angzarr(out, includes)?;
+    let includes = with_angzarr(out, includes)?.0;
     prost_build::Config::new()
         .enable_type_names()
         .btree_map(["."])
@@ -889,12 +889,10 @@ fn build_descriptors(
     protos: &[&str],
     includes: &Includes<'_>,
 ) -> Result<Vec<u8>, BuildError> {
-    let options = match includes.angzarr {
-        AngzarrProtos::Embedded => None,
-        AngzarrProtos::Vendored(root) => Some(vendored_options(root)?),
-    };
-    let includes = with_angzarr(out, includes)?;
-    rerun_if_changed(protos, &includes, options.as_deref());
+    let (includes, options) = with_angzarr(out, includes)?;
+    for directive in rerun_directives(protos, &includes, options.as_deref()) {
+        println!("{directive}");
+    }
     let inputs = with_siblings(protos, &includes);
     let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
     protoc(out, &inputs, &includes)
@@ -906,7 +904,7 @@ fn protoc_set(
     protos: &[&str],
     includes: &Includes<'_>,
 ) -> Result<Vec<u8>, BuildError> {
-    protoc(work, protos, &with_angzarr(work, includes)?)
+    protoc(work, protos, &with_angzarr(work, includes)?.0)
 }
 
 /// protoc's descriptor set for `protos` (`--include_imports`, so angzarr's
@@ -941,16 +939,42 @@ fn out_dir() -> Result<PathBuf, BuildError> {
 const OPTIONS_PROTO: &str = "io/angzarr/v1/options.proto";
 
 /// `includes`' own roots, then angzarr's ([`AngzarrProtos`]), then the
-/// codegen options (`angzarr_codegen::CODEGEN_PROTO`), written under `out`.
-fn with_angzarr(out: &Path, includes: &Includes<'_>) -> Result<Vec<PathBuf>, BuildError> {
-    let dir = out.join("angzarr-proto");
-    let angzarr = match includes.angzarr {
+/// codegen options (`angzarr_codegen::CODEGEN_PROTO`), written under `out`;
+/// and the vendored copy of angzarr's options, when declared, checked once
+/// here. An own root holding angzarr's options is refused
+/// ([`BuildError::OwnRootHoldsAngzarrOptions`]): protoc takes the first
+/// match, so it would shadow the declared copy.
+///
+/// The embedded copy lives in `out/angzarr-proto`, with the codegen options.
+/// Vendored, the codegen options sit alone in `out/angzarr-codegen`: nothing
+/// an earlier embedded build left in `out` is on the include path.
+fn with_angzarr(
+    out: &Path,
+    includes: &Includes<'_>,
+) -> Result<(Vec<PathBuf>, Option<PathBuf>), BuildError> {
+    if let Some(root) = includes
+        .own
+        .iter()
+        .find(|root| Path::new(root).join(OPTIONS_PROTO).is_file())
+    {
+        return Err(BuildError::OwnRootHoldsAngzarrOptions {
+            root: (*root).to_string(),
+        });
+    }
+    let (angzarr, options, dir) = match includes.angzarr {
         AngzarrProtos::Embedded => {
-            angzarr_proto::protos::write_include_dir(&dir).map_err(|e| io(&dir, &e))?
+            let dir = out.join("angzarr-proto");
+            let angzarr =
+                angzarr_proto::protos::write_include_dir(&dir).map_err(|e| io(&dir, &e))?;
+            (angzarr, None, dir)
         }
         AngzarrProtos::Vendored(root) => {
-            vendored_options(root)?;
-            PathBuf::from(root)
+            let options = vendored_options(root)?;
+            (
+                PathBuf::from(root),
+                Some(options),
+                out.join("angzarr-codegen"),
+            )
         }
     };
     let (name, source) = angzarr_codegen::CODEGEN_PROTO;
@@ -961,10 +985,10 @@ fn with_angzarr(out: &Path, includes: &Includes<'_>) -> Result<Vec<PathBuf>, Bui
     std::fs::write(&codegen, source).map_err(|e| io(&codegen, &e))?;
     let mut roots: Vec<PathBuf> = includes.own.iter().map(PathBuf::from).collect();
     roots.push(angzarr);
-    if matches!(includes.angzarr, AngzarrProtos::Vendored(_)) {
+    if options.is_some() {
         roots.push(dir);
     }
-    Ok(roots)
+    Ok((roots, options))
 }
 
 /// The consumer's own copy of angzarr's options under `root`: the file
@@ -982,17 +1006,19 @@ fn vendored_options(root: &str) -> Result<PathBuf, BuildError> {
 
 /// Cargo reruns the build script when a proto changes: each proto, found
 /// under the first include holding it, and the consumer's copy of angzarr's
-/// options (embedded, they change with this crate).
-fn rerun_if_changed(protos: &[&str], includes: &[PathBuf], options: Option<&Path>) {
+/// options (embedded, they change with this crate). As `cargo:` lines.
+fn rerun_directives(protos: &[&str], includes: &[PathBuf], options: Option<&Path>) -> Vec<String> {
+    let mut lines = Vec::new();
     if let Some(options) = options {
-        println!("cargo:rerun-if-changed={}", options.display());
+        lines.push(format!("cargo:rerun-if-changed={}", options.display()));
     }
     for proto in protos {
         if let Some(path) = includes.iter().map(|i| i.join(proto)).find(|p| p.exists()) {
-            println!("cargo:rerun-if-changed={}", path.display());
+            lines.push(format!("cargo:rerun-if-changed={}", path.display()));
         }
     }
-    println!("cargo:rerun-if-env-changed=PROTOC");
+    lines.push("cargo:rerun-if-env-changed=PROTOC".to_string());
+    lines
 }
 
 fn io(path: &Path, error: &std::io::Error) -> BuildError {
@@ -1024,6 +1050,10 @@ pub enum BuildError {
     /// A vendored angzarr proto root ([`AngzarrProtos::Vendored`]) does not
     /// hold `io/angzarr/v1/options.proto`.
     NoVendoredOptions { root: String },
+    /// One of a build's own proto roots holds `io/angzarr/v1/options.proto`:
+    /// protoc takes the first match, so it would shadow the copy the build
+    /// declares ([`AngzarrProtos`]).
+    OwnRootHoldsAngzarrOptions { root: String },
     /// The generator refused the protos.
     Codegen(angzarr_codegen::CodegenError),
 }
@@ -1064,6 +1094,9 @@ impl Diagnostic for BuildError {
             BuildError::Uv { .. } => code!("uv"),
             BuildError::GeneratedUnmarked { .. } => code!("generated-unmarked"),
             BuildError::NoVendoredOptions { .. } => code!("no-vendored-options"),
+            BuildError::OwnRootHoldsAngzarrOptions { .. } => {
+                code!("own-root-holds-angzarr-options")
+            }
             BuildError::Codegen(_) => code!("codegen"),
         }
     }
@@ -1082,7 +1115,10 @@ impl Diagnostic for BuildError {
                 vec![("detail", detail.as_str().into())]
             }
             BuildError::GeneratedUnmarked { path } => vec![("path", path.as_str().into())],
-            BuildError::NoVendoredOptions { root } => vec![("root", root.as_str().into())],
+            BuildError::NoVendoredOptions { root }
+            | BuildError::OwnRootHoldsAngzarrOptions { root } => {
+                vec![("root", root.as_str().into())]
+            }
             BuildError::Codegen(error) => vec![("error", Arg::nested(error))],
         }
     }
@@ -1132,6 +1168,7 @@ fn error_samples() -> Vec<BuildError> {
         BuildError::Uv { detail: s() },
         BuildError::GeneratedUnmarked { path: s() },
         BuildError::NoVendoredOptions { root: s() },
+        BuildError::OwnRootHoldsAngzarrOptions { root: s() },
         BuildError::Codegen(angzarr_codegen::UseError::NoWirePath { package: s() }.into()),
     ]
 }
@@ -1140,7 +1177,10 @@ fn error_samples() -> Vec<BuildError> {
 mod tests {
     use coded_diagnostic::{Diagnostic, code};
 
-    use super::{BuildError, EN_US, English, error_samples};
+    use super::{
+        AngzarrProtos, BuildError, EN_US, English, Includes, error_samples, rerun_directives,
+        with_angzarr,
+    };
 
     /// Every crate's catalog a build script shows, in Fluent.
     fn fluent() -> presentation::Catalog {
@@ -1187,5 +1227,29 @@ mod tests {
                 refusal.code()
             )
         );
+    }
+
+    /// Cargo reruns a vendored build when the declared `options.proto`
+    /// changes; an embedded build names no such file.
+    #[test]
+    fn a_vendored_build_reruns_when_the_vendored_options_change() {
+        let dir = std::env::temp_dir().join(format!("angzarr-build-rerun-{}", std::process::id()));
+        let options = dir.join("root/io/angzarr/v1/options.proto");
+        std::fs::create_dir_all(options.parent().unwrap()).unwrap();
+        std::fs::write(&options, "syntax = \"proto3\";\n").unwrap();
+        let root = dir.join("root").display().to_string();
+        let out = dir.join("out");
+        let vendored = Includes {
+            own: &[],
+            angzarr: AngzarrProtos::Vendored(&root),
+        };
+        let (roots, found) = with_angzarr(&out, &vendored).unwrap();
+        let lines = rerun_directives(&[], &roots, found.as_deref());
+        let want = format!("cargo:rerun-if-changed={}", options.display());
+        assert!(lines.contains(&want), "{lines:?}");
+        let (roots, found) = with_angzarr(&out, &Includes::embedded(&[])).unwrap();
+        let lines = rerun_directives(&[], &roots, found.as_deref());
+        assert!(!lines.contains(&want), "{lines:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

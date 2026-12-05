@@ -7,6 +7,7 @@ io = { $path }: { $detail }
 protoc = protoc failed: { $detail }
 prost = prost-build failed: { $detail }
 no-vendored-options = { $root } is named as angzarr's proto root, but does not hold io/angzarr/v1/options.proto: vendor angzarr's protos there, or take them from angzarr-proto's embedded copy (AngzarrProtos::Embedded)
+own-root-holds-angzarr-options = { $root } is one of the build's own proto roots but holds io/angzarr/v1/options.proto, which would shadow the copy of angzarr's protos the build declares: remove it from there, or name that root as angzarr's (AngzarrProtos::Vendored)
 codegen = { $error }
 buf = buf generate failed: { $detail }
 uv = uv failed: { $detail }

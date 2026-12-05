@@ -274,7 +274,7 @@ fn player(root: &Path) -> Result<Vec<Scaffolded>, BuildError> {
     angzarr_build::scaffold_python_into(
         root,
         &["io/angzarr/examples/v1/player.proto"],
-        &Includes::embedded(&[&spec()]),
+        &Includes::vendored(&[], &spec()),
         &app,
         Existing::Keep,
     )

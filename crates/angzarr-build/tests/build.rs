@@ -353,15 +353,62 @@ fn test_wire_into_embedded_writes_the_embedded_options() {
 }
 
 #[test]
-fn test_wire_into_embedded_ignores_a_consumer_copy_among_its_own_roots_it_does_not_declare() {
+fn test_an_own_root_holding_angzarrs_options_is_refused_embedded() {
     let out = out_dir();
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-undeclared-root"));
     let root = consumer_root(&root);
-    wire_into(&out, &[SHOP], &Includes::embedded(&[&root, &fixtures()])).unwrap();
-    assert!(
-        out.join(EMBEDDED_OPTIONS).exists(),
-        "a file in an own root does not make it angzarr's: only the declaration does"
-    );
+    let error = wire_into(&out, &[SHOP], &Includes::embedded(&[&root, &fixtures()]))
+        .expect_err("an own root would shadow the declared copy");
+    assert_eq!(error, BuildError::OwnRootHoldsAngzarrOptions { root });
+}
+
+#[test]
+fn test_an_own_root_holding_angzarrs_options_is_refused_vendored() {
+    let out = out_dir();
+    let own = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-shadow-own"));
+    let own = consumer_root(&own);
+    let vendored = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-shadow-vendored"));
+    let vendored = consumer_root(&vendored);
+    let error = wire_into(
+        &out,
+        &[SHOP],
+        &Includes::vendored(&[&own, &fixtures()], &vendored),
+    )
+    .expect_err("an own root would shadow the declared copy");
+    assert_eq!(error, BuildError::OwnRootHoldsAngzarrOptions { root: own });
+}
+
+/// An earlier Embedded build leaves angzarr's protos in the output directory
+/// (cargo keeps it across build script changes); a Vendored build must not
+/// resolve an import against them.
+#[test]
+fn test_wire_into_vendored_does_not_resolve_a_stale_embedded_copy() {
+    let out = out_dir();
+    let stale = out.join("angzarr-proto/io/angzarr/v1/stale.proto");
+    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    std::fs::write(
+        &stale,
+        "syntax = \"proto3\";\npackage io.angzarr.v1;\nmessage Stale {}\n",
+    )
+    .unwrap();
+    let own = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-stale-own"));
+    let probe = Path::new(&*own.display().to_string()).join("probe/v1/probe.proto");
+    std::fs::create_dir_all(probe.parent().unwrap()).unwrap();
+    std::fs::write(
+        &probe,
+        "syntax = \"proto3\";\npackage probe.v1;\n\
+         import \"io/angzarr/v1/stale.proto\";\nmessage Probe {}\n",
+    )
+    .unwrap();
+    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-stale-root"));
+    let root = consumer_root(&root);
+    let error = wire_into(
+        &out,
+        &["probe/v1/probe.proto"],
+        &Includes::vendored(&[&own.display().to_string()], &root),
+    )
+    .expect_err("stale.proto is not in the declared copy");
+    assert!(matches!(error, BuildError::Protoc { .. }), "{error:?}");
 }
 
 #[test]
