@@ -710,7 +710,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "coded-diagnostic"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=5eac122961061c9ceb5f498b2812d24254a1647e#5eac122961061c9ceb5f498b2812d24254a1647e"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a#c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a"
 dependencies = [
  "tagma-core",
 ]
@@ -1056,7 +1056,7 @@ checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 [[package]]
 name = "file-system"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=5eac122961061c9ceb5f498b2812d24254a1647e#5eac122961061c9ceb5f498b2812d24254a1647e"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a#c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a"
 dependencies = [
  "coded-diagnostic",
  "os",
@@ -1155,7 +1155,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 [[package]]
 name = "fnv-hash"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=5eac122961061c9ceb5f498b2812d24254a1647e#5eac122961061c9ceb5f498b2812d24254a1647e"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a#c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a"
 
 [[package]]
 name = "foldhash"
@@ -2115,7 +2115,7 @@ dependencies = [
 [[package]]
 name = "occurrence"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=5eac122961061c9ceb5f498b2812d24254a1647e#5eac122961061c9ceb5f498b2812d24254a1647e"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a#c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a"
 dependencies = [
  "coded-diagnostic",
 ]
@@ -2150,7 +2150,7 @@ dependencies = [
 [[package]]
 name = "os"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=5eac122961061c9ceb5f498b2812d24254a1647e#5eac122961061c9ceb5f498b2812d24254a1647e"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a#c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a"
 dependencies = [
  "fs4",
  "junction",
@@ -2342,7 +2342,7 @@ dependencies = [
 [[package]]
 name = "presentation"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=5eac122961061c9ceb5f498b2812d24254a1647e#5eac122961061c9ceb5f498b2812d24254a1647e"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a#c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a"
 dependencies = [
  "coded-diagnostic",
  "fluent-bundle 0.15.3",
@@ -2351,6 +2351,7 @@ dependencies = [
  "occurrence",
  "serde",
  "serde_json",
+ "tidemark",
  "unic-langid",
  "unicode-width",
 ]
@@ -3295,7 +3296,7 @@ dependencies = [
 [[package]]
 name = "test-dir"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=5eac122961061c9ceb5f498b2812d24254a1647e#5eac122961061c9ceb5f498b2812d24254a1647e"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a#c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a"
 
 [[package]]
 name = "textwrap"
@@ -3351,7 +3352,7 @@ dependencies = [
 [[package]]
 name = "tidemark"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=5eac122961061c9ceb5f498b2812d24254a1647e#5eac122961061c9ceb5f498b2812d24254a1647e"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a#c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a"
 dependencies = [
  "coded-diagnostic",
 ]
@@ -3359,7 +3360,7 @@ dependencies = [
 [[package]]
 name = "tidemark-prost"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=5eac122961061c9ceb5f498b2812d24254a1647e#5eac122961061c9ceb5f498b2812d24254a1647e"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a#c1b8e1b66bdb9edc1ceb097aecf27be5b01ea89a"
 dependencies = [
  "prost",
  "tidemark",
