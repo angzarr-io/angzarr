@@ -397,6 +397,9 @@ pub(crate) fn delete_snapshot<D: Dialect>(cover: &Cover) -> DeleteStatement {
         .to_owned()
 }
 
+/// Delete every stream's snapshot.
+pub(crate) const DELETE_SNAPSHOTS: &str = "DELETE FROM snapshots";
+
 /// Keep `snapshot` as the stream's newest, replacing the one before.
 pub(crate) fn upsert_snapshot<D: Dialect>(
     cover: &Cover,

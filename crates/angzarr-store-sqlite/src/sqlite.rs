@@ -366,6 +366,19 @@ impl SqliteStore {
             })
     }
 
+    /// Every snapshot removed: snapshots are a cache, so the next load of each
+    /// stream replays it whole and its next write stores a fresh one. How many
+    /// were removed.
+    pub async fn purge_snapshots(&self) -> Result<u64, StoreError> {
+        let removed = self
+            .conn
+            .exec()
+            .await
+            .execute(statements::DELETE_SNAPSHOTS, [])
+            .await;
+        self.pushed(removed)
+    }
+
     /// Re-encode every page and snapshot an older wire package wrote as the
     /// current one, in one transaction, and raise the stamp's `oldest` to
     /// the current version. Reading never needs it: an old row is decoded as

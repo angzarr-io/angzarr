@@ -2274,6 +2274,51 @@ async fn a_change_token_changes_when_a_snapshot_is_written() {
     assert_ne!(store.change_token().await, Ok(before));
 }
 
+// ------------------------------------------------------------ purge_snapshots
+
+/// Why: snapshots are a cache a build may need to drop whole; what they
+/// cache (events, positions) is the record and must survive.
+#[tokio::test]
+async fn purging_snapshots_removes_every_one_and_counts_them() {
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    for n in 1..=3 {
+        append(&store, stream(n), 0, &[page(0, n)]).await.unwrap();
+        store
+            .write_snapshot(stream(n), &snapshot(0, "v1"))
+            .await
+            .unwrap();
+    }
+    let key = PositionKey {
+        handler: "any",
+        stream: stream(1),
+    };
+    let kept = store.read(stream(1), 0, None).await.unwrap();
+    assert_eq!(store.purge_snapshots().await, Ok(3));
+    for n in 1..=3 {
+        assert_eq!(store.read_snapshot(stream(n)).await, Ok(None), "stream {n}");
+        assert_eq!(store.head(stream(n)).await.map(|h| h.next_sequence), Ok(1));
+    }
+    assert_eq!(store.read(stream(1), 0, None).await, Ok(kept), "events");
+    assert_eq!(store.position(key).await, Ok(0), "positions");
+    assert_eq!(store.purge_snapshots().await, Ok(0), "nothing left");
+}
+
+#[tokio::test]
+async fn purging_an_empty_snapshot_table_removes_none() {
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    assert_eq!(store.purge_snapshots().await, Ok(0));
+}
+
+#[tokio::test]
+async fn a_stream_snapshots_again_after_a_purge() {
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let kept = snapshot(0, "v1");
+    store.write_snapshot(stream(1), &kept).await.unwrap();
+    store.purge_snapshots().await.unwrap();
+    store.write_snapshot(stream(1), &kept).await.unwrap();
+    assert_eq!(store.read_snapshot(stream(1)).await, Ok(Some(kept)));
+}
+
 // ------------------------------------------------------------------ Send
 
 /// Compiles only if `future` is `Send`, so a store can be opened on a
