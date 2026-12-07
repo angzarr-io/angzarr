@@ -398,7 +398,9 @@ pub(crate) fn delete_snapshot<D: Dialect>(cover: &Cover) -> DeleteStatement {
 }
 
 /// Delete every stream's snapshot.
-pub(crate) const DELETE_SNAPSHOTS: &str = "DELETE FROM snapshots";
+pub(crate) fn delete_snapshots() -> DeleteStatement {
+    Query::delete().from_table(Snapshots::Table).to_owned()
+}
 
 /// Keep `snapshot` as the stream's newest, replacing the one before.
 pub(crate) fn upsert_snapshot<D: Dialect>(

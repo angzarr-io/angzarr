@@ -374,7 +374,7 @@ impl SqliteStore {
             .conn
             .exec()
             .await
-            .execute(statements::DELETE_SNAPSHOTS, [])
+            .built_execute(statements::delete_snapshots())
             .await;
         self.pushed(removed)
     }
