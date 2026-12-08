@@ -16,8 +16,8 @@ use std::time::Duration;
 use angzarr_coordinator_grpc::error_info;
 use angzarr_proto::v1::{CommandBook, DeliveryOutcome};
 use counter::{
-    bearing, command, commands, counted, cover, events, fact_of, from_sequence, presenting, serve,
-    DOMAIN, OTHER, READER, SEVEN, WRITER,
+    bearing, command, commands, counted, cover, delivered, events, fact_of, from_sequence,
+    presenting, serve, DOMAIN, FRAMEWORK, OTHER, READER, SEVEN, WRITER,
 };
 use test_dir::TestDir;
 use tonic::Code;
@@ -275,6 +275,64 @@ async fn get_events_hides_a_stream_the_gate_does_not_own_and_needs_a_credential(
         .await
         .expect_err("refused");
     assert_eq!(status.code(), Code::Unauthenticated);
+}
+
+/// Why: a policy's step into a domain another coordinator owns arrives by
+/// `Deliver`, the framework's RPC. A framework principal's delivery must
+/// be handled as the distributed design has it (the endpoint's own rule,
+/// here a fact recorded), APPLIED, and read back; redelivered under the
+/// same command id, it is a DUPLICATE that writes nothing.
+#[tokio::test]
+async fn a_framework_principals_delivery_is_applied_and_read_back() {
+    let dir = TestDir::new("deliver-ok");
+    let harness = serve(socket(&dir)).await;
+    let channel = support::uds(&harness.path).await;
+
+    let first = commands(&channel)
+        .deliver(bearing(delivered(4, 1), FRAMEWORK))
+        .await
+        .expect("delivered")
+        .into_inner();
+    let again = commands(&channel)
+        .deliver(bearing(delivered(4, 1), FRAMEWORK))
+        .await
+        .expect("redelivered")
+        .into_inner();
+
+    assert_eq!(first.delivery(), DeliveryOutcome::Applied);
+    assert_eq!(again.delivery(), DeliveryOutcome::Duplicate);
+    let read = events(&channel, FRAMEWORK, from_sequence(4, 0))
+        .await
+        .expect("read");
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].pages.len(), 1, "recorded once");
+}
+
+/// Why: `Deliver` is the framework's alone (decision 14.79): a client's
+/// delivery is PERMISSION_DENIED under its own key, shown (the operation
+/// exists; only who may call it is refused), and nothing is written.
+#[tokio::test]
+async fn a_clients_delivery_is_refused_and_nothing_is_written() {
+    let dir = TestDir::new("deliver-client");
+    let harness = serve(socket(&dir)).await;
+    let channel = support::uds(&harness.path).await;
+
+    let status = commands(&channel)
+        .deliver(bearing(delivered(5, 1), WRITER))
+        .await
+        .expect_err("refused");
+
+    assert_eq!(status.code(), Code::PermissionDenied);
+    let info = error_info(&status).expect("keyed");
+    assert_eq!(info.reason, "angzarr-coordinator-framework-only");
+    assert_eq!(
+        info.metadata.get("operation").map(String::as_str),
+        Some("deliver")
+    );
+    let read = events(&channel, WRITER, from_sequence(5, 0))
+        .await
+        .expect("read");
+    assert!(read.iter().all(|book| book.pages.is_empty()), "{read:?}");
 }
 
 /// Why: only Handle, HandleSync and GetEvents are served; the other RPCs say so with a

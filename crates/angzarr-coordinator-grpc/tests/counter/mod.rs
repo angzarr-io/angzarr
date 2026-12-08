@@ -19,8 +19,8 @@ use angzarr_ports::{BoxFuture, EventRead, EventStore, StoreError, StreamRef, Wri
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{
-    command_page, event_page, Command, CommandBook, CommandPage, Cover, EventBook, EventMeta,
-    EventPage, Fact, FactCause, FactOrigin, Projection,
+    command_page, event_page, reaction_delivery, Command, CommandBook, CommandPage, Cover,
+    EventBook, EventMeta, EventPage, Fact, FactCause, FactOrigin, Projection, ReactionDelivery,
 };
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
@@ -46,6 +46,9 @@ pub const READER: &str = "reader-secret";
 /// A token that may send `Counted` facts and read and follow events, but
 /// owns only stream 7.
 pub const SEVEN: &str = "seven-secret";
+/// A framework component's token (a policy's coordinator): may send and
+/// deliver `Counted` facts and read events, owns every stream.
+pub const FRAMEWORK: &str = "framework-secret";
 
 /// The counter's command half: every fact appends one event to its stream,
 /// unless its origin was recorded already, which is a duplicate and writes
@@ -149,6 +152,39 @@ impl Commands for Counter {
         })
     }
 
+    /// A policy's fact, delivered: recorded as a client's fact is, its
+    /// origin the delivery's command id (the destination derives it, so a
+    /// redelivery is a duplicate). A command is refused, as `handle`
+    /// refuses one.
+    fn deliver<'a>(&'a self, delivery: ReactionDelivery) -> BoxFuture<'a, Result<Answered, Coded>> {
+        let origin = delivery
+            .command_id
+            .as_ref()
+            .and_then(|id| Uuid::try_from(id).ok())
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        let page = match delivery.body {
+            Some(reaction_delivery::Body::Fact(payload)) => Some(CommandPage {
+                body: Some(command_page::Body::Fact(Fact {
+                    payload: Some(payload),
+                    origin: Some(FactOrigin {
+                        external_id: origin,
+                        description: delivery.component,
+                    }),
+                })),
+                ..CommandPage::default()
+            }),
+            _ => None,
+        };
+        self.handle(
+            CommandBook {
+                cover: delivery.cover,
+                page,
+            },
+            Caller::Framework,
+        )
+    }
+
     /// As `handle`, then one projection per named projector, each at the
     /// stream's head after the command, its body the projector's name (so
     /// a test sees the names reached the endpoint, in order).
@@ -249,6 +285,8 @@ impl Gate for Tokens {
                 ))
             } else if credential.secret_matches(SEVEN.as_bytes()) {
                 Some(Principal::new("seven", sends))
+            } else if credential.secret_matches(FRAMEWORK.as_bytes()) {
+                Some(Principal::new("framework", sends).framework())
             } else {
                 None
             }
@@ -374,6 +412,29 @@ pub fn fact_of(n: u8, type_url: &str, payload: &[u8], origin: &str) -> CommandBo
 /// A `Counted` fact for stream `n`.
 pub fn counted(n: u8, origin: &str) -> CommandBook {
     fact_of(n, COUNTED, origin.as_bytes(), origin)
+}
+
+/// A policy's `Counted` fact for stream `n`, as the framework delivers it:
+/// its command id `id`, its trigger an event of stream 9.
+pub fn delivered(n: u8, id: u8) -> ReactionDelivery {
+    ReactionDelivery {
+        cover: Some(cover(n)),
+        body: Some(reaction_delivery::Body::Fact(Any {
+            type_url: COUNTED.to_string(),
+            value: vec![id],
+        })),
+        command_id: Some(angzarr_proto::v1::Uuid {
+            value: vec![id; 16].into(),
+        }),
+        correlation_id: Some(angzarr_proto::v1::Uuid {
+            value: vec![0x17; 16].into(),
+        }),
+        causation: Some(angzarr_proto::v1::EventRef {
+            stream: Some(cover(9)),
+            sequence: 0,
+        }),
+        component: "saga-test-counter".to_string(),
+    }
 }
 
 /// A Command (not a Fact) for stream `n`.
