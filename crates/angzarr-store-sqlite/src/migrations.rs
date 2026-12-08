@@ -26,7 +26,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Connection};
 
 use crate::error::{backup_uncreatable, unavailable};
-use crate::sqlite::{backfill, empty, into_wal, opening, SqliteStore, BUSY_TIMEOUT};
+use crate::sqlite::{backfill, empty, into_wal, opening, Conn, SqliteStore, BUSY_TIMEOUT};
 
 /// The migration that adds what the backfill fills: once it is applied,
 /// a migration runs the backfill (which runs once).
@@ -208,24 +208,32 @@ pub(crate) async fn vacuum_into(
     Ok(())
 }
 
-/// A read-only connection to the database at `path`.
-pub(crate) async fn reading(path: &Path) -> Result<SqliteConnection, StoreError> {
+/// How a read-only connection to the database at `path` is made.
+fn reading_options(path: &Path) -> SqliteConnectOptions {
     SqliteConnectOptions::new()
         .filename(path)
         .busy_timeout(BUSY_TIMEOUT)
         .read_only(true)
-        .connect()
-        .await
-        .map_err(opening)
+}
+
+/// How a connection to write the database at `path` is made, the file
+/// made if `create` and absent.
+fn writing_options(path: &Path, create: bool) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
+        .filename(path)
+        .busy_timeout(BUSY_TIMEOUT)
+        .create_if_missing(create)
+}
+
+/// A read-only connection to the database at `path`.
+pub(crate) async fn reading(path: &Path) -> Result<SqliteConnection, StoreError> {
+    reading_options(path).connect().await.map_err(opening)
 }
 
 /// A connection to write the database at `path`, made if `create` and
 /// absent.
 async fn writing(path: &Path, create: bool) -> Result<SqliteConnection, StoreError> {
-    SqliteConnectOptions::new()
-        .filename(path)
-        .busy_timeout(BUSY_TIMEOUT)
-        .create_if_missing(create)
+    writing_options(path, create)
         .connect()
         .await
         .map_err(opening)
@@ -346,7 +354,12 @@ pub(crate) async fn open_writing(
     migrator: &'static Migrator,
     create: bool,
 ) -> Result<SqliteStore, StoreError> {
-    let mut conn = writing(path, create).await?;
+    let store = SqliteStore::on(
+        Conn::on_file(writing_options(path, create)),
+        Some(path.to_path_buf()),
+        migrator,
+    );
+    let mut conn = store.conn().acquire_opening().await?;
     // A read first, so the connection knows a file already in WAL is,
     // and moving it there is a no-op that waits on no writer; and so a
     // store refused is refused before anything is changed.
@@ -357,7 +370,8 @@ pub(crate) async fn open_writing(
         run_to(&mut conn, Some(path), migrator, latest(&build(migrator))).await?;
     }
     crate::stamp::check(&mut conn).await?;
-    Ok(SqliteStore::on(conn, Some(path.to_path_buf()), migrator))
+    drop(conn);
+    Ok(store)
 }
 
 /// The database at `path` opened read-only, or `None` if there is no file
@@ -371,20 +385,20 @@ pub(crate) async fn open_reading(
     if matches!(path.try_exists(), Ok(false)) {
         return Ok(None);
     }
-    let mut conn = reading(path).await?;
-    let found = ledger(&mut conn).await?;
-    if pending(migrator, &found)? {
-        conn.close().await.map_err(unavailable)?;
-        let writer = open_writing(path, migrator, false).await?;
-        writer.into_conn().close().await.map_err(unavailable)?;
-        conn = reading(path).await?;
-    }
-    crate::stamp::check(&mut conn).await?;
-    Ok(Some(SqliteStore::on(
-        conn,
+    let store = SqliteStore::on(
+        Conn::on_file(reading_options(path)),
         Some(path.to_path_buf()),
         migrator,
-    )))
+    );
+    let mut conn = store.conn().acquire_opening().await?;
+    let found = ledger(&mut conn).await?;
+    if pending(migrator, &found)? {
+        let writer = open_writing(path, migrator, false).await?;
+        writer.close().await?;
+    }
+    crate::stamp::check(&mut conn).await?;
+    drop(conn);
+    Ok(Some(store))
 }
 
 impl Migrations for SqliteStore {
@@ -393,7 +407,7 @@ impl Migrations for SqliteStore {
     }
 
     async fn applied(&self) -> Result<Vec<AppliedMigration>, StoreError> {
-        ledger(&mut *self.connection().await).await
+        ledger(&mut *self.connection().await?).await
     }
 
     /// Planned first without a lock, so a run with nothing to do takes
@@ -412,7 +426,15 @@ impl Migrations for SqliteStore {
                 conn.close().await.map_err(unavailable)?;
                 ran
             }
-            None => run_to(&mut *self.connection().await, None, self.migrator(), target).await,
+            None => {
+                run_to(
+                    &mut *self.connection().await?,
+                    None,
+                    self.migrator(),
+                    target,
+                )
+                .await
+            }
         }
     }
 
@@ -429,7 +451,15 @@ impl Migrations for SqliteStore {
                 conn.close().await.map_err(unavailable)?;
                 undone
             }
-            None => undo_to(&mut *self.connection().await, None, self.migrator(), target).await,
+            None => {
+                undo_to(
+                    &mut *self.connection().await?,
+                    None,
+                    self.migrator(),
+                    target,
+                )
+                .await
+            }
         }
     }
 }
@@ -440,16 +470,22 @@ impl Backup for SqliteStore {
     type Target = PathBuf;
 
     async fn backup(&self, target: &PathBuf) -> Result<(), StoreError> {
-        vacuum_into(&mut *self.connection().await, target).await
+        vacuum_into(&mut *self.connection().await?, target).await
     }
 }
 
 /// The in-memory database, migrated.
 pub(crate) async fn open_in_memory(migrator: &'static Migrator) -> Result<SqliteStore, StoreError> {
     let options = SqliteConnectOptions::from_str("sqlite::memory:").map_err(unavailable)?;
-    let mut conn = options.connect().await.map_err(unavailable)?;
-    run_to(&mut conn, None, migrator, latest(&build(migrator))).await?;
-    Ok(SqliteStore::on(conn, None, migrator))
+    let store = SqliteStore::on(Conn::in_memory(options), None, migrator);
+    run_to(
+        &mut *store.connection().await?,
+        None,
+        migrator,
+        latest(&build(migrator)),
+    )
+    .await?;
+    Ok(store)
 }
 
 #[cfg(test)]

@@ -29,11 +29,16 @@
 //! [`Migrations`](angzarr_ports::Migrations) (through sqlx's migrator; every
 //! open, to read or to write, runs what is pending) and
 //! [`Backup`](angzarr_ports::Backup) (`VACUUM INTO`, and before every
-//! migration and undo, beside the store). The handle's one connection is held
-//! behind an async lock, so every port takes `&self` and one call at a time
-//! runs on it. [`SqliteStore::close`] closes a handle and waits for its
-//! connection to close, so the last one's WAL checkpoint is done when it
-//! returns.
+//! migration and undo, beside the store). The handle's connections are an
+//! sqlx pool (one connection for a store in memory), so every port takes
+//! `&self` and calls run side by side; write ordering is the database's:
+//! SQLite's write lock, the expected sequence checked under it, and
+//! migration 0010's trigger, which refuses an event row that does not
+//! continue its stream by one. A transaction
+//! rolls back however its call ends short of its commit. The pool runs on
+//! tokio: a store is used inside a tokio runtime with its timer enabled.
+//! [`SqliteStore::close`] closes a handle and waits for its connections to
+//! close, so the last one's WAL checkpoint is done when it returns.
 //!
 //! Editions are per-stream forks: an edition stream's first own event is its
 //! fork (an `EditionCreated` meta-event, at main's head or below it), and it

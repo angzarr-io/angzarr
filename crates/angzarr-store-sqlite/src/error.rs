@@ -41,6 +41,11 @@ pub enum SqlError {
     /// SQLite answered no row to `PRAGMA data_version`, which always has
     /// one.
     NoDataVersion,
+    /// The one connection of a store that holds exactly one (a store in
+    /// memory, or a store's watch) was lost: connecting again would give a
+    /// new database in memory, or a change token that could miss a commit,
+    /// so it is refused.
+    ConnectionLost,
     /// A stored root of `length` bytes, not a UUID's 16.
     BadRoot { length: usize },
     /// A dead letter's stored place, of `kind` and `length` bytes: neither
@@ -57,6 +62,7 @@ impl SqlError {
             SqlError::BackupUncreatable { .. } => code!("backup-uncreatable"),
             SqlError::DamagedFile { .. } => code!("damaged-file"),
             SqlError::NoDataVersion => code!("no-data-version"),
+            SqlError::ConnectionLost => code!("connection-lost"),
             SqlError::BadRoot { .. } => code!("bad-root"),
             SqlError::BadDeadLetterPlace { .. } => code!("bad-dead-letter-place"),
         }
@@ -78,7 +84,7 @@ impl SqlError {
             SqlError::DamagedFile { errno, detail } => {
                 vec![("errno", Arg::Uint(*errno)), text(detail)]
             }
-            SqlError::NoDataVersion => Vec::new(),
+            SqlError::NoDataVersion | SqlError::ConnectionLost => Vec::new(),
             SqlError::BadRoot { length } => vec![("length", Arg::Uint(*length as u64))],
             SqlError::BadDeadLetterPlace { kind, length } => vec![
                 ("kind", Arg::Uint(*kind)),
@@ -208,6 +214,7 @@ pub fn errors() -> Vec<SqlError> {
             detail: detail(),
         },
         SqlError::NoDataVersion,
+        SqlError::ConnectionLost,
         SqlError::BadRoot { length: 3 },
         SqlError::BadDeadLetterPlace { kind: 0, length: 2 },
     ])

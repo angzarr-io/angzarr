@@ -1,22 +1,30 @@
 //! SQLite: the shared statements rendered by sea-query's SQLite builder and
-//! run on sqlx, over one connection per handle (and one more for each open
-//! read unit on a file); the schema created by
-//! `migrations/sqlite/`. There is no unit of work: a write is one
-//! `BEGIN IMMEDIATE` transaction, begun and committed inside the call, so
-//! nothing is held open between a step's reads and its write; two handles
-//! on one file are two connections, and SQLite's write lock orders their
-//! writes. A read of more than one statement runs in a deferred `BEGIN` of
-//! its own, so it reads one moment, and a read-only unit is a deferred
-//! `BEGIN` held open over many reads.
-//! A file is kept in WAL mode, so once it is made a reader waits on no
-//! writer. A change token is the connection's `PRAGMA data_version` with
-//! its `total_changes()`. There is no store-wide position (decision 14.35):
-//! ordering is per stream, by sequence.
+//! run on sqlx, over a pool of connections per handle (one connection for a
+//! store in memory; see `Conn`), and one more for each open read unit on
+//! a file; the schema created by `migrations/sqlite/`.
+//!
+//! Write ordering is the database's: a write is one `BEGIN IMMEDIATE`
+//! transaction, begun and committed inside the call, so writers, through
+//! one handle or many, take turns at SQLite's write lock; the sequence the
+//! write expected is checked under it; and migration 0010's trigger
+//! refuses any event row that does not continue its stream by one. The
+//! handle has no lock of its own: its calls run side by side on the pool's
+//! connections. A transaction ends with its call: committed, or rolled
+//! back however the call ends (an error, a panic, its future dropped), as
+//! `pool` states. There is no unit of work: nothing is held open between
+//! a step's reads and its write. A read of more than one statement runs in
+//! a deferred `BEGIN` of its own, so it reads one moment, and a read-only
+//! unit is a deferred `BEGIN` held open over many reads. A file is kept in
+//! WAL mode, so once it is made a reader waits on no writer. A change token
+//! is one connection's `PRAGMA data_version` with its `total_changes()`.
+//! There is no store-wide position (decision 14.35): ordering is per
+//! stream, by sequence.
 
 use std::collections::BTreeMap;
 use std::ops::DerefMut;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::angzarr_proto::v1::{
@@ -39,10 +47,13 @@ use prost_types::Timestamp;
 use sea_query::SqliteQueryBuilder;
 use sea_query_binder::SqlxBinder;
 use sqlx::migrate::Migrator;
-use sqlx::sqlite::{SqliteConnection, SqliteRow};
+use sqlx::pool::PoolConnection;
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteConnection, SqlitePool, SqlitePoolOptions, SqliteRow,
+};
 use sqlx::{Connection, Database, Row, Sqlite, TransactionManager};
 
-use crate::error::{damaged, no_data_version, unavailable, undecodable, Damage};
+use crate::error::{damaged, no_data_version, unavailable, undecodable, Damage, SqlError};
 use crate::{rows, statements, Dialect, Integrity};
 
 /// SQLite keeps NULLs distinct in a key, so the main timeline is `''`.
@@ -76,7 +87,7 @@ pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// instant take more than two.
 const WAL_ATTEMPTS: usize = 20;
 
-/// A store in one SQLite database: one handle, one connection; the file
+/// A store in one SQLite database: one handle, its connections; the file
 /// it is on (none for one in memory), where a backup before a migration
 /// is written beside it; and the build's migrations.
 pub struct SqliteStore {
@@ -131,78 +142,233 @@ pub(crate) fn signalled(path: &Path) -> bool {
         .is_some()
 }
 
-/// A handle's one connection, behind an async lock so the ports take
-/// `&self`: one call at a time runs on it, each holding it only for its own
-/// statements (a write's whole transaction, a read unit's life). With the
-/// count of statements sent through it.
+/// How many connections a store on a file holds at most: its calls run
+/// side by side on them (readers in parallel under WAL, writers taking
+/// turns at SQLite's write lock), and a call finding all of them busy waits
+/// its turn for one.
+const CONNECTIONS: u32 = 8;
+
+/// A handle's connections, an sqlx pool, so the ports take `&self` and
+/// calls run side by side; with the count of statements sent through them.
+///
+/// Nothing of the handle's own orders writes: SQLite's write lock does (a
+/// write is `BEGIN IMMEDIATE`, waiting [`BUSY_TIMEOUT`] for its turn), the
+/// expected sequence is checked under it, and migration 0010's trigger
+/// refuses any row that does not continue its stream.
+///
+/// A store on a file has a pool of up to [`CONNECTIONS`], and a second
+/// pool of one connection that change tokens are read on (see [`Watch`]).
+/// A store in memory has exactly one connection, its pool and its watch
+/// the same pool of one: every connection to `:memory:` is a database of
+/// its own, so a second would be an empty one. SQLite's shared cache
+/// (`file::memory:?cache=shared`) would let several connections share
+/// one, but it locks by table and answers `SQLITE_LOCKED`, which the busy
+/// timeout does not wait out, and its connections share one pager, so
+/// `PRAGMA data_version` does not move for each other's commits and a
+/// change token would miss them.
+///
+/// A pool of one connection never connects again: were it to lose its
+/// connection, a second would be a new database in memory (empty, every
+/// write lost) or, for a watch, a new `data_version` that could equal a
+/// token already given out across a commit. Its next call is refused
+/// instead (`angzarr-store-sqlite-connection-lost`).
 pub(crate) struct Conn {
-    lock: tokio::sync::Mutex<SqliteConnection>,
+    pool: Pooled,
+    watch: Pooled,
     sent: AtomicU64,
 }
 
-impl From<SqliteConnection> for Conn {
-    fn from(conn: SqliteConnection) -> Conn {
+impl Conn {
+    /// Connections to the file `options` opens: a pool, and the watch's one.
+    pub(crate) fn on_file(options: SqliteConnectOptions) -> Conn {
         Conn {
-            lock: tokio::sync::Mutex::new(conn),
+            pool: Pooled::many(CONNECTIONS, options.clone()),
+            watch: Pooled::one(options),
             sent: AtomicU64::new(0),
         }
     }
-}
 
-impl Conn {
-    /// The connection, the handle given up.
-    #[cfg(test)]
-    pub(crate) fn into_inner(self) -> SqliteConnection {
-        self.lock.into_inner()
-    }
-
-    /// The connection, for a caller holding the handle exclusively.
-    pub(crate) fn get_mut(&mut self) -> &mut SqliteConnection {
-        self.lock.get_mut()
-    }
-
-    /// The connection, once no other call holds it, with the count its
-    /// statements are added to.
-    async fn exec(&self) -> Exec<'_, tokio::sync::MutexGuard<'_, SqliteConnection>> {
-        Exec {
-            conn: self.acquire().await,
-            sent: &self.sent,
+    /// The one connection to the database in memory `options` opens.
+    pub(crate) fn in_memory(options: SqliteConnectOptions) -> Conn {
+        let only = Pooled::one(options);
+        Conn {
+            pool: only.clone(),
+            watch: only,
+            sent: AtomicU64::new(0),
         }
     }
 
-    /// The connection, once no other call holds it, outside any
-    /// transaction. Every way into the handle's connection comes through
-    /// here, and nowhere else takes the lock.
-    ///
-    /// The invariant: whoever holds the lock has the connection at
-    /// transaction depth 0. Every unit of work opens its transaction after
-    /// taking the lock and ends it (commit, rollback, or the `Transaction`'s
-    /// drop) before releasing it, so a lock holder finding the connection
-    /// inside a transaction proves nobody owns that transaction.
-    ///
-    /// sqlx can break it from outside. `begin_with` sends the `BEGIN` to the
-    /// driver's thread, which counts the connection as inside a transaction,
-    /// and only then awaits a check that the `BEGIN` took; the `Transaction`
-    /// (whose drop rolls back) exists only after that await. A future
-    /// dropped at it, as hyper drops a handler whose client cancelled the
-    /// call, leaves a real `BEGIN IMMEDIATE` open with no owner, and every
-    /// later `begin_with` on the connection is refused for good (`attempted
-    /// to call begin_with at non-zero transaction depth`).
-    ///
-    /// So the lock is taken and the connection rolled back before use. This
-    /// restores the invariant; it is not a retry. The rollback is sent
-    /// whatever depth the driver reports: the orphan's `BEGIN` may still be
-    /// queued ahead of it, unseen in the depth, and the driver's thread runs
-    /// commands in order, so the rollback lands after it. At depth 0 the
-    /// driver answers it without touching SQLite. Cancelled itself, it
-    /// leaves the next acquirer to do it again.
-    async fn acquire(&self) -> tokio::sync::MutexGuard<'_, SqliteConnection> {
-        let mut conn = self.lock.lock().await;
-        // A rollback that fails means a connection gone: the caller's own
-        // first statement reports it, with the cause.
-        let _ = <Sqlite as Database>::TransactionManager::rollback(&mut conn).await;
-        conn
+    /// A connection of the pool, outside any transaction (see [`pool`]),
+    /// with the count its statements are added to.
+    async fn exec(&self) -> Result<Exec<'_, PoolConnection<Sqlite>>, StoreError> {
+        Ok(Exec {
+            conn: self.acquire().await?,
+            sent: &self.sent,
+        })
     }
+
+    /// A connection of the pool, outside any transaction (see [`pool`]).
+    pub(crate) async fn acquire(&self) -> Result<PoolConnection<Sqlite>, StoreError> {
+        self.pool.acquire(unavailable).await
+    }
+
+    /// A connection of the pool for an open of the file: a file too damaged
+    /// to connect to is told as damage ([`opening`]).
+    pub(crate) async fn acquire_opening(&self) -> Result<PoolConnection<Sqlite>, StoreError> {
+        self.pool.acquire(opening).await
+    }
+
+    /// The watch's connection, which change tokens are read on.
+    pub(crate) async fn watching(&self) -> Result<PoolConnection<Sqlite>, StoreError> {
+        self.watch.acquire(unavailable).await
+    }
+
+    /// Close every connection, the watch's first, waiting until each is
+    /// closed.
+    async fn close(self) {
+        close_all(&self.watch.pool).await;
+        close_all(&self.pool.pool).await;
+    }
+}
+
+/// Close `pool` once every connection of it is back in it, and wait until
+/// each is closed. A connection a call has let go of goes back on a task
+/// of its own (its rollback, see [`pool`]); sqlx-core 0.8.6's `Pool::close`
+/// (`src/pool/inner.rs`, `PoolInner::close`) closes the idle connections
+/// one after another, but one still on its way back is closed by that task
+/// instead, at the same time as the others. SQLite removes a WAL at the
+/// last close of the file only, and two connections closing at once can
+/// each find the other still open, so neither removes it. Waiting for
+/// every connection to be idle first makes the closes one after another,
+/// and the last of them the last close of the file.
+async fn close_all(pool: &SqlitePool) {
+    while pool.num_idle() < pool.size() as usize {
+        YieldNow(false).await;
+    }
+    pool.close().await;
+}
+
+/// A future that is pending once, so the tasks giving connections back run
+/// before it is polled again; any executor, no timer.
+struct YieldNow(bool);
+
+impl std::future::Future for YieldNow {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.0 {
+            return std::task::Poll::Ready(());
+        }
+        self.0 = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    }
+}
+
+/// A pool; for a pool of one, whether its one connection has been made.
+#[derive(Clone)]
+struct Pooled {
+    pool: SqlitePool,
+    made: Option<Arc<AtomicBool>>,
+}
+
+/// The SQLite VFS a pool of one connects through once its connection is
+/// made: none is registered by this name, so any later connect fails at
+/// once (`no such vfs`) instead of reaching another database.
+const NO_VFS: &str = "angzarr-store-sqlite-connects-once";
+
+impl Pooled {
+    /// A pool of up to `max` connections that `options` makes.
+    fn many(max: u32, options: SqliteConnectOptions) -> Pooled {
+        Pooled {
+            pool: pool(max).connect_lazy_with(options),
+            made: None,
+        }
+    }
+
+    /// A pool of the one connection `options` makes.
+    fn one(options: SqliteConnectOptions) -> Pooled {
+        Pooled {
+            pool: pool(1).connect_lazy_with(options),
+            made: Some(Arc::new(AtomicBool::new(false))),
+        }
+    }
+
+    /// A connection, `failed` telling the pool's failure to give one; for a
+    /// pool of one whose connection is made, a failure to connect again is
+    /// `connection-lost`. Its connection made, a pool of one is set to
+    /// connect through [`NO_VFS`] from then on.
+    async fn acquire(
+        &self,
+        failed: fn(sqlx::Error) -> StoreError,
+    ) -> Result<PoolConnection<Sqlite>, StoreError> {
+        let made = self
+            .made
+            .as_deref()
+            .is_some_and(|made| made.load(Ordering::SeqCst));
+        let conn = self.pool.acquire().await.map_err(|error| match error {
+            // Taking an idle connection runs nothing on it (no test before
+            // acquire): a database error is a connect's.
+            sqlx::Error::Database(_) if made => connection_lost(),
+            error => failed(error),
+        })?;
+        if let Some(made) = &self.made {
+            if !made.swap(true, Ordering::SeqCst) {
+                let never = (*self.pool.connect_options()).clone().vfs(NO_VFS);
+                self.pool.set_connect_options(never);
+            }
+        }
+        Ok(conn)
+    }
+}
+
+/// A pool of up to `max` connections, each made by the options it is
+/// given, connecting only as a call needs one, and keeping each until the
+/// store closes (no idle or lifetime expiry, so nothing runs in the
+/// background). Waiting for a connection, a call gives up after
+/// [`BUSY_TIMEOUT`], as it would waiting on SQLite's lock.
+///
+/// The load-bearing invariant: a connection goes back to the pool outside
+/// any transaction, so a transaction ends with the call that began it,
+/// whatever ends the call. A `Transaction` dropped uncommitted (an error
+/// returned with `?`, a panic unwinding, the call's future dropped between
+/// `BEGIN` and `COMMIT`) queues its `ROLLBACK` on the connection's driver
+/// thread as it drops (sqlx-core 0.8.6, `src/transaction.rs`, `impl Drop
+/// for Transaction`: `start_rollback` while it is open), and the
+/// connection goes back to the pool only once its return has run, in
+/// order, behind that: sqlx-core 0.8.6, `src/pool/connection.rs`,
+/// `Floating::return_to_pool` runs `after_release` and then a ping (to
+/// "flush anything time-sensitive like transaction rollbacks") before it
+/// releases the connection to the next caller. A future dropped inside
+/// `begin_with` itself, after its `BEGIN` ran and before the `Transaction`
+/// exists (it awaits a check that the `BEGIN` took), leaves a transaction
+/// nobody owns; `after_release` here rolls back whatever is open, so that
+/// one ends too before anyone takes the connection again. At depth 0 the
+/// driver answers the rollback without touching SQLite. A rollback that
+/// fails has the pool close the connection (`close_hard`), and closing a
+/// connection ends its transaction.
+fn pool(max: u32) -> SqlitePoolOptions {
+    SqlitePoolOptions::new()
+        .max_connections(max)
+        .min_connections(0)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .acquire_timeout(BUSY_TIMEOUT)
+        .test_before_acquire(false)
+        .after_release(|conn, _| {
+            Box::pin(async move {
+                <Sqlite as Database>::TransactionManager::rollback(conn).await?;
+                Ok(true)
+            })
+        })
+}
+
+/// The one connection of a pool of one, lost.
+fn connection_lost() -> StoreError {
+    StoreError::Unavailable(SqlError::ConnectionLost.cause())
 }
 
 impl SqliteStore {
@@ -215,13 +381,13 @@ impl SqliteStore {
 
     /// The store on `conn`, at `path` (none in memory), under `migrator`.
     pub(crate) fn on(
-        conn: SqliteConnection,
+        conn: Conn,
         path: Option<PathBuf>,
         migrator: &'static Migrator,
     ) -> SqliteStore {
         SqliteStore {
             signal: signal_for(path.as_deref()),
-            conn: conn.into(),
+            conn,
             path,
             migrator,
             #[cfg(test)]
@@ -239,14 +405,14 @@ impl SqliteStore {
         self.migrator
     }
 
-    /// The connection, once no other call holds it.
-    pub(crate) async fn connection(&self) -> tokio::sync::MutexGuard<'_, SqliteConnection> {
-        self.conn.acquire().await
+    /// The store's connections.
+    pub(crate) fn conn(&self) -> &Conn {
+        &self.conn
     }
 
-    /// The connection, the handle given up.
-    pub(crate) fn into_conn(self) -> SqliteConnection {
-        self.conn.lock.into_inner()
+    /// A connection of the store's, outside any transaction.
+    pub(crate) async fn connection(&self) -> Result<PoolConnection<Sqlite>, StoreError> {
+        self.conn.acquire().await
     }
 
     /// `done`, and a commit pushed to the file's followers if it succeeded.
@@ -257,15 +423,19 @@ impl SqliteStore {
         done
     }
 
-    /// Close the handle and wait until its connection is closed: SQLite's
-    /// last close of a file in WAL checkpoints the WAL into the file and
-    /// removes it, so once this returns the file is whole on its own (no
-    /// `-wal` beside it, unless another connection still holds the file).
-    /// Dropping a handle instead leaves the close, and that checkpoint, to
-    /// the driver's thread after the drop returns. A read unit borrows the
-    /// handle, so none is open.
+    /// Close the handle and wait until every connection of it is closed:
+    /// SQLite's last close of a file in WAL checkpoints the WAL into the
+    /// file and removes it, so once this returns the file is whole on its
+    /// own (no `-wal` beside it, unless another connection still holds the
+    /// file). The watch's connection closes first and the pool's after it,
+    /// waiting for any still going back to it (sqlx's `Pool::close` returns
+    /// once none is left open), so a connection opened to write is the last
+    /// close. Dropping a handle instead leaves the closes, and that
+    /// checkpoint, to the drivers' threads after the drop returns. A read
+    /// unit borrows the handle, so none is open.
     pub async fn close(self) -> Result<(), StoreError> {
-        self.into_conn().close().await.map_err(unavailable)
+        self.conn.close().await;
+        Ok(())
     }
 
     /// The database at `path`, created if absent, in WAL mode, and migrated
@@ -365,7 +535,7 @@ impl SqliteStore {
 
     /// This store's wire stamp.
     pub async fn wire_stamp(&self) -> Result<WireStamp, StoreError> {
-        crate::stamp::read(&mut *self.connection().await)
+        crate::stamp::read(&mut *self.connection().await?)
             .await?
             .ok_or_else(|| StoreError::WireUnknownVersion {
                 wire: WireVersion::UNSTAMPED,
@@ -379,7 +549,7 @@ impl SqliteStore {
         let removed = self
             .conn
             .exec()
-            .await
+            .await?
             .built_execute(statements::delete_snapshots())
             .await;
         self.pushed(removed)
@@ -390,7 +560,7 @@ impl SqliteStore {
     /// the current version. Reading never needs it: an old row is decoded as
     /// its own version; it is for the day a decoder is retired.
     pub async fn rewrite_to_current(&self) -> Result<crate::WireRewritten, StoreError> {
-        crate::stamp::rewrite(&mut *self.connection().await).await
+        crate::stamp::rewrite(&mut *self.connection().await?).await
     }
 
     /// Whether the database file is sound: SQLite's `PRAGMA
@@ -410,8 +580,9 @@ impl SqliteStore {
     /// failure to run the check is the store's error
     /// (`angzarr-store-sqlite-unavailable`), not damage found.
     pub async fn integrity_check(&mut self) -> Result<Integrity, StoreError> {
+        let mut conn = self.conn.acquire().await?;
         let reported: Vec<String> = match sqlx::query_scalar("PRAGMA integrity_check")
-            .fetch_all(self.conn.get_mut())
+            .fetch_all(&mut *conn)
             .await
         {
             Ok(reported) => reported,
@@ -1267,8 +1438,13 @@ impl EventStore for SqliteStore {
     /// own and its dead letters kept. Nothing is held open
     /// after it returns; a failure lands nothing.
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
-        let Exec { mut conn, sent } = self.conn.exec().await;
+        let Exec { mut conn, sent } = self.conn.exec().await?;
         sent.fetch_add(1, Ordering::Relaxed);
+        // Committed below or rolled back: an error returned with `?`, a
+        // panic, or this future dropped anywhere before the commit drops
+        // `tx` uncommitted, which rolls it back before its connection goes
+        // back to the pool (sqlx-core 0.8.6's `Transaction` drop and pool
+        // return; the invariant is [`pool`]'s).
         let tx = conn
             .begin_with("BEGIN IMMEDIATE")
             .await
@@ -1319,7 +1495,7 @@ impl EventStore for SqliteStore {
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        let mut ex = self.conn.exec().await;
+        let mut ex = self.conn.exec().await?;
         if from == 0 && to.is_none() {
             let [domain, root, edition] = view_of(stream);
             let all = [domain, root, edition, Value::Int(0), Value::Int(i64::MAX)];
@@ -1346,7 +1522,7 @@ impl EventStore for SqliteStore {
     }
 
     async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
-        self.conn.exec().await.head(stream).await
+        self.conn.exec().await?.head(stream).await
     }
 
     async fn find_command(
@@ -1356,19 +1532,19 @@ impl EventStore for SqliteStore {
     ) -> Result<Vec<EventPage>, StoreError> {
         self.conn
             .exec()
-            .await
+            .await?
             .find_command(stream, command_id)
             .await
     }
 
     async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        self.conn.exec().await.covers(domain).await
+        self.conn.exec().await?.covers(domain).await
     }
 }
 
 impl SnapshotStore for SqliteStore {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
-        self.conn.exec().await.read_snapshot(stream).await
+        self.conn.exec().await?.read_snapshot(stream).await
     }
 
     async fn write_snapshot(
@@ -1380,7 +1556,7 @@ impl SnapshotStore for SqliteStore {
         let written = self
             .conn
             .exec()
-            .await
+            .await?
             .built_execute(statements::upsert_snapshot::<SqliteDialect>(
                 &cover, snapshot,
             )?)
@@ -1392,7 +1568,7 @@ impl SnapshotStore for SqliteStore {
 
 impl PositionStore for SqliteStore {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
-        self.conn.exec().await.position(key).await
+        self.conn.exec().await?.position(key).await
     }
 }
 
@@ -1404,7 +1580,7 @@ impl angzarr_ports::Purge for SqliteStore {
     /// (14.43), so a write landing between the caller's read and the purge
     /// is caught; a refusal rolls back, deleting nothing.
     async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
-        let Exec { mut conn, sent } = self.conn.exec().await;
+        let Exec { mut conn, sent } = self.conn.exec().await?;
         sent.fetch_add(1, Ordering::Relaxed);
         let tx = conn
             .begin_with("BEGIN IMMEDIATE")
@@ -1482,11 +1658,11 @@ impl angzarr_ports::Purge for SqliteStore {
 /// transaction, as a write's, so what it answers is what it removed.
 impl DeadLetterStore for SqliteStore {
     async fn dead_letters(&self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
-        self.conn.exec().await.letters_of(stream).await
+        self.conn.exec().await?.letters_of(stream).await
     }
 
     async fn dead_letter(&self, key: DeadLetterKey<'_>) -> Result<Option<DeadLetter>, StoreError> {
-        let mut ex = self.conn.exec().await;
+        let mut ex = self.conn.exec().await?;
         let found = ex
             .dead_letters(key.stream, statements::DEAD_LETTER, letter_key(key))
             .await?;
@@ -1498,7 +1674,7 @@ impl DeadLetterStore for SqliteStore {
         for row in self
             .conn
             .exec()
-            .await
+            .await?
             .rows(statements::DEAD_LETTERED, [Value::Text(domain.to_string())])
             .await?
         {
@@ -1513,7 +1689,7 @@ impl DeadLetterStore for SqliteStore {
         &self,
         stream: StreamRef<'_>,
     ) -> Result<Vec<DeadLetter>, StoreError> {
-        let Exec { mut conn, sent } = self.conn.exec().await;
+        let Exec { mut conn, sent } = self.conn.exec().await?;
         sent.fetch_add(1, Ordering::Relaxed);
         let tx = conn
             .begin_with("BEGIN IMMEDIATE")
@@ -1529,7 +1705,7 @@ impl DeadLetterStore for SqliteStore {
     }
 
     async fn remove_dead_letters(&self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
-        let mut ex = self.conn.exec().await;
+        let mut ex = self.conn.exec().await?;
         let mut removed = 0;
         for key in keys {
             removed += ex
@@ -1548,7 +1724,7 @@ impl Editions for SqliteStore {
         let rows = self
             .conn
             .exec()
-            .await
+            .await?
             .rows(statements::LIST_EDITIONS, [])
             .await?;
         let mut editions: Vec<EditionSummary> = Vec::new();
@@ -1580,7 +1756,7 @@ impl Editions for SqliteStore {
         if stream.edition.is_none() {
             return Err(StoreError::EditionNameRequired);
         }
-        let Exec { mut conn, sent } = self.conn.exec().await;
+        let Exec { mut conn, sent } = self.conn.exec().await?;
         sent.fetch_add(1, Ordering::Relaxed);
         let tx = conn
             .begin_with("BEGIN IMMEDIATE")
@@ -1618,14 +1794,14 @@ impl Outbox for SqliteStore {
         let rows = self
             .conn
             .exec()
-            .await
+            .await?
             .rows(statements::PENDING, [Value::Int(limit)])
             .await?;
         outbox_entries(rows)
     }
 
     async fn clear(&self, ids: &[Uuid]) -> Result<u64, StoreError> {
-        let mut ex = self.conn.exec().await;
+        let mut ex = self.conn.exec().await?;
         let mut cleared = 0;
         for id in ids {
             cleared += ex
@@ -1649,13 +1825,13 @@ impl ReadStore for SqliteStore {
     /// so the handle goes on serving writes and reads while the unit is
     /// open, and the unit keeps the moment it began. A store in memory has
     /// one connection, since a second would be another database, and no
-    /// snapshot a writer could not disturb: its unit holds the handle's
-    /// connection, and the handle serves nothing else until the unit is
-    /// dropped.
+    /// snapshot a writer could not disturb: its unit holds that connection,
+    /// and the handle serves nothing else until the unit is dropped (a call
+    /// waiting for it gives up after [`BUSY_TIMEOUT`]).
     async fn begin_read(&self) -> Result<SqliteRead<'_>, StoreError> {
         let conn = match &self.path {
             Some(path) => ReadConn::Own(Box::new(crate::migrations::reading(path).await?)),
-            None => ReadConn::Handle(self.conn.acquire().await),
+            None => ReadConn::Pooled(self.conn.acquire().await?),
         };
         let mut ex = Exec {
             conn,
@@ -1674,32 +1850,33 @@ impl ReadStore for SqliteStore {
 }
 
 /// The connection a read unit reads on.
-enum ReadConn<'s> {
+enum ReadConn {
     /// One of its own, closed when the unit ends.
     Own(Box<SqliteConnection>),
-    /// The handle's, held until the unit is dropped.
-    Handle(tokio::sync::MutexGuard<'s, SqliteConnection>),
+    /// The store's one connection in memory, held until the unit is
+    /// dropped, then given back to the pool (rolled back, see [`pool`]).
+    Pooled(PoolConnection<Sqlite>),
     /// The unit's own connection, already closed: only its end is left.
     Closed,
 }
 
-impl std::ops::Deref for ReadConn<'_> {
+impl std::ops::Deref for ReadConn {
     type Target = SqliteConnection;
 
     fn deref(&self) -> &SqliteConnection {
         match self {
             ReadConn::Own(conn) => conn,
-            ReadConn::Handle(guard) => guard,
+            ReadConn::Pooled(conn) => conn,
             ReadConn::Closed => unreachable!("a unit's connection is closed only as it ends"),
         }
     }
 }
 
-impl DerefMut for ReadConn<'_> {
+impl DerefMut for ReadConn {
     fn deref_mut(&mut self) -> &mut SqliteConnection {
         match self {
             ReadConn::Own(conn) => conn,
-            ReadConn::Handle(guard) => guard,
+            ReadConn::Pooled(conn) => conn,
             ReadConn::Closed => unreachable!("a unit's connection is closed only as it ends"),
         }
     }
@@ -1709,7 +1886,7 @@ impl DerefMut for ReadConn<'_> {
 /// it began. Dropped, it ends, having written nothing, and its own
 /// connection (if it has one) is closed by then.
 pub struct SqliteRead<'s> {
-    ex: Exec<'s, ReadConn<'s>>,
+    ex: Exec<'s, ReadConn>,
 }
 
 impl Drop for SqliteRead<'_> {
@@ -1784,7 +1961,7 @@ impl Changes for SqliteStore {
     /// The feed kept in the database, in the transactions of the commits it
     /// tells of: it survives a reopen and is the same to every process.
     async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
-        let (identity, head) = self.conn.exec().await.feed().await?;
+        let (identity, head) = self.conn.exec().await?.feed().await?;
         Ok(ChangeCursor::at(identity, head))
     }
 
@@ -1793,7 +1970,7 @@ impl Changes for SqliteStore {
         since: &ChangeCursor,
         limit: usize,
     ) -> Result<Changed, StoreError> {
-        let mut ex = self.conn.exec().await;
+        let mut ex = self.conn.exec().await?;
         let (identity, head) = ex.feed().await?;
         let floor = head.saturating_sub(statements::CHANGES_KEPT as u64);
         let at = match since.parts() {
@@ -1848,19 +2025,25 @@ impl Changes for SqliteStore {
 }
 
 impl Watch for SqliteStore {
-    /// The connection's `PRAGMA data_version` and its `total_changes()`,
-    /// read in one statement: `data_version` changes when another
-    /// connection commits, `total_changes()` with this one's own. Neither
-    /// alone sees every commit; together they do. It reads no table, takes
-    /// no write lock, and runs on a store opened by
+    /// The watch connection's `PRAGMA data_version` and its
+    /// `total_changes()`, read in one statement: `data_version` changes
+    /// when another connection commits, `total_changes()` with this one's
+    /// own. Neither alone sees every commit; together they do. Both are the
+    /// connection's own counts, so every token is read on the one
+    /// connection: a store on a file reads them on a connection kept for
+    /// nothing else (it never writes, so every commit, through the pool's
+    /// connections, another handle's or another process's, is another
+    /// connection's and moves `data_version`); a store in memory on its one
+    /// connection, where its own commits move `total_changes()`. That
+    /// connection is never replaced. It reads no table, takes no
+    /// write lock, and runs on a store opened by
     /// [`open_existing`](SqliteStore::open_existing).
     async fn change_token(&self) -> Result<ChangeToken, StoreError> {
-        let rows = self
-            .conn
-            .exec()
-            .await
-            .rows(statements::CHANGE_TOKEN, [])
-            .await?;
+        let mut watch = Exec {
+            conn: self.conn.watching().await?,
+            sent: &self.conn.sent,
+        };
+        let rows = watch.rows(statements::CHANGE_TOKEN, []).await?;
         let row = rows.first().ok_or_else(no_data_version)?;
         let version: i64 = row.try_get(0).map_err(unavailable)?;
         let changes: i64 = row.try_get(1).map_err(unavailable)?;
@@ -1877,7 +2060,7 @@ impl ReadUntilTime for SqliteStore {
         stream: StreamRef<'_>,
         until: &Timestamp,
     ) -> Result<Slice, StoreError> {
-        let mut ex = self.conn.exec().await;
+        let mut ex = self.conn.exec().await?;
         ex.count();
         let tx = ex.conn.begin().await.map_err(unavailable)?;
         let mut moment = Exec {
@@ -1910,7 +2093,7 @@ impl ReadByCorrelation for SqliteStore {
         edition: Option<&str>,
         correlation_id: Uuid,
     ) -> Result<Vec<EventBook>, StoreError> {
-        let mut ex = self.conn.exec().await;
+        let mut ex = self.conn.exec().await?;
         ex.count();
         let tx = ex.conn.begin().await.map_err(unavailable)?;
         let mut moment = Exec {
@@ -1963,7 +2146,7 @@ impl ListStreams for SqliteStore {
         let rows = self
             .conn
             .exec()
-            .await
+            .await?
             .rows(statements::ALL_STREAMS, [])
             .await?;
         let mut covers = Vec::new();
@@ -1982,7 +2165,7 @@ impl Processed for SqliteStore {
         let rows = self
             .conn
             .exec()
-            .await
+            .await?
             .rows(
                 statements::HANDLER_POSITIONS,
                 [Value::Text(handler.to_string())],
@@ -2050,7 +2233,7 @@ impl Export for SqliteStore {
     /// stream in the key's order, then the pending outbox. Pages,
     /// snapshots and letters are given as their columns hold them.
     async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
-        let mut ex = self.conn.exec().await;
+        let mut ex = self.conn.exec().await?;
         ex.count();
         let tx = ex.conn.begin().await.map_err(unavailable)?;
         let mut moment = Exec {

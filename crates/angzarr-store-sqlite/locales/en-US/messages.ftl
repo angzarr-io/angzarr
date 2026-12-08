@@ -12,6 +12,7 @@ undecodable = a stored value does not decode: { $ext_err_txt }
 backup-uncreatable = the backup { $path } could not be created: { $ext_err_txt }
 damaged-file = the database file is too damaged to open (SQLite code { $errno }): { $ext_err_txt }
 no-data-version = the database gave no data version
+connection-lost = the store's only connection was lost, and connecting again would not reach the same database
 bad-root = a stored root of { $length } bytes, not a UUID's 16
 bad-dead-letter-place = a dead letter's stored place of kind { $kind } and { $length } bytes is neither a sequence nor a command id
 damaged =

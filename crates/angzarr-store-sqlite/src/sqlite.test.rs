@@ -37,7 +37,7 @@ use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Connection, Sqlite, TransactionManager};
 
-use super::{into_wal, pause, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
+use super::{into_wal, pause, Conn, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
 use crate::test_database::{database, database_in, Database};
 use crate::{Damage, Integrity};
 use angzarr_ports::coded_diagnostic::code;
@@ -448,14 +448,15 @@ fn beside(path: &Path, suffix: &str) -> u64 {
 /// served as if it were this feed's, whatever position it names.
 #[tokio::test]
 async fn a_cursor_of_another_feed_overflows_and_this_feeds_own_is_served() {
-    let store = SqliteStore::open(&database()).await.unwrap();
+    let path = database();
+    let store = SqliteStore::open(&path).await.unwrap();
     let mine = store.changes_cursor().await.unwrap();
     append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
     let Changed::Streams { changes, .. } = store.changed_since(&mine, 10).await.unwrap() else {
         panic!("a cursor of this feed is served");
     };
     assert_eq!(changes.len(), 1);
-    let (identity, head) = store.conn.exec().await.feed().await.unwrap();
+    let (identity, head) = store.conn.exec().await.unwrap().feed().await.unwrap();
     for foreign in [
         ChangeCursor::at(identity.wrapping_add(1), head),
         ChangeCursor::at(0, 1),
@@ -494,6 +495,34 @@ async fn a_read_unit_ended_before_close_leaves_no_wal_behind() {
             "round {round}: a read connection closed after the writer left the log"
         );
     }
+}
+
+/// Why: closing starts only once every connection is back in the pool.
+/// A connection still on its way back is closed by its own task, at the
+/// same time as the idle ones, and two closes at once can each find the
+/// other still open, so neither removes the WAL. The race is timing; this
+/// holds the order it rests on: nothing is closed while a call still has
+/// a connection, and its return lets the close finish with no WAL left.
+#[tokio::test]
+async fn close_closes_nothing_while_a_connection_is_still_out() {
+    let path = database();
+    let store = SqliteStore::open(&path).await.unwrap();
+    append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
+    let pool = store.conn().pool.pool.clone();
+    let out = store.connection().await.unwrap();
+    let closing = tokio::spawn(store.close());
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!pool.is_closed(), "closing began with a connection out");
+    assert!(
+        !closing.is_finished(),
+        "close returned with a connection out"
+    );
+    drop(out);
+    closing.await.unwrap().unwrap();
+    assert!(pool.is_closed());
+    assert_eq!(beside(&path, "-wal"), 0, "checkpointed and removed");
 }
 
 /// Why: a store closed and waited for has checkpointed its WAL into the
@@ -621,14 +650,15 @@ async fn a_write_holds_no_transaction_open_after_it_returns() {
     drop((a, b));
 }
 
-/// What sqlx leaves behind when a call is cancelled inside
-/// `begin_with("BEGIN IMMEDIATE")`: the `BEGIN` ran, the driver counts the
-/// connection at depth 1, and no `Transaction` exists to roll it back. The
-/// store on `path`'s own connection, put in that state with no timing.
-async fn orphaned(path: &Path) -> SqliteStore {
-    let mut conn = SqliteStore::open(path).await.unwrap().into_conn();
+/// Leave on a connection of `store`'s what sqlx leaves behind when a call
+/// is cancelled inside `begin_with("BEGIN IMMEDIATE")`: the `BEGIN` ran,
+/// the driver counts the connection at depth 1, and no `Transaction`
+/// exists to roll it back; then give the connection back to the pool, as
+/// the dropped call does. No timing.
+async fn orphan(store: &SqliteStore) {
+    let mut conn = store.connection().await.unwrap();
     <Sqlite as sqlx::Database>::TransactionManager::begin(
-        &mut conn,
+        &mut *conn,
         Some("BEGIN IMMEDIATE".into()),
     )
     .await
@@ -638,14 +668,22 @@ async fn orphaned(path: &Path) -> SqliteStore {
         1,
         "the fixture leaves the connection inside a transaction"
     );
-    SqliteStore::on(conn, Some(path.to_path_buf()), &MIGRATOR)
+}
+
+/// The store on `path`, one of its connections given back holding an
+/// orphaned `BEGIN IMMEDIATE` (and with it the file's write lock).
+async fn orphaned(path: &Path) -> SqliteStore {
+    let store = SqliteStore::open(path).await.unwrap();
+    orphan(&store).await;
+    store
 }
 
 /// A client that cancels a call drops the handler's future inside sqlx's
-/// `begin_with`, leaving a real `BEGIN IMMEDIATE` open on the handle's one
-/// connection with no owner; every later write then failed for good with
-/// "attempted to call begin_with at non-zero transaction depth". Whoever
-/// takes the connection must find it outside any transaction.
+/// `begin_with`, leaving a real `BEGIN IMMEDIATE` open on a connection with
+/// no owner: unended, it would hold the file's write lock and refuse every
+/// later `begin_with` on that connection ("attempted to call begin_with at
+/// non-zero transaction depth"). The pool rolls it back as the connection
+/// comes back, so the next write lands.
 #[tokio::test]
 async fn a_write_after_an_orphaned_transaction_lands() {
     let path = database();
@@ -700,29 +738,87 @@ async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
     drop(store);
 }
 
-/// The default `health` is a `head` read, which takes the handle's one
-/// connection through the same lock as a write. A probe that read the
-/// wedged connection as it stood would report healthy while every write
-/// failed; this one finds it outside any transaction, so it reports the
-/// handle healthy only when a write after it lands. It pins that the
-/// default probe needs no override.
+/// Why: a connection given back to the pool inside a transaction nobody
+/// owns would be handed, still inside it, to the next call, whose
+/// `begin_with` is then refused for good (and whose reads would see the
+/// orphan's uncommitted writes). A store in memory has one connection, so
+/// the next call takes that very one: it finds it outside any transaction,
+/// the default `health` probe reports healthy, and a write lands.
 #[tokio::test]
-async fn health_goes_through_the_lock_that_clears_an_orphaned_transaction() {
-    let path = database();
+async fn a_connection_given_back_inside_a_transaction_is_rolled_back_before_reuse() {
     let s = stream(1);
-    let store = orphaned(&path).await;
-    assert_eq!(store.health().await, Ok(()));
-    // The lock taken raw, not through the handle's normalizing way in: the
-    // depth is what the probe itself left.
-    let conn = store.conn.lock.lock().await;
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    orphan(&store).await;
+    let conn = store.connection().await.unwrap();
     assert_eq!(
         <Sqlite as sqlx::Database>::TransactionManager::get_transaction_depth(&conn),
         0,
-        "the probe left the connection outside any transaction"
+        "given back outside any transaction"
     );
     drop(conn);
+    assert_eq!(store.health().await, Ok(()));
     assert_eq!(append(&store, s, 0, &[page(0, 1)]).await, Ok(1));
-    drop(store);
+}
+
+/// Why: a store in memory is one database on one connection; were the pool
+/// to connect again it would reach a new, empty database, and every write
+/// would be silently lost. Its connection lost, the store refuses its next
+/// call (`connection-lost`) rather than serve another database.
+#[tokio::test]
+async fn a_store_in_memory_that_loses_its_connection_refuses_rather_than_reconnect() {
+    let s = stream(1);
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    store.connection().await.unwrap().close().await.unwrap();
+    let refused = store.read(s, 0, None).await;
+    assert_eq!(
+        refused.as_ref().map_err(code),
+        Err(Some(code!("connection-lost"))),
+        "{refused:?}"
+    );
+    let token = store.change_token().await;
+    assert_eq!(
+        token.as_ref().map_err(code),
+        Err(Some(code!("connection-lost"))),
+        "{token:?}"
+    );
+}
+
+/// Why: a change token is the watch connection's own counts, so a watch
+/// that connected again could give a token equal to one given before a
+/// commit, and a follower would miss it. Its connection lost, the watch
+/// refuses (`connection-lost`), while the store's other calls go on.
+#[tokio::test]
+async fn a_watch_that_loses_its_connection_refuses_rather_than_reconnect() {
+    let path = database();
+    let s = stream(1);
+    let store = SqliteStore::open(&path).await.unwrap();
+    store.change_token().await.unwrap();
+    store.conn.watching().await.unwrap().close().await.unwrap();
+    let token = store.change_token().await;
+    assert_eq!(
+        token.as_ref().map_err(code),
+        Err(Some(code!("connection-lost"))),
+        "{token:?}"
+    );
+    assert_eq!(append(&store, s, 0, &[page(0, 1)]).await, Ok(1));
+}
+
+/// Why: a pool of one is held to its connection from the moment that
+/// connection is made, not from some later call: a watch whose first
+/// connection is lost before it is asked again must refuse as well, or
+/// its next token would come from a fresh connection's counts.
+#[tokio::test]
+async fn a_watch_that_loses_its_first_connection_refuses_rather_than_reconnect() {
+    let path = database();
+    let store = SqliteStore::open(&path).await.unwrap();
+    store.conn.watching().await.unwrap().close().await.unwrap();
+    let token = store.change_token().await;
+    assert_eq!(
+        token.as_ref().map_err(code),
+        Err(Some(code!("connection-lost"))),
+        "{token:?}"
+    );
 }
 
 /// Two handles on one file writing one stream at once: SQLite's write lock
@@ -1084,7 +1180,7 @@ async fn a_read_only_file_in_a_read_only_directory_opens_for_reading() {
     let read = store.read(s, 0, None).await;
     let written = append(&store, s, 1, &[page(1, 2)]).await;
     drop(store);
-    writer.conn.into_inner().close().await.unwrap();
+    writer.close().await.unwrap();
     mode(&dir, 0o755);
     mode(&path, 0o644);
     assert_eq!(read.unwrap().pages, [page(0, 1)]);
@@ -1596,14 +1692,12 @@ async fn checking_a_read_only_store_waits_on_no_writer() {
 
     // Read only and waiting on no lock: a check that took the writer's
     // lock fails at once, whatever the time the machine takes.
-    let conn = SqliteConnectOptions::new()
+    let options = SqliteConnectOptions::new()
         .filename(&path)
         .busy_timeout(Duration::ZERO)
-        .read_only(true)
-        .connect()
-        .await
-        .unwrap();
-    let mut read_only = SqliteStore::on(conn, Some(path.to_path_buf()), &MIGRATOR);
+        .read_only(true);
+    let mut read_only =
+        SqliteStore::on(Conn::on_file(options), Some(path.to_path_buf()), &MIGRATOR);
     assert_eq!(read_only.integrity_check().await, Ok(Integrity::Intact));
 
     end(writing, true).await;
@@ -1700,14 +1794,11 @@ async fn a_check_that_cannot_run_is_a_failure_not_damage() {
         .await
         .unwrap();
     let held = holder.begin_with("BEGIN EXCLUSIVE").await.unwrap();
-    let conn = SqliteConnectOptions::new()
+    let options = SqliteConnectOptions::new()
         .filename(&path)
         .busy_timeout(Duration::ZERO)
-        .read_only(true)
-        .connect()
-        .await
-        .unwrap();
-    let checked = SqliteStore::on(conn, None, &MIGRATOR)
+        .read_only(true);
+    let checked = SqliteStore::on(Conn::on_file(options), None, &MIGRATOR)
         .integrity_check()
         .await;
     assert_eq!(
@@ -1884,13 +1975,10 @@ async fn a_purge_that_fails_part_way_deletes_nothing() {
 /// tries while another holds the write lock fails at once, rather than
 /// waiting its turn.
 async fn impatient(path: &Path) -> SqliteStore {
-    let conn = SqliteConnectOptions::new()
+    let options = SqliteConnectOptions::new()
         .filename(path)
-        .busy_timeout(Duration::ZERO)
-        .connect()
-        .await
-        .unwrap();
-    SqliteStore::on(conn, Some(path.to_path_buf()), &MIGRATOR)
+        .busy_timeout(Duration::ZERO);
+    SqliteStore::on(Conn::on_file(options), Some(path.to_path_buf()), &MIGRATOR)
 }
 
 #[cfg(feature = "purge")]
@@ -2182,14 +2270,14 @@ async fn a_writer_waits_on_no_open_read_unit() {
 /// even one a read would not show.
 #[tokio::test]
 async fn a_refused_write_leaves_no_event_row() {
-    let mut store = SqliteStore::open_in_memory().await.unwrap();
+    let store = SqliteStore::open_in_memory().await.unwrap();
     let refused = append(&store, main_stream("account", 1), 3, &[page(3, 1)]).await;
     assert!(
         matches!(refused, Err(StoreError::Conflict { .. })),
         "{refused:?}"
     );
     let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
-        .fetch_one(store.conn.get_mut())
+        .fetch_one(&mut *store.connection().await.unwrap())
         .await
         .unwrap();
     assert_eq!(rows, 0);
@@ -2831,7 +2919,7 @@ async fn with_content(path: &Path, migrator: &'static Migrator) {
         .unwrap();
     let (stream, pages) = angzarr_ports::contract::migration_content();
     append(&store, stream, 0, &pages).await.unwrap();
-    store.into_conn().close().await.unwrap();
+    store.close().await.unwrap();
 }
 
 /// Run `sql` on the store at `path`, on a connection of the test's own.
@@ -3227,7 +3315,7 @@ mod changes {
                  SELECT 'aging', '', x'01010101010101010101010101010101', 0 FROM \
                  (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 70000) \
                   SELECT i FROM n)";
-            let mut ex = store.conn.exec().await;
+            let mut ex = store.conn.exec().await.unwrap();
             ex.execute(aged, []).await.expect("the feed is aged");
             ex.execute(crate::statements::TRIM, [])
                 .await

@@ -32,7 +32,7 @@ fn key<'a>(handler: &'a str, stream: StreamRef<'a>) -> PositionKey<'a> {
 /// Rows of `table` in the store's database, counted by a statement of the
 /// test's own.
 async fn count(store: &SqliteStore, sql: &str) -> i64 {
-    let mut conn = store.connection().await;
+    let mut conn = store.connection().await.unwrap();
     sqlx::query_scalar(sql).fetch_one(&mut *conn).await.unwrap()
 }
 
@@ -425,7 +425,7 @@ async fn a_read_unit_judges_an_edition_as_of_its_moment() {
 /// How SQLite plans `sql` with `args` text parameters on a migrated
 /// database, a row per step.
 async fn plan_of(store: &SqliteStore, sql: &str, args: &[&str]) -> Vec<String> {
-    let mut conn = store.connection().await;
+    let mut conn = store.connection().await.unwrap();
     let explain = format!("EXPLAIN QUERY PLAN {sql}");
     let mut query = sqlx::query_as::<_, (i64, i64, i64, String)>(&explain);
     for arg in args {

@@ -179,6 +179,7 @@ fn every_cause_has_this_crates_code_once() {
             code!("backup-uncreatable"),
             code!("damaged-file"),
             code!("no-data-version"),
+            code!("connection-lost"),
             code!("bad-root"),
             code!("bad-dead-letter-place"),
         ]
