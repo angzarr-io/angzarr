@@ -86,6 +86,10 @@ pub struct SqliteStore {
     /// Notified after each commit through this handle: shared by every
     /// handle on the same file in this process ([`CommitNotify`]).
     signal: CommitSignal,
+    /// Where a test holds a transaction open, between its `BEGIN` and its
+    /// `COMMIT`.
+    #[cfg(test)]
+    pub(crate) stall: stall::Stall,
 }
 
 /// The commit signal of each file a handle is open on in this process, by
@@ -220,6 +224,8 @@ impl SqliteStore {
             conn: conn.into(),
             path,
             migrator,
+            #[cfg(test)]
+            stall: stall::Stall::default(),
         }
     }
 
@@ -490,6 +496,83 @@ mod pausing {
                 }
             }
             Poll::Pending
+        }
+    }
+}
+
+/// A hold inside a transaction, for the tests that cancel, panic or race
+/// a call while it is between its `BEGIN` and its `COMMIT`: no timing.
+#[cfg(test)]
+pub(crate) mod stall {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use tokio::sync::Notify;
+
+    /// The transactions a test can hold.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(crate) enum Point {
+        /// A write's (`EventStore::write`), its rows inserted, not committed.
+        Write,
+        /// A read of more than one statement (`EventStore::read` of a
+        /// range), its pages read, the transaction still open.
+        Read,
+        /// A purge's, its rows deleted and its tombstone inserted.
+        #[cfg(feature = "purge")]
+        Purge,
+    }
+
+    /// What a held transaction does once it is let go.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(crate) enum Then {
+        /// Runs on to its end.
+        Continue,
+        /// Panics, still inside the transaction.
+        Panic,
+    }
+
+    /// The one hold armed, if any: the first transaction to reach its
+    /// point takes it, and every other passes.
+    #[derive(Default)]
+    pub(crate) struct Stall(Mutex<Option<(Point, Arc<Held>)>>);
+
+    /// A hold: `reached` once a transaction is held, `release` to let it go.
+    pub(crate) struct Held {
+        pub(crate) reached: Notify,
+        pub(crate) release: Notify,
+        then: Then,
+    }
+
+    impl Stall {
+        /// Hold the next transaction to reach `point`.
+        pub(crate) fn arm(&self, point: Point, then: Then) -> Arc<Held> {
+            let held = Arc::new(Held {
+                reached: Notify::new(),
+                release: Notify::new(),
+                then,
+            });
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((point, Arc::clone(&held)));
+            held
+        }
+
+        /// Hold here if a hold is armed at `point`.
+        pub(crate) async fn at(&self, point: Point) {
+            let taken = {
+                let mut armed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                match armed.take() {
+                    Some((at, held)) if at == point => Some(held),
+                    other => {
+                        *armed = other;
+                        None
+                    }
+                }
+            };
+            let Some(held) = taken else {
+                return;
+            };
+            held.reached.notify_one();
+            held.release.notified().await;
+            assert!(held.then == Then::Continue, "held at {point:?} to panic");
         }
     }
 }
@@ -1217,6 +1300,8 @@ impl EventStore for SqliteStore {
         for letter in write.dead_letters {
             ex.put_dead_letter(letter).await?;
         }
+        #[cfg(test)]
+        self.stall.at(stall::Point::Write).await;
         ex.count();
         ex.conn.commit().await.map_err(unavailable)?;
         self.signal.notify();
@@ -1253,6 +1338,8 @@ impl EventStore for SqliteStore {
             sent: ex.sent,
         };
         let slice = moment.read(stream, from, to).await?;
+        #[cfg(test)]
+        self.stall.at(stall::Point::Read).await;
         moment.count();
         moment.conn.commit().await.map_err(unavailable)?;
         Ok(slice)
@@ -1378,6 +1465,8 @@ impl angzarr_ports::Purge for SqliteStore {
         if deleted > 0 {
             ex.touch(stream, true).await?;
         }
+        #[cfg(test)]
+        self.stall.at(stall::Point::Purge).await;
         ex.count();
         ex.conn.commit().await.map_err(unavailable)?;
         self.signal.notify();
@@ -2028,3 +2117,11 @@ mod editions_tests;
 #[cfg(test)]
 #[path = "reads_engine.test.rs"]
 mod reads_engine_tests;
+
+#[cfg(test)]
+#[path = "contiguity.test.rs"]
+mod contiguity_tests;
+
+#[cfg(test)]
+#[path = "concurrency.test.rs"]
+mod concurrency_tests;

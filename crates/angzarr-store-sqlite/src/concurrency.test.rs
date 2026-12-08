@@ -1,0 +1,345 @@
+//! Calls on a store at once, and calls that never finish. Write ordering
+//! is the database's (its write lock, and the contiguity trigger), so a
+//! handle runs its calls side by side, not one at a time behind a lock of
+//! its own: a reader waits on no writer, a writer on no reader, and
+//! writers take turns at SQLite's write lock alone. A write that fails
+//! inside its transaction, whether by an error, a panic, or its future
+//! dropped between `BEGIN` and `COMMIT`, lands nothing, and the next write
+//! lands. A test holds a transaction open with the store's stall
+//! (`super::stall`), never with a sleep.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use angzarr_ports::angzarr_proto::v1::EventPage;
+use angzarr_ports::contract::{append, main_stream, page};
+use angzarr_ports::{EventStore, StoreError, StreamRef, Watch};
+
+use super::stall::{Point, Then};
+use super::SqliteStore;
+use crate::test_database::database;
+
+/// The `tasks` stream `n`, on the main timeline.
+fn stream(n: u8) -> StreamRef<'static> {
+    main_stream("tasks", n)
+}
+
+/// How long a call that waits on nothing is given: far past what it takes,
+/// so only a call blocked behind another runs out of it.
+const UNBLOCKED: Duration = Duration::from_secs(3);
+
+/// The sequences of `s`, as `store` reads them now.
+async fn sequences(store: &SqliteStore, s: StreamRef<'_>) -> Vec<u64> {
+    let slice = store.read(s, 0, None).await.unwrap();
+    slice.pages.iter().map(|page| page.sequence).collect()
+}
+
+/// `pages` appended to `s` at `expected` on a task of its own.
+fn spawn_append(
+    store: &Arc<SqliteStore>,
+    n: u8,
+    expected: u64,
+    pages: Vec<EventPage>,
+) -> tokio::task::JoinHandle<Result<u64, StoreError>> {
+    let store = Arc::clone(store);
+    tokio::spawn(async move { append(&*store, stream(n), expected, &pages).await })
+}
+
+/// Why: a client that cancels a call drops the handler's future, and with
+/// it the store's write, wherever it is: here between its `BEGIN` and its
+/// `COMMIT`, its rows inserted. The transaction rolls back as it is
+/// dropped: the stream is as it was, the write lock is let go, and the
+/// next write, through this handle or another, lands at the old head.
+#[tokio::test]
+async fn a_write_dropped_inside_its_transaction_lands_nothing_and_the_next_lands() {
+    let path = database();
+    let store = SqliteStore::open(&path).await.unwrap();
+    let s = stream(1);
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    let held = store.stall.arm(Point::Write, Then::Continue);
+    {
+        let doomed = [page(1, 2), page(2, 2)];
+        let write = append(&store, s, 1, &doomed);
+        tokio::pin!(write);
+        tokio::select! {
+            done = &mut write => panic!("the write ran past its hold: {done:?}"),
+            () = held.reached.notified() => {}
+        }
+    }
+    assert_eq!(
+        sequences(&store, s).await,
+        [0],
+        "the dropped write landed nothing"
+    );
+    let other = SqliteStore::open(&path).await.unwrap();
+    assert_eq!(append(&other, s, 1, &[page(1, 3)]).await, Ok(2));
+    assert_eq!(append(&store, s, 2, &[page(2, 4)]).await, Ok(3));
+    assert_eq!(
+        store.read(s, 0, None).await.unwrap().pages,
+        [page(0, 1), page(1, 3), page(2, 4)]
+    );
+    other.close().await.unwrap();
+    store.close().await.unwrap();
+}
+
+/// Why: a panic inside a write (a bug in a handler's encoding, say)
+/// unwinds through the transaction; it must roll back as the task dies,
+/// not leave the write lock held or its rows half landed.
+#[tokio::test]
+async fn a_write_that_panics_inside_its_transaction_lands_nothing_and_the_next_lands() {
+    let path = database();
+    let store = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let s = stream(1);
+    append(&*store, s, 0, &[page(0, 1)]).await.unwrap();
+    let held = store.stall.arm(Point::Write, Then::Panic);
+    let task = spawn_append(&store, 1, 1, vec![page(1, 2)]);
+    held.reached.notified().await;
+    held.release.notify_one();
+    let died = task.await.expect_err("the write panicked");
+    assert!(died.is_panic(), "{died:?}");
+    assert_eq!(
+        sequences(&store, s).await,
+        [0],
+        "the panicked write landed nothing"
+    );
+    assert_eq!(append(&*store, s, 1, &[page(1, 3)]).await, Ok(2));
+}
+
+/// Why: a task aborted by its runtime (a timeout, a shutdown) drops the
+/// write the same way, from outside it; nothing of it lands.
+#[tokio::test]
+async fn a_write_aborted_inside_its_transaction_lands_nothing_and_the_next_lands() {
+    let path = database();
+    let store = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let s = stream(1);
+    let held = store.stall.arm(Point::Write, Then::Continue);
+    let task = spawn_append(&store, 1, 0, vec![page(0, 1)]);
+    held.reached.notified().await;
+    task.abort();
+    assert!(task.await.expect_err("aborted").is_cancelled());
+    assert_eq!(sequences(&store, s).await, Vec::<u64>::new());
+    assert_eq!(append(&*store, s, 0, &[page(0, 2)]).await, Ok(1));
+    assert_eq!(sequences(&store, s).await, [0]);
+}
+
+/// Why: a purge is a write too: dropped inside its transaction, after its
+/// deletes, it deletes nothing.
+#[cfg(feature = "purge")]
+#[tokio::test]
+async fn a_purge_dropped_inside_its_transaction_deletes_nothing() {
+    use angzarr_ports::Purge;
+    let path = database();
+    let store = SqliteStore::open(&path).await.unwrap();
+    let s = stream(1);
+    append(&store, s, 0, &[page(0, 1), page(1, 2)])
+        .await
+        .unwrap();
+    let held = store.stall.arm(Point::Purge, Then::Continue);
+    {
+        let purge = store.purge(s, 2);
+        tokio::pin!(purge);
+        tokio::select! {
+            done = &mut purge => panic!("the purge ran past its hold: {done:?}"),
+            () = held.reached.notified() => {}
+        }
+    }
+    assert_eq!(sequences(&store, s).await, [0, 1], "nothing deleted");
+    assert_eq!(append(&store, s, 2, &[page(2, 3)]).await, Ok(3));
+}
+
+/// Why: a write in flight holds SQLite's write lock, and under WAL a reader
+/// waits on no writer; a handle that ran one call at a time would make
+/// every read on it wait out every write. A read on the same handle, while
+/// one of its writes is held open, answers at once, and sees the stream as
+/// it was before that write.
+#[tokio::test]
+async fn a_read_waits_on_no_write_in_flight_on_its_handle() {
+    let path = database();
+    let store = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let (s, t) = (stream(1), stream(2));
+    append(&*store, t, 0, &[page(0, 1)]).await.unwrap();
+    let held = store.stall.arm(Point::Write, Then::Continue);
+    let write = spawn_append(&store, 1, 0, vec![page(0, 2)]);
+    held.reached.notified().await;
+    let read = tokio::time::timeout(UNBLOCKED, store.read(t, 0, None)).await;
+    let head = tokio::time::timeout(UNBLOCKED, store.head(s)).await;
+    held.release.notify_one();
+    assert_eq!(
+        read.expect("the read waited on the write")
+            .unwrap()
+            .next_sequence,
+        1
+    );
+    assert_eq!(
+        head.expect("the head waited on the write")
+            .unwrap()
+            .next_sequence,
+        0,
+        "the write in flight is not seen"
+    );
+    assert_eq!(write.await.unwrap(), Ok(1));
+    assert_eq!(sequences(&store, s).await, [0]);
+}
+
+/// Why: a read of one moment (a range and its head, in one read
+/// transaction) may be long; a writer on the same handle must not wait for
+/// it. Another stream's write lands while the read is held open, and the
+/// read, let go, still answers its own moment.
+#[tokio::test]
+async fn a_write_waits_on_no_read_in_flight_on_its_handle() {
+    let path = database();
+    let store = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let (s, t) = (stream(1), stream(2));
+    append(&*store, s, 0, &[page(0, 1), page(1, 1)])
+        .await
+        .unwrap();
+    let held = store.stall.arm(Point::Read, Then::Continue);
+    let reader = Arc::clone(&store);
+    let read = tokio::spawn(async move { reader.read(stream(1), 1, None).await });
+    held.reached.notified().await;
+    let written = tokio::time::timeout(UNBLOCKED, append(&*store, t, 0, &[page(0, 2)])).await;
+    let grown = tokio::time::timeout(UNBLOCKED, append(&*store, s, 2, &[page(2, 2)])).await;
+    held.release.notify_one();
+    assert_eq!(written.expect("the write waited on the read"), Ok(1));
+    assert_eq!(grown.expect("the write waited on the read"), Ok(3));
+    let slice = read.await.unwrap().unwrap();
+    assert_eq!(slice.pages, [page(1, 1)], "the read's own moment");
+    assert_eq!(slice.next_sequence, 2, "its head of the same moment");
+}
+
+/// Why: writers to different streams take turns only at SQLite's write
+/// lock; through one handle or two, every one of them lands, and each
+/// stream runs on from 0 by one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writers_to_different_streams_all_land_through_one_handle_or_two() {
+    const WRITES: u64 = 20;
+    let path = database();
+    let a = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let b = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let writers: Vec<_> = (1..=8u8)
+        .map(|n| {
+            let store = Arc::clone(if n % 2 == 0 { &a } else { &b });
+            tokio::spawn(async move {
+                for k in 0..WRITES {
+                    let landed = append(&*store, stream(n), k, &[page(k, n)]).await;
+                    assert_eq!(landed, Ok(k + 1), "stream {n}, write {k}");
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.await.unwrap();
+    }
+    for n in 1..=8u8 {
+        assert_eq!(
+            sequences(&a, stream(n)).await,
+            (0..WRITES).collect::<Vec<_>>(),
+            "stream {n}"
+        );
+    }
+}
+
+/// Why: writers racing at one expected sequence must not both land (a
+/// lost update) or leave a gap: exactly one wins, every other is
+/// `Conflict`, through one handle or two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writers_racing_at_one_sequence_land_exactly_one() {
+    let path = database();
+    let a = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let b = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let racers: Vec<_> = (1..=8u8)
+        .map(|c| spawn_append(if c % 2 == 0 { &a } else { &b }, 1, 0, vec![page(0, c)]))
+        .collect();
+    let mut outcomes = Vec::new();
+    for racer in racers {
+        outcomes.push(racer.await.unwrap());
+    }
+    assert_eq!(
+        outcomes.iter().filter(|o| **o == Ok(1)).count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert!(
+        outcomes
+            .iter()
+            .filter(|o| o.is_err())
+            .all(|o| *o == Err(StoreError::conflict(stream(1), 0, 1))),
+        "{outcomes:?}"
+    );
+    assert_eq!(sequences(&a, stream(1)).await, [0]);
+}
+
+/// Why: under a stress of writers each reading the head and appending at
+/// it, through two handles, every write either lands or is a `Conflict`,
+/// and the stream ends contiguous from 0 with exactly the writes that
+/// landed: nothing lost, nothing doubled, no gap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stress_of_writers_on_one_stream_leaves_it_contiguous() {
+    const ATTEMPTS: u64 = 25;
+    let path = database();
+    let a = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let b = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let s = stream(1);
+    let writers: Vec<_> = (1..=6u8)
+        .map(|c| {
+            let store = Arc::clone(if c % 2 == 0 { &a } else { &b });
+            tokio::spawn(async move {
+                let mut landed = 0u64;
+                for _ in 0..ATTEMPTS {
+                    let head = store.head(s).await.unwrap().next_sequence;
+                    match append(&*store, s, head, &[page(head, c)]).await {
+                        Ok(next) => {
+                            assert_eq!(next, head + 1);
+                            landed += 1;
+                        }
+                        Err(StoreError::Conflict { .. }) => {}
+                        Err(other) => panic!("neither landed nor a conflict: {other:?}"),
+                    }
+                }
+                landed
+            })
+        })
+        .collect();
+    let mut landed = 0;
+    for writer in writers {
+        landed += writer.await.unwrap();
+    }
+    assert!(landed > 0);
+    assert_eq!(sequences(&a, s).await, (0..landed).collect::<Vec<_>>());
+}
+
+/// Why: a change token is compared for equality alone, so it must stay put
+/// while nothing is committed, however many of a handle's calls ran side
+/// by side in between, and move with every commit, this handle's or
+/// another's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_token_holds_across_concurrent_reads_and_moves_with_every_commit() {
+    let path = database();
+    let store = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let other = SqliteStore::open(&path).await.unwrap();
+    append(&*store, stream(1), 0, &[page(0, 1)]).await.unwrap();
+    let before = store.change_token().await.unwrap();
+    let readers: Vec<_> = (0..16)
+        .map(|_| {
+            let store = Arc::clone(&store);
+            tokio::spawn(async move { store.read(stream(1), 0, Some(1)).await.map(drop) })
+        })
+        .collect();
+    for reader in readers {
+        reader.await.unwrap().unwrap();
+    }
+    assert_eq!(
+        store.change_token().await.unwrap(),
+        before,
+        "nothing committed"
+    );
+    append(&*store, stream(2), 0, &[page(0, 2)]).await.unwrap();
+    let mine = store.change_token().await.unwrap();
+    assert_ne!(mine, before, "this handle's commit");
+    append(&other, stream(3), 0, &[page(0, 3)]).await.unwrap();
+    assert_ne!(
+        store.change_token().await.unwrap(),
+        mine,
+        "another handle's commit"
+    );
+}
