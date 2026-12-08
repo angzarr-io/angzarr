@@ -1419,7 +1419,11 @@ impl angzarr_ports::Purge for SqliteStore {
         // The stream is kept, main's or an edition's: the events after its
         // last tombstone are deleted (an edition's fork stays, it is what
         // makes the edition) and a tombstone follows them, if there were
-        // any, at the head as the stream reads.
+        // any, at the head as the stream reads. The tombstone is inserted
+        // first, where the stream runs on (migration 0010's trigger takes a
+        // row nowhere else), then the events below it are deleted: a stream
+        // is dense from 0 or from its latest tombstone, so it holds events
+        // after `from` exactly when its head is past `from`.
         let own = match stream.edition {
             None => Some(-1),
             Some(_) => ex.own_first(stream).await?,
@@ -1444,17 +1448,17 @@ impl angzarr_ports::Purge for SqliteStore {
                 if let Some(last) = candidates.iter().find(|page| tombstone::is(page)) {
                     from = from.max(last.sequence + 1);
                 }
-                let deleted = ex
-                    .built_execute(statements::delete_events_from::<SqliteDialect>(
-                        &cover, from,
-                    ))
-                    .await?;
-                if deleted > 0 {
+                if actual <= from {
+                    0
+                } else {
                     let closed = [tombstone::page(actual)];
                     ex.built_execute(statements::insert_pages::<SqliteDialect>(&cover, &closed)?)
                         .await?;
+                    ex.built_execute(statements::delete_events_between::<SqliteDialect>(
+                        &cover, from, actual,
+                    ))
+                    .await?
                 }
-                deleted
             }
         };
         ex.built_execute(statements::delete_snapshot::<SqliteDialect>(&cover))

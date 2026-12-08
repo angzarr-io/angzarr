@@ -372,13 +372,18 @@ pub(crate) fn delete_events<D: Dialect>(cover: &Cover) -> DeleteStatement {
 }
 
 #[cfg(feature = "purge")]
-/// Delete the main stream's events from `sequence` on, and with them the
-/// command ids recorded in their rows.
-pub(crate) fn delete_events_from<D: Dialect>(cover: &Cover, sequence: u64) -> DeleteStatement {
+/// Delete the stream's own events `from <= sequence < to`, and with them
+/// the command ids recorded in their rows.
+pub(crate) fn delete_events_between<D: Dialect>(
+    cover: &Cover,
+    from: u64,
+    to: u64,
+) -> DeleteStatement {
     Query::delete()
         .from_table(Events::Table)
         .cond_where(event_of::<D>(cover))
-        .and_where(Expr::col(Events::Sequence).gte(sequence_column(sequence)))
+        .and_where(Expr::col(Events::Sequence).gte(sequence_column(from)))
+        .and_where(Expr::col(Events::Sequence).lt(sequence_column(to)))
         .to_owned()
 }
 
