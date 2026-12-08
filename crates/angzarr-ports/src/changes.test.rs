@@ -118,3 +118,46 @@ async fn a_limit_takes_that_many_touches_and_at_least_one() {
     };
     assert_eq!(changes.len(), 1, "a limit of 0 is 1");
 }
+
+/// WHY: a follower must learn everything told after its cursor, however
+/// small the page, or it misses a stream: every page's changes are read,
+/// in order, until an answer is caught up, and the cursor is the last's.
+#[tokio::test]
+async fn changed_through_reads_every_page_until_caught_up() {
+    let store = MemoryStore::default();
+    let cursor = store.changes_cursor().await.unwrap();
+    for n in 1..=5 {
+        append(&store, &stream(n), 1).await;
+    }
+    let Changed::Streams { changes, next } = store.changed_through(&cursor, 2).await.unwrap()
+    else {
+        panic!("remembered");
+    };
+    let told: Vec<Cover> = changes.into_iter().map(|change| change.stream).collect();
+    assert_eq!(told, (1..=5).map(stream).collect::<Vec<_>>());
+    assert_eq!(next, store.changes_cursor().await.unwrap(), "caught up");
+    let Changed::Streams {
+        changes,
+        next: again,
+    } = store.changed_through(&next, 2).await.unwrap()
+    else {
+        panic!("remembered");
+    };
+    assert_eq!((changes, again), (vec![], next), "nothing more");
+}
+
+/// WHY: a cursor the feed cannot answer must reach the follower as an
+/// overflow, so it reads everything; never as a short list of changes.
+#[tokio::test]
+async fn changed_through_answers_an_overflow_as_one() {
+    let (one, other) = (MemoryStore::default(), MemoryStore::default());
+    append(&other, &stream(1), 1).await;
+    let foreign = other.changes_cursor().await.unwrap();
+    let answer = one.changed_through(&foreign, 2).await.unwrap();
+    assert_eq!(
+        answer,
+        Changed::Overflow {
+            next: one.changes_cursor().await.unwrap()
+        }
+    );
+}

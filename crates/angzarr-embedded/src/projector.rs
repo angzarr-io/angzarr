@@ -14,7 +14,9 @@
 //!   ([`Kernel::handle`](super::Kernel::handle));
 //! - **catch-up**, a [`CatchUp`] the application runs, a step at a time
 //!   ([`CatchUp::step`], [`CatchUp::step_if_changed`]) or as a loop
-//!   ([`CatchUp::follow`]), on its own runtime: no thread of its own;
+//!   ([`CatchUp::follow`]), on its own runtime: no thread of its own,
+//!   following the store's change feed ([`Changes`]) so a commit costs it
+//!   the streams the commit moved;
 //! - **on the bus**, a [`Subscription`](super::Subscription) of a
 //!   [`Bus`](super::Bus): handed one event at a time by each of a pool of
 //!   instances (the bus's module).
@@ -36,6 +38,8 @@
 
 use std::collections::BTreeMap;
 
+use angzarr_ports::{ChangeCursor, Changed, Changes, StreamChange, CHANGES_PAGE};
+
 use angzarr_proto::v1::{event_page, Cover, EventBook, EventPage};
 use angzarr_router::hpb::ProjectRequest;
 use angzarr_router::router::ProjectorHandler;
@@ -44,9 +48,7 @@ use super::catalog::Catalog;
 use super::error::KernelError;
 use super::handle::Wait;
 use super::misconfigured::Misconfigured;
-use super::store::{
-    ChangeToken, PositionKey, ReadStore, ReadUnit, Store, StoreError, StreamRef, Watch, Write,
-};
+use super::store::{PositionKey, ReadStore, ReadUnit, Store, StoreError, StreamRef, Write};
 use super::upcast::upcast_pages;
 
 /// A projector caught up from a store: every stream of its sources, an
@@ -74,7 +76,25 @@ use super::upcast::upcast_pages;
 ///
 /// A step reads in one read-only unit ([`ReadStore`]), its listing
 /// included: what it hands is one moment of the store, and a write or a
-/// purge landing meanwhile is the next step's. Each page is upcast as a policy's trigger is, through its
+/// purge landing meanwhile is the next step's.
+///
+/// **Following the change feed** ([`CatchUp::step_if_changed`],
+/// [`CatchUp::follow`]): the catch-up keeps the store's change-feed cursor
+/// ([`Changes`]) and the streams of its sources owed a step. A step asks the
+/// feed what moved since the cursor ([`Changes::changed_through`]) and
+/// steps those streams alone; with nothing owed it reads nothing more. Its
+/// first step, and one after an overflow (a cursor the feed no longer
+/// understands), lists the sources and steps every stream, as
+/// [`CatchUp::step`] does, the cursor taken before. The cursor moves when
+/// the feed is read, before the streams it names are; what it named stays
+/// owed until handed (a failed book, a store error) and is stepped again
+/// by the next step, so nothing the feed told is lost. A commit landing
+/// after the feed is read is told by the next answer, and its stream
+/// stepped then (again, harmlessly, if this step's unit saw it). A store
+/// with no change feed has [`CatchUp::step`] alone: every stream, every
+/// step, the caller's explicit choice.
+///
+/// Each page is upcast as a policy's trigger is, through its
 /// domain's upcast port. A book the projector fails (or that does not
 /// upcast) keeps the stream where it was, so the next step hands it again;
 /// the other streams go on. Delivery is at least once: a stored position
@@ -83,9 +103,15 @@ pub struct CatchUp<P> {
     projector: P,
     sources: Vec<String>,
     record: Record,
-    /// The store's change token when a step last handed everything it
-    /// owed ([`CatchUp::step_if_changed`]).
-    token: Option<ChangeToken>,
+    /// Where the store's change feed was last read to; `None` before the
+    /// first step that follows it.
+    cursor: Option<ChangeCursor>,
+    /// A step must list the sources and step every stream: before the
+    /// first, after an overflow, and after one that ended at a store error.
+    scan: bool,
+    /// The streams of the sources the feed told moved, and not yet handed
+    /// what they are owed (one failed, or a step ended first), by [`key`].
+    owed: BTreeMap<(String, Vec<u8>, Option<String>), Cover>,
 }
 
 /// Where a [`CatchUp`] keeps its record.
@@ -199,7 +225,9 @@ impl<P: ProjectorHandler> CatchUp<P> {
             projector,
             sources: sources.iter().map(|source| source.to_string()).collect(),
             record,
-            token: None,
+            cursor: None,
+            scan: true,
+            owed: BTreeMap::new(),
         })
     }
 
@@ -228,40 +256,100 @@ impl<P: ProjectorHandler> CatchUp<P> {
     ) -> Result<Caught, KernelError> {
         let mut caught = Caught::default();
         let mut reads = store.begin_read().await.map_err(KernelError::Store)?;
-        for source in self.sources.clone() {
-            let covers = reads.covers(&source).await.map_err(KernelError::Store)?;
-            for cover in covers {
-                self.catch_stream(store, &mut reads, catalog, cover, &mut caught)
-                    .await?;
-            }
+        for cover in self.listed(&mut reads).await? {
+            self.catch_stream(store, &mut reads, catalog, cover, &mut caught)
+                .await?;
         }
         drop(reads);
         Ok(caught)
     }
 
-    /// [`CatchUp::step`], unless nothing was committed since the last step
-    /// that handed everything it owed (the store's [`Watch`] token is
-    /// unchanged): then `None`, and nothing is read. Tokens compare only
-    /// from one handle, so every call is given the same store handle.
-    pub async fn step_if_changed<S: ReadStore + Store + Watch>(
+    /// One step following the store's change feed: the streams of the
+    /// sources the feed told moved since the last, and those still owed,
+    /// each handed what it is owed, as one read unit saw the store; every
+    /// stream, as [`CatchUp::step`], at the first step and after an
+    /// overflow. `None` when no stream of the sources is owed a step: then
+    /// nothing but the feed is read. A store error ends the step; what was
+    /// handed before it stays handed, and the rest is the next step's.
+    pub async fn step_if_changed<S: ReadStore + Store + Changes>(
         &mut self,
         store: &S,
         catalog: &Catalog,
     ) -> Result<Option<Caught>, KernelError> {
-        let token = store.change_token().await.map_err(KernelError::Store)?;
-        if self.token == Some(token) {
+        self.told(store).await.map_err(KernelError::Store)?;
+        if !self.scan && self.owed.is_empty() {
             return Ok(None);
         }
-        let caught = self.step(store, catalog).await?;
-        self.token = caught.failures.is_empty().then_some(token);
+        let mut caught = Caught::default();
+        let mut reads = store.begin_read().await.map_err(KernelError::Store)?;
+        let covers = match self.scan {
+            true => self.listed(&mut reads).await?,
+            false => self.owed.values().cloned().collect(),
+        };
+        for cover in covers {
+            let settled = match self
+                .catch_stream(store, &mut reads, catalog, cover.clone(), &mut caught)
+                .await
+            {
+                // An edition gone since the feed told of its stream: no
+                // stream the sources list, so it owes nothing.
+                Err(KernelError::Store(StoreError::UnknownEdition { .. })) => true,
+                settled => settled?,
+            };
+            match settled {
+                true => self.owed.remove(&key(&cover)),
+                false => self.owed.insert(key(&cover), cover),
+            };
+        }
+        drop(reads);
+        self.scan = false;
         Ok(Some(caught))
+    }
+
+    /// Read what the store's change feed tells since the cursor: the
+    /// streams of the sources it names owed a step, or, on an overflow,
+    /// every stream. The first read takes the cursor alone: the first step
+    /// steps every stream.
+    async fn told<S: Changes>(&mut self, store: &S) -> Result<(), StoreError> {
+        let Some(since) = &self.cursor else {
+            self.cursor = Some(store.changes_cursor().await?);
+            return Ok(());
+        };
+        let next = match store.changed_through(since, CHANGES_PAGE).await? {
+            Changed::Overflow { next } => {
+                self.scan = true;
+                next
+            }
+            Changed::Streams { changes, next } => {
+                changes.into_iter().for_each(|change| self.moved(change));
+                next
+            }
+        };
+        self.cursor = Some(next);
+        Ok(())
+    }
+
+    /// A stream the feed told moved: owed a step if it is of a source.
+    fn moved(&mut self, change: StreamChange) {
+        if self.sources.contains(&change.stream.domain) {
+            self.owed.insert(key(&change.stream), change.stream);
+        }
+    }
+
+    /// Every stream of the sources, as `reads` lists them.
+    async fn listed<U: ReadUnit>(&self, reads: &mut U) -> Result<Vec<Cover>, KernelError> {
+        let mut listed = Vec::new();
+        for source in &self.sources {
+            listed.extend(reads.covers(source).await.map_err(KernelError::Store)?);
+        }
+        Ok(listed)
     }
 
     /// Follow the store: [`CatchUp::step_if_changed`], then wait `every`
     /// on `wait` (the caller's timer), again and again while `more`, asked
     /// after each poll with what that step did (`None`: nothing changed),
     /// says so. Returns when it does not, or at a store error.
-    pub async fn follow<S: ReadStore + Store + Watch>(
+    pub async fn follow<S: ReadStore + Store + Changes>(
         &mut self,
         store: &S,
         catalog: &Catalog,
@@ -280,6 +368,7 @@ impl<P: ProjectorHandler> CatchUp<P> {
 
     /// Hand `cover`'s stream what it is owed, read through `reads`: its
     /// pages from where the projector is on it, upcast, as one book.
+    /// Whether it is owed nothing more: `false` for a book that failed.
     async fn catch_stream<S: Store, U: ReadUnit>(
         &mut self,
         store: &S,
@@ -287,7 +376,7 @@ impl<P: ProjectorHandler> CatchUp<P> {
         catalog: &Catalog,
         cover: Cover,
         caught: &mut Caught,
-    ) -> Result<(), KernelError> {
+    ) -> Result<bool, KernelError> {
         let stream = StreamRef::try_from(&cover).map_err(KernelError::Store)?;
         let from = self
             .owed(store, reads, &cover)
@@ -298,25 +387,25 @@ impl<P: ProjectorHandler> CatchUp<P> {
             .await
             .map_err(KernelError::Store)?;
         if slice.pages.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let request = match project_request(catalog, &cover, slice.pages, slice.next_sequence).await
         {
             Ok(request) => request,
             Err(error) => {
                 caught.failures.push((cover, error));
-                return Ok(());
+                return Ok(false);
             }
         };
         if let Err(error) = self.projector.dispatch(&request).await {
             caught.failures.push((cover, KernelError::Router(error)));
-            return Ok(());
+            return Ok(false);
         }
         self.handed(store, &cover, slice.next_sequence)
             .await
             .map_err(KernelError::Store)?;
         caught.handed.push(cover);
-        Ok(())
+        Ok(true)
     }
 
     /// Where the projector is on `cover`'s stream: the next sequence it is

@@ -838,8 +838,10 @@ runs two ways, and a third on [the bus](#the-bus):
   call returns; a failure is the caller's `Failure::Projection`, and the
   commit stands.
 - **Caught up**, a `CatchUp` the application runs, a step at a time
-  (`step`, `step_if_changed`, which reads nothing while the store's
-  change token is unchanged) or as a loop (`follow`, on the caller's
+  (`step`, every stream of the sources; `step_if_changed`, which
+  follows the store's change feed, `Changes`, and steps only the streams
+  a commit moved, reading nothing more while none did) or as a loop
+  (`follow`, on the caller's
   timer), on the caller's runtime and no thread of its own. Each step
   reads one moment of the store (a read unit) and hands every stream of
   the sources, an edition's as main's, what it is owed, from where the
@@ -1347,9 +1349,9 @@ impl<P: ProjectorHandler> CatchUp<P> {
     pub fn stored(sources: &[&str], projector: P) -> Result<CatchUp<P>, Misconfigured>; // in the store
     pub async fn step<S: ReadStore + Store + Processed>(&mut self, store: &S, catalog: &Catalog)
         -> Result<Caught, KernelError>;
-    pub async fn step_if_changed<S: ReadStore + Store + Processed + Watch>(&mut self, store: &S,
+    pub async fn step_if_changed<S: ReadStore + Store + Changes>(&mut self, store: &S,
         catalog: &Catalog) -> Result<Option<Caught>, KernelError>;
-    pub async fn follow<S: ReadStore + Store + Processed + Watch>(&mut self, store: &S, catalog: &Catalog,
+    pub async fn follow<S: ReadStore + Store + Changes>(&mut self, store: &S, catalog: &Catalog,
         wait: &dyn Wait, every: Duration, more: impl FnMut(Option<&Caught>) -> bool)
         -> Result<(), KernelError>;
 }

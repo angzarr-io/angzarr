@@ -1,6 +1,6 @@
 //! The projector port's catch-up: each stream of the projector's sources
 //! handed what it is owed, once, from where the projector is on it; held
-//! or stored positions; purges, editions, failures, the change token and
+//! or stored positions; purges, editions, failures, the change feed and
 //! the loop.
 
 use std::sync::{Arc, Mutex};
@@ -482,8 +482,8 @@ fn a_failed_books_stored_position_stays() {
     assert_eq!(recorder.take(), [(cover("account", 1), vec![0, 1], 2)]);
 }
 
-/// With the change token, a step with nothing committed since the last
-/// reads nothing and hands nothing (`None`); one after a commit runs.
+/// Following the change feed, a step with nothing committed since the
+/// last hands nothing (`None`); one after a commit runs.
 #[test]
 fn a_step_if_changed_skips_while_nothing_was_committed() {
     let registry = registry();
@@ -516,7 +516,7 @@ fn a_step_if_changed_skips_while_nothing_was_committed() {
     assert_eq!(recorder.take(), [(cover("account", 1), vec![2], 3)]);
 }
 
-/// A step that failed a book does not keep the token: the next step runs
+/// A step that failed a book keeps its stream owed: the next step runs
 /// again, though nothing was committed.
 #[test]
 fn a_step_with_a_failure_runs_again_unchanged() {

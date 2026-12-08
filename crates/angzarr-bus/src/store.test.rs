@@ -889,3 +889,20 @@ fn a_lane_is_kept_while_it_has_a_cursor_or_a_delivery_out() {
     out.out = Some(0);
     assert!(out.kept(), "a delivery unsettled");
 }
+
+/// WHY: a [`ChangeSource`] as a trait object is the feed it wraps, so a
+/// follower given one reads what the store's own feed would: its cursor
+/// is the store's, and what it tells since is the store's answer.
+#[tokio::test]
+async fn a_change_source_is_its_stores_feed() {
+    let store = MemoryStore::default();
+    append(&store, &stream(1), 1).await;
+    let source: &dyn ChangeSource = &store;
+    let cursor = source.changes_cursor().await.unwrap();
+    assert_eq!(cursor, store.changes_cursor().await.unwrap());
+    append(&store, &stream(2), 1).await;
+    assert_eq!(
+        source.changed_since(&cursor, 8).await.unwrap(),
+        store.changed_since(&cursor, 8).await.unwrap()
+    );
+}

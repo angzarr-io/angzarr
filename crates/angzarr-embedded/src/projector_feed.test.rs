@@ -441,6 +441,32 @@ fn a_store_error_mid_step_leaves_the_rest_owed_to_the_next() {
     assert_eq!(calls.covers, 0, "no full scan for one stream owed");
 }
 
+/// WHY: following the feed hands what a full scan would, and a stream the
+/// feed told of must never wedge it. An edition removed with its last
+/// stream is no stream the sources list, though the feed tells of it:
+/// reading it is refused (the edition is unknown), and that refusal is no
+/// store error ending every step from then on. The stream owes nothing, and
+/// the next step is idle.
+#[test]
+fn an_edition_removed_is_no_stream_owed() {
+    let (store, registry, recorder, mut catch_up) = caught_up_with_idle(false);
+    let fork = cover_in("account", 1, "what-if");
+    crate::toys::fork(store.memory(), &fork);
+    changed(&mut catch_up, &store, &registry);
+    recorder.take();
+    angzarr_ports::Editions::remove_edition_stream(store.memory(), sref(&fork))
+        .ready()
+        .unwrap();
+
+    let caught = changed(&mut catch_up, &store, &registry);
+    assert_eq!(caught.map(|c| c.handed().to_vec()), Some(vec![]));
+    assert_eq!(recorder.take(), []);
+    store.calls();
+    assert!(changed(&mut catch_up, &store, &registry).is_none());
+    let calls = store.calls();
+    assert_eq!((calls.units, calls.streams), (0, vec![]), "owed no more");
+}
+
 /// WHY: a book the projector failed is owed until handed, though nothing
 /// is committed again: the next step hands it, reading that stream alone.
 #[test]

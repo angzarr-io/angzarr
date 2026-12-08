@@ -143,7 +143,43 @@ pub trait Changes: MaybeSend + MaybeSync {
         since: &ChangeCursor,
         limit: usize,
     ) -> impl Future<Output = Result<Changed, StoreError>> + MaybeSend;
+
+    /// Everything the feed tells after `since`, as a follower reads it:
+    /// asked `page` touches at a time ([`Changes::changed_since`]) until an
+    /// answer is caught up (no changes), every answer's changes in order (a
+    /// stream told in two answers is in both, the later at its later head)
+    /// and the cursor after the last; or the overflow, as soon as an answer
+    /// is one. A follower reads what it names, or everything on an overflow,
+    /// and continues from `next`.
+    fn changed_through(
+        &self,
+        since: &ChangeCursor,
+        page: usize,
+    ) -> impl Future<Output = Result<Changed, StoreError>> + MaybeSend {
+        async move {
+            let mut since = since.clone();
+            let mut told = Vec::new();
+            loop {
+                let (changes, next) = match self.changed_since(&since, page).await? {
+                    Changed::Streams { changes, next } => (changes, next),
+                    overflow @ Changed::Overflow { .. } => return Ok(overflow),
+                };
+                since = next;
+                if changes.is_empty() {
+                    return Ok(Changed::Streams {
+                        changes: told,
+                        next: since,
+                    });
+                }
+                told.extend(changes);
+            }
+        }
+    }
 }
+
+/// How many touches a follower asks the feed for at a time
+/// ([`Changes::changed_through`]).
+pub const CHANGES_PAGE: usize = 1024;
 
 #[cfg(all(test, feature = "memory", not(target_arch = "wasm32")))]
 #[path = "changes.test.rs"]

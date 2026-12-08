@@ -37,7 +37,7 @@ use std::time::Duration;
 
 use angzarr_ports::{
     BoxFuture, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitSignal, CommitWait,
-    Processed, ReadStore, ReadUnit, StoreError, StreamRef, Watch,
+    Processed, ReadStore, ReadUnit, StoreError, StreamRef, Watch, CHANGES_PAGE,
 };
 use angzarr_proto::v1::Cover;
 
@@ -80,6 +80,22 @@ impl<T: Changes> ChangeSource for T {
         limit: usize,
     ) -> BoxFuture<'a, Result<Changed, StoreError>> {
         Box::pin(self.changed_since(since, limit))
+    }
+}
+
+/// A [`ChangeSource`] is a [`Changes`], so a feed follows it with the
+/// ports' own [`Changes::changed_through`], as every follower does.
+impl Changes for dyn ChangeSource + '_ {
+    async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
+        self.cursor().await
+    }
+
+    async fn changed_since(
+        &self,
+        since: &ChangeCursor,
+        limit: usize,
+    ) -> Result<Changed, StoreError> {
+        self.since(since, limit).await
     }
 }
 
@@ -179,9 +195,6 @@ impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> PullTransport
         })
     }
 }
-
-/// How many touches a change-feed answer is asked for at most.
-const CHANGES_PAGE: usize = 1024;
 
 /// A stream as the feed tells streams apart.
 type Key = (String, Vec<u8>, Option<String>);
@@ -403,34 +416,27 @@ impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> StoreFeed<'_, S, W> {
             self.lock().stale = true;
             return Ok(());
         };
-        let Some(mut since) = self.lock().cursor.clone() else {
+        let Some(since) = self.lock().cursor.clone() else {
             self.lock().stale = true;
             return Ok(());
         };
-        loop {
-            match changes.since(&since, CHANGES_PAGE).await? {
-                Changed::Overflow { next } => {
-                    let mut state = self.lock();
-                    state.stale = true;
-                    state.cursor = Some(next);
-                    return Ok(());
-                }
-                Changed::Streams { changes, next } => {
-                    let caught_up = changes.is_empty();
-                    let mut state = self.lock();
-                    for change in changes {
-                        if self.scope.holds(&change.stream) {
-                            state.seen(change.stream, change.head);
-                        }
-                    }
-                    state.cursor = Some(next.clone());
-                    since = next;
-                    if caught_up {
-                        return Ok(());
+        let answer = changes.changed_through(&since, CHANGES_PAGE).await?;
+        let mut state = self.lock();
+        match answer {
+            Changed::Overflow { next } => {
+                state.stale = true;
+                state.cursor = Some(next);
+            }
+            Changed::Streams { changes, next } => {
+                for change in changes {
+                    if self.scope.holds(&change.stream) {
+                        state.seen(change.stream, change.head);
                     }
                 }
+                state.cursor = Some(next);
             }
         }
+        Ok(())
     }
 
     /// Whether a commit rang the kept wait since it was armed, polled with
