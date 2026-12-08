@@ -108,3 +108,7 @@ pub(crate) mod clock;
 #[cfg(test)]
 #[path = "served.test.rs"]
 pub(crate) mod served;
+
+#[cfg(test)]
+#[path = "forwarding.test.rs"]
+mod forwarding;
