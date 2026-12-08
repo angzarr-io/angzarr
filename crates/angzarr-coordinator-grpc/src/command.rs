@@ -1,5 +1,5 @@
-//! `CommandHandlerCoordinatorService`: `Handle` and `HandleSync` through the
-//! gate; the other RPCs are UNIMPLEMENTED with a typed status.
+//! `CommandHandlerCoordinatorService`: `Handle`, `HandleSync` and `Deliver`
+//! through the gate; `HandleAsync` is UNIMPLEMENTED with a typed status.
 
 use angzarr_coordinator::{Commands, Gate, Served};
 use angzarr_proto::v1::{CommandBook, ReactionDelivery};
@@ -62,10 +62,22 @@ where
         }))
     }
 
+    /// A policy's output or refusal fact, through the gate: a framework
+    /// principal's alone (a client's is PERMISSION_DENIED), then to the
+    /// endpoint's `deliver`, answered as `handle` is.
     async fn deliver(
         &self,
-        _request: Request<ReactionDelivery>,
+        request: Request<ReactionDelivery>,
     ) -> Result<Response<CommandResult>, Status> {
-        Err(unimplemented("deliver"))
+        let presented = Presented::of(&request)?;
+        let session = self.session(&presented).await?;
+        let answered = session
+            .deliver(request.into_inner())
+            .await
+            .map_err(|failure| status_of(&failure))?;
+        Ok(Response::new(CommandResult {
+            events: answered.events,
+            delivery: answered.delivery.into(),
+        }))
     }
 }

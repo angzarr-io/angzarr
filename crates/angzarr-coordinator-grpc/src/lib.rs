@@ -3,8 +3,9 @@
 //!
 //! - [`Edge`]: an [`angzarr_coordinator::Coordinator`] (commands, reads and
 //!   gate) served. With the `commands` feature it is a
-//!   `CommandHandlerCoordinatorService` (`Handle` through the gate; the
-//!   other RPCs are UNIMPLEMENTED, keyed); with `reads`, an
+//!   `CommandHandlerCoordinatorService` (`Handle`, `HandleSync` and
+//!   `Deliver`, a framework principal's alone, through the gate;
+//!   `HandleAsync` is UNIMPLEMENTED, keyed); with `reads`, an
 //!   `EventQueryService` (`GetEvents`; the other RPCs are UNIMPLEMENTED,
 //!   keyed). On every request the arrival is the one its listener declared
 //!   ([`arrival_of`]) and the credential is the `authorization` bearer
