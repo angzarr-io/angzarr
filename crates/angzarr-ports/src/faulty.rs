@@ -71,15 +71,20 @@ pub enum At {
     Read,
     /// A stream read through a read unit ([`ReadUnit::read`]).
     UnitRead,
+    /// A handler's position read ([`PositionStore::position`]): what a
+    /// policy's run reads before it reads its stream, so another writer
+    /// can run between a commit and the run it sets off.
+    Position,
     /// Whichever comes first of a write, a purge (with the `purge` feature) and a stream read.
     Any,
 }
 
 impl At {
     /// Whether a call made `at` is one this names. `Any` names every kind of
-    /// call but a read unit's read; `at` is a call, so never `Any`.
+    /// call but a read unit's read and a position read; `at` is a call, so
+    /// never `Any`.
     fn names(self, at: At) -> bool {
-        self == at || (self == At::Any && at != At::UnitRead)
+        self == at || (self == At::Any && !matches!(at, At::UnitRead | At::Position))
     }
 }
 
@@ -426,6 +431,7 @@ impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {
 
 impl<S: PositionStore> PositionStore for FaultyStore<S> {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+        self.interleave(At::Position);
         self.inner.position(key).await
     }
 }

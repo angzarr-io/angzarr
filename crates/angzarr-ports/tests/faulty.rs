@@ -255,6 +255,29 @@ async fn an_interleaving_at_any_runs_before_the_first_read_or_write() {
     }
 }
 
+/// A position read is a point of its own: what a test runs another writer
+/// at, between a commit and the policy run it sets off (which reads its
+/// positions first). `Any` does not name it, so an interleaving armed at
+/// `Any` still runs at the next read, write or purge.
+#[tokio::test]
+async fn an_interleaving_at_a_position_read_runs_just_before_it_and_not_at_any() {
+    let store = holding(1).await;
+    let runs = Arc::new(AtomicU32::new(0));
+    store.before(At::Any, appending(&runs));
+    store.before(At::Position, appending(&runs));
+    let key = PositionKey {
+        handler: "h",
+        stream: stream(),
+    };
+    store.position(key).await.unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "at the position read");
+    assert!(store.ran(At::Position));
+    assert!(!store.ran(At::Any), "not at a position read");
+    store.read(stream(), 0, None).await.unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 2, "Any, at the read");
+    assert!(store.ran(At::Any));
+}
+
 #[tokio::test]
 async fn an_interleaving_at_a_write_waits_out_a_read_and_a_unit_read() {
     let store = holding(1).await;
