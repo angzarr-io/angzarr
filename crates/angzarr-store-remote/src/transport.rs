@@ -7,14 +7,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use angzarr_bus::{
     Body, Delivery, Feed, MaybeSend, Opening, OrderingKey, PullTransport, Pumped, Settle, Sink,
     Stop, Transport,
 };
-use angzarr_ports::{EventRead, PositionKey, PositionStore, StoreError, StreamRef};
+use angzarr_ports::{EventRead, StoreError, StreamRef};
 use angzarr_proto::v1::{Cover, EventBook};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tonic::Streaming;
@@ -26,8 +26,10 @@ const HELD: Duration = Duration::from_millis(50);
 
 /// Follows the writer's remote projector. A run joins the push (`Follow`),
 /// then announces, stream by stream and one sequence at a time, what the
-/// subscriber has not yet handled: from its stored position (`positions`) to
-/// the head the writer lists, each a `Body::Reference` the bus fills through
+/// subscriber has not yet handled: from its mark in the opening
+/// ([`Opening::marks`], read by the bus from the subscriber's tracker,
+/// wherever it keeps them; 0 for a stream not listed) to the head the writer
+/// lists, each a `Body::Reference` the bus fills through
 /// `RemoteStore`. A stop therefore takes nothing new once the delivery in
 /// its handler settles, however far behind the subscriber was. Pushed
 /// events follow in commit order per stream, and when the writer drops it
@@ -35,24 +37,22 @@ const HELD: Duration = Duration::from_millis(50);
 /// what is still owed: what it missed is recovered from the writer's store
 /// by the bus, never lost, and what it already handled is de-duplicated by
 /// stream sequence.
-pub struct RemoteProjectorTransport<P> {
-    pumped: Pumped<Followed<P>>,
+pub struct RemoteProjectorTransport {
+    pumped: Pumped<Followed>,
 }
 
-impl<P: PositionStore + 'static> RemoteProjectorTransport<P> {
-    /// A transport over `store` (where the bus reads, too) for a subscriber
-    /// whose positions are in `positions`.
-    pub fn new(store: &RemoteStore, positions: Arc<P>) -> RemoteProjectorTransport<P> {
+impl RemoteProjectorTransport {
+    /// A transport over `store` (where the bus reads, too).
+    pub fn new(store: &RemoteStore) -> RemoteProjectorTransport {
         RemoteProjectorTransport {
             pumped: Pumped::new(Followed {
                 store: store.clone(),
-                positions,
             }),
         }
     }
 }
 
-impl<P: PositionStore + 'static> Transport for RemoteProjectorTransport<P> {
+impl Transport for RemoteProjectorTransport {
     type Error = StoreError;
 
     fn run<'a, K: Sink>(
@@ -66,23 +66,25 @@ impl<P: PositionStore + 'static> Transport for RemoteProjectorTransport<P> {
 }
 
 /// The push as a pull transport: opens a [`Pushes`] feed per run.
-struct Followed<P> {
+struct Followed {
     store: RemoteStore,
-    positions: Arc<P>,
 }
 
-impl<P: PositionStore + 'static> PullTransport for Followed<P> {
+impl PullTransport for Followed {
     type Token = Delivery;
     type Error = StoreError;
     type Feed<'t>
-        = Pushes<'t, P>
+        = Pushes<'t>
     where
         Self: 't;
 
-    async fn open<'t>(&'t self, opening: Opening<'_>) -> Result<Pushes<'t, P>, StoreError> {
+    async fn open<'t>(&'t self, opening: Opening<'_>) -> Result<Pushes<'t>, StoreError> {
+        let marks = (opening.marks.iter())
+            .map(|(cover, mark)| (OrderingKey::of(cover), *mark))
+            .collect();
         let feed = Pushes {
             store: &self.store,
-            positions: &self.positions,
+            marks,
             name: opening.name.to_string(),
             domains: opening.scope.domains().to_vec(),
             books: AsyncMutex::new(None),
@@ -121,9 +123,10 @@ struct State {
 }
 
 /// One run's deliveries.
-struct Pushes<'s, P> {
+struct Pushes<'s> {
     store: &'s RemoteStore,
-    positions: &'s Arc<P>,
+    /// The subscriber's mark on each stream it holds one on, as opened.
+    marks: BTreeMap<OrderingKey, u64>,
     name: String,
     domains: Vec<String>,
     /// The joined push; `None` before the first join and after it ended.
@@ -153,13 +156,13 @@ fn waits_for_lane(lanes: &BTreeMap<OrderingKey, Lane>, queued: &Delivery) -> boo
             .is_some_and(|lane| lane.owes() && queued.sequence > lane.last)
 }
 
-impl<P: PositionStore> Pushes<'_, P> {
+impl Pushes<'_> {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Join the push, then list the streams of the scope and owe each the
-    /// sequences from the subscriber's position to its head, announced one
+    /// sequences from the subscriber's mark to its head, announced one
     /// at a time (see [`Lane`]). Joined before the heads are listed: nothing
     /// committed between the two is missed.
     async fn join(&self) -> Result<(), StoreError> {
@@ -173,12 +176,8 @@ impl<P: PositionStore> Pushes<'_, P> {
                 let Some(last) = head.next_sequence.checked_sub(1) else {
                     continue;
                 };
-                let key = PositionKey {
-                    handler: &self.name,
-                    stream: sref,
-                };
-                let position = self.positions.position(key).await?;
-                owed.push((stream, position, last));
+                let marked = self.marks.get(&OrderingKey::of(&stream));
+                owed.push((stream, marked.copied().unwrap_or_default(), last));
             }
         }
         let mut state = self.state();
@@ -273,7 +272,7 @@ impl<P: PositionStore> Pushes<'_, P> {
     }
 }
 
-impl<P: PositionStore> Feed for Pushes<'_, P> {
+impl Feed for Pushes<'_> {
     type Token = Delivery;
     type Error = StoreError;
 

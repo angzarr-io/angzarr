@@ -9,10 +9,11 @@
 //! crate is what the subscriber runs:
 //!
 //! - `RemoteProjectorTransport`: angzarr-bus's push `Transport` over
-//!   `Follow`. The bus (`Hub`) on top of it is unchanged: its positions are
-//!   the subscriber's own store, its gap recovery and catch-up read the
-//!   writer's store through `RemoteStore`'s `EventRead` (`GetEvents`,
-//!   `ListStreams`), and it de-duplicates by stream sequence.
+//!   `Follow`, opened at the subscriber's marks (`Opening::marks`, which
+//!   the bus reads from the subscription's tracker, wherever it keeps
+//!   them). The bus (`Hub`) on top of it is unchanged: its gap recovery and
+//!   catch-up read the writer's store through `RemoteStore`'s `EventRead`
+//!   (`GetEvents`, `ListStreams`), and it de-duplicates by stream sequence.
 //! - `RemoteStore`: `EventRead` over `EventQueryService.GetEvents` and
 //!   `ListStreams`, behind the writer's bearer gate. It writes nothing.
 

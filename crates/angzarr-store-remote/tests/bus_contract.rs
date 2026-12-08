@@ -442,7 +442,7 @@ type ReferenceBus<'h, T> = Hub<'h, Brokerish<T>, Store, Reference<'h>, Faulted<'
 impl Harness for Run {
     type Projector = (String, Arc<dyn Sink>);
     type Policy = Policy;
-    type Bus<'h> = ReferenceBus<'h, RemoteProjectorTransport<Store>>;
+    type Bus<'h> = ReferenceBus<'h, RemoteProjectorTransport>;
     type Scripted<'h> = ReferenceBus<'h, Pumped<Scripted>>;
 
     fn domains(&self) -> Domains {
@@ -456,10 +456,7 @@ impl Harness for Run {
     /// A push transport has no poll: `wake` is moot, every delivery is the
     /// writer's push (or the catch-up it announces).
     fn bus(&self, _wake: Wake, carry: Carry) -> Self::Bus<'_> {
-        self.hub(
-            RemoteProjectorTransport::new(&self.remote, Arc::clone(&self.store)),
-            carry,
-        )
+        self.hub(RemoteProjectorTransport::new(&self.remote), carry)
     }
 
     fn bus_over(&self, transport: Scripted, carry: Carry) -> Self::Scripted<'_> {

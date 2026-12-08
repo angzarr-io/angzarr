@@ -16,7 +16,6 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::hpb::{HandleRequest, HandleResponse};
 use angzarr_embedded::angzarr_router::router::CommandHandler;
 use angzarr_embedded::{Any, Kernel, Registry, Sampled, Timestamp};
-use angzarr_ports::memory::MemoryStore;
 use angzarr_store_remote::RemoteProjectorTransport;
 use support::{serve, PATIENCE};
 
@@ -129,8 +128,7 @@ async fn a_client_folds_what_a_real_kernel_commits() {
     let client = {
         let folded = folded.clone();
         tokio::spawn(async move {
-            let positions = std::sync::Arc::new(MemoryStore::default());
-            let transport = RemoteProjectorTransport::new(&remote, positions);
+            let transport = RemoteProjectorTransport::new(&remote);
             let scope = Scope::domain("till");
             let opening = Opening {
                 name: "till-fold",

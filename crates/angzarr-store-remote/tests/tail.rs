@@ -10,10 +10,9 @@ mod support;
 use std::time::Duration;
 
 use angzarr_bus::{stop, Delivery, Opening, Scope, Settle, Sink, StopHandle, Transport};
-use angzarr_bus::{Body, Credit};
-use angzarr_ports::contract::main_stream;
-use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::{EventRead, EventStore, PositionKey, StreamRef, Write};
+use angzarr_bus::{Body, Credit, OrderingKey};
+use angzarr_ports::contract::{fork, main_stream};
+use angzarr_ports::{EventRead, StreamRef};
 use angzarr_proto::v1::{Cover, EventBook};
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_tail::v1::remote_projector_service_client::RemoteProjectorServiceClient;
@@ -365,8 +364,7 @@ async fn the_transport_announces_what_exists_then_delivers_the_push() {
     let served = serve("tail-transport").await;
     served.writer.append(account(1), 3).await;
     let remote: RemoteStore = served.remote().await;
-    let positions = std::sync::Arc::new(MemoryStore::default());
-    let transport = RemoteProjectorTransport::new(&remote, positions);
+    let transport = RemoteProjectorTransport::new(&remote);
     let scope = Scope::domain("account");
     let opening = Opening {
         name: "tail-test",
@@ -391,38 +389,117 @@ async fn the_transport_announces_what_exists_then_delivers_the_push() {
     );
 }
 
-/// Why: what the subscriber already handled is not announced again: the
-/// announcement starts at its stored position, not at the stream's start.
-#[tokio::test]
-async fn the_transport_announces_from_the_subscribers_position() {
-    let served = serve("tail-from-position").await;
-    served.writer.append(account(1), 4).await;
-    let remote: RemoteStore = served.remote().await;
-    let positions = std::sync::Arc::new(MemoryStore::default());
-    let at = [(
-        PositionKey {
-            handler: "tail-test",
-            stream: account(1),
-        },
-        2,
-    )];
-    positions.write(Write::positions(&at)).await.unwrap();
-    let transport = RemoteProjectorTransport::new(&remote, positions);
+/// A sink that records each delivery's stream and sequence, and fires its
+/// stop after `wanted`.
+struct Streams {
+    seen: std::sync::Mutex<Vec<(Cover, u64)>>,
+    wanted: usize,
+    stop: StopHandle,
+}
+
+impl Sink for Streams {
+    async fn deliver(&self, delivery: Delivery) -> Settle {
+        let mut seen = self.seen.lock().unwrap();
+        seen.push((delivery.stream, delivery.sequence));
+        if seen.len() >= self.wanted {
+            self.stop.fire();
+        }
+        Settle::Handled
+    }
+}
+
+/// What `transport` delivers of the account domain, opened at `marks`,
+/// until `wanted` deliveries came: each stream's and sequence, in a stable
+/// order.
+async fn delivered_from(
+    transport: &RemoteProjectorTransport,
+    marks: &[(Cover, u64)],
+    wanted: usize,
+) -> Vec<(Cover, u64)> {
     let scope = Scope::domain("account");
     let (stopper, stopped) = stop();
-    let sink = Recording {
+    let sink = Streams {
         seen: Default::default(),
-        wanted: 2,
+        wanted,
         stop: stopper,
     };
-    tokio::time::timeout(PATIENCE, transport.run(opening(&scope), &sink, stopped))
+    let opened = Opening {
+        marks,
+        ..opening(&scope)
+    };
+    tokio::time::timeout(PATIENCE, transport.run(opened, &sink, stopped))
         .await
         .expect("drains and ends once stopped")
         .unwrap();
+    let mut seen = sink.seen.into_inner().unwrap();
+    seen.sort_by_key(|(cover, sequence)| (OrderingKey::of(cover), *sequence));
+    seen
+}
+
+/// Why: a subscriber that keeps its own durable marks is opened at them by
+/// the bus, and must not be offered again what it has handled: the
+/// announcement of a marked stream starts at its mark, and of a stream not
+/// marked at its start.
+#[tokio::test]
+async fn the_transport_announces_each_stream_from_its_mark_in_the_opening() {
+    let served = serve("tail-from-mark").await;
+    served.writer.append(account(1), 4).await;
+    served.writer.append(account(2), 1).await;
+    let remote: RemoteStore = served.remote().await;
+    let transport = RemoteProjectorTransport::new(&remote);
+    let marks = [(account(1).to_cover(), 2)];
     assert_eq!(
-        *sink.seen.lock().unwrap(),
-        [(2, true), (3, true)],
-        "from the position, to the head"
+        delivered_from(&transport, &marks, 3).await,
+        [
+            (account(1).to_cover(), 2),
+            (account(1).to_cover(), 3),
+            (account(2).to_cover(), 0),
+        ],
+        "the marked stream from its mark, the other from its start"
+    );
+}
+
+/// Why: an edition is a stream of its own, its sequences apart from main's:
+/// two streams that differ only in edition are announced each from its own
+/// mark.
+#[tokio::test]
+async fn two_editions_of_a_root_are_announced_each_from_its_own_mark() {
+    let served = serve("tail-editions").await;
+    served.writer.append(account(1), 3).await;
+    let edition = StreamRef {
+        edition: Some("what-if"),
+        ..account(1)
+    };
+    let forked = fork(&served.writer.store, edition).await;
+    assert_eq!(forked, 3, "forked at main's head");
+    served.writer.append(edition, 1).await;
+    let remote: RemoteStore = served.remote().await;
+    let transport = RemoteProjectorTransport::new(&remote);
+    let marks = [(account(1).to_cover(), 2), (edition.to_cover(), 4)];
+    assert_eq!(
+        delivered_from(&transport, &marks, 2).await,
+        [(account(1).to_cover(), 2), (edition.to_cover(), 4)],
+        "each edition from its own mark"
+    );
+}
+
+/// Why: a purged stream's tombstone stands at the sequence after the last
+/// event its subscriber handled: opened at that mark, the transport
+/// announces the tombstone first, then what was written after it.
+#[cfg(feature = "purge")]
+#[tokio::test]
+async fn a_purged_stream_opened_at_its_mark_announces_its_tombstone_next() {
+    let served = serve("tail-purged-mark").await;
+    served.writer.append(account(1), 2).await;
+    served.writer.purge(account(1)).await;
+    served.writer.append(account(1), 1).await;
+    let remote: RemoteStore = served.remote().await;
+    let transport = RemoteProjectorTransport::new(&remote);
+    let marks = [(account(1).to_cover(), 2)];
+    assert_eq!(
+        delivered_from(&transport, &marks, 2).await,
+        [(account(1).to_cover(), 2), (account(1).to_cover(), 3)],
+        "the tombstone at the mark, then what follows"
     );
 }
 
@@ -556,8 +633,7 @@ fn opening(scope: &Scope) -> Opening<'_> {
 async fn the_transport_rejoins_when_the_writer_drops_it_for_credit() {
     let served = serve_with("tail-rejoin", 2).await;
     let remote = served.remote().await;
-    let positions = std::sync::Arc::new(MemoryStore::default());
-    let transport = RemoteProjectorTransport::new(&remote, positions);
+    let transport = RemoteProjectorTransport::new(&remote);
     let scope = Scope::domain("account");
     let (stopper, stopped) = stop();
     let sink = Reaching {
@@ -589,8 +665,7 @@ async fn the_transport_ends_in_an_error_when_the_writer_refuses_it() {
     let served = serve("tail-refused").await;
     served.writer.append(account(1), 1).await;
     let remote = served.remote().await;
-    let positions = std::sync::Arc::new(MemoryStore::default());
-    let transport = RemoteProjectorTransport::new(&remote, positions);
+    let transport = RemoteProjectorTransport::new(&remote);
     let scope = Scope::domain("account");
     let (stopper, stopped) = stop();
     let sink = Reaching {

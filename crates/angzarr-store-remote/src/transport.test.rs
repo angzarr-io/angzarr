@@ -1,13 +1,11 @@
 //! The feed's ordering: what is offered when, over a state made by hand (no
 //! connection: the channel is lazy and never dialled).
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use angzarr_bus::{Body, Delivery, OrderingKey};
 use angzarr_ports::contract::page;
-use angzarr_ports::memory::MemoryStore;
 use angzarr_proto::v1::Cover;
 use tonic::transport::Endpoint;
 
@@ -40,16 +38,13 @@ fn lane(domain: &str, cursor: u64, last: u64) -> (OrderingKey, Lane) {
     )
 }
 
-fn feed(store: &RemoteStore, positions: &Arc<MemoryStore>) -> Pushes<'static, MemoryStore>
-where
-{
-    // SAFETY-free lifetime extension is not needed: the test owns both for
-    // the feed's whole life, so they are leaked into statics.
+fn feed(store: &RemoteStore) -> Pushes<'static> {
+    // The test owns the store for the feed's whole life, so it is leaked
+    // into a static.
     let store: &'static RemoteStore = Box::leak(Box::new(store.clone()));
-    let positions: &'static Arc<MemoryStore> = Box::leak(Box::new(Arc::clone(positions)));
     Pushes {
         store,
-        positions,
+        marks: BTreeMap::new(),
         name: "view".to_string(),
         domains: vec!["a".to_string()],
         books: AsyncMutex::new(None),
@@ -58,15 +53,12 @@ where
     }
 }
 
-async fn pushes() -> Pushes<'static, MemoryStore> {
+async fn pushes() -> Pushes<'static> {
     let channel = Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
-    feed(
-        &RemoteStore::new(channel, None),
-        &Arc::new(MemoryStore::new()),
-    )
+    feed(&RemoteStore::new(channel, None))
 }
 
-fn with(feed: &Pushes<'_, MemoryStore>, lanes: &[(OrderingKey, Lane)], queue: Vec<Delivery>) {
+fn with(feed: &Pushes<'_>, lanes: &[(OrderingKey, Lane)], queue: Vec<Delivery>) {
     let mut state = feed.state();
     for (key, l) in lanes {
         state.lanes.insert(

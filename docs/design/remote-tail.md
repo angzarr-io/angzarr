@@ -102,9 +102,9 @@ own store; `Hub::reading(transport, &positions, dispatch, StoreRead::new(&remote
 
 - `run` joins the push, then ANNOUNCES what the subscriber has not handled,
   stream by stream and ONE SEQUENCE AT A TIME: for each listed stream of its
-  scope (`ListStreams` and a head read) a lane from the subscriber's stored
-  position (the transport is given the subscriber's position store, as an
-  `Arc`) to the head, each a `Body::Reference` delivery the hub fills through
+  scope (`ListStreams` and a head read) a lane from the subscriber's mark
+  (`Opening::marks`, which the hub reads from the subscription's tracker,
+  wherever it keeps them; 0 for a stream not listed) to the head, each a `Body::Reference` delivery the hub fills through
   `EventRead` (`GetEvents`), as the store transport's lanes do. A stop
   therefore takes nothing new once the delivery in its handler settles:
   the hub's gap fill is not interrupted by a stop, so the transport never
