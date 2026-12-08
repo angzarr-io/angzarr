@@ -335,11 +335,10 @@ async fn a_clients_delivery_is_refused_and_nothing_is_written() {
     assert!(read.iter().all(|book| book.pages.is_empty()), "{read:?}");
 }
 
-/// Why: only Handle, HandleSync and GetEvents are served; the other RPCs say so with a
+/// Why: only Handle, HandleSync, Deliver and GetEvents are served; the other RPCs say so with a
 /// typed status (key and operation), never answering as if they had run.
 #[tokio::test]
 async fn the_other_rpcs_are_unimplemented_with_a_typed_status() {
-    use angzarr_proto::v1::ReactionDelivery;
     use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
     use angzarr_proto_transport_distributed::v1::CorrelationQuery;
 
@@ -353,12 +352,6 @@ async fn the_other_rpcs_are_unimplemented_with_a_typed_status() {
         (
             "handle_async",
             c.handle_async(bearing(CommandBook::default(), WRITER))
-                .await
-                .unwrap_err(),
-        ),
-        (
-            "deliver",
-            c.deliver(bearing(ReactionDelivery::default(), WRITER))
                 .await
                 .unwrap_err(),
         ),
