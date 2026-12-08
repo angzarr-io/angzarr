@@ -2848,3 +2848,44 @@ fn under_stay_a_faulting_output_holds_the_position_and_the_rest_are_delivered() 
         "held at the trigger"
     );
 }
+
+/// A failure that holds the position (the store's, with retries off) on
+/// one output holds it for the whole reaction: the outputs after it are
+/// still delivered, and no later output's write carries the position past
+/// the trigger, so `Kernel::resume` runs the reaction again (the outputs
+/// that landed deduplicated).
+#[test]
+fn a_held_output_holds_the_position_and_the_rest_are_delivered() {
+    let plain = registry();
+    let mut registry = registry();
+    registry.policy(TwoLedgers).unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(crate::toys::no_retries());
+    let store = Recording::default();
+    opened(&store, &plain, 1, 0);
+    let account = cover("account", 1);
+    let before = position(store.inner(), "two-ledgers", &account);
+    // The command's write lands, the first ledger's fails.
+    store.fail(failing(1, Fault::Unavailable));
+    assert!(kernel
+        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .ready()
+        .is_err());
+    assert_eq!(
+        pages(store.inner(), &two_ledgers(0)),
+        [],
+        "the first failed"
+    );
+    assert_eq!(
+        pages(store.inner(), &two_ledgers(1)).len(),
+        1,
+        "the second delivered"
+    );
+    assert_eq!(
+        position(store.inner(), "two-ledgers", &account),
+        before,
+        "held: the first output is still owed"
+    );
+}

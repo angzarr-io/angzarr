@@ -1565,7 +1565,10 @@ impl<'k> Run<'k> {
     /// policy's Translate ([`Run::refusal_step`]), unless it declares
     /// ABORTED, which is re-run to its cap and dead-lettered as a
     /// handler's ABORTED is (decision 14.111); one the framework refuses is
-    /// dead-lettered, never translated.
+    /// dead-lettered, never translated. Every output is dispatched,
+    /// whatever came of those before it (policies.md §5): the step answers
+    /// the first failure, and its position moves past the trigger only when
+    /// every output's failure moves it ([`Run::output`]).
     async fn react<P: Port>(
         &mut self,
         port: &mut P,
@@ -1589,14 +1592,17 @@ impl<'k> Run<'k> {
             .orders(port, policy, &event, &trigger, &position)
             .await
             .map_err(|error| (path.to_vec(), error))?;
-        let store = |path: Vec<Step>, e| (path, StepError::Kernel(KernelError::Store(e)));
         if orders.is_empty() {
             return port
                 .write_positions(&position)
                 .await
-                .map_err(|e| store(path.to_vec(), e));
+                .map_err(|e| (path.to_vec(), StepError::Kernel(KernelError::Store(e))));
         }
         let last = orders.len() - 1;
+        // The first failure, at which output, and whether every failure so
+        // far moves the position past the trigger.
+        let mut failed: Option<(usize, Failed)> = None;
+        let mut moves = true;
         for (index, order) in orders.iter().enumerate() {
             let mut path = path.to_vec();
             path.push(Step {
@@ -1607,67 +1613,93 @@ impl<'k> Run<'k> {
                 let limit = self.limit;
                 return Err((path, StepError::Kernel(KernelError::ChainTooDeep { limit })));
             }
-            let checked = match order.check_logged(self.registry.catalog(), self.letters, &event) {
-                Ok(checked) => checked,
-                Err(m) => return Err((path, StepError::Kernel(KernelError::Malformed(m)))),
-            };
-            let delivered = checked.identify(self.sampled);
-            let positions: &[(&str, &Cover, u64)] = match index == last {
+            // The last output's write carries the position, unless an
+            // output before it failed: then it is decided once every
+            // output is dispatched.
+            let positions: &[(&str, &Cover, u64)] = match index == last && failed.is_none() {
                 true => &position,
                 false => &[],
             };
-            let raised = self.letters.count();
-            let failure = match self.step(port, delivered.clone(), positions).await {
-                Ok(stepped) => {
-                    self.enqueue(stepped, path);
-                    continue;
-                }
-                Err(failure) => failure,
-            };
-            if self.settled_by_letter(&delivered, &failure, raised) {
-                // Its dead letter is its record: the step is done.
-                if !positions.is_empty() {
-                    port.write_positions(positions)
-                        .await
-                        .map_err(|e| store(path.clone(), e))?;
-                }
-                continue;
-            }
-            match failure {
-                // A refusal declaring ABORTED was re-run to its cap and
-                // dead-lettered there, as a handler's ABORTED is: never
-                // translated (decision 14.111).
-                Failure::Rejected(rejected) if !aborted(&rejected) => {
-                    match self
-                        .refusal_step(port, policy, &event, &rejected, &delivered, positions)
-                        .await
-                    {
-                        Ok(stepped) => self.enqueue(stepped, path),
-                        Err(error) => return Err((path, error)),
-                    }
-                }
-                Failure::Kernel(KernelError::Router(error)) if route::is_handler_fault(&error) => {
-                    let error = KernelError::Router(error);
-                    if self.letters.count() == raised {
-                        dead_letter::write_command(
-                            self.letters,
-                            self.registry.catalog(),
-                            &delivered,
-                            &error,
-                        );
-                    }
-                    self.past_bug(port, &position)
-                        .await
-                        .map_err(|e| (path.clone(), e))?;
-                    return Err((path, StepError::Kernel(error)));
-                }
-                failure => {
-                    let failed = self.step_failed(port, &position, failure).await;
-                    return Err((path, failed));
-                }
+            let output = (policy, &event, order);
+            if let Err((error, moved)) = self.output(port, output, positions, &path).await {
+                moves &= moved;
+                failed.get_or_insert((index, (path, error)));
             }
         }
-        Ok(())
+        let Some((first, (path, error))) = failed else {
+            return Ok(());
+        };
+        if first < last && moves {
+            self.past_bug(port, &position)
+                .await
+                .map_err(|e| (path.clone(), e))?;
+        }
+        Err((path, error))
+    }
+
+    /// One output of a reaction (`order`, of `policy`'s answer to `event`)
+    /// as a step of its own, at `path`, written with `positions`, each
+    /// output dispatched on its own (policies.md §5). Its failure, and
+    /// whether that failure moves the position past the trigger (a bug
+    /// dead-lettered, a failure given up at its cap), unless the kernel
+    /// keeps it there ([`OnPolicyBug::Stay`]); a malformed output, and a
+    /// failure the kernel would run again, hold it.
+    async fn output<P: Port>(
+        &mut self,
+        port: &mut P,
+        (policy, event, order): (&PolicyEntry, &EventBook, &Order),
+        positions: &[(&str, &Cover, u64)],
+        path: &[Step],
+    ) -> Result<(), (StepError, bool)> {
+        let store = |e| (StepError::Kernel(KernelError::Store(e)), false);
+        let checked = order
+            .check_logged(self.registry.catalog(), self.letters, event)
+            .map_err(|m| (StepError::Kernel(KernelError::Malformed(m)), false))?;
+        let delivered = checked.identify(self.sampled);
+        let raised = self.letters.count();
+        let failure = match self.step(port, delivered.clone(), positions).await {
+            Ok(stepped) => {
+                self.enqueue(stepped, path.to_vec());
+                return Ok(());
+            }
+            Err(failure) => failure,
+        };
+        if self.settled_by_letter(&delivered, &failure, raised) {
+            // Its dead letter is its record: the step is done.
+            if !positions.is_empty() {
+                port.write_positions(positions).await.map_err(store)?;
+            }
+            return Ok(());
+        }
+        match failure {
+            // A refusal declaring ABORTED was re-run to its cap and
+            // dead-lettered there, as a handler's ABORTED is: never
+            // translated (decision 14.111).
+            Failure::Rejected(rejected) if !aborted(&rejected) => {
+                let refused = (&rejected, &delivered);
+                let stepped = self
+                    .refusal_step(port, policy, event, refused, positions)
+                    .await?;
+                self.enqueue(stepped, path.to_vec());
+                Ok(())
+            }
+            Failure::Kernel(KernelError::Router(error)) if route::is_handler_fault(&error) => {
+                let error = KernelError::Router(error);
+                if self.letters.count() == raised {
+                    dead_letter::write_command(
+                        self.letters,
+                        self.registry.catalog(),
+                        &delivered,
+                        &error,
+                    );
+                }
+                self.past_bug(port, positions)
+                    .await
+                    .map_err(|e| (e, false))?;
+                Err((StepError::Kernel(error), true))
+            }
+            failure => Err(self.step_failed(port, positions, failure).await),
+        }
     }
 
     /// `policy`'s answer to `event` (its one page, `trigger`): its outputs,
@@ -1809,21 +1841,23 @@ impl<'k> Run<'k> {
         }
     }
 
-    /// A policy's step's `failure`, as the chain's: retried or re-run to
-    /// its cap and dead-lettered, `positions` do what a bug's do
-    /// ([`Run::past_bug`]).
+    /// A policy's step's `failure`, as the chain's, and whether it moves
+    /// the position past the trigger: retried or re-run to its cap and
+    /// dead-lettered, `positions` do what a bug's do ([`Run::past_bug`]);
+    /// any other holds them.
     async fn step_failed<P: Port>(
         &self,
         port: &mut P,
         positions: &[(&str, &Cover, u64)],
         failure: Failure<Rejected>,
-    ) -> StepError {
-        if self.retried(&failure, Caller::Kernel) || given_up(&failure) {
+    ) -> (StepError, bool) {
+        let moves = self.retried(&failure, Caller::Kernel) || given_up(&failure);
+        if moves {
             if let Err(error) = self.past_bug(port, positions).await {
-                return error;
+                return (error, false);
             }
         }
-        step_error(failure)
+        (step_error(failure), moves)
     }
 
     /// `delivered`'s refusal fact (decision 46 #5, the one refusal path):
@@ -1838,16 +1872,16 @@ impl<'k> Run<'k> {
     /// (unless the kernel says to stay: [`OnPolicyBug::Stay`]). A refusal
     /// fact its source cannot record (an empty payload is no type its
     /// router handles, C-0834) is dead-lettered there, and only
-    /// `positions` written.
+    /// `positions` written. A failure comes with whether it moves the
+    /// position past the trigger, as [`Run::output`]'s.
     async fn refusal_step<P: Port>(
         &mut self,
         port: &mut P,
         policy: &PolicyEntry,
         event: &EventBook,
-        rejected: &Rejected,
-        delivered: &Identified,
+        (rejected, delivered): (&Rejected, &Identified),
         positions: &[(&str, &Cover, u64)],
-    ) -> Result<Stepped, StepError> {
+    ) -> Result<Stepped, (StepError, bool)> {
         let request = hpb::TranslateRequest {
             trigger: Some(event.clone()),
             command: delivered.to_delivery(),
@@ -1864,8 +1898,10 @@ impl<'k> Run<'k> {
                     Component::policy(policy.name()),
                     Cause::Kernel(&error),
                 );
-                self.past_bug(port, positions).await?;
-                return Err(StepError::PolicyFailed(failure));
+                self.past_bug(port, positions)
+                    .await
+                    .map_err(|e| (e, false))?;
+                return Err((StepError::PolicyFailed(failure), true));
             }
         };
         let trigger = delivered.causation().cloned().unwrap_or_default();
@@ -1884,7 +1920,7 @@ impl<'k> Run<'k> {
                 Component::policy(policy.name()),
                 Cause::Malformed(&m),
             );
-            StepError::Kernel(KernelError::Malformed(m))
+            (StepError::Kernel(KernelError::Malformed(m)), false)
         })?;
         let fact = checked.identify(self.sampled);
         let raised = self.letters.count();
@@ -1897,7 +1933,7 @@ impl<'k> Run<'k> {
         }
         port.write_positions(positions)
             .await
-            .map_err(|e| StepError::Kernel(KernelError::Store(e)))?;
+            .map_err(|e| (StepError::Kernel(KernelError::Store(e)), false))?;
         Ok(Stepped::Nothing)
     }
 
