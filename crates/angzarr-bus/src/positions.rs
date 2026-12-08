@@ -7,6 +7,10 @@
 //!   ([`PositionStore`]), under the subscription's name. They outlive the
 //!   process; a policy's is written by its dispatch in the same write as its
 //!   outputs, which only a tracker in the store can make atomic.
+//! - A subscriber's own: a durable tracker that keeps its marks outside the
+//!   store (a projector's database, its view and marks in one transaction).
+//!   It resumes from its own marks; it is not atomic with outputs, so
+//!   projectors only.
 //! - [`MemoryPositions`]: in this process only, empty at the start of every
 //!   serve. Nothing is written to any store, so a restart (a new process, a
 //!   new serve) is handed the whole history again: its handler must be
@@ -16,7 +20,8 @@
 //! subscription's value and a new tracker (a coordinator-held durable one, a
 //! remote one) needs no change to the hub. Its calls return boxed futures
 //! for that: one allocation per first delivery of a stream and per handled
-//! event, beside the store read each already makes.
+//! event, beside the store read each already makes, and one per
+//! subscription per serve for its [marks](Positions::marks).
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
@@ -31,13 +36,17 @@ use angzarr_proto::v1::Cover;
 pub trait Positions: MaybeSend + MaybeSync {
     /// Whether a position can be committed in the same write as a policy's
     /// outputs. Only then may a policy be served on it: the hub refuses a
-    /// policy subscription on a tracker that cannot.
+    /// policy subscription on a tracker that cannot. Such a tracker keeps
+    /// its marks in the store, so it also [resumes](Positions::resumes).
     fn atomic_with_outputs(&self) -> bool;
 
-    /// Whether the positions outlive the serve, kept where the transport can
-    /// read them under the subscription's name (the store's), so it may
-    /// start each stream at its mark. Else the transport starts at the
-    /// beginning.
+    /// Whether its marks outlive the serve, wherever it keeps them: the
+    /// store's position records, or the subscriber's own (a projector's
+    /// database, its view and its marks committed together). Nothing more:
+    /// the transport starts each stream at the tracker's own marks
+    /// ([`Positions::marks`]) whichever it is, and a tracker that resumes
+    /// from marks outside the store is not thereby
+    /// [atomic with outputs](Positions::atomic_with_outputs).
     fn resumes(&self) -> bool;
 
     /// A serve begins: a tracker that does not outlive it starts empty.
@@ -59,6 +68,16 @@ pub trait Positions: MaybeSend + MaybeSync {
         stream: &'a Cover,
         mark: u64,
     ) -> BoxFuture<'a, Result<(), StoreError>>;
+
+    /// Every mark subscription `name` holds, one per stream (an edition's
+    /// stream apart from main's), none at 0: where its transport starts
+    /// each stream ([`Opening::marks`](crate::Opening::marks)). The hub
+    /// reads them once per subscription per serve, after
+    /// [`Positions::begin`] and before the transport runs, and keeps them
+    /// for the run: one read of every stream the subscription ever marked,
+    /// held in memory, whatever its scope (the store's tracker: one
+    /// `processed` query).
+    fn marks<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>>;
 }
 
 /// Positions in the event store's position records. See the module.
@@ -113,6 +132,10 @@ impl<S: EventStore + PositionStore> Positions for DurablePositions<'_, S> {
             self.store.write(Write::positions(&positions)).await?;
             Ok(())
         })
+    }
+
+    fn marks<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
     }
 }
 
@@ -179,6 +202,10 @@ impl Positions for MemoryPositions {
             mark => marks.insert(key, mark),
         };
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn marks<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
     }
 }
 

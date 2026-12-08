@@ -13,8 +13,8 @@ use std::task::Poll;
 
 use angzarr_bus::contract::Scripted;
 use angzarr_bus::{
-    drain_to_heads, stop, Body, Bus, Credit, Pages, Recover, Recovered, Report as Reported,
-    Resolve, Served, Settle, StorePages, Subscription,
+    drain_to_heads, stop, Body, Bus, Credit, Feed, Opening, Pages, PullTransport, Recover,
+    Recovered, Report as Reported, Resolve, Served, Settle, StorePages, Subscription,
 };
 use angzarr_ports::{BoxFuture, Cause};
 
@@ -899,6 +899,10 @@ impl angzarr_bus::Positions for Counting {
         self.records.lock().unwrap().push(mark);
         self.marks.record(name, stream, mark)
     }
+
+    fn marks<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
+        self.marks.marks(name)
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -939,6 +943,144 @@ async fn a_policy_on_a_tracker_that_cannot_commit_with_outputs_is_refused_and_a_
     let projector = Subscription::projector(Scope::domain(DOMAIN), credit(1), "p".to_string())
         .positions(tracker);
     assert!(hub.subscribe(projector).is_ok());
+}
+
+// ------------------------------------------------ a tracker that keeps its own marks
+
+/// A durable tracker that keeps its marks outside the store, as a
+/// projector's own database does (its view and its marks in one
+/// transaction): they outlive the serve, and it is not atomic with a
+/// policy's outputs.
+#[derive(Default)]
+struct SelfMarked {
+    marks: Mutex<Vec<(Cover, u64)>>,
+}
+
+impl SelfMarked {
+    /// A tracker that already holds `marks`, from an earlier process.
+    fn holding(marks: &[(Cover, u64)]) -> SelfMarked {
+        SelfMarked {
+            marks: Mutex::new(marks.to_vec()),
+        }
+    }
+}
+
+impl angzarr_bus::Positions for SelfMarked {
+    fn atomic_with_outputs(&self) -> bool {
+        false
+    }
+
+    fn resumes(&self) -> bool {
+        true
+    }
+
+    fn load<'a>(&'a self, _: &'a str, stream: &'a Cover) -> BoxFuture<'a, Result<u64, StoreError>> {
+        let marks = self.marks.lock().unwrap();
+        let mark = marks.iter().find(|(cover, _)| cover == stream);
+        Box::pin(std::future::ready(Ok(mark.map_or(0, |(_, mark)| *mark))))
+    }
+
+    fn record<'a>(
+        &'a self,
+        _: &'a str,
+        stream: &'a Cover,
+        mark: u64,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        let mut marks = self.marks.lock().unwrap();
+        marks.retain(|(cover, _)| cover != stream);
+        if mark > 0 {
+            marks.push((stream.clone(), mark));
+        }
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn marks<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
+        Box::pin(std::future::ready(Ok(self.marks.lock().unwrap().clone())))
+    }
+}
+
+/// A pull transport that keeps what it delivered, in order.
+struct Watched<T> {
+    inner: T,
+    delivered: Arc<Mutex<Vec<(Cover, u64)>>>,
+}
+
+/// [`Watched`]'s feed.
+struct WatchedFeed<F> {
+    inner: F,
+    delivered: Arc<Mutex<Vec<(Cover, u64)>>>,
+}
+
+impl<T: PullTransport> PullTransport for Watched<T> {
+    type Token = T::Token;
+    type Error = T::Error;
+    type Feed<'t>
+        = WatchedFeed<T::Feed<'t>>
+    where
+        Self: 't;
+
+    async fn open<'t>(&'t self, opening: Opening<'_>) -> Result<Self::Feed<'t>, T::Error> {
+        Ok(WatchedFeed {
+            inner: self.inner.open(opening).await?,
+            delivered: self.delivered.clone(),
+        })
+    }
+}
+
+impl<F: Feed> Feed for WatchedFeed<F>
+where
+    F::Token: angzarr_bus::MaybeSend,
+{
+    type Token = F::Token;
+    type Error = F::Error;
+
+    async fn next(&self) -> Result<(F::Token, Box<angzarr_bus::Delivery>), F::Error> {
+        let (token, delivery) = self.inner.next().await?;
+        let at = (delivery.stream.clone(), delivery.sequence);
+        self.delivered.lock().unwrap().push(at);
+        Ok((token, delivery))
+    }
+
+    async fn settle(&self, token: F::Token, settle: Settle) -> Result<(), F::Error> {
+        self.inner.settle(token, settle).await
+    }
+
+    async fn close(self) -> Result<(), F::Error> {
+        self.inner.close().await
+    }
+}
+
+/// Why: a projector that keeps its own durable marks (its own database, its
+/// view and marks committed in one transaction) was re-offered every old
+/// sequence: the hub opened the store's transport at the store's position
+/// records or at 0, never at the tracker's own. Restarted, it is opened at
+/// its tracker's mark: the transport's first delivery is the first
+/// sequence the tracker has not handled, not 0 and not the store's record
+/// under the same name.
+#[tokio::test(start_paused = true)]
+async fn a_tracker_that_keeps_its_own_marks_restarted_is_delivered_from_its_mark() {
+    let rig = Rig::with(5).await;
+    record(rig.run.memory(), "projector", &stream(), 1).await;
+    let tracker = Arc::new(SelfMarked::holding(&[(stream(), 3)]));
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let watched = Watched {
+        inner: rig.run.transport(&Soon),
+        delivered: delivered.clone(),
+    };
+    let mut hub = rig.hub(watched);
+    let scope = Scope::domain(DOMAIN);
+    let own = Subscription::projector(scope, credit(1), "projector".to_string())
+        .positions(tracker.clone());
+    assert!(hub.subscribe(own).is_ok());
+    let spy = rig.spy.clone();
+    serve(&mut hub, move || spy.handed().len() >= 2).await;
+    assert_eq!(rig.spy.handed(), [3, 4], "handed what is past its mark");
+    let first = delivered.lock().unwrap().first().cloned();
+    assert_eq!(
+        first,
+        Some((stream(), 3)),
+        "the transport starts at the tracker's mark, not 0 nor the store's record"
+    );
 }
 
 // ------------------------------------------------ the hub's own problems stay in the hub

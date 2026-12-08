@@ -136,7 +136,7 @@ async fn a_client_folds_what_a_real_kernel_commits() {
                 name: "till-fold",
                 scope: &scope,
                 credit: Credit::new(std::num::NonZeroUsize::new(2).unwrap()),
-                resume: false,
+                marks: &[],
             };
             transport.run(opening, &folded, stopped).await
         })

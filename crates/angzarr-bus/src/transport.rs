@@ -194,10 +194,14 @@ pub struct Opening<'a> {
     /// of a stream (Kafka's `max.poll.records` and pause, AMQP's prefetch,
     /// JetStream's `max_ack_pending`).
     pub credit: Credit,
-    /// Whether to start each stream at the mark stored under `name` (its
-    /// positions outlive the serve, in the store the transport reads); else
-    /// at the beginning, whatever is stored.
-    pub resume: bool,
+    /// Where to start each stream: the mark its tracker holds on it (every
+    /// sequence below it handled), read by the bus from the subscription's
+    /// tracker ([`Positions::marks`](crate::Positions::marks)) before the
+    /// run, wherever that tracker keeps them. A stream not listed starts at
+    /// the beginning. Marks are per stream, an edition's apart from main's.
+    /// A purged stream starts at its mark too: the tombstone stands at the
+    /// next sequence, and is the next delivery.
+    pub marks: &'a [(Cover, u64)],
 }
 
 /// What a transport delivers into: one subscription of a bus.
@@ -271,8 +275,8 @@ pub trait PullTransport: MaybeSend + MaybeSync {
         None
     }
 
-    /// Open `opening`'s feed, delivering from where the subscription's
-    /// stored positions (or the transport's own cursor) say.
+    /// Open `opening`'s feed, delivering each stream from its mark in
+    /// [`Opening::marks`] (or past it, where the broker's own cursor is).
     fn open<'t>(
         &'t self,
         opening: Opening<'_>,

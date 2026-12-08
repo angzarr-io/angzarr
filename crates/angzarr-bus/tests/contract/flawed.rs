@@ -83,8 +83,12 @@ enum Flaw {
     WrongAttempt,
     /// A reopened transport does not deliver what was unsettled.
     Forgets,
-    /// A reopened transport has forgotten its subscription's positions.
-    Renames,
+    /// A transport opened at its subscription's marks starts every stream
+    /// at its beginning.
+    Unmarked,
+    /// A transport keys its marks by domain and root, not by edition: an
+    /// edition's mark is taken for main's.
+    IgnoresEdition,
     /// A held delivery's delay is ignored.
     IgnoresDelay,
     // ---- stopping
@@ -719,11 +723,23 @@ impl<T: PullTransport> PullTransport for Pulled<T> {
         Self: 't;
 
     async fn open<'t>(&'t self, opening: Opening<'_>) -> Result<Self::Feed<'t>, T::Error> {
-        let name = match self.flaw {
-            Some(Flaw::Renames) => "forgotten",
-            _ => opening.name,
+        let marks: Vec<(Cover, u64)> = match self.flaw {
+            Some(Flaw::Unmarked) => Vec::new(),
+            Some(Flaw::IgnoresEdition) => (opening.marks.iter())
+                .map(|(cover, mark)| {
+                    let main = Cover {
+                        edition: None,
+                        ..cover.clone()
+                    };
+                    (main, *mark)
+                })
+                .collect(),
+            _ => opening.marks.to_vec(),
         };
-        let opened = Opening { name, ..opening };
+        let opened = Opening {
+            marks: &marks,
+            ..opening
+        };
         Ok(PulledFeed {
             inner: self.inner.open(opened).await?,
             flaw: self.flaw,
@@ -813,7 +829,7 @@ impl TransportHarness for Broken {
     }
 
     async fn append(&self, stream: &Cover) {
-        Harness::append(&self.run, stream).await;
+        TransportHarness::append(&self.run, stream).await;
     }
 
     #[cfg(feature = "purge")]
@@ -823,10 +839,6 @@ impl TransportHarness for Broken {
 
     async fn stored(&self, stream: &Cover, sequence: u64) -> Option<EventPage> {
         self.run.stored(stream, sequence).await
-    }
-
-    async fn record(&self, name: &str, stream: &Cover, mark: u64) {
-        self.run.record(name, stream, mark).await;
     }
 
     fn deadline(&self) -> Pin<Box<dyn Future<Output = ()> + '_>> {
@@ -1271,7 +1283,23 @@ mod transport_checks {
     #[tokio::test(start_paused = true)]
     async fn the_handled_check_fails_a_transport_that_forgets_the_positions() {
         let check = kit::a_handled_and_recorded_delivery_is_not_delivered_again;
-        catches(Flaw::Renames, "nothing is owed", check).await;
+        catches(Flaw::Unmarked, "nothing is owed", check).await;
+    }
+
+    /// Why: a transport that ignores the marks it is opened with re-offers a
+    /// self-marked projector every sequence it has handled.
+    #[tokio::test(start_paused = true)]
+    async fn the_marks_check_fails_a_transport_that_starts_every_stream_at_its_beginning() {
+        let check = kit::a_transport_starts_each_stream_at_the_mark_it_is_opened_with;
+        catches(Flaw::Unmarked, "each stream at its mark", check).await;
+    }
+
+    /// Why: an edition's stream is its own; a transport that keys marks
+    /// without the edition starts one edition at the other's mark.
+    #[tokio::test(start_paused = true)]
+    async fn the_edition_check_fails_a_transport_that_keys_marks_without_the_edition() {
+        let check = kit::two_editions_of_a_root_start_each_at_its_own_mark;
+        catches(Flaw::IgnoresEdition, "each edition at its own mark", check).await;
     }
 
     #[tokio::test(start_paused = true)]

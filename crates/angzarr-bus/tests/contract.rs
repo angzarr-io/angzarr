@@ -26,12 +26,15 @@ use angzarr_ports::memory::MemoryStore;
 #[cfg(feature = "purge")]
 use angzarr_ports::Purge;
 use angzarr_ports::{
-    Append, BoxFuture, EventStore, PositionKey, PositionStore, Processed, StoreError, StreamRef,
-    Write,
+    is_fork, Append, BoxFuture, EventStore, PositionKey, PositionStore, Processed, StoreError,
+    StreamRef, Write,
 };
 use angzarr_proto::ids::policy_command_id;
 use angzarr_proto::v1::event_meta::Causation;
-use angzarr_proto::v1::{event_page, CommandCause, Cover, EventMeta, EventPage, EventRef};
+use angzarr_proto::v1::{
+    event_page, meta_event, CommandCause, Cover, EditionCreated, EventMeta, EventPage, EventRef,
+    MetaEvent,
+};
 use prost_types::Any;
 
 /// A subscription a bus refuses: a second of a name, or a policy whose
@@ -560,6 +563,25 @@ impl Harness for Run {
     }
 }
 
+impl Run {
+    /// Fork edition stream `stream` at its head (main's, while unforked).
+    async fn fork(&self, stream: &Cover) {
+        let head = self.head(stream).await;
+        let created = EventPage {
+            sequence: head,
+            body: Some(event_page::Body::MetaEvent(MetaEvent {
+                kind: Some(meta_event::Kind::Created(EditionCreated {})),
+            })),
+            ..EventPage::default()
+        };
+        let sref = StreamRef::try_from(stream).unwrap();
+        self.memory()
+            .write(Write::append(sref, head, &[created]))
+            .await
+            .unwrap();
+    }
+}
+
 /// Subscription `name`'s position on `stream` written at `mark`.
 async fn record(store: &MemoryStore, name: &str, stream: &Cover, mark: u64) {
     let sref = StreamRef::try_from(stream).unwrap();
@@ -585,6 +607,10 @@ impl TransportHarness for Run {
     }
 
     async fn append(&self, stream: &Cover) {
+        let unforked = stream.edition.is_some() && !self.pages(stream).await.iter().any(is_fork);
+        if unforked {
+            self.fork(stream).await;
+        }
         Harness::append(self, stream).await;
     }
 
@@ -598,10 +624,6 @@ impl TransportHarness for Run {
             .await
             .into_iter()
             .find(|page| page.sequence == sequence)
-    }
-
-    async fn record(&self, name: &str, stream: &Cover, mark: u64) {
-        record(self.memory(), name, stream, mark).await;
     }
 
     fn deadline(&self) -> Pin<Box<dyn Future<Output = ()> + '_>> {

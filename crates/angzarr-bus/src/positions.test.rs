@@ -2,7 +2,9 @@
 //! them has to say.
 
 use angzarr_ports::memory::MemoryStore;
-use angzarr_proto::v1::{Cover, Uuid};
+use angzarr_proto::v1::{
+    event_page, meta_event, Cover, EditionCreated, EventPage, MetaEvent, Uuid,
+};
 
 use super::*;
 use crate::contract::positions::PositionsHarness;
@@ -27,6 +29,21 @@ impl PositionsHarness for InStore {
 
     fn tracker(&self) -> DurablePositions<'_, MemoryStore> {
         DurablePositions::new(&self.store)
+    }
+
+    async fn fork(&self, stream: &Cover) {
+        let sref = StreamRef::try_from(stream).unwrap();
+        let head = self.store.head(sref).await.unwrap().next_sequence;
+        let created = EventPage {
+            sequence: head,
+            body: Some(event_page::Body::MetaEvent(MetaEvent {
+                kind: Some(meta_event::Kind::Created(EditionCreated {})),
+            })),
+            ..EventPage::default()
+        };
+        let pages = [created];
+        let forked = self.store.write(Write::append(sref, head, &pages));
+        forked.await.unwrap();
     }
 }
 
@@ -105,6 +122,18 @@ mod broken {
         ClaimsToResume,
         /// It says it is atomic with outputs, and does not resume.
         ClaimsAtomic,
+        /// It lists no marks, whatever it holds.
+        ListsNothing,
+        /// It keys a mark by domain and root, not by edition.
+        IgnoresEdition,
+    }
+
+    /// `stream` on main's timeline, whatever its edition.
+    fn main_of(stream: &Cover) -> Cover {
+        Cover {
+            edition: None,
+            ..stream.clone()
+        }
     }
 
     /// A memory tracker with a flaw.
@@ -137,6 +166,7 @@ mod broken {
                 match self.flaw {
                     Flaw::IgnoresName => self.inner.load("", stream).await,
                     Flaw::IgnoresStream => self.inner.load(name, &Cover::default()).await,
+                    Flaw::IgnoresEdition => self.inner.load(name, &main_of(stream)).await,
                     _ => self.inner.load(name, stream).await,
                 }
             })
@@ -155,7 +185,23 @@ mod broken {
                     (Flaw::IgnoresStream, _) => {
                         self.inner.record(name, &Cover::default(), mark).await
                     }
+                    (Flaw::IgnoresEdition, _) => {
+                        self.inner.record(name, &main_of(stream), mark).await
+                    }
                     _ => self.inner.record(name, stream, mark).await,
+                }
+            })
+        }
+
+        fn marks<'a>(
+            &'a self,
+            name: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
+            Box::pin(async move {
+                match self.flaw {
+                    Flaw::ListsNothing => Ok(Vec::new()),
+                    Flaw::IgnoresName => self.inner.marks("").await,
+                    _ => self.inner.marks(name).await,
                 }
             })
         }
@@ -228,6 +274,24 @@ mod broken {
     #[tokio::test]
     async fn a_tracker_that_ignores_zero_fails_the_forgotten_check() {
         catches(Flaw::IgnoresZero, kit::a_mark_recorded_as_zero_is_forgotten).await;
+    }
+
+    /// Why: the hub opens the transport at the listed marks, so a tracker
+    /// that holds marks and lists none re-offers every old sequence.
+    #[tokio::test]
+    async fn a_tracker_that_lists_no_marks_fails_the_listing_check() {
+        catches(
+            Flaw::ListsNothing,
+            kit::marks_list_every_stream_a_subscription_holds_a_mark_on,
+        )
+        .await;
+    }
+
+    /// Why: an edition's stream is its own; a tracker keyed without the
+    /// edition starts one edition at the other's mark.
+    #[tokio::test]
+    async fn a_tracker_that_ignores_the_edition_fails_the_per_edition_check() {
+        catches(Flaw::IgnoresEdition, kit::marks_are_per_edition_stream).await;
     }
 
     #[tokio::test]

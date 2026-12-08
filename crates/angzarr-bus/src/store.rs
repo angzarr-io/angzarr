@@ -7,10 +7,12 @@
 //! deliveries, and the store's recovery and resolution
 //! ([`StoreRead`](crate::StoreRead), the hub's).
 //!
-//! - **Its cursor is the subscription's stored positions**: a feed opens at
-//!   each stream's stored mark, so a delivery the bus settles handled is not
-//!   delivered again once the bus has written its position. Settling handled
-//!   changes nothing here.
+//! - **Its cursor is the subscription's tracker's marks**: a feed opens at
+//!   each stream's mark in the [`Opening`], read by the bus from the
+//!   subscription's tracker wherever it keeps them, never at the store's own
+//!   position records unless that tracker is the store's. A delivery the bus
+//!   settles handled is not delivered again by a feed opened after the bus
+//!   recorded its position. Settling handled changes nothing here.
 //! - **Credit**: at most `instances` deliveries unsettled, and one of a
 //!   stream: a stream's next event is delivered only once its last is
 //!   settled.
@@ -23,7 +25,8 @@
 //! - **A purged stream** is no different: its tombstone
 //!   ([`angzarr_ports::tombstone`]) is an event like another, delivered at
 //!   its sequence, and what is written after it follows. Sequences never
-//!   restart, so a mark stays valid across a purge, a restart included.
+//!   restart, so a mark stays valid across a purge, a restart included: a
+//!   feed opened at a purged stream's mark delivers its tombstone first.
 //! - **Woken by a commit** (the store's [`CommitNotify`], armed before each
 //!   read), and by the poll on the caller's [`Timer`], comparing the
 //!   store's [`Watch`] token: a store without push has the poll alone.
@@ -158,10 +161,7 @@ impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> PullTransport
         Self: 't;
 
     async fn open<'t>(&'t self, opening: Opening<'_>) -> Result<StoreFeed<'t, S, W>, StoreError> {
-        let marks = match opening.resume {
-            true => self.store.processed(opening.name).await?,
-            false => Vec::new(),
-        };
+        let marks = self.store.processed(opening.name).await?;
         let lanes = (marks.into_iter())
             .filter(|(cover, _)| opening.scope.holds(cover))
             .map(|(cover, mark)| (key(&cover), Lane::new(cover, mark)))
@@ -635,7 +635,7 @@ impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> Feed for StoreFeed<'_,
     }
 
     /// Nothing is held beyond the feed's own memory: its cursor is the
-    /// subscription's stored positions, which the bus has written, and a
+    /// subscription's tracker's marks, which the bus has written, and a
     /// delivery unsettled is delivered again by the next feed.
     async fn close(self) -> Result<(), StoreError> {
         Ok(())

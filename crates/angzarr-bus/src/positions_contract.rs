@@ -8,9 +8,13 @@
 //! | [`a_stream_starts_at_zero_and_holds_what_is_recorded`] | load and record |
 //! | [`marks_are_per_subscription_and_per_stream`] | a mark's key is its subscription's name and its stream |
 //! | [`a_mark_recorded_as_zero_is_forgotten`] | 0 forgets a stream |
-//! | [`a_restart_resumes_where_it_outlives_the_serve_and_starts_over_where_it_does_not`] | `resumes` is true to what a new tracker over the same state finds |
+//! | [`marks_list_every_stream_a_subscription_holds_a_mark_on`] | `marks` is `load` over every stream, the subscription's alone |
+//! | [`marks_are_per_edition_stream`] | an edition's stream is marked apart from main's |
+//! | [`a_restart_resumes_where_it_outlives_the_serve_and_starts_over_where_it_does_not`] | `resumes` is true to the marks a new tracker over the same state lists |
 //! | [`a_serve_beginning_clears_a_tracker_that_does_not_outlive_it`] | `begin` |
 //! | [`only_a_tracker_in_the_store_is_atomic_with_outputs`] | the capability flags agree |
+
+use std::future::Future;
 
 use angzarr_proto::v1::{Cover, Uuid};
 
@@ -26,6 +30,14 @@ pub trait PositionsHarness {
     /// A tracker over the harness's durable state, if it has any: built
     /// again after another is dropped, it is that tracker after a restart.
     fn tracker(&self) -> Self::Tracker<'_>;
+
+    /// Make edition stream `stream` exist where the tracker keeps its marks,
+    /// if it must for a mark to be recorded on it (the store's: forked, as a
+    /// position on an edition with no rows is refused). Nothing, by default.
+    fn fork(&self, stream: &Cover) -> impl Future<Output = ()> {
+        let _ = stream;
+        std::future::ready(())
+    }
 }
 
 /// Every check's name, in [`positions_contract!`](crate::positions_contract)'s
@@ -34,6 +46,8 @@ pub const CHECKS: &[&str] = &[
     "a_stream_starts_at_zero_and_holds_what_is_recorded",
     "marks_are_per_subscription_and_per_stream",
     "a_mark_recorded_as_zero_is_forgotten",
+    "marks_list_every_stream_a_subscription_holds_a_mark_on",
+    "marks_are_per_edition_stream",
     "a_restart_resumes_where_it_outlives_the_serve_and_starts_over_where_it_does_not",
     "a_serve_beginning_clears_a_tracker_that_does_not_outlive_it",
     "only_a_tracker_in_the_store_is_atomic_with_outputs",
@@ -52,6 +66,19 @@ async fn load<P: Positions>(tracker: &P, name: &str, stream: &Cover) -> u64 {
         Ok(mark) => mark,
         Err(_) => panic!("a mark loads"),
     }
+}
+
+/// Subscription `name`'s marks, in a stable order.
+async fn marks<P: Positions>(tracker: &P, name: &str) -> Vec<(Cover, u64)> {
+    let mut marks = match tracker.marks(name).await {
+        Ok(marks) => marks,
+        Err(_) => panic!("the marks load"),
+    };
+    marks.sort_by_key(|(cover, _)| {
+        let root = cover.root.as_ref().map(|root| root.value.to_vec());
+        (cover.domain.clone(), root, cover.edition.clone())
+    });
+    marks
 }
 
 async fn record<P: Positions>(tracker: &P, name: &str, stream: &Cover, mark: u64) {
@@ -93,9 +120,67 @@ pub async fn a_mark_recorded_as_zero_is_forgotten<H: PositionsHarness>(harness: 
     assert_eq!(load(&tracker, "feed", &a).await, 0);
 }
 
-/// A tracker made again over the same state, and begun, finds the mark
-/// where [`Positions::resumes`] says it outlives the serve, and nothing
-/// where it says it does not.
+/// Why: the hub opens the transport at [`Positions::marks`], so a stream
+/// missing from them is re-offered from its start, one listed under another
+/// subscription is skipped, and one forgotten (recorded as 0) must not be
+/// listed. The marks are what [`Positions::load`] finds, for every stream
+/// the subscription marked, and nothing of another subscription's.
+pub async fn marks_list_every_stream_a_subscription_holds_a_mark_on<H: PositionsHarness>(
+    harness: H,
+) {
+    let tracker = harness.tracker();
+    let (a, b, c) = (stream(1), stream(2), stream(3));
+    record(&tracker, "feed", &a, 3).await;
+    record(&tracker, "feed", &b, 4).await;
+    record(&tracker, "feed", &c, 2).await;
+    record(&tracker, "feed", &c, 0).await;
+    record(&tracker, "other", &a, 5).await;
+    assert_eq!(
+        marks(&tracker, "feed").await,
+        [(a.clone(), 3), (b, 4)],
+        "every stream marked, the forgotten one not"
+    );
+    assert_eq!(
+        marks(&tracker, "other").await,
+        [(a, 5)],
+        "another subscription's own"
+    );
+    assert!(marks(&tracker, "none").await.is_empty(), "nothing marked");
+}
+
+/// Why: an edition is a stream of its own, its sequences apart from main's.
+/// Two covers that differ only in edition hold their own marks, loaded and
+/// listed apart; a tracker keyed by domain and root alone would start one
+/// at the other's mark.
+pub async fn marks_are_per_edition_stream<H: PositionsHarness>(harness: H) {
+    let tracker = harness.tracker();
+    let main = stream(1);
+    let edition = Cover {
+        edition: Some("what-if".to_string()),
+        ..stream(1)
+    };
+    harness.fork(&edition).await;
+    record(&tracker, "feed", &main, 3).await;
+    record(&tracker, "feed", &edition, 1).await;
+    assert_eq!(load(&tracker, "feed", &main).await, 3, "main's own");
+    assert_eq!(
+        load(&tracker, "feed", &edition).await,
+        1,
+        "the edition's own"
+    );
+    assert_eq!(
+        marks(&tracker, "feed").await,
+        [(main, 3), (edition, 1)],
+        "each edition listed apart"
+    );
+}
+
+/// Why: [`Positions::resumes`] says only that the marks outlive the serve,
+/// wherever the tracker keeps them, and the hub opens the transport at what
+/// [`Positions::marks`] lists. A tracker made again over the same state, and
+/// begun, lists the mark where it says it resumes, and nothing where it says
+/// it does not: one that claims to resume and lists nothing re-offers every
+/// old sequence.
 pub async fn a_restart_resumes_where_it_outlives_the_serve_and_starts_over_where_it_does_not<
     H: PositionsHarness,
 >(
@@ -108,10 +193,12 @@ pub async fn a_restart_resumes_where_it_outlives_the_serve_and_starts_over_where
     let second = harness.tracker();
     second.begin();
     let expected = match second.resumes() {
-        true => 3,
-        false => 0,
+        true => vec![(a.clone(), 3)],
+        false => Vec::new(),
     };
-    assert_eq!(load(&second, "feed", &a).await, expected);
+    assert_eq!(marks(&second, "feed").await, expected, "the marks listed");
+    let mark = expected.first().map_or(0, |(_, mark)| *mark);
+    assert_eq!(load(&second, "feed", &a).await, mark, "the mark loaded");
 }
 
 /// A serve beginning leaves a tracker that outlives it as it was, and
@@ -131,13 +218,15 @@ pub async fn a_serve_beginning_clears_a_tracker_that_does_not_outlive_it<H: Posi
 }
 
 /// A policy's position is committed with its outputs in the store's one
-/// write, so only a tracker the transport resumes from (the store's) can
-/// be atomic with them.
+/// write, so a tracker atomic with them keeps its marks in the store, and
+/// those outlive the serve: it resumes. The converse does not hold: a
+/// tracker that resumes from marks of its own (a projector's database) is
+/// not atomic with outputs, and is projectors only.
 pub async fn only_a_tracker_in_the_store_is_atomic_with_outputs<H: PositionsHarness>(harness: H) {
     let tracker = harness.tracker();
     assert!(
         !tracker.atomic_with_outputs() || tracker.resumes(),
-        "atomic with outputs, yet not where the transport resumes"
+        "atomic with outputs, yet its marks do not outlive the serve"
     );
 }
 
@@ -150,6 +239,8 @@ macro_rules! positions_contract {
             a_stream_starts_at_zero_and_holds_what_is_recorded,
             marks_are_per_subscription_and_per_stream,
             a_mark_recorded_as_zero_is_forgotten,
+            marks_list_every_stream_a_subscription_holds_a_mark_on,
+            marks_are_per_edition_stream,
             a_restart_resumes_where_it_outlives_the_serve_and_starts_over_where_it_does_not,
             a_serve_beginning_clears_a_tracker_that_does_not_outlive_it,
             only_a_tracker_in_the_store_is_atomic_with_outputs,

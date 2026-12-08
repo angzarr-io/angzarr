@@ -13,7 +13,7 @@ use angzarr_ports::memory::MemoryStore;
 #[cfg(feature = "purge")]
 use angzarr_ports::Purge;
 use angzarr_ports::{EventStore, PositionKey, StreamRef, Write};
-use angzarr_proto::v1::{event_page, EventPage, Uuid};
+use angzarr_proto::v1::{event_page, meta_event, EditionCreated, EventPage, MetaEvent, Uuid};
 use prost_types::Any;
 
 use super::*;
@@ -73,6 +73,23 @@ async fn append(store: &MemoryStore, stream: &Cover, count: u64) {
         .unwrap();
 }
 
+/// Fork edition stream `stream` at its head (main's, while it is unforked).
+async fn fork(store: &MemoryStore, stream: &Cover) {
+    let sref = StreamRef::try_from(stream).unwrap();
+    let head = store.head(sref).await.unwrap().next_sequence;
+    let created = EventPage {
+        sequence: head,
+        body: Some(event_page::Body::MetaEvent(MetaEvent {
+            kind: Some(meta_event::Kind::Created(EditionCreated {})),
+        })),
+        ..EventPage::default()
+    };
+    store
+        .write(Write::append(sref, head, &[created]))
+        .await
+        .unwrap();
+}
+
 #[cfg(feature = "purge")]
 async fn purge(store: &MemoryStore, stream: &Cover) {
     let sref = StreamRef::try_from(stream).unwrap();
@@ -106,11 +123,25 @@ where
     S: angzarr_ports::ReadStore + angzarr_ports::Processed + angzarr_ports::Watch,
     W: Timer + ?Sized,
 {
+    open_at(transport, scope, instances, &[]).await
+}
+
+/// A feed opened with `marks`, the subscription's tracker's.
+async fn open_at<'t, S, W>(
+    transport: &'t StoreTransport<'t, S, W>,
+    scope: &Scope,
+    instances: usize,
+    marks: &[(Cover, u64)],
+) -> StoreFeed<'t, S, W>
+where
+    S: angzarr_ports::ReadStore + angzarr_ports::Processed + angzarr_ports::Watch,
+    W: Timer + ?Sized,
+{
     let opening = Opening {
         name: NAME,
         scope,
         credit: credit(instances),
-        resume: true,
+        marks,
     };
     transport.open(opening).await.unwrap()
 }
@@ -182,12 +213,16 @@ async fn a_stream_delivered_and_then_purged_is_delivered_its_tombstone() {
     );
 }
 
+/// Why: a purged stream's tombstone stands at the sequence after the last
+/// event its subscriber handled, so a feed opened at the tracker's mark must
+/// deliver the tombstone first, then what was written after it; opened
+/// anywhere else it repeats the purged history or skips the tombstone. The
+/// mark is the opening's alone: the store holds no position for it.
 #[cfg(feature = "purge")]
 #[tokio::test]
-async fn a_purged_stream_is_delivered_from_the_mark_its_position_holds() {
+async fn a_purged_stream_opened_at_its_mark_is_delivered_its_tombstone_next() {
     let store = MemoryStore::default();
     append(&store, &stream(1), 2).await;
-    record(&store, &stream(1), 2).await;
     purge(&store, &stream(1)).await;
     append(&store, &stream(1), 1).await;
     let transport = StoreTransport::new(
@@ -196,7 +231,7 @@ async fn a_purged_stream_is_delivered_from_the_mark_its_position_holds() {
         Duration::from_millis(1),
         Following::FullScan,
     );
-    let feed = open(&transport, &scope(), 1).await;
+    let feed = open_at(&transport, &scope(), 1, &[(stream(1), 2)]).await;
     for expected in [2, 3] {
         let (token, next) = delivery(&feed).await;
         assert_eq!(next.sequence, expected, "the tombstone, then what follows");
@@ -379,8 +414,44 @@ async fn a_settlement_of_a_delivery_not_out_changes_nothing() {
     );
 }
 
+/// Why: a projector that keeps its own durable marks (its own database,
+/// view and marks in one transaction) was re-offered every old sequence,
+/// because the feed started at the store's position records or at 0, never
+/// at the tracker's. The feed starts each stream at the mark it is opened
+/// with: not at 0, and not at what the store records under the name.
 #[tokio::test]
-async fn a_feed_that_does_not_resume_starts_at_the_beginning_whatever_is_stored() {
+async fn a_feed_starts_each_stream_at_the_mark_it_is_opened_with_not_at_the_stores() {
+    let store = MemoryStore::default();
+    append(&store, &stream(1), 4).await;
+    append(&store, &stream(2), 2).await;
+    record(&store, &stream(1), 1).await;
+    let transport = StoreTransport::new(
+        &store,
+        &Clock,
+        Duration::from_millis(1),
+        Following::FullScan,
+    );
+    let feed = open_at(&transport, &scope(), 2, &[(stream(1), 3)]).await;
+    let (_, first) = delivery(&feed).await;
+    let (_, second) = delivery(&feed).await;
+    let mut starts = [
+        (first.stream.root.clone(), first.sequence),
+        (second.stream.root.clone(), second.sequence),
+    ];
+    starts.sort_by_key(|(root, _)| root.as_ref().map(|root| root.value.to_vec()));
+    assert_eq!(
+        starts,
+        [(stream(1).root, 3), (stream(2).root, 0)],
+        "the first stream at its tracker's mark, the unmarked one at its start"
+    );
+}
+
+/// Why: the store's position records are one tracker's, not the
+/// transport's. A feed opened with no marks (an ephemeral subscription, or
+/// a durable one that has handled nothing) starts at the beginning, even
+/// when the store holds a position under the subscription's name.
+#[tokio::test]
+async fn a_feed_opened_with_no_marks_starts_at_the_beginning_whatever_is_stored() {
     let store = MemoryStore::default();
     append(&store, &stream(1), 3).await;
     record(&store, &stream(1), 2).await;
@@ -390,19 +461,46 @@ async fn a_feed_that_does_not_resume_starts_at_the_beginning_whatever_is_stored(
         Duration::from_millis(1),
         Following::FullScan,
     );
-    let scope = scope();
-    let resuming = open(&transport, &scope, 1).await;
-    let (_, from_mark) = delivery(&resuming).await;
-    assert_eq!(from_mark.sequence, 2, "at the stored mark");
-    let opening = Opening {
-        name: NAME,
-        scope: &scope,
-        credit: credit(1),
-        resume: false,
-    };
-    let fresh = transport.open(opening).await.unwrap();
+    let fresh = open(&transport, &scope(), 1).await;
     let (_, from_start) = delivery(&fresh).await;
     assert_eq!(from_start.sequence, 0, "at the beginning");
+}
+
+/// Why: an edition is a stream of its own, its sequences apart from
+/// main's. Two covers that differ only in edition each start at their own
+/// mark; a feed that keys marks by domain and root alone starts one of them
+/// at the other's.
+#[tokio::test]
+async fn two_editions_of_one_root_start_each_at_its_own_mark() {
+    let store = MemoryStore::default();
+    let main = stream(1);
+    let edition = Cover {
+        edition: Some("what-if".to_string()),
+        ..stream(1)
+    };
+    append(&store, &main, 4).await;
+    fork(&store, &edition).await;
+    append(&store, &edition, 2).await;
+    let transport = StoreTransport::new(
+        &store,
+        &Clock,
+        Duration::from_millis(1),
+        Following::FullScan,
+    );
+    let marks = [(main.clone(), 3), (edition.clone(), 5)];
+    let feed = open_at(&transport, &scope(), 2, &marks).await;
+    let (_, first) = delivery(&feed).await;
+    let (_, second) = delivery(&feed).await;
+    let mut starts = [
+        (first.stream.edition.clone(), first.sequence),
+        (second.stream.edition.clone(), second.sequence),
+    ];
+    starts.sort();
+    assert_eq!(
+        starts,
+        [(None, 3), (edition.edition.clone(), 5)],
+        "each edition at its own mark"
+    );
 }
 
 // ---------------------------------------------------------------- the cost of a commit

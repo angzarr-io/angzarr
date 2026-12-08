@@ -372,7 +372,7 @@ async fn the_transport_announces_what_exists_then_delivers_the_push() {
         name: "tail-test",
         scope: &scope,
         credit: Credit::new(std::num::NonZeroUsize::new(2).unwrap()),
-        resume: true,
+        marks: &[],
     };
     let (stopper, stopped) = stop();
     let sink = Recording {
@@ -546,7 +546,7 @@ fn opening(scope: &Scope) -> Opening<'_> {
         name: "tail-test",
         scope,
         credit: Credit::new(std::num::NonZeroUsize::new(2).unwrap()),
-        resume: true,
+        marks: &[],
     }
 }
 
