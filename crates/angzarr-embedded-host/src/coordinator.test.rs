@@ -31,8 +31,9 @@ fn command(n: u8, type_url: &str, id: u8) -> CommandBook {
     }
 }
 
-/// Fact `type_url` for stream `n`, recorded under `origin`.
-fn fact(n: u8, type_url: &str, origin: &str, id: u8) -> CommandBook {
+/// Fact `type_url` for stream `n`, recorded under `origin`: no command id,
+/// which the owner derives from the origin.
+fn fact(n: u8, type_url: &str, origin: &str) -> CommandBook {
     CommandBook {
         cover: Some(cover(n)),
         page: Some(CommandPage {
@@ -43,7 +44,6 @@ fn fact(n: u8, type_url: &str, origin: &str, id: u8) -> CommandBook {
                     description: "a test".to_string(),
                 }),
             })),
-            command_id: Some(Uuid::from_bytes([id; 16])),
             ..CommandPage::default()
         }),
     }
@@ -98,7 +98,7 @@ async fn a_fact_handled_there_is_recorded_on_the_owners_stream() {
     let port = port(&served).await;
 
     let answered = port
-        .handle(fact(2, ARRIVE, "arrival-1", 2))
+        .handle(fact(2, ARRIVE, "arrival-1"))
         .await
         .expect("recorded");
 

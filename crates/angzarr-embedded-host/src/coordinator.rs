@@ -21,12 +21,17 @@
 
 use std::fmt;
 
-use angzarr_embedded::{Coordinated, CoordinatorPort};
-use angzarr_proto::v1::{CommandBook, ReactionDelivery};
+use angzarr_embedded::{Answered, Coordinated, CoordinatorPort};
+use angzarr_proto::v1::{CommandBook, Cover, ReactionDelivery};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
+use angzarr_proto_transport_distributed::v1::CommandResult;
+use angzarr_router::error::CodedError;
 use coded_diagnostic::{code, Arg, Diagnostic};
 use tonic::metadata::AsciiMetadataValue;
 use tonic::transport::Channel;
+use tonic::{Request, Response, Status};
+
+use crate::remote::status_to_coded;
 
 /// A coordinator elsewhere over `channel`: the port
 /// [`Registry::remote`](angzarr_embedded::Registry::remote) is given.
@@ -48,30 +53,65 @@ impl RemoteCoordinator {
     /// This coordinator, presenting `secret` as a bearer on every call.
     /// Refused ([`BearerNotText`]) for a secret a header cannot carry.
     pub fn presenting(self, secret: &str) -> Result<RemoteCoordinator, BearerNotText> {
-        let _ = secret;
-        Ok(self)
+        let bearer =
+            AsciiMetadataValue::try_from(format!("Bearer {secret}")).map_err(|_| BearerNotText)?;
+        Ok(RemoteCoordinator {
+            bearer: Some(bearer),
+            ..self
+        })
+    }
+
+    /// `message` as a request, presenting the bearer, if there is one.
+    fn request<T>(&self, message: T) -> Request<T> {
+        let mut request = Request::new(message);
+        if let Some(bearer) = &self.bearer {
+            request.metadata_mut().insert(AUTHORIZATION, bearer.clone());
+        }
+        request
     }
 }
 
-/// The bearer's secret is never printed.
-impl fmt::Debug for RemoteCoordinator {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RemoteCoordinator")
-            .field("bearer", &self.bearer.as_ref().map(|_| "<redacted>"))
-            .finish()
-    }
-}
+/// The header a bearer travels in.
+const AUTHORIZATION: &str = "authorization";
 
+/// `Handle` for a client's command or fact; `Deliver`, the framework's
+/// RPC, for a policy's reaction, which the server's gate admits only from
+/// a framework principal: a process whose kernel steps a policy into a
+/// remote domain presents a bearer its gate identifies as one.
 impl CoordinatorPort for RemoteCoordinator {
     fn handle(&self, book: CommandBook) -> Coordinated<'_> {
-        let _ = (book, &self.client);
-        Box::pin(async { Err(angzarr_router::error::CodedError::unhandled()) })
+        let domain = domain_of(book.cover.as_ref());
+        let request = self.request(book);
+        let mut client = self.client.clone();
+        Box::pin(async move { answered(&domain, client.handle(request).await) })
     }
 
     fn deliver(&self, delivery: ReactionDelivery) -> Coordinated<'_> {
-        let _ = delivery;
-        Box::pin(async { Err(angzarr_router::error::CodedError::unhandled()) })
+        let domain = domain_of(delivery.cover.as_ref());
+        let request = self.request(delivery);
+        let mut client = self.client.clone();
+        Box::pin(async move { answered(&domain, client.deliver(request).await) })
     }
+}
+
+/// The domain a cover names; none is the empty domain.
+fn domain_of(cover: Option<&Cover>) -> String {
+    cover.map(|cover| cover.domain.clone()).unwrap_or_default()
+}
+
+/// The server's answer in the kernel's terms: its events and delivery, or
+/// its status as the router's error for `domain`.
+fn answered(
+    domain: &str,
+    result: Result<Response<CommandResult>, Status>,
+) -> Result<Answered, CodedError> {
+    let result = result
+        .map_err(|status| status_to_coded(domain, &status))?
+        .into_inner();
+    Ok(Answered {
+        delivery: result.delivery(),
+        events: result.events,
+    })
 }
 
 /// A bearer secret that is not visible ASCII, which an `authorization`
