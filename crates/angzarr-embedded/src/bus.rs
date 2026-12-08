@@ -273,7 +273,7 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
 
 impl<S, T> angzarr_bus::Bus for Bus<'_, S, T>
 where
-    S: Store + Outbox,
+    S: Store + Outbox + Processed,
     T: Transport<Error = StoreError>,
 {
     type Projector = Box<dyn DynProjectorHandler>;

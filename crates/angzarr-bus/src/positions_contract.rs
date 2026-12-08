@@ -10,9 +10,9 @@
 //! | [`a_mark_recorded_as_zero_is_forgotten`] | 0 forgets a stream |
 //! | [`marks_list_every_stream_a_subscription_holds_a_mark_on`] | `marks` is `load` over every stream, the subscription's alone |
 //! | [`marks_are_per_edition_stream`] | an edition's stream is marked apart from main's |
-//! | [`a_restart_resumes_where_it_outlives_the_serve_and_starts_over_where_it_does_not`] | `resumes` is true to the marks a new tracker over the same state lists |
+//! | [`a_restart_lists_the_marks_where_they_outlive_the_serve_and_none_where_they_do_not`] | a new tracker over the same state lists what the harness says outlives the serve |
 //! | [`a_serve_beginning_clears_a_tracker_that_does_not_outlive_it`] | `begin` |
-//! | [`only_a_tracker_in_the_store_is_atomic_with_outputs`] | the capability flags agree |
+//! | [`a_tracker_atomic_with_outputs_lists_its_marks_after_a_restart`] | atomic with outputs implies its marks are listed again after a restart |
 
 use std::future::Future;
 
@@ -31,6 +31,13 @@ pub trait PositionsHarness {
     /// again after another is dropped, it is that tracker after a restart.
     fn tracker(&self) -> Self::Tracker<'_>;
 
+    /// Whether the tracker's marks outlive the serve, wherever it keeps
+    /// them (the store's position records, or the subscriber's own
+    /// database): a tracker made again over the same state, and begun, then
+    /// lists them. The harness knows what it built; the checks hold the
+    /// tracker to it.
+    fn outlives_the_serve(&self) -> bool;
+
     /// Make edition stream `stream` exist where the tracker keeps its marks,
     /// if it must for a mark to be recorded on it (the store's: forked, as a
     /// position on an edition with no rows is refused). Nothing, by default.
@@ -48,9 +55,9 @@ pub const CHECKS: &[&str] = &[
     "a_mark_recorded_as_zero_is_forgotten",
     "marks_list_every_stream_a_subscription_holds_a_mark_on",
     "marks_are_per_edition_stream",
-    "a_restart_resumes_where_it_outlives_the_serve_and_starts_over_where_it_does_not",
+    "a_restart_lists_the_marks_where_they_outlive_the_serve_and_none_where_they_do_not",
     "a_serve_beginning_clears_a_tracker_that_does_not_outlive_it",
-    "only_a_tracker_in_the_store_is_atomic_with_outputs",
+    "a_tracker_atomic_with_outputs_lists_its_marks_after_a_restart",
 ];
 
 fn stream(n: u8) -> Cover {
@@ -175,13 +182,12 @@ pub async fn marks_are_per_edition_stream<H: PositionsHarness>(harness: H) {
     );
 }
 
-/// Why: [`Positions::resumes`] says only that the marks outlive the serve,
-/// wherever the tracker keeps them, and the hub opens the transport at what
-/// [`Positions::marks`] lists. A tracker made again over the same state, and
-/// begun, lists the mark where it says it resumes, and nothing where it says
-/// it does not: one that claims to resume and lists nothing re-offers every
-/// old sequence.
-pub async fn a_restart_resumes_where_it_outlives_the_serve_and_starts_over_where_it_does_not<
+/// Why: the hub opens the transport at what [`Positions::marks`] lists
+/// after the serve begins. A tracker made again over the same state, and
+/// begun, lists the mark where its marks outlive the serve, and nothing
+/// where they do not: a durable one that lists nothing re-offers every old
+/// sequence.
+pub async fn a_restart_lists_the_marks_where_they_outlive_the_serve_and_none_where_they_do_not<
     H: PositionsHarness,
 >(
     harness: H,
@@ -192,7 +198,7 @@ pub async fn a_restart_resumes_where_it_outlives_the_serve_and_starts_over_where
     drop(first);
     let second = harness.tracker();
     second.begin();
-    let expected = match second.resumes() {
+    let expected = match harness.outlives_the_serve() {
         true => vec![(a.clone(), 3)],
         false => Vec::new(),
     };
@@ -210,23 +216,38 @@ pub async fn a_serve_beginning_clears_a_tracker_that_does_not_outlive_it<H: Posi
     let a = stream(1);
     record(&tracker, "feed", &a, 3).await;
     tracker.begin();
-    let expected = match tracker.resumes() {
-        true => 3,
-        false => 0,
+    let expected = match harness.outlives_the_serve() {
+        true => vec![(a.clone(), 3)],
+        false => Vec::new(),
     };
-    assert_eq!(load(&tracker, "feed", &a).await, expected);
+    assert_eq!(marks(&tracker, "feed").await, expected, "the marks listed");
+    let mark = expected.first().map_or(0, |(_, mark)| *mark);
+    assert_eq!(load(&tracker, "feed", &a).await, mark, "the mark loaded");
 }
 
-/// A policy's position is committed with its outputs in the store's one
-/// write, so a tracker atomic with them keeps its marks in the store, and
-/// those outlive the serve: it resumes. The converse does not hold: a
-/// tracker that resumes from marks of its own (a projector's database) is
-/// not atomic with outputs, and is projectors only.
-pub async fn only_a_tracker_in_the_store_is_atomic_with_outputs<H: PositionsHarness>(harness: H) {
-    let tracker = harness.tracker();
-    assert!(
-        !tracker.atomic_with_outputs() || tracker.resumes(),
-        "atomic with outputs, yet its marks do not outlive the serve"
+/// Why: a policy's position is committed with its outputs in the store's
+/// one write, so a tracker atomic with them keeps its marks in the store: a
+/// tracker made again over it, and begun, lists them, and the policy's
+/// transport starts there. One that claims atomicity and loses its marks
+/// hands a policy its history again, its outputs with it. The converse does
+/// not hold: a tracker with durable marks of its own (a projector's
+/// database) is not atomic with outputs, and is projectors only.
+pub async fn a_tracker_atomic_with_outputs_lists_its_marks_after_a_restart<H: PositionsHarness>(
+    harness: H,
+) {
+    let a = stream(1);
+    let first = harness.tracker();
+    if !first.atomic_with_outputs() {
+        return;
+    }
+    record(&first, "feed", &a, 3).await;
+    drop(first);
+    let second = harness.tracker();
+    second.begin();
+    assert_eq!(
+        marks(&second, "feed").await,
+        [(a, 3)],
+        "atomic with outputs, yet its marks are not listed after a restart"
     );
 }
 
@@ -241,9 +262,9 @@ macro_rules! positions_contract {
             a_mark_recorded_as_zero_is_forgotten,
             marks_list_every_stream_a_subscription_holds_a_mark_on,
             marks_are_per_edition_stream,
-            a_restart_resumes_where_it_outlives_the_serve_and_starts_over_where_it_does_not,
+            a_restart_lists_the_marks_where_they_outlive_the_serve_and_none_where_they_do_not,
             a_serve_beginning_clears_a_tracker_that_does_not_outlive_it,
-            only_a_tracker_in_the_store_is_atomic_with_outputs,
+            a_tracker_atomic_with_outputs_lists_its_marks_after_a_restart,
         );
     };
     (@each [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {

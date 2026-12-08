@@ -842,10 +842,12 @@ async fn a_delivery_at_a_deleted_sequence_moves_the_mark_to_the_tombstone() {
 struct Counting {
     begun: AtomicUsize,
     loads: AtomicUsize,
+    /// How many times its marks were read.
+    listings: AtomicUsize,
     records: Mutex<Vec<u64>>,
     marks: angzarr_bus::MemoryPositions,
-    /// The next this many loads fail.
-    load_fails: AtomicUsize,
+    /// The next this many reads of its marks fail.
+    marks_fails: AtomicUsize,
     /// The next this many records fail.
     record_fails: AtomicUsize,
 }
@@ -867,10 +869,6 @@ impl angzarr_bus::Positions for Counting {
         false
     }
 
-    fn resumes(&self) -> bool {
-        false
-    }
-
     fn begin(&self) {
         self.begun.fetch_add(1, Ordering::SeqCst);
     }
@@ -881,9 +879,6 @@ impl angzarr_bus::Positions for Counting {
         stream: &'a Cover,
     ) -> BoxFuture<'a, Result<u64, StoreError>> {
         self.loads.fetch_add(1, Ordering::SeqCst);
-        if fails(&self.load_fails) {
-            return Box::pin(std::future::ready(Err(unavailable())));
-        }
         self.marks.load(name, stream)
     }
 
@@ -901,12 +896,19 @@ impl angzarr_bus::Positions for Counting {
     }
 
     fn marks<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
+        self.listings.fetch_add(1, Ordering::SeqCst);
+        if fails(&self.marks_fails) {
+            return Box::pin(std::future::ready(Err(unavailable())));
+        }
         self.marks.marks(name)
     }
 }
 
+/// Why: the hub reads a subscription's marks once per serve and seeds its
+/// lanes from them, so no stream costs a read of its own on its first
+/// delivery; each handled event is recorded with the tracker.
 #[tokio::test(start_paused = true)]
-async fn a_subscription_with_its_own_tracker_loads_once_and_records_each_handled_event() {
+async fn a_subscription_with_its_own_tracker_reads_its_marks_once_and_records_each_handled_event() {
     let rig = Rig::with(3).await;
     let tracker = Arc::new(Counting::default());
     let mut hub = rig.hub(rig.run.transport(&Soon));
@@ -922,9 +924,14 @@ async fn a_subscription_with_its_own_tracker_loads_once_and_records_each_handled
         "begun with the serve"
     );
     assert_eq!(
-        tracker.loads.load(Ordering::SeqCst),
+        tracker.listings.load(Ordering::SeqCst),
         1,
-        "loaded on the first delivery"
+        "its marks read once, with the serve"
+    );
+    assert_eq!(
+        tracker.loads.load(Ordering::SeqCst),
+        0,
+        "no stream read on its first delivery"
     );
     assert_eq!(*tracker.records.lock().unwrap(), [1, 2, 3]);
     assert_eq!(rig.position("projector").await, 0, "the store has none");
@@ -968,10 +975,6 @@ impl SelfMarked {
 impl angzarr_bus::Positions for SelfMarked {
     fn atomic_with_outputs(&self) -> bool {
         false
-    }
-
-    fn resumes(&self) -> bool {
-        true
     }
 
     fn load<'a>(&'a self, _: &'a str, stream: &'a Cover) -> BoxFuture<'a, Result<u64, StoreError>> {
@@ -1103,18 +1106,21 @@ fn holds(script: &Scripted) -> Vec<(u64, u32, Settle)> {
         .collect()
 }
 
+/// Why: a failed read of a subscription's marks is the hub's own problem:
+/// it is retried in place, and the transport opened only once they are
+/// read, so the broker sees no hold and nothing fails.
 #[tokio::test(start_paused = true)]
-async fn a_position_that_cannot_be_read_is_retried_in_the_hub_not_handed_back() {
+async fn marks_that_cannot_be_read_are_retried_in_the_hub_before_anything_is_delivered() {
     let rig = Rig::with(1).await;
     let tracker = Arc::new(Counting::default());
-    tracker.load_fails.store(3, Ordering::SeqCst);
+    tracker.marks_fails.store(3, Ordering::SeqCst);
     let script = Scripted::new([reference(0)]);
     let mut hub = tracked(&rig, script.clone(), &tracker);
     let spy = rig.spy.clone();
     let served = serve(&mut hub, move || !spy.handed().is_empty()).await;
     assert_eq!(rig.spy.handed(), [0]);
     assert_eq!(
-        tracker.loads.load(Ordering::SeqCst),
+        tracker.listings.load(Ordering::SeqCst),
         4,
         "three failed, one read"
     );
@@ -1319,23 +1325,24 @@ async fn a_stream_that_moves_has_its_patience_back() {
     assert_eq!(holds(&script), [], "no hold: {served:?}");
 }
 
-/// A position that cannot be read past the ack wait is let go too, reported
-/// once, the delivery answered held for a delay.
+/// Why: a subscription is not started until its marks are read, so a
+/// tracker that never answers delivers nothing (nothing waits unsettled, and
+/// no ack wait is spent): the hub keeps trying, and a stop still ends the
+/// serve cleanly.
 #[tokio::test(start_paused = true)]
-async fn a_position_unreadable_past_the_ack_wait_is_let_go_held() {
+async fn marks_never_read_start_nothing_and_the_serve_still_stops() {
     let rig = Rig::with(1).await;
     let tracker = Arc::new(Counting::default());
-    tracker.load_fails.store(usize::MAX, Ordering::SeqCst);
+    tracker.marks_fails.store(usize::MAX, Ordering::SeqCst);
     let script = Scripted::new([reference(0)]).declaring_ack_wait(Duration::from_secs(1));
     let mut hub = tracked(&rig, script.clone(), &tracker);
-    let probe = script.clone();
-    let served = serve(&mut hub, move || !holds(&probe).is_empty()).await;
-    let held = holds(&script);
+    let probe = tracker.clone();
+    let served = serve(&mut hub, move || probe.listings.load(Ordering::SeqCst) >= 5).await;
     assert!(
-        matches!(held[0], (0, 0, Settle::Held { after: Some(after) }) if after >= RetryPolicy::MIN_DELAY),
-        "{held:?}"
+        script.settled().is_empty(),
+        "nothing delivered, so nothing settled"
     );
-    assert!(!served.failures().is_empty(), "reported: {served:?}");
+    assert!(served.failures().is_empty(), "{served:?}");
     assert!(rig.spy.handed().is_empty(), "no handler ran");
 }
 

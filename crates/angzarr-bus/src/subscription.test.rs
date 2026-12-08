@@ -82,7 +82,7 @@ fn a_subscription_may_keep_its_positions_in_memory() {
     assert!(kept.tracker().is_none());
     let ephemeral = kept.clone().ephemeral();
     let own = ephemeral.tracker().expect("it has its own tracker");
-    assert!(!own.atomic_with_outputs() && !own.resumes());
+    assert!(!own.atomic_with_outputs());
     assert!(
         kept.tracker().is_none(),
         "a clone is a different subscription"

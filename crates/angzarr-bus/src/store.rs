@@ -40,7 +40,7 @@ use std::time::Duration;
 
 use angzarr_ports::{
     BoxFuture, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitSignal, CommitWait,
-    Processed, ReadStore, ReadUnit, StoreError, StreamRef, Watch, CHANGES_PAGE,
+    ReadStore, ReadUnit, StoreError, StreamRef, Watch, CHANGES_PAGE,
 };
 use angzarr_proto::v1::Cover;
 
@@ -150,9 +150,7 @@ pub struct StoreToken {
     sequence: u64,
 }
 
-impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> PullTransport
-    for StoreTransport<'_, S, W>
-{
+impl<S: ReadStore + Watch, W: Timer + ?Sized> PullTransport for StoreTransport<'_, S, W> {
     type Token = StoreToken;
     type Error = StoreError;
     type Feed<'t>
@@ -161,10 +159,9 @@ impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> PullTransport
         Self: 't;
 
     async fn open<'t>(&'t self, opening: Opening<'_>) -> Result<StoreFeed<'t, S, W>, StoreError> {
-        let marks = self.store.processed(opening.name).await?;
-        let lanes = (marks.into_iter())
+        let lanes = (opening.marks.iter())
             .filter(|(cover, _)| opening.scope.holds(cover))
-            .map(|(cover, mark)| (key(&cover), Lane::new(cover, mark)))
+            .map(|(cover, mark)| (key(cover), Lane::new(cover.clone(), *mark)))
             .collect();
         // Armed before the cursor and the first scan, like the cursor.
         let commit = self.push.map(CommitNotify::next_commit);
@@ -367,7 +364,7 @@ enum Woken {
     Settled,
 }
 
-impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> StoreFeed<'_, S, W> {
+impl<S: ReadStore + Watch, W: Timer + ?Sized> StoreFeed<'_, S, W> {
     fn lock(&self) -> MutexGuard<'_, State> {
         // Nothing panics under the lock with the state half-changed.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -556,7 +553,7 @@ impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> StoreFeed<'_, S, W> {
     }
 }
 
-impl<S: ReadStore + Processed + Watch, W: Timer + ?Sized> Feed for StoreFeed<'_, S, W> {
+impl<S: ReadStore + Watch, W: Timer + ?Sized> Feed for StoreFeed<'_, S, W> {
     type Token = StoreToken;
     type Error = StoreError;
 

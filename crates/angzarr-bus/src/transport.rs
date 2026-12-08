@@ -198,7 +198,10 @@ pub struct Opening<'a> {
     /// sequence below it handled), read by the bus from the subscription's
     /// tracker ([`Positions::marks`](crate::Positions::marks)) before the
     /// run, wherever that tracker keeps them. A stream not listed starts at
-    /// the beginning. Marks are per stream, an edition's apart from main's.
+    /// the beginning. Marks are per stream, an edition's apart from main's,
+    /// and each stream is listed at most once. A transport whose broker
+    /// keeps a cursor of its own may start a stream past its mark, never
+    /// below it.
     /// A purged stream starts at its mark too: the tombstone stands at the
     /// next sequence, and is the next delivery.
     pub marks: &'a [(Cover, u64)],

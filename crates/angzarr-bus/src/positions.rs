@@ -9,8 +9,8 @@
 //!   outputs, which only a tracker in the store can make atomic.
 //! - A subscriber's own: a durable tracker that keeps its marks outside the
 //!   store (a projector's database, its view and marks in one transaction).
-//!   It resumes from its own marks; it is not atomic with outputs, so
-//!   projectors only.
+//!   Its transport starts at its own marks; it is not atomic with outputs,
+//!   so projectors only.
 //! - [`MemoryPositions`]: in this process only, empty at the start of every
 //!   serve. Nothing is written to any store, so a restart (a new process, a
 //!   new serve) is handed the whole history again: its handler must be
@@ -19,16 +19,16 @@
 //! A tracker is a trait object (`Arc<dyn Positions>`) so the choice is a
 //! subscription's value and a new tracker (a coordinator-held durable one, a
 //! remote one) needs no change to the hub. Its calls return boxed futures
-//! for that: one allocation per first delivery of a stream and per handled
-//! event, beside the store read each already makes, and one per
-//! subscription per serve for its [marks](Positions::marks).
+//! for that: one allocation per handled event, beside the store write each
+//! already makes, and one per subscription per serve for its
+//! [marks](Positions::marks).
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use angzarr_ports::{
-    BoxFuture, EventStore, MaybeSend, MaybeSync, PositionKey, PositionStore, StoreError, StreamRef,
-    Write,
+    BoxFuture, EventStore, MaybeSend, MaybeSync, PositionKey, PositionStore, Processed, StoreError,
+    StreamRef, Write,
 };
 use angzarr_proto::v1::Cover;
 
@@ -37,17 +37,11 @@ pub trait Positions: MaybeSend + MaybeSync {
     /// Whether a position can be committed in the same write as a policy's
     /// outputs. Only then may a policy be served on it: the hub refuses a
     /// policy subscription on a tracker that cannot. Such a tracker keeps
-    /// its marks in the store, so it also [resumes](Positions::resumes).
+    /// its marks in the store, so a tracker made again over the same store
+    /// lists them ([`Positions::marks`]). A tracker that keeps durable marks
+    /// of its own (a projector's database) is not atomic with outputs:
+    /// projectors only.
     fn atomic_with_outputs(&self) -> bool;
-
-    /// Whether its marks outlive the serve, wherever it keeps them: the
-    /// store's position records, or the subscriber's own (a projector's
-    /// database, its view and its marks committed together). Nothing more:
-    /// the transport starts each stream at the tracker's own marks
-    /// ([`Positions::marks`]) whichever it is, and a tracker that resumes
-    /// from marks outside the store is not thereby
-    /// [atomic with outputs](Positions::atomic_with_outputs).
-    fn resumes(&self) -> bool;
 
     /// A serve begins: a tracker that does not outlive it starts empty.
     /// Nothing, by default.
@@ -92,12 +86,8 @@ impl<'s, S> DurablePositions<'s, S> {
     }
 }
 
-impl<S: EventStore + PositionStore> Positions for DurablePositions<'_, S> {
+impl<S: EventStore + PositionStore + Processed> Positions for DurablePositions<'_, S> {
     fn atomic_with_outputs(&self) -> bool {
-        true
-    }
-
-    fn resumes(&self) -> bool {
         true
     }
 
@@ -134,16 +124,19 @@ impl<S: EventStore + PositionStore> Positions for DurablePositions<'_, S> {
         })
     }
 
-    fn marks<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
-        Box::pin(std::future::ready(Ok(Vec::new())))
+    fn marks<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
+        Box::pin(self.store.processed(name))
     }
 }
 
 /// Positions in memory, empty at the start of every serve. See the module.
 #[derive(Debug, Default)]
 pub struct MemoryPositions {
-    marks: Mutex<BTreeMap<(String, Vec<u8>), u64>>,
+    marks: Mutex<Held>,
 }
+
+/// Each mark held, by subscription and stream: the stream and the mark.
+type Held = BTreeMap<(String, Vec<u8>), (Cover, u64)>;
 
 impl MemoryPositions {
     /// No positions.
@@ -168,10 +161,6 @@ impl Positions for MemoryPositions {
         false
     }
 
-    fn resumes(&self) -> bool {
-        false
-    }
-
     fn begin(&self) {
         self.marks
             .lock()
@@ -186,7 +175,7 @@ impl Positions for MemoryPositions {
     ) -> BoxFuture<'a, Result<u64, StoreError>> {
         let marks = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
         let mark = marks.get(&(name.to_string(), identity(stream)));
-        Box::pin(std::future::ready(Ok(mark.copied().unwrap_or_default())))
+        Box::pin(std::future::ready(Ok(mark.map_or(0, |(_, mark)| *mark))))
     }
 
     fn record<'a>(
@@ -199,13 +188,18 @@ impl Positions for MemoryPositions {
         let key = (name.to_string(), identity(stream));
         match mark {
             0 => marks.remove(&key),
-            mark => marks.insert(key, mark),
+            mark => marks.insert(key, (stream.clone(), mark)),
         };
         Box::pin(std::future::ready(Ok(())))
     }
 
-    fn marks<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
-        Box::pin(std::future::ready(Ok(Vec::new())))
+    fn marks<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
+        let marks = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
+        let listed = (marks.iter())
+            .filter(|((owner, _), _)| owner == name)
+            .map(|(_, held)| held.clone())
+            .collect();
+        Box::pin(std::future::ready(Ok(listed)))
     }
 }
 

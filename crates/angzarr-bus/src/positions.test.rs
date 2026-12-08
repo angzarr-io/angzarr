@@ -17,6 +17,10 @@ impl PositionsHarness for InMemory {
     fn tracker(&self) -> MemoryPositions {
         MemoryPositions::new()
     }
+
+    fn outlives_the_serve(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Default)]
@@ -29,6 +33,10 @@ impl PositionsHarness for InStore {
 
     fn tracker(&self) -> DurablePositions<'_, MemoryStore> {
         DurablePositions::new(&self.store)
+    }
+
+    fn outlives_the_serve(&self) -> bool {
+        true
     }
 
     async fn fork(&self, stream: &Cover) {
@@ -66,13 +74,11 @@ fn stream(edition: Option<&str>) -> Cover {
 }
 
 #[test]
-fn a_memory_tracker_is_not_atomic_with_outputs_and_does_not_resume_and_a_durable_one_is_both() {
+fn a_memory_tracker_is_not_atomic_with_outputs_and_a_durable_one_is() {
     assert!(!MemoryPositions::new().atomic_with_outputs());
-    assert!(!MemoryPositions::new().resumes());
     let store = MemoryStore::default();
     let durable = DurablePositions::new(&store);
     assert!(durable.atomic_with_outputs());
-    assert!(durable.resumes());
 }
 
 #[tokio::test]
@@ -118,9 +124,11 @@ mod broken {
         IgnoresZero,
         /// A serve beginning leaves it as it was, though it does not outlive it.
         KeepsAcrossServes,
-        /// It says it outlives the serve, and loses its marks between trackers.
+        /// Its harness says it outlives the serve, and it loses its marks
+        /// between trackers.
         ClaimsToResume,
-        /// It says it is atomic with outputs, and does not resume.
+        /// It says it is atomic with outputs, and loses its marks between
+        /// trackers.
         ClaimsAtomic,
         /// It lists no marks, whatever it holds.
         ListsNothing,
@@ -145,10 +153,6 @@ mod broken {
     impl Positions for Bent {
         fn atomic_with_outputs(&self) -> bool {
             self.flaw == Flaw::ClaimsAtomic
-        }
-
-        fn resumes(&self) -> bool {
-            self.flaw == Flaw::ClaimsToResume
         }
 
         fn begin(&self) {
@@ -217,6 +221,10 @@ mod broken {
                 inner: MemoryPositions::new(),
                 flaw: self.0,
             }
+        }
+
+        fn outlives_the_serve(&self) -> bool {
+            self.0 == Flaw::ClaimsToResume
         }
     }
 
@@ -295,9 +303,9 @@ mod broken {
     }
 
     #[tokio::test]
-    async fn a_tracker_that_says_it_resumes_and_loses_its_marks_fails_the_restart_check() {
+    async fn a_tracker_said_to_outlive_the_serve_that_loses_its_marks_fails_the_restart_check() {
         let check =
-            kit::a_restart_resumes_where_it_outlives_the_serve_and_starts_over_where_it_does_not;
+            kit::a_restart_lists_the_marks_where_they_outlive_the_serve_and_none_where_they_do_not;
         catches(Flaw::ClaimsToResume, check).await;
     }
 
@@ -308,10 +316,10 @@ mod broken {
     }
 
     #[tokio::test]
-    async fn a_tracker_atomic_with_outputs_that_does_not_resume_fails_the_capability_check() {
+    async fn a_tracker_atomic_with_outputs_that_loses_its_marks_fails_the_capability_check() {
         catches(
             Flaw::ClaimsAtomic,
-            kit::only_a_tracker_in_the_store_is_atomic_with_outputs,
+            kit::a_tracker_atomic_with_outputs_lists_its_marks_after_a_restart,
         )
         .await;
     }

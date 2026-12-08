@@ -10,9 +10,12 @@
 //! answered with its settlement once its turn in its stream is handled.
 //!
 //! - **Positions** are a mark per (subscription, stream): every sequence
-//!   below it handled. Read when a stream is first delivered; written after
-//!   its handler answers (a projector's by the hub, a policy's by its
-//!   dispatch, with its outputs).
+//!   below it handled, kept by the subscription's tracker wherever it keeps
+//!   them. Read once per serve, all of the subscription's at once
+//!   ([`Positions::marks`]), before its transport runs: the transport is
+//!   opened at them ([`Opening::marks`]) and the hub's lanes start at them.
+//!   Written after its handler answers (a projector's by the hub, a
+//!   policy's by its dispatch, with its outputs).
 //! - **One event of a stream in its handler at a time, in order.**
 //! - **Dedup by the mark**: a delivery below it is answered handled without
 //!   its handler.
@@ -63,7 +66,7 @@ use std::time::Duration;
 
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    CommitSignal, EventRead, EventStore, MaybeSend, MaybeSync, PositionStore, StoreError,
+    CommitSignal, EventRead, EventStore, MaybeSend, MaybeSync, PositionStore, Processed, StoreError,
 };
 use angzarr_proto::v1::{Cover, EventPage};
 use coded_diagnostic::{Diagnostic, Report as Cause};
@@ -310,7 +313,7 @@ impl<T, P, D, R> Bus for Hub<'_, T, P, D, R>
 where
     T: Transport,
     D::Error: From<T::Error> + From<<R as Recover>::Error>,
-    P: EventStore + PositionStore,
+    P: EventStore + PositionStore + Processed,
     D: Dispatch,
     R: Recover + Resolve<Error = <R as Recover>::Error>,
 {
@@ -487,7 +490,7 @@ struct Shared<'s, P, D, R> {
     stop: Stop,
 }
 
-impl<P: EventStore + PositionStore, D, R> Shared<'_, P, D, R> {
+impl<P: EventStore + PositionStore + Processed, D, R> Shared<'_, P, D, R> {
     /// `pool`'s positions: its own tracker, else the hub's store's.
     fn tracker<'a, X, Y>(&'a self, pool: &'a Pool<X, Y>) -> &'a dyn Positions {
         match &pool.positions {
@@ -526,7 +529,7 @@ where
     F: FnMut(&Report<'_>) + MaybeSend,
     T: Transport,
     D::Error: From<T::Error> + From<<R as Recover>::Error>,
-    P: EventStore + PositionStore,
+    P: EventStore + PositionStore + Processed,
     D: Dispatch,
     R: Recover + Resolve<Error = <R as Recover>::Error>,
 {
@@ -551,16 +554,8 @@ where
     let sinks: Vec<Subscribed<'_, 's, P, D, R, F>> = (0..pools.len())
         .map(|at| Subscribed { serve, at })
         .collect();
-    let mut running: Vec<_> = (pools.iter().zip(&sinks))
-        .map(|(pool, sink)| {
-            let opening = Opening {
-                name: &pool.name,
-                scope: &pool.scope,
-                credit: pool.credit,
-                marks: &[],
-            };
-            Some(Box::pin(transport.run(opening, sink, stop.clone())))
-        })
+    let mut running: Vec<_> = (sinks.iter())
+        .map(|sink| Some(Box::pin(started(transport, sink, stop.clone()))))
         .collect();
     if running.is_empty() {
         stop.fired().await;
@@ -568,6 +563,35 @@ where
     drain::<D::Error, _, T::Error>(&mut running).await?;
     let served = std::mem::take(&mut *serve.total());
     Ok(served)
+}
+
+/// Run `sink`'s subscription on `transport`: its marks read first (retried
+/// in place until they are, or the serve is stopped, which starts nothing),
+/// then the transport opened at them.
+async fn started<'s, T, P, D, R, F>(
+    transport: &'s T,
+    sink: &'s Subscribed<'_, 's, P, D, R, F>,
+    stop: Stop,
+) -> Result<(), T::Error>
+where
+    F: FnMut(&Report<'_>) + MaybeSend,
+    T: Transport,
+    D::Error: From<<R as Recover>::Error>,
+    P: EventStore + PositionStore + Processed,
+    D: Dispatch,
+    R: Recover + Resolve<Error = <R as Recover>::Error>,
+{
+    let Some(marks) = sink.serve.marks(sink.at).await else {
+        return Ok(());
+    };
+    let pool = sink.serve.runs[sink.at].pool;
+    let opening = Opening {
+        name: &pool.name,
+        scope: &pool.scope,
+        credit: pool.credit,
+        marks: &marks,
+    };
+    transport.run(opening, sink, stop).await
 }
 
 /// Poll `running` until every transport has drained and returned, or one
@@ -599,20 +623,12 @@ impl<P, D, R, F> Sink for Subscribed<'_, '_, P, D, R, F>
 where
     F: FnMut(&Report<'_>) + MaybeSend,
     D::Error: From<<R as Recover>::Error>,
-    P: EventStore + PositionStore,
+    P: EventStore + PositionStore + Processed,
     D: Dispatch,
     R: Recover + Resolve<Error = <R as Recover>::Error>,
 {
     async fn deliver(&self, delivery: Delivery) -> Settle {
-        let stream = delivery.stream.clone();
-        let settle = match self.serve.place(self.at, delivery).await {
-            Ok(settle) => settle,
-            Err(cause) => {
-                self.serve
-                    .fail(self.at, &stream, None, cause, Outcome::Held);
-                self.serve.let_go()
-            }
-        };
+        let settle = self.serve.place(self.at, delivery).await;
         self.serve.bell.notify();
         settle
     }
@@ -650,7 +666,7 @@ impl<'s, P, D, R, F> Serve<'s, P, D, R, F>
 where
     F: FnMut(&Report<'_>) + MaybeSend,
     D::Error: From<<R as Recover>::Error>,
-    P: EventStore + PositionStore,
+    P: EventStore + PositionStore + Processed,
     D: Dispatch,
     R: Recover + Resolve<Error = <R as Recover>::Error>,
 {
@@ -701,11 +717,9 @@ where
     /// Place `delivery` in its stream: a duplicate is answered at once;
     /// else it waits for its turn (unsettled, as many as the transport's
     /// credit lets arrive), driving the fill when no other call does.
-    async fn place(&self, at: usize, delivery: Delivery) -> Result<Settle, Cause> {
+    async fn place(&self, at: usize, delivery: Delivery) -> Settle {
         let run = &self.runs[at];
-        let report = |error: D::Error| Cause::of(&error);
         let stream = delivery.stream.clone();
-        self.load(at, &stream).await.map_err(report)?;
         let sequence = delivery.sequence;
         let placed = run.with_lane(&stream, |lane| {
             if sequence < lane.mark {
@@ -722,7 +736,7 @@ where
             Placed::Waiting(slot, drives)
         });
         let (slot, mut drives) = match placed {
-            Placed::Answered(settle) => return Ok(settle),
+            Placed::Answered(settle) => return settle,
             Placed::Waiting(slot, drives) => (slot, drives),
         };
         loop {
@@ -730,10 +744,10 @@ where
             if drives && self.drive(at, &stream, &slot).await.is_err() {
                 // Let go, and reported, by the drive: what became of this
                 // delivery is in its slot.
-                return Ok(settled(&slot).unwrap_or_else(|| self.let_go()));
+                return settled(&slot).unwrap_or_else(|| self.let_go());
             }
             if let Some(settle) = settled(&slot) {
-                return Ok(settle);
+                return settle;
             }
             drives = run.with_lane(&stream, |lane| {
                 let drives = !lane.driving;
@@ -1199,21 +1213,32 @@ where
         Ok(())
     }
 
-    /// Read `stream`'s stored mark into its lane, the first time.
-    async fn load(&self, at: usize, stream: &Cover) -> Result<(), D::Error> {
+    /// Subscription `at`'s marks, read from its tracker and seeded into its
+    /// lanes: a read that fails is tried again in place, after the
+    /// patience's wait, until it succeeds; `None` if the serve is stopped
+    /// first. Nothing is delivered meanwhile, so nothing waits unsettled
+    /// and no ack wait bounds the retries.
+    async fn marks(&self, at: usize) -> Option<Vec<(Cover, u64)>> {
         let run = &self.runs[at];
-        if run.lock().lanes.contains_key(&key(stream)) {
-            return Ok(());
-        }
         let tracker = self.shared.tracker(run.pool);
-        let load = || tracker.load(&run.pool.name, stream);
-        let mark = self.patiently(at, stream, load).await?;
-        let mut state = run.lock();
-        state
-            .lanes
-            .entry(key(stream))
-            .or_insert_with(|| Lane::at(mark));
-        Ok(())
+        let mut tries = 0;
+        loop {
+            if let Ok(marks) = tracker.marks(&run.pool.name).await {
+                let mut state = run.lock();
+                let held = marks
+                    .iter()
+                    .filter(|(cover, _)| run.pool.scope.holds(cover));
+                for (cover, mark) in held {
+                    state.lanes.insert(key(cover), Lane::at(*mark));
+                }
+                return Some(marks);
+            }
+            let step = self.shared.patience.wait(tries);
+            tries = tries.saturating_add(1);
+            if !self.slept(step).await {
+                return None;
+            }
+        }
     }
 
     /// Put subscription `at`'s position on `stream` at `mark`.
