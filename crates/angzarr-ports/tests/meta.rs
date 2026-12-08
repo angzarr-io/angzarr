@@ -115,6 +115,9 @@ enum Bug {
     ChangesPurgedForever,
     /// Its cursor now is one behind where its answers end.
     ChangesCursorBehind,
+    /// It reports a removed edition stream at head 0, not the head it
+    /// reads as.
+    ChangesRemovedAtZero,
     // ---- the write
     /// A refused write still lands its positions.
     ConflictLandsPositions,
@@ -1249,6 +1252,13 @@ impl Broken {
         }
         if self.is(Bug::ChangesMisorders) {
             changes.reverse();
+        }
+        if self.is(Bug::ChangesRemovedAtZero) {
+            for change in &mut changes {
+                if change.purged && change.stream.edition.is_some() {
+                    change.head = 0;
+                }
+            }
         }
         if self.is(Bug::ChangesReportsRefusedWrite) || self.is(Bug::ChangesReportsPositionWrite) {
             for phantom in self.shared.phantoms.lock().unwrap().iter() {
@@ -3587,6 +3597,10 @@ fn the_change_feed_checks_catch_a_feed_that_misses_invents_or_misreports() {
     catches_feed!(
         the_feed_survives_a_reopen_or_overflows,
         ChangesLosesStateAtReopen
+    );
+    catches_feed!(
+        a_removed_edition_stream_is_reported_purged_at_the_head_it_reads_as,
+        ChangesRemovedAtZero
     );
     let _ = kit::CHECKS;
 }

@@ -85,8 +85,10 @@ impl ChangeCursor {
 pub struct StreamChange {
     /// The stream.
     pub stream: Cover,
-    /// Its head now: the next sequence, 0 if it has no events (an
-    /// edition's stream removed, and not written again). A purged stream
+    /// Its head now, as reading the stream returns it: the next sequence,
+    /// 0 if it reads as no events. An edition stream removed (and not
+    /// written again) reads as main's, so its head is main's, with
+    /// `purged` telling a follower its own rows are gone. A purged stream
     /// keeps its tombstone, so its head is the one past it.
     pub head: u64,
     /// Whether it was purged (or removed) at some point since the cursor:

@@ -55,6 +55,7 @@ mod memory {
     angzarr_ports::changes_contract!(#[tokio::test], Memory::default());
     #[cfg(feature = "purge")]
     angzarr_ports::changes_contract!(purge, #[tokio::test], Memory::default());
+    angzarr_ports::changes_contract!(editions, #[tokio::test], Memory::default());
 }
 
 /// A fault-injecting wrapper over a memory store: forwarding, no fault.

@@ -2,7 +2,9 @@
 //! follower can rely on it. A backend (the in-memory store, SQLite, the
 //! journal store, a wrapper, a coordinator's remote feed) gives the checks a
 //! [`ChangesFixture`] and runs them with
-//! [`changes_contract!`](crate::changes_contract), one test per check.
+//! [`changes_contract!`](crate::changes_contract), one test per check
+//! (the purge checks under its `purge` arm, the edition checks, for a
+//! store with [`Editions`](crate::store::Editions), under its `editions` arm).
 //!
 //! Every check is proven able to fail: `tests/meta.rs` runs it on a feed
 //! broken on purpose and requires it to catch the bug.
@@ -26,15 +28,16 @@
 //! | [`a_refused_write_reports_nothing`] | atomicity |
 //! | [`the_cursor_now_is_consistent_with_changed_since`] | the cursor's order |
 //! | [`the_feed_survives_a_reopen_or_overflows`] | durability, never a silent miss |
+//! | [`a_removed_edition_stream_is_reported_purged_at_the_head_it_reads_as`] | the head a read gives |
 
 use std::future::Future;
 
 use angzarr_proto::v1::Cover;
 
-use crate::contract::{main_stream, page};
+use crate::contract::{edition_stream, fork, main_stream, page};
 #[cfg(feature = "purge")]
 use crate::store::Purge;
-use crate::store::{Store, Write};
+use crate::store::{Editions, Store, Write};
 use crate::stream::{PositionKey, StreamRef};
 use crate::{ChangeCursor, Changed, Changes, EventStore, StreamChange};
 
@@ -89,6 +92,7 @@ pub const CHECKS: &[&str] = &[
     "a_refused_write_reports_nothing",
     "the_cursor_now_is_consistent_with_changed_since",
     "the_feed_survives_a_reopen_or_overflows",
+    "a_removed_edition_stream_is_reported_purged_at_the_head_it_reads_as",
 ];
 
 /// Room enough for any check's answer in one page.
@@ -473,6 +477,40 @@ pub async fn the_feed_survives_a_reopen_or_overflows<F: ChangesFixture>(fixture:
     }
 }
 
+/// An edition stream removed (`DeleteEdition`'s step) is reported purged,
+/// at the head it now reads as: main's, below which it reads again, not 0.
+/// The rule: the feed's head is what reading the stream returns, so a
+/// follower that reads up to the head it was told finds it there; `purged`
+/// is what tells it the stream's own rows are gone. Main holds events, so
+/// main's head and 0 are told apart.
+pub async fn a_removed_edition_stream_is_reported_purged_at_the_head_it_reads_as<F>(fixture: F)
+where
+    F: ChangesFixture,
+    F::Store: Editions,
+{
+    let store = fixture.handle().await;
+    commit(&store, 1, 2).await;
+    let edition = edition_stream(DOMAIN, 1, "removed");
+    fork(&store, edition).await;
+    let since = cursor(&store).await;
+    store
+        .remove_edition_stream(edition)
+        .await
+        .expect("the removal lands");
+    let reads_as = store.head(edition).await.expect("a head").next_sequence;
+    assert_eq!(reads_as, 2, "it reads as main's again");
+    let (changes, _) = changed(&store, &since).await;
+    assert_eq!(
+        changes,
+        [StreamChange {
+            stream: edition.to_cover(),
+            head: reads_as,
+            purged: true,
+        }],
+        "purged, at the head it reads as"
+    );
+}
+
 /// One test per check, under the caller's test attribute, each on a fresh
 /// fixture from the last argument.
 #[macro_export]
@@ -500,6 +538,11 @@ macro_rules! changes_contract {
             a_purge_is_reported_purged_at_its_tombstones_head,
             a_purge_then_rewrite_is_reported_purged_with_its_new_head,
             a_write_after_a_purge_is_not_reported_purged_by_a_later_cursor,
+        );
+    };
+    (editions, $(#[$t:meta])+, $f:expr) => {
+        $crate::changes_contract!(@each [$(#[$t])+], $f;
+            a_removed_edition_stream_is_reported_purged_at_the_head_it_reads_as,
         );
     };
     (@each [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {

@@ -290,10 +290,15 @@ async fn a_cleared_entry_leaves_no_stream_rows_behind() {
 
 /// Why: a removal is a commit like a purge: the change feed tells a follower
 /// the stream was purged, and the push wakes a wait armed before it; a
-/// refusal (main) does neither.
+/// refusal (main) does neither. The stream is told at the head it reads as
+/// once removed, main's: main holds events, so that is not 0.
 #[tokio::test]
 async fn a_removal_is_a_purge_to_the_feed_and_a_commit_to_the_push() {
     let store = SqliteStore::open_in_memory().await.unwrap();
+    let main = main_stream("tasks", 1);
+    append(&store, main, 0, &[page(0, 1), page(1, 1)])
+        .await
+        .unwrap();
     let e = edition_stream("tasks", 1, "x");
     fork(&store, e).await;
     let cursor = store.changes_cursor().await.unwrap();
@@ -313,7 +318,7 @@ async fn a_removal_is_a_purge_to_the_feed_and_a_commit_to_the_push() {
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].stream, e.to_cover());
     assert!(changes[0].purged, "removed");
-    assert_eq!(changes[0].head, 0, "it reads as main's, empty");
+    assert_eq!(changes[0].head, 2, "it reads as main's");
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
     let woke = std::pin::Pin::new(&mut wait).poll(&mut Context::from_waker(Waker::noop()));

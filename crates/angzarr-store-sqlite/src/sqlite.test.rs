@@ -3329,6 +3329,7 @@ mod changes {
     }
 
     angzarr_ports::changes_contract!(#[tokio::test], File::new());
+    angzarr_ports::changes_contract!(editions, #[tokio::test], File::new());
 }
 
 /// A store that can serve a read is healthy: a probe that failed a working
