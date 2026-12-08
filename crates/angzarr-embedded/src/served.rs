@@ -42,6 +42,14 @@ impl<'k> Kernel<'k> {
         let mut port = StorePort::new(store, &letters);
         let run = Run::new(self, &sampled, &letters);
         let reacted = (self.react_outboxed(store, &mut port, run, policy, (source, page))).await;
+        // What the step raised and did not keep yet (its policy's bug with
+        // the position held, its answer refused) has no caller left: kept
+        // in the store, placed at the trigger, as an inline step's is.
+        let kept = port.write_letters(Some((source, page.sequence))).await;
+        let reacted = match (reacted, kept) {
+            (Ok(_), Err(e)) => Err(Failure::Kernel(KernelError::Store(e))),
+            (reacted, _) => reacted,
+        };
         match lettered(reacted.map(Handled::Applied), letters.take())? {
             Handled::Applied(recorded) => Ok(recorded),
             Handled::Duplicate(..) => unreachable!("a served policy answers what it recorded"),
@@ -312,7 +320,7 @@ impl Run<'_> {
             }
         };
         if done {
-            let cleared = store.clear(&[entry.id]).await;
+            let cleared = self.clear_lettered(store, entry, order.trigger()).await;
             cleared.map_err(|e| (path.clone(), StepError::Kernel(KernelError::Store(e))))?;
         }
         match failed {
@@ -369,6 +377,30 @@ impl Run<'_> {
 }
 
 impl Run<'_> {
+    /// Clear `entry`, its step done, in one write with the dead letters
+    /// the step raised (placed at its `trigger` where a letter names no
+    /// place of its own): a relayed step has no caller left, and once its
+    /// entry is cleared its letter is the only record of it (dead_letter.rs,
+    /// owner ruling Q5).
+    async fn clear_lettered<S: Store + Outbox>(
+        &self,
+        store: &S,
+        entry: &OutboxEntry,
+        trigger: &EventRef,
+    ) -> Result<(), StoreError> {
+        let at = (trigger.stream.as_ref()).map(|stream| (stream, trigger.sequence));
+        let letters = self.letters.place(at);
+        if letters.is_empty() {
+            return store.clear(std::slice::from_ref(&entry.id)).await.map(drop);
+        }
+        let write = Write {
+            cleared: std::slice::from_ref(&entry.id),
+            dead_letters: &letters,
+            ..Write::default()
+        };
+        store.write(write).await.map(drop)
+    }
+
     /// `delivered`, refused with `rejected`: its policy's Translate answers
     /// the refusal fact, which replaces the refused command's outbox
     /// `entry` in one write (the fact carrying the refused command's id),
@@ -397,7 +429,9 @@ impl Run<'_> {
                 let component = Component::policy(policy.name());
                 let payload = dead_letter::rejected(delivered);
                 dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));
-                let cleared = store.clear(&[entry.id]).await;
+                let cleared = self
+                    .clear_lettered(store, entry, &trigger_of(delivered))
+                    .await;
                 return match cleared {
                     Ok(_) => Some(StepError::PolicyFailed(failure)),
                     Err(e) => Some(StepError::Kernel(KernelError::Store(e))),
@@ -426,6 +460,11 @@ impl Run<'_> {
         let relayed = Box::pin(self.relay(store, port, policy, event, order, &replacing)).await;
         relayed.err().map(|(_, error)| error)
     }
+}
+
+/// The trigger `delivered`, a policy's reaction, answers.
+fn trigger_of(delivered: &Identified) -> EventRef {
+    delivered.causation().cloned().unwrap_or_default()
 }
 
 /// What a served step samples: `now`, and no minted id (no command of its

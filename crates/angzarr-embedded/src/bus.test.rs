@@ -934,6 +934,28 @@ async fn a_policys_failed_step_is_reported() {
     assert_eq!(position(&store, "unlucky", &cover("account", 1)), 1, "held");
 }
 
+/// A served policy's own bug, its position held (`OnPolicyBug::Stay`), has
+/// no caller left: its dead letter is kept in the store, placed at its
+/// trigger, as an inline step's is.
+#[tokio::test]
+async fn a_served_policys_bug_held_at_its_trigger_is_dead_lettered_in_the_store() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, 13);
+    let kernel = Kernel::new(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    let unlucky = BusPolicy::new(crate::toys::Unlucky);
+    bus.subscribe(angzarr_bus::Subscription::policy(n(1), unlucky))
+        .unwrap();
+    serve_until(&mut bus, |served| !served.failures().is_empty()).await;
+    assert_eq!(position(&store, "unlucky", &cover("account", 1)), 1, "held");
+    assert_eq!(
+        stored_letters(&store),
+        ["ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"],
+        "the policy's bug, kept in the store"
+    );
+}
+
 /// A bus's serve can be spawned on a multi-threaded runtime.
 #[test]
 fn a_serve_is_send() {
@@ -1484,8 +1506,14 @@ async fn a_relayed_command_the_framework_refuses_is_dead_lettered_in_the_store()
     assert!(pending.is_empty(), "the refused entry cleared: {pending:?}");
     assert_eq!(
         stored_letters(&store),
-        ["ANGZARR_REASON_EDITION_NOT_FORKED"],
-        "the refused command, dead-lettered in the store"
+        ["ANGZARR_REASON_EDITION_NOT_FORKED"; 3],
+        "each refused command (one per account event the edition reads: the \
+         two before its fork, and its deposit), dead-lettered in the store"
+    );
+    assert_eq!(
+        position(&store, "bookkeeping", &edition),
+        4,
+        "every step done"
     );
 }
 
