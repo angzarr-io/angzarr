@@ -4,7 +4,7 @@
 //! durable subscription and an ephemeral one side by side.
 //!
 //! - [`DurablePositions`]: the event store's own positions
-//!   ([`PositionStore`]), under the subscription's name. They outlive the
+//!   ([`PositionStore`](angzarr_ports::PositionStore)), under the subscription's name. They outlive the
 //!   process; a policy's is written by its dispatch in the same write as its
 //!   outputs, which only a tracker in the store can make atomic.
 //! - A subscriber's own: a durable tracker that keeps its marks outside the
@@ -27,8 +27,8 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use angzarr_ports::{
-    BoxFuture, EventStore, MaybeSend, MaybeSync, PositionKey, PositionStore, Processed, StoreError,
-    StreamRef, Write,
+    BoxFuture, EventStore, MaybeSend, MaybeSync, PositionKey, Processed, StoreError, StreamRef,
+    Write,
 };
 use angzarr_proto::v1::Cover;
 
@@ -46,13 +46,6 @@ pub trait Positions: MaybeSend + MaybeSync {
     /// A serve begins: a tracker that does not outlive it starts empty.
     /// Nothing, by default.
     fn begin(&self) {}
-
-    /// Subscription `name`'s mark on `stream`: 0 if none was recorded.
-    fn load<'a>(
-        &'a self,
-        name: &'a str,
-        stream: &'a Cover,
-    ) -> BoxFuture<'a, Result<u64, StoreError>>;
 
     /// Record subscription `name`'s mark on `stream`, after its handler
     /// answered. 0 forgets the stream.
@@ -86,23 +79,9 @@ impl<'s, S> DurablePositions<'s, S> {
     }
 }
 
-impl<S: EventStore + PositionStore + Processed> Positions for DurablePositions<'_, S> {
+impl<S: EventStore + Processed> Positions for DurablePositions<'_, S> {
     fn atomic_with_outputs(&self) -> bool {
         true
-    }
-
-    fn load<'a>(
-        &'a self,
-        name: &'a str,
-        stream: &'a Cover,
-    ) -> BoxFuture<'a, Result<u64, StoreError>> {
-        Box::pin(async move {
-            let key = PositionKey {
-                handler: name,
-                stream: StreamRef::try_from(stream)?,
-            };
-            self.store.position(key).await
-        })
     }
 
     fn record<'a>(
@@ -166,16 +145,6 @@ impl Positions for MemoryPositions {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
-    }
-
-    fn load<'a>(
-        &'a self,
-        name: &'a str,
-        stream: &'a Cover,
-    ) -> BoxFuture<'a, Result<u64, StoreError>> {
-        let marks = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
-        let mark = marks.get(&(name.to_string(), identity(stream)));
-        Box::pin(std::future::ready(Ok(mark.map_or(0, |(_, mark)| *mark))))
     }
 
     fn record<'a>(

@@ -66,7 +66,7 @@ use std::time::Duration;
 
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    CommitSignal, EventRead, EventStore, MaybeSend, MaybeSync, PositionStore, Processed, StoreError,
+    CommitSignal, EventRead, EventStore, MaybeSend, MaybeSync, Processed, StoreError,
 };
 use angzarr_proto::v1::{Cover, EventPage};
 use coded_diagnostic::{Diagnostic, Report as Cause};
@@ -313,7 +313,7 @@ impl<T, P, D, R> Bus for Hub<'_, T, P, D, R>
 where
     T: Transport,
     D::Error: From<T::Error> + From<<R as Recover>::Error>,
-    P: EventStore + PositionStore + Processed,
+    P: EventStore + Processed,
     D: Dispatch,
     R: Recover + Resolve<Error = <R as Recover>::Error>,
 {
@@ -490,7 +490,7 @@ struct Shared<'s, P, D, R> {
     stop: Stop,
 }
 
-impl<P: EventStore + PositionStore + Processed, D, R> Shared<'_, P, D, R> {
+impl<P: EventStore + Processed, D, R> Shared<'_, P, D, R> {
     /// `pool`'s positions: its own tracker, else the hub's store's.
     fn tracker<'a, X, Y>(&'a self, pool: &'a Pool<X, Y>) -> &'a dyn Positions {
         match &pool.positions {
@@ -529,7 +529,7 @@ where
     F: FnMut(&Report<'_>) + MaybeSend,
     T: Transport,
     D::Error: From<T::Error> + From<<R as Recover>::Error>,
-    P: EventStore + PositionStore + Processed,
+    P: EventStore + Processed,
     D: Dispatch,
     R: Recover + Resolve<Error = <R as Recover>::Error>,
 {
@@ -577,7 +577,7 @@ where
     F: FnMut(&Report<'_>) + MaybeSend,
     T: Transport,
     D::Error: From<<R as Recover>::Error>,
-    P: EventStore + PositionStore + Processed,
+    P: EventStore + Processed,
     D: Dispatch,
     R: Recover + Resolve<Error = <R as Recover>::Error>,
 {
@@ -623,7 +623,7 @@ impl<P, D, R, F> Sink for Subscribed<'_, '_, P, D, R, F>
 where
     F: FnMut(&Report<'_>) + MaybeSend,
     D::Error: From<<R as Recover>::Error>,
-    P: EventStore + PositionStore + Processed,
+    P: EventStore + Processed,
     D: Dispatch,
     R: Recover + Resolve<Error = <R as Recover>::Error>,
 {
@@ -666,7 +666,7 @@ impl<'s, P, D, R, F> Serve<'s, P, D, R, F>
 where
     F: FnMut(&Report<'_>) + MaybeSend,
     D::Error: From<<R as Recover>::Error>,
-    P: EventStore + PositionStore + Processed,
+    P: EventStore + Processed,
     D: Dispatch,
     R: Recover + Resolve<Error = <R as Recover>::Error>,
 {

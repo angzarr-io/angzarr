@@ -5,10 +5,10 @@
 //!
 //! | Check | Holds |
 //! |---|---|
-//! | [`a_stream_starts_at_zero_and_holds_what_is_recorded`] | load and record |
+//! | [`a_stream_starts_at_zero_and_holds_what_is_recorded`] | record, and the mark listed |
 //! | [`marks_are_per_subscription_and_per_stream`] | a mark's key is its subscription's name and its stream |
 //! | [`a_mark_recorded_as_zero_is_forgotten`] | 0 forgets a stream |
-//! | [`marks_list_every_stream_a_subscription_holds_a_mark_on`] | `marks` is `load` over every stream, the subscription's alone |
+//! | [`marks_list_every_stream_a_subscription_holds_a_mark_on`] | `marks` lists every stream marked, none at 0, the subscription's alone |
 //! | [`marks_are_per_edition_stream`] | an edition's stream is marked apart from main's |
 //! | [`a_restart_lists_the_marks_where_they_outlive_the_serve_and_none_where_they_do_not`] | a new tracker over the same state lists what the harness says outlives the serve |
 //! | [`a_serve_beginning_clears_a_tracker_that_does_not_outlive_it`] | `begin` |
@@ -68,11 +68,12 @@ fn stream(n: u8) -> Cover {
     }
 }
 
+/// Subscription `name`'s mark on `stream`, as its marks list it: 0 if they
+/// do not.
 async fn load<P: Positions>(tracker: &P, name: &str, stream: &Cover) -> u64 {
-    match tracker.load(name, stream).await {
-        Ok(mark) => mark,
-        Err(_) => panic!("a mark loads"),
-    }
+    let listed = marks(tracker, name).await;
+    let mark = listed.iter().find(|(cover, _)| cover == stream);
+    mark.map_or(0, |(_, mark)| *mark)
 }
 
 /// Subscription `name`'s marks, in a stable order.
@@ -94,7 +95,7 @@ async fn record<P: Positions>(tracker: &P, name: &str, stream: &Cover, mark: u64
     }
 }
 
-/// A stream nothing was recorded on is at 0; a recorded mark is loaded, and
+/// A stream nothing was recorded on is at 0; a recorded mark is listed, and
 /// a later one replaces it.
 pub async fn a_stream_starts_at_zero_and_holds_what_is_recorded<H: PositionsHarness>(harness: H) {
     let tracker = harness.tracker();
@@ -130,8 +131,8 @@ pub async fn a_mark_recorded_as_zero_is_forgotten<H: PositionsHarness>(harness: 
 /// Why: the hub opens the transport at [`Positions::marks`], so a stream
 /// missing from them is re-offered from its start, one listed under another
 /// subscription is skipped, and one forgotten (recorded as 0) must not be
-/// listed. The marks are what [`Positions::load`] finds, for every stream
-/// the subscription marked, and nothing of another subscription's.
+/// listed. The marks are every stream the subscription marked, and nothing
+/// of another subscription's.
 pub async fn marks_list_every_stream_a_subscription_holds_a_mark_on<H: PositionsHarness>(
     harness: H,
 ) {
@@ -156,7 +157,7 @@ pub async fn marks_list_every_stream_a_subscription_holds_a_mark_on<H: Positions
 }
 
 /// Why: an edition is a stream of its own, its sequences apart from main's.
-/// Two covers that differ only in edition hold their own marks, loaded and
+/// Two covers that differ only in edition hold their own marks, recorded and
 /// listed apart; a tracker keyed by domain and root alone would start one
 /// at the other's mark.
 pub async fn marks_are_per_edition_stream<H: PositionsHarness>(harness: H) {
@@ -204,7 +205,11 @@ pub async fn a_restart_lists_the_marks_where_they_outlive_the_serve_and_none_whe
     };
     assert_eq!(marks(&second, "feed").await, expected, "the marks listed");
     let mark = expected.first().map_or(0, |(_, mark)| *mark);
-    assert_eq!(load(&second, "feed", &a).await, mark, "the mark loaded");
+    assert_eq!(
+        load(&second, "feed", &a).await,
+        mark,
+        "the mark of the stream"
+    );
 }
 
 /// A serve beginning leaves a tracker that outlives it as it was, and
@@ -222,7 +227,11 @@ pub async fn a_serve_beginning_clears_a_tracker_that_does_not_outlive_it<H: Posi
     };
     assert_eq!(marks(&tracker, "feed").await, expected, "the marks listed");
     let mark = expected.first().map_or(0, |(_, mark)| *mark);
-    assert_eq!(load(&tracker, "feed", &a).await, mark, "the mark loaded");
+    assert_eq!(
+        load(&tracker, "feed", &a).await,
+        mark,
+        "the mark of the stream"
+    );
 }
 
 /// Why: a policy's position is committed with its outputs in the store's

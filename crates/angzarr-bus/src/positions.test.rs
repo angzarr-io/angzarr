@@ -85,8 +85,7 @@ fn a_memory_tracker_is_not_atomic_with_outputs_and_a_durable_one_is() {
 async fn a_memory_tracker_tells_a_stream_from_the_same_stream_in_an_edition() {
     let tracker = MemoryPositions::new();
     tracker.record("feed", &stream(None), 4).await.unwrap();
-    assert_eq!(tracker.load("feed", &stream(None)).await, Ok(4));
-    assert_eq!(tracker.load("feed", &stream(Some("what-if"))).await, Ok(0));
+    assert_eq!(tracker.marks("feed").await, Ok(vec![(stream(None), 4)]));
 }
 
 #[tokio::test]
@@ -95,7 +94,7 @@ async fn a_serve_beginning_leaves_a_durable_tracker_alone() {
     let durable = DurablePositions::new(&store);
     durable.record("feed", &stream(None), 4).await.unwrap();
     durable.begin();
-    assert_eq!(durable.load("feed", &stream(None)).await, Ok(4));
+    assert_eq!(durable.marks("feed").await, Ok(vec![(stream(None), 4)]));
 }
 
 // ---------------------------------------------------------------- broken trackers
@@ -159,21 +158,6 @@ mod broken {
             if self.flaw != Flaw::KeepsAcrossServes {
                 self.inner.begin();
             }
-        }
-
-        fn load<'a>(
-            &'a self,
-            name: &'a str,
-            stream: &'a Cover,
-        ) -> BoxFuture<'a, Result<u64, StoreError>> {
-            Box::pin(async move {
-                match self.flaw {
-                    Flaw::IgnoresName => self.inner.load("", stream).await,
-                    Flaw::IgnoresStream => self.inner.load(name, &Cover::default()).await,
-                    Flaw::IgnoresEdition => self.inner.load(name, &main_of(stream)).await,
-                    _ => self.inner.load(name, stream).await,
-                }
-            })
         }
 
         fn record<'a>(

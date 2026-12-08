@@ -841,7 +841,6 @@ async fn a_delivery_at_a_deleted_sequence_moves_the_mark_to_the_tombstone() {
 #[derive(Default)]
 struct Counting {
     begun: AtomicUsize,
-    loads: AtomicUsize,
     /// How many times its marks were read.
     listings: AtomicUsize,
     records: Mutex<Vec<u64>>,
@@ -871,15 +870,6 @@ impl angzarr_bus::Positions for Counting {
 
     fn begin(&self) {
         self.begun.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn load<'a>(
-        &'a self,
-        name: &'a str,
-        stream: &'a Cover,
-    ) -> BoxFuture<'a, Result<u64, StoreError>> {
-        self.loads.fetch_add(1, Ordering::SeqCst);
-        self.marks.load(name, stream)
     }
 
     fn record<'a>(
@@ -928,11 +918,6 @@ async fn a_subscription_with_its_own_tracker_reads_its_marks_once_and_records_ea
         1,
         "its marks read once, with the serve"
     );
-    assert_eq!(
-        tracker.loads.load(Ordering::SeqCst),
-        0,
-        "no stream read on its first delivery"
-    );
     assert_eq!(*tracker.records.lock().unwrap(), [1, 2, 3]);
     assert_eq!(rig.position("projector").await, 0, "the store has none");
 }
@@ -975,12 +960,6 @@ impl SelfMarked {
 impl angzarr_bus::Positions for SelfMarked {
     fn atomic_with_outputs(&self) -> bool {
         false
-    }
-
-    fn load<'a>(&'a self, _: &'a str, stream: &'a Cover) -> BoxFuture<'a, Result<u64, StoreError>> {
-        let marks = self.marks.lock().unwrap();
-        let mark = marks.iter().find(|(cover, _)| cover == stream);
-        Box::pin(std::future::ready(Ok(mark.map_or(0, |(_, mark)| *mark))))
     }
 
     fn record<'a>(
