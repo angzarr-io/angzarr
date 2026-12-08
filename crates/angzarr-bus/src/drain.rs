@@ -55,7 +55,7 @@ impl Owed {
                     self.reached(&failed.subscription, &failed.stream, sequence + 1);
                 }
             }
-            Report::Failed(_) => {}
+            Report::Failed(_) | Report::Unstarted(_) => {}
         }
     }
 }

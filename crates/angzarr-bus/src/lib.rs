@@ -103,7 +103,7 @@ pub use pump::Pumped;
 pub use recovery::{Pages, Recover, Recovered, Resolve, StorePages, StoreRead};
 pub use remote_projector::RemoteProjector;
 pub use retry::{Delayed, Patience, RetryPolicy};
-pub use served::{Failed, Outcome, Report, Served};
+pub use served::{Failed, Outcome, Report, Served, Unstarted};
 pub use stop::{stop, Fired, Stop, StopHandle};
 pub use store::{ChangeSource, Following, StoreFeed, StoreToken, StoreTransport};
 pub use subscription::{Credit, Handler, Scope, Subscription};
@@ -117,6 +117,13 @@ pub use angzarr_ports::{MaybeSend, MaybeSync};
 pub use angzarr_proto;
 /// The diagnostic crate a failure's cause is, as the bus uses it.
 pub use coded_diagnostic;
+
+/// This crate's en-US messages, its name first: what an edge's catalog
+/// embeds to render its diagnostics.
+pub const EN_US: (&str, &str) = (
+    env!("CARGO_PKG_NAME"),
+    include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
+);
 
 /// A bus: subscriptions served from a stream store. See the crate.
 pub trait Bus {

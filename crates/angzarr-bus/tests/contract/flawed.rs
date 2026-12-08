@@ -267,6 +267,7 @@ impl<B: angzarr_bus::Bus> angzarr_bus::Bus for Wrapped<B> {
 enum Owned {
     Handled(String, Cover, u64),
     Failed(angzarr_bus::Failed),
+    Unstarted(angzarr_bus::Unstarted),
 }
 
 impl Owned {
@@ -278,6 +279,7 @@ impl Owned {
                 sequence,
             } => Owned::Handled((*subscription).to_string(), (*stream).clone(), *sequence),
             angzarr_bus::Report::Failed(failed) => Owned::Failed((*failed).clone()),
+            angzarr_bus::Report::Unstarted(unstarted) => Owned::Unstarted((*unstarted).clone()),
         }
     }
 
@@ -292,6 +294,7 @@ impl Owned {
                 });
             }
             Owned::Failed(failed) => report(&angzarr_bus::Report::Failed(failed)),
+            Owned::Unstarted(unstarted) => report(&angzarr_bus::Report::Unstarted(unstarted)),
         }
     }
 }

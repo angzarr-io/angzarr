@@ -74,7 +74,7 @@ use coded_diagnostic::{Diagnostic, Report as Cause};
 use super::positions::{DurablePositions, Positions};
 use super::recovery::{Pages, Recover, Recovered, Resolve, StoreRead};
 use super::retry::{Patience, RetryPolicy};
-use super::served::Outcome;
+use super::served::{Outcome, Unstarted};
 use super::transport::{Body, Delivery, Opening, Settle, Sink, Timer, Transport};
 use super::{Bus, Credit, Failed, Handler, Report, Scope, Served, Stop, Subscription};
 
@@ -1217,27 +1217,48 @@ where
     /// lanes: a read that fails is tried again in place, after the
     /// patience's wait, until it succeeds; `None` if the serve is stopped
     /// first. Nothing is delivered meanwhile, so nothing waits unsettled
-    /// and no ack wait bounds the retries.
+    /// and no ack wait bounds the retries. Once the patience is spent (its
+    /// backoff at its longest wait) the subscription is reported
+    /// [unstarted](Unstarted::MarksUnread), once, and the read goes on.
     async fn marks(&self, at: usize) -> Option<Vec<(Cover, u64)>> {
         let run = &self.runs[at];
         let tracker = self.shared.tracker(run.pool);
+        let patience = self.shared.patience;
         let mut tries = 0;
+        let mut reported = false;
         loop {
-            if let Ok(marks) = tracker.marks(&run.pool.name).await {
-                let mut state = run.lock();
-                let held = marks
-                    .iter()
-                    .filter(|(cover, _)| run.pool.scope.holds(cover));
-                for (cover, mark) in held {
-                    state.lanes.insert(key(cover), Lane::at(*mark));
+            let error = match tracker.marks(&run.pool.name).await {
+                Ok(marks) => {
+                    self.seed(at, &marks);
+                    return Some(marks);
                 }
-                return Some(marks);
-            }
-            let step = self.shared.patience.wait(tries);
+                Err(error) => error,
+            };
+            let step = patience.wait(tries);
             tries = tries.saturating_add(1);
+            if !reported && step >= patience.max {
+                reported = true;
+                let unstarted = Unstarted::MarksUnread {
+                    subscription: run.pool.name.clone(),
+                    ext_err_txt: error.to_string(),
+                };
+                self.report(&Report::Unstarted(&unstarted));
+            }
             if !self.slept(step).await {
                 return None;
             }
+        }
+    }
+
+    /// Start subscription `at`'s lanes at `marks`, those in its scope.
+    fn seed(&self, at: usize, marks: &[(Cover, u64)]) {
+        let run = &self.runs[at];
+        let mut state = run.lock();
+        let held = marks
+            .iter()
+            .filter(|(cover, _)| run.pool.scope.holds(cover));
+        for (cover, mark) in held {
+            state.lanes.insert(key(cover), Lane::at(*mark));
         }
     }
 

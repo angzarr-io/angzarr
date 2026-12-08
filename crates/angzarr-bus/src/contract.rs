@@ -665,6 +665,7 @@ pub async fn each_delivery_is_reported_as_it_settles<H: Harness>(harness: H) {
         let what = match report {
             Report::Handled { sequence, .. } => format!("handled {sequence}"),
             Report::Failed(f) => format!("failed {:?} {:?}", f.sequence, f.outcome),
+            Report::Unstarted(unstarted) => format!("unstarted {unstarted}"),
         };
         kept.lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1973,6 +1974,7 @@ impl Tally {
         match report {
             Report::Handled { .. } => self.handled += 1,
             Report::Failed(failed) => self.failures.push((*failed).clone()),
+            Report::Unstarted(_) => {}
         }
     }
 }

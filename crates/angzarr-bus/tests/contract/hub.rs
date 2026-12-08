@@ -585,7 +585,7 @@ async fn a_report_is_made_once_per_event_after_its_handler_answered_and_the_tota
         let in_flight = spy.in_flight.load(Ordering::SeqCst);
         let at = match report {
             Reported::Handled { sequence, .. } => Some(*sequence),
-            Reported::Failed(_) => None,
+            Reported::Failed(_) | Reported::Unstarted(_) => None,
         };
         record.lock().unwrap().push((at, in_flight));
     };
@@ -1098,6 +1098,27 @@ fn tracked<'r>(rig: &'r Rig, script: Scripted, tracker: &Arc<Counting>) -> impl 
     hub
 }
 
+/// A patience whose backoff reaches its longest wait in a few milliseconds:
+/// 1, 2, 4, then 8 ms each.
+fn brief() -> angzarr_bus::Patience {
+    angzarr_bus::Patience {
+        initial: Duration::from_millis(1),
+        multiplier: 2.0,
+        max: Duration::from_millis(8),
+        ..angzarr_bus::Patience::default()
+    }
+}
+
+/// A projector on `tracker`, over `script`, its hub's patience [`brief`].
+fn tracked_briefly<'r>(rig: &'r Rig, script: Scripted, tracker: &Arc<Counting>) -> impl Bus + 'r {
+    let mut hub = rig.hub(script).patient(brief());
+    let scope = Scope::domain(DOMAIN);
+    let own = Subscription::projector(scope, credit(1), "projector".to_string())
+        .positions(tracker.clone());
+    assert!(hub.subscribe(own).is_ok());
+    hub
+}
+
 /// Only a handler's failure is a hold the transport sees.
 fn holds(script: &Scripted) -> Vec<(u64, u32, Settle)> {
     let settled = script.settled().into_iter();
@@ -1125,6 +1146,42 @@ async fn marks_that_cannot_be_read_are_retried_in_the_hub_before_anything_is_del
         "three failed, one read"
     );
     assert_eq!(holds(&script), [], "the transport saw no hold");
+    assert!(served.failures().is_empty(), "{served:?}");
+    assert!(
+        served.unstarted().is_empty(),
+        "read within the patience, so nothing reported: {served:?}"
+    );
+}
+
+/// The report of `subscription` kept from starting by its tracker's
+/// unreadable marks.
+fn marks_unread(subscription: &str) -> angzarr_bus::Unstarted {
+    angzarr_bus::Unstarted::MarksUnread {
+        subscription: subscription.to_string(),
+        ext_err_txt: unavailable().to_string(),
+    }
+}
+
+/// Why: a tracker that stays unreadable past the hub's patience must be
+/// visible, not a subscription that silently never starts: it is reported
+/// once (the backoff at its longest wait), and the hub goes on reading, so
+/// the subscription starts as soon as the read succeeds.
+#[tokio::test(start_paused = true)]
+async fn marks_unread_past_the_patience_are_reported_once_and_the_subscription_starts_once_read() {
+    let rig = Rig::with(1).await;
+    let tracker = Arc::new(Counting::default());
+    tracker.marks_fails.store(10, Ordering::SeqCst);
+    let script = Scripted::new([reference(0)]);
+    let mut hub = tracked_briefly(&rig, script.clone(), &tracker);
+    let spy = rig.spy.clone();
+    let served = serve(&mut hub, move || !spy.handed().is_empty()).await;
+    assert_eq!(rig.spy.handed(), [0], "started once read");
+    assert_eq!(
+        tracker.listings.load(Ordering::SeqCst),
+        11,
+        "ten failed, one read"
+    );
+    assert_eq!(served.unstarted(), [marks_unread("projector")], "once");
     assert!(served.failures().is_empty(), "{served:?}");
 }
 
@@ -1327,22 +1384,30 @@ async fn a_stream_that_moves_has_its_patience_back() {
 
 /// Why: a subscription is not started until its marks are read, so a
 /// tracker that never answers delivers nothing (nothing waits unsettled, and
-/// no ack wait is spent): the hub keeps trying, and a stop still ends the
-/// serve cleanly.
+/// no ack wait is spent): the hub keeps trying, reports it once, and a stop
+/// still ends the serve cleanly.
 #[tokio::test(start_paused = true)]
 async fn marks_never_read_start_nothing_and_the_serve_still_stops() {
     let rig = Rig::with(1).await;
     let tracker = Arc::new(Counting::default());
     tracker.marks_fails.store(usize::MAX, Ordering::SeqCst);
     let script = Scripted::new([reference(0)]).declaring_ack_wait(Duration::from_secs(1));
-    let mut hub = tracked(&rig, script.clone(), &tracker);
+    let mut hub = tracked_briefly(&rig, script.clone(), &tracker);
     let probe = tracker.clone();
-    let served = serve(&mut hub, move || probe.listings.load(Ordering::SeqCst) >= 5).await;
+    let served = serve(&mut hub, move || {
+        probe.listings.load(Ordering::SeqCst) >= 20
+    })
+    .await;
     assert!(
         script.settled().is_empty(),
         "nothing delivered, so nothing settled"
     );
     assert!(served.failures().is_empty(), "{served:?}");
+    assert_eq!(
+        served.unstarted(),
+        [marks_unread("projector")],
+        "reported once, however long it stays unread"
+    );
     assert!(rig.spy.handed().is_empty(), "no handler ran");
 }
 
