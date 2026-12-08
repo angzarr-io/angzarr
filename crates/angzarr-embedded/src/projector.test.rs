@@ -652,3 +652,6 @@ fn a_book_holding_events_then_a_tombstone_folds_from_the_tombstone() {
         );
     }
 }
+
+#[path = "projector_feed.test.rs"]
+mod feed;
