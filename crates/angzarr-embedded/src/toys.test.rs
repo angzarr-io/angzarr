@@ -1290,6 +1290,30 @@ pub fn opened(store: &impl Store, registry: &Registry, n: u128, cents: i64) {
     .unwrap();
 }
 
+/// Every policy `registry` holds for `stream`'s domain, put at the
+/// stream's head, as if each had settled its history. Why: policies
+/// registered for a test must have settled the stream's history before the
+/// step under test; a policy left at 0 reacts to it (policies.md §1, in
+/// stream order). For a test whose history was written without them
+/// ([`opened`] through a registry without the policy).
+pub fn caught_up(store: &impl Store, registry: &Registry, stream: &Cover) {
+    let head = slice(store, stream).next_sequence;
+    let keys: Vec<(PositionKey<'_>, u64)> = registry
+        .policies(&stream.domain)
+        .map(|policy| {
+            let key = PositionKey {
+                handler: policy.name(),
+                stream: sref(stream),
+            };
+            (key, head)
+        })
+        .collect();
+    store
+        .write(crate::Write::positions(&keys))
+        .ready()
+        .expect("the positions are written");
+}
+
 /// Run a future that is ready at once, as `MemoryStore`'s are, and its
 /// method form: the test support's.
 pub use crate::testing::{block_on_ready as ready, Ready};

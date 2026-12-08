@@ -5,11 +5,16 @@
 //! [`Kernel::handle`] runs the book through the five steps (validate,
 //! identify, load then deduplicate, check the expected sequence, decide or
 //! ingest) and writes its events: ONE atomic write to the store, at the
-//! head the step loaded. Then every policy of its domain runs on those
-//! events, one call per trigger event, each output a step of its own in its
+//! head the step loaded. Then every policy of its domain runs on every
+//! event of that stream from its own position on, in stream order
+//! (angzarr-project's policies.md §1): those events, and any it still owes
+//! before them (a step held by a store failure or [`OnPolicyBug::Stay`]),
+//! so a position never moves past an event its policy has not settled.
+//! One call per trigger event, each output a step of its own in its
 //! target, written with the policy's position on the source; whose events
 //! set off their own policies, stream by stream in the order written,
-//! until the chain settles. The call waits for it.
+//! until the chain settles. The call waits for it, and answers a failure
+//! of any step it ran, an owed one's included.
 //!
 //! - **A duplicate** (step 3 finds the command's events on its stream) is
 //!   answered [`Handled::Duplicate`] with them, once its stream's policies
@@ -790,12 +795,11 @@ impl<'k> Kernel<'k> {
         };
         match origin {
             Origin::Duplicate(events) => {
-                // A retry settles what its own events still owe, as the
-                // original would have: never the stream's older history.
+                // A retry settles what its stream still owes, from each
+                // policy's position, as the original would have.
                 let mut settled = Ok(());
-                if let Some(first) = events.pages.first() {
-                    run.queue
-                        .push_back((cover, Vec::new(), Some(first.sequence)));
+                if !events.pages.is_empty() {
+                    run.queue.push_back((cover, Vec::new()));
                     settled = run.settle(port).await.map_err(downstream);
                 }
                 // A SIMPLE call's named projectors are handed the
@@ -824,8 +828,8 @@ impl<'k> Kernel<'k> {
                 self.finish(Handled::Applied(run.recorded), port, letters, waited)
                     .await
             }
-            Origin::Wrote(head) => {
-                run.queue.push_back((cover, Vec::new(), Some(head)));
+            Origin::Wrote => {
+                run.queue.push_back((cover, Vec::new()));
                 let settled = run.settle(port).await.map_err(downstream);
                 let recorded = run.recorded;
                 // What committed is announced whether or not a later step
@@ -933,7 +937,7 @@ impl<'k> Kernel<'k> {
                 .await
                 .map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
             for cover in covers {
-                run.queue.push_back((cover, Vec::new(), None));
+                run.queue.push_back((cover, Vec::new()));
             }
         }
         let settled = run.settle(port).await.map_err(downstream);
@@ -1198,10 +1202,9 @@ struct Run<'k> {
     letters: &'k CallLetters<'k>,
     limit: usize,
     policy_bug: OnPolicyBug,
-    /// The streams to settle, the path to each, and which of its events:
-    /// those a step just wrote (`Some(from)`, from that sequence on), or
-    /// every one its policies still owe by their positions (`None`).
-    queue: VecDeque<(Cover, Vec<Step>, Option<u64>)>,
+    /// The streams to settle, and the path to each: each settled from
+    /// each of its policies' positions on.
+    queue: VecDeque<(Cover, Vec<Step>)>,
     recorded: Recorded,
     /// How a step's retryable failure is retried, and the timer.
     retry: OnRetryable,
@@ -1214,9 +1217,8 @@ struct Run<'k> {
 enum Origin {
     /// Step 3 found its events already: these.
     Duplicate(EventBook),
-    /// It was decided, and wrote its events (perhaps none) from this
-    /// sequence on.
-    Wrote(u64),
+    /// It was decided, and wrote its events (perhaps none).
+    Wrote,
     /// Its domain is remote: its coordinator's answer.
     Forwarded(Forwarded),
 }
@@ -1285,8 +1287,8 @@ fn given_up(failure: &Failure<Rejected>) -> bool {
 
 /// What a step came to.
 enum Stepped {
-    /// It wrote events to its stream, from this sequence on.
-    Wrote(Cover, u64),
+    /// It wrote events to this stream.
+    Wrote(Cover),
     /// It wrote no event: a duplicate, a decision with none, or a fact its
     /// destination dead-lettered.
     Nothing,
@@ -1464,24 +1466,25 @@ impl<'k> Run<'k> {
         }
         self.recorded.keep(&cover, contextual.into_history(&pages));
         self.record(cover, head, pages);
-        Ok(Origin::Wrote(head))
+        Ok(Origin::Wrote)
     }
 
     /// Settle every queued stream, in order: each runs its policies on
     /// every event they have yet to handle; a stream a step writes to is
     /// queued in its turn.
     async fn settle<P: Port>(&mut self, port: &mut P) -> Result<(), Failed> {
-        while let Some((source, path, written)) = self.queue.pop_front() {
-            self.settle_stream(port, &source, &path, written).await?;
+        while let Some((source, path)) = self.queue.pop_front() {
+            self.settle_stream(port, &source, &path).await?;
         }
         Ok(())
     }
 
     /// Run `source`'s policies on its events, each event in order, each
-    /// policy in registration order: on the events a step just wrote, from
-    /// `written` on; or, `written` `None`, on every event from each
-    /// policy's position on. A policy whose position is past an event has
-    /// handled it. Every stream is settled, an edition's as main's: the
+    /// policy in registration order, each policy on every event from its
+    /// own position on: in stream order (policies.md §1), so a position
+    /// never moves past an event its policy has not settled, whichever
+    /// step's write set the stream off. A policy whose position is past an
+    /// event has handled it. Every stream is settled, an edition's as main's: the
     /// policies of its source domain react in the edition (decision
     /// 14.107). A framework meta-event (an edition's fork) is never a
     /// trigger: no policy is called for it (decision 14.106).
@@ -1490,7 +1493,6 @@ impl<'k> Run<'k> {
         port: &mut P,
         source: &Cover,
         path: &[Step],
-        written: Option<u64>,
     ) -> Result<(), Failed> {
         let registry = self.registry;
         let policies: Vec<_> = registry.policies(&source.domain).collect();
@@ -1503,8 +1505,7 @@ impl<'k> Run<'k> {
             positions.push(port.position(policy.name(), source).await.map_err(store)?);
         }
         let owed = positions.iter().copied().min().unwrap_or_default();
-        let from = written.map_or(owed, |written| written.max(owed));
-        let slice = port.read_from(source, from).await.map_err(store)?;
+        let slice = port.read_from(source, owed).await.map_err(store)?;
         let sidecar = registry.catalog().upcast_port(&source.domain);
         for page in &slice.pages {
             if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
@@ -1820,8 +1821,8 @@ impl<'k> Run<'k> {
     }
 
     fn enqueue(&mut self, stepped: Stepped, path: Vec<Step>) {
-        if let Stepped::Wrote(cover, head) = stepped {
-            self.queue.push_back((cover, path, Some(head)));
+        if let Stepped::Wrote(cover) = stepped {
+            self.queue.push_back((cover, path));
         }
     }
 
@@ -2011,7 +2012,7 @@ impl<'k> Run<'k> {
         write_snapshot(port, &cover, snapshot, since, self.snapshots).await;
         self.recorded.keep(&cover, contextual.into_history(&pages));
         self.record(cover.clone(), head, pages);
-        Ok(Stepped::Wrote(cover, head))
+        Ok(Stepped::Wrote(cover))
     }
 
     /// A remote coordinator's `events` for a step it handled, as the

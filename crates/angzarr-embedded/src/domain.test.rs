@@ -322,6 +322,7 @@ mod tx {
         let kernel = Kernel::new(&registry).log_with(&log);
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
+        crate::toys::caught_up(&store, &registry, &cover("account", 1));
         let book = command(cover("account", 1), AccountCmd::Deposit(5).to_any())
             .id(3)
             .correlated(6);
@@ -412,6 +413,7 @@ mod tx {
         let log = MemoryDeadLetters::new();
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
+        crate::toys::caught_up(&store, &registry, &cover("account", 1));
         let deposit = || command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(3);
 
         let kernel = Kernel::new(&registry).log_with(&log).limit(2);
@@ -442,6 +444,7 @@ mod tx {
 
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
+        crate::toys::caught_up(&store, &registry, &cover("account", 1));
         let shallow = Kernel::new(&registry).log_with(&log).limit(1);
         let failure = shallow
             .handle::<Account, _>(&store, deposit(), &at(50))

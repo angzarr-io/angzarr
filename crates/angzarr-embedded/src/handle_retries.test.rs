@@ -233,6 +233,7 @@ fn through_policy(
         .wait_with(&waits);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let answered = kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
         .ready();
@@ -408,6 +409,7 @@ fn a_call_answers_the_dead_letters_it_wrote() {
         .unwrap();
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let handled = Kernel::new(&registry)
         .on_retryable(crate::toys::no_retries())
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
@@ -483,6 +485,7 @@ fn against_ledger_answering(
         .wait_with(&waits);
     let store = MemoryStore::new();
     opened(&store, &self::registry(), 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let answered = kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
         .ready();
@@ -497,9 +500,12 @@ fn against_ledger_answering(
 fn a_destinations_retryable_failure_with_retrying_off_holds_the_policys_position() {
     let (answered, _, letters, position) =
         against_ledger_answering(down(), crate::toys::no_retries());
-    assert!(answered.is_err());
+    let Err(Failure::Downstream { path, .. }) = &answered else {
+        panic!("the step fails downstream");
+    };
     assert!(letters.is_empty(), "{letters:?}");
-    assert_eq!(position, 0, "the trigger is still owed");
+    let trigger = path[0].cause.sequence;
+    assert_eq!(position, trigger, "held at the deposit, its trigger");
 }
 
 /// The same failure run to its cap is dead-lettered once, with its retries,

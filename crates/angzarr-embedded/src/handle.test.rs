@@ -46,6 +46,7 @@ fn a_policys_events_carry_the_derived_command_id_as_causation_and_no_trigger() {
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
     let handled = kernel
         .handle::<Account, _>(&store, deposit(3, 25).correlated(8), &at(30))
@@ -103,6 +104,7 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let before = slice(&store, &cover("account", 1)).next_sequence;
 
     let failure = kernel
@@ -351,6 +353,7 @@ fn each_step_loads_what_the_steps_before_it_committed() {
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
         .ready()
@@ -631,6 +634,7 @@ fn projectors_run_after_commit_over_their_sources_streams() {
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let handled = kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
         .ready()
@@ -759,6 +763,7 @@ fn a_policys_error_dead_letters_its_step_and_moves_its_position_past_it() {
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let before = slice(&store, &cover("account", 1)).next_sequence;
 
     let failure = kernel
@@ -883,6 +888,7 @@ fn under_stay_a_policys_error_holds_its_position() {
         .on_policy_bug(OnPolicyBug::Stay);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let held = position(&store, "unlucky", &cover("account", 1));
 
     let failure = kernel
@@ -936,6 +942,7 @@ fn under_stay_a_policys_refusal_answer_error_holds_its_position() {
         .on_policy_bug(OnPolicyBug::Stay);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let held = position(&store, "unanswering-bookkeeping", &cover("account", 1));
     let failure = kernel
         .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
@@ -1070,11 +1077,15 @@ fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
     );
 }
 
-/// A command's policy steps are owed for its own events only: the second
-/// deposit's chain runs one ledger step, for its own event, not the first's
-/// again.
+/// A policy reacts to its source's events in stream order (policies.md §1,
+/// "in stream order"), so a command's chain reacts to everything its
+/// policies still owe on the stream, from each one's position, before and
+/// with its own events: here a policy registered after the account's
+/// opening reacts to the opening's two events with the first deposit. Each
+/// event once: the second deposit's chain runs one ledger step, for its
+/// own event, not the first's again.
 #[test]
-fn a_command_owes_policy_steps_for_its_own_events_only() {
+fn a_commands_chain_reacts_to_everything_its_policies_still_owe_in_order() {
     let plain = registry();
     let mut registry = registry();
     registry.policy(Bookkeeping).unwrap();
@@ -1098,18 +1109,22 @@ fn a_command_owes_policy_steps_for_its_own_events_only() {
             .iter()
             .map(|r| r.source_sequence)
             .collect::<Vec<_>>(),
-        [2, 3],
-        "each deposit's own event, once"
+        [0, 1, 2, 3],
+        "every account event, in stream order, once"
     );
     assert_eq!(
         store.landed()[2..],
         [
             Some(cover("account", 1)),
             Some(ledger_cover()),
+            Some(ledger_cover()),
+            Some(ledger_cover()),
             Some(cover("account", 1)),
             Some(ledger_cover()),
         ],
-        "after the two opening commands: per deposit, its command, then one ledger step"
+        "after the two opening commands: the first deposit, then the three \
+         ledger steps it owes (the opening's two, its own); the second \
+         deposit, then its one"
     );
 }
 
@@ -1188,6 +1203,7 @@ fn a_triggers_commands_are_indexed_in_target_order() {
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     kernel
         .handle::<Account, _>(&store, deposit(3, 5), &at(30))
         .ready()
@@ -1280,6 +1296,7 @@ fn a_policy_step_commits_its_position_with_its_events() {
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
     kernel
         .handle::<Account, _>(&store, deposit(3, 5), &at(30))
         .ready()
@@ -1582,6 +1599,7 @@ fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let handled = kernel
         .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
         .ready()
@@ -1647,6 +1665,7 @@ fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let before = slice(&store, &cover("account", 1)).next_sequence;
     let failure = kernel
         .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
@@ -1731,6 +1750,7 @@ fn a_retry_after_a_crash_settles_what_its_stream_still_owes() {
         .on_retryable(crate::toys::no_retries());
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
     store.fail(failing(1, Fault::Unavailable));
     assert!(kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
@@ -2701,6 +2721,59 @@ fn a_step_the_store_failed_is_still_owed_after_a_later_commands_chain() {
         booked,
         [0, 1, 2, 3],
         "every account event booked once, the failed step's (2) included"
+    );
+}
+
+/// Two commands on one stream settling at once: the second command lands
+/// and its whole chain runs after the first command's write and before the
+/// first's chain reads its policies' positions. The second's chain owes the
+/// first's event too, and settles it in stream order (policies.md §1);
+/// reacting only to its own would move the position past the first's
+/// event, which the first's chain, reading that position, would then never
+/// run. Every event of the stream is booked once, and the position ends
+/// past the last.
+#[test]
+fn two_commands_settling_one_stream_at_once_book_every_event_once() {
+    use angzarr_ports::faulty::At;
+    let mut registry = registry();
+    registry.policy(Bookkeeping).unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(crate::toys::no_retries());
+    let store = Recording::default();
+    opened(&store, &registry, 1, 0);
+    // Armed at the first command's write, so it runs at its chain's first
+    // position read.
+    let armed = store.clone();
+    store.before(At::Write, move |_| {
+        armed.before(At::Position, |inner: &MemoryStore| {
+            let mut registry = crate::toys::registry();
+            registry.policy(Bookkeeping).unwrap();
+            Kernel::new(&registry)
+                .on_retryable(crate::toys::no_retries())
+                .handle::<Account, _>(inner, deposit(4, 5), &at(31))
+                .ready()
+                .expect("the second command and its chain");
+        });
+    });
+    kernel
+        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .ready()
+        .expect("the first command and its chain");
+    assert!(store.ran(At::Position), "the second command ran mid-chain");
+    let book = crate::v1::EventBook {
+        pages: pages(store.inner(), &ledger_cover()),
+        ..Default::default()
+    };
+    let booked: Vec<u64> = payloads::<ledger::Recorded>(&[book])
+        .iter()
+        .map(|r| r.source_sequence)
+        .collect();
+    assert_eq!(booked, [0, 1, 2, 3], "every account event, once, in order");
+    assert_eq!(
+        position(store.inner(), "bookkeeping", &cover("account", 1)),
+        4
     );
 }
 
