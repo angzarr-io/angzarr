@@ -223,11 +223,32 @@ impl Conn {
         self.watch.acquire(unavailable).await
     }
 
+    /// Wait until every connection a call has let go of is back in its
+    /// pool. An open ends with it, so the connection it opened with is the
+    /// store's when the open returns: it goes back on a task of the
+    /// caller's runtime (see [`settle`]), and a caller whose runtime ends
+    /// with the open would otherwise drop that task, and the connection
+    /// with it: a file's log closed with its last connection, a database
+    /// in memory lost. Only an open, which no other call shares, waits so.
+    pub(crate) async fn settled(&self) {
+        settle(&self.watch.pool).await;
+        settle(&self.pool.pool).await;
+    }
+
     /// Close every connection, the watch's first, waiting until each is
     /// closed.
     async fn close(self) {
         close_all(&self.watch.pool).await;
         close_all(&self.pool.pool).await;
+    }
+}
+
+/// Wait until every connection of `pool` is back in it: one let go of
+/// goes back on a task of its own (its rollback, see [`pool`]), which
+/// this yields to.
+async fn settle(pool: &SqlitePool) {
+    while pool.num_idle() < pool.size() as usize {
+        YieldNow(false).await;
     }
 }
 
@@ -242,9 +263,7 @@ impl Conn {
 /// every connection to be idle first makes the closes one after another,
 /// and the last of them the last close of the file.
 async fn close_all(pool: &SqlitePool) {
-    while pool.num_idle() < pool.size() as usize {
-        YieldNow(false).await;
-    }
+    settle(pool).await;
     pool.close().await;
 }
 

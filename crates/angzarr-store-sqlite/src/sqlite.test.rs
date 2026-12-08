@@ -497,6 +497,52 @@ async fn a_read_unit_ended_before_close_leaves_no_wal_behind() {
     }
 }
 
+/// `future` run to its end on a runtime of its own that ends with it, as a
+/// caller with no runtime of its own runs a store's call: a task the call
+/// left on that runtime never runs.
+fn on_a_runtime_of_its_own<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a runtime")
+        .block_on(future)
+}
+
+/// Why: an open hands its connection back to the store before it returns.
+/// A connection given back by dropping it goes back on a task of the
+/// caller's runtime; a caller whose runtime ends with the open (one with
+/// none of its own, running the open on one) would lose it there, and a
+/// store in memory, whose database is that connection, would be empty.
+#[test]
+fn a_store_in_memory_opened_on_a_runtime_that_ends_keeps_its_database() {
+    let s = stream(1);
+    let store = on_a_runtime_of_its_own(SqliteStore::open_in_memory()).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        assert_eq!(append(&store, s, 0, &[page(0, 1)]).await, Ok(1));
+        assert_eq!(pages(&store, s).await.len(), 1);
+    });
+}
+
+/// Why: a store opened to write is held open, its log beside it, when the
+/// open returns, however the caller ran it: the opening connection is
+/// back in the store, not on a task a runtime that ends with the open
+/// would drop, closing it and the log with it.
+#[test]
+fn a_store_opened_on_a_runtime_that_ends_keeps_its_connection_and_its_log() {
+    let path = database();
+    let store = on_a_runtime_of_its_own(SqliteStore::open(&path)).unwrap();
+    let pool = &store.conn().pool.pool;
+    assert_eq!(
+        (pool.size(), pool.num_idle()),
+        (1, 1),
+        "the opening connection is the store's"
+    );
+    // The new file's migrations are in its log, not yet checkpointed.
+    assert!(beside(&path, "-wal") > 0, "the log is beside it");
+    drop(store);
+}
+
 /// Why: closing starts only once every connection is back in the pool.
 /// A connection still on its way back is closed by its own task, at the
 /// same time as the idle ones, and two closes at once can each find the

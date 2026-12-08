@@ -371,6 +371,7 @@ pub(crate) async fn open_writing(
     }
     crate::stamp::check(&mut conn).await?;
     drop(conn);
+    store.conn().settled().await;
     Ok(store)
 }
 
@@ -398,6 +399,7 @@ pub(crate) async fn open_reading(
     }
     crate::stamp::check(&mut conn).await?;
     drop(conn);
+    store.conn().settled().await;
     Ok(Some(store))
 }
 
@@ -485,6 +487,7 @@ pub(crate) async fn open_in_memory(migrator: &'static Migrator) -> Result<Sqlite
         latest(&build(migrator)),
     )
     .await?;
+    store.conn().settled().await;
     Ok(store)
 }
 
