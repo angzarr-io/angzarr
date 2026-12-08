@@ -2626,3 +2626,225 @@ fn a_business_fatal_refusal_has_no_class_to_run_again() {
         assert_eq!(super::failure_class(&refused), None, "{status:?}");
     }
 }
+
+// ------------------------------------- a position never skips an owed event
+
+/// A position is the policy's record of what it has settled: it must
+/// never move past an event the policy has not settled. Under
+/// [`OnPolicyBug::Stay`] a policy's bug holds its position at the
+/// trigger so `Kernel::resume` runs the step again; a later command's
+/// chain on the same stream must not move it past that trigger, or the
+/// held step is lost for good (no resume runs it, no letter says so).
+#[test]
+fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
+    let mut registry = registry();
+    registry.policy(Unlucky).unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_policy_bug(OnPolicyBug::Stay);
+    let store = MemoryStore::new();
+    opened(&store, &registry, 1, 0);
+    let account = cover("account", 1);
+    let held = position(&store, "unlucky", &account);
+    assert!(kernel
+        .handle::<Account, _>(&store, deposit(3, 13), &at(30))
+        .ready()
+        .is_err());
+    assert_eq!(position(&store, "unlucky", &account), held, "held");
+
+    let _later = kernel
+        .handle::<Account, _>(&store, deposit(4, 5), &at(31))
+        .ready();
+    let now = position(&store, "unlucky", &account);
+    assert!(
+        now <= held,
+        "the held trigger (sequence {held}) is still owed: position {now}"
+    );
+}
+
+/// A store failure holds a policy's position, so `Kernel::resume` runs
+/// the step again (the module's contract). A later command on the same
+/// stream, whose chain runs before that resume (as a concurrent command's
+/// may, while the failed chain has not settled), must leave the failed
+/// step owed: once resumed, every event of the stream is booked, each
+/// once.
+#[test]
+fn a_step_the_store_failed_is_still_owed_after_a_later_commands_chain() {
+    let mut registry = registry();
+    registry.policy(Bookkeeping).unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(crate::toys::no_retries());
+    let store = Recording::default();
+    opened(&store, &registry, 1, 0);
+    store.fail(failing(1, Fault::Unavailable));
+    assert!(kernel
+        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .ready()
+        .is_err());
+    let _later = kernel
+        .handle::<Account, _>(&store, deposit(4, 5), &at(31))
+        .ready();
+    let _resumed = kernel.resume(&store, &at(32)).ready();
+    let book = crate::v1::EventBook {
+        pages: pages(store.inner(), &ledger_cover()),
+        ..Default::default()
+    };
+    let mut booked: Vec<u64> = payloads::<ledger::Recorded>(&[book])
+        .iter()
+        .map(|r| r.source_sequence)
+        .collect();
+    booked.sort_unstable();
+    assert_eq!(
+        booked,
+        [0, 1, 2, 3],
+        "every account event booked once, the failed step's (2) included"
+    );
+}
+
+// ------------------------------- every output of a reaction is dispatched
+
+/// A ledger whose handler faults (INTERNAL, a bug) for the first of
+/// [`TwoLedgers`]' ledgers and records every other command.
+struct FaultsFirstLedger;
+
+impl crate::angzarr_router::router::CommandHandler for FaultsFirstLedger {
+    fn name(&self) -> &str {
+        "ledger"
+    }
+    fn command_types(&self) -> Vec<String> {
+        Vec::new()
+    }
+    async fn dispatch(
+        &self,
+        request: &hpb::HandleRequest,
+    ) -> Result<hpb::HandleResponse, CodedError> {
+        let root = (request.input.as_ref())
+            .and_then(|book| book.cover.as_ref())
+            .and_then(|cover| cover.root.clone());
+        if root == Some(two_ledgers_root(0)) {
+            return Err(CodedError {
+                code: "toy-ledger-fault".to_string(),
+                extras: Default::default(),
+                grpc: crate::angzarr_router::error::GrpcCode::Internal,
+                refusal: None,
+            });
+        }
+        let recorded = ledger::Recorded {
+            source_sequence: 0,
+            cents: 1,
+        };
+        Ok(hpb::HandleResponse {
+            events: vec![recorded.to_any()],
+            state: None,
+            rules_version: "v2".to_string(),
+        })
+    }
+}
+
+/// The account's opening, under a policy answering two outputs (to the
+/// first and second of [`TwoLedgers`]' ledgers), the first's handler
+/// faulting ([`FaultsFirstLedger`]), on a kernel doing `on_bug`: the store
+/// after, and the letters raised.
+fn first_of_two_outputs_faults(on_bug: OnPolicyBug) -> (MemoryStore, MemoryDeadLetters) {
+    let mut registry = crate::Registry::new();
+    crate::toys::register::<Account>(
+        &mut registry,
+        crate::Upcaster::new("account-upcaster", "account"),
+    )
+    .unwrap();
+    registry
+        .command_handler(
+            "ledger",
+            FaultsFirstLedger,
+            crate::toys::descriptor_of::<Ledger>(crate::v1::ComponentKind::Aggregate, "v2", &[]),
+        )
+        .unwrap();
+    registry
+        .policy_component(
+            Unchecked::answering(|_| {
+                vec![
+                    record_at(two_ledgers_root(0)),
+                    record_at(two_ledgers_root(1)),
+                ]
+            }),
+            "ledger",
+        )
+        .unwrap();
+    let log = MemoryDeadLetters::new();
+    let store = MemoryStore::new();
+    let failure = Kernel::new(&registry)
+        .log_with(&log)
+        .on_policy_bug(on_bug)
+        .handle::<Account, _>(
+            &store,
+            command(cover("account", 1), AccountCmd::Open.to_any()),
+            &at(30),
+        )
+        .ready()
+        .err()
+        .expect("the first output's fault fails the call");
+    assert!(
+        matches!(
+            &failure,
+            Failure::Downstream {
+                error: StepError::Kernel(KernelError::Router(_)),
+                ..
+            }
+        ),
+        "the handler's bug: {failure:?}"
+    );
+    (store, log)
+}
+
+/// Each output of a reaction is dispatched on its own (angzarr-project's
+/// policies.md §5): a handler's bug on one output is dead-lettered, and
+/// the outputs after it are still delivered before the position moves past
+/// the trigger (the default, [`OnPolicyBug::MovePast`]). Else the later
+/// output is lost: neither delivered nor dead-lettered, and nothing runs it
+/// again.
+#[test]
+fn a_faulting_output_does_not_lose_the_outputs_after_it() {
+    let (store, log) = first_of_two_outputs_faults(OnPolicyBug::MovePast);
+    assert_eq!(
+        pages(&store, &two_ledgers(1)).len(),
+        1,
+        "the second output delivered"
+    );
+    assert_eq!(
+        pages(&store, &two_ledgers(0)),
+        [],
+        "the first landed nothing"
+    );
+    assert_eq!(
+        log.letters().len(),
+        1,
+        "the first dead-lettered: {:?}",
+        log.lines()
+    );
+    assert_eq!(
+        position(&store, "unchecked", &cover("account", 1)),
+        1,
+        "past the trigger, every output settled"
+    );
+}
+
+/// Under [`OnPolicyBug::Stay`], the outputs after a faulting one are still
+/// delivered, but the position stays at the trigger: no later output's
+/// write carries it past, so `Kernel::resume` runs the step again.
+#[test]
+fn under_stay_a_faulting_output_holds_the_position_and_the_rest_are_delivered() {
+    let (store, _log) = first_of_two_outputs_faults(OnPolicyBug::Stay);
+    assert_eq!(
+        pages(&store, &two_ledgers(1)).len(),
+        1,
+        "the second output delivered"
+    );
+    assert_eq!(
+        position(&store, "unchecked", &cover("account", 1)),
+        0,
+        "held at the trigger"
+    );
+}

@@ -1441,6 +1441,76 @@ async fn a_relayed_command_whose_handler_faults_is_cleared() {
     assert_eq!(pending, 0, "given up");
 }
 
+/// Every dead letter the store keeps about an account or a ledger stream,
+/// as the codes of their reasons.
+fn stored_letters(store: &MemoryStore) -> Vec<String> {
+    let mut codes = Vec::new();
+    for domain in ["account", "ledger"] {
+        for stream in store.dead_lettered(domain).ready().unwrap() {
+            for kept in store.dead_letters(sref(&stream)).ready().unwrap() {
+                let code = match &kept.letter.why {
+                    Some(crate::v1::angzarr_dead_letter::Why::Reason(reason)) => {
+                        reason.code.clone()
+                    }
+                    other => format!("{other:?}"),
+                };
+                codes.push(code);
+            }
+        }
+    }
+    codes
+}
+
+/// A served policy's relayed step has no caller left: a letter it raises
+/// goes to the store durably (dead_letter.rs, owner ruling Q5), as an
+/// inline step's does. Its outbox entry is cleared as done, so the letter
+/// is the only record of it: one the store does not keep is lost. Here a
+/// command to a stream not forked in the trigger's edition, refused by the
+/// framework.
+#[tokio::test]
+async fn a_relayed_command_the_framework_refuses_is_dead_lettered_in_the_store() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, 5);
+    let edition = crate::toys::cover_in("account", 1, "what-if");
+    crate::toys::fork(&store, &edition);
+    let deposit = command(edition.clone(), AccountCmd::Deposit(4).to_any()).id(3);
+    crate::toys::handle::<Account>(&store, &registry, deposit, &at(23)).unwrap();
+    let kernel = kernel(&registry);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    bus.subscribe(bookkeeping()).unwrap();
+    drain(&mut bus).await;
+    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
+    assert!(pending.is_empty(), "the refused entry cleared: {pending:?}");
+    assert_eq!(
+        stored_letters(&store),
+        ["ANGZARR_REASON_EDITION_NOT_FORKED"],
+        "the refused command, dead-lettered in the store"
+    );
+}
+
+/// A relayed command whose handler faults is cleared as given up: its
+/// dead letter, the only record of it, is in the store.
+#[tokio::test]
+async fn a_relayed_command_whose_handler_faults_is_dead_lettered_in_the_store() {
+    let store = MemoryStore::new();
+    let registry = failing_ledger(faulty);
+    opened(&store, &registry, 1, 5);
+    let kernel = kernel(&registry);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    bus.subscribe(bookkeeping()).unwrap();
+    drain(&mut bus).await;
+    assert!(crate::Outbox::pending(&store, 10)
+        .ready()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        stored_letters(&store).len(),
+        2,
+        "each trigger's faulted record, dead-lettered in the store"
+    );
+}
+
 /// The refusal fact replaces its command in one write: with the fact's
 /// relay failing, the outbox holds the fact (the refused command's id),
 /// not the command.

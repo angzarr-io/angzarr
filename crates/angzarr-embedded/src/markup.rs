@@ -1657,3 +1657,7 @@ pub fn restore_wire<S: Snapshots>(
     let anchor = S::Anchor::from_wire(wire).map_err(|error| Report::of(&error))?;
     state.restore(anchor)
 }
+
+#[cfg(test)]
+#[path = "markup.test.rs"]
+mod tests;
