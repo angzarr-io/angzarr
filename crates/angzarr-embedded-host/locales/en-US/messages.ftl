@@ -29,3 +29,4 @@ not-registered = component "{ $domain }" is listed as an in-process { $kind }, b
 not-listed = the application registered the in-process { $kind } "{ $domain }", but no component entry lists it
 register = a component could not be registered: { $cause }
 store = the store could not be opened: { $cause }
+bearer-not-text = a bearer secret must be visible ASCII to be presented in an authorization header

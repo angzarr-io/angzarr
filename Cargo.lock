@@ -159,13 +159,17 @@ dependencies = [
 name = "angzarr-embedded-host"
 version = "0.1.0"
 dependencies = [
+ "angzarr-coordinator",
+ "angzarr-coordinator-grpc",
  "angzarr-embedded",
  "angzarr-embedded-host",
  "angzarr-embedded-host-config",
  "angzarr-ports",
  "angzarr-proto",
  "angzarr-proto-component",
+ "angzarr-proto-transport-distributed",
  "angzarr-proto-transport-embedded",
+ "angzarr-reads",
  "angzarr-router",
  "angzarr-store-sqlite",
  "coded-diagnostic",

@@ -50,6 +50,7 @@
 
 pub mod app;
 pub mod config;
+pub mod coordinator;
 pub mod error;
 pub mod exposure;
 pub mod host;
@@ -68,6 +69,7 @@ pub use config::{
     ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,
     Placement, StoreConfig, Supervision,
 };
+pub use coordinator::{BearerNotText, RemoteCoordinator};
 pub use error::{Embedded, HostError};
 pub use exposure::{Arrival, NotExposed, Unserved};
 pub use host::{ChildExit, Host};
@@ -91,6 +93,7 @@ pub const EN_US: (&str, &str) = (
 pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     let mut samples = error::diagnostic_samples();
     samples.extend(exposure::diagnostic_samples());
+    samples.extend(coordinator::diagnostic_samples());
     samples
 }
 
@@ -101,3 +104,7 @@ pub(crate) mod fake_child;
 #[cfg(test)]
 #[path = "clock.test.rs"]
 pub(crate) mod clock;
+
+#[cfg(test)]
+#[path = "served.test.rs"]
+pub(crate) mod served;

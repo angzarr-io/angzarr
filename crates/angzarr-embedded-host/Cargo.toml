@@ -39,6 +39,10 @@ angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
 angzarr-proto = { path = "../angzarr-proto" }
 angzarr-proto-component = { path = "../angzarr-proto-component" }
 angzarr-proto-transport-embedded = { path = "../angzarr-proto-transport-embedded" }
+# `CommandHandlerCoordinatorService`'s client stub (group C), which
+# `RemoteCoordinator` calls: a domain whose streams a coordinator elsewhere
+# owns (`Registry::remote`), reached by `Handle` and `Deliver`.
+angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 angzarr-router = { path = "../angzarr-router" }
 hyper-util = { version = "0.1", features = ["tokio"] }
 # SIGTERM for a child that outlives its stdin at shutdown: tokio's Child
@@ -68,6 +72,12 @@ tokio-stream = { version = "0.1", features = ["net"] }
 # alone and no shared type, so it is pinned at the first core rev that has
 # it, ahead of the rev the router and the rest of core are pinned at.
 test-dir.workspace = true
+# The coordinator `RemoteCoordinator` is tested against: core's gRPC server,
+# its edge and gate in front of an `App` (src/served.test.rs). Group A, so
+# dev-dependencies only: nothing of them is linked into the crate.
+angzarr-coordinator = { path = "../angzarr-coordinator" }
+angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc" }
+angzarr-reads = { path = "../angzarr-reads" }
 
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.
