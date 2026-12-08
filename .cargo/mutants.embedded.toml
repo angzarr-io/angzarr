@@ -44,6 +44,11 @@ exclude_re = [
     # with that error, only later. No test can tell the two apart.
     'crates/angzarr-store-sqlite/src/sqlite\.rs:\d+:\d+: replace match guard busy\(&error\) with true in into_wal$',
     'crates/angzarr-store-sqlite/src/sqlite\.rs:\d+:\d+: replace busy -> bool with true$',
+    # purge's "nothing past the last tombstone or fork" test. `from` is one
+    # past the edition's first own row or the last tombstone, each a row of
+    # the stream, and `actual` is the stream's next sequence, past every
+    # row: `actual` is never below `from`, so `<=` and `==` choose alike.
+    'crates/angzarr-store-sqlite/src/sqlite\.rs:\d+:\d+: replace <= with == in <impl angzarr_ports::Purge for SqliteStore>::purge$',
     # angzarr-embedded-host
     # The mutant is the code: a remote domain's command_types already
     # returns an empty Vec, so `vec![]` changes nothing.
