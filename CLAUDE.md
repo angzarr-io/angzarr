@@ -91,7 +91,8 @@ per-crate justfiles) are the `core` module: `just core::check-shared-crates`.
 - Hooks are lefthook's (`just hooks-install`, once per clone). Pre-commit: fmt of
   the staged files, secrets (gitleaks; a fake secret in a test ends its line with
   `gitleaks:allow`), clippy, deps, and tests of the staged files' crates and
-  their dependents. Pre-push runs the pushed commit's tests.
+  their dependents. Pre-push runs the pushed commit's tests, then `just check`;
+  no hook runs mutation.
 - **A failing gate is a finding: fix the cause. Never `--no-verify`, never weaken
   a gate, never raise a threshold.**
 - Red tests may be committed only on a branch other than `main`, with a warning;
@@ -122,16 +123,18 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
 - Gherkin describes what and why, never how: if the wording changes when the
   implementation changes, abstract it. Given is past state, When one action,
   Then a business outcome; no UI steps, conditionals or hard-coded data.
-- **Mutation**: after every new test. `just mutants-staged`, `mutants-push`,
-  `mutants-all`; `MUTANTS_ONLY="crate ..." just mutants-all` for a few crates.
-  The pre-push gate (`mutants-push`, run by `gates/pre-push.sh` under the shared
-  mutation lock) runs **Cherenkov** (debugger-driven; `cherenkov run`), scoped by
-  FILE (`-f` for each changed `.rs` source, never `--in-diff`, which mutated files
-  outside its diff), per family with the family's `.cargo/mutants*.toml`; it fails
-  if a mutant is judged outside the changed files or the tree is changed beyond
-  `target/`. `mutants-staged` and `mutants-all` still run cargo-mutants. Its
-  verdict is the same: not-called and not-reached mutants count as missed,
-  unsupported ones neither way (listed in `unsupported.txt`).
+- **Mutation**: after every new test, by hand: `just mutants-staged` (cargo-mutants
+  over the staged diff) or `mutants-push` (**Cherenkov**, debugger-driven,
+  `cherenkov run`, over the `.rs` files a push changes). The full pass,
+  `just mutants-all` (Cherenkov over every source file of every crate under
+  crates/; `MUTANTS_ONLY="crate ..."` for a few), runs **weekly in CI**
+  (`.github/workflows/mutation.yml`, one job per group; every crate must be in a
+  group) and is what holds every crate to its threshold. Cherenkov is scoped by
+  FILE (`-f` per file, never `--in-diff`, which mutated files outside its diff),
+  per family with the family's `.cargo/mutants*.toml`; a run fails if a mutant is
+  judged outside its files or the tree is changed beyond `target/`. The verdict:
+  not-called and not-reached mutants count as missed, unsupported ones neither
+  way (listed in `unsupported.txt`). A weekly survivor becomes a task row.
   Host `cargo mutants` outside `just` is **forbidden** (it must run in a scratch
   copy, never `--in-place` on your tree). Kill rate 90% (`angzarr-codegen` 100%).
   A survivor gets a test; an equivalent mutant gets an `exclude_re` in its

@@ -22,7 +22,8 @@ mod core 'just/core.just'
 # same bar.
 mutation_thresholds := "crates=90 crates/angzarr-codegen=100"
 
-# Mutation runs one cargo-mutants per family, each with its config
+# Mutation runs one tool run per family (Cherenkov for mutants-push and
+# mutants-all, cargo-mutants for mutants-staged), each with its config
 # (.cargo/mutants.<family>.toml; the crates of no family use .cargo/mutants.toml):
 # "<family>=<crate>,<crate> ...". embedded tests the whole workspace against each
 # mutant and carries equivalent-mutant excludes.

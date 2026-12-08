@@ -38,7 +38,8 @@
 # and this recipe, which the hooks call: `lint` (clippy, through `_run`).
 #
 # Needs bash, git, jq, flock, setsid, ps and pkill (util-linux, procps),
-# cargo-nextest, cargo-deny, cargo-mutants (cherenkov for mutants-push), gitleaks and lefthook. A missing
+# cargo-nextest, cargo-deny, cargo-mutants (mutants-staged), cherenkov (mutants-push,
+# mutants-all), gitleaks and lefthook. A missing
 # tool fails its gate; nothing skips.
 
 gates_root := justfile_directory()
@@ -417,9 +418,10 @@ _require-nextest gate:
         exit 1
     fi
 
-# Mutation-test what a push would add: `pre-push.sh` runs it under the shared
-# mutation lock, and it can be run by hand. It reads git's pre-push refs on
-# stdin, as `push-check` does; for the current branch against origin:
+# Mutation-test what a push would add, by hand: no git hook runs mutation (the
+# weekly `mutants-all` holds every crate to its threshold). It reads git's
+# pre-push refs on stdin, as `push-check` does; for the current branch against
+# origin:
 #
 #     echo "refs/heads/B $(git rev-parse HEAD) refs/heads/B 0" | just mutants-push origin
 #
@@ -440,9 +442,9 @@ _require-nextest gate:
 #
 # A red commit fails it, on every branch: when the pushed commit's tests fail
 # unmutated (Cherenkov's `program.failed`, exit 4 here), no mutant can be
-# judged, and a run that judged nothing has shown nothing. No hook runs it on
-# a red commit's behalf, so failing it keeps no red commit off a branch
-# (`push-check` allows those); judge the commit that turns the tests green.
+# judged, and a run that judged nothing has shown nothing. Failing it keeps no
+# red commit off a branch (`push-check` allows those); judge the commit that
+# turns the tests green.
 #
 # A pushed commit is judged by its own tree's recipes, so a commit from before
 # this recipe existed cannot be: merge or rebase it first. A non-empty
@@ -677,32 +679,56 @@ mutants-staged: (_mutants-no-features "mutants-staged")
     fi
     exec just --justfile '{{gates_root}}/justfile' _staged-tree _mutants-affected
 
-# The full pass, for the scheduled CI run (.github/workflows/mutation.yml) or
-# by hand; slow, minutes per crate. HEAD's tree checked out alone
-# (`_commit-tree`, so no uncommitted edit counts), every mutant cargo-mutants
-# finds, judged per tier by `mutation_thresholds` as `mutants-push` is. The
-# kill rate by tier is printed pass or fail; mutants.out is kept in
-# target/logs/mutants-all/. Red tests (cargo-mutants' baseline) fail it on
-# any branch: a full pass judges the tree as it stands.
-# Mutation-test the whole workspace (HEAD), judged per tier.
+# The full pass, the weekly CI run (.github/workflows/mutation.yml) or by
+# hand; slow, minutes per crate. No git hook runs mutation: this weekly pass
+# is what holds every crate to `mutation_thresholds`. HEAD's tree checked out
+# alone (`_commit-tree`, so no uncommitted edit counts), Cherenkov over every
+# `.rs` source file (not `*.test.rs`) of every crate under crates/, or of the
+# crates MUTANTS_ONLY names (space-separated), judged per tier exactly as
+# `mutants-push` judges a push (`_cherenkov-judge`). The kill rate by tier is
+# printed pass or fail; the events and mutants.out are kept in
+# target/logs/mutants-all/. Red tests fail it on any branch: a full pass
+# judges the tree as it stands.
+# Mutation-test every crate (HEAD) with Cherenkov, judged per tier.
 [no-exit-message]
 mutants-all: (_mutants-no-features "mutants-all")
     #!/usr/bin/env bash
     set -euo pipefail
     root='{{gates_root}}'
-    just --justfile "$root/justfile" _require-mutants mutants-all
+    just --justfile "$root/justfile" _require-cherenkov mutants-all
     rc=0
-    just --justfile "$root/justfile" _commit-tree HEAD _mutants-whole || rc=$?
+    just --justfile "$root/justfile" _commit-tree HEAD _cherenkov-whole || rc=$?
     log=${GATE_LOG_DIR:-$root/target/logs}/mutants-all.log
     [ "$rc" -eq 0 ] && sed -n '/kill rate by tier:/,$p' "$log" | grep -E '^(mutants-all: kill|  (pass|FAIL) )' || true
     [ "$rc" -eq 4 ] && echo "FAIL mutants-all: the tests are red; a full pass needs them green" >&2
     exit "$rc"
 
-# Inside HEAD's tree (`_commit-tree`): `_mutants-judge` over the whole
-# workspace, run as the gate.
+# Inside HEAD's tree (`_commit-tree`): `_cherenkov-judge` over every source
+# file of the crates under crates/ (those MUTANTS_ONLY names, when set), run
+# as the gate. A selection that names no crate under crates/ is refused: a
+# pass that mutates nothing has shown nothing.
 [no-exit-message]
-_mutants-whole:
-    @just --justfile '{{gates_root}}/justfile' _run mutants-all workspace mutants just --justfile '{{gates_root}}/justfile' _mutants-judge mutants-all ""
+_cherenkov-whole:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root='{{gates_root}}'
+    files=$(mktemp)
+    trap 'rm -f "$files"' EXIT
+    while read -r name dir; do
+        dir=${dir#"$root"/}
+        [[ $dir == crates/* ]] || continue
+        [ -z "${MUTANTS_ONLY:-}" ] || [[ " $MUTANTS_ONLY " == *" $name "* ]] || continue
+        # Filtered by grep, not an `:(exclude)` pathspec: with a directory's
+        # pathspec beside it, `git ls-files` lists nothing at all.
+        git -C "$root" ls-files -- "$dir/*.rs" | { grep -v '\.test\.rs$' || true; } >> "$files"
+    done < <(cargo metadata --format-version 1 --no-deps --offline --manifest-path "$root/Cargo.toml" \
+        | jq -r '.packages[] | "\(.name) \(.manifest_path | sub("/Cargo.toml$"; ""))"')
+    if [ ! -s "$files" ]; then
+        echo "FAIL mutants-all: no source file selected (MUTANTS_ONLY='${MUTANTS_ONLY:-}' names no crate under crates/)" >&2
+        exit 1
+    fi
+    scope=${MUTANTS_ONLY:-workspace}
+    just --justfile "$root/justfile" _run mutants-all "$scope" mutants just --justfile "$root/justfile" _cherenkov-judge mutants-all "$files"
 
 # Fail, never skip, when cherenkov is missing (the debugger-driven mutation
 # tester, on PATH; it needs gdb 14 or later).
