@@ -161,11 +161,26 @@ impl Writer {
     /// `count` events appended to `stream` at its head, as one commit, then
     /// published as the committed book.
     pub async fn append(&self, stream: StreamRef<'_>, count: u64) {
+        self.append_sized(stream, count, 0).await;
+    }
+
+    /// As [`Writer::append`], each event carrying `bulk` bytes more: books
+    /// larger than a default HTTP/2 window, so a subscriber that reads
+    /// nothing closes it.
+    pub async fn append_sized(&self, stream: StreamRef<'_>, count: u64, bulk: usize) {
         let head = EventStore::head(&self.store, stream)
             .await
             .unwrap()
             .next_sequence;
-        let pages: Vec<_> = (head..head + count).map(|n| page(n, 1)).collect();
+        let pages: Vec<_> = (head..head + count)
+            .map(|n| {
+                let mut event = page(n, 1);
+                if let Some(angzarr_proto::v1::event_page::Body::Event(any)) = &mut event.body {
+                    any.value.resize(bulk.max(any.value.len()), 0);
+                }
+                event
+            })
+            .collect();
         self.store
             .write(Write::append(stream, head, &pages))
             .await

@@ -5,7 +5,9 @@
 //! The writer's half is [`TailHub`], a [`RemoteProjector`] the kernel's
 //! registry runs at its projector step (`Registry::remote_projector`): it
 //! fans each committed book out to the subscribers that `Follow`ed, each
-//! within its own credit, never blocking the commit.
+//! within its own credit, never blocking the commit. `Follow` is
+//! bidirectional: the follower's opening and heartbeats go up, books come
+//! down (docs/design/follow-credit.md).
 
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
@@ -20,12 +22,15 @@ use angzarr_coordinator_base::{Code, Coded};
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
 use angzarr_proto::v1::{Cover, EventBook};
 use angzarr_proto_transport_tail::v1::remote_projector_service_server::RemoteProjectorService;
-use angzarr_proto_transport_tail::v1::{FollowRequest, ListStreamsRequest};
+use angzarr_proto_transport_distributed::v1::DistributedReason;
+use angzarr_proto_transport_tail::v1::follow_upstream::Item;
+use angzarr_proto_transport_tail::v1::{FollowRequest, FollowUpstream, ListStreamsRequest};
 use angzarr_reads::{Invalid, Query, ReadError};
-use tokio::sync::mpsc;
-use tonic::{Request, Response, Status};
+use tokio::sync::{mpsc, oneshot};
+use tonic::{Request, Response, Status, Streaming};
 
 use crate::edge::{unimplemented, Presented};
+use crate::opening::OpeningRefused;
 use crate::{status, status_of, Edge, Queries};
 
 /// The credit a `FollowRequest` that names none is given (capped by the
@@ -35,23 +40,35 @@ pub const DEFAULT_CREDIT: usize = 64;
 /// One joined subscriber, as the writer sees it.
 struct Subscriber {
     domains: BTreeSet<String>,
+    /// Its credit's places: the books it is owed and the call's pump has not
+    /// yet taken.
     tx: mpsc::Sender<EventBook>,
-    /// Books it may still be sent on this join.
-    left: usize,
     /// Set when it was dropped for want of credit (its stream then ends
     /// RESOURCE_EXHAUSTED once what it was sent is read).
-    exhausted: Arc<AtomicBool>,
+    dropped: Arc<AtomicBool>,
+}
+
+/// A join: the channel of the follower's credit, and the flag that says it
+/// was dropped for it.
+struct Joined {
+    books: mpsc::Receiver<EventBook>,
+    dropped: Arc<AtomicBool>,
+    /// The credit the join was given: what was asked, defaulted and capped.
+    credit: usize,
 }
 
 /// The subscribers of a remote projector, as the writer sees them: the
 /// credit each holds, and the books pushed to them. [`TailHub::publish`] is
 /// the kernel's projector step and NEVER BLOCKS: a subscriber with no credit
-/// left is dropped (its stream ends RESOURCE_EXHAUSTED), one that
-/// disconnected is forgotten; the commit is never held for either.
+/// whose channel is full is dropped (its stream ends RESOURCE_EXHAUSTED
+/// `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW`), one that disconnected is
+/// forgotten; the commit is never held for either.
 ///
-/// A server stream carries no acknowledgement, so a subscriber's credit is
-/// what it may be sent on one join: the books it is owed past it are
-/// recovered by the catch-up of its next join.
+/// A subscriber's credit is the places of its channel and nothing else: a
+/// book leaves it when the call's pump takes the book, and the pump takes
+/// books for as long as the connection's flow control lets the follower
+/// read. Nothing counts the books sent on one join. What a dropped
+/// subscriber is owed is recovered by the catch-up of its next join.
 pub struct TailHub {
     max_credit: NonZeroUsize,
     subscribers: Mutex<Vec<Subscriber>>,
@@ -77,30 +94,28 @@ impl TailHub {
     }
 
     /// Join `domains` with `requested` credit (zero: the default), both
-    /// capped by the hub's maximum: the books pushed, and whether the hub
-    /// dropped the subscriber for credit.
-    fn join(
-        &self,
-        domains: impl IntoIterator<Item = String>,
-        requested: u32,
-    ) -> (mpsc::Receiver<EventBook>, Arc<AtomicBool>) {
+    /// capped by the hub's maximum.
+    fn join(&self, domains: impl IntoIterator<Item = String>, requested: u32) -> Joined {
         let max = self.max_credit.get();
         let credit = match usize::try_from(requested).unwrap_or(usize::MAX) {
             0 => DEFAULT_CREDIT.min(max),
             asked => asked.min(max),
         };
         let (tx, rx) = mpsc::channel(credit);
-        let exhausted = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicBool::new(false));
         self.subscribers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(Subscriber {
                 domains: domains.into_iter().collect(),
                 tx,
-                left: credit,
-                exhausted: Arc::clone(&exhausted),
+                dropped: Arc::clone(&dropped),
             });
-        (rx, exhausted)
+        Joined {
+            books: rx,
+            dropped,
+            credit,
+        }
     }
 }
 
@@ -126,11 +141,10 @@ impl RemoteProjector for TailHub {
             if !subscriber.domains.contains(&cover.domain) {
                 return true;
             }
-            if subscriber.left == 0 || subscriber.tx.try_send(book.clone()).is_err() {
-                subscriber.exhausted.store(true, Ordering::SeqCst);
+            if subscriber.tx.try_send(book.clone()).is_err() {
+                subscriber.dropped.store(true, Ordering::SeqCst);
                 return false;
             }
-            subscriber.left -= 1;
             true
         });
     }
@@ -225,13 +239,29 @@ where
     ))))
 }
 
+/// The end of a follower that stopped reading:
+/// `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW`, with the args the key declares.
+fn too_slow(name: &str, credit: usize) -> Status {
+    status(&Coded::new(
+        Code::ResourceExhausted,
+        DistributedReason::SubscriberTooSlow.as_str_name(),
+        [
+            ("credit".to_string(), credit.to_string()),
+            ("name".to_string(), name.to_string()),
+        ],
+    ))
+}
+
 /// What a `Follow` stream holds between books.
 struct Pushed<C, R, G: Gate> {
     coordinator: Arc<angzarr_coordinator::Coordinator<C, R, G>>,
     arrival: Arrival,
     principal: Option<Principal<G::Identity>>,
     books: mpsc::Receiver<EventBook>,
-    exhausted: Arc<AtomicBool>,
+    dropped: Arc<AtomicBool>,
+    /// The follower's name and credit, which its drop's status names.
+    name: String,
+    credit: usize,
     done: bool,
 }
 
@@ -248,13 +278,10 @@ where
         while !self.done {
             let Some(book) = self.books.recv().await else {
                 self.done = true;
-                return self.exhausted.load(Ordering::SeqCst).then(|| {
-                    Err(status(&Coded::new(
-                        Code::ResourceExhausted,
-                        "tail-credit-exhausted",
-                        [],
-                    )))
-                });
+                return self
+                    .dropped
+                    .load(Ordering::SeqCst)
+                    .then(|| Err(too_slow(&self.name, self.credit)));
             };
             let session = self
                 .coordinator
@@ -277,17 +304,35 @@ where
 }
 
 /// Carry the pushed books to the response until the subscriber leaves, is
-/// revoked, or is dropped.
-async fn pump<C, R, G>(mut pushed: Pushed<C, R, G>, tx: mpsc::Sender<Result<EventBook, Status>>)
-where
+/// revoked, is dropped, or breaks the call's protocol (`ended`: what
+/// [`listen`] refused). A subscriber that closes its upstream is not an end:
+/// books keep flowing.
+async fn pump<C, R, G>(
+    mut pushed: Pushed<C, R, G>,
+    tx: mpsc::Sender<Result<EventBook, Status>>,
+    mut ended: oneshot::Receiver<Status>,
+) where
     C: Send + Sync + 'static,
     R: Tails + 'static,
     G: Gate + 'static,
     G::Identity: 'static,
 {
+    let mut listening = true;
     loop {
         let item = tokio::select! {
             () = tx.closed() => return,
+            refused = &mut ended, if listening => {
+                match refused {
+                    Ok(status) => {
+                        let _ = tx.send(Err(status)).await;
+                        return;
+                    }
+                    Err(_) => {
+                        listening = false;
+                        continue;
+                    }
+                }
+            }
             item = pushed.next() => item,
         };
         let Some(item) = item else {
@@ -295,6 +340,41 @@ where
         };
         if tx.send(item).await.is_err() {
             return;
+        }
+    }
+}
+
+/// The call's opening: its first upstream item, which must be `open`.
+async fn opened(upstream: &mut Streaming<FollowUpstream>) -> Result<FollowRequest, Status> {
+    match upstream.message().await? {
+        Some(FollowUpstream {
+            item: Some(Item::Open(open)),
+        }) => Ok(open),
+        _ => Err(status(&OpeningRefused::NotOpen.coded())),
+    }
+}
+
+/// Read what the follower sends after its opening until it half-closes or
+/// leaves. A second `open` is told to the pump through `violation`, which
+/// ends the call. Stops when the pump has gone (`violation` closed).
+async fn listen(mut upstream: Streaming<FollowUpstream>, mut violation: oneshot::Sender<Status>) {
+    loop {
+        let item = tokio::select! {
+            () = violation.closed() => return,
+            item = upstream.message() => item,
+        };
+        match item {
+            Ok(Some(FollowUpstream {
+                item: Some(Item::Open(_)),
+            })) => {
+                let _ = violation.send(status(&OpeningRefused::OpenedTwice.coded()));
+                return;
+            }
+            // A heartbeat's arrival is its whole message (notices.md §5):
+            // presence reads it here.
+            Ok(Some(_)) => {}
+            // Half-closed or gone: books keep flowing until the pump's end.
+            Ok(None) | Err(_) => return,
         }
     }
 }
@@ -309,7 +389,10 @@ where
 {
     type FollowStream = Books;
 
-    async fn follow(&self, request: Request<FollowRequest>) -> Result<Response<Books>, Status> {
+    async fn follow(
+        &self,
+        request: Request<Streaming<FollowUpstream>>,
+    ) -> Result<Response<Books>, Status> {
         let presented = Presented::of(&request)?;
         let session = self.session(&presented).await?;
         if !session.still_valid().await {
@@ -318,23 +401,35 @@ where
         session
             .authorize_streams(ReadOp::Follow, &[])
             .map_err(permission_denied)?;
+        let mut upstream = request.into_inner();
         let FollowRequest {
-            domains, credit, ..
-        } = request.into_inner();
+            name,
+            domains,
+            credit,
+            ..
+        } = opened(&mut upstream).await?;
         if domains.is_empty() {
             return Err(status_of(&ReadError::from(Invalid::NoDomain)));
         }
-        let (books, exhausted) = self.coordinator.reads().tail().join(domains, credit);
+        let Joined {
+            books,
+            dropped,
+            credit,
+        } = self.coordinator.reads().tail().join(domains, credit);
         let pushed = Pushed {
             coordinator: Arc::clone(&self.coordinator),
             arrival: presented.arrival,
             principal: Some(session.into_principal()),
             books,
-            exhausted,
+            dropped,
+            name,
+            credit,
             done: false,
         };
+        let (violation, ended) = oneshot::channel();
+        tokio::spawn(listen(upstream, violation));
         let (tx, rx) = mpsc::channel(1);
-        tokio::spawn(pump(pushed, tx));
+        tokio::spawn(pump(pushed, tx, ended));
         Ok(Response::new(Box::pin(
             tokio_stream::wrappers::ReceiverStream::new(rx),
         )))

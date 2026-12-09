@@ -16,7 +16,9 @@ use angzarr_ports::{EventRead, StreamRef};
 use angzarr_proto::v1::{Cover, EventBook};
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_tail::v1::remote_projector_service_client::RemoteProjectorServiceClient;
-use angzarr_proto_transport_tail::v1::{FollowRequest, ListStreamsRequest};
+use angzarr_proto_transport_tail::v1::follow_upstream::Item;
+use angzarr_proto_transport_tail::v1::{FollowRequest, FollowUpstream, Heartbeat, ListStreamsRequest};
+use tonic::codegen::tokio_stream::{self, Stream, StreamExt};
 use angzarr_store_remote::{RemoteProjectorTransport, RemoteStore};
 use support::{serve, serve_with, Served, FOLLOWER, PATIENCE, QUIET, READER, SEVEN};
 use tonic::metadata::MetadataValue;
@@ -42,15 +44,36 @@ fn presenting<T>(message: T, token: Option<&str>) -> Request<T> {
     request
 }
 
-fn follow(domains: &[&str], credit: u32) -> FollowRequest {
-    FollowRequest {
-        name: "tail-test".to_string(),
-        domains: domains.iter().map(|d| d.to_string()).collect(),
-        credit,
+fn follow(domains: &[&str], credit: u32) -> impl Stream<Item = FollowUpstream> + Send + 'static {
+    upstream(vec![opening(domains, credit)])
+}
+
+fn opening(domains: &[&str], credit: u32) -> FollowUpstream {
+    FollowUpstream {
+        item: Some(Item::Open(FollowRequest {
+            name: "tail-test".to_string(),
+            domains: domains.iter().map(|d| d.to_string()).collect(),
+            credit,
+            present: Vec::new(),
+        })),
     }
 }
 
-async fn joined(served: &Served, token: &str, request: FollowRequest) -> Streaming<EventBook> {
+fn heartbeat() -> FollowUpstream {
+    FollowUpstream {
+        item: Some(Item::Heartbeat(Heartbeat {})),
+    }
+}
+
+/// A call's upstream: `items`, then silence with the call still open.
+fn upstream(
+    items: Vec<FollowUpstream>,
+) -> impl Stream<Item = FollowUpstream> + Send + 'static {
+    tokio_stream::iter(items).chain(tokio_stream::pending())
+}
+
+async fn joined(served: &Served, token: &str, request: impl Stream<Item = FollowUpstream> + Send + 'static,
+) -> Streaming<EventBook> {
     let mut client = RemoteProjectorServiceClient::new(served.channel().await);
     client
         .follow(presenting(request, Some(token)))
@@ -216,7 +239,8 @@ async fn only_the_followed_domains_are_pushed() {
 }
 
 /// Why: the writer never blocks on a subscriber. One that stops reading
-/// exhausts its credit and is DROPPED (its stream ends RESOURCE_EXHAUSTED,
+/// fills its credit's places (the books exceed the connection's window, so
+/// nothing leaves them) and is DROPPED (its stream ends RESOURCE_EXHAUSTED,
 /// the writer's commits all landing meanwhile); it then catches up from the
 /// last sequence it held through the remote store and rejoins, and what it
 /// saw is every event exactly once: no loss, no duplicate.
@@ -227,7 +251,7 @@ async fn a_slow_subscriber_is_dropped_then_catches_up_with_no_loss_or_duplicate(
     // It reads nothing while the writer commits ten books.
     tokio::time::timeout(PATIENCE, async {
         for _ in 0..10 {
-            served.writer.append(account(1), 1).await;
+            served.writer.append_sized(account(1), 1, 128 * 1024).await;
         }
     })
     .await
@@ -245,10 +269,6 @@ async fn a_slow_subscriber_is_dropped_then_catches_up_with_no_loss_or_duplicate(
         }
     };
     assert_eq!(ended.code(), Code::ResourceExhausted);
-    assert!(
-        held.len() <= 2,
-        "no more than its credit was held: {held:?}"
-    );
     assert_eq!(served.hub.subscribers(), 0, "dropped, not kept");
     assert_eq!(
         held,

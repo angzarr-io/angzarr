@@ -17,9 +17,13 @@ use angzarr_bus::{
 use angzarr_ports::{EventRead, StoreError, StreamRef};
 use angzarr_proto::v1::{Cover, EventBook};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
-use tonic::Streaming;
-
+use crate::remote::Call;
 use crate::RemoteStore;
+
+/// The credit a run opens its call with: how many books the writer may hold
+/// unsent for it, and how many pushed books it holds unhandled before it
+/// stops reading the call (follow-credit.md §3).
+const CREDIT: u32 = 64;
 
 /// How long a delivery held without a delay waits before it is offered again.
 const HELD: Duration = Duration::from_millis(50);
@@ -33,7 +37,7 @@ const HELD: Duration = Duration::from_millis(50);
 /// `RemoteStore`. A stop therefore takes nothing new once the delivery in
 /// its handler settles, however far behind the subscriber was. Pushed
 /// events follow in commit order per stream, and when the writer drops it
-/// (credit exhausted) or the connection ends, the run rejoins and announces
+/// (too slow) or the connection ends, the run rejoins and announces
 /// what is still owed: what it missed is recovered from the writer's store
 /// by the bus, never lost, and what it already handled is de-duplicated by
 /// stream sequence.
@@ -130,7 +134,7 @@ struct Pushes<'s> {
     name: String,
     domains: Vec<String>,
     /// The joined push; `None` before the first join and after it ended.
-    books: AsyncMutex<Option<Streaming<EventBook>>>,
+    books: AsyncMutex<Option<Call>>,
     state: Mutex<State>,
     /// A settlement freed a stream or returned a delivery.
     changed: Notify,
@@ -166,8 +170,8 @@ impl Pushes<'_> {
     /// at a time (see [`Lane`]). Joined before the heads are listed: nothing
     /// committed between the two is missed.
     async fn join(&self) -> Result<(), StoreError> {
-        let books = self.store.follow(&self.name, &self.domains).await?;
-        *self.books.lock().await = Some(books);
+        let call = self.store.follow(&self.name, &self.domains, CREDIT).await?;
+        *self.books.lock().await = Some(call);
         let mut owed = Vec::new();
         for domain in &self.domains {
             for stream in self.store.list_streams(Some(domain)).await? {
@@ -250,6 +254,14 @@ impl Pushes<'_> {
         Ok(next)
     }
 
+    /// Whether `CREDIT` pushed events wait to be handed out: the run reads
+    /// the call no further until a settlement frees a place. Counted in
+    /// events, which a book has at least one of, so a run never holds more
+    /// than its credit in books.
+    fn holds_credit(&self) -> bool {
+        self.state().queue.len() >= CREDIT as usize
+    }
+
     /// Queue the events of a pushed `book`.
     fn pushed(&self, book: EventBook) {
         let Some(stream) = book.cover else { return };
@@ -283,14 +295,19 @@ impl Feed for Pushes<'_> {
                 Err(due) => due,
             };
             let mut joined = self.books.lock().await;
-            let Some(books) = joined.as_mut() else {
+            let Some(call) = joined.as_mut() else {
                 drop(joined);
                 self.join().await?;
                 continue;
             };
             // Nothing is ready: wait for a push, a settlement, or a held
-            // delivery's delay. Dropped to stop, it loses nothing: what it
-            // took is in the state, and `books.message` is cancel-safe.
+            // delivery's delay. A run holding its credit's worth of pushed
+            // events it has not handed out reads no more: the call's flow
+            // control closes and the writer's bound takes over (a drop, and a
+            // rejoin that recovers what was missed). Dropped to stop, it
+            // loses nothing: what it took is in the state, and
+            // `call.books.message` is cancel-safe.
+            let reading = !self.holds_credit();
             let delay = async {
                 match due {
                     Some(when) => tokio::time::sleep_until(when.into()).await,
@@ -300,7 +317,7 @@ impl Feed for Pushes<'_> {
             tokio::select! {
                 () = self.changed.notified() => {}
                 () = delay => {}
-                message = books.message() => match message {
+                message = call.books.message(), if reading => match message {
                     Ok(Some(book)) => self.pushed(book),
                     // Ended or dropped: rejoin, and hear the heads again.
                     Ok(None) => *joined = None,

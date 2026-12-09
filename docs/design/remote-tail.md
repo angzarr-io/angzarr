@@ -67,20 +67,25 @@ step is serial per stream), and returns at once.
 
 ## 5. The push, and credit
 
-`RemoteProjectorService.Follow(FollowRequest {name, domains, credit})` is a
-server stream of `EventBook`s (events only). Gate: `ReadOp::Follow`; `owns`
-filters the books pushed.
+`RemoteProjectorService.Follow` is bidirectional: the follower's `open`
+(`FollowRequest {name, domains, credit, present}`) goes up first and once,
+then heartbeats; `EventBook`s (events only) come down. A first item that is
+not `open`, or a second `open`, ends the call `INVALID_ARGUMENT`. Gate:
+`ReadOp::Follow`; `owns` filters the books pushed. The spec's
+`docs/design/follow-credit.md` is the wire and the credit.
 
-- **Per-subscriber credit** (§16.5): a subscriber is sent at most `credit` books
-  on one join (the request's, zero meaning 64, capped by the hub's maximum),
-  and the hub holds at most that many unsent. A server stream carries no
-  acknowledgement, so credit here is a lease on one join, not a window that
-  refills: past it the subscriber is dropped and rejoins (the catch-up below
-  makes that lossless). A bidirectional `Follow` granting credit would refill
-  it; not built. The writer NEVER
-  blocks: a subscriber with no credit left is DROPPED, its stream ends
-  `RESOURCE_EXHAUSTED`; a disconnected subscriber is forgotten. Neither costs
-  the commit anything.
+- **Per-subscriber credit** (§16.5): the places of the follower's channel, the
+  books the hub may hold unsent for it (the request's `credit`, zero meaning
+  64, capped by the hub's maximum). A book leaves the channel when the call's
+  pump takes it, and the pump takes books for as long as the connection's
+  HTTP/2 flow control lets the follower read: a follower that keeps up is
+  never dropped, however many books one call carries. Nothing counts the
+  books sent on one call. The writer NEVER blocks: a follower that stops
+  reading closes its window, the pump stops, the channel fills and the next
+  `publish` DROPS it; its call ends `RESOURCE_EXHAUSTED`
+  `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW` (args `credit`, `name`), and the
+  catch-up below makes the rejoin lossless. A disconnected subscriber is
+  forgotten. Neither costs the commit anything.
 - **Order:** a stream's books arrive in commit order; nothing across streams.
 - **Revalidation:** `still_valid` is asked as pushes are made; a revoked
   subscriber ends `UNAUTHENTICATED`.
@@ -134,7 +139,7 @@ remote runs the changed checks, not a copy.
 
 ## 8. What is additive
 
-- `tail.proto` (new): `RemoteProjectorService {Follow, ListStreams}`.
+- `tail.proto` (the spec's): `RemoteProjectorService {Follow, ListStreams}`.
 - `angzarr_bus::RemoteProjector` (new trait), `Registry::remote_projector`
   (new method), `Queries::streams(domain)` (defaulted), `TailHub`, `Tails`,
   `WithTail`, `Server::add_remote_projector` (behind `tail`).

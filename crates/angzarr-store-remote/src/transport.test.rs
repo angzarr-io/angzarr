@@ -166,3 +166,27 @@ async fn a_held_delivery_blocks_its_lane_but_a_waiting_event_does_not() {
     assert!(matches!(announced.body, Body::Reference));
     assert_eq!(announced.sequence, 2);
 }
+
+/// Why: a follower that kept reading while its handler is stuck would queue
+/// pushed books without bound; at its credit's worth unhandled it must stop
+/// reading the call (so its window closes and the writer's bound takes
+/// over), and read again once a delivery has been handed out (C-0939).
+#[tokio::test]
+async fn a_run_holding_its_credit_of_unhandled_events_reads_no_further() {
+    let feed = pushes().await;
+    let held = CREDIT as usize;
+    with(
+        &feed,
+        &[],
+        (0..held as u64 - 1).map(|n| pushed("a", n)).collect(),
+    );
+    assert!(!feed.holds_credit(), "one place left");
+    feed.pushed(angzarr_proto::v1::EventBook {
+        cover: Some(cover("a")),
+        pages: vec![page(held as u64, 1)],
+        ..Default::default()
+    });
+    assert!(feed.holds_credit(), "its credit's worth waits");
+    feed.ready().expect("a delivery is handed out");
+    assert!(!feed.holds_credit(), "a place was freed");
+}

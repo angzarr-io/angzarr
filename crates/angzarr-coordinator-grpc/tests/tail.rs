@@ -24,7 +24,9 @@ use angzarr_ports::{BoxFuture, EventStore, StreamRef, Write};
 use angzarr_proto::v1::{Cover, EventBook};
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_tail::v1::remote_projector_service_client::RemoteProjectorServiceClient;
-use angzarr_proto_transport_tail::v1::{FollowRequest, ListStreamsRequest};
+use angzarr_proto_transport_tail::v1::follow_upstream::Item;
+use angzarr_proto_transport_tail::v1::{FollowRequest, FollowUpstream, Heartbeat, ListStreamsRequest};
+use tonic::codegen::tokio_stream::{self, Stream, StreamExt};
 use angzarr_reads::{Query, ReadError, Reads};
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Channel, Endpoint};
@@ -208,15 +210,36 @@ fn presenting<T>(message: T, token: Option<&str>) -> Request<T> {
     request
 }
 
-fn follow(domains: &[&str], credit: u32) -> FollowRequest {
-    FollowRequest {
-        name: "t".to_string(),
-        domains: domains.iter().map(|d| d.to_string()).collect(),
-        credit,
+fn follow(domains: &[&str], credit: u32) -> impl Stream<Item = FollowUpstream> + Send + 'static {
+    upstream(vec![opening(domains, credit)])
+}
+
+fn opening(domains: &[&str], credit: u32) -> FollowUpstream {
+    FollowUpstream {
+        item: Some(Item::Open(FollowRequest {
+            name: "t".to_string(),
+            domains: domains.iter().map(|d| d.to_string()).collect(),
+            credit,
+            present: Vec::new(),
+        })),
     }
 }
 
-async fn joined(served: &Served, token: &str, request: FollowRequest) -> Streaming<EventBook> {
+fn heartbeat() -> FollowUpstream {
+    FollowUpstream {
+        item: Some(Item::Heartbeat(Heartbeat {})),
+    }
+}
+
+/// A call's upstream: `items`, then silence with the call still open.
+fn upstream(
+    items: Vec<FollowUpstream>,
+) -> impl Stream<Item = FollowUpstream> + Send + 'static {
+    tokio_stream::iter(items).chain(tokio_stream::pending())
+}
+
+async fn joined(served: &Served, token: &str, request: impl Stream<Item = FollowUpstream> + Send + 'static,
+) -> Streaming<EventBook> {
     RemoteProjectorServiceClient::new(served.channel().await)
         .follow(presenting(request, Some(token)))
         .await
@@ -406,4 +429,86 @@ async fn the_hub_names_itself_and_ignores_a_book_with_no_cover() {
     let _books = joined(&served, FOLLOWER, follow(&["account"], 2)).await;
     served.hub.publish(&EventBook::default());
     assert_eq!(served.hub.subscribers(), 1, "nothing to send, none dropped");
+}
+
+/// Why: a follower that reads every book as it arrives receives far more
+/// books than its credit on ONE call and is never dropped: the credit
+/// bounds the books unsent, not the books a call carries (C-0935).
+#[tokio::test]
+async fn a_follower_that_keeps_up_receives_more_than_its_credit_on_one_call() {
+    let served = serve(8).await;
+    let mut books = joined(&served, FOLLOWER, follow(&["account"], 3)).await;
+    for sequence in 0..40 {
+        served.append(account(1), 1).await;
+        assert_eq!(next(&mut books).await.pages[0].sequence, sequence);
+    }
+    assert_eq!(served.hub.subscribers(), 1, "never dropped");
+}
+
+/// Why: a call whose first item is not its opening is refused
+/// INVALID_ARGUMENT and joins nothing (C-0946).
+#[tokio::test]
+async fn a_call_whose_first_item_is_a_heartbeat_is_refused() {
+    let served = serve(8).await;
+    let refused = RemoteProjectorServiceClient::new(served.channel().await)
+        .follow(presenting(upstream(vec![heartbeat()]), Some(FOLLOWER)))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::InvalidArgument);
+    assert_eq!(served.hub.subscribers(), 0);
+}
+
+/// Why: a call that sends nothing at all has no opening either.
+#[tokio::test]
+async fn a_call_that_sends_nothing_is_refused() {
+    let served = serve(8).await;
+    let refused = RemoteProjectorServiceClient::new(served.channel().await)
+        .follow(presenting(tokio_stream::iter(Vec::<FollowUpstream>::new()), Some(FOLLOWER)))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::InvalidArgument);
+}
+
+/// Why: a call opens once; a second opening ends it INVALID_ARGUMENT and the
+/// follower is forgotten (C-0947).
+#[tokio::test]
+async fn a_call_that_opens_twice_is_ended() {
+    let served = serve(8).await;
+    let opened = vec![opening(&["account"], 4), opening(&["account"], 4)];
+    let mut books = joined(&served, FOLLOWER, upstream(opened)).await;
+    let ended = tokio::time::timeout(PATIENCE, books.message())
+        .await
+        .expect("in time")
+        .unwrap_err();
+    assert_eq!(ended.code(), Code::InvalidArgument);
+    tokio::time::timeout(PATIENCE, async {
+        while served.hub.subscribers() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("forgotten");
+}
+
+/// Why: heartbeats are not books and not refusals: they ride the upstream
+/// and the call keeps receiving books (C-0951 sends none; C-0952 half-closes).
+#[tokio::test]
+async fn heartbeats_and_a_closed_upstream_do_not_end_the_books() {
+    let served = serve(8).await;
+    let mut beating = joined(
+        &served,
+        FOLLOWER,
+        upstream(vec![opening(&["account"], 4), heartbeat(), heartbeat()]),
+    )
+    .await;
+    let mut closed = joined(
+        &served,
+        FOLLOWER,
+        tokio_stream::iter(vec![opening(&["account"], 4)]),
+    )
+    .await;
+    served.append(account(1), 1).await;
+    assert_eq!(next(&mut beating).await.pages[0].sequence, 0);
+    assert_eq!(next(&mut closed).await.pages[0].sequence, 0);
+    assert_eq!(served.hub.subscribers(), 2);
 }

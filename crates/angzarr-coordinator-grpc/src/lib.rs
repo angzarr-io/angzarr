@@ -116,6 +116,8 @@ mod query;
 #[cfg(feature = "subscribe")]
 mod subscribe;
 #[cfg(feature = "tail")]
+mod opening;
+#[cfg(feature = "tail")]
 mod tail;
 
 pub use arrival::{arrival_for_bind, arrival_of, Arrival, Reach};
@@ -131,6 +133,8 @@ pub use status::{
 };
 #[cfg(feature = "subscribe")]
 pub use subscribe::{Follow, Follows};
+#[cfg(feature = "tail")]
+pub use opening::OpeningRefused;
 #[cfg(feature = "tail")]
 pub use tail::{TailHub, Tails, WithTail};
 
@@ -159,7 +163,14 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     let authorization = bearer::samples()
         .into_iter()
         .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
-    listen.chain(authorization).collect()
+    let all = listen.chain(authorization);
+    #[cfg(feature = "tail")]
+    let all = all.chain(
+        opening::samples()
+            .into_iter()
+            .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>),
+    );
+    all.collect()
 }
 
 /// The coordinators' shared vocabulary, as this crate uses it.

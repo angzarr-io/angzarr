@@ -7,7 +7,11 @@ use angzarr_proto::v1::{Cover, EventBook};
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::{query, Query, SequenceRange};
 use angzarr_proto_transport_tail::v1::remote_projector_service_client::RemoteProjectorServiceClient;
-use angzarr_proto_transport_tail::v1::{FollowRequest, ListStreamsRequest};
+use angzarr_proto_transport_tail::v1::follow_upstream::Item;
+use angzarr_proto_transport_tail::v1::{FollowRequest, FollowUpstream, ListStreamsRequest};
+use tokio::sync::mpsc;
+use tonic::codegen::tokio_stream::wrappers::ReceiverStream;
+use tonic::codegen::tokio_stream::{self, StreamExt};
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 use tonic::{Request, Status, Streaming};
@@ -94,23 +98,45 @@ impl RemoteStore {
         Ok(listed)
     }
 
-    /// Join the writer's push of `domains`' books: `RemoteProjectorService.Follow`.
+    /// Join the writer's push of `domains`' books, with `credit` unsent
+    /// books allowed (zero: the writer's default):
+    /// `RemoteProjectorService.Follow`, whose upstream carries the opening
+    /// first and is then kept open ([`Call::_upstream`]).
     pub(crate) async fn follow(
         &self,
         name: &str,
         domains: &[String],
-    ) -> Result<Streaming<EventBook>, StoreError> {
-        let request = self.presenting(FollowRequest {
-            name: name.to_string(),
-            domains: domains.to_vec(),
-            credit: 0,
-        });
-        Ok(RemoteProjectorServiceClient::new(self.channel.clone())
-            .follow(request)
+        credit: u32,
+    ) -> Result<Call, StoreError> {
+        let opening = FollowUpstream {
+            item: Some(Item::Open(FollowRequest {
+                name: name.to_string(),
+                domains: domains.to_vec(),
+                credit,
+                present: Vec::new(),
+            })),
+        };
+        let (upstream, later) = mpsc::channel(1);
+        let items = tokio_stream::once(opening).chain(ReceiverStream::new(later));
+        let books = RemoteProjectorServiceClient::new(self.channel.clone())
+            .follow(self.presenting(items))
             .await
             .map_err(|status| unavailable(&status))?
-            .into_inner())
+            .into_inner();
+        Ok(Call {
+            books,
+            _upstream: upstream,
+        })
     }
+}
+
+/// A joined `Follow` call: the books it is sent, and its upstream.
+pub(crate) struct Call {
+    pub(crate) books: Streaming<EventBook>,
+    /// What the follower sends after its opening. Kept open for the call's
+    /// life: dropping it half-closes the call, which ends any presence the
+    /// follower holds (notices.md §5), so presence's heartbeats are sent here.
+    pub(crate) _upstream: mpsc::Sender<FollowUpstream>,
 }
 
 impl EventRead for RemoteStore {

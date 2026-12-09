@@ -23,7 +23,8 @@ fn book(sequence: u64) -> EventBook {
 }
 
 fn join(hub: &TailHub, credit: u32) -> (mpsc::Receiver<EventBook>, Arc<AtomicBool>) {
-    hub.join(["account".to_string()], credit)
+    let joined = hub.join(["account".to_string()], credit);
+    (joined.books, joined.dropped)
 }
 
 /// Why: the bound is on books UNSENT, not on books sent. A follower that
@@ -74,4 +75,29 @@ fn a_credit_of_zero_is_the_default_and_a_larger_one_is_capped() {
         hub.publish(&book(bound as u64));
         assert_eq!(hub.subscribers(), 0, "{asked} under {hub_max}: past");
     }
+}
+
+/// Why: the key's declared args are what a program reads off the status; a
+/// status that named other args, or missed one, would break every consumer
+/// of `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW`.
+#[test]
+fn the_too_slow_status_carries_exactly_the_args_its_key_declares() {
+    let status = too_slow("projector-1", 3);
+    let info = crate::error_info(&status).expect("an ErrorInfo");
+    assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+    assert_eq!(info.reason, "DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW");
+    let sent: Vec<&str> = info.metadata.keys().map(String::as_str).collect();
+    assert_eq!(sent, DistributedReason::SubscriberTooSlow.args());
+    assert_eq!(info.metadata["credit"], "3");
+    assert_eq!(info.metadata["name"], "projector-1");
+}
+
+/// Why: the join reports the credit it was given, which the drop's status
+/// names: what was asked, defaulted or capped, not what was requested.
+#[test]
+fn a_join_reports_the_credit_it_was_given() {
+    let hub = hub(5);
+    assert_eq!(hub.join(["a".to_string()], 0).credit, 5);
+    assert_eq!(hub.join(["a".to_string()], 2).credit, 2);
+    assert_eq!(hub.join(["a".to_string()], 99).credit, 5);
 }

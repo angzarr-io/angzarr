@@ -146,12 +146,16 @@ const UNBOUND_NOTICES: Tag = Tag {
     why: "notices are not implemented yet; the notices phase builds them and binds this scenario",
 };
 
-/// Follow credit (the bidirectional `Follow` of `RemoteProjectorService`,
-/// its credit and its too-slow drop) is not built. A later phase builds it
-/// and turns each of these tags into a binding.
-const UNBOUND_FOLLOW: Tag = Tag {
-    name: "unbound_follow",
-    why: "Follow credit is not implemented yet; the Follow phase builds it and binds this scenario",
+/// Follow is the distributed transport's `RemoteProjectorService`: a
+/// follower is another process reading a bidirectional gRPC call, and its
+/// credit is the connection's HTTP/2 flow control and the writer's channel.
+/// angzarr-embedded serves no RPC and has no connection to close a window
+/// on; `Registry::remote_projector` is the in-process seam a hub plugs in at.
+/// angzarr-coordinator-grpc's `tests/tail.rs` and `TailHub`'s unit tests,
+/// and angzarr-store-remote's tests, hold these scenarios.
+const NO_FOLLOW: Tag = Tag {
+    name: "unsupported_follow",
+    why: "Follow is the distributed transport's bidirectional RPC: angzarr-embedded serves no call, window or follower; angzarr-coordinator-grpc's tests/tail.rs and angzarr-store-remote's tests hold it",
 };
 
 /// Liveness by heartbeat is the distributed transport's: a holder in process
@@ -226,24 +230,24 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0609", NO_DELIVER),
     ("C-0782", NO_DELIVER),
     // follow.feature
-    ("C-0935", UNBOUND_FOLLOW),
-    ("C-0936", UNBOUND_FOLLOW),
-    ("C-0937", UNBOUND_FOLLOW),
-    ("C-0938", UNBOUND_FOLLOW),
-    ("C-0939", UNBOUND_FOLLOW),
-    ("C-0940", UNBOUND_FOLLOW),
-    ("C-0941", UNBOUND_FOLLOW),
-    ("C-0942", UNBOUND_FOLLOW),
-    ("C-0943", UNBOUND_FOLLOW),
-    ("C-0944", UNBOUND_FOLLOW),
-    ("C-0945", UNBOUND_FOLLOW),
-    ("C-0946", UNBOUND_FOLLOW),
-    ("C-0947", UNBOUND_FOLLOW),
-    ("C-0948", UNBOUND_FOLLOW),
-    ("C-0949", UNBOUND_FOLLOW),
-    ("C-0950", UNBOUND_FOLLOW),
-    ("C-0951", UNBOUND_FOLLOW),
-    ("C-0952", UNBOUND_FOLLOW),
+    ("C-0935", NO_FOLLOW),
+    ("C-0936", NO_FOLLOW),
+    ("C-0937", NO_FOLLOW),
+    ("C-0938", NO_FOLLOW),
+    ("C-0939", NO_FOLLOW),
+    ("C-0940", NO_FOLLOW),
+    ("C-0941", NO_FOLLOW),
+    ("C-0942", UNBOUND_NOTICES),
+    ("C-0943", UNBOUND_NOTICES),
+    ("C-0944", NO_FOLLOW),
+    ("C-0945", NO_FOLLOW),
+    ("C-0946", NO_FOLLOW),
+    ("C-0947", NO_FOLLOW),
+    ("C-0948", NO_FOLLOW),
+    ("C-0949", NO_FOLLOW),
+    ("C-0950", NO_FOLLOW),
+    ("C-0951", NO_FOLLOW),
+    ("C-0952", UNBOUND_NOTICES),
     // notices.feature
     ("C-0894", UNBOUND_NOTICES),
     ("C-0895", UNBOUND_NOTICES),
