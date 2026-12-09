@@ -291,7 +291,11 @@ async fn a_slow_subscriber_is_dropped_then_catches_up_with_no_loss_or_duplicate(
             .map(|p| p.sequence)
             .filter(|s| *s >= caught.next_sequence),
     );
-    assert_eq!(all, (0..BOOKS + 2).collect::<Vec<u64>>(), "every event once");
+    assert_eq!(
+        all,
+        (0..BOOKS + 2).collect::<Vec<u64>>(),
+        "every event once"
+    );
 }
 
 /// Why: a subscriber that disconnects is simply not sent to: the hub forgets
