@@ -423,9 +423,8 @@ fn a_store_error_mid_step_leaves_the_rest_owed_to_the_next() {
     let (store, registry, recorder, mut catch_up) = caught_up_with_idle(false);
     deposit(store.memory(), &registry, 4, 3, 4);
     deposit(store.memory(), &registry, 8, 3, 4);
-    // Each stream costs a step a head read and a read: the second stream's
-    // head read fails.
-    store.fail_unit_read(3);
+    // Each stream costs a step one read: the second stream's read fails.
+    store.fail_unit_read(2);
 
     let failed = catch_up.step_if_changed(&store, registry.catalog()).ready();
     assert!(
