@@ -166,3 +166,30 @@ async fn a_held_delivery_blocks_its_lane_but_a_waiting_event_does_not() {
     assert!(matches!(announced.body, Body::Reference));
     assert_eq!(announced.sequence, 2);
 }
+
+/// Why: a later event of a stream must not overtake its held predecessor
+/// before the predecessor's delay: the hub would recover the held sequence
+/// at once and spend its retry cap in milliseconds. Other streams are not
+/// held back by it.
+#[tokio::test]
+async fn an_event_behind_a_held_delivery_of_its_stream_waits_for_its_delay() {
+    let feed = pushes().await;
+    let held = pushed("a", 1);
+    let behind = pushed("a", 2);
+    let other = pushed("b", 0);
+    with(&feed, &[], vec![behind]);
+    let when = Instant::now() + Duration::from_secs(60);
+    feed.state().queue.push_front((held, Some(when)));
+    assert_eq!(
+        feed.ready().unwrap_err(),
+        Some(when),
+        "sequence 2 waits behind the held 1"
+    );
+
+    feed.state().queue.push_back((other, None));
+    assert_eq!(
+        feed.ready().unwrap().key,
+        OrderingKey::of(&cover("b")),
+        "another stream goes on"
+    );
+}
