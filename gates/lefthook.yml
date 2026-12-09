@@ -24,8 +24,13 @@ pre-commit:
       # Formats the staged Rust instead of refusing it, in the index itself
       # (`just fmt-staged` says how), so a partially staged file's unstaged
       # hunks are never moved. No `stage_fixed`: the recipe stages.
+      # Goldens are the generator's output byte for byte, outside every
+      # crate's module tree, so `cargo fmt` (`just fmt-check`) never formats
+      # them and neither does this.
       priority: 1
       glob: "*.rs"
+      exclude:
+        - "crates/*/tests/golden/**"
       run: just fmt-staged {staged_files}
     secrets:
       priority: 2
