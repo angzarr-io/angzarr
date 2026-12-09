@@ -6152,6 +6152,45 @@ mod router {
         assert!(log.lines().is_empty(), "{:?}", log.lines());
     }
 
+    /// A fact is dead-lettered even with its sender waiting (decision
+    /// 14.109), so a fact whose remote handler fails retryably is
+    /// dead-lettered once when retrying is off: its sender is answered
+    /// FACT_DEAD_LETTERED and the handler is called once, never run again.
+    /// Without the letter, a runner configured to retry nothing would lose
+    /// every fact its remote could not take.
+    #[test]
+    fn a_facts_retryable_failure_is_dead_lettered_with_retrying_off() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (registry, calls) = recovering(usize::MAX);
+        let store = Mem::new();
+        let log = MemoryDeadLetters::new();
+        let waits = Waits::drawing(0.0);
+        let kernel = ::angzarr_embedded::Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(::angzarr_embedded::OnRetryable {
+                max_retries: 0,
+                ..capped()
+            })
+            .wait_with(&waits);
+        let failed = ready(kernel.handle_any(
+            &store,
+            fact("remote", any(Note {}), "ext-1"),
+            &sampled_at(9),
+        ))
+        .err()
+        .expect("the remote is unreachable");
+        assert!(
+            matches!(
+                &failed,
+                Failure::Kernel(KernelError::FactDeadLettered { .. })
+            ),
+            "{failed:?}"
+        );
+        assert_eq!(calls.load(SeqCst), 1, "never run again");
+        assert!(waits.micros().is_empty());
+        assert_eq!(log.lines().len(), 1, "{:?}", log.lines());
+    }
+
     /// As a policy's step, the same: retried up to the cap, then
     /// dead-lettered; the policy's position then does what `on_policy_bug`
     /// says: past the trigger by default (a resume does not run the step

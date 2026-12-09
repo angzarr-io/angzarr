@@ -22,9 +22,10 @@
 //!   `ANGZARR_REASON_HANDLER_UNAVAILABLE`, which [`is_retryable`] says to
 //!   retry: the child is being restarted. A transport's failure carries the
 //!   transport's text verbatim as `ext_err_txt`, a third party's;
-//! - a status angzarr-router's `GrpcCode` has no variant for (CANCELLED,
-//!   UNAUTHENTICATED) arrives UNAVAILABLE: a retryable bug, as the owner
-//!   ruled.
+//! - UNAUTHENTICATED (a bad or revoked credential, which no retry mends) is
+//!   INTERNAL: a fatal bug, never retried, so the caller reports and stops;
+//! - the other status angzarr-router's `GrpcCode` has no variant for
+//!   (CANCELLED) arrives UNAVAILABLE: a retryable bug, as the owner ruled.
 
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -559,8 +560,10 @@ pub(crate) fn status_to_coded(domain: &str, status: &tonic::Status) -> CodedErro
         Code::Unknown => GrpcCode::Unknown,
         Code::DeadlineExceeded => GrpcCode::DeadlineExceeded,
         Code::ResourceExhausted => GrpcCode::ResourceExhausted,
-        // The statuses angzarr-router's GrpcCode has no variant for
-        // (CANCELLED, UNAUTHENTICATED): retryable bugs, as UNAVAILABLE is.
+        // A rejected credential stays rejected: a fatal bug, not retried.
+        Code::Unauthenticated => GrpcCode::Internal,
+        // The status angzarr-router's GrpcCode has no variant for
+        // (CANCELLED): a retryable bug, as UNAVAILABLE is.
         _ => GrpcCode::Unavailable,
     };
     let (code, extras) = match info {
