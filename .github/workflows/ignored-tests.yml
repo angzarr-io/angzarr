@@ -1,0 +1,59 @@
+# The workspace's ignored tests, weekly and by hand: `just test-ignored`
+# (cargo-nextest, `--run-ignored only`). They are ignored from `just test` for
+# their cost (angzarr-build's local apps build and run against angzarr-embedded
+# fetched from github.com) or their needs (the full history), so no push runs
+# them; this is what does. The ones needing a host's own setup (uv and the
+# Python player's checkout) are left out by the recipe (`ignored_needs_host`).
+#
+# Every action is pinned to a commit, its release in the comment; every tool
+# to a version.
+
+name: ignored-tests
+
+on:
+  schedule:
+    # Weekly, Monday 05:00 UTC, an hour before the mutation pass.
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  TOOLS: just@1.40.0,cargo-nextest@0.9.146
+  MOLD_VERSION: '2.42.1'
+
+jobs:
+  ignored:
+    name: ignored tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The full history: angzarr-codegen's pin must be an ancestor of HEAD.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Install mold (.cargo/config.toml links the Linux builds with -fuse-ld=mold)
+        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+        with:
+          mold-version: ${{ env.MOLD_VERSION }}
+          make-default: false
+      - uses: ctxloom/ci/.github/actions/setup-protoc@fa01764571615bd3174313e84631bdd5c13a02e6 # main 2026-11-12, protoc 3.21.12 by checksum
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: ${{ env.TOOLS }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: just test-ignored
+      - name: The gate's log
+        if: always()
+        run: |
+          shopt -s nullglob
+          for f in target/logs/test-ignored.log; do
+            echo "::group::$f"; cat "$f"; echo "::endgroup::"
+          done

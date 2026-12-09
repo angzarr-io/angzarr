@@ -1257,9 +1257,9 @@ fn the_angzarr_build_pin_is_a_full_commit_hash() {
 
 /// The pinned commit is in this repository's history, so a generated
 /// application can fetch it. Needs the full history (a shallow clone cannot
-/// say), so it runs with the slow tests.
+/// say), so it is ignored and run by `just test-ignored`.
 #[test]
-#[ignore = "needs the repository's full history; runs in `just test`'s slow pass"]
+#[ignore = "needs the repository's full history; `just test-ignored`"]
 fn the_angzarr_build_pin_is_an_ancestor_of_this_checkout() {
     let status = std::process::Command::new("git")
         .args(["merge-base", "--is-ancestor", ANGZARR_BUILD_REV, "HEAD"])

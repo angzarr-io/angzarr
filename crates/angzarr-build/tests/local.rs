@@ -32,7 +32,7 @@
 //! They build the embedded runtime and its dependencies, fetched from the
 //! network on a cold cache, so they are `#[ignore]`d from a plain `cargo
 //! test` (and from the mutation runs, which would repeat them for every
-//! mutant): `just test` runs them after the rest, `just test-slow` alone.
+//! mutant): `just test-ignored` runs them, weekly in CI.
 //! The apps share one target directory.
 
 use std::path::{Path, PathBuf};
@@ -191,7 +191,7 @@ fn test_the_apps_components_are_the_complete_scaffold() {
 /// The generated adapters and register() compile against angzarr-embedded
 /// with the app's interfaces and implementations.
 #[test]
-#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-slow`"]
+#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
 fn test_the_app_type_checks_against_angzarr_embedded() {
     let out = cargo(&app("buyin-app"), &["check", "--quiet", "--lib"]);
     assert!(
@@ -206,7 +206,7 @@ fn test_the_app_type_checks_against_angzarr_embedded() {
 /// way, and a refusal its policy answers with a fact.
 #[test]
 #[ignore = "builds angzarr-embedded, angzarr-embedded-host and their dependencies, fetched from \
-            the network on a cold cache: slow; `just test-slow`"]
+            the network on a cold cache: slow; `just test-ignored`"]
 fn test_the_generated_register_runs_a_command_a_policy_step_and_a_refusal() {
     let out = cargo(&app("buyin-app"), &["run", "--quiet"]);
     assert!(
@@ -243,7 +243,7 @@ fn test_the_generated_register_runs_a_command_a_policy_step_and_a_refusal() {
 /// swapped for one written by hand under the generated one's name
 /// (`angzarr_build::component_names`): the same derived command id.
 #[test]
-#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-slow`"]
+#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
 fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
     let out = cargo(&app("kinds-app"), &["run", "--quiet"]);
     assert!(
@@ -295,7 +295,7 @@ fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
 /// round-trips through its wire type, and what the domain cannot hold is
 /// refused, naming the field.
 #[test]
-#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-slow`"]
+#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
 fn test_the_shapes_apps_domain_types_round_trip_through_the_wire() {
     let out = cargo(&app("shapes-app"), &["test", "--quiet"]);
     assert!(
@@ -310,7 +310,7 @@ fn test_the_shapes_apps_domain_types_round_trip_through_the_wire() {
 /// back what it writes, and agrees with prost-reflect's canonical mapping
 /// both ways.
 #[test]
-#[ignore = "builds angzarr-proto, prost-reflect and proptest: slow; `just test-slow`"]
+#[ignore = "builds angzarr-proto, prost-reflect and proptest: slow; `just test-ignored`"]
 fn test_the_json_apps_json_is_golden_round_trips_and_agrees_with_prost_reflect() {
     let out = cargo(&app("json-app"), &["test", "--quiet"]);
     assert!(
@@ -400,7 +400,7 @@ fn assert_type_checks(app: &Path) {
 /// (wire types, domain layer, adapters, `register()`) and the scaffold of
 /// the day.
 #[test]
-#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-slow`"]
+#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
 fn test_the_blackjack_examples_generated_layer_and_scaffold_type_check() {
     assert_scaffold_type_checks(
         &app("blackjack-app"),
@@ -413,7 +413,7 @@ fn test_the_blackjack_examples_generated_layer_and_scaffold_type_check() {
 /// A domain with no events: its decisions return nothing (or a refusal),
 /// and the adapter still builds each decision's `Emit` of no events.
 #[test]
-#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-slow`"]
+#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
 fn test_a_domain_with_no_events_generated_layer_and_scaffold_type_check() {
     assert_scaffold_type_checks(
         &app("bare-app"),
@@ -451,7 +451,7 @@ const SHAPES_DOMAIN: &[(&str, &str)] = &[
 /// catalog's takes none, and register() lists each as its anchor (the
 /// app's tests).
 #[test]
-#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-slow`"]
+#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
 fn test_state_anchors_of_two_packages_type_check_and_snapshot() {
     let app = app("anchors-app");
     write_scaffold(
