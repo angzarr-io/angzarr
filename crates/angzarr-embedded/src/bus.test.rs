@@ -1135,7 +1135,9 @@ impl ReadUnit for CountedReads {
     }
 }
 
-/// A bus over `store` served by a scripted transport, retrying `cap` times.
+/// A bus over `store` served by a scripted transport, retrying `cap` times,
+/// each retry after a delay the timer ends: a hold keeps its not-before, so
+/// a timer that never fires would never let the retry come.
 fn scripted<'h>(
     store: &'h MemoryStore,
     kernel: &'h Kernel<'h>,
@@ -1146,7 +1148,7 @@ fn scripted<'h>(
         cap: Some(cap),
         ..angzarr_bus::RetryPolicy::default()
     };
-    let host = Host::new(store, kernel, &clock, &Never, EVERY, FULL).retrying(policy);
+    let host = Host::new(store, kernel, &clock, &Soon, EVERY, FULL).retrying(policy);
     Bus::over(angzarr_bus::Pumped::new(script), host)
 }
 

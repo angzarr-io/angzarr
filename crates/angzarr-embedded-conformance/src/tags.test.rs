@@ -25,29 +25,43 @@ pub(crate) struct Tag {
     pub(crate) why: &'static str,
 }
 
-/// The chain runs in process and waits to settle. A command commits on
-/// its own stream; each policy step after it is its own atomic write to
-/// one stream, with the policy's position on its source, run before the
-/// call returns. There is no bus, so nothing is delivered asynchronously
-/// (no HandleAsync, no queued command, no command waiting for its
-/// component to register), and no mode chooses how much of the chain a
-/// caller waits for: every caller waits for all of it, a SIMPLE call
-/// (`Kernel::handle_sync`, whose named projectors' projections it answers
-/// too) as a DECISION call. A step left undone
-/// (a crash, a failed store) is resumed by position (`Kernel::resume`) and
-/// deduplicated by its derived command id. angzarr runs the same steps
-/// asynchronously, from a bus.
+/// The command chain runs in process and waits to settle. A command
+/// commits on its own stream; each policy step after it is its own atomic
+/// write to one stream, with the policy's position on its source, run
+/// before the call returns. No command is ever queued: there is no
+/// HandleAsync, no command waiting for its component to register, and no
+/// mode chooses how much of the chain a caller waits for: every caller
+/// waits for all of it, a SIMPLE call (`Kernel::handle_sync`, whose named
+/// projectors' projections it answers too) as a DECISION call. A step left
+/// undone (a crash, a failed store) is resumed by position
+/// (`Kernel::resume`) and deduplicated by its derived command id. angzarr
+/// runs the same steps asynchronously, from a queue of commands.
+///
+/// The bus (`Bus`, in `bus.rs`) is the other path and is not this
+/// divergence: it delivers stored EVENTS asynchronously to the projectors
+/// and policies the registry does not hold, from the store's positions,
+/// retried and dead-lettered by the hub's policy. It carries no command, so
+/// the scenarios of an asynchronous command stay tagged.
 const IN_PROCESS_CHAIN: Tag = Tag {
     name: "divergence_in_process_chain",
-    why: "the chain runs in process and the caller waits for all of it, whatever the mode: no bus, no asynchronous delivery",
+    why: "commands run in process and the caller waits for all of the chain, whatever the mode: no command is queued, so no asynchronous command exists (the bus delivers events, not commands)",
 };
 
-/// No transient outbox. angzarr-embedded delivers each step in process, so
-/// it writes no outbox entries; its positions say what is still owed. Its
-/// command ids are the derived ones, so the audit record is identical.
+/// The chain writes no transient outbox. Each step of a command's chain is
+/// delivered in process, so it writes no outbox entry; its positions say
+/// what is still owed. Its command ids are the derived ones, so the audit
+/// record is identical.
+///
+/// A policy served on a bus (`Kernel::react_served`, in `served.rs`) is the
+/// exception and does write one: its stamped outputs, with the policy's
+/// position past the trigger, in one write, relayed in process at once and
+/// cleared, the pending ones relayed when the policy is next served. The
+/// scenarios below that name an outbox entry across a crash or a deleted
+/// edition are driven by a coordinator the runner does not host, and none
+/// has a step that serves a policy on a bus yet.
 const NO_OUTBOX: Tag = Tag {
     name: "divergence_no_outbox",
-    why: "each step is delivered in process, so no outbox entry is written; positions say what is owed",
+    why: "the command chain delivers each step in process and writes no outbox entry (positions say what is owed); only a policy served on a bus writes one, and no step drives that path",
 };
 
 /// No Deliver. A policy's output and a refusal fact reach a destination as

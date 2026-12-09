@@ -84,6 +84,8 @@ struct Seen {
     calls: usize,
     /// Each event handed, by the stream's first root byte and its sequence.
     trail: Vec<(u8, u64)>,
+    /// When each call was made, on the runtime's (paused) clock.
+    times: Vec<tokio::time::Instant>,
 }
 
 /// A dispatch that records what it is handed and answers handled, unless
@@ -122,6 +124,7 @@ impl Spy {
         let calls = {
             let mut seen = self.seen.lock().unwrap();
             seen.calls += 1;
+            seen.times.push(tokio::time::Instant::now());
             seen.calls
         };
         assert!(
@@ -745,6 +748,150 @@ async fn every_delivery_waiting_on_a_held_stream_is_held_for_the_retry_delay() {
         settled.contains(&(1, 1, held(400))),
         "the second failure waits twice as long: {settled:?}"
     );
+}
+
+/// A held sequence must not be handed again before its retry delay, however
+/// the stream's next delivery arrives: a delivery ahead of the held mark
+/// recovers it, and without a not-before that spends the retry cap in
+/// milliseconds and dead-letters early.
+#[tokio::test(start_paused = true)]
+async fn a_held_event_is_not_handed_again_before_its_retry_delay_whatever_arrives() {
+    let rig = Rig::with(2).await;
+    rig.spy.failing.lock().unwrap().push(0);
+    let script = Scripted::new([reference(0), reference(1)]);
+    let delay = Duration::from_millis(200);
+    let policy = RetryPolicy {
+        cap: None,
+        initial: delay,
+        multiplier: 2.0,
+        max: Duration::from_secs(10),
+        jitter: 0.0,
+    };
+    let mut hub = rig.hub(script).retrying(policy, || 0.0);
+    rig.project(&mut hub, "projector", 2);
+    let spy = rig.spy.clone();
+    serve(&mut hub, move || spy.handed().len() >= 2).await;
+    let times = rig.spy.seen.lock().unwrap().times.clone();
+    assert_eq!(rig.spy.handed(), [0, 1]);
+    assert!(
+        times[1] - times[0] >= delay,
+        "0 was handed again after {:?}, before its delay {delay:?}",
+        times[1] - times[0]
+    );
+}
+
+/// A retry policy whose first delay is `delay`, with no jitter.
+fn delayed(delay: Duration) -> RetryPolicy {
+    RetryPolicy {
+        cap: None,
+        initial: delay,
+        multiplier: 2.0,
+        max: Duration::from_secs(10),
+        jitter: 0.0,
+    }
+}
+
+/// A hub over a stream whose event 0 fails once, on a transport with
+/// `ack_wait` and a retry delay of `delay`: the hub's budget is half of
+/// `ack_wait`. The transport redelivers 0 as soon as it is held, so the
+/// redelivery is what the hub backs off from.
+fn backing_off<'r>(
+    rig: &'r Rig,
+    script: &Scripted,
+    ack_wait: Duration,
+    delay: Duration,
+) -> impl Bus + 'r {
+    rig.spy.failing.lock().unwrap().push(0);
+    let patience = angzarr_bus::Patience {
+        share: 0.5,
+        ..angzarr_bus::Patience::default()
+    };
+    let mut hub = (rig.hub(script.clone().declaring_ack_wait(ack_wait)))
+        .patient(patience)
+        .retrying(delayed(delay), || 0.0);
+    rig.project(&mut hub, "projector", 2);
+    hub
+}
+
+/// Whether event 0's redelivery (its second attempt) was let go held.
+fn redelivery_held(script: &Scripted) -> Option<Settle> {
+    let mut held = holds(script).into_iter();
+    held.find(|(sequence, attempt, _)| (*sequence, *attempt) == (0, 1))
+        .map(|(.., settle)| settle)
+}
+
+/// Why: a delay that is exactly the hub's budget still fits the transport's
+/// ack wait, so the hub waits it out itself and hands the held event again,
+/// rather than letting its redelivery go for the broker to redeliver.
+#[tokio::test(start_paused = true)]
+async fn a_delay_equal_to_the_budget_is_waited_out_in_the_hub() {
+    let rig = Rig::with(2).await;
+    let delay = Duration::from_millis(200);
+    let script = Scripted::new([reference(0), reference(1)]);
+    let mut hub = backing_off(&rig, &script, delay * 2, delay);
+    let spy = rig.spy.clone();
+    // A hub that lets the redelivery go spins on the transport's instant
+    // redelivery without the clock moving: the polls are bounded so that
+    // it fails instead of hanging.
+    let mut polls = 0;
+    serve(&mut hub, move || {
+        polls += 1;
+        spy.handed().len() >= 2 || polls > 1000
+    })
+    .await;
+    assert_eq!(rig.spy.handed(), [0, 1]);
+    let times = rig.spy.seen.lock().unwrap().times.clone();
+    assert!(times[1] - times[0] >= delay, "{times:?}");
+    assert_eq!(redelivery_held(&script), None, "waited out, not let go");
+}
+
+/// Why: a delay past the hub's budget would outlast the transport's ack
+/// wait, so the hub does not wait: the delivery waiting is answered held
+/// for the delay, and its event is not handed before the transport brings
+/// it back.
+#[tokio::test(start_paused = true)]
+async fn a_delay_past_the_budget_holds_the_waiting_delivery() {
+    let rig = Rig::with(2).await;
+    let delay = Duration::from_millis(201);
+    let script = Scripted::new([reference(0), reference(1)]);
+    let mut hub = backing_off(&rig, &script, Duration::from_millis(400), delay);
+    let probe = script.clone();
+    serve(&mut hub, move || redelivery_held(&probe).is_some()).await;
+    assert_eq!(
+        redelivery_held(&script),
+        Some(Settle::Held { after: Some(delay) })
+    );
+    assert!(rig.spy.handed().is_empty(), "{:?}", rig.spy.handed());
+}
+
+/// Why: a stop that arrives while the hub waits out a held event's delay
+/// lets go the delivery waiting, held for the retry policy's first delay,
+/// and the held event is not handed again.
+#[tokio::test(start_paused = true)]
+async fn a_stop_while_backing_off_lets_go_the_waiting_delivery_held() {
+    let rig = Rig::with(2).await;
+    let delay = Duration::from_millis(200);
+    let script = Scripted::new([reference(0), reference(1)]);
+    let mut hub = backing_off(&rig, &script, delay * 4, delay);
+    // The stop comes halfway through the delay, while the redelivery of 0
+    // waits on it.
+    let (handle, stopped) = stop();
+    let stops = async {
+        tokio::time::sleep(delay / 2).await;
+        handle.fire();
+    };
+    let serving = serve_stopped(
+        &mut hub,
+        (handle.clone(), stopped),
+        |_: &Reported<'_>| {},
+        || false,
+    );
+    tokio::join!(serving, stops);
+    assert_eq!(
+        redelivery_held(&script),
+        Some(Settle::Held { after: Some(delay) })
+    );
+    assert_eq!(rig.spy.seen.lock().unwrap().calls, 1, "0 was not retried");
 }
 
 #[tokio::test(start_paused = true)]

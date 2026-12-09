@@ -32,6 +32,13 @@
 //!   held (redelivered later); at the retry cap each is dead-lettered, its
 //!   letter naming the missing sequence, and the stream stays held. Never
 //!   skipped, and no grace period.
+//! - **A hold keeps its not-before**: a held sequence is not handed again
+//!   before its retry delay, whatever else of its stream arrives: the lane
+//!   keeps a wait on the [`Timer`] started when the sequence was held. A
+//!   fill that reaches the sequence earlier waits it out (stoppable), or, if
+//!   the delay is longer than the transport's ack wait share, answers its
+//!   waiting deliveries held for the delay. The retry cap thus counts
+//!   attempts spaced by their delays, not the stream's traffic.
 //! - **The hub's own problems stay in the hub.** A read of the store that
 //!   fails (a recovery, a resolution, a position read or written, a letter
 //!   kept) is no handler's failure and no reason for the broker to redeliver:
@@ -66,7 +73,7 @@ use std::time::Duration;
 
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    CommitSignal, EventRead, EventStore, MaybeSend, MaybeSync, Processed, StoreError,
+    BoxFuture, CommitSignal, EventRead, EventStore, MaybeSend, MaybeSync, Processed, StoreError,
 };
 use angzarr_proto::v1::{Cover, EventPage};
 use coded_diagnostic::{Diagnostic, Report as Cause};
@@ -402,18 +409,28 @@ struct Waiter {
 /// Where a subscription is on one stream, in this serve: its mark, and its
 /// fill (the deliveries waiting at or ahead of it, and whether a call
 /// drives it).
-struct Lane {
+struct Lane<'p> {
     mark: u64,
     waiting: BTreeMap<u64, Vec<Waiter>>,
     driving: bool,
+    /// The retry delay of the sequence at the mark, once it is held.
+    hold: Option<Hold<'p>>,
 }
 
-impl Lane {
-    fn at(mark: u64) -> Lane {
+/// A held sequence's not-before: the timer's wait started when it was held,
+/// and the delay it was started for.
+struct Hold<'p> {
+    after: Duration,
+    until: BoxFuture<'p, ()>,
+}
+
+impl<'p> Lane<'p> {
+    fn at(mark: u64) -> Lane<'p> {
         Lane {
             mark,
             waiting: BTreeMap::new(),
             driving: false,
+            hold: None,
         }
     }
 }
@@ -421,12 +438,12 @@ impl Lane {
 /// One subscription in this serve.
 struct Run<'p, P, Q> {
     pool: &'p Pool<P, Q>,
-    state: Mutex<RunState>,
+    state: Mutex<RunState<'p>>,
 }
 
 #[derive(Default)]
-struct RunState {
-    lanes: BTreeMap<Key, Lane>,
+struct RunState<'p> {
+    lanes: BTreeMap<Key, Lane<'p>>,
     /// Attempts the transport does not count, by stream and sequence.
     attempts: BTreeMap<(Key, u64), u32>,
     /// What the hub has waited out, retrying a stream's own problems, since
@@ -441,8 +458,8 @@ struct Waited {
     tries: u32,
 }
 
-impl<P, Q> Run<'_, P, Q> {
-    fn lock(&self) -> MutexGuard<'_, RunState> {
+impl<'p, P, Q> Run<'p, P, Q> {
+    fn lock(&self) -> MutexGuard<'_, RunState<'p>> {
         // Nothing panics under the lock with the state half-changed.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -461,7 +478,7 @@ impl<P, Q> Run<'_, P, Q> {
     }
 
     /// `stream`'s lane (made at mark 0 if this serve has none).
-    fn with_lane<A>(&self, stream: &Cover, then: impl FnOnce(&mut Lane) -> A) -> A {
+    fn with_lane<A>(&self, stream: &Cover, then: impl FnOnce(&mut Lane<'p>) -> A) -> A {
         let mut state = self.lock();
         then(
             state
@@ -570,7 +587,7 @@ where
 /// then the transport opened at them.
 async fn started<'s, T, P, D, R, F>(
     transport: &'s T,
-    sink: &'s Subscribed<'_, 's, P, D, R, F>,
+    sink: &Subscribed<'_, 's, P, D, R, F>,
     stop: Stop,
 ) -> Result<(), T::Error>
 where
@@ -777,6 +794,10 @@ where
     async fn walk(&self, at: usize, stream: &Cover, own: &Slot) -> Result<(), D::Error> {
         let run = &self.runs[at];
         while settled(own).is_none() {
+            let waiting = run.with_lane(stream, |lane| !lane.waiting.is_empty());
+            if waiting && self.backing_off(at, stream).await {
+                return Ok(());
+            }
             let step = run.with_lane(stream, |lane| {
                 let mark = lane.mark;
                 let below: Vec<u64> = lane.waiting.range(..mark).map(|(s, _)| *s).collect();
@@ -1001,7 +1022,11 @@ where
 
     /// Wait `step` on the timer, unless the serve is stopped first.
     async fn slept(&self, step: Duration) -> bool {
-        let mut sleep = self.shared.timer.after(step);
+        self.until(self.shared.timer.after(step)).await
+    }
+
+    /// Wait for `sleep`, unless the serve is stopped first.
+    async fn until(&self, mut sleep: BoxFuture<'_, ()>) -> bool {
         let mut fired = std::pin::pin!(self.shared.stop.fired());
         poll_fn(|cx| {
             if fired.as_mut().poll(cx).is_ready() {
@@ -1093,9 +1118,7 @@ where
     ) {
         self.fail(at, stream, Some(sequence), cause, Outcome::Held);
         self.runs[at].attempted(stream, sequence);
-        let held = Settle::Held {
-            after: Some(self.after(attempt)),
-        };
+        let held = self.held(at, stream, attempt);
         for waiter in waiters {
             fill_slot(&waiter.slot, held);
         }
@@ -1122,7 +1145,10 @@ where
             state.attempts.remove(&(key(stream), sequence));
             state.waited.remove(&key(stream));
         }
-        run.with_lane(stream, |lane| lane.mark = lane.mark.max(sequence + 1));
+        run.with_lane(stream, |lane| {
+            lane.mark = lane.mark.max(sequence + 1);
+            lane.hold = None;
+        });
         match answer {
             Answer::Passed(cause) => {
                 self.fail(at, stream, Some(sequence), cause, Outcome::Passed);
@@ -1146,6 +1172,50 @@ where
             }
             Handler::Policy(policy) => self.shared.dispatch.react(policy, &pool.name, item).await,
         }
+    }
+
+    /// Hold the sequence at `stream`'s mark for attempt `attempt`'s retry
+    /// delay: the lane keeps its not-before, and the deliveries answered
+    /// with the returned settle come back after it.
+    fn held(&self, at: usize, stream: &Cover, attempt: u32) -> Settle {
+        let after = self.after(attempt);
+        let until = self.shared.timer.after(after);
+        self.runs[at].with_lane(stream, |lane| lane.hold = Some(Hold { after, until }));
+        Settle::Held { after: Some(after) }
+    }
+
+    /// Whether `stream`'s held sequence was kept from being handed before
+    /// its not-before, so the walk ends: the retry cap counts the handler's
+    /// attempts spaced by their delays, not the stream's traffic. The wait
+    /// is in the hub where it fits the transport's ack wait (the waiting
+    /// deliveries stay unsettled, and a transport that redelivers at once
+    /// is not spun on); where it does not, every delivery waiting is
+    /// answered held for the delay, and the transport waits it out.
+    async fn backing_off(&self, at: usize, stream: &Cover) -> bool {
+        let run = &self.runs[at];
+        let Some(mut hold) = run.with_lane(stream, |lane| lane.hold.take()) else {
+            return false;
+        };
+        let elapsed = poll_fn(|cx| Poll::Ready(hold.until.as_mut().poll(cx).is_ready())).await;
+        if elapsed {
+            return false;
+        }
+        let fits = self.shared.budget.is_none_or(|budget| hold.after <= budget);
+        if fits {
+            return !self.until(hold.until).await && self.let_go_waiting(at, stream);
+        }
+        let settle = Settle::Held {
+            after: Some(hold.after),
+        };
+        run.with_lane(stream, |lane| lane.hold = Some(hold));
+        self.hold_all(at, stream, settle);
+        true
+    }
+
+    /// The serve stopped: every delivery waiting on `stream` is let go.
+    fn let_go_waiting(&self, at: usize, stream: &Cover) -> bool {
+        self.hold_all(at, stream, self.let_go());
+        true
     }
 
     /// The delay before attempt `attempt`'s retry.
@@ -1190,9 +1260,7 @@ where
             all.extend(at_sequence.into_iter().map(|waiter| (sequence, waiter)));
         }
         if !self.shared.retry.last(attempt) {
-            let held = Settle::Held {
-                after: Some(self.after(attempt)),
-            };
+            let held = self.held(at, stream, attempt);
             all.iter()
                 .for_each(|(_, waiter)| fill_slot(&waiter.slot, held));
             self.bell.notify();

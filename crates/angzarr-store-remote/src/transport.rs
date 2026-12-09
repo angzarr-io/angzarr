@@ -214,12 +214,19 @@ impl Pushes<'_> {
         let now = Instant::now();
         let mut due = None;
         let mut found = None;
+        let mut backing_off = BTreeSet::new();
         for (at, (queued, not_before)) in state.queue.iter().enumerate() {
-            if state.out.contains(&queued.key) || waits_for_lane(&state.lanes, queued) {
+            if state.out.contains(&queued.key)
+                || backing_off.contains(&queued.key)
+                || waits_for_lane(&state.lanes, queued)
+            {
                 continue;
             }
             match not_before {
                 Some(when) if *when > now => {
+                    // Nothing of its stream is offered before it: a later
+                    // event would have the hub recover this one at once.
+                    backing_off.insert(queued.key.clone());
                     due = Some(due.map_or(*when, |earliest: Instant| earliest.min(*when)));
                 }
                 _ => {
