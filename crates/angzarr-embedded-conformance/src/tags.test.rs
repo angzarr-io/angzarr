@@ -163,6 +163,14 @@ const NO_LAPSE: Tag = Tag {
     why: "a holder in process sends no heartbeats and has no connection a writer could drop: no lapse is judged; notices are not implemented yet",
 };
 
+/// Wire versioning (a store stamped with its package, legacy detection, the
+/// frozen-package gates) is not built in angzarr-embedded or its stores: no
+/// binding drives it and no store stamps a version yet.
+const UNBOUND_WIRE_VERSIONING: Tag = Tag {
+    name: "unbound_wire_versioning",
+    why: "store version stamping, legacy detection and the frozen-package gates are not implemented yet",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_discovery.feature
@@ -350,6 +358,18 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0585", NO_QUERY),
     ("C-0586", UNBOUND),
     ("C-0681", UNBOUND_HOST),
+    // wire_versioning.feature
+    ("C-0883", UNBOUND_WIRE_VERSIONING),
+    ("C-0884", UNBOUND_WIRE_VERSIONING),
+    ("C-0885", UNBOUND_WIRE_VERSIONING),
+    ("C-0886", UNBOUND_WIRE_VERSIONING),
+    ("C-0887", UNBOUND_WIRE_VERSIONING),
+    ("C-0888", UNBOUND_WIRE_VERSIONING),
+    ("C-0889", UNBOUND_WIRE_VERSIONING),
+    ("C-0890", UNBOUND_WIRE_VERSIONING),
+    ("C-0891", UNBOUND_WIRE_VERSIONING),
+    ("C-0892", UNBOUND_WIRE_VERSIONING),
+    ("C-0893", UNBOUND_WIRE_VERSIONING),
 ];
 
 /// The scenario's ID, its one `@C-NNNN` tag.
