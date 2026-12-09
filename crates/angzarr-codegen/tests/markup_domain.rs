@@ -7,7 +7,9 @@
 
 mod common;
 
-use angzarr_codegen::{CodegenError, Generated, MarkupError, ProtoError, UseError, markup_domain};
+use angzarr_codegen::{
+    CodegenError, Generated, MarkupError, ProtoError, UseError, markup_domain, markup_domain_with,
+};
 use common::*;
 
 const SHOP: &str = "shop/v1/shop.proto";
@@ -705,4 +707,76 @@ fn test_each_output_is_a_command_target_of_its_commands() {
         ),
         "{buyin}"
     );
+}
+
+/// The runtime types a layer re-exports for the handlers it serves, by the
+/// name each `pub use` gives them.
+fn handler_reexports(source: &str) -> Vec<String> {
+    let file = syn::parse_file(source).expect("generated source parses");
+    let mut names = Vec::new();
+    for item in &file.items {
+        if let syn::Item::Use(u) = item {
+            collect_use_names(&u.tree, &mut names);
+        }
+    }
+    names
+}
+
+fn collect_use_names(tree: &syn::UseTree, names: &mut Vec<String>) {
+    match tree {
+        syn::UseTree::Path(p) => collect_use_names(&p.tree, names),
+        syn::UseTree::Name(n) => names.push(n.ident.to_string()),
+        syn::UseTree::Group(g) => g.items.iter().for_each(|t| collect_use_names(t, names)),
+        _ => {}
+    }
+}
+
+/// A package holding only types another package's component reaches has
+/// no handler to serve: its layer re-exports none of the handlers'
+/// contexts, so a consumer denying `unused_imports` builds it, while the
+/// component's own layer keeps every one.
+#[test]
+fn test_a_types_only_layer_reexports_no_handler_context() {
+    const FILES: &[&str] = &["foreign/enum/v1/enum.proto", "foreign/other/v1/other.proto"];
+    let layers = markup_domain_with(
+        &descriptors(FILES),
+        FILES,
+        &[
+            ("foreign.enum.v1", "crate::wire::holder"),
+            ("foreign.other.v1", "crate::wire::other"),
+        ],
+        &[
+            ("foreign.enum.v1", "crate::holder"),
+            ("foreign.other.v1", "crate::other"),
+        ],
+    )
+    .unwrap();
+    let layer = |package: &str| {
+        let found = layers
+            .iter()
+            .find(|g| g.package == package)
+            .unwrap_or_else(|| panic!("no layer {package}: {layers:#?}"));
+        handler_reexports(&found.source)
+    };
+    const HANDLERS: [&str; 8] = [
+        "Context",
+        "PolicyContext",
+        "CommandContext",
+        "Refused",
+        "ProjectionContext",
+        "Compensation",
+        "Report",
+        "RetryableStatus",
+    ];
+    let types_only = layer("foreign.other.v1");
+    for name in HANDLERS {
+        assert!(
+            !types_only.contains(&name.to_string()),
+            "{name}: {types_only:?}"
+        );
+    }
+    let holder = layer("foreign.enum.v1");
+    for name in HANDLERS {
+        assert!(holder.contains(&name.to_string()), "{name}: {holder:?}");
+    }
 }

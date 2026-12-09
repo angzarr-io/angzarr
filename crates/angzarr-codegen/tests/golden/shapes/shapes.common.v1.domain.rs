@@ -23,53 +23,9 @@ impl TryFrom<crate::wire::shapes::common::v1::Money> for Money {
         })
     }
 }
-/// What a command handler reads besides its command and state: the
-/// instant its events are recorded at, and the router's context of
-/// the input (its stream, sequences, resolution, conflict and
-/// identity) as `ctx.command`.
-pub use ::angzarr_embedded::markup::Context;
-/// What a policy reaction reads: its trigger, the trigger's
-/// correlation and when it was recorded.
-pub use ::angzarr_embedded::markup::PolicyContext;
-/// The refused command's context, whole, as its target's handler
-/// was handed it: what a fact's continuation step reads.
-pub use ::angzarr_embedded::markup::CommandContext;
-/// The refused answer a policy's refusal callback reads besides
-/// the refused command and the refusal: the status it travelled as,
-/// the delivery, the trigger and its metadata.
-pub use ::angzarr_embedded::markup::Refused;
-/// What a projector's handler reads besides the event: the stream
-/// it is from (its source domain and root), its sequence there and
-/// when it was recorded.
-pub use ::angzarr_embedded::markup::ProjectionContext;
-/// What a process manager rolls back with (decision 14.74): each
-/// step it completes paired, in code, with the undo that reverses
-/// it, and the rollback built from them.
-pub use ::angzarr_embedded::markup::Compensation;
-/// What a command handler fails with, one of four classes:
-/// `Failed::Rejected`, one of the command's typed refusals under
-/// a [`BusinessStatus`] (the one the refusal message declares);
-/// `Failed::immediate(&bug)`, ABORTED under the
-/// [`Bug`]'s key, "re-read and re-decide", back to a caller at
-/// once and re-run as a policy's step; `Failed::Bug`, a [`Bug`],
-/// dead-lettered at once; or `Failed::retryable_bug(status, &bug)`,
-/// a [`Bug`] under the [`RetryableStatus`] the handler picks,
-/// retried with capped backoff, then dead-lettered.
-/// `Err(refusal)?` and `Err(bug)?` both convert. A command that
-/// refuses nothing fails with `Failed<Unrefusable>`.
-///
-/// The retryable statuses are not interchangeable: `Unavailable`
-/// means resend (the dependency is down for now);
-/// `DeadlineExceeded` means resend only if the call is idempotent,
-/// since the work may have happened (a command is, by its
-/// `command_id`); `ResourceExhausted` means wait longer before
-/// resending (a quota or a capacity limit was hit).
-pub use ::angzarr_embedded::markup::{
-    BusinessStatus, Failed, RetryableStatus, Unrefusable,
-};
-/// Why an aggregate's or a process manager's `restore` refuses a
-/// snapshot: a diagnostic key and its args, never text.
-pub use ::angzarr_embedded::markup::Report;
+/// What a command handler fails with, and the status a typed
+/// refusal is refused under.
+pub use ::angzarr_embedded::markup::{BusinessStatus, Failed, Unrefusable};
 /// A typed refusal message: the status it is refused under, the
 /// `(refusal_status)` its message declares (there is no default).
 /// Every refusal message of the domain layer implements it; a

@@ -118,7 +118,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
     for message in &package.messages {
         items.extend(structure(message, &at));
     }
-    items.extend(handler_context());
+    items.extend(handler_context(!package.components.is_empty()));
     let mut refusals: Vec<&MessageDescriptor> = Vec::new();
     for component in &package.components {
         for refusal in component.inputs.iter().flat_map(|i| &i.refuses) {
@@ -346,13 +346,10 @@ fn wire_settings(messages: &[MessageDescriptor], at: &Layer) -> TokenStream {
     }
 }
 
-/// What the user's handlers read and fail with, under the domain layer's
-/// names, so a user file imports only `crate::domain`: the runtime's
-/// contexts and its `Failed`, `Unrefusable`, `BusinessStatus` and
-/// `RetryableStatus` re-exported, `Refusal`, the status a refusal
-/// message declares, and `Bug`, a defect: a diagnostic key and its args,
-/// never text (decision 14.37).
-fn handler_context() -> TokenStream {
+/// The runtime's types a handler reads and fails with, re-exported under
+/// the domain layer's names: the contexts, `Compensation`, `Failed` with its
+/// statuses, and `Report`.
+fn handler_reexports() -> TokenStream {
     let root = root();
     quote! {
         /// What a command handler reads besides its command and state: the
@@ -407,6 +404,32 @@ fn handler_context() -> TokenStream {
         /// Why an aggregate's or a process manager's `restore` refuses a
         /// snapshot: a diagnostic key and its args, never text.
         pub use #root::markup::Report;
+    }
+}
+
+/// What the user's handlers read and fail with, under the domain layer's
+/// names, so a user file imports only `crate::domain`: the runtime's
+/// contexts and its `Failed`, `Unrefusable`, `BusinessStatus` and
+/// `RetryableStatus` re-exported ([`handler_reexports`]), `Refusal`, the
+/// status a refusal message declares, and `Bug`, a defect: a diagnostic key
+/// and its args, never text (decision 14.37).
+///
+/// A layer `serving` no handler (a package of types alone, which another
+/// package's component reaches) re-exports only what its own `Refusal` and
+/// `Bug` name, so nothing it imports goes unused.
+fn handler_context(serving: bool) -> TokenStream {
+    let root = root();
+    let reexports = if serving {
+        handler_reexports()
+    } else {
+        quote! {
+            /// What a command handler fails with, and the status a typed
+            /// refusal is refused under.
+            pub use #root::markup::{BusinessStatus, Failed, Unrefusable};
+        }
+    };
+    quote! {
+        #reexports
 
         /// A typed refusal message: the status it is refused under, the
         /// `(refusal_status)` its message declares (there is no default).
