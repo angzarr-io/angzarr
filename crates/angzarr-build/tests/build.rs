@@ -7,6 +7,7 @@ use std::path::Path;
 use angzarr_build::{
     BuildError, Existing, Includes, ScaffoldConfig, Scaffolded, adapters_into, adapters_with_into,
     json_into, markup_domain_into, markup_domain_with_into, scaffold_with_into, wire_into,
+    wire_with_into,
 };
 
 use test_dir::TestDir;
@@ -463,4 +464,86 @@ fn test_markup_domain_into_vendored_still_imports_the_codegen_options() {
     .unwrap();
     let set = std::fs::read(out.join("angzarr.descriptors")).unwrap();
     assert!(String::from_utf8_lossy(&set).contains("io/angzarr/codegen/v1/codegen.proto"));
+}
+
+/// A consumer root holding `alpha/v1/alpha.proto` (package `alpha.v1`),
+/// whose message holds one of `beta/v1/beta.proto` (package `beta.v1`):
+/// a package importing another whose Rust types some other crate holds.
+fn importing_root(dir: &Path) -> String {
+    let write = |name: &str, source: &str| {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, source).unwrap();
+    };
+    write(
+        BETA,
+        "syntax = \"proto3\";\npackage beta.v1;\nmessage Shared { string id = 1; }\n",
+    );
+    write(
+        ALPHA,
+        "syntax = \"proto3\";\npackage alpha.v1;\n\
+         import \"beta/v1/beta.proto\";\n\
+         message Local { beta.v1.Shared shared = 1; }\n",
+    );
+    dir.display().to_string()
+}
+
+const ALPHA: &str = "alpha/v1/alpha.proto";
+const BETA: &str = "beta/v1/beta.proto";
+
+/// A crate whose protos import a package another crate already generated
+/// maps that package to the other crate's Rust path: its own types
+/// reference the other crate's, and no second copy of the imported
+/// package is written or nested, which would be a distinct, incompatible
+/// type (and `angzarr-wire.rs` nests no module to hold it).
+#[test]
+fn test_wire_with_into_takes_an_imported_package_from_its_extern_path() {
+    let out = out_dir();
+    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-extern-root"));
+    let root = importing_root(&root);
+    wire_with_into(
+        &out,
+        &[ALPHA],
+        &Includes::embedded(&[&root]),
+        &[("beta.v1", "::some_crate::b")],
+    )
+    .unwrap();
+    let alpha = std::fs::read_to_string(out.join("alpha.v1.rs")).expect("alpha.v1.rs");
+    assert!(alpha.contains("::some_crate::b::Shared"), "{alpha}");
+    assert!(
+        !out.join("beta.v1.rs").exists(),
+        "no copy of the mapped package"
+    );
+    let wire = std::fs::read_to_string(out.join("angzarr-wire.rs")).unwrap();
+    assert!(!wire.contains("beta"), "{wire}");
+    assert!(wire.contains("alpha.v1.rs"), "{wire}");
+}
+
+/// A package both mapped elsewhere and listed to generate is refused: prost
+/// would generate none of its types while `angzarr-wire.rs` still nested a
+/// module including them, so the consumer's build would break later, at
+/// `include!`, far from the cause.
+#[test]
+fn test_wire_with_into_refuses_a_mapped_package_it_is_asked_to_generate() {
+    let out = out_dir();
+    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-extern-listed-root"));
+    let root = importing_root(&root);
+    let error = wire_with_into(
+        &out,
+        &[ALPHA, BETA],
+        &Includes::embedded(&[&root]),
+        &[("beta.v1", "::some_crate::b")],
+    )
+    .expect_err("beta.v1 is both mapped and listed");
+    assert_eq!(
+        error,
+        BuildError::ExternPackageListed {
+            package: "beta.v1".to_string(),
+            proto: BETA.to_string(),
+        }
+    );
+    assert!(
+        !out.join("angzarr-wire.rs").exists(),
+        "nothing is generated"
+    );
 }

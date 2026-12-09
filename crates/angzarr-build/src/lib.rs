@@ -85,7 +85,20 @@ pub enum AngzarrProtos<'a> {
 /// and angzarr's own types taken from angzarr-proto; and `angzarr-wire.rs`,
 /// their modules nested as their packages are ([`wire_into`]).
 pub fn wire(protos: &[&str], includes: &Includes<'_>) -> Result<(), BuildError> {
-    wire_into(&out_dir()?, protos, includes)
+    wire_with(protos, includes, &[])
+}
+
+/// [`wire`], each package `extern_paths` names (without a leading dot)
+/// taken from the Rust path beside it, as angzarr's own are from
+/// angzarr-proto: a package `protos` import whose types another crate
+/// already holds is referenced there, never generated again. A package of
+/// one of `protos` is refused ([`BuildError::ExternPackageListed`]).
+pub fn wire_with(
+    protos: &[&str],
+    includes: &Includes<'_>,
+    extern_paths: &[(&str, &str)],
+) -> Result<(), BuildError> {
+    wire_with_into(&out_dir()?, protos, includes, extern_paths)
 }
 
 /// The domain layer for marked-up components (angzarr-embedded-macros), by package
@@ -857,17 +870,46 @@ fn scratch_dir() -> Result<PathBuf, BuildError> {
 /// allowances prost's output needs (see `angzarr_codegen::wire_modules`),
 /// for the crate root to `include!`.
 pub fn wire_into(out: &Path, protos: &[&str], includes: &Includes<'_>) -> Result<(), BuildError> {
+    wire_with_into(out, protos, includes, &[])
+}
+
+/// [`wire_with`], into `out`, with `angzarr-wire.rs` as [`wire_into`]
+/// writes it. A package of `extern_paths` that is also the package of one
+/// of `protos` is refused before anything is generated: prost would
+/// generate none of its types, and `angzarr-wire.rs` would still nest a
+/// module for it.
+pub fn wire_with_into(
+    out: &Path,
+    protos: &[&str],
+    includes: &Includes<'_>,
+    extern_paths: &[(&str, &str)],
+) -> Result<(), BuildError> {
     let bytes = build_descriptors(out, protos, includes)?;
     let includes = with_angzarr(out, includes)?.0;
-    prost_build::Config::new()
+    let prost = |e: std::io::Error| BuildError::Prost {
+        detail: e.to_string(),
+    };
+    let mut config = prost_build::Config::new();
+    config
         .enable_type_names()
         .btree_map(["."])
         .extern_path(".io.angzarr.v1", "::angzarr_proto::v1")
-        .out_dir(out)
-        .compile_protos(protos, &includes)
-        .map_err(|e| BuildError::Prost {
-            detail: e.to_string(),
-        })?;
+        .out_dir(out);
+    for (package, rust) in extern_paths {
+        config.extern_path(format!(".{package}"), *rust);
+    }
+    let set = config.load_fds(protos, &includes).map_err(prost)?;
+    if let Some(file) = set
+        .file
+        .iter()
+        .find(|f| protos.contains(&f.name()) && extern_paths.iter().any(|(p, _)| *p == f.package()))
+    {
+        return Err(BuildError::ExternPackageListed {
+            package: file.package().to_string(),
+            proto: file.name().to_string(),
+        });
+    }
+    config.compile_fds(set).map_err(prost)?;
     let modules = angzarr_codegen::wire_modules(&bytes, protos).map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-wire.rs");
     std::fs::write(&path, modules).map_err(|e| io(&path, &e))
@@ -1065,6 +1107,10 @@ pub enum BuildError {
     /// protoc takes the first match, so it would shadow the copy the build
     /// declares ([`AngzarrProtos`]).
     OwnRootHoldsAngzarrOptions { root: String },
+    /// A package [`wire_with`] is told to take from another crate is the
+    /// package of `proto`, one of the protos it generates: prost would
+    /// generate none of its types, and its module would be empty.
+    ExternPackageListed { package: String, proto: String },
     /// The generator refused the protos.
     Codegen(angzarr_codegen::CodegenError),
 }
@@ -1109,6 +1155,7 @@ impl Diagnostic for BuildError {
             BuildError::OwnRootHoldsAngzarrOptions { .. } => {
                 code!("own-root-holds-angzarr-options")
             }
+            BuildError::ExternPackageListed { .. } => code!("extern-package-listed"),
             BuildError::Codegen(_) => code!("codegen"),
         }
     }
@@ -1133,6 +1180,10 @@ impl Diagnostic for BuildError {
             | BuildError::OwnRootHoldsAngzarrOptions { root } => {
                 vec![("root", root.as_str().into())]
             }
+            BuildError::ExternPackageListed { package, proto } => vec![
+                ("package", package.as_str().into()),
+                ("proto", proto.as_str().into()),
+            ],
             BuildError::Codegen(error) => vec![("error", Arg::nested(error))],
         }
     }
@@ -1184,6 +1235,10 @@ fn error_samples() -> Vec<BuildError> {
         BuildError::GeneratedUnmarked { path: s() },
         BuildError::NoVendoredOptions { root: s() },
         BuildError::OwnRootHoldsAngzarrOptions { root: s() },
+        BuildError::ExternPackageListed {
+            package: s(),
+            proto: s(),
+        },
         BuildError::Codegen(angzarr_codegen::UseError::NoWirePath { package: s() }.into()),
     ]
 }
