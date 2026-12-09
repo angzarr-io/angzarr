@@ -184,8 +184,7 @@ fn a_status_without_error_info_is_unhandled() {
 /// Every gRPC code the router has a variant for survives exactly (its
 /// `GrpcCode` has each status of the business set, and UNKNOWN), so the
 /// status decides the class (decision 14.37). A status it has no variant
-/// for (CANCELLED, UNAUTHENTICATED) keeps its class: a retryable bug (the
-/// owner's ruling, 2026-10-29).
+/// for (CANCELLED) is a retryable bug; UNAUTHENTICATED is a fatal one.
 #[test]
 fn each_status_code_maps_to_the_routers() {
     for (code, grpc) in [
@@ -207,13 +206,29 @@ fn each_status_code_maps_to_the_routers() {
         let status = status_with_details(code, "m", vec![error_info("SOME_REASON", &[])]);
         assert_eq!(status_to_coded("player", &status).grpc, grpc, "{code:?}");
     }
-    for code in [Code::Cancelled, Code::Unauthenticated] {
-        let status = status_with_details(code, "m", vec![error_info("SOME_REASON", &[])]);
-        assert_eq!(
-            class(status_to_coded("player", &status).grpc as i32),
-            Class::BugRetryable,
-            "{code:?}"
-        );
+    let status = status_with_details(Code::Cancelled, "m", vec![error_info("SOME_REASON", &[])]);
+    assert_eq!(
+        class(status_to_coded("player", &status).grpc as i32),
+        Class::BugRetryable
+    );
+}
+
+/// A remote that answers UNAUTHENTICATED holds a bad or revoked credential,
+/// and no retry changes that: the failure is non-retryable (a fatal bug, so
+/// the caller reports and stops), with or without error details, for a
+/// remote component and for a RemoteCoordinator alike.
+#[test]
+fn an_unauthenticated_status_is_not_retried() {
+    let detailed = status_with_details(
+        Code::Unauthenticated,
+        "m",
+        vec![error_info("TOKEN_REVOKED", &[])],
+    );
+    let bare = tonic::Status::unauthenticated("m");
+    for status in [detailed, bare] {
+        let coded = status_to_coded("player", &status);
+        assert_eq!(class(coded.grpc as i32), Class::BugFatal);
+        assert!(!is_retryable(&coded));
     }
 }
 
