@@ -1,9 +1,9 @@
-//! `StoreTailService` (`io.angzarr.transport.distributed.v1`, tail.proto):
-//! a store's commit feed, its doorbell and a one-moment read unit over
-//! gRPC, so a follower in another process runs the same CatchUp and store
-//! transport it runs over a local store. The design is
-//! docs/design/remote-tail.md. Core's messages are angzarr-proto's,
-//! re-exported.
+//! `RemoteProjectorService` (`io.angzarr.transport.distributed.v1`, the
+//! spec's tail.proto): a remote projector's push, a bidirectional `Follow`
+//! within the follower's credit, and `ListStreams`, over gRPC, so a follower
+//! in another process runs the same CatchUp and store transport it runs over
+//! a local store. The design is docs/design/remote-tail.md and the spec's
+//! follow-credit.md. Core's messages are angzarr-proto's, re-exported.
 
 pub use angzarr_proto;
 

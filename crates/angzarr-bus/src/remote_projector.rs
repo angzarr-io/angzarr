@@ -2,7 +2,7 @@
 //! kernel whose fold runs in another process. At the kernel's projector step
 //! (after `port.write` committed the events and the policy chain settled) the
 //! kernel hands each committed book to the port, which carries it to the
-//! subscribers (a gRPC server stream with credit,
+//! subscribers (a bidirectional gRPC stream bounded by credit,
 //! `RemoteProjectorService.Follow`). It is the read-side counterpart of a
 //! remote aggregate (`Registry::remote`).
 //!

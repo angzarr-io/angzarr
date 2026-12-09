@@ -29,6 +29,8 @@ fn the_keys_are_the_distribution_only_ones() {
             "DISTRIBUTED_REASON_DEAD_LETTER_STORE_UNAVAILABLE",
             "DISTRIBUTED_REASON_DEAD_LETTER_NOT_FOUND",
             "DISTRIBUTED_REASON_DEAD_LETTER_QUERY_INVALID",
+            // Decision 14.117: a follower that stopped taking books.
+            "DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW",
         ]
     );
 }

@@ -194,6 +194,7 @@ pub(super) async fn project_request(
         pages,
         next_sequence,
         snapshot: None,
+        notices: Vec::new(),
     };
     Ok(ProjectRequest { events: Some(book) })
 }

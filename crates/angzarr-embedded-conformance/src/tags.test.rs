@@ -138,6 +138,43 @@ const UNBOUND: Tag = Tag {
     why: "no step binding drives it yet",
 };
 
+/// Notices (presence rosters, up and down) are not built: no holder, no
+/// roster, no notice book exists in angzarr-embedded yet. A later phase
+/// builds them in the kernel and turns each of these tags into a binding.
+const UNBOUND_NOTICES: Tag = Tag {
+    name: "unbound_notices",
+    why: "notices are not implemented yet; the notices phase builds them and binds this scenario",
+};
+
+/// Follow is the distributed transport's `RemoteProjectorService`: a
+/// follower is another process reading a bidirectional gRPC call, and its
+/// credit is the connection's HTTP/2 flow control and the writer's channel.
+/// angzarr-embedded serves no RPC and has no connection to close a window
+/// on; `Registry::remote_projector` is the in-process seam a hub plugs in at.
+/// angzarr-coordinator-grpc's `tests/tail.rs` and `TailHub`'s unit tests,
+/// and angzarr-store-remote's tests, hold these scenarios.
+const NO_FOLLOW: Tag = Tag {
+    name: "unsupported_follow",
+    why: "Follow is the distributed transport's bidirectional RPC: angzarr-embedded serves no call, window or follower; angzarr-coordinator-grpc's tests/tail.rs and angzarr-store-remote's tests hold it",
+};
+
+/// Liveness by heartbeat is the distributed transport's: a holder in process
+/// has no connection to go silent and no writer to drop it, so a lapse is
+/// never judged. Notices are not implemented yet either; the notices phase
+/// decides whether this stays a divergence or is bound.
+const NO_LAPSE: Tag = Tag {
+    name: "divergence_no_lapse",
+    why: "a holder in process sends no heartbeats and has no connection a writer could drop: no lapse is judged; notices are not implemented yet",
+};
+
+/// Wire versioning (a store stamped with its package, legacy detection, the
+/// frozen-package gates) is not built in angzarr-embedded or its stores: no
+/// binding drives it and no store stamps a version yet.
+const UNBOUND_WIRE_VERSIONING: Tag = Tag {
+    name: "unbound_wire_versioning",
+    why: "store version stamping, legacy detection and the frozen-package gates are not implemented yet",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_discovery.feature
@@ -192,6 +229,67 @@ const TAGGED: &[(&str, Tag)] = &[
     // fact_flow.feature
     ("C-0609", NO_DELIVER),
     ("C-0782", NO_DELIVER),
+    // follow.feature
+    ("C-0935", NO_FOLLOW),
+    ("C-0936", NO_FOLLOW),
+    ("C-0937", NO_FOLLOW),
+    ("C-0938", NO_FOLLOW),
+    ("C-0939", NO_FOLLOW),
+    ("C-0940", NO_FOLLOW),
+    ("C-0941", NO_FOLLOW),
+    ("C-0942", UNBOUND_NOTICES),
+    ("C-0943", UNBOUND_NOTICES),
+    ("C-0944", NO_FOLLOW),
+    ("C-0945", NO_FOLLOW),
+    ("C-0946", NO_FOLLOW),
+    ("C-0947", NO_FOLLOW),
+    ("C-0948", NO_FOLLOW),
+    ("C-0949", NO_FOLLOW),
+    ("C-0950", NO_FOLLOW),
+    ("C-0951", NO_FOLLOW),
+    ("C-0952", UNBOUND_NOTICES),
+    // notices.feature
+    ("C-0894", UNBOUND_NOTICES),
+    ("C-0895", UNBOUND_NOTICES),
+    ("C-0896", UNBOUND_NOTICES),
+    ("C-0897", UNBOUND_NOTICES),
+    ("C-0898", UNBOUND_NOTICES),
+    ("C-0899", UNBOUND_NOTICES),
+    ("C-0900", UNBOUND_NOTICES),
+    ("C-0901", UNBOUND_NOTICES),
+    ("C-0902", UNBOUND_NOTICES),
+    ("C-0924", UNBOUND_NOTICES),
+    ("C-0903", UNBOUND_NOTICES),
+    ("C-0904", NO_LAPSE),
+    ("C-0905", NO_LAPSE),
+    ("C-0906", UNBOUND_NOTICES),
+    ("C-0934", NO_LAPSE),
+    ("C-0907", UNBOUND_NOTICES),
+    ("C-0908", UNBOUND_NOTICES),
+    ("C-0909", UNBOUND_NOTICES),
+    ("C-0910", UNBOUND_NOTICES),
+    ("C-0911", UNBOUND_NOTICES),
+    ("C-0912", UNBOUND_NOTICES),
+    ("C-0913", UNBOUND_NOTICES),
+    ("C-0914", UNBOUND_NOTICES),
+    ("C-0915", UNBOUND_NOTICES),
+    ("C-0916", UNBOUND_NOTICES),
+    ("C-0917", UNBOUND_NOTICES),
+    ("C-0918", UNBOUND_NOTICES),
+    ("C-0919", UNBOUND_NOTICES),
+    ("C-0920", UNBOUND_NOTICES),
+    ("C-0921", UNBOUND_NOTICES),
+    ("C-0922", UNBOUND_NOTICES),
+    ("C-0923", UNBOUND_NOTICES),
+    ("C-0925", UNBOUND_NOTICES),
+    ("C-0926", UNBOUND_NOTICES),
+    ("C-0927", UNBOUND_NOTICES),
+    ("C-0928", UNBOUND_NOTICES),
+    ("C-0929", UNBOUND_NOTICES),
+    ("C-0930", UNBOUND_NOTICES),
+    ("C-0931", UNBOUND_NOTICES),
+    ("C-0932", UNBOUND_NOTICES),
+    ("C-0933", UNBOUND_NOTICES),
     // policy_addressing.feature
     ("C-0737", WAITING_CALLER_ANSWERED),
     // policy_refusal.feature
@@ -264,6 +362,18 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0585", NO_QUERY),
     ("C-0586", UNBOUND),
     ("C-0681", UNBOUND_HOST),
+    // wire_versioning.feature
+    ("C-0883", UNBOUND_WIRE_VERSIONING),
+    ("C-0884", UNBOUND_WIRE_VERSIONING),
+    ("C-0885", UNBOUND_WIRE_VERSIONING),
+    ("C-0886", UNBOUND_WIRE_VERSIONING),
+    ("C-0887", UNBOUND_WIRE_VERSIONING),
+    ("C-0888", UNBOUND_WIRE_VERSIONING),
+    ("C-0889", UNBOUND_WIRE_VERSIONING),
+    ("C-0890", UNBOUND_WIRE_VERSIONING),
+    ("C-0891", UNBOUND_WIRE_VERSIONING),
+    ("C-0892", UNBOUND_WIRE_VERSIONING),
+    ("C-0893", UNBOUND_WIRE_VERSIONING),
 ];
 
 /// The scenario's ID, its one `@C-NNNN` tag.

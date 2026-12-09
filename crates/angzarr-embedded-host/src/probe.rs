@@ -65,7 +65,7 @@ pub enum Outcome {
 #[derive(Clone, Debug)]
 pub enum Input {
     Command(Box<hpb::HandleRequest>),
-    Events(pb::EventBook),
+    Events(Box<pb::EventBook>),
 }
 
 /// The root of the stream a probe's [`Input::command`] and
@@ -99,7 +99,7 @@ impl Input {
     /// One event of `domain`, on [`PROBE_ROOT`], at sequence 0: its payload
     /// of `type_url`, `payload` its encoded message.
     pub fn event(domain: &str, type_url: &str, payload: Vec<u8>) -> Input {
-        Input::Events(pb::EventBook {
+        Input::Events(Box::new(pb::EventBook {
             cover: Some(probe_cover(domain)),
             pages: vec![pb::EventPage {
                 sequence: 0,
@@ -108,7 +108,8 @@ impl Input {
             }],
             next_sequence: 1,
             snapshot: None,
-        })
+            notices: Vec::new(),
+        }))
     }
 }
 
@@ -321,14 +322,16 @@ async fn handle(
         (ComponentKindConfig::Policy, Input::Events(book)) => {
             RemotePolicyHandler::new(name, descriptor, link, call_timeout)
                 .react(&hpb::ReactRequest {
-                    trigger: Some(book),
+                    trigger: Some(*book),
                 })
                 .await
                 .map(drop)
         }
         (ComponentKindConfig::Projector, Input::Events(book)) => {
             RemoteProjectorHandler::new(name, descriptor, link, call_timeout)
-                .dispatch(&hpb::ProjectRequest { events: Some(book) })
+                .dispatch(&hpb::ProjectRequest {
+                    events: Some(*book),
+                })
                 .await
                 .map(drop)
         }

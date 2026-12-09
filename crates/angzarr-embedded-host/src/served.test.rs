@@ -288,13 +288,19 @@ impl Coordinated {
     }
 }
 
-/// The table, served on a loopback TCP port behind the bearer gate.
-pub async fn serve() -> Coordinated {
+/// The table as a local domain: the registry a daemon handles its
+/// commands with.
+pub fn table_registry() -> Registry {
     let mut registry = Registry::new();
     registry
         .command_handler(DOMAIN, Table, table_descriptor())
         .expect("registers");
-    let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+    registry
+}
+
+/// The table, served on a loopback TCP port behind the bearer gate.
+pub async fn serve() -> Coordinated {
+    let app = App::builder(OneStore::new(MemoryStore::new()), table_registry())
         .exposed([(DOMAIN.to_string(), Expose::Loopback)].into())
         .start()
         .await;

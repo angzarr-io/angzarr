@@ -2175,6 +2175,7 @@ impl ReadByCorrelation for SqliteStore {
                 pages,
                 snapshot: None,
                 next_sequence: head.next_sequence,
+                notices: Vec::new(),
             });
         }
         moment.count();

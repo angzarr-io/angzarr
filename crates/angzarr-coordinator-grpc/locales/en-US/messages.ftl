@@ -16,3 +16,5 @@ listen-tls-on-uds = TLS was asked of the Unix socket { $path }; TLS is for a TCP
 listen-tls-config = the TLS configuration was refused: { $error }
 listen-zero-connection-age-grace = the connection age's grace is zero; it must be longer than zero
 listen-io = { $op } of { $target } failed: { $error }
+follow-not-open = the first item of a Follow call must be its opening
+follow-opened-twice = a Follow call opens once; it sent its opening again

@@ -904,6 +904,7 @@ impl<'k> Kernel<'k> {
             snapshot: None,
             next_sequence: expected + 1,
             pages: vec![tombstone::page(expected)],
+            notices: Vec::new(),
         };
         let recorded = Recorded {
             books: vec![book.clone()],
@@ -1315,12 +1316,26 @@ impl<'k> Run<'k> {
     /// race lost at the write (the store's conflict) is never retried here:
     /// [`Run::again`] re-runs it to its race cap.
     fn retried(&self, failure: &Failure<Rejected>, caller: Caller) -> bool {
-        self.retry.max_retries > 0
-            && match failure_class(failure) {
-                Some(Class::BugRetryable) => true,
-                Some(Class::BusinessImmediate) => caller == Caller::Kernel,
-                _ => false,
-            }
+        self.retry.max_retries > 0 && Self::retryable(failure, caller)
+    }
+
+    /// Whether `failure` is its handler's: the handler unreachable, or
+    /// answering a router error.
+    fn handler_failed(failure: &Failure<Rejected>) -> bool {
+        matches!(
+            failure,
+            Failure::Kernel(KernelError::HandlerUnavailable { .. } | KernelError::Router(_))
+        )
+    }
+
+    /// Whether a step's `failure` is of a class that may be run again,
+    /// whether or not retrying is on.
+    fn retryable(failure: &Failure<Rejected>, caller: Caller) -> bool {
+        match failure_class(failure) {
+            Some(Class::BugRetryable) => true,
+            Some(Class::BusinessImmediate) => caller == Caller::Kernel,
+            _ => false,
+        }
     }
 
     /// Whether `command`'s step, failed with `failure` after `tries`, runs
@@ -1330,7 +1345,8 @@ impl<'k> Run<'k> {
     /// the race re-run cap; at the cap it is given up,
     /// [`KernelError::RetryCapExhausted`] in its place (`Err`).
     ///
-    /// At either cap, what has no caller left is dead-lettered, with its
+    /// At either cap (a fact's retry cap is 0 when retrying is off), what
+    /// has no caller left is dead-lettered, with its
     /// retries: a policy's step, and a fact, whose sender is answered
     /// [`KernelError::FactDeadLettered`]. A command its caller is waiting
     /// for is not: the caller is answered, and holds it (owner ruling,
@@ -1365,7 +1381,21 @@ impl<'k> Run<'k> {
             self.wait.wait(backoff).await;
             return Ok(true);
         }
-        if !self.retried(failure, caller) {
+        let off = self.retry.max_retries == 0;
+        // With retrying off a fact's handler failing retryably is still
+        // given up on here, and dead-lettered with no retries (decisions
+        // 14.100 and 14.109): a fact has no caller to hold it. A store or
+        // upcaster that is down is not the handler's failure, and the
+        // fact's relay holds it pending. A command's is the caller's, a
+        // policy's step is held by its position.
+        let runs_out = if off {
+            command.arm() == Arm::Fact
+                && Self::handler_failed(failure)
+                && Self::retryable(failure, caller)
+        } else {
+            self.retried(failure, caller)
+        };
+        if !runs_out {
             return Ok(false);
         }
         if tries.retries >= self.retry.max_retries {
@@ -1450,7 +1480,7 @@ impl<'k> Run<'k> {
         }
         let cover = identified.cover().clone();
         let novel = match deduplicate(port, self.registry, identified).await? {
-            Deduplicated::Duplicate { events } => return Ok(Origin::Duplicate(events)),
+            Deduplicated::Duplicate { events } => return Ok(Origin::Duplicate(*events)),
             Deduplicated::Novel(novel) => novel,
         };
         let contextual = load(*novel)?;
@@ -2035,6 +2065,7 @@ impl<'k> Run<'k> {
             snapshot: None,
             next_sequence,
             pages: pages.clone(),
+            notices: Vec::new(),
         });
         match self
             .recorded
@@ -2051,6 +2082,7 @@ impl<'k> Run<'k> {
                 snapshot: None,
                 next_sequence,
                 pages,
+                notices: Vec::new(),
             }),
         }
     }
