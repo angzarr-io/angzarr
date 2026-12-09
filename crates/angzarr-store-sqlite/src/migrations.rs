@@ -409,7 +409,9 @@ impl Migrations for SqliteStore {
     }
 
     async fn applied(&self) -> Result<Vec<AppliedMigration>, StoreError> {
-        ledger(&mut *self.connection().await?).await
+        self.conn()
+            .settling(async { ledger(&mut *self.connection().await?).await })
+            .await
     }
 
     /// Planned first without a lock, so a run with nothing to do takes
@@ -417,52 +419,60 @@ impl Migrations for SqliteStore {
     /// of its own to write, for a store on a file, or on its own for one
     /// in memory.
     async fn run_to(&self, target: u64) -> Result<Vec<AppliedMigration>, StoreError> {
-        let found = self.applied().await?;
-        if plan_run(&self.migrations(), &found, target)?.is_empty() {
-            return Ok(Vec::new());
-        }
-        match self.path() {
-            Some(path) => {
-                let mut conn = writing(path, false).await?;
-                let ran = run_to(&mut conn, Some(path), self.migrator(), target).await;
-                conn.close().await.map_err(unavailable)?;
-                ran
-            }
-            None => {
-                run_to(
-                    &mut *self.connection().await?,
-                    None,
-                    self.migrator(),
-                    target,
-                )
-                .await
-            }
-        }
+        self.conn()
+            .settling(async {
+                let found = self.applied().await?;
+                if plan_run(&self.migrations(), &found, target)?.is_empty() {
+                    return Ok(Vec::new());
+                }
+                match self.path() {
+                    Some(path) => {
+                        let mut conn = writing(path, false).await?;
+                        let ran = run_to(&mut conn, Some(path), self.migrator(), target).await;
+                        conn.close().await.map_err(unavailable)?;
+                        ran
+                    }
+                    None => {
+                        run_to(
+                            &mut *self.connection().await?,
+                            None,
+                            self.migrator(),
+                            target,
+                        )
+                        .await
+                    }
+                }
+            })
+            .await
     }
 
     /// As [`run_to`](Migrations::run_to), through [`undo_to`].
     async fn undo_to(&self, target: u64) -> Result<Vec<AppliedMigration>, StoreError> {
-        let found = self.applied().await?;
-        if plan_undo(&self.migrations(), &found, target)?.is_empty() {
-            return Ok(Vec::new());
-        }
-        match self.path() {
-            Some(path) => {
-                let mut conn = writing(path, false).await?;
-                let undone = undo_to(&mut conn, Some(path), self.migrator(), target).await;
-                conn.close().await.map_err(unavailable)?;
-                undone
-            }
-            None => {
-                undo_to(
-                    &mut *self.connection().await?,
-                    None,
-                    self.migrator(),
-                    target,
-                )
-                .await
-            }
-        }
+        self.conn()
+            .settling(async {
+                let found = self.applied().await?;
+                if plan_undo(&self.migrations(), &found, target)?.is_empty() {
+                    return Ok(Vec::new());
+                }
+                match self.path() {
+                    Some(path) => {
+                        let mut conn = writing(path, false).await?;
+                        let undone = undo_to(&mut conn, Some(path), self.migrator(), target).await;
+                        conn.close().await.map_err(unavailable)?;
+                        undone
+                    }
+                    None => {
+                        undo_to(
+                            &mut *self.connection().await?,
+                            None,
+                            self.migrator(),
+                            target,
+                        )
+                        .await
+                    }
+                }
+            })
+            .await
     }
 }
 
@@ -472,7 +482,9 @@ impl Backup for SqliteStore {
     type Target = PathBuf;
 
     async fn backup(&self, target: &PathBuf) -> Result<(), StoreError> {
-        vacuum_into(&mut *self.connection().await?, target).await
+        self.conn()
+            .settling(async { vacuum_into(&mut *self.connection().await?, target).await })
+            .await
     }
 }
 
