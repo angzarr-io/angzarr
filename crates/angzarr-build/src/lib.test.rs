@@ -1,4 +1,5 @@
 use coded_diagnostic::{Diagnostic, code};
+use file_system::Fs;
 use test_dir::TestDir;
 
 use super::{
@@ -80,6 +81,34 @@ fn a_vendored_build_reruns_when_the_vendored_options_change() {
     let (roots, found) = with_angzarr(&real_fs(), &out, &Includes::embedded(&[])).unwrap();
     let lines = rerun_directives(&real_fs(), &[], &roots, found.as_deref()).unwrap();
     assert!(!lines.contains(&want), "{lines:?}");
+}
+
+/// Cargo reads a rerun directive's file itself, so the directive names where
+/// the build's filesystem keeps the proto, found under the first root holding
+/// it: on a re-rooted filesystem, under its root, never the caller's path.
+#[test]
+fn a_rerun_directive_names_where_the_filesystem_keeps_the_proto() {
+    let rooted = file_system::Rooted::temp().unwrap();
+    let proto = std::path::Path::new("/held/shop/v1/shop.proto");
+    rooted
+        .create_dir_all(proto.parent().unwrap(), os::Mode::DIR)
+        .unwrap();
+    rooted
+        .write_atomic(proto, b"", file_system::Perms::Exact(os::Mode::FILE))
+        .unwrap();
+    let roots = [
+        std::path::PathBuf::from("/empty"),
+        std::path::PathBuf::from("/held"),
+    ];
+    let lines = rerun_directives(&rooted, &["shop/v1/shop.proto"], &roots, None).unwrap();
+    let on_disk = rooted.root().join("held/shop/v1/shop.proto");
+    assert_eq!(
+        lines,
+        [
+            format!("cargo:rerun-if-changed={}", on_disk.display()),
+            "cargo:rerun-if-env-changed=PROTOC".to_string(),
+        ]
+    );
 }
 
 /// A scaffold reads `protos` and every other proto of their directories,

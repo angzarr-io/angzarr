@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use angzarr_build::{Includes, register_into};
+use angzarr_build::{BuildError, Includes, register_into};
 use file_system::{Fs, Perms, Rooted};
 use os::Mode;
 
@@ -22,6 +22,34 @@ fn shop_proto() -> String {
     real_fs().read_to_string(&fixtures.join(SHOP)).unwrap()
 }
 
+/// `text` at `path` on `fs`, its directory made.
+fn put(fs: &dyn Fs, path: &Path, text: &str) {
+    fs.create_dir_all(path.parent().unwrap(), Mode::DIR)
+        .unwrap();
+    fs.write_atomic(path, text.as_bytes(), Perms::Exact(Mode::FILE))
+        .unwrap();
+}
+
+/// A temporary filesystem holding `SHOP` under `/protos` and an empty
+/// `/out`.
+fn rooted_shop() -> Rooted {
+    let rooted = Rooted::temp().unwrap();
+    put(&rooted, &Path::new("/protos").join(SHOP), &shop_proto());
+    rooted.create_dir_all(Path::new("/out"), Mode::DIR).unwrap();
+    rooted
+}
+
+/// `register_into` over `fs`, into `/out`, `own` its own proto roots.
+fn register(fs: &dyn Fs, own: &[&str]) -> Result<(), BuildError> {
+    register_into(
+        fs,
+        Path::new("/out"),
+        &[SHOP],
+        &Includes::embedded(own),
+        &[],
+    )
+}
+
 /// WHY: the seam is only a seam if a substituted filesystem is honoured.
 /// A generator that slipped back to `std::fs`, or handed protoc a caller's
 /// path instead of where the filesystem keeps it, would read no proto at
@@ -31,28 +59,12 @@ fn shop_proto() -> String {
 /// cache never hits.
 #[test]
 fn test_register_into_reads_and_writes_only_the_filesystem_it_is_given() {
-    let rooted = Rooted::temp().unwrap();
-    let proto = Path::new("/protos").join(SHOP);
-    rooted
-        .create_dir_all(proto.parent().unwrap(), Mode::DIR)
-        .unwrap();
-    rooted
-        .write_atomic(&proto, shop_proto().as_bytes(), Perms::Exact(Mode::FILE))
-        .unwrap();
-    let out = Path::new("/out");
-    rooted.create_dir_all(out, Mode::DIR).unwrap();
+    let rooted = rooted_shop();
 
-    register_into(
-        &rooted,
-        out,
-        &[SHOP],
-        &Includes::embedded(&["/protos"]),
-        &[],
-    )
-    .unwrap();
+    register(&rooted, &["/protos"]).unwrap();
 
     let register = rooted
-        .read_to_string(&out.join("angzarr-register.rs"))
+        .read_to_string(Path::new("/out/angzarr-register.rs"))
         .unwrap();
     assert!(register.contains("fn register"), "{register}");
     let root = rooted.root().display().to_string();
@@ -64,5 +76,45 @@ fn test_register_into_reads_and_writes_only_the_filesystem_it_is_given() {
     assert!(
         real_fs().exists(&on_disk).unwrap(),
         "the output is under the root"
+    );
+}
+
+/// WHY: an own root holding angzarr's options would shadow the declared
+/// copy; the check must look on the filesystem the build is given, or a
+/// shadowing copy there goes unseen.
+#[test]
+fn test_an_own_root_holding_angzarrs_options_on_the_given_filesystem_is_refused() {
+    let rooted = rooted_shop();
+    put(
+        &rooted,
+        Path::new("/protos/io/angzarr/v1/options.proto"),
+        "syntax = \"proto3\";\n",
+    );
+
+    let error = register(&rooted, &["/protos"]).unwrap_err();
+
+    assert_eq!(
+        error,
+        BuildError::OwnRootHoldsAngzarrOptions {
+            root: "/protos".to_string()
+        }
+    );
+}
+
+/// WHY: a root that cannot be looked in (here a file, not a directory) is
+/// a failure to find out whether it shadows angzarr's options, never "it
+/// does not": the build stops and names the path, as the caller gave it.
+#[test]
+fn test_an_own_root_that_cannot_be_looked_in_is_an_io_error() {
+    let rooted = rooted_shop();
+    let file = Path::new("/protos").join(SHOP);
+    let own = file.display().to_string();
+
+    let error = register(&rooted, &[&own]).unwrap_err();
+
+    let options = file.join("io/angzarr/v1/options.proto");
+    assert!(
+        matches!(&error, BuildError::Io { path, .. } if *path == options.display().to_string()),
+        "{error:?}"
     );
 }
