@@ -1,4 +1,5 @@
 use coded_diagnostic::{Diagnostic, code};
+use test_dir::TestDir;
 
 use super::{
     AngzarrProtos, BuildError, EN_US, English, Includes, collect_python, error_samples,
@@ -56,7 +57,7 @@ fn an_error_displays_as_its_code_and_args() {
 /// changes; an embedded build names no such file.
 #[test]
 fn a_vendored_build_reruns_when_the_vendored_options_change() {
-    let dir = std::env::temp_dir().join(format!("angzarr-build-rerun-{}", std::process::id()));
+    let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-rerun"));
     let options = dir.join("root/io/angzarr/v1/options.proto");
     std::fs::create_dir_all(options.parent().unwrap()).unwrap();
     std::fs::write(&options, "syntax = \"proto3\";\n").unwrap();
@@ -73,7 +74,6 @@ fn a_vendored_build_reruns_when_the_vendored_options_change() {
     let (roots, found) = with_angzarr(&out, &Includes::embedded(&[])).unwrap();
     let lines = rerun_directives(&[], &roots, found.as_deref());
     assert!(!lines.contains(&want), "{lines:?}");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A scaffold reads `protos` and every other proto of their directories,
@@ -81,15 +81,14 @@ fn a_vendored_build_reruns_when_the_vendored_options_change() {
 /// file that is not a proto is not.
 #[test]
 fn with_siblings_adds_each_other_proto_of_the_directory_once() {
-    let dir = std::env::temp_dir().join(format!("angzarr-build-siblings-{}", std::process::id()));
+    let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-siblings"));
     let sub = dir.join("shop/v1");
     std::fs::create_dir_all(&sub).unwrap();
     for name in ["shop.proto", "b.proto", "a.proto", "notes.txt"] {
         std::fs::write(sub.join(name), "").unwrap();
     }
-    let includes = [dir.join("elsewhere"), dir.clone()];
+    let includes = [dir.join("elsewhere"), dir.to_path_buf()];
     let inputs = with_siblings(&["shop/v1/shop.proto", "missing/x.proto"], &includes);
-    std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(
         inputs,
         [
@@ -105,15 +104,14 @@ fn with_siblings_adds_each_other_proto_of_the_directory_once() {
 /// depth, and nothing else.
 #[test]
 fn collect_python_finds_py_and_pyi_files_at_any_depth_and_nothing_else() {
-    let dir = std::env::temp_dir().join(format!("angzarr-build-collect-{}", std::process::id()));
+    let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-collect"));
     let sub = dir.join("pkg");
     std::fs::create_dir_all(&sub).unwrap();
     for path in ["a.py", "b.pyi", "c.pyc", "d.txt", "pkg/e.py", "pkg/f.rs"] {
         std::fs::write(dir.join(path), "").unwrap();
     }
     let mut found = Vec::new();
-    collect_python(&dir, &mut found).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
+    collect_python(dir.path(), &mut found).unwrap();
     let mut names: Vec<String> = found
         .iter()
         .map(|p| p.strip_prefix(&dir).unwrap().display().to_string())
