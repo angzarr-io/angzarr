@@ -595,10 +595,8 @@ impl crate::angzarr_router::router::ProjectorHandler for Quiet {
     async fn dispatch(
         &self,
         _: &crate::angzarr_router::hpb::ProjectRequest,
-    ) -> Result<
-        crate::angzarr_router::hpb::ProjectResponse,
-        crate::angzarr_router::error::CodedError,
-    > {
+    ) -> Result<crate::angzarr_router::hpb::ProjectResponse, crate::angzarr_router::error::CodedError>
+    {
         Ok(crate::angzarr_router::hpb::ProjectResponse::default())
     }
 }
@@ -616,9 +614,13 @@ async fn a_caught_up_catch_up_reads_each_stream_once() {
     let mut had = 0u8;
     for streams in [5u8, 10] {
         for n in had..streams {
-            handle::<Tally>(&store, &registry, add(cover("tally", u128::from(n) + 1), n + 1, 3))
-                .await
-                .unwrap();
+            handle::<Tally>(
+                &store,
+                &registry,
+                add(cover("tally", u128::from(n) + 1), n + 1, 3),
+            )
+            .await
+            .unwrap();
         }
         had = streams;
         let mut catch_up = crate::CatchUp::new(&["tally"], Quiet).unwrap();
