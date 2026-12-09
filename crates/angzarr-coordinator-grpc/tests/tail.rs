@@ -15,7 +15,8 @@ use angzarr_coordinator::{
     Reach, ReadOp, Served as Domains, Unauthenticated,
 };
 use angzarr_coordinator_grpc::{
-    BoundEndpoint, Edge, Listener, Queries, Running, ServedReads, Server, TailHub, WithTail,
+    error_info, BoundEndpoint, Edge, Listener, Queries, Running, ServedReads, Server, TailHub,
+    WithTail,
 };
 use angzarr_ports::contract::{main_stream, page};
 use angzarr_ports::memory::MemoryStore;
@@ -176,6 +177,22 @@ impl Served {
     }
 }
 
+/// A committed book whose page is larger than a default HTTP/2 window.
+fn heavy(stream: StreamRef<'_>, sequence: u64) -> EventBook {
+    let mut heavy = page(sequence, 1);
+    heavy.body = Some(angzarr_proto::v1::event_page::Body::Event(prost_types::Any {
+        type_url: "/angzarr.contract.v1.Page".to_string(),
+        value: vec![0; 128 * 1024],
+    }));
+    EventBook {
+        cover: Some(stream.to_cover()),
+        pages: vec![heavy],
+        next_sequence: sequence + 1,
+        snapshot: None,
+        notices: Vec::new(),
+    }
+}
+
 fn account(n: u8) -> StreamRef<'static> {
     main_stream("account", n)
 }
@@ -286,37 +303,36 @@ async fn the_push_is_ordered_scoped_and_owned() {
     assert_eq!(second.pages[0].sequence, 2);
 }
 
-/// Why: credit is what a join may be sent: a request of 0 takes the default
-/// (capped by the hub's maximum), a larger one is capped, and past it the
-/// subscriber is dropped RESOURCE_EXHAUSTED after what it was sent, the
-/// writer never held up.
+/// Why: a follower that stops reading is dropped as too slow, told so with
+/// the key a program reads and the credit and name that explain it, and the
+/// writer is never held up by it. The books are larger than the connection's
+/// flow-control window, so a client that reads nothing closes it and the
+/// pump stops taking books; the hub's channel then fills at a publish.
 #[tokio::test]
-async fn credit_is_defaulted_capped_and_spent() {
+async fn a_follower_that_stops_reading_is_dropped_as_too_slow_with_its_key() {
     let served = serve(3).await;
-    for asked in [0, 100] {
-        let mut books = joined(&served, FOLLOWER, follow(&["account"], asked)).await;
-        let mut held = 0;
-        tokio::time::timeout(PATIENCE, async {
-            for _ in 0..5 {
-                served.append(account(1), 1).await;
-            }
-        })
-        .await
-        .expect("the writer is not held up");
-        let ended = loop {
-            match books.message().await {
-                Ok(Some(_)) => held += 1,
-                Ok(None) => panic!("ended with no status"),
-                Err(status) => break status,
-            }
-        };
-        assert_eq!(
-            (held, ended.code()),
-            (3, Code::ResourceExhausted),
-            "{asked}"
-        );
-        assert_eq!(served.hub.subscribers(), 0);
-    }
+    let mut books = joined(&served, FOLLOWER, follow(&["account"], 3)).await;
+    tokio::time::timeout(PATIENCE, async {
+        for sequence in 0..16 {
+            served.hub.publish(&heavy(account(1), sequence));
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the writer is not held up");
+    assert_eq!(served.hub.subscribers(), 0, "dropped");
+    let ended = loop {
+        match books.message().await {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("ended with no status"),
+            Err(status) => break status,
+        }
+    };
+    assert_eq!(ended.code(), Code::ResourceExhausted);
+    let info = error_info(&ended).expect("an ErrorInfo");
+    assert_eq!(info.reason, "DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW");
+    assert_eq!(info.metadata.get("credit").map(String::as_str), Some("3"));
+    assert_eq!(info.metadata.get("name").map(String::as_str), Some("t"));
 }
 
 /// Why: a subscriber that went away is forgotten, and one that follows no
@@ -390,25 +406,4 @@ async fn the_hub_names_itself_and_ignores_a_book_with_no_cover() {
     let _books = joined(&served, FOLLOWER, follow(&["account"], 2)).await;
     served.hub.publish(&EventBook::default());
     assert_eq!(served.hub.subscribers(), 1, "nothing to send, none dropped");
-}
-
-/// Why: credit is spent a book at a time, whether or not the subscriber keeps
-/// up: one that reads every book as it comes still ends after its credit's
-/// worth, and not before.
-#[tokio::test]
-async fn a_subscriber_that_keeps_up_is_still_dropped_when_its_credit_is_spent() {
-    let served = serve(8).await;
-    let mut books = joined(&served, FOLLOWER, follow(&["account"], 3)).await;
-    for sequence in 0..3 {
-        served.append(account(1), 1).await;
-        assert_eq!(next(&mut books).await.pages[0].sequence, sequence);
-        assert_eq!(served.hub.subscribers(), 1, "within its credit");
-    }
-    served.append(account(1), 1).await;
-    let ended = tokio::time::timeout(PATIENCE, books.message())
-        .await
-        .expect("in time")
-        .unwrap_err();
-    assert_eq!(ended.code(), Code::ResourceExhausted);
-    assert_eq!(served.hub.subscribers(), 0);
 }

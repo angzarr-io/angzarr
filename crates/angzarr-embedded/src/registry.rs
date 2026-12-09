@@ -511,7 +511,7 @@ impl Registry {
     /// commit). A policy cannot be remote this way: its commands and outbox
     /// are written in the writer's transaction. Refused as
     /// [`Registry::projector_handler`] refuses: no source, a name taken, a
-    /// remote source. docs/design/remote-tail.md. RED SKELETON.
+    /// remote source. docs/design/remote-tail.md.
     pub fn remote_projector(
         &mut self,
         sources: &[&str],

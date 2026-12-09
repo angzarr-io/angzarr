@@ -351,3 +351,7 @@ where
         listed(self, &presented, domain.as_deref()).await
     }
 }
+
+#[cfg(test)]
+#[path = "tail.test.rs"]
+mod tests;
