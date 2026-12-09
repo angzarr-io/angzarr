@@ -104,6 +104,18 @@ _lint:
 licence-check:
     @scripts/licences.sh check
 
+# Benchmarks write databases under target/bench-data (or ANGZARR_BENCH_DIR; the tmpfs
+# cells use /dev/shm or ANGZARR_BENCH_RAM_DIR), and the log, with each cell's STATEMENTS
+# line, is target/logs/bench.log. Not part of `just check`; takes minutes. The filter
+# selects cells by name: command_latency, write_throughput, rehydration,
+# projector_catch_up, fsync_floor.
+# Run the embedded runtime's criterion benchmarks over a file-backed SQLite store.
+bench *filter:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p target/logs
+    cargo bench -p angzarr-embedded-host --bench embedded -- {{filter}} 2>&1 | tee target/logs/bench.log
+
 # Build the crates that must run in a browser for wasm32-unknown-unknown.
 #   rustup target add wasm32-unknown-unknown
 wasm:

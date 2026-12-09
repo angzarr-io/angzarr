@@ -78,6 +78,12 @@ test-dir.workspace = true
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc" }
 angzarr-reads = { path = "../angzarr-reads" }
+# The benchmark harness (benches/embedded): criterion measures command
+# latency, write throughput and rehydration over a file-backed SQLite store.
+# Dev-dependency only, so nothing of it is linked into the crate. Without
+# its default features: no plotters (HTML reports) and no rayon, which the
+# numbers do not need; `cargo_bench_support` is its `cargo bench` command line.
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.
@@ -88,6 +94,12 @@ purge = ["angzarr-embedded/purge", "angzarr-store-sqlite/purge"]
 
 [build-dependencies]
 coded-diagnostic = { workspace = true, features = ["build"] }
+
+# The benchmarks (`just bench`): criterion supplies main, so no libtest harness.
+[[bench]]
+name = "embedded"
+path = "benches/embedded/main.rs"
+harness = false
 
 [lints]
 workspace = true
