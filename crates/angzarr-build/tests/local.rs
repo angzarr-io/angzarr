@@ -39,11 +39,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use angzarr_build::{
-    Existing, Includes, ScaffoldConfig, Scaffolded, host_scaffold, scaffold_into,
+    Existing, Includes, LayerPaths, ScaffoldConfig, Scaffolded, host_scaffold, scaffold_into,
     scaffold_with_into,
 };
 
 use test_dir::TestDir;
+
+/// The real filesystem the tests' paths are on, a relative one resolved
+/// against the crate's directory (Cargo's working directory for a test).
+fn real_fs() -> file_system::Os {
+    file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
 
 const BUYIN: &[&str] = &[
     "buyin/v1/wallet.proto",
@@ -138,7 +144,7 @@ fn assert_complete_scaffold(
     for file in components {
         std::fs::copy(app.join("src").join(file), src.join(file)).unwrap();
     }
-    let mut done = scaffold_into(&src, protos, includes, Existing::Complete).unwrap();
+    let mut done = scaffold_into(&real_fs(), &src, protos, includes, Existing::Complete).unwrap();
     done.sort_by_key(|d| format!("{d:?}"));
     // Each is kept as it is, lacking nothing: every method is required
     // (decision 14.76) but an aggregate's or a process manager's
@@ -352,16 +358,16 @@ fn write_scaffold(
     }
     let host = app.join("angzarr.yaml");
     let config = match host.exists() {
-        true => host_scaffold(&host).unwrap(),
+        true => host_scaffold(&real_fs(), &host).unwrap(),
         false => ScaffoldConfig::default(),
     };
     let written = scaffold_with_into(
+        &real_fs(),
         &src,
         protos,
         includes,
         Existing::Complete,
-        wire,
-        domain,
+        &LayerPaths { wire, domain },
         &config,
     )
     .unwrap();

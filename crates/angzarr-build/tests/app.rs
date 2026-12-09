@@ -13,6 +13,12 @@ use angzarr_codegen::{AppError, AppLint, CodegenError};
 
 use test_dir::TestDir;
 
+/// The real filesystem the tests' paths are on, a relative one resolved
+/// against the crate's directory (Cargo's working directory for a test).
+fn real_fs() -> file_system::Os {
+    file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
 const BUYIN: &[&str] = &[
     "buyin/v1/wallet.proto",
     "buyin/v1/buy_in.proto",
@@ -53,7 +59,14 @@ fn seed() -> AppSeed {
 }
 
 fn scaffold(root: &Path, protos: &[&str], seed: &AppSeed) -> Vec<Scaffolded> {
-    app_scaffold_into(root, protos, &Includes::embedded(&[&fixtures()]), seed).unwrap()
+    app_scaffold_into(
+        &real_fs(),
+        root,
+        protos,
+        &Includes::embedded(&[&fixtures()]),
+        seed,
+    )
+    .unwrap()
 }
 
 /// Each file's action, by its path under `root`, sorted by path.
@@ -155,7 +168,13 @@ fn a_build_script_without_the_marker_is_refused() {
     let root = empty_dir();
     scaffold(&root, SHOP, &seed());
     std::fs::write(root.join("build.rs"), "// mine\nfn main() {}\n").unwrap();
-    let refused = app_scaffold_into(&root, SHOP, &Includes::embedded(&[&fixtures()]), &seed());
+    let refused = app_scaffold_into(
+        &real_fs(),
+        &root,
+        SHOP,
+        &Includes::embedded(&[&fixtures()]),
+        &seed(),
+    );
     assert!(
         matches!(&refused, Err(BuildError::GeneratedUnmarked { path }) if path.ends_with("build.rs")),
         "{refused:?}"
@@ -230,7 +249,13 @@ fn a_config_with_lints_is_refused_and_nothing_is_written() {
         languages: vec![("dealer".to_string(), "python".to_string())],
         ..seed()
     };
-    let refused = app_scaffold_into(&root, BUYIN, &Includes::embedded(&[&fixtures()]), &dealer);
+    let refused = app_scaffold_into(
+        &real_fs(),
+        &root,
+        BUYIN,
+        &Includes::embedded(&[&fixtures()]),
+        &dealer,
+    );
     assert!(
         matches!(
             &refused,
@@ -258,7 +283,14 @@ fn app_into_writes_the_whole_layer_the_configs_remote_domains_as_command_and_eve
          \n",
     )
     .unwrap();
-    app_into(&out, &config, BUYIN, &Includes::embedded(&[&fixtures()])).unwrap();
+    app_into(
+        &real_fs(),
+        &out,
+        &config,
+        BUYIN,
+        &Includes::embedded(&[&fixtures()]),
+    )
+    .unwrap();
     for file in [
         "buyin.v1.rs",
         "buyin.v1.domain.rs",
@@ -315,7 +347,14 @@ fn app_without_domain_into_writes_the_layer_but_the_wire_types_and_domain_layer(
         "[package]\nname = \"x\"\n\n[package.metadata.angzarr.domain]\ncrate = \"buyin_proto\"\nwire = \"buyin_proto::v1\"\n",
     )
     .unwrap();
-    app_without_domain_into(&out, &config, BUYIN, &Includes::embedded(&[&fixtures()])).unwrap();
+    app_without_domain_into(
+        &real_fs(),
+        &out,
+        &config,
+        BUYIN,
+        &Includes::embedded(&[&fixtures()]),
+    )
+    .unwrap();
     for file in [
         "angzarr-adapters.rs",
         "angzarr-descriptors.rs",
@@ -376,7 +415,13 @@ fn rescaffolding_follows_the_domain_crate_the_manifest_on_disk_names() {
 fn a_config_that_cannot_be_read_is_an_error_not_a_new_config() {
     let root = empty_dir();
     std::fs::create_dir_all(root.join("angzarr.yaml")).unwrap();
-    let refused = app_scaffold_into(&root, SHOP, &Includes::embedded(&[&fixtures()]), &seed());
+    let refused = app_scaffold_into(
+        &real_fs(),
+        &root,
+        SHOP,
+        &Includes::embedded(&[&fixtures()]),
+        &seed(),
+    );
     assert!(matches!(refused, Err(BuildError::Io { .. })), "{refused:?}");
 }
 
@@ -391,7 +436,13 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
         "schema_version: 1\ncomponent:\n  - name: ghost\n    kind: domain\n    language: rust\n",
     )
     .unwrap();
-    let linted = lint_app(&config, SHOP, &Includes::embedded(&[&fixtures()])).unwrap();
+    let linted = lint_app(
+        &real_fs(),
+        &config,
+        SHOP,
+        &Includes::embedded(&[&fixtures()]),
+    )
+    .unwrap();
     assert_eq!(
         linted.lints,
         [
@@ -406,6 +457,7 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
     );
     assert!(matches!(
         lint_app(
+            &real_fs(),
             &root.join("absent.yaml"),
             SHOP,
             &Includes::embedded(&[&fixtures()])

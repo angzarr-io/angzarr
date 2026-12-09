@@ -6,6 +6,12 @@ use super::{
     rerun_directives, with_angzarr, with_siblings,
 };
 
+/// The real filesystem the tests' paths are on, a relative one resolved
+/// against the crate's directory (Cargo's working directory for a test).
+fn real_fs() -> file_system::Os {
+    file_system::Os::new(os::host(), std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
 /// Every crate's catalog a build script shows, in Fluent.
 fn fluent() -> presentation::Catalog {
     presentation::Catalog::en_us(&[angzarr_codegen::EN_US, EN_US]).expect("the catalogs load")
@@ -67,12 +73,12 @@ fn a_vendored_build_reruns_when_the_vendored_options_change() {
         own: &[],
         angzarr: AngzarrProtos::Vendored(&root),
     };
-    let (roots, found) = with_angzarr(&out, &vendored).unwrap();
-    let lines = rerun_directives(&[], &roots, found.as_deref());
+    let (roots, found) = with_angzarr(&real_fs(), &out, &vendored).unwrap();
+    let lines = rerun_directives(&real_fs(), &[], &roots, found.as_deref()).unwrap();
     let want = format!("cargo:rerun-if-changed={}", options.display());
     assert!(lines.contains(&want), "{lines:?}");
-    let (roots, found) = with_angzarr(&out, &Includes::embedded(&[])).unwrap();
-    let lines = rerun_directives(&[], &roots, found.as_deref());
+    let (roots, found) = with_angzarr(&real_fs(), &out, &Includes::embedded(&[])).unwrap();
+    let lines = rerun_directives(&real_fs(), &[], &roots, found.as_deref()).unwrap();
     assert!(!lines.contains(&want), "{lines:?}");
 }
 
@@ -88,7 +94,11 @@ fn with_siblings_adds_each_other_proto_of_the_directory_once() {
         std::fs::write(sub.join(name), "").unwrap();
     }
     let includes = [dir.join("elsewhere"), dir.to_path_buf()];
-    let inputs = with_siblings(&["shop/v1/shop.proto", "missing/x.proto"], &includes);
+    let inputs = with_siblings(
+        &real_fs(),
+        &["shop/v1/shop.proto", "missing/x.proto"],
+        &includes,
+    );
     assert_eq!(
         inputs,
         [
@@ -111,7 +121,7 @@ fn collect_python_finds_py_and_pyi_files_at_any_depth_and_nothing_else() {
         std::fs::write(dir.join(path), "").unwrap();
     }
     let mut found = Vec::new();
-    collect_python(dir.path(), &mut found).unwrap();
+    collect_python(&real_fs(), dir.path(), &mut found).unwrap();
     let mut names: Vec<String> = found
         .iter()
         .map(|p| p.strip_prefix(&dir).unwrap().display().to_string())

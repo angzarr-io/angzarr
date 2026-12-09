@@ -40,6 +40,8 @@ dependencies = [
  "angzarr-project",
  "angzarr-proto",
  "coded-diagnostic",
+ "file-system",
+ "os",
  "presentation",
  "prost-build",
  "syn 3.0.10",

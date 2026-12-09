@@ -17,6 +17,12 @@ use angzarr_codegen::{CodegenError, UseError};
 
 use test_dir::TestDir;
 
+/// The real filesystem the tests' paths are on, a relative one resolved
+/// against the crate's directory (Cargo's working directory for a test).
+fn real_fs() -> file_system::Os {
+    file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
 const BUYIN: &[&str] = &[
     "buyin/v1/wallet.proto",
     "buyin/v1/buy_in.proto",
@@ -42,8 +48,14 @@ fn empty_dir() -> TestDir {
 }
 
 fn scaffold(src: &Path, existing: Existing) -> Vec<Scaffolded> {
-    let mut done =
-        scaffold_into(src, BUYIN, &Includes::embedded(&[&fixtures()]), existing).unwrap();
+    let mut done = scaffold_into(
+        &real_fs(),
+        src,
+        BUYIN,
+        &Includes::embedded(&[&fixtures()]),
+        existing,
+    )
+    .unwrap();
     done.sort_by_key(|d| format!("{d:?}"));
     done
 }
@@ -161,6 +173,7 @@ fn test_scaffold_into_with_complete_refuses_an_input_the_proto_contradicts() {
         .replace("_fact: &HoldLost", "_cmd: &HoldLost");
     std::fs::write(&path, &mine).unwrap();
     let error = scaffold_into(
+        &real_fs(),
         &src,
         BUYIN,
         &Includes::embedded(&[&fixtures()]),
@@ -181,7 +194,14 @@ fn test_scaffold_into_with_complete_refuses_an_input_the_proto_contradicts() {
 #[test]
 fn test_register_into_writes_the_generated_register() {
     let out = empty_dir();
-    register_into(&out, BUYIN, &Includes::embedded(&[&fixtures()]), &[]).unwrap();
+    register_into(
+        &real_fs(),
+        &out,
+        BUYIN,
+        &Includes::embedded(&[&fixtures()]),
+        &[],
+    )
+    .unwrap();
     let source = std::fs::read_to_string(out.join("angzarr-register.rs")).expect("register");
     assert_eq!(
         source,
@@ -193,6 +213,7 @@ fn test_register_into_writes_the_generated_register() {
 fn test_markup_domain_into_writes_the_markup_domain_layer_by_package() {
     let out = empty_dir();
     markup_domain_into(
+        &real_fs(),
         &out,
         BUYIN,
         &Includes::embedded(&[&fixtures()]),
@@ -209,7 +230,14 @@ fn test_markup_domain_into_writes_the_markup_domain_layer_by_package() {
 #[test]
 fn test_adapters_into_writes_the_generated_adapters() {
     let out = empty_dir();
-    adapters_into(&out, BUYIN, &Includes::embedded(&[&fixtures()]), &[]).unwrap();
+    adapters_into(
+        &real_fs(),
+        &out,
+        BUYIN,
+        &Includes::embedded(&[&fixtures()]),
+        &[],
+    )
+    .unwrap();
     let source = std::fs::read_to_string(out.join("angzarr-adapters.rs")).expect("adapters");
     // Under the licence header's line (owner ruling 2026-10-31).
     let (header, source) = source.split_once('\n').unwrap();
@@ -272,6 +300,7 @@ fn player(root: &Path) -> Result<Vec<Scaffolded>, BuildError> {
         rules_version: "0.1.0".to_string(),
     };
     angzarr_build::scaffold_python_into(
+        &real_fs(),
         root,
         &["io/angzarr/examples/v1/player.proto"],
         &Includes::vendored(&[], &spec()),
@@ -382,16 +411,19 @@ fn test_host_scaffold_reads_the_apps_host_config() {
     let config = dir.join("angzarr.yaml");
     std::fs::write(&config, WALLET_SNAPSHOTS).unwrap();
     assert_eq!(
-        host_scaffold(&config).unwrap(),
+        host_scaffold(&real_fs(), &config).unwrap(),
         ScaffoldConfig {
             snapshots: vec!["wallet".to_string()],
         }
     );
     let absent = dir.join("absent").join("angzarr.yaml");
     assert!(
-        matches!(host_scaffold(&absent), Err(BuildError::Io { .. })),
+        matches!(
+            host_scaffold(&real_fs(), &absent),
+            Err(BuildError::Io { .. })
+        ),
         "{:?}",
-        host_scaffold(&absent)
+        host_scaffold(&real_fs(), &absent)
     );
 }
 
@@ -414,6 +446,7 @@ fn test_scaffold_into_writes_as_the_host_config_beside_src_says() {
     for (root, snapshots) in [(&configured, true), (&bare, false)] {
         let src = root.join("src");
         scaffold_into(
+            &real_fs(),
             &src,
             BUYIN,
             &Includes::embedded(&[&fixtures()]),

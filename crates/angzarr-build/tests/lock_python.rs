@@ -5,6 +5,12 @@
 use angzarr_build::{BuildError, lock_python};
 use test_dir::TestDir;
 
+/// The real filesystem the tests' paths are on, a relative one resolved
+/// against the crate's directory (Cargo's working directory for a test).
+fn real_fs() -> file_system::Os {
+    file_system::Os::new(os::host(), std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
 /// A `uv` in `bin` running `script`.
 fn uv(bin: &std::path::Path, script: &str) {
     let path = bin.join("uv");
@@ -25,7 +31,7 @@ fn lock_python_runs_uv_lock_in_the_project_and_fails_as_uv_does() {
 
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-lock"));
     uv(&bin, "[ \"$1\" = lock ] && echo locked > uv.lock");
-    lock_python(&root).unwrap();
+    lock_python(&real_fs(), &root).unwrap();
     assert_eq!(
         std::fs::read_to_string(root.join("uv.lock")).unwrap(),
         "locked\n"
@@ -33,7 +39,7 @@ fn lock_python_runs_uv_lock_in_the_project_and_fails_as_uv_does() {
 
     uv(&bin, "echo unsolvable >&2\nexit 2");
     assert_eq!(
-        lock_python(&root),
+        lock_python(&real_fs(), &root),
         Err(BuildError::Uv {
             detail: "unsolvable".to_string()
         })

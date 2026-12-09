@@ -14,13 +14,23 @@
 //! `.proto` file's own `import` names them), given as [`Includes`]: the
 //! consumer's own roots, and where angzarr's protos come from
 //! ([`AngzarrProtos`]), angzarr-proto's embedded copy or the consumer's own.
+//!
+//! Every file this crate reads or writes goes through rust-support's
+//! `file_system::Fs` (a dependency for that alone, with `os` for the host's
+//! syscalls and file modes): a function given a path takes the filesystem
+//! the path is on, and the entry points that write to `OUT_DIR` use the
+//! real one, relative paths resolved against the process's working
+//! directory. What opens files itself (protoc, prost-build, buf, uv, and
+//! Cargo reading `rerun-if-changed`) is given where the filesystem puts
+//! them on disk (`Fs::real_path`); generated source never names a path.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use coded_diagnostic::{Arg, Diagnostic, catalog, code};
+use file_system::{Fs, Kind, Perms};
+use os::Mode;
 
 pub use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_REV, AppLint, AppSeed, DomainCrate,
@@ -98,7 +108,7 @@ pub fn wire_with(
     includes: &Includes<'_>,
     extern_paths: &[(&str, &str)],
 ) -> Result<(), BuildError> {
-    wire_with_into(&out_dir()?, protos, includes, extern_paths)
+    wire_with_into(&host_fs()?, &out_dir()?, protos, includes, extern_paths)
 }
 
 /// The domain layer for marked-up components (angzarr-embedded-macros), by package
@@ -114,17 +124,18 @@ pub fn markup_domain(
     includes: &Includes<'_>,
     wire: &[(&str, &str)],
 ) -> Result<(), BuildError> {
-    markup_domain_into(&out_dir()?, protos, includes, wire)
+    markup_domain_into(&host_fs()?, &out_dir()?, protos, includes, wire)
 }
 
 /// [`markup_domain`], into `out`.
 pub fn markup_domain_into(
+    fs: &dyn Fs,
     out: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
     wire: &[(&str, &str)],
 ) -> Result<(), BuildError> {
-    markup_domain_with_into(out, protos, includes, wire, &[])
+    markup_domain_with_into(fs, out, protos, includes, wire, &[])
 }
 
 /// [`markup_domain`] across packages: `domain` names the Rust path each
@@ -139,21 +150,22 @@ pub fn markup_domain_with(
     wire: &[(&str, &str)],
     domain: &[(&str, &str)],
 ) -> Result<(), BuildError> {
-    markup_domain_with_into(&out_dir()?, protos, includes, wire, domain)
+    markup_domain_with_into(&host_fs()?, &out_dir()?, protos, includes, wire, domain)
 }
 
 /// [`markup_domain_with`], into `out`.
 pub fn markup_domain_with_into(
+    fs: &dyn Fs,
     out: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
     wire: &[(&str, &str)],
     domain: &[(&str, &str)],
 ) -> Result<(), BuildError> {
-    let bytes = build_descriptors(out, protos, includes)?;
+    let bytes = build_descriptors(fs, out, protos, includes)?;
     let generated = angzarr_codegen::markup_domain_with(&bytes, protos, wire, domain)
         .map_err(BuildError::Codegen)?;
-    write_domain(out, generated)
+    write_domain(fs, out, generated)
 }
 
 /// The proto3 JSON of the prost types of `protos` (`angzarr-json.rs` in
@@ -167,20 +179,21 @@ pub fn json(
     includes: &Includes<'_>,
     wire: &[(&str, &str)],
 ) -> Result<(), BuildError> {
-    json_into(&out_dir()?, protos, includes, wire)
+    json_into(&host_fs()?, &out_dir()?, protos, includes, wire)
 }
 
 /// [`json`], into `out`.
 pub fn json_into(
+    fs: &dyn Fs,
     out: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
     wire: &[(&str, &str)],
 ) -> Result<(), BuildError> {
-    let bytes = build_descriptors(out, protos, includes)?;
+    let bytes = build_descriptors(fs, out, protos, includes)?;
     let source = angzarr_codegen::json(&bytes, protos, wire).map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-json.rs");
-    std::fs::write(&path, source).map_err(|e| io(&path, &e))
+    write(fs, &path, source)
 }
 
 /// The generated `register(&mut Registry)` for every component in
@@ -191,21 +204,22 @@ pub fn register(
     includes: &Includes<'_>,
     remote: &[&str],
 ) -> Result<(), BuildError> {
-    register_into(&out_dir()?, protos, includes, remote)
+    register_into(&host_fs()?, &out_dir()?, protos, includes, remote)
 }
 
 /// [`register`], into `out`, the `remote` domains (served by a child
 /// process) left to the host.
 pub fn register_into(
+    fs: &dyn Fs,
     out: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
     remote: &[&str],
 ) -> Result<(), BuildError> {
-    let bytes = build_descriptors(out, protos, includes)?;
+    let bytes = build_descriptors(fs, out, protos, includes)?;
     let source = angzarr_codegen::register(&bytes, protos, remote).map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-register.rs");
-    std::fs::write(&path, source).map_err(|e| io(&path, &e))
+    write(fs, &path, source)
 }
 
 /// The stand-in of every domain in `protos` served by a child process
@@ -213,19 +227,20 @@ pub fn register_into(
 /// its command set and its event set as a hand-written Rust policy names
 /// them, generated from its proto, for the crate root to `include!`.
 pub fn stand_ins(protos: &[&str], includes: &Includes<'_>) -> Result<(), BuildError> {
-    stand_ins_into(&out_dir()?, protos, includes)
+    stand_ins_into(&host_fs()?, &out_dir()?, protos, includes)
 }
 
 /// [`stand_ins`], into `out`.
 pub fn stand_ins_into(
+    fs: &dyn Fs,
     out: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
 ) -> Result<(), BuildError> {
-    let bytes = build_descriptors(out, protos, includes)?;
+    let bytes = build_descriptors(fs, out, protos, includes)?;
     let source = angzarr_codegen::stand_ins(&bytes, protos).map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-stand-ins.rs");
-    std::fs::write(&path, source).map_err(|e| io(&path, &e))
+    write(fs, &path, source)
 }
 
 /// The generated adapters of every component in `protos`
@@ -237,17 +252,18 @@ pub fn adapters(
     includes: &Includes<'_>,
     remote: &[&str],
 ) -> Result<(), BuildError> {
-    adapters_into(&out_dir()?, protos, includes, remote)
+    adapters_into(&host_fs()?, &out_dir()?, protos, includes, remote)
 }
 
 /// [`adapters`], into `out`.
 pub fn adapters_into(
+    fs: &dyn Fs,
     out: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
     remote: &[&str],
 ) -> Result<(), BuildError> {
-    adapters_with_into(out, protos, includes, remote, &[])
+    adapters_with_into(fs, out, protos, includes, remote, &[])
 }
 
 /// [`adapters`], each component's adapter reading its package's domain
@@ -259,22 +275,23 @@ pub fn adapters_with(
     remote: &[&str],
     domain: &[(&str, &str)],
 ) -> Result<(), BuildError> {
-    adapters_with_into(&out_dir()?, protos, includes, remote, domain)
+    adapters_with_into(&host_fs()?, &out_dir()?, protos, includes, remote, domain)
 }
 
 /// [`adapters_with`], into `out`.
 pub fn adapters_with_into(
+    fs: &dyn Fs,
     out: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
     remote: &[&str],
     domain: &[(&str, &str)],
 ) -> Result<(), BuildError> {
-    let bytes = build_descriptors(out, protos, includes)?;
+    let bytes = build_descriptors(fs, out, protos, includes)?;
     let source = angzarr_codegen::adapters_with(&bytes, protos, remote, domain)
         .map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-adapters.rs");
-    std::fs::write(&path, source).map_err(|e| io(&path, &e))
+    write(fs, &path, source)
 }
 
 /// A diagnostic in English where a build script shows it: its message in
@@ -298,7 +315,14 @@ pub fn descriptors(
     includes: &Includes<'_>,
     remote: &[&str],
 ) -> Result<(), BuildError> {
-    descriptors_into(&out_dir()?, protos, includes, remote, &rules_version())
+    descriptors_into(
+        &host_fs()?,
+        &out_dir()?,
+        protos,
+        includes,
+        remote,
+        &rules_version(),
+    )
 }
 
 /// The build's version: the crate's.
@@ -308,17 +332,18 @@ fn rules_version() -> String {
 
 /// [`descriptors`], into `out`, with `rules_version`.
 pub fn descriptors_into(
+    fs: &dyn Fs,
     out: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
     remote: &[&str],
     rules_version: &str,
 ) -> Result<(), BuildError> {
-    let bytes = build_descriptors(out, protos, includes)?;
+    let bytes = build_descriptors(fs, out, protos, includes)?;
     let source = angzarr_codegen::descriptors_rs(&bytes, protos, remote, rules_version)
         .map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-descriptors.rs");
-    std::fs::write(&path, source).map_err(|e| io(&path, &e))
+    write(fs, &path, source)
 }
 
 /// Every component of `protos` with its name in an application (see
@@ -329,7 +354,7 @@ pub fn component_names(
     protos: &[&str],
     includes: &Includes<'_>,
 ) -> Result<Vec<angzarr_codegen::ComponentName>, BuildError> {
-    let bytes = scaffold_descriptors(protos, includes)?;
+    let bytes = scaffold_descriptors(&host_fs()?, protos, includes)?;
     angzarr_codegen::component_names(&bytes, protos).map_err(BuildError::Codegen)
 }
 
@@ -343,7 +368,13 @@ pub fn component_names(
 /// (`CommandTarget`, `EventSource`). Cargo reruns it when the config
 /// changes.
 pub fn app(config: &str, protos: &[&str], includes: &Includes<'_>) -> Result<(), BuildError> {
-    app_into(&out_dir()?, &manifest_dir().join(config), protos, includes)
+    app_into(
+        &host_fs()?,
+        &out_dir()?,
+        &manifest_dir().join(config),
+        protos,
+        includes,
+    )
 }
 
 /// [`app`] over a domain crate's domain layer (the manifest's
@@ -356,7 +387,13 @@ pub fn app_without_domain(
     protos: &[&str],
     includes: &Includes<'_>,
 ) -> Result<(), BuildError> {
-    app_without_domain_into(&out_dir()?, &manifest_dir().join(config), protos, includes)
+    app_without_domain_into(
+        &host_fs()?,
+        &out_dir()?,
+        &manifest_dir().join(config),
+        protos,
+        includes,
+    )
 }
 
 /// The crate's directory, as Cargo gives it to the build script.
@@ -368,28 +405,31 @@ fn manifest_dir() -> PathBuf {
 
 /// [`app`], into `out`, the host config at `config`.
 pub fn app_into(
+    fs: &dyn Fs,
     out: &Path,
     config: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
 ) -> Result<(), BuildError> {
-    app_layer_into(out, config, protos, includes, true)
+    app_layer_into(fs, out, config, protos, includes, true)
 }
 
 /// [`app_without_domain`], into `out`, the host config at `config` and the
 /// manifest beside it (its domain crate).
 pub fn app_without_domain_into(
+    fs: &dyn Fs,
     out: &Path,
     config: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
 ) -> Result<(), BuildError> {
-    app_layer_into(out, config, protos, includes, false)
+    app_layer_into(fs, out, config, protos, includes, false)
 }
 
 /// The application's layer into `out`; its own wire types and domain
 /// layer too when `domain`.
 fn app_layer_into(
+    fs: &dyn Fs,
     out: &Path,
     config: &Path,
     protos: &[&str],
@@ -397,8 +437,8 @@ fn app_layer_into(
     domain: bool,
 ) -> Result<(), BuildError> {
     println!("cargo:rerun-if-changed={}", config.display());
-    let text = std::fs::read_to_string(config).map_err(|e| io(config, &e))?;
-    let bytes = build_descriptors(out, protos, includes)?;
+    let text = read_text(fs, config)?;
+    let bytes = build_descriptors(fs, out, protos, includes)?;
     let names = angzarr_codegen::component_names(&bytes, protos).map_err(BuildError::Codegen)?;
     // The config names components; a remote domain's command and event
     // sets are by its stream domain, and a policy or projector a child
@@ -423,27 +463,27 @@ fn app_layer_into(
             .iter()
             .map(|p| (p.as_str(), "crate::wire"))
             .collect();
-        wire_into(out, protos, includes)?;
-        markup_domain_into(out, protos, includes, &wire)?;
+        wire_into(fs, out, protos, includes)?;
+        markup_domain_into(fs, out, protos, includes, &wire)?;
     }
-    adapters_into(out, protos, includes, &remote)?;
-    descriptors_into(out, protos, includes, &remote, &rules_version())?;
+    adapters_into(fs, out, protos, includes, &remote)?;
+    descriptors_into(fs, out, protos, includes, &remote, &rules_version())?;
     let source =
         angzarr_codegen::register_only(&bytes, protos, &listed).map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-register.rs");
-    std::fs::write(&path, source).map_err(|e| io(&path, &e))?;
+    write(fs, &path, source)?;
     let crate_domain = if domain {
         None
     } else {
         let manifest = config.parent().unwrap_or(Path::new("")).join("Cargo.toml");
         println!("cargo:rerun-if-changed={}", manifest.display());
-        let text = std::fs::read_to_string(&manifest).map_err(|e| io(&manifest, &e))?;
+        let text = read_text(fs, &manifest)?;
         angzarr_codegen::manifest_domain_crate(&text).map_err(BuildError::Codegen)?
     };
     let path = out.join("angzarr-app.rs");
     let own = if domain { packages(&names) } else { Vec::new() };
     let layer = angzarr_codegen::app_layer(&own, crate_domain.as_ref());
-    std::fs::write(&path, layer).map_err(|e| io(&path, &e))
+    write(fs, &path, layer)
 }
 
 /// The proto packages of `names`' components, each once, sorted.
@@ -464,6 +504,7 @@ fn packages(names: &[angzarr_codegen::ComponentName]) -> Vec<String> {
 /// protos and the `angzarr.yaml` and `Cargo.toml` on disk on every run. A
 /// config with lints is refused and nothing is written.
 pub fn app_scaffold_into(
+    fs: &dyn Fs,
     root: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
@@ -471,31 +512,30 @@ pub fn app_scaffold_into(
 ) -> Result<Vec<Scaffolded>, BuildError> {
     let on_disk = |name: &str| -> Result<Option<String>, BuildError> {
         let path = root.join(name);
-        if !path.exists() {
-            return Ok(None);
+        match exists(fs, &path)? {
+            true => read_text(fs, &path).map(Some),
+            false => Ok(None),
         }
-        std::fs::read_to_string(&path)
-            .map(Some)
-            .map_err(|e| io(&path, &e))
     };
     let config = on_disk("angzarr.yaml")?;
     let manifest = on_disk("Cargo.toml")?;
-    let bytes = scaffold_descriptors(protos, includes)?;
+    let bytes = scaffold_descriptors(fs, protos, includes)?;
     let files = angzarr_codegen::app(&bytes, protos, seed, config.as_deref(), manifest.as_deref())
         .map_err(BuildError::Codegen)?;
-    write_scaffold(root, files, Existing::Keep)
+    write_scaffold(fs, root, files, Existing::Keep)
 }
 
 /// The lints of the host config at `config` against the components
 /// `protos` declare, and the protos' warnings (see
 /// `angzarr_codegen::lint_app`).
 pub fn lint_app(
+    fs: &dyn Fs,
     config: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
 ) -> Result<Linted, BuildError> {
-    let text = std::fs::read_to_string(config).map_err(|e| io(config, &e))?;
-    let bytes = scaffold_descriptors(protos, includes)?;
+    let text = read_text(fs, config)?;
+    let bytes = scaffold_descriptors(fs, protos, includes)?;
     angzarr_codegen::lint_app(&text, &bytes, protos).map_err(BuildError::Codegen)
 }
 
@@ -531,6 +571,7 @@ pub enum Scaffolded {
 /// [`host_scaffold`]), and with no config there, as the default, every
 /// component keeping its interface's defaults.
 pub fn scaffold_into(
+    fs: &dyn Fs,
     src: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
@@ -540,39 +581,58 @@ pub fn scaffold_into(
         .parent()
         .unwrap_or(Path::new(""))
         .join(angzarr_codegen::HOST_CONFIG);
-    let config = match beside.exists() {
-        true => host_scaffold(&beside)?,
+    let config = match exists(fs, &beside)? {
+        true => host_scaffold(fs, &beside)?,
         false => ScaffoldConfig::default(),
     };
-    scaffold_with_into(src, protos, includes, existing, &[], &[], &config)
+    scaffold_with_into(
+        fs,
+        src,
+        protos,
+        includes,
+        existing,
+        &LayerPaths::default(),
+        &config,
+    )
+}
+
+/// Where a scaffolded implementation finds each package's generated
+/// types, by package: its wire state at `wire`'s Rust path, its domain
+/// layer at `domain`'s, as [`markup_domain_with`] places them. Empty, each
+/// is the scaffold's default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayerPaths<'a> {
+    /// Each package's prost types.
+    pub wire: &'a [(&'a str, &'a str)],
+    /// Each package's domain layer.
+    pub domain: &'a [(&'a str, &'a str)],
 }
 
 /// [`scaffold_into`], each component's implementation importing its
-/// package's domain layer at the path `domain` names for it, and holding a
-/// wire state at the path `wire` names, as [`markup_domain_with`] places
-/// them, and written as `config` says, a host config's [`host_scaffold`]
-/// (see `angzarr_codegen::scaffold_with`).
+/// package's domain layer and holding its wire state where `layers` says,
+/// and written as `config` says, a host config's [`host_scaffold`] (see
+/// `angzarr_codegen::scaffold_with`).
 pub fn scaffold_with_into(
+    fs: &dyn Fs,
     src: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
     existing: Existing,
-    wire: &[(&str, &str)],
-    domain: &[(&str, &str)],
+    layers: &LayerPaths<'_>,
     config: &ScaffoldConfig,
 ) -> Result<Vec<Scaffolded>, BuildError> {
-    let bytes = scaffold_descriptors(protos, includes)?;
-    let files = angzarr_codegen::scaffold_with(&bytes, protos, wire, domain, config)
+    let bytes = scaffold_descriptors(fs, protos, includes)?;
+    let files = angzarr_codegen::scaffold_with(&bytes, protos, layers.wire, layers.domain, config)
         .map_err(BuildError::Codegen)?;
-    write_scaffold(src, files, existing)
+    write_scaffold(fs, src, files, existing)
 }
 
 /// The scaffold's configuration the host config at `config` (an
 /// application's `angzarr.yaml`) gives: the aggregates and process
 /// managers whose `component` entry sets `scaffold.snapshots`, which the
 /// scaffold writes taking snapshots (see `angzarr_codegen::host_scaffold`).
-pub fn host_scaffold(config: &Path) -> Result<ScaffoldConfig, BuildError> {
-    let text = std::fs::read_to_string(config).map_err(|e| io(config, &e))?;
+pub fn host_scaffold(fs: &dyn Fs, config: &Path) -> Result<ScaffoldConfig, BuildError> {
+    let text = read_text(fs, config)?;
     angzarr_codegen::host_scaffold(&text).map_err(BuildError::Codegen)
 }
 
@@ -580,50 +640,52 @@ pub fn host_scaffold(config: &Path) -> Result<ScaffoldConfig, BuildError> {
 /// `angzarr_codegen::scaffold_python`) under `root`, as [`scaffold_into`]
 /// writes a Rust scaffold: a user's file once, a generated file every time.
 pub fn scaffold_python_into(
+    fs: &dyn Fs,
     root: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
     app: &PythonApp,
     existing: Existing,
 ) -> Result<Vec<Scaffolded>, BuildError> {
-    let bytes = scaffold_descriptors(protos, includes)?;
+    let bytes = scaffold_descriptors(fs, protos, includes)?;
     let files =
         angzarr_codegen::scaffold_python(&bytes, protos, app).map_err(BuildError::Codegen)?;
-    write_scaffold(root, files, existing)
+    write_scaffold(fs, root, files, existing)
 }
 
 /// protoc's descriptor set for a scaffold: `protos`, and every other proto
 /// in their directories, so a component a scaffolded message names (a
 /// policy, a projector) is found without being scaffolded.
-fn scaffold_descriptors(protos: &[&str], includes: &Includes<'_>) -> Result<Vec<u8>, BuildError> {
-    let work = scratch_dir()?;
-    let inputs = with_siblings(protos, includes.own);
+fn scaffold_descriptors(
+    fs: &dyn Fs,
+    protos: &[&str],
+    includes: &Includes<'_>,
+) -> Result<Vec<u8>, BuildError> {
+    let work = scratch_dir(fs)?;
+    let own: Vec<PathBuf> = includes.own.iter().map(PathBuf::from).collect();
+    let inputs = with_siblings(fs, protos, &own);
     let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
-    let bytes = protoc_set(&work, &inputs, includes);
-    let _ = std::fs::remove_dir_all(&work);
+    let bytes = protoc_set(fs, &work, &inputs, includes);
+    let _ = fs.remove_dir_all(&work);
     bytes
 }
 
 /// `protos`, then every other proto of their directories (under the first
 /// include holding each), as import names: what protoc reads so a
 /// component a message of `protos` names is declared.
-fn with_siblings(protos: &[&str], includes: &[impl AsRef<Path>]) -> Vec<String> {
+fn with_siblings(fs: &dyn Fs, protos: &[&str], includes: &[PathBuf]) -> Vec<String> {
     let mut inputs: Vec<String> = protos.iter().map(|p| p.to_string()).collect();
     for proto in protos {
-        let Some(include) = includes
-            .iter()
-            .map(AsRef::as_ref)
-            .find(|i| i.join(proto).exists())
-        else {
+        let Some(include) = first_holding(fs, includes, proto) else {
             continue;
         };
         let dir = Path::new(proto).parent().unwrap_or(Path::new(""));
-        let Ok(entries) = std::fs::read_dir(include.join(dir)) else {
+        let Ok(entries) = fs.read_dir(&include.join(dir)) else {
             continue;
         };
         let mut siblings: Vec<String> = entries
-            .filter_map(Result::ok)
-            .map(|e| e.file_name().to_string_lossy().to_string())
+            .into_iter()
+            .map(|e| e.name.to_string_lossy().to_string())
             .filter(|name| name.ends_with(".proto"))
             .map(|name| dir.join(name).to_string_lossy().replace('\\', "/"))
             .collect();
@@ -648,6 +710,7 @@ fn with_siblings(protos: &[&str], includes: &[impl AsRef<Path>]) -> Vec<String> 
 /// file is decided before any is written, so a refusal writes none. Then
 /// each `_gen` the files are under is swept ([`sweep`]).
 fn write_scaffold(
+    fs: &dyn Fs,
     root: &Path,
     files: Vec<angzarr_codegen::ScaffoldFile>,
     existing: Existing,
@@ -662,7 +725,7 @@ fn write_scaffold(
         .collect();
     for file in files {
         let path = root.join(&file.path);
-        let present = path.exists();
+        let present = exists(fs, &path)?;
         match file.owner {
             Owner::External => continue,
             Owner::Obsolete if present => {
@@ -677,7 +740,7 @@ fn write_scaffold(
             }
             Owner::User | Owner::Generated => {}
         }
-        let mine = std::fs::read_to_string(&path).map_err(|e| io(&path, &e))?;
+        let mine = read_text(fs, &path)?;
         let stale = angzarr_codegen::is_generated(&mine);
         if file.owner == Owner::Generated && mine == file.source {
             done.push(Scaffolded::Kept {
@@ -706,12 +769,13 @@ fn write_scaffold(
     }
     for (path, source) in writes {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| io(parent, &e))?;
+            fs.create_dir_all(parent, Mode::DIR)
+                .map_err(|e| io(parent, &e))?;
         }
-        std::fs::write(&path, source).map_err(|e| io(&path, &e))?;
+        write(fs, &path, source)?;
     }
     for dir in gen_dirs(root, &ours) {
-        sweep(&dir, &ours, &mut done)?;
+        sweep(fs, &dir, &ours, &mut done)?;
     }
     Ok(done)
 }
@@ -745,22 +809,27 @@ fn gen_dirs(root: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
 /// not one of `ours` (this run's): an orphan of a component, or a proto, no
 /// longer scaffolded (item S Q9). A file without the marker is never
 /// touched, nor is anything that is not text.
-fn sweep(dir: &Path, ours: &[PathBuf], done: &mut Vec<Scaffolded>) -> Result<(), BuildError> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+fn sweep(
+    fs: &dyn Fs,
+    dir: &Path,
+    ours: &[PathBuf],
+    done: &mut Vec<Scaffolded>,
+) -> Result<(), BuildError> {
+    let Ok(entries) = fs.read_dir(dir) else {
         return Ok(());
     };
-    let mut entries: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
-    entries.sort();
-    for path in entries {
-        if path.is_dir() {
-            sweep(&path, ours, done)?;
+    for entry in entries {
+        let path = dir.join(&entry.name);
+        if entry.kind == Kind::Dir {
+            sweep(fs, &path, ours, done)?;
             continue;
         }
         let orphan = !ours.contains(&path)
-            && std::fs::read_to_string(&path)
+            && fs
+                .read_to_string(&path)
                 .is_ok_and(|text| angzarr_codegen::is_generated(&text));
         if orphan {
-            std::fs::remove_file(&path).map_err(|e| io(&path, &e))?;
+            fs.remove_file(&path).map_err(|e| io(&path, &e))?;
             done.push(Scaffolded::Deleted(path));
         }
     }
@@ -772,8 +841,8 @@ fn sweep(dir: &Path, ours: &[PathBuf], done: &mut Vec<Scaffolded>) -> Result<(),
 /// generated marker and its imports rerooted
 /// (`angzarr_codegen::reroot_python`): angzarr's own under
 /// `angzarr_client.proto`, the project's relative, within its `_gen`.
-pub fn proto_gen_python(root: &Path, app: &PythonApp) -> Result<(), BuildError> {
-    run(root, "buf", &["generate"], |detail| BuildError::Buf {
+pub fn proto_gen_python(fs: &dyn Fs, root: &Path, app: &PythonApp) -> Result<(), BuildError> {
+    run(fs, root, "buf", &["generate"], |detail| BuildError::Buf {
         detail,
     })?;
     let gen_dir = root
@@ -781,7 +850,7 @@ pub fn proto_gen_python(root: &Path, app: &PythonApp) -> Result<(), BuildError> 
         .join(format!("angzarr_{}", app.domain.replace('-', "_")))
         .join("_gen");
     let mut modules = Vec::new();
-    collect_python(&gen_dir, &mut modules)?;
+    collect_python(fs, &gen_dir, &mut modules)?;
     // The packages buf generated: the directories holding a `_pb2` module.
     let mut packages: Vec<String> = modules
         .iter()
@@ -798,7 +867,7 @@ pub fn proto_gen_python(root: &Path, app: &PythonApp) -> Result<(), BuildError> 
     let packages: Vec<&str> = packages.iter().map(String::as_str).collect();
     let rules = angzarr_codegen::python_reroots(&packages);
     for module in modules {
-        let source = std::fs::read_to_string(&module).map_err(|e| io(&module, &e))?;
+        let source = read_text(fs, &module)?;
         let package = module
             .parent()
             .and_then(|dir| dir.strip_prefix(&gen_dir).ok())
@@ -806,7 +875,7 @@ pub fn proto_gen_python(root: &Path, app: &PythonApp) -> Result<(), BuildError> 
             .unwrap_or_default();
         let rerooted = angzarr_codegen::reroot_python(&source, &rules, &package);
         if rerooted != source {
-            std::fs::write(&module, rerooted).map_err(|e| io(&module, &e))?;
+            write(fs, &module, rerooted)?;
         }
     }
     Ok(())
@@ -814,17 +883,19 @@ pub fn proto_gen_python(root: &Path, app: &PythonApp) -> Result<(), BuildError> 
 
 /// `uv lock` in `root`: the `uv.lock` angzarr-embedded's `uv run --locked`
 /// needs.
-pub fn lock_python(root: &Path) -> Result<(), BuildError> {
-    run(root, "uv", &["lock"], |detail| BuildError::Uv { detail })
+pub fn lock_python(fs: &dyn Fs, root: &Path) -> Result<(), BuildError> {
+    run(fs, root, "uv", &["lock"], |detail| BuildError::Uv {
+        detail,
+    })
 }
 
 /// Every `.py` and `.pyi` file under `dir`.
-fn collect_python(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), BuildError> {
-    let entries = std::fs::read_dir(dir).map_err(|e| io(dir, &e))?;
+fn collect_python(fs: &dyn Fs, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), BuildError> {
+    let entries = fs.read_dir(dir).map_err(|e| io(dir, &e))?;
     for entry in entries {
-        let path = entry.map_err(|e| io(dir, &e))?.path();
-        if path.is_dir() {
-            collect_python(&path, out)?;
+        let path = dir.join(&entry.name);
+        if entry.kind == Kind::Dir {
+            collect_python(fs, &path, out)?;
         } else if path.extension().is_some_and(|e| e == "py" || e == "pyi") {
             out.push(path);
         }
@@ -832,8 +903,10 @@ fn collect_python(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), BuildError> 
     Ok(())
 }
 
-/// `program args` in `dir`, its stderr the failure's detail.
+/// `program args` in `dir` (where `fs` puts it on disk), its stderr the
+/// failure's detail.
 fn run(
+    fs: &dyn Fs,
     dir: &Path,
     program: &str,
     args: &[&str],
@@ -841,7 +914,7 @@ fn run(
 ) -> Result<(), BuildError> {
     let output = Command::new(program)
         .args(args)
-        .current_dir(dir)
+        .current_dir(real(fs, dir)?)
         .output()
         .map_err(|e| fail(e.to_string()))?;
     if !output.status.success() {
@@ -852,25 +925,27 @@ fn run(
     Ok(())
 }
 
-/// A fresh directory for protoc's output when there is no `OUT_DIR`.
-fn scratch_dir() -> Result<PathBuf, BuildError> {
-    static RUN: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "{}-{}-{}",
-        env!("CARGO_PKG_NAME"),
-        std::process::id(),
-        RUN.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).map_err(|e| io(&dir, &e))?;
-    Ok(dir)
+/// A fresh directory for protoc's output when there is no `OUT_DIR`: a new
+/// one under the host's temporary directory, on `fs`.
+fn scratch_dir(fs: &dyn Fs) -> Result<PathBuf, BuildError> {
+    let parent = std::env::temp_dir();
+    fs.create_dir_all(&parent, Mode::DIR)
+        .map_err(|e| io(&parent, &e))?;
+    fs.make_temp_dir(&parent, concat!(env!("CARGO_PKG_NAME"), "-"))
+        .map_err(|e| io(&parent, &e))
 }
 
 /// [`wire`], into `out`; and `angzarr-wire.rs`, the modules nesting them as
 /// their packages do, so prost's `super::` paths resolve, with the
 /// allowances prost's output needs (see `angzarr_codegen::wire_modules`),
 /// for the crate root to `include!`.
-pub fn wire_into(out: &Path, protos: &[&str], includes: &Includes<'_>) -> Result<(), BuildError> {
-    wire_with_into(out, protos, includes, &[])
+pub fn wire_into(
+    fs: &dyn Fs,
+    out: &Path,
+    protos: &[&str],
+    includes: &Includes<'_>,
+) -> Result<(), BuildError> {
+    wire_with_into(fs, out, protos, includes, &[])
 }
 
 /// [`wire_with`], into `out`, with `angzarr-wire.rs` as [`wire_into`]
@@ -879,13 +954,14 @@ pub fn wire_into(out: &Path, protos: &[&str], includes: &Includes<'_>) -> Result
 /// generate none of its types, and `angzarr-wire.rs` would still nest a
 /// module for it.
 pub fn wire_with_into(
+    fs: &dyn Fs,
     out: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
     extern_paths: &[(&str, &str)],
 ) -> Result<(), BuildError> {
-    let bytes = build_descriptors(out, protos, includes)?;
-    let includes = with_angzarr(out, includes)?.0;
+    let bytes = build_descriptors(fs, out, protos, includes)?;
+    let includes = reals(fs, &with_angzarr(fs, out, includes)?.0)?;
     let prost = |e: std::io::Error| BuildError::Prost {
         detail: e.to_string(),
     };
@@ -894,7 +970,7 @@ pub fn wire_with_into(
         .enable_type_names()
         .btree_map(["."])
         .extern_path(".io.angzarr.v1", "::angzarr_proto::v1")
-        .out_dir(out);
+        .out_dir(real(fs, out)?);
     for (package, rust) in extern_paths {
         config.extern_path(format!(".{package}"), *rust);
     }
@@ -912,14 +988,18 @@ pub fn wire_with_into(
     config.compile_fds(set).map_err(prost)?;
     let modules = angzarr_codegen::wire_modules(&bytes, protos).map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-wire.rs");
-    std::fs::write(&path, modules).map_err(|e| io(&path, &e))
+    write(fs, &path, modules)
 }
 
 /// Each package's domain layer, as `<package>.domain.rs` in `out`.
-fn write_domain(out: &Path, generated: Vec<angzarr_codegen::Generated>) -> Result<(), BuildError> {
+fn write_domain(
+    fs: &dyn Fs,
+    out: &Path,
+    generated: Vec<angzarr_codegen::Generated>,
+) -> Result<(), BuildError> {
     for generated in generated {
         let path = out.join(format!("{}.domain.rs", generated.package));
-        std::fs::write(&path, generated.source).map_err(|e| io(&path, &e))?;
+        write(fs, &path, generated.source)?;
     }
     Ok(())
 }
@@ -927,36 +1007,51 @@ fn write_domain(out: &Path, generated: Vec<angzarr_codegen::Generated>) -> Resul
 /// [`descriptors`] for a build script: Cargo reruns it when a proto
 /// changes.
 fn build_descriptors(
+    fs: &dyn Fs,
     out: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
 ) -> Result<Vec<u8>, BuildError> {
-    let (includes, options) = with_angzarr(out, includes)?;
-    for directive in rerun_directives(protos, &includes, options.as_deref()) {
+    let (includes, options) = with_angzarr(fs, out, includes)?;
+    for directive in rerun_directives(fs, protos, &includes, options.as_deref())? {
         println!("{directive}");
     }
-    let inputs = with_siblings(protos, &includes);
+    let inputs = with_siblings(fs, protos, &includes);
     let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
-    protoc(out, &inputs, &includes)
+    protoc(fs, out, &inputs, &includes)
 }
 
 /// protoc's descriptor set for `protos`, written under `work`.
 fn protoc_set(
+    fs: &dyn Fs,
     work: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
 ) -> Result<Vec<u8>, BuildError> {
-    protoc(work, protos, &with_angzarr(work, includes)?.0)
+    protoc(fs, work, protos, &with_angzarr(fs, work, includes)?.0)
 }
 
 /// protoc's descriptor set for `protos` (`--include_imports`, so angzarr's
-/// options survive), written under `work`.
-fn protoc(work: &Path, protos: &[&str], includes: &[PathBuf]) -> Result<Vec<u8>, BuildError> {
+/// options survive), written under `work`. protoc opens its files itself,
+/// so it is given where `fs` puts `work` and `includes` on disk.
+fn protoc(
+    fs: &dyn Fs,
+    work: &Path,
+    protos: &[&str],
+    includes: &[PathBuf],
+) -> Result<Vec<u8>, BuildError> {
     let set = work.join("angzarr.descriptors");
     let output = Command::new(prost_build::protoc_from_env())
         .arg("--include_imports")
-        .arg(format!("--descriptor_set_out={}", set.display()))
-        .args(includes.iter().map(|i| format!("-I{}", i.display())))
+        .arg(format!(
+            "--descriptor_set_out={}",
+            real(fs, &set)?.display()
+        ))
+        .args(
+            reals(fs, includes)?
+                .iter()
+                .map(|i| format!("-I{}", i.display())),
+        )
         .args(protos)
         .output()
         .map_err(|e| BuildError::Protoc {
@@ -967,7 +1062,7 @@ fn protoc(work: &Path, protos: &[&str], includes: &[PathBuf]) -> Result<Vec<u8>,
             detail: String::from_utf8_lossy(&output.stderr).trim().to_string(),
         });
     }
-    std::fs::read(&set).map_err(|e| io(&set, &e))
+    fs.read(&set).map_err(|e| io(&set, &e))
 }
 
 fn out_dir() -> Result<PathBuf, BuildError> {
@@ -994,6 +1089,7 @@ const OPTIONS_PROTO: &str = "io/angzarr/v1/options.proto";
 /// Vendored, the codegen options sit alone in `out/angzarr-codegen`: nothing
 /// an earlier embedded build left in `out` is on the include path.
 fn with_angzarr(
+    fs: &dyn Fs,
     out: &Path,
     includes: &Includes<'_>,
 ) -> Result<(Vec<PathBuf>, Option<PathBuf>), BuildError> {
@@ -1002,24 +1098,23 @@ fn with_angzarr(
             path: out.display().to_string(),
         });
     }
-    if let Some(root) = includes
-        .own
-        .iter()
-        .find(|root| Path::new(root).join(OPTIONS_PROTO).is_file())
-    {
-        return Err(BuildError::OwnRootHoldsAngzarrOptions {
-            root: (*root).to_string(),
-        });
+    for root in includes.own {
+        if is_file(fs, &Path::new(root).join(OPTIONS_PROTO))? {
+            return Err(BuildError::OwnRootHoldsAngzarrOptions {
+                root: (*root).to_string(),
+            });
+        }
     }
     let (angzarr, options, dir) = match includes.angzarr {
         AngzarrProtos::Embedded => {
             let dir = out.join("angzarr-proto");
-            let angzarr =
-                angzarr_proto::protos::write_include_dir(&dir).map_err(|e| io(&dir, &e))?;
-            (angzarr, None, dir)
+            for file in angzarr_proto::protos::FILES {
+                write_creating(fs, &dir.join(file.path), file.contents)?;
+            }
+            (dir.clone(), None, dir)
         }
         AngzarrProtos::Vendored(root) => {
-            let options = vendored_options(root)?;
+            let options = vendored_options(fs, root)?;
             (
                 PathBuf::from(root),
                 Some(options),
@@ -1028,11 +1123,7 @@ fn with_angzarr(
         }
     };
     let (name, source) = angzarr_codegen::CODEGEN_PROTO;
-    let codegen = dir.join(name);
-    if let Some(parent) = codegen.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| io(parent, &e))?;
-    }
-    std::fs::write(&codegen, source).map_err(|e| io(&codegen, &e))?;
+    write_creating(fs, &dir.join(name), source)?;
     let mut roots: Vec<PathBuf> = includes.own.iter().map(PathBuf::from).collect();
     roots.push(angzarr);
     if options.is_some() {
@@ -1043,9 +1134,9 @@ fn with_angzarr(
 
 /// The consumer's own copy of angzarr's options under `root`: the file
 /// that makes `root` angzarr's proto root, or why it is not.
-fn vendored_options(root: &str) -> Result<PathBuf, BuildError> {
+fn vendored_options(fs: &dyn Fs, root: &str) -> Result<PathBuf, BuildError> {
     let options = Path::new(root).join(OPTIONS_PROTO);
-    if options.is_file() {
+    if is_file(fs, &options)? {
         Ok(options)
     } else {
         Err(BuildError::NoVendoredOptions {
@@ -1056,19 +1147,98 @@ fn vendored_options(root: &str) -> Result<PathBuf, BuildError> {
 
 /// Cargo reruns the build script when a proto changes: each proto, found
 /// under the first include holding it, and the consumer's copy of angzarr's
-/// options (embedded, they change with this crate). As `cargo:` lines.
-fn rerun_directives(protos: &[&str], includes: &[PathBuf], options: Option<&Path>) -> Vec<String> {
+/// options (embedded, they change with this crate). As `cargo:` lines,
+/// each path where `fs` puts it on disk: Cargo reads the file itself.
+fn rerun_directives(
+    fs: &dyn Fs,
+    protos: &[&str],
+    includes: &[PathBuf],
+    options: Option<&Path>,
+) -> Result<Vec<String>, BuildError> {
     let mut lines = Vec::new();
     if let Some(options) = options {
-        lines.push(format!("cargo:rerun-if-changed={}", options.display()));
+        lines.push(rerun_if_changed(fs, options)?);
     }
     for proto in protos {
-        if let Some(path) = includes.iter().map(|i| i.join(proto)).find(|p| p.exists()) {
-            lines.push(format!("cargo:rerun-if-changed={}", path.display()));
+        if let Some(include) = first_holding(fs, includes, proto) {
+            lines.push(rerun_if_changed(fs, &include.join(proto))?);
         }
     }
     lines.push("cargo:rerun-if-env-changed=PROTOC".to_string());
-    lines
+    Ok(lines)
+}
+
+/// Cargo's directive to rerun when the file at `path` (on `fs`) changes.
+fn rerun_if_changed(fs: &dyn Fs, path: &Path) -> Result<String, BuildError> {
+    Ok(format!(
+        "cargo:rerun-if-changed={}",
+        real(fs, path)?.display()
+    ))
+}
+
+/// The first of `includes` holding `proto` on `fs`; an include that cannot
+/// be looked in does not hold it.
+fn first_holding<'a>(fs: &dyn Fs, includes: &'a [PathBuf], proto: &str) -> Option<&'a PathBuf> {
+    includes
+        .iter()
+        .find(|include| fs.exists(&include.join(proto)).unwrap_or(false))
+}
+
+/// The real filesystem, a relative path resolved against the process's
+/// working directory (a build script's is its crate's): what the entry
+/// points that write to `OUT_DIR` work on.
+fn host_fs() -> Result<file_system::Os, BuildError> {
+    match std::env::current_dir() {
+        Ok(cwd) => file_system::Os::new(os::host(), &cwd).map_err(|e| io(&cwd, &e)),
+        Err(why) => Ok(file_system::Os::without_cwd(os::host(), why)),
+    }
+}
+
+/// Where `fs` puts `path` on disk: for what opens it itself (protoc,
+/// prost-build, buf, uv, Cargo), never for generated source.
+fn real(fs: &dyn Fs, path: &Path) -> Result<PathBuf, BuildError> {
+    fs.real_path(path).map_err(|e| io(path, &e))
+}
+
+/// [`real`] of each of `paths`.
+fn reals(fs: &dyn Fs, paths: &[PathBuf]) -> Result<Vec<PathBuf>, BuildError> {
+    paths.iter().map(|path| real(fs, path)).collect()
+}
+
+/// The text of the file at `path`.
+fn read_text(fs: &dyn Fs, path: &Path) -> Result<String, BuildError> {
+    fs.read_to_string(path).map_err(|e| io(path, &e))
+}
+
+/// Whether anything is at `path`; failing to find out is an error, never
+/// "absent".
+fn exists(fs: &dyn Fs, path: &Path) -> Result<bool, BuildError> {
+    fs.exists(path).map_err(|e| io(path, &e))
+}
+
+/// Whether a file is at `path`: nothing there is not one.
+fn is_file(fs: &dyn Fs, path: &Path) -> Result<bool, BuildError> {
+    match fs.metadata(path) {
+        Ok(meta) => Ok(meta.kind == Kind::File),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io(path, &e)),
+    }
+}
+
+/// `source` replacing the file at `path` whole (its directory must exist),
+/// keeping an existing file's mode.
+fn write(fs: &dyn Fs, path: &Path, source: impl AsRef<[u8]>) -> Result<(), BuildError> {
+    fs.write_atomic(path, source.as_ref(), Perms::KeepOr(Mode::FILE))
+        .map_err(|e| io(path, &e))
+}
+
+/// [`write`], its directory made first.
+fn write_creating(fs: &dyn Fs, path: &Path, source: impl AsRef<[u8]>) -> Result<(), BuildError> {
+    if let Some(parent) = path.parent() {
+        fs.create_dir_all(parent, Mode::DIR)
+            .map_err(|e| io(parent, &e))?;
+    }
+    write(fs, path, source)
 }
 
 fn io(path: &Path, error: &std::io::Error) -> BuildError {

@@ -5,12 +5,18 @@
 use std::path::Path;
 
 use angzarr_build::{
-    BuildError, Existing, Includes, ScaffoldConfig, Scaffolded, adapters_into, adapters_with_into,
-    json_into, markup_domain_into, markup_domain_with_into, scaffold_with_into, wire_into,
-    wire_with_into,
+    BuildError, Existing, Includes, LayerPaths, ScaffoldConfig, Scaffolded, adapters_into,
+    adapters_with_into, json_into, markup_domain_into, markup_domain_with_into, scaffold_with_into,
+    wire_into, wire_with_into,
 };
 
 use test_dir::TestDir;
+
+/// The real filesystem the tests' paths are on, a relative one resolved
+/// against the crate's directory (Cargo's working directory for a test).
+fn real_fs() -> file_system::Os {
+    file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
 
 const SHOP: &str = "shop/v1/shop.proto";
 
@@ -29,7 +35,13 @@ fn out_dir() -> TestDir {
 #[test]
 fn test_wire_into_writes_prost_types_by_package() {
     let out = out_dir();
-    wire_into(&out, &[SHOP], &Includes::embedded(&[&fixtures()])).unwrap();
+    wire_into(
+        &real_fs(),
+        &out,
+        &[SHOP],
+        &Includes::embedded(&[&fixtures()]),
+    )
+    .unwrap();
     let source = std::fs::read_to_string(out.join("shop.v1.rs")).expect("shop.v1.rs");
     let file = syn::parse_file(&source).unwrap();
     assert!(
@@ -59,6 +71,7 @@ fn test_markup_domain_with_into_writes_a_layer_per_package_each_at_its_path() {
         ("shapes.order.v1", "crate::order"),
     ];
     markup_domain_with_into(
+        &real_fs(),
         &out,
         SHAPES,
         &Includes::embedded(&[&fixtures()]),
@@ -87,6 +100,7 @@ fn test_adapters_with_into_reads_each_packages_layer_at_its_path() {
     ];
     let read = || std::fs::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
     adapters_with_into(
+        &real_fs(),
         &out,
         SHAPES,
         &Includes::embedded(&[&fixtures()]),
@@ -100,7 +114,14 @@ fn test_adapters_with_into_reads_each_packages_layer_at_its_path() {
         source.contains("crate::catalog::CatalogStateInterface::list_item"),
         "{source}"
     );
-    adapters_into(&out, SHAPES, &Includes::embedded(&[&fixtures()]), &[]).unwrap();
+    adapters_into(
+        &real_fs(),
+        &out,
+        SHAPES,
+        &Includes::embedded(&[&fixtures()]),
+        &[],
+    )
+    .unwrap();
     let source = read();
     assert!(source.contains("use crate::domain::*;"), "{source}");
     assert!(!source.contains("crate::order::"), "{source}");
@@ -116,12 +137,15 @@ fn test_scaffold_with_into_imports_each_packages_layer_at_its_path() {
         ("shapes.order.v1", "crate::order"),
     ];
     let done = scaffold_with_into(
+        &real_fs(),
         &src,
         SHAPES,
         &Includes::embedded(&[&fixtures()]),
         Existing::Keep,
-        &[],
-        &domain,
+        &LayerPaths {
+            wire: &[],
+            domain: &domain,
+        },
         &ScaffoldConfig::default(),
     )
     .unwrap();
@@ -139,6 +163,7 @@ fn test_scaffold_with_into_imports_each_packages_layer_at_its_path() {
 fn test_json_into_writes_the_json_of_the_wire_types() {
     let out = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-json"));
     wire_into(
+        &real_fs(),
         &out,
         &["json/v1/json.proto"],
         &Includes::embedded(&[&fixtures()]),
@@ -149,6 +174,7 @@ fn test_json_into_writes_the_json_of_the_wire_types() {
         "wire alone writes no JSON"
     );
     json_into(
+        &real_fs(),
         &out,
         &["json/v1/json.proto"],
         &Includes::embedded(&[&fixtures()]),
@@ -165,8 +191,14 @@ fn test_json_into_writes_the_json_of_the_wire_types() {
 #[test]
 fn test_markup_domain_into_reports_the_generators_refusal() {
     let out = out_dir();
-    let error = markup_domain_into(&out, &[SHOP], &Includes::embedded(&[&fixtures()]), &[])
-        .expect_err("no wire path");
+    let error = markup_domain_into(
+        &real_fs(),
+        &out,
+        &[SHOP],
+        &Includes::embedded(&[&fixtures()]),
+        &[],
+    )
+    .expect_err("no wire path");
     assert!(matches!(error, BuildError::Codegen(_)), "{error:?}");
 }
 
@@ -174,6 +206,7 @@ fn test_markup_domain_into_reports_the_generators_refusal() {
 fn test_markup_domain_into_reports_a_proto_protoc_cannot_find() {
     let out = out_dir();
     let error = markup_domain_into(
+        &real_fs(),
         &out,
         &["shop/v1/absent.proto"],
         &Includes::embedded(&[&fixtures()]),
@@ -284,6 +317,7 @@ fn test_component_names_are_the_protos_with_their_application_names() {
 fn test_descriptors_into_writes_each_components_descriptor_with_the_version() {
     let out = out_dir();
     angzarr_build::descriptors_into(
+        &real_fs(),
         &out,
         &["orders/v1/orders.proto"],
         &Includes::embedded(&[&fixtures()]),
@@ -310,6 +344,7 @@ fn test_descriptors_into_writes_each_components_descriptor_with_the_version() {
 fn test_stand_ins_into_writes_the_remote_domains_stand_in() {
     let out = out_dir();
     angzarr_build::stand_ins_into(
+        &real_fs(),
         &out,
         &["buyin/v1/wallet.proto"],
         &Includes::embedded(&[&fixtures()]),
@@ -349,7 +384,13 @@ fn consumer_root(dir: &Path) -> String {
 #[test]
 fn test_wire_into_embedded_writes_the_embedded_options() {
     let out = out_dir();
-    wire_into(&out, &[SHOP], &Includes::embedded(&[&fixtures()])).unwrap();
+    wire_into(
+        &real_fs(),
+        &out,
+        &[SHOP],
+        &Includes::embedded(&[&fixtures()]),
+    )
+    .unwrap();
     assert!(out.join(EMBEDDED_OPTIONS).exists());
 }
 
@@ -358,8 +399,13 @@ fn test_an_own_root_holding_angzarrs_options_is_refused_embedded() {
     let out = out_dir();
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-undeclared-root"));
     let root = consumer_root(&root);
-    let error = wire_into(&out, &[SHOP], &Includes::embedded(&[&root, &fixtures()]))
-        .expect_err("an own root would shadow the declared copy");
+    let error = wire_into(
+        &real_fs(),
+        &out,
+        &[SHOP],
+        &Includes::embedded(&[&root, &fixtures()]),
+    )
+    .expect_err("an own root would shadow the declared copy");
     assert_eq!(error, BuildError::OwnRootHoldsAngzarrOptions { root });
 }
 
@@ -371,6 +417,7 @@ fn test_an_own_root_holding_angzarrs_options_is_refused_vendored() {
     let vendored = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-shadow-vendored"));
     let vendored = consumer_root(&vendored);
     let error = wire_into(
+        &real_fs(),
         &out,
         &[SHOP],
         &Includes::vendored(&[&own, &fixtures()], &vendored),
@@ -404,6 +451,7 @@ fn test_wire_into_vendored_does_not_resolve_a_stale_embedded_copy() {
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-stale-root"));
     let root = consumer_root(&root);
     let error = wire_into(
+        &real_fs(),
         &out,
         &["probe/v1/probe.proto"],
         &Includes::vendored(&[&own.display().to_string()], &root),
@@ -417,7 +465,13 @@ fn test_wire_into_vendored_reads_the_consumer_copy_and_writes_no_second_copy() {
     let out = out_dir();
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-consumer-root"));
     let root = consumer_root(&root);
-    wire_into(&out, &[SHOP], &Includes::vendored(&[&fixtures()], &root)).unwrap();
+    wire_into(
+        &real_fs(),
+        &out,
+        &[SHOP],
+        &Includes::vendored(&[&fixtures()], &root),
+    )
+    .unwrap();
     let set = std::fs::read(out.join("angzarr.descriptors")).unwrap();
     assert!(
         String::from_utf8_lossy(&set).contains(CONSUMER_MARK),
@@ -434,8 +488,13 @@ fn test_wire_into_vendored_without_options_is_refused_naming_the_root() {
     let out = out_dir();
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-empty-root"));
     let root = root.display().to_string();
-    let error = wire_into(&out, &[SHOP], &Includes::vendored(&[&fixtures()], &root))
-        .expect_err("a root without options.proto");
+    let error = wire_into(
+        &real_fs(),
+        &out,
+        &[SHOP],
+        &Includes::vendored(&[&fixtures()], &root),
+    )
+    .expect_err("a root without options.proto");
     assert_eq!(error, BuildError::NoVendoredOptions { root: root.clone() });
     assert!(format!("{error:?}").contains(&root), "{error:?}");
 }
@@ -456,6 +515,7 @@ fn test_markup_domain_into_vendored_still_imports_the_codegen_options() {
     )
     .unwrap();
     markup_domain_into(
+        &real_fs(),
         &out,
         &["probe/v1/probe.proto"],
         &Includes::vendored(&[], &root),
@@ -502,6 +562,7 @@ fn test_wire_with_into_takes_an_imported_package_from_its_extern_path() {
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-extern-root"));
     let root = importing_root(&root);
     wire_with_into(
+        &real_fs(),
         &out,
         &[ALPHA],
         &Includes::embedded(&[&root]),
@@ -529,6 +590,7 @@ fn test_wire_with_into_refuses_a_mapped_package_it_is_asked_to_generate() {
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-extern-listed-root"));
     let root = importing_root(&root);
     let error = wire_with_into(
+        &real_fs(),
         &out,
         &[ALPHA, BETA],
         &Includes::embedded(&[&root]),

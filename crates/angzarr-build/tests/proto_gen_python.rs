@@ -8,6 +8,12 @@ use angzarr_build::{BuildError, ProtoInput, PythonApp, proto_gen_python};
 
 use test_dir::TestDir;
 
+/// The real filesystem the tests' paths are on, a relative one resolved
+/// against the crate's directory (Cargo's working directory for a test).
+fn real_fs() -> file_system::Os {
+    file_system::Os::new(os::host(), std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
 fn app() -> PythonApp {
     PythonApp {
         domain: "player".to_string(),
@@ -41,7 +47,7 @@ fn proto_gen_python_heads_and_reroots_what_buf_writes_and_fails_as_buf_does() {
          printf 'from io.angzarr.examples.v1 import cards_pb2 as c\\nfrom io.angzarr.v1 import options_pb2 as o\\n' > $d/player_pb2.py\n\
          : > $d/cards_pb2.py",
     );
-    proto_gen_python(&root, &app()).unwrap();
+    proto_gen_python(&real_fs(), &root, &app()).unwrap();
     let pb2 = std::fs::read_to_string(
         root.join("src/angzarr_player/_gen/io/angzarr/examples/v1/player_pb2.py"),
     )
@@ -56,7 +62,7 @@ fn proto_gen_python_heads_and_reroots_what_buf_writes_and_fails_as_buf_does() {
 
     buf(&bin, "echo broken >&2\nexit 3");
     assert_eq!(
-        proto_gen_python(&root, &app()),
+        proto_gen_python(&real_fs(), &root, &app()),
         Err(BuildError::Buf {
             detail: "broken".to_string()
         })

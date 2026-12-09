@@ -16,6 +16,12 @@ rust-version = "1.96"
 angzarr-codegen.workspace = true
 angzarr-proto.workspace = true
 coded-diagnostic.workspace = true
+# The filesystem seam (rust-support) every file this crate reads or writes
+# goes through, so a caller can hand it another filesystem (a test's
+# re-rooted one); and the host's syscalls (`os::host`) and file modes
+# (`os::Mode`) the real filesystem is made with.
+file-system.workspace = true
+os.workspace = true
 prost-build = "0.14"
 
 [dev-dependencies]
