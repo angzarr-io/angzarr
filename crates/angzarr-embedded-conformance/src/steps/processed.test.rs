@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use angzarr_embedded::angzarr_bus::DurablePositions;
 use angzarr_embedded::angzarr_ports::{ListStreams as _, Processed as _};
 use angzarr_embedded::angzarr_router::error::{CodedError, RetryableStatus};
 use angzarr_embedded::v1::{Cover, EventBook};
@@ -130,8 +131,9 @@ async fn catches_up(w: &mut Coordinator, name: String) {
             };
             let registry = w.registry();
             let sources: Vec<&str> = projected.domains.iter().map(String::as_str).collect();
-            let mut catch_up = CatchUp::stored(&sources, recording).unwrap();
             let store = w.store.clone();
+            let tracker = Arc::new(DurablePositions::owning(Arc::new(store.clone())));
+            let mut catch_up = CatchUp::tracked(&sources, recording, tracker).unwrap();
             catch_up
                 .step(&store, registry.catalog())
                 .await
