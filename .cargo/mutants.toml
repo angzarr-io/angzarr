@@ -15,6 +15,10 @@ test_workspace = false
 # Only genuinely equivalent mutants belong here: ones no input can tell apart
 # from the original, each matched alone by its description, with its argument.
 exclude_re = [
+    # angzarr-coordinator-grpc
+    # No `OpeningRefused` variant carries an argument, so `args` is the empty
+    # vector, and `vec![]` is the same value. Drop this when a variant gains one.
+    '''crates/angzarr-coordinator-grpc/src/opening\.rs:\d+:\d+: replace <impl Diagnostic for OpeningRefused>::args -> Vec<\(&str, Arg\)> with vec!\[\]$''',
     # angzarr-bus
     # `rung` only consumes a commit's ring early, so the read it owes starts
     # a pass sooner: with `false` the ring is consumed by `woken`'s own poll
