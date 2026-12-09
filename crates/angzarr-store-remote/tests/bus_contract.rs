@@ -501,6 +501,7 @@ impl Harness for Run {
                 pages: page.to_vec(),
                 next_sequence: head + 1,
                 snapshot: None,
+                notices: Vec::new(),
             },
         );
     }

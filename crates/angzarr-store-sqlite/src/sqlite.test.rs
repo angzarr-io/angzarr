@@ -1650,6 +1650,7 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
             pages: written.clone(),
             snapshot: None,
             next_sequence: 2,
+            notices: Vec::new(),
         }],
         "by correlation"
     );

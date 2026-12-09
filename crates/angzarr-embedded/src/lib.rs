@@ -130,6 +130,11 @@ mod decorated;
 #[path = "hand_written.test.rs"]
 mod hand_written;
 
+// A fact on an ended stream is the aggregate's to decide, not the kernel's.
+#[cfg(test)]
+#[path = "late_fact.test.rs"]
+mod late_fact;
+
 // angzarr core's bus conformance suite, against the hosted bus.
 #[cfg(test)]
 #[path = "bus_contract.test.rs"]

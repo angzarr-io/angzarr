@@ -28,6 +28,7 @@ fn a_fold_that_fails_carries_its_cause_as_a_key_and_args() {
             }],
             snapshot: None,
             next_sequence: 1,
+            notices: Vec::new(),
         }),
         input: Some(command(
             stream,

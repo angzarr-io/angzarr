@@ -904,6 +904,7 @@ impl<'k> Kernel<'k> {
             snapshot: None,
             next_sequence: expected + 1,
             pages: vec![tombstone::page(expected)],
+            notices: Vec::new(),
         };
         let recorded = Recorded {
             books: vec![book.clone()],
@@ -1479,7 +1480,7 @@ impl<'k> Run<'k> {
         }
         let cover = identified.cover().clone();
         let novel = match deduplicate(port, self.registry, identified).await? {
-            Deduplicated::Duplicate { events } => return Ok(Origin::Duplicate(events)),
+            Deduplicated::Duplicate { events } => return Ok(Origin::Duplicate(*events)),
             Deduplicated::Novel(novel) => novel,
         };
         let contextual = load(*novel)?;
@@ -2064,6 +2065,7 @@ impl<'k> Run<'k> {
             snapshot: None,
             next_sequence,
             pages: pages.clone(),
+            notices: Vec::new(),
         });
         match self
             .recorded
@@ -2080,6 +2082,7 @@ impl<'k> Run<'k> {
                 snapshot: None,
                 next_sequence,
                 pages,
+                notices: Vec::new(),
             }),
         }
     }

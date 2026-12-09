@@ -111,6 +111,8 @@ mod uds;
 
 #[cfg(feature = "commands")]
 mod command;
+#[cfg(feature = "tail")]
+mod opening;
 #[cfg(feature = "reads")]
 mod query;
 #[cfg(feature = "subscribe")]
@@ -122,6 +124,8 @@ pub use arrival::{arrival_for_bind, arrival_of, Arrival, Reach};
 pub use bearer::{bearer, AuthorizationError, Bearer};
 pub use edge::Edge;
 pub use error::ListenError;
+#[cfg(feature = "tail")]
+pub use opening::OpeningRefused;
 #[cfg(feature = "reads")]
 pub use query::{Queries, ServedReads};
 pub use server::{Bound, BoundEndpoint, Health, HealthStatus, Listener, Running, Server};
@@ -159,7 +163,14 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     let authorization = bearer::samples()
         .into_iter()
         .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
-    listen.chain(authorization).collect()
+    let all = listen.chain(authorization);
+    #[cfg(feature = "tail")]
+    let all = all.chain(
+        opening::samples()
+            .into_iter()
+            .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>),
+    );
+    all.collect()
 }
 
 /// The coordinators' shared vocabulary, as this crate uses it.

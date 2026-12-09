@@ -64,7 +64,7 @@ pub(crate) enum Deduplicated {
     /// The stream holds this command's events already: they are the
     /// answer (angzarr's DUPLICATE), in sequence order, in an `EventBook`
     /// for the addressed stream.
-    Duplicate { events: EventBook },
+    Duplicate { events: Box<EventBook> },
     /// Nothing found: the command goes on to [`load`]. A command whose
     /// earlier decision emitted nothing lands here again (an accepted cost:
     /// it is decided again, against the stream as it is now).
@@ -227,12 +227,13 @@ pub(crate) async fn deduplicate<P: Port>(
         loaded.head > 0,
     )? {
         Admitted::Duplicate(pages) => Ok(Deduplicated::Duplicate {
-            events: EventBook {
+            events: Box::new(EventBook {
                 cover: Some(command.cover().clone()),
                 snapshot: None,
                 next_sequence: pages.last().map_or(0, |p| p.sequence + 1),
                 pages,
-            },
+                notices: Vec::new(),
+            }),
         }),
         Admitted::Dispatch => Ok(Deduplicated::Novel(Box::new(Novel { command, loaded }))),
     }
@@ -618,6 +619,7 @@ pub(crate) async fn handle_request(
             snapshot: command.snapshot.clone(),
             pages,
             next_sequence: command.head,
+            notices: Vec::new(),
         }),
         recorded_at: Some(crate::not_before(command.last_recorded_at.as_ref(), now)),
         causation: identified.causation().cloned(),
