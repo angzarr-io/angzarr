@@ -21,9 +21,9 @@ use angzarr_coordinator::{Arrival, Gate, Principal, Reach, ReadOp, Served, Unaut
 use angzarr_coordinator_base::{Code, Coded};
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
 use angzarr_proto::v1::{Cover, EventBook};
-use angzarr_proto_transport_tail::v1::remote_projector_service_server::RemoteProjectorService;
 use angzarr_proto_transport_distributed::v1::DistributedReason;
 use angzarr_proto_transport_tail::v1::follow_upstream::Item;
+use angzarr_proto_transport_tail::v1::remote_projector_service_server::RemoteProjectorService;
 use angzarr_proto_transport_tail::v1::{FollowRequest, FollowUpstream, ListStreamsRequest};
 use angzarr_reads::{Invalid, Query, ReadError};
 use tokio::sync::{mpsc, oneshot};

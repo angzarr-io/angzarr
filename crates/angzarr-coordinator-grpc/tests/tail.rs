@@ -23,11 +23,13 @@ use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, EventStore, StreamRef, Write};
 use angzarr_proto::v1::{Cover, EventBook};
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
-use angzarr_proto_transport_tail::v1::remote_projector_service_client::RemoteProjectorServiceClient;
 use angzarr_proto_transport_tail::v1::follow_upstream::Item;
-use angzarr_proto_transport_tail::v1::{FollowRequest, FollowUpstream, Heartbeat, ListStreamsRequest};
-use tonic::codegen::tokio_stream::{self, Stream, StreamExt};
+use angzarr_proto_transport_tail::v1::remote_projector_service_client::RemoteProjectorServiceClient;
+use angzarr_proto_transport_tail::v1::{
+    FollowRequest, FollowUpstream, Heartbeat, ListStreamsRequest,
+};
 use angzarr_reads::{Query, ReadError, Reads};
+use tonic::codegen::tokio_stream::{self, Stream, StreamExt};
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Channel, Endpoint};
 use tonic::{Code, Request, Streaming};
@@ -182,10 +184,12 @@ impl Served {
 /// A committed book whose page is larger than a default HTTP/2 window.
 fn heavy(stream: StreamRef<'_>, sequence: u64) -> EventBook {
     let mut heavy = page(sequence, 1);
-    heavy.body = Some(angzarr_proto::v1::event_page::Body::Event(prost_types::Any {
-        type_url: "/angzarr.contract.v1.Page".to_string(),
-        value: vec![0; 128 * 1024],
-    }));
+    heavy.body = Some(angzarr_proto::v1::event_page::Body::Event(
+        prost_types::Any {
+            type_url: "/angzarr.contract.v1.Page".to_string(),
+            value: vec![0; 128 * 1024],
+        },
+    ));
     EventBook {
         cover: Some(stream.to_cover()),
         pages: vec![heavy],
@@ -232,13 +236,14 @@ fn heartbeat() -> FollowUpstream {
 }
 
 /// A call's upstream: `items`, then silence with the call still open.
-fn upstream(
-    items: Vec<FollowUpstream>,
-) -> impl Stream<Item = FollowUpstream> + Send + 'static {
+fn upstream(items: Vec<FollowUpstream>) -> impl Stream<Item = FollowUpstream> + Send + 'static {
     tokio_stream::iter(items).chain(tokio_stream::pending())
 }
 
-async fn joined(served: &Served, token: &str, request: impl Stream<Item = FollowUpstream> + Send + 'static,
+async fn joined(
+    served: &Served,
+    token: &str,
+    request: impl Stream<Item = FollowUpstream> + Send + 'static,
 ) -> Streaming<EventBook> {
     RemoteProjectorServiceClient::new(served.channel().await)
         .follow(presenting(request, Some(token)))
@@ -463,7 +468,10 @@ async fn a_call_whose_first_item_is_a_heartbeat_is_refused() {
 async fn a_call_that_sends_nothing_is_refused() {
     let served = serve(8).await;
     let refused = RemoteProjectorServiceClient::new(served.channel().await)
-        .follow(presenting(tokio_stream::iter(Vec::<FollowUpstream>::new()), Some(FOLLOWER)))
+        .follow(presenting(
+            tokio_stream::iter(Vec::<FollowUpstream>::new()),
+            Some(FOLLOWER),
+        ))
         .await
         .unwrap_err();
     assert_eq!(refused.code(), Code::InvalidArgument);

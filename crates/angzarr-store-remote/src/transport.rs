@@ -10,6 +10,8 @@ use std::future::Future;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::remote::Call;
+use crate::RemoteStore;
 use angzarr_bus::{
     Body, Delivery, Feed, MaybeSend, Opening, OrderingKey, PullTransport, Pumped, Settle, Sink,
     Stop, Transport,
@@ -17,8 +19,6 @@ use angzarr_bus::{
 use angzarr_ports::{EventRead, StoreError, StreamRef};
 use angzarr_proto::v1::{Cover, EventBook};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
-use crate::remote::Call;
-use crate::RemoteStore;
 
 /// The credit a run opens its call with: how many books the writer may hold
 /// unsent for it, and how many pushed books it holds unhandled before it

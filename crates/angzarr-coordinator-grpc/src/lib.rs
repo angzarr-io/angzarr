@@ -111,12 +111,12 @@ mod uds;
 
 #[cfg(feature = "commands")]
 mod command;
+#[cfg(feature = "tail")]
+mod opening;
 #[cfg(feature = "reads")]
 mod query;
 #[cfg(feature = "subscribe")]
 mod subscribe;
-#[cfg(feature = "tail")]
-mod opening;
 #[cfg(feature = "tail")]
 mod tail;
 
@@ -124,6 +124,8 @@ pub use arrival::{arrival_for_bind, arrival_of, Arrival, Reach};
 pub use bearer::{bearer, AuthorizationError, Bearer};
 pub use edge::Edge;
 pub use error::ListenError;
+#[cfg(feature = "tail")]
+pub use opening::OpeningRefused;
 #[cfg(feature = "reads")]
 pub use query::{Queries, ServedReads};
 pub use server::{Bound, BoundEndpoint, Health, HealthStatus, Listener, Running, Server};
@@ -133,8 +135,6 @@ pub use status::{
 };
 #[cfg(feature = "subscribe")]
 pub use subscribe::{Follow, Follows};
-#[cfg(feature = "tail")]
-pub use opening::OpeningRefused;
 #[cfg(feature = "tail")]
 pub use tail::{TailHub, Tails, WithTail};
 

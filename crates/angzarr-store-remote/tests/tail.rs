@@ -15,12 +15,12 @@ use angzarr_ports::contract::{fork, main_stream};
 use angzarr_ports::{EventRead, StreamRef};
 use angzarr_proto::v1::{Cover, EventBook};
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
-use angzarr_proto_transport_tail::v1::remote_projector_service_client::RemoteProjectorServiceClient;
 use angzarr_proto_transport_tail::v1::follow_upstream::Item;
-use angzarr_proto_transport_tail::v1::{FollowRequest, FollowUpstream, Heartbeat, ListStreamsRequest};
-use tonic::codegen::tokio_stream::{self, Stream, StreamExt};
+use angzarr_proto_transport_tail::v1::remote_projector_service_client::RemoteProjectorServiceClient;
+use angzarr_proto_transport_tail::v1::{FollowRequest, FollowUpstream, ListStreamsRequest};
 use angzarr_store_remote::{RemoteProjectorTransport, RemoteStore};
 use support::{serve, serve_with, Served, FOLLOWER, PATIENCE, QUIET, READER, SEVEN};
+use tonic::codegen::tokio_stream::{self, Stream, StreamExt};
 use tonic::metadata::MetadataValue;
 use tonic::{Code, Request, Streaming};
 
@@ -45,10 +45,10 @@ fn presenting<T>(message: T, token: Option<&str>) -> Request<T> {
 }
 
 fn follow(domains: &[&str], credit: u32) -> impl Stream<Item = FollowUpstream> + Send + 'static {
-    upstream(vec![opening(domains, credit)])
+    upstream(vec![open_item(domains, credit)])
 }
 
-fn opening(domains: &[&str], credit: u32) -> FollowUpstream {
+fn open_item(domains: &[&str], credit: u32) -> FollowUpstream {
     FollowUpstream {
         item: Some(Item::Open(FollowRequest {
             name: "tail-test".to_string(),
@@ -59,20 +59,15 @@ fn opening(domains: &[&str], credit: u32) -> FollowUpstream {
     }
 }
 
-fn heartbeat() -> FollowUpstream {
-    FollowUpstream {
-        item: Some(Item::Heartbeat(Heartbeat {})),
-    }
-}
-
 /// A call's upstream: `items`, then silence with the call still open.
-fn upstream(
-    items: Vec<FollowUpstream>,
-) -> impl Stream<Item = FollowUpstream> + Send + 'static {
+fn upstream(items: Vec<FollowUpstream>) -> impl Stream<Item = FollowUpstream> + Send + 'static {
     tokio_stream::iter(items).chain(tokio_stream::pending())
 }
 
-async fn joined(served: &Served, token: &str, request: impl Stream<Item = FollowUpstream> + Send + 'static,
+async fn joined(
+    served: &Served,
+    token: &str,
+    request: impl Stream<Item = FollowUpstream> + Send + 'static,
 ) -> Streaming<EventBook> {
     let mut client = RemoteProjectorServiceClient::new(served.channel().await);
     client

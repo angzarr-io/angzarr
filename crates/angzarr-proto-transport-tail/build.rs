@@ -9,7 +9,11 @@ mod support;
 
 fn main() {
     let root = support::proto_root();
-    let files = vec![root.join("io/angzarr/transport/distributed/v1/tail.proto")];
+    let files: Vec<_> = support::package_files(&root, "io/angzarr/transport/distributed/v1")
+        .into_iter()
+        .filter(|file| file.file_name().is_some_and(|name| name == "tail.proto"))
+        .collect();
+    assert_eq!(files.len(), 1, "the spec's tail.proto");
     support::rerun_if_changed(&files);
     let mut config = prost_build::Config::new();
     config.enable_type_names();
