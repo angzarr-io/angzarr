@@ -84,6 +84,8 @@ struct Seen {
     calls: usize,
     /// Each event handed, by the stream's first root byte and its sequence.
     trail: Vec<(u8, u64)>,
+    /// When each call was made, on the runtime's (paused) clock.
+    times: Vec<tokio::time::Instant>,
 }
 
 /// A dispatch that records what it is handed and answers handled, unless
@@ -122,6 +124,7 @@ impl Spy {
         let calls = {
             let mut seen = self.seen.lock().unwrap();
             seen.calls += 1;
+            seen.times.push(tokio::time::Instant::now());
             seen.calls
         };
         assert!(
@@ -744,6 +747,36 @@ async fn every_delivery_waiting_on_a_held_stream_is_held_for_the_retry_delay() {
     assert!(
         settled.contains(&(1, 1, held(400))),
         "the second failure waits twice as long: {settled:?}"
+    );
+}
+
+/// A held sequence must not be handed again before its retry delay, however
+/// the stream's next delivery arrives: a delivery ahead of the held mark
+/// recovers it, and without a not-before that spends the retry cap in
+/// milliseconds and dead-letters early.
+#[tokio::test(start_paused = true)]
+async fn a_held_event_is_not_handed_again_before_its_retry_delay_whatever_arrives() {
+    let rig = Rig::with(2).await;
+    rig.spy.failing.lock().unwrap().push(0);
+    let script = Scripted::new([reference(0), reference(1)]);
+    let delay = Duration::from_millis(200);
+    let policy = RetryPolicy {
+        cap: None,
+        initial: delay,
+        multiplier: 2.0,
+        max: Duration::from_secs(10),
+        jitter: 0.0,
+    };
+    let mut hub = rig.hub(script).retrying(policy, || 0.0);
+    rig.project(&mut hub, "projector", 2);
+    let spy = rig.spy.clone();
+    serve(&mut hub, move || spy.handed().len() >= 2).await;
+    let times = rig.spy.seen.lock().unwrap().times.clone();
+    assert_eq!(rig.spy.handed(), [0, 1]);
+    assert!(
+        times[1] - times[0] >= delay,
+        "0 was handed again after {:?}, before its delay {delay:?}",
+        times[1] - times[0]
     );
 }
 
