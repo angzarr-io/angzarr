@@ -12,12 +12,10 @@ fn spec_proto() -> String {
 
 fn main() -> Result<(), angzarr_build::BuildError> {
     let spec = spec_proto();
-    // The fixtures, then the spec's protos, whose options.proto
+    // The fixtures, and angzarr's protos from the spec, whose options.proto
     // angzarr-proto's copy can trail.
-    let includes = &angzarr_build::Includes::embedded(&[
-        "../../../../angzarr-codegen/tests/fixtures",
-        spec.as_str(),
-    ]);
+    let includes =
+        &angzarr_build::Includes::vendored(&["../../../../angzarr-codegen/tests/fixtures"], &spec);
     // The components' names, for the code written by hand: the policy it
     // writes in place of the generated one takes the generated one's.
     let names: String = angzarr_build::component_names(PROTOS, includes)?

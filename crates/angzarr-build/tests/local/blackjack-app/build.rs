@@ -19,7 +19,7 @@ fn spec_proto() -> String {
 
 fn main() -> Result<(), angzarr_build::BuildError> {
     let spec = spec_proto();
-    let includes = &angzarr_build::Includes::embedded(&[spec.as_str()]);
+    let includes = &angzarr_build::Includes::vendored(&[], &spec);
     angzarr_build::wire(PROTOS, includes)?;
     angzarr_build::markup_domain(
         PROTOS,

@@ -12,10 +12,8 @@ fn spec_proto() -> String {
 
 fn main() -> Result<(), angzarr_build::BuildError> {
     let spec = spec_proto();
-    let includes = &angzarr_build::Includes::embedded(&[
-        "../../../../angzarr-codegen/tests/fixtures",
-        spec.as_str(),
-    ]);
+    let includes =
+        &angzarr_build::Includes::vendored(&["../../../../angzarr-codegen/tests/fixtures"], &spec);
     angzarr_build::wire(PROTOS, includes)?;
     angzarr_build::markup_domain(PROTOS, includes, &[("bare.v1", "crate::wire")])?;
     angzarr_build::adapters(PROTOS, includes, &[])?;
