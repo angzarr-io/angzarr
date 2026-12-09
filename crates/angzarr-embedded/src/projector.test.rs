@@ -185,6 +185,32 @@ fn each_stream_is_handed_what_it_is_owed_once() {
     assert_eq!(recorder.take(), [], "nothing new, nothing handed");
 }
 
+/// A held catch-up exposes its in-memory record of how far each stream
+/// was handed; a tracked one keeps that in its tracker and exposes none.
+/// Callers inspecting progress must not mistake one for the other.
+#[test]
+fn only_a_held_catch_up_exposes_its_record() {
+    let registry = registry();
+    let store = MemoryStore::new();
+    opened(&store, &registry, 1, 5);
+    let held_recorder = Recorder::default();
+    let mut held = CatchUp::new(&["account"], held_recorder.clone()).unwrap();
+    let tracked_recorder = Recorder::default();
+    let mut tracked =
+        CatchUp::tracked(&["account"], tracked_recorder.clone(), durable(&store)).unwrap();
+
+    step(&mut held, &store, &registry);
+    step(&mut tracked, &store, &registry);
+
+    let record = held.record().expect("a held catch-up exposes its record");
+    let next: Vec<u64> = record.seen.values().map(|seen| seen.next).collect();
+    assert_eq!(next, [2], "the one stream is owed from its next sequence");
+    assert!(
+        tracked.record().is_none(),
+        "a tracked catch-up holds no record"
+    );
+}
+
 /// Only the sources' streams are handed: a ledger stream is not an
 /// account's.
 #[test]
