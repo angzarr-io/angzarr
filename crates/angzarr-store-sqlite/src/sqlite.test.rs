@@ -503,6 +503,7 @@ async fn a_read_unit_ended_before_close_leaves_no_wal_behind() {
 fn on_a_runtime_of_its_own<F: std::future::Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
+        .enable_time()
         .build()
         .expect("a runtime")
         .block_on(future)
@@ -827,6 +828,34 @@ async fn a_store_in_memory_that_loses_its_connection_refuses_rather_than_reconne
         token.as_ref().map_err(code),
         Err(Some(code!("connection-lost"))),
         "{token:?}"
+    );
+}
+
+/// Why: a connection a call lets go of goes back to its pool on a task of
+/// the caller's runtime, and a store in memory has no other connection: a
+/// caller whose runtime ends with its call drops that task, the connection
+/// and the database with it, and every later call is refused
+/// (`connection-lost`) though the caller did nothing wrong. A call that
+/// ends the runtime it ran on must leave the data where the next runtime
+/// finds it. The runtime ends the moment the call returns, so the release
+/// is still pending: no sleep decides it.
+#[test]
+fn a_store_in_memory_keeps_its_data_when_a_calls_runtime_ends_with_the_call() {
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+    }
+    let s = stream(1);
+    let store = runtime().block_on(SqliteStore::open_in_memory()).unwrap();
+    let written = runtime().block_on(append(&store, s, 0, &[page(0, 1)]));
+    assert_eq!(written, Ok(1));
+    let read = runtime().block_on(store.read(s, 0, None));
+    assert_eq!(
+        read.as_ref().map(|book| book.pages.len()),
+        Ok(1),
+        "{read:?}"
     );
 }
 
