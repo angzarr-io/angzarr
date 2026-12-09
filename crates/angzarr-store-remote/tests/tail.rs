@@ -233,6 +233,11 @@ async fn only_the_followed_domains_are_pushed() {
     assert_eq!(book.cover.unwrap().domain, "account");
 }
 
+/// Books a subscriber that reads nothing is sent: more than its credit, the
+/// window of the connection (hyper's 2 MiB per stream) and the pump's own
+/// buffers hold together.
+const BOOKS: u64 = 24;
+
 /// Why: the writer never blocks on a subscriber. One that stops reading
 /// fills its credit's places (the books exceed the connection's window, so
 /// nothing leaves them) and is DROPPED (its stream ends RESOURCE_EXHAUSTED,
@@ -243,10 +248,10 @@ async fn only_the_followed_domains_are_pushed() {
 async fn a_slow_subscriber_is_dropped_then_catches_up_with_no_loss_or_duplicate() {
     let served = serve_with("tail-credit", 2).await;
     let mut books = joined(&served, FOLLOWER, follow(&["account"], 2)).await;
-    // It reads nothing while the writer commits ten books.
+    // It reads nothing while the writer commits many large books.
     tokio::time::timeout(PATIENCE, async {
-        for _ in 0..10 {
-            served.writer.append_sized(account(1), 1, 128 * 1024).await;
+        for _ in 0..BOOKS {
+            served.writer.append_sized(account(1), 1, 1024 * 1024).await;
         }
     })
     .await
@@ -286,7 +291,7 @@ async fn a_slow_subscriber_is_dropped_then_catches_up_with_no_loss_or_duplicate(
             .map(|p| p.sequence)
             .filter(|s| *s >= caught.next_sequence),
     );
-    assert_eq!(all, (0..12).collect::<Vec<u64>>(), "every event once");
+    assert_eq!(all, (0..BOOKS + 2).collect::<Vec<u64>>(), "every event once");
 }
 
 /// Why: a subscriber that disconnects is simply not sent to: the hub forgets
@@ -294,7 +299,14 @@ async fn a_slow_subscriber_is_dropped_then_catches_up_with_no_loss_or_duplicate(
 #[tokio::test]
 async fn a_disconnected_subscriber_is_forgotten() {
     let served = serve("tail-gone-away").await;
-    let books = joined(&served, FOLLOWER, follow(&["account"], 4)).await;
+    // Its upstream is closed: a call whose sending side is still open stays
+    // open when only its answers are dropped.
+    let books = joined(
+        &served,
+        FOLLOWER,
+        tokio_stream::iter(vec![open_item(&["account"], 4)]),
+    )
+    .await;
     assert_eq!(served.hub.subscribers(), 1);
     drop(books);
     tokio::time::timeout(PATIENCE, async {

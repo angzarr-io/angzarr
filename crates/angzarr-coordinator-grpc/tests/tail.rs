@@ -181,13 +181,14 @@ impl Served {
     }
 }
 
-/// A committed book whose page is larger than a default HTTP/2 window.
+/// A committed book of 1 MiB: a few of them fill the 2 MiB HTTP/2 stream
+/// window hyper defaults to.
 fn heavy(stream: StreamRef<'_>, sequence: u64) -> EventBook {
     let mut heavy = page(sequence, 1);
     heavy.body = Some(angzarr_proto::v1::event_page::Body::Event(
         prost_types::Any {
             type_url: "/angzarr.contract.v1.Page".to_string(),
-            value: vec![0; 128 * 1024],
+            value: vec![0; 1024 * 1024],
         },
     ));
     EventBook {
@@ -341,7 +342,7 @@ async fn a_follower_that_stops_reading_is_dropped_as_too_slow_with_its_key() {
     let served = serve(3).await;
     let mut books = joined(&served, FOLLOWER, follow(&["account"], 3)).await;
     tokio::time::timeout(PATIENCE, async {
-        for sequence in 0..16 {
+        for sequence in 0..24 {
             served.hub.publish(&heavy(account(1), sequence));
             tokio::task::yield_now().await;
         }
@@ -368,7 +369,14 @@ async fn a_follower_that_stops_reading_is_dropped_as_too_slow_with_its_key() {
 #[tokio::test]
 async fn a_gone_subscriber_is_forgotten_and_a_scopeless_one_refused() {
     let served = serve(8).await;
-    let books = joined(&served, FOLLOWER, follow(&["account"], 4)).await;
+    // Its upstream is closed: a call whose sending side is still open stays
+    // open when only its answers are dropped.
+    let books = joined(
+        &served,
+        FOLLOWER,
+        tokio_stream::iter(vec![opening(&["account"], 4)]),
+    )
+    .await;
     assert_eq!(served.hub.subscribers(), 1);
     drop(books);
     tokio::time::timeout(PATIENCE, async {
