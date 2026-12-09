@@ -16,7 +16,9 @@ use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::Export;
 use tonic::transport::Channel;
 
-use crate::served::{any, cover, nowhere, serve, ARRIVE, ARRIVED, DOMAIN, SEAT, SEATED, TOKEN};
+use crate::served::{
+    any, cover, nowhere, serve, table_registry, ARRIVE, ARRIVED, DOMAIN, SEAT, SEATED, TOKEN,
+};
 use crate::{App, OneStore, RemoteCoordinator};
 
 /// The runner: every domain it sends to is the coordinator's on
@@ -183,4 +185,58 @@ async fn a_command_the_owner_could_not_be_reached_for_is_its_callers_and_leaves_
 
     assert_eq!(failed.recovery(), Recovery::Retry, "{failed:?}");
     assert_eq!(rows(runner.store()).await, 0);
+}
+
+/// WHY: a runner's command and the daemon's own handling of it are one
+/// act (ctxloom's session runner, remote or local). The same command book
+/// must record the same event payloads on its stream whether it is sent
+/// through `Registry::remote` to a served coordinator (identify, allowlist,
+/// reach, owns, stamp, handle) or handled by the domain locally, and a
+/// repeat of it must be refused DUPLICATE with those same events in both.
+/// Per-run ids and timestamps are not compared.
+#[tokio::test]
+async fn a_command_sent_remotely_and_handled_locally_records_and_refuses_alike() {
+    let served = serve().await;
+    let remote = runner(served.channel().await).await;
+    let local = App::builder(OneStore::new(MemoryStore::new()), table_registry())
+        .start()
+        .await;
+    let payloads = |pages: Vec<angzarr_embedded::v1::EventPage>| -> Vec<(String, Vec<u8>)> {
+        (pages.iter())
+            .filter_map(angzarr_embedded::angzarr_router::page_event)
+            .map(|event| (event.type_url.clone(), event.value.clone()))
+            .collect()
+    };
+
+    let sent = remote.handle(seat(6), &sampled(1)).await.expect("applied");
+    let handled = local.handle(seat(6), &sampled(1)).await.expect("applied");
+    let sent_again = remote
+        .handle(seat(6), &sampled(1))
+        .await
+        .expect("a duplicate");
+    let handled_again = local
+        .handle(seat(6), &sampled(1))
+        .await
+        .expect("a duplicate");
+
+    assert_eq!(sent.delivery(), DeliveryOutcome::Applied);
+    assert_eq!(handled.delivery(), sent.delivery());
+    assert_eq!(sent_again.delivery(), DeliveryOutcome::Duplicate);
+    assert_eq!(handled_again.delivery(), sent_again.delivery());
+    let remote_events = payloads(served.events(&cover(6)).await);
+    assert_eq!(
+        remote_events,
+        payloads(local.events(&cover(6)).await.expect("reads"))
+    );
+    assert_eq!(remote_events, [(any(SEATED).type_url, Vec::new())]);
+    let answered = |handled: &Handled| -> Vec<(String, Vec<u8>)> {
+        payloads(
+            handled
+                .books()
+                .into_iter()
+                .flat_map(|book| book.pages)
+                .collect(),
+        )
+    };
+    assert_eq!(answered(&handled_again), answered(&sent_again));
 }
