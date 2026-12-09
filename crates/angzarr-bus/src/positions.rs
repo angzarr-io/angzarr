@@ -24,7 +24,7 @@
 //! [marks](Positions::marks).
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use angzarr_ports::{
     BoxFuture, EventStore, MaybeSend, MaybeSync, PositionKey, Processed, StoreError, StreamRef,
@@ -69,13 +69,36 @@ pub trait Positions: MaybeSend + MaybeSync {
 
 /// Positions in the event store's position records. See the module.
 pub struct DurablePositions<'s, S> {
-    store: &'s S,
+    store: Backing<'s, S>,
+}
+
+/// The store a [`DurablePositions`] writes: borrowed for a serve, or owned
+/// so the tracker is `'static` and can sit behind an `Arc<dyn Positions>`.
+enum Backing<'s, S> {
+    Borrowed(&'s S),
+    Owned(Arc<S>),
 }
 
 impl<'s, S> DurablePositions<'s, S> {
     /// Positions in `store`.
     pub fn new(store: &'s S) -> DurablePositions<'s, S> {
-        DurablePositions { store }
+        DurablePositions {
+            store: Backing::Borrowed(store),
+        }
+    }
+
+    /// Positions in `store`, owned: a tracker that outlives any borrow.
+    pub fn owning(store: Arc<S>) -> DurablePositions<'static, S> {
+        DurablePositions {
+            store: Backing::Owned(store),
+        }
+    }
+
+    fn store(&self) -> &S {
+        match &self.store {
+            Backing::Borrowed(store) => store,
+            Backing::Owned(store) => store,
+        }
     }
 }
 
@@ -98,13 +121,13 @@ impl<S: EventStore + Processed> Positions for DurablePositions<'_, S> {
                 },
                 mark,
             )];
-            self.store.write(Write::positions(&positions)).await?;
+            self.store().write(Write::positions(&positions)).await?;
             Ok(())
         })
     }
 
     fn marks<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
-        Box::pin(self.store.processed(name))
+        Box::pin(self.store().processed(name))
     }
 }
 
