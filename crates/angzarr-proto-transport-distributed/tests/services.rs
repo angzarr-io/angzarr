@@ -58,6 +58,9 @@ fn every_distributed_service_has_a_generated_client_and_server() {
             list_dead_letters => "ListDeadLetters", get_dead_letter => "GetDeadLetter",
             delete_dead_letter => "DeleteDeadLetter", replay_dead_letter => "ReplayDeadLetter",
         }
+        RemoteProjectorService, remote_projector_service_server::RemoteProjectorServiceServer, remote_projector_service_client::RemoteProjectorServiceClient {
+            follow => "Follow", list_streams => "ListStreams",
+        }
     };
 
     let set = prost_types::FileDescriptorSet::decode(

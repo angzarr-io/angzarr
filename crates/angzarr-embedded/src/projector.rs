@@ -37,7 +37,9 @@
 //!   event is a tombstone is destroyed.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use angzarr_bus::Positions;
 use angzarr_ports::{ChangeCursor, Changed, Changes, StreamChange, CHANGES_PAGE};
 
 use angzarr_proto::v1::{event_page, Cover, EventBook, EventPage};
@@ -48,7 +50,7 @@ use super::catalog::Catalog;
 use super::error::KernelError;
 use super::handle::Wait;
 use super::misconfigured::Misconfigured;
-use super::store::{PositionKey, ReadStore, ReadUnit, Store, StoreError, StreamRef, Write};
+use super::store::{ReadStore, ReadUnit, Store, StoreError, StreamRef};
 use super::upcast::upcast_pages;
 
 /// A projector caught up from a store: every stream of its sources, an
@@ -64,9 +66,16 @@ use super::upcast::upcast_pages;
 /// - **held** ([`CatchUp::new`]): in memory, a [`HeldRecord`], for a
 ///   projection held in memory, rebuilt by its first step from each
 ///   stream's start.
-/// - **stored** ([`CatchUp::stored`]): in the store, its positions under
-///   the projector's name, as the kernel keeps a policy's, so a durable
-///   projection resumes where it left off in a new process.
+/// - **tracked** ([`CatchUp::tracked`]): in a [`Positions`] tracker the
+///   caller supplies, under the projector's name, so a durable projection
+///   resumes where the tracker's marks say in a new process. The tracker
+///   decides where the marks live: the store's own
+///   ([`DurablePositions`](angzarr_bus::DurablePositions)), or a
+///   projector's database, which commits its rows and its marks in one
+///   transaction. The catch-up reads the tracker's marks once, at its
+///   first step, and again after a step ended at a store error; between
+///   them it holds them, so a second writer of the same positions is not
+///   seen.
 ///
 /// A purged stream needs no special case: sequences never restart, so
 /// the record stays true and the projector is handed the stream's
@@ -97,8 +106,9 @@ use super::upcast::upcast_pages;
 /// Each page is upcast as a policy's trigger is, through its
 /// domain's upcast port. A book the projector fails (or that does not
 /// upcast) keeps the stream where it was, so the next step hands it again;
-/// the other streams go on. Delivery is at least once: a stored position
-/// is written after its book is handed.
+/// the other streams go on. Delivery is at least once: a tracked position
+/// is recorded after its book is handed, and a failed record keeps the
+/// stream owed.
 pub struct CatchUp<P> {
     projector: P,
     sources: Vec<String>,
@@ -117,11 +127,22 @@ pub struct CatchUp<P> {
 /// Where a [`CatchUp`] keeps its record.
 enum Record {
     Held(HeldRecord),
-    Stored,
+    Tracked(Tracked),
 }
 
-/// A held catch-up's record, in memory: what a stored one keeps in the
-/// store as positions, of one projector, every stream it has handed a book
+/// A tracked catch-up's record: the tracker, and the marks it listed.
+struct Tracked {
+    positions: Arc<dyn Positions>,
+    /// The next sequence each stream is owed, by [`key`]; `None` until read
+    /// (the first step, and after a step ended at a store error).
+    marks: Option<Marks>,
+}
+
+/// A tracked catch-up's held marks: the next sequence each stream is owed.
+type Marks = BTreeMap<(String, Vec<u8>, Option<String>), u64>;
+
+/// A held catch-up's record, in memory: what a tracked one keeps in its
+/// tracker as marks, of one projector, every stream it has handed a book
 /// by [`key`], with how far it is.
 #[derive(Default)]
 pub struct HeldRecord {
@@ -207,10 +228,18 @@ impl<P: ProjectorHandler> CatchUp<P> {
         Self::kept(sources, projector, Record::Held(HeldRecord::default()))
     }
 
-    /// `projector` over the streams of `sources`, its positions in the
-    /// store, under its name. Refused for no source.
-    pub fn stored(sources: &[&str], projector: P) -> Result<CatchUp<P>, Misconfigured> {
-        Self::kept(sources, projector, Record::Stored)
+    /// `projector` over the streams of `sources`, its positions in
+    /// `tracker`, under its name. Refused for no source.
+    pub fn tracked(
+        sources: &[&str],
+        projector: P,
+        tracker: Arc<dyn Positions>,
+    ) -> Result<CatchUp<P>, Misconfigured> {
+        let record = Record::Tracked(Tracked {
+            positions: tracker,
+            marks: None,
+        });
+        Self::kept(sources, projector, record)
     }
 
     fn kept(sources: &[&str], projector: P, record: Record) -> Result<CatchUp<P>, Misconfigured> {
@@ -238,11 +267,11 @@ impl<P: ProjectorHandler> CatchUp<P> {
     }
 
     /// Its record of what it handed, held in memory; `None` when it keeps
-    /// its record in the store.
+    /// its record in a tracker.
     pub fn record(&self) -> Option<&HeldRecord> {
         match &self.record {
             Record::Held(held) => Some(held),
-            Record::Stored => None,
+            Record::Tracked(_) => None,
         }
     }
 
@@ -255,14 +284,49 @@ impl<P: ProjectorHandler> CatchUp<P> {
         store: &S,
         catalog: &Catalog,
     ) -> Result<Caught, KernelError> {
+        self.marked().await.map_err(KernelError::Store)?;
+        let stepped = self.scanned(store, catalog).await;
+        self.forget_marks_on_store_error(&stepped);
+        stepped
+    }
+
+    /// [`CatchUp::step`] once the marks are read.
+    async fn scanned<S: ReadStore + Store>(
+        &mut self,
+        store: &S,
+        catalog: &Catalog,
+    ) -> Result<Caught, KernelError> {
         let mut caught = Caught::default();
         let mut reads = store.begin_read().await.map_err(KernelError::Store)?;
         for cover in self.listed(&mut reads).await? {
-            self.catch_stream(store, &mut reads, catalog, cover, &mut caught)
+            self.catch_stream(&mut reads, catalog, cover, &mut caught)
                 .await?;
         }
         drop(reads);
         Ok(caught)
+    }
+
+    /// A tracked record's marks, read from the tracker if not held.
+    async fn marked(&mut self) -> Result<(), StoreError> {
+        let Record::Tracked(tracked) = &mut self.record else {
+            return Ok(());
+        };
+        if tracked.marks.is_none() {
+            let listed = tracked.positions.marks(self.projector.name()).await?;
+            let marks = listed.iter().map(|(cover, mark)| (key(cover), *mark));
+            tracked.marks = Some(marks.collect());
+        }
+        Ok(())
+    }
+
+    /// A step ended at a store error: what the tracker holds may differ
+    /// from the held marks (a record that failed midway), so the next step
+    /// reads them again.
+    fn forget_marks_on_store_error<T>(&mut self, stepped: &Result<T, KernelError>) {
+        if let (Record::Tracked(tracked), Err(KernelError::Store(_))) = (&mut self.record, stepped)
+        {
+            tracked.marks = None;
+        }
     }
 
     /// One step following the store's change feed: the streams of the
@@ -281,6 +345,18 @@ impl<P: ProjectorHandler> CatchUp<P> {
         if !self.scan && self.owed.is_empty() {
             return Ok(None);
         }
+        self.marked().await.map_err(KernelError::Store)?;
+        let stepped = self.followed(store, catalog).await;
+        self.forget_marks_on_store_error(&stepped);
+        stepped.map(Some)
+    }
+
+    /// [`CatchUp::step_if_changed`] once the feed is read and the marks are.
+    async fn followed<S: ReadStore + Store + Changes>(
+        &mut self,
+        store: &S,
+        catalog: &Catalog,
+    ) -> Result<Caught, KernelError> {
         let mut caught = Caught::default();
         let mut reads = store.begin_read().await.map_err(KernelError::Store)?;
         let covers = match self.scan {
@@ -289,7 +365,7 @@ impl<P: ProjectorHandler> CatchUp<P> {
         };
         for cover in covers {
             let settled = match self
-                .catch_stream(store, &mut reads, catalog, cover.clone(), &mut caught)
+                .catch_stream(&mut reads, catalog, cover.clone(), &mut caught)
                 .await
             {
                 // An edition gone since the feed told of its stream: no
@@ -304,7 +380,7 @@ impl<P: ProjectorHandler> CatchUp<P> {
         }
         drop(reads);
         self.scan = false;
-        Ok(Some(caught))
+        Ok(caught)
     }
 
     /// Read what the store's change feed tells since the cursor: the
@@ -370,19 +446,15 @@ impl<P: ProjectorHandler> CatchUp<P> {
     /// Hand `cover`'s stream what it is owed, read through `reads`: its
     /// pages from where the projector is on it, upcast, as one book.
     /// Whether it is owed nothing more: `false` for a book that failed.
-    async fn catch_stream<S: Store, U: ReadUnit>(
+    async fn catch_stream<U: ReadUnit>(
         &mut self,
-        store: &S,
         reads: &mut U,
         catalog: &Catalog,
         cover: Cover,
         caught: &mut Caught,
     ) -> Result<bool, KernelError> {
         let stream = StreamRef::try_from(&cover).map_err(KernelError::Store)?;
-        let from = self
-            .owed(store, reads, &cover)
-            .await
-            .map_err(KernelError::Store)?;
+        let from = self.owed(reads, &cover).await.map_err(KernelError::Store)?;
         let slice = reads
             .read(stream, from, None)
             .await
@@ -402,7 +474,7 @@ impl<P: ProjectorHandler> CatchUp<P> {
             caught.failures.push((cover, KernelError::Router(error)));
             return Ok(false);
         }
-        self.handed(store, &cover, slice.next_sequence)
+        self.handed(&cover, slice.next_sequence)
             .await
             .map_err(KernelError::Store)?;
         caught.handed.push(cover);
@@ -410,23 +482,20 @@ impl<P: ProjectorHandler> CatchUp<P> {
     }
 
     /// Where the projector is on `cover`'s stream: the next sequence it is
-    /// owed. Held, where it was handed to; stored, the store's position.
+    /// owed. Held, where it was handed to; tracked, the tracker's mark.
     /// A position past the stream's head (an edition stream removed, which
     /// reads as main's again) is owed from its start. A purged stream's
     /// sequences never restart: it is owed from its position on, its
     /// tombstone first.
-    async fn owed<S: Store, U: ReadUnit>(
-        &self,
-        store: &S,
-        reads: &mut U,
-        cover: &Cover,
-    ) -> Result<u64, StoreError> {
+    async fn owed<U: ReadUnit>(&self, reads: &mut U, cover: &Cover) -> Result<u64, StoreError> {
         let stream = StreamRef::try_from(cover)?;
         let at = match &self.record {
-            Record::Stored => {
-                let handler = self.projector.name();
-                store.position(PositionKey { handler, stream }).await?
-            }
+            Record::Tracked(tracked) => tracked
+                .marks
+                .as_ref()
+                .and_then(|marks| marks.get(&key(cover)))
+                .copied()
+                .unwrap_or(0),
             Record::Held(held) => held.seen.get(&key(cover)).map_or(0, |seen| seen.next),
         };
         if at == 0 {
@@ -439,21 +508,17 @@ impl<P: ProjectorHandler> CatchUp<P> {
     }
 
     /// Keep that `cover`'s stream was handed up to `next`: in its record,
-    /// held or stored.
-    async fn handed<S: Store>(
-        &mut self,
-        store: &S,
-        cover: &Cover,
-        next: u64,
-    ) -> Result<(), StoreError> {
+    /// held or tracked. A tracker that fails to record leaves the held
+    /// marks as they were, so the stream stays owed.
+    async fn handed(&mut self, cover: &Cover, next: u64) -> Result<(), StoreError> {
         match &mut self.record {
-            Record::Stored => {
-                let handler = self.projector.name();
-                let stream = StreamRef::try_from(cover)?;
-                store
-                    .write(Write::positions(&[(PositionKey { handler, stream }, next)]))
-                    .await
-                    .map(drop)
+            Record::Tracked(tracked) => {
+                let name = self.projector.name();
+                tracked.positions.record(name, cover, next).await?;
+                if let Some(marks) = &mut tracked.marks {
+                    marks.insert(key(cover), next);
+                }
+                Ok(())
             }
             Record::Held(held) => {
                 let cover = cover.clone();
