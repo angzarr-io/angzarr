@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use angzarr_embedded::angzarr_bus::DurablePositions;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::hpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::router::ProjectorHandler;
@@ -145,14 +146,18 @@ impl ProjectorHandler for Counting {
 async fn catch_up_once(path: &Path, registry: &Registry, stored: bool) -> (Duration, u64, u64) {
     let counting = Counting::default();
     let start = Instant::now();
-    let store = SqliteStore::open(path).await.expect("opens");
+    let store = Arc::new(SqliteStore::open(path).await.expect("opens"));
     let mut catch_up = match stored {
-        true => CatchUp::stored(&[domain::DOMAIN], counting.clone()),
+        true => CatchUp::tracked(
+            &[domain::DOMAIN],
+            counting.clone(),
+            Arc::new(DurablePositions::owning(Arc::clone(&store))),
+        ),
         false => CatchUp::new(&[domain::DOMAIN], counting.clone()),
     }
     .expect("a source is named");
     let caught = catch_up
-        .step(&store, registry.catalog())
+        .step(&*store, registry.catalog())
         .await
         .expect("steps");
     let took = start.elapsed();

@@ -50,7 +50,7 @@ use super::catalog::Catalog;
 use super::error::KernelError;
 use super::handle::Wait;
 use super::misconfigured::Misconfigured;
-use super::store::{ReadStore, ReadUnit, Store, StoreError, StreamRef};
+use super::store::{ReadStore, ReadUnit, Slice, Store, StoreError, StreamRef};
 use super::upcast::upcast_pages;
 
 /// A projector caught up from a store: every stream of its sources, an
@@ -453,11 +453,7 @@ impl<P: ProjectorHandler> CatchUp<P> {
         caught: &mut Caught,
     ) -> Result<bool, KernelError> {
         let stream = StreamRef::try_from(&cover).map_err(KernelError::Store)?;
-        let from = self.owed(reads, &cover).await.map_err(KernelError::Store)?;
-        let slice = reads
-            .read(stream, from, None)
-            .await
-            .map_err(KernelError::Store)?;
+        let slice = self.read_owed(reads, stream, &cover).await?;
         if slice.pages.is_empty() {
             return Ok(true);
         }
@@ -480,15 +476,36 @@ impl<P: ProjectorHandler> CatchUp<P> {
         Ok(true)
     }
 
+    /// The pages `cover`'s stream is owed, read from where the projector is
+    /// on it, with the stream's head: one read, whose head is the check that
+    /// the position is still on the stream. A position past the stream's
+    /// head (an edition stream removed, which reads as main's again) is
+    /// owed from its start, read again from 0. A purged stream's sequences
+    /// never restart: it is owed from its position on, its tombstone first.
+    async fn read_owed<U: ReadUnit>(
+        &self,
+        reads: &mut U,
+        stream: StreamRef<'_>,
+        cover: &Cover,
+    ) -> Result<Slice, KernelError> {
+        let at = self.position(cover);
+        let slice = reads
+            .read(stream, at, None)
+            .await
+            .map_err(KernelError::Store)?;
+        if slice.next_sequence >= at {
+            return Ok(slice);
+        }
+        reads
+            .read(stream, 0, None)
+            .await
+            .map_err(KernelError::Store)
+    }
+
     /// Where the projector is on `cover`'s stream: the next sequence it is
     /// owed. Held, where it was handed to; tracked, the tracker's mark.
-    /// A position past the stream's head (an edition stream removed, which
-    /// reads as main's again) is owed from its start. A purged stream's
-    /// sequences never restart: it is owed from its position on, its
-    /// tombstone first.
-    async fn owed<U: ReadUnit>(&self, reads: &mut U, cover: &Cover) -> Result<u64, StoreError> {
-        let stream = StreamRef::try_from(cover)?;
-        let at = match &self.record {
+    fn position(&self, cover: &Cover) -> u64 {
+        match &self.record {
             Record::Tracked(tracked) => tracked
                 .marks
                 .as_ref()
@@ -496,13 +513,6 @@ impl<P: ProjectorHandler> CatchUp<P> {
                 .copied()
                 .unwrap_or(0),
             Record::Held(held) => held.seen.get(&key(cover)).map_or(0, |seen| seen.next),
-        };
-        if at == 0 {
-            return Ok(0);
-        }
-        match reads.head(stream).await?.next_sequence < at {
-            true => Ok(0),
-            false => Ok(at),
         }
     }
 

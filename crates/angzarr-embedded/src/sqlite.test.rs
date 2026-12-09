@@ -582,6 +582,59 @@ async fn measure_a_commands_round_trips() {
     );
 }
 
+// ------------------------------------------- a caught-up catch-up's cost
+
+/// A projector that is handed books and answers nothing.
+struct Quiet;
+
+impl crate::angzarr_router::router::ProjectorHandler for Quiet {
+    fn name(&self) -> &str {
+        "quiet"
+    }
+
+    async fn dispatch(
+        &self,
+        _: &crate::angzarr_router::hpb::ProjectRequest,
+    ) -> Result<
+        crate::angzarr_router::hpb::ProjectResponse,
+        crate::angzarr_router::error::CodedError,
+    > {
+        Ok(crate::angzarr_router::hpb::ProjectResponse::default())
+    }
+}
+
+/// Why: a catch-up that owes every stream nothing (a projector restarted
+/// over a settled store) must cost one read per stream, not the stream's
+/// head and then its read: its statements over 2N streams are the same
+/// fixed few plus one for each stream more, and it hands nothing. A step
+/// that looked a stream's head up before reading it paid two or more.
+#[tokio::test]
+async fn a_caught_up_catch_up_reads_each_stream_once() {
+    let registry = registry();
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let mut spent = Vec::new();
+    let mut had = 0u8;
+    for streams in [5u8, 10] {
+        for n in had..streams {
+            handle::<Tally>(&store, &registry, add(cover("tally", u128::from(n) + 1), n + 1, 3))
+                .await
+                .unwrap();
+        }
+        had = streams;
+        let mut catch_up = crate::CatchUp::new(&["tally"], Quiet).unwrap();
+        let first = catch_up.step(&store, registry.catalog()).await.unwrap();
+        assert_eq!(first.handed().len(), usize::from(streams));
+        let before = store.round_trips();
+        let second = catch_up.step(&store, registry.catalog()).await.unwrap();
+        assert!(second.handed().is_empty(), "nothing is owed");
+        spent.push(store.round_trips() - before);
+    }
+    let [five, ten] = spent[..] else {
+        unreachable!()
+    };
+    assert_eq!(ten - five, 5, "one read for each stream more: {spent:?}");
+}
+
 // ------------------------------------------------------ a resume's cost
 
 /// A resume over settled streams costs the same statements for each: its
