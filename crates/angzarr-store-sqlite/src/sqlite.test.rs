@@ -958,6 +958,7 @@ async fn a_read_of_one_stream_searches_that_stream_alone() {
     let reads = [
         ("LAST", crate::statements::LAST, 3),
         ("PAGES", crate::statements::PAGES, 5),
+        ("PAGES_AND_LAST", crate::statements::PAGES_AND_LAST, 4),
         ("OF_COMMAND", crate::statements::OF_COMMAND, 4),
         ("OF_CORRELATION", crate::statements::OF_CORRELATION, 4),
         ("UNTIL", crate::statements::UNTIL, 4),
@@ -2576,6 +2577,41 @@ async fn a_handle_counts_the_statements_it_sends() {
     assert_eq!(store.round_trips(), 6);
     store.read(stream(1), 0, None).await.unwrap();
     assert_eq!(store.round_trips(), 7);
+}
+
+/// Why: a read to the end, from any sequence, is the range and the head
+/// of ONE moment, and one statement is one moment without the `BEGIN`,
+/// head and `COMMIT` round trips of a transaction. A
+/// projector's restart reads each stream it owes nothing from its head: that
+/// read is one statement, and answers no pages with the head.
+#[tokio::test]
+async fn a_read_to_the_end_is_one_statement_from_anywhere() {
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    append(&store, stream(1), 0, &[page(0, 1), page(1, 1), page(2, 1)])
+        .await
+        .unwrap();
+    for (from, expected) in [(0, 3), (1, 2), (2, 1), (3, 0), (9, 0)] {
+        let before = store.round_trips();
+        let slice = store.read(stream(1), from, None).await.unwrap();
+        assert_eq!(store.round_trips() - before, 1, "from {from}");
+        assert_eq!(slice.pages.len(), expected, "from {from}");
+        assert_eq!(slice.next_sequence, 3, "the head, from {from}");
+        assert!(
+            slice.pages.iter().all(|p| p.sequence >= from),
+            "only pages from {from}: {slice:?}"
+        );
+    }
+}
+
+/// Why: a stream that holds nothing has head 0 whatever is asked of it.
+#[tokio::test]
+async fn a_read_to_the_end_of_an_empty_stream_has_head_zero() {
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    for from in [0, 4] {
+        let slice = store.read(stream(1), from, None).await.unwrap();
+        assert!(slice.pages.is_empty());
+        assert_eq!(slice.next_sequence, 0);
+    }
 }
 
 // ---------------------------------------------- the outbox, per stream

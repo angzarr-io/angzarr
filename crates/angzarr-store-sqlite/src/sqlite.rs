@@ -1047,21 +1047,26 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(head_after(last.last()))
     }
 
-    /// The pages `from <= sequence < to`, with the stream's head.
+    /// The pages `from <= sequence < to`, with the stream's head. A read to
+    /// the end is one statement ([`Exec::read_to_end`]); a bounded one the
+    /// range and then the head, the caller's transaction making them one
+    /// moment.
     async fn read(
         &mut self,
         stream: StreamRef<'_>,
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
+        let Some(to) = to else {
+            return self.read_to_end(stream, from).await;
+        };
         let [domain, root, edition] = view_of(stream);
-        let to = to.map_or(i64::MAX, statements::sequence_column);
         let range = [
             domain,
             root,
             edition,
             Value::Int(statements::sequence_column(from)),
-            Value::Int(to),
+            Value::Int(statements::sequence_column(to)),
         ];
         let pages = self.pages(stream, statements::PAGES, range).await?;
         let head = self.head(stream).await?;
@@ -1069,6 +1074,32 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             next_sequence: head.next_sequence,
             last_recorded_at: head.last_recorded_at,
             pages,
+        })
+    }
+
+    /// The pages `from <= sequence` with the stream's head, in ONE
+    /// statement, so they are one moment wherever it runs: the rows from
+    /// `from` and the stream's last row, which is the head's. The last row
+    /// is a page of the slice only when it is at or after `from`.
+    async fn read_to_end(&mut self, stream: StreamRef<'_>, from: u64) -> Result<Slice, StoreError> {
+        let [domain, root, edition] = view_of(stream);
+        let range = [
+            domain,
+            root,
+            edition,
+            Value::Int(statements::sequence_column(from)),
+        ];
+        let mut rows = self
+            .pages(stream, statements::PAGES_AND_LAST, range)
+            .await?;
+        rows.sort_by_key(|page| page.sequence);
+        rows.dedup_by_key(|page| page.sequence);
+        let head = head_after(rows.last());
+        rows.retain(|page| page.sequence >= from);
+        Ok(Slice {
+            next_sequence: head.next_sequence,
+            last_recorded_at: head.last_recorded_at,
+            pages: rows,
         })
     }
 
@@ -1505,9 +1536,9 @@ impl EventStore for SqliteStore {
         })
     }
 
-    /// One statement when the read runs to the end from 0, its last page
-    /// the head; otherwise the range and the head in one read transaction,
-    /// so they are one moment.
+    /// One statement when the read runs to the end ([`Exec::read_to_end`]),
+    /// whatever `from`; otherwise the range and the head in one read
+    /// transaction, so they are one moment.
     async fn read(
         &self,
         stream: StreamRef<'_>,
@@ -1515,16 +1546,8 @@ impl EventStore for SqliteStore {
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
         let mut ex = self.conn.exec().await?;
-        if from == 0 && to.is_none() {
-            let [domain, root, edition] = view_of(stream);
-            let all = [domain, root, edition, Value::Int(0), Value::Int(i64::MAX)];
-            let pages = ex.pages(stream, statements::PAGES, all).await?;
-            let head = head_after(pages.last());
-            return Ok(Slice {
-                next_sequence: head.next_sequence,
-                last_recorded_at: head.last_recorded_at,
-                pages,
-            });
+        if to.is_none() {
+            return ex.read_to_end(stream, from).await;
         }
         ex.count();
         let tx = ex.conn.begin().await.map_err(unavailable)?;

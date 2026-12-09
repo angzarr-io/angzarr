@@ -181,7 +181,7 @@ async fn a_read_waits_on_no_write_in_flight_on_its_handle() {
     assert_eq!(sequences(&store, s).await, [0]);
 }
 
-/// Why: a read of one moment (a range and its head, in one read
+/// Why: a read of one moment (a bounded range and its head, in one read
 /// transaction) may be long; a writer on the same handle must not wait for
 /// it. Another stream's write lands while the read is held open, and the
 /// read, let go, still answers its own moment.
@@ -195,7 +195,7 @@ async fn a_write_waits_on_no_read_in_flight_on_its_handle() {
         .unwrap();
     let held = store.stall.arm(Point::Read, Then::Continue);
     let reader = Arc::clone(&store);
-    let read = tokio::spawn(async move { reader.read(stream(1), 1, None).await });
+    let read = tokio::spawn(async move { reader.read(stream(1), 1, Some(2)).await });
     held.reached.notified().await;
     let written = tokio::time::timeout(UNBLOCKED, append(&*store, t, 0, &[page(0, 2)])).await;
     let grown = tokio::time::timeout(UNBLOCKED, append(&*store, s, 2, &[page(2, 2)])).await;

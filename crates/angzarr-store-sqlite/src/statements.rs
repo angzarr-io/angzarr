@@ -66,6 +66,20 @@ pub(crate) const PAGES: &str = concat!(
     " AND sequence >= ?4 AND sequence < ?5 ORDER BY sequence"
 );
 
+/// Rows `(sequence, page, wire)` with `?4 <= sequence`, and the stream's last
+/// page whether or not it is in that range (once more if it is: the caller
+/// drops the repeat), in one statement: the pages from `?4` to the end and
+/// the head are one moment, with no transaction round trips. Each member
+/// searches the stream's key, as [`PAGES`] and [`LAST`] do.
+pub(crate) const PAGES_AND_LAST: &str = concat!(
+    "SELECT sequence, page, wire FROM (SELECT sequence, page, wire FROM events WHERE ",
+    view!(),
+    " AND sequence >= ?4 ORDER BY sequence) UNION ALL \
+     SELECT sequence, page, wire FROM (SELECT sequence, page, wire FROM events WHERE ",
+    view!(),
+    " ORDER BY sequence DESC LIMIT 1)"
+);
+
 /// Rows `(sequence, page, wire)` the command `?4` caused: the dedup lookup.
 pub(crate) const OF_COMMAND: &str = concat!(
     "SELECT sequence, page, wire FROM events WHERE ",
