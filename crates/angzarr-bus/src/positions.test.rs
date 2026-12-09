@@ -88,6 +88,19 @@ async fn a_memory_tracker_tells_a_stream_from_the_same_stream_in_an_edition() {
     assert_eq!(tracker.marks("feed").await, Ok(vec![(stream(None), 4)]));
 }
 
+/// WHY: a tracker behind an `Arc<dyn Positions>` must be `'static`, so it
+/// owns its store; the marks it records are the store's own.
+#[tokio::test]
+async fn an_owning_durable_tracker_records_in_the_store_it_owns() {
+    let store = Arc::new(MemoryStore::default());
+    let owning: Arc<dyn Positions> = Arc::new(DurablePositions::owning(Arc::clone(&store)));
+    owning.record("feed", &stream(None), 4).await.unwrap();
+    assert_eq!(
+        DurablePositions::new(&*store).marks("feed").await,
+        Ok(vec![(stream(None), 4)])
+    );
+}
+
 #[tokio::test]
 async fn a_serve_beginning_leaves_a_durable_tracker_alone() {
     let store = MemoryStore::default();
