@@ -174,6 +174,7 @@ impl Writer {
             cover: Some(stream.to_cover()),
             pages,
             next_sequence: head + count,
+            notices: Vec::new(),
             snapshot: None,
         });
     }
@@ -200,6 +201,7 @@ impl Writer {
             cover: Some(stream.to_cover()),
             next_sequence: tombstone.next_sequence,
             pages: tombstone.pages,
+            notices: Vec::new(),
             snapshot: None,
         });
     }

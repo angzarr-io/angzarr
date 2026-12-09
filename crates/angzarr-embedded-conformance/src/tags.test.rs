@@ -138,6 +138,31 @@ const UNBOUND: Tag = Tag {
     why: "no step binding drives it yet",
 };
 
+/// Notices (presence rosters, up and down) are not built: no holder, no
+/// roster, no notice book exists in angzarr-embedded yet. A later phase
+/// builds them in the kernel and turns each of these tags into a binding.
+const UNBOUND_NOTICES: Tag = Tag {
+    name: "unbound_notices",
+    why: "notices are not implemented yet; the notices phase builds them and binds this scenario",
+};
+
+/// Follow credit (the bidirectional `Follow` of `RemoteProjectorService`,
+/// its credit and its too-slow drop) is not built. A later phase builds it
+/// and turns each of these tags into a binding.
+const UNBOUND_FOLLOW: Tag = Tag {
+    name: "unbound_follow",
+    why: "Follow credit is not implemented yet; the Follow phase builds it and binds this scenario",
+};
+
+/// Liveness by heartbeat is the distributed transport's: a holder in process
+/// has no connection to go silent and no writer to drop it, so a lapse is
+/// never judged. Notices are not implemented yet either; the notices phase
+/// decides whether this stays a divergence or is bound.
+const NO_LAPSE: Tag = Tag {
+    name: "divergence_no_lapse",
+    why: "a holder in process sends no heartbeats and has no connection a writer could drop: no lapse is judged; notices are not implemented yet",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_discovery.feature
@@ -192,6 +217,67 @@ const TAGGED: &[(&str, Tag)] = &[
     // fact_flow.feature
     ("C-0609", NO_DELIVER),
     ("C-0782", NO_DELIVER),
+    // follow.feature
+    ("C-0935", UNBOUND_FOLLOW),
+    ("C-0936", UNBOUND_FOLLOW),
+    ("C-0937", UNBOUND_FOLLOW),
+    ("C-0938", UNBOUND_FOLLOW),
+    ("C-0939", UNBOUND_FOLLOW),
+    ("C-0940", UNBOUND_FOLLOW),
+    ("C-0941", UNBOUND_FOLLOW),
+    ("C-0942", UNBOUND_FOLLOW),
+    ("C-0943", UNBOUND_FOLLOW),
+    ("C-0944", UNBOUND_FOLLOW),
+    ("C-0945", UNBOUND_FOLLOW),
+    ("C-0946", UNBOUND_FOLLOW),
+    ("C-0947", UNBOUND_FOLLOW),
+    ("C-0948", UNBOUND_FOLLOW),
+    ("C-0949", UNBOUND_FOLLOW),
+    ("C-0950", UNBOUND_FOLLOW),
+    ("C-0951", UNBOUND_FOLLOW),
+    ("C-0952", UNBOUND_FOLLOW),
+    // notices.feature
+    ("C-0894", UNBOUND_NOTICES),
+    ("C-0895", UNBOUND_NOTICES),
+    ("C-0896", UNBOUND_NOTICES),
+    ("C-0897", UNBOUND_NOTICES),
+    ("C-0898", UNBOUND_NOTICES),
+    ("C-0899", UNBOUND_NOTICES),
+    ("C-0900", UNBOUND_NOTICES),
+    ("C-0901", UNBOUND_NOTICES),
+    ("C-0902", UNBOUND_NOTICES),
+    ("C-0924", UNBOUND_NOTICES),
+    ("C-0903", UNBOUND_NOTICES),
+    ("C-0904", NO_LAPSE),
+    ("C-0905", NO_LAPSE),
+    ("C-0906", UNBOUND_NOTICES),
+    ("C-0934", NO_LAPSE),
+    ("C-0907", UNBOUND_NOTICES),
+    ("C-0908", UNBOUND_NOTICES),
+    ("C-0909", UNBOUND_NOTICES),
+    ("C-0910", UNBOUND_NOTICES),
+    ("C-0911", UNBOUND_NOTICES),
+    ("C-0912", UNBOUND_NOTICES),
+    ("C-0913", UNBOUND_NOTICES),
+    ("C-0914", UNBOUND_NOTICES),
+    ("C-0915", UNBOUND_NOTICES),
+    ("C-0916", UNBOUND_NOTICES),
+    ("C-0917", UNBOUND_NOTICES),
+    ("C-0918", UNBOUND_NOTICES),
+    ("C-0919", UNBOUND_NOTICES),
+    ("C-0920", UNBOUND_NOTICES),
+    ("C-0921", UNBOUND_NOTICES),
+    ("C-0922", UNBOUND_NOTICES),
+    ("C-0923", UNBOUND_NOTICES),
+    ("C-0925", UNBOUND_NOTICES),
+    ("C-0926", UNBOUND_NOTICES),
+    ("C-0927", UNBOUND_NOTICES),
+    ("C-0928", UNBOUND_NOTICES),
+    ("C-0929", UNBOUND_NOTICES),
+    ("C-0930", UNBOUND_NOTICES),
+    ("C-0931", UNBOUND_NOTICES),
+    ("C-0932", UNBOUND_NOTICES),
+    ("C-0933", UNBOUND_NOTICES),
     // policy_addressing.feature
     ("C-0737", WAITING_CALLER_ANSWERED),
     // policy_refusal.feature

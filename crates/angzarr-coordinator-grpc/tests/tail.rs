@@ -171,6 +171,7 @@ impl Served {
             pages,
             next_sequence: head + count,
             snapshot: None,
+            notices: Vec::new(),
         });
     }
 }

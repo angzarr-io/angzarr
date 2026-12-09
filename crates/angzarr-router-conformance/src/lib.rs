@@ -994,6 +994,7 @@ pub fn order_history(
             .map(|((kind, value), sequence)| event_page(sequence, order_event(kind, value)))
             .collect(),
         next_sequence: history.len() as u64,
+        notices: Vec::new(),
     }
 }
 
