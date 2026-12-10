@@ -114,6 +114,7 @@ mod handle;
 pub mod log;
 pub mod markup;
 mod misconfigured;
+mod outputs;
 mod payload;
 mod policy;
 mod projector;
@@ -294,6 +295,10 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(boxed(upcast_samples()));
     samples.extend(boxed(failure_samples()));
     samples.extend(boxed(router_samples()));
+    samples.push(Box::new(markup::UnderivedRoot {
+        input_type: "toy.wallet.v1.Hold".to_string(),
+        ext_err_txt: "an aggregate never contains ':'".to_string(),
+    }));
     samples.push(Box::new(NotSnapshotted {
         anchor: "toy.wallet.v1.WalletState".to_string(),
     }));

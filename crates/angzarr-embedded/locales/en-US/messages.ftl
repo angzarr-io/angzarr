@@ -64,6 +64,7 @@ predecessor-missing = event { $sequence } of stream { $stream } waits on event {
 
 payload-unknown-type = no decoder for the type { $type_url }
 payload-decode = a payload of type { $type_url } does not decode
+underived-root = the root of an output of type { $input_type } could not be derived from its root field: { $ext_err_txt }
 not-snapshotted = a snapshot of { $anchor } was handed to a state that takes none, so it cannot be restored
 payload-invalid = a payload of type { $type_url } is not a valid value: { $reason }
 wire-missing = { $message }.{ $field } is required and absent

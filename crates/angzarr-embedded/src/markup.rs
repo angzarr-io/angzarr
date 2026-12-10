@@ -259,6 +259,26 @@ impl<A: Aggregate> Emit<A> {
         }))
     }
 
+    /// No events and no continuation: what a decision recording nothing
+    /// answers.
+    pub fn none() -> Emit<A> {
+        emitted(Vec::new())
+    }
+
+    /// These events, then `next`'s, applied after them, its continuation
+    /// after this one's.
+    pub fn and(self, next: Emit<A>) -> Emit<A> {
+        if self.next.is_none() {
+            let mut events = self.events;
+            events.extend(next.events);
+            return Emit {
+                events,
+                next: next.next,
+            };
+        }
+        self.push(Box::new(move |_, _| Ok(next)))
+    }
+
     /// `step` after this emit's continuation, if it has one, else as it.
     fn push(self, step: Step<A>) -> Emit<A> {
         let next: Step<A> = match self.next {
@@ -705,6 +725,13 @@ pub use super::policy::{no_refusal_handler, CommandTarget, EventSource, Policy, 
 /// each paired in code with its undo, and the rollback built from them.
 pub use super::compensation::{Compensated, Compensation, UndoTargetsCommand};
 
+/// What a generated policy's reaction answers, and what generated code
+/// implements for it: see [`outputs`](super::outputs).
+pub use super::outputs::{
+    natural_root, AggregateRoot, Outputs, Rooted, Sendable, Sends, UnderivedRoot, Unrooted,
+    Unsendable,
+};
+
 /// What a policy's `#[on_event(E)]` handler returns as its `Ok` (its `Err`
 /// is any [`Diagnostic`](coded_diagnostic::Diagnostic): a bug,
 /// dead-lettered as
@@ -750,6 +777,12 @@ impl<T: CommandTarget> Commands<T> {
         T: Ingests<F>,
     {
         self.then(root, pack_message(&fact), true)
+    }
+
+    /// These outputs and `payload`, already held to the policy's `sends`
+    /// ([`Outputs`](super::outputs::Outputs)), for `root`.
+    pub(crate) fn sent(self, root: Uuid, payload: Any, fact: bool) -> Commands<T> {
+        self.then(root, payload, fact)
     }
 
     /// These outputs and `payload` for `root`, a fact or a command.
