@@ -69,12 +69,12 @@ const NO_OUTBOX: Tag = Tag {
 /// ends an edition, `Kernel::end_edition`), but ForkStream and ListEditions
 /// are the distributed transport's (docs/design/edition-meta-events.md):
 /// angzarr-embedded serves neither. An application forks a stream, and
-/// lists its editions, through its store. EndEdition is served through
-/// angzarr-coordinator-grpc's edge by an adapter over the kernel's
-/// (`steps/edition_admin.test.rs`, C-1085).
+/// lists its editions, through its store. EndEdition is served by
+/// angzarr-embedded-serve, through angzarr-coordinator-grpc's edge, over
+/// the kernel's (C-1085).
 const NO_EDITION_ADMIN: Tag = Tag {
     name: "unsupported_edition_admin",
-    why: "the edition administration RPCs ForkStream and ListEditions are the distributed transport's: angzarr-embedded serves neither (EndEdition is Kernel::end_edition, served through the edge)",
+    why: "the edition administration RPCs ForkStream and ListEditions are the distributed transport's: angzarr-embedded serves neither (EndEdition is Kernel::end_edition, served by angzarr-embedded-serve)",
 };
 
 /// No query interface. angzarr-embedded serves no query RPC

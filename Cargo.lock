@@ -183,6 +183,7 @@ dependencies = [
  "angzarr-coordinator",
  "angzarr-coordinator-grpc",
  "angzarr-embedded",
+ "angzarr-embedded-serve",
  "angzarr-project",
  "angzarr-proto-transport-distributed",
  "angzarr-reads",

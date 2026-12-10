@@ -1,29 +1,23 @@
-//! EndEdition served (C-1085): the kernel's `Kernel::end_edition` behind
-//! angzarr-coordinator-grpc's `EditionAdminService`, the edge an
-//! application serves its administration through, called in process. The
-//! command half is [`KernelEditions`], an adapter over the kernel's
-//! EndEdition on its store; it serves no aggregate's inputs. The gate
-//! gives the caller the allowlist the scenario says.
-
-use std::sync::Arc;
+//! EndEdition served (C-1085): the kernel's `Kernel::end_edition` as
+//! angzarr-embedded-serve serves it (its `KernelEditions` behind
+//! angzarr-coordinator-grpc's `EditionAdminService`), called in process.
+//! The gate gives the caller the allowlist the scenario says.
 
 use cucumber::{given, then, when};
 
-use angzarr_coordinator::angzarr_coordinator_base::{Answer, Answered as Recorded, Code, Coded};
 use angzarr_coordinator::{
-    AdminOp, Allowlist, Arrival, Commands, Coordinator, Credential, Gate, NoCommands, NoReads,
-    Principal, Reach, Served, Unauthenticated,
+    Allowlist, Arrival, Credential, Gate, NoReads, Principal, Unauthenticated,
 };
-use angzarr_coordinator_grpc::{error_info, Edge};
+use angzarr_coordinator_grpc::error_info;
 use angzarr_embedded::angzarr_ports::BoxFuture;
-use angzarr_embedded::testing::{MemoryStore, Samples};
-use angzarr_embedded::v1::{CommandBook, Cover, ReferenceBook};
-use angzarr_embedded::{Kernel, KernelError, Registry, Sampled};
+use angzarr_embedded::testing::MemoryStore;
+use angzarr_embedded::v1::Cover;
+use angzarr_embedded::Sampled;
+use angzarr_embedded_serve::{edge, KernelEdge, KernelEditions};
 use angzarr_proto_transport_distributed::v1::edition_admin_service_server::EditionAdminService;
 use angzarr_proto_transport_distributed::v1::EndEditionRequest;
 use tonic::{Request, Status};
 
-use crate::tests::answer::Answered;
 use crate::tests::world::Coordinator as World;
 
 /// A gate giving every caller one allowlist.
@@ -47,89 +41,24 @@ impl Gate for Allowed {
     }
 }
 
-/// The kernel's EndEdition as the edge's command half: `Kernel::end_edition`
-/// on the kernel's store, under the registry and the sample it is given.
-/// It serves no aggregate's inputs: a command or a fact is refused as one
-/// not served, as [`NoCommands`] refuses it.
-pub(crate) struct KernelEditions {
-    registry: Registry,
-    store: MemoryStore,
-    sampled: Sampled,
-}
-
-impl Served for KernelEditions {
-    fn reach(&self, _aggregate: &str) -> Reach {
-        Reach::None
-    }
-}
-
-/// A kernel failure as the edge answers it: a store's as the coordinators
-/// answer every store error (an unknown edition NOT_FOUND, as a query
-/// naming one is), any other with its key, args and status.
-fn coded(error: &KernelError) -> Coded {
-    if let KernelError::Store(store) = error {
-        return Coded::from(store);
-    }
-    match Answered::of_kernel(error) {
-        Answered::Failed {
-            status,
-            reason,
-            args,
-        } => Coded::new(
-            Code::from_number(status as i32).expect("a status code"),
-            reason,
-            args,
-        ),
-        other => unreachable!("a failure answers failed: {other:?}"),
-    }
-}
-
-impl Commands for KernelEditions {
-    type Failure = Coded;
-
-    fn unknown_aggregate(&self, aggregate: &str) -> Coded {
-        NoCommands.unknown_aggregate(aggregate)
-    }
-
-    fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Coded>> {
-        NoCommands.handle(book)
-    }
-
-    fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Recorded, Coded>> {
-        NoCommands.record(book)
-    }
-
-    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), Coded>> {
-        Box::pin(async move {
-            let kernel = Kernel::new(&self.registry);
-            let ended = kernel.end_edition(&self.store, &name, &self.sampled).await;
-            ended.map(|_| ()).map_err(|error| coded(&error))
-        })
-    }
+/// The kernel's EndEdition on `store` as angzarr-embedded-serve serves it,
+/// each call sampled at `sampled`.
+pub(crate) fn editions(store: &MemoryStore, sampled: Sampled) -> KernelEditions<MemoryStore> {
+    KernelEditions::new(store.clone(), move || sampled.clone())
 }
 
 /// The edge over the kernel's EndEdition on `store`, its caller given
 /// `allowlist`.
-fn edge(
-    registry: Registry,
-    store: MemoryStore,
+fn admin_edge(
+    store: &MemoryStore,
     sampled: Sampled,
     allowlist: Allowlist,
-) -> Edge<KernelEditions, NoReads, Allowed> {
-    let editions = KernelEditions {
-        registry,
-        store,
-        sampled,
-    };
-    Edge::new(Arc::new(Coordinator::new(
-        editions,
-        NoReads,
-        Allowed(allowlist),
-    )))
+) -> KernelEdge<MemoryStore, NoReads, Allowed> {
+    edge(editions(store, sampled), NoReads, Allowed(allowlist))
 }
 
 /// EndEdition of `name` through `edge`, as its caller is answered.
-fn end_through(edge: &Edge<KernelEditions, NoReads, Allowed>, name: &str) -> Result<(), Status> {
+fn end_through(edge: &KernelEdge<MemoryStore, NoReads, Allowed>, name: &str) -> Result<(), Status> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -160,10 +89,9 @@ fn not_allowed_to_end(w: &mut World) {
 #[when(regex = r#"^the caller's EndEdition ends "([\w-]+)"$"#)]
 fn callers_end_edition(w: &mut World, edition: String) {
     w.begin();
-    let registry = w.registry();
     let sampled = w.next_sample();
     let call = w.admin.as_mut().expect("a caller");
-    let edge = edge(registry, w.store.clone(), sampled, call.allowlist.clone());
+    let edge = admin_edge(&w.store, sampled, call.allowlist.clone());
     call.answered = Some(end_through(&edge, &edition));
 }
 
@@ -181,63 +109,4 @@ fn refused_permission_denied(w: &mut World) {
         error_info(status).map(|info| info.reason).as_deref(),
         Some("angzarr-coordinator-permission-denied")
     );
-}
-
-/// Why: the adapter is the edge's EndEdition for an embedded application:
-/// a caller allowed it ends every forked stream of the edition through the
-/// kernel, an unknown edition is answered NOT_FOUND as the kernel answers
-/// it, and a caller not allowed is refused PERMISSION_DENIED with nothing
-/// ended. Without it no caller reaches the kernel's EndEdition at all.
-#[test]
-fn the_kernels_end_edition_is_served_through_the_edge() {
-    use angzarr_embedded::angzarr_ports::{EventRead, EventStore as _, StreamRef, Write};
-    use angzarr_embedded::testing::Ready as _;
-    use angzarr_embedded::v1::{event_page, meta_event, EditionCreated, MetaEvent};
-
-    let store = MemoryStore::new();
-    let root = angzarr_embedded::angzarr_ports::Uuid::from_bytes([7; 16]);
-    let forked = StreamRef {
-        aggregate: "player",
-        root,
-        edition: Some("what-if"),
-    };
-    let fork = angzarr_embedded::v1::EventPage {
-        sequence: Some(angzarr_embedded::v1::Sequence::at(0)),
-        body: Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
-        })),
-        meta: None,
-    };
-    store
-        .write(Write::append("player", forked, 0, &[fork]))
-        .ready()
-        .expect("forked");
-    let mut samples = Samples::starting_at(1_700_000_000);
-    let served =
-        |allowlist: Allowlist, sampled| edge(Registry::new(), store.clone(), sampled, allowlist);
-    let ended = || {
-        let read = EventRead::read(&store, forked, 0, None)
-            .ready()
-            .expect("read");
-        read.pages
-            .iter()
-            .filter(|p| angzarr_embedded::angzarr_ports::is_ended(p))
-            .count()
-    };
-
-    let denied = end_through(&served(Allowlist::none(), samples.next_sample()), "what-if");
-    assert_eq!(
-        denied.map_err(|s| s.code()),
-        Err(tonic::Code::PermissionDenied)
-    );
-    assert_eq!(ended(), 0, "nothing ended for a caller not allowed");
-
-    let admin = || Allowlist::none().admin(AdminOp::EndEdition);
-    let unknown = end_through(&served(admin(), samples.next_sample()), "never");
-    assert_eq!(unknown.map_err(|s| s.code()), Err(tonic::Code::NotFound));
-    assert_eq!(
-        end_through(&served(admin(), samples.next_sample()), "what-if").map_err(|s| s.code()),
-        Ok(())
-    );
-    assert_eq!(ended(), 1, "the edition's one stream ended");
 }

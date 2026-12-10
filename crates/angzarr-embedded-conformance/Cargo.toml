@@ -30,11 +30,12 @@ cucumber = "0.21"
 # prost as angzarr-embedded has it, already in the graph.
 prost = "0.14"
 # The subscriptions (C-0956, C-1081, C-1082), ListStreams (C-1086) and
-# EndEdition (C-1085) are served by angzarr-coordinator-grpc's edge, the one
-# an application's reads and administration are served through: driven in
-# process over the kernel's store, EndEdition by an adapter over
-# Kernel::end_edition. Group A, dev-only, so the licence boundary holds
+# EndEdition (C-1085) are served as an embedded application serves them:
+# angzarr-embedded-serve's edge over the kernel and its store (its
+# KernelEditions and reads behind angzarr-coordinator-grpc's services),
+# driven in process. Group A, dev-only, so the licence boundary holds
 # (nothing here is linked into an application).
+angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }
 angzarr-reads = { path = "../angzarr-reads" }
