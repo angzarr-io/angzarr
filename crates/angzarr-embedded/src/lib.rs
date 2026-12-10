@@ -203,11 +203,11 @@ pub use policy::{
     no_refusal_handler, target_cover, CommandTarget, EventSource, Order, Policy, Refused,
 };
 pub use projector::{CatchUp, Caught, HeldRecord};
-#[cfg(feature = "purge")]
 pub use publish::Publishes;
 pub use registry::Registry;
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use snapshot_policy::SnapshotPolicy;
+#[cfg(feature = "purge")]
 pub use store::Purge;
 pub use store::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
