@@ -426,7 +426,6 @@ dependencies = [
  "angzarr-store-remote",
  "angzarr-store-sqlite",
  "mutants",
- "prost-types",
  "test-dir",
  "tokio",
  "tonic",

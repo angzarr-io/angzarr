@@ -566,7 +566,7 @@ struct Reads<'h> {
 
 /// [`Reads`]'s recovery.
 struct Invented<'a> {
-    inner: FaultedPages<'a>,
+    inner: FaultedPages<'a, angzarr_bus::StorePages<'a, MemoryStore>>,
     at: u64,
     to: u64,
     invents: bool,

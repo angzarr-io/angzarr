@@ -37,7 +37,7 @@ use super::transport::TransportHarness;
 use super::{Brokerish, Carry, Delivery, Domains, Failing, Harness, React, Scripted, Sink, Wake};
 use crate::{
     Admitted, Answer, Dispatch, Handler, Hub, Item, Patience, PullTransport, Pumped, Recover,
-    Recovered, Resolve, RetryPolicy, Scope, StorePages, StoreRead, Timer,
+    Recovered, Resolve, RetryPolicy, Scope, StoreRead, Timer,
 };
 
 /// A subscription a bus refuses: a second of a name, or a policy whose
@@ -89,13 +89,17 @@ pub type Store = FaultyStore<MemoryStore>;
 /// The reference dispatch, its serve's error `E`: a projector is the
 /// suite's sink; a policy's outputs are appended to their targets, each
 /// deduplicated by its derived id, its position written with the last.
-pub struct Reference<'s, E> {
-    store: &'s Store,
+pub struct Reference<'s, E, S = Store> {
+    store: &'s S,
     letters: &'s AtomicUsize,
     error: PhantomData<fn() -> E>,
 }
 
-impl<E: Diagnostic + From<StoreError> + MaybeSend> Dispatch for Reference<'_, E> {
+impl<E, S> Dispatch for Reference<'_, E, S>
+where
+    E: Diagnostic + From<StoreError> + MaybeSend,
+    S: EventStore,
+{
     type Projector = (String, Arc<dyn Sink>);
     type Policy = Policy;
     type Refused = Taken;
@@ -197,9 +201,9 @@ impl<E: Diagnostic + From<StoreError> + MaybeSend> Dispatch for Reference<'_, E>
     }
 }
 
-impl<'s, E> Reference<'s, E> {
+impl<'s, E, S: EventStore> Reference<'s, E, S> {
     /// Over `store`, each dead letter counted in `letters`.
-    pub fn new(store: &'s Store, letters: &'s AtomicUsize) -> Reference<'s, E> {
+    pub fn new(store: &'s S, letters: &'s AtomicUsize) -> Reference<'s, E, S> {
         Reference {
             store,
             letters,
@@ -278,12 +282,19 @@ pub fn page(sequence: u64, id: Option<angzarr_proto::v1::Uuid>) -> EventPage {
     }
 }
 
-/// The reads that recover and resolve for the bus, the store's, failing as
-/// many times as the run says: the authoritative store's `GetEvents` that
-/// cannot be reached.
-pub struct Faulted<'h> {
-    inner: StoreRead<'h, MemoryStore>,
+/// The reads that recover and resolve for the bus (`R`: the store's, by
+/// default), failing as many times as the run says: the authoritative
+/// store's `GetEvents` that cannot be reached.
+pub struct Faulted<'h, R = StoreRead<'h, MemoryStore>> {
+    inner: R,
     down: &'h AtomicU32,
+}
+
+impl<'h, R> Faulted<'h, R> {
+    /// `inner`, failing while `down` has failures left.
+    pub fn new(inner: R, down: &'h AtomicU32) -> Faulted<'h, R> {
+        Faulted { inner, down }
+    }
 }
 
 /// Whether one of `down` is left, spending it.
@@ -299,19 +310,19 @@ fn unreachable() -> StoreError {
 }
 
 /// [`Faulted`]'s recovery.
-pub struct FaultedPages<'a> {
-    inner: StorePages<'a, MemoryStore>,
+pub struct FaultedPages<'a, P> {
+    inner: P,
     down: &'a AtomicU32,
 }
 
-impl Recover for Faulted<'_> {
+impl<R: Recover<Error = StoreError>> Recover for Faulted<'_, R> {
     type Error = StoreError;
     type Pages<'a>
-        = FaultedPages<'a>
+        = FaultedPages<'a, R::Pages<'a>>
     where
         Self: 'a;
 
-    fn recover<'a>(&'a self, stream: &'a Cover, from: u64, to: u64) -> FaultedPages<'a> {
+    fn recover<'a>(&'a self, stream: &'a Cover, from: u64, to: u64) -> Self::Pages<'a> {
         FaultedPages {
             inner: self.inner.recover(stream, from, to),
             down: self.down,
@@ -319,7 +330,7 @@ impl Recover for Faulted<'_> {
     }
 }
 
-impl crate::Pages for FaultedPages<'_> {
+impl<P: crate::Pages<Error = StoreError>> crate::Pages for FaultedPages<'_, P> {
     type Error = StoreError;
 
     async fn next(&mut self) -> Option<Result<Recovered, StoreError>> {
@@ -330,7 +341,7 @@ impl crate::Pages for FaultedPages<'_> {
     }
 }
 
-impl Resolve for Faulted<'_> {
+impl<R: Resolve<Error = StoreError>> Resolve for Faulted<'_, R> {
     type Error = StoreError;
 
     async fn resolve(
@@ -452,10 +463,7 @@ impl<L: Live> ReferenceRun<L> {
 
     /// The reads that recover and resolve for the bus.
     pub fn reads(&self) -> Faulted<'_> {
-        Faulted {
-            inner: StoreRead::new(self.memory()),
-            down: &self.reads_down,
-        }
+        Faulted::new(StoreRead::new(self.memory()), &self.reads_down)
     }
 
     /// The reference dispatch over the run's store.
@@ -600,7 +608,7 @@ impl<L: Live> Harness for ReferenceRun<L> {
 }
 
 /// Subscription `name`'s position on `stream` written at `mark`.
-pub async fn record(store: &MemoryStore, name: &str, stream: &Cover, mark: u64) {
+pub async fn record<S: EventStore>(store: &S, name: &str, stream: &Cover, mark: u64) {
     let sref = StreamRef::try_from(stream).unwrap();
     let positions = [(
         PositionKey {
