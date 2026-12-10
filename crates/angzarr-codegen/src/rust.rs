@@ -144,7 +144,6 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
         ));
         items.extend(output_enum(component));
         items.extend(fact_enum(component));
-        items.extend(refusal_enum(component));
         items.extend(plain_enum(
             &format_ident!("{}Event", component.name),
             &component.events,
@@ -821,53 +820,92 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
     }
 }
 
-/// A domain's typed refusals as one choice (`<Component>Refusal`), when
-/// any command of it names one: one arm per refusal message its commands
-/// name (typed only, decision 14.95), each once, each `From` its type. What
-/// a policy targeting the domain is handed, with the command refused, by
-/// its one refusal callback: matching it is exhaustive, so an arm missing
-/// from the callback does not compile. [`Self::read`] reads both from the
-/// refused answer.
-fn refusal_enum(component: &crate::model::Component) -> TokenStream {
-    let Some(name) = crate::scaffold::refusal_choice(component) else {
+/// The choices of what `policy` sends `target` (decision 14.126), as
+/// source for the target's layer: `<Policy>Output`, exactly what it
+/// sends, each `From` its type, the one thing its reactions return; and,
+/// when a command it sends can refuse, what its one refusal callback is
+/// handed: `<Policy>Command`, exactly the sent commands that can refuse,
+/// and `<Policy>Refusal`, exactly their refusal messages, each once, with
+/// `read`, which reads both from the refused answer. Matching either is
+/// exhaustive, so an arm missing from the callback does not compile.
+pub(crate) fn policy_choices(
+    policy: &crate::model::Component,
+    target: &crate::model::Component,
+) -> String {
+    let output = format_ident!("{}", output_name(policy));
+    let sends: Vec<syn::Ident> = crate::common::sent(policy, target)
+        .map(|i| ident(i.message.name()))
+        .collect();
+    let doc = format!(
+        " What {} sends {}: exactly its sends, commands and facts, each sent in its arm.",
+        policy.name, target.name
+    );
+    let mut items = quote! {
+        #[doc = #doc]
+        #[derive(Clone, Debug, PartialEq)]
+        pub enum #output { #(#sends(#sends)),* }
+
+        #(
+            impl From<#sends> for #output {
+                fn from(value: #sends) -> Self {
+                    #output::#sends(value)
+                }
+            }
+        )*
+    };
+    items.extend(sent_refusal_choices(policy, target));
+    let file: syn::File = syn::parse2(items).expect("the emitter writes valid Rust");
+    prettyplease::unparse(&file)
+}
+
+/// `<Policy>Command` and `<Policy>Refusal` of [`policy_choices`], when a
+/// command `policy` sends can refuse.
+fn sent_refusal_choices(
+    policy: &crate::model::Component,
+    target: &crate::model::Component,
+) -> TokenStream {
+    let Some(name) = crate::scaffold::refusal_choice(policy, target) else {
         return quote!();
     };
     let name = format_ident!("{name}");
+    let command = format_ident!("{}", crate::scaffold::sent_command_name(policy));
+    let refusable: Vec<&crate::model::Input> =
+        crate::common::sent_refusals(policy, target).collect();
+    let commands: Vec<MessageDescriptor> = refusable.iter().map(|i| i.message.clone()).collect();
     let mut refusals: Vec<MessageDescriptor> = Vec::new();
-    for refusal in component
-        .inputs
-        .iter()
-        .filter(|i| !i.fact)
-        .flat_map(|i| &i.refuses)
-    {
+    for refusal in refusable.iter().flat_map(|i| &i.refuses) {
         if !refusals.contains(refusal) {
             refusals.push(refusal.clone());
         }
     }
-    let doc = format!(
-        " A typed refusal of {}'s commands: one arm per refusal message they name. \
-         What a policy sending {} is handed by its one refusal callback.",
-        component.name, component.name
+    let command_doc = format!(
+        " A command {} sends that can refuse: what its refusal callback is handed refused.",
+        policy.name
     );
-    let choice = plain_enum(&name, &refusals, &doc);
-    let command = format_ident!("{}Command", component.name);
+    let refusal_doc = format!(
+        " A typed refusal of a command {} sends: what its one refusal callback is handed.",
+        policy.name
+    );
+    let commands = plain_enum(&command, &commands, &command_doc);
+    let choice = plain_enum(&name, &refusals, &refusal_doc);
     let root = root();
     quote! {
+        #commands
+
         #choice
 
         impl #name {
             /// The command refused and the refusal it was refused with,
-            /// read from the answer a policy's refusal callback is handed.
-            /// A bug when the answer holds none: the kernel hands the
-            /// callback only a typed refusal of a command the domain decides.
+            /// read from the answer the policy's refusal callback is
+            /// handed. A bug when the answer holds neither as the policy's:
+            /// the kernel hands the callback only a typed refusal of a
+            /// command the policy sent, and refuses an output it does not
+            /// send.
             pub fn read(refused: &Refused) -> Result<(#command, #name), Bug> {
                 use #root::Payload as _;
                 let command = #command::from_any(refused.command_payload())
                     .map_err(|_| Bug::new("refused-command-unknown"))?;
-                let object = refused
-                    .refusal_object()
-                    .ok_or_else(|| Bug::new("refusal-without-object"))?;
-                let refusal = #name::from_any(object)
+                let refusal = #name::from_any(refused.refusal_object())
                     .map_err(|_| Bug::new("refusal-unknown"))?;
                 Ok((command, refusal))
             }

@@ -580,16 +580,16 @@ impl<'a> Markup<'a> {
             .unwrap_or_default()
     }
 
-    /// The domain of the aggregate whose command or fact `full_name` is;
-    /// `None` when it is no message, no input, or another kind's.
-    fn aggregate_input_domain(&self, full_name: &str) -> Option<String> {
+    /// The kind and domain of the component whose command or fact
+    /// `full_name` is; `None` when it is no message or no input.
+    fn input_owner(&self, full_name: &str) -> Option<(ComponentKind, String)> {
         let message = self.pool.get_message_by_name(full_name)?;
         let (declared, _) = self.input(&message)?;
         let owner = self
             .pool
             .get_message_by_name(&string_field(&declared, "component"))?;
         let (kind, declaration) = ComponentKind::declared(&self.component(&owner)?)?;
-        (kind == ComponentKind::Aggregate).then(|| string_field(&declaration, "domain"))
+        Some((kind, string_field(&declaration, "domain")))
     }
 
     /// The commuting events of each event `component` folds that declares

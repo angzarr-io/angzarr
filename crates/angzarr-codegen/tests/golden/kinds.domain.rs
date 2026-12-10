@@ -847,120 +847,6 @@ where
         }
     }
 }
-/// A typed refusal of LedgerState's commands: one arm per refusal message they name. What a policy sending LedgerState is handed by its one refusal callback.
-#[derive(Clone, Debug, PartialEq)]
-pub enum LedgerStateRefusal {
-    PostRefused(PostRefused),
-    Unreasoned(Unreasoned),
-    Listed(Listed),
-    Elsewhere(Elsewhere),
-    Mislabeled(Mislabeled),
-}
-impl From<PostRefused> for LedgerStateRefusal {
-    fn from(value: PostRefused) -> Self {
-        LedgerStateRefusal::PostRefused(value)
-    }
-}
-impl From<Unreasoned> for LedgerStateRefusal {
-    fn from(value: Unreasoned) -> Self {
-        LedgerStateRefusal::Unreasoned(value)
-    }
-}
-impl From<Listed> for LedgerStateRefusal {
-    fn from(value: Listed) -> Self {
-        LedgerStateRefusal::Listed(value)
-    }
-}
-impl From<Elsewhere> for LedgerStateRefusal {
-    fn from(value: Elsewhere) -> Self {
-        LedgerStateRefusal::Elsewhere(value)
-    }
-}
-impl From<Mislabeled> for LedgerStateRefusal {
-    fn from(value: Mislabeled) -> Self {
-        LedgerStateRefusal::Mislabeled(value)
-    }
-}
-impl ::angzarr_embedded::Payload for LedgerStateRefusal {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
-        match self {
-            LedgerStateRefusal::PostRefused(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-            LedgerStateRefusal::Unreasoned(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-            LedgerStateRefusal::Listed(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-            LedgerStateRefusal::Elsewhere(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-            LedgerStateRefusal::Mislabeled(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn from_any(
-        any: &::angzarr_embedded::Any,
-    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            PostRefused,
-        >(any)? {
-            return Ok(LedgerStateRefusal::PostRefused(value));
-        }
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            Unreasoned,
-        >(any)? {
-            return Ok(LedgerStateRefusal::Unreasoned(value));
-        }
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<Listed>(any)? {
-            return Ok(LedgerStateRefusal::Listed(value));
-        }
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            Elsewhere,
-        >(any)? {
-            return Ok(LedgerStateRefusal::Elsewhere(value));
-        }
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            Mislabeled,
-        >(any)? {
-            return Ok(LedgerStateRefusal::Mislabeled(value));
-        }
-        Err(::angzarr_embedded::PayloadError::UnknownType {
-            type_url: any.type_url.clone(),
-        })
-    }
-    fn type_urls() -> Vec<String> {
-        [
-            ::angzarr_embedded::markup::type_url_of::<PostRefused>(),
-            ::angzarr_embedded::markup::type_url_of::<Unreasoned>(),
-            ::angzarr_embedded::markup::type_url_of::<Listed>(),
-            ::angzarr_embedded::markup::type_url_of::<Elsewhere>(),
-            ::angzarr_embedded::markup::type_url_of::<Mislabeled>(),
-        ]
-            .to_vec()
-    }
-}
-impl LedgerStateRefusal {
-    /// The command refused and the refusal it was refused with,
-    /// read from the answer a policy's refusal callback is handed.
-    /// A bug when the answer holds none: the kernel hands the
-    /// callback only a typed refusal of a command the domain decides.
-    pub fn read(
-        refused: &Refused,
-    ) -> Result<(LedgerStateCommand, LedgerStateRefusal), Bug> {
-        use ::angzarr_embedded::Payload as _;
-        let command = LedgerStateCommand::from_any(refused.command_payload())
-            .map_err(|_| Bug::new("refused-command-unknown"))?;
-        let object = refused
-            .refusal_object()
-            .ok_or_else(|| Bug::new("refusal-without-object"))?;
-        let refusal = LedgerStateRefusal::from_any(object)
-            .map_err(|_| Bug::new("refusal-unknown"))?;
-        Ok((command, refusal))
-    }
-}
 /// An event of LedgerState, for a decision recording any number of them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerStateEvent {
@@ -1083,77 +969,6 @@ impl ::angzarr_embedded::markup::CommandTarget for AuditStateOutput {
 impl From<Audit> for AuditStateOutput {
     fn from(value: Audit) -> Self {
         AuditStateOutput::Audit(value)
-    }
-}
-/// A typed refusal of AuditState's commands: one arm per refusal message they name. What a policy sending AuditState is handed by its one refusal callback.
-#[derive(Clone, Debug, PartialEq)]
-pub enum AuditStateRefusal {
-    PostRefused(PostRefused),
-    Unreasoned(Unreasoned),
-}
-impl From<PostRefused> for AuditStateRefusal {
-    fn from(value: PostRefused) -> Self {
-        AuditStateRefusal::PostRefused(value)
-    }
-}
-impl From<Unreasoned> for AuditStateRefusal {
-    fn from(value: Unreasoned) -> Self {
-        AuditStateRefusal::Unreasoned(value)
-    }
-}
-impl ::angzarr_embedded::Payload for AuditStateRefusal {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
-        match self {
-            AuditStateRefusal::PostRefused(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-            AuditStateRefusal::Unreasoned(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn from_any(
-        any: &::angzarr_embedded::Any,
-    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            PostRefused,
-        >(any)? {
-            return Ok(AuditStateRefusal::PostRefused(value));
-        }
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            Unreasoned,
-        >(any)? {
-            return Ok(AuditStateRefusal::Unreasoned(value));
-        }
-        Err(::angzarr_embedded::PayloadError::UnknownType {
-            type_url: any.type_url.clone(),
-        })
-    }
-    fn type_urls() -> Vec<String> {
-        [
-            ::angzarr_embedded::markup::type_url_of::<PostRefused>(),
-            ::angzarr_embedded::markup::type_url_of::<Unreasoned>(),
-        ]
-            .to_vec()
-    }
-}
-impl AuditStateRefusal {
-    /// The command refused and the refusal it was refused with,
-    /// read from the answer a policy's refusal callback is handed.
-    /// A bug when the answer holds none: the kernel hands the
-    /// callback only a typed refusal of a command the domain decides.
-    pub fn read(
-        refused: &Refused,
-    ) -> Result<(AuditStateCommand, AuditStateRefusal), Bug> {
-        use ::angzarr_embedded::Payload as _;
-        let command = AuditStateCommand::from_any(refused.command_payload())
-            .map_err(|_| Bug::new("refused-command-unknown"))?;
-        let object = refused
-            .refusal_object()
-            .ok_or_else(|| Bug::new("refusal-without-object"))?;
-        let refusal = AuditStateRefusal::from_any(object)
-            .map_err(|_| Bug::new("refusal-unknown"))?;
-        Ok((command, refusal))
     }
 }
 /// An event of AuditState, for a decision recording any number of them.
@@ -1984,6 +1799,119 @@ pub trait LedgerViewInterface {
     ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;
 }
 
+/// What LedgerAuditPolicy sends AuditState: exactly its sends, commands and facts, each sent in its arm.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LedgerAuditPolicyOutput {
+    Audit(Audit),
+}
+impl From<Audit> for LedgerAuditPolicyOutput {
+    fn from(value: Audit) -> Self {
+        LedgerAuditPolicyOutput::Audit(value)
+    }
+}
+/// A command LedgerAuditPolicy sends that can refuse: what its refusal callback is handed refused.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LedgerAuditPolicyCommand {
+    Audit(Audit),
+}
+impl From<Audit> for LedgerAuditPolicyCommand {
+    fn from(value: Audit) -> Self {
+        LedgerAuditPolicyCommand::Audit(value)
+    }
+}
+impl ::angzarr_embedded::Payload for LedgerAuditPolicyCommand {
+    fn to_any(&self) -> ::angzarr_embedded::Any {
+        match self {
+            LedgerAuditPolicyCommand::Audit(value) => {
+                ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn from_any(
+        any: &::angzarr_embedded::Any,
+    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<Audit>(any)? {
+            return Ok(LedgerAuditPolicyCommand::Audit(value));
+        }
+        Err(::angzarr_embedded::PayloadError::UnknownType {
+            type_url: any.type_url.clone(),
+        })
+    }
+    fn type_urls() -> Vec<String> {
+        [::angzarr_embedded::markup::type_url_of::<Audit>()].to_vec()
+    }
+}
+/// A typed refusal of a command LedgerAuditPolicy sends: what its one refusal callback is handed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LedgerAuditPolicyRefusal {
+    PostRefused(PostRefused),
+    Unreasoned(Unreasoned),
+}
+impl From<PostRefused> for LedgerAuditPolicyRefusal {
+    fn from(value: PostRefused) -> Self {
+        LedgerAuditPolicyRefusal::PostRefused(value)
+    }
+}
+impl From<Unreasoned> for LedgerAuditPolicyRefusal {
+    fn from(value: Unreasoned) -> Self {
+        LedgerAuditPolicyRefusal::Unreasoned(value)
+    }
+}
+impl ::angzarr_embedded::Payload for LedgerAuditPolicyRefusal {
+    fn to_any(&self) -> ::angzarr_embedded::Any {
+        match self {
+            LedgerAuditPolicyRefusal::PostRefused(value) => {
+                ::angzarr_embedded::markup::pack_message(value)
+            }
+            LedgerAuditPolicyRefusal::Unreasoned(value) => {
+                ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn from_any(
+        any: &::angzarr_embedded::Any,
+    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            PostRefused,
+        >(any)? {
+            return Ok(LedgerAuditPolicyRefusal::PostRefused(value));
+        }
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            Unreasoned,
+        >(any)? {
+            return Ok(LedgerAuditPolicyRefusal::Unreasoned(value));
+        }
+        Err(::angzarr_embedded::PayloadError::UnknownType {
+            type_url: any.type_url.clone(),
+        })
+    }
+    fn type_urls() -> Vec<String> {
+        [
+            ::angzarr_embedded::markup::type_url_of::<PostRefused>(),
+            ::angzarr_embedded::markup::type_url_of::<Unreasoned>(),
+        ]
+            .to_vec()
+    }
+}
+impl LedgerAuditPolicyRefusal {
+    /// The command refused and the refusal it was refused with,
+    /// read from the answer the policy's refusal callback is
+    /// handed. A bug when the answer holds neither as the policy's:
+    /// the kernel hands the callback only a typed refusal of a
+    /// command the policy sent, and refuses an output it does not
+    /// send.
+    pub fn read(
+        refused: &Refused,
+    ) -> Result<(LedgerAuditPolicyCommand, LedgerAuditPolicyRefusal), Bug> {
+        use ::angzarr_embedded::Payload as _;
+        let command = LedgerAuditPolicyCommand::from_any(refused.command_payload())
+            .map_err(|_| Bug::new("refused-command-unknown"))?;
+        let refusal = LedgerAuditPolicyRefusal::from_any(refused.refusal_object())
+            .map_err(|_| Bug::new("refusal-unknown"))?;
+        Ok((command, refusal))
+    }
+}
+
 /// LedgerAuditPolicyInterface: the interface of `kinds.v1.LedgerAuditPolicy`,
 /// generated from its protos: its implementation, `LedgerAuditPolicyImpl`, is
 /// yours (`angzarr scaffold rust` writes it once), and the generated adapter
@@ -1993,10 +1921,11 @@ pub trait LedgerViewInterface {
 /// returns what it sends its target, each with its target root: a command, or a
 /// fact the target declares, sent in the arm the target declares. Or its `Bug`:
 /// a defect, since a policy reacts to events the application's own domains
-/// recorded. Its one `refused` callback, required when its target has a command
-/// that can refuse, takes the command refused and the refusal, a choice of the
-/// target's refusal messages (a missing arm does not compile), and answers one
-/// of the source's facts, or its `Bug`: it cannot decline.
+/// recorded. It returns only what its `sends` lists. Its one `refused`
+/// callback, required when a command it sends can refuse, takes the command
+/// refused, a choice of exactly those commands, and the refusal, a choice of
+/// exactly their refusal messages (a missing arm does not compile), and answers
+/// one of the source's facts, or its `Bug`: it cannot decline.
 #[allow(clippy::result_large_err)]
 pub trait LedgerAuditPolicyInterface {
     fn noted(
@@ -2004,12 +1933,12 @@ pub trait LedgerAuditPolicyInterface {
         source: &[u8],
         event: &Noted,
         ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, AuditStateOutput)>, Bug>;
+    ) -> Result<Vec<(Vec<u8>, LedgerAuditPolicyOutput)>, Bug>;
 
     fn refused(
         &self,
-        command: AuditStateCommand,
-        refusal: AuditStateRefusal,
+        command: LedgerAuditPolicyCommand,
+        refusal: LedgerAuditPolicyRefusal,
         ctx: &Refused,
     ) -> Result<LedgerStateFact, Bug>;
 }

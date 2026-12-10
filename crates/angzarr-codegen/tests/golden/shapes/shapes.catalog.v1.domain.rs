@@ -366,59 +366,6 @@ impl From<ListItem> for CatalogStateOutput {
         CatalogStateOutput::ListItem(value)
     }
 }
-/// A typed refusal of CatalogState's commands: one arm per refusal message they name. What a policy sending CatalogState is handed by its one refusal callback.
-#[derive(Clone, Debug, PartialEq)]
-pub enum CatalogStateRefusal {
-    ItemRefused(ItemRefused),
-}
-impl From<ItemRefused> for CatalogStateRefusal {
-    fn from(value: ItemRefused) -> Self {
-        CatalogStateRefusal::ItemRefused(value)
-    }
-}
-impl ::angzarr_embedded::Payload for CatalogStateRefusal {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
-        match self {
-            CatalogStateRefusal::ItemRefused(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn from_any(
-        any: &::angzarr_embedded::Any,
-    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            ItemRefused,
-        >(any)? {
-            return Ok(CatalogStateRefusal::ItemRefused(value));
-        }
-        Err(::angzarr_embedded::PayloadError::UnknownType {
-            type_url: any.type_url.clone(),
-        })
-    }
-    fn type_urls() -> Vec<String> {
-        [::angzarr_embedded::markup::type_url_of::<ItemRefused>()].to_vec()
-    }
-}
-impl CatalogStateRefusal {
-    /// The command refused and the refusal it was refused with,
-    /// read from the answer a policy's refusal callback is handed.
-    /// A bug when the answer holds none: the kernel hands the
-    /// callback only a typed refusal of a command the domain decides.
-    pub fn read(
-        refused: &Refused,
-    ) -> Result<(CatalogStateCommand, CatalogStateRefusal), Bug> {
-        use ::angzarr_embedded::Payload as _;
-        let command = CatalogStateCommand::from_any(refused.command_payload())
-            .map_err(|_| Bug::new("refused-command-unknown"))?;
-        let object = refused
-            .refusal_object()
-            .ok_or_else(|| Bug::new("refusal-without-object"))?;
-        let refusal = CatalogStateRefusal::from_any(object)
-            .map_err(|_| Bug::new("refusal-unknown"))?;
-        Ok((command, refusal))
-    }
-}
 /// An event of CatalogState, for a decision recording any number of them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CatalogStateEvent {

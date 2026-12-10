@@ -344,6 +344,45 @@ fn a_sends_entry_naming_no_input_is_refused() {
     );
 }
 
+/// While a process manager takes commands and facts (the divergence
+/// PENDING_PM_EVENTS holds open, C-1041), a policy whose output domain is
+/// a process manager's sends that manager's inputs: its sends may name
+/// them, or it could send nothing at all (decision 14.126). Another
+/// domain's input is still refused.
+#[test]
+fn a_policy_may_send_its_process_managers_input() {
+    let mut p = manager(&["pm.Start"], &["pm.Start"], &[]);
+    p.message("pm.Started")
+        .events
+        .push(("pm.PmState".to_string(), None));
+    p.message("other.OtherState").component = Some(aggregate("other"));
+    p.message("other.Begun")
+        .events
+        .push(("other.OtherState".to_string(), None));
+    p.message("other.Begun")
+        .events
+        .push(("policies.ToPm".to_string(), None));
+    p.message("policies.ToPm").component = Some(Component {
+        sends: vec!["pm.Start".to_string()],
+        ..policy("to-pm", "pm")
+    });
+    assert_eq!(describe(&p), Ok(3));
+    p.message("other.Go").input = Some(input("other.OtherState"));
+    p.message("policies.ToPm")
+        .component
+        .as_mut()
+        .unwrap()
+        .sends
+        .push("other.Go".to_string());
+    assert_eq!(
+        describe(&p),
+        Err(CodegenError::Markup(MarkupError::SendsNotInput {
+            component: "policies.ToPm".to_string(),
+            sends: "other.Go".to_string(),
+        }))
+    );
+}
+
 #[test]
 fn a_policy_whose_target_is_outside_the_set_asks_nothing_of_its_source() {
     let mut p = orders();

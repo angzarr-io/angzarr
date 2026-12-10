@@ -14,14 +14,14 @@ impl BuyInWalletPolicyInterface for BuyInWalletPolicyImpl {
         _source: &[u8],
         _event: &BuyInStarted,
         _ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, WalletStateOutput)>, Bug> {
+    ) -> Result<Vec<(Vec<u8>, BuyInWalletPolicyOutput)>, Bug> {
         todo!()
     }
 
     fn refused(
         &self,
-        _command: WalletStateCommand,
-        _refusal: WalletStateRefusal,
+        _command: BuyInWalletPolicyCommand,
+        _refusal: BuyInWalletPolicyRefusal,
         _ctx: &Refused,
     ) -> Result<BuyInStateFact, Bug> {
         todo!()

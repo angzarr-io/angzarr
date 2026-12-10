@@ -197,6 +197,7 @@ fn policy(
 ) {
     w.component(&name, "POLICY", "policies").output_domain = Some(output).filter(|o| !o.is_empty());
     for event in [event, second].iter().filter(|e| !e.is_empty()) {
+        w.sourced(event);
         w.consumed(event, &name);
     }
     if !sends.is_empty() {

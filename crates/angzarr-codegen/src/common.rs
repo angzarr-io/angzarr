@@ -59,17 +59,28 @@ pub(crate) fn output_name(target: &crate::model::Component) -> String {
     format!("{}Output", target.name)
 }
 
-/// The commands of `target` whose refusal reaches a policy sending to it
-/// (decisions 14.89, 14.95): each that declares a `refuses` type. A command
-/// naming none has no typed refusal for the policy's one callback to read,
-/// and a fact is never refused.
-pub(crate) fn handed_refusals(
-    target: &crate::model::Component,
-) -> impl Iterator<Item = &crate::model::Input> {
+/// What `policy` sends of `target`'s inputs: each its `sends` lists
+/// (decision 14.126), in the target's order. Its reactions return only
+/// these.
+pub(crate) fn sent<'a>(
+    policy: &'a crate::model::Component,
+    target: &'a crate::model::Component,
+) -> impl Iterator<Item = &'a crate::model::Input> {
     target
         .inputs
         .iter()
-        .filter(|i| !i.fact && !i.refuses.is_empty())
+        .filter(|i| policy.sends.iter().any(|s| s == i.message.full_name()))
+}
+
+/// The commands `policy` sends whose refusal reaches its one callback
+/// (decisions 14.89, 14.95, 14.126): each sent command that declares a
+/// `refuses` type. A command naming none cannot refuse, and a fact is
+/// never refused.
+pub(crate) fn sent_refusals<'a>(
+    policy: &'a crate::model::Component,
+    target: &'a crate::model::Component,
+) -> impl Iterator<Item = &'a crate::model::Input> {
+    sent(policy, target).filter(|i| !i.fact && !i.refuses.is_empty())
 }
 
 /// The name of the choice a command refusing several types refuses with

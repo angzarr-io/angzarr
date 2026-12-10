@@ -49,7 +49,7 @@ use std::collections::BTreeSet;
 
 use prost_reflect::{EnumDescriptor, Kind, MessageDescriptor};
 
-use crate::common::{Arm, handed_refusals, local_name, snake, wire_name};
+use crate::common::{Arm, local_name, sent, sent_refusals, snake, wire_name};
 use crate::error::{CodegenError, ProtoError, UseError};
 use crate::model::{self, ALL_KINDS, Component, ComponentKind, Input};
 use crate::scaffold::{Owner, ScaffoldFile};
@@ -401,10 +401,11 @@ impl<'a> Project<'a> {
 }
 
 /// `component` with what its kind needs beside it, from the descriptor
-/// set's `pool`: a policy's target's commands and facts (refused when no
-/// aggregate or process manager of the set owns its `output_domain`) and,
-/// when its target has a command that can refuse and its source takes
-/// facts, its refusal path; a projector's sources.
+/// set's `pool`: the commands and facts a policy sends its target (refused
+/// when no aggregate or process manager of the set owns its
+/// `output_domain`), exactly its `sends` (decision 14.126), and, when a
+/// command it sends can refuse and its source takes facts, its refusal
+/// path; a projector's sources.
 fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> {
     let mut commands = Vec::new();
     let mut sent_facts = Vec::new();
@@ -412,16 +413,14 @@ fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> 
     let mut facts = Vec::new();
     if component.kind == ComponentKind::Policy {
         let target = component.target(pool)?;
-        let sent = |arm: Arm| {
-            target
-                .inputs
-                .iter()
+        let sent_in = |arm: Arm| {
+            sent(&component, target)
                 .filter(move |i| Arm::of(i) == arm)
                 .map(|i| i.message.clone())
                 .collect::<Vec<_>>()
         };
-        commands = sent(Arm::Command);
-        sent_facts = sent(Arm::Fact);
+        commands = sent_in(Arm::Command);
+        sent_facts = sent_in(Arm::Fact);
         if let Some(source) = model::owner(pool, &component.input_domain) {
             facts = source
                 .inputs
@@ -430,7 +429,7 @@ fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> 
                 .map(|i| i.message.clone())
                 .collect();
         }
-        let handed: Vec<&Input> = handed_refusals(target).collect();
+        let handed: Vec<&Input> = sent_refusals(&component, target).collect();
         if !handed.is_empty() && !facts.is_empty() {
             let mut refusals: Vec<MessageDescriptor> = Vec::new();
             for refused in handed.iter().flat_map(|i| &i.refuses) {

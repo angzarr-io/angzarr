@@ -48,14 +48,6 @@ const PENDING_PM_EVENTS: Tag = Tag {
     why: "a process manager handling events only: the embedded runtime's process manager still takes commands and facts",
 };
 
-/// A reaction and refusal callback narrowed to the handler's sends
-/// (decision 14.126): the embedded policy markup's outputs and refusal
-/// choice are per target, not per sender.
-const PENDING_SENDS_SHAPES: Tag = Tag {
-    name: "pending_sends_narrowing",
-    why: "a reaction and refusal callback narrowed to the sends: the embedded policy markup's outputs and refusal choice are per target",
-};
-
 /// A client's answer, accepted or one of a per-command refusal union
 /// (decision 14.124): no generated client surface answers so yet.
 const PENDING_CLIENT_ANSWER: Tag = Tag {
@@ -70,8 +62,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0855#3", PENDING_PM_EVENTS),
     ("C-1040", PENDING_PM_EVENTS),
     ("C-1041", PENDING_PM_EVENTS),
-    ("C-1042", PENDING_SENDS_SHAPES),
-    ("C-1044", PENDING_SENDS_SHAPES),
     ("C-1047", PENDING_CLIENT_ANSWER),
     ("C-0876", UNBOUND_BUILT),
     ("C-0877", UNBOUND_HANDWRITTEN),

@@ -530,77 +530,6 @@ where
         }
     }
 }
-/// A typed refusal of WalletState's commands: one arm per refusal message they name. What a policy sending WalletState is handed by its one refusal callback.
-#[derive(Clone, Debug, PartialEq)]
-pub enum WalletStateRefusal {
-    DepositRefused(DepositRefused),
-    InsufficientFunds(InsufficientFunds),
-}
-impl From<DepositRefused> for WalletStateRefusal {
-    fn from(value: DepositRefused) -> Self {
-        WalletStateRefusal::DepositRefused(value)
-    }
-}
-impl From<InsufficientFunds> for WalletStateRefusal {
-    fn from(value: InsufficientFunds) -> Self {
-        WalletStateRefusal::InsufficientFunds(value)
-    }
-}
-impl ::angzarr_embedded::Payload for WalletStateRefusal {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
-        match self {
-            WalletStateRefusal::DepositRefused(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-            WalletStateRefusal::InsufficientFunds(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn from_any(
-        any: &::angzarr_embedded::Any,
-    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            DepositRefused,
-        >(any)? {
-            return Ok(WalletStateRefusal::DepositRefused(value));
-        }
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            InsufficientFunds,
-        >(any)? {
-            return Ok(WalletStateRefusal::InsufficientFunds(value));
-        }
-        Err(::angzarr_embedded::PayloadError::UnknownType {
-            type_url: any.type_url.clone(),
-        })
-    }
-    fn type_urls() -> Vec<String> {
-        [
-            ::angzarr_embedded::markup::type_url_of::<DepositRefused>(),
-            ::angzarr_embedded::markup::type_url_of::<InsufficientFunds>(),
-        ]
-            .to_vec()
-    }
-}
-impl WalletStateRefusal {
-    /// The command refused and the refusal it was refused with,
-    /// read from the answer a policy's refusal callback is handed.
-    /// A bug when the answer holds none: the kernel hands the
-    /// callback only a typed refusal of a command the domain decides.
-    pub fn read(
-        refused: &Refused,
-    ) -> Result<(WalletStateCommand, WalletStateRefusal), Bug> {
-        use ::angzarr_embedded::Payload as _;
-        let command = WalletStateCommand::from_any(refused.command_payload())
-            .map_err(|_| Bug::new("refused-command-unknown"))?;
-        let object = refused
-            .refusal_object()
-            .ok_or_else(|| Bug::new("refusal-without-object"))?;
-        let refusal = WalletStateRefusal::from_any(object)
-            .map_err(|_| Bug::new("refusal-unknown"))?;
-        Ok((command, refusal))
-    }
-}
 /// An event of WalletState, for a decision recording any number of them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WalletStateEvent {
@@ -766,59 +695,6 @@ where
                 ::angzarr_embedded::markup::pack_message(&value)
             }
         }
-    }
-}
-/// A typed refusal of BuyInState's commands: one arm per refusal message they name. What a policy sending BuyInState is handed by its one refusal callback.
-#[derive(Clone, Debug, PartialEq)]
-pub enum BuyInStateRefusal {
-    BuyInRefused(BuyInRefused),
-}
-impl From<BuyInRefused> for BuyInStateRefusal {
-    fn from(value: BuyInRefused) -> Self {
-        BuyInStateRefusal::BuyInRefused(value)
-    }
-}
-impl ::angzarr_embedded::Payload for BuyInStateRefusal {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
-        match self {
-            BuyInStateRefusal::BuyInRefused(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn from_any(
-        any: &::angzarr_embedded::Any,
-    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            BuyInRefused,
-        >(any)? {
-            return Ok(BuyInStateRefusal::BuyInRefused(value));
-        }
-        Err(::angzarr_embedded::PayloadError::UnknownType {
-            type_url: any.type_url.clone(),
-        })
-    }
-    fn type_urls() -> Vec<String> {
-        [::angzarr_embedded::markup::type_url_of::<BuyInRefused>()].to_vec()
-    }
-}
-impl BuyInStateRefusal {
-    /// The command refused and the refusal it was refused with,
-    /// read from the answer a policy's refusal callback is handed.
-    /// A bug when the answer holds none: the kernel hands the
-    /// callback only a typed refusal of a command the domain decides.
-    pub fn read(
-        refused: &Refused,
-    ) -> Result<(BuyInStateCommand, BuyInStateRefusal), Bug> {
-        use ::angzarr_embedded::Payload as _;
-        let command = BuyInStateCommand::from_any(refused.command_payload())
-            .map_err(|_| Bug::new("refused-command-unknown"))?;
-        let object = refused
-            .refusal_object()
-            .ok_or_else(|| Bug::new("refusal-without-object"))?;
-        let refusal = BuyInStateRefusal::from_any(object)
-            .map_err(|_| Bug::new("refusal-unknown"))?;
-        Ok((command, refusal))
     }
 }
 /// An event of BuyInState, for a decision recording any number of them.
@@ -1271,6 +1147,107 @@ pub trait BuyInStateInterface {
     }
 }
 
+/// What BuyInWalletPolicy sends WalletState: exactly its sends, commands and facts, each sent in its arm.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BuyInWalletPolicyOutput {
+    Hold(Hold),
+    RecordBuyInRefused(RecordBuyInRefused),
+}
+impl From<Hold> for BuyInWalletPolicyOutput {
+    fn from(value: Hold) -> Self {
+        BuyInWalletPolicyOutput::Hold(value)
+    }
+}
+impl From<RecordBuyInRefused> for BuyInWalletPolicyOutput {
+    fn from(value: RecordBuyInRefused) -> Self {
+        BuyInWalletPolicyOutput::RecordBuyInRefused(value)
+    }
+}
+/// A command BuyInWalletPolicy sends that can refuse: what its refusal callback is handed refused.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BuyInWalletPolicyCommand {
+    Hold(Hold),
+}
+impl From<Hold> for BuyInWalletPolicyCommand {
+    fn from(value: Hold) -> Self {
+        BuyInWalletPolicyCommand::Hold(value)
+    }
+}
+impl ::angzarr_embedded::Payload for BuyInWalletPolicyCommand {
+    fn to_any(&self) -> ::angzarr_embedded::Any {
+        match self {
+            BuyInWalletPolicyCommand::Hold(value) => {
+                ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn from_any(
+        any: &::angzarr_embedded::Any,
+    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<Hold>(any)? {
+            return Ok(BuyInWalletPolicyCommand::Hold(value));
+        }
+        Err(::angzarr_embedded::PayloadError::UnknownType {
+            type_url: any.type_url.clone(),
+        })
+    }
+    fn type_urls() -> Vec<String> {
+        [::angzarr_embedded::markup::type_url_of::<Hold>()].to_vec()
+    }
+}
+/// A typed refusal of a command BuyInWalletPolicy sends: what its one refusal callback is handed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BuyInWalletPolicyRefusal {
+    InsufficientFunds(InsufficientFunds),
+}
+impl From<InsufficientFunds> for BuyInWalletPolicyRefusal {
+    fn from(value: InsufficientFunds) -> Self {
+        BuyInWalletPolicyRefusal::InsufficientFunds(value)
+    }
+}
+impl ::angzarr_embedded::Payload for BuyInWalletPolicyRefusal {
+    fn to_any(&self) -> ::angzarr_embedded::Any {
+        match self {
+            BuyInWalletPolicyRefusal::InsufficientFunds(value) => {
+                ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn from_any(
+        any: &::angzarr_embedded::Any,
+    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            InsufficientFunds,
+        >(any)? {
+            return Ok(BuyInWalletPolicyRefusal::InsufficientFunds(value));
+        }
+        Err(::angzarr_embedded::PayloadError::UnknownType {
+            type_url: any.type_url.clone(),
+        })
+    }
+    fn type_urls() -> Vec<String> {
+        [::angzarr_embedded::markup::type_url_of::<InsufficientFunds>()].to_vec()
+    }
+}
+impl BuyInWalletPolicyRefusal {
+    /// The command refused and the refusal it was refused with,
+    /// read from the answer the policy's refusal callback is
+    /// handed. A bug when the answer holds neither as the policy's:
+    /// the kernel hands the callback only a typed refusal of a
+    /// command the policy sent, and refuses an output it does not
+    /// send.
+    pub fn read(
+        refused: &Refused,
+    ) -> Result<(BuyInWalletPolicyCommand, BuyInWalletPolicyRefusal), Bug> {
+        use ::angzarr_embedded::Payload as _;
+        let command = BuyInWalletPolicyCommand::from_any(refused.command_payload())
+            .map_err(|_| Bug::new("refused-command-unknown"))?;
+        let refusal = BuyInWalletPolicyRefusal::from_any(refused.refusal_object())
+            .map_err(|_| Bug::new("refusal-unknown"))?;
+        Ok((command, refusal))
+    }
+}
+
 /// BuyInWalletPolicyInterface: the interface of `buyin.v1.BuyInWalletPolicy`,
 /// generated from its protos: its implementation, `BuyInWalletPolicyImpl`, is
 /// yours (`angzarr scaffold rust` writes it once), and the generated adapter
@@ -1280,10 +1257,11 @@ pub trait BuyInStateInterface {
 /// returns what it sends its target, each with its target root: a command, or a
 /// fact the target declares, sent in the arm the target declares. Or its `Bug`:
 /// a defect, since a policy reacts to events the application's own domains
-/// recorded. Its one `refused` callback, required when its target has a command
-/// that can refuse, takes the command refused and the refusal, a choice of the
-/// target's refusal messages (a missing arm does not compile), and answers one
-/// of the source's facts, or its `Bug`: it cannot decline.
+/// recorded. It returns only what its `sends` lists. Its one `refused`
+/// callback, required when a command it sends can refuse, takes the command
+/// refused, a choice of exactly those commands, and the refusal, a choice of
+/// exactly their refusal messages (a missing arm does not compile), and answers
+/// one of the source's facts, or its `Bug`: it cannot decline.
 #[allow(clippy::result_large_err)]
 pub trait BuyInWalletPolicyInterface {
     fn buy_in_started(
@@ -1291,14 +1269,111 @@ pub trait BuyInWalletPolicyInterface {
         source: &[u8],
         event: &BuyInStarted,
         ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, WalletStateOutput)>, Bug>;
+    ) -> Result<Vec<(Vec<u8>, BuyInWalletPolicyOutput)>, Bug>;
 
     fn refused(
         &self,
-        command: WalletStateCommand,
-        refusal: WalletStateRefusal,
+        command: BuyInWalletPolicyCommand,
+        refusal: BuyInWalletPolicyRefusal,
         ctx: &Refused,
     ) -> Result<BuyInStateFact, Bug>;
+}
+
+/// What WalletBuyInPolicy sends BuyInState: exactly its sends, commands and facts, each sent in its arm.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WalletBuyInPolicyOutput {
+    RecordHeld(RecordHeld),
+}
+impl From<RecordHeld> for WalletBuyInPolicyOutput {
+    fn from(value: RecordHeld) -> Self {
+        WalletBuyInPolicyOutput::RecordHeld(value)
+    }
+}
+/// A command WalletBuyInPolicy sends that can refuse: what its refusal callback is handed refused.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WalletBuyInPolicyCommand {
+    RecordHeld(RecordHeld),
+}
+impl From<RecordHeld> for WalletBuyInPolicyCommand {
+    fn from(value: RecordHeld) -> Self {
+        WalletBuyInPolicyCommand::RecordHeld(value)
+    }
+}
+impl ::angzarr_embedded::Payload for WalletBuyInPolicyCommand {
+    fn to_any(&self) -> ::angzarr_embedded::Any {
+        match self {
+            WalletBuyInPolicyCommand::RecordHeld(value) => {
+                ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn from_any(
+        any: &::angzarr_embedded::Any,
+    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            RecordHeld,
+        >(any)? {
+            return Ok(WalletBuyInPolicyCommand::RecordHeld(value));
+        }
+        Err(::angzarr_embedded::PayloadError::UnknownType {
+            type_url: any.type_url.clone(),
+        })
+    }
+    fn type_urls() -> Vec<String> {
+        [::angzarr_embedded::markup::type_url_of::<RecordHeld>()].to_vec()
+    }
+}
+/// A typed refusal of a command WalletBuyInPolicy sends: what its one refusal callback is handed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WalletBuyInPolicyRefusal {
+    BuyInRefused(BuyInRefused),
+}
+impl From<BuyInRefused> for WalletBuyInPolicyRefusal {
+    fn from(value: BuyInRefused) -> Self {
+        WalletBuyInPolicyRefusal::BuyInRefused(value)
+    }
+}
+impl ::angzarr_embedded::Payload for WalletBuyInPolicyRefusal {
+    fn to_any(&self) -> ::angzarr_embedded::Any {
+        match self {
+            WalletBuyInPolicyRefusal::BuyInRefused(value) => {
+                ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn from_any(
+        any: &::angzarr_embedded::Any,
+    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            BuyInRefused,
+        >(any)? {
+            return Ok(WalletBuyInPolicyRefusal::BuyInRefused(value));
+        }
+        Err(::angzarr_embedded::PayloadError::UnknownType {
+            type_url: any.type_url.clone(),
+        })
+    }
+    fn type_urls() -> Vec<String> {
+        [::angzarr_embedded::markup::type_url_of::<BuyInRefused>()].to_vec()
+    }
+}
+impl WalletBuyInPolicyRefusal {
+    /// The command refused and the refusal it was refused with,
+    /// read from the answer the policy's refusal callback is
+    /// handed. A bug when the answer holds neither as the policy's:
+    /// the kernel hands the callback only a typed refusal of a
+    /// command the policy sent, and refuses an output it does not
+    /// send.
+    pub fn read(
+        refused: &Refused,
+    ) -> Result<(WalletBuyInPolicyCommand, WalletBuyInPolicyRefusal), Bug> {
+        use ::angzarr_embedded::Payload as _;
+        let command = WalletBuyInPolicyCommand::from_any(refused.command_payload())
+            .map_err(|_| Bug::new("refused-command-unknown"))?;
+        let refusal = WalletBuyInPolicyRefusal::from_any(refused.refusal_object())
+            .map_err(|_| Bug::new("refusal-unknown"))?;
+        Ok((command, refusal))
+    }
 }
 
 /// WalletBuyInPolicyInterface: the interface of `buyin.v1.WalletBuyInPolicy`,
@@ -1310,10 +1385,11 @@ pub trait BuyInWalletPolicyInterface {
 /// returns what it sends its target, each with its target root: a command, or a
 /// fact the target declares, sent in the arm the target declares. Or its `Bug`:
 /// a defect, since a policy reacts to events the application's own domains
-/// recorded. Its one `refused` callback, required when its target has a command
-/// that can refuse, takes the command refused and the refusal, a choice of the
-/// target's refusal messages (a missing arm does not compile), and answers one
-/// of the source's facts, or its `Bug`: it cannot decline.
+/// recorded. It returns only what its `sends` lists. Its one `refused`
+/// callback, required when a command it sends can refuse, takes the command
+/// refused, a choice of exactly those commands, and the refusal, a choice of
+/// exactly their refusal messages (a missing arm does not compile), and answers
+/// one of the source's facts, or its `Bug`: it cannot decline.
 #[allow(clippy::result_large_err)]
 pub trait WalletBuyInPolicyInterface {
     fn held(
@@ -1321,12 +1397,12 @@ pub trait WalletBuyInPolicyInterface {
         source: &[u8],
         event: &Held,
         ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, BuyInStateOutput)>, Bug>;
+    ) -> Result<Vec<(Vec<u8>, WalletBuyInPolicyOutput)>, Bug>;
 
     fn refused(
         &self,
-        command: BuyInStateCommand,
-        refusal: BuyInStateRefusal,
+        command: WalletBuyInPolicyCommand,
+        refusal: WalletBuyInPolicyRefusal,
         ctx: &Refused,
     ) -> Result<WalletStateFact, Bug>;
 }

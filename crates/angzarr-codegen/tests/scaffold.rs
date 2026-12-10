@@ -227,19 +227,19 @@ fn test_an_interface_takes_a_fact_as_fact_and_a_command_as_cmd() {
     );
 }
 
-/// A policy whose target has a command that can refuse, and whose source
-/// takes facts, has ONE required `refused` callback: the command refused
-/// (the target's command choice), the refusal (the target's refusal choice,
-/// one arm per refusal message its commands name) and the refused answer,
-/// answering one of the source's facts or a Bug, never declining
-/// (decisions 14.89, 14.99; C-0612).
+/// A policy sending a command that can refuse, whose source takes facts,
+/// has ONE required `refused` callback: the command refused (the choice
+/// of the sent commands that can refuse), the refusal (the choice of their
+/// refusal messages) and the refused answer, answering one of the source's
+/// facts or a Bug, never declining (decisions 14.89, 14.99, 14.126;
+/// C-0612).
 #[test]
 fn test_a_policys_interface_requires_its_one_refusal_callback() {
     let source = buyin_layer();
     let buy_in_wallet = policy_trait(&source, "BuyInWalletPolicy");
     assert!(
         flat(buy_in_wallet).contains(&flat(
-            "fn refused(&self, command: WalletStateCommand, refusal: WalletStateRefusal, ctx: &Refused) -> Result<BuyInStateFact, Bug>;"
+            "fn refused(&self, command: BuyInWalletPolicyCommand, refusal: BuyInWalletPolicyRefusal, ctx: &Refused) -> Result<BuyInStateFact, Bug>;"
         )),
         "{buy_in_wallet}"
     );
@@ -253,18 +253,20 @@ fn test_a_policys_interface_requires_its_one_refusal_callback() {
     let wallet_buy_in = policy_trait(&source, "WalletBuyInPolicy");
     assert!(
         flat(wallet_buy_in).contains(&flat(
-            "fn refused(&self, command: BuyInStateCommand, refusal: BuyInStateRefusal, ctx: &Refused) -> Result<WalletStateFact, Bug>;"
+            "fn refused(&self, command: WalletBuyInPolicyCommand, refusal: WalletBuyInPolicyRefusal, ctx: &Refused) -> Result<WalletStateFact, Bug>;"
         )),
         "{wallet_buy_in}"
     );
 }
 
 /// The refusal a policy is handed is a choice with one arm per refusal
-/// message its target's commands name, each once (typed only, decision
-/// 14.95); a callback matching it is exhaustive, so a missing arm does not
-/// compile. A target none of whose commands can refuse has no choice.
+/// message the commands it SENDS name, each once (typed only, decision
+/// 14.95; narrowed to the sends, 14.126); a callback matching it is
+/// exhaustive, so a missing arm does not compile. The command refused is
+/// the choice of exactly those commands. The target's other commands, and
+/// a target none of whose commands can refuse, add nothing.
 #[test]
-fn test_the_refusal_choice_has_one_arm_per_refusal_message_of_the_target() {
+fn test_the_refusal_choice_has_one_arm_per_refusal_message_of_the_sent_commands() {
     let source = buyin_layer();
     let file = syn::parse_file(&source).unwrap();
     let arms = |name: &str| -> Vec<String> {
@@ -278,20 +280,36 @@ fn test_the_refusal_choice_has_one_arm_per_refusal_message_of_the_target() {
             })
             .unwrap_or_else(|| panic!("no enum {name}:\n{source}"))
     };
-    // Deposit refuses DepositRefused, Hold InsufficientFunds.
-    assert_eq!(
-        arms("WalletStateRefusal"),
-        ["DepositRefused", "InsufficientFunds"]
-    );
-    // StartBuyIn and RecordHeld both refuse BuyInRefused: one arm.
-    assert_eq!(arms("BuyInStateRefusal"), ["BuyInRefused"]);
+    // It sends Hold (refusing InsufficientFunds), never Deposit (refusing
+    // DepositRefused), and a fact, never refused.
+    assert_eq!(arms("BuyInWalletPolicyCommand"), ["Hold"]);
+    assert_eq!(arms("BuyInWalletPolicyRefusal"), ["InsufficientFunds"]);
+    // The wallet's policy sends RecordHeld, refusing BuyInRefused.
+    assert_eq!(arms("WalletBuyInPolicyRefusal"), ["BuyInRefused"]);
+    // No choice of a target's refusals.
+    for absent in ["WalletStateRefusal", "BuyInStateRefusal"] {
+        assert!(
+            !source.contains(&format!("enum {absent}")),
+            "{absent}:\n{source}"
+        );
+    }
     // A choice built of its types and read from the refused answer.
     assert!(
         flat(&source).contains(&flat(
-            "pub fn read(refused: &Refused) -> Result<(WalletStateCommand, WalletStateRefusal), Bug>"
+            "pub fn read(refused: &Refused) -> Result<(BuyInWalletPolicyCommand, BuyInWalletPolicyRefusal), Bug>"
         )),
         "{source}"
     );
+    // The answer always holds the typed refusal (`Refused::refusal_object`
+    // is the packed object, never absent): one that is none of the
+    // choice's arms is the bug, not a missing one.
+    assert!(
+        flat(&source).contains(&flat(
+            "let refusal = BuyInWalletPolicyRefusal::from_any(refused.refusal_object()).map_err(|_| Bug::new(\"refusal-unknown\"))?;"
+        )),
+        "{source}"
+    );
+    assert!(!source.contains("refusal-without-object"), "{source}");
 }
 
 /// The implementation is created with its one refusal callback, a
@@ -303,7 +321,7 @@ fn test_scaffold_writes_the_one_refused_method_of_the_policy() {
     let source = &implementation.source;
     assert!(
         flat(source).contains(&flat(
-            "fn refused(&self, _command: WalletStateCommand, _refusal: WalletStateRefusal, _ctx: &Refused) -> Result<BuyInStateFact, Bug> { todo!() }"
+            "fn refused(&self, _command: BuyInWalletPolicyCommand, _refusal: BuyInWalletPolicyRefusal, _ctx: &Refused) -> Result<BuyInStateFact, Bug> { todo!() }"
         )),
         "{source}"
     );
@@ -323,7 +341,7 @@ fn test_a_target_that_cannot_refuse_has_no_refusal_choice_or_callback() {
         source.contains("pub trait OrderToInventoryPolicyInterface {"),
         "{source}"
     );
-    assert!(!source.contains("StateRefusal"), "{source}");
+    assert!(!source.contains("Refusal {"), "{source}");
     assert!(!source.contains("fn refused("), "{source}");
     assert!(!source.contains("fn read("), "{source}");
     let adapters = adapters(&descriptors(UNREFUSED), UNREFUSED, &[]).unwrap();
@@ -332,7 +350,7 @@ fn test_a_target_that_cannot_refuse_has_no_refusal_choice_or_callback() {
     let files = scaffold(&descriptors(UNREFUSED), UNREFUSED).unwrap();
     let implementation = &file_at(&files, "order_to_inventory_policy_impl.rs").source;
     assert!(!implementation.contains("fn refused("), "{implementation}");
-    // The contrast: the buy-in policies' targets refuse.
+    // The contrast: the buy-in policies each send a command that refuses.
     let buyin = adapters_of_buyin();
     assert_eq!(buyin.matches("#[on_refused]").count(), 2, "{buyin}");
 }
@@ -354,9 +372,12 @@ fn test_an_interface_of_one_file_finds_its_policies_owners_and_events_elsewhere(
     let source = layer(BLACKJACK, "io.angzarr.examples.v1");
     let player_table = &source[source.find("pub trait PlayerTablePolicyInterface").unwrap()..];
     assert!(player_table.contains("fn move_decided("), "{player_table}");
-    // What it sends the table: its outputs, commands and facts alike
-    // (decision 14.69).
-    assert!(player_table.contains("TableStateOutput"), "{player_table}");
+    // What it sends the table: its own choice of its sends, commands and
+    // facts alike (decisions 14.69, 14.126).
+    assert!(
+        player_table.contains("PlayerTablePolicyOutput"),
+        "{player_table}"
+    );
 }
 
 #[test]
@@ -402,8 +423,8 @@ fn test_adapters_name_each_policy_by_its_domains() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
     let flat: String = source.split_whitespace().collect();
     for name in [
-        "#[policy(name=\"policy-buyin-wallet\",sources=[BuyInState],target=WalletState,sends=[])]",
-        "#[policy(name=\"policy-wallet-buyin\",sources=[WalletState],target=BuyInState,sends=[])]",
+        "#[policy(name=\"policy-buyin-wallet\",sources=[BuyInState],target=WalletState,sends=[Hold,RecordBuyInRefused])]",
+        "#[policy(name=\"policy-wallet-buyin\",sources=[WalletState],target=BuyInState,sends=[RecordHeld])]",
     ] {
         assert!(flat.contains(name), "{name}:\n{source}");
     }
@@ -449,12 +470,12 @@ fn test_a_policys_adapter_names_each_of_its_sources() {
     assert!(flat.contains(declaration), "{source}");
 }
 
-/// A policy whose target has a command that can refuse, and whose source
-/// takes facts, has ONE refusal callback, delegating to its interface's
-/// required `refused`: it reads the command refused and the refusal as the
-/// target's choices from the refused answer and hands them on, and the
-/// markup always gets a fact: the generated policy never declines
-/// (decisions 14.89, 14.99).
+/// A policy sending a command that can refuse, whose source takes facts,
+/// has ONE refusal callback, delegating to its interface's required
+/// `refused`: it reads the command refused and the refusal as its own
+/// choices of what it sends from the refused answer and hands them on, and
+/// the markup always gets a fact: the generated policy never declines
+/// (decisions 14.89, 14.99, 14.126).
 #[test]
 fn test_adapters_wire_the_one_translating_refusal_callback() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
@@ -484,7 +505,7 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
     );
     assert_eq!(
         text(&callback.block),
-        "{let(command,refusal)=WalletStateRefusal::read(refused)?;\
+        "{let(command,refusal)=BuyInWalletPolicyRefusal::read(refused)?;\
          crate::domain::BuyInWalletPolicyInterface::refused(&self.0,command,refusal,refused,)}"
     );
     // The wallet's policy to the buy-in: its own one callback.
@@ -494,7 +515,7 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
         s(&[("on_event", "Held"), ("on_refused", "")])
     );
     assert!(
-        text(&methods(other)[1].block).contains("BuyInStateRefusal::read(refused)"),
+        text(&methods(other)[1].block).contains("WalletBuyInPolicyRefusal::read(refused)"),
         "{}",
         text(&methods(other)[1].block)
     );
@@ -502,15 +523,15 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
 
 const KINDS: &[&str] = &["kinds/v1/kinds.proto"];
 
-/// The audit domain's commands refuse two types between them (Audit:
-/// PostRefused and Unreasoned): the policy's refusal is the choice of
-/// exactly those, in command order, whatever command refused.
+/// The one command the ledger's policy sends the audit domain, Audit,
+/// refuses two types (PostRefused and Unreasoned): the policy's refusal is
+/// the choice of exactly those, in declaration order.
 #[test]
-fn test_a_refused_method_takes_the_choice_of_the_targets_refusals() {
+fn test_a_refused_method_takes_the_choice_of_the_sent_commands_refusals() {
     let source = layer(KINDS, "kinds.v1");
     assert!(
         flat(&source).contains(&flat(
-            "fn refused(&self, command: AuditStateCommand, refusal: AuditStateRefusal, ctx: &Refused) -> Result<LedgerStateFact, Bug>;"
+            "fn refused(&self, command: LedgerAuditPolicyCommand, refusal: LedgerAuditPolicyRefusal, ctx: &Refused) -> Result<LedgerStateFact, Bug>;"
         )),
         "{source}"
     );
@@ -519,16 +540,19 @@ fn test_a_refused_method_takes_the_choice_of_the_targets_refusals() {
         .items
         .iter()
         .find_map(|i| match i {
-            syn::Item::Enum(e) if e.ident == "AuditStateRefusal" => {
+            syn::Item::Enum(e) if e.ident == "LedgerAuditPolicyRefusal" => {
                 Some(e.variants.iter().map(|v| v.ident.to_string()).collect())
             }
             _ => None,
         })
-        .expect("the audit state's refusal choice");
+        .expect("the policy's refusal choice");
     assert_eq!(arms, ["PostRefused", "Unreasoned"]);
     let files = scaffold(&descriptors(KINDS), KINDS).unwrap();
     let source = &file_at(&files, "ledger_audit_policy_impl.rs").source;
-    assert!(source.contains("_refusal: AuditStateRefusal,"), "{source}");
+    assert!(
+        source.contains("_refusal: LedgerAuditPolicyRefusal,"),
+        "{source}"
+    );
 }
 
 /// A fact handler's adapter hands the interface its context too: the
@@ -628,14 +652,14 @@ fn test_adapters_forward_each_handlers_context() {
 }
 
 /// A policy reaction takes the source root, the event and its context, and
-/// answers its outputs (its target's commands and facts) or its error, a
-/// bug.
+/// answers its outputs (its own choice of what it sends, decision 14.126)
+/// or its error, a bug.
 #[test]
 fn test_an_interface_gives_a_policy_reaction_its_context_and_a_result() {
     let source = buyin_layer();
     assert!(
         source.contains(
-            "    fn buy_in_started(\n        &self,\n        source: &[u8],\n        event: &BuyInStarted,\n        ctx: &PolicyContext,\n    ) -> Result<Vec<(Vec<u8>, WalletStateOutput)>, Bug>;"
+            "    fn buy_in_started(\n        &self,\n        source: &[u8],\n        event: &BuyInStarted,\n        ctx: &PolicyContext,\n    ) -> Result<Vec<(Vec<u8>, BuyInWalletPolicyOutput)>, Bug>;"
         ),
         "{source}"
     );

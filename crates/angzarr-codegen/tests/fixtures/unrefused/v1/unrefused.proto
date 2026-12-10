@@ -45,6 +45,6 @@ message StockReserved {
 message OrderToInventoryPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-order-inventory"
-    policy: {output_domain: "inventory"}
+    policy: {output_domain: "inventory" sends: "unrefused.v1.ReserveStock"}
   };
 }

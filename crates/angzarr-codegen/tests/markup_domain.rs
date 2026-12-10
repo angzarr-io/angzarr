@@ -261,18 +261,28 @@ fn items(file: &syn::File) -> Vec<String> {
         .collect()
 }
 
+/// Each domain has its command and event choices; each policy its own
+/// choices of what it sends (decision 14.126): its outputs, and, when a
+/// command it sends can refuse, that command and its refusal. A domain has
+/// no refusal choice of its own: no policy is handed one.
 #[test]
 fn test_markup_domain_has_each_components_command_event_and_refusal_enums() {
     let names = items(&buyin());
     for name in [
         "WalletStateCommand",
         "WalletStateEvent",
-        "WalletStateRefusal",
         "BuyInStateCommand",
         "BuyInStateEvent",
-        "BuyInStateRefusal",
+        "BuyInWalletPolicyOutput",
+        "BuyInWalletPolicyCommand",
+        "BuyInWalletPolicyRefusal",
+        "WalletBuyInPolicyOutput",
+        "WalletBuyInPolicyRefusal",
     ] {
         assert!(names.contains(&name.to_string()), "{name}: {names:?}");
+    }
+    for name in ["WalletStateRefusal", "BuyInStateRefusal"] {
+        assert!(!names.contains(&name.to_string()), "{name}: {names:?}");
     }
 }
 

@@ -300,7 +300,9 @@ pub mod adapters {
                         |commands, (root, output)| {
                             let root = Uuid { value: root.into() };
                             match output {
-                                AuditStateOutput::Audit(output) => commands.to(root, output),
+                                LedgerAuditPolicyOutput::Audit(output) => {
+                                    commands.to(root, output)
+                                }
                             }
                         },
                     ),
@@ -311,7 +313,7 @@ pub mod adapters {
             &self,
             refused: &Refused,
         ) -> ::core::result::Result<LedgerStateFact, Bug> {
-            let (command, refusal) = AuditStateRefusal::read(refused)?;
+            let (command, refusal) = LedgerAuditPolicyRefusal::read(refused)?;
             crate::domain::LedgerAuditPolicyInterface::refused(
                 &self.0,
                 command,

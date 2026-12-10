@@ -7,6 +7,9 @@ import "io/angzarr/v1/options.proto";
 message RoutePolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-depot-depot"
-    policy: {output_domain: "depot"}
+    policy: {
+      output_domain: "depot"
+      sends: ["split.v1.Ship", "split.v1.RecordShipRefused"]
+    }
   };
 }

@@ -29,7 +29,7 @@ use proc_macro2::TokenStream;
 use prost_reflect::MessageDescriptor;
 use quote::{format_ident, quote};
 
-use crate::common::{Arm, output_name, refusal_choice_name, snake};
+use crate::common::{Arm, output_name, refusal_choice_name, sent, sent_refusals, snake};
 use crate::error::{CodegenError, UseError};
 use crate::model::{self, ALL_KINDS, Component, ComponentKind, Input, owner};
 use crate::rust::{RUNTIME, ident, root, runtime_macros};
@@ -343,14 +343,15 @@ fn projector_methods(component: &Component) -> Vec<Method> {
     projections.collect()
 }
 
-/// A policy's interface: a reaction per event, and, when its target has a
-/// command that can refuse and its one source takes facts, its one required
-/// `refused` callback: the command refused (the target's command choice),
-/// the refusal (the target's refusal choice, one arm per refusal message
-/// its commands name, so a missing arm does not compile) and the refused
-/// answer, returning one of the source's facts ([`fact_choice`]) or a
-/// `Bug`; it cannot decline (decisions 14.89, 14.99). A target that cannot
-/// refuse needs none.
+/// A policy's interface: a reaction per event, each returning only what it
+/// sends ([`output_name`] of the policy), and, when a command it sends can
+/// refuse and its one source takes facts, its one required `refused`
+/// callback: the command refused (a choice of exactly the sent commands
+/// that can refuse), the refusal (a choice of exactly their refusal
+/// messages, so a missing arm does not compile) and the refused answer,
+/// returning one of the source's facts ([`fact_choice`]) or a `Bug`; it
+/// cannot decline (decisions 14.89, 14.99, 14.126). A policy sending no
+/// command that can refuse needs none.
 fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Method>, CodegenError> {
     let target = component.target(pool)?;
     let reactions = component.events.iter().map(|event| Method {
@@ -363,7 +364,7 @@ fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Metho
         ],
         returns: Some(format!(
             "Result<Vec<(Vec<u8>, {})>, Bug>",
-            output_name(target)
+            output_name(component)
         )),
         asynchronous: false,
         refused: false,
@@ -378,12 +379,12 @@ fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Metho
         _ => None,
     };
     let callback = choice
-        .zip(refusal_choice(target))
+        .zip(refusal_choice(component, target))
         .map(|(fact, refusal)| Method {
             name: "refused".to_string(),
             receiver: "&self",
             params: vec![
-                param("command", format!("{}Command", target.name)),
+                param("command", sent_command_name(component)),
                 param("refusal", refusal),
                 param("ctx", "&Refused"),
             ],
@@ -403,16 +404,17 @@ pub(crate) fn fact_choice(domain: &Component) -> Option<String> {
         .then(|| format!("{}Fact", domain.name))
 }
 
-/// The domain layer's choice of a domain's typed refusals
-/// (`<Component>Refusal`), when any of its commands names one: what a
-/// policy targeting it is handed by its one refusal callback.
-pub(crate) fn refusal_choice(domain: &Component) -> Option<String> {
-    (domain.kind.is_domain()
-        && domain
-            .inputs
-            .iter()
-            .any(|i| !i.fact && !i.refuses.is_empty()))
-    .then(|| format!("{}Refusal", domain.name))
+/// The domain layer's choice of the typed refusals `policy` is handed
+/// (`<Policy>Refusal`), when a command it sends of `target`'s can refuse:
+/// what its one refusal callback is handed.
+pub(crate) fn refusal_choice(policy: &Component, target: &Component) -> Option<String> {
+    (sent_refusals(policy, target).next().is_some()).then(|| format!("{}Refusal", policy.name))
+}
+
+/// The domain layer's choice of the commands `policy` sends that can
+/// refuse (`<Policy>Command`): the command its refusal callback is handed.
+pub(crate) fn sent_command_name(policy: &Component) -> String {
+    format!("{}Command", policy.name)
 }
 
 /// An aggregate's or a process manager's interface: a decision per command,
@@ -524,9 +526,10 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
              and returns what it sends its target, each with its target root: a command, \
              or a fact the target declares, sent in the arm the target declares. Or its \
              `Bug`: a defect, since a policy reacts to events the application's own \
-             domains recorded. Its one `refused` callback, required when its target has a \
-             command that can refuse, takes the command refused and the refusal, a choice \
-             of the target's refusal messages (a missing arm does not compile), and answers \
+             domains recorded. It returns only what its `sends` lists. Its one `refused` \
+             callback, required when a command it sends can refuse, takes the command \
+             refused, a choice of exactly those commands, and the refusal, a choice of \
+             exactly their refusal messages (a missing arm does not compile), and answers \
              one of the source's facts, or its `Bug`: it cannot decline."
         }
         ComponentKind::Aggregate | ComponentKind::ProcessManager => {
@@ -1682,11 +1685,10 @@ fn policy_adapter(
         .sends
         .iter()
         .map(|full| ident(full.rsplit('.').next().unwrap_or(full)));
-    // Each output in the arm its target declares (decision 14.69).
-    let output_enum = format_ident!("{}", output_name(target));
-    let arms: Vec<TokenStream> = target
-        .inputs
-        .iter()
+    // Each output it sends in the arm its target declares (decisions 14.69,
+    // 14.126).
+    let output_enum = format_ident!("{}", output_name(component));
+    let arms: Vec<TokenStream> = sent(component, target)
         .map(|i| {
             let v = ident(i.message.name());
             match Arm::of(i) {
@@ -1695,6 +1697,18 @@ fn policy_adapter(
             }
         })
         .collect();
+    // A policy sending nothing has an empty choice: no output to fold.
+    let fold = match arms.is_empty() {
+        true => quote!(|_, (_, output)| match output {}),
+        false => quote! {
+            |commands, (root, output)| {
+                let root = Uuid { value: root.into() };
+                match output {
+                    #(#arms,)*
+                }
+            }
+        },
+    };
     let methods = component.events.iter().map(|event| {
         let ty = ident(event.name());
         let m = format_ident!("{}", method(event.name()));
@@ -1708,25 +1722,20 @@ fn policy_adapter(
                 let orders = #interface::#m(&self.0, &ctx.source_root().value, event, ctx)?;
                 ::core::result::Result::Ok(orders
                     .into_iter()
-                    .fold(Commands::none(), |commands, (root, output)| {
-                        let root = Uuid { value: root.into() };
-                        match output {
-                            #(#arms,)*
-                        }
-                    }))
+                    .fold(Commands::none(), #fold))
             }
         }
     });
     // The one callback: the command refused and the refusal, read from the
-    // refused answer as the target's choices, handed to the interface; it
-    // answers one of the source's facts.
+    // refused answer as the policy's choices of what it sends, handed to
+    // the interface; it answers one of the source's facts.
     let callback = refused
         .then(|| {
             let [source] = sources[..] else {
                 return None;
             };
             let fact = format_ident!("{}", fact_choice(source)?);
-            let refusal = format_ident!("{}", refusal_choice(target)?);
+            let refusal = format_ident!("{}", refusal_choice(component, target)?);
             Some(quote! {
                 #[on_refused]
                 fn refused(&self, refused: &Refused) -> ::core::result::Result<#fact, Bug> {
@@ -1906,7 +1915,15 @@ pub fn markup_domain_with(
             .or_default();
         let mut names = vec![component.interface.clone()];
         names.extend(fact_choice(component));
-        names.extend(refusal_choice(component));
+        let choices = match component.kind {
+            ComponentKind::Policy => {
+                names.push(output_name(component));
+                names.push(sent_command_name(component));
+                names.extend(refusal_choice(component, home));
+                Some(crate::rust::policy_choices(component, home))
+            }
+            _ => None,
+        };
         let taken = layer
             .messages
             .iter()
@@ -1927,6 +1944,7 @@ pub fn markup_domain_with(
                 .into());
             }
         }
+        layer.interfaces.extend(choices);
         layer.interfaces.push(interface_source(component, &methods));
     }
     generate(packages, wire, domain, crate::rust::markup_package)

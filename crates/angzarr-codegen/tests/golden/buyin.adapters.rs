@@ -240,7 +240,8 @@ pub mod adapters {
         name = "policy-buyin-wallet",
         sources = [BuyInState],
         target = WalletState,
-        sends = []
+        sends = [Hold,
+        RecordBuyInRefused]
     )]
     impl BuyInWalletPolicy {
         #[on_event(BuyInStarted)]
@@ -263,11 +264,10 @@ pub mod adapters {
                         |commands, (root, output)| {
                             let root = Uuid { value: root.into() };
                             match output {
-                                WalletStateOutput::Deposit(output) => {
+                                BuyInWalletPolicyOutput::Hold(output) => {
                                     commands.to(root, output)
                                 }
-                                WalletStateOutput::Hold(output) => commands.to(root, output),
-                                WalletStateOutput::RecordBuyInRefused(output) => {
+                                BuyInWalletPolicyOutput::RecordBuyInRefused(output) => {
                                     commands.fact(root, output)
                                 }
                             }
@@ -280,7 +280,7 @@ pub mod adapters {
             &self,
             refused: &Refused,
         ) -> ::core::result::Result<BuyInStateFact, Bug> {
-            let (command, refusal) = WalletStateRefusal::read(refused)?;
+            let (command, refusal) = BuyInWalletPolicyRefusal::read(refused)?;
             crate::domain::BuyInWalletPolicyInterface::refused(
                 &self.0,
                 command,
@@ -298,7 +298,7 @@ pub mod adapters {
         name = "policy-wallet-buyin",
         sources = [WalletState],
         target = BuyInState,
-        sends = []
+        sends = [RecordHeld]
     )]
     impl WalletBuyInPolicy {
         #[on_event(Held)]
@@ -321,14 +321,8 @@ pub mod adapters {
                         |commands, (root, output)| {
                             let root = Uuid { value: root.into() };
                             match output {
-                                BuyInStateOutput::StartBuyIn(output) => {
+                                WalletBuyInPolicyOutput::RecordHeld(output) => {
                                     commands.to(root, output)
-                                }
-                                BuyInStateOutput::RecordHeld(output) => {
-                                    commands.to(root, output)
-                                }
-                                BuyInStateOutput::HoldLost(output) => {
-                                    commands.fact(root, output)
                                 }
                             }
                         },
@@ -340,7 +334,7 @@ pub mod adapters {
             &self,
             refused: &Refused,
         ) -> ::core::result::Result<WalletStateFact, Bug> {
-            let (command, refusal) = BuyInStateRefusal::read(refused)?;
+            let (command, refusal) = WalletBuyInPolicyRefusal::read(refused)?;
             crate::domain::WalletBuyInPolicyInterface::refused(
                 &self.0,
                 command,

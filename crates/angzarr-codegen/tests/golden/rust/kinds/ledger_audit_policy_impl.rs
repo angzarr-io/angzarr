@@ -14,14 +14,14 @@ impl LedgerAuditPolicyInterface for LedgerAuditPolicyImpl {
         _source: &[u8],
         _event: &Noted,
         _ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, AuditStateOutput)>, Bug> {
+    ) -> Result<Vec<(Vec<u8>, LedgerAuditPolicyOutput)>, Bug> {
         todo!()
     }
 
     fn refused(
         &self,
-        _command: AuditStateCommand,
-        _refusal: AuditStateRefusal,
+        _command: LedgerAuditPolicyCommand,
+        _refusal: LedgerAuditPolicyRefusal,
         _ctx: &Refused,
     ) -> Result<LedgerStateFact, Bug> {
         todo!()

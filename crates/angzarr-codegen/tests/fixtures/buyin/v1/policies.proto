@@ -11,7 +11,10 @@ import "io/angzarr/v1/options.proto";
 message BuyInWalletPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-buyin-wallet"
-    policy: {output_domain: "wallet"}
+    policy: {
+      output_domain: "wallet"
+      sends: ["buyin.v1.Hold", "buyin.v1.RecordBuyInRefused"]
+    }
   };
 }
 
@@ -19,6 +22,6 @@ message BuyInWalletPolicy {
 message WalletBuyInPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-wallet-buyin"
-    policy: {output_domain: "buyin"}
+    policy: {output_domain: "buyin" sends: "buyin.v1.RecordHeld"}
   };
 }

@@ -148,16 +148,18 @@ fn has_a_source(owners: &BTreeMap<String, String>, d: &Declared) -> Result<(), M
     Ok(())
 }
 
-/// Each `sends` entry of a policy or process manager is a command or fact
-/// of an aggregate, and a policy's of its output domain's (component-options.md
-/// section 10).
+/// Each `sends` entry of a process manager is a command or fact of an
+/// aggregate, and a policy's one of its output domain's (component-options.md
+/// section 10). While a process manager takes commands and facts (C-1041,
+/// held open by the codegen tier's PENDING_PM_EVENTS), a policy whose output
+/// domain is a process manager's sends that manager's inputs.
 fn sends_inputs(markup: &Markup<'_>, d: &Declared) -> Result<(), MarkupError> {
     let c = &d.component;
     for sends in &c.sends {
-        let domain = markup.aggregate_input_domain(sends);
-        let fits = match (&domain, c.kind) {
-            (Some(domain), ComponentKind::Policy) => *domain == c.output_domain,
-            (found, _) => found.is_some(),
+        let fits = match (markup.input_owner(sends), c.kind) {
+            (Some((_, domain)), ComponentKind::Policy) => domain == c.output_domain,
+            (Some((kind, _)), _) => kind == ComponentKind::Aggregate,
+            (None, _) => false,
         };
         if !fits {
             return Err(MarkupError::SendsNotInput {

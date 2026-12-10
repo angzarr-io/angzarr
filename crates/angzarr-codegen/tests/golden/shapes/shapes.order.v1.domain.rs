@@ -552,59 +552,6 @@ impl From<PlaceOrder> for OrderStateOutput {
         OrderStateOutput::PlaceOrder(value)
     }
 }
-/// A typed refusal of OrderState's commands: one arm per refusal message they name. What a policy sending OrderState is handed by its one refusal callback.
-#[derive(Clone, Debug, PartialEq)]
-pub enum OrderStateRefusal {
-    OrderRefused(OrderRefused),
-}
-impl From<OrderRefused> for OrderStateRefusal {
-    fn from(value: OrderRefused) -> Self {
-        OrderStateRefusal::OrderRefused(value)
-    }
-}
-impl ::angzarr_embedded::Payload for OrderStateRefusal {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
-        match self {
-            OrderStateRefusal::OrderRefused(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn from_any(
-        any: &::angzarr_embedded::Any,
-    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            OrderRefused,
-        >(any)? {
-            return Ok(OrderStateRefusal::OrderRefused(value));
-        }
-        Err(::angzarr_embedded::PayloadError::UnknownType {
-            type_url: any.type_url.clone(),
-        })
-    }
-    fn type_urls() -> Vec<String> {
-        [::angzarr_embedded::markup::type_url_of::<OrderRefused>()].to_vec()
-    }
-}
-impl OrderStateRefusal {
-    /// The command refused and the refusal it was refused with,
-    /// read from the answer a policy's refusal callback is handed.
-    /// A bug when the answer holds none: the kernel hands the
-    /// callback only a typed refusal of a command the domain decides.
-    pub fn read(
-        refused: &Refused,
-    ) -> Result<(OrderStateCommand, OrderStateRefusal), Bug> {
-        use ::angzarr_embedded::Payload as _;
-        let command = OrderStateCommand::from_any(refused.command_payload())
-            .map_err(|_| Bug::new("refused-command-unknown"))?;
-        let object = refused
-            .refusal_object()
-            .ok_or_else(|| Bug::new("refusal-without-object"))?;
-        let refusal = OrderStateRefusal::from_any(object)
-            .map_err(|_| Bug::new("refusal-unknown"))?;
-        Ok((command, refusal))
-    }
-}
 /// An event of OrderState, for a decision recording any number of them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OrderStateEvent {

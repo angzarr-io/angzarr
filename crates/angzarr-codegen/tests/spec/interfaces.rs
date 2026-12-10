@@ -198,6 +198,22 @@ fn refusal_choice(w: &mut Generator, first: String, second: String) {
     assert_eq!(arms, wanted);
 }
 
+#[then(regex = r#"^the refused command is a choice of exactly "([^"]+)"$"#)]
+fn refused_command_choice(w: &mut Generator, command: String) {
+    let policy = w.last_component.clone().expect("a policy");
+    let callback = callbacks(w, &policy).remove(0);
+    let (_, choice) = parameters(&callback)[0].clone();
+    assert_eq!(variants(&domain(w), &choice), [short(&command)]);
+}
+
+#[then(
+    regex = r#"^the callback answers a fact of "([\w-]+)" or a Bug, and cannot decline the refusal$"#
+)]
+fn answers_a_fact_never_declining(w: &mut Generator, domain_name: String) {
+    answers_a_fact(w, domain_name);
+    cannot_decline(w);
+}
+
 #[then(regex = r#"^the callback answers a fact of "([\w-]+)" or a Bug$"#)]
 fn answers_a_fact(w: &mut Generator, domain_name: String) {
     let policy = w.last_component.clone().expect("a policy");
@@ -323,6 +339,67 @@ fn reaction_may_return(w: &mut Generator, policy: String, event: String, output:
         variants(&file, &target).contains(&short(&output).to_string()),
         "{target} does not hold {output}"
     );
+}
+
+// ---- C-1044: a reaction returns only what its policy sends
+
+/// The choice the reactions of `policy` return a list of, as `(root,
+/// output)` pairs: every reaction's, which must be one.
+fn reaction_choice(w: &mut Generator, policy: &str) -> String {
+    let anchor = w.named(policy);
+    let file = domain(w);
+    let t = interface(&file, short(&anchor));
+    let mut choices: Vec<String> = trait_methods(&t)
+        .into_iter()
+        .filter(|f| f.sig.ident != "refused")
+        .map(|f| {
+            let returns = text(&f.sig.output);
+            assert!(returns.starts_with("->Result<Vec<(Vec<u8>,"), "{returns}");
+            (returns.trim_start_matches("->Result<Vec<(Vec<u8>,"))
+                .trim_end_matches(")>,Bug>")
+                .to_string()
+        })
+        .collect();
+    choices.dedup();
+    let [choice] = choices.as_slice() else {
+        panic!("one choice for every reaction: {choices:?}");
+    };
+    choice.clone()
+}
+
+/// Whether the domain layer converts `from` into `into` (`impl From<from>
+/// for into`).
+fn converts(file: &syn::File, from: &str, into: &str) -> bool {
+    file.items.iter().any(|item| match item {
+        syn::Item::Impl(i) => {
+            let from_trait = i.trait_.as_ref().map(|(path, _)| text(path));
+            let wanted = format!("From<{from}>");
+            text(&i.self_ty) == into && from_trait.as_deref() == Some(wanted.as_str())
+        }
+        _ => false,
+    })
+}
+
+#[then(regex = r#"^the reaction of "([\w-]+)" returns a list of a choice of exactly "([^"]+)"$"#)]
+fn reaction_returns_exactly(w: &mut Generator, policy: String, output: String) {
+    let choice = reaction_choice(w, &policy);
+    assert_eq!(variants(&domain(w), &choice), [short(&output)], "{choice}");
+}
+
+/// A reaction's outputs are built only as the choice's variants or by its
+/// `From` conversions: with neither for `output`, a reaction returning it
+/// does not compile.
+#[then(regex = r#"^a reaction returning "([^"]+)" does not compile$"#)]
+fn reaction_returning_does_not_compile(w: &mut Generator, output: String) {
+    let policy = w.last_component.clone().expect("a policy");
+    let choice = reaction_choice(w, &policy);
+    let file = domain(w);
+    let name = short(&output);
+    assert!(
+        !variants(&file, &choice).contains(&name.to_string()),
+        "{choice}"
+    );
+    assert!(!converts(&file, name, &choice), "From<{name}> for {choice}");
 }
 
 #[then(

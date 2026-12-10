@@ -168,6 +168,30 @@ impl Generator {
         message.events.push((consumer, outside));
     }
 
+    /// The domain of `event` (`order.OrderPlaced`), owned: the aggregate
+    /// of its package's domain, declared here when the scenario declares
+    /// none (the scenarios naming only a policy's events leave its source
+    /// implied, as they leave its destination, [`Generator::sends`]).
+    pub fn sourced(&mut self, event: &str) {
+        let event = full(event);
+        let package_of = event
+            .rsplit_once('.')
+            .map(|(p, _)| p.to_string())
+            .expect("a full name");
+        let owned = self.protos.messages.values().any(|m| {
+            m.component.as_ref().is_some_and(|c| {
+                matches!(c.kind.as_str(), "AGGREGATE" | "PROCESS_MANAGER")
+                    && c.domain.as_deref().map(package) == Some(package_of.clone())
+            })
+        });
+        if !owned {
+            let owner = format!("{}State", anchor_of(&package_of));
+            let last = self.last_component.clone();
+            self.component(&owner, "AGGREGATE", &package_of).domain = Some(package_of.clone());
+            self.last_component = last;
+        }
+    }
+
     /// The component `name` sends `sends`. Its destination is the
     /// aggregate of its package's domain, declared here taking it as a
     /// command when the scenario declares no aggregate of that domain (the

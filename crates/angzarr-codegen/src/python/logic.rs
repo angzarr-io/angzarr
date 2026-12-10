@@ -162,7 +162,7 @@ fn policy_methods(unit: &Unit) -> Vec<Method> {
         name: "refused".to_string(),
         asynchronous: false,
         params: vec![
-            param("command", &names(&unit.commands)),
+            param("command", &names(&path.refusable)),
             param("refusal", &names(&path.refusals)),
             param("ctx", "CommandContext"),
         ],
