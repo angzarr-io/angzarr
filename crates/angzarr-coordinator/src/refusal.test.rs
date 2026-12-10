@@ -104,3 +104,23 @@ fn an_input_with_no_provenance_arm_is_invalid_argument() {
         "angzarr-coordinator-no-provenance input=command"
     );
 }
+
+/// C-1085, C-1086 (decision 14.143): an operation the caller is not
+/// allowed (an administration, a listing) is PERMISSION_DENIED under the
+/// edge's own key, naming the operation and nothing the caller sent: the
+/// call is refused, never answered as an absent operation or an empty
+/// answer.
+#[test]
+fn an_operation_the_caller_is_not_allowed_is_permission_denied() {
+    let coded = PermissionDenied {
+        operation: "end_edition",
+    }
+    .coded();
+    assert_eq!(coded.code, Code::PermissionDenied);
+    assert_eq!(coded.key, "angzarr-coordinator-permission-denied");
+    assert_eq!(
+        coded.args.get("operation").map(String::as_str),
+        Some("end_edition")
+    );
+    assert_eq!(coded.args.len(), 1);
+}

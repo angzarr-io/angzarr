@@ -49,7 +49,7 @@ pub use coordinator::{Coordinator, Session};
 pub use credential::{constant_time_eq, Credential, Scheme};
 pub use denied::Denied;
 pub use gate::{AuditSink, Gate, Principal, Trusted};
-pub use refusal::{NoProvenance, Unauthenticated, Unimplemented};
+pub use refusal::{NoProvenance, PermissionDenied, Unauthenticated, Unimplemented};
 pub use routing::{Arrival, Hidden, Reach, Served};
 
 #[cfg(feature = "commands")]

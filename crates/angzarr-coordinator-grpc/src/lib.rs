@@ -8,10 +8,12 @@
 //!   input of either provenance, through the gate; a business refusal is an
 //!   OK answer carrying the typed refusal, never a status) and an
 //!   `EditionAdminService` (`EndEdition`, for a principal whose allowlist
-//!   names it; `ForkStream` and `ListEditions` are UNIMPLEMENTED, keyed);
-//!   with `reads`, an `EventQueryService` (`GetEvents`, and `ListStreams`
-//!   with its aggregate filter, each stream one the caller may list; the
-//!   other RPCs are UNIMPLEMENTED, keyed). On every request the arrival is
+//!   names it, anyone else refused PERMISSION_DENIED; `ForkStream` and
+//!   `ListEditions` are UNIMPLEMENTED, keyed); with `reads`, an
+//!   `EventQueryService` (`GetEvents`, and `ListStreams` with its aggregate
+//!   filter, each stream one the caller may list, a caller that may not
+//!   list refused PERMISSION_DENIED; the other RPCs are UNIMPLEMENTED,
+//!   keyed). On every request the arrival is
 //!   the one its listener declared ([`arrival_of`]) and the credential is
 //!   the `authorization` bearer ([`bearer`]), handed to the gate's
 //!   `identify`; a refused request is the status the gate's contract names

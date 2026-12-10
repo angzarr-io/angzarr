@@ -174,9 +174,10 @@ where
     type ListStreamsStream = Covers;
 
     /// One cover per stream of the request's aggregate (every aggregate when
-    /// unset; C-0832, C-0957), each one the caller may list. A read is a
-    /// filter, never an error: a caller that may not list, or owns none,
-    /// is answered no stream.
+    /// unset; C-0832, C-0957), each one the caller may list: a stream is a
+    /// filter, so a caller that owns none is answered no stream. A caller
+    /// that may not list at all is refused PERMISSION_DENIED, never
+    /// answered an empty list (C-1086, decision 14.143).
     async fn list_streams(
         &self,
         request: Request<ListStreamsRequest>,
@@ -194,7 +195,12 @@ where
                 .streams(aggregate.as_deref())
                 .await
                 .map_err(|failure| status_of(&failure))?,
-            Err(_denied) => Vec::new(),
+            Err(_audited) => {
+                let denied = angzarr_coordinator::PermissionDenied {
+                    operation: ReadOp::ListStreams.as_str(),
+                };
+                return Err(status_of(&denied.coded()));
+            }
         };
         covers.retain(|cover| {
             session

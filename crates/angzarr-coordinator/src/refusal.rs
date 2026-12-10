@@ -1,7 +1,8 @@
 //! The edge's own refusals: a call to an operation the endpoint does not
-//! implement (answered as a `Coded`), a credential that is not (or no
-//! longer) good (UNAUTHENTICATED), and an input whose page has no
-//! provenance arm (INVALID_ARGUMENT).
+//! implement (answered as a `Coded`), an operation the caller is not
+//! allowed (PERMISSION_DENIED), a credential that is not (or no longer)
+//! good (UNAUTHENTICATED), and an input whose page has no provenance arm
+//! (INVALID_ARGUMENT).
 
 use std::fmt;
 
@@ -43,6 +44,41 @@ impl Diagnostic for Unimplemented {
 }
 
 impl std::error::Error for Unimplemented {}
+
+/// The caller is not allowed `operation` (an administration such as
+/// `end_edition`, or a read such as `list_streams`): PERMISSION_DENIED,
+/// keyed, with the operation (decision 14.143). The gate's real reason
+/// goes to the audit sink; the caller learns only that the call is not
+/// theirs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionDenied {
+    pub operation: &'static str,
+}
+
+impl PermissionDenied {
+    /// This refusal as the coordinator answers it: PERMISSION_DENIED.
+    pub fn coded(&self) -> Coded {
+        Coded::from_diagnostic(Code::PermissionDenied, self)
+    }
+}
+
+impl fmt::Display for PermissionDenied {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl Diagnostic for PermissionDenied {
+    fn code(&self) -> &str {
+        code!("permission-denied")
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        vec![("operation", self.operation.into())]
+    }
+}
+
+impl std::error::Error for PermissionDenied {}
 
 /// The credential is missing, stale or revoked: shown to the caller as it
 /// is, never answered as a hidden aggregate. It names nothing (no aggregate, no
@@ -139,6 +175,9 @@ pub(crate) fn samples() -> Vec<Box<dyn Diagnostic>> {
             operation: "handle_async",
         }),
         Box::new(Unauthenticated),
+        Box::new(PermissionDenied {
+            operation: "end_edition",
+        }),
         Box::new(NoProvenance {
             input: BodyKind::Fact,
         }),

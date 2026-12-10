@@ -1,5 +1,6 @@
-//! subscriptions.feature's slow subscriber (C-0956) and its aggregate
-//! subscriptions across editions (C-1081, C-1082), on the kernel's store
+//! subscriptions.feature's slow subscriber (C-0956), its aggregate
+//! subscriptions across editions (C-1081, C-1082) and its ListStreams
+//! refused a caller not allowed it (C-1086), on the kernel's store
 //! as an application serves it to subscribers: angzarr-coordinator-grpc's
 //! `EventStreamService` (the edge an embedded application's reads are
 //! served through), called in process. Its follow holds one book unsent
@@ -26,6 +27,7 @@ use angzarr_coordinator::{
 };
 use angzarr_coordinator_grpc::{error_info, Edge, Follow, Follows, Queries, ServedReads};
 use angzarr_embedded::angzarr_ports::{BoxFuture, ChangeToken, CommitWait};
+use angzarr_embedded::angzarr_router::error::GrpcCode;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, EventBook, EventPage, Sequence};
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
@@ -613,4 +615,109 @@ fn receives_no_later_page_of(w: &mut World, edition: String, from: u64) {
             assert!(!later.contains(page), "{page:?}");
         }
     }
+}
+
+// ------------------------------------------------- ListStreams, denied
+
+/// A gate giving every caller the allowlist the scenario says: ListStreams
+/// or nothing.
+#[derive(Clone, Copy)]
+struct Listers {
+    may_list: bool,
+}
+
+impl Gate for Listers {
+    type Identity = ();
+
+    fn identify<'a>(
+        &'a self,
+        _arrival: Arrival,
+        _credential: Option<&'a Credential>,
+    ) -> BoxFuture<'a, Result<Principal<()>, Unauthenticated>> {
+        let allowlist = match self.may_list {
+            true => Allowlist::none().read(ReadOp::ListStreams),
+            false => Allowlist::none(),
+        };
+        Box::pin(async move { Ok(Principal::new((), allowlist)) })
+    }
+
+    fn owns(&self, _identity: &(), _cover: &Cover) -> bool {
+        true
+    }
+}
+
+/// A caller of ListStreams on the kernel's store served through the edge:
+/// whether it may list, and what it was answered.
+#[derive(Debug)]
+pub(crate) struct Listing {
+    may_list: bool,
+    answered: Option<Result<Vec<Cover>, Status>>,
+}
+
+#[given(regex = r#"^payment "([\w-]+)" has events on the main timeline$"#)]
+fn payment_has_events(w: &mut World, payment: String) {
+    let cover = w.cover("payment", &payment);
+    w.write(&cover, &["PaymentNoted", "PaymentNoted"]);
+}
+
+#[given("the caller is not allowed to list streams")]
+fn not_allowed_to_list(w: &mut World) {
+    w.listing = Some(Listing {
+        may_list: false,
+        answered: None,
+    });
+}
+
+#[when("the caller calls ListStreams")]
+fn calls_list_streams(w: &mut World) {
+    use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
+    use angzarr_proto_transport_distributed::v1::ListStreamsRequest;
+
+    let listing = w.listing.as_mut().expect("a caller");
+    let served: BTreeMap<String, Reach> = ["order", "payment"]
+        .into_iter()
+        .map(|aggregate| (aggregate.to_string(), Reach::Ip))
+        .collect();
+    let reads = ServedReads::new(Reads::new(w.store.clone()), served);
+    let gate = Listers {
+        may_list: listing.may_list,
+    };
+    let edge = Edge::new(Arc::new(Coordinator::new(NoCommands, reads, gate)));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let request = Request::new(ListStreamsRequest { aggregate: None });
+    listing.answered = Some(runtime.block_on(async {
+        let covers = edge.list_streams(request).await?.into_inner();
+        covers.collect::<Result<Vec<Cover>, Status>>().await
+    }));
+}
+
+#[then(regex = r"^the call is refused (\w+)$")]
+fn call_refused(w: &mut World, grpc: String) {
+    let listing = w.listing.as_ref().expect("a caller");
+    let status = match listing.answered.as_ref().expect("answered") {
+        Err(status) => status,
+        Ok(covers) => panic!("answered {covers:?}"),
+    };
+    let code = crate::tests::answer::status(&grpc);
+    assert_eq!(
+        GrpcCode::from_wire(status.code() as i32),
+        Some(code),
+        "{status:?}"
+    );
+}
+
+/// The store holds streams the caller would otherwise be listed: the
+/// refusal is no empty list standing for "none".
+#[then("no Cover is answered")]
+fn no_cover_answered(w: &mut World) {
+    assert!(!w.pages(&w.cover("payment", "pay-1")).is_empty());
+    let listing = w.listing.as_ref().expect("a caller");
+    assert!(
+        listing.answered.as_ref().is_some_and(Result::is_err),
+        "{:?}",
+        listing.answered
+    );
 }

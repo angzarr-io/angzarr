@@ -156,11 +156,15 @@ const UNBOUND_PM_EVENTS: Tag = Tag {
     why: "slice 7b: process managers taking events: the kernel hands a process manager commands and facts, and writes no EventCause",
 };
 
-/// The caller's permission to end editions or list streams: no caller
-/// identity reaches EndEdition or ListStreams.
+/// A caller not allowed to end editions (C-1085): angzarr-embedded serves
+/// no EndEdition RPC; its EndEdition is `Kernel::end_edition`, the
+/// application's own call, with no caller to allow or deny. The edge's
+/// PERMISSION_DENIED for it is angzarr-coordinator-grpc's
+/// (`tests/handle.rs`), reached only through a command half embedded does
+/// not provide. Awaiting the owner's ruling on an embedded reading.
 const UNBOUND_PERMISSION: Tag = Tag {
     name: "unbound_permission_denied",
-    why: "slice 7b: PERMISSION_DENIED for EndEdition and ListStreams; no caller identity reaches either",
+    why: "EndEdition is Kernel::end_edition, the application's own call: no caller reaches it to be denied; an embedded reading awaits a ruling",
 };
 
 /// An output or a process manager event naming a cause outside the book it
@@ -344,7 +348,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0830", NO_QUERY),
     ("C-0831", NO_QUERY),
     ("C-0832", NO_QUERY),
-    ("C-1086", UNBOUND_PERMISSION),
     ("C-0953", NO_QUERY),
     ("C-0954", NO_QUERY),
     ("C-0955", NO_QUERY),

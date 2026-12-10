@@ -6,9 +6,12 @@
 //! every aggregate named; the gate owns every stream named; stamp; handle. Any
 //! failure after identify is [`Denied`]: the audit sink gets the real reason
 //! and the caller is answered exactly as the endpoint answers an aggregate it
-//! does not serve. Only a bad credential ([`Unauthenticated`]) is shown,
-//! and, once the gate has admitted it, a malformed input
-//! ([`NoProvenance`](crate::NoProvenance)).
+//! does not serve. Only a bad credential ([`Unauthenticated`]) is shown;
+//! an operation the caller is not allowed at all (an administration,
+//! a listing) is PERMISSION_DENIED with the operation
+//! ([`PermissionDenied`](crate::PermissionDenied), decision 14.143); and,
+//! once the gate has admitted it, a malformed input
+//! ([`NoProvenance`](crate::NoProvenance)) is shown.
 
 use std::sync::Arc;
 
@@ -193,7 +196,7 @@ mod commands {
     use angzarr_proto::v1::{CommandBook, Cover, ReferenceBook};
 
     use super::Session;
-    use crate::{AdminOp, Commands, Denied, Gate, NoProvenance, Served, Synced, Unimplemented};
+    use crate::{AdminOp, Commands, Denied, Gate, NoProvenance, PermissionDenied, Served, Synced};
 
     impl<C: Commands + Served, R, G: Gate> Session<'_, C, R, G> {
         /// DECISION: the command, through the gate, to the endpoint's
@@ -242,14 +245,13 @@ mod commands {
         }
 
         /// `EndEdition`: an administration the principal's allowlist must
-        /// list. Refused, it is answered exactly as an endpoint that does
-        /// not implement it (the real reason audited), so nothing about the
-        /// endpoint can be learned by a caller who may not use it.
+        /// list. Refused, it is PERMISSION_DENIED with the operation (the
+        /// real reason audited; decision 14.143), and nothing is written.
         pub async fn end_edition(&self, name: String) -> Result<(), C::Failure> {
             self.ensure_valid().await?;
             if let Err(denied) = self.allowlist().permits_admin(AdminOp::EndEdition) {
                 self.refuse(denied);
-                return Err(Unimplemented {
+                return Err(PermissionDenied {
                     operation: AdminOp::EndEdition.as_str(),
                 }
                 .coded()

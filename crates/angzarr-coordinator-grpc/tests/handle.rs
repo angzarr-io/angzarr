@@ -421,7 +421,8 @@ async fn an_input_with_no_provenance_is_invalid_argument() {
 /// C-1054, C-1055, C-1058: EndEdition ends every stream forked into the
 /// edition (one EditionEnded each, nothing removed); an edition with no
 /// fork is NOT_FOUND, and main (the empty name) cannot be ended. Only an
-/// administrator may end one: to anyone else the operation is absent.
+/// administrator may end one: anyone else is refused PERMISSION_DENIED and
+/// nothing is written (C-1085, decision 14.143).
 #[tokio::test]
 async fn end_edition_ends_every_forked_stream_and_is_an_administrators() {
     use angzarr_ports::contract::fork;
@@ -448,7 +449,18 @@ async fn end_edition_ends_every_forked_stream_and_is_an_administrators() {
         .end_edition(bearing(end("what-if"), WRITER))
         .await
         .expect_err("not the writer's");
-    assert_eq!(denied.code(), Code::Unimplemented);
+    assert_eq!(denied.code(), Code::PermissionDenied);
+    assert_eq!(
+        error_info(&denied).map(|info| info.reason).as_deref(),
+        Some("angzarr-coordinator-permission-denied")
+    );
+    let untouched = EventRead::read(&*harness.store, stream, 0, None)
+        .await
+        .unwrap();
+    assert!(
+        !untouched.pages.iter().any(angzarr_ports::is_ended),
+        "nothing is written for a denied caller"
+    );
     admin
         .end_edition(bearing(end("what-if"), counter::ADMIN))
         .await
@@ -475,10 +487,11 @@ async fn end_edition_ends_every_forked_stream_and_is_an_administrators() {
     assert_eq!(main.code(), Code::InvalidArgument);
 }
 
-/// C-0832, C-0957: ListStreams answers one cover per stream, of every
-/// aggregate or of the one asked for; each one the caller may list (a read is
-/// a filter: another's stream is absent, and a caller that may not list
-/// sees none).
+/// C-0832, C-0957, C-1086: ListStreams answers one cover per stream, of
+/// every aggregate or of the one asked for; each one the caller may list (a
+/// stream is a filter: another's stream is absent); a caller that may not
+/// list at all is refused PERMISSION_DENIED, never answered an empty list
+/// it could take for "no streams" (decision 14.143).
 #[tokio::test]
 async fn list_streams_answers_each_listable_stream_of_the_aggregate_asked() {
     use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
@@ -518,7 +531,17 @@ async fn list_streams_answers_each_listable_stream_of_the_aggregate_asked() {
     assert_eq!(list(Some(AGGREGATE), WRITER).await, [cover(7), cover(8)]);
     assert_eq!(list(Some("payment"), WRITER).await, []);
     assert_eq!(list(None, SEVEN).await, [cover(7)]);
-    assert_eq!(list(None, READER).await, []);
+    let mut q = EventQueryServiceClient::new(channel.clone());
+    let denied = q
+        .list_streams(bearing(ListStreamsRequest { aggregate: None }, READER))
+        .await
+        .map(|_| ())
+        .expect_err("a reader may not list");
+    assert_eq!(denied.code(), Code::PermissionDenied);
+    assert_eq!(
+        error_info(&denied).map(|info| info.reason).as_deref(),
+        Some("angzarr-coordinator-permission-denied")
+    );
 }
 
 /// Why: the RPCs not served say so with a typed status (key and

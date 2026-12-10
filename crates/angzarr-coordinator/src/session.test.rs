@@ -9,8 +9,8 @@ use crate::support::{
     arc, block_on, cover, Bare, Endpoint, Failure, Sink, TestGate, COMMAND, FACT, REFUSED,
 };
 use crate::{
-    Arrival, Coordinator, Credential, Denied, NoCommands, NoProvenance, Reach, Trusted,
-    Unauthenticated, Unimplemented,
+    Arrival, Coordinator, Credential, Denied, NoCommands, NoProvenance, PermissionDenied, Reach,
+    Trusted, Unauthenticated, Unimplemented,
 };
 
 type Subject = Coordinator<Endpoint, (), TestGate>;
@@ -432,25 +432,21 @@ fn a_malformed_input_the_gate_refuses_is_still_a_missing_aggregate() {
 }
 
 /// `EndEdition` is an administration the allowlist must list. Allowed, it
-/// reaches the endpoint; refused, it is answered exactly as an endpoint
-/// that does not implement it, the real reason audited.
+/// reaches the endpoint; refused, it is PERMISSION_DENIED with the
+/// operation (C-1085, decision 14.143), never told as an absent operation,
+/// the real reason audited, and the endpoint is never called.
 #[test]
-fn end_edition_is_the_admins_and_refused_as_unimplemented() {
+fn end_edition_is_the_admins_and_refused_permission_denied() {
     let (coordinator, sink) = coordinator();
     let admin = open(&coordinator, "tok-admin", Arrival::Loopback);
     assert_eq!(block_on(admin.end_edition("what-if".to_string())), Ok(()));
     assert_eq!(*coordinator.commands().ended.lock().unwrap(), ["what-if"]);
     let both = open(&coordinator, "tok-both", Arrival::Loopback);
     let refused = block_on(both.end_edition("what-if".to_string())).unwrap_err();
-    let lacking = Coordinator::new(Bare(Endpoint::new()), (), TestGate::new());
-    let lacking =
-        block_on(open(&lacking, "tok-admin", Arrival::Loopback).end_edition("what-if".to_string()))
-            .unwrap_err();
-    assert_eq!(refused, lacking);
     assert_eq!(
         refused,
         Failure::Coded(
-            Unimplemented {
+            PermissionDenied {
                 operation: "end_edition"
             }
             .coded()

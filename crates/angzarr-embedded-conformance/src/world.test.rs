@@ -137,6 +137,9 @@ pub(crate) struct Coordinator {
     pub(crate) metrics: angzarr_embedded::angzarr_ports::metrics::Recorder,
     /// The kernel's store served to subscribers, and what they received.
     pub(crate) subscribed: Option<crate::tests::subscriptions::Subscribed>,
+    /// The kernel's store served to a caller of ListStreams, and what it
+    /// was answered.
+    pub(crate) listing: Option<crate::tests::subscriptions::Listing>,
     /// The last ForkStream's stream, and what it came to: the store's
     /// refusal, if any.
     pub(crate) forked: Option<(Cover, Result<(), angzarr_embedded::StoreError>)>,
@@ -289,6 +292,7 @@ impl Coordinator {
             logged: Logged::new(),
             metrics: Default::default(),
             subscribed: None,
+            listing: None,
             forked: None,
         }
     }
