@@ -4,11 +4,11 @@
 //! registered with `Registry::projector_handler`, and a policy in the
 //! markup standing in for the generated one under its name.
 
-use angzarr_embedded::markup::{Commands, PolicyContext};
-use angzarr_embedded_macros::{on_event, policy};
 use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
+use angzarr_router::policy::{self, PolicyDispatch};
 use angzarr_router::router::ProjectorHandler;
+use prost::Name as _;
 
 /// Counts the ledger's events, a committed book at a time.
 pub struct Tally;
@@ -32,24 +32,19 @@ impl ProjectorHandler for Tally {
     }
 }
 
-/// The generated LedgerAuditPolicy's reaction, written by hand: each Noted
-/// audits the ledger's root.
-#[derive(Clone, Debug, Default)]
-pub struct LedgerAudit;
-
-#[policy(
-    name = crate::names::LEDGERAUDITPOLICY,
-    sources = [crate::adapters::LedgerState],
-    target = crate::adapters::AuditState,
-    sends = [crate::domain::Audit]
-)]
-impl LedgerAudit {
-    #[on_event(crate::domain::Noted)]
-    fn noted(
-        &self,
-        _event: &crate::domain::Noted,
-        ctx: &PolicyContext,
-    ) -> Result<Commands<crate::adapters::AuditState>, crate::domain::Bug> {
-        Ok(Commands::none().to(ctx.source_root().clone(), crate::domain::Audit {}))
-    }
+/// The generated LedgerAuditPolicy's reaction, written by hand on
+/// angzarr-router's `PolicyDispatch`: each Noted audits the ledger's root.
+/// What it declares of itself is not read: registered by the generated
+/// policy's name, its name, sources, target and sends are its generated
+/// descriptor's, which the kernel holds its outputs to.
+pub fn ledger_audit() -> PolicyDispatch {
+    PolicyDispatch::new(crate::names::LEDGERAUDITPOLICY, "audit").on_event(
+        "ledger",
+        &crate::wire::Noted::full_name(),
+        |_event, page| {
+            let root = page.cover.and_then(|cover| cover.root.clone());
+            let audit = angzarr_embedded::markup::pack_message(&crate::domain::Audit {});
+            Ok(vec![policy::command(root, audit)])
+        },
+    )
 }

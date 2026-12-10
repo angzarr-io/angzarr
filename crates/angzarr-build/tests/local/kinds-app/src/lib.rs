@@ -10,6 +10,11 @@ pub mod domain {
     include!(concat!(env!("OUT_DIR"), "/kinds.v1.domain.rs"));
 }
 include!(concat!(env!("OUT_DIR"), "/angzarr-adapters.rs"));
+/// Each component's generated ComponentDescriptor, by its name: what a
+/// component written by hand registers by.
+pub mod descriptors {
+    include!(concat!(env!("OUT_DIR"), "/angzarr-descriptors.rs"));
+}
 include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
 /// Each component's name in the application, as the generator gives it
 /// (`angzarr_build::component_names`).
@@ -34,16 +39,19 @@ pub fn register_all(
 }
 
 /// The same application with the generated policy swapped for the one
-/// written by hand under the generated one's name: the generated
+/// written by hand, registered by the generated one's name: its name,
+/// sources, target and sends are its generated descriptor's. The generated
 /// components registered one by one, then the hand-written ones.
 pub fn register_swapped(
     registry: &mut angzarr_embedded::Registry,
 ) -> Result<(), angzarr_embedded::Misconfigured> {
+    use angzarr_embedded::GeneratedDescriptors as _;
+    let ledger_audit = descriptors::DESCRIPTORS.descriptor(names::LEDGERAUDITPOLICY)?;
     registry
         .aggregate::<adapters::LedgerState>(adapters::LedgerState::default)?
         .aggregate::<adapters::AuditState>(adapters::AuditState::default)?
         .projector(adapters::LedgerView::default())?
-        .policy(hand_written::LedgerAudit)?
+        .described_policy(ledger_audit, hand_written::ledger_audit())?
         .projector_handler(&["ledger"], hand_written::Tally)?;
     Ok(())
 }
