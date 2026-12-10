@@ -2576,6 +2576,12 @@ mod tests;
 #[path = "handle_retries.test.rs"]
 mod retries_tests;
 
+// A handler's failures, as the kernel answers, retries and dead-letters
+// them: a remote handler's, a hand-written table's, a refusal fact's source.
+#[cfg(test)]
+#[path = "handler_failures.test.rs"]
+mod handler_failures_tests;
+
 // Same-stream concurrency, optimistic: forced races on one stream.
 #[cfg(test)]
 #[path = "concurrency.test.rs"]

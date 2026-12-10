@@ -2417,9 +2417,12 @@ fn a_policys_output_it_does_not_list_in_its_sends_refuses_its_whole_answer() {
 
 /// An output addressing its trigger's own stream refuses the whole answer
 /// (decision 14.71): ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER, naming the
-/// stream and the output's type.
+/// stream and the output's type. A refusal only the kernel makes reaches
+/// the caller unchanged, in the router's shape: its metadata are the
+/// kernel error's args, each as text.
 #[test]
 fn a_policys_output_to_its_triggers_own_stream_refuses_its_whole_answer() {
+    use coded_diagnostic::{Arg, Diagnostic as _};
     let refused = unchecked_refusal("account", |source| {
         vec![crate::angzarr_router::policy::fact(
             source.cover.as_ref().and_then(|c| c.root.clone()),
@@ -2427,10 +2430,23 @@ fn a_policys_output_to_its_triggers_own_stream_refuses_its_whole_answer() {
         )]
     });
     assert_eq!(refused.code, "ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER");
+    let stream = crate::error::cover_text(&cover("account", 1));
     assert_eq!(
         refused.extras.get("stream").map(String::as_str),
-        Some(crate::error::cover_text(&cover("account", 1)).as_str())
+        Some(stream.as_str())
     );
+    let routed = KernelError::Router(refused);
+    let args = routed.args();
+    for (name, value) in [
+        ("command_type", "toy.account.fact.v1.PaymentReceived"),
+        ("stream", stream.as_str()),
+    ] {
+        assert!(
+            args.iter()
+                .any(|(n, arg)| *n == name && matches!(arg, Arg::Str(t) if t == value)),
+            "the metadata {name}, as an arg: {args:?}"
+        );
+    }
 }
 
 /// Each output is delivered stamped by the kernel (decision 14.79): to the
