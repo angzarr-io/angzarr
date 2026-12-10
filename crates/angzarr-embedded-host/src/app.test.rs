@@ -446,6 +446,51 @@ impl angzarr_embedded::angzarr_router::router::CommandHandler for NoHandler {
     }
 }
 
+/// The application ends an edition as the kernel does (decision 14.129):
+/// every stream forked in it gets its `EditionEnded`, and main is never
+/// written, so an embedder ends one without reaching behind the kernel to
+/// the store.
+#[tokio::test(flavor = "multi_thread")]
+async fn ending_an_edition_ends_its_forked_streams_and_leaves_main() {
+    use angzarr_embedded::angzarr_ports::{StreamRef, Write};
+    let mut config = player_config();
+    config.store.in_memory = true;
+    let app = run_config(&config, nothing).await.expect("the app runs");
+    app.handle(sit_down(1), &sampled(1)).await.unwrap();
+    let forked = Cover {
+        edition: Some("what-if".to_string()),
+        ..player()
+    };
+    let fork = EventPage {
+        sequence: Some(angzarr_embedded::v1::Sequence::at(1)),
+        body: Some(angzarr_embedded::v1::event_page::Body::MetaEvent(
+            angzarr_embedded::v1::MetaEvent {
+                kind: Some(angzarr_embedded::v1::meta_event::Kind::Created(
+                    angzarr_embedded::v1::EditionCreated {},
+                )),
+            },
+        )),
+        meta: None,
+    };
+    let stream = StreamRef::try_from(&forked).unwrap();
+    let store = app.stores().store(&()).await.unwrap();
+    let write = Write::append("player", stream, 1, std::slice::from_ref(&fork));
+    store.write(write).await.unwrap();
+
+    assert_eq!(app.end_edition("what-if", &sampled(2)).await.unwrap(), 1);
+    let last = app.events(&forked).await.unwrap().pop().unwrap();
+    assert!(matches!(
+        last.body,
+        Some(angzarr_embedded::v1::event_page::Body::MetaEvent(
+            angzarr_embedded::v1::MetaEvent {
+                kind: Some(angzarr_embedded::v1::meta_event::Kind::Ended(_))
+            }
+        ))
+    ));
+    assert_eq!(app.events(&player()).await.unwrap().len(), 1, "main");
+    app.shutdown().await;
+}
+
 /// The App is shared by every task that sends it commands, and by the
 /// host's listener: `Send + Sync`, and `'static`.
 #[test]

@@ -1143,7 +1143,9 @@ the correlation; it is idempotent per stream, answers how many streams
 it ended, retries a retryable store failure within the call under the
 kernel's backoff up to its retry cap (then answers it), and answers a
 missing name or an edition never forked at once. Main is never touched
-and no policy is called for the ending. A later input to an ended
+and no policy is called for the ending. The host's application ends one
+the same way (`App::end_edition`, `App::end_edition_in` for a keyed
+store). A later input to an ended
 stream, a client's or a reaction's, is refused before business code
 (FAILED_PRECONDITION `ANGZARR_REASON_EDITION_ENDED`, naming the stream
 and the edition; C-1066), read off the `EditionEnded` step 3 loads, as

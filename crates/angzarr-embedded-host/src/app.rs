@@ -613,6 +613,26 @@ impl<R: Stores> App<R> {
         off_worker(kernel.purge(&store, stream, expected, sampled)).await
     }
 
+    /// `EndEdition` in the store of `key` (decision 14.129): one
+    /// `EditionEnded` on every stream forked in edition `name` not yet
+    /// ended, all or retry (the owner's ruling Q5), as
+    /// [`Kernel::end_edition`] ends them; how many it ended now. A failure
+    /// left after the kernel's retries is answered, and the caller calls
+    /// again: a stream already ended is never ended twice.
+    pub async fn end_edition_in(
+        &self,
+        key: &R::Key,
+        name: &str,
+        sampled: &Sampled,
+    ) -> Result<u64, KernelError>
+    where
+        R::Store: std::ops::Deref<Target: angzarr_embedded::angzarr_ports::Editions + Sized>,
+    {
+        let store = self.stores.store(key).await?;
+        let kernel = self.kernel();
+        off_worker(kernel.end_edition(&*store, name, sampled)).await
+    }
+
     /// Every event of the stream `cover` names in the store of `key`, in
     /// sequence order, upcast through its domain's rules as the kernel's every
     /// other reader's are (decision 14.39): the store holds the shapes it was
@@ -746,6 +766,14 @@ impl<R: Stores<Key = ()>> App<R> {
         R::Store: angzarr_embedded::Purge,
     {
         self.purge_in(&(), cover, expected, sampled).await
+    }
+
+    /// [`App::end_edition_in`] the one store.
+    pub async fn end_edition(&self, name: &str, sampled: &Sampled) -> Result<u64, KernelError>
+    where
+        R::Store: std::ops::Deref<Target: angzarr_embedded::angzarr_ports::Editions + Sized>,
+    {
+        self.end_edition_in(&(), name, sampled).await
     }
 
     /// [`App::events_in`] the one store.
