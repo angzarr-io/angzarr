@@ -1,70 +1,71 @@
 //! Serves an embedded kernel over the coordinator edges: angzarr-coordinator-grpc's
+//! `CommandHandlerCoordinatorService` (`Handle`, `Record`),
 //! `EditionAdminService` (`EndEdition`), `EventQueryService` (`GetEvents`,
 //! `ListStreams`) and `EventStreamService` (`Subscribe`), behind the
 //! application's [`Gate`], over angzarr-embedded's kernel and its store.
 //!
-//! - [`KernelEditions`]: the edge's command half, `EndEdition` by
-//!   `Kernel::end_edition` on the store (the kernel's retries, a fresh
-//!   [`Sampled`] for each call). It serves no aggregate's inputs: a command
-//!   or a fact is refused as one not served.
+//! - [`ServedApp`]: the edge's command half, an embedded application
+//!   (angzarr-embedded-host's `App`) of one store: a command is its
+//!   `handle`, a fact its `record`, `EndEdition` its `end_edition`, each
+//!   sampled afresh by the application's sampler, under the App's own
+//!   retries and wait. Each aggregate is served at its exposure
+//!   ([`reach_of`]).
 //! - [`reads`]: the edge's read half, angzarr-reads' engine over the same
 //!   store, serving each aggregate at the [`Reach`] the application exposes
-//!   it at.
+//!   it at ([`exposed`]).
 //! - [`coded`]: a kernel failure as the edge answers it.
-//! - [`edge`] puts the halves behind a gate, and [`serve`] adds the three
-//!   services to a [`Server`].
+//! - [`edge`] puts the halves behind a gate, and [`serve`] adds the
+//!   command-handler, edition-admin, event-query and event-stream services
+//!   to a [`Server`].
 //!
 //! Group A (licences.tsv): it links the coordinators' edge, so no crate of
 //! group B or C may depend on it. Its dependencies, each with why, are in
 //! its Cargo.toml: angzarr-coordinator (the edge's halves, gate and
 //! `Coded`), angzarr-coordinator-grpc (the edge and its server),
-//! angzarr-embedded (the kernel served) and angzarr-reads (the read engine).
+//! angzarr-embedded (the kernel's vocabulary), angzarr-embedded-host (the
+//! application served, group B) and angzarr-reads (the read engine).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use angzarr_coordinator::{Coordinator, Gate, Reach};
 use angzarr_coordinator_grpc::{Edge, ServedReads, Server};
-use angzarr_embedded::Sampled;
 use angzarr_reads::{ReadPorts, Reads};
 
 mod answer;
-mod editions;
+mod served;
 
 pub use answer::coded;
-pub use editions::KernelEditions;
+pub use served::{exposed, reach_of, ServedApp};
 
-/// The edge over a kernel's store `S`: its EndEdition, the reads `R`
-/// (usually [`ServedReads`] of `S`, from [`reads`]), behind gate `G`.
-pub type KernelEdge<S, R, G> = Edge<KernelEditions<S>, R, G>;
+/// The edge over an application of stores `R`: its inputs and EndEdition
+/// ([`ServedApp`]), the reads `Q` (usually [`ServedReads`], from
+/// [`reads`]), behind gate `G`.
+pub type AppEdge<R, Q, G> = Edge<ServedApp<R>, Q, G>;
 
 /// The read half over `store`, serving each aggregate in `served` at its
-/// reach; any other is served nowhere.
+/// reach (an application's, [`exposed`]); any other is served nowhere.
 pub fn reads<S: ReadPorts>(store: S, served: BTreeMap<String, Reach>) -> ServedReads<S> {
     ServedReads::new(Reads::new(store), served)
 }
 
-/// `editions` and `reads` behind `gate`: the edge [`serve`] serves.
-pub fn edge<S, R, G: Gate>(editions: KernelEditions<S>, reads: R, gate: G) -> KernelEdge<S, R, G> {
-    Edge::new(Arc::new(Coordinator::new(editions, reads, gate)))
+/// The command half `commands` and the reads `reads` behind `gate`: the
+/// edge [`serve`] serves.
+pub fn edge<C, Q, G: Gate>(commands: C, reads: Q, gate: G) -> Edge<C, Q, G> {
+    Edge::new(Arc::new(Coordinator::new(commands, reads, gate)))
 }
 
-/// `server`, serving `edge` as the edition-admin, event-query and
-/// event-stream services (and the command-handler service, which answers
-/// every input as not served) on every listener.
-pub fn serve<S, R, G>(server: Server, edge: KernelEdge<S, R, G>) -> Server
+/// `server`, serving `edge` as the command-handler, edition-admin,
+/// event-query and event-stream services on every listener.
+pub fn serve<C, Q, G>(server: Server, edge: Edge<C, Q, G>) -> Server
 where
-    KernelEditions<S>: angzarr_coordinator::Commands + 'static,
-    R: angzarr_coordinator_grpc::Follows + 'static,
+    C: angzarr_coordinator::Commands + angzarr_coordinator::Served + 'static,
+    Q: angzarr_coordinator_grpc::Follows + 'static,
     G: Gate + 'static,
     G::Identity: 'static,
 {
     server.add_edge(edge.clone()).add_event_stream(edge)
 }
-
-/// What the edge samples each call at: the application's clock and its
-/// minted UUIDv7.
-pub(crate) type Sample = Arc<dyn Fn() -> Sampled + Send + Sync>;
 
 #[cfg(test)]
 #[path = "lib.test.rs"]

@@ -1,7 +1,9 @@
-//! EndEdition served (C-1085): the kernel's `Kernel::end_edition` as
-//! angzarr-embedded-serve serves it (its `KernelEditions` behind
+//! EndEdition served (C-1085): the application's EndEdition as
+//! angzarr-embedded-serve serves it (its `ServedApp` behind
 //! angzarr-coordinator-grpc's `EditionAdminService`), called in process.
 //! The gate gives the caller the allowlist the scenario says.
+
+use std::sync::Arc;
 
 use cucumber::{given, then, when};
 
@@ -12,8 +14,9 @@ use angzarr_coordinator_grpc::error_info;
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Cover;
-use angzarr_embedded::Sampled;
-use angzarr_embedded_serve::{edge, KernelEdge, KernelEditions};
+use angzarr_embedded::{Registry, Sampled};
+use angzarr_embedded_host::{App, OneStore};
+use angzarr_embedded_serve::{edge, ServedApp};
 use angzarr_proto_transport_distributed::v1::edition_admin_service_server::EditionAdminService;
 use angzarr_proto_transport_distributed::v1::EndEditionRequest;
 use tonic::{Request, Status};
@@ -41,34 +44,35 @@ impl Gate for Allowed {
     }
 }
 
-/// The kernel's EndEdition on `store` as angzarr-embedded-serve serves it,
-/// each call sampled at `sampled`.
-pub(crate) fn editions(store: &MemoryStore, sampled: Sampled) -> KernelEditions<MemoryStore> {
-    KernelEditions::new(store.clone(), move || sampled.clone())
-}
-
-/// The edge over the kernel's EndEdition on `store`, its caller given
-/// `allowlist`.
-fn admin_edge(
+/// The application over the world's store and registry, as
+/// angzarr-embedded-serve serves it (each call sampled at `sampled`)
+/// behind the edge, its caller given `allowlist`; EndEdition of `name`
+/// through it, as its caller is answered.
+fn end_through(
     store: &MemoryStore,
+    registry: Registry,
     sampled: Sampled,
     allowlist: Allowlist,
-) -> KernelEdge<MemoryStore, NoReads, Allowed> {
-    edge(editions(store, sampled), NoReads, Allowed(allowlist))
-}
-
-/// EndEdition of `name` through `edge`, as its caller is answered.
-fn end_through(edge: &KernelEdge<MemoryStore, NoReads, Allowed>, name: &str) -> Result<(), Status> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    name: &str,
+) -> Result<(), Status> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
         .enable_all()
         .build()
         .expect("a runtime");
-    let request = Request::new(EndEditionRequest {
-        name: name.to_string(),
-    });
-    runtime
-        .block_on(edge.end_edition(request))
-        .map(tonic::Response::into_inner)
+    runtime.block_on(async {
+        let app = App::builder(OneStore::new(store.clone()), registry)
+            .start()
+            .await;
+        let served = ServedApp::new(Arc::new(app), move || sampled.clone());
+        let edge = edge(served, NoReads, Allowed(allowlist));
+        let request = Request::new(EndEditionRequest {
+            name: name.to_string(),
+        });
+        edge.end_edition(request)
+            .await
+            .map(tonic::Response::into_inner)
+    })
 }
 
 /// A caller of EndEdition: its allowlist, and what it was answered.
@@ -90,9 +94,12 @@ fn not_allowed_to_end(w: &mut World) {
 fn callers_end_edition(w: &mut World, edition: String) {
     w.begin();
     let sampled = w.next_sample();
+    let registry = w.registry();
     let call = w.admin.as_mut().expect("a caller");
-    let edge = admin_edge(&w.store, sampled, call.allowlist.clone());
-    call.answered = Some(end_through(&edge, &edition));
+    let allowlist = call.allowlist.clone();
+    call.answered = Some(end_through(
+        &w.store, registry, sampled, allowlist, &edition,
+    ));
 }
 
 /// Refused, with the edge's key for a call the caller is not allowed, and

@@ -22,9 +22,10 @@ use std::time::Duration;
 use cucumber::{given, then, when};
 
 use angzarr_coordinator::{
-    Allowlist, Arrival, Credential, Gate, Principal, Reach, ReadOp, Served, Unauthenticated,
+    Allowlist, Arrival, Credential, Gate, NoCommands, Principal, Reach, ReadOp, Served,
+    Unauthenticated,
 };
-use angzarr_coordinator_grpc::{error_info, Follow, Follows, Queries, ServedReads};
+use angzarr_coordinator_grpc::{error_info, Edge, Follow, Follows, Queries, ServedReads};
 use angzarr_embedded::angzarr_ports::{BoxFuture, ChangeToken, CommitWait};
 use angzarr_embedded::angzarr_router::error::GrpcCode;
 use angzarr_embedded::testing::MemoryStore;
@@ -37,10 +38,9 @@ use angzarr_reads::{Query, ReadError};
 use tonic::codegen::tokio_stream::{Stream, StreamExt as _};
 use tonic::{Request, Status};
 
-use angzarr_embedded::Sampled;
-use angzarr_embedded_serve::{edge, reads, KernelEdge};
+use angzarr_embedded_serve::{edge, reads};
 
-use crate::tests::edition_admin::{editions, Allowed};
+use crate::tests::edition_admin::Allowed;
 use crate::tests::world::Coordinator as World;
 
 /// The served stream of one subscription.
@@ -145,7 +145,7 @@ impl Follows for Counted {
 /// The served edge, its subscribers, and the runtime they run on.
 pub(crate) struct Subscribed {
     runtime: tokio::runtime::Runtime,
-    edge: KernelEdge<MemoryStore, Counted, Sessions>,
+    edge: Edge<NoCommands, Counted, Sessions>,
     sessions: Sessions,
     /// How many hold the slow token with no session open.
     baseline: usize,
@@ -217,7 +217,7 @@ async fn take(books: &mut Books, count: usize) -> Vec<u64> {
 
 impl Subscribed {
     /// The edge over `store`, serving `aggregate`.
-    fn serve(store: &MemoryStore, sampled: Sampled, aggregate: &str, follow: Follow) -> Subscribed {
+    fn serve(store: &MemoryStore, aggregate: &str, follow: Follow) -> Subscribed {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -230,7 +230,7 @@ impl Subscribed {
             events: Arc::clone(&events),
         };
         let sessions = Sessions::default();
-        let edge = edge(editions(store, sampled), reads, sessions.clone()).with_follow(follow);
+        let edge = edge(NoCommands, reads, sessions.clone()).with_follow(follow);
         let baseline = Arc::strong_count(&sessions.slow);
         Subscribed {
             runtime,
@@ -279,8 +279,7 @@ impl Subscribed {
 fn subscribed_and_received(w: &mut World, aggregate: String, order: String, first: u64, last: u64) {
     let cover = w.cover(&aggregate, &order);
     assert_eq!(w.pages(&cover).len() as u64, last + 1, "the background's");
-    let sampled = w.next_sample();
-    let mut subscribed = Subscribed::serve(&w.store, sampled, &aggregate, HOLDS_ONE);
+    let mut subscribed = Subscribed::serve(&w.store, &aggregate, HOLDS_ONE);
     let mut slow = subscribed.subscribe(aggregate_from(&aggregate, Vec::new(), SLOW));
     let mut other = subscribed.subscribe(aggregate_from(&aggregate, Vec::new(), b"other"));
     let count = usize::try_from(last - first + 1).expect("small");
@@ -453,8 +452,7 @@ fn client_subscribes(w: &mut World, aggregate: String, edition: String) {
     let one = (!edition.is_empty()).then_some(OneEdition {
         name: Some(edition),
     });
-    let sampled = w.next_sample();
-    let mut subscribed = Subscribed::serve(&w.store, sampled, &aggregate, PATIENT);
+    let mut subscribed = Subscribed::serve(&w.store, &aggregate, PATIENT);
     let request = aggregate_in(&aggregate, one, Vec::new(), b"client");
     subscribed.client = Some(subscribed.subscribe(request));
     w.subscribed = Some(subscribed);
@@ -650,7 +648,6 @@ fn calls_list_streams(w: &mut World) {
     use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
     use angzarr_proto_transport_distributed::v1::ListStreamsRequest;
 
-    let sampled = w.next_sample();
     let listing = w.listing.as_mut().expect("a caller");
     let served: BTreeMap<String, Reach> = ["order", "payment"]
         .into_iter()
@@ -658,7 +655,7 @@ fn calls_list_streams(w: &mut World) {
         .collect();
     let reads = reads(w.store.clone(), served);
     let gate = Allowed(listing.allowlist.clone());
-    let edge = edge(editions(&w.store, sampled), reads, gate);
+    let edge = edge(NoCommands, reads, gate);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

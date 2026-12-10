@@ -25,7 +25,7 @@ pub fn coded(error: &KernelError) -> Coded {
 }
 
 /// The status a failure's `recovery` names.
-fn status_of(recovery: Recovery) -> Code {
+pub(crate) fn status_of(recovery: Recovery) -> Code {
     match recovery {
         Recovery::Invalid => Code::InvalidArgument,
         Recovery::Business => Code::FailedPrecondition,

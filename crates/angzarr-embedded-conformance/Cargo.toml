@@ -31,11 +31,13 @@ cucumber = "0.21"
 prost = "0.14"
 # The subscriptions (C-0956, C-1081, C-1082), ListStreams (C-1086) and
 # EndEdition (C-1085) are served as an embedded application serves them:
-# angzarr-embedded-serve's edge over the kernel and its store (its
-# KernelEditions and reads behind angzarr-coordinator-grpc's services),
-# driven in process. Group A, dev-only, so the licence boundary holds
+# angzarr-embedded-serve's edge (its reads, and EndEdition by its ServedApp
+# over angzarr-embedded-host's App on the kernel's store, behind
+# angzarr-coordinator-grpc's services), driven in process. Group A, dev-only, so the licence boundary holds
 # (nothing here is linked into an application).
 angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
+# The App ServedApp serves (group B).
+angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }
 angzarr-reads = { path = "../angzarr-reads" }

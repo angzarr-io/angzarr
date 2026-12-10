@@ -20,15 +20,20 @@ angzarr-coordinator = { path = "../angzarr-coordinator" }
 # EventStreamService): `commands` for EndEdition, `reads` for GetEvents and
 # ListStreams, `subscribe` for Subscribe.
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }
-# The kernel served: Kernel::end_edition, KernelError, Sampled, OnRetryable,
-# Wait, Registry, and the storage ports it re-exports.
+# The kernel's vocabulary: KernelError, Failure, Malformed, Sampled, and
+# the storage ports it re-exports.
 angzarr-embedded = { path = "../angzarr-embedded" }
+# The application served: App (its handle, record and EndEdition, under its
+# own retries and wait) and its exposure, which is the edge's reach.
+angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 # The read engine over the kernel's store, the read half's.
 angzarr-reads = { path = "../angzarr-reads" }
 
 # Each dev-dependency, with why:
 [dev-dependencies]
-# The kernel's in-memory store and its samples, the tests' store.
+# The kernel's in-memory store and its samples, the tests' store; the
+# tests' aggregate is a hand-written router CommandHandler (angzarr-router,
+# through angzarr-embedded).
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
 # The services' clients the tests call the served edge through.
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }

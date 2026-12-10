@@ -1,18 +1,18 @@
 //! The kernel served: [`serve`] over a loopback listener, called as a
 //! remote caller calls it, through each service's client.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use angzarr_coordinator::{
-    AdminOp, Allowlist, Arrival, Credential, Gate, Principal, Reach, ReadOp, Unauthenticated,
+    AdminOp, Allowlist, Arrival, BodyKind, Credential, Gate, Principal, ReadOp, Unauthenticated,
 };
 use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
 use angzarr_embedded::angzarr_ports::{BoxFuture, EventStore as _, StreamRef, Uuid, Write};
-use angzarr_embedded::testing::{MemoryStore, Ready as _, Samples};
+use angzarr_embedded::testing::{MemoryStore, Ready as _};
 use angzarr_embedded::v1::{
     event_page, meta_event, Cover, EditionCreated, EventPage, MetaEvent, Sequence,
 };
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::edition_admin_service_client::EditionAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
@@ -22,7 +22,8 @@ use angzarr_proto_transport_distributed::v1::{
 };
 use tonic::transport::{Channel, Endpoint};
 
-use super::{edge, reads, serve, KernelEditions};
+use super::{edge, exposed, reads, serve};
+use crate::served::tests::{served as served_app, table_app};
 
 /// A gate giving every caller one allowlist, owning every stream.
 struct Allowed(Allowlist);
@@ -44,35 +45,22 @@ impl Gate for Allowed {
     }
 }
 
-/// `player` stream `root` in `edition` (main for `None`).
+/// `table` stream `root` in `edition` (main for `None`).
 fn stream(root: u8, edition: Option<&'static str>) -> StreamRef<'static> {
     StreamRef {
-        aggregate: "player",
+        aggregate: "table",
         root: Uuid::from_bytes([root; 16]),
         edition,
     }
 }
 
 fn cover(root: u8) -> Cover {
-    Cover {
-        aggregate: "player".to_string(),
-        root: Some(angzarr_embedded::v1::Uuid::from_bytes([root; 16])),
-        edition: None,
-    }
+    crate::served::tests::cover(root)
 }
 
-/// A store holding one event on main stream 1, and stream 2 forked into
-/// `what-if`.
+/// A store with stream 2 forked into `what-if`.
 fn store() -> MemoryStore {
     let store = MemoryStore::new();
-    let event = EventPage {
-        sequence: Some(Sequence::at(0)),
-        body: Some(event_page::Body::Event(angzarr_embedded::Any {
-            type_url: "type.googleapis.com/test.player.v1.Joined".to_string(),
-            value: Vec::new(),
-        })),
-        meta: None,
-    };
     let created = EventPage {
         sequence: Some(Sequence::at(0)),
         body: Some(event_page::Body::MetaEvent(MetaEvent {
@@ -80,26 +68,28 @@ fn store() -> MemoryStore {
         })),
         meta: None,
     };
-    for (at, page) in [
-        (stream(1, None), event),
-        (stream(2, Some("what-if")), created),
-    ] {
-        store
-            .write(Write::append("player", at, 0, &[page]))
-            .ready()
-            .expect("written");
-    }
+    store
+        .write(Write::append(
+            "table",
+            stream(2, Some("what-if")),
+            0,
+            &[created],
+        ))
+        .ready()
+        .expect("forked");
     store
 }
 
-/// The kernel's `store` served on loopback, `player` at every arrival,
-/// its caller given `allowlist`; a channel to it.
+/// The table app on `store` served on loopback (the listener declared
+/// loopback, as the table is exposed), its caller given `allowlist`; a
+/// channel to it.
 async fn served(store: MemoryStore, allowlist: Allowlist) -> (Running, Channel) {
-    let sample = std::sync::Mutex::new(Samples::starting_at(1_700_000_000));
-    let editions = KernelEditions::new(store.clone(), move || sample.lock().unwrap().next_sample());
-    let exposed = BTreeMap::from([("player".to_string(), Reach::Ip)]);
-    let served = edge(editions, reads(store, exposed), Allowed(allowlist));
-    let listener = Listener::tcp("127.0.0.1:0".parse().expect("an address"));
+    let app = table_app(store.clone()).await;
+    let exposure = exposed(&app);
+    let (commands, _) = served_app(app);
+    let served = edge(commands, reads(store, exposure), Allowed(allowlist));
+    let listener =
+        Listener::tcp("127.0.0.1:0".parse().expect("an address")).declare(Arrival::Loopback);
     let running = serve(Server::builder().listen(listener), served)
         .bind()
         .await
@@ -118,19 +108,24 @@ async fn served(store: MemoryStore, allowlist: Allowlist) -> (Running, Channel) 
 
 fn everything() -> Allowlist {
     Allowlist::none()
+        .send(BodyKind::Command, "type.googleapis.com/test.table.v1.Seat")
         .read(ReadOp::Events)
         .read(ReadOp::ListStreams)
         .read(ReadOp::Subscribe)
         .admin(AdminOp::EndEdition)
 }
 
-/// Why: the crate is the serving path of an embedded kernel: one server
-/// answers EndEdition through the kernel (C-1085), GetEvents and
-/// ListStreams from its store, and Subscribe from its store, catch-up
-/// first, to a caller allowed them.
+/// Why: the crate is the serving path of an embedded application: one
+/// server answers a command through its kernel (Handle), EndEdition
+/// (C-1085), GetEvents and ListStreams from its store, and Subscribe from
+/// its store, catch-up first, to a caller allowed them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_kernel_is_served_end_edition_reads_and_subscribe() {
+async fn the_app_is_served_handle_end_edition_reads_and_subscribe() {
     let (_running, channel) = served(store(), everything()).await;
+
+    let mut commands = CommandHandlerCoordinatorServiceClient::new(channel.clone());
+    let seat = crate::served::tests::command(1, "test.table.v1.Seat");
+    commands.handle(seat).await.expect("handled");
 
     let mut admin = EditionAdminServiceClient::new(channel.clone());
     let request = EndEditionRequest {
@@ -149,10 +144,10 @@ async fn the_kernel_is_served_end_edition_reads_and_subscribe() {
     };
     let mut books = queries.get_events(query).await.expect("read").into_inner();
     let book = books.message().await.expect("a book").expect("one");
-    assert_eq!(book.pages.len(), 1, "main stream 1's one event");
+    assert_eq!(book.pages.len(), 1, "the command's one event");
 
     let listing = ListStreamsRequest {
-        aggregate: Some("player".to_string()),
+        aggregate: Some("table".to_string()),
     };
     let mut covers = queries
         .list_streams(listing)
@@ -183,4 +178,8 @@ async fn the_kernel_is_served_end_edition_reads_and_subscribe() {
         .expect("open")
         .expect("a book");
     assert_eq!(caught_up.pages.len(), 1, "caught up from the store");
+    assert!(
+        listed.contains(&cover(2).root),
+        "the forked stream is listed"
+    );
 }
