@@ -145,9 +145,13 @@ impl Log {
         self.get(0)
     }
 
-    /// Whether the log's last page is its stream's `EditionEnded`.
+    /// Whether the stream has ended: its last page is its `EditionEnded`,
+    /// or a purge's tombstone right after it (a purge keeps the end, and an
+    /// ended stream takes nothing else; decision 14.144).
     fn is_ended(&self) -> bool {
-        (self.len.checked_sub(1)).is_some_and(|at| self.get(at).is_some_and(is_ended))
+        let back = |n: usize| self.len.checked_sub(n).and_then(|at| self.get(at));
+        back(1).is_some_and(is_ended)
+            || (back(1).is_some_and(closes) && back(2).is_some_and(is_ended))
     }
 
     /// The pages at positions `from..to`, borrowed.
@@ -187,7 +191,7 @@ impl Log {
     /// tombstone and the log holds one).
     fn has_events_after_tombstone(&self) -> bool {
         let from = self.last_tombstone().map_or(0, |at| at + 1);
-        self.range(from, self.len).any(|page| !is_fork(page))
+        self.range(from, self.len).any(|page| !kept(page))
     }
 
     #[cfg(feature = "purge")]
@@ -213,7 +217,7 @@ impl Log {
             }
             let pages = Arc::make_mut(pages);
             for (offset, page) in pages.iter_mut().enumerate() {
-                if *start + offset >= from && page.as_ref().is_some_and(|p| !is_fork(p)) {
+                if *start + offset >= from && page.as_ref().is_some_and(|p| !kept(p)) {
                     *page = None;
                     removed += 1;
                 }
@@ -221,6 +225,25 @@ impl Log {
         }
         removed
     }
+}
+
+/// Whether `page` is a purge's tombstone.
+#[cfg(feature = "purge")]
+fn closes(page: &EventPage) -> bool {
+    tombstone::is(page)
+}
+
+/// Whether `page` is a purge's tombstone: never, with no purge.
+#[cfg(not(feature = "purge"))]
+fn closes(_page: &EventPage) -> bool {
+    false
+}
+
+/// Whether a purge keeps `page`: an edition stream's fork, what makes the
+/// edition, and its end, what keeps it ended (decision 14.144).
+#[cfg(feature = "purge")]
+fn kept(page: &EventPage) -> bool {
+    is_fork(page) || is_ended(page)
 }
 
 /// A stream as it reads, borrowed: `below`'s first `fork` pages, then
@@ -418,8 +441,9 @@ impl Data {
             return 0;
         };
         // A stream is kept, main's or an edition's: its events after the
-        // last tombstone are deleted (an edition's fork stays: it is what
-        // makes the edition) and a tombstone follows them, if any were,
+        // last tombstone are deleted (an edition's fork and its end stay:
+        // they make the edition and keep it ended) and a tombstone follows
+        // them, if any were,
         // at the next sequence as the stream reads.
         if !log.has_events_after_tombstone() {
             return 0;
@@ -884,9 +908,6 @@ impl crate::Purge for MemoryStore {
     async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
         let k = key(stream);
         let mut state = self.lock();
-        if state.data.own(&k).is_ended() {
-            return Err(StoreError::edition_ended(stream));
-        }
         let head = state.data.view(&k).len() as u64;
         if head != expected {
             return Err(StoreError::conflict(stream, expected, head));

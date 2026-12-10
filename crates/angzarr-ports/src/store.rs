@@ -387,8 +387,10 @@ impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
 ///   from its default state there, and what the edition writes after it
 ///   continues past it. An edition stream with no row of its own reads as
 ///   main's: a purge of it removes nothing and appends nothing.
-///   An ended edition stream takes no tombstone, as it takes no event: its
-///   purge is refused [`StoreError::EditionEnded`], removing nothing.
+///   An ended edition stream is purged as any stream is (decision
+///   14.144): its own events are deleted, its fork and its `EditionEnded`
+///   stay, and the tombstone follows its end, so it is still ended and
+///   takes no event after the purge.
 /// - A head is a length and sequences never restart, so a stream purged
 ///   and written again can never pass the guard or a position for the
 ///   stream it was.

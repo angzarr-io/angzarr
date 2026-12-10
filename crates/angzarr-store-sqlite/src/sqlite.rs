@@ -958,6 +958,18 @@ enum Value {
 }
 
 /// The view's three parameters for `stream`: aggregate, root, edition column.
+/// Whether `page` is a purge's tombstone.
+#[cfg(feature = "purge")]
+fn closes(page: &EventPage) -> bool {
+    tombstone::is(page)
+}
+
+/// Whether `page` is a purge's tombstone: never, with no purge.
+#[cfg(not(feature = "purge"))]
+fn closes(_page: &EventPage) -> bool {
+    false
+}
+
 fn view_of(stream: StreamRef<'_>) -> [Value; 3] {
     [
         Value::Text(stream.aggregate.to_string()),
@@ -1080,13 +1092,21 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(last.pop())
     }
 
-    /// Whether `stream`, an edition's, has ended: its last page is its
-    /// `EditionEnded` (decision 14.129). Main never ends.
+    /// Whether `stream`, an edition's, has ended (decision 14.129): its
+    /// own last page is its `EditionEnded`, or a purge's tombstone right
+    /// after it (a purge keeps the end; decision 14.144). Main never ends.
     async fn ended(&mut self, stream: StreamRef<'_>) -> Result<bool, StoreError> {
         if stream.edition.is_none() {
             return Ok(false);
         }
-        Ok(self.last(stream).await?.as_ref().is_some_and(is_ended))
+        let last = self
+            .pages(stream, statements::OWN_LAST_TWO, view_of(stream))
+            .await?;
+        Ok(match last.as_slice() {
+            [end, ..] if is_ended(end) => true,
+            [closed, end] => closes(closed) && is_ended(end),
+            _ => false,
+        })
     }
 
     /// The pages `from <= sequence < to`, with the stream's head. A read to
@@ -1721,18 +1741,17 @@ impl angzarr_ports::Purge for SqliteStore {
                     .await
                     .map_err(unavailable)?;
                 let mut ex = Exec { conn: tx, sent };
-                if ex.ended(stream).await? {
-                    return Err(StoreError::edition_ended(stream));
-                }
-                let actual = ex.head(stream).await?.next_sequence;
+                let last = ex.last(stream).await?;
+                let actual = head_after(last.as_ref()).next_sequence;
                 if actual != expected {
                     return Err(StoreError::conflict(stream, expected, actual));
                 }
                 let cover = stream.to_cover();
                 // The stream is kept, main's or an edition's: the events after its
                 // last tombstone are deleted (an edition's fork stays, it is what
-                // makes the edition) and a tombstone follows them, if there were
-                // any, at the head as the stream reads. The tombstone is inserted
+                // makes the edition, and so does an ended stream's end, its last
+                // page, which keeps it ended: decision 14.144) and a tombstone
+                // follows them, if there were any, at the head as the stream reads. The tombstone is inserted
                 // first, where the stream runs on (migration 0010's trigger takes a
                 // row nowhere else), then the events below it are deleted: a stream
                 // is dense from 0 or from its latest tombstone, so it holds events
@@ -1761,7 +1780,11 @@ impl angzarr_ports::Purge for SqliteStore {
                         if let Some(last) = candidates.iter().find(|page| tombstone::is(page)) {
                             from = from.max(last.plain_sequence() + 1);
                         }
-                        if actual <= from {
+                        let end = match &last {
+                            Some(page) if is_ended(page) => actual - 1,
+                            _ => actual,
+                        };
+                        if end <= from {
                             0
                         } else {
                             let closed = [tombstone::page(actual)];
@@ -1770,7 +1793,7 @@ impl angzarr_ports::Purge for SqliteStore {
                             )?)
                             .await?;
                             ex.built_execute(statements::delete_events_between::<SqliteDialect>(
-                                &cover, from, actual,
+                                &cover, from, end,
                             ))
                             .await?
                         }

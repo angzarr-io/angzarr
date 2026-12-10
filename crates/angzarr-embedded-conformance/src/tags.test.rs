@@ -186,12 +186,6 @@ const UNBOUND_REFUSAL_OUTPUTS: Tag = Tag {
     why: "slice 7b: a policy's ReactToRefusal outputs stamped as React's; the kernel records one fact, its id the refused command's",
 };
 
-/// The purge of an ended edition's stream.
-const UNBOUND_ENDED_PURGE: Tag = Tag {
-    name: "unbound_ended_edition_purge",
-    why: "slice 7b: purging an ended edition's stream; no binding ends an edition before its purge",
-};
-
 /// An aggregate subscription across every edition, or to one edition
 /// through its ancestors (`AggregateFrom.edition`, `OneEdition`): a
 /// subscription with no edition is taken as main.
@@ -318,7 +312,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0599", UNBOUND_PM_EVENTS),
     ("C-0603", UNBOUND_PM_EVENTS),
     // processed_state.feature
-    ("C-1087", UNBOUND_ENDED_PURGE),
     // projector_delivery.feature
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),

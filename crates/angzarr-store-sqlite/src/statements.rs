@@ -101,6 +101,11 @@ pub(crate) const UNTIL: &str = concat!(
     " AND recorded_at <= ?4 ORDER BY sequence"
 );
 
+/// Rows `(sequence, page, wire)`: the stream's own last two rows in its
+/// edition (`?3`), the latest first: what says it has ended.
+pub(crate) const OWN_LAST_TWO: &str = "SELECT sequence, page, wire FROM events \
+     WHERE domain = ?1 AND root = ?2 AND edition = ?3 ORDER BY sequence DESC LIMIT 2";
+
 /// Row `(MIN(sequence))`: the stream's own first sequence in its edition
 /// (`?2`), NULL while it has no row of its own there.
 pub(crate) const OWN_FIRST: &str =

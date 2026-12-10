@@ -202,8 +202,8 @@ enum Bug {
     /// A write of marks on an ended stream is refused too.
     EndedRefusesMarks,
     #[cfg(feature = "purge")]
-    /// A purge of an ended stream answers as if it purged.
-    EndedPurged,
+    /// A purge of an ended stream is refused `EditionEnded`.
+    EndedRefusesPurge,
     /// A position on a stream of an edition no stream is forked in is
     /// taken (and lost).
     PositionInNoEditionAccepted,
@@ -1157,12 +1157,17 @@ impl Purge for Broken {
             Bug::PurgeTakesPositions => self.positions_on(stream).await?,
             _ => Vec::new(),
         };
+        if self.is(Bug::EndedRefusesPurge) {
+            let read = self.inner.read(stream, 0, None).await?;
+            if read.pages.iter().any(angzarr_ports::is_ended) {
+                return Err(StoreError::edition_ended(stream));
+            }
+        }
         let deleted = match self.inner.purge(stream, expected).await {
             Err(refused @ StoreError::Conflict { actual, .. }) => {
                 self.taken_despite_refusal(stream, actual).await?;
                 return Err(refused);
             }
-            Err(StoreError::EditionEnded { .. }) if self.is(Bug::EndedPurged) => return Ok(0),
             deleted => deleted?,
         };
         self.shared
@@ -2329,7 +2334,12 @@ fn the_edition_checks_catch_a_wrong_list_or_end() {
         EndWritesNothing,
     );
     #[cfg(feature = "purge")]
-    catches!(an_ended_stream_is_not_purged, broken, EndedPurged);
+    catches!(
+        an_ended_stream_is_purged_and_stays_ended,
+        broken,
+        EndedRefusesPurge,
+        EndedTakesEvents,
+    );
 }
 
 #[test]
@@ -2575,7 +2585,7 @@ fn an_honest_broken_store_passes_every_check() {
         a_second_purge_keeps_the_first_tombstone,
         a_handlers_record_outlives_a_purge_until_forgotten,
         a_purge_removes_the_dead_letters_about_its_stream,
-        an_ended_stream_is_not_purged,
+        an_ended_stream_is_purged_and_stays_ended,
     );
     passes!(broken_pair;
         export_is_one_moment_while_a_writer_writes,

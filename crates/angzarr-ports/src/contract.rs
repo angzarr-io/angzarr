@@ -1604,22 +1604,49 @@ where
     assert_eq!(store.read(main, 0, None).await.unwrap().pages, [page(0, 1)]);
 }
 
-/// An ended stream takes no tombstone, as it takes no event (decision
-/// 14.129): its purge is refused `EditionEnded`, removing nothing.
+/// Decision 14.144 (the owner's ruling R6): an ended stream is purged as
+/// any stream is, its `EditionEnded` no bar. Its own events after its fork
+/// are deleted and a tombstone follows them; its fork and its end stay, so
+/// the stream is still ended and takes no event after the purge either.
 #[cfg(feature = "purge")]
-pub async fn an_ended_stream_is_not_purged<S>(store: S)
+pub async fn an_ended_stream_is_purged_and_stays_ended<S>(store: S)
 where
     S: Store + Editions + Purge,
 {
     let e = edition_stream("account", 1, "what-if");
     let own = forked_with_rows(&store, e).await;
     store.end_edition("what-if", &ended_meta()).await.unwrap();
-    let before = rows(&store, e, key("h", e)).await;
+    let head = store.head(e).await.unwrap().next_sequence;
+    assert_eq!(head, own + 2, "its own event, then its end");
+    assert_eq!(store.purge(e, head).await, Ok(1), "its own event alone");
+    let pages = store.read(e, 0, None).await.unwrap().pages;
+    let last = pages.last().expect("a tombstone");
+    assert!(tombstone::is(last), "ends with a tombstone: {pages:?}");
+    assert_eq!(last.plain_sequence(), head);
     assert_eq!(
-        store.purge(e, own + 2).await,
-        Err(StoreError::edition_ended(e))
+        pages.iter().filter(|p| crate::is_fork(p)).count(),
+        1,
+        "its fork stays"
     );
-    assert_rows(&store, e, key("h", e), &before, "nothing removed").await;
+    assert_eq!(
+        pages.iter().filter(|p| crate::is_ended(p)).count(),
+        1,
+        "its end stays"
+    );
+    assert!(
+        pages.iter().all(|p| p.plain_sequence() != own),
+        "its event is gone"
+    );
+    assert_eq!(
+        append(&store, e, head + 1, &[page(head + 1, 9)]).await,
+        Err(StoreError::edition_ended(e)),
+        "still ended"
+    );
+    assert_eq!(
+        store.purge(e, head + 1).await,
+        Ok(0),
+        "a repeat purge removes nothing"
+    );
 }
 
 // --------------------------------------------------------- editions (opt-in)
@@ -4310,7 +4337,7 @@ macro_rules! store_contract {
     };
     (editions_purge, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            an_ended_stream_is_not_purged,
+            an_ended_stream_is_purged_and_stays_ended,
         );
     };
     (read, $(#[$t:meta])+, $f:expr) => {

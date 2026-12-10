@@ -75,9 +75,10 @@
 //!   no-op per stream
 //!   (`ending_an_edition_appends_an_edition_ended_to_each_forked_stream`,
 //!   `ending_an_edition_again_ends_only_what_has_not_ended`). An ended
-//!   stream takes no more events, a tombstone included
-//!   (`an_ended_stream_takes_no_more_events`,
-//!   `an_ended_stream_is_not_purged`). Only a fork makes an edition: a
+//!   stream takes no more events (`an_ended_stream_takes_no_more_events`);
+//!   in the purge build it is purged as any stream is, keeping its fork
+//!   and its end, so it stays ended (decision 14.144,
+//!   `an_ended_stream_is_purged_and_stays_ended`). Only a fork makes an edition: a
 //!   step's position on a stream of an edition no stream is forked in is
 //!   refused `EditionNotFound` (`only_a_fork_makes_an_edition`).
 //! - **RULED(12) One trait set,** `Send` except on `wasm32`
