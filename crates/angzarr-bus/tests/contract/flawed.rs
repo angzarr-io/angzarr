@@ -124,7 +124,7 @@ struct Broken {
 impl Broken {
     fn new(flaw: Option<Flaw>) -> Broken {
         Broken {
-            run: Run::default(),
+            run: scanned(),
             flaw,
             spare: AtomicUsize::new(0),
             seen: Arc::default(),
@@ -145,15 +145,12 @@ impl Broken {
     fn hub<T>(&self, transport: T, carry: Carry) -> BrokenBus<'_, T> {
         let letters = match self.is(Flaw::NoLetters) {
             true => &self.spare,
-            false => &self.run.letters,
+            false => self.run.letters(),
         };
         let dispatch = Flawed {
-            inner: Reference {
-                store: &self.run.store,
-                letters,
-            },
+            inner: Reference::new(self.run.store(), letters),
             flaw: self.flaw,
-            real: &self.run.letters,
+            real: self.run.letters(),
         };
         let reads = Reads {
             inner: self.run.reads(),
@@ -174,7 +171,7 @@ impl Broken {
             },
             false => retry(),
         };
-        Hub::reading(transport, &self.run.store, dispatch, reads, Sleeps).retrying(retry, || 0.0)
+        Hub::reading(transport, self.run.store(), dispatch, reads, Sleeps).retrying(retry, || 0.0)
     }
 }
 
@@ -330,7 +327,7 @@ fn mislabeled(served: &angzarr_bus::Served) -> angzarr_bus::Served {
 
 /// The reference dispatch, with a flaw.
 struct Flawed<'s> {
-    inner: Reference<'s>,
+    inner: Reference<'s, StoreError>,
     flaw: Option<Flaw>,
     /// The letters a bus really keeps.
     real: &'s AtomicUsize,
@@ -647,7 +644,8 @@ impl Harness for Broken {
             Wake::Poll => &Soon,
             Wake::CommitOnly => &Never,
         };
-        let mut transport = StoreTransport::new(&self.run.store, timer, EVERY, Following::FullScan);
+        let mut transport =
+            StoreTransport::new(self.run.store(), timer, EVERY, Following::FullScan);
         if !self.is(Flaw::Deaf) {
             transport = transport.pushed_by(self.run.memory());
         }
@@ -850,7 +848,7 @@ impl TransportHarness for Broken {
 
     fn transport(&self, carry: Carry) -> Self::Transport<'_> {
         let pulled = Pulled {
-            inner: self.run.transport(&Soon),
+            inner: transport_of(&self.run, &Soon),
             flaw: self.flaw,
             seen: self.seen.clone(),
         };

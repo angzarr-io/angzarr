@@ -1,23 +1,23 @@
-//! angzarr-bus's transport conformance suite over a real nats-server: each
-//! check on its own server ([`NatsServer`]), the events committed to
-//! angzarr-ports' in-memory store and published through the adapter's
-//! publish side, as a coordinator publishes after its commit. Exact and
-//! broker-like, as `transport_contract!` stamps them.
+//! angzarr-bus's conformance suites over a real nats-server: the bus suite
+//! (the generic bus, its live feed JetStream) and the transport suite, each
+//! exact and broker-like, as `bus_contract!` and `transport_contract!`
+//! stamp them. Each check runs on its own server ([`NatsServer`]) and on
+//! angzarr-bus's reference run: events are committed to its in-memory store
+//! and published through the adapter's publish side, as a coordinator
+//! publishes after its commit.
 
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use angzarr_bus::contract::transport::TransportHarness;
-use angzarr_bus::contract::{Brokerish, Carry};
-use angzarr_bus::{Publish, Pumped};
-use angzarr_bus_nats::{NatsTransport, Settings};
-use angzarr_ports::memory::MemoryStore;
-#[cfg(feature = "purge")]
-use angzarr_ports::Purge;
-use angzarr_ports::{is_fork, EventStore, StreamRef, Write};
-use angzarr_proto::v1::{event_page, meta_event, Cover, EditionCreated, EventPage, MetaEvent};
-use prost_types::Any;
+use angzarr_bus::coded_diagnostic::{Arg, Diagnostic};
+use angzarr_bus::contract::reference::{Live, ReferenceRun, Store};
+use angzarr_bus::contract::Wake;
+use angzarr_bus::{Patience, Publish};
+use angzarr_bus_nats::{NatsError, NatsTransport, Settings};
+use angzarr_ports::{BoxFuture, StoreError};
+use angzarr_proto::v1::{Cover, EventPage};
 
 #[path = "contract/server.rs"]
 mod server;
@@ -28,18 +28,17 @@ use server::NatsServer;
 /// runs on it.
 const DEADLINE: Duration = Duration::from_secs(20);
 
-/// One check's world: a nats-server, the client's own runtime, the store.
-struct Nats {
-    store: MemoryStore,
+/// JetStream as the reference run's live feed: a nats-server of the check's
+/// own, and the adapter over a client whose connection runs on a runtime
+/// apart from the check's, so the run is built outside any runtime.
+struct NatsLive {
     transport: NatsTransport,
-    /// Where the client's connection runs, apart from each check's runtime,
-    /// so the harness is built outside any.
     runtime: Option<tokio::runtime::Runtime>,
     _server: NatsServer,
 }
 
-impl Nats {
-    fn start() -> Nats {
+impl NatsLive {
+    fn start() -> NatsLive {
         let server = NatsServer::start();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -58,38 +57,15 @@ impl Nats {
             });
             connected.join().expect("connected")
         });
-        Nats {
-            store: MemoryStore::new(),
+        NatsLive {
             transport,
             runtime: Some(runtime),
             _server: server,
         }
     }
-
-    async fn pages(&self, stream: &Cover) -> Vec<EventPage> {
-        let sref = StreamRef::try_from(stream).unwrap();
-        self.store.read(sref, 0, None).await.unwrap().pages
-    }
-
-    async fn head(&self, stream: &Cover) -> u64 {
-        let sref = StreamRef::try_from(stream).unwrap();
-        self.store.read(sref, 0, None).await.unwrap().next_sequence
-    }
-
-    /// Commit `page` at `stream`'s head, then publish it.
-    async fn commit(&self, stream: &Cover, page: EventPage) {
-        let sref = StreamRef::try_from(stream).unwrap();
-        let pages = [page];
-        let head = pages[0].sequence;
-        self.store
-            .write(Write::append(sref, head, &pages))
-            .await
-            .unwrap();
-        self.transport.publish(stream, &pages).await.unwrap();
-    }
 }
 
-impl Drop for Nats {
+impl Drop for NatsLive {
     fn drop(&mut self) {
         // Dropped inside a check's runtime, where a runtime may not block.
         if let Some(runtime) = self.runtime.take() {
@@ -98,53 +74,31 @@ impl Drop for Nats {
     }
 }
 
-impl TransportHarness for Nats {
-    type Transport<'h> = Brokerish<Pumped<NatsTransport>>;
+impl Live for NatsLive {
+    type TransportError = NatsError;
+    type Transport<'h> = NatsTransport;
+    type Error = Failure;
 
-    fn domain(&self) -> String {
-        "first".to_string()
+    fn transport<'h>(&'h self, _: &'h Store, _: Wake) -> NatsTransport {
+        self.transport.clone()
     }
 
-    fn transport(&self, carry: Carry) -> Self::Transport<'_> {
-        Brokerish::new(Pumped::new(self.transport.clone()), carry)
+    fn committed<'a>(&'a self, stream: &'a Cover, pages: &'a [EventPage]) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.transport.publish(stream, pages).await.unwrap();
+        })
     }
 
-    async fn append(&self, stream: &Cover) {
-        let unforked = stream.edition.is_some() && !self.pages(stream).await.iter().any(is_fork);
-        if unforked {
-            let created = EventPage {
-                sequence: self.head(stream).await,
-                body: Some(event_page::Body::MetaEvent(MetaEvent {
-                    kind: Some(meta_event::Kind::Created(EditionCreated {})),
-                })),
-                ..EventPage::default()
-            };
-            self.commit(stream, created).await;
+    /// Milliseconds, not the default's seconds: the checks run on real
+    /// time, and a check that waits out the hub's own retries would wait
+    /// that long.
+    fn patience(&self) -> Patience {
+        Patience {
+            initial: Duration::from_millis(1),
+            multiplier: 2.0,
+            max: Duration::from_millis(10),
+            share: 0.5,
         }
-        let event = EventPage {
-            sequence: self.head(stream).await,
-            body: Some(event_page::Body::Event(Any {
-                type_url: "type.googleapis.com/angzarr.bus.nats.test.Happened".to_string(),
-                value: Vec::new(),
-            })),
-            ..EventPage::default()
-        };
-        self.commit(stream, event).await;
-    }
-
-    #[cfg(feature = "purge")]
-    async fn purge(&self, stream: &Cover) {
-        let head = self.head(stream).await;
-        let sref = StreamRef::try_from(stream).unwrap();
-        self.store.purge(sref, head).await.unwrap();
-        let tombstone: Vec<EventPage> = (self.pages(stream).await.into_iter())
-            .filter(|page| page.sequence >= head)
-            .collect();
-        self.transport.publish(stream, &tombstone).await.unwrap();
-    }
-
-    async fn stored(&self, stream: &Cover, sequence: u64) -> Option<EventPage> {
-        (self.pages(stream).await.into_iter()).find(|page| page.sequence == sequence)
     }
 
     fn deadline(&self) -> Pin<Box<dyn Future<Output = ()> + '_>> {
@@ -152,9 +106,63 @@ impl TransportHarness for Nats {
     }
 }
 
-mod transport {
-    use super::Nats;
-    angzarr_bus::transport_contract!(#[tokio::test], Nats::start());
+/// Why a serve over JetStream stopped: the store's failure or the
+/// adapter's, each as it is.
+#[derive(Debug)]
+enum Failure {
+    Store(StoreError),
+    Nats(NatsError),
+}
+
+impl From<StoreError> for Failure {
+    fn from(error: StoreError) -> Failure {
+        Failure::Store(error)
+    }
+}
+
+impl From<NatsError> for Failure {
+    fn from(error: NatsError) -> Failure {
+        Failure::Nats(error)
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        angzarr_bus::coded_diagnostic::display(self, f)
+    }
+}
+
+impl Diagnostic for Failure {
+    fn code(&self) -> &str {
+        match self {
+            Failure::Store(error) => Diagnostic::code(error),
+            Failure::Nats(error) => error.code(),
+        }
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        match self {
+            Failure::Store(error) => Diagnostic::args(error),
+            Failure::Nats(error) => error.args(),
+        }
+    }
+}
+
+/// A reference run over a fresh nats-server.
+fn run() -> ReferenceRun<NatsLive> {
+    ReferenceRun::new(NatsLive::start())
+}
+
+mod bus {
+    use super::run;
+    angzarr_bus::bus_contract!(#[tokio::test], run());
     #[cfg(feature = "purge")]
-    angzarr_bus::transport_contract!(purge, #[tokio::test], Nats::start());
+    angzarr_bus::bus_contract!(purge, #[tokio::test], run());
+}
+
+mod transport {
+    use super::run;
+    angzarr_bus::transport_contract!(#[tokio::test], run());
+    #[cfg(feature = "purge")]
+    angzarr_bus::transport_contract!(purge, #[tokio::test], run());
 }

@@ -29,17 +29,16 @@ tokio = { version = "1", features = ["sync", "macros"] }
 [build-dependencies]
 coded-diagnostic = { workspace = true, features = ["build"] }
 
-# The bus's transport suite over a spawned nats-server, its events committed
-# to angzarr-ports' in-memory store; each check's server stores under a
-# test-dir directory.
+# angzarr-bus's bus and transport suites over a spawned nats-server, on the
+# suites' reference run (`contract`); angzarr-ports for the store's error;
+# each check's server stores under a test-dir directory.
 [dev-dependencies]
 angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
 # `purge` on for the tests: the suite's harness gains `purge` whenever
 # angzarr-bus's purge is on anywhere in the build, so the tests always
 # carry it.
 angzarr-bus-nats = { path = ".", features = ["purge"] }
-angzarr-ports = { path = "../angzarr-ports", features = ["memory"] }
-prost-types = "0.14"
+angzarr-ports = { path = "../angzarr-ports" }
 test-dir = { workspace = true }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 

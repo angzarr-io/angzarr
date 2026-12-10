@@ -72,7 +72,6 @@ dependencies = [
  "coded-diagnostic",
  "futures-util",
  "prost",
- "prost-types",
  "test-dir",
  "tokio",
 ]

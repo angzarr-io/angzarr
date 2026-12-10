@@ -74,6 +74,9 @@ pub mod positions;
 #[path = "broker_like_contract.rs"]
 mod broker_like;
 
+#[path = "reference_contract.rs"]
+pub mod reference;
+
 pub use broker_like::{Brokerish, Carry};
 
 use std::collections::{BTreeMap, VecDeque};
