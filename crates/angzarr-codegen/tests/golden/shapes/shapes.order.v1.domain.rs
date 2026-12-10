@@ -655,6 +655,12 @@ impl ::core::convert::From<Bug> for Failed<OrderRefused> {
         Failed::bug(&bug)
     }
 }
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<OrderRefused> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: OrderRefused) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+    }
+}
 impl ::std::fmt::Display for OrderRefused {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))

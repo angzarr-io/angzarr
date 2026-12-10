@@ -4,17 +4,12 @@
 // Regenerated every build; the implementations are the user's and are
 // never touched.
 
-/// The adapter layer: each component's angzarr-embedded markup, every handler delegating to the component's interface (the domain layer's trait) on its implementation (the user's). An aggregate's handlers fail with the generated layer's `Failed`, whose size is not the application's to choose.
+/// The adapter layer: each component's implementation of angzarr-embedded's kernel traits, every handler delegating to the component's interface (the domain layer's trait) on its implementation (the user's). An aggregate's handlers fail with the generated layer's `Failed`, whose size is not the application's to choose.
 #[allow(clippy::result_large_err)]
 pub mod adapters {
     #[allow(unused_imports)]
     use ::angzarr_embedded::markup::{
-        Commands, Context, Emit, FactEmit, Fails, PolicyContext, Refused, Refuses, Report,
-    };
-    #[allow(unused_imports)]
-    use ::angzarr_embedded_macros::{
-        aggregate, applies, handles_cmd, handles_fact, on_event, on_refused, policy,
-        process_manager,
+        Commands, Context, Emit, FactEmit, PolicyContext, Refused, Report,
     };
     use crate::domain::*;
     /// `buyin.v1.WalletState`, delegating to `crate::domain::WalletStateInterface`.
@@ -26,34 +21,24 @@ pub mod adapters {
             &self.0
         }
     }
-    #[aggregate(
-        aggregate = "wallet",
-        command = WalletStateCommand,
-        event = WalletStateEvent
-    )]
     #[allow(clippy::result_large_err)]
     impl WalletState {
-        #[handles_cmd(Deposit, refuses(DepositRefused))]
         fn deposit(
             &self,
             cmd: Deposit,
             ctx: &Context,
-        ) -> Result<Emit<Self>, Failed<Refuses<Self, Deposit>>> {
+        ) -> Result<Emit<Self>, Failed<DepositRefused>> {
             crate::domain::WalletStateInterface::deposit(&self.0, &cmd, ctx)
                 .map(Self::deposit_emits)
-                .map_err(Failed::widen)
         }
-        #[handles_cmd(Hold, refuses(InsufficientFunds))]
         fn hold(
             &self,
             cmd: Hold,
             ctx: &Context,
-        ) -> Result<Emit<Self>, Failed<Refuses<Self, Hold>>> {
+        ) -> Result<Emit<Self>, Failed<InsufficientFunds>> {
             crate::domain::WalletStateInterface::hold(&self.0, &cmd, ctx)
                 .map(Self::hold_emits)
-                .map_err(Failed::widen)
         }
-        #[handles_fact(RecordBuyInRefused)]
         fn record_buy_in_refused(
             &self,
             fact: RecordBuyInRefused,
@@ -67,23 +52,6 @@ pub mod adapters {
                 .map(|emits| FactEmit::of(Self::record_buy_in_refused_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
-        #[applies(BuyInRefusalRecorded)]
-        fn buy_in_refusal_recorded(&mut self, event: BuyInRefusalRecorded) {
-            crate::domain::WalletStateInterface::apply_buy_in_refusal_recorded(
-                &mut self.0,
-                &event,
-            );
-        }
-        #[applies(Deposited)]
-        fn deposited(&mut self, event: Deposited) {
-            crate::domain::WalletStateInterface::apply_deposited(&mut self.0, &event);
-        }
-        #[applies(Held)]
-        fn held(&mut self, event: Held) {
-            crate::domain::WalletStateInterface::apply_held(&mut self.0, &event);
-        }
-    }
-    impl WalletState {
         /// A decision's events, in order, and its continuation.
         fn deposit_emits(
             emits: DepositEmits<crate::wallet_state_impl::WalletStateImpl>,
@@ -102,13 +70,8 @@ pub mod adapters {
                         .then(move |
                             this: &Self,
                             ctx: &Context,
-                        | -> ::core::result::Result<
-                            Emit<Self>,
-                            Failed<Refuses<Self, Deposit>>,
-                        > {
-                            step.run(&this.0, ctx)
-                                .map(Self::deposit_emits)
-                                .map_err(Failed::widen)
+                        | -> ::core::result::Result<Emit<Self>, Failed<DepositRefused>> {
+                            step.run(&this.0, ctx).map(Self::deposit_emits)
                         })
                 }
             }
@@ -133,12 +96,8 @@ pub mod adapters {
                             ctx: &Context,
                         | -> ::core::result::Result<
                             Emit<Self>,
-                            Failed<Refuses<Self, Hold>>,
-                        > {
-                            step.run(&this.0, ctx)
-                                .map(Self::hold_emits)
-                                .map_err(Failed::widen)
-                        })
+                            Failed<InsufficientFunds>,
+                        > { step.run(&this.0, ctx).map(Self::hold_emits) })
                 }
             }
         }
@@ -156,6 +115,126 @@ pub mod adapters {
             }
         }
     }
+    impl ::angzarr_embedded::Aggregate for WalletState {
+        type State = Self;
+        type Command = WalletStateCommand;
+        type Fact = WalletStateFact;
+        type Event = WalletStateEvent;
+        type Rejection = ::angzarr_embedded::markup::TypedRefusal;
+        const NAME: &'static str = "wallet";
+        const RULES_VERSION: &'static str = ::core::env!("CARGO_PKG_VERSION");
+        fn apply(
+            state: &mut Self,
+            event: &WalletStateEvent,
+            page: &::angzarr_embedded::markup::PageContext<'_>,
+        ) {
+            let _ = page;
+            match event {
+                WalletStateEvent::BuyInRefusalRecorded(event) => {
+                    crate::domain::WalletStateInterface::apply_buy_in_refusal_recorded(
+                        &mut state.0,
+                        event,
+                    )
+                }
+                WalletStateEvent::Deposited(event) => {
+                    crate::domain::WalletStateInterface::apply_deposited(
+                        &mut state.0,
+                        event,
+                    )
+                }
+                WalletStateEvent::Held(event) => {
+                    crate::domain::WalletStateInterface::apply_held(&mut state.0, event)
+                }
+            }
+        }
+        fn commands() -> ::std::vec::Vec<::angzarr_embedded::v1::CommandDescriptor> {
+            ::std::vec![
+                ::angzarr_embedded::v1::CommandDescriptor { type_name :
+                "buyin.v1.Deposit".to_string(), conflict :
+                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
+                ::std::vec!["buyin.v1.DepositRefused".to_string()], emits :
+                ::std::vec!["buyin.v1.Deposited".to_string()], root :
+                ::core::option::Option::None, },
+                ::angzarr_embedded::v1::CommandDescriptor { type_name : "buyin.v1.Hold"
+                .to_string(), conflict :
+                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
+                ::std::vec!["buyin.v1.InsufficientFunds".to_string()], emits :
+                ::std::vec!["buyin.v1.Held".to_string()], root :
+                ::core::option::Option::None, }
+            ]
+        }
+        fn events() -> ::std::vec::Vec<::angzarr_embedded::v1::EventDescriptor> {
+            ::std::vec![
+                ::angzarr_embedded::v1::EventDescriptor { type_name :
+                "buyin.v1.BuyInRefusalRecorded".to_string(), commutes_with :
+                ::std::vec![], }, ::angzarr_embedded::v1::EventDescriptor { type_name :
+                "buyin.v1.Deposited".to_string(), commutes_with : ::std::vec![], },
+                ::angzarr_embedded::v1::EventDescriptor { type_name : "buyin.v1.Held"
+                .to_string(), commutes_with : ::std::vec![], }
+            ]
+        }
+        fn facts() -> ::std::vec::Vec<::angzarr_embedded::v1::FactDescriptor> {
+            ::std::vec![
+                ::angzarr_embedded::v1::FactDescriptor { type_name :
+                "buyin.v1.RecordBuyInRefused".to_string(), emits :
+                ::std::vec!["buyin.v1.BuyInRefusalRecorded".to_string()], root :
+                ::core::option::Option::None, }
+            ]
+        }
+    }
+    impl ::angzarr_embedded::markup::Routed for WalletState {
+        fn route(
+            table: ::angzarr_embedded::markup::AggregateDispatch<Self>,
+        ) -> ::angzarr_embedded::markup::AggregateDispatch<Self> {
+            table
+                .on_command(
+                    "buyin.v1.Deposit",
+                    |any, state, cctx| {
+                        ::angzarr_embedded::markup::run_command::<
+                            WalletState,
+                            Deposit,
+                            _,
+                            _,
+                        >(any, state, cctx, <WalletState>::deposit)
+                    },
+                )
+                .on_command(
+                    "buyin.v1.Hold",
+                    |any, state, cctx| {
+                        ::angzarr_embedded::markup::run_command::<
+                            WalletState,
+                            Hold,
+                            _,
+                            _,
+                        >(any, state, cctx, <WalletState>::hold)
+                    },
+                )
+                .on_fact(
+                    "buyin.v1.RecordBuyInRefused",
+                    |any, state, cctx| {
+                        ::angzarr_embedded::markup::run_fact::<
+                            WalletState,
+                            RecordBuyInRefused,
+                        >(any, state, cctx, <WalletState>::record_buy_in_refused)
+                    },
+                )
+        }
+    }
+    impl ::angzarr_embedded::State for WalletState {
+        type Anchor = <<WalletState as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;
+        fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
+            ::angzarr_embedded::markup::snapshot_wire(self)
+        }
+        fn restore(
+            &mut self,
+            anchor: Self::Anchor,
+        ) -> ::core::result::Result<(), ::angzarr_embedded::markup::Report> {
+            ::angzarr_embedded::markup::restore_wire(self, anchor)
+        }
+    }
+    impl ::angzarr_embedded::markup::Decides<Deposit> for WalletState {}
+    impl ::angzarr_embedded::markup::Decides<Hold> for WalletState {}
+    impl ::angzarr_embedded::markup::Ingests<RecordBuyInRefused> for WalletState {}
     /// Its snapshots: the implementation's, as its interface takes them.
     impl ::angzarr_embedded::markup::Snapshots for WalletState {
         type Anchor = crate::domain::WalletState;
@@ -178,35 +257,24 @@ pub mod adapters {
             &self.0
         }
     }
-    #[process_manager(
-        aggregate = "buyin",
-        command = BuyInStateCommand,
-        event = BuyInStateEvent,
-        starting_types = [StartBuyIn]
-    )]
     #[allow(clippy::result_large_err)]
     impl BuyInState {
-        #[handles_cmd(StartBuyIn, starts, refuses(BuyInRefused))]
         fn start_buy_in(
             &self,
             cmd: StartBuyIn,
             ctx: &Context,
-        ) -> Result<Emit<Self>, Failed<Refuses<Self, StartBuyIn>>> {
+        ) -> Result<Emit<Self>, Failed<BuyInRefused>> {
             crate::domain::BuyInStateInterface::start_buy_in(&self.0, &cmd, ctx)
                 .map(Self::start_buy_in_emits)
-                .map_err(Failed::widen)
         }
-        #[handles_cmd(RecordHeld, refuses(BuyInRefused))]
         fn record_held(
             &self,
             cmd: RecordHeld,
             ctx: &Context,
-        ) -> Result<Emit<Self>, Failed<Refuses<Self, RecordHeld>>> {
+        ) -> Result<Emit<Self>, Failed<BuyInRefused>> {
             crate::domain::BuyInStateInterface::record_held(&self.0, &cmd, ctx)
                 .map(Self::record_held_emits)
-                .map_err(Failed::widen)
         }
-        #[handles_fact(HoldLost)]
         fn hold_lost(
             &self,
             fact: HoldLost,
@@ -216,23 +284,6 @@ pub mod adapters {
                 .map(|emits| FactEmit::of(Self::hold_lost_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
-        #[applies(BuyInStarted)]
-        fn buy_in_started(&mut self, event: BuyInStarted) {
-            crate::domain::BuyInStateInterface::apply_buy_in_started(
-                &mut self.0,
-                &event,
-            );
-        }
-        #[applies(BuyInHeld)]
-        fn buy_in_held(&mut self, event: BuyInHeld) {
-            crate::domain::BuyInStateInterface::apply_buy_in_held(&mut self.0, &event);
-        }
-        #[applies(BuyInFailed)]
-        fn buy_in_failed(&mut self, event: BuyInFailed) {
-            crate::domain::BuyInStateInterface::apply_buy_in_failed(&mut self.0, &event);
-        }
-    }
-    impl BuyInState {
         /// A decision's events, in order, and its continuation.
         fn start_buy_in_emits(
             emits: StartBuyInEmits<crate::buy_in_state_impl::BuyInStateImpl>,
@@ -251,13 +302,8 @@ pub mod adapters {
                         .then(move |
                             this: &Self,
                             ctx: &Context,
-                        | -> ::core::result::Result<
-                            Emit<Self>,
-                            Failed<Refuses<Self, StartBuyIn>>,
-                        > {
-                            step.run(&this.0, ctx)
-                                .map(Self::start_buy_in_emits)
-                                .map_err(Failed::widen)
+                        | -> ::core::result::Result<Emit<Self>, Failed<BuyInRefused>> {
+                            step.run(&this.0, ctx).map(Self::start_buy_in_emits)
                         })
                 }
             }
@@ -280,13 +326,8 @@ pub mod adapters {
                         .then(move |
                             this: &Self,
                             ctx: &Context,
-                        | -> ::core::result::Result<
-                            Emit<Self>,
-                            Failed<Refuses<Self, RecordHeld>>,
-                        > {
-                            step.run(&this.0, ctx)
-                                .map(Self::record_held_emits)
-                                .map_err(Failed::widen)
+                        | -> ::core::result::Result<Emit<Self>, Failed<BuyInRefused>> {
+                            step.run(&this.0, ctx).map(Self::record_held_emits)
                         })
                 }
             }
@@ -304,6 +345,136 @@ pub mod adapters {
                 }
             }
         }
+    }
+    impl ::angzarr_embedded::Aggregate for BuyInState {
+        type State = Self;
+        type Command = BuyInStateCommand;
+        type Fact = BuyInStateFact;
+        type Event = BuyInStateEvent;
+        type Rejection = ::angzarr_embedded::markup::TypedRefusal;
+        const NAME: &'static str = "buyin";
+        const RULES_VERSION: &'static str = ::core::env!("CARGO_PKG_VERSION");
+        fn apply(
+            state: &mut Self,
+            event: &BuyInStateEvent,
+            page: &::angzarr_embedded::markup::PageContext<'_>,
+        ) {
+            let _ = page;
+            match event {
+                BuyInStateEvent::BuyInStarted(event) => {
+                    crate::domain::BuyInStateInterface::apply_buy_in_started(
+                        &mut state.0,
+                        event,
+                    )
+                }
+                BuyInStateEvent::BuyInHeld(event) => {
+                    crate::domain::BuyInStateInterface::apply_buy_in_held(
+                        &mut state.0,
+                        event,
+                    )
+                }
+                BuyInStateEvent::BuyInFailed(event) => {
+                    crate::domain::BuyInStateInterface::apply_buy_in_failed(
+                        &mut state.0,
+                        event,
+                    )
+                }
+            }
+        }
+        fn commands() -> ::std::vec::Vec<::angzarr_embedded::v1::CommandDescriptor> {
+            ::std::vec![
+                ::angzarr_embedded::v1::CommandDescriptor { type_name :
+                "buyin.v1.StartBuyIn".to_string(), conflict :
+                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
+                ::std::vec!["buyin.v1.BuyInRefused".to_string()], emits :
+                ::std::vec!["buyin.v1.BuyInStarted".to_string()], root :
+                ::core::option::Option::None, },
+                ::angzarr_embedded::v1::CommandDescriptor { type_name :
+                "buyin.v1.RecordHeld".to_string(), conflict :
+                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
+                ::std::vec!["buyin.v1.BuyInRefused".to_string()], emits :
+                ::std::vec!["buyin.v1.BuyInHeld".to_string()], root :
+                ::core::option::Option::None, }
+            ]
+        }
+        fn events() -> ::std::vec::Vec<::angzarr_embedded::v1::EventDescriptor> {
+            ::std::vec![
+                ::angzarr_embedded::v1::EventDescriptor { type_name :
+                "buyin.v1.BuyInStarted".to_string(), commutes_with : ::std::vec![], },
+                ::angzarr_embedded::v1::EventDescriptor { type_name :
+                "buyin.v1.BuyInHeld".to_string(), commutes_with : ::std::vec![], },
+                ::angzarr_embedded::v1::EventDescriptor { type_name :
+                "buyin.v1.BuyInFailed".to_string(), commutes_with : ::std::vec![], }
+            ]
+        }
+        fn facts() -> ::std::vec::Vec<::angzarr_embedded::v1::FactDescriptor> {
+            ::std::vec![
+                ::angzarr_embedded::v1::FactDescriptor { type_name : "buyin.v1.HoldLost"
+                .to_string(), emits : ::std::vec!["buyin.v1.BuyInFailed".to_string()],
+                root : ::core::option::Option::None, }
+            ]
+        }
+    }
+    impl ::angzarr_embedded::markup::Routed for BuyInState {
+        fn route(
+            table: ::angzarr_embedded::markup::AggregateDispatch<Self>,
+        ) -> ::angzarr_embedded::markup::AggregateDispatch<Self> {
+            table
+                .on_command(
+                    "buyin.v1.StartBuyIn",
+                    |any, state, cctx| {
+                        ::angzarr_embedded::markup::run_command::<
+                            BuyInState,
+                            StartBuyIn,
+                            _,
+                            _,
+                        >(any, state, cctx, <BuyInState>::start_buy_in)
+                    },
+                )
+                .on_command(
+                    "buyin.v1.RecordHeld",
+                    |any, state, cctx| {
+                        ::angzarr_embedded::markup::run_command::<
+                            BuyInState,
+                            RecordHeld,
+                            _,
+                            _,
+                        >(any, state, cctx, <BuyInState>::record_held)
+                    },
+                )
+                .on_fact(
+                    "buyin.v1.HoldLost",
+                    |any, state, cctx| {
+                        ::angzarr_embedded::markup::run_fact::<
+                            BuyInState,
+                            HoldLost,
+                        >(any, state, cctx, <BuyInState>::hold_lost)
+                    },
+                )
+        }
+    }
+    impl ::angzarr_embedded::State for BuyInState {
+        type Anchor = <<BuyInState as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;
+        fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
+            ::angzarr_embedded::markup::snapshot_wire(self)
+        }
+        fn restore(
+            &mut self,
+            anchor: Self::Anchor,
+        ) -> ::core::result::Result<(), ::angzarr_embedded::markup::Report> {
+            ::angzarr_embedded::markup::restore_wire(self, anchor)
+        }
+    }
+    impl ::angzarr_embedded::markup::Decides<StartBuyIn> for BuyInState {}
+    impl ::angzarr_embedded::markup::Decides<RecordHeld> for BuyInState {}
+    impl ::angzarr_embedded::markup::Ingests<HoldLost> for BuyInState {}
+    impl ::angzarr_embedded::markup::ProcessManager for BuyInState {
+        const STARTS: &'static [::angzarr_embedded::markup::TypeName] = &[
+            ::angzarr_embedded::markup::TypeName {
+                package: "buyin.v1",
+                name: "StartBuyIn",
+            },
+        ];
     }
     /// Its snapshots: the implementation's, as its interface takes them.
     impl ::angzarr_embedded::markup::Snapshots for BuyInState {
@@ -329,15 +500,7 @@ pub mod adapters {
     for crate::buy_in_wallet_policy_impl::BuyInWalletPolicyImpl {}
     impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
     for crate::buy_in_wallet_policy_impl::BuyInWalletPolicyImpl {}
-    #[policy(
-        name = "policy-buyin-wallet",
-        sources = [BuyInState],
-        target = WalletState,
-        sends = [Hold,
-        RecordBuyInRefused]
-    )]
     impl BuyInWalletPolicy {
-        #[on_event(BuyInStarted)]
         fn buy_in_started(
             &self,
             event: &BuyInStarted,
@@ -352,7 +515,6 @@ pub mod adapters {
                 .into_commands()
                 .map_err(|underived| Report::of(&underived))
         }
-        #[on_refused]
         fn refused(
             &self,
             refused: &Refused,
@@ -366,6 +528,69 @@ pub mod adapters {
             )
         }
     }
+    impl ::angzarr_embedded::markup::Policy for BuyInWalletPolicy {
+        const NAME: &'static str = "policy-buyin-wallet";
+        type Sources = BuyInState;
+        type Target = WalletState;
+        const EVENTS: &'static [::angzarr_embedded::markup::TypeName] = &[
+            ::angzarr_embedded::markup::TypeName {
+                package: "buyin.v1",
+                name: "BuyInStarted",
+            },
+        ];
+        const SENDS: &'static [::angzarr_embedded::markup::TypeName] = &[
+            ::angzarr_embedded::markup::TypeName {
+                package: "buyin.v1",
+                name: "Hold",
+            },
+            ::angzarr_embedded::markup::TypeName {
+                package: "buyin.v1",
+                name: "RecordBuyInRefused",
+            },
+        ];
+        fn on_refused(
+            &self,
+            refused: &::angzarr_embedded::markup::Refused,
+        ) -> ::core::result::Result<
+            ::angzarr_embedded::Any,
+            ::angzarr_embedded::markup::Report,
+        > {
+            ::angzarr_embedded::markup::translated_fact::<
+                <Self as ::angzarr_embedded::markup::Policy>::Sources,
+                _,
+                _,
+            >(<BuyInWalletPolicy>::refused(self, refused))
+        }
+        fn on_event(
+            &self,
+            event: &::angzarr_embedded::Any,
+            ctx: &::angzarr_embedded::markup::PolicyContext,
+        ) -> ::core::result::Result<
+            ::core::option::Option<
+                ::angzarr_embedded::markup::Commands<
+                    <Self as ::angzarr_embedded::markup::Policy>::Target,
+                >,
+            >,
+            ::angzarr_embedded::markup::Report,
+        > {
+            match ::angzarr_embedded::markup::decode_message::<BuyInStarted>(event) {
+                ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
+                    return ::angzarr_embedded::markup::policy_answer::<
+                        <Self as ::angzarr_embedded::markup::Policy>::Target,
+                        _,
+                    >(<BuyInWalletPolicy>::buy_in_started(self, &event, ctx));
+                }
+                ::core::result::Result::Ok(::core::option::Option::None) => {}
+                ::core::result::Result::Err(error) => {
+                    return ::core::result::Result::Err(
+                        ::angzarr_embedded::markup::Report::of(&error),
+                    );
+                }
+            }
+            let _ = (event, ctx);
+            ::core::result::Result::Ok(::core::option::Option::None)
+        }
+    }
     /// `buyin.v1.WalletBuyInPolicy`, delegating to `crate::domain::WalletBuyInPolicyInterface`.
     #[derive(Clone, Debug, Default)]
     pub struct WalletBuyInPolicy(
@@ -375,14 +600,7 @@ pub mod adapters {
     for crate::wallet_buy_in_policy_impl::WalletBuyInPolicyImpl {}
     impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
     for crate::wallet_buy_in_policy_impl::WalletBuyInPolicyImpl {}
-    #[policy(
-        name = "policy-wallet-buyin",
-        sources = [WalletState],
-        target = BuyInState,
-        sends = [RecordHeld]
-    )]
     impl WalletBuyInPolicy {
-        #[on_event(Held)]
         fn held(
             &self,
             event: &Held,
@@ -393,7 +611,6 @@ pub mod adapters {
                 .into_commands()
                 .map_err(|underived| Report::of(&underived))
         }
-        #[on_refused]
         fn refused(
             &self,
             refused: &Refused,
@@ -405,6 +622,65 @@ pub mod adapters {
                 refusal,
                 refused,
             )
+        }
+    }
+    impl ::angzarr_embedded::markup::Policy for WalletBuyInPolicy {
+        const NAME: &'static str = "policy-wallet-buyin";
+        type Sources = WalletState;
+        type Target = BuyInState;
+        const EVENTS: &'static [::angzarr_embedded::markup::TypeName] = &[
+            ::angzarr_embedded::markup::TypeName {
+                package: "buyin.v1",
+                name: "Held",
+            },
+        ];
+        const SENDS: &'static [::angzarr_embedded::markup::TypeName] = &[
+            ::angzarr_embedded::markup::TypeName {
+                package: "buyin.v1",
+                name: "RecordHeld",
+            },
+        ];
+        fn on_refused(
+            &self,
+            refused: &::angzarr_embedded::markup::Refused,
+        ) -> ::core::result::Result<
+            ::angzarr_embedded::Any,
+            ::angzarr_embedded::markup::Report,
+        > {
+            ::angzarr_embedded::markup::translated_fact::<
+                <Self as ::angzarr_embedded::markup::Policy>::Sources,
+                _,
+                _,
+            >(<WalletBuyInPolicy>::refused(self, refused))
+        }
+        fn on_event(
+            &self,
+            event: &::angzarr_embedded::Any,
+            ctx: &::angzarr_embedded::markup::PolicyContext,
+        ) -> ::core::result::Result<
+            ::core::option::Option<
+                ::angzarr_embedded::markup::Commands<
+                    <Self as ::angzarr_embedded::markup::Policy>::Target,
+                >,
+            >,
+            ::angzarr_embedded::markup::Report,
+        > {
+            match ::angzarr_embedded::markup::decode_message::<Held>(event) {
+                ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
+                    return ::angzarr_embedded::markup::policy_answer::<
+                        <Self as ::angzarr_embedded::markup::Policy>::Target,
+                        _,
+                    >(<WalletBuyInPolicy>::held(self, &event, ctx));
+                }
+                ::core::result::Result::Ok(::core::option::Option::None) => {}
+                ::core::result::Result::Err(error) => {
+                    return ::core::result::Result::Err(
+                        ::angzarr_embedded::markup::Report::of(&error),
+                    );
+                }
+            }
+            let _ = (event, ctx);
+            ::core::result::Result::Ok(::core::option::Option::None)
         }
     }
 }

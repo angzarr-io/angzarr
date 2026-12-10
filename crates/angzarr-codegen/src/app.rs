@@ -783,7 +783,6 @@ fn manifest(seed: &AppSeed) -> String {
          [dependencies]\n\
          angzarr-embedded = {embedded}\n\
          angzarr-embedded-host = {embedded}\n\
-         angzarr-embedded-macros = {embedded}\n\
          prost = \"0.14\"\n\
          # The App is async, on the caller's runtime: tokio's.\n\
          tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }}\n\

@@ -23,8 +23,8 @@ fn aggregate() -> String {
 #[test]
 fn an_aggregate_without_events_decides_an_emit_of_none() {
     let source = adapters(&descriptors(BARE), BARE, &[]).unwrap();
-    // Nothing the layer does not define.
-    assert!(!source.contains("Rejection"), "{source}");
+    // Nothing the layer does not define: no rejection of its own.
+    assert!(!source.contains("BareStateRejection"), "{source}");
     let flat = source.replace([' ', '\n'], "");
     assert!(
         flat.contains(".fold(Emit::none(),") && !flat.contains("Emit::of("),

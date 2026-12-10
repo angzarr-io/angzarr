@@ -12,6 +12,7 @@ mod decided;
 mod descriptor;
 mod error;
 mod json;
+mod kernel;
 mod model;
 mod names;
 mod options;

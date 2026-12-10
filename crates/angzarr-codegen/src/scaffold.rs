@@ -26,13 +26,12 @@
 
 use angzarr_proto::v1::ConflictMode;
 use proc_macro2::TokenStream;
-use prost_reflect::MessageDescriptor;
 use quote::{format_ident, quote};
 
 use crate::common::{refusal_choice_name, sent, sent_refusals, snake};
 use crate::error::{CodegenError, UseError};
 use crate::model::{self, ALL_KINDS, Component, ComponentKind, Input, owner};
-use crate::rust::{RUNTIME, ident, root, runtime_macros};
+use crate::rust::{RUNTIME, ident, root};
 use crate::{Generated, generate};
 
 /// One file of a scaffold.
@@ -294,7 +293,7 @@ impl Method {
 const MAX_WIDTH: usize = 100;
 
 /// A method name for `message`: its snake case, raw where it is a keyword.
-fn method(message: &str) -> String {
+pub(crate) fn method(message: &str) -> String {
     ident(&snake(message)).to_string()
 }
 
@@ -1055,7 +1054,8 @@ fn application(components: &[Component]) -> Vec<&Component> {
 /// The generated adapters of every component declared in `files`, as the
 /// module `adapters` (carrying the allowances generated code needs, so no
 /// include site does): each aggregate's, process manager's, policy's and
-/// projector's angzarr-embedded markup, every handler delegating to the
+/// projector's implementation of angzarr-embedded's kernel traits
+/// ([`crate::kernel`]), every handler delegating to the
 /// component's interface (the domain layer's trait, [`markup_domain`]) on
 /// its implementation (`crate::<component>_impl::<Component>Impl`). A
 /// policy's adapter has its one `#[on_refused]` callback, reading the
@@ -1094,7 +1094,6 @@ pub fn adapters_with(
     // Each package's adapters, in the order their components come.
     let mut packages: Vec<(String, TokenStream)> = Vec::new();
     let mut markup = vec!["Context", "Emit"];
-    let mut macros = vec![];
     for component in application(&components) {
         if !component.kind.is_aggregate() && remote.contains(&component.component_name.as_str()) {
             continue;
@@ -1102,18 +1101,15 @@ pub fn adapters_with(
         let is_remote = remote.contains(&component.aggregate.as_str());
         let tokens = match component.kind {
             ComponentKind::Projector => {
-                markup.push("Report");
-                macros.extend(["projector", "projects"]);
+                markup.extend(["ProjectionContext", "Report"]);
                 projector_adapter(component, domain)
             }
             ComponentKind::Policy => {
                 markup.extend(["Commands", "PolicyContext", "Report"]);
-                macros.extend(["on_event", "policy"]);
                 let methods = policy_methods(component, &components)?;
                 let refused = methods.iter().any(|m| m.refused);
                 if refused {
                     markup.push("Refused");
-                    macros.push("on_refused");
                 }
                 policy_adapter(component, &components, refused, domain)
             }
@@ -1128,7 +1124,7 @@ pub fn adapters_with(
                 remote_aggregate(component)
             }
             _ => {
-                aggregate_imports(component, &mut markup, &mut macros);
+                aggregate_imports(component, &mut markup);
                 aggregate_adapter(component, domain)
             }
         };
@@ -1140,22 +1136,10 @@ pub fn adapters_with(
     }
     markup.sort();
     markup.dedup();
-    macros.sort();
-    macros.dedup();
     let markup: Vec<syn::Ident> = markup.iter().map(|m| format_ident!("{m}")).collect();
-    let macros: Vec<syn::Ident> = macros.iter().map(|m| format_ident!("{m}")).collect();
-    let macros_crate = runtime_macros();
-    // A remote aggregate alone takes no macro: no import of none.
-    let macros = if macros.is_empty() {
-        quote!()
-    } else {
-        quote! {
-            #[allow(unused_imports)]
-            use ::#macros_crate::{#(#macros),*};
-        }
-    };
     let layers = adapter_layers(packages, domain);
-    let doc = " The adapter layer: each component's angzarr-embedded markup, every \
+    let doc = " The adapter layer: each component's implementation of angzarr-embedded's \
+               kernel traits, every \
                handler delegating to the component's interface (the domain layer's \
                trait) on its implementation (the user's). An aggregate's handlers fail \
                with the generated layer's `Failed`, whose size is not the \
@@ -1166,7 +1150,6 @@ pub fn adapters_with(
         pub mod adapters {
             #[allow(unused_imports)]
             use #root::markup::{#(#markup),*};
-            #macros
             #layers
         }
     });
@@ -1285,9 +1268,9 @@ impl Adapter {
 }
 
 /// An aggregate adapter's conversion of each input's emits enum into what
-/// the markup takes, one per input, named `<input>_emits`: a command's
-/// `Emit`, each `Then` its continuation, its step's failure widened as
-/// the handler's is; a fact's events packed, for its `FactEmit`.
+/// the kernel takes, one per input, named `<input>_emits`: a command's
+/// `Emit`, each `Then` its continuation, failing as the handler does; a
+/// fact's events packed, for its `FactEmit`.
 fn steps(component: &Component, implementation: &TokenStream) -> TokenStream {
     component
         .inputs
@@ -1308,7 +1291,7 @@ fn steps(component: &Component, implementation: &TokenStream) -> TokenStream {
                     }
                 };
             }
-            let (_, failed, widen) = failure(input);
+            let failed = failure(input);
             quote! {
                 /// A decision's events, in order, and its continuation.
                 fn #convert(emits: #emits<#implementation>) -> Emit<Self> {
@@ -1319,7 +1302,7 @@ fn steps(component: &Component, implementation: &TokenStream) -> TokenStream {
                             .fold(Emit::none(), |emit, next| emit.and(Self::#convert(next))),
                         #emits::Then(first, step) => Self::#convert(*first).then(
                             move |this: &Self, ctx: &Context| -> ::core::result::Result<Emit<Self>, #failed> {
-                                step.run(&this.0, ctx).map(Self::#convert)#widen
+                                step.run(&this.0, ctx).map(Self::#convert)
                             },
                         ),
                     }
@@ -1329,18 +1312,10 @@ fn steps(component: &Component, implementation: &TokenStream) -> TokenStream {
         .collect()
 }
 
-/// The markup macro of an aggregate of `kind`: `process_manager` or
-/// `aggregate`.
-/// What an aggregate's adapter takes from the markup and its macros: an
-/// AGGREGATE_HANDLES command's handler the window and `Resolved` too.
-fn aggregate_imports(
-    component: &Component,
-    markup: &mut Vec<&'static str>,
-    macros: &mut Vec<&'static str>,
-) {
-    macros.extend(["applies", "handles_cmd", "handles_fact"]);
-    macros.push(aggregate_markup(component.kind));
-    markup.extend(["Fails", "FactEmit", "Refuses"]);
+/// What an aggregate's adapter takes from the markup: an AGGREGATE_HANDLES
+/// command's handler the window and `Resolved` too.
+fn aggregate_imports(component: &Component, markup: &mut Vec<&'static str>) {
+    markup.push("FactEmit");
     let windowed = ConflictMode::AggregateHandles;
     if component
         .inputs
@@ -1351,16 +1326,8 @@ fn aggregate_imports(
     }
 }
 
-fn aggregate_markup(kind: ComponentKind) -> &'static str {
-    if kind == ComponentKind::ProcessManager {
-        "process_manager"
-    } else {
-        "aggregate"
-    }
-}
-
-/// An aggregate's adapter: its handler per input and fold per event, each
-/// delegating to its interface.
+/// An aggregate's adapter: a handler per input, delegating to its
+/// interface, and the kernel's traits ([`crate::kernel::aggregate`]).
 fn aggregate_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStream {
     let adapter = Adapter::of(component, domain);
     let snapshots = snapshots(component, &adapter, domain);
@@ -1370,22 +1337,6 @@ fn aggregate_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
         interface,
         implementation,
     } = &adapter;
-    let markup = format_ident!("{}", aggregate_markup(component.kind));
-    let aggregate = &component.aggregate;
-    // A process manager lists its starting inputs, which the macro
-    // cross-checks against the handlers marked `starts`.
-    let starting = (component.kind == ComponentKind::ProcessManager).then(|| {
-        let types = component
-            .inputs
-            .iter()
-            .filter(|i| i.starts)
-            .map(|i| ident(i.message.name()));
-        quote!(, starting_types = [#(#types),*])
-    });
-    // The domain layer's named enums, which carry their Payload: the
-    // aggregate's payloads, so the markup writes none of its own.
-    let commands = format_ident!("{}Command", component.name);
-    let events = format_ident!("{}Event", component.name);
     let handlers = component.inputs.iter().map(|input| {
         if input.fact {
             fact_method(input, interface)
@@ -1393,12 +1344,8 @@ fn aggregate_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
             command_method(input, interface)
         }
     });
-    let folds = component
-        .events
-        .iter()
-        .map(|event| fold_method(event, component, interface));
-    let methods: Vec<TokenStream> = handlers.chain(folds).collect();
     let steps = steps(component, implementation);
+    let kernel = crate::kernel::aggregate(component, name, interface);
     quote! {
         #declaration
 
@@ -1410,15 +1357,13 @@ fn aggregate_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
             }
         }
 
-        #[#markup(aggregate = #aggregate, command = #commands, event = #events #starting)]
         #[allow(clippy::result_large_err)]
         impl #name {
-            #(#methods)*
-        }
-
-        impl #name {
+            #(#handlers)*
             #steps
         }
+
+        #kernel
 
         #snapshots
     }
@@ -1453,64 +1398,14 @@ fn snapshots(component: &Component, adapter: &Adapter, domain: &[(&str, &str)]) 
     }
 }
 
-/// An aggregate adapter's fold of `event`, delegating to `interface`, marked
-/// with the events it commutes with (`(commutes_with)`, decision 14.122),
-/// if any, so the markup's descriptor lists them as the generated one does.
-fn fold_method(
-    event: &MessageDescriptor,
-    component: &crate::model::Component,
-    interface: &TokenStream,
-) -> TokenStream {
-    let ty = ident(event.name());
-    let m = format_ident!("{}", method(event.name()));
-    let apply = format_ident!("apply_{}", snake(event.name()));
-    let commutes = match component.commutes.get(event.full_name()) {
-        Some(others) if !others.is_empty() => {
-            let others = others
-                .iter()
-                .map(|o| ident(o.rsplit('.').next().unwrap_or(o)));
-            quote!(, commutes_with(#(#others),*))
-        }
-        _ => quote!(),
-    };
-    quote! {
-        #[applies(#ty #commutes)]
-        fn #m(&mut self, event: #ty) {
-            #interface::#apply(&mut self.0, &event);
-        }
-    }
-}
-
-/// A command's `conflict` marker (decision 14.122): its mode, unless
-/// STRICT, which the markup takes as unset.
-fn conflict(input: &Input) -> TokenStream {
-    let mode = match input.conflict {
-        ConflictMode::Unspecified => return quote!(),
-        ConflictMode::Commutative => format_ident!("COMMUTATIVE"),
-        ConflictMode::AggregateHandles => format_ident!("AGGREGATE_HANDLES"),
-    };
-    quote!(, conflict = #mode)
-}
-
-/// A handler's `starts` marker: a process manager's starting input, a
-/// command or a fact.
-fn starts(input: &Input) -> TokenStream {
-    match input.starts {
-        true => quote!(, starts),
-        false => quote!(),
-    }
-}
-
 /// An aggregate adapter's handler of the fact `input`, delegating to
 /// `interface`: the router's `FactEmit`, its one failure a `Bug`.
 fn fact_method(input: &Input, interface: &TokenStream) -> TokenStream {
     let ty = ident(input.message.name());
-    let starts = starts(input);
     let m = format_ident!("{}", method(input.message.name()));
     let convert = format_ident!("{m}_emits");
     let root = root();
     quote! {
-        #[handles_fact(#ty #starts)]
         fn #m(
             &self,
             fact: #ty,
@@ -1524,20 +1419,16 @@ fn fact_method(input: &Input, interface: &TokenStream) -> TokenStream {
 }
 
 /// An aggregate adapter's handler of the command `input`, delegating to
-/// `interface`, its refusals widened to the adapter's. An AGGREGATE_HANDLES
-/// command's takes the window and hands it on, its answer the `Resolved`
-/// the interface's resolved (decision 14.122).
+/// `interface` and failing as it does. An AGGREGATE_HANDLES command's
+/// takes the window and hands it on, its answer the `Resolved` the
+/// interface's resolved (decision 14.122).
 fn command_method(input: &Input, interface: &TokenStream) -> TokenStream {
     let ty = ident(input.message.name());
     let m = format_ident!("{}", method(input.message.name()));
-    let starts = starts(input);
-    let conflict = conflict(input);
-    let (refuses, failed, widen) = failure(input);
+    let failed = failure(input);
     let emit = format_ident!("{m}_emits");
-    let emit = quote!(Self::#emit);
     match input.conflict {
         ConflictMode::AggregateHandles => quote! {
-            #[handles_cmd(#ty #starts #conflict #refuses)]
             fn #m(
                 &self,
                 cmd: #ty,
@@ -1545,41 +1436,26 @@ fn command_method(input: &Input, interface: &TokenStream) -> TokenStream {
                 ctx: &Context,
             ) -> Result<Resolved<Emit<Self>>, #failed> {
                 #interface::#m(&self.0, &cmd, window, ctx)
-                    .map(|resolved| resolved.map(#emit))
-                    #widen
+                    .map(|resolved| resolved.map(Self::#emit))
             }
         },
         _ => quote! {
-            #[handles_cmd(#ty #starts #conflict #refuses)]
             fn #m(&self, cmd: #ty, ctx: &Context) -> Result<Emit<Self>, #failed> {
-                #interface::#m(&self.0, &cmd, ctx).map(#emit)#widen
+                #interface::#m(&self.0, &cmd, ctx).map(Self::#emit)
             }
         },
     }
 }
 
-/// A command handler's `refuses(..)` marker, its failure and how the
-/// interface's failure widens to it: one type by its own `Into`, several
-/// by their domain-layer choice's `widen`.
-fn failure(input: &Input) -> (TokenStream, TokenStream, TokenStream) {
-    let ty = ident(input.message.name());
-    match input.refuses.as_slice() {
-        [] => (quote!(), quote!(Failed<Unrefusable>), quote!()),
-        refusals => {
-            // One type widens by its own `Into`; several, by their
-            // domain-layer choice's `widen`.
-            let refusal = ident(&refusal_type(input).expect("it refuses with types"));
-            let widen = match refusals {
-                [_] => quote!(.map_err(Failed::widen)),
-                _ => quote!(.map_err(#refusal::widen)),
-            };
-            let refusals: Vec<syn::Ident> = refusals.iter().map(|r| ident(r.name())).collect();
-            (
-                quote!(, refuses(#(#refusals),*)),
-                quote!(Failed<Refuses<Self, #ty>>),
-                widen,
-            )
+/// What a command's handler fails with: its interface's `Failed` of its
+/// refusal type, or `Failed<Unrefusable>`.
+fn failure(input: &Input) -> TokenStream {
+    match refusal_type(input) {
+        Some(refusal) => {
+            let refusal = ident(&refusal);
+            quote!(Failed<#refusal>)
         }
+        None => quote!(Failed<Unrefusable>),
     }
 }
 
@@ -1705,20 +1581,13 @@ fn policy_adapter(
     else {
         return quote!();
     };
-    let policy_name = &component.component_name;
-    let source_tys = sources.iter().map(|source| ident(&source.name));
+    let source_tys: Vec<syn::Ident> = sources.iter().map(|source| ident(&source.name)).collect();
     let target_ty = ident(&target.name);
-    // What it sends, by the domain type's name (decision 14.126).
-    let sends = component
-        .sends
-        .iter()
-        .map(|full| ident(full.rsplit('.').next().unwrap_or(full)));
     let sends_impls = sends_impls(component, target, &adapter);
     let methods = component.events.iter().map(|event| {
         let ty = ident(event.name());
         let m = format_ident!("{}", method(event.name()));
         quote! {
-            #[on_event(#ty)]
             fn #m(
                 &self,
                 event: &#ty,
@@ -1742,7 +1611,6 @@ fn policy_adapter(
             let fact = format_ident!("{}", fact_choice(source)?);
             let refusal = format_ident!("{}", refusal_choice(component, target)?);
             Some(quote! {
-                #[on_refused]
                 fn refused(&self, refused: &Refused) -> ::core::result::Result<#fact, Bug> {
                     let (command, refusal) = #refusal::read(refused)?;
                     #interface::refused(&self.0, command, refusal, refused)
@@ -1750,21 +1618,19 @@ fn policy_adapter(
             })
         })
         .flatten();
+    let kernel =
+        crate::kernel::policy(component, name, &source_tys, &target_ty, callback.is_some());
     quote! {
         #declaration
 
         #sends_impls
 
-        #[policy(
-            name = #policy_name,
-            sources = [#(#source_tys),*],
-            target = #target_ty,
-            sends = [#(#sends),*]
-        )]
         impl #name {
             #(#methods)*
             #callback
         }
+
+        #kernel
     }
 }
 
@@ -1787,13 +1653,11 @@ fn projector_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
     let Adapter {
         name, interface, ..
     } = &adapter;
-    let projector_name = &component.component_name;
-    let sources = &component.sources;
+    let kernel = crate::kernel::projector(component, name);
     let methods = component.events.iter().map(|event| {
         let ty = ident(event.name());
         let m = format_ident!("{}", method(event.name()));
         quote! {
-            #[projects(#ty)]
             async fn #m(&mut self, event: &#ty, ctx: &ProjectionContext) -> Result<(), Report> {
                 #interface::#m(&mut self.0, event, ctx)
                     .await
@@ -1804,10 +1668,11 @@ fn projector_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
     quote! {
         #declaration
 
-        #[projector(name = #projector_name, sources = [#(#sources),*])]
         impl #name {
             #(#methods)*
         }
+
+        #kernel
     }
 }
 

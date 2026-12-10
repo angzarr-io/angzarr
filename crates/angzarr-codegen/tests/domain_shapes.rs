@@ -641,31 +641,21 @@ fn test_an_interface_offers_snapshots_over_the_anchors_domain_type() {
 /// An aggregate's adapter implements angzarr-embedded's `markup::Snapshots`
 /// over the anchor's domain type, delegating both methods to its
 /// interface, so it takes snapshots exactly when the implementation
-/// overrides them; the markup takes no argument for it.
+/// overrides them; its `State` is the anchor's wire type, through them.
 #[test]
 fn test_an_aggregates_adapter_takes_its_snapshots_through_its_interface() {
     let set = descriptors(SHAPES);
-    let file = parse_adapters(&adapters(&set, SHAPES, &[]).unwrap());
-    let marked = file
-        .items
-        .iter()
-        .find_map(|i| match i {
-            syn::Item::Impl(imp)
-                if text(&imp.self_ty) == "OrderState"
-                    && imp.attrs.iter().any(|a| a.path().is_ident("aggregate")) =>
-            {
-                Some(imp)
-            }
-            _ => None,
-        })
-        .expect("the aggregate");
-    assert_eq!(
-        impl_markup(marked),
-        (
-            "aggregate".to_string(),
-            "aggregate=\"orders\",command=OrderStateCommand,event=OrderStateEvent".to_string()
-        )
-    );
+    let source = adapters(&set, SHAPES, &[]).unwrap();
+    let file = parse_adapters(&source);
+    let flat: String = source.split_whitespace().collect();
+    for expected in [
+        "impl ::angzarr_embedded::Aggregate for OrderState { type State = Self; type Command = OrderStateCommand;",
+        "type Event = OrderStateEvent; type Rejection = ::angzarr_embedded::markup::TypedRefusal; const NAME: &'static str = \"orders\";",
+        "impl ::angzarr_embedded::State for OrderState { type Anchor = <<OrderState as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;",
+    ] {
+        let expected: String = expected.split_whitespace().collect();
+        assert!(flat.contains(&expected), "{expected}:\n{source}");
+    }
     let snapshots = file
         .items
         .iter()

@@ -127,21 +127,23 @@ fn test_scaffold_writes_the_ledger_projectors_interface_and_implementation() {
     }
 }
 
-/// The adapter marks each ledger projector up for angzarr-embedded: one
-/// `#[projector]` each, over its one source aggregate, named by its
+/// The adapter implements angzarr-embedded's `AsyncProjector` for each
+/// ledger projector, over its one source aggregate, named by its
 /// component_name, delegating to the user's implementation.
 #[test]
 fn test_adapters_mark_up_the_ledger_projectors_each_for_its_source_aggregate() {
     let source = adapters(&descriptors(BLACKJACK), &[LEDGER], &[]).unwrap();
-    assert_eq!(source.matches("#[projector(").count(), 2, "{source}");
+    let flat: String = source.split_whitespace().collect();
+    assert_eq!(source.matches("AsyncProjector for").count(), 2, "{source}");
     for projector in [
-        "#[projector(name = \"projector-wallet-ledger\", sources = [\"wallet\"])]",
-        "#[projector(name = \"projector-table-ledger\", sources = [\"table\"])]",
+        "const NAME: &'static str = \"projector-wallet-ledger\"; const SOURCES: &'static [&'static str] = &[\"wallet\"];",
+        "const NAME: &'static str = \"projector-table-ledger\"; const SOURCES: &'static [&'static str] = &[\"table\"];",
+        "decode_message::<RoundSettled>(event)",
+        "decode_message::<FundsHeld>(event)",
     ] {
-        assert!(source.contains(projector), "{projector}:\n{source}");
+        let projector: String = projector.split_whitespace().collect();
+        assert!(flat.contains(&projector), "{projector}:\n{source}");
     }
-    assert!(source.contains("#[projects(RoundSettled)]"), "{source}");
-    assert!(source.contains("#[projects(FundsHeld)]"), "{source}");
 }
 
 /// `register` registers the projector, as every other kind.

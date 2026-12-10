@@ -641,7 +641,7 @@ impl ::angzarr_embedded::markup::Sendable for RecordBuyInRefused {
 impl ::angzarr_embedded::markup::Unrooted for RecordBuyInRefused {
     type Root = WalletRoot;
 }
-/// A fact of WalletState: what a policy sourced from it translates a refusal into.
+/// A fact of WalletState: what a policy sourced from it translates a refusal into, and the facts the kernel decodes for it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WalletStateFact {
     RecordBuyInRefused(RecordBuyInRefused),
@@ -649,6 +649,30 @@ pub enum WalletStateFact {
 impl From<RecordBuyInRefused> for WalletStateFact {
     fn from(value: RecordBuyInRefused) -> Self {
         WalletStateFact::RecordBuyInRefused(value)
+    }
+}
+impl ::angzarr_embedded::Payload for WalletStateFact {
+    fn to_any(&self) -> ::angzarr_embedded::Any {
+        match self {
+            WalletStateFact::RecordBuyInRefused(value) => {
+                ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn from_any(
+        any: &::angzarr_embedded::Any,
+    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            RecordBuyInRefused,
+        >(any)? {
+            return Ok(WalletStateFact::RecordBuyInRefused(value));
+        }
+        Err(::angzarr_embedded::PayloadError::UnknownType {
+            type_url: any.type_url.clone(),
+        })
+    }
+    fn type_urls() -> Vec<String> {
+        [::angzarr_embedded::markup::type_url_of::<RecordBuyInRefused>()].to_vec()
     }
 }
 impl<S> ::angzarr_embedded::markup::Translation<S> for WalletStateFact
@@ -935,7 +959,7 @@ impl ::angzarr_embedded::markup::Sendable for HoldLost {
 impl ::angzarr_embedded::markup::Unrooted for HoldLost {
     type Root = BuyinRoot;
 }
-/// A fact of BuyInState: what a policy sourced from it translates a refusal into.
+/// A fact of BuyInState: what a policy sourced from it translates a refusal into, and the facts the kernel decodes for it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuyInStateFact {
     HoldLost(HoldLost),
@@ -943,6 +967,30 @@ pub enum BuyInStateFact {
 impl From<HoldLost> for BuyInStateFact {
     fn from(value: HoldLost) -> Self {
         BuyInStateFact::HoldLost(value)
+    }
+}
+impl ::angzarr_embedded::Payload for BuyInStateFact {
+    fn to_any(&self) -> ::angzarr_embedded::Any {
+        match self {
+            BuyInStateFact::HoldLost(value) => {
+                ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn from_any(
+        any: &::angzarr_embedded::Any,
+    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            HoldLost,
+        >(any)? {
+            return Ok(BuyInStateFact::HoldLost(value));
+        }
+        Err(::angzarr_embedded::PayloadError::UnknownType {
+            type_url: any.type_url.clone(),
+        })
+    }
+    fn type_urls() -> Vec<String> {
+        [::angzarr_embedded::markup::type_url_of::<HoldLost>()].to_vec()
     }
 }
 impl<S> ::angzarr_embedded::markup::Translation<S> for BuyInStateFact
@@ -1031,6 +1079,12 @@ impl ::core::convert::From<Bug> for Failed<DepositRefused> {
         Failed::bug(&bug)
     }
 }
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<DepositRefused> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: DepositRefused) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+    }
+}
 impl ::std::fmt::Display for DepositRefused {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
@@ -1057,6 +1111,13 @@ impl ::core::convert::From<Bug> for Failed<InsufficientFunds> {
         Failed::bug(&bug)
     }
 }
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<InsufficientFunds>
+for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: InsufficientFunds) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+    }
+}
 impl ::std::fmt::Display for InsufficientFunds {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
@@ -1078,6 +1139,12 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for InsufficientFunds {
 impl ::core::convert::From<Bug> for Failed<BuyInRefused> {
     fn from(bug: Bug) -> Self {
         Failed::bug(&bug)
+    }
+}
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<BuyInRefused> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: BuyInRefused) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
 impl ::std::fmt::Display for BuyInRefused {

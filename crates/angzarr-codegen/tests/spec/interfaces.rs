@@ -112,28 +112,61 @@ fn adapter(w: &mut Generator, name: &str) -> syn::ItemImpl {
         .unwrap_or_else(|| panic!("no adapter of {name}"))
 }
 
-/// The adapter method that handles `message`, with its attribute `(name,
-/// args)`: the first method marked for it.
+/// The adapter method that handles `message`, with the attribute the spec
+/// names its kind by and its route: the generated `Routed` routes a command
+/// `on_command` (the spec's `#[handles_cmd]`) and a fact `on_fact` (its
+/// `#[handles_fact]`), to the adapter's inherent method of the message's
+/// snake name.
 fn adapter_handler(w: &mut Generator, message: &str) -> (syn::ImplItemFn, String, String) {
     let items = adapter_items(w);
-    for item in items {
-        let syn::Item::Impl(imp) = item else { continue };
-        for f in imp.items {
-            let syn::ImplItem::Fn(f) = f else { continue };
-            for attr in &f.attrs {
-                let name = text(attr.path());
-                let args = match &attr.meta {
-                    syn::Meta::List(list) => text(&list.tokens),
-                    _ => String::new(),
-                };
-                let handles = name == "handles_cmd" || name == "handles_fact";
-                if handles && args.split(',').next() == Some(message) {
-                    return (f.clone(), name, args);
-                }
-            }
+    let method = snake(message);
+    let routed = items.iter().find_map(|item| match item {
+        syn::Item::Impl(imp)
+            if imp
+                .trait_
+                .as_ref()
+                .is_some_and(|(path, _)| text(path).ends_with("markup::Routed")) =>
+        {
+            let route = route_of(&text(imp), message)?;
+            Some((text(&imp.self_ty), route))
         }
-    }
-    panic!("no handler of {message} in the adapters");
+        _ => None,
+    });
+    let Some((ty, (kind, route))) = routed else {
+        panic!("no handler of {message} in the adapters");
+    };
+    let f = items
+        .into_iter()
+        .find_map(|item| match item {
+            syn::Item::Impl(imp) if imp.trait_.is_none() && text(&imp.self_ty) == ty => {
+                imp.items.into_iter().find_map(|f| match f {
+                    syn::ImplItem::Fn(f) if f.sig.ident == method => Some(f),
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no method {method} of {ty}"));
+    (f, kind, route)
+}
+
+/// The route of `message` (its short name) in a `Routed` impl's text: the
+/// attribute its kind names (`handles_cmd` for `on_command`, `handles_fact`
+/// for `on_fact`) and the route, up to the next.
+fn route_of(routed: &str, message: &str) -> Option<(String, String)> {
+    [("on_command", "handles_cmd"), ("on_fact", "handles_fact")]
+        .into_iter()
+        .find_map(|(call, kind)| {
+            let opening = format!(".{call}(\"");
+            routed.match_indices(&opening).find_map(|(at, _)| {
+                let rest = &routed[at + opening.len()..];
+                let name = &rest[..rest.find('"')?];
+                (short(name) == message).then(|| {
+                    let end = rest.find(".on_").unwrap_or(rest.len());
+                    (kind.to_string(), rest[..end].to_string())
+                })
+            })
+        })
 }
 
 #[when(
@@ -477,8 +510,8 @@ fn takes_the_window(w: &mut Generator, message: String) {
         "{}",
         text(&interface.sig)
     );
-    let (adapter, _, args) = adapter_handler(w, &message);
-    assert!(args.contains("conflict=AGGREGATE_HANDLES"), "{args}");
+    let (adapter, _, route) = adapter_handler(w, &message);
+    assert!(route.contains("markup::windowed::<"), "{route}");
     let window = ("window".to_string(), "WindowOf<Self>".to_string());
     assert_eq!(
         arguments(&adapter.sig).get(1),

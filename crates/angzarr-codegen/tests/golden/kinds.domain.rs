@@ -1237,7 +1237,7 @@ impl ::angzarr_embedded::markup::Sendable for Swept {
 impl ::angzarr_embedded::markup::Unrooted for Swept {
     type Root = LedgerRoot;
 }
-/// A fact of LedgerState: what a policy sourced from it translates a refusal into.
+/// A fact of LedgerState: what a policy sourced from it translates a refusal into, and the facts the kernel decodes for it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerStateFact {
     Arrived(Arrived),
@@ -1251,6 +1251,40 @@ impl From<Arrived> for LedgerStateFact {
 impl From<Swept> for LedgerStateFact {
     fn from(value: Swept) -> Self {
         LedgerStateFact::Swept(value)
+    }
+}
+impl ::angzarr_embedded::Payload for LedgerStateFact {
+    fn to_any(&self) -> ::angzarr_embedded::Any {
+        match self {
+            LedgerStateFact::Arrived(value) => {
+                ::angzarr_embedded::markup::pack_message(value)
+            }
+            LedgerStateFact::Swept(value) => {
+                ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn from_any(
+        any: &::angzarr_embedded::Any,
+    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            Arrived,
+        >(any)? {
+            return Ok(LedgerStateFact::Arrived(value));
+        }
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<Swept>(any)? {
+            return Ok(LedgerStateFact::Swept(value));
+        }
+        Err(::angzarr_embedded::PayloadError::UnknownType {
+            type_url: any.type_url.clone(),
+        })
+    }
+    fn type_urls() -> Vec<String> {
+        [
+            ::angzarr_embedded::markup::type_url_of::<Arrived>(),
+            ::angzarr_embedded::markup::type_url_of::<Swept>(),
+        ]
+            .to_vec()
     }
 }
 impl<S> ::angzarr_embedded::markup::Translation<S> for LedgerStateFact
@@ -1490,6 +1524,12 @@ impl ::core::convert::From<Bug> for Failed<PostRefused> {
         Failed::bug(&bug)
     }
 }
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<PostRefused> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: PostRefused) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+    }
+}
 impl ::std::fmt::Display for PostRefused {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
@@ -1584,6 +1624,12 @@ impl ::core::convert::From<Bug> for Failed<Unreasoned> {
         Failed::bug(&bug)
     }
 }
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<Unreasoned> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: Unreasoned) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+    }
+}
 impl ::std::fmt::Display for Unreasoned {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
@@ -1614,6 +1660,12 @@ impl ::core::convert::From<Bug> for Failed<Listed> {
         Failed::bug(&bug)
     }
 }
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<Listed> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: Listed) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+    }
+}
 impl ::std::fmt::Display for Listed {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
@@ -1632,6 +1684,12 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Listed {
 impl ::core::convert::From<Bug> for Failed<Elsewhere> {
     fn from(bug: Bug) -> Self {
         Failed::bug(&bug)
+    }
+}
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<Elsewhere> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: Elsewhere) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
 impl ::std::fmt::Display for Elsewhere {
@@ -1662,6 +1720,12 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Elsewhere {
 impl ::core::convert::From<Bug> for Failed<Mislabeled> {
     fn from(bug: Bug) -> Self {
         Failed::bug(&bug)
+    }
+}
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<Mislabeled> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: Mislabeled) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
 impl ::std::fmt::Display for Mislabeled {
@@ -1721,35 +1785,24 @@ impl From<Mislabeled> for PostRefuses {
         PostRefuses::Mislabeled(refusal)
     }
 }
-impl PostRefuses {
-    /// `failed`, its refusal converted by the chosen type's own
-    /// `Into`: what the generated adapter hands the markup.
-    pub fn widen<Y>(failed: Failed<PostRefuses>) -> Failed<Y>
-    where
-        PostRefused: Into<Y>,
-        Unreasoned: Into<Y>,
-        Listed: Into<Y>,
-        Elsewhere: Into<Y>,
-        Mislabeled: Into<Y>,
-    {
-        match failed {
-            Failed::Rejected(rejection) => {
-                Failed::Rejected(
-                    match rejection {
-                        PostRefuses::PostRefused(refusal) => refusal.into(),
-                        PostRefuses::Unreasoned(refusal) => refusal.into(),
-                        PostRefuses::Listed(refusal) => refusal.into(),
-                        PostRefuses::Elsewhere(refusal) => refusal.into(),
-                        PostRefuses::Mislabeled(refusal) => refusal.into(),
-                    },
-                )
+/// The chosen refusal, packed as the kernel answers it.
+impl ::core::convert::From<PostRefuses> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(choice: PostRefuses) -> Self {
+        match choice {
+            PostRefuses::PostRefused(refusal) => {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
             }
-            Failed::Bug(report) => Failed::Bug(report),
-            Failed::RetryableBug { status, report } => {
-                Failed::RetryableBug {
-                    status,
-                    report,
-                }
+            PostRefuses::Unreasoned(refusal) => {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+            }
+            PostRefuses::Listed(refusal) => {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+            }
+            PostRefuses::Elsewhere(refusal) => {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+            }
+            PostRefuses::Mislabeled(refusal) => {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
             }
         }
     }
@@ -1828,29 +1881,15 @@ impl From<Unreasoned> for AuditRefuses {
         AuditRefuses::Unreasoned(refusal)
     }
 }
-impl AuditRefuses {
-    /// `failed`, its refusal converted by the chosen type's own
-    /// `Into`: what the generated adapter hands the markup.
-    pub fn widen<Y>(failed: Failed<AuditRefuses>) -> Failed<Y>
-    where
-        PostRefused: Into<Y>,
-        Unreasoned: Into<Y>,
-    {
-        match failed {
-            Failed::Rejected(rejection) => {
-                Failed::Rejected(
-                    match rejection {
-                        AuditRefuses::PostRefused(refusal) => refusal.into(),
-                        AuditRefuses::Unreasoned(refusal) => refusal.into(),
-                    },
-                )
+/// The chosen refusal, packed as the kernel answers it.
+impl ::core::convert::From<AuditRefuses> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(choice: AuditRefuses) -> Self {
+        match choice {
+            AuditRefuses::PostRefused(refusal) => {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
             }
-            Failed::Bug(report) => Failed::Bug(report),
-            Failed::RetryableBug { status, report } => {
-                Failed::RetryableBug {
-                    status,
-                    report,
-                }
+            AuditRefuses::Unreasoned(refusal) => {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
             }
         }
     }

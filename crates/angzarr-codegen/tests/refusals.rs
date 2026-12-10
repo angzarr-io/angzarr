@@ -53,9 +53,13 @@ fn test_the_kinds_adapters_match_the_golden_file() {
 #[test]
 fn test_a_policys_adapter_declares_its_sends() {
     let source = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
-    let flat: String = source.split_whitespace().collect();
-    let declaration = "#[policy(name=\"policy-ledger-audit\",sources=[LedgerState],target=AuditState,sends=[Audit])]";
-    assert!(flat.contains(declaration), "{source}");
+    let flat = squash(&source);
+    let declaration = "const NAME: &'static str = \"policy-ledger-audit\"; type Sources = LedgerState; type Target = AuditState;";
+    let sends = "const SENDS: &'static [::angzarr_embedded::markup::TypeName] = &[::angzarr_embedded::markup::TypeName { package: \"kinds.v1\", name: \"Audit\", }];";
+    for expected in [declaration, sends] {
+        let expected = squash(expected);
+        assert!(flat.contains(&expected), "{expected}:\n{source}");
+    }
 }
 
 #[test]
@@ -92,7 +96,7 @@ fn test_a_command_refusing_several_types_refuses_with_their_choice() {
     );
     let adapters = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
     assert!(
-        adapters.contains(".map_err(PostRefuses::widen)"),
+        squash(&adapters).contains("ctx:&Context)->Result<Emit<Self>,Failed<PostRefuses>>"),
         "{adapters}"
     );
 }
@@ -125,8 +129,8 @@ fn test_a_command_refusing_one_type_has_no_choice_to_collide_with() {
 
 /// A refusal is an OK answer, its body the refusal (decision 14.95, the
 /// owner's ruling A13): the domain layer gives a refusal message no status
-/// and the adapter refuses with what the handler returned, only widening
-/// it to the command's choice, for one refusal type and for several.
+/// and the adapter refuses with what the handler returned, as it returned
+/// it, for one refusal type and for several: the kernel packs it.
 #[test]
 fn test_a_refusal_carries_no_status() {
     let domain = kinds_domain();
@@ -134,12 +138,16 @@ fn test_a_refusal_carries_no_status() {
     for absent in ["REFUSAL_STATUS", "with_declared_status", "pubtraitRefusal"] {
         assert!(!flat.contains(absent), "{absent}:\n{domain}");
     }
+    // The kernel packs whichever refusal the choice holds.
+    assert!(
+        flat.contains(
+            "impl::core::convert::From<PostRefuses>for::angzarr_embedded::markup::TypedRefusal"
+        ),
+        "{domain}"
+    );
     let adapters = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
     let flat = adapters.split_whitespace().collect::<String>();
-    for refused in [
-        ".map(Self::post_emits).map_err(PostRefuses::widen)",
-        ".map(Self::batch_emits).map_err(Failed::widen)",
-    ] {
+    for refused in [".map(Self::post_emits)}", ".map(Self::batch_emits)}"] {
         assert!(flat.contains(refused), "{refused}:\n{adapters}");
     }
     assert!(!flat.contains("with_declared_status"), "{adapters}");

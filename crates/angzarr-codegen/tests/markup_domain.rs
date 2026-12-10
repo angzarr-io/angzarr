@@ -1,6 +1,6 @@
-//! The domain layer for marked-up components: every domain type the
-//! components reach, with its wire conversions and its angzarr-embedded-macros
-//! `DomainMessage` impl, and nothing the markup generates itself; and what
+//! The domain layer of the generated components: every domain type the
+//! components reach, with its wire conversions and its angzarr-embedded
+//! `DomainMessage` impl, and nothing the adapters implement; and what
 //! the generator refuses. Whether the generated code compiles and converts
 //! correctly is held by the crates that build on it (angzarr-build's local
 //! app); these tests hold what is generated, read back as Rust items.
@@ -131,9 +131,9 @@ fn test_markup_domain_leaves_the_state_to_the_markup() {
     assert_eq!(left, Vec::<&(String, String)>::new());
 }
 
-/// Every command and event enum the layer names carries its `Payload`:
-/// the one nameable payload of its aggregate, which the markup takes
-/// (`command = ..`, `event = ..`) instead of writing its own.
+/// Every command, event and fact enum the layer names carries its
+/// `Payload`: the one nameable payload of its aggregate, which the
+/// adapters' `Aggregate` names as its `Command`, `Event` and `Fact`.
 #[test]
 fn test_markup_domain_implements_payload_for_every_command_and_event_enum() {
     let file = buyin();
@@ -145,7 +145,10 @@ fn test_markup_domain_implements_payload_for_every_command_and_event_enum() {
             _ => None,
         })
         .filter(|name| {
-            name.ends_with("Command") || name.ends_with("Event") || name.ends_with("Refusal")
+            name.ends_with("Command")
+                || name.ends_with("Event")
+                || name.ends_with("Fact")
+                || name.ends_with("Refusal")
         })
         .collect();
     let mut payloads: Vec<String> = impls(&file)

@@ -96,8 +96,8 @@ pub use coded_diagnostic::Report;
 
 /// angzarr-router's context of the input a handler decides: a
 /// [`Context`]'s `command`, and the input's arm with what it alone
-/// carries.
-pub use angzarr_router::aggregate::{CommandContext, InputArm};
+/// carries; and the table a [`Routed`] aggregate routes its inputs on.
+pub use angzarr_router::aggregate::{AggregateDispatch, CommandContext, InputArm};
 
 /// The statuses a handler's retryable bug may go out under,
 /// angzarr-router's: a [`Failed::RetryableBug`]'s status. They are not

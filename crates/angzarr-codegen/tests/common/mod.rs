@@ -56,7 +56,6 @@ pub fn text(tokens: impl ToTokens) -> String {
     tokens.to_token_stream().to_string().replace(' ', "")
 }
 
-/// The inherent impl of `ty` in `file`.
 /// The adapters' source as a file of their module's items: the generated
 /// file is the module `adapters`, carrying its allowances.
 #[allow(dead_code)]
@@ -73,6 +72,18 @@ pub fn parse_adapters(source: &str) -> syn::File {
     file
 }
 
+/// `source` without whitespace or a trailing comma before a closing
+/// bracket: generated code compared however it is formatted.
+pub fn squash(source: &str) -> String {
+    let flat: String = source.split_whitespace().collect();
+    [",)", ",]", ",}", ",>"]
+        .into_iter()
+        .fold(flat, |flat, trailing| {
+            flat.replace(trailing, &trailing[1..])
+        })
+}
+
+/// The inherent impl of `ty` in `file`.
 pub fn inherent_impl<'a>(file: &'a syn::File, ty: &str) -> &'a syn::ItemImpl {
     file.items
         .iter()
@@ -81,27 +92,6 @@ pub fn inherent_impl<'a>(file: &'a syn::File, ty: &str) -> &'a syn::ItemImpl {
             _ => None,
         })
         .unwrap_or_else(|| panic!("no impl {ty}"))
-}
-
-/// An attribute as `(name, args)`, args without spacing: `("handles_cmd",
-/// "Hold,refuses(InsufficientFunds)")`.
-pub fn attribute(attr: &syn::Attribute) -> (String, String) {
-    let name = text(attr.path());
-    let args = match &attr.meta {
-        syn::Meta::List(list) => text(&list.tokens),
-        _ => String::new(),
-    };
-    (name, args)
-}
-
-/// The impl's own markup attribute (`#[aggregate(..)]` and the like).
-pub fn impl_markup(imp: &syn::ItemImpl) -> (String, String) {
-    imp.attrs
-        .iter()
-        .filter(|a| !a.path().is_ident("doc"))
-        .map(attribute)
-        .next()
-        .expect("a markup attribute on the impl")
 }
 
 /// The impl's methods.
@@ -115,13 +105,11 @@ pub fn methods(imp: &syn::ItemImpl) -> Vec<&syn::ImplItemFn> {
         .collect()
 }
 
-/// Every marker on the impl's methods, in order, as `(name, args)`.
-pub fn markers(imp: &syn::ItemImpl) -> Vec<(String, String)> {
+/// Each method's name, in order.
+pub fn method_names(imp: &syn::ItemImpl) -> Vec<String> {
     methods(imp)
         .iter()
-        .flat_map(|f| f.attrs.iter())
-        .filter(|a| !a.path().is_ident("doc"))
-        .map(attribute)
+        .map(|f| f.sig.ident.to_string())
         .collect()
 }
 

@@ -111,7 +111,7 @@ pub fn wire_with(
     wire_with_into(&host_fs()?, &out_dir()?, protos, includes, extern_paths)
 }
 
-/// The domain layer for marked-up components (angzarr-embedded-macros), by package
+/// The domain layer of the generated components, by package
 /// (`<package>.domain.rs` in `OUT_DIR`): the domain types, their wire
 /// conversions and `DomainMessage` impls, and each component's command and
 /// event enums with their `Payload` impls (see
