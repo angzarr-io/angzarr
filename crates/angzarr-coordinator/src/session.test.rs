@@ -1,6 +1,9 @@
 //! The command path through the gate: identify, operation allowed, reach,
-//! owns, stamp, handle; and every refusal after identify answered as a
-//! missing aggregate is.
+//! owns, stamp, handle. A caller not allowed the request (its body, its
+//! type, a stream it names) is answered PERMISSION_DENIED naming the
+//! operation (decision 14.143, owner 2026-12-10: everywhere); an aggregate
+//! not served as far as the request arrived from is answered as a missing
+//! aggregate is.
 
 use angzarr_coordinator_base::{Answer, Code, Coded};
 use angzarr_proto::v1::{CommandBook, ReferenceBook};
@@ -36,6 +39,12 @@ fn missing(aggregate: &str) -> Failure {
     Failure::UnknownAggregate(aggregate.to_string())
 }
 
+/// What a caller not allowed `operation` is answered: PERMISSION_DENIED,
+/// naming the operation alone.
+fn denied(operation: &'static str) -> Failure {
+    Failure::Coded(PermissionDenied { operation }.coded())
+}
+
 fn fact(aggregate: &str, root: u8, id: u8) -> ReferenceBook {
     crate::support::fact(aggregate, root, FACT, id)
 }
@@ -65,21 +74,21 @@ fn a_fact_on_an_owned_stream_is_applied_and_again_is_duplicate() {
 }
 
 #[test]
-fn a_fact_on_a_stream_not_owned_is_answered_as_an_unknown_aggregate() {
+fn a_fact_on_a_stream_not_owned_is_permission_denied() {
     let (coordinator, sink) = coordinator();
     let session = open(&coordinator, "tok-fact", Arrival::Loopback);
     let failure = block_on(session.record(fact("table", 2, 7))).unwrap_err();
-    assert_eq!(failure, missing("table"));
+    assert_eq!(failure, denied("record"));
     assert!(coordinator.commands().untouched());
     assert_eq!(sink.reasons(), ["not_owner"]);
 }
 
 #[test]
-fn a_command_body_for_a_fact_only_principal_is_answered_as_an_unknown_aggregate() {
+fn a_command_body_for_a_fact_only_principal_is_permission_denied() {
     let (coordinator, sink) = coordinator();
     let session = open(&coordinator, "tok-fact", Arrival::Loopback);
     let failure = block_on(session.handle(command("table", 1, 7))).unwrap_err();
-    assert_eq!(failure, missing("table"));
+    assert_eq!(failure, denied("handle"));
     assert!(coordinator.commands().untouched());
     assert_eq!(sink.reasons(), ["body_kind_not_allowed"]);
     assert_eq!(
@@ -89,7 +98,7 @@ fn a_command_body_for_a_fact_only_principal_is_answered_as_an_unknown_aggregate(
 }
 
 #[test]
-fn a_type_outside_the_allowlist_is_answered_as_an_unknown_aggregate() {
+fn a_type_outside_the_allowlist_is_permission_denied() {
     let (coordinator, sink) = coordinator();
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
     for url in [
@@ -99,19 +108,24 @@ fn a_type_outside_the_allowlist_is_answered_as_an_unknown_aggregate() {
         "",
     ] {
         let failure = block_on(session.record(fact_of("table", 1, url, 7))).unwrap_err();
-        assert_eq!(failure, missing("table"), "{url:?}");
+        assert_eq!(failure, denied("record"), "{url:?}");
     }
     // A command type sent as a fact is not the command's allowance.
     let failure = block_on(session.record(fact_of("table", 1, COMMAND, 7))).unwrap_err();
-    assert_eq!(failure, missing("table"));
+    assert_eq!(failure, denied("record"));
     assert!(coordinator.commands().untouched());
     assert_eq!(sink.reasons(), ["type_not_allowed"; 5]);
 }
 
-/// Every refusal after identify is byte-for-byte what an aggregate the endpoint
-/// does not serve is answered, for the same name.
+/// A caller not allowed a request is told so, PERMISSION_DENIED naming the
+/// operation and nothing of why (decision 14.143; the owner accepts that a
+/// caller can learn which streams exist by probing): a stream not owned, a
+/// body or a type not allowed, no page at all, each alike. An aggregate
+/// not served as far as the request arrived from is no caller's
+/// permission but the listener's: answered byte for byte as an aggregate
+/// nobody serves is.
 #[test]
-fn a_denial_answers_exactly_as_a_missing_aggregate_does() {
+fn a_denial_is_permission_denied_and_an_unreached_aggregate_is_missing() {
     let (coordinator, _sink) = coordinator();
     // What the endpoint answers for an aggregate nobody serves: here, a request
     // an all-allowed principal sends to "ghost".
@@ -127,32 +141,44 @@ fn a_denial_answers_exactly_as_a_missing_aggregate_does() {
     let remote = open(&coordinator, "tok-both", Arrival::Ip);
     let denials = [
         // not owned
-        block_on(both.record(fact("table", 9, 1))).unwrap_err(),
+        (
+            block_on(both.record(fact("table", 9, 1))).unwrap_err(),
+            "record",
+        ),
         // body kind not allowed
-        block_on(fact_only.handle(command("table", 1, 1))).unwrap_err(),
+        (
+            block_on(fact_only.handle(command("table", 1, 1))).unwrap_err(),
+            "handle",
+        ),
         // type not allowed
-        block_on(both.record(fact_of("table", 1, "x/Y", 1))).unwrap_err(),
-        // not exposed to where it arrived from
-        block_on(remote.record(fact("table", 1, 1))).unwrap_err(),
+        (
+            block_on(both.record(fact_of("table", 1, "x/Y", 1))).unwrap_err(),
+            "record",
+        ),
         // no page at all
-        block_on(both.handle(CommandBook {
-            cover: Some(cover("table", 1)),
-            page: None,
-        }))
-        .unwrap_err(),
+        (
+            block_on(both.handle(CommandBook {
+                cover: Some(cover("table", 1)),
+                page: None,
+            }))
+            .unwrap_err(),
+            "handle",
+        ),
     ];
-    for denial in denials {
-        assert_eq!(denial, ghost);
-        // Byte for byte, in the form that crosses a boundary too.
+    for (denial, operation) in denials {
+        assert_eq!(denial, denied(operation));
         assert_eq!(
-            format!("{denial:?}").into_bytes(),
-            format!("{ghost:?}").into_bytes()
-        );
-        assert_eq!(
-            crate::angzarr_coordinator_base::Refusal::coded(&denial),
-            crate::angzarr_coordinator_base::Refusal::coded(&ghost)
+            crate::angzarr_coordinator_base::Refusal::coded(&denial).code,
+            Code::PermissionDenied
         );
     }
+    // not exposed to where it arrived from
+    let unreached = block_on(remote.record(fact("table", 1, 1))).unwrap_err();
+    assert_eq!(unreached, ghost);
+    assert_eq!(
+        format!("{unreached:?}").into_bytes(),
+        format!("{ghost:?}").into_bytes()
+    );
     assert!(coordinator.commands().untouched());
 }
 
@@ -282,7 +308,7 @@ fn stamp_runs_after_the_gate_and_its_book_is_still_checked_by_the_endpoint() {
 /// A stamp cannot redirect a command to a stream the principal does not own:
 /// the stamped book is checked as the original was.
 #[test]
-fn a_stamp_that_moves_the_stream_is_refused_as_an_unknown_aggregate() {
+fn a_stamp_that_moves_the_stream_is_permission_denied() {
     let (coordinator, sink) = coordinator();
     coordinator
         .gate()
@@ -290,7 +316,7 @@ fn a_stamp_that_moves_the_stream_is_refused_as_an_unknown_aggregate() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
     let failure = block_on(session.record(fact("table", 1, 1))).unwrap_err();
-    assert_eq!(failure, missing("table"));
+    assert_eq!(failure, denied("record"));
     assert!(coordinator.commands().untouched());
     assert_eq!(sink.reasons(), ["not_owner"]);
 }
@@ -416,17 +442,17 @@ fn an_input_with_no_provenance_arm_is_invalid_argument_on_every_verb() {
 }
 
 /// The gate comes before the provenance check: a malformed input to a
-/// stream the caller may not reach is answered as a missing aggregate, so a
-/// malformed probe learns nothing.
+/// stream the caller may not write is PERMISSION_DENIED, never told it is
+/// malformed.
 #[test]
-fn a_malformed_input_the_gate_refuses_is_still_a_missing_aggregate() {
+fn a_malformed_input_the_gate_refuses_is_permission_denied() {
     let (coordinator, sink) = coordinator();
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
     let mut unowned = fact("table", 9, 1);
     unowned.page.as_mut().unwrap().provenance = None;
     assert_eq!(
         block_on(session.record(unowned)).unwrap_err(),
-        missing("table")
+        denied("record")
     );
     assert_eq!(sink.reasons(), ["not_owner"]);
 }
@@ -463,28 +489,28 @@ fn end_edition_is_the_admins_and_refused_permission_denied() {
 }
 
 /// The gate comes before the endpoint's own `Unimplemented`: a refused
-/// request to an operation the endpoint lacks is answered as a missing
-/// aggregate, so nothing can be learned of the endpoint's operations by a
-/// caller who may not reach the stream. An allowed one reaches it.
+/// request to an operation the endpoint lacks is PERMISSION_DENIED, so
+/// nothing can be learned of the endpoint's operations by a caller who may
+/// not write the stream. An allowed one reaches it.
 #[test]
 fn the_other_entry_points_pass_the_same_gate_before_the_endpoint() {
     let coordinator = Coordinator::new(Bare(Endpoint::new()), (), TestGate::new());
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
     assert_eq!(
         block_on(session.handle_async(command("table", 9, 1))).unwrap_err(),
-        missing("table")
+        denied("handle_async")
     );
     assert_eq!(
         block_on(session.handle_sync(command("table", 9, 1), vec!["p".into()])).unwrap_err(),
-        missing("table")
+        denied("handle_sync")
     );
     assert_eq!(
         block_on(session.record(fact("table", 9, 1))).unwrap_err(),
-        missing("table")
+        denied("record")
     );
     assert_eq!(
         block_on(session.record_sync(fact("table", 9, 1), vec!["p".into()])).unwrap_err(),
-        missing("table")
+        denied("record_sync")
     );
     let unimplemented = |operation| Failure::Coded(Unimplemented { operation }.coded());
     assert_eq!(
@@ -515,11 +541,11 @@ fn open_as_on_the_command_path_hits_the_same_checks() {
     assert!(block_on(session.record(fact("table", 1, 1))).is_ok());
     assert_eq!(
         block_on(session.handle(command("table", 1, 2))).unwrap_err(),
-        missing("table")
+        denied("handle")
     );
     assert_eq!(
         block_on(session.record(fact("table", 2, 3))).unwrap_err(),
-        missing("table")
+        denied("record")
     );
     assert_eq!(sink.reasons(), ["body_kind_not_allowed", "not_owner"]);
     assert_eq!(
@@ -614,6 +640,6 @@ fn a_denial_with_no_audit_sink_is_answered_the_same() {
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
     assert_eq!(
         block_on(session.record(fact("table", 9, 1))).unwrap_err(),
-        missing("table")
+        denied("record")
     );
 }

@@ -15,7 +15,7 @@ use angzarr_proto_transport_distributed::v1::{query, CorrelationQuery, ListStrea
 use angzarr_reads::{Query as ReadQuery, ReadError, ReadPorts, Reads, Select};
 use tonic::{Request, Response, Status};
 
-use crate::edge::{unimplemented, Presented};
+use crate::edge::{read_denied, unimplemented, Presented};
 use crate::{status_of, Edge};
 
 /// The read half a coordinator serves: the aggregates it reaches and the
@@ -150,12 +150,16 @@ where
                 .events(&query)
                 .await
                 .map_err(|failure| status_of(&failure))?,
-            // A stream the caller may not read is an absent one: empty at 0.
-            Err(_denied) => vec![EventBook {
-                cover: Some(query.cover),
-                next_sequence: Some(Sequence::at(0)),
-                ..EventBook::default()
-            }],
+            // A stream the caller may not read is PERMISSION_DENIED; one
+            // beyond the arrival's reach is an absent one: empty at 0.
+            Err(denied) => {
+                read_denied(&denied, ReadOp::Events)?;
+                vec![EventBook {
+                    cover: Some(query.cover),
+                    next_sequence: Some(Sequence::at(0)),
+                    ..EventBook::default()
+                }]
+            }
         };
         Ok(Response::new(Box::pin(tokio_stream::iter(
             books.into_iter().map(Ok),
@@ -195,11 +199,9 @@ where
                 .streams(aggregate.as_deref())
                 .await
                 .map_err(|failure| status_of(&failure))?,
-            Err(_audited) => {
-                let denied = angzarr_coordinator::PermissionDenied {
-                    operation: ReadOp::ListStreams.as_str(),
-                };
-                return Err(status_of(&denied.coded()));
+            Err(denied) => {
+                read_denied(&denied, ReadOp::ListStreams)?;
+                Vec::new()
             }
         };
         covers.retain(|cover| {

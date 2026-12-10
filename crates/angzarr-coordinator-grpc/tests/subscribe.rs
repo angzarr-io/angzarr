@@ -903,46 +903,53 @@ async fn an_unknown_credential_cannot_subscribe() {
     assert_eq!(status.code(), Code::Unauthenticated);
 }
 
-/// Why: a stream the caller may not follow (no follow read allowed, or a
-/// stream it does not own) is indistinguishable from an absent stream that
-/// never grows: the call is accepted and nothing is delivered, and the
-/// real reason is the audit's alone.
+/// Why: a subscription the caller may not have (no follow read allowed, a
+/// stream it does not own, or an aggregate cursor naming one) is refused
+/// PERMISSION_DENIED at the call (decision 14.143; the owner's ruling
+/// 2026-12-10), never accepted as an absent stream that never grows; the
+/// real reason is the audit's. Its own stream it follows, and an aggregate
+/// subscription that names no stream is sent only the streams it owns.
 #[tokio::test]
-async fn a_stream_the_caller_may_not_follow_answers_as_an_absent_one() {
-    let served = serve("sub-denied", policy(Duration::from_millis(20), 1, 16)).await;
+async fn a_subscription_the_caller_may_not_have_is_permission_denied() {
+    let served = serve("sub-denied", pushed()).await;
     served.write(1, 2, "hidden").await;
-    let mut unfollowable = served.subscribe(READER, from(1, 0)).await.unwrap();
-    let mut unowned = served.subscribe(SEVEN, from(1, 0)).await.unwrap();
-    served.write(1, 1, "still-hidden").await;
-    quiet(&mut unfollowable, "a reader with no follow read").await;
-    quiet(&mut unowned, "a stream not owned").await;
+    let denied_with = |status: Status| {
+        assert_eq!(status.code(), Code::PermissionDenied, "{status:?}");
+        let info = error_info(&status).expect("keyed");
+        assert_eq!(info.reason, "angzarr-coordinator-permission-denied");
+        assert_eq!(
+            info.metadata.get("operation").map(String::as_str),
+            Some("subscribe")
+        );
+    };
+    denied_with(served.subscribe(READER, from(1, 0)).await.unwrap_err());
+    denied_with(served.subscribe(SEVEN, from(1, 0)).await.unwrap_err());
+    denied_with(
+        served
+            .subscribe(SEVEN, aggregate(&[(1, 0)], None))
+            .await
+            .unwrap_err(),
+    );
     let denied = served.tokens.denied();
     assert!(
         denied.iter().any(|d| d.contains("SelectionNotAllowed")),
         "{denied:?}"
     );
     assert!(denied.iter().any(|d| d.contains("NotOwner")), "{denied:?}");
-    // Its own stream it follows.
+    // Its own stream it follows; an aggregate's, only those it owns.
     let mut owned = served.subscribe(SEVEN, from(7, 0)).await.unwrap();
+    let mut its_own = served.subscribe(SEVEN, aggregate(&[], None)).await.unwrap();
     commands(&served.channel)
         .record(bearing(counted(7, "owned"), SEVEN))
         .await
         .unwrap();
     assert_eq!(sequences(&mut owned, 1).await, vec![0]);
-}
-
-/// Why: an unfollowable subscription is still the gate's: revoked, it ends
-/// as any other does.
-#[tokio::test]
-async fn an_unfollowable_subscription_is_still_cut_when_revoked() {
-    let served = serve(
-        "sub-denied-revoked",
-        policy(Duration::from_millis(20), 1, 16),
-    )
-    .await;
-    let mut books = served.subscribe(SEVEN, from(1, 0)).await.unwrap();
-    served.tokens.revoke("seven");
-    assert_eq!(ended_with(&mut books).await.code(), Code::Unauthenticated);
+    assert_eq!(
+        by_stream(&mut its_own, 1).await,
+        BTreeMap::from([(7, vec![0])])
+    );
+    served.write(1, 1, "still-not-seven's").await;
+    quiet(&mut its_own, "a stream not owned").await;
 }
 
 // ------------------------------------------------------------ refusals

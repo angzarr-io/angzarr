@@ -154,9 +154,10 @@ async fn a_malformed_authorization_is_unauthenticated_before_the_gate() {
 
 /// Why: the allowlist is closed. A body kind a principal may not send (a
 /// reader's command or fact) and a type it may not send (a writer's
-/// command or fact of an unlisted type) are each refused, answered as the
-/// endpoint answers an aggregate it does not serve (the gate contract), the
-/// real reasons going to the audit sink, and nothing is written.
+/// command or fact of an unlisted type) are each refused PERMISSION_DENIED
+/// naming the operation (decision 14.143; the owner's ruling 2026-12-10,
+/// everywhere), the real reasons going to the audit sink, and nothing is
+/// written.
 #[tokio::test]
 async fn a_body_the_allowlist_forbids_is_refused_and_writes_nothing() {
     let dir = TestDir::new("handle-forbidden");
@@ -179,19 +180,19 @@ async fn a_body_the_allowlist_forbids_is_refused_and_writes_nothing() {
     }
     let statuses = statuses
         .into_iter()
-        .map(|answer| answer.expect_err("refused"))
+        .map(|answer| (answer.expect_err("refused"), "handle"))
         .chain(
             recorded
                 .into_iter()
-                .map(|answer| answer.expect_err("refused")),
+                .map(|answer| (answer.expect_err("refused"), "record")),
         );
-    for status in statuses {
-        assert_eq!(status.code(), Code::NotFound);
-        assert_eq!(status.message(), "counter-unknown-aggregate");
+    for (status, operation) in statuses {
+        assert_eq!(status.code(), Code::PermissionDenied);
         let info = error_info(&status).expect("keyed");
+        assert_eq!(info.reason, "angzarr-coordinator-permission-denied");
         assert_eq!(
-            info.metadata.get("aggregate").map(String::as_str),
-            Some(AGGREGATE)
+            info.metadata.get("operation").map(String::as_str),
+            Some(operation)
         );
     }
 
@@ -267,11 +268,13 @@ async fn a_duplicate_fact_is_a_duplicate_and_writes_no_page() {
     assert_eq!(seen[0].next_sequence, Some(Sequence::at(1)));
 }
 
-/// Why: a read is a filter, never an error: a stream the gate does not give
-/// the principal is an absent one (empty, at 0), not a refusal that would
-/// say it exists. An unauthenticated read is refused like a write.
+/// Why: a read of a stream the gate does not give the principal is
+/// refused PERMISSION_DENIED (decision 14.143; the owner's ruling
+/// 2026-12-10, accepting that a caller can learn by probing which streams
+/// exist), never answered as an absent stream it could take for "no
+/// events". An unauthenticated read is refused like a write.
 #[tokio::test]
-async fn get_events_hides_a_stream_the_gate_does_not_own_and_needs_a_credential() {
+async fn get_events_of_a_stream_the_gate_does_not_own_is_denied_and_needs_a_credential() {
     let dir = TestDir::new("query-owns");
     let harness = serve(socket(&dir)).await;
     let channel = support::uds(&harness.path).await;
@@ -284,14 +287,16 @@ async fn get_events_hides_a_stream_the_gate_does_not_own_and_needs_a_credential(
 
     let own = events(&channel, SEVEN, from_sequence(7, 0)).await.unwrap();
     assert_eq!(own[0].pages.len(), 1);
-    let other = events(&channel, SEVEN, from_sequence(8, 0)).await.unwrap();
-    assert!(other[0].pages.is_empty());
+    let other = events(&channel, SEVEN, from_sequence(8, 0))
+        .await
+        .expect_err("not seven's stream");
+    assert_eq!(other.code(), Code::PermissionDenied);
+    let info = error_info(&other).expect("keyed");
+    assert_eq!(info.reason, "angzarr-coordinator-permission-denied");
     assert_eq!(
-        other[0].next_sequence,
-        Some(Sequence::at(0)),
-        "as an absent stream is"
+        info.metadata.get("operation").map(String::as_str),
+        Some("events")
     );
-    assert_eq!(other[0].cover, Some(cover(8)));
 
     let status = events(&channel, "nope", from_sequence(7, 0))
         .await

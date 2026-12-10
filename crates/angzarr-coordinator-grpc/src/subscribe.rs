@@ -32,7 +32,7 @@ use tonic::{Request, Response, Status};
 use angzarr_coordinator_base::{Coded, Refusal};
 
 use crate::cursor::BadCursor;
-use crate::edge::{unimplemented, Presented};
+use crate::edge::{read_denied, unimplemented, Presented};
 use crate::{status_of, Edge, Queries, ServedReads};
 
 /// A read half that can be followed: the reads, the store's commit push
@@ -399,8 +399,8 @@ impl Follower {
     }
 }
 
-/// What a subscription serves: its follower, or nothing for a stream the
-/// caller may not follow (an absent stream that never grows).
+/// What a subscription serves: its follower, or nothing for one beyond
+/// the arrival's reach (an absent stream that never grows).
 type Followed = Option<Follower>;
 
 /// A subscriber that kept its buffer full for the follow's patience
@@ -577,6 +577,24 @@ async fn follow_live<C: Sync, R: Follows, G: Gate>(
     }
 }
 
+/// The streams `watched` names, each asked of the gate: one the caller
+/// may not subscribe to refuses the call PERMISSION_DENIED; one beyond the
+/// arrival's reach is dropped, an absent stream that never grows.
+fn admit_named<C, R: angzarr_coordinator::Served, G: Gate>(
+    session: &Session<'_, C, R, G>,
+    watched: &mut Watched,
+) -> Result<(), Status> {
+    let mut kept = Vec::with_capacity(watched.positions.len());
+    for position in std::mem::take(&mut watched.positions) {
+        match session.authorize_streams(ReadOp::Subscribe, from_ref(&position.cover)) {
+            Ok(()) => kept.push(position),
+            Err(denied) => read_denied(&denied, ReadOp::Subscribe)?,
+        }
+    }
+    watched.positions = kept;
+    Ok(())
+}
+
 /// An aggregate subscription's `edition` is one some stream is forked into, or
 /// the call is NOT_FOUND (C-0831), as a stream's read in it answers. (A
 /// stream subscription's read answers it itself.)
@@ -667,21 +685,24 @@ where
             known_edition(self.coordinator.reads(), aggregate, edition).await?;
         }
         // The first catch-up is read here, so what refuses it is the call's
-        // status, not the stream's. The operation is asked of the gate once;
-        // each stream it names is then a filter: one the caller may not
-        // subscribe to is an absent one that never grows.
-        let followed = session
-            .authorize_streams(ReadOp::Subscribe, &[])
-            .is_ok()
-            .then_some(watched);
+        // status, not the stream's. The operation, then each stream the
+        // subscription names, is asked of the gate: one the caller may not
+        // have is PERMISSION_DENIED at the call; one beyond the arrival's
+        // reach is an absent stream that never grows. The streams an
+        // aggregate subscription finds are then a filter: it is sent only
+        // those the caller may follow.
+        let followed = match session.authorize_streams(ReadOp::Subscribe, &[]) {
+            Ok(()) => Some(watched),
+            Err(denied) => read_denied(&denied, ReadOp::Subscribe).map(|()| None)?,
+        };
         let (followed, caught_up) = match followed {
             Some(mut watched) => {
+                admit_named(&session, &mut watched)?;
                 let may = |cover: &Cover| {
                     session
                         .authorize_streams(ReadOp::Subscribe, from_ref(cover))
                         .is_ok()
                 };
-                watched.positions.retain(|position| may(&position.cover));
                 let (follower, books) = Follower::read(self.coordinator.reads(), watched, &may)
                     .await
                     .map_err(|failure| status_of(&failure))?;

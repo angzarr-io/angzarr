@@ -17,8 +17,11 @@
 //!   the one its listener declared ([`arrival_of`]) and the credential is
 //!   the `authorization` bearer ([`bearer`]), handed to the gate's
 //!   `identify`; a refused request is the status the gate's contract names
-//!   (UNAUTHENTICATED for a bad or revoked credential, the endpoint's own
-//!   unknown-aggregate for anything else the gate forbids). [`Server::add_edge`]
+//!   (UNAUTHENTICATED for a bad or revoked credential; PERMISSION_DENIED,
+//!   naming the operation, for a request the caller is not allowed, a
+//!   denied read of a stream included; the endpoint's own unknown-aggregate,
+//!   or for a read an absent stream, for an aggregate beyond the arrival's
+//!   reach). [`Server::add_edge`]
 //!   adds the services.
 //! - With `subscribe` (off by default; it needs `reads`), an
 //!   `EventStreamService`: `Subscribe` to one stream (`StreamFrom`) or to
@@ -41,10 +44,12 @@
 //!   store's change token as the fallback for commits the push cannot see
 //!   (another process's), every [`Follow::poll`]. The gate's `still_valid`
 //!   is asked again every [`Follow::revalidate_every`] wakes, and a revoked
-//!   caller's stream ends UNAUTHENTICATED. A stream the caller may not
-//!   subscribe to is answered as an absent one that never grows: the call
-//!   is accepted, nothing of it is delivered, and the stream stays open
-//!   until the caller leaves or is revoked. Each subscriber's server-side
+//!   caller's stream ends UNAUTHENTICATED. A subscription the caller may
+//!   not have (the operation, or a stream it names) is refused
+//!   PERMISSION_DENIED at the call; a stream beyond the arrival's reach is
+//!   an absent one that never grows (the call accepted, nothing of it
+//!   delivered, the stream open until the caller leaves or is revoked); an
+//!   aggregate subscription is sent only the streams the caller may follow. Each subscriber's server-side
 //!   buffer holds at most [`Follow::buffer`] books; when it is full the
 //!   subscription reads no further until the subscriber takes one
 //!   (backpressure; a commit push is a flag, never queued). A buffer that

@@ -1,12 +1,14 @@
 //! [`Denied`]: the real reason a request was refused after the caller was
 //! identified. It is the audit log's, never the caller's: the caller is
-//! answered exactly as a missing aggregate is answered.
+//! answered as [`Denied::answered`] says, PERMISSION_DENIED naming the
+//! operation, or, for an aggregate beyond the arrival's reach, as a
+//! missing aggregate is answered.
 
 use std::fmt;
 
 use coded_diagnostic::{code, Arg, Diagnostic};
 
-use crate::{Arrival, Hidden, Reach};
+use crate::{Arrival, Hidden, PermissionDenied, Reach};
 
 /// Why the gate refused a request: one variant per step that can fail after
 /// `identify`. Carries what the request named (an aggregate, a type URL), never
@@ -29,6 +31,26 @@ pub enum Denied {
 }
 
 impl Denied {
+    /// How the caller of `operation` is answered (decision 14.143; the
+    /// owner's ruling 2026-12-10, PERMISSION_DENIED everywhere): a caller
+    /// not allowed the request, its operation, its body or type, or a
+    /// stream it names, is [`PermissionDenied`] naming the operation and
+    /// nothing of why (the owner accepts that a caller can then learn by
+    /// probing which streams exist). An aggregate not served as far as the
+    /// request arrived from ([`Denied::NotExposed`]) is no caller's
+    /// permission but the listener's: `None`, answered as the endpoint
+    /// answers an aggregate it does not serve.
+    pub fn answered(&self, operation: &'static str) -> Option<PermissionDenied> {
+        match self {
+            Denied::NotExposed(_) => None,
+            Denied::TypeNotAllowed { .. }
+            | Denied::BodyKindNotAllowed { .. }
+            | Denied::NotOwner { .. }
+            | Denied::SelectionNotAllowed { .. }
+            | Denied::AdminNotAllowed { .. } => Some(PermissionDenied { operation }),
+        }
+    }
+
     /// The audit log's reason, one stable word: `not_exposed`,
     /// `type_not_allowed`, `body_kind_not_allowed`, `not_owner`,
     /// `selection_not_allowed` or `admin_not_allowed`.
