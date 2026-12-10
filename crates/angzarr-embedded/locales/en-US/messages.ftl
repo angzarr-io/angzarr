@@ -51,7 +51,6 @@ unknown-type = stream { $stream }'s domain does not decode the type { $type_url 
 invalid-payload = a { $type_url } for stream { $stream } is not a valid value: { $reason }
 upcast = upcasting a payload for stream { $stream } failed: { $error }
 wrong-domain = stream { $stream } was given to the { $expected } domain's code
-chain-too-deep = the command chain went deeper than its limit of { $limit } steps
 before-snapshot = stream { $stream } holds its events from { $first } on only, after its snapshot
 unregistered-domain = a stored { $domain } stream was read, but no domain "{ $domain }" is registered
 replay-out-of-sequence = page { $index } of the log claims sequence { $found }, not the one due

@@ -28,7 +28,7 @@
 //!   args) and a handler's bug in the step (a [`KernelError::Router`]
 //!   dead-lettered by its code and args) move the position past the trigger,
 //!   unless the kernel keeps it there ([`OnPolicyBug::Stay`]); any other
-//!   bug (a malformed reaction, the depth limit) or a store failure holds
+//!   bug (a malformed reaction) or a store failure holds
 //!   the position, so [`Kernel::resume`] runs the step again, deduplicated
 //!   by its derived command id.
 //! - **Dead letters are durable** (owner ruling Q5): a step with no caller
@@ -64,9 +64,10 @@
 //!
 //! Which policies run is the registry's one list
 //! ([`Registry::policy`]), in registration order, so a chain can come back
-//! to a stream it already touched (A → B → A); a cascade deeper than the
-//! chain's limit is a [`KernelError::ChainTooDeep`], which is how a cycle
-//! that never settles ends.
+//! to a stream it already touched (A → B → A). A chain has no step cap and
+//! no depth limit (rule A21): each output's provenance carries its causation
+//! depth, one more than its trigger's, and cycles are the generator's static
+//! check (a cycle warning over `sends` and subscriptions).
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -105,10 +106,6 @@ use angzarr_ports::{tombstone, Editions};
 use angzarr_router::router::DynProjectorHandler;
 use coded_diagnostic::Report;
 
-/// How deep a chain may go before it is a [`KernelError::ChainTooDeep`],
-/// unless the kernel says otherwise ([`Kernel::limit`]).
-pub const DEFAULT_DEPTH_LIMIT: usize = 8;
-
 /// The longest window a stale command is judged on, in events, unless the
 /// kernel is told otherwise ([`Kernel::window_cap`]; pipeline.md §5).
 pub const DEFAULT_WINDOW_CAP: u64 = 1000;
@@ -123,11 +120,10 @@ pub const DEFAULT_RACE_RUNS: NonZeroU32 = match NonZeroU32::new(10) {
 };
 
 /// What the application builds once and handles every command through: the
-/// registry, where dead letters go, and the chain's depth limit.
+/// registry, where dead letters go, and how its steps are retried.
 pub struct Kernel<'k> {
     registry: &'k Registry,
     dead_letters: &'k dyn DeadLetterLog,
-    limit: usize,
     policy_bug: OnPolicyBug,
     retry: OnRetryable,
     wait: &'k dyn Wait,
@@ -536,14 +532,13 @@ impl DeadLetterLog for Unlogged {
 }
 
 impl<'k> Kernel<'k> {
-    /// With [`DEFAULT_DEPTH_LIMIT`], and no dead-letter log: each letter
+    /// With no dead-letter log: each letter
     /// is kept by the store and answered by the call that wrote it
     /// ([`Handled::dead_letters`], [`Failure::dead_letters`]).
     pub fn new(registry: &'k Registry) -> Kernel<'k> {
         Kernel {
             registry,
             dead_letters: &Unlogged,
-            limit: DEFAULT_DEPTH_LIMIT,
             policy_bug: OnPolicyBug::default(),
             retry: OnRetryable::default(),
             wait: default_wait(THREADS),
@@ -639,12 +634,6 @@ impl<'k> Kernel<'k> {
     /// steps hits a bug.
     pub fn policy_bug(&self) -> OnPolicyBug {
         self.policy_bug
-    }
-
-    /// Chains at most `limit` policy steps deep.
-    pub fn limit(mut self, limit: usize) -> Kernel<'k> {
-        self.limit = limit;
-        self
     }
 
     pub fn registry(&self) -> &'k Registry {
@@ -1470,7 +1459,6 @@ struct Run<'k> {
     sampled: &'k Sampled,
     /// The call's dead letters, the log's lines among them.
     letters: &'k CallLetters<'k>,
-    limit: usize,
     policy_bug: OnPolicyBug,
     /// The streams to settle, and the path to each: each settled from
     /// each of its policies' positions on.
@@ -1562,7 +1550,6 @@ impl<'k> Run<'k> {
             registry: kernel.registry,
             sampled,
             letters,
-            limit: kernel.limit,
             policy_bug: kernel.policy_bug,
             queue: VecDeque::new(),
             recorded: Recorded::default(),
@@ -1845,10 +1832,6 @@ impl<'k> Run<'k> {
                 stream: order.cover().clone(),
                 cause: order.trigger().clone(),
             });
-            if path.len() > self.limit {
-                let limit = self.limit;
-                return Err((path, StepError::Kernel(KernelError::ChainTooDeep { limit })));
-            }
             // The position follows the last output's write, unless an
             // output before it failed: then it is decided once every
             // output is dispatched.

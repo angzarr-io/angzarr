@@ -36,7 +36,9 @@ fn not_exposed_is_its_code_and_args() {
 #[test]
 fn a_kernel_failure_unserved_is_its_own_answer() {
     use angzarr_embedded::{Failure, KernelError};
-    let failure = Failure::Kernel(KernelError::ChainTooDeep { limit: 8 });
+    let failure = Failure::Kernel(KernelError::UnregisteredDomain {
+        domain: "table".to_string(),
+    });
     let unserved = Unserved::Failed(failure.clone());
     assert_eq!(unserved.answer(), &failure);
     assert_eq!(unserved.hidden(), None);

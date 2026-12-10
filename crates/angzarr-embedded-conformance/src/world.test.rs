@@ -98,8 +98,6 @@ pub(crate) struct Coordinator {
     pub(crate) policies: Vec<PolicyDef>,
     /// Domains spoken of that no component of is registered.
     pub(crate) absent: BTreeSet<String>,
-    /// The chain's depth limit, if not the kernel's default.
-    pub(crate) depth: Option<usize>,
     /// The window cap, if not the kernel's default.
     pub(crate) window_cap: Option<u64>,
     /// Each component's domain, by the name a scenario gives it.
@@ -259,7 +257,6 @@ impl Coordinator {
             row: BTreeMap::new(),
             policies: Vec::new(),
             absent: BTreeSet::new(),
-            depth: None,
             window_cap: None,
             names: BTreeMap::new(),
             order_correlation: None,
@@ -691,12 +688,8 @@ impl Coordinator {
             .log_with(&self.log)
             .on_retryable(self.retry)
             .wait_with(&self.waits);
-        let kernel = match self.window_cap {
+        match self.window_cap {
             Some(cap) => kernel.window_cap(cap),
-            None => kernel,
-        };
-        match self.depth {
-            Some(limit) => kernel.limit(limit),
             None => kernel,
         }
     }

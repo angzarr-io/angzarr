@@ -516,7 +516,12 @@ fn the_kernels_errors_say_how_to_recover() {
                 expected: "ledger",
             },
         ),
-        (Recovery::Bug, KernelError::ChainTooDeep { limit: 1 }),
+        (
+            Recovery::Bug,
+            KernelError::UnregisteredDomain {
+                domain: "ledger".to_string(),
+            },
+        ),
         (
             Recovery::Bug,
             KernelError::BeforeSnapshot {
@@ -727,8 +732,11 @@ fn errors_display_their_code_and_args_and_wrappers_their_cause_flattened() {
             .starts_with("ANGZARR_REASON_RETRY_CAP_EXHAUSTED "),
         "{keyed}"
     );
-    let own = KernelError::ChainTooDeep { limit: 2 };
-    assert_eq!(own.to_string(), "angzarr-embedded-chain-too-deep limit=2");
+    let own = KernelError::Replay(ReplayError::RecordedBackwards { sequence: 2 });
+    assert_eq!(
+        own.to_string(),
+        code!("replay-recorded-backwards sequence=2")
+    );
     let rejected = Failure::Rejected(crate::toys::Refused::Overdrawn { short: 3 });
     assert_eq!(rejected.code(), "toy-account-overdrawn");
     assert_eq!(rejected.to_string(), "toy-account-overdrawn short=3");

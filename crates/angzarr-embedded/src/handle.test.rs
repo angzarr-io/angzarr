@@ -198,33 +198,84 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is
     assert_eq!(log.lines().len(), 1);
 }
 
+/// Each ledger entry under [`DEEP`] cents → one more cent on a ledger of
+/// its own: a chain that grows one step per entry, a new stream each time.
+struct Deeper;
+
+/// How many cents [`Deeper`] chains to: deeper than any limit a kernel
+/// once had.
+const DEEP: i64 = 12;
+
+impl crate::Policy for Deeper {
+    const NAME: &'static str = "deeper";
+    type Source = Ledger;
+    type Target = Ledger;
+
+    fn on_event(
+        &self,
+        event: &crate::Any,
+        ctx: &crate::markup::PolicyContext,
+    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Report> {
+        let Ok(recorded) = <ledger::Recorded as crate::Payload>::from_any(event) else {
+            return Ok(None);
+        };
+        if recorded.cents >= DEEP {
+            return Ok(None);
+        }
+        let cents = recorded.cents + 1;
+        let record = ledger::Record {
+            source_sequence: crate::toys::trigger_sequence(ctx),
+            cents,
+        };
+        let root = ids::compute_root("ledger", &cents.to_string()).unwrap();
+        Ok(Some(crate::markup::Commands::none().send(root, &record)))
+    }
+}
+
+/// No step cap and no depth limit (rule A21, C-1059): a chain of
+/// reactions runs as deep as its business code takes it, each step one
+/// deeper in its provenance, and nothing is dead-lettered for its depth.
+/// Cycles are the generator's static check; a runaway shows in the depth.
 #[test]
-fn a_chain_deeper_than_its_limit_is_refused() {
+fn a_deep_chain_is_never_stopped_by_its_depth() {
     let plain = registry();
     let mut registry = registry();
     registry.policy(Bookkeeping).unwrap();
+    registry.policy(Deeper).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log).limit(0);
+    let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
-    let failure = kernel
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
+
+    let handled = kernel
         .handle::<Account, _>(&store, deposit(3, 1), &at(30))
         .ready()
-        .err()
         .unwrap();
-    assert!(matches!(
-        failure,
-        Failure::Downstream {
-            error: StepError::Kernel(KernelError::ChainTooDeep { limit: 0 }),
-            ..
-        }
-    ));
-    assert_eq!(failure.recovery(), Recovery::Bug);
     assert_eq!(
-        pages(&store, &cover("account", 1)).len(),
-        3,
-        "the command's commit stands"
+        accepted(handled).dead_letters(),
+        [],
+        "nothing for its depth"
     );
+    let deepest = crate::v1::Cover {
+        domain: "ledger".to_string(),
+        root: Some(ids::compute_root("ledger", &DEEP.to_string()).unwrap()),
+        edition: None,
+    };
+    let pages = pages(&store, &deepest);
+    assert_eq!(pages.len(), 1, "the deepest step ran like the first");
+    let Some(Causation::Command(cause)) = pages[0].meta.as_ref().unwrap().causation.as_ref() else {
+        panic!("a command's events: {:?}", pages[0].meta);
+    };
+    let Some(command_cause::Provenance::Produced(produced)) = cause.provenance.as_ref() else {
+        panic!("produced: {cause:?}");
+    };
+    assert_eq!(
+        produced.depth,
+        u32::try_from(DEEP).unwrap(),
+        "one deeper per step: bookkeeping at 1, then one per cent"
+    );
+    assert!(log.lines().is_empty(), "no letter: {:?}", log.lines());
 }
 
 /// Editions are explicit per-stream forks (decision 14.107): a command to

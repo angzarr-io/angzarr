@@ -377,9 +377,9 @@ mod tx {
         );
     }
 
-    /// Each probe event → the ledger: the probe emits two per command, so
-    /// this sets off two sibling steps, two deep.
-    struct ProbeToLedger;
+    /// Each probe event → the ledger, so many cents: the probe emits two
+    /// per command, so this sets off two sibling steps, two deep.
+    struct ProbeToLedger(i64);
 
     impl Policy for ProbeToLedger {
         const NAME: &'static str = "probe-to-ledger";
@@ -394,7 +394,7 @@ mod tx {
         {
             let record = crate::toys::ledger::Record {
                 source_sequence: crate::toys::trigger_sequence(ctx),
-                cents: 1,
+                cents: self.0,
             };
             Ok(Some(
                 crate::markup::Commands::none().send(crate::toys::ledger_root(), &record),
@@ -402,28 +402,35 @@ mod tx {
         }
     }
 
-    /// A chain two steps deep, each step committed: within the limit it
-    /// settles; one shallower, the step past it fails with the path to it,
-    /// and the steps before it stand.
-    #[test]
-    fn a_two_deep_chain_keeps_the_path_to_the_step_running_and_its_limit() {
-        let plain = registry();
+    /// The registry of a chain two steps deep: the account, the probe,
+    /// then the ledger, `cents` each.
+    fn two_deep(cents: i64) -> crate::Registry {
         let mut registry = registry();
         registry.policy(Probing).unwrap();
-        registry.policy(ProbeToLedger).unwrap();
+        registry.policy(ProbeToLedger(cents)).unwrap();
         registry
             .register::<crate::toys::Ledger>(
                 Upcaster::new("u", "ledger"),
                 crate::toys::handlers::<crate::toys::Ledger>(),
             )
             .unwrap();
+        registry
+    }
+
+    /// A chain two steps deep, each step committed, settles; a step two
+    /// deep that fails answers the path to it, and the steps before it
+    /// stand.
+    #[test]
+    fn a_two_deep_chain_keeps_the_path_to_the_step_running() {
+        let plain = registry();
+        let registry = two_deep(1);
         let log = MemoryDeadLetters::new();
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
         let deposit = || command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(3);
 
-        let kernel = Kernel::new(&registry).log_with(&log).limit(2);
+        let kernel = Kernel::new(&registry).log_with(&log);
         kernel
             .handle::<Account, _>(&store, deposit(), &at(50))
             .ready()
@@ -449,11 +456,14 @@ mod tx {
             "then the ledger, once per probe event"
         );
 
+        // Too large for the ledger, which refuses it, and the policy does
+        // not translate: its bug, two deep.
+        let registry = two_deep(crate::toys::LEDGER_LIMIT + 1);
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
-        let shallow = Kernel::new(&registry).log_with(&log).limit(1);
-        let failure = shallow
+        let refusing = Kernel::new(&registry).log_with(&log);
+        let failure = refusing
             .handle::<Account, _>(&store, deposit(), &at(50))
             .ready()
             .err()
@@ -462,11 +472,9 @@ mod tx {
             &failure,
             crate::Failure::Downstream {
                 path,
-                error: crate::StepError::Kernel(crate::KernelError::ChainTooDeep {
-                    limit: 1
-                }),
+                error: crate::StepError::PolicyFailed(report),
                 ..
-            } if path.len() == 2
+            } if coded_diagnostic::Diagnostic::code(report) == "ANGZARR_REASON_NO_REFUSAL_HANDLER" && path.len() == 2
                 && path[0].stream.domain == "probe"
                 && path[1].stream.domain == "ledger"
                 && path[1].cause.sequence == Some(crate::v1::Sequence::at(0))
@@ -474,8 +482,8 @@ mod tx {
         assert_eq!(
             streams(&store).len(),
             2,
-            "the account's and the probe's commits stand; no ledger step ran"
+            "the account's and the probe's commits stand; the ledger refused"
         );
-        assert_eq!(shallow.registry().catalog().domains().count(), 3);
+        assert_eq!(refusing.registry().catalog().domains().count(), 3);
     }
 }

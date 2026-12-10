@@ -296,7 +296,9 @@ const ACCOUNT: Component<'static> = Component {
 /// policy, a projector, or a domain of the kind the registry holds it as.
 #[test]
 fn a_letter_names_its_component_and_its_kind() {
-    let error = KernelError::ChainTooDeep { limit: 4 };
+    let error = KernelError::UnregisteredDomain {
+        domain: "ledger".to_string(),
+    };
     let payload = || angzarr_dead_letter::Payload::RejectedCommand(deposit_book());
     for component in [
         ACCOUNT,
@@ -366,11 +368,6 @@ fn a_kernel_error_with_no_spec_key_keeps_its_own_code() {
     assert_eq!(diagnostic.code, code!("unregistered-domain"));
     assert_eq!(letter.why, Some(Why::Reason(diagnostic)));
     assert_eq!(letter.retry_count, 0);
-    let too_deep = KernelError::ChainTooDeep { limit: 4 };
-    let deep = letter_for(Cause::Kernel(&too_deep));
-    let diagnostic = too_deep.to_wire();
-    assert_eq!(diagnostic.code, code!("chain-too-deep"));
-    assert_eq!(deep.why, Some(Why::Reason(diagnostic)));
 }
 
 /// The kernel's spec-keyed errors are keyed as the spec spells them
@@ -545,7 +542,9 @@ fn a_malformed_books_letter_names_its_payloads_type() {
 /// A line shows a letter's retry count only where it was retried.
 #[test]
 fn a_line_shows_no_retry_count_for_a_letter_never_retried() {
-    let error = KernelError::ChainTooDeep { limit: 4 };
+    let error = KernelError::UnregisteredDomain {
+        domain: "ledger".to_string(),
+    };
     let line = dead_letter_line(&letter_for(Cause::Kernel(&error)));
     assert!(!line.contains("retry_count"), "{line}");
 }

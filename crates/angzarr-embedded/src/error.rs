@@ -166,13 +166,6 @@ pub enum KernelError {
         stream: Cover,
         expected: &'static str,
     },
-    /// A command chain went deeper than its limit: a policy cycle, or a
-    /// cascade longer than allowed. angzarr-embedded's own: its in-process
-    /// chain needs a bound where a distributed system has none (decision
-    /// 14.126: no step cap, the depth is measured).
-    ChainTooDeep {
-        limit: usize,
-    },
     /// A dispatch from before a resumed stream's snapshot: those events are
     /// not held.
     BeforeSnapshot {
@@ -447,7 +440,6 @@ impl KernelError {
             KernelError::RetryCapExhausted { .. } => Spec(K::RetryCapExhausted),
             KernelError::RulesVersionMismatch { .. } => Spec(K::RulesVersionMismatch),
             KernelError::StateTypeMismatch { .. } => Spec(K::StateTypeMismatch),
-            KernelError::ChainTooDeep { .. } => Own(code!("chain-too-deep")),
             KernelError::HandlerUnavailable { .. } => Spec(K::HandlerUnavailable),
             KernelError::SyncNoProjectors => Spec(K::SyncNoProjectors),
             KernelError::SyncProjectorNotSubscribed { .. } => Spec(K::SyncProjectorNotSubscribed),
@@ -489,7 +481,6 @@ impl KernelError {
             | KernelError::RulesVersionMismatch { .. }
             | KernelError::StateTypeMismatch { .. }
             | KernelError::WrongDomain { .. }
-            | KernelError::ChainTooDeep { .. }
             | KernelError::BeforeSnapshot { .. }
             | KernelError::UnregisteredDomain { .. }
             | KernelError::Unreadable { .. }
@@ -641,7 +632,6 @@ impl KernelError {
             KernelError::Malformed(_)
             | KernelError::SyncNoProjectors
             | KernelError::SyncProjectorNotSubscribed { .. }
-            | KernelError::ChainTooDeep { .. }
             | KernelError::UnregisteredDomain { .. }
             | KernelError::Replay(_)
             | KernelError::Store(_)
@@ -689,7 +679,6 @@ impl KernelError {
             ],
             KernelError::Upcast { error, .. } => vec![("error", Arg::nested(error))],
             KernelError::WrongDomain { expected, .. } => vec![("expected", (*expected).into())],
-            KernelError::ChainTooDeep { limit } => vec![("limit", (*limit).into())],
             KernelError::BeforeSnapshot { first, .. } => vec![("first", (*first).into())],
             KernelError::UnregisteredDomain { domain } => vec![("domain", domain.as_str().into())],
             KernelError::Replay(error) => error.args(),

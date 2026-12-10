@@ -31,11 +31,12 @@ fn the_kernel_classifies_every_status_itself() {
 }
 
 /// An unreachable handler on the wire, under decision 14.49's key,
-/// UNAVAILABLE (a retryable bug) with its domain and cause. The chain's
-/// depth limit is embedded's own bound, which the spec has no key for: it
-/// keeps its own code and has no coordinator's answer.
+/// UNAVAILABLE (a retryable bug) with its domain and cause. A stored
+/// stream of a domain the application did not register is embedded's own
+/// error, which the spec has no key for: it keeps its own code and has no
+/// coordinator's answer.
 #[test]
-fn the_limit_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its_key() {
+fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its_key() {
     use coded_diagnostic::{code, Diagnostic};
     use std::collections::BTreeMap;
 
@@ -59,11 +60,13 @@ fn the_limit_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its_ke
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
     };
-    let deep = KernelError::ChainTooDeep { limit: 8 };
-    assert_eq!(deep.code(), code!("chain-too-deep"));
+    let deep = KernelError::UnregisteredDomain {
+        domain: "ledger".to_string(),
+    };
+    assert_eq!(deep.code(), code!("unregistered-domain"));
     assert_eq!(
         deep.to_string(),
-        concat!(code!("chain-too-deep"), " limit=8")
+        concat!(code!("unregistered-domain"), " domain=ledger")
     );
     assert!(deep.as_coded().is_none(), "no spec key: no wire answer");
     assert_eq!(

@@ -49,9 +49,7 @@
 //!     the kernel's refusal of a policy's output
 //!     (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`,
 //!     `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN`,
-//!     `ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`); a chain deeper than its
-//!     limit (embedded's own bound, `angzarr-embedded-chain-too-deep`); a
-//!     projector's failure;
+//!     `ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`); a projector's failure;
 //!   - the framework's own refusals of a reaction: its edition stream not
 //!     forked (`ANGZARR_REASON_EDITION_NOT_FORKED`), a process manager
 //!     with no instance (`ANGZARR_REASON_PM_NO_INSTANCE`);

@@ -151,11 +151,13 @@ const UNBOUND_PM_EVENTS: Tag = Tag {
     why: "process managers taking events is escalated: EventMeta.causation has no arm for an event-caused process manager event, and the kernel hands a process manager commands and facts",
 };
 
-/// Refusal counts are metrics, and angzarr-embedded has no metrics port
-/// yet.
+/// Refusal counts and the causation-depth measure are metrics, and
+/// angzarr-embedded has no metrics port yet. The rest of C-1059 holds: a
+/// chain has no depth limit, each output one deeper in its provenance
+/// (angzarr-embedded's `a_deep_chain_is_never_stopped_by_its_depth`).
 const UNBOUND_METRICS: Tag = Tag {
     name: "unbound_metrics",
-    why: "pending: metrics port (owner decision)",
+    why: "pending: metrics port (owner decision); a refusal count or the causation-depth measure is observable nowhere",
 };
 
 /// The kernel accepts a stale COMMUTATIVE command whose pairs commute, but
@@ -201,15 +203,6 @@ const UNBOUND_POLICY_SENDS: Tag = Tag {
 const UNBOUND_MULTI_SOURCE_POLICY: Tag = Tag {
     name: "unbound_multi_source_policy",
     why: "a policy is registered over one input domain: a policy reacting to events of several domains is not built yet",
-};
-
-/// The kernel stops an in-process chain past its depth limit
-/// (`Kernel::limit`, `DEFAULT_DEPTH_LIMIT` 8, `ChainTooDeep`), where the
-/// spec has no limit, only a measure (rule A21), and the measure waits on
-/// the metrics port.
-const UNBOUND_DEPTH_UNLIMITED: Tag = Tag {
-    name: "unbound_depth_unlimited",
-    why: "the kernel still stops a chain past its depth limit (Kernel::limit, ChainTooDeep), and the causation-depth measure is pending: metrics port (owner decision)",
 };
 
 /// The in-memory store ends an edition's streams in one transaction: a
@@ -287,7 +280,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0992", UNBOUND_POLICY_SENDS),
     ("C-0993", UNBOUND_METRICS),
     ("C-0994", UNBOUND_MULTI_SOURCE_POLICY),
-    ("C-1059", UNBOUND_DEPTH_UNLIMITED),
+    ("C-1059", UNBOUND_METRICS),
     // policy_facts.feature
     ("C-0977", UNBOUND_FAILURE_LOG),
     // policy_refusal.feature

@@ -644,10 +644,9 @@ handler's own code is forwarded the same way, its English the
 application's. A remote handler that cannot be reached
 (`ANGZARR_REASON_HANDLER_UNAVAILABLE`, UNAVAILABLE) is
 `KernelError::HandlerUnavailable`, a retryable bug. The kernel's limits
-travel under the spec's keys where the spec has one (decision 14.49); a
-chain deeper than its limit is embedded's own bound, the spec having
-none: `KernelError::ChainTooDeep`, under its own code
-`angzarr-embedded-chain-too-deep` with its `limit`, INTERNAL. A
+travel under the spec's keys where the spec has one (decision 14.49). A
+chain of reactions has no depth limit (rule A21): each output carries its
+causation depth, and cycles are the generator's static check. A
 decision with continuation steps runs as many steps as it takes: there is
 no step limit.
 
@@ -766,7 +765,7 @@ pub trait Policy: Send + Sync + 'static {
         { /* ANGZARR_REASON_NO_REFUSAL_HANDLER: a bug */ }
 }
 registry.policy(ListToDrawSystems);                          // ONE list, in registration order
-let kernel = Kernel::new(&registry);                          // .limit(n), default 8; .log_with(&log)
+let kernel = Kernel::new(&registry);                          // .log_with(&log)
 kernel.handle::<List, _>(&store, book, &sampled).await?;     // -> Answer: Accepted(Handled) | Refused(Rejected)
 kernel.resume(&store, &sampled).await?;                      // -> Recorded
 ```
@@ -816,7 +815,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   its destination refuses as the policy's bad output is the policy's bug,
   its trigger dead-lettered and its position moved as `on_policy_bug`
   says, and a fact refused because its edition ended is skipped. Any other bug (a malformed
-  reaction, the depth limit) or a store failure writes nothing more: the
+  reaction) or a store failure writes nothing more: the
   position stays where the last committed step put it, and `resume` runs
   the step again.
 - **A refusal is Translated into a fact** (decision 14.89). A command its
@@ -850,8 +849,10 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   only through `resume` before the stream's next command. The host's `run`
   calls `resume` once at start, before it hands back its `App`, so what a
   crash left owed is run first.
-- **Depth limit** (`Kernel::limit`, default 8): `KernelError::ChainTooDeep`,
-  the cycle check for a chain that may legitimately revisit a stream.
+- **No depth limit** (rule A21): a chain may legitimately revisit a
+  stream, and runs as deep as its business code takes it; each output's
+  provenance carries its causation depth. Cycles are the generator's
+  static check (a warning: a game loop is a legitimate cycle).
 - **Targeting from the event**: `on_event` receives the event with its
   trigger and correlation, so a policy may forward only some events.
 - **A policy's error is a bug.** Policies should not fail for business
@@ -1251,9 +1252,7 @@ exactly one of:
   error, keyed as a handler's bug; the kernel's refusal of a policy's
   outputs, `ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`,
   `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN` or
-  `ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`; a chain past its depth; a
-  projector's failure, the chain's depth under embedded's own
-  `angzarr-embedded-chain-too-deep`); the framework's own refusals of a
+  `ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`; a projector's failure); the framework's own refusals of a
   policy's command (`ANGZARR_REASON_EDITION_NOT_FORKED`,
   `ANGZARR_REASON_PM_NO_INSTANCE`);
   and a step whose retryable failure outlasted its retries, under its own
@@ -1320,7 +1319,7 @@ no tracing dependency and reports it nowhere.
 | `KernelError::RetryCapExhausted` | an input that lost its race at every run the cap allows; ABORTED on the wire | `Retry` |
 | `KernelError::RulesVersionMismatch`, `StateTypeMismatch` | an answer of another rules version or another state type than the registered one | `Bug` |
 | `StoreError::Conflict`, `Unavailable` | run again with the same command id (step 3 makes it safe) | `Retry` |
-| `Upcast`, `WrongDomain`, `ChainTooDeep`, `BeforeSnapshot`, `UnregisteredDomain` (a stored stream of a domain the application did not register; an incoming book for one is `Malformed`), `Replay(..)`, `StoreError::Discontinuous`, `Unreadable` | a bug or a misconfiguration | `Bug` |
+| `Upcast`, `WrongDomain`, `BeforeSnapshot`, `UnregisteredDomain` (a stored stream of a domain the application did not register; an incoming book for one is `Malformed`), `Replay(..)`, `StoreError::Discontinuous`, `Unreadable` | a bug or a misconfiguration | `Bug` |
 
 A duplicate is not an error: it is `Handled::Duplicate`. Each error becomes
 a `Diagnostic` with the implementation (codes under `angzarr-embedded-*`,
@@ -1582,8 +1581,6 @@ re-runs deduplicate in both, with no switch.
    14.39); the kernel's `Upcaster` is the in-process `UpcastPort`.
 9. **Old `annals.log.v1` logs.** I recommend leaving them: hatpick stores
    none.
-10. **The default depth limit of 8.** I recommend 8; hatpick's deepest
-    chain is two levels.
 
 Decided: every angzarr-embedded user builds angzarr-proto (no feature gate; the
 workspace `CLAUDE.md` says so); there is no re-run switch; a trigger edge

@@ -199,8 +199,8 @@ pub use error::{
 };
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::{
-    Answer, Handled, Kernel, OnPolicyBug, OnRetryable, Recorded, Wait, DEFAULT_DEPTH_LIMIT,
-    DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
+    Answer, Handled, Kernel, OnPolicyBug, OnRetryable, Recorded, Wait, DEFAULT_RACE_RUNS,
+    DEFAULT_WINDOW_CAP,
 };
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
@@ -389,7 +389,6 @@ fn kernel_samples() -> Vec<KernelError> {
             stream: sample_stream(),
             expected: "ledger",
         },
-        KernelError::ChainTooDeep { limit: 8 },
         KernelError::BeforeSnapshot {
             stream: sample_stream(),
             first: 10,
@@ -613,7 +612,9 @@ fn failure_samples() -> Vec<Failure<WireError>> {
     vec![
         Failure::Downstream {
             path: Vec::new(),
-            error: StepError::Kernel(KernelError::ChainTooDeep { limit: 8 }),
+            error: StepError::Kernel(KernelError::UnregisteredDomain {
+                domain: sample_domain(),
+            }),
             dead_letters: Vec::new(),
         },
         Failure::Projection {
