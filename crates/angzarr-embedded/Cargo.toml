@@ -22,8 +22,11 @@ prost-types = "0.14"
 # angzarr's shared storage contract (one async trait set, its errors and
 # codes): angzarr-embedded's store ports are these, pinned with angzarr-proto at the
 # same rev of angzarr core (both crates moved there from angzarr-project), so
-# both share one set of wire types.
-angzarr-ports = { path = "../angzarr-ports" }
+# both share one set of wire types. Its `opentelemetry` feature is the
+# metrics port's default implementation (the OpenTelemetry metrics API, no
+# SDK, no exporter: the application installs its provider), the kernel's
+# default measure; the one dependency it adds is `opentelemetry`.
+angzarr-ports = { path = "../angzarr-ports", features = ["opentelemetry"] }
 # angzarr's bus interface (angzarr core's angzarr-bus): the trait a bus
 # hosted on a kernel implements, with projector and policy subscriptions.
 angzarr-bus = { path = "../angzarr-bus" }

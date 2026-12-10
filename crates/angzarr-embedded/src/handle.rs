@@ -86,7 +86,7 @@ use super::check::{check, Arm, Checked, Identified, Input, Sampled};
 use super::coordinator::{
     decide, deduplicate, load, read_history, write_snapshot, Deduplicated, History,
 };
-use super::coordinator::{forward, Forwarded};
+use super::coordinator::{forward, Contextual, Decided, Forwarded};
 use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, DeadLetterLog};
 use super::domain::Domain;
 use super::error::{class, Class};
@@ -103,6 +103,7 @@ use super::stream::{Envelope, Stream};
 use super::sync::Waited;
 use super::target::Target;
 use super::upcast::upcast_pages;
+use angzarr_ports::metrics::{GlobalOpenTelemetry, Metrics};
 use angzarr_ports::{tombstone, Editions};
 use angzarr_router::router::DynProjectorHandler;
 use coded_diagnostic::Report;
@@ -132,6 +133,7 @@ pub struct Kernel<'k> {
     snapshots: &'k SnapshotPolicy,
     publish: Option<&'k dyn crate::Publishes>,
     window_cap: u64,
+    metrics: &'k dyn Metrics,
 }
 
 /// What the kernel does with a step's retryable failure (decision 14.37:
@@ -547,7 +549,19 @@ impl<'k> Kernel<'k> {
             snapshots: &EVERY_WRITE,
             publish: None,
             window_cap: DEFAULT_WINDOW_CAP,
+            metrics: &GlobalOpenTelemetry,
         }
+    }
+
+    /// Measures through `metrics` (angzarr-ports' metrics port): each
+    /// input's causation depth for the domain that takes it, and each
+    /// refusal per command and refusal type. By default the global
+    /// OpenTelemetry meter provider's ([`GlobalOpenTelemetry`]): an
+    /// application installs its provider (and so its exporter), or every
+    /// measure is a no-op.
+    pub fn metrics(mut self, metrics: &'k dyn Metrics) -> Kernel<'k> {
+        self.metrics = metrics;
+        self
     }
 
     /// Judges a stale command's window against `cap` events: a window
@@ -1475,6 +1489,8 @@ struct Run<'k> {
     snapshots: &'k SnapshotPolicy,
     /// The longest window a stale command is judged on.
     window_cap: u64,
+    /// What each decision measures.
+    metrics: &'k dyn Metrics,
 }
 
 /// What the originating command's step came to.
@@ -1561,7 +1577,25 @@ impl<'k> Run<'k> {
             wait: kernel.wait,
             snapshots: kernel.snapshots,
             window_cap: kernel.window_cap,
+            metrics: kernel.metrics,
         }
+    }
+
+    /// [`decide`], measured: the input's causation depth for the domain
+    /// taking it (rule A21: no chain is capped, a runaway shows here), and
+    /// its refusal per command and refusal type (rule A13: a refusal is an
+    /// OK answer, so no status metric shows it). Only a decision this
+    /// kernel makes is measured; a forwarded input is its coordinator's.
+    async fn decided(&self, contextual: &Contextual) -> Result<Decided, Failure<Rejected>> {
+        let input = &contextual.command;
+        self.metrics.causation_depth(input.domain(), input.depth());
+        let decided = decide(contextual, self.sampled, self.registry, self.letters).await;
+        if let Err(Failure::Rejected(rejected)) = &decided {
+            let command_type = super::payload::type_name(&contextual.current.type_url);
+            let refusal_type = super::payload::type_name(&rejected.refusal_object().type_url);
+            self.metrics.refused(command_type, refusal_type);
+        }
+        decided
     }
 
     /// Whether a step's `failure` is retried: retrying is on, and it is a
@@ -1681,7 +1715,7 @@ impl<'k> Run<'k> {
         };
         let contextual = load(port, *novel, self.registry, self.window_cap).await?;
         let head = contextual.head();
-        let decided = decide(&contextual, self.sampled, self.registry, self.letters).await?;
+        let decided = self.decided(&contextual).await?;
         let pages = decided.pages;
         if !pages.is_empty() {
             port.write(&cover, head, &pages, &[])
@@ -2304,7 +2338,7 @@ impl<'k> Run<'k> {
         };
         let contextual = load(port, *novel, self.registry, self.window_cap).await?;
         let head = contextual.head();
-        let decided = decide(&contextual, self.sampled, self.registry, self.letters).await?;
+        let decided = self.decided(&contextual).await?;
         let (pages, snapshot) = (decided.pages, decided.snapshot);
         if pages.is_empty() {
             if !positions.is_empty() {

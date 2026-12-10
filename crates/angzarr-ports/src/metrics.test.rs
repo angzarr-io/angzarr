@@ -1,0 +1,164 @@
+use super::*;
+
+/// Why: a scenario reads back what a runtime measured (C-0988, C-0993,
+/// C-1059), so the recorder keeps each measure, in order, and counts a
+/// refusal per command and refusal type only.
+#[test]
+fn a_recorder_keeps_every_measure_and_counts_per_type_pair() {
+    let recorder = Recorder::new();
+    recorder.refused("orders.v1.CancelOrder", "orders.v1.OrderUnknown");
+    recorder.causation_depth("inventory", 3);
+    recorder.refused("orders.v1.CancelOrder", "orders.v1.OrderUnknown");
+    recorder.refused("orders.v1.CancelOrder", "orders.v1.OrderLocked");
+    recorder.causation_depth("inventory", 0);
+    recorder.causation_depth("order", 9);
+    assert_eq!(
+        recorder.refusals("orders.v1.CancelOrder", "orders.v1.OrderUnknown"),
+        2
+    );
+    assert_eq!(
+        recorder.refusals("orders.v1.CancelOrder", "orders.v1.OrderLocked"),
+        1
+    );
+    assert_eq!(
+        recorder.refusals("orders.v1.OrderLocked", "orders.v1.CancelOrder"),
+        0
+    );
+    assert_eq!(recorder.depths("inventory"), [3, 0]);
+    assert_eq!(recorder.depths("order"), [9]);
+    assert_eq!(recorder.depths("payment"), Vec::<u32>::new());
+    assert_eq!(recorder.measures().len(), 6);
+    assert_eq!(
+        recorder.measures()[1],
+        Measure::CausationDepth {
+            domain: "inventory".to_string(),
+            depth: 3
+        }
+    );
+}
+
+#[cfg(feature = "opentelemetry")]
+mod opentelemetry_api {
+    use std::sync::{Arc, Mutex};
+
+    use opentelemetry::metrics::{
+        Counter, Histogram, HistogramBuilder, InstrumentBuilder, InstrumentProvider, Meter,
+        MeterProvider, SyncInstrument,
+    };
+    use opentelemetry::{InstrumentationScope, KeyValue};
+
+    use super::super::*;
+
+    /// One measurement an instrument took: its instrument's name, the
+    /// value and the attributes, as text.
+    type Taken = (String, u64, Vec<(String, String)>);
+
+    /// An instrument provider that keeps what its instruments take: the
+    /// exporter side an application would install, here in memory.
+    #[derive(Clone, Default)]
+    struct Taking {
+        taken: Arc<Mutex<Vec<Taken>>>,
+        scopes: Arc<Mutex<Vec<String>>>,
+    }
+
+    struct Instrument {
+        name: String,
+        taken: Arc<Mutex<Vec<Taken>>>,
+    }
+
+    impl SyncInstrument<u64> for Instrument {
+        fn measure(&self, measurement: u64, attributes: &[KeyValue]) {
+            let attributes = (attributes.iter())
+                .map(|kv| (kv.key.as_str().to_string(), kv.value.as_str().into_owned()))
+                .collect();
+            let taken = (self.name.clone(), measurement, attributes);
+            self.taken.lock().unwrap().push(taken);
+        }
+    }
+
+    impl Taking {
+        fn instrument(&self, name: &str) -> Arc<Instrument> {
+            Arc::new(Instrument {
+                name: name.to_string(),
+                taken: Arc::clone(&self.taken),
+            })
+        }
+
+        fn taken(&self) -> Vec<Taken> {
+            self.taken.lock().unwrap().clone()
+        }
+    }
+
+    impl InstrumentProvider for Taking {
+        fn u64_counter(&self, builder: InstrumentBuilder<'_, Counter<u64>>) -> Counter<u64> {
+            Counter::new(self.instrument(&builder.name))
+        }
+
+        fn u64_histogram(&self, builder: HistogramBuilder<'_, Histogram<u64>>) -> Histogram<u64> {
+            Histogram::new(self.instrument(&builder.name))
+        }
+    }
+
+    impl MeterProvider for Taking {
+        fn meter_with_scope(&self, scope: InstrumentationScope) -> Meter {
+            self.scopes.lock().unwrap().push(scope.name().to_string());
+            Meter::new(Arc::new(self.clone()))
+        }
+    }
+
+    fn pair(key: &str, value: &str) -> (String, String) {
+        (key.to_string(), value.to_string())
+    }
+
+    /// Why: the default implementation is the opentelemetry metrics API,
+    /// under the names and attributes the module documents, so an
+    /// operator's dashboards and alerts find them whatever exporter the
+    /// application installs.
+    #[test]
+    fn opentelemetry_counts_refusals_and_records_depths_under_the_documented_names() {
+        let taking = Taking::default();
+        let metrics = OpenTelemetry::new(&Meter::new(Arc::new(taking.clone())));
+        metrics.refused("orders.v1.CancelOrder", "orders.v1.OrderUnknown");
+        metrics.causation_depth("inventory", 3);
+        assert_eq!(
+            taking.taken(),
+            [
+                (
+                    "angzarr.refusals".to_string(),
+                    1,
+                    vec![
+                        pair("command_type", "orders.v1.CancelOrder"),
+                        pair("refusal_type", "orders.v1.OrderUnknown"),
+                    ]
+                ),
+                (
+                    "angzarr.causation_depth".to_string(),
+                    3,
+                    vec![pair("domain", "inventory")]
+                ),
+            ]
+        );
+    }
+
+    /// Why: an application chooses its exporter by installing its meter
+    /// provider; the global default measures through it, on the meter
+    /// named `angzarr`.
+    #[test]
+    fn the_global_default_measures_through_the_installed_provider() {
+        let taking = Taking::default();
+        opentelemetry::global::set_meter_provider(taking.clone());
+        GlobalOpenTelemetry.refused("a.v1.C", "a.v1.R");
+        GlobalOpenTelemetry.causation_depth("a", 2);
+        assert_eq!(*taking.scopes.lock().unwrap(), ["angzarr"]);
+        let names: Vec<(String, u64)> = (taking.taken().into_iter())
+            .map(|(name, value, _)| (name, value))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("angzarr.refusals".to_string(), 1),
+                ("angzarr.causation_depth".to_string(), 2)
+            ]
+        );
+    }
+}

@@ -60,13 +60,14 @@ fn policy_translating(w: &mut Coordinator, name: String, on: String, command: St
 }
 
 #[given(
-    regex = r#"^the CancelOrder handler refuses an unknown order with an OrderUnknown refusal with order "([\w-]+)"$"#
+    regex = r#"^the CancelOrder handler refuses an unknown order with an OrderUnknown refusal(?: with order "([\w-]+)")?$"#
 )]
 fn handler_refuses(w: &mut Coordinator, order: String) {
+    let order = (!order.is_empty()).then_some(order.as_str());
     w.business("order").replace_rule(Rule {
         input: "CancelOrder".to_string(),
         once: None,
-        refusal: order_unknown(Some(&order)),
+        refusal: order_unknown(order),
     });
 }
 

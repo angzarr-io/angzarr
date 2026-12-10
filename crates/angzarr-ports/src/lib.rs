@@ -70,6 +70,21 @@
 //!   says (scripted write and read faults) and changed by "another
 //!   process" between its calls: for a caller's tests of its retries,
 //!   races and lost answers.
+//! - `opentelemetry`: the [`metrics`] port's default implementations,
+//!   `metrics::OpenTelemetry` and `metrics::GlobalOpenTelemetry`, through
+//!   the `opentelemetry` crate (its metrics API only, no SDK and no
+//!   exporter: the application installs its own provider). The one
+//!   dependency it adds, taken because the owner chose OpenTelemetry as
+//!   the metrics API (ruling 2026-12-10), off by default so a crate that
+//!   measures nothing (the router) does not link it.
+//!
+//! # Metrics
+//!
+//! [`metrics::Metrics`] is the port a runtime measures through: refusals
+//! per command and refusal type, and each input's causation depth. It
+//! lives here, beside the storage ports, because both the embedded kernel
+//! and the coordinators measure through it and this crate is one either
+//! may depend on. [`metrics::Recorder`] keeps every measure for a test.
 
 /// A build without the `purge` feature has no purge port at all: the trait
 /// is absent, not refusing.
@@ -90,6 +105,7 @@ pub mod tombstone;
 mod wire;
 
 pub mod dyn_store;
+pub mod metrics;
 pub mod migrate;
 
 #[cfg(feature = "contract")]

@@ -6,10 +6,18 @@
 //!
 //! The crate knows nothing about any particular application.
 //!
-//! Its one third-party dependency beside the wire's (prost) is `tracing`:
-//! the log seam ([`log`]), so what the kernel accepts or fails without a
-//! dead letter reaches the application's own subscriber; the router logs
-//! through it already, and it builds for `wasm32-unknown-unknown`.
+//! Its third-party dependencies beside the wire's (prost) are two:
+//!
+//! - `tracing`: the log seam ([`log`]), so what the kernel accepts or fails
+//!   without a dead letter reaches the application's own subscriber; the
+//!   router logs through it already, and it builds for
+//!   `wasm32-unknown-unknown`.
+//! - `opentelemetry` (its metrics API only, through angzarr-ports'
+//!   `opentelemetry` feature): the metrics port's default implementation
+//!   ([`Kernel::metrics`]), the owner's choice of metrics API, so refusal
+//!   counts and causation depths reach whatever exporter the application
+//!   installs; no SDK and no exporter is linked, and it builds for
+//!   `wasm32-unknown-unknown`.
 //!
 //! Each module's tests are in its `*.test.rs`, over the toy domains of
 //! `toys.test.rs`.

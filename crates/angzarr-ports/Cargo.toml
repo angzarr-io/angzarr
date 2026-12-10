@@ -24,6 +24,7 @@ faulty = []
 # append-only and has no purge API at all. READING a tombstone
 # (`tombstone`) is in every build.
 purge = []
+opentelemetry = ["dep:opentelemetry"]
 
 [dependencies]
 # Every error is an coded_diagnostic::Diagnostic (zero dependencies;
@@ -38,6 +39,10 @@ angzarr-proto = { path = "../angzarr-proto" }
 prost-types = "0.14"
 # Decoding a fork's `EditionForked` (a framework event) for `ListEditions`.
 prost = "0.14"
+# The metrics port's default implementations (feature `opentelemetry`):
+# the OpenTelemetry metrics API, the owner's choice (2026-12-10), with no
+# SDK and no exporter; the application installs its provider.
+opentelemetry = { workspace = true, optional = true }
 # Nothing else: no async runtime, no proc macro. The traits use native
 # return-position `impl Future`; the dyn adapter boxes with std alone.
 
@@ -46,7 +51,7 @@ prost = "0.14"
 # dev-depends on itself with their features, so `test-pkg angzarr-ports`
 # alone builds them.
 [dev-dependencies]
-angzarr-ports = { path = ".", features = ["contract", "memory", "faulty"] }
+angzarr-ports = { path = ".", features = ["contract", "memory", "faulty", "opentelemetry"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }

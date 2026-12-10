@@ -158,7 +158,14 @@ fn its_business_code_answers(
 fn answers_another_stream(w: &mut Coordinator, header: Header, on: String, command: String) {
     let reaction = reaction(&on, &header.output, &command, Root::Another);
     reacts(w, &header, reaction);
+    let script = w.policy(&header.name, &header.input, &header.output);
+    locked(&script).horizon = Some(CHAIN_HORIZON);
 }
+
+/// How deep an unending chain's business code goes before it answers
+/// nothing: deeper than any depth a scenario checks (C-1059 checks 9), so
+/// the chain is seen to run on past it.
+const CHAIN_HORIZON: u32 = 12;
 
 #[given(regex = r"^the policy handles (\w+) by emitting an? (\w+) (command|fact)$")]
 fn handles_by_emitting(w: &mut Coordinator, on: String, command: String, arm: String) {

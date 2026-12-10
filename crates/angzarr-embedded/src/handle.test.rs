@@ -280,6 +280,36 @@ fn a_deep_chain_is_never_stopped_by_its_depth() {
     assert!(log.lines().is_empty(), "no letter: {:?}", log.lines());
 }
 
+/// The kernel measures what an operator alerts on (the metrics port):
+/// every decision's input depth for the domain taking it (rule A21, C-0993,
+/// C-1059: no cap, so a runaway shows only here), and every refusal per
+/// command and refusal type (rule A13, C-0988: a refusal is an OK answer,
+/// so no status metric shows it). The client's deposit is depth 0 in
+/// "account"; the policy's Record, refused by the ledger, depth 1 in
+/// "ledger", counted once.
+#[test]
+fn the_kernel_measures_each_inputs_depth_and_each_refusal() {
+    let plain = registry();
+    let mut registry = registry();
+    registry.policy(Bookkeeping).unwrap();
+    let metrics = angzarr_ports::metrics::Recorder::new();
+    let kernel = Kernel::new(&registry).metrics(&metrics);
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
+
+    let _ = kernel
+        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
+        .ready();
+    assert_eq!(metrics.depths("account"), [0]);
+    assert_eq!(metrics.depths("ledger"), [1]);
+    assert_eq!(
+        metrics.refusals("toy.ledger.cmd.v1.Record", "toy.v1.ToyRefusal"),
+        1
+    );
+    assert_eq!(metrics.measures().len(), 3, "{:?}", metrics.measures());
+}
+
 /// Editions are explicit per-stream forks (decision 14.107): a command to
 /// a stream not forked into its edition is refused before its handler runs
 /// (`ANGZARR_REASON_EDITION_NOT_FORKED`, FAILED_PRECONDITION; C-0633), the

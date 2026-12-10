@@ -80,6 +80,11 @@ pub(crate) struct Script {
     pub(crate) sources: Vec<EventBook>,
     /// Every refusal it was handed.
     pub(crate) refusals: Vec<TranslateRequest>,
+    /// The deepest trigger it answers, for a chain the scenario leaves
+    /// unending (a policy answering each event with a command for a new
+    /// stream): past it business code answers nothing, so the call
+    /// returns. No limit of the kernel's; the scenario's own horizon.
+    pub(crate) horizon: Option<u32>,
 }
 
 /// One policy.
@@ -173,9 +178,11 @@ impl PolicyComponent for Policy {
         if let Some(fails) = &script.fails {
             return Err(fails.clone());
         }
+        let horizon = script.horizon.unwrap_or(u32::MAX);
         let outputs = source
             .pages
             .iter()
+            .filter(|page| depth(page) < horizon)
             .filter_map(|page| {
                 let name = bare(angzarr_embedded::angzarr_router::page_event(page)?);
                 let outputs: Vec<cpb::Output> = (script.reactions.iter())
@@ -214,6 +221,24 @@ impl PolicyComponent for Policy {
             }),
             Some(Translation::Fails(error)) => Err(error.clone()),
         }
+    }
+}
+
+/// The causation depth of the input that recorded `page`: its produced
+/// provenance's, else 0.
+pub(crate) fn depth(page: &angzarr_embedded::v1::EventPage) -> u32 {
+    use angzarr_embedded::v1::{command_cause, event_meta, fact_cause};
+    let causation = page.meta.as_ref().and_then(|meta| meta.causation.as_ref());
+    match causation {
+        Some(event_meta::Causation::Command(cause)) => match &cause.provenance {
+            Some(command_cause::Provenance::Produced(produced)) => produced.depth,
+            _ => 0,
+        },
+        Some(event_meta::Causation::Fact(cause)) => match &cause.provenance {
+            Some(fact_cause::Provenance::Produced(produced)) => produced.depth,
+            _ => 0,
+        },
+        None => 0,
     }
 }
 

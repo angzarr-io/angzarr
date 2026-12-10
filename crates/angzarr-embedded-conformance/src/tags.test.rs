@@ -152,15 +152,6 @@ const UNBOUND_PM_EVENTS: Tag = Tag {
     why: "process managers taking events is escalated: EventMeta.causation has no arm for an event-caused process manager event, and the kernel hands a process manager commands and facts",
 };
 
-/// Refusal counts and the causation-depth measure are metrics, and
-/// angzarr-embedded has no metrics port yet. The rest of C-1059 holds: a
-/// chain has no depth limit, each output one deeper in its provenance
-/// (angzarr-embedded's `a_deep_chain_is_never_stopped_by_its_depth`).
-const UNBOUND_METRICS: Tag = Tag {
-    name: "unbound_metrics",
-    why: "pending: metrics port (owner decision); a refusal count or the causation-depth measure is observable nowhere",
-};
-
 /// angzarr-embedded takes no event book from outside: every book it hands
 /// a handler it builds itself, from the store, splicing its upcaster's
 /// answer (angzarr-proto's `split::splice`), which refuses a split not
@@ -218,8 +209,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0144", UNBOUND_PM_EVENTS),
     // fact_flow.feature
     // policy_addressing.feature
-    ("C-0993", UNBOUND_METRICS),
-    ("C-1059", UNBOUND_METRICS),
     // policy_facts.feature
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
@@ -293,7 +282,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // sync_modes.feature
     ("C-0425", IN_PROCESS_CHAIN),
     ("C-0427", IN_PROCESS_CHAIN),
-    ("C-0988", UNBOUND_METRICS),
     ("C-0429", IN_PROCESS_CHAIN),
     ("C-0808", UNBOUND_SYNC),
     ("C-0809", UNBOUND_SYNC),

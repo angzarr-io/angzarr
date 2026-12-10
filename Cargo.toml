@@ -91,6 +91,9 @@ prost-types = "0.14"
 prost-reflect = "0.16.5"
 prost-build = "0.14"
 tracing = "0.1"
+# The metrics API only (no SDK, no exporter): the default implementation of
+# angzarr-ports' metrics port. Applications install their own provider.
+opentelemetry = { version = "0.33", default-features = false, features = ["metrics"] }
 process-wrap = { version = "=10.0.1", default-features = false, features = ["std", "process-group"] }
 
 # Every crate opts in with `[lints] workspace = true` (router's crates now

@@ -133,6 +133,8 @@ pub(crate) struct Coordinator {
     pub(crate) main_parts: Option<crate::tests::edition_life::MainParts>,
     /// The projections the last synchronous call answered.
     pub(crate) projections: Vec<angzarr_embedded::v1::Projection>,
+    /// What the kernel measured through the metrics port.
+    pub(crate) metrics: angzarr_embedded::angzarr_ports::metrics::Recorder,
 }
 
 /// A coordinator elsewhere owning a domain: it keeps every input handed
@@ -280,6 +282,7 @@ impl Coordinator {
             main_parts: None,
             projections: Vec::new(),
             logged: Logged::new(),
+            metrics: Default::default(),
         }
     }
 
@@ -441,8 +444,27 @@ impl Coordinator {
                 }),
             })
             .collect();
+        self.append(cover, head, &pages);
+    }
+
+    /// One event of the type `name` written to `cover` at its head, as a
+    /// given's are, recorded with `meta`.
+    pub(crate) fn write_recorded(&mut self, cover: &Cover, name: &str, meta: EventMeta) {
+        let head = futures_head(&self.store, cover);
+        let page = EventPage {
+            sequence: Some(Sequence::at(head)),
+            body: Some(event_page::Body::Event(Any {
+                type_url: self.type_url(&cover.domain, name),
+                value: Vec::new(),
+            })),
+            meta: Some(meta),
+        };
+        self.append(cover, head, &[page]);
+    }
+
+    fn append(&mut self, cover: &Cover, head: u64, pages: &[EventPage]) {
         self.store
-            .write(Write::append(sref(cover).domain, sref(cover), head, &pages))
+            .write(Write::append(sref(cover).domain, sref(cover), head, pages))
             .ready()
             .expect("the given events are written");
     }
@@ -754,6 +776,7 @@ impl Coordinator {
     /// The kernel over `registry`, as the scenario configures it.
     pub(crate) fn kernel<'k>(&'k self, registry: &'k Registry) -> Kernel<'k> {
         let kernel = Kernel::new(registry)
+            .metrics(&self.metrics)
             .log_with(&self.log)
             .on_retryable(self.retry)
             .wait_with(&self.waits);
