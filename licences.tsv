@@ -30,3 +30,4 @@ angzarr-embedded-macros	C	proc-macros over aggregates, policies and projectors	A
 archlint	C	module-level architecture rules for a workspace	A development tool, not linked into anything; C by the rule for build tooling. Not named in it.
 angzarr-proto-transport-tail	C	the remote projector's stubs (RemoteProjectorService)	Proposal kept here until angzarr-project carries tail.proto; follows angzarr-proto-transport-distributed.
 angzarr-store-remote	B	a remote projector's subscriber: the bus's push Transport over Follow and EventRead over GetEvents	Shared runtime code that ends up in a follower's process; depends on no A crate outside dev-dependencies.
+angzarr-bus-nats	B	the NATS JetStream adapter of the bus transport port (native only)	Owner 2026-12-09 (review C4/C7-8): group B, its row before its code.

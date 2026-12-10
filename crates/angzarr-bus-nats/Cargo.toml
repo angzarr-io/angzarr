@@ -1,0 +1,11 @@
+[package]
+name = "angzarr-bus-nats"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"
+description = "angzarr's NATS JetStream adapter of angzarr-bus's transport port: the live feed and the publish side, native only"
+repository = "https://github.com/angzarr-io/angzarr"
+publish = false
+
+[lints]
+workspace = true
