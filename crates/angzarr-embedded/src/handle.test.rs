@@ -2786,6 +2786,105 @@ fn two_commands_settling_one_stream_at_once_book_every_event_once() {
     );
 }
 
+// ------------ two chains settling one stream: a mark another chain covered
+
+/// Another kernel's whole chain on `account` 1 (a second deposit, settled
+/// by [`Bookkeeping`]), as a concurrent command's runs: it settles every
+/// event of the stream it owes and marks the position past them all.
+fn second_chain(inner: &MemoryStore) {
+    let mut registry = crate::toys::registry();
+    registry.policy(Bookkeeping).unwrap();
+    Kernel::new(&registry)
+        .on_retryable(crate::toys::no_retries())
+        .handle::<Account, _>(inner, deposit(4, 5), &at(31))
+        .ready()
+        .expect("the second command and its chain");
+}
+
+/// Two commands on one stream settling at once: the second's whole chain
+/// lands after the first's chain read its policy's position and booked its
+/// event, just before the first's mark. The second's chain settled the
+/// first's event too and marked the position past both, so the first's
+/// mark finds the position moved to its next or past: a mark another chain
+/// already covered (as angzarr-bus's `Hub::write` and `Reference::output`
+/// treat it), not a failure. The first command committed and its chain's
+/// work is done, so its call must not fail, and the position stays past
+/// every event.
+#[test]
+fn a_mark_another_chain_covered_before_it_landed_does_not_fail_the_call() {
+    use angzarr_ports::faulty::At;
+    let mut registry = registry();
+    registry.policy(Bookkeeping).unwrap();
+    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let store = Recording::default();
+    opened(&store, &registry, 1, 0);
+    // Armed at the first chain's position read; its writes after that are
+    // its booking's, then its mark's.
+    let armed = store.clone();
+    store.before(At::Position, move |_| {
+        armed.before_nth(At::Write, 2, second_chain);
+    });
+    let first = kernel
+        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .ready();
+    assert!(store.ran(At::Write), "the second chain ran before the mark");
+    if let Err(failure) = &first {
+        panic!("the first command's call failed: {failure:?}");
+    }
+    assert_eq!(
+        position(store.inner(), "bookkeeping", &cover("account", 1)),
+        4
+    );
+}
+
+/// The same two chains, the second landing after the first's chain read
+/// the stream it settles (the first's event only) and before it loads the
+/// ledger to book that event: the first's step then finds its command
+/// already booked (a duplicate) and marks the position past its trigger,
+/// alone. That mark is conditional on the position the first's run read,
+/// so it must not move the position back over the second's event, which
+/// the first's run never read and so would never settle again: a position
+/// never moves back.
+#[test]
+fn a_duplicates_mark_never_moves_a_position_back_over_what_another_chain_settled() {
+    use angzarr_ports::faulty::At;
+    let mut registry = registry();
+    registry.policy(Bookkeeping).unwrap();
+    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let store = Recording::default();
+    opened(&store, &registry, 1, 0);
+    // Armed at the first chain's position read; its reads after that are
+    // the account's (what it settles), then the ledger's (its booking's).
+    let armed = store.clone();
+    store.before(At::Position, move |_| {
+        armed.before_nth(At::Read, 2, second_chain);
+    });
+    let first = kernel
+        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .ready();
+    assert!(
+        store.ran(At::Read),
+        "the second chain ran before the booking"
+    );
+    if let Err(failure) = &first {
+        panic!("the first command's call failed: {failure:?}");
+    }
+    assert_eq!(
+        position(store.inner(), "bookkeeping", &cover("account", 1)),
+        4,
+        "the position past every event of the stream"
+    );
+    let book = crate::v1::EventBook {
+        pages: pages(store.inner(), &ledger_cover()),
+        ..Default::default()
+    };
+    let booked: Vec<u64> = payloads::<ledger::Recorded>(&[book])
+        .iter()
+        .map(|r| r.source_sequence)
+        .collect();
+    assert_eq!(booked, [0, 1, 2, 3], "every account event, once, in order");
+}
+
 // ------------------------------- every output of a reaction is dispatched
 
 /// A ledger whose handler faults (INTERNAL, a bug) for the first of
