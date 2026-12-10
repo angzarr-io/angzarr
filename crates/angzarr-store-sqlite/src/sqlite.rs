@@ -1151,11 +1151,13 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     }
 
     async fn covers(&mut self, domain: &str) -> Result<Vec<Cover>, StoreError> {
+        self.covers_by(statements::COVERS, domain).await
+    }
+
+    /// The covers `sql` selects in `domain`, as (edition, root) rows.
+    async fn covers_by(&mut self, sql: &str, domain: &str) -> Result<Vec<Cover>, StoreError> {
         let mut covers = Vec::new();
-        for row in self
-            .rows(statements::COVERS, [Value::Text(domain.to_string())])
-            .await?
-        {
+        for row in self.rows(sql, [Value::Text(domain.to_string())]).await? {
             let edition: String = row.try_get(0).map_err(unavailable)?;
             let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
             covers.push(rows::cover::<SqliteDialect>(domain, edition, &root)?);
@@ -1786,19 +1788,11 @@ impl DeadLetterStore for SqliteStore {
     async fn dead_lettered(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
         self.conn
             .settling(async {
-                let mut covers = Vec::new();
-                for row in self
-                    .conn
+                self.conn
                     .exec()
                     .await?
-                    .rows(statements::DEAD_LETTERED, [Value::Text(domain.to_string())])
-                    .await?
-                {
-                    let edition: String = row.try_get(0).map_err(unavailable)?;
-                    let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
-                    covers.push(rows::cover::<SqliteDialect>(domain, edition, &root)?);
-                }
-                Ok(covers)
+                    .covers_by(statements::DEAD_LETTERED, domain)
+                    .await
             })
             .await
     }
