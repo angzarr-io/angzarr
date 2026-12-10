@@ -12,10 +12,12 @@ publish = false
 
 [workspace]
 
-# angzarr-embedded at the rev that dispatches through angzarr-router and has
-# its entry point (angzarr-embedded-host's `run`), and the router at the rev
-# it names, so the app has one router and one angzarr-proto (angzarr core's,
-# at the rev angzarr-embedded and angzarr-cli both pin).
+# angzarr-embedded at the rev a generated app pins (angzarr-codegen's
+# ANGZARR_EMBEDDED_REV, a commit on main), and the router at the same rev,
+# so the app has one router and one angzarr-proto. The pin moves with that
+# constant, never alone. The app's sources are the generator's shapes of
+# this tree: until the rev reaches a commit that has them, this app builds
+# only against the tree (a `[patch]` of these crates to their paths).
 [dependencies]
 angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "66df97ceb80a2171d6586aede69cb1ede8633b25" }
 angzarr-embedded-host = { git = "https://github.com/angzarr-io/angzarr", rev = "66df97ceb80a2171d6586aede69cb1ede8633b25" }

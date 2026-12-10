@@ -7,9 +7,8 @@
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic};
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
-use angzarr_embedded::{CommandBookExt, Sampled, Timestamp, pack};
+use angzarr_embedded::{Answer, CommandBookExt, Sampled, Timestamp, pack};
 use angzarr_embedded_host::App;
-use kinds_app::domain::LedgerState;
 use kinds_app::domain::*;
 use kinds_app::ledger_state_impl::LedgerStateImpl;
 
@@ -28,13 +27,8 @@ fn line(diagnostic: &dyn Diagnostic) -> String {
 }
 
 /// `command` to `domain`'s stream at root `n`, the `n`th command, as
-/// `App::handle` answers it.
-async fn handle<C: DomainMessage>(
-    app: &App,
-    n: u8,
-    domain: &str,
-    command: C,
-) -> Result<(), angzarr_embedded::Failure<angzarr_embedded::Rejected>> {
+/// `App::handle` answers it: accepted or refused.
+async fn handle<C: DomainMessage>(app: &App, n: u8, domain: &str, command: C) -> Answer {
     let cover = Cover {
         domain: domain.to_string(),
         root: Some(Uuid::from_bytes([n; 16])),
@@ -49,22 +43,23 @@ async fn handle<C: DomainMessage>(
         },
         command_id: Uuid::from_bytes([0x70 | n; 16]),
     };
-    app.handle(book, &sampled).await.map(|_| ())
+    app.handle(book, &sampled)
+        .await
+        .expect("the command is answered")
 }
 
 /// `command` to `domain`'s stream at root `n`, the `n`th command, which
 /// must be handled.
 async fn send<C: DomainMessage>(app: &App, n: u8, domain: &str, command: C) {
-    handle(app, n, domain, command)
-        .await
-        .expect("the command is handled");
+    let Answer::Accepted(_) = handle(app, n, domain, command).await else {
+        panic!("the command is handled");
+    };
 }
 
 #[tokio::main]
 async fn main() {
     let ctx = Context::new(Timestamp::default());
-    let Err(Failed::Rejected { rejection, .. }) = LedgerStateImpl::default().post(&Post {}, &ctx)
-    else {
+    let Err(Failed::Rejected(rejection)) = LedgerStateImpl::default().post(&Post {}, &ctx) else {
         panic!("post refuses");
     };
     println!("{}", line(&rejection));
@@ -103,7 +98,7 @@ async fn main() {
     // Post refuses OVER_LIMIT: the answer is the refusal, its body the
     // typed refusal object (decision 14.95), no status of its own.
     match handle(&app, 4, "ledger", Post {}).await {
-        Err(angzarr_embedded::Failure::Rejected(rejected)) => {
+        Answer::Refused(rejected) => {
             println!("post refused: {}", rejected.refusal_object().type_url)
         }
         other => panic!("post refuses: {other:?}"),

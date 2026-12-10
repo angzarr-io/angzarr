@@ -13,7 +13,7 @@ impl WalletBuyInPolicyInterface for WalletBuyInPolicyImpl {
         _source: &[u8],
         event: &Held,
         _ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, BuyInStateOutput)>, Bug> {
+    ) -> Result<Vec<(Vec<u8>, WalletBuyInPolicyOutput)>, Bug> {
         Ok(vec![(
             event.buy_in.clone(),
             RecordHeld { cents: event.cents }.into(),
@@ -22,19 +22,15 @@ impl WalletBuyInPolicyInterface for WalletBuyInPolicyImpl {
 
     fn refused(
         &self,
-        command: BuyInStateCommand,
-        refusal: BuyInStateRefusal,
+        command: WalletBuyInPolicyCommand,
+        refusal: WalletBuyInPolicyRefusal,
         _ctx: &Refused,
     ) -> Result<WalletStateFact, Bug> {
-        match (command, refusal) {
-            (BuyInStateCommand::RecordHeld(_), BuyInStateRefusal::BuyInRefused(refusal)) => {
-                Ok(RecordBuyInRefused {
-                    reason: refusal.reason,
-                }
-                .into())
-            }
-            // Never sent: the wallet starts no buy-in.
-            _ => Err(Bug::new("wallet-buyin-unexpected-refusal")),
+        let WalletBuyInPolicyCommand::RecordHeld(_) = command;
+        let WalletBuyInPolicyRefusal::BuyInRefused(refusal) = refusal;
+        Ok(RecordBuyInRefused {
+            reason: refusal.reason,
         }
+        .into())
     }
 }

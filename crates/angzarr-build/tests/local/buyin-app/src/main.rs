@@ -53,7 +53,7 @@ async fn state<D: Domain<State = D> + Default>(app: &App, root: Uuid) -> D {
         let event = D::Event::from_any(any).expect("the event decodes");
         let at = angzarr_embedded::PageContext {
             cover: Some(&stream),
-            sequence: page.sequence,
+            sequence: page.sequence.expect("a recorded page has its sequence"),
             meta: page.meta.as_ref(),
         };
         D::apply(&mut state, &event, &at);

@@ -1,5 +1,5 @@
 //! BuyInWalletPolicyImpl: the scaffold of `BuyInWalletPolicy`'s implementation,
-//! its one `refused` callback over the wallet's commands and refusals, bodies
+//! its one `refused` callback over the Hold it sends and its refusal, bodies
 //! written: a refused Hold is answered with HoldLost.
 
 use crate::domain::*;
@@ -13,7 +13,7 @@ impl BuyInWalletPolicyInterface for BuyInWalletPolicyImpl {
         source: &[u8],
         event: &BuyInStarted,
         _ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, WalletStateOutput)>, Bug> {
+    ) -> Result<Vec<(Vec<u8>, BuyInWalletPolicyOutput)>, Bug> {
         Ok(vec![(
             event.wallet.clone(),
             Hold {
@@ -26,19 +26,15 @@ impl BuyInWalletPolicyInterface for BuyInWalletPolicyImpl {
 
     fn refused(
         &self,
-        command: WalletStateCommand,
-        refusal: WalletStateRefusal,
+        command: BuyInWalletPolicyCommand,
+        refusal: BuyInWalletPolicyRefusal,
         _ctx: &Refused,
     ) -> Result<BuyInStateFact, Bug> {
-        match (command, refusal) {
-            (WalletStateCommand::Hold(_), WalletStateRefusal::InsufficientFunds(refusal)) => {
-                Ok(HoldLost {
-                    short: refusal.short,
-                }
-                .into())
-            }
-            // Never sent: the buy-in deposits nothing.
-            _ => Err(Bug::new("buyin-wallet-unexpected-refusal")),
+        let BuyInWalletPolicyCommand::Hold(_) = command;
+        let BuyInWalletPolicyRefusal::InsufficientFunds(refusal) = refusal;
+        Ok(HoldLost {
+            short: refusal.short,
         }
+        .into())
     }
 }

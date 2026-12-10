@@ -6,8 +6,8 @@
 
 use angzarr_embedded::markup::{Commands, PolicyContext};
 use angzarr_embedded_macros::{on_event, policy};
+use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
-use angzarr_router::hpb;
 use angzarr_router::router::ProjectorHandler;
 
 /// Counts the ledger's events, a committed book at a time.
@@ -18,14 +18,17 @@ impl ProjectorHandler for Tally {
         "projector-tally"
     }
 
-    async fn dispatch(&self, req: &hpb::ProjectRequest) -> Result<hpb::ProjectResponse, CodedError> {
+    async fn dispatch(
+        &self,
+        req: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
         let events = req.events.clone().unwrap_or_default();
         let domain = events
             .cover
             .as_ref()
             .map_or("", |cover| cover.domain.as_str());
         println!("tally: {} events from {domain}", events.pages.len());
-        Ok(hpb::ProjectResponse::default())
+        Ok(cpb::ProjectResponse::default())
     }
 }
 
@@ -34,7 +37,12 @@ impl ProjectorHandler for Tally {
 #[derive(Clone, Debug, Default)]
 pub struct LedgerAudit;
 
-#[policy(name = crate::names::LEDGERAUDITPOLICY, source = crate::adapters::LedgerState, target = crate::adapters::AuditState)]
+#[policy(
+    name = crate::names::LEDGERAUDITPOLICY,
+    sources = [crate::adapters::LedgerState],
+    target = crate::adapters::AuditState,
+    sends = [crate::domain::Audit]
+)]
 impl LedgerAudit {
     #[on_event(crate::domain::Noted)]
     fn noted(

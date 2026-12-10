@@ -14,7 +14,7 @@ impl LedgerAuditPolicyInterface for LedgerAuditPolicyImpl {
         source: &[u8],
         _event: &Noted,
         _ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, AuditStateOutput)>, Bug> {
+    ) -> Result<Vec<(Vec<u8>, LedgerAuditPolicyOutput)>, Bug> {
         Ok(vec![(source.to_vec(), Audit {}.into())])
     }
 
@@ -22,8 +22,8 @@ impl LedgerAuditPolicyInterface for LedgerAuditPolicyImpl {
     /// Audit's two types, is printed as it is handed over.
     fn refused(
         &self,
-        _command: AuditStateCommand,
-        refusal: AuditStateRefusal,
+        _command: LedgerAuditPolicyCommand,
+        refusal: LedgerAuditPolicyRefusal,
         _ctx: &Refused,
     ) -> Result<LedgerStateFact, Bug> {
         println!("audit refused: {refusal:?}");
