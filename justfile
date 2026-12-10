@@ -166,6 +166,7 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/cherenkov-outcomes.selftest.sh
     @{{justfile_directory()}}/gates/selftest/pre-push.selftest.sh
     @{{justfile_directory()}}/gates/selftest/plain-purge-check.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/nats-server-fetch.selftest.sh
 
 # Wire lefthook's git hooks into the repository's .git/hooks. Worktrees share
 # .git/hooks, so this is once per clone, and again whenever lefthook.yml or

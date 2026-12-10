@@ -24,6 +24,7 @@ if [ -x "$dir/nats-server" ]; then
   exit 0
 fi
 name=nats-server-$version-$platform
+mkdir -p target
 work=$(mktemp -d target/nats-server-fetch.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 curl -fsSL --retry 3 -o "$work/$name.tar.gz" \
