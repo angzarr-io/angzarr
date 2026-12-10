@@ -23,7 +23,9 @@ impl<'k> Kernel<'k> {
     /// where the failure left it (past the event when its bug is
     /// dead-lettered and the kernel moves past bugs); failed in the relay,
     /// the position is past the event and an entry not done stays pending
-    /// ([`Kernel::relay_pending`]).
+    /// ([`Kernel::relay_pending`]). A write another instance covered (it
+    /// moved the position past the event: [`StoreError::covers_mark`]) is
+    /// the step done, with nothing of its own written or relayed.
     pub(crate) async fn react_served<S: Store + Outbox>(
         &self,
         store: &S,
@@ -63,17 +65,27 @@ impl<'k> Kernel<'k> {
         policy: &PolicyEntry,
         (source, recorded, page): (&Cover, u64, &EventPage),
     ) -> Result<Recorded, Failure<Infallible>> {
-        let position = [(policy.name(), source, page.plain_sequence() + 1)];
+        let next = page.plain_sequence() + 1;
+        let position = [Advance {
+            handler: policy.name(),
+            stream: source,
+            held: recorded,
+            next,
+        }];
         let store_failed = |e| Failure::Kernel(KernelError::Store(e));
         let stream = StreamRef::try_from(source).map_err(store_failed)?;
         let marks = [Mark {
             stream,
             expected: recorded,
-            next: page.plain_sequence() + 1,
+            next,
         }];
         if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
             let write = Write::marks(policy.name(), &marks);
-            store.write(write).await.map_err(store_failed)?;
+            match store.write(write).await {
+                // Another instance moved the position there or past.
+                Err(moved) if moved.covers_mark(next) => {}
+                written => drop(written.map_err(store_failed)?),
+            }
             return Ok(Recorded::default());
         }
         let book = self.upcast_trigger(source, page).await?;
@@ -85,7 +97,13 @@ impl<'k> Kernel<'k> {
             outbox: &entries,
             ..Write::by(policy.name())
         };
-        store.write(write).await.map_err(store_failed)?;
+        match store.write(write).await {
+            // Another instance served the trigger (its outputs its own, in
+            // the outbox) and moved the position there or past: nothing of
+            // this step's is owed, and none of its outputs is relayed.
+            Err(moved) if moved.covers_mark(next) => return Ok(Recorded::default()),
+            written => drop(written.map_err(store_failed)?),
+        }
         let mut relayed = Ok(());
         for (order, entry) in orders.into_iter().zip(&entries) {
             if let Err(failed) = run.relay(store, port, policy, &book, order, entry).await {

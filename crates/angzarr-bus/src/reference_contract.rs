@@ -237,9 +237,7 @@ impl<'s, E, S: EventStore> Reference<'s, E, S> {
     ) -> Result<(), StoreError> {
         let next = positions.iter().map(|(_, _, next)| *next).max();
         match self.output_once(name, positions, target).await {
-            Err(StoreError::PositionMoved { actual, .. }) if next.is_some_and(|n| actual >= n) => {
-                Ok(())
-            }
+            Err(moved) if next.is_some_and(|n| moved.covers_mark(n)) => Ok(()),
             written => written,
         }
     }

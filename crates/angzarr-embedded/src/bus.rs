@@ -436,17 +436,19 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         // A tombstone is no event a policy is called for: its position
         // moves past it, alone.
         if tombstone::is(page) {
+            let next = item.sequence + 1;
             let moved = match StreamRef::try_from(item.stream) {
                 Ok(stream) => {
                     let position = [Mark {
                         stream,
                         expected: item.recorded,
-                        next: item.sequence + 1,
+                        next,
                     }];
-                    self.store
-                        .write(Write::marks(name, &position))
-                        .await
-                        .map(drop)
+                    match self.store.write(Write::marks(name, &position)).await {
+                        // Another instance moved the position there or past.
+                        Err(moved) if moved.covers_mark(next) => Ok(()),
+                        written => written.map(drop),
+                    }
                 }
                 Err(error) => Err(error),
             };

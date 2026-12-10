@@ -960,6 +960,177 @@ async fn a_served_policys_bug_held_at_its_trigger_is_dead_lettered_in_the_store(
     );
 }
 
+/// A served policy's bug, dead-lettered, moves its position past the
+/// trigger, conditional on the position the bus read for the step. Another
+/// instance that served the stream further meanwhile (past the trigger and
+/// the event after it) has covered that mark: the step answers its bug
+/// alone, and the position never moves back over the event the other
+/// instance settled, which this one would never be handed again.
+#[tokio::test]
+async fn a_served_policys_bug_never_moves_a_position_back_over_what_another_instance_settled() {
+    use angzarr_ports::faulty::{At, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(&store, &registry, 1, 13);
+    deposit(&store, &registry, 1, 3, 5);
+    let kernel = kernel(&registry);
+    let unlucky = BusPolicy::new(crate::toys::Unlucky);
+    let account = cover("account", 1);
+    let stream = StreamRef::try_from(&account).unwrap();
+    // The bus read the position at the 13-cent deposit (sequence 1).
+    crate::testing::mark(store.inner(), "unlucky", stream, 1)
+        .await
+        .unwrap();
+    let page = store.inner().read(stream, 1, Some(2)).await.unwrap().pages[0].clone();
+    // Another instance settles sequences 1 and 2 just before this step's
+    // first write, the mark past its bug.
+    store.before(At::Write, |inner: &MemoryStore| {
+        let account = cover("account", 1);
+        let stream = StreamRef::try_from(&account).unwrap();
+        crate::testing::mark(inner, "unlucky", stream, 3)
+            .ready()
+            .unwrap();
+    });
+    let served = kernel
+        .react_served(
+            &store,
+            &unlucky.entry,
+            (&cover("account", 1), 1),
+            &page,
+            clock(),
+        )
+        .await;
+    assert!(
+        store.ran(At::Write),
+        "the other instance ran before the mark"
+    );
+    let failure = served.err().map(|f| format!("{f:?}")).unwrap_or_default();
+    assert!(
+        failure.contains("toy-unlucky-deposit") && !failure.contains("PositionMoved"),
+        "the policy's bug, not the store's refusal: {failure}"
+    );
+    assert_eq!(position(store.inner(), "unlucky", &account), 3);
+}
+
+/// Account 1 opened (sequences 0 and 1) and deposited into (2), `name`'s
+/// position at 1 as the bus read it for a step on sequence 1; armed so
+/// that, just before the step's first write, another instance serving the
+/// stream further moves that position to 3, past the trigger and the event
+/// after it.
+fn served_past_by_another(
+    name: &'static str,
+) -> (angzarr_ports::faulty::FaultyStore<MemoryStore>, Registry) {
+    use angzarr_ports::faulty::{At, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(&store, &registry, 1, 0);
+    deposit(&store, &registry, 1, 3, 5);
+    let account = cover("account", 1);
+    let stream = StreamRef::try_from(&account).unwrap();
+    crate::testing::mark(store.inner(), name, stream, 1)
+        .ready()
+        .unwrap();
+    store.before(At::Write, move |inner: &MemoryStore| {
+        let account = cover("account", 1);
+        let stream = StreamRef::try_from(&account).unwrap();
+        crate::testing::mark(inner, name, stream, 3)
+            .ready()
+            .unwrap();
+    });
+    (store, registry)
+}
+
+/// A served policy's step writes its outputs to the outbox with its
+/// position past the trigger, conditional on the position the bus read.
+/// Another instance that served the stream further meanwhile has covered
+/// that write (it wrote the trigger's outputs itself): the step is done,
+/// not failed, nothing of this instance's lands in the outbox to be
+/// relayed twice, and the position stays past what the other settled.
+#[tokio::test]
+async fn a_served_step_another_instance_covered_is_done_and_writes_nothing() {
+    use angzarr_ports::faulty::At;
+    let (store, registry) = served_past_by_another("bookkeeping");
+    let kernel = kernel(&registry);
+    let bookkeeping = BusPolicy::new(crate::toys::Bookkeeping);
+    let account = cover("account", 1);
+    let stream = StreamRef::try_from(&account).unwrap();
+    let page = store.inner().read(stream, 1, Some(2)).await.unwrap().pages[0].clone();
+    let served = kernel
+        .react_served(&store, &bookkeeping.entry, (&account, 1), &page, clock())
+        .await;
+    assert!(
+        store.ran(At::Write),
+        "the other instance ran before the write"
+    );
+    if let Err(failure) = served {
+        panic!("a covered step failed: {failure:?}");
+    }
+    assert_eq!(position(store.inner(), "bookkeeping", &account), 3);
+    let pending = crate::Outbox::pending(store.inner(), 10).ready().unwrap();
+    assert!(pending.is_empty(), "nothing of this instance's to relay");
+    assert!(ledger_records(store.inner()).is_empty(), "nothing relayed");
+}
+
+/// A served policy is never called for a tombstone: its position moves
+/// past it alone, conditional on the position the bus read. Another
+/// instance that moved it there or past has covered that mark: the step
+/// is done, not failed, and the position stays where the other left it.
+#[tokio::test]
+async fn a_served_tombstones_mark_another_instance_covered_is_done() {
+    use angzarr_ports::faulty::At;
+    let (store, registry) = served_past_by_another("bookkeeping");
+    let kernel = kernel(&registry);
+    let bookkeeping = BusPolicy::new(crate::toys::Bookkeeping);
+    let account = cover("account", 1);
+    let page = angzarr_ports::tombstone::page(1);
+    let served = kernel
+        .react_served(&store, &bookkeeping.entry, (&account, 1), &page, clock())
+        .await;
+    assert!(
+        store.ran(At::Write),
+        "the other instance ran before the mark"
+    );
+    if let Err(failure) = served {
+        panic!("a covered mark failed: {failure:?}");
+    }
+    assert_eq!(position(store.inner(), "bookkeeping", &account), 3);
+}
+
+/// The bus hands a policy subscription a tombstone: no policy is called,
+/// and its position moves past it alone, conditional on the position the
+/// bus read. Another instance that moved it there or past has covered the
+/// mark: the item is handled, not held to be handed again, and the
+/// position stays where the other left it.
+#[tokio::test]
+async fn a_tombstones_mark_another_instance_covered_is_handled() {
+    use angzarr_ports::faulty::At;
+    let (store, registry) = served_past_by_another("bookkeeping");
+    let kernel = kernel(&registry);
+    let dispatch = crate::KernelDispatch {
+        store: &store,
+        kernel: &kernel,
+        clock: &clock,
+    };
+    let bookkeeping = BusPolicy::new(crate::toys::Bookkeeping);
+    let account = cover("account", 1);
+    let page = angzarr_ports::tombstone::page(1);
+    let item = angzarr_bus::Item {
+        stream: &account,
+        sequence: 1,
+        recorded: 1,
+        attempt: 0,
+        last: false,
+        page: &page,
+    };
+    let answer = angzarr_bus::Dispatch::react(&dispatch, &bookkeeping, "bookkeeping", item).await;
+    assert!(
+        store.ran(At::Write),
+        "the other instance ran before the mark"
+    );
+    assert_eq!(answer, angzarr_bus::Answer::Handled);
+    assert_eq!(position(store.inner(), "bookkeeping", &account), 3);
+}
+
 /// A bus's serve can be spawned on a multi-threaded runtime.
 #[test]
 fn a_serve_is_send() {

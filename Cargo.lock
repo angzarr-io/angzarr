@@ -784,7 +784,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "coded-diagnostic"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d#93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=861d784b8058f24d3f8d06da653a9782c8080817#861d784b8058f24d3f8d06da653a9782c8080817"
 dependencies = [
  "tagma-core",
 ]
@@ -1158,7 +1158,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1197,7 +1197,7 @@ checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 [[package]]
 name = "file-system"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d#93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=861d784b8058f24d3f8d06da653a9782c8080817#861d784b8058f24d3f8d06da653a9782c8080817"
 dependencies = [
  "coded-diagnostic",
  "os",
@@ -1296,7 +1296,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 [[package]]
 name = "fnv-hash"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d#93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=861d784b8058f24d3f8d06da653a9782c8080817#861d784b8058f24d3f8d06da653a9782c8080817"
 
 [[package]]
 name = "foldhash"
@@ -1970,7 +1970,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cde48f36530cbd91b65f050101e6c056d6eb743cea2a8f0f19beef69c6742ff8"
 dependencies = [
  "scopeguard",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2211,7 +2211,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2268,7 +2268,7 @@ dependencies = [
 [[package]]
 name = "occurrence"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d#93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=861d784b8058f24d3f8d06da653a9782c8080817#861d784b8058f24d3f8d06da653a9782c8080817"
 dependencies = [
  "coded-diagnostic",
 ]
@@ -2309,7 +2309,7 @@ dependencies = [
 [[package]]
 name = "os"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d#93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=861d784b8058f24d3f8d06da653a9782c8080817#861d784b8058f24d3f8d06da653a9782c8080817"
 dependencies = [
  "fs4",
  "junction",
@@ -2517,7 +2517,7 @@ dependencies = [
 [[package]]
 name = "presentation"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d#93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=861d784b8058f24d3f8d06da653a9782c8080817#861d784b8058f24d3f8d06da653a9782c8080817"
 dependencies = [
  "coded-diagnostic",
  "fluent-bundle 0.15.3",
@@ -2829,7 +2829,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3533,7 +3533,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3543,13 +3543,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "test-dir"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d#93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=861d784b8058f24d3f8d06da653a9782c8080817#861d784b8058f24d3f8d06da653a9782c8080817"
 
 [[package]]
 name = "textwrap"
@@ -3605,7 +3605,7 @@ dependencies = [
 [[package]]
 name = "tidemark"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d#93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=861d784b8058f24d3f8d06da653a9782c8080817#861d784b8058f24d3f8d06da653a9782c8080817"
 dependencies = [
  "coded-diagnostic",
 ]
@@ -3613,7 +3613,7 @@ dependencies = [
 [[package]]
 name = "tidemark-prost"
 version = "0.1.0"
-source = "git+https://github.com/benjaminabbitt/rust-support?rev=93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d#93c5ca7324b2c4c9ff153c6590b2235bf6e04b5d"
+source = "git+https://github.com/benjaminabbitt/rust-support?rev=861d784b8058f24d3f8d06da653a9782c8080817#861d784b8058f24d3f8d06da653a9782c8080817"
 dependencies = [
  "prost",
  "tidemark",
@@ -4304,7 +4304,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
