@@ -1842,6 +1842,48 @@ mod parts {
         assert_eq!(*counted.0.lock().unwrap(), 2, "each call's step");
     }
 
+    /// SIMPLE for a command (angzarr's `HandleSync`, decision 14.121): the
+    /// App handles it as `handle` does and answers once each named
+    /// projector has projected its events, one projection per name; a
+    /// name listed twice is waited for once, and naming none is refused
+    /// before anything runs (decision 14.107).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn handle_sync_answers_the_named_projectors_projections() {
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        let counted = Counted::default();
+        registry
+            .projector_handler(&["left"], counted.clone())
+            .unwrap();
+        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+            .start()
+            .await;
+        let named = ["counted".to_string(), "counted".to_string()];
+        let answer = app.handle_sync(meet("left", 1), &named, &sampled(1)).await;
+        let synced = match answer.expect("handled") {
+            angzarr_embedded::Answer::Accepted(synced) => synced,
+            refused => panic!("accepted: {refused:?}"),
+        };
+        let projectors: Vec<_> = (synced.projections.iter())
+            .map(|p| p.projector.as_str())
+            .collect();
+        assert_eq!(projectors, ["counted"]);
+        assert_eq!(synced.handled.books().len(), 1, "left's event");
+        assert_eq!(*counted.0.lock().unwrap(), 1, "projected once");
+
+        let none = app.handle_sync(meet("left", 2), &[], &sampled(2)).await;
+        assert!(
+            matches!(
+                none,
+                Err(Failure::Kernel(
+                    angzarr_embedded::KernelError::SyncNoProjectors
+                ))
+            ),
+            "{none:?}"
+        );
+        assert!(app.events(&cover("left", 2)).await.unwrap().is_empty());
+    }
+
     /// At start, each store the resolver names is resumed: the policy work
     /// it owes is run, and a resume that fails is the application's to
     /// read, by its store's key, the start going on. The crash is forced:

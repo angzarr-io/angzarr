@@ -582,6 +582,21 @@ impl<R: Stores> App<R> {
         off_worker(kernel.record_any(&store, book, sampled)).await
     }
 
+    /// [`App::handle_in`], answered once each projector `projectors` names
+    /// has projected the events ([`Kernel::handle_sync`]): SIMPLE, angzarr's
+    /// `HandleSync`. A refused command waits for nothing.
+    pub async fn handle_sync_in(
+        &self,
+        key: &R::Key,
+        book: CommandBook,
+        projectors: &[String],
+        sampled: &Sampled,
+    ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
+        let store = self.store_of(key).await.map_err(Failure::Kernel)?;
+        let kernel = self.kernel();
+        off_worker(kernel.handle_sync(&store, book, projectors, sampled)).await
+    }
+
     /// [`App::record_in`], answered once each projector `projectors` names
     /// has projected the events ([`Kernel::record_sync`]).
     pub async fn record_sync_in(
@@ -767,6 +782,16 @@ impl<R: Stores<Key = ()>> App<R> {
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Infallible>> {
         self.record_in(&(), book, sampled).await
+    }
+
+    /// [`App::handle_sync_in`] the one store.
+    pub async fn handle_sync(
+        &self,
+        book: CommandBook,
+        projectors: &[String],
+        sampled: &Sampled,
+    ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
+        self.handle_sync_in(&(), book, projectors, sampled).await
     }
 
     /// [`App::record_sync_in`] the one store.
