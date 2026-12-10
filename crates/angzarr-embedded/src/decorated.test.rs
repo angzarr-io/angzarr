@@ -5931,23 +5931,8 @@ mod router {
         use ::angzarr_embedded::angzarr_router::router::DynCommandHandler;
         use ::angzarr_embedded::StepError;
         let up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut registry = registry();
         let flaky: Box<dyn DynCommandHandler> = Box::new(Flaky { up: up.clone() });
-        registry
-            .command_handler("remote", flaky, remote_descriptor())
-            .unwrap();
-        registry
-            .policy_dispatch(
-                PolicyDispatch::new("wallet-remote", "remote")
-                    .sending(sent::<Note>())
-                    .on_event("wallet", "toy.wallet.v1.Held", |_, source| {
-                        Ok(vec![::angzarr_embedded::angzarr_router::policy::command(
-                            source.cover.and_then(|c| c.root.clone()),
-                            any(Note {}),
-                        )])
-                    }),
-            )
-            .unwrap();
+        let registry = remote_registry(flaky);
         let store = Mem::new();
         let log = MemoryDeadLetters::new();
         let kernel = ::angzarr_embedded::Kernel::new(&registry)
@@ -6858,24 +6843,8 @@ mod router {
     /// [`faulty`], its handler failing with `error`.
     fn faulty_with(error: ::angzarr_embedded::angzarr_router::error::CodedError) -> Registry {
         use ::angzarr_embedded::angzarr_router::router::DynCommandHandler;
-        let mut registry = registry();
         let faulty: Box<dyn DynCommandHandler> = Box::new(Faulty { error });
-        registry
-            .command_handler("remote", faulty, remote_descriptor())
-            .unwrap();
-        registry
-            .policy_dispatch(
-                PolicyDispatch::new("wallet-remote", "remote")
-                    .sending(sent::<Note>())
-                    .on_event("wallet", "toy.wallet.v1.Held", |_, source| {
-                        Ok(vec![::angzarr_embedded::angzarr_router::policy::command(
-                            source.cover.and_then(|c| c.root.clone()),
-                            any(Note {}),
-                        )])
-                    }),
-            )
-            .unwrap();
-        registry
+        remote_registry(faulty)
     }
 
     /// A code the router does not know, failed FAILED_PRECONDITION with no

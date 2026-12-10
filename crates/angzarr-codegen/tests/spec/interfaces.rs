@@ -171,14 +171,7 @@ fn callbacks(w: &mut Generator, name: &str) -> Vec<syn::TraitItemFn> {
 
 /// The argument types of a method, after its receiver.
 fn parameters(f: &syn::TraitItemFn) -> Vec<(String, String)> {
-    f.sig
-        .inputs
-        .iter()
-        .filter_map(|input| match input {
-            syn::FnArg::Typed(t) => Some((text(&t.pat), text(&t.ty))),
-            syn::FnArg::Receiver(_) => None,
-        })
-        .collect()
+    arguments(&f.sig)
 }
 
 #[then(

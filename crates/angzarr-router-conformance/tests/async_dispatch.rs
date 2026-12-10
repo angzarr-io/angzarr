@@ -82,6 +82,8 @@ impl CommandHandler for AwaitedAggregate {
 
 /// A policy behind I/O.
 struct AwaitedPolicy {
+    /// The domains it reads, as its remote descriptor would list them.
+    sources: Vec<String>,
     reactions: Pending<cpb::ReactResponse>,
     translation: Pending<cpb::TranslateResponse>,
 }
@@ -91,9 +93,7 @@ impl PolicyComponent for AwaitedPolicy {
         "remote-policy"
     }
     fn input_domains(&self) -> &[String] {
-        static SOURCES: std::sync::LazyLock<Vec<String>> =
-            std::sync::LazyLock::new(|| vec!["order".to_string()]);
-        &SOURCES
+        &self.sources
     }
     fn sends(&self) -> &[String] {
         &[]
@@ -262,6 +262,7 @@ async fn a_boxed_policy_is_awaited_until_it_answers() {
     let (reactions, pending_reactions) = waiting();
     let (translation, pending_translation) = waiting();
     let policy: Box<dyn DynPolicyComponent> = Box::new(AwaitedPolicy {
+        sources: vec!["order".to_string()],
         reactions: pending_reactions,
         translation: pending_translation,
     });
