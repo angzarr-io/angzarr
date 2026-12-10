@@ -160,6 +160,7 @@ dependencies = [
  "prost",
  "prost-types",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
