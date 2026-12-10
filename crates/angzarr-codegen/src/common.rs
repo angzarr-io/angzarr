@@ -83,6 +83,22 @@ pub(crate) fn sent_refusals<'a>(
     sent(policy, target).filter(|i| !i.fact && !i.refuses.is_empty())
 }
 
+/// The refusal messages the commands `policy` sends name, each once, in
+/// the order first named: the arms of its refusal choice (decisions 14.95,
+/// 14.126).
+pub(crate) fn sent_refusal_messages(
+    policy: &crate::model::Component,
+    target: &crate::model::Component,
+) -> Vec<MessageDescriptor> {
+    let mut refusals: Vec<MessageDescriptor> = Vec::new();
+    for refusal in sent_refusals(policy, target).flat_map(|i| &i.refuses) {
+        if !refusals.contains(refusal) {
+            refusals.push(refusal.clone());
+        }
+    }
+    refusals
+}
+
 /// The name of the choice a command refusing several types refuses with
 /// (`<Command>Refuses`) in the domain layer, which no message or enum may
 /// take.

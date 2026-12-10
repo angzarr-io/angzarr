@@ -869,15 +869,10 @@ fn sent_refusal_choices(
     };
     let name = format_ident!("{name}");
     let command = format_ident!("{}", crate::scaffold::sent_command_name(policy));
-    let refusable: Vec<&crate::model::Input> =
-        crate::common::sent_refusals(policy, target).collect();
-    let commands: Vec<MessageDescriptor> = refusable.iter().map(|i| i.message.clone()).collect();
-    let mut refusals: Vec<MessageDescriptor> = Vec::new();
-    for refusal in refusable.iter().flat_map(|i| &i.refuses) {
-        if !refusals.contains(refusal) {
-            refusals.push(refusal.clone());
-        }
-    }
+    let commands: Vec<MessageDescriptor> = crate::common::sent_refusals(policy, target)
+        .map(|i| i.message.clone())
+        .collect();
+    let refusals = crate::common::sent_refusal_messages(policy, target);
     let command_doc = format!(
         " A command {} sends that can refuse: what its refusal callback is handed refused.",
         policy.name

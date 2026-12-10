@@ -137,11 +137,8 @@ async fn handed_ended(
 
 #[then("no aggregate is handed it")]
 fn no_aggregate_handed(w: &mut Coordinator) {
-    for domain in w.domains.keys().cloned().collect::<Vec<_>>() {
-        for delivered in w.business(&domain).delivered() {
-            let pages = delivered.history().map_or(&[][..], |h| &h.pages[..]);
-            assert!(!pages.iter().any(is_ended), "{domain}: {delivered:?}");
-        }
+    for (domain, pages) in super::editions::handed_pages(w) {
+        assert!(!pages.iter().any(is_ended), "{domain}: {pages:?}");
     }
 }
 

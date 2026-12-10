@@ -18,7 +18,7 @@ use angzarr_embedded::angzarr_ports::{Cause, Editions, StoreError};
 use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{
-    event_page, meta_event, Cover, EditionEnded, EditionSummary, EventMeta, MetaEvent,
+    event_page, meta_event, Cover, EditionEnded, EditionSummary, EventMeta, EventPage, MetaEvent,
 };
 use angzarr_embedded::Failure;
 
@@ -582,15 +582,29 @@ fn no_handler_given_fork(w: &mut Coordinator) {
     }
 }
 
+/// Every page of the histories each domain's business code was handed,
+/// by domain.
+pub(crate) fn handed_pages(w: &mut Coordinator) -> Vec<(String, Vec<EventPage>)> {
+    let domains: Vec<String> = w.domains.keys().cloned().collect();
+    domains
+        .into_iter()
+        .flat_map(|domain| {
+            let handed: Vec<Vec<EventPage>> = (w.business(&domain).delivered().iter())
+                .map(|delivered| {
+                    (delivered.history())
+                        .map(|h| h.pages.clone())
+                        .unwrap_or_default()
+                })
+                .collect();
+            handed.into_iter().map(move |pages| (domain.clone(), pages))
+        })
+        .collect()
+}
+
 #[then("business code is handed only pages of the event arm")]
 fn only_event_pages(w: &mut Coordinator) {
-    for domain in w.domains.keys().cloned().collect::<Vec<_>>() {
-        for delivered in w.business(&domain).delivered() {
-            let pages = (delivered.history())
-                .map(|h| h.pages.clone())
-                .unwrap_or_default();
-            assert!(pages.iter().all(is_event), "{pages:?}");
-        }
+    for (domain, pages) in handed_pages(w) {
+        assert!(pages.iter().all(is_event), "{domain}: {pages:?}");
     }
 }
 

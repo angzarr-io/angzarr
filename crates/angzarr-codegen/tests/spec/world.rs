@@ -173,23 +173,7 @@ impl Generator {
     /// none (the scenarios naming only a policy's events leave its source
     /// implied, as they leave its destination, [`Generator::sends`]).
     pub fn sourced(&mut self, event: &str) {
-        let event = full(event);
-        let package_of = event
-            .rsplit_once('.')
-            .map(|(p, _)| p.to_string())
-            .expect("a full name");
-        let owned = self.protos.messages.values().any(|m| {
-            m.component.as_ref().is_some_and(|c| {
-                matches!(c.kind.as_str(), "AGGREGATE" | "PROCESS_MANAGER")
-                    && c.domain.as_deref().map(package) == Some(package_of.clone())
-            })
-        });
-        if !owned {
-            let owner = format!("{}State", anchor_of(&package_of));
-            let last = self.last_component.clone();
-            self.component(&owner, "AGGREGATE", &package_of).domain = Some(package_of.clone());
-            self.last_component = last;
-        }
+        self.implied_owner(&full(event), &["AGGREGATE", "PROCESS_MANAGER"]);
     }
 
     /// The component `name` sends `sends`. Its destination is the
@@ -198,24 +182,34 @@ impl Generator {
     /// scenarios naming only the sender leave the destination implied).
     pub fn sends(&mut self, name: &str, sends: &str) {
         let sends = full(sends);
-        let package_of = sends
+        if let Some(owner) = self.implied_owner(&sends, &["AGGREGATE"]) {
+            self.input(&sends, &owner);
+        }
+        self.component_named(name).sends.push(sends);
+    }
+
+    /// The aggregate of the domain named by `message`'s package, declared
+    /// (and its anchor answered) when no component of one of `kinds` owns
+    /// that domain; the component last declared stays the last.
+    fn implied_owner(&mut self, message: &str, kinds: &[&str]) -> Option<String> {
+        let package_of = message
             .rsplit_once('.')
             .map(|(p, _)| p.to_string())
             .expect("a full name");
         let owned = self.protos.messages.values().any(|m| {
             m.component.as_ref().is_some_and(|c| {
-                c.kind == "AGGREGATE"
+                kinds.contains(&c.kind.as_str())
                     && c.domain.as_deref().map(package) == Some(package_of.clone())
             })
         });
-        if !owned {
-            let owner = format!("{}State", anchor_of(&package_of));
-            let last = self.last_component.clone();
-            self.component(&owner, "AGGREGATE", &package_of).domain = Some(package_of.clone());
-            self.last_component = last;
-            self.input(&sends, &owner);
+        if owned {
+            return None;
         }
-        self.component_named(name).sends.push(sends);
+        let owner = format!("{}State", anchor_of(&package_of));
+        let last = self.last_component.clone();
+        self.component(&owner, "AGGREGATE", &package_of).domain = Some(package_of.clone());
+        self.last_component = last;
+        Some(owner)
     }
 
     /// The protos compiled and generated from: the descriptors.

@@ -49,9 +49,11 @@ use std::collections::BTreeSet;
 
 use prost_reflect::{EnumDescriptor, Kind, MessageDescriptor};
 
-use crate::common::{Arm, local_name, sent, sent_refusals, snake, wire_name};
+use crate::common::{
+    Arm, local_name, sent, sent_refusal_messages, sent_refusals, snake, wire_name,
+};
 use crate::error::{CodegenError, ProtoError, UseError};
-use crate::model::{self, ALL_KINDS, Component, ComponentKind, Input};
+use crate::model::{self, ALL_KINDS, Component, ComponentKind};
 use crate::scaffold::{Owner, ScaffoldFile};
 use dispatch::dispatch;
 use domain::domain_py;
@@ -429,17 +431,13 @@ fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> 
                 .map(|i| i.message.clone())
                 .collect();
         }
-        let handed: Vec<&Input> = sent_refusals(&component, target).collect();
-        if !handed.is_empty() && !facts.is_empty() {
-            let mut refusals: Vec<MessageDescriptor> = Vec::new();
-            for refused in handed.iter().flat_map(|i| &i.refuses) {
-                if !refusals.contains(refused) {
-                    refusals.push(refused.clone());
-                }
-            }
+        let refusable: Vec<MessageDescriptor> = sent_refusals(&component, target)
+            .map(|i| i.message.clone())
+            .collect();
+        if !refusable.is_empty() && !facts.is_empty() {
             refusal = Some(RefusalPath {
-                refusable: handed.iter().map(|i| i.message.clone()).collect(),
-                refusals,
+                refusable,
+                refusals: sent_refusal_messages(&component, target),
             });
         }
     }
