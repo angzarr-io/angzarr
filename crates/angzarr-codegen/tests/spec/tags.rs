@@ -49,10 +49,15 @@ const PENDING_PM_EVENTS: Tag = Tag {
 };
 
 /// A client's answer, accepted or one of a per-command refusal union
-/// (decision 14.124): no generated client surface answers so yet.
+/// (decision 14.124). angzarr-codegen generates the component side only
+/// (wire types, domain layers, adapters, register(), the Python dispatch,
+/// JSON and descriptors): no generated code sends a command or reads its
+/// answer, so there is no client answer to shape. The scenario's handler
+/// half (a command's `<Command>Refuses` choice) is generated and held by
+/// tests/refusals.rs.
 const PENDING_CLIENT_ANSWER: Tag = Tag {
     name: "pending_client_answer",
-    why: "a generated client answer of accepted or a per-command refusal union: no generated client surface answers so yet",
+    why: "the generator emits no client surface (no generated code sends a command or reads its answer); the handler's per-command refusal choice is generated",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
