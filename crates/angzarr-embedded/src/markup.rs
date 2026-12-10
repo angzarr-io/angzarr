@@ -8,9 +8,9 @@
 //!
 //! - [`Context`]: an aggregate handler's third argument, what it may read
 //!   besides itself and its input: one context, an aggregate's and a
-//!   process manager's alike, its stream's root ([`Context::root`]) and
-//!   whether a natural key is the stream's ([`Context::rooted_by`],
-//!   [`NotItsStream`]: `#[handles_cmd(C, rooted_by = field)]`).
+//!   process manager's alike, and its stream's root ([`Context::root`]).
+//!   Whether an input is on the stream its `(root)` field names is the
+//!   kernel's check, from its descriptor (decision 14.150).
 //! - [`PageContext`]: an applier's optional third argument, where its event
 //!   sits: its stream, its sequence and its whole metadata.
 //! - [`DomainMessage`]: a domain type (angzarr-codegen's domain layer) and
@@ -79,7 +79,6 @@ use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventRef, FactOrigin, Uuid};
 use angzarr_router::cpb;
 use angzarr_router::error::HandlerError;
-use coded_diagnostic::code;
 use prost_types::{Any, Timestamp};
 
 use super::aggregate::Aggregate;
@@ -186,53 +185,6 @@ impl Context {
             .cover
             .as_ref()
             .and_then(|cover| cover.root.as_ref())
-    }
-
-    /// Whether the stream is the one `aggregate`'s natural key `key` names:
-    /// its root is `key`'s UUIDv5 under `aggregate`
-    /// ([`ids::compute_root`](angzarr_proto::ids::compute_root)), as
-    /// [`Cover::natural`](super::CoverExt::natural) addresses it. What
-    /// `#[handles_cmd(C, rooted_by = field)]` checks before its handler
-    /// runs; [`NotItsStream`] otherwise.
-    pub fn rooted_by(&self, aggregate: &str, key: &str) -> Result<(), NotItsStream> {
-        let derived = angzarr_proto::ids::compute_root(aggregate, key).ok();
-        match derived.is_some() && derived.as_ref() == self.root() {
-            true => Ok(()),
-            false => Err(NotItsStream {
-                aggregate: aggregate.to_string(),
-                key: key.to_string(),
-            }),
-        }
-    }
-}
-
-/// A command whose natural key is not its stream's: its key's UUIDv5 under
-/// its aggregate is not the root it was sent to ([`Context::rooted_by`]), so
-/// it would record one entity's events on another's stream. Refused
-/// INVALID_ARGUMENT, before its handler runs, by a `#[handles_cmd(C,
-/// rooted_by = field)]` handler ([`run_rooted_command`]).
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct NotItsStream {
-    pub aggregate: String,
-    pub key: String,
-}
-
-impl fmt::Display for NotItsStream {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        coded_diagnostic::display(self, f)
-    }
-}
-
-impl coded_diagnostic::Diagnostic for NotItsStream {
-    fn code(&self) -> &str {
-        code!("not-its-stream")
-    }
-
-    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
-        vec![
-            ("aggregate", self.aggregate.as_str().into()),
-            ("key", self.key.as_str().into()),
-        ]
     }
 }
 
@@ -1452,32 +1404,6 @@ where
 {
     let ctx = context_of(cctx);
     let command = input::<C>(any)?;
-    decide(state, command, &ctx, handler)
-}
-
-/// [`run_command`] for a command whose natural key, `key` of it, names its
-/// stream: refused before `handler` runs, when the stream's root is not
-/// the key's ([`Context::rooted_by`]), refused INVALID_ARGUMENT
-/// ([`NotItsStream`]: a command sent to another entity's stream is the
-/// sender's mistake, and no typed refusal of the command's). What
-/// `#[handles_cmd(C, rooted_by = field)]` registers.
-pub fn run_rooted_command<A, C, O, E>(
-    any: &Any,
-    state: &A,
-    cctx: &CommandContext,
-    key: impl FnOnce(&C) -> &str,
-    handler: impl FnOnce(&A, C, &Context) -> Result<O, E>,
-) -> Result<angzarr_router::aggregate::Emit<A>, HandlerError>
-where
-    A: Aggregate<State = A>,
-    C: DomainMessage,
-    O: Emits<A>,
-    E: Fails<A>,
-{
-    let ctx = context_of(cctx);
-    let command = input::<C>(any)?;
-    ctx.rooted_by(A::NAME, key(&command))
-        .map_err(|refusal| super::route::invalid_argument(&refusal))?;
     decide(state, command, &ctx, handler)
 }
 

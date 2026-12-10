@@ -119,6 +119,7 @@ mod policy;
 mod projector;
 mod publish;
 mod registry;
+mod root;
 mod route;
 mod snapshot_policy;
 mod store;
@@ -293,10 +294,6 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(boxed(upcast_samples()));
     samples.extend(boxed(failure_samples()));
     samples.extend(boxed(router_samples()));
-    samples.push(Box::new(markup::NotItsStream {
-        aggregate: sample_aggregate(),
-        key: "swift-amber-falcon".to_string(),
-    }));
     samples.push(Box::new(NotSnapshotted {
         anchor: "toy.wallet.v1.WalletState".to_string(),
     }));

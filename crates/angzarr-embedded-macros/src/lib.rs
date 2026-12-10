@@ -108,8 +108,8 @@
 //!   does not compile.
 //!
 //!   On a process manager, `starts` marks a starting input of either kind.
-//!   An argument that does not apply to the kind (`refuses(..)` or
-//!   `rooted_by` on a fact handler, `starts` on an aggregate's) does not
+//!   An argument that does not apply to the kind (`refuses(..)` on a fact
+//!   handler, `starts` on an aggregate's) does not
 //!   compile, and the error names the kind. That a message declared
 //!   `(fact)` has no command handler is held by the types, because a
 //!   policy's fact reaches only a handler that `markup::Ingests` it, and a
@@ -125,13 +125,6 @@
 //!   a fact's origin, correlation and rules version; for an event of the
 //!   decision being made, the metadata it is stamped with when it
 //!   commits, so the state decided is the state replayed).
-//! - `rooted_by = field` on a command handler's [`handles_cmd`]: the command's `field` (a
-//!   `String`, or anything `AsRef<str>`) is its natural key, and the
-//!   stream's root must be that key's UUIDv5 under the aggregate
-//!   (`Context::rooted_by`, as `Cover::natural` addresses it); a command
-//!   sent elsewhere is refused INVALID_ARGUMENT before its handler runs,
-//!   under `angzarr-embedded-not-its-stream`: it is no typed refusal of the
-//!   command's.
 //!
 //! There are no other markers on an aggregate: a refusal of a policy's command
 //! reaches that policy's ReactToRefusal callback, never an aggregate, so an aggregate's
@@ -3311,8 +3304,7 @@ pub fn process_manager(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Marks a command handler (a request: it may fail):
 /// `#[handles_cmd(Cmd)]`, with optionally `refuses(T, ..)` (its typed
-/// refusal objects), `rooted_by = field` and, on a process manager,
-/// `starts`. Returns `Result<_, Failed<Unrefusable>>`, or with `refuses`
+/// refusal objects) and, on a process manager, `starts`. Returns `Result<_, Failed<Unrefusable>>`, or with `refuses`
 /// `Result<_, Refuses<Self, Cmd>>`. Inert: [`aggregate`] and
 /// [`process_manager`] read it.
 #[proc_macro_attribute]
@@ -3322,7 +3314,7 @@ pub fn handles_cmd(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Marks a fact handler (a fact already happened: it is never refused):
 /// `#[handles_fact(Fact)]`, with optionally, on a process manager,
-/// `starts`; `refuses` and `rooted_by` are refused, naming the kind. Returns
+/// `starts`; `refuses` is refused, naming the kind. Returns
 /// the router's `Result<FactEmit<Self>, Bug>`: its one failure is a bug.
 /// Inert: [`aggregate`] and [`process_manager`] read it.
 #[proc_macro_attribute]
@@ -3906,8 +3898,6 @@ struct Marker {
     starts: Option<Ident>,
     refuses: Vec<Type>,
     refuses_key: Option<Ident>,
-    /// `rooted_by = field`: the command's natural key, its stream's root.
-    rooted_by: Option<Ident>,
     /// `conflict = MODE`: a command's conflict mode (decision 14.122).
     conflict: Option<Ident>,
     /// `commutes_with(E, ..)`: the events an event commutes with.
@@ -3923,7 +3913,6 @@ impl Parse for Marker {
             starts: None,
             refuses: Vec::new(),
             refuses_key: None,
-            rooted_by: None,
             conflict: None,
             commutes_with: Vec::new(),
             commutes_key: None,
@@ -3944,10 +3933,6 @@ impl Parse for Marker {
                         .extend(Punctuated::<Type, Token![,]>::parse_terminated(&types)?);
                     marker.refuses_key = Some(key);
                 }
-                "rooted_by" => {
-                    input.parse::<Token![=]>()?;
-                    marker.rooted_by = Some(input.parse()?);
-                }
                 "conflict" => {
                     input.parse::<Token![=]>()?;
                     marker.conflict = Some(input.parse()?);
@@ -3963,7 +3948,7 @@ impl Parse for Marker {
                 _ => return Err(Error::new_spanned(
                     key,
                     "a handler marker takes its type, then optionally `starts`, `refuses(..)`, \
-                     `rooted_by = <field>`, `conflict = <mode>` (a command's) and \
+                     `conflict = <mode>` (a command's) and \
                      `commutes_with(..)` (an event's)",
                 )),
             }
@@ -3987,15 +3972,6 @@ fn refuse_extras(x: &Marked<'_>, starts_allowed: bool) -> syn::Result<()> {
                 ),
                 _ => "`starts` marks a process manager's command or fact handler only".into(),
             },
-        ));
-    }
-    if let (Some(field), true) = (&x.args.rooted_by, x.marker != "handles_cmd") {
-        return Err(Error::new_spanned(
-            field,
-            format!(
-                "`rooted_by` names a command's natural key: this is {kind}, and only a command \
-                 handler checks it"
-            ),
         ));
     }
     if let (Some(refuses), true) = (&x.args.refuses_key, x.marker != "handles_cmd") {
@@ -4551,21 +4527,10 @@ impl<'a> Decorated<'a> {
                 true => quote!(#m::windowed::<#self_ty, #ty, _, _>(cctx, <#self_ty>::#method)?),
                 false => quote!(<#self_ty>::#method),
             };
-            match (x.marker, &x.args.rooted_by) {
-                ("handles_cmd", None) => quote! {
+            match x.marker {
+                "handles_cmd" => quote! {
                     .on_command(#name, |any, state, cctx| {
                         #m::run_command::<#self_ty, #ty, _, _>(any, state, cctx, #handler)
-                    })
-                },
-                ("handles_cmd", Some(field)) => quote! {
-                    .on_command(#name, |any, state, cctx| {
-                        #m::run_rooted_command::<#self_ty, #ty, _, _>(
-                            any,
-                            state,
-                            cctx,
-                            |cmd: &#ty| ::core::convert::AsRef::<str>::as_ref(&cmd.#field),
-                            #handler,
-                        )
                     })
                 },
                 _ => quote! {

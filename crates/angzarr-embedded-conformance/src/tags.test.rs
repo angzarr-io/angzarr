@@ -218,11 +218,11 @@ const UNBOUND_PM_EVENT_DECLARATIONS: Tag = Tag {
     why: "slice 7d: a process manager answering an event it does not declare; the kernel checks a process manager's own events, but hands it commands and facts, not events",
 };
 
-/// The (root) field (decision 14.150): an input of a rooted type checked
-/// against the stream its field names, and a rooted output sent to it.
+/// A rooted output sent with no root (decision 14.150): its root derived
+/// from its field by the generated sender.
 const UNBOUND_ROOT_FIELDS: Tag = Tag {
     name: "unbound_root_fields",
-    why: "R9: the kernel does not yet read a root field from the descriptor; the markup's rooted_by checks a natural key in the handler",
+    why: "R9: generated senders do not yet derive an output's root from its (root) field; the kernel checks every rooted input's stream",
 };
 
 /// A fact its destination cannot record: bounded retries, then parked as a
@@ -406,9 +406,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1092", UNBOUND_PM_EVENT_DECLARATIONS),
     // root_fields.feature
     ("C-1104", UNBOUND_ROOT_FIELDS),
-    ("C-1105", UNBOUND_ROOT_FIELDS),
-    ("C-1106", UNBOUND_ROOT_FIELDS),
-    ("C-1107", UNBOUND_ROOT_FIELDS),
+    ("C-1107", IN_PROCESS_CHAIN),
     // policy_facts.feature, dead_letter_queue.feature, edition_forks.feature
     ("C-0977", UNBOUND_FACT_STALL),
     ("C-1051", UNBOUND_FACT_STALL),

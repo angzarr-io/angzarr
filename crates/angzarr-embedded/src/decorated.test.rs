@@ -1226,8 +1226,8 @@ impl Toggle {
 
 // ---------------------------------------------------------------- the badge
 
-/// An aggregate whose stream is rooted by its natural key (`rooted_by`),
-/// and whose applier reads where each event sits (its `&PageContext`).
+/// An aggregate whose stream is named by its natural key, and whose
+/// applier reads where each event sits (its `&PageContext`).
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Badge {
     /// Each folded event's sequence and metadata, the decision's own
@@ -1272,7 +1272,7 @@ impl Badge {
     /// Issue the badge its key names; the decision's own event is folded,
     /// before the continuation runs, at the stream's next sequence, and the
     /// continuation keeps the badge it ran on ([`DECIDED`]).
-    #[handles_cmd(Issue, rooted_by = key)]
+    #[handles_cmd(Issue)]
     fn issue(&self, cmd: Issue, ctx: &Context) -> Result<Emit<Self>, Failed<Unrefusable>> {
         let due = ctx.command.next_sequence;
         Ok(
@@ -3386,38 +3386,7 @@ mod full_context {
         );
     }
 
-    /// A command whose natural key names another stream is the sender's
-    /// mistake, not a typed refusal and not a bug: it is refused
-    /// INVALID_ARGUMENT under not-its-stream before its handler runs, and
-    /// records nothing.
-    #[test]
-    fn a_command_whose_key_names_another_stream_is_refused_invalid_argument() {
-        let mut badge = badge("gold");
-        let failed = badge
-            .when(Issue {
-                key: "silver".to_string(),
-            })
-            .result();
-        let Err(Failure::Kernel(KernelError::Router(error))) = failed else {
-            panic!("refused, not {failed:?}");
-        };
-        assert_eq!(error.code, code!("not-its-stream"));
-        assert_eq!(
-            error.grpc,
-            ::angzarr_embedded::angzarr_router::error::GrpcCode::InvalidArgument
-        );
-        assert_eq!(
-            (
-                error.extras.get("aggregate").map(String::as_str),
-                error.extras.get("key").map(String::as_str)
-            ),
-            (Some("badge"), Some("silver"))
-        );
-        assert!(badge.pages().is_empty());
-    }
-
-    /// A handler's context names its stream's root, and says whether a
-    /// natural key is its stream's.
+    /// A handler's context names its stream's root, and none without one.
     #[test]
     fn a_handlers_context_names_its_root() {
         let cover = Cover::natural("badge", "gold");
@@ -3426,21 +3395,8 @@ mod full_context {
             ..CommandContext::default()
         });
         assert_eq!(ctx.root(), cover.root.as_ref());
-        assert_eq!(ctx.rooted_by("badge", "gold"), Ok(()));
-        assert_eq!(
-            ctx.rooted_by("badge", "silver"),
-            Err(markup::NotItsStream {
-                aggregate: "badge".to_string(),
-                key: "silver".to_string(),
-            })
-        );
-        assert!(
-            ctx.rooted_by("ba:dge", "gold").is_err(),
-            "an aggregate that derives no root"
-        );
         let rootless = Context::new(at(1));
         assert_eq!(rootless.root(), None);
-        assert!(rootless.rooted_by("badge", "gold").is_err());
     }
 
     fn full_meta() -> ::angzarr_embedded::v1::EventMeta {

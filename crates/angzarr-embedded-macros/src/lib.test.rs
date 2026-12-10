@@ -368,19 +368,6 @@ fn refuses_on_a_fact_is_refused_naming_the_kind() {
 }
 
 #[test]
-fn rooted_by_on_a_fact_is_refused_naming_the_kind() {
-    let error = handled(
-        Kind::Aggregate,
-        "handles_fact",
-        quote!(Cut, rooted_by = key),
-        fact_signature(),
-    )
-    .expect_err("refused");
-    assert!(error.contains("a fact handler"), "{error}");
-    assert!(error.contains("`rooted_by`"), "{error}");
-}
-
-#[test]
 fn starts_on_an_aggregate_is_refused_naming_the_kind() {
     for (marker, signature, kind) in [
         ("handles_cmd", command_signature(), "command handler"),

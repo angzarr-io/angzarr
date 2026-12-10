@@ -306,7 +306,10 @@ pub(crate) enum Admitted {
 /// step 3 read (`recorded`, the events found under its id; whether its
 /// stream `exists`), in order:
 /// 1. events found under its id are [`Admitted::Duplicate`];
-/// 2. a process manager's start rule: with no instance, an input whose type
+/// 2. an input whose type marks a `(root)` field, upcast, must be on the
+///    stream the field names, else INVALID_ARGUMENT
+///    `ANGZARR_REASON_NOT_ITS_STREAM` (decision 14.150; `root::its_stream`);
+/// 3. a process manager's start rule: with no instance, an input whose type
 ///    after upcasting (`current`) is not one of its starting types is not
 ///    delivered, FAILED_PRECONDITION `ANGZARR_REASON_PM_NO_INSTANCE`, naming
 ///    its stream and type: a command is refused, and a fact, which is never
@@ -321,6 +324,14 @@ pub(crate) fn admit(
 ) -> Result<Admitted, Failure<Rejected>> {
     if !recorded.is_empty() {
         return Ok(Admitted::Duplicate(recorded));
+    }
+    if let Ok(current) = current {
+        let marked = registry
+            .catalog()
+            .root_field(command.aggregate(), type_name(&current.type_url));
+        if let Some(root) = marked {
+            super::root::its_stream(command.cover(), current, &root)?;
+        }
     }
     let Some(starting) = registry.catalog().starting_types(command.aggregate()) else {
         return Ok(Admitted::Dispatch);
@@ -1006,6 +1017,9 @@ mod tests;
 #[cfg(test)]
 #[path = "declarations.test.rs"]
 mod declarations_tests;
+#[cfg(test)]
+#[path = "roots.test.rs"]
+mod roots_tests;
 
 #[cfg(test)]
 #[path = "conflict.test.rs"]
