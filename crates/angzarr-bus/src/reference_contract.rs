@@ -586,8 +586,7 @@ impl<L: Live> Harness for ReferenceRun<L> {
     }
 
     fn fail_position_commit(&self, outputs: usize) {
-        let sound = std::iter::repeat_n(Fault::Sound, outputs.saturating_sub(1));
-        self.store.fail(sound.chain([Fault::Unavailable]));
+        fail_position_commit(&self.store, outputs);
     }
 
     fn fail_reads(&self, times: u32) {
@@ -605,6 +604,13 @@ impl<L: Live> Harness for ReferenceRun<L> {
     fn deadline(&self) -> Pin<Box<dyn Future<Output = ()> + '_>> {
         self.live.deadline()
     }
+}
+
+/// [`Harness::fail_position_commit`] on `store`: its next `outputs - 1`
+/// writes land, and the one after, the write carrying the position, fails.
+pub fn fail_position_commit<S>(store: &FaultyStore<S>, outputs: usize) {
+    let sound = std::iter::repeat_n(Fault::Sound, outputs.saturating_sub(1));
+    store.fail(sound.chain([Fault::Unavailable]));
 }
 
 /// Subscription `name`'s position on `stream` written at `mark`.

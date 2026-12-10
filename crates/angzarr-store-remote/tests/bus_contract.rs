@@ -23,11 +23,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_bus::contract::reference::{
-    page, record, retry, Faulted, Policy, Reference, Sleeps, CAP,
+    fail_position_commit, page, record, retry, Faulted, Policy, Reference, Sleeps, CAP,
 };
 use angzarr_bus::contract::{Brokerish, Carry, Domains, Harness, React, Scripted, Sink, Wake};
 use angzarr_bus::{Hub, Pumped, StoreRead, Transport};
-use angzarr_ports::faulty::{Fault, FaultyStore};
+use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::{
     EventStore, PositionKey, PositionStore, Processed, StoreError, StreamRef, Write,
 };
@@ -220,8 +220,7 @@ impl Harness for Run {
     }
 
     fn fail_position_commit(&self, outputs: usize) {
-        let sound = std::iter::repeat_n(Fault::Sound, outputs.saturating_sub(1));
-        self.store.fail(sound.chain([Fault::Unavailable]));
+        fail_position_commit(&self.store, outputs);
     }
 
     fn fail_reads(&self, times: u32) {
