@@ -79,7 +79,8 @@ const NO_EDITION_ADMIN: Tag = Tag {
 /// (EventQueryService, ListStreams, a TemporalQuery) and no Subscribe: an
 /// application reads its streams through its store, and the kernel loads
 /// them for itself. An application that serves its reads does it through
-/// angzarr-coordinator-grpc; the slow subscriber (C-0956) is bound that
+/// angzarr-coordinator-grpc; the slow subscriber (C-0956) and the
+/// aggregate subscriptions across editions (C-1081, C-1082) are bound that
 /// way (`steps/subscriptions.test.rs`); the rest stay tagged here, some
 /// covered by that crate's own tests, cited by ID.
 const NO_QUERY: Tag = Tag {
@@ -176,14 +177,6 @@ const UNBOUND_CAUSE_NOT_IN_BOOK: Tag = Tag {
 const UNBOUND_REFUSAL_OUTPUTS: Tag = Tag {
     name: "unbound_refusal_outputs",
     why: "slice 7b: a policy's ReactToRefusal outputs stamped as React's; the kernel records one fact, its id the refused command's",
-};
-
-/// An aggregate subscription across every edition, or to one edition
-/// through its ancestors (`AggregateFrom.edition`, `OneEdition`): a
-/// subscription with no edition is taken as main.
-const UNBOUND_EDITION_SUBSCRIPTIONS: Tag = Tag {
-    name: "unbound_edition_subscriptions",
-    why: "slice 7b: an aggregate subscription to every edition, and one edition's through its ancestors; a subscription with no edition is taken as main",
 };
 
 /// Every answer checked against its component's declarations (decision
@@ -355,8 +348,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0953", NO_QUERY),
     ("C-0954", NO_QUERY),
     ("C-0955", NO_QUERY),
-    ("C-1081", UNBOUND_EDITION_SUBSCRIPTIONS),
-    ("C-1082", UNBOUND_EDITION_SUBSCRIPTIONS),
     ("C-0957", NO_QUERY),
     // sync_modes.feature
     ("C-0425", IN_PROCESS_CHAIN),

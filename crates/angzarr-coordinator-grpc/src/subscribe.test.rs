@@ -292,7 +292,7 @@ fn an_aggregate_target_starts_each_listed_stream_at_its_cursor() {
         watched.target,
         Target::Aggregate {
             aggregate: "order".to_string(),
-            edition: None,
+            timeline: Timeline::One(None),
         }
     );
     assert_eq!(
@@ -405,6 +405,128 @@ fn a_listing_adds_the_new_streams_of_the_timeline_from_their_start() {
             next: 2,
         }]
     );
+}
+
+/// An `AggregateFrom` naming no edition: every edition's.
+fn every_from(seen: Vec<StreamCursor>) -> AggregateFrom {
+    AggregateFrom {
+        edition: None,
+        ..aggregate_from(seen, None)
+    }
+}
+
+/// C-1081 (decision 14.142): an aggregate subscription naming no edition
+/// covers every edition, main and each named one: a cursor of any edition
+/// is its own stream's, and a listing adds every timeline's new streams
+/// (an edition forked after it opened included), never one the gate does
+/// not give. Taking it as main's would lose every edition's events.
+#[test]
+fn an_aggregate_target_with_no_edition_reads_every_edition() {
+    let mut watched = Watched::aggregate(every_from(vec![
+        cursor(order(1, None), 2),
+        cursor(order(1, Some("what-if")), 4),
+    ]))
+    .unwrap();
+    assert_eq!(
+        watched.target,
+        Target::Aggregate {
+            aggregate: "order".to_string(),
+            timeline: Timeline::Every,
+        }
+    );
+    let listed = vec![
+        order(1, None),
+        order(1, Some("what-if")),
+        order(1, Some("later")),
+        order(2, Some("other")),
+        order(3, None),
+    ];
+    watched.admit(listed, &|cover: &Cover| cover != &order(3, None));
+    let positions: Vec<(Cover, u64)> = watched
+        .positions
+        .iter()
+        .map(|p| (p.cover.clone(), p.next))
+        .collect();
+    assert_eq!(
+        positions,
+        [
+            (order(1, None), 2),
+            (order(1, Some("what-if")), 4),
+            (order(1, Some("later")), 0),
+            (order(2, Some("other")), 0),
+        ]
+    );
+    let foreign = "angzarr-coordinator-grpc-subscribe-bad-cursor";
+    let mut payment = order(1, Some("what-if"));
+    payment.aggregate = "payment".to_string();
+    let refused = Watched::aggregate(every_from(vec![cursor(payment, 0)])).unwrap_err();
+    assert_eq!(refused.coded().key, foreign);
+}
+
+/// A fork page (`EditionCreated`) at `sequence`.
+fn fork_at(sequence: u64) -> EventPage {
+    use angzarr_proto::v1::{event_page, meta_event, EditionCreated, MetaEvent};
+    EventPage {
+        sequence: Some(Sequence::at(sequence)),
+        body: Some(event_page::Body::MetaEvent(MetaEvent {
+            kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
+        })),
+        ..EventPage::default()
+    }
+}
+
+/// `book(sequences)` with a fork page at each of `forks`.
+fn forked_book(sequences: &[u64], forks: &[u64]) -> EventBook {
+    let mut book = book(sequences);
+    for page in &mut book.pages {
+        if forks.contains(&page.plain_sequence()) {
+            *page = fork_at(page.plain_sequence());
+        }
+    }
+    book
+}
+
+/// C-1081: under a subscription to every edition, an edition stream is
+/// sent its own pages only, its fork and after: the pages below it are its
+/// ancestors' (main's, or an ancestor edition's), sent under their own
+/// covers; sending them again under the edition's would deliver a main
+/// page twice. The own fork is the timeline's last fork page (an
+/// ancestor's lies below it), across the books of one read; a read from
+/// past the fork holds none and is all the edition's own.
+#[test]
+fn an_edition_stream_read_for_every_edition_is_its_own_pages_only() {
+    let own = |books: Vec<EventBook>| -> Vec<Vec<u64>> {
+        own_pages(books).iter().map(sequences).collect()
+    };
+    assert_eq!(own(vec![forked_book(&[0, 1, 2, 3, 4], &[3])]), [vec![3, 4]]);
+    assert_eq!(
+        own(vec![
+            forked_book(&[0, 1, 2, 3], &[3]),
+            forked_book(&[4, 5, 6], &[5])
+        ]),
+        [vec![5, 6]],
+        "forked from an edition: its own fork is the last"
+    );
+    assert_eq!(own(vec![book(&[5, 6]), book(&[7])]), [vec![5, 6], vec![7]]);
+    assert_eq!(own(Vec::new()), Vec::<Vec<u64>>::new());
+}
+
+/// C-0955, C-1082: under a subscription to one edition, a stream is sent
+/// as the edition reads it, its ancestors' pages included; under one to
+/// every edition, main's streams are whole and an edition's are its own.
+#[test]
+fn only_an_edition_stream_under_every_edition_is_trimmed_to_its_own() {
+    let every = Watched::aggregate(every_from(Vec::new())).unwrap();
+    assert!(every.own_only(&order(1, Some("what-if"))));
+    assert!(!every.own_only(&order(1, None)));
+    let one = Watched::aggregate(aggregate_from(Vec::new(), Some("what-if"))).unwrap();
+    assert!(!one.own_only(&order(1, Some("what-if"))));
+    let stream = Watched::stream(StreamFrom {
+        cover: Some(order(1, Some("what-if"))),
+        from_sequence: None,
+    })
+    .unwrap();
+    assert!(!stream.own_only(&order(1, Some("what-if"))));
 }
 
 // ----------------------------------------------------- a slow subscriber

@@ -20,8 +20,11 @@
 //!   adds the services.
 //! - With `subscribe` (off by default; it needs `reads`), an
 //!   `EventStreamService`: `Subscribe` to one stream (`StreamFrom`) or to
-//!   every stream of one aggregate on one timeline (`AggregateFrom`, each listed
-//!   stream from its cursor, any other from its start), served by
+//!   every stream of one aggregate (`AggregateFrom`, each listed stream
+//!   from its cursor, any other from its start) in every edition, an
+//!   edition stream its own pages under its edition's cover, or, with
+//!   `OneEdition`, on that one timeline, each stream as the edition reads
+//!   it (decision 14.142), served by
 //!   [`Server::add_event_stream`] for a read half that [`Follows`]. The
 //!   gate is asked as for a subscribe read (`ReadOp::Subscribe`); each
 //!   stream's pages from its resume point (inclusive; a position is the
@@ -30,8 +33,8 @@
 //!   committed after (live), with no gap and no duplicate: the subscription
 //!   keeps the next sequence it owes each stream, reads from it, and drops
 //!   what it has delivered. An aggregate subscription lists its aggregate's
-//!   streams at every read, so a stream that starts later is read from its
-//!   start. It goes live on the store's commit push
+//!   streams at every read, so a stream that starts later, or is forked
+//!   later into an edition it reads, is read from its start. It goes live on the store's commit push
 //!   (`angzarr_ports::CommitNotify`, armed before every read) and polls the
 //!   store's change token as the fallback for commits the push cannot see
 //!   (another process's), every [`Follow::poll`]. The gate's `still_valid`

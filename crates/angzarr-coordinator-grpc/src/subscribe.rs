@@ -4,8 +4,9 @@
 //! each stream's resume point, then live, woken by the store's commit push
 //! and, as the fallback for commits the push cannot see, its change token
 //! polled. An aggregate subscription lists the aggregate's streams on its
-//! timeline at every read, so a stream that starts after it opened is read
-//! from its start. `CorrelationFrom` is UNIMPLEMENTED. The crate's header
+//! timelines (every edition, or one; decision 14.142) at every read, so a
+//! stream that starts after it opened, or is forked after into an edition it
+//! reads, is read from its start. `CorrelationFrom` is UNIMPLEMENTED. The crate's header
 //! has the behaviour.
 
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -182,15 +183,55 @@ impl Refusal for Refused {
     }
 }
 
-/// What a subscription reads: one stream, or every stream of one aggregate on
-/// one timeline.
+/// What a subscription reads: one stream, or every stream of one aggregate
+/// on its timelines.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Target {
     Stream,
     Aggregate {
         aggregate: String,
-        edition: Option<String>,
+        timeline: Timeline,
     },
+}
+
+/// The timelines an aggregate subscription reads (decision 14.142).
+#[derive(Debug, PartialEq)]
+pub(crate) enum Timeline {
+    /// Every edition, main and each named one, an edition forked after the
+    /// subscription opened included: each stream under its own cover, an
+    /// edition stream its own pages only (its fork and after), since the
+    /// pages below its fork are its ancestors', sent under theirs.
+    Every,
+    /// One edition's (`None`: main's): its streams, each as the edition
+    /// reads it, its ancestors' history up to each fork point included.
+    One(Option<String>),
+}
+
+impl Timeline {
+    /// Whether `cover`'s stream is on these timelines.
+    fn holds(&self, cover: &Cover) -> bool {
+        match self {
+            Timeline::Every => true,
+            Timeline::One(edition) => cover.edition == *edition,
+        }
+    }
+}
+
+/// `books`, one read of an edition stream, less its ancestors' pages: the
+/// pages before its own fork, the read's last fork page (an ancestor's
+/// fork lies below its descendant's). A read holding no fork starts past
+/// it, and is the edition's own.
+pub(crate) fn own_pages(mut books: Vec<EventBook>) -> Vec<EventBook> {
+    let fork = books.iter().enumerate().rev().find_map(|(at, book)| {
+        let page = book.pages.iter().rposition(angzarr_ports::is_fork)?;
+        Some((at, page))
+    });
+    let Some((at, page)) = fork else {
+        return books;
+    };
+    books.drain(..at);
+    books[0].pages.drain(..page);
+    books
 }
 
 /// A subscription's streams: its target, and one position per stream it
@@ -214,17 +255,20 @@ impl Watched {
         })
     }
 
-    /// An `AggregateFrom`: its aggregate (required) on one timeline, its
-    /// `OneEdition`'s (a name unset is main, a set name non-empty), each
-    /// listed stream from its cursor; a cursor of another aggregate or
-    /// timeline, or two for one stream, is malformed. An `AggregateFrom`
-    /// naming no edition is taken as main's timeline.
+    /// An `AggregateFrom`: its aggregate (required) on its timelines: every
+    /// edition with no `OneEdition`, else that one's (a name unset is
+    /// main, a set name non-empty); each listed stream from its cursor; a
+    /// cursor of another aggregate or timeline, or two for one stream, is
+    /// malformed.
     pub(crate) fn aggregate(from: AggregateFrom) -> Result<Watched, Refused> {
         if from.aggregate.is_empty() {
             return Err(Invalid::NoAggregate.into());
         }
-        let edition = from.edition.and_then(|one| one.name);
-        if edition.as_deref() == Some("") {
+        let timeline = match from.edition {
+            None => Timeline::Every,
+            Some(one) => Timeline::One(one.name),
+        };
+        if timeline == Timeline::One(Some(String::new())) {
             return Err(Invalid::EmptyEdition.into());
         }
         let mut positions: Vec<Position> = Vec::with_capacity(from.seen.len());
@@ -234,7 +278,7 @@ impl Watched {
         } in from.seen
         {
             let cover = followed_cover(cover)?;
-            if cover.aggregate != from.aggregate || cover.edition != edition {
+            if cover.aggregate != from.aggregate || !timeline.holds(&cover) {
                 return Err(Refused::Cursor(BadCursor::Foreign));
             }
             if positions.iter().any(|position| position.cover == cover) {
@@ -248,26 +292,39 @@ impl Watched {
         Ok(Watched {
             target: Target::Aggregate {
                 aggregate: from.aggregate,
-                edition,
+                timeline,
             },
             positions,
         })
     }
 
     /// `listed`, an aggregate's streams of every timeline, taken in: each one
-    /// on the subscription's timeline that it has no position for, and
+    /// on the subscription's timelines that it has no position for, and
     /// that `may` admits, from its start. A stream subscription lists
     /// nothing.
     pub(crate) fn admit(&mut self, listed: Vec<Cover>, may: &dyn Fn(&Cover) -> bool) {
-        let Target::Aggregate { edition, .. } = &self.target else {
+        let Target::Aggregate { timeline, .. } = &self.target else {
             return;
         };
         for cover in listed {
             let tracked = self.positions.iter().any(|known| known.cover == cover);
-            if cover.edition == *edition && !tracked && may(&cover) {
+            if timeline.holds(&cover) && !tracked && may(&cover) {
                 self.positions.push(Position { cover, next: 0 });
             }
         }
+    }
+
+    /// Whether `cover`'s stream is sent its own pages only ([`own_pages`]):
+    /// an edition stream under a subscription to every edition.
+    pub(crate) fn own_only(&self, cover: &Cover) -> bool {
+        let every = matches!(
+            self.target,
+            Target::Aggregate {
+                timeline: Timeline::Every,
+                ..
+            }
+        );
+        every && cover.edition.is_some()
     }
 }
 
@@ -323,8 +380,12 @@ impl Follower {
             watched.admit(listed, may);
         }
         let mut books = Vec::new();
-        for position in &mut watched.positions {
-            let read = reads.events(&position.query()).await?;
+        for at in 0..watched.positions.len() {
+            let mut read = reads.events(&watched.positions[at].query()).await?;
+            if watched.own_only(&watched.positions[at].cover) {
+                read = own_pages(read);
+            }
+            let position = &mut watched.positions[at];
             books.extend(read.into_iter().filter_map(|book| position.fresh(book)));
         }
         Ok((
@@ -600,7 +661,7 @@ where
         .map_err(|refused| status_of(&refused))?;
         if let Target::Aggregate {
             aggregate,
-            edition: Some(edition),
+            timeline: Timeline::One(Some(edition)),
         } = &watched.target
         {
             known_edition(self.coordinator.reads(), aggregate, edition).await?;
