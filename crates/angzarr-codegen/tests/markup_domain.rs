@@ -758,13 +758,14 @@ fn test_a_types_only_layer_reexports_no_handler_context() {
             .unwrap_or_else(|| panic!("no layer {package}: {layers:#?}"));
         handler_reexports(&found.source)
     };
-    const HANDLERS: [&str; 8] = [
+    const HANDLERS: [&str; 9] = [
         "Context",
         "PolicyContext",
         "CommandContext",
         "Refused",
         "ProjectionContext",
         "Compensation",
+        "Compensated",
         "Report",
         "RetryableStatus",
     ];

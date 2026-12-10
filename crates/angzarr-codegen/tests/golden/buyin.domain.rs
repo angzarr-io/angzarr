@@ -352,8 +352,9 @@ pub use ::angzarr_embedded::markup::Refused;
 pub use ::angzarr_embedded::markup::ProjectionContext;
 /// What a process manager rolls back with (decision 14.74): each
 /// step it completes paired, in code, with the undo that reverses
-/// it, and the rollback built from them.
-pub use ::angzarr_embedded::markup::Compensation;
+/// it, and the rollback built from them, `Compensated`: the
+/// events it records and the undos it sends, in one write.
+pub use ::angzarr_embedded::markup::{Compensated, Compensation};
 /// What a command handler fails with, one of three:
 /// `Failed::Rejected`, one of the command's typed refusals, an OK
 /// answer the caller reads from the response body;

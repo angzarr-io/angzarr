@@ -347,7 +347,7 @@ fn wire_settings(messages: &[MessageDescriptor], at: &Layer) -> TokenStream {
 }
 
 /// The runtime's types a handler reads and fails with, re-exported under
-/// the domain layer's names: the contexts, `Compensation`, `Failed` with its
+/// the domain layer's names: the contexts, `Compensation` and `Compensated`, `Failed` with its
 /// retryable statuses, and `Report`.
 fn handler_reexports() -> TokenStream {
     let root = root();
@@ -378,8 +378,9 @@ fn handler_reexports() -> TokenStream {
 
         /// What a process manager rolls back with (decision 14.74): each
         /// step it completes paired, in code, with the undo that reverses
-        /// it, and the rollback built from them.
-        pub use #root::markup::Compensation;
+        /// it, and the rollback built from them, `Compensated`: the
+        /// events it records and the undos it sends, in one write.
+        pub use #root::markup::{Compensated, Compensation};
 
         /// What a command handler fails with, one of three:
         /// `Failed::Rejected`, one of the command's typed refusals, an OK
