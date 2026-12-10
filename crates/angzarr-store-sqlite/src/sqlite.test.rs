@@ -428,7 +428,7 @@ async fn every_kind_of_commit_is_pushed() {
     store.remove_dead_letters(&[]).await.unwrap();
     assert!(resolved(&mut wait), "a removal");
     let mut wait = store.next_commit();
-    store.clear(&[]).await.unwrap();
+    store.clear("a", &[]).await.unwrap();
     assert!(resolved(&mut wait), "a clear");
     let mut wait = store.next_commit();
     assert!(store.purge(s, 7).await.is_err(), "a stale purge is refused");
@@ -2743,7 +2743,7 @@ async fn pending_entries_survive_the_outbox_rekeying() {
 #[tokio::test]
 async fn a_policy_steps_entries_order_on_its_triggers_stream() {
     use angzarr_ports::contract::entry;
-    use angzarr_ports::{OutboxEntry, Write};
+    use angzarr_ports::{Mark, OutboxEntry, Write};
     let store = SqliteStore::open_in_memory().await.unwrap();
     let a = main_stream("a", 1);
     let appended = |at: u64, entries: &'static [u8]| {
@@ -2755,22 +2755,23 @@ async fn a_policy_steps_entries_order_on_its_triggers_stream() {
     store
         .write(Write {
             outbox: &e0,
-            ..Write::append(a, at0, &pages)
+            ..Write::append(a.domain, a, at0, &pages)
         })
         .await
         .unwrap();
     // The step for the event at sequence 2, landing first: its position on
     // `a` moves to 3.
     let step = [entry(30, "a", 1), entry(31, "a", 1)];
-    let key = PositionKey {
-        handler: "a-policy",
+    let marks = [Mark {
         stream: a,
-    };
+        expected: 0,
+        next: 3,
+    }];
     store
         .write(Write {
-            positions: &[(key, 3)],
+            marks: &marks,
             outbox: &step,
-            ..Write::default()
+            ..Write::by("a")
         })
         .await
         .unwrap();
@@ -2779,7 +2780,7 @@ async fn a_policy_steps_entries_order_on_its_triggers_stream() {
     store
         .write(Write {
             outbox: &e1,
-            ..Write::append(a, at1, &pages)
+            ..Write::append(a.domain, a, at1, &pages)
         })
         .await
         .unwrap();
@@ -2813,7 +2814,7 @@ async fn a_policy_steps_entries_order_on_its_triggers_stream() {
 #[tokio::test]
 async fn a_database_before_dead_letters_opens_migrated_and_keeps_them() {
     use angzarr_ports::contract::dead_letter;
-    use angzarr_ports::{DeadLetterAt, DeadLetterStore, Write};
+    use angzarr_ports::{DeadLetterAt, DeadLetterStore, Mark, Write};
     let path = database();
     let mut conn = SqliteConnectOptions::new()
         .filename(&*path)
@@ -2842,11 +2843,16 @@ async fn a_database_before_dead_letters_opens_migrated_and_keeps_them() {
         handler: "wallet",
         stream: s,
     };
+    let marks = [Mark {
+        stream: s,
+        expected: 0,
+        next: 1,
+    }];
     store
         .write(Write {
-            positions: &[(key, 1)],
+            marks: &marks,
             dead_letters: std::slice::from_ref(&letter),
-            ..Write::default()
+            ..Write::by("wallet")
         })
         .await
         .unwrap();
@@ -2874,7 +2880,7 @@ async fn an_undecodable_dead_letter_is_unreadable() {
         store
             .write(Write {
                 dead_letters: &[letter],
-                ..Write::default()
+                ..Write::by("wallet")
             })
             .await
             .unwrap();
@@ -2909,7 +2915,7 @@ async fn a_bad_dead_letter_place_is_unreadable() {
         store
             .write(Write {
                 dead_letters: &[letter],
-                ..Write::default()
+                ..Write::by("wallet")
             })
             .await
             .unwrap();

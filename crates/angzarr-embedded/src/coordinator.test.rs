@@ -1296,7 +1296,12 @@ mod upcasting {
             page(1, pack(&account::v0::Credited { euros: 2 })),
         ];
         store
-            .write(Write::append(sref(&cover("account", 1)), 0, &log))
+            .write(Write::append(
+                sref(&cover("account", 1)).domain,
+                sref(&cover("account", 1)),
+                0,
+                &log,
+            ))
             .ready()
             .unwrap();
     }

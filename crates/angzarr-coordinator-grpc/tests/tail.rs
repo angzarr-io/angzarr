@@ -168,7 +168,7 @@ impl Served {
             .next_sequence;
         let pages: Vec<_> = (head..head + count).map(|n| page(n, 1)).collect();
         self.store
-            .write(Write::append(stream, head, &pages))
+            .write(Write::append(stream.domain, stream, head, &pages))
             .await
             .unwrap();
         self.hub.publish(&EventBook {

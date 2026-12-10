@@ -29,6 +29,24 @@ use crate::{
     Rejected, Sampled, Stream, StreamRef, Timestamp, Write,
 };
 
+/// Move `handler`'s position on `stream` to `next` from where it stands:
+/// its own write, conditional on the position read just before (a test's
+/// way to set where a handler is).
+pub async fn mark<S: crate::Store>(
+    store: &S,
+    handler: &str,
+    stream: StreamRef<'_>,
+    next: u64,
+) -> Result<(), crate::StoreError> {
+    let key = crate::PositionKey { handler, stream };
+    let marks = [crate::Mark {
+        stream,
+        expected: store.position(key).await?,
+        next,
+    }];
+    store.write(Write::marks(handler, &marks)).await.map(drop)
+}
+
 /// Run `future`, whose every await is ready at once (an in-memory store's,
 /// a fake's), to its end with no runtime. Panics if it waits.
 pub fn block_on_ready<F: Future>(future: F) -> F::Output {
@@ -137,7 +155,7 @@ impl<D: Domain> Harness<D> {
                 meta: Some(meta.clone()),
             })
             .collect();
-        let write = Write::append(stream, head, &pages);
+        let write = Write::append(stream.domain, stream, head, &pages);
         self.store
             .inner()
             .write(write)

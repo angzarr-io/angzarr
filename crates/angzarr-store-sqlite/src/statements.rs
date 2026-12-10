@@ -161,9 +161,13 @@ pub(crate) const POSITION: &str = "SELECT next FROM positions \
 pub(crate) const HANDLER_POSITIONS: &str = "SELECT domain, edition, root, next FROM positions \
      WHERE handler = ?1 AND next > 0 ORDER BY domain, edition, root";
 
-/// Put a handler's position on a stream: a plain upsert.
+/// Move a handler's position on a stream to `?5`, only if it stands at
+/// `?6` (no row standing at 0): one row changed when it moved, none when
+/// the position is elsewhere (another instance moved it).
 pub(crate) const PUT_POSITION: &str =
-    "INSERT INTO positions (domain, edition, root, handler, next) VALUES (?1, ?2, ?3, ?4, ?5) \
+    "INSERT INTO positions (domain, edition, root, handler, next) \
+     SELECT ?1, ?2, ?3, ?4, ?5 WHERE COALESCE((SELECT next FROM positions \
+     WHERE domain = ?1 AND edition = ?2 AND root = ?3 AND handler = ?4), 0) = ?6 \
      ON CONFLICT (domain, edition, root, handler) DO UPDATE SET next = excluded.next";
 
 /// Keep an outbox entry, unless its id is pending already, under the
@@ -204,8 +208,8 @@ pub(crate) const EXPORT_DEAD_LETTERS: &str =
     "SELECT domain, edition, root, at_kind, at, component, letter FROM dead_letters \
      ORDER BY domain, edition, root, at_kind, at, component";
 
-/// Clear one pending entry by its id.
-pub(crate) const CLEAR: &str = "DELETE FROM outbox WHERE id = ?1";
+/// Clear one pending entry by its id, if its origin is `?2`.
+pub(crate) const CLEAR: &str = "DELETE FROM outbox WHERE id = ?1 AND origin = ?2";
 
 /// Keep a dead letter (`?1` to `?3`: domain, edition, root; `?4` its
 /// place's kind, `?5` its place, `?6` its component, `?7` the letter),

@@ -25,7 +25,7 @@ async fn age(store: &MemoryStore) {
     for sequence in 0..=65_536u64 {
         let pages = [page(sequence, KEPT)];
         store
-            .write(Write::append(stream, sequence, &pages))
+            .write(Write::append(stream.domain, stream, sequence, &pages))
             .await
             .expect("the events land");
     }

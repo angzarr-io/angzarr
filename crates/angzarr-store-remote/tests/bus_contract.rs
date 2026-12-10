@@ -171,7 +171,7 @@ impl Harness for Run {
         let page = [page(head, Some(id))];
         writer
             .store
-            .write(Write::append(sref, head, &page))
+            .write(Write::append(sref.domain, sref, head, &page))
             .await
             .unwrap();
         // The kernel's projector step: the committed book, to the hub.

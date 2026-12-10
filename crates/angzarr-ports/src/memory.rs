@@ -766,6 +766,7 @@ impl MemoryStore {
 
 impl EventStore for MemoryStore {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
+        write.foreign_row()?;
         let mut state = self.lock();
         // Check it all first: a refusal lands nothing.
         let (landing, next_sequence) = match write.events {
@@ -776,9 +777,19 @@ impl EventStore for MemoryStore {
             None => (None, None),
         };
         let landing_key = landing.as_ref().map(|l| l.key.clone());
-        for (position, _) in write.positions {
-            let k = key(position.stream);
-            if let Some(name) = position.stream.edition {
+        for mark in write.marks {
+            let k = key(mark.stream);
+            let at = (k.clone(), write.owner.to_string());
+            let actual = state.data.positions.get(&at).copied().unwrap_or(0);
+            if actual != mark.expected {
+                return Err(StoreError::position_moved(
+                    write.owner,
+                    mark.stream,
+                    mark.expected,
+                    actual,
+                ));
+            }
+            if let Some(name) = mark.stream.edition {
                 let has_rows = !state.data.own(&k).is_empty() || landing_key.as_ref() == Some(&k);
                 if !has_rows && !state.data.edition_exists(name) {
                     return Err(StoreError::EditionNotFound {
@@ -794,7 +805,7 @@ impl EventStore for MemoryStore {
             .collect::<Result<Vec<_>, StoreError>>()?;
         let lands_pages = landing.as_ref().is_some_and(|l| !l.pages.is_empty());
         if !lands_pages
-            && write.positions.is_empty()
+            && write.marks.is_empty()
             && write.outbox.is_empty()
             && write.cleared.is_empty()
             && letters.is_empty()
@@ -807,23 +818,22 @@ impl EventStore for MemoryStore {
             }
         }
         let data = Arc::make_mut(&mut state.data);
-        if !write.positions.is_empty() {
+        if !write.marks.is_empty() {
             let positions = Arc::make_mut(&mut data.positions);
-            for (position, next) in write.positions {
-                positions.insert(place(*position), *next);
+            for mark in write.marks {
+                positions.insert((key(mark.stream), write.owner.to_string()), mark.next);
             }
         }
         if !letters.is_empty() {
             Arc::make_mut(&mut data.dead_letters).extend(letters);
         }
         let mut streams: Vec<Key> = landing_key.into_iter().collect();
-        streams.extend(write.positions.iter().map(|(p, _)| key(p.stream)));
-        if data
-            .outbox
-            .iter()
-            .any(|kept| write.cleared.contains(&kept.entry.id))
-        {
-            Arc::make_mut(&mut data.outbox).retain(|kept| !write.cleared.contains(&kept.entry.id));
+        streams.extend(write.marks.iter().map(|mark| key(mark.stream)));
+        let cleared = |kept: &Pending| {
+            kept.entry.origin == write.owner && write.cleared.contains(&kept.entry.id)
+        };
+        if data.outbox.iter().any(cleared) {
+            Arc::make_mut(&mut data.outbox).retain(|kept| !cleared(kept));
         }
         for entry in write.outbox {
             if !data.outbox.iter().any(|kept| kept.entry.id == entry.id) {
@@ -1286,14 +1296,15 @@ impl Outbox for MemoryStore {
             .collect())
     }
 
-    async fn clear(&self, ids: &[Uuid]) -> Result<u64, StoreError> {
+    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
         let mut state = self.lock();
         let before = state.data.outbox.len();
-        if !state.data.outbox.iter().any(|p| ids.contains(&p.entry.id)) {
+        let cleared = |p: &Pending| p.entry.origin == owner && ids.contains(&p.entry.id);
+        if !state.data.outbox.iter().any(cleared) {
             return Ok(0);
         }
         let data = Arc::make_mut(&mut state.data);
-        Arc::make_mut(&mut data.outbox).retain(|p| !ids.contains(&p.entry.id));
+        Arc::make_mut(&mut data.outbox).retain(|p| !cleared(p));
         data.commits += 1;
         self.signal.notify();
         Ok((before - data.outbox.len()) as u64)

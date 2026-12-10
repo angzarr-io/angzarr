@@ -16,7 +16,7 @@ use angzarr_ports::contract::{
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     DynEditions, DynEventStore, DynListStreams, DynOutbox, DynPositionStore, DynReadByCorrelation,
-    DynReadUntilTime, DynStore, PositionKey, Write,
+    DynReadUntilTime, DynStore, Mark, PositionKey, Write,
 };
 
 /// `Arc<dyn DynStore>` is a `Store` again, so the base section runs on it
@@ -53,12 +53,16 @@ async fn a_dyn_store_is_shared_across_tasks_as_an_arc() {
     };
     let written = tokio::spawn(async move {
         let pages = [page(0, 1)];
-        let positions = [(k, 1)];
+        let positions = [Mark {
+            stream: k.stream,
+            expected: 0,
+            next: 1,
+        }];
         DynEventStore::write(
             &*writer,
             Write {
-                positions: &positions,
-                ..Write::append(s, 0, &pages)
+                marks: &positions,
+                ..Write::append(k.handler, s, 0, &pages)
             },
         )
         .await
@@ -78,7 +82,10 @@ async fn one_dyn_store_upcasts_to_each_port() {
     let events: Arc<dyn DynEventStore> = store.clone();
     let s = main_stream("account", 1);
     let pages = [page(0, 1)];
-    events.write(Write::append(s, 0, &pages)).await.unwrap();
+    events
+        .write(Write::append(s.domain, s, 0, &pages))
+        .await
+        .unwrap();
     assert_eq!(
         DynEventStore::read(&*store, s, 0, None)
             .await
@@ -99,11 +106,11 @@ async fn editions_are_served_through_dyn() {
     let main = main_stream("account", 1);
     let e = edition_stream("account", 1, "what-if");
     let first = [page(0, 1)];
-    DynEventStore::write(&*events, Write::append(main, 0, &first))
+    DynEventStore::write(&*events, Write::append(main.domain, main, 0, &first))
         .await
         .unwrap();
     let created = [created_page(1)];
-    DynEventStore::write(&*events, Write::append(e, 1, &created))
+    DynEventStore::write(&*events, Write::append(e.domain, e, 1, &created))
         .await
         .unwrap();
     let listed = editions.list_editions().await.unwrap();
@@ -120,7 +127,7 @@ async fn core_reads_are_served_through_dyn() {
     let store = MemoryStore::new();
     let s = main_stream("account", 1);
     let pages = [correlated(0, 1, 7), correlated(1, 2, 8)];
-    DynEventStore::write(&store, Write::append(s, 0, &pages))
+    DynEventStore::write(&store, Write::append(s.domain, s, 0, &pages))
         .await
         .unwrap();
     let until: Arc<dyn DynReadUntilTime> = Arc::new(store.clone());
@@ -150,24 +157,22 @@ async fn the_outbox_is_written_and_drained_through_dyn() {
     let store = MemoryStore::new();
     let writer: Arc<dyn DynStore> = Arc::new(store.clone());
     let relay: Arc<dyn DynOutbox> = Arc::new(store);
-    let positions = [(
-        PositionKey {
-            handler: "policy",
-            stream: main_stream("order", 1),
-        },
-        1,
-    )];
+    let positions = [Mark {
+        stream: main_stream("order", 1),
+        expected: 0,
+        next: 1,
+    }];
     let entries = [entry(1, "policy", 1)];
     DynEventStore::write(
         &*writer,
         Write {
-            positions: &positions,
+            marks: &positions,
             outbox: &entries,
-            ..Write::default()
+            ..Write::by("policy")
         },
     )
     .await
     .unwrap();
     assert_eq!(relay.pending(10).await, Ok(vec![entry(1, "policy", 1)]));
-    assert_eq!(relay.clear(&[command(1)]).await, Ok(1));
+    assert_eq!(relay.clear("policy", &[command(1)]).await, Ok(1));
 }

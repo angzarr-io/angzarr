@@ -5,8 +5,11 @@
 //! trait of its own, and re-exports the shared ones here.
 //!
 //! **There is no unit of work.** Each handling step the kernel runs makes
-//! ONE atomic [`EventStore::write`]: one stream's events at the length the
-//! step loaded, with the step's positions, landing together or not at all.
+//! ONE atomic [`EventStore::write`] of its stream's events at the length
+//! the step loaded, landing whole or not at all. A write is one
+//! component's (owner-scoped): a policy's position on its source is the
+//! policy's own write, after its step's, conditional on the mark it read
+//! ([`StoreError::PositionMoved`] when another instance moved it).
 //! A race is caught by that length ([`StoreError::Conflict`]); nothing is
 //! held open between a step's reads and its write. A step's dedup lookup
 //! comes before its write; a snapshot is its own call.
@@ -43,7 +46,7 @@ use super::dead_letter::CallLetters;
 
 pub use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, EventStore, Head, ListStreams, Outbox, OutboxEntry, PositionKey,
+    DeadLetterStore, EventStore, Head, ListStreams, Mark, Outbox, OutboxEntry, PositionKey,
     PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice,
     SnapshotStore, Store, StoreError, StreamRef, Watch, Write, Written,
 };
@@ -58,10 +61,11 @@ pub use angzarr_ports::Purge;
 /// less one, on the stream it is on); a step that moves none keeps them in
 /// a write of their own ([`Port::write_letters`]).
 pub(crate) trait Port {
-    /// One step's write: `pages` to `stream` at `expected`, with the step's
-    /// `positions` ((handler, the stream it consumes, its next sequence))
-    /// and, when it has any, the step's dead letters, all of it or none.
-    /// Answers the stream's new length.
+    /// One step's write: `pages` to `stream` at `expected`, as the stream's
+    /// domain's; then, when there are any, the step's `positions` ((handler,
+    /// the stream it consumes, its next sequence)) as
+    /// [`Port::write_positions`] writes them. Answers the stream's new
+    /// length.
     fn write(
         &mut self,
         stream: &Cover,
@@ -101,8 +105,9 @@ pub(crate) trait Port {
         stream: &Cover,
     ) -> impl Future<Output = Result<u64, StoreError>>;
 
-    /// A step's write of positions alone (with its dead letters): a step
-    /// that wrote no event.
+    /// A step's positions, each handler's in a write of its own with that
+    /// handler's dead letters, conditional on the position it holds as read
+    /// now; the step's other letters each in their component's write.
     fn write_positions(
         &mut self,
         positions: &[(&str, &Cover, u64)],
@@ -121,17 +126,21 @@ pub(crate) trait Port {
     fn covers(&mut self, domain: &str) -> impl Future<Output = Result<Vec<Cover>, StoreError>>;
 }
 
-/// `positions` as the ports key them.
-fn keyed<'a>(
-    positions: &'a [(&'a str, &'a Cover, u64)],
-) -> Result<Vec<(PositionKey<'a>, u64)>, StoreError> {
-    positions
-        .iter()
-        .map(|(handler, stream, next)| {
-            let stream = StreamRef::try_from(*stream)?;
-            Ok((PositionKey { handler, stream }, *next))
-        })
-        .collect()
+/// Write `letters` as their components' own: one write per component,
+/// none for no letters. A write holds one component's rows only.
+pub(crate) async fn write_owned_letters<S: EventStore>(
+    store: &S,
+    letters: &[DeadLetter],
+) -> Result<(), StoreError> {
+    let component = |l: &DeadLetter| l.letter.source_component.clone();
+    for run in letters.chunk_by(|a, b| component(a) == component(b)) {
+        let write = Write {
+            dead_letters: run,
+            ..Write::by(&run[0].letter.source_component)
+        };
+        store.write(write).await?;
+    }
+    Ok(())
 }
 
 /// An angzarr-ports store as the kernel's [`Port`]: each `Cover` as a
@@ -168,20 +177,16 @@ impl<S: Store> Port for StorePort<'_, S> {
         pages: &[EventPage],
         positions: &[(&str, &Cover, u64)],
     ) -> Result<u64, StoreError> {
-        let letters = self.placed(positions);
-        let positions = keyed(positions)?;
-        let write = Write {
-            events: Some(Append {
-                stream: StreamRef::try_from(stream)?,
-                expected,
-                pages,
-            }),
-            positions: &positions,
-            outbox: &[],
-            cleared: &[],
-            dead_letters: &letters,
-        };
+        let write = Write::append(
+            &stream.domain,
+            StreamRef::try_from(stream)?,
+            expected,
+            pages,
+        );
         let written = self.store.write(write).await?;
+        if !positions.is_empty() {
+            self.write_positions(positions).await?;
+        }
         Ok(written.next_sequence.unwrap_or(expected))
     }
 
@@ -224,29 +229,46 @@ impl<S: Store> Port for StorePort<'_, S> {
         self.store.position(PositionKey { handler, stream }).await
     }
 
+    /// Each handler's positions in a write of its own, from the position
+    /// it holds as read now (conditional on it), with the step's letters of
+    /// that handler; the step's other letters each in their component's
+    /// own write.
     async fn write_positions(
         &mut self,
         positions: &[(&str, &Cover, u64)],
     ) -> Result<(), StoreError> {
-        let letters = self.placed(positions);
-        let positions = keyed(positions)?;
-        let write = Write {
-            dead_letters: &letters,
-            ..Write::positions(&positions)
-        };
-        self.store.write(write).await.map(drop)
+        let mut letters = self.placed(positions);
+        for run in positions.chunk_by(|a, b| a.0 == b.0) {
+            let handler = run[0].0;
+            let mut marks = Vec::with_capacity(run.len());
+            for (_, stream, next) in run {
+                let stream = StreamRef::try_from(*stream)?;
+                let expected = (self.store)
+                    .position(PositionKey { handler, stream })
+                    .await?;
+                marks.push(Mark {
+                    stream,
+                    expected,
+                    next: *next,
+                });
+            }
+            let (own, others) = letters
+                .into_iter()
+                .partition(|l: &DeadLetter| l.letter.source_component == handler);
+            letters = others;
+            let write = Write {
+                marks: &marks,
+                dead_letters: &own,
+                ..Write::by(handler)
+            };
+            self.store.write(write).await?;
+        }
+        write_owned_letters(self.store, &letters).await
     }
 
     async fn write_letters(&mut self, trigger: Option<(&Cover, u64)>) -> Result<(), StoreError> {
         let letters = self.letters.place(trigger);
-        if letters.is_empty() {
-            return Ok(());
-        }
-        let write = Write {
-            dead_letters: &letters,
-            ..Write::default()
-        };
-        self.store.write(write).await.map(drop)
+        write_owned_letters(self.store, &letters).await
     }
 
     async fn covers(&mut self, domain: &str) -> Result<Vec<Cover>, StoreError> {

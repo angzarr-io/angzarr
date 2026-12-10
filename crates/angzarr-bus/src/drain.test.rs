@@ -2,7 +2,7 @@
 //! to the stream heads read at the start, and not before.
 
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::{EventStore, PositionKey, StreamRef, Write};
+use angzarr_ports::{EventStore, Mark, PositionKey, PositionStore, StreamRef, Write};
 use angzarr_proto::v1::{event_page, Cover, EventPage, Uuid};
 use coded_diagnostic::Report as Cause;
 use prost_types::Any;
@@ -27,20 +27,25 @@ async fn append(store: &MemoryStore, stream: &Cover, count: u64) {
             body: Some(event_page::Body::Event(Any::default())),
             meta: None,
         }];
-        store.write(Write::append(sref, head, &page)).await.unwrap();
+        store
+            .write(Write::append(sref.domain, sref, head, &page))
+            .await
+            .unwrap();
     }
 }
 
 async fn record(store: &MemoryStore, name: &str, stream: &Cover, mark: u64) {
     let sref = StreamRef::try_from(stream).unwrap();
-    let at = [(
-        PositionKey {
-            handler: name,
-            stream: sref,
-        },
-        mark,
-    )];
-    store.write(Write::positions(&at)).await.unwrap();
+    let key = PositionKey {
+        handler: name,
+        stream: sref,
+    };
+    let at = [Mark {
+        stream: sref,
+        expected: store.position(key).await.unwrap(),
+        next: mark,
+    }];
+    store.write(Write::marks(name, &at)).await.unwrap();
 }
 
 fn handled<'a>(subscription: &'a str, stream: &'a Cover, sequence: u64) -> Report<'a> {

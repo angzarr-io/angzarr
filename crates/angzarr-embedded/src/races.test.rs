@@ -103,7 +103,12 @@ impl Orders {
             .unwrap()
             .next_sequence;
         store
-            .write(Write::append(sref(&order()), head, &[note(head)]))
+            .write(Write::append(
+                sref(&order()).domain,
+                sref(&order()),
+                head,
+                &[note(head)],
+            ))
             .await
             .unwrap();
     }
@@ -183,6 +188,7 @@ fn store_at_three() -> MemoryStore {
     let store = MemoryStore::new();
     store
         .write(Write::append(
+            sref(&order()).domain,
             sref(&order()),
             0,
             &[note(0), note(1), note(2)],

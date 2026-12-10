@@ -25,7 +25,7 @@ async fn append(store: &MemoryStore, stream: &Cover, count: u64) {
         })
         .collect();
     store
-        .write(Write::append(sref, head, &pages))
+        .write(Write::append(sref.domain, sref, head, &pages))
         .await
         .unwrap();
 }

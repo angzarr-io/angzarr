@@ -12,8 +12,8 @@ use angzarr_ports::angzarr_proto::v1::{
 };
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    AppliedMigration, DeadLetter, DeadLetterAt, EventStore, Export, ExportRow, Migration,
-    Migrations, OutboxEntry, PositionKey, SnapshotStore, StoreError, StreamRef, Uuid, Watch, Write,
+    AppliedMigration, DeadLetter, DeadLetterAt, EventStore, Export, ExportRow, Mark, Migration,
+    Migrations, OutboxEntry, SnapshotStore, StoreError, StreamRef, Uuid, Watch, Write,
 };
 use angzarr_store_transfer::{descriptor_pool, export, ExportError, GENERATION};
 use prost::Message;
@@ -87,19 +87,17 @@ fn letter() -> DeadLetter {
 async fn store() -> MemoryStore {
     let store = MemoryStore::new();
     let pages = [page(0), page(1)];
-    let positions = [(
-        PositionKey {
-            handler: "projector",
-            stream: stream(),
-        },
-        2,
-    )];
+    let positions = [Mark {
+        stream: stream(),
+        expected: 0,
+        next: 2,
+    }];
     let letters = [letter()];
     store
         .write(Write {
-            positions: &positions,
+            marks: &positions,
             dead_letters: &letters,
-            ..Write::append(stream(), 0, &pages)
+            ..Write::append("projector", stream(), 0, &pages)
         })
         .await
         .unwrap();
@@ -334,7 +332,12 @@ async fn export_refuses_a_payload_type_the_pool_cannot_resolve() {
         value: vec![0x08, 0x01],
     };
     store
-        .write(Write::append(stream(), 0, &[page_of(0, unknown)]))
+        .write(Write::append(
+            stream().domain,
+            stream(),
+            0,
+            &[page_of(0, unknown)],
+        ))
         .await
         .unwrap();
     match exported(&store).await {
@@ -466,7 +469,7 @@ async fn export_refuses_a_pending_outbox() {
     store
         .write(Write {
             outbox: &[entry],
-            ..Write::default()
+            ..Write::by("policy")
         })
         .await
         .unwrap();
@@ -572,7 +575,7 @@ async fn a_refused_dead_letter_is_named_by_its_place() {
     store
         .write(Write {
             dead_letters: &[letter],
-            ..Write::default()
+            ..Write::by("projector")
         })
         .await
         .unwrap();
@@ -695,7 +698,12 @@ async fn an_unknown_field_in_a_maps_or_lists_item_is_refused() {
     for (in_map, path) in [(true, "event.items"), (false, "event.list")] {
         let store = MemoryStore::new();
         store
-            .write(Write::append(stream(), 0, &[page_of(0, holder(in_map))]))
+            .write(Write::append(
+                stream().domain,
+                stream(),
+                0,
+                &[page_of(0, holder(in_map))],
+            ))
             .await
             .unwrap();
         let mut out = Vec::new();

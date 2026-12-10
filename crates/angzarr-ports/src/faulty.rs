@@ -113,9 +113,9 @@ impl WriteRecord {
                 .events
                 .map(|append| (append.stream.to_cover(), append.pages.len())),
             positions: write
-                .positions
+                .marks
                 .iter()
-                .map(|(key, next)| (key.handler.to_string(), key.stream.to_cover(), *next))
+                .map(|mark| (write.owner.to_string(), mark.stream.to_cover(), mark.next))
                 .collect(),
             letters: write
                 .dead_letters
@@ -513,8 +513,8 @@ impl<S: Outbox> Outbox for FaultyStore<S> {
         self.inner.pending(limit).await
     }
 
-    async fn clear(&self, ids: &[Uuid]) -> Result<u64, StoreError> {
-        self.inner.clear(ids).await
+    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
+        self.inner.clear(owner, ids).await
     }
 }
 

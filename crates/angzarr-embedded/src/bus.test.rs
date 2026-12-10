@@ -774,7 +774,7 @@ async fn a_policy_is_not_called_for_a_tombstone_written_to_its_stream() {
     let stream = cover("account", 1);
     let page = [crate::angzarr_ports::tombstone::page(2)];
     store
-        .write(Write::append(sref(&stream), 2, &page))
+        .write(Write::append(sref(&stream).domain, sref(&stream), 2, &page))
         .ready()
         .unwrap();
     let asked = drain(&mut bus).await;
@@ -1083,8 +1083,8 @@ impl crate::Outbox for Counted {
         self.inner.pending(limit).await
     }
 
-    async fn clear(&self, ids: &[Uuid]) -> Result<u64, StoreError> {
-        self.inner.clear(ids).await
+    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
+        self.inner.clear(owner, ids).await
     }
 }
 

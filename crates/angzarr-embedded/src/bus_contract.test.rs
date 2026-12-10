@@ -23,8 +23,8 @@ use crate::toys::prelude::*;
 use crate::toys::{at, command, instant, ledger, no_retries, Account, AccountCmd, Edit, Shelf};
 use crate::v1::{Cover, EventPage, EventRef};
 use crate::{
-    pack, Bus, BusPolicy, Host, Kernel, MemoryDeadLetters, Payload as _, PositionKey, Processed,
-    Registry, StoreFed, Timestamp, Wait,
+    pack, Bus, BusPolicy, Host, Kernel, MemoryDeadLetters, Payload as _, Processed, Registry,
+    StoreFed, Timestamp, Wait,
 };
 
 /// The suite's sink, as the router's projector port.
@@ -307,15 +307,7 @@ impl Harness for Embedded {
     }
 
     async fn rewind(&self, name: &str, stream: &Cover, to: u64) {
-        let positions = [(
-            PositionKey {
-                handler: name,
-                stream: sref(stream),
-            },
-            to,
-        )];
-        self.memory()
-            .write(Write::positions(&positions))
+        crate::testing::mark(self.memory(), name, sref(stream), to)
             .await
             .unwrap();
     }

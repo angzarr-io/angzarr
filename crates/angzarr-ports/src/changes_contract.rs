@@ -37,8 +37,8 @@ use angzarr_proto::v1::Cover;
 use crate::contract::{edition_stream, fork, main_stream, page};
 #[cfg(feature = "purge")]
 use crate::store::Purge;
-use crate::store::{Editions, Store, Write};
-use crate::stream::{PositionKey, StreamRef};
+use crate::store::{Editions, Mark, Store, Write};
+use crate::stream::StreamRef;
 use crate::{ChangeCursor, Changed, Changes, EventStore, StreamChange};
 
 /// An implementation, as the checks drive it.
@@ -111,7 +111,7 @@ async fn commit<S: Store>(store: &S, n: u8, count: u64) {
         .map(|sequence| page(sequence, n))
         .collect();
     store
-        .write(Write::append(stream(n), head, &pages))
+        .write(Write::append(DOMAIN, stream(n), head, &pages))
         .await
         .expect("the events land");
 }
@@ -397,12 +397,13 @@ pub async fn a_write_that_lands_no_event_reports_nothing<F: ChangesFixture>(fixt
     let store = fixture.handle().await;
     commit(&store, 1, 1).await;
     let since = cursor(&store).await;
-    let key = PositionKey {
-        handler: "follower",
+    let marks = [Mark {
         stream: stream(1),
-    };
+        expected: 0,
+        next: 1,
+    }];
     store
-        .write(Write::positions(&[(key, 1)]))
+        .write(Write::marks("follower", &marks))
         .await
         .expect("a position lands");
     let (changes, _) = changed(&store, &since).await;
@@ -415,7 +416,9 @@ pub async fn a_refused_write_reports_nothing<F: ChangesFixture>(fixture: F) {
     commit(&store, 1, 2).await;
     let since = cursor(&store).await;
     let stale = [page(0, 9)];
-    let refused = store.write(Write::append(stream(1), 0, &stale)).await;
+    let refused = store
+        .write(Write::append(DOMAIN, stream(1), 0, &stale))
+        .await;
     assert!(refused.is_err(), "the write is refused");
     let (changes, _) = changed(&store, &since).await;
     assert!(

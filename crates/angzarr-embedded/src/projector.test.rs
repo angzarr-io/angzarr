@@ -15,7 +15,7 @@ use crate::toys::prelude::*;
 use crate::toys::{at, command, cover, cover_in, opened, registry, Account, AccountCmd, Edit};
 use crate::v1::Cover;
 use crate::{CatchUp, KernelError, Payload as _, Registry};
-use crate::{PositionKey, StoreError, Write};
+use crate::{StoreError, Write};
 use angzarr_bus::{DurablePositions, Positions};
 use angzarr_router::projector::ProjectorDispatch;
 
@@ -126,7 +126,7 @@ impl Positions for SelfMarked {
         &'a self,
         _: &'a str,
         stream: &'a Cover,
-        mark: u64,
+        (_, mark): (u64, u64),
     ) -> angzarr_ports::BoxFuture<'a, Result<(), StoreError>> {
         let failed = *self.failing.lock().unwrap();
         if !failed {
@@ -516,14 +516,9 @@ fn a_stored_position_past_the_head_is_handed_from_the_start() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let stream = cover("account", 1);
-    let positions = [(
-        PositionKey {
-            handler: "recorder",
-            stream: sref(&stream),
-        },
-        9,
-    )];
-    store.write(Write::positions(&positions)).ready().unwrap();
+    crate::testing::mark(&store, "recorder", sref(&stream), 9)
+        .ready()
+        .unwrap();
     let recorder = Recorder::default();
     step(
         &mut CatchUp::tracked(&["account"], recorder.clone(), durable(&store)).unwrap(),
@@ -540,11 +535,9 @@ fn a_stored_position_outside_the_sources_is_not_handed() {
     let registry = registry();
     let store = MemoryStore::new();
     let elsewhere = cover("ledger", 1);
-    let key = crate::PositionKey {
-        handler: "recorder",
-        stream: sref(&elsewhere),
-    };
-    store.write(Write::positions(&[(key, 3)])).ready().unwrap();
+    crate::testing::mark(&store, "recorder", sref(&elsewhere), 3)
+        .ready()
+        .unwrap();
     let recorder = Recorder::default();
     step(
         &mut CatchUp::tracked(&["account"], recorder.clone(), durable(&store)).unwrap(),
@@ -715,7 +708,12 @@ fn tombstoned_in_place(store: &MemoryStore, n: u128) {
     let head = slice(store, &stream).next_sequence;
     let pages = [angzarr_ports::tombstone::page(head)];
     store
-        .write(Write::append(sref(&stream), head, &pages))
+        .write(Write::append(
+            sref(&stream).domain,
+            sref(&stream),
+            head,
+            &pages,
+        ))
         .ready()
         .unwrap();
 }

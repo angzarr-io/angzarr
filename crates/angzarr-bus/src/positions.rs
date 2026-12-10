@@ -27,8 +27,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use angzarr_ports::{
-    BoxFuture, EventStore, MaybeSend, MaybeSync, PositionKey, Processed, StoreError, StreamRef,
-    Write,
+    BoxFuture, EventStore, Mark, MaybeSend, MaybeSync, Processed, StoreError, StreamRef, Write,
 };
 use angzarr_proto::v1::Cover;
 
@@ -47,13 +46,16 @@ pub trait Positions: MaybeSend + MaybeSync {
     /// Nothing, by default.
     fn begin(&self) {}
 
-    /// Record subscription `name`'s mark on `stream`, after its handler
-    /// answered. 0 forgets the stream.
+    /// Move subscription `name`'s mark on `stream` from `moved.0` (the
+    /// mark as it read it) to `moved.1`, after its handler answered. 0 forgets the
+    /// stream. Conditional: a mark that is no longer `moved.0` (another
+    /// instance moved it) is refused [`StoreError::PositionMoved`] and
+    /// nothing is recorded.
     fn record<'a>(
         &'a self,
         name: &'a str,
         stream: &'a Cover,
-        mark: u64,
+        moved: (u64, u64),
     ) -> BoxFuture<'a, Result<(), StoreError>>;
 
     /// Every mark subscription `name` holds, one per stream (an edition's
@@ -111,17 +113,15 @@ impl<S: EventStore + Processed> Positions for DurablePositions<'_, S> {
         &'a self,
         name: &'a str,
         stream: &'a Cover,
-        mark: u64,
+        (from, to): (u64, u64),
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(async move {
-            let positions = [(
-                PositionKey {
-                    handler: name,
-                    stream: StreamRef::try_from(stream)?,
-                },
-                mark,
-            )];
-            self.store().write(Write::positions(&positions)).await?;
+            let marks = [Mark {
+                stream: StreamRef::try_from(stream)?,
+                expected: from,
+                next: to,
+            }];
+            self.store().write(Write::marks(name, &marks)).await?;
             Ok(())
         })
     }
@@ -174,13 +174,18 @@ impl Positions for MemoryPositions {
         &'a self,
         name: &'a str,
         stream: &'a Cover,
-        mark: u64,
+        (from, to): (u64, u64),
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         let mut marks = self.marks.lock().unwrap_or_else(PoisonError::into_inner);
         let key = (name.to_string(), identity(stream));
-        match mark {
+        let actual = marks.get(&key).map_or(0, |(_, mark)| *mark);
+        if actual != from {
+            let moved = StoreError::position_moved(name, stream.clone(), from, actual);
+            return Box::pin(std::future::ready(Err(moved)));
+        }
+        match to {
             0 => marks.remove(&key),
-            mark => marks.insert(key, (stream.clone(), mark)),
+            to => marks.insert(key, (stream.clone(), to)),
         };
         Box::pin(std::future::ready(Ok(())))
     }

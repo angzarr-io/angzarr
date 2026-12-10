@@ -12,6 +12,8 @@ store-conflict =
         [one] one event
        *[other] { $actual } events
     }, not the { $expected } expected: someone else appended first
+store-position-moved = { $handler }'s position on stream { $stream } is { $actual }, not the { $expected } its write expected: another instance moved it
+store-foreign-row = a write of { $owner }'s holds a { $row } row of { $of }'s: a write holds one component's rows only
 store-discontinuous = an append to stream { $stream } gives sequence { $found } where { $expected } was due
 store-malformed-stream = { $stream } is no stream: it needs a 16-byte root and, if it names an edition, a non-empty one
 store-unavailable = the store is unavailable: { $cause }

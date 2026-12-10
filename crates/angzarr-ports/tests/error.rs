@@ -90,6 +90,16 @@ fn stream_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Retry,
         ),
         (
+            StoreError::position_moved("ledger-projector", stream(), 1, 3),
+            code!("store-position-moved"),
+            Retry,
+        ),
+        (
+            StoreError::foreign_row("order-ledger", "outbox", "order-wallet"),
+            code!("store-foreign-row"),
+            Bug,
+        ),
+        (
             StoreError::discontinuous(stream(), 2, 3),
             code!("store-discontinuous"),
             Bug,

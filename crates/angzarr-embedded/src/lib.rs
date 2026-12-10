@@ -209,7 +209,7 @@ pub use snapshot_policy::SnapshotPolicy;
 pub use store::Purge;
 pub use store::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, EventStore, Head, ListStreams, Outbox, OutboxEntry, PositionKey,
+    DeadLetterStore, EventStore, Head, ListStreams, Mark, Outbox, OutboxEntry, PositionKey,
     PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice,
     SnapshotStore, Store, StoreError, StreamRef, Watch, Write, Written,
 };

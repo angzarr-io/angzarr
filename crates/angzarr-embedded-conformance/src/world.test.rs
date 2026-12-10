@@ -406,7 +406,7 @@ impl Coordinator {
             })
             .collect();
         self.store
-            .write(Write::append(sref(cover), head, &pages))
+            .write(Write::append(sref(cover).domain, sref(cover), head, &pages))
             .ready()
             .expect("the given events are written");
     }
@@ -467,17 +467,7 @@ impl Coordinator {
     /// The policy `name`'s position on `cover` written back to its start,
     /// so its next catch-up runs it over every event again.
     pub(crate) fn rewind(&self, name: &str, cover: &Cover) {
-        let key = PositionKey {
-            handler: name,
-            stream: sref(cover),
-        };
-        let positions = [(key, 0)];
-        let write = Write {
-            positions: &positions,
-            ..Write::default()
-        };
-        self.store
-            .write(write)
+        angzarr_embedded::testing::mark(&self.store, name, sref(cover), 0)
             .ready()
             .expect("the position is written");
     }
@@ -739,7 +729,12 @@ impl Coordinator {
             meta: None,
         };
         self.store
-            .write(Write::append(sref(cover), head, &[page]))
+            .write(Write::append(
+                sref(cover).domain,
+                sref(cover),
+                head,
+                &[page],
+            ))
             .ready()
             .expect("the fork is written");
     }

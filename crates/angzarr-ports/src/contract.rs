@@ -125,8 +125,8 @@ use crate::notify::CommitNotify;
 use crate::store::Purge;
 use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export,
-    ExportRow, ListStreams, Outbox, OutboxEntry, Processed, ReadByCorrelation, ReadStore, ReadUnit,
-    ReadUntilTime, Store, Watch, Write, Written,
+    ExportRow, ListStreams, Mark, Outbox, OutboxEntry, Processed, ReadByCorrelation, ReadStore,
+    ReadUnit, ReadUntilTime, Store, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -254,15 +254,18 @@ pub fn entry_in(n: u8, origin: &str, body: u8, edition: &str) -> OutboxEntry {
     }
 }
 
-/// Write outbox `entries` alone (a policy step with no position to move).
+/// Write outbox `entries` alone (a policy step with no position to move):
+/// one write per run of entries of one origin, its owner.
 pub async fn put_outbox<S: EventStore>(store: &S, entries: &[OutboxEntry]) {
-    store
-        .write(Write {
-            outbox: entries,
-            ..Write::default()
-        })
-        .await
-        .unwrap();
+    for run in entries.chunk_by(|a, b| a.origin == b.origin) {
+        store
+            .write(Write {
+                outbox: run,
+                ..Write::by(&run[0].origin)
+            })
+            .await
+            .unwrap();
+    }
 }
 
 fn stamped(sequence: u64, causation: Causation, correlation: u8) -> EventPage {
@@ -312,21 +315,28 @@ pub async fn append<S: EventStore>(
     expected: u64,
     pages: &[EventPage],
 ) -> Result<u64, StoreError> {
-    let written = store.write(Write::append(stream, expected, pages)).await?;
+    let written = (store.write(Write::append(stream.domain, stream, expected, pages))).await?;
     Ok(written
         .next_sequence
         .expect("a write to a stream answers its length"))
 }
 
-/// Write the position `next` for `key`, and nothing else (a projector's
-/// step).
-pub async fn put<S: EventStore>(
-    store: &S,
-    key: PositionKey<'_>,
-    next: u64,
-) -> Result<(), StoreError> {
-    let positions = [(key, next)];
-    store.write(Write::positions(&positions)).await.map(|_| ())
+/// Move `key`'s position to `next` from where it stands, and nothing else
+/// (a projector's step): its handler's write, conditional on the position
+/// it reads first.
+pub async fn put<S: Store>(store: &S, key: PositionKey<'_>, next: u64) -> Result<(), StoreError> {
+    let expected = store.position(key).await?;
+    let marks = [mark(key, expected, next)];
+    (store.write(Write::marks(key.handler, &marks)).await).map(|_| ())
+}
+
+/// `key`'s handler's mark on its stream, from `expected` to `next`.
+pub fn mark(key: PositionKey<'_>, expected: u64, next: u64) -> Mark<'_> {
+    Mark {
+        stream: key.stream,
+        expected,
+        next,
+    }
 }
 
 /// The event at `sequence` of `stream`, as a reference.
@@ -392,15 +402,15 @@ pub async fn an_empty_append_checks_and_creates_nothing<S: Store>(store: S) {
     assert_eq!(store.covers("account").await, Ok(vec![]), "no stream made");
     assert_eq!(append(&store, s, 1, &[]).await, Err(conflict(s, 1, 0)));
     let k = key("h", main_stream("order", 1));
-    let positions = [(k, 1)];
+    let positions = [mark(k, 0, 1)];
     let with_position = Write {
         events: Some(Append {
             stream: s,
             expected: 0,
             pages: &[],
         }),
-        positions: &positions,
-        ..Write::default()
+        marks: &positions,
+        ..Write::by(k.handler)
     };
     assert_eq!(
         store.write(with_position).await,
@@ -842,12 +852,12 @@ pub async fn a_write_lands_its_events_and_positions_together<S: Store>(store: S)
         key("order-ledger", main_stream("order", 1)),
         key("order-ledger", main_stream("order", 2)),
     );
-    let positions = [(k1, 1), (k2, 4)];
+    let positions = [mark(k1, 0, 1), mark(k2, 0, 4)];
     assert_eq!(
         store
             .write(Write {
-                positions: &positions,
-                ..Write::append(s, 0, &[page(0, 1), page(1, 1)])
+                marks: &positions,
+                ..Write::append("order-ledger", s, 0, &[page(0, 1), page(1, 1)])
             })
             .await,
         Ok(Written {
@@ -868,12 +878,12 @@ pub async fn a_refused_write_lands_nothing<S: Store>(store: S) {
     let s = main_stream("ledger", 1);
     let k = key("order-ledger", main_stream("order", 1));
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
-    let positions = [(k, 1)];
+    let positions = [mark(k, 0, 1)];
     assert_eq!(
         store
             .write(Write {
-                positions: &positions,
-                ..Write::append(s, 0, &[page(0, 2)])
+                marks: &positions,
+                ..Write::append(k.handler, s, 0, &[page(0, 2)])
             })
             .await,
         Err(conflict(s, 0, 1)),
@@ -883,8 +893,8 @@ pub async fn a_refused_write_lands_nothing<S: Store>(store: S) {
     assert_eq!(
         store
             .write(Write {
-                positions: &positions,
-                ..Write::append(s, 1, &[page(2, 2)])
+                marks: &positions,
+                ..Write::append(k.handler, s, 1, &[page(2, 2)])
             })
             .await,
         Err(StoreError::discontinuous(s, 1, 2)),
@@ -901,9 +911,9 @@ pub async fn a_position_only_write_is_a_step_with_no_stream<S: Store>(store: S) 
         key("order-wallet", main_stream("order", 1)),
         key("order-wallet", main_stream("order", 2)),
     );
-    let positions = [(k1, 3), (k2, 5)];
+    let positions = [mark(k1, 0, 3), mark(k2, 0, 5)];
     assert_eq!(
-        store.write(Write::positions(&positions)).await,
+        store.write(Write::marks("order-wallet", &positions)).await,
         Ok(Written {
             next_sequence: None
         })
@@ -978,6 +988,75 @@ pub async fn positions_are_per_handler_and_per_stream<S: Store>(store: S) {
     assert_eq!(store.position(key("a", s)).await, Ok(5));
 }
 
+/// A mark lands only over the position it expects (position-tracker
+/// ruling 6: every position write is conditional on the previous mark), so
+/// a stale or duplicate instance of a handler never moves a position it
+/// did not read. A refused mark lands nothing of its write: not its events,
+/// not its other marks.
+pub async fn a_mark_lands_only_over_the_position_it_expects<S: Store>(store: S) {
+    let own = main_stream("pmg-fulfilment", 1);
+    let (k, other) = (
+        key("pmg-fulfilment", main_stream("order", 1)),
+        key("pmg-fulfilment", main_stream("order", 2)),
+    );
+    put(&store, k, 3).await.unwrap();
+    let stale = [mark(other, 0, 1), mark(k, 2, 4)];
+    assert_eq!(
+        store
+            .write(Write {
+                marks: &stale,
+                ..Write::append(k.handler, own, 0, &[page(0, 1)])
+            })
+            .await,
+        Err(StoreError::position_moved(k.handler, k.stream, 2, 3)),
+        "a mark expecting 2 over 3"
+    );
+    assert_eq!(store.position(k).await, Ok(3), "its mark did not land");
+    assert_eq!(store.position(other).await, Ok(0), "nor its other mark");
+    assert_eq!(
+        store.head(own).await.unwrap().next_sequence,
+        0,
+        "nor its events"
+    );
+    let unread = [mark(k, 0, 9)];
+    assert_eq!(
+        store.write(Write::marks(k.handler, &unread)).await,
+        Err(StoreError::position_moved(k.handler, k.stream, 0, 3)),
+        "a mark expecting no position over one"
+    );
+    let current = [mark(k, 3, 4)];
+    store
+        .write(Write::marks(k.handler, &current))
+        .await
+        .unwrap();
+    assert_eq!(store.position(k).await, Ok(4), "over the one it read");
+    let reset = [mark(k, 4, 0)];
+    store.write(Write::marks(k.handler, &reset)).await.unwrap();
+    assert_eq!(store.position(k).await, Ok(0), "a reset is a mark too");
+}
+
+/// A write's marks are its owner's positions: the same stream marked by
+/// two owners is two positions, each moved only by its own owner's write.
+pub async fn a_writes_marks_are_its_owners_positions<S: Store>(store: S) {
+    let s = main_stream("order", 1);
+    let marks = [mark(key("order-ledger", s), 0, 2)];
+    store
+        .write(Write::marks("order-ledger", &marks))
+        .await
+        .unwrap();
+    assert_eq!(store.position(key("order-ledger", s)).await, Ok(2));
+    assert_eq!(
+        store.position(key("order-wallet", s)).await,
+        Ok(0),
+        "another owner's position on the stream is untouched"
+    );
+    store
+        .write(Write::marks("order-wallet", &marks))
+        .await
+        .unwrap();
+    assert_eq!(store.position(key("order-wallet", s)).await, Ok(2));
+}
+
 // ------------------------------------------------------ base: units of work
 
 // ----------------------------------------- shared handles (two handles)
@@ -994,16 +1073,34 @@ pub async fn two_writers_racing_on_one_stream_land_one<S: Store>((a, b): (S, S))
     assert_eq!(a.head(s).await.unwrap().next_sequence, 0);
     assert_eq!(b.head(s).await.unwrap().next_sequence, 0);
     append(&a, s, 0, &[page(0, 1)]).await.unwrap();
-    let positions = [(k, 1)];
+    let positions = [mark(k, 0, 1)];
     let refused = b
         .write(Write {
-            positions: &positions,
-            ..Write::append(s, 0, &[page(0, 2)])
+            marks: &positions,
+            ..Write::append(k.handler, s, 0, &[page(0, 2)])
         })
         .await;
     assert_eq!(refused, Err(conflict(s, 0, 1)));
     assert_eq!(a.read(s, 0, None).await.unwrap().pages, [page(0, 1)]);
     assert_eq!(a.position(k).await, Ok(0), "nothing of the loser");
+}
+
+/// Two instances of one handler race on ONE position, both having read
+/// it at 0: the first mark lands; the other is refused and lands nothing
+/// of its write (position-tracker ruling 6).
+pub async fn two_instances_racing_on_one_position_land_one<S: Store>((a, b): (S, S)) {
+    let k = key("ledger-projector", main_stream("account", 1));
+    assert_eq!(a.position(k).await, Ok(0));
+    assert_eq!(b.position(k).await, Ok(0));
+    let first = [mark(k, 0, 2)];
+    a.write(Write::marks(k.handler, &first)).await.unwrap();
+    let second = [mark(k, 0, 1)];
+    assert_eq!(
+        b.write(Write::marks(k.handler, &second)).await,
+        Err(StoreError::position_moved(k.handler, k.stream, 0, 2))
+    );
+    assert_eq!(a.position(k).await, Ok(2));
+    assert_eq!(b.position(k).await, Ok(2));
 }
 
 // ------------------------------------------------------------ purge (opt-in)
@@ -1690,9 +1787,9 @@ where
         "a position on an unforked stream of a live edition lands"
     );
     delete_edition(&store, "what-if").await;
-    let positions = [(key("table-player", origin), 2)];
+    let positions = [mark(key("table-player", origin), 0, 2)];
     assert_eq!(
-        store.write(Write::positions(&positions)).await,
+        store.write(Write::marks("table-player", &positions)).await,
         Err(StoreError::EditionNotFound {
             name: "what-if".to_string(),
         }),
@@ -1713,8 +1810,8 @@ where
     assert_eq!(
         store
             .write(Write {
-                positions: &positions,
-                ..Write::append(origin, 0, &fork_page)
+                marks: &positions,
+                ..Write::append("table-player", origin, 0, &fork_page)
             })
             .await,
         Ok(Written {
@@ -1731,11 +1828,11 @@ where
 async fn step_at_head<S: Store>(store: &S, s: StreamRef<'_>, k: PositionKey<'_>, n: u8) {
     let at = store.head(s).await.unwrap().next_sequence;
     let pages = [page(at, 10 + n)];
-    let positions = [(k, at + 1)];
+    let positions = [mark(k, store.position(k).await.unwrap(), at + 1)];
     store
         .write(Write {
-            positions: &positions,
-            ..Write::append(s, at, &pages)
+            marks: &positions,
+            ..Write::append(k.handler, s, at, &pages)
         })
         .await
         .unwrap();
@@ -1827,12 +1924,12 @@ where
     // A policy's step on e: its position past e's fork and its command to
     // the next domain, in the edition; and one with e's own events.
     let carried = [entry_in(1, "player-table", 1, "what-if")];
-    let positions = [(key("player-table", e), 1)];
+    let positions = [mark(key("player-table", e), 0, 1)];
     store
         .write(Write {
-            positions: &positions,
+            marks: &positions,
             outbox: &carried,
-            ..Write::default()
+            ..Write::by("player-table")
         })
         .await
         .unwrap();
@@ -1841,17 +1938,17 @@ where
     store
         .write(Write {
             outbox: &with_events,
-            ..Write::append(e, 1, &pages)
+            ..Write::append("player", e, 1, &pages)
         })
         .await
         .unwrap();
     let others = [entry_in(3, "table-player", 3, "what-if")];
-    let positions = [(key("table-player", other), 1)];
+    let positions = [mark(key("table-player", other), 0, 1)];
     store
         .write(Write {
-            positions: &positions,
+            marks: &positions,
             outbox: &others,
-            ..Write::default()
+            ..Write::by("table-player")
         })
         .await
         .unwrap();
@@ -2498,7 +2595,7 @@ where
     ];
     let write = Write {
         outbox: &first,
-        ..Write::default()
+        ..Write::by("order-fulfilment")
     };
     store.write(write).await.unwrap();
     let again = [entry(1, "order-fulfilment", 9)];
@@ -2509,7 +2606,7 @@ where
     let refused = Write {
         outbox: &third,
         cleared: &cleared,
-        ..Write::append(own, 3, &stale)
+        ..Write::append("order-fulfilment", own, 3, &stale)
     };
     assert!(store.write(refused).await.is_err(), "refused");
     assert_eq!(
@@ -2520,7 +2617,7 @@ where
     let write = Write {
         outbox: &again,
         cleared: &cleared,
-        ..Write::default()
+        ..Write::by("order-fulfilment")
     };
     store.write(write).await.unwrap();
     assert_eq!(
@@ -2543,13 +2640,13 @@ where
         entry(1, "order-fulfilment", 1),
         entry(2, "order-fulfilment", 2),
     ];
-    let positions = [(k, 1)];
+    let positions = [mark(k, 0, 1)];
     assert_eq!(
         store
             .write(Write {
-                positions: &positions,
+                marks: &positions,
                 outbox: &entries,
-                ..Write::append(own, 0, &[page(0, 2)])
+                ..Write::append(k.handler, own, 0, &[page(0, 2)])
             })
             .await,
         Err(conflict(own, 0, 1)),
@@ -2559,9 +2656,9 @@ where
     assert_eq!(store.position(k).await, Ok(0));
     store
         .write(Write {
-            positions: &positions,
+            marks: &positions,
             outbox: &entries,
-            ..Write::append(own, 1, &[page(1, 2)])
+            ..Write::append(k.handler, own, 1, &[page(1, 2)])
         })
         .await
         .unwrap();
@@ -2573,13 +2670,13 @@ where
         "and its events"
     );
     // A policy's step: a position and its commands, no stream.
-    let policy_positions = [(key("order-wallet", main_stream("order", 1)), 2)];
+    let policy_positions = [mark(key("order-wallet", main_stream("order", 1)), 0, 2)];
     let commands = [entry(3, "order-wallet", 3)];
     store
         .write(Write {
-            positions: &policy_positions,
+            marks: &policy_positions,
             outbox: &commands,
-            ..Write::default()
+            ..Write::by("order-wallet")
         })
         .await
         .unwrap();
@@ -2589,6 +2686,53 @@ where
         Ok(vec![]),
         "an entry is no event"
     );
+}
+
+/// A write holds one component's rows only (position-tracker ruling 1): an
+/// outbox entry another component wrote is refused, and nothing of the
+/// write lands.
+pub async fn a_write_holding_another_components_entry_is_refused<S>(store: S)
+where
+    S: Store + Outbox,
+{
+    let k = key("order-wallet", main_stream("order", 1));
+    let marks = [mark(k, 0, 1)];
+    let entries = [entry(1, "order-wallet", 1), entry(2, "order-ledger", 2)];
+    assert_eq!(
+        store
+            .write(Write {
+                marks: &marks,
+                outbox: &entries,
+                ..Write::by(k.handler)
+            })
+            .await,
+        Err(StoreError::foreign_row(
+            "order-wallet",
+            "outbox",
+            "order-ledger"
+        ))
+    );
+    assert_eq!(store.pending(10).await, Ok(vec![]), "no entry landed");
+    assert_eq!(store.position(k).await, Ok(0), "nor its mark");
+}
+
+/// A write clears its owner's entries only: an id pending as another
+/// component's entry is left pending.
+pub async fn a_write_clears_only_its_owners_entries<S>(store: S)
+where
+    S: Store + Outbox,
+{
+    let (ours, theirs) = (entry(1, "order-wallet", 1), entry(2, "order-ledger", 2));
+    put_outbox(&store, &[ours.clone(), theirs.clone()]).await;
+    let cleared = [ours.id, theirs.id];
+    store
+        .write(Write {
+            cleared: &cleared,
+            ..Write::by("order-wallet")
+        })
+        .await
+        .unwrap();
+    assert_eq!(store.pending(10).await, Ok(vec![theirs]));
 }
 
 /// Write `entries` with one page appended to `stream` at `expected`: the
@@ -2603,7 +2747,7 @@ async fn put_outbox_on<S: EventStore>(
     store
         .write(Write {
             outbox: entries,
-            ..Write::append(stream, expected, &pages)
+            ..Write::append(stream.domain, stream, expected, &pages)
         })
         .await
         .unwrap();
@@ -2663,15 +2807,20 @@ where
         a_order[..a_taken.len()].to_vec(),
         "a limit takes a stream's oldest first"
     );
-    assert_eq!(store.clear(&[e3.id, e1.id]).await, Ok(2));
+    assert_eq!(store.clear("a", &[e3.id, e1.id]).await, Ok(2));
     let left = store.pending(10).await.unwrap();
     assert!(same_entries(&left, &[&e5, &e2]), "cleared: {left:?}");
     assert_eq!(
-        store.clear(&[e1.id]).await,
+        store.clear("a", &[e1.id]).await,
         Ok(0),
         "cleared twice: no error"
     );
-    assert_eq!(store.clear(&[e2.id, e5.id]).await, Ok(2));
+    assert_eq!(
+        store.clear("a", &[e2.id, e5.id]).await,
+        Ok(1),
+        "a clear is its owner's: b's entry stays"
+    );
+    assert_eq!(store.clear("b", &[e5.id]).await, Ok(1));
     assert_eq!(store.pending(10).await, Ok(vec![]));
 }
 
@@ -2707,7 +2856,7 @@ where
     S: Store + Outbox,
 {
     put_outbox(&store, &[entry(1, "a", 1)]).await;
-    assert_eq!(store.clear(&[command(1)]).await, Ok(1));
+    assert_eq!(store.clear("a", &[command(1)]).await, Ok(1));
     put_outbox(&store, &[entry(1, "a", 2)]).await;
     assert_eq!(
         store.pending(10).await,
@@ -2782,15 +2931,53 @@ pub fn dead_letter(
     }
 }
 
-/// Write `letters` alone: a step that gave up and keeps its position.
+/// Write `letters` alone: a step that gave up and keeps its position. One
+/// write per run of letters of one component, its owner.
 pub async fn put_dead_letters<S: EventStore>(store: &S, letters: &[DeadLetter]) {
-    store
-        .write(Write {
-            dead_letters: letters,
-            ..Write::default()
-        })
-        .await
-        .unwrap();
+    let component = |l: &DeadLetter| l.letter.source_component.clone();
+    for run in letters.chunk_by(|a, b| component(a) == component(b)) {
+        store
+            .write(Write {
+                dead_letters: run,
+                ..Write::by(&run[0].letter.source_component)
+            })
+            .await
+            .unwrap();
+    }
+}
+
+/// A write holds one component's rows only (position-tracker ruling 1): a
+/// dead letter of another component is refused, and nothing of the write
+/// lands.
+pub async fn a_write_holding_another_components_letter_is_refused<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let source = main_stream("order", 1);
+    let k = key("order-wallet", source);
+    let marks = [mark(k, 0, 1)];
+    let letters = [dead_letter(
+        source,
+        DeadLetterAt::Sequence(0),
+        "order-ledger",
+        1,
+    )];
+    assert_eq!(
+        store
+            .write(Write {
+                marks: &marks,
+                dead_letters: &letters,
+                ..Write::by(k.handler)
+            })
+            .await,
+        Err(StoreError::foreign_row(
+            "order-wallet",
+            "dead-letter",
+            "order-ledger"
+        ))
+    );
+    assert_eq!(store.dead_letters(source).await, Ok(vec![]), "no letter");
+    assert_eq!(store.position(k).await, Ok(0), "nor its mark");
 }
 
 fn keys(letters: &[DeadLetter]) -> Vec<DeadLetterKey<'_>> {
@@ -2808,7 +2995,7 @@ where
     append(&store, source, 0, &[page(0, 1)]).await.unwrap();
     append(&store, own, 0, &[page(0, 1)]).await.unwrap();
     let k = key("order-wallet", source);
-    let positions = [(k, 1)];
+    let positions = [mark(k, 0, 1)];
     let letters = [dead_letter(
         source,
         DeadLetterAt::Sequence(0),
@@ -2818,9 +3005,9 @@ where
     assert_eq!(
         store
             .write(Write {
-                positions: &positions,
+                marks: &positions,
                 dead_letters: &letters,
-                ..Write::append(own, 0, &[page(0, 2)])
+                ..Write::append(k.handler, own, 0, &[page(0, 2)])
             })
             .await,
         Err(conflict(own, 0, 1)),
@@ -2834,9 +3021,9 @@ where
     assert_eq!(store.position(k).await, Ok(0));
     store
         .write(Write {
-            positions: &positions,
+            marks: &positions,
             dead_letters: &letters,
-            ..Write::default()
+            ..Write::by(k.handler)
         })
         .await
         .unwrap();
@@ -3063,14 +3250,14 @@ where
 {
     let s = main_stream("order", 1);
     let k = key("wallet", s);
-    let positions = [(k, 1)];
+    let positions = [mark(k, 0, 1)];
     let mut letter = dead_letter(s, DeadLetterAt::Sequence(0), "wallet", 1);
     letter.stream.edition = Some(String::new());
     let refused = store
         .write(Write {
-            positions: &positions,
+            marks: &positions,
             dead_letters: std::slice::from_ref(&letter),
-            ..Write::default()
+            ..Write::by(k.handler)
         })
         .await;
     assert_eq!(
@@ -3841,15 +4028,15 @@ where
 {
     let s = main_stream("account", 1);
     let pages = [page(0, 1), page(1, 2)];
-    let positions = [(key("h", s), 2)];
+    let positions = [mark(key("h", s), 0, 2)];
     let outbox = [entry(1, "h", 1)];
-    let letters = [dead_letter(s, DeadLetterAt::Sequence(1), "p", 4)];
+    let letters = [dead_letter(s, DeadLetterAt::Sequence(1), "h", 4)];
     store
         .write(Write {
-            positions: &positions,
+            marks: &positions,
             outbox: &outbox,
             dead_letters: &letters,
-            ..Write::append(s, 0, &pages)
+            ..Write::append("h", s, 0, &pages)
         })
         .await
         .unwrap();
@@ -3988,10 +4175,10 @@ where
     append(&reader, s, 0, &[page(0, 1)]).await.unwrap();
     let before = export_of(&reader, "before the write").await;
     let pages = [page(1, 2)];
-    let positions = [(key("h", t), 1)];
+    let positions = [mark(key("h", t), 0, 1)];
     let write = writer.write(Write {
-        positions: &positions,
-        ..Write::append(s, 1, &pages)
+        marks: &positions,
+        ..Write::append("h", s, 1, &pages)
     });
     let (during, written) = interleaved(reader.export(), write).await;
     written.unwrap();
@@ -4015,6 +4202,7 @@ where
 /// `read_one_handle*` sections and `watch` hold them.
 pub const SHARED_HANDLES: &[&str] = &[
     "two_writers_racing_on_one_stream_land_one",
+    "two_instances_racing_on_one_position_land_one",
     "a_change_token_changes_when_another_handle_commits",
     "a_commit_through_another_handle_wakes_a_wait",
     "a_read_unit_sees_the_store_as_it_began",
@@ -4046,6 +4234,7 @@ macro_rules! store_contract {
     (shared_handles, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             two_writers_racing_on_one_stream_land_one,
+            two_instances_racing_on_one_position_land_one,
         );
     };
     (shared_handles_read, $(#[$t:meta])+, $f:expr) => {
@@ -4175,6 +4364,8 @@ macro_rules! store_contract {
             an_entry_put_again_while_pending_keeps_its_first_message,
             a_cleared_id_put_again_is_a_new_pending_entry,
             an_outbox_entry_keeps_its_edition,
+            a_write_holding_another_components_entry_is_refused,
+            a_write_clears_only_its_owners_entries,
         );
     };
     (outbox_watch, $(#[$t:meta])+, $f:expr) => {
@@ -4193,6 +4384,7 @@ macro_rules! store_contract {
             a_drain_takes_one_streams_dead_letters,
             dead_lettered_lists_a_domains_streams_holding_letters,
             a_dead_letter_on_a_malformed_stream_refuses_its_write,
+            a_write_holding_another_components_letter_is_refused,
         );
     };
     (dead_letters_watch, $(#[$t:meta])+, $f:expr) => {
@@ -4293,6 +4485,8 @@ macro_rules! store_contract {
             a_store_keeps_the_newest_snapshot_per_stream,
             a_position_is_zero_until_put_then_the_last_put,
             positions_are_per_handler_and_per_stream,
+            a_mark_lands_only_over_the_position_it_expects,
+            a_writes_marks_are_its_owners_positions,
             a_write_lands_its_events_and_positions_together,
             a_refused_write_lands_nothing,
             a_position_only_write_is_a_step_with_no_stream,

@@ -31,9 +31,9 @@ use angzarr_ports::Purge;
 use angzarr_ports::{
     Append, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitSignal, CommitWait,
     DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Head,
-    ListStreams, Outbox, OutboxEntry, PositionKey, PositionStore, Processed, ReadByCorrelation,
-    ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, StoreError, StreamChange, StreamRef,
-    Uuid, Watch, Write, Written,
+    ListStreams, Mark, Outbox, OutboxEntry, PositionKey, PositionStore, Processed,
+    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, StoreError,
+    StreamChange, StreamRef, Uuid, Watch, Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -79,6 +79,12 @@ enum Bug {
     PositionNeverLowers,
     /// A position is keyed by stream alone.
     PositionIgnoresHandler,
+    /// A mark lands over whatever position is stored: no condition.
+    MarkUnconditional,
+    /// A write lands another component's outbox entries and letters.
+    ForeignRowsTaken,
+    /// A write clears its cleared ids whoever's entries they are.
+    ClearsAnyOwners,
     /// A snapshot write lands an event on its stream too.
     SnapshotIsAnEvent,
     // ---- the change feed
@@ -469,11 +475,11 @@ impl Broken {
 
     /// Put `letters` back.
     async fn put_back(&self, letters: &[DeadLetter]) -> Result<(), StoreError> {
-        if !letters.is_empty() {
+        for letter in letters {
             self.inner
                 .write(Write {
-                    dead_letters: letters,
-                    ..Write::default()
+                    dead_letters: std::slice::from_ref(letter),
+                    ..Write::by(&letter.letter.source_component)
                 })
                 .await?;
         }
@@ -508,10 +514,12 @@ impl Broken {
 
 /// A write as a [`Broken`] store's bug bends it, owning its parts.
 struct Bent<'a> {
+    /// Whose write it is.
+    owner: &'a str,
     /// The stream and the length expected of it, if the write names one.
     stream: Option<(StreamRef<'a>, u64)>,
     pages: Vec<EventPage>,
-    positions: Vec<(PositionKey<'a>, u64)>,
+    positions: Vec<Mark<'a>>,
     outbox: Vec<OutboxEntry>,
     cleared: Vec<angzarr_ports::Uuid>,
     letters: Vec<DeadLetter>,
@@ -521,12 +529,13 @@ impl Bent<'_> {
     /// The write to hand the honest store.
     fn write(&self) -> Write<'_> {
         Write {
+            owner: self.owner,
             events: self.stream.map(|(stream, expected)| Append {
                 stream,
                 expected,
                 pages: &self.pages,
             }),
-            positions: &self.positions,
+            marks: &self.positions,
             outbox: &self.outbox,
             cleared: &self.cleared,
             dead_letters: &self.letters,
@@ -546,6 +555,14 @@ impl Bent<'_> {
     fn letters_only(&self) -> bool {
         self.stream.is_none() && self.positions.is_empty() && self.outbox.is_empty()
     }
+}
+
+/// Clear `entries` from `store`, each as its origin's.
+async fn clear_entries<S: Outbox>(store: &S, entries: &[OutboxEntry]) -> Result<(), StoreError> {
+    for entry in entries {
+        store.clear(&entry.origin, &[entry.id]).await?;
+    }
+    Ok(())
 }
 
 /// Number `pages` on from `from`, whatever they stated.
@@ -638,24 +655,63 @@ impl Broken {
         }
     }
 
-    /// A write's positions, as the bug bends them; `with_events`, whether
-    /// the write names a stream.
+    /// The rows of `write` another component owns, each landed in a write
+    /// of its own owner's.
+    async fn take_foreign(&self, write: &Write<'_>) -> Result<(), StoreError> {
+        for entry in write.outbox.iter().filter(|e| e.origin != write.owner) {
+            self.inner
+                .write(Write {
+                    outbox: std::slice::from_ref(entry),
+                    ..Write::by(&entry.origin)
+                })
+                .await?;
+        }
+        let foreign = |l: &&DeadLetter| l.letter.source_component != write.owner;
+        for letter in write.dead_letters.iter().filter(foreign) {
+            self.put_back(std::slice::from_ref(letter)).await?;
+        }
+        Ok(())
+    }
+
+    /// A write's owner, as the bug bends it.
+    fn owner<'a>(&self, owner: &'a str) -> &'a str {
+        self.position_key(PositionKey {
+            handler: owner,
+            stream: StreamRef::main("", angzarr_ports::Uuid::nil()),
+        })
+        .handler
+    }
+
+    /// `owner`'s marks in a write, as the bug bends them; `with_events`,
+    /// whether the write names a stream.
     async fn bent_positions<'a>(
         &self,
-        given: &[(PositionKey<'a>, u64)],
+        owner: &'a str,
+        given: &[Mark<'a>],
         with_events: bool,
-    ) -> Result<Vec<(PositionKey<'a>, u64)>, StoreError> {
+    ) -> Result<Vec<Mark<'a>>, StoreError> {
         if self.is(Bug::PositionsDropped) && with_events {
             return Ok(Vec::new());
         }
         let mut positions = Vec::new();
-        for &(key, next) in given {
-            let key = self.position_key(key);
+        for &mark in given {
+            let key = self.position_key(PositionKey {
+                handler: owner,
+                stream: mark.stream,
+            });
             let next = match self.bug {
-                Bug::PositionNeverLowers => next.max(self.inner.position(key).await?),
-                _ => next,
+                Bug::PositionNeverLowers => mark.next.max(self.inner.position(key).await?),
+                _ => mark.next,
             };
-            positions.push((key, next));
+            let expected = match self.bug {
+                Bug::MarkUnconditional => self.inner.position(key).await?,
+                _ => mark.expected,
+            };
+            positions.push(Mark {
+                expected,
+                next,
+                ..mark
+            });
         }
         Ok(positions)
     }
@@ -674,8 +730,7 @@ impl Broken {
                     last.retain(|kept| kept.id != e.id);
                     last.push(e);
                 }
-                let ids: Vec<Uuid> = last.iter().map(|e| e.id).collect();
-                self.inner.clear(&ids).await?;
+                clear_entries(&self.inner, &last).await?;
                 outbox = last;
             }
             Bug::OutboxDropsEdition => {
@@ -730,18 +785,18 @@ impl Broken {
     /// What of a write refused for a conflict the bug lands anyway.
     fn landed_despite<'a>(&self, bent: &'a Bent<'_>) -> Option<Write<'a>> {
         match self.bug {
-            Bug::ConflictLandsPositions => Some(Write::positions(&bent.positions)),
+            Bug::ConflictLandsPositions => Some(Write::marks(bent.owner, &bent.positions)),
             Bug::ConflictLandsOutbox => Some(Write {
                 outbox: &bent.outbox,
-                ..Write::default()
+                ..Write::by(bent.owner)
             }),
             Bug::ConflictClears => Some(Write {
                 cleared: &bent.cleared,
-                ..Write::default()
+                ..Write::by(bent.owner)
             }),
             Bug::ConflictLandsLetters => Some(Write {
                 dead_letters: &bent.letters,
-                ..Write::default()
+                ..Write::by(bent.owner)
             }),
             _ => None,
         }
@@ -750,12 +805,12 @@ impl Broken {
     /// The bookkeeping after `bent` landed: its positions put, its commit
     /// counted.
     async fn landed(&self, bent: &Bent<'_>) {
-        for (key, _) in &bent.positions {
+        for mark in &bent.positions {
             self.shared
                 .positions
                 .lock()
                 .unwrap()
-                .push((key.handler.to_string(), Owned::of(key.stream)));
+                .push((bent.owner.to_string(), Owned::of(mark.stream)));
         }
         if bent.stream.is_some() && !bent.pages.is_empty() {
             self.local.commits.fetch_add(1, Ordering::SeqCst);
@@ -769,12 +824,12 @@ impl Broken {
                     .push((stream.to_cover(), false));
             }
         } else if self.is(Bug::ChangesReportsPositionWrite) {
-            for (key, _) in &bent.positions {
+            for mark in &bent.positions {
                 self.shared
                     .phantoms
                     .lock()
                     .unwrap()
-                    .push(key.stream.to_cover());
+                    .push(mark.stream.to_cover());
             }
         }
     }
@@ -792,14 +847,28 @@ impl EventStore for Broken {
             None if self.is(Bug::PositionOnlyDropped) => return Ok(Written::default()),
             None => (None, Vec::new()),
         };
+        if self.is(Bug::ForeignRowsTaken) {
+            self.take_foreign(&write).await?;
+        }
+        let owner = self.owner(write.owner);
         let positions = self
-            .bent_positions(write.positions, stream.is_some())
+            .bent_positions(write.owner, write.marks, stream.is_some())
             .await?;
         let outbox = self.bent_outbox(write.outbox).await?;
         let letters = self
             .bent_letters(write.dead_letters, !positions.is_empty())
             .await?;
+        let (outbox, letters) = match self.bug {
+            Bug::ForeignRowsTaken => (
+                (outbox.into_iter()).filter(|e| e.origin == owner).collect(),
+                (letters.into_iter())
+                    .filter(|l| l.letter.source_component == owner)
+                    .collect(),
+            ),
+            _ => (outbox, letters),
+        };
         let mut bent = Bent {
+            owner,
             stream,
             pages,
             positions,
@@ -826,7 +895,14 @@ impl EventStore for Broken {
         };
         self.landed(&bent).await;
         if self.is(Bug::ClearsAfterAdding) {
-            self.inner.clear(&bent.cleared).await?;
+            self.inner.clear(bent.owner, &bent.cleared).await?;
+        }
+        if self.is(Bug::ClearsAnyOwners) {
+            let pending = self.inner.pending(usize::MAX).await?;
+            let any: Vec<OutboxEntry> = (pending.into_iter())
+                .filter(|e| bent.cleared.contains(&e.id))
+                .collect();
+            clear_entries(&self.inner, &any).await?;
         }
         if self.is(Bug::PushPerHandle) || self.is(Bug::PushesRefusals) {
             self.local.signal.notify();
@@ -943,7 +1019,12 @@ impl SnapshotStore for Broken {
         if self.is(Bug::SnapshotIsAnEvent) {
             let head = self.inner.head(stream).await?.next_sequence;
             self.inner
-                .write(Write::append(stream, head, &[contract::page(head, 0)]))
+                .write(Write::append(
+                    stream.domain,
+                    stream,
+                    head,
+                    &[contract::page(head, 0)],
+                ))
                 .await?;
         }
         self.inner.write_snapshot(stream, snapshot).await
@@ -999,7 +1080,13 @@ impl Broken {
                 handler: &handler,
                 stream,
             };
-            self.inner.write(Write::positions(&[(key, next)])).await?;
+            let expected = self.inner.position(key).await?;
+            let marks = [Mark {
+                stream,
+                expected,
+                next,
+            }];
+            self.inner.write(Write::marks(&handler, &marks)).await?;
         }
         Ok(())
     }
@@ -1030,7 +1117,10 @@ impl Broken {
                 let pages = self.inner.read(stream, 0, None).await?.pages;
                 let kept = self.positions_on(stream).await?;
                 self.inner.purge(stream, actual).await?;
-                self.inner.write(Write::append(stream, 0, &pages)).await?;
+                (self
+                    .inner
+                    .write(Write::append(stream.domain, stream, 0, &pages)))
+                .await?;
                 self.put_positions(stream, kept).await?;
             }
             _ => {}
@@ -1056,12 +1146,10 @@ impl Broken {
         Ok(match self.bug {
             Bug::RemoveKeepsOutbox => pending,
             Bug::RemoveTakesEditionOutbox => {
-                let ids: Vec<Uuid> = pending
-                    .iter()
+                let of_edition: Vec<OutboxEntry> = (pending.into_iter())
                     .filter(|e| e.edition.as_deref() == Some(edition))
-                    .map(|e| e.id)
                     .collect();
-                self.inner.clear(&ids).await?;
+                clear_entries(&self.inner, &of_edition).await?;
                 Vec::new()
             }
             _ => Vec::new(),
@@ -1317,12 +1405,14 @@ impl Editions for Broken {
                 .into_iter()
                 .filter(|e| !pending.iter().any(|p| p.id == e.id))
                 .collect();
-            self.inner
-                .write(Write {
-                    outbox: &lost,
-                    ..Write::default()
-                })
-                .await?;
+            for entry in &lost {
+                self.inner
+                    .write(Write {
+                        outbox: std::slice::from_ref(entry),
+                        ..Write::by(&entry.origin)
+                    })
+                    .await?;
+            }
         }
         #[cfg(feature = "purge")]
         if self.is(Bug::RemoveTakesMain) {
@@ -1522,15 +1612,22 @@ impl Outbox for Broken {
         }
         pending.truncate(limit);
         if self.is(Bug::PendingClears) {
-            let ids: Vec<Uuid> = pending.iter().map(|e| e.id).collect();
-            self.inner.clear(&ids).await?;
+            clear_entries(&self.inner, &pending).await?;
         }
         Ok(pending)
     }
 
-    async fn clear(&self, ids: &[Uuid]) -> Result<u64, StoreError> {
+    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
         self.shared.cleared.lock().unwrap().extend_from_slice(ids);
-        self.inner.clear(ids).await
+        if self.is(Bug::ClearsAnyOwners) {
+            let pending = self.inner.pending(usize::MAX).await?;
+            let any: Vec<OutboxEntry> = (pending.into_iter())
+                .filter(|e| ids.contains(&e.id))
+                .collect();
+            clear_entries(&self.inner, &any).await?;
+            return Ok(any.len() as u64);
+        }
+        self.inner.clear(owner, ids).await
     }
 }
 
@@ -2027,6 +2124,16 @@ fn the_snapshot_and_position_checks_catch_a_store_that_judges_or_merges() {
         broken,
         PositionIgnoresHandler
     );
+    catches!(
+        a_mark_lands_only_over_the_position_it_expects,
+        broken,
+        MarkUnconditional
+    );
+    catches!(
+        a_writes_marks_are_its_owners_positions,
+        broken,
+        PositionIgnoresHandler
+    );
 }
 
 #[test]
@@ -2055,6 +2162,11 @@ fn the_pair_check_catches_a_lost_race_landing() {
         broken_pair,
         LastWriterWins,
         ConflictLandsPositions,
+    );
+    catches!(
+        two_instances_racing_on_one_position_land_one,
+        broken_pair,
+        MarkUnconditional,
     );
 }
 
@@ -2387,6 +2499,17 @@ fn the_outbox_checks_catch_early_lost_reordered_or_replaced_entries() {
         broken,
         OutboxNewestFirst,
         OutboxLimitTakesNewest,
+        ClearsAnyOwners,
+    );
+    catches!(
+        a_write_holding_another_components_entry_is_refused,
+        broken,
+        ForeignRowsTaken
+    );
+    catches!(
+        a_write_clears_only_its_owners_entries,
+        broken,
+        ClearsAnyOwners
     );
     catches!(
         a_pending_entry_is_redelivered_until_cleared,
@@ -2443,6 +2566,8 @@ fn an_honest_broken_store_passes_every_check() {
         a_store_keeps_the_newest_snapshot_per_stream,
         a_position_is_zero_until_put_then_the_last_put,
         positions_are_per_handler_and_per_stream,
+        a_mark_lands_only_over_the_position_it_expects,
+        a_writes_marks_are_its_owners_positions,
         list_editions_derives_each_edition_from_its_fork_events,
         a_removed_edition_stream_loses_every_row_of_it,
         an_edition_is_deleted_by_removing_each_forked_stream,
@@ -2462,6 +2587,8 @@ fn an_honest_broken_store_passes_every_check() {
         an_entry_put_again_while_pending_keeps_its_first_message,
         a_cleared_id_put_again_is_a_new_pending_entry,
         an_outbox_entry_keeps_its_edition,
+        a_write_holding_another_components_entry_is_refused,
+        a_write_clears_only_its_owners_entries,
         an_outbox_write_changes_the_change_token,
         a_dead_letter_lands_with_its_write_or_not_at_all,
         a_dead_letter_alone_is_a_write,
@@ -2472,6 +2599,7 @@ fn an_honest_broken_store_passes_every_check() {
         a_drain_takes_one_streams_dead_letters,
         dead_lettered_lists_a_domains_streams_holding_letters,
         a_dead_letter_on_a_malformed_stream_refuses_its_write,
+        a_write_holding_another_components_letter_is_refused,
         a_removed_edition_stream_takes_its_dead_letters,
         dead_letters_written_drained_and_removed_change_the_change_token,
         export_yields_every_row_kind_once,
@@ -2576,6 +2704,7 @@ fn the_shared_handles_checks_catch_handles_that_share_nothing() {
     }
     isolated!(
         two_writers_racing_on_one_stream_land_one,
+        two_instances_racing_on_one_position_land_one,
         a_change_token_changes_when_another_handle_commits,
         a_commit_through_another_handle_wakes_a_wait,
         a_read_unit_sees_the_store_as_it_began,
@@ -3374,6 +3503,15 @@ fn a_malformed_letter_catches_a_write_landing_without_it() {
 }
 
 #[test]
+fn a_foreign_letter_catches_a_write_landing_it() {
+    catches!(
+        a_write_holding_another_components_letter_is_refused,
+        broken,
+        ForeignRowsTaken,
+    );
+}
+
+#[test]
 fn a_purge_catches_letters_kept_or_taken_when_refused() {
     #[cfg(feature = "purge")]
     catches!(
@@ -3494,7 +3632,7 @@ impl angzarr_ports::contract::changes::ChangesFixture for BrokenFeed {
             let pages = [page(sequence, 255)];
             self.broken
                 .inner
-                .write(Write::append(stream, sequence, &pages))
+                .write(Write::append(stream.domain, stream, sequence, &pages))
                 .await
                 .unwrap();
         }

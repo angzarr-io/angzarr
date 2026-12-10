@@ -49,6 +49,23 @@ fn stream_rows() -> Vec<Row> {
             [("stream", &stream), ("expected", "1"), ("actual", "2")],
         ),
         row(
+            StoreError::position_moved("feed", cover(None), 1, 2),
+            "angzarr-ports-store-position-moved",
+            Code::Aborted,
+            [
+                ("handler", "feed"),
+                ("stream", &stream),
+                ("expected", "1"),
+                ("actual", "2"),
+            ],
+        ),
+        row(
+            StoreError::foreign_row("a", "outbox", "b"),
+            "angzarr-ports-store-foreign-row",
+            Code::Internal,
+            [("owner", "a"), ("row", "outbox"), ("of", "b")],
+        ),
+        row(
             StoreError::discontinuous(cover(None), 2, 3),
             "angzarr-ports-store-discontinuous",
             Code::Internal,

@@ -11,7 +11,8 @@
 //! before them (a step held by a store failure or [`OnPolicyBug::Stay`]),
 //! so a position never moves past an event its policy has not settled.
 //! One call per trigger event, each output a step of its own in its
-//! target, written with the policy's position on the source; whose events
+//! target, then the policy's position on the source in the policy's own
+//! write (a write is one component's: owner-scoped); whose events
 //! set off their own policies, stream by stream in the order written,
 //! until the chain settles. The call waits for it, and answers a failure
 //! of any step it ran, an owed one's included.
@@ -31,8 +32,9 @@
 //!   the position, so [`Kernel::resume`] runs the step again, deduplicated
 //!   by its derived command id.
 //! - **Dead letters are durable** (owner ruling Q5): a step with no caller
-//!   left keeps each letter it raises in the store, in the same write as
-//!   the position it moves past (or alone, when the position stays), and
+//!   left keeps each letter it raises in the store, in its component's
+//!   write: a policy's in the same write as the position it moves past (or
+//!   alone, when the position stays), and
 //!   every call answers the letters it kept ([`Handled::dead_letters`],
 //!   [`Failure::dead_letters`]). The originating command's own failure is
 //!   its caller's: answered, its line logged, never kept; but a fact that
@@ -91,7 +93,9 @@ use super::policy::{answered, check_outputs, Order};
 use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
 use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
-use super::store::{DeadLetter, Port, PositionKey, Store, StoreError, StorePort, StreamRef, Write};
+use super::store::{
+    write_owned_letters, DeadLetter, Port, Store, StoreError, StorePort, StreamRef, Write,
+};
 use super::stream::{Envelope, Stream};
 use super::sync::Waited;
 use super::target::Target;
@@ -848,7 +852,7 @@ impl<'k> Kernel<'k> {
     /// policies' positions on, each policy for each event it has yet to
     /// handle, each step as [`Kernel::handle`] runs them (deduplicated, so
     /// a step that landed before a crash is not repeated; one write each,
-    /// its position written with it). What an application runs at start,
+    /// its policy's position in the policy's write after it). What an application runs at start,
     /// after a crash, or after adding a policy to a domain with history.
     /// A purged stream is resumed like any: its tombstone is no event a
     /// policy is called for, and its position moves past it with the next.
@@ -1567,7 +1571,7 @@ impl<'k> Run<'k> {
     /// One policy on one event of `source` (`page`, upcast), through its
     /// angzarr-router `PolicyComponent`, called once for the one trigger
     /// (decision 46, Q3): each command or fact it answers a step of its
-    /// own, its position written with the last (or alone, when no step
+    /// own, its position written after the last (or alone, when no step
     /// writes it), then the dead letters the step raised kept.
     async fn run_policy<P: Port>(
         &mut self,
@@ -1644,7 +1648,7 @@ impl<'k> Run<'k> {
                 let limit = self.limit;
                 return Err((path, StepError::Kernel(KernelError::ChainTooDeep { limit })));
             }
-            // The last output's write carries the position, unless an
+            // The position follows the last output's write, unless an
             // output before it failed: then it is decided once every
             // output is dispatched.
             let positions: &[(&str, &Cover, u64)] = match index == last && failed.is_none() {
@@ -1669,7 +1673,7 @@ impl<'k> Run<'k> {
     }
 
     /// One output of a reaction (`order`, of `policy`'s answer to `event`)
-    /// as a step of its own, at `path`, written with `positions`, each
+    /// as a step of its own, at `path`, `positions` written after it, each
     /// output dispatched on its own (policies.md §5). Its failure, and
     /// whether that failure moves the position past the trigger (a bug
     /// dead-lettered, a failure given up at its cap), unless the kernel

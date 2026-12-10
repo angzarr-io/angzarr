@@ -21,7 +21,7 @@ use angzarr_ports::memory::MemoryStore;
 #[cfg(feature = "purge")]
 use angzarr_ports::Purge;
 use angzarr_ports::{
-    is_fork, Append, BoxFuture, EventStore, MaybeSend, PositionKey, PositionStore, Processed,
+    is_fork, Append, BoxFuture, EventStore, Mark, MaybeSend, PositionKey, PositionStore, Processed,
     StoreError, StreamRef, Write,
 };
 use angzarr_proto::ids::policy_command_id;
@@ -164,7 +164,7 @@ where
             stream: Some(item.stream.clone()),
             sequence: item.sequence,
         };
-        let position = [(item.stream, item.sequence + 1)];
+        let position = [(item.stream, item.recorded, item.sequence + 1)];
         let roots = match policy.react.react(&trigger).await {
             Ok(roots) => roots,
             Err(report) => {
@@ -217,28 +217,43 @@ impl<'s, E, S: EventStore> Reference<'s, E, S> {
     }
 
     /// One output to `target` under `id`, unless it landed already, with
-    /// `positions` (each the policy's next sequence on a stream), as one
-    /// write; with no output, the positions alone.
+    /// `positions` (each the policy's mark on a stream, from the one it
+    /// read to its next sequence), as one write; with no output, the
+    /// positions alone. A position another instance moved to its next
+    /// sequence or past covers the write: that instance wrote it.
     async fn output(
         &self,
         name: &str,
-        positions: &[(&Cover, u64)],
+        positions: &[(&Cover, u64, u64)],
         target: Option<(&Cover, angzarr_proto::v1::Uuid)>,
     ) -> Result<(), StoreError> {
-        let keyed: Vec<(PositionKey<'_>, u64)> = (positions.iter())
-            .map(|(stream, next)| {
-                let stream = StreamRef::try_from(*stream)?;
-                Ok((
-                    PositionKey {
-                        handler: name,
-                        stream,
-                    },
-                    *next,
-                ))
+        let next = positions.iter().map(|(_, _, next)| *next).max();
+        match self.output_once(name, positions, target).await {
+            Err(StoreError::PositionMoved { actual, .. }) if next.is_some_and(|n| actual >= n) => {
+                Ok(())
+            }
+            written => written,
+        }
+    }
+
+    /// [`Reference::output`]'s write, as it is made.
+    async fn output_once(
+        &self,
+        name: &str,
+        positions: &[(&Cover, u64, u64)],
+        target: Option<(&Cover, angzarr_proto::v1::Uuid)>,
+    ) -> Result<(), StoreError> {
+        let keyed: Vec<Mark<'_>> = (positions.iter())
+            .map(|(stream, expected, next)| {
+                Ok(Mark {
+                    stream: StreamRef::try_from(*stream)?,
+                    expected: *expected,
+                    next: *next,
+                })
             })
             .collect::<Result<_, StoreError>>()?;
         let Some((target, id)) = target else {
-            return self.store.write(Write::positions(&keyed)).await.map(drop);
+            return self.store.write(Write::marks(name, &keyed)).await.map(drop);
         };
         let sref = StreamRef::try_from(target)?;
         let uuid = angzarr_proto::uuid::Uuid::from_bytes(id.to_bytes().unwrap_or_default());
@@ -246,7 +261,7 @@ impl<'s, E, S: EventStore> Reference<'s, E, S> {
             if keyed.is_empty() {
                 return Ok(());
             }
-            return self.store.write(Write::positions(&keyed)).await.map(drop);
+            return self.store.write(Write::marks(name, &keyed)).await.map(drop);
         }
         let head = self.store.read(sref, 0, None).await?.next_sequence;
         let page = [page(head, Some(id))];
@@ -256,8 +271,8 @@ impl<'s, E, S: EventStore> Reference<'s, E, S> {
                 expected: head,
                 pages: &page,
             }),
-            positions: &keyed,
-            ..Write::default()
+            marks: &keyed,
+            ..Write::by(name)
         };
         self.store.write(write).await.map(drop)
     }
@@ -488,7 +503,7 @@ impl<L: Live> ReferenceRun<L> {
         let sref = StreamRef::try_from(stream).unwrap();
         let pages = [page];
         let head = pages[0].sequence;
-        let write = Write::append(sref, head, &pages);
+        let write = Write::append(sref.domain, sref, head, &pages);
         self.memory().write(write).await.unwrap();
         self.live.committed(stream, &pages).await;
     }
@@ -613,17 +628,20 @@ pub fn fail_position_commit<S>(store: &FaultyStore<S>, outputs: usize) {
     store.fail(sound.chain([Fault::Unavailable]));
 }
 
-/// Subscription `name`'s position on `stream` written at `mark`.
-pub async fn record<S: EventStore>(store: &S, name: &str, stream: &Cover, mark: u64) {
+/// Subscription `name`'s position on `stream` moved to `mark` from where it
+/// stands.
+pub async fn record<S: angzarr_ports::Store>(store: &S, name: &str, stream: &Cover, mark: u64) {
     let sref = StreamRef::try_from(stream).unwrap();
-    let positions = [(
-        PositionKey {
-            handler: name,
-            stream: sref,
-        },
-        mark,
-    )];
-    store.write(Write::positions(&positions)).await.unwrap();
+    let key = PositionKey {
+        handler: name,
+        stream: sref,
+    };
+    let marks = [Mark {
+        stream: sref,
+        expected: store.position(key).await.unwrap(),
+        next: mark,
+    }];
+    store.write(Write::marks(name, &marks)).await.unwrap();
 }
 
 impl<L: Live> TransportHarness for ReferenceRun<L> {

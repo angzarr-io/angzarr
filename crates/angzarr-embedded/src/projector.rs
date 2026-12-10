@@ -524,7 +524,10 @@ impl<P: ProjectorHandler> CatchUp<P> {
         match &mut self.record {
             Record::Tracked(tracked) => {
                 let name = self.projector.name();
-                tracked.positions.record(name, cover, next).await?;
+                let from = (tracked.marks.as_ref())
+                    .and_then(|marks| marks.get(&key(cover)).copied())
+                    .unwrap_or(0);
+                tracked.positions.record(name, cover, (from, next)).await?;
                 if let Some(marks) = &mut tracked.marks {
                     marks.insert(key(cover), next);
                 }

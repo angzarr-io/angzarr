@@ -29,12 +29,14 @@ fn stream_text(stream: &Cover) -> String {
     format!("{}/{root}", stream.domain)
 }
 
-/// The status of a store error that is not a spec key. What is not listed
-/// is a bug or damage on the store's side (INTERNAL): a discontinuous
-/// append, a store a migration left dirty, changed or short of a version.
+/// The status of a store error that is not a spec key. A race lost (a
+/// stream's length, a handler's position another instance moved) is
+/// ABORTED. What is not listed is a bug or damage (INTERNAL): a
+/// discontinuous append, a write holding another component's row, a store
+/// a migration left dirty, changed or short of a version.
 fn status(error: &StoreError) -> Code {
     match error {
-        StoreError::Conflict { .. } => Code::Aborted,
+        StoreError::Conflict { .. } | StoreError::PositionMoved { .. } => Code::Aborted,
         StoreError::MalformedStream { .. }
         | StoreError::EditionNameRequired
         | StoreError::MigrationUnknown { .. }

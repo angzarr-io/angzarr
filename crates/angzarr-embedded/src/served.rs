@@ -8,7 +8,7 @@
 
 use prost::Message as _;
 
-use angzarr_ports::{tombstone, Outbox, OutboxEntry};
+use angzarr_ports::{tombstone, Mark, Outbox, OutboxEntry};
 
 use super::*;
 use crate::policy::Order;
@@ -33,7 +33,7 @@ impl<'k> Kernel<'k> {
         &self,
         store: &S,
         policy: &PolicyEntry,
-        source: &Cover,
+        (source, recorded): (&Cover, u64),
         page: &EventPage,
         now: prost_types::Timestamp,
     ) -> Result<Recorded, Failure<Infallible>> {
@@ -41,7 +41,8 @@ impl<'k> Kernel<'k> {
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = StorePort::new(store, &letters);
         let run = Run::new(self, &sampled, &letters);
-        let reacted = (self.react_outboxed(store, &mut port, run, policy, (source, page))).await;
+        let marked = (source, recorded, page);
+        let reacted = (self.react_outboxed(store, &mut port, run, policy, marked)).await;
         // What the step raised and did not keep yet (its policy's bug with
         // the position held, its answer refused) has no caller left: kept
         // in the store, placed at the trigger, as an inline step's is.
@@ -63,14 +64,19 @@ impl<'k> Kernel<'k> {
         port: &mut P,
         mut run: Run<'_>,
         policy: &PolicyEntry,
-        (source, page): (&Cover, &EventPage),
+        (source, recorded, page): (&Cover, u64, &EventPage),
     ) -> Result<Recorded, Failure<Infallible>> {
         let position = [(policy.name(), source, page.sequence + 1)];
         let store_failed = |e| Failure::Kernel(KernelError::Store(e));
+        let stream = StreamRef::try_from(source).map_err(store_failed)?;
+        let marks = [Mark {
+            stream,
+            expected: recorded,
+            next: page.sequence + 1,
+        }];
         if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
-            port.write_positions(&position)
-                .await
-                .map_err(store_failed)?;
+            let write = Write::marks(policy.name(), &marks);
+            store.write(write).await.map_err(store_failed)?;
             return Ok(Recorded::default());
         }
         let event = self.upcast_trigger(source, page).await?;
@@ -86,18 +92,10 @@ impl<'k> Kernel<'k> {
         let orders = (run.orders(port, policy, &book, &trigger, &position).await)
             .map_err(|error| downstream((Vec::new(), error)))?;
         let entries: Vec<OutboxEntry> = orders.iter().map(|order| entry(policy, order)).collect();
-        let stream = StreamRef::try_from(source).map_err(store_failed)?;
-        let keyed = [(
-            PositionKey {
-                handler: policy.name(),
-                stream,
-            },
-            page.sequence + 1,
-        )];
         let write = Write {
-            positions: &keyed,
+            marks: &marks,
             outbox: &entries,
-            ..Write::default()
+            ..Write::by(policy.name())
         };
         store.write(write).await.map_err(store_failed)?;
         let mut relayed = Ok(());
@@ -377,11 +375,15 @@ impl Run<'_> {
 }
 
 impl Run<'_> {
-    /// Clear `entry`, its step done, in one write with the dead letters
-    /// the step raised (placed at its `trigger` where a letter names no
-    /// place of its own): a relayed step has no caller left, and once its
-    /// entry is cleared its letter is the only record of it (dead_letter.rs,
-    /// owner ruling Q5).
+    /// Clear `entry`, its step done, with the dead letters the step raised
+    /// (placed at its `trigger` where a letter names no place of its own):
+    /// a relayed step has no caller left, and once its entry is cleared its
+    /// letter is the only record of it (dead_letter.rs, owner ruling Q5).
+    /// The entry's origin's letters land in the clear's own write; another
+    /// component's (the target's) each in that component's write, first,
+    /// so a crash between leaves the entry pending, never a step cleared
+    /// without its letter (a letter is keyed by its place: written again,
+    /// it is the one letter).
     async fn clear_lettered<S: Store + Outbox>(
         &self,
         store: &S,
@@ -390,15 +392,21 @@ impl Run<'_> {
     ) -> Result<(), StoreError> {
         let at = (trigger.stream.as_ref()).map(|stream| (stream, trigger.sequence));
         let letters = self.letters.place(at);
-        if letters.is_empty() {
-            return store.clear(std::slice::from_ref(&entry.id)).await.map(drop);
+        let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) = (letters.into_iter())
+            .partition(|letter| letter.letter.source_component == entry.origin);
+        write_owned_letters(store, &others).await?;
+        let id = std::slice::from_ref(&entry.id);
+        if own.is_empty() {
+            store.clear(&entry.origin, id).await?;
+        } else {
+            let write = Write {
+                cleared: id,
+                dead_letters: &own,
+                ..Write::by(&entry.origin)
+            };
+            store.write(write).await?;
         }
-        let write = Write {
-            cleared: std::slice::from_ref(&entry.id),
-            dead_letters: &letters,
-            ..Write::default()
-        };
-        store.write(write).await.map(drop)
+        Ok(())
     }
 
     /// `delivered`, refused with `rejected`: its policy's Translate answers
@@ -452,7 +460,7 @@ impl Run<'_> {
         let swap = Write {
             outbox: std::slice::from_ref(&replacing),
             cleared: std::slice::from_ref(&entry.id),
-            ..Write::default()
+            ..Write::by(policy.name())
         };
         if let Err(e) = store.write(swap).await {
             return Some(StepError::Kernel(KernelError::Store(e)));

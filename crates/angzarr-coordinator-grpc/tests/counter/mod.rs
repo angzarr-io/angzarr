@@ -140,7 +140,7 @@ impl Commands for Counter {
             };
             let pages = [page.clone()];
             self.store
-                .write(Write::append(stream, head, &pages))
+                .write(Write::append(stream.domain, stream, head, &pages))
                 .await
                 .map_err(internal)?;
             Ok(Answered::applied(EventBook {

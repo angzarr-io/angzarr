@@ -95,6 +95,11 @@ pub struct Item<'a> {
     pub stream: &'a Cover,
     /// The event's sequence.
     pub sequence: u64,
+    /// The subscription's mark on the stream as its tracker holds it: what
+    /// a write moving the position past the event moves it from
+    /// (conditional, position-tracker ruling 6). The sequence itself but
+    /// where the stream restarts after a purge's tombstone.
+    pub recorded: u64,
     /// How many times it was handed before: the framework's, never in a
     /// business request.
     pub attempt: u32,
@@ -411,6 +416,9 @@ struct Waiter {
 /// drives it).
 struct Lane<'p> {
     mark: u64,
+    /// The mark as the subscription's tracker holds it: below `mark` only
+    /// where a purge moved the lane to its tombstone.
+    recorded: u64,
     waiting: BTreeMap<u64, Vec<Waiter>>,
     driving: bool,
     /// The retry delay of the sequence at the mark, once it is held.
@@ -428,6 +436,7 @@ impl<'p> Lane<'p> {
     fn at(mark: u64) -> Lane<'p> {
         Lane {
             mark,
+            recorded: mark,
             waiting: BTreeMap::new(),
             driving: false,
             hold: None,
@@ -1084,9 +1093,11 @@ where
     ) -> Result<bool, D::Error> {
         let run = &self.runs[at];
         let attempt = counted.unwrap_or_else(|| run.attempt(stream, sequence));
+        let recorded = run.with_lane(stream, |lane| lane.recorded);
         let item = Item {
             stream,
             sequence,
+            recorded,
             attempt,
             last: self.shared.retry.last(attempt),
             page,
@@ -1141,7 +1152,8 @@ where
     ) -> Result<Settle, D::Error> {
         let run = &self.runs[at];
         if !run.pool.is_policy() {
-            self.write(at, stream, sequence + 1).await?;
+            let recorded = run.with_lane(stream, |lane| lane.recorded);
+            self.write(at, stream, (recorded, sequence + 1)).await?;
         }
         {
             let mut state = run.lock();
@@ -1150,6 +1162,7 @@ where
         }
         run.with_lane(stream, |lane| {
             lane.mark = lane.mark.max(sequence + 1);
+            lane.recorded = lane.recorded.max(sequence + 1);
             lane.hold = None;
         });
         match answer {
@@ -1333,11 +1346,23 @@ where
         }
     }
 
-    /// Put subscription `at`'s position on `stream` at `mark`.
-    async fn write(&self, at: usize, stream: &Cover, mark: u64) -> Result<(), D::Error> {
+    /// Move subscription `at`'s position on `stream` from `from` to `to`.
+    /// A position another instance moved to `to` or past already covers
+    /// the event: nothing more is written.
+    async fn write(
+        &self,
+        at: usize,
+        stream: &Cover,
+        (from, to): (u64, u64),
+    ) -> Result<(), D::Error> {
         let pool = self.runs[at].pool;
         let tracker = self.shared.tracker(pool);
-        let record = || tracker.record(&pool.name, stream, mark);
+        let record = || async move {
+            match tracker.record(&pool.name, stream, (from, to)).await {
+                Err(StoreError::PositionMoved { actual, .. }) if actual >= to => Ok(()),
+                recorded => recorded,
+            }
+        };
         Ok(self.patiently(at, stream, record).await?)
     }
 }

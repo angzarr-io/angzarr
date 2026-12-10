@@ -33,32 +33,49 @@ use crate::stream::{Head, PositionKey, Slice, StreamRef};
 
 // =================================================================== write
 
-/// One handling step's write: ONE atomic call, all of it landing or none.
-#[derive(Clone, Copy, Debug, Default)]
+/// One handling step's write: ONE atomic call, all of it landing or none,
+/// holding one component's rows only.
+///
+/// **Owner-scoped.** A write names its `owner`, the component whose step
+/// it is, and every row in it is that component's: its marks are its own
+/// positions (keyed by its name, so another's is unrepresentable), each
+/// outbox entry's `origin` and each dead letter's `source_component` is it,
+/// and the entries it clears are its own. A write holding another
+/// component's entry or letter is refused [`StoreError::ForeignRow`],
+/// landing nothing. Reads cross components; writes never do.
+///
+/// **Conditional marks.** Each [`Mark`] states the position it expects to
+/// replace; a stored position that differs refuses the whole write
+/// [`StoreError::PositionMoved`], so a stale or duplicate instance of a
+/// component never moves a position it did not read.
+#[derive(Clone, Copy, Debug)]
 pub struct Write<'a> {
+    /// The component whose rows these are: an aggregate's or a process
+    /// manager's coordinator, a policy, a projector.
+    pub owner: &'a str,
     /// The step's events: ONE stream's pages at an expected length. `None`
     /// for a step that writes no stream (a policy's, or a projector's:
-    /// positions and outbox entries only).
+    /// marks and outbox entries only).
     pub events: Option<Append<'a>>,
-    /// The step's positions: each a handler's next sequence on a stream it
-    /// consumes (any stream, in any edition).
-    pub positions: &'a [(PositionKey<'a>, u64)],
-    /// The step's outbox entries. A store that keeps no outbox (no
-    /// [`Outbox`]) is never given any.
+    /// The owner's positions the step moves: each on a stream it consumes
+    /// (any stream, in any edition), from the mark it read.
+    pub marks: &'a [Mark<'a>],
+    /// The step's outbox entries, each the owner's (its `origin`). A store
+    /// that keeps no outbox (no [`Outbox`]) is never given any.
     pub outbox: &'a [OutboxEntry],
-    /// Outbox entries the step clears, by id, in the same write: before its
-    /// own entries are added, so a step may clear an entry and add one of
-    /// the same id (a refused command's, cleared, and its refusal fact's,
-    /// which carries the refused command's id). An id not pending is no
-    /// error.
+    /// The owner's outbox entries the step clears, by id, in the same
+    /// write: before its own entries are added, so a step may clear an
+    /// entry and add one of the same id (a refused command's, cleared, and
+    /// its refusal fact's, which carries the refused command's id). An id
+    /// not pending, or pending as another component's, is left as it is.
     pub cleared: &'a [Uuid],
-    /// The step's dead letters: what it gave up on, kept with the
-    /// position it moved past (owner ruling Q5, 2026-10-31: in the same
-    /// atomic write). Each replaces the letter of its key already kept
-    /// ([`DeadLetter::key`]). A letter about a malformed stream refuses
-    /// the write ([`StoreError::MalformedStream`]). A store that keeps no
-    /// dead letters (no [`DeadLetterStore`]) lands the rest of the write
-    /// and drops them: the writer has them already.
+    /// The step's dead letters, each the owner's (its `source_component`):
+    /// what it gave up on, kept with the position it moved past (owner
+    /// ruling Q5, 2026-10-31: in the same atomic write). Each replaces the
+    /// letter of its key already kept ([`DeadLetter::key`]). A letter about
+    /// a malformed stream refuses the write ([`StoreError::MalformedStream`]).
+    /// A store that keeps no dead letters (no [`DeadLetterStore`]) lands the
+    /// rest of the write and drops them: the writer has them already.
     pub dead_letters: &'a [DeadLetter],
 }
 
@@ -70,24 +87,68 @@ pub struct Append<'a> {
     pub pages: &'a [EventPage],
 }
 
+/// One of a write's owner's positions moved: on `stream`, from `expected`
+/// (the position as the owner read it; 0 when none was written) to `next`.
+/// Landed only if the stored position is still `expected`
+/// ([`StoreError::PositionMoved`] otherwise). `next` 0 forgets it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Mark<'a> {
+    pub stream: StreamRef<'a>,
+    pub expected: u64,
+    pub next: u64,
+}
+
 impl<'a> Write<'a> {
-    /// A write of `pages` to `stream` at `expected`, and nothing else.
-    pub fn append(stream: StreamRef<'a>, expected: u64, pages: &'a [EventPage]) -> Write<'a> {
+    /// A write of `owner`'s that holds nothing yet.
+    pub fn by(owner: &'a str) -> Write<'a> {
+        Write {
+            owner,
+            events: None,
+            marks: &[],
+            outbox: &[],
+            cleared: &[],
+            dead_letters: &[],
+        }
+    }
+
+    /// `owner`'s write of `pages` to `stream` at `expected`, and nothing
+    /// else.
+    pub fn append(
+        owner: &'a str,
+        stream: StreamRef<'a>,
+        expected: u64,
+        pages: &'a [EventPage],
+    ) -> Write<'a> {
         Write {
             events: Some(Append {
                 stream,
                 expected,
                 pages,
             }),
-            ..Write::default()
+            ..Write::by(owner)
         }
     }
 
-    /// A write of positions alone: a policy's or a projector's step.
-    pub fn positions(positions: &'a [(PositionKey<'a>, u64)]) -> Write<'a> {
+    /// `owner`'s write of its marks alone: a policy's or a projector's
+    /// step.
+    pub fn marks(owner: &'a str, marks: &'a [Mark<'a>]) -> Write<'a> {
         Write {
-            positions,
-            ..Write::default()
+            marks,
+            ..Write::by(owner)
+        }
+    }
+
+    /// The first row of another component in it, refused
+    /// [`StoreError::ForeignRow`]: an outbox entry whose origin, or a dead
+    /// letter whose component, is not the owner. Every store checks a
+    /// write with this before it lands any of it.
+    pub fn foreign_row(&self) -> Result<(), StoreError> {
+        let entries = (self.outbox.iter()).map(|entry| ("outbox", entry.origin.as_str()));
+        let letters = (self.dead_letters.iter())
+            .map(|letter| ("dead-letter", letter.letter.source_component.as_str()));
+        match entries.chain(letters).find(|(_, of)| *of != self.owner) {
+            Some((row, of)) => Err(StoreError::foreign_row(self.owner, row, of)),
+            None => Ok(()),
         }
     }
 }
@@ -139,8 +200,11 @@ pub trait EventStore: MaybeSend + MaybeSync {
     /// Land `write` at once, or none of it. Refused, writing nothing: its
     /// stream not at `expected` ([`StoreError::Conflict`]); pages whose
     /// sequences do not run on from `expected`
-    /// ([`StoreError::Discontinuous`]); the edition refusals above. An
-    /// empty page list checks `expected` and writes no event.
+    /// ([`StoreError::Discontinuous`]); a mark whose stored position is not
+    /// the one it expects ([`StoreError::PositionMoved`]); a row of a
+    /// component other than its owner ([`StoreError::ForeignRow`]); the
+    /// edition refusals above. An empty page list checks `expected` and
+    /// writes no event.
     fn write(
         &self,
         write: Write<'_>,
@@ -263,7 +327,8 @@ pub trait SnapshotStore: MaybeSend + MaybeSync {
 }
 
 /// Where each handler is on each stream: the next sequence it has yet to
-/// handle, 0 until written. Positions are written only in a [`Write`].
+/// handle, 0 until written. Positions are written only in a [`Write`] of
+/// their handler's, each conditional on the mark it replaces ([`Mark`]).
 pub trait PositionStore: MaybeSend + MaybeSync {
     fn position(
         &self,
@@ -574,9 +639,15 @@ pub trait Outbox: MaybeSend + MaybeSync {
         limit: usize,
     ) -> impl Future<Output = Result<Vec<OutboxEntry>, StoreError>> + MaybeSend;
 
-    /// Clear delivered entries by id. An id not pending is no error (a
-    /// relay may clear twice). Returns how many were cleared.
-    fn clear(&self, ids: &[Uuid]) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
+    /// Clear `owner`'s delivered entries by id: a write of `owner`'s
+    /// alone, so an id pending as another component's entry is left as it
+    /// is. An id not pending is no error (a relay may clear twice).
+    /// Returns how many were cleared.
+    fn clear(
+        &self,
+        owner: &str,
+        ids: &[Uuid],
+    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
 }
 
 // ============================================================ dead letters

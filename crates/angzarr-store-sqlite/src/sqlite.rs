@@ -36,7 +36,7 @@ use angzarr_ports::tombstone;
 use angzarr_ports::{
     is_fork, Append, AppliedMigration, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify,
     CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore,
-    Export, ExportRow, Head, ListStreams, Outbox, OutboxEntry, PositionKey, PositionStore,
+    Export, ExportRow, Head, ListStreams, Mark, Outbox, OutboxEntry, PositionKey, PositionStore,
     Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore,
     StoreError, StreamChange, StreamRef, Uuid, Watch, WeakCommitSignal, WireStamp, Write, Written,
 };
@@ -1256,14 +1256,14 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// lands on any stream of it, forked or not.
     async fn check_positions(
         &mut self,
-        positions: &[(PositionKey<'_>, u64)],
+        marks: &[Mark<'_>],
         landing: Option<StreamRef<'_>>,
     ) -> Result<(), StoreError> {
-        for (key, _) in positions {
-            let Some(name) = key.stream.edition else {
+        for mark in marks {
+            let Some(name) = mark.stream.edition else {
                 continue;
             };
-            if landing == Some(key.stream) || self.own_first(key.stream).await?.is_some() {
+            if landing == Some(mark.stream) || self.own_first(mark.stream).await?.is_some() {
                 continue;
             }
             if !self.edition_exists(name).await? {
@@ -1304,7 +1304,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         let landing = admitted
             .filter(|(_, holds)| *holds)
             .map(|(append, _)| append.stream);
-        self.check_positions(write.positions, landing).await?;
+        self.check_positions(write.marks, landing).await?;
         let next_sequence = match admitted {
             Some((append, _)) => {
                 let next = self
@@ -1318,7 +1318,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             None => None,
         };
         let edition_streams = (landing.into_iter())
-            .chain(write.positions.iter().map(|(key, _)| key.stream))
+            .chain(write.marks.iter().map(|mark| mark.stream))
             .filter(|stream| stream.edition.is_some())
             .collect();
         Ok(Landed {
@@ -1345,18 +1345,46 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok((identity as u64, head as u64))
     }
 
-    async fn put_position(&mut self, key: PositionKey<'_>, next: u64) -> Result<(), StoreError> {
-        let [domain, root, edition] = view_of(key.stream);
+    /// `owner`'s `mark`, landed only over the position it expects:
+    /// refused [`StoreError::PositionMoved`] otherwise, with the position
+    /// found.
+    async fn put_position(&mut self, owner: &str, mark: Mark<'_>) -> Result<(), StoreError> {
+        let [domain, root, edition] = view_of(mark.stream);
         let values = [
             domain,
             edition,
             root,
-            Value::Text(key.handler.to_string()),
-            Value::Int(statements::sequence_column(next)),
+            Value::Text(owner.to_string()),
+            Value::Int(statements::sequence_column(mark.next)),
+            Value::Int(statements::sequence_column(mark.expected)),
         ];
-        self.execute(statements::PUT_POSITION, values)
-            .await
-            .map(drop)
+        if self.execute(statements::PUT_POSITION, values).await? == 1 {
+            return Ok(());
+        }
+        let key = PositionKey {
+            handler: owner,
+            stream: mark.stream,
+        };
+        let actual = self.position(key).await?;
+        Err(StoreError::position_moved(
+            owner,
+            mark.stream,
+            mark.expected,
+            actual,
+        ))
+    }
+
+    /// Clear `owner`'s pending entries of `ids`: how many were.
+    async fn clear_owned(&mut self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
+        let mut cleared = 0;
+        for id in ids {
+            let values = [
+                Value::Blob(id.as_bytes().to_vec()),
+                Value::Text(owner.to_string()),
+            ];
+            cleared += self.execute(statements::CLEAR, values).await?;
+        }
+        Ok(cleared)
     }
 
     async fn position(&mut self, key: PositionKey<'_>) -> Result<u64, StoreError> {
@@ -1540,9 +1568,10 @@ impl EventStore for SqliteStore {
                     .await
                     .map_err(unavailable)?;
                 let mut ex = Exec { conn: tx, sent };
+                write.foreign_row()?;
                 let landed = ex.land(&write).await?;
-                for (key, next) in write.positions {
-                    ex.put_position(*key, *next).await?;
+                for mark in write.marks {
+                    ex.put_position(write.owner, *mark).await?;
                 }
                 // The stream the entries order on: the one the write appends to, at
                 // its first sequence; for a write appending none (a policy's step),
@@ -1551,14 +1580,11 @@ impl EventStore for SqliteStore {
                 let at = match write.events {
                     Some(append) => Some((append.stream, append.expected)),
                     None => write
-                        .positions
+                        .marks
                         .first()
-                        .map(|(key, next)| (key.stream, next.saturating_sub(1))),
+                        .map(|mark| (mark.stream, mark.next.saturating_sub(1))),
                 };
-                for id in write.cleared {
-                    ex.execute(statements::CLEAR, [Value::Blob(id.as_bytes().to_vec())])
-                        .await?;
-                }
+                ex.clear_owned(write.owner, write.cleared).await?;
                 for (place, entry) in write.outbox.iter().enumerate() {
                     ex.put_outbox(entry, at, place, &landed.edition_streams)
                         .await?;
@@ -1932,16 +1958,11 @@ impl Outbox for SqliteStore {
             .await
     }
 
-    async fn clear(&self, ids: &[Uuid]) -> Result<u64, StoreError> {
+    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
         self.conn
             .settling(async {
                 let mut ex = self.conn.exec().await?;
-                let mut cleared = 0;
-                for id in ids {
-                    cleared += ex
-                        .execute(statements::CLEAR, [Value::Blob(id.as_bytes().to_vec())])
-                        .await?;
-                }
+                let cleared = ex.clear_owned(owner, ids).await?;
                 drop(ex);
                 self.pushed(Ok(cleared))
             })

@@ -35,7 +35,7 @@ async fn stored(count: u64) -> MemoryStore {
     if count > 0 {
         let sref = StreamRef::try_from(&stream).unwrap();
         store
-            .write(Write::append(sref, 0, &pages))
+            .write(Write::append(sref.domain, sref, 0, &pages))
             .await
             .expect("the events are appended");
     }

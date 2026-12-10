@@ -15,9 +15,9 @@ use angzarr_ports::memory::MemoryStore;
 #[cfg(feature = "purge")]
 use angzarr_ports::Purge;
 use angzarr_ports::{
-    Cause, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, ListStreams, PositionKey,
-    PositionStore, Processed, ReadStore, ReadUnit, SnapshotStore, StoreError, StreamRef, Watch,
-    Write,
+    Cause, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, ListStreams, Mark,
+    PositionKey, PositionStore, Processed, ReadStore, ReadUnit, SnapshotStore, StoreError,
+    StreamRef, Watch, Write,
 };
 
 fn stream() -> StreamRef<'static> {
@@ -40,7 +40,7 @@ async fn append<S: EventStore>(
 ) -> Result<(), StoreError> {
     let pages = [page(expected, 1)];
     store
-        .write(Write::append(stream, expected, &pages))
+        .write(Write::append(stream.domain, stream, expected, &pages))
         .await
         .map(drop)
 }
@@ -176,7 +176,7 @@ fn appending(runs: &Arc<AtomicU32>) -> impl FnOnce(&MemoryStore) + Send + 'stati
     move |inner: &MemoryStore| {
         let n = u64::from(runs.fetch_add(1, Ordering::SeqCst));
         let pages = [page(n, 9)];
-        ready(inner.write(Write::append(other(), n, &pages))).unwrap();
+        ready(inner.write(Write::append(other().domain, other(), n, &pages))).unwrap();
     }
 }
 
@@ -344,13 +344,11 @@ async fn read_units_and_the_pages_they_read_are_counted() {
 async fn every_write_is_recorded_as_it_was_made() {
     let store = holding(0).await;
     let pages = [page(0, 1), page(1, 1)];
-    let positions = [(
-        PositionKey {
-            handler: "balances",
-            stream: other(),
-        },
-        4,
-    )];
+    let positions = [Mark {
+        stream: other(),
+        expected: 0,
+        next: 4,
+    }];
     let letters = [dead_letter(
         other(),
         DeadLetterAt::Sequence(3),
@@ -359,14 +357,14 @@ async fn every_write_is_recorded_as_it_was_made() {
     )];
     store.fail([Fault::Sound, Fault::Unavailable]);
     let write = Write {
-        positions: &positions,
+        marks: &positions,
         dead_letters: &letters,
-        ..Write::append(stream(), 0, &pages)
+        ..Write::append("balances", stream(), 0, &pages)
     };
     store.write(write).await.unwrap();
     let positions_only = Write {
-        positions: &positions,
-        ..Write::default()
+        marks: &positions,
+        ..Write::by("balances")
     };
     assert!(store.write(positions_only).await.is_err());
     assert_eq!(
@@ -409,19 +407,23 @@ async fn every_other_port_is_the_inner_stores() {
     let pages = [page(0, 6)];
     let letters = [
         dead_letter(stream(), DeadLetterAt::Sequence(0), "balances", 2),
-        dead_letter(stream(), DeadLetterAt::Sequence(0), "totals", 3),
+        dead_letter(stream(), DeadLetterAt::Sequence(1), "balances", 3),
     ];
     let key = PositionKey {
         handler: "balances",
         stream: stream(),
     };
-    let positions = [(key, 4)];
+    let positions = [Mark {
+        stream: key.stream,
+        expected: 0,
+        next: 4,
+    }];
     let token = store.change_token().await.unwrap();
     store
         .write(Write {
-            positions: &positions,
+            marks: &positions,
             dead_letters: &letters,
-            ..Write::append(stream(), 0, &pages)
+            ..Write::append(key.handler, stream(), 0, &pages)
         })
         .await
         .unwrap();
@@ -477,7 +479,7 @@ async fn every_other_port_is_the_inner_stores() {
         vec![stream().to_cover()]
     );
     let totals = DeadLetterKey {
-        component: "totals",
+        at: DeadLetterAt::Sequence(1),
         ..letter_key
     };
     assert_eq!(
@@ -490,7 +492,7 @@ async fn every_other_port_is_the_inner_stores() {
     store
         .write(Write {
             dead_letters: &letters,
-            ..Write::default()
+            ..Write::by("balances")
         })
         .await
         .unwrap();
@@ -511,20 +513,18 @@ async fn the_outbox_passes_through() {
         message: prost_types::Any::default(),
         edition: None,
     };
-    let positions = [(
-        PositionKey {
-            handler: "relay",
-            stream: stream(),
-        },
-        1,
-    )];
+    let positions = [Mark {
+        stream: stream(),
+        expected: 0,
+        next: 1,
+    }];
     let write = Write {
-        positions: &positions,
+        marks: &positions,
         outbox: std::slice::from_ref(&entry),
-        ..Write::default()
+        ..Write::by("relay")
     };
     store.write(write).await.unwrap();
     assert_eq!(store.pending(10).await.unwrap(), [entry]);
-    assert_eq!(store.clear(&[id]).await.unwrap(), 1);
+    assert_eq!(store.clear("relay", &[id]).await.unwrap(), 1);
     assert!(store.pending(10).await.unwrap().is_empty());
 }

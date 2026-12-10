@@ -251,7 +251,12 @@ fn old_events_replay_through_the_upcaster() {
 
     let store = MemoryStore::new();
     store
-        .write(Write::append(sref(&cover("account", 1)), 0, &log))
+        .write(Write::append(
+            sref(&cover("account", 1)).domain,
+            sref(&cover("account", 1)),
+            0,
+            &log,
+        ))
         .ready()
         .unwrap();
     assert_eq!(

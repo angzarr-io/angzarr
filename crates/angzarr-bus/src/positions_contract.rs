@@ -13,6 +13,7 @@
 //! | [`a_restart_lists_the_marks_where_they_outlive_the_serve_and_none_where_they_do_not`] | a new tracker over the same state lists what the harness says outlives the serve |
 //! | [`a_serve_beginning_clears_a_tracker_that_does_not_outlive_it`] | `begin` |
 //! | [`a_tracker_atomic_with_outputs_lists_its_marks_after_a_restart`] | atomic with outputs implies its marks are listed again after a restart |
+//! | [`a_mark_moves_only_from_the_mark_it_was_read_at`] | a record is conditional on the mark it moves from |
 
 use std::future::Future;
 
@@ -58,6 +59,7 @@ pub const CHECKS: &[&str] = &[
     "a_restart_lists_the_marks_where_they_outlive_the_serve_and_none_where_they_do_not",
     "a_serve_beginning_clears_a_tracker_that_does_not_outlive_it",
     "a_tracker_atomic_with_outputs_lists_its_marks_after_a_restart",
+    "a_mark_moves_only_from_the_mark_it_was_read_at",
 ];
 
 fn stream(n: u8) -> Cover {
@@ -89,10 +91,37 @@ async fn marks<P: Positions>(tracker: &P, name: &str) -> Vec<(Cover, u64)> {
     marks
 }
 
+/// Move subscription `name`'s mark on `stream` to `mark` from where its
+/// marks list it.
 async fn record<P: Positions>(tracker: &P, name: &str, stream: &Cover, mark: u64) {
-    if tracker.record(name, stream, mark).await.is_err() {
+    let from = load(tracker, name, stream).await;
+    if tracker.record(name, stream, (from, mark)).await.is_err() {
         panic!("a mark records");
     }
+}
+
+/// A mark moves only from the mark it was read at (position-tracker ruling
+/// 6): a record from any other is refused and changes nothing, so a stale
+/// or duplicate instance of a handler never moves a mark it did not read.
+pub async fn a_mark_moves_only_from_the_mark_it_was_read_at<H: PositionsHarness>(harness: H) {
+    let tracker = harness.tracker();
+    let a = stream(1);
+    record(&tracker, "feed", &a, 3).await;
+    let stale = tracker.record("feed", &a, (2, 5)).await;
+    assert!(
+        matches!(
+            stale,
+            Err(angzarr_ports::StoreError::PositionMoved {
+                expected: 2,
+                actual: 3,
+                ..
+            })
+        ),
+        "a mark moved from 2 over 3: {stale:?}"
+    );
+    let unread = tracker.record("feed", &a, (0, 5)).await;
+    assert!(unread.is_err(), "a mark moved from none over 3");
+    assert_eq!(load(&tracker, "feed", &a).await, 3, "nothing recorded");
 }
 
 /// A stream nothing was recorded on is at 0; a recorded mark is listed, and
@@ -274,6 +303,7 @@ macro_rules! positions_contract {
             a_restart_lists_the_marks_where_they_outlive_the_serve_and_none_where_they_do_not,
             a_serve_beginning_clears_a_tracker_that_does_not_outlive_it,
             a_tracker_atomic_with_outputs_lists_its_marks_after_a_restart,
+            a_mark_moves_only_from_the_mark_it_was_read_at,
         );
     };
     (@each [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {

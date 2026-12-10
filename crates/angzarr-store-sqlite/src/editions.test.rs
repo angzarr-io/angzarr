@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use angzarr_ports::angzarr_proto::v1::{EditionSummary, EventPage};
 use angzarr_ports::contract::{
     append, command, created_page, edition_stream, entry, entry_in, event_ref, fork, main_stream,
-    page, put,
+    mark, page, put,
 };
 use angzarr_ports::{
     Changed, Changes, CommitNotify, EditionKnown, Editions, EventStore, Outbox, PositionKey,
@@ -96,11 +96,11 @@ async fn a_position_on_a_stream_of_a_missing_edition_is_refused_with_its_write()
     let missing = StoreError::EditionNotFound {
         name: "x".to_string(),
     };
-    let positions = [(key("h", e), 1)];
+    let positions = [mark(key("a", e), 0, 1)];
     let pages = [page(0, 1)];
     let write = Write {
-        positions: &positions,
-        ..Write::append(main, 0, &pages)
+        marks: &positions,
+        ..Write::append("a", main, 0, &pages)
     };
     assert_eq!(store.write(write).await, Err(missing.clone()));
     assert_eq!(
@@ -113,7 +113,7 @@ async fn a_position_on_a_stream_of_a_missing_edition_is_refused_with_its_write()
         store.write(write).await.map(|w| w.next_sequence),
         Ok(Some(1))
     );
-    assert_eq!(store.position(key("h", e)).await, Ok(1));
+    assert_eq!(store.position(key("a", e)).await, Ok(1));
 }
 
 /// Why: only the pre-write state counts: a fork landing in the write
@@ -127,11 +127,11 @@ async fn a_fork_in_the_write_vouches_for_its_own_streams_position_alone() {
         edition_stream("tasks", 2, "x"),
     );
     let fork_page = [created_page(0)];
-    let on_other = [(key("h", other), 1)];
+    let on_other = [mark(key("a", other), 0, 1)];
     let refused = store
         .write(Write {
-            positions: &on_other,
-            ..Write::append(e, 0, &fork_page)
+            marks: &on_other,
+            ..Write::append("a", e, 0, &fork_page)
         })
         .await;
     assert_eq!(
@@ -141,15 +141,15 @@ async fn a_fork_in_the_write_vouches_for_its_own_streams_position_alone() {
         })
     );
     assert_eq!(store.list_editions().await, Ok(vec![]), "the fork too");
-    let on_own = [(key("h", e), 1)];
+    let on_own = [mark(key("a", e), 0, 1)];
     store
         .write(Write {
-            positions: &on_own,
-            ..Write::append(e, 0, &fork_page)
+            marks: &on_own,
+            ..Write::append("a", e, 0, &fork_page)
         })
         .await
         .unwrap();
-    assert_eq!(store.position(key("h", e)).await, Ok(1));
+    assert_eq!(store.position(key("a", e)).await, Ok(1));
 }
 
 /// Why: a stream of its own rows needs no vouching: a position on a
@@ -159,11 +159,11 @@ async fn a_fork_in_the_write_vouches_for_its_own_streams_position_alone() {
 async fn a_position_on_a_forked_or_a_main_stream_lands() {
     let store = SqliteStore::open_in_memory().await.unwrap();
     let (main, e) = (main_stream("tasks", 1), edition_stream("tasks", 1, "x"));
-    put(&store, key("h", main), 4).await.unwrap();
+    put(&store, key("a", main), 4).await.unwrap();
     fork(&store, e).await;
-    put(&store, key("h", e), 2).await.unwrap();
-    assert_eq!(store.position(key("h", main)).await, Ok(4));
-    assert_eq!(store.position(key("h", e)).await, Ok(2));
+    put(&store, key("a", e), 2).await.unwrap();
+    assert_eq!(store.position(key("a", main)).await, Ok(4));
+    assert_eq!(store.position(key("a", e)).await, Ok(2));
 }
 
 /// Why: an edition's outbox entries are its rows, whichever stream of the
@@ -182,12 +182,15 @@ async fn an_entry_written_with_two_streams_goes_with_the_removal_of_either() {
             fork(&store, s).await;
         }
         let entries = [entry_in(1, "a", 1, "x")];
-        let positions = [(key("h", streams[0]), 1), (key("h", streams[1]), 1)];
+        let positions = [
+            mark(key("a", streams[0]), 0, 1),
+            mark(key("a", streams[1]), 0, 1),
+        ];
         store
             .write(Write {
-                positions: &positions,
+                marks: &positions,
                 outbox: &entries,
-                ..Write::default()
+                ..Write::by("a")
             })
             .await
             .unwrap();
@@ -230,22 +233,22 @@ async fn a_removal_takes_only_the_entries_of_its_own_edition_written_with_it() {
         entry_in(2, "a", 2, "x"),
         entry(3, "a", 3),
     ];
-    let on_x = [(key("h", x), 1)];
+    let on_x = [mark(key("a", x), 0, 1)];
     store
         .write(Write {
-            positions: &on_x,
+            marks: &on_x,
             outbox: &entries,
-            ..Write::default()
+            ..Write::by("a")
         })
         .await
         .unwrap();
     let again = [entry_in(2, "a", 9, "x")];
-    let on_x2 = [(key("h", x2), 1)];
+    let on_x2 = [mark(key("a", x2), 0, 1)];
     store
         .write(Write {
-            positions: &on_x2,
+            marks: &on_x2,
             outbox: &again,
-            ..Write::default()
+            ..Write::by("a")
         })
         .await
         .unwrap();
@@ -268,12 +271,12 @@ async fn a_cleared_entry_leaves_no_stream_rows_behind() {
     let e = edition_stream("tasks", 1, "x");
     fork(&store, e).await;
     let entries = [entry_in(1, "a", 1, "x")];
-    let positions = [(key("h", e), 1)];
+    let positions = [mark(key("a", e), 0, 1)];
     store
         .write(Write {
-            positions: &positions,
+            marks: &positions,
             outbox: &entries,
-            ..Write::default()
+            ..Write::by("a")
         })
         .await
         .unwrap();
@@ -281,7 +284,7 @@ async fn a_cleared_entry_leaves_no_stream_rows_behind() {
         count(&store, "SELECT count(*) FROM outbox_edition_streams").await,
         1
     );
-    assert_eq!(store.clear(&[entries[0].id]).await, Ok(1));
+    assert_eq!(store.clear("a", &[entries[0].id]).await, Ok(1));
     assert_eq!(
         count(&store, "SELECT count(*) FROM outbox_edition_streams").await,
         0
@@ -346,19 +349,19 @@ async fn a_removal_keeps_the_neighbours_of_its_stream() {
             .write_snapshot(s, &angzarr_ports::contract::snapshot(0, "v"))
             .await
             .unwrap();
-        put(&store, key("h", s), 1).await.unwrap();
+        put(&store, key("a", s), 1).await.unwrap();
     }
     store
         .write_snapshot(e, &angzarr_ports::contract::snapshot(0, "v"))
         .await
         .unwrap();
-    put(&store, key("h", e), 1).await.unwrap();
+    put(&store, key("a", e), 1).await.unwrap();
     store.remove_edition_stream(e).await.unwrap();
     for s in streams {
-        assert_eq!(store.position(key("h", s)).await, Ok(1), "{s:?}");
+        assert_eq!(store.position(key("a", s)).await, Ok(1), "{s:?}");
         assert!(store.read_snapshot(s).await.unwrap().is_some(), "{s:?}");
     }
-    assert_eq!(store.position(key("h", e)).await, Ok(0));
+    assert_eq!(store.position(key("a", e)).await, Ok(0));
     assert_eq!(store.read_snapshot(e).await, Ok(None));
     assert_eq!(
         count(&store, "SELECT count(*) FROM events WHERE edition = 'x'").await,

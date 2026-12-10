@@ -1026,13 +1026,13 @@ impl angzarr_bus::Positions for Counting {
         &'a self,
         name: &'a str,
         stream: &'a Cover,
-        mark: u64,
+        moved: (u64, u64),
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         if fails(&self.record_fails) {
             return Box::pin(std::future::ready(Err(unavailable())));
         }
-        self.records.lock().unwrap().push(mark);
-        self.marks.record(name, stream, mark)
+        self.records.lock().unwrap().push(moved.1);
+        self.marks.record(name, stream, moved)
     }
 
     fn marks<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
@@ -1116,7 +1116,7 @@ impl angzarr_bus::Positions for SelfMarked {
         &'a self,
         _: &'a str,
         stream: &'a Cover,
-        mark: u64,
+        (_, mark): (u64, u64),
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         let mut marks = self.marks.lock().unwrap();
         marks.retain(|(cover, _)| cover != stream);

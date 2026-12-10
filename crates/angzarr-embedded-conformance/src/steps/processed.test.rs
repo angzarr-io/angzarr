@@ -13,7 +13,7 @@ use angzarr_embedded::angzarr_router::error::{CodedError, RetryableStatus};
 use angzarr_embedded::v1::{Cover, EventBook};
 #[cfg(feature = "purge")]
 use angzarr_embedded::Purge as _;
-use angzarr_embedded::{CatchUp, EventStore as _, PositionKey, StreamRef, Write};
+use angzarr_embedded::{CatchUp, EventStore as _, StreamRef, Write};
 use cucumber::{given, then, when};
 
 use crate::tests::policy::locked;
@@ -64,8 +64,8 @@ fn processed_to(w: &mut Coordinator, handler: &str, name: &str, n: usize) -> Cov
     let names = vec!["Happened"; n];
     w.write(&cover, &names);
     let stream = StreamRef::try_from(&cover).unwrap();
-    let key = PositionKey { handler, stream };
-    futures_ready(w.store.write(Write::positions(&[(key, n as u64)])));
+    let marked = angzarr_embedded::testing::mark(&w.store, handler, stream, n as u64);
+    futures_ready(marked);
     cover
 }
 
@@ -301,7 +301,10 @@ fn forked(w: &mut Coordinator, order: String, edition: String) {
         ..Default::default()
     };
     let stream = StreamRef::try_from(&cover).unwrap();
-    futures_ready(w.store.write(Write::append(stream, head, &[fork])));
+    futures_ready(
+        w.store
+            .write(Write::append(stream.domain, stream, head, &[fork])),
+    );
     w.write(&cover, &["Happened"]);
 }
 
@@ -388,11 +391,8 @@ fn each_record(w: &mut Coordinator, order: String, payment: String) {
 fn has_processed(w: &mut Coordinator, name: String, order: String, n: u64) {
     let cover = w.cover("order", &order);
     let stream = StreamRef::try_from(&cover).unwrap();
-    let key = PositionKey {
-        handler: &name,
-        stream,
-    };
-    futures_ready(w.store.write(Write::positions(&[(key, n)])));
+    let marked = angzarr_embedded::testing::mark(&w.store, &name, stream, n);
+    futures_ready(marked);
 }
 
 #[given(

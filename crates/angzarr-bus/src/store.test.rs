@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker};
 use angzarr_ports::memory::MemoryStore;
 #[cfg(feature = "purge")]
 use angzarr_ports::Purge;
-use angzarr_ports::{EventStore, PositionKey, StreamRef, Write};
+use angzarr_ports::{EventStore, Mark, PositionKey, PositionStore, StreamRef, Write};
 use angzarr_proto::v1::{event_page, meta_event, EditionCreated, EventPage, MetaEvent, Uuid};
 use prost_types::Any;
 
@@ -68,7 +68,7 @@ async fn append(store: &MemoryStore, stream: &Cover, count: u64) {
     let head = store.head(sref).await.unwrap().next_sequence;
     let pages: Vec<EventPage> = (head..head + count).map(page).collect();
     store
-        .write(Write::append(sref, head, &pages))
+        .write(Write::append(sref.domain, sref, head, &pages))
         .await
         .unwrap();
 }
@@ -85,7 +85,7 @@ async fn fork(store: &MemoryStore, stream: &Cover) {
         ..EventPage::default()
     };
     store
-        .write(Write::append(sref, head, &[created]))
+        .write(Write::append(sref.domain, sref, head, &[created]))
         .await
         .unwrap();
 }
@@ -103,7 +103,12 @@ async fn record(store: &MemoryStore, stream: &Cover, mark: u64) {
         handler: NAME,
         stream: sref,
     };
-    store.write(Write::positions(&[(at, mark)])).await.unwrap();
+    let marks = [Mark {
+        stream: sref,
+        expected: store.position(at).await.unwrap(),
+        next: mark,
+    }];
+    store.write(Write::marks(NAME, &marks)).await.unwrap();
 }
 
 fn scope() -> Scope {

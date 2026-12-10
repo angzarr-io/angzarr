@@ -1228,7 +1228,12 @@ pub fn fork(store: &impl Store, stream: &Cover) {
     };
     let head = slice(store, &main).next_sequence;
     store
-        .write(crate::Write::append(sref(stream), head, &[fork_page(head)]))
+        .write(crate::Write::append(
+            sref(stream).domain,
+            sref(stream),
+            head,
+            &[fork_page(head)],
+        ))
         .ready()
         .expect("the fork is written");
 }
@@ -1298,20 +1303,11 @@ pub fn opened(store: &impl Store, registry: &Registry, n: u128, cents: i64) {
 /// ([`opened`] through a registry without the policy).
 pub fn caught_up(store: &impl Store, registry: &Registry, stream: &Cover) {
     let head = slice(store, stream).next_sequence;
-    let keys: Vec<(PositionKey<'_>, u64)> = registry
-        .policies(&stream.domain)
-        .map(|policy| {
-            let key = PositionKey {
-                handler: policy.name(),
-                stream: sref(stream),
-            };
-            (key, head)
-        })
-        .collect();
-    store
-        .write(crate::Write::positions(&keys))
-        .ready()
-        .expect("the positions are written");
+    for policy in registry.policies(&stream.domain) {
+        crate::testing::mark(store, policy.name(), sref(stream), head)
+            .ready()
+            .expect("the positions are written");
+    }
 }
 
 /// Run a future that is ready at once, as `MemoryStore`'s are, and its

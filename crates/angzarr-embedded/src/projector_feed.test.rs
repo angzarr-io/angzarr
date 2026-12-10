@@ -365,7 +365,12 @@ fn a_commit_to_a_domain_not_sourced_reads_no_stream() {
     };
     store
         .memory()
-        .write(Write::append(sref(&ledger), 0, &[page]))
+        .write(Write::append(
+            sref(&ledger).domain,
+            sref(&ledger),
+            0,
+            &[page],
+        ))
         .ready()
         .unwrap();
 

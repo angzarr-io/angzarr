@@ -331,7 +331,7 @@ async fn a_dyn_store_still_writes_beside_the_readers() {
     let store: Arc<dyn DynStore> = Arc::new(MemoryStore::new());
     let s = main_stream("account", 1);
     let pages = [page(0, 1)];
-    EventStore::write(&*store, Write::append(s, 0, &pages))
+    EventStore::write(&*store, Write::append(s.domain, s, 0, &pages))
         .await
         .unwrap();
     assert_eq!(read_all(&*store, s).await.0.pages, pages);

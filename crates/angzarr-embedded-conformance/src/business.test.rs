@@ -261,7 +261,7 @@ impl Business {
             meta: None,
         };
         self.store
-            .write(Write::append(at, head, &[page]))
+            .write(Write::append(at.domain, at, head, &[page]))
             .await
             .expect("another write lands");
     }

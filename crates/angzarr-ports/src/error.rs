@@ -42,6 +42,23 @@ pub enum StoreError {
         expected: u64,
         actual: u64,
     },
+    /// A write's mark expected `handler`'s position on `stream` at
+    /// `expected`, and it is at `actual`: another instance of the handler
+    /// moved it. Nothing was written; re-read and run again.
+    PositionMoved {
+        handler: String,
+        stream: Box<Cover>,
+        expected: u64,
+        actual: u64,
+    },
+    /// A write of `owner`'s holds a `row` (`outbox` or `dead-letter`) of
+    /// component `of`: a write holds one component's rows only. A caller
+    /// bug; nothing was written.
+    ForeignRow {
+        owner: Box<str>,
+        row: &'static str,
+        of: Box<str>,
+    },
     /// The pages do not continue the stream: sequence `found` where
     /// `expected` was due. A caller bug; nothing was appended.
     Discontinuous {
@@ -152,6 +169,28 @@ impl StoreError {
         }
     }
 
+    pub fn position_moved(
+        handler: &str,
+        stream: impl Into<Cover>,
+        expected: u64,
+        actual: u64,
+    ) -> StoreError {
+        StoreError::PositionMoved {
+            handler: handler.to_string(),
+            stream: Box::new(stream.into()),
+            expected,
+            actual,
+        }
+    }
+
+    pub fn foreign_row(owner: &str, row: &'static str, of: &str) -> StoreError {
+        StoreError::ForeignRow {
+            owner: owner.into(),
+            row,
+            of: of.into(),
+        }
+    }
+
     pub fn discontinuous(stream: impl Into<Cover>, expected: u64, found: u64) -> StoreError {
         StoreError::Discontinuous {
             stream: Box::new(stream.into()),
@@ -203,6 +242,7 @@ impl StoreError {
     pub fn stream(&self) -> Option<&Cover> {
         match self {
             StoreError::Conflict { stream, .. }
+            | StoreError::PositionMoved { stream, .. }
             | StoreError::Discontinuous { stream, .. }
             | StoreError::MalformedStream { stream }
             | StoreError::Unreadable { stream, .. }
@@ -211,6 +251,7 @@ impl StoreError {
             | StoreError::EditionNotForked { stream }
             | StoreError::EditionAlreadyForked { stream } => Some(stream),
             StoreError::Unavailable(_)
+            | StoreError::ForeignRow { .. }
             | StoreError::EditionNameRequired
             | StoreError::EditionNotFound { .. }
             | StoreError::NewerThanBuild { .. }
@@ -314,6 +355,8 @@ impl StoreError {
     pub fn code(&self) -> &'static str {
         match self {
             StoreError::Conflict { .. } => code!("store-conflict"),
+            StoreError::PositionMoved { .. } => code!("store-position-moved"),
+            StoreError::ForeignRow { .. } => code!("store-foreign-row"),
             StoreError::Discontinuous { .. } => code!("store-discontinuous"),
             StoreError::MalformedStream { .. } => code!("store-malformed-stream"),
             StoreError::Unavailable(_) => code!("store-unavailable"),
@@ -352,6 +395,22 @@ impl StoreError {
                 ("stream", stream_arg(stream)),
                 ("expected", Arg::Uint(*expected)),
                 ("actual", Arg::Uint(*actual)),
+            ],
+            StoreError::PositionMoved {
+                handler,
+                stream,
+                expected,
+                actual,
+            } => vec![
+                ("handler", Arg::Str(handler.clone())),
+                ("stream", stream_arg(stream)),
+                ("expected", Arg::Uint(*expected)),
+                ("actual", Arg::Uint(*actual)),
+            ],
+            StoreError::ForeignRow { owner, row, of } => vec![
+                ("owner", Arg::Str(owner.to_string())),
+                ("row", Arg::Str(row.to_string())),
+                ("of", Arg::Str(of.to_string())),
             ],
             StoreError::Discontinuous {
                 stream,
@@ -426,8 +485,11 @@ impl StoreError {
     /// What the caller does about it.
     pub fn recovery(&self) -> Recovery {
         match self {
-            StoreError::Conflict { .. } | StoreError::Unavailable(_) => Recovery::Retry,
+            StoreError::Conflict { .. }
+            | StoreError::PositionMoved { .. }
+            | StoreError::Unavailable(_) => Recovery::Retry,
             StoreError::Discontinuous { .. }
+            | StoreError::ForeignRow { .. }
             | StoreError::Unreadable { .. }
             | StoreError::DeadLetterUnreadable { .. } => Recovery::Bug,
             StoreError::MalformedStream { .. }
@@ -519,6 +581,8 @@ pub(crate) fn samples() -> Vec<StoreError> {
     let io = || Cause::new("angzarr-store-sqlite-io", [("errno", Arg::Uint(5))]);
     vec![
         StoreError::conflict(stream(), 1, 2),
+        StoreError::position_moved("ledger-projector", stream(), 1, 3),
+        StoreError::foreign_row("order-ledger", "outbox", "order-wallet"),
         StoreError::discontinuous(stream(), 2, 3),
         StoreError::malformed_stream(stream()),
         StoreError::Unavailable(io()),

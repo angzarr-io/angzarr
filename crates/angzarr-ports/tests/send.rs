@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use angzarr_ports::contract::{command, main_stream, page};
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::{EventStore, PositionKey, PositionStore, Store, StoreError, Write};
+use angzarr_ports::{EventStore, Mark, PositionKey, PositionStore, Store, StoreError, Write};
 
 /// A step, generic: the dedup lookup, then one write of its events and its
 /// position, every await inside one spawned task. Compiles only if every
@@ -24,18 +24,16 @@ async fn step<S: Store + 'static>(store: Arc<S>) -> Result<u64, StoreError> {
         let source = main_stream("account", 1);
         assert!(store.find_command(s, command(1)).await?.is_empty());
         let at = store.head(s).await?.next_sequence;
-        let positions = [(
-            PositionKey {
-                handler: "account-ledger",
-                stream: source,
-            },
-            1,
-        )];
+        let positions = [Mark {
+            stream: source,
+            expected: 0,
+            next: 1,
+        }];
         let pages = [page(at, 1)];
         let written = store
             .write(Write {
-                positions: &positions,
-                ..Write::append(s, at, &pages)
+                marks: &positions,
+                ..Write::append("account-ledger", s, at, &pages)
             })
             .await?;
         Ok(written.next_sequence.expect("an append's next sequence"))
@@ -77,14 +75,15 @@ async fn a_shared_store_answers_its_record_and_its_listing() {
     let store = Arc::new(MemoryStore::new());
     let stream = main_stream("account", 1);
     store
-        .write(Write::append(stream, 0, &[page(0, 1)]))
+        .write(Write::append(stream.domain, stream, 0, &[page(0, 1)]))
         .await
         .unwrap();
-    let key = PositionKey {
-        handler: "h",
+    let marks = [Mark {
         stream,
-    };
-    store.write(Write::positions(&[(key, 1)])).await.unwrap();
+        expected: 0,
+        next: 1,
+    }];
+    store.write(Write::marks("h", &marks)).await.unwrap();
     assert_eq!(store.processed("h").await, Ok(vec![(stream.to_cover(), 1)]));
     assert_eq!(store.list_streams().await, Ok(vec![stream.to_cover()]));
 }

@@ -114,7 +114,11 @@ pub trait DynListStreams: MaybeSend + MaybeSync {
 /// [`Outbox`], object-safe: core's relay.
 pub trait DynOutbox: MaybeSend + MaybeSync {
     fn pending<'a>(&'a self, limit: usize) -> BoxFuture<'a, Result<Vec<OutboxEntry>, StoreError>>;
-    fn clear<'a>(&'a self, ids: &'a [Uuid]) -> BoxFuture<'a, Result<u64, StoreError>>;
+    fn clear<'a>(
+        &'a self,
+        owner: &'a str,
+        ids: &'a [Uuid],
+    ) -> BoxFuture<'a, Result<u64, StoreError>>;
 }
 
 /// Every base port, object-safe: what core holds as `Arc<dyn DynStore>`.
@@ -236,8 +240,12 @@ impl<T: Outbox> DynOutbox for T {
     fn pending<'a>(&'a self, limit: usize) -> BoxFuture<'a, Result<Vec<OutboxEntry>, StoreError>> {
         Box::pin(Outbox::pending(self, limit))
     }
-    fn clear<'a>(&'a self, ids: &'a [Uuid]) -> BoxFuture<'a, Result<u64, StoreError>> {
-        Box::pin(Outbox::clear(self, ids))
+    fn clear<'a>(
+        &'a self,
+        owner: &'a str,
+        ids: &'a [Uuid],
+    ) -> BoxFuture<'a, Result<u64, StoreError>> {
+        Box::pin(Outbox::clear(self, owner, ids))
     }
 }
 

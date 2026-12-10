@@ -1117,14 +1117,18 @@ fn a_commands_chain_reacts_to_everything_its_policies_still_owe_in_order() {
         [
             Some(cover("account", 1)),
             Some(ledger_cover()),
+            None,
             Some(ledger_cover()),
+            None,
             Some(ledger_cover()),
+            None,
             Some(cover("account", 1)),
             Some(ledger_cover()),
+            None,
         ],
         "after the two opening commands: the first deposit, then the three \
-         ledger steps it owes (the opening's two, its own); the second \
-         deposit, then its one"
+         ledger steps it owes (the opening's two, its own), each with the \
+         policy's position after it; the second deposit, then its one"
     );
 }
 
@@ -1238,7 +1242,8 @@ fn two_ledgers(n: u8) -> crate::v1::Cover {
 /// Reaction fan-out (the owner's addition): several policies on one source
 /// domain, through the builder, each run for every event of that domain, in
 /// the order they were registered (per event, every policy; per policy,
-/// every target), each as its own committed step, after the command's own.
+/// every target), each as its own committed step, after the command's own;
+/// each policy's position in its own write after its targets'.
 #[test]
 fn every_policy_on_a_source_runs_for_each_of_its_events_in_registration_order() {
     let mut registry = registry();
@@ -1258,7 +1263,9 @@ fn every_policy_on_a_source_runs_for_each_of_its_events_in_registration_order() 
         Some(cover("account", 1)),
         Some(two_ledgers(0)),
         Some(two_ledgers(1)),
+        None,
         Some(ledger_cover()),
+        None,
     ];
     assert_eq!(
         store.landed(),
@@ -1281,13 +1288,13 @@ fn every_policy_on_a_source_runs_for_each_of_its_events_in_registration_order() 
     }
 }
 
-/// A policy step's events land with the policy's position on its source:
-/// one write, and the command's own write puts no position. A policy with
-/// several targets puts it once, with the trigger's last target, so a
-/// crash between its targets leaves the trigger owed (the targets that
-/// landed are deduplicated when it runs again).
+/// A policy's position is its own (the store's owner-scoped write): its
+/// targets' writes put none, and the position moves past the trigger in
+/// the policy's write after its last target's, from the mark it was read
+/// at. A crash between them leaves the trigger owed, and the targets that
+/// landed are deduplicated when it runs again.
 #[test]
-fn a_policy_step_commits_its_position_with_its_events() {
+fn a_policy_step_moves_its_position_in_its_own_write_after_its_events() {
     let plain = registry();
     let mut registry = registry();
     registry.policy(TwoLedgers).unwrap();
@@ -1303,21 +1310,25 @@ fn a_policy_step_commits_its_position_with_its_events() {
         .unwrap();
     let writes = store.writes();
     let account = cover("account", 1);
-    let [command, first, last, bookkeeping] = &writes[writes.len() - 4..] else {
-        panic!("four writes for the deposit: {writes:?}");
+    let [command, first, last, two, bookkeeping, booked] = &writes[writes.len() - 6..] else {
+        panic!("six writes for the deposit: {writes:?}");
     };
     assert_eq!(command.wrote, Some((account.clone(), 1)));
     assert_eq!(command.positions, [], "a command's write puts no position");
     assert_eq!(first.wrote, Some((two_ledgers(0), 1)));
-    assert_eq!(first.positions, [], "not the trigger's last target");
+    assert_eq!(first.positions, [], "a target's write puts no position");
     assert_eq!(last.wrote, Some((two_ledgers(1), 1)));
+    assert_eq!(last.positions, [], "a target's write puts no position");
+    assert_eq!(two.wrote, None, "the policy's own write");
     assert_eq!(
-        last.positions,
+        two.positions,
         [("two-ledgers".to_string(), account.clone(), 3)]
     );
     assert_eq!(bookkeeping.wrote, Some((ledger_cover(), 1)));
+    assert_eq!(bookkeeping.positions, []);
+    assert_eq!(booked.wrote, None, "the policy's own write");
     assert_eq!(
-        bookkeeping.positions,
+        booked.positions,
         [("bookkeeping".to_string(), account.clone(), 3)]
     );
     assert_eq!(position(store.inner(), "bookkeeping", &account), 3);
@@ -1812,11 +1823,9 @@ fn a_resumed_step_that_already_landed_is_a_duplicate() {
     opened(&store, &plain, 1, 0);
     kernel.resume(&store, &at(30)).ready().unwrap();
     let account = cover("account", 1);
-    let key = crate::PositionKey {
-        handler: "bookkeeping",
-        stream: sref(&account),
-    };
-    store.write(Write::positions(&[(key, 0)])).ready().unwrap();
+    crate::testing::mark(&store, "bookkeeping", sref(&account), 0)
+        .ready()
+        .unwrap();
     let resumed = kernel.resume(&store, &at(31)).ready().unwrap();
     assert!(resumed.books().iter().all(|b| b.pages.is_empty()));
     assert_eq!(pages(&store, &ledger_cover()).len(), 2, "nothing twice");

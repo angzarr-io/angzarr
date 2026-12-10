@@ -20,8 +20,8 @@
 //! |---|---|---|
 //! | [`EventStore`] | one append-only log of opaque pages per stream, the dedup lookups | base |
 //! | [`SnapshotStore`] | the snapshot last written per stream; the caller judges it | base |
-//! | [`PositionStore`] | a handler's next sequence per stream | base |
-//! | [`EventStore::write`] | ONE handling step's atomic write: optionally one stream's events at an expected length, with the step's positions and outbox entries; there is no unit of work | base |
+//! | [`PositionStore`] | a handler's next sequence per stream, moved only by a conditional [`Mark`] | base |
+//! | [`EventStore::write`] | ONE handling step's atomic write, of one component's rows only: optionally one stream's events at an expected length, with the step's marks, outbox entries and dead letters; there is no unit of work | base |
 //! | `Purge` (the `purge` feature, off by default) | delete a stream, never the positions on it; absent from a default build, which is append-only (reading a tombstone is in every build) | opt-in, feature |
 //! | [`Editions`] | per-stream forks' administration: `ListEditions`, and removing an edition stream's rows (`DeleteEdition`'s step) | opt-in |
 //! | [`EditionKnown`] | does a fork of an edition exist: the one question a reader of editions asks, with no write; every [`Editions`] store has it | opt-in |
@@ -113,7 +113,7 @@ pub use send::{MaybeSend, MaybeSync};
 pub use store::Purge;
 pub use store::{
     is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore,
-    EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, ListStreams, Outbox,
+    EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, ListStreams, Mark, Outbox,
     OutboxEntry, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
     SnapshotStore, Store, Watch, Write, Written,
 };

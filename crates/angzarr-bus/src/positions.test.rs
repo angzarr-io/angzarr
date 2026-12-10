@@ -50,7 +50,9 @@ impl PositionsHarness for InStore {
             ..EventPage::default()
         };
         let pages = [created];
-        let forked = self.store.write(Write::append(sref, head, &pages));
+        let forked = self
+            .store
+            .write(Write::append(sref.domain, sref, head, &pages));
         forked.await.unwrap();
     }
 }
@@ -84,7 +86,7 @@ fn a_memory_tracker_is_not_atomic_with_outputs_and_a_durable_one_is() {
 #[tokio::test]
 async fn a_memory_tracker_tells_a_stream_from_the_same_stream_in_an_edition() {
     let tracker = MemoryPositions::new();
-    tracker.record("feed", &stream(None), 4).await.unwrap();
+    tracker.record("feed", &stream(None), (0, 4)).await.unwrap();
     assert_eq!(tracker.marks("feed").await, Ok(vec![(stream(None), 4)]));
 }
 
@@ -94,7 +96,7 @@ async fn a_memory_tracker_tells_a_stream_from_the_same_stream_in_an_edition() {
 async fn an_owning_durable_tracker_records_in_the_store_it_owns() {
     let store = Arc::new(MemoryStore::default());
     let owning: Arc<dyn Positions> = Arc::new(DurablePositions::owning(Arc::clone(&store)));
-    owning.record("feed", &stream(None), 4).await.unwrap();
+    owning.record("feed", &stream(None), (0, 4)).await.unwrap();
     assert_eq!(
         DurablePositions::new(&*store).marks("feed").await,
         Ok(vec![(stream(None), 4)])
@@ -105,7 +107,7 @@ async fn an_owning_durable_tracker_records_in_the_store_it_owns() {
 async fn a_serve_beginning_leaves_a_durable_tracker_alone() {
     let store = MemoryStore::default();
     let durable = DurablePositions::new(&store);
-    durable.record("feed", &stream(None), 4).await.unwrap();
+    durable.record("feed", &stream(None), (0, 4)).await.unwrap();
     durable.begin();
     assert_eq!(durable.marks("feed").await, Ok(vec![(stream(None), 4)]));
 }
@@ -146,6 +148,8 @@ mod broken {
         ListsNothing,
         /// It keys a mark by domain and root, not by edition.
         IgnoresEdition,
+        /// It moves a mark from wherever it stands, whatever it was read at.
+        Unconditional,
     }
 
     /// `stream` on main's timeline, whatever its edition.
@@ -177,19 +181,26 @@ mod broken {
             &'a self,
             name: &'a str,
             stream: &'a Cover,
-            mark: u64,
+            moved: (u64, u64),
         ) -> BoxFuture<'a, Result<(), StoreError>> {
             Box::pin(async move {
-                match (self.flaw, mark) {
+                match (self.flaw, moved.1) {
                     (Flaw::Forgets, _) | (Flaw::IgnoresZero, 0) => Ok(()),
-                    (Flaw::IgnoresName, _) => self.inner.record("", stream, mark).await,
+                    (Flaw::IgnoresName, _) => self.inner.record("", stream, moved).await,
                     (Flaw::IgnoresStream, _) => {
-                        self.inner.record(name, &Cover::default(), mark).await
+                        self.inner.record(name, &Cover::default(), moved).await
                     }
                     (Flaw::IgnoresEdition, _) => {
-                        self.inner.record(name, &main_of(stream), mark).await
+                        self.inner.record(name, &main_of(stream), moved).await
                     }
-                    _ => self.inner.record(name, stream, mark).await,
+                    (Flaw::Unconditional, to) => {
+                        let at = self.inner.marks(name).await?;
+                        let from = (at.into_iter())
+                            .find(|(cover, _)| cover == stream)
+                            .map_or(0, |(_, mark)| mark);
+                        self.inner.record(name, stream, (from, to)).await
+                    }
+                    _ => self.inner.record(name, stream, moved).await,
                 }
             })
         }
@@ -317,6 +328,18 @@ mod broken {
         catches(
             Flaw::ClaimsAtomic,
             kit::a_tracker_atomic_with_outputs_lists_its_marks_after_a_restart,
+        )
+        .await;
+    }
+
+    /// Why: two instances of one subscription record from the mark each
+    /// read; a tracker that moves a mark from wherever it stands lets the
+    /// slower one undo the faster one's work.
+    #[tokio::test]
+    async fn a_tracker_that_records_unconditionally_fails_the_conditional_check() {
+        catches(
+            Flaw::Unconditional,
+            kit::a_mark_moves_only_from_the_mark_it_was_read_at,
         )
         .await;
     }

@@ -55,8 +55,8 @@ use super::projector::project_request;
 use super::registry::PolicyEntry;
 use super::route::Rejected;
 use super::store::{
-    CommitNotify, Outbox, PositionKey, Processed, ReadStore, Store, StoreError, StreamRef, Watch,
-    Write,
+    CommitNotify, Mark, Outbox, PositionKey, Processed, ReadStore, Store, StoreError, StreamRef,
+    Watch, Write,
 };
 
 /// A policy a bus serves, never the registry: written by hand or marked up
@@ -438,15 +438,13 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         if tombstone::is(page) {
             let moved = match StreamRef::try_from(item.stream) {
                 Ok(stream) => {
-                    let position = [(
-                        PositionKey {
-                            handler: name,
-                            stream,
-                        },
-                        item.sequence + 1,
-                    )];
+                    let position = [Mark {
+                        stream,
+                        expected: item.recorded,
+                        next: item.sequence + 1,
+                    }];
                     self.store
-                        .write(Write::positions(&position))
+                        .write(Write::marks(name, &position))
                         .await
                         .map(drop)
                 }
@@ -460,7 +458,13 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         let now = (self.clock)();
         let reacted = self
             .kernel
-            .react_served(self.store, &policy.entry, item.stream, page, now)
+            .react_served(
+                self.store,
+                &policy.entry,
+                (item.stream, item.recorded),
+                page,
+                now,
+            )
             .await;
         let Err(failure) = reacted else {
             return Answer::Handled;
