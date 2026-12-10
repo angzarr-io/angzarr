@@ -16,12 +16,12 @@ use angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_router::router::CommandHandler;
 
 use crate::toys::prelude::*;
-use crate::toys::{at, command, fact, Edit};
+use crate::toys::{at, coded, command, fact, Edit};
 use crate::v1::{
     component_descriptor, reason_args, AggregateDescriptor, AngzarrReason, CommandDescriptor,
     ComponentDescriptor, Cover, FactDescriptor, RootField, RootKind, StateDescriptor, Uuid,
 };
-use crate::{Any, Failure, Kernel, KernelError, MemoryDeadLetters, Registry};
+use crate::{Any, Failure, Kernel, MemoryDeadLetters, Registry};
 
 const RESERVE_STOCK: &str = "toy.inventory.v1.ReserveStock";
 const STOCK_COUNTED: &str = "toy.inventory.v1.StockCounted";
@@ -151,14 +151,6 @@ fn stock_counted(bin: &Uuid) -> Any {
     Any {
         type_url: format!("type.googleapis.com/{STOCK_COUNTED}"),
         value,
-    }
-}
-
-#[track_caller]
-fn coded<R: std::fmt::Debug>(failure: &Failure<R>) -> &CodedError {
-    match failure {
-        Failure::Kernel(KernelError::Router(coded)) => coded,
-        other => panic!("a coded kernel failure, not {other:?}"),
     }
 }
 

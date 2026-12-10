@@ -29,6 +29,18 @@ use crate::{
 use crate::{EventStore, ListStreams, PositionKey, PositionStore, Store, StreamRef};
 use coded_diagnostic::{Arg, Diagnostic, Report};
 
+/// The router-shaped error a kernel `failure` is: a coded key and its
+/// args.
+#[track_caller]
+pub(crate) fn coded<R: fmt::Debug>(
+    failure: &crate::Failure<R>,
+) -> &crate::angzarr_router::error::CodedError {
+    match failure {
+        crate::Failure::Kernel(crate::KernelError::Router(coded)) => coded,
+        other => panic!("the router's error, not {other:?}"),
+    }
+}
+
 /// A message under `package`, with its `prost::Name`.
 macro_rules! named {
     ($package:literal, $name:ident { $($(#[$attr:meta])* $field:ident : $ty:ty),* $(,)? }) => {

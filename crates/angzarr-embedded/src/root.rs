@@ -81,18 +81,9 @@ fn last_field(bytes: &[u8], number: u32) -> Option<&[u8]> {
     found
 }
 
-/// The varint at the front of `bytes`, consumed.
+/// The varint at the front of `bytes`, consumed (prost's own reading).
 fn varint(bytes: &mut &[u8]) -> Option<u64> {
-    let mut value = 0u64;
-    for shift in (0..64).step_by(7) {
-        let (&byte, rest) = bytes.split_first()?;
-        *bytes = rest;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return Some(value);
-        }
-    }
-    None
+    prost::encoding::decode_varint(bytes).ok()
 }
 
 #[cfg(test)]
