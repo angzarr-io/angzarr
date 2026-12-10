@@ -943,7 +943,8 @@ const SQLITE_NOTADB: i32 = 26;
 //
 // Every port and capability. Editions are per-stream forks: an edition
 // stream's first own event is its fork (an `EditionCreated` meta-event,
-// `is_fork`), it reads main below its fork, then its own; a write of
+// `is_fork`), it reads its parent's timeline below its fork (main, or an
+// edition read the same way; decision 14.142), then its own; a write of
 // anything else to an unforked one is refused. An edition exists while a
 // fork of it remains (no table names one): `Editions` lists them from the
 // fork rows and removes an edition stream's rows, and the opt-in
@@ -1265,9 +1266,22 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                         return Err(StoreError::edition_not_forked(stream))
                     }
                     // A fork lands at its fork sequence, its own page's
-                    // sequence: main's head or any sequence below it
-                    // (14.36, decision 14.107).
-                    (false, true) if expected <= actual => {
+                    // sequence: its parent's head or any sequence below it
+                    // (14.36, decision 14.107); a parent edition holds the
+                    // stream (decision 14.142).
+                    (false, true) => {
+                        let parent = statements::parent(&pages[0]);
+                        let parent = StreamRef {
+                            edition: parent.as_deref(),
+                            ..stream
+                        };
+                        if parent.edition.is_some() && self.own_first(parent).await?.is_none() {
+                            return Err(StoreError::edition_not_forked(parent));
+                        }
+                        let actual = self.head(parent).await?.next_sequence;
+                        if expected > actual {
+                            return Err(StoreError::conflict(stream, expected, actual));
+                        }
                         check_run(stream, expected, pages)?;
                         return Ok(true);
                     }

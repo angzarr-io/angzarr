@@ -40,7 +40,12 @@ Migration 0010 makes write ordering the database's own guarantee: a
 `SQLITE_CONSTRAINT_TRIGGER`) any row that does not continue its stream by
 one. A stream with rows of its own takes only one past its last; a main
 stream with none begins at 0; an edition stream with none takes its fork at
-main's next sequence or below it (decision 14.86). A purge appends its
+its parent's next own sequence or below it (decisions 14.86 and 14.142), the
+parent the row's `parent` column names (main when NULL).
+
+Migration 0008 indexes the edition streams' rows and adds `events.parent`, a
+fork's parent edition (`EditionCreated.parent`) copied out of its page, so a
+read walks an edition stream back through its ancestors in SQL. A purge appends its
 tombstone at the head before deleting the events below it, so a stream is
 dense from 0 or from its latest tombstone. It touches no row, so the
 backfills and the wire stamp do not know of it.

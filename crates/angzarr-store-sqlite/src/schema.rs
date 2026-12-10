@@ -18,6 +18,7 @@ pub(crate) enum Events {
     CorrelationId,
     RecordedAt,
     Wire,
+    Parent,
 }
 
 #[derive(Iden)]

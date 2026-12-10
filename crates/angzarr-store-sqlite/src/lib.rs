@@ -42,8 +42,10 @@
 //! close, so the last one's WAL checkpoint is done when it returns.
 //!
 //! Editions are per-stream forks: an edition stream's first own event is its
-//! fork (an `EditionCreated` meta-event, at main's head or below it), and it
-//! reads main's events below that, then its own; an edition stream with none
+//! fork (an `EditionCreated` meta-event, at its parent's head or below it;
+//! the parent is main or an edition holding the stream, decision 14.142),
+//! and it reads its parent's timeline below that, walked back to main, then
+//! its own; an edition stream with none
 //! of its own reads as main's, and anything else written to it first is
 //! refused (`StoreError::EditionNotForked`). An edition exists once a
 //! stream is forked in it: no table names one,

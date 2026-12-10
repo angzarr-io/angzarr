@@ -68,6 +68,12 @@
 //!   head; one above main's head is a conflict
 //!   (`a_fork_below_mains_head_lands_at_its_stated_sequence`,
 //!   `a_fork_above_mains_head_is_a_conflict`).
+//! - **RULED(14.142) A fork names its parent:** main, or an edition that
+//!   holds the stream; the forked stream reads its parent's timeline below
+//!   its fork, walked back to main
+//!   (`a_stream_forked_from_an_edition_reads_through_its_ancestors`), and
+//!   a parent edition with no fork of it is refused `EditionNotForked`
+//!   (`a_fork_from_an_edition_needs_the_parent_to_hold_the_stream`).
 //! - **RULED(14.129) Editions end, never deleted:** `EndEdition` lists an
 //!   edition's forked streams by their forks and appends one
 //!   `EditionEnded` meta-event (`is_ended`) to each not yet ended

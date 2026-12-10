@@ -187,6 +187,8 @@ enum Bug {
     ForkMovedToHead,
     /// A fork stated above main's head is taken, moved down to the head.
     ForkAboveHeadAccepted,
+    /// A fork's parent is dropped: every stream is forked from main.
+    ForkIgnoresParent,
     // ---- editions (the administration)
     /// `ListEditions` lists one fork per edition, its first stream's.
     ListsOneForkPerEdition,
@@ -624,6 +626,9 @@ impl Broken {
         expected: u64,
         pages: &mut [EventPage],
     ) -> Result<u64, StoreError> {
+        if self.is(Bug::ForkIgnoresParent) {
+            pages[0] = contract::created_page(pages[0].plain_sequence());
+        }
         let head = self.inner.head(stream).await?.next_sequence;
         let moved = match self.bug {
             Bug::ForkOnlyAtHead if expected < head => {
@@ -2295,6 +2300,22 @@ fn the_fork_point_checks_catch_a_store_that_moves_or_refuses_a_stated_fork() {
 }
 
 #[test]
+fn the_fork_from_an_edition_checks_catch_a_store_that_forks_from_main_alone() {
+    catches!(
+        a_stream_forked_from_an_edition_reads_through_its_ancestors,
+        broken,
+        ForkIgnoresParent,
+        ForkSeesMainsLater,
+    );
+    catches!(
+        a_fork_from_an_edition_needs_the_parent_to_hold_the_stream,
+        broken,
+        ForkIgnoresParent,
+        AcceptsUnforkedInput,
+    );
+}
+
+#[test]
 fn the_edition_checks_catch_a_wrong_list_or_end() {
     catches!(
         list_editions_derives_each_edition_from_its_fork_events,
@@ -2517,6 +2538,8 @@ fn an_honest_broken_store_passes_every_check() {
         a_forked_stream_reads_main_below_its_fork_then_its_own,
         a_fork_below_mains_head_lands_at_its_stated_sequence,
         a_fork_above_mains_head_is_a_conflict,
+        a_stream_forked_from_an_edition_reads_through_its_ancestors,
+        a_fork_from_an_edition_needs_the_parent_to_hold_the_stream,
         find_command_finds_a_commands_events_on_its_stream,
         find_command_finds_a_retried_facts_events_by_its_id,
         find_command_finds_a_refusal_fact_on_the_trigger_stream_by_the_refused_id,

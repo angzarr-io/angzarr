@@ -123,7 +123,9 @@ const PURGES: bool = cfg!(feature = "purge");
 /// The scenarios whose steps purge a stream (processed_state.feature: the
 /// record outliving a purge, a purged stream handed its tombstone, a purge
 /// keeping its stream, a repeat purge, an edition's purge).
-const PURGE_SCENARIOS: &[&str] = &["C-0771", "C-0772", "C-0773", "C-0880", "C-0881", "C-0882"];
+const PURGE_SCENARIOS: &[&str] = &[
+    "C-0771", "C-0772", "C-0773", "C-0880", "C-0881", "C-0882", "C-1087",
+];
 
 /// The tier, run: every untagged scenario passes.
 #[test]

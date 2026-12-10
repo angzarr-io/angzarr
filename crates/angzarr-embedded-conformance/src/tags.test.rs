@@ -155,14 +155,6 @@ const UNBOUND_PM_EVENTS: Tag = Tag {
     why: "slice 7b: process managers taking events: the kernel hands a process manager commands and facts, and writes no EventCause",
 };
 
-/// A stream forked from an edition (`ForkStreamRequest.parent`,
-/// `EditionCreated.parent`): the kernel forks from main only, and reads an
-/// edition over main.
-const UNBOUND_FORK_FROM_EDITION: Tag = Tag {
-    name: "unbound_fork_from_edition",
-    why: "slice 7b: forking from an edition and reading through its ancestors; the kernel forks from main only",
-};
-
 /// The caller's permission to end editions or list streams: no caller
 /// identity reaches EndEdition or ListStreams.
 const UNBOUND_PERMISSION: Tag = Tag {
@@ -267,8 +259,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // edition_forks.feature
     ("C-1051", SLICE_7D_FACT_STALL),
     ("C-0628", NO_EDITION_ADMIN),
-    ("C-1083", UNBOUND_FORK_FROM_EDITION),
-    ("C-1084", UNBOUND_FORK_FROM_EDITION),
     ("C-0631", NO_EDITION_ADMIN),
     ("C-0812", NO_EDITION_ADMIN),
     ("C-0634", NO_QUERY),

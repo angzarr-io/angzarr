@@ -176,8 +176,11 @@ pub struct Written {
 ///   (D, R), and is not listed by [`covers`](EventStore::covers).
 /// - Its first own event must be its FORK, written with `expected` = its
 ///   fork sequence, the page's own sequence (decision 14.86): any at or
-///   below main's head for that stream (main's next sequence) is taken, one
-///   above it is a [`StoreError::Conflict`]. A store never moves a fork to
+///   below its parent's head for that stream (the parent's next sequence)
+///   is taken, one above it is a [`StoreError::Conflict`]. The parent is
+///   the edition its `EditionCreated.parent` names, main when unset
+///   (decision 14.142); a parent edition with no fork of the stream is
+///   refused [`StoreError::EditionNotForked`], naming the parent's stream. A store never moves a fork to
 ///   the head: a fork lands where it says even if main has grown since its
 ///   writer read the head. The fork point is per stream; nothing relates two
 ///   streams' fork points. Any other first write is refused
@@ -185,8 +188,9 @@ pub struct Written {
 ///   edition is forked by ForkStream), a second fork
 ///   [`StoreError::EditionAlreadyForked`], and a fork of main
 ///   [`StoreError::EditionNameRequired`].
-/// - A forked stream reads main's events below its own fork sequence,
-///   then its own, numbered on; main's later events never reach it. Every
+/// - A forked stream reads its parent's timeline below its own fork
+///   sequence, then its own, numbered on; the parent's timeline is read the
+///   same way, back to main, and no ancestor's later events reach it. Every
 ///   read, lookup and write sees that history. Snapshots and positions
 ///   never fall through.
 /// - An edition exists once a stream is forked in it. Editions END, and

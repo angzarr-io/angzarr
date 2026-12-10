@@ -137,6 +137,9 @@ pub(crate) struct Coordinator {
     pub(crate) metrics: angzarr_embedded::angzarr_ports::metrics::Recorder,
     /// The kernel's store served to subscribers, and what they received.
     pub(crate) subscribed: Option<crate::tests::subscriptions::Subscribed>,
+    /// The last ForkStream's stream, and what it came to: the store's
+    /// refusal, if any.
+    pub(crate) forked: Option<(Cover, Result<(), angzarr_embedded::StoreError>)>,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -286,6 +289,7 @@ impl Coordinator {
             logged: Logged::new(),
             metrics: Default::default(),
             subscribed: None,
+            forked: None,
         }
     }
 
@@ -840,10 +844,26 @@ impl Coordinator {
             ..cover.clone()
         };
         let head = self.pages(&main).len() as u64;
+        self.fork_from(cover, None, head)
+            .expect("the fork is written");
+    }
+
+    /// `cover` forked into its edition at sequence `at` from edition
+    /// `parent` (main when `None`; decision 14.142), as ForkStream forks
+    /// it: an `EditionCreated` naming its parent, written through the
+    /// store, which refuses a parent that does not hold the stream.
+    pub(crate) fn fork_from(
+        &mut self,
+        cover: &Cover,
+        parent: Option<&str>,
+        at: u64,
+    ) -> Result<(), angzarr_embedded::StoreError> {
         let page = EventPage {
-            sequence: Some(Sequence::at(head)),
+            sequence: Some(Sequence::at(at)),
             body: Some(event_page::Body::MetaEvent(MetaEvent {
-                kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
+                kind: Some(meta_event::Kind::Created(EditionCreated {
+                    parent: parent.map(str::to_string),
+                })),
             })),
             meta: None,
         };
@@ -851,11 +871,11 @@ impl Coordinator {
             .write(Write::append(
                 sref(cover).aggregate,
                 sref(cover),
-                head,
+                at,
                 &[page],
             ))
             .ready()
-            .expect("the fork is written");
+            .map(|_| ())
     }
 
     /// Every pending input, handled in order.

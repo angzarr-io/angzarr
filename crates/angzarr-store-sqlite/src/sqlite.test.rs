@@ -1562,6 +1562,7 @@ async fn a_migrated_database_keeps_no_store_wide_position() {
             "domain",
             "edition",
             "page",
+            "parent",
             "recorded_at",
             "root",
             "sequence",

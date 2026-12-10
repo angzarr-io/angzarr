@@ -25,8 +25,9 @@
 //!   elsewhere, create a stream in an edition, run steps there, read both
 //!   timelines side by side, end the edition, and main is unchanged byte
 //!   for byte. An edition stream keeps only its own rows (its fork
-//!   and after); a read lays them over main's events below its fork
-//!   sequence.
+//!   and after); a read lays them over its parent's timeline below its
+//!   fork sequence, the parent main or an edition read the same way
+//!   (decision 14.142).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -34,7 +35,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{
-    Cover, EditionSummary, EventBook, EventMeta, EventPage, EventRef, Sequence, Snapshot,
+    event_page, meta_event, Cover, EditionSummary, EventBook, EventMeta, EventPage, EventRef,
+    MetaEvent, Sequence, Snapshot,
 };
 use prost::Message;
 use prost_types::Timestamp;
@@ -246,45 +248,79 @@ fn kept(page: &EventPage) -> bool {
     is_fork(page) || is_ended(page)
 }
 
-/// A stream as it reads, borrowed: `below`'s first `fork` pages, then
-/// `own`'s. Main's stream is its own log over nothing; an edition stream
-/// with rows is its own log over main's below its fork sequence; one with
-/// none is main's.
-#[derive(Clone, Copy)]
+/// One layer of a stream as it reads: `key`'s own log, its first page at
+/// sequence `base`, read up to (not including) sequence `to`.
+#[derive(Clone)]
+struct Layer<'d> {
+    key: Key,
+    log: &'d Log,
+    base: usize,
+    to: usize,
+}
+
+impl<'d> Layer<'d> {
+    /// Its pages at sequences `from..to`, clipped to the layer.
+    fn range(&self, from: usize, to: usize) -> impl Iterator<Item = &'d EventPage> {
+        let (from, to) = (from.max(self.base), to.min(self.to));
+        let (from, to) = (from - self.base, to.max(from) - self.base);
+        self.log.range(from, to)
+    }
+}
+
+/// A stream as it reads, borrowed (decision 14.142): its layers, oldest
+/// first, each holding the sequences from the one before's `to` up to its
+/// own. Main's stream is its own log; an edition stream with rows is its
+/// parent's timeline below its fork, then its own log, the parent read the
+/// same way back to main; one with none is main's.
+#[derive(Clone)]
 struct View<'d> {
-    below: &'d Log,
-    fork: usize,
-    own: &'d Log,
+    layers: Vec<Layer<'d>>,
 }
 
 impl<'d> View<'d> {
-    fn len(self) -> usize {
-        self.fork + self.own.len()
+    fn len(&self) -> usize {
+        self.layers.last().map_or(0, |layer| layer.to)
     }
 
-    fn get(self, at: usize) -> Option<&'d EventPage> {
-        if at < self.fork {
-            self.below.get(at)
-        } else {
-            self.own.get(at - self.fork)
-        }
+    fn get(&self, at: usize) -> Option<&'d EventPage> {
+        let layer = self.layers.iter().find(|layer| at < layer.to)?;
+        layer.log.get(at.checked_sub(layer.base)?)
     }
 
-    fn last(self) -> Option<&'d EventPage> {
+    fn last(&self) -> Option<&'d EventPage> {
         self.len().checked_sub(1).and_then(|at| self.get(at))
     }
 
     /// The pages at positions `from..to` (`to` at most the length).
-    fn range(self, from: usize, to: usize) -> impl Iterator<Item = &'d EventPage> {
-        let below = self.below.range(from.min(self.fork), to.min(self.fork));
-        let own = self
-            .own
-            .range(from.saturating_sub(self.fork), to.saturating_sub(self.fork));
-        below.chain(own)
+    fn range(&self, from: usize, to: usize) -> impl Iterator<Item = &'d EventPage> + '_ {
+        self.layers
+            .iter()
+            .flat_map(move |layer| layer.range(from, to))
     }
 
-    fn iter(self) -> impl Iterator<Item = &'d EventPage> {
+    fn iter(&self) -> impl Iterator<Item = &'d EventPage> + '_ {
         self.range(0, self.len())
+    }
+
+    /// The timeline cut at `fork`: what a stream forked from it at `fork`
+    /// reads below its fork.
+    fn below(mut self, fork: usize) -> View<'d> {
+        for layer in &mut self.layers {
+            layer.to = layer.to.min(fork);
+        }
+        self.layers.retain(|layer| layer.to > layer.base);
+        self
+    }
+}
+
+/// The edition a fork page names as its parent: `None` for main, or for a
+/// page that is no fork.
+fn parent_of(page: &EventPage) -> Option<&str> {
+    match &page.body {
+        Some(event_page::Body::MetaEvent(MetaEvent {
+            kind: Some(meta_event::Kind::Created(created)),
+        })) => created.parent.as_deref(),
+        _ => None,
     }
 }
 
@@ -315,30 +351,34 @@ impl Data {
     }
 
     /// The stream as it reads: main's own log, or an edition stream's own
-    /// rows over main's events below its fork sequence (main's version
-    /// while it has none).
+    /// rows over its parent's timeline below its fork sequence (decision
+    /// 14.142), main's version while it has none.
     fn view(&self, k: &Key) -> View<'_> {
         let own = self.own(k);
         if k.1.is_none() {
+            let to = own.len();
             return View {
-                below: &EMPTY,
-                fork: 0,
-                own,
+                layers: vec![Layer {
+                    key: k.clone(),
+                    log: own,
+                    base: 0,
+                    to,
+                }],
             };
         }
-        let main = self.own(&main_key(k));
-        match own.first() {
-            None => View {
-                below: main,
-                fork: main.len(),
-                own: &EMPTY,
-            },
-            Some(first) => View {
-                below: main,
-                fork: (first.plain_sequence() as usize).min(main.len()),
-                own,
-            },
-        }
+        let Some(first) = own.first() else {
+            return self.view(&main_key(k));
+        };
+        let parent = self.view(&(k.0.clone(), parent_of(first).map(str::to_string), k.2));
+        let fork = (first.plain_sequence() as usize).min(parent.len());
+        let mut view = parent.below(fork);
+        view.layers.push(Layer {
+            key: k.clone(),
+            log: own,
+            base: fork,
+            to: fork + own.len(),
+        });
+        view
     }
 
     /// The streams of edition `name` holding rows.
@@ -487,7 +527,7 @@ fn check_run(stream: StreamRef<'_>, expected: u64, pages: &[EventPage]) -> Resul
 
 /// `view`, the whole of a stream, as a slice of `from <= sequence < to`:
 /// only the pages in it are copied.
-fn slice(view: View<'_>, from: u64, to: Option<u64>) -> Slice {
+fn slice(view: &View<'_>, from: u64, to: Option<u64>) -> Slice {
     let len = view.len() as u64;
     let start = from.min(len) as usize;
     let end = to.unwrap_or(len).clamp(from.min(len), len) as usize;
@@ -498,7 +538,7 @@ fn slice(view: View<'_>, from: u64, to: Option<u64>) -> Slice {
     }
 }
 
-fn last_recorded_at(view: View<'_>) -> Option<Timestamp> {
+fn last_recorded_at(view: &View<'_>) -> Option<Timestamp> {
     view.last()
         .and_then(|p| p.meta.as_ref())
         .and_then(|m| m.recorded_at)
@@ -540,17 +580,19 @@ fn positions_of<'c>(commands: &'c Commands, k: &Key, id: Uuid) -> &'c [usize] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// The pages of `view` (stream `k`'s) caused by `id`, in order: main's
-/// below the fork, then the stream's own.
-fn find_in(commands: &Commands, k: &Key, view: View<'_>, id: Uuid) -> Vec<EventPage> {
-    let below = positions_of(commands, &main_key(k), id)
+/// The pages of `view` caused by `id`, in order: each layer's, as far as
+/// the stream reads it.
+fn find_in(commands: &Commands, view: &View<'_>, id: Uuid) -> Vec<EventPage> {
+    view.layers
         .iter()
-        .take_while(|at| **at < view.fork)
-        .filter_map(|at| view.below.get(*at));
-    let own = positions_of(commands, k, id)
-        .iter()
-        .filter_map(|at| view.own.get(*at));
-    below.chain(own).cloned().collect()
+        .flat_map(|layer| {
+            positions_of(commands, &layer.key, id)
+                .iter()
+                .take_while(|at| layer.base + **at < layer.to)
+                .filter_map(|at| layer.log.get(*at))
+        })
+        .cloned()
+        .collect()
 }
 
 /// What a write's stream part lands: its own rows to add.
@@ -601,7 +643,17 @@ fn check_events<'a>(
             Ok((None, length))
         }
         Some(first) if is_fork(first) => {
-            // 14.36: the fork is where it says, at or below main's head.
+            // 14.36: the fork is where it says, at or below its parent's
+            // head; a parent edition must hold the stream (decision 14.142).
+            let parent = parent_of(first);
+            let parent_key = (k.0.clone(), parent.map(str::to_string), k.2);
+            if let (Some(edition), true) = (parent, data.own(&parent_key).is_empty()) {
+                return Err(StoreError::edition_not_forked(StreamRef {
+                    edition: Some(edition),
+                    ..stream
+                }));
+            }
+            let length = data.view(&parent_key).len() as u64;
             if expected > length {
                 return Err(StoreError::conflict(stream, expected, length));
             }
@@ -731,7 +783,7 @@ impl State {
     }
 
     fn find_command(&self, k: &Key, id: Uuid) -> Vec<EventPage> {
-        find_in(&self.commands, k, self.data.view(k), id)
+        find_in(&self.commands, &self.data.view(k), id)
     }
 }
 
@@ -854,7 +906,7 @@ impl EventStore for MemoryStore {
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        Ok(slice(self.lock().data.view(&key(stream)), from, to))
+        Ok(slice(&self.lock().data.view(&key(stream)), from, to))
     }
 
     async fn find_command(
@@ -1007,7 +1059,7 @@ impl ReadUnit for MemoryRead {
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
         let k = self.known(stream)?;
-        Ok(slice(self.data.view(&k), from, to))
+        Ok(slice(&self.data.view(&k), from, to))
     }
 
     async fn read_snapshot(
@@ -1161,7 +1213,7 @@ impl ReadUntilTime for MemoryStore {
         };
         Ok(Slice {
             next_sequence: view.len() as u64,
-            last_recorded_at: last_recorded_at(view),
+            last_recorded_at: last_recorded_at(&view),
             pages: view.iter().take_while(|p| by(p)).cloned().collect(),
         })
     }

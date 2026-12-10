@@ -3,7 +3,9 @@
 //! over one shared condition, [`view!`], with numbered parameters.
 
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
-use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
+use angzarr_ports::angzarr_proto::v1::{
+    event_page, meta_event, Cover, EventPage, MetaEvent, Snapshot,
+};
 use angzarr_ports::{StoreError, WireVersion};
 use prost::Message;
 use prost_types::Timestamp;
@@ -35,25 +37,39 @@ pub(crate) fn instant_column(at: &Timestamp) -> i64 {
     i64::try_from(nanos).unwrap_or(if nanos < 0 { i64::MIN } else { i64::MAX })
 }
 
-/// The rows of one stream as read in its edition (parameters `?1` domain,
-/// `?2` root, `?3` the edition column's value, `''` for main): its own rows,
-/// and main's below its fork, the sequence of its first own row (its
-/// fork). A main stream, and an edition stream with no row of its own,
-/// is main's rows alone. `edition IN ('', ?3)` says nothing the rest does
-/// not; it is there so SQLite searches the key (domain, edition, root) for
-/// the stream's rows, not the domain's every row: without it, a read of
-/// one stream costs as much as the whole domain.
+/// The timeline of one stream as read in its edition (parameters `?1`
+/// domain, `?2` root, `?3` the edition column's value, `''` for main), as
+/// the table `chain (edition, upto)`: the edition, read below no bound,
+/// then each ancestor back to main, each read below the least fork of the
+/// editions after it (decision 14.142). An edition's fork is its first own
+/// row; its `parent` names the edition before it (NULL: main). An edition
+/// stream with no row of its own goes straight to main, unbounded: it reads
+/// as main's. Main ends the chain.
+macro_rules! chain {
+    () => {
+        "WITH RECURSIVE chain(edition, upto) AS (SELECT ?3, 9223372036854775807 UNION ALL \
+         SELECT COALESCE((SELECT f.parent FROM events AS f WHERE f.domain = ?1 \
+         AND f.root = ?2 AND f.edition = c.edition ORDER BY f.sequence LIMIT 1), ''), \
+         min(c.upto, COALESCE((SELECT MIN(f.sequence) FROM events AS f WHERE f.domain = ?1 \
+         AND f.root = ?2 AND f.edition = c.edition), c.upto)) \
+         FROM chain AS c WHERE c.edition <> '') "
+    };
+}
+
+/// The rows of one stream as read in its edition, over [`chain!`]: each
+/// layer's rows below its bound. `edition IN (SELECT ..)` is there so
+/// SQLite searches the key (domain, edition, root) for the stream's rows,
+/// not the domain's every row.
 macro_rules! view {
     () => {
-        "domain = ?1 AND root = ?2 AND edition IN ('', ?3) AND ((edition = '' AND sequence < \
-         COALESCE((SELECT MIN(f.sequence) FROM events AS f \
-         WHERE f.domain = ?1 AND f.edition = ?3 AND f.root = ?2 AND ?3 <> ''), \
-         9223372036854775807)) OR (?3 <> '' AND edition = ?3))"
+        "domain = ?1 AND root = ?2 AND edition IN (SELECT edition FROM chain) AND sequence < \
+         (SELECT upto FROM chain WHERE chain.edition = events.edition)"
     };
 }
 
 /// Rows `(sequence, page, wire)`: the stream's last page, as read in its edition.
 pub(crate) const LAST: &str = concat!(
+    chain!(),
     "SELECT sequence, page, wire FROM events WHERE ",
     view!(),
     " ORDER BY sequence DESC LIMIT 1"
@@ -61,6 +77,7 @@ pub(crate) const LAST: &str = concat!(
 
 /// Rows `(sequence, page, wire)` with `?4 <= sequence < ?5`, in order.
 pub(crate) const PAGES: &str = concat!(
+    chain!(),
     "SELECT sequence, page, wire FROM events WHERE ",
     view!(),
     " AND sequence >= ?4 AND sequence < ?5 ORDER BY sequence"
@@ -72,6 +89,7 @@ pub(crate) const PAGES: &str = concat!(
 /// the head are one moment, with no transaction round trips. Each member
 /// searches the stream's key, as [`PAGES`] and [`LAST`] do.
 pub(crate) const PAGES_AND_LAST: &str = concat!(
+    chain!(),
     "SELECT sequence, page, wire FROM (SELECT sequence, page, wire FROM events WHERE ",
     view!(),
     " AND sequence >= ?4 ORDER BY sequence) UNION ALL \
@@ -82,6 +100,7 @@ pub(crate) const PAGES_AND_LAST: &str = concat!(
 
 /// Rows `(sequence, page, wire)` the command `?4` caused: the dedup lookup.
 pub(crate) const OF_COMMAND: &str = concat!(
+    chain!(),
     "SELECT sequence, page, wire FROM events WHERE ",
     view!(),
     " AND command_id = ?4 ORDER BY sequence"
@@ -89,6 +108,7 @@ pub(crate) const OF_COMMAND: &str = concat!(
 
 /// Rows `(sequence, page, wire)` of the correlation `?4`.
 pub(crate) const OF_CORRELATION: &str = concat!(
+    chain!(),
     "SELECT sequence, page, wire FROM events WHERE ",
     view!(),
     " AND correlation_id = ?4 ORDER BY sequence"
@@ -96,6 +116,7 @@ pub(crate) const OF_CORRELATION: &str = concat!(
 
 /// Rows `(sequence, page, wire)` recorded at or before `?4` (nanoseconds).
 pub(crate) const UNTIL: &str = concat!(
+    chain!(),
     "SELECT sequence, page, wire FROM events WHERE ",
     view!(),
     " AND recorded_at <= ?4 ORDER BY sequence"
@@ -335,6 +356,7 @@ pub(crate) fn insert_pages<D: Dialect>(
             Events::CorrelationId,
             Events::RecordedAt,
             Events::Wire,
+            Events::Parent,
         ])
         .to_owned();
     for page in pages {
@@ -361,10 +383,22 @@ pub(crate) fn insert_pages<D: Dialect>(
                 correlation_id.into(),
                 recorded_at.into(),
                 i64::from(WireVersion::CURRENT.0).into(),
+                parent(page).into(),
             ])
             .map_err(unavailable)?;
     }
     Ok(insert)
+}
+
+/// The edition a fork page names as its parent (`EditionCreated.parent`,
+/// decision 14.142): `None` for main, and for a page that is no fork.
+pub(crate) fn parent(page: &EventPage) -> Option<String> {
+    match &page.body {
+        Some(event_page::Body::MetaEvent(MetaEvent {
+            kind: Some(meta_event::Kind::Created(created)),
+        })) => created.parent.clone(),
+        _ => None,
+    }
 }
 
 /// Row `(snapshot)`: the stream's newest snapshot.
