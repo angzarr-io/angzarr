@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -40,8 +40,11 @@ impl Logged {
         Logged::default()
     }
 
-    /// A dispatcher recording into it.
+    /// A dispatcher recording into it. The [`Bystander`] is registered
+    /// first, so a callsite another thread reaches first is never cached
+    /// as "never" while it lives.
     pub fn dispatch(&self) -> tracing::Dispatch {
+        Bystander::registered();
         tracing::Dispatch::new(Capture {
             events: Arc::clone(&self.events),
         })
@@ -65,6 +68,22 @@ impl Logged {
             .filter(|event| event.target == target)
             .cloned()
             .collect()
+    }
+}
+
+/// A dispatcher that wants nothing, registered once and kept for the
+/// process, so `tracing` never counts a [`Logged`]'s dispatcher as the
+/// only one. With one dispatcher registered, a callsite's interest is
+/// asked of the thread that first reaches it alone: a thread with no
+/// subscriber caches "never", and the event is then skipped under every
+/// `Logged`. With two or more, every live dispatcher is asked and the
+/// answers combine, so a live `Logged` keeps the callsite reachable.
+struct Bystander;
+
+impl Bystander {
+    fn registered() {
+        static KEPT: OnceLock<tracing::Dispatch> = OnceLock::new();
+        KEPT.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
     }
 }
 
@@ -116,3 +135,7 @@ impl Visit for Fields {
             .insert(field.name().to_string(), format!("{value:?}"));
     }
 }
+
+#[cfg(test)]
+#[path = "logged.test.rs"]
+mod tests;
