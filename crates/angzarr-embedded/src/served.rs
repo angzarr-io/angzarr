@@ -422,30 +422,14 @@ impl Run<'_> {
         entry: &OutboxEntry,
         (rejected, delivered): (&Rejected, &Identified),
     ) -> Option<StepError> {
-        let request = cpb::TranslateRequest {
-            trigger: Some(event.clone()),
-            command: delivered.to_command(),
-            refusal: Some(rejected.refusal_object().clone()),
-        };
-        let fact = match policy
-            .dispatch
-            .translate(&request)
-            .await
-            .map_err(route::from_handler)
-        {
-            Ok(answer) => answer.fact.unwrap_or_default(),
-            Err(error) => {
-                let failure = route::report(&error);
-                let error = KernelError::Router(error);
-                let component = Component::policy(policy.name());
-                if let Some(payload) = dead_letter::rejected(delivered) {
-                    dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));
-                }
+        let fact = match self.translate(policy, event, (rejected, delivered)).await {
+            Ok(fact) => fact,
+            Err(failed) => {
                 let cleared = self
                     .clear_lettered(store, entry, &trigger_of(delivered))
                     .await;
                 return match cleared {
-                    Ok(_) => Some(StepError::PolicyFailed(failure)),
+                    Ok(_) => Some(failed),
                     Err(e) => Some(StepError::Kernel(KernelError::Store(e))),
                 };
             }

@@ -2167,33 +2167,13 @@ impl<'k> Run<'k> {
         (rejected, delivered): (&Rejected, &Identified),
         positions: &[(&str, &Cover, u64)],
     ) -> Result<Stepped, (StepError, bool)> {
-        let request = cpb::TranslateRequest {
-            trigger: Some(event.clone()),
-            command: delivered.to_command(),
-            refusal: Some(rejected.refusal_object().clone()),
-        };
-        let fact = match policy
-            .dispatch
-            .translate(&request)
-            .await
-            .map_err(route::from_handler)
-        {
-            Ok(answer) => answer.fact.unwrap_or_default(),
-            Err(error) => {
-                let failure = route::report(&error);
-                let error = KernelError::Router(error);
-                if let Some(payload) = dead_letter::rejected(delivered) {
-                    dead_letter::write(
-                        self.letters,
-                        payload,
-                        Component::policy(policy.name()),
-                        Cause::Kernel(&error),
-                    );
-                }
+        let fact = match self.translate(policy, event, (rejected, delivered)).await {
+            Ok(fact) => fact,
+            Err(failed) => {
                 self.past_bug(port, positions)
                     .await
                     .map_err(|e| (e, false))?;
-                return Err((StepError::PolicyFailed(failure), true));
+                return Err((failed, true));
             }
         };
         let fact = refusal_fact(delivered, policy.name(), fact);
@@ -2220,6 +2200,35 @@ impl<'k> Run<'k> {
             .await
             .map_err(|e| (StepError::Kernel(KernelError::Store(e)), false))?;
         Ok(Stepped::Nothing)
+    }
+
+    /// `policy`'s Translate of `delivered`, refused with `rejected` for
+    /// `event`: the refusal fact's payload, or the policy's bug (its own
+    /// ABORTED included, [`route::from_handler`]), the refused command
+    /// dead-lettered. Inline ([`Run::refusal_step`]) and relayed from the
+    /// outbox alike.
+    pub(super) async fn translate(
+        &self,
+        policy: &PolicyEntry,
+        event: &EventBook,
+        (rejected, delivered): (&Rejected, &Identified),
+    ) -> Result<prost_types::Any, StepError> {
+        let request = cpb::TranslateRequest {
+            trigger: Some(event.clone()),
+            command: delivered.to_command(),
+            refusal: Some(rejected.refusal_object().clone()),
+        };
+        let error = match policy.dispatch.translate(&request).await {
+            Ok(answer) => return Ok(answer.fact.unwrap_or_default()),
+            Err(error) => route::from_handler(error),
+        };
+        let failure = route::report(&error);
+        let error = KernelError::Router(error);
+        if let Some(payload) = dead_letter::rejected(delivered) {
+            let component = Component::policy(policy.name());
+            dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));
+        }
+        Err(StepError::PolicyFailed(failure))
     }
 
     /// `command` as a step of its own, as [`Run::attempt`] runs it, run
