@@ -40,7 +40,7 @@ mod dead_letters;
 #[path = "steps/deliveries.test.rs"]
 mod deliveries;
 #[path = "steps/editions.test.rs"]
-mod editions;
+pub(crate) mod editions;
 #[path = "steps/facts.test.rs"]
 mod facts;
 #[path = "steps/history.test.rs"]

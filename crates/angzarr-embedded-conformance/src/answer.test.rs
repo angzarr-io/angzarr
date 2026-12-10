@@ -99,6 +99,12 @@ impl Answered {
         }
     }
 
+    /// A kernel failure outside a call's answer (EndEdition's), as its
+    /// caller is answered.
+    pub(crate) fn of_kernel(error: &KernelError) -> Answered {
+        kernel(error)
+    }
+
     /// A policy step's failure, as the step is answered: its own error.
     pub(crate) fn of_step(error: &StepError) -> Answered {
         match error {

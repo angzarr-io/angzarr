@@ -178,14 +178,6 @@ const UNBOUND_BUS_REDELIVERY: Tag = Tag {
     why: "a redelivered live event is the generic bus's (deduplicated by its window, held by angzarr-bus's conformance suite); no binding drives a bus redelivery to a projector here",
 };
 
-/// The in-memory store ends an edition's streams in one transaction: a
-/// store that ends some of them and keeps failing on another cannot be
-/// driven through it.
-const UNBOUND_PARTIAL_END: Tag = Tag {
-    name: "unbound_partial_end",
-    why: "the in-memory store ends every stream of an edition in one transaction, so an EndEdition that ends some streams and keeps failing on another cannot be driven",
-};
-
 /// No binding hosts a catch-up projector following a domain's streams
 /// through an EndEdition, nor snapshots each of main's parts around an
 /// edition's life.
@@ -239,7 +231,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0639", UNBOUND_PM_EVENTS),
     ("C-1057", NO_EDITION_ADMIN),
     ("C-1053", UNBOUND_EDITION_LIFE),
-    ("C-1064", UNBOUND_PARTIAL_END),
     ("C-1056", UNBOUND_EDITION_LIFE),
     // edition_propagation.feature
     ("C-0144", UNBOUND_PM_EVENTS),

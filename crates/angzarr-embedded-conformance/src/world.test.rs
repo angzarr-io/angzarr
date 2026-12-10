@@ -123,9 +123,9 @@ pub(crate) struct Coordinator {
     /// What each EndEdition came to: how many streams it ended, or why
     /// not.
     pub(crate) ended: Vec<Result<u64, angzarr_embedded::KernelError>>,
-    /// How many EndEdition calls the edition store fails before it takes
-    /// one.
-    pub(crate) edition_failures: u32,
+    /// The appends to one stream the edition store fails while EndEdition
+    /// ends its edition.
+    pub(crate) end_fault: Option<crate::tests::editions::EndFault>,
     /// What the kernel's log seam recorded during the scenario's calls.
     pub(crate) logged: Logged,
 }
@@ -271,7 +271,7 @@ impl Coordinator {
             clock: None,
             remotes: BTreeMap::new(),
             ended: Vec::new(),
-            edition_failures: 0,
+            end_fault: None,
             logged: Logged::new(),
         }
     }

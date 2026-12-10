@@ -696,14 +696,80 @@ fn none_of_mains_after(w: &mut Coordinator, from: usize) {
     }
 }
 
-/// The scenario's edition store: the in-memory one, failing the first
-/// `failing` EndEdition calls (a store it cannot reach) before it takes
-/// one. It ends an edition's streams in one transaction, so a failure
-/// ends none of them.
+/// The scenario's edition store: the in-memory one, ending an edition
+/// stream by stream, each `EditionEnded` its own append, as a store with
+/// no transaction across streams ends one (the port asks for one
+/// transaction only where the store allows it). An append to the faulted
+/// stream fails as a store it cannot reach: the first `times` of them, or
+/// every one. A stream it fails on is left as it was, and the others are
+/// still ended.
 struct EditionStore {
     inner: angzarr_embedded::testing::MemoryStore,
-    failing: u32,
-    calls: Arc<AtomicU32>,
+    fault: Option<EndFault>,
+    failed: Arc<AtomicU32>,
+}
+
+/// The appends EndEdition makes to `stream` that fail: the first `times`,
+/// or every one (`None`).
+#[derive(Clone, Debug)]
+pub(crate) struct EndFault {
+    stream: Cover,
+    times: Option<u32>,
+}
+
+impl EditionStore {
+    /// Whether this append to `cover` fails, counting it.
+    fn fails(&self, cover: &Cover) -> bool {
+        let Some(fault) = self.fault.as_ref().filter(|f| &f.stream == cover) else {
+            return false;
+        };
+        let made = self.failed.fetch_add(1, Ordering::SeqCst);
+        fault.times.is_none_or(|times| made < times)
+    }
+
+    /// Every stream forked in edition `name`, refusing a name no stream is
+    /// forked in.
+    async fn forks(&self, name: &str) -> Result<Vec<Cover>, StoreError> {
+        let summaries = self.inner.list_editions().await?;
+        let forks: Vec<Cover> = (summaries.into_iter())
+            .filter(|summary| summary.name == name)
+            .flat_map(|summary| summary.forks)
+            .filter_map(|fork| fork.stream)
+            .collect();
+        match forks.is_empty() {
+            true => Err(StoreError::EditionNotFound {
+                name: name.to_string(),
+            }),
+            false => Ok(forks),
+        }
+    }
+
+    /// `cover`'s `EditionEnded`, appended at its head unless it holds one:
+    /// whether it was ended now.
+    async fn end_stream(&self, cover: &Cover, meta: &EventMeta) -> Result<bool, StoreError> {
+        use angzarr_embedded::EventStore as _;
+        let at = crate::tests::world::sref(cover);
+        let slice = self.inner.read(at, 0, None).await?;
+        if slice
+            .pages
+            .iter()
+            .any(angzarr_embedded::angzarr_ports::is_ended)
+        {
+            return Ok(false);
+        }
+        if self.fails(cover) {
+            return Err(StoreError::Unavailable(Cause::new(
+                "edition-store-down",
+                [],
+            )));
+        }
+        let head = slice.next_sequence;
+        let page = angzarr_embedded::angzarr_ports::edition_ended(head, meta);
+        let write =
+            angzarr_embedded::Write::append(at.domain, at, head, std::slice::from_ref(&page));
+        self.inner.write(write).await?;
+        Ok(true)
+    }
 }
 
 impl Editions for EditionStore {
@@ -712,14 +778,18 @@ impl Editions for EditionStore {
     }
 
     async fn end_edition(&self, name: &str, meta: &EventMeta) -> Result<u64, StoreError> {
-        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        if call <= self.failing {
-            return Err(StoreError::Unavailable(Cause::new(
-                "edition-store-down",
-                [],
-            )));
+        if name.is_empty() {
+            return Err(StoreError::EditionNameRequired);
         }
-        self.inner.end_edition(name, meta).await
+        let mut ended = 0;
+        let mut failure = None;
+        for cover in self.forks(name).await? {
+            match self.end_stream(&cover, meta).await {
+                Ok(now) => ended += u64::from(now),
+                Err(error) => failure = Some(error),
+            }
+        }
+        failure.map_or(Ok(ended), Err)
     }
 }
 
@@ -727,8 +797,8 @@ impl Editions for EditionStore {
 async fn end(w: &mut Coordinator, name: &str) {
     let store = EditionStore {
         inner: w.store.clone(),
-        failing: w.edition_failures,
-        calls: Arc::default(),
+        fault: w.end_fault.clone(),
+        failed: Arc::default(),
     };
     w.end_edition(store, name).await;
 }
@@ -770,10 +840,31 @@ fn forked_apart(w: &mut Coordinator, domain: String, name: String, edition: Stri
 }
 
 #[given(
-    regex = r#"^the edition store fails the first append to "[\w-]+" "[\w-]+" in edition "[\w-]+", then takes it$"#
+    regex = r#"^the edition store (fails the first|keeps failing every) append to "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"(?:, then takes it)?$"#
 )]
-fn fails_first(w: &mut Coordinator) {
-    w.edition_failures = 1;
+fn fails_appends(w: &mut Coordinator, how: String, domain: String, name: String, edition: String) {
+    let stream = in_edition(&w.cover(&domain, &name), Some(&edition));
+    let times = (how == "fails the first").then_some(1);
+    w.end_fault = Some(EndFault { stream, times });
+}
+
+#[then(regex = r"^EndEdition answers (\w+) with reason (\w+)$")]
+fn end_answers(w: &mut Coordinator, grpc: String, reason: String) {
+    let answered = match w.ended.last() {
+        Some(Err(error)) => Answered::of_kernel(error),
+        other => panic!("a failed EndEdition: {other:?}"),
+    };
+    assert_eq!(answered.status(), Some(status(&grpc)), "{answered:?}");
+    assert_eq!(answered.reason(), Some(reason.as_str()), "{answered:?}");
+}
+
+#[then(
+    regex = r#"^"([\w-]+)" "([\w-]+)" in edition "([\w-]+)" holds (one|none)(?: EditionEnded)?$"#
+)]
+fn holds_ended(w: &mut Coordinator, domain: String, name: String, edition: String, count: String) {
+    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+    let expected = usize::from(count == "one");
+    assert_eq!(ended_pages(w, &cover), expected, "{cover:?}");
 }
 
 #[given(
