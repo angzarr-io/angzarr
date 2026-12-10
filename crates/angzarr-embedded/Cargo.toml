@@ -33,6 +33,12 @@ angzarr-bus = { path = "../angzarr-bus" }
 # upcasting, snapshots, a policy's output checks, the store writes,
 # positions and resume.
 angzarr-router = { path = "../angzarr-router" }
+# The kernel's log seam (`angzarr_embedded::log`): what it accepts or fails
+# without a dead letter (a stale COMMUTATIVE command accepted at the head,
+# a fact not recorded) is a `tracing` event, for whatever subscriber the
+# application installs; the router logs through it already. No subscriber,
+# no output; it builds for wasm32-unknown-unknown.
+tracing = { workspace = true }
 # angzarr's shared SQLite store, re-exported (`angzarr_embedded::angzarr_store_sqlite`)
 # so an application pins it through angzarr-embedded, at the rev the kernel
 # is built with. Behind the `sqlite` feature, off by default: it brings

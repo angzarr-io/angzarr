@@ -467,6 +467,49 @@ fn a_stale_commutative_command_whose_pairs_are_declared_is_accepted_at_the_head(
     assert_eq!(stored(&store), background_and(&[ITEM_ADDED]));
 }
 
+/// C-1016: the acceptance of a stale COMMUTATIVE command is recorded in
+/// the kernel's log seam only, never on its event: the mode, the expected
+/// sequence, the head it was accepted at and the pairs matched, so an
+/// operator can tell a blind write that went through from a plain one.
+#[test]
+fn a_stale_commutative_commands_acceptance_is_logged_naming_its_pairs() {
+    let store = store_at_three();
+    let orders = Orders::new(&store);
+    let registry = registry_of(orders, ConflictMode::Commutative, ConflictMode::Unspecified);
+    let logged = crate::testing::Logged::new();
+    tracing::dispatcher::with_default(&logged.dispatch(), || {
+        handled(&registry, &store, expecting(ADD_ITEM, 2), None).unwrap();
+    });
+    let accepted = logged.of(crate::log::CONFLICT);
+    assert_eq!(accepted.len(), 1, "{accepted:?}");
+    let field = |name| accepted[0].field(name).unwrap_or_default().to_string();
+    assert_eq!(field(crate::log::MODE), "COMMUTATIVE");
+    assert_eq!(field(crate::log::EXPECTED), "2");
+    assert_eq!(field(crate::log::HEAD), "3");
+    assert_eq!(
+        field(crate::log::PAIRS),
+        format!("{NOTE_ADDED}~{ITEM_ADDED}")
+    );
+    assert_eq!(
+        field(crate::log::STREAM),
+        crate::error::cover_text(&order())
+    );
+}
+
+/// A stale command of any other mode, and a COMMUTATIVE one at the head,
+/// log no acceptance: there was nothing to accept blind.
+#[test]
+fn a_commutative_command_at_the_head_logs_no_acceptance() {
+    let store = store_at_three();
+    let orders = Orders::new(&store);
+    let registry = registry_of(orders, ConflictMode::Commutative, ConflictMode::Unspecified);
+    let logged = crate::testing::Logged::new();
+    tracing::dispatcher::with_default(&logged.dispatch(), || {
+        handled(&registry, &store, expecting(ADD_ITEM, 3), None).unwrap();
+    });
+    assert!(logged.of(crate::log::CONFLICT).is_empty());
+}
+
 /// C-1017: an undeclared pair is a conflict, ABORTED back to the caller
 /// with the window's types and the answered ones, nothing written: a blind
 /// write must not overwrite what the window wrote.

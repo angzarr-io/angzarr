@@ -13,6 +13,8 @@
 //! - angzarr-ports' [`MemoryStore`] and [`FaultyStore`] (its `memory` and
 //!   `faulty` features), re-exported: the store-agnostic half lives with
 //!   the ports, and this module adds what needs the kernel.
+//! - [`Logged`]: the kernel's log seam ([`crate::log`]) captured, its
+//!   events by target and their fields as text.
 
 use std::future::Future;
 use std::marker::PhantomData;
@@ -21,6 +23,10 @@ use std::task::{Context, Poll, Waker};
 
 pub use angzarr_ports::faulty::{At, Fault, FaultyStore, Meanwhile, WriteRecord, INJECTED};
 pub use angzarr_ports::memory::MemoryStore;
+
+#[path = "logged.rs"]
+mod logged;
+pub use logged::{Logged, LoggedEvent};
 
 use std::convert::Infallible;
 

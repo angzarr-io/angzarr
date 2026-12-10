@@ -47,6 +47,8 @@ mod facts;
 mod history;
 #[path = "steps/inputs.test.rs"]
 mod inputs;
+#[path = "steps/logs.test.rs"]
+mod logs;
 #[path = "steps/outcomes.test.rs"]
 mod outcomes;
 #[path = "steps/policies.test.rs"]

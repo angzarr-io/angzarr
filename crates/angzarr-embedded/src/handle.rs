@@ -91,6 +91,7 @@ use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, Dead
 use super::domain::Domain;
 use super::error::{class, Class};
 use super::error::{Failure, KernelError, Recovery, Step, StepError};
+use super::log;
 use super::policy::{answered, by_cause, check_outputs, Order};
 use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
@@ -1047,7 +1048,10 @@ impl<'k> Kernel<'k> {
         };
         // The input's own failure is its caller's: answered, its line
         // logged, its letter never placed; a fact's sender retries
-        // (decision 14.120).
+        // (decision 14.120), and the log seam is its only record.
+        if let (Err(failure), Arm::Fact) = (&origin, identified.arm()) {
+            log::fact_not_recorded(&identified, failure);
+        }
         let origin = origin?;
         match origin {
             Origin::Duplicate(events) => {
@@ -2233,14 +2237,20 @@ impl<'k> Run<'k> {
                 Err(failure) => failure,
                 stepped => return stepped,
             };
-            match self
+            let failure = match self
                 .again(&failure, Caller::Kernel, &mut tries, &command)
                 .await
             {
-                Ok(true) => {}
-                Ok(false) => return Err(failure),
-                Err(given_up) => return Err(given_up),
+                Ok(true) => continue,
+                Ok(false) => failure,
+                Err(given_up) => given_up,
+            };
+            // A fact is never dead-lettered (decision 14.120): the log
+            // seam is its only record.
+            if command.arm() == Arm::Fact {
+                log::fact_not_recorded(&command, &failure);
             }
+            return Err(failure);
         }
     }
 

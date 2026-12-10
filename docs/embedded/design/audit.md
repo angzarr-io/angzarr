@@ -1279,6 +1279,20 @@ certainly indicates a problem, so an operator alerts on it. The line is
 built from angzarr's own `AngzarrDeadLetter`, so it says what an angzarr
 DLQ entry would.
 
+## The log seam
+
+What the kernel accepts, or fails without a dead letter, is a `tracing`
+event (`angzarr_embedded::log`), for whatever subscriber the application
+installs; with none, nothing is written. A stale COMMUTATIVE command
+accepted at the head is logged under `angzarr_embedded::conflict`, naming
+its stream, the mode, the expected sequence, the head and the pairs matched
+(C-1016), and nothing of it is recorded on its events. A fact not recorded
+is logged under `angzarr_embedded::fact` at each failure, naming its
+stream, its type, its `fact_id` and the reason: a client's fact its sender
+retries (C-0492, C-0786), a policy's fact held and sent again (C-0977,
+C-1051), and one refused because its edition ended, skipped (C-1067). The
+test support's `Logged` captures them, with no subscriber crate.
+
 ## Retrying, capped, then dead-lettered
 
 A step's retryable failure (a retryable bug, a handler's

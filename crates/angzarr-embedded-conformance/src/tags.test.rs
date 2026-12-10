@@ -160,13 +160,6 @@ const UNBOUND_METRICS: Tag = Tag {
     why: "pending: metrics port (owner decision); a refusal count or the causation-depth measure is observable nowhere",
 };
 
-/// The kernel accepts a stale COMMUTATIVE command whose pairs commute, but
-/// has no log seam to record the acceptance on.
-const UNBOUND_COMMUTATIVE_LOG: Tag = Tag {
-    name: "unbound_commutative_log",
-    why: "no log seam: a stale COMMUTATIVE command is accepted at the head, but the mode, expected sequence, head and pairs matched are recorded in no trace or log",
-};
-
 /// angzarr-embedded takes no event book from outside: every book it hands
 /// a handler it builds itself, from the store, splicing its upcaster's
 /// answer (angzarr-proto's `split::splice`), which refuses a split not
@@ -183,14 +176,6 @@ const NO_BOOK_INPUT: Tag = Tag {
 const UNBOUND_BUS_REDELIVERY: Tag = Tag {
     name: "unbound_bus_redelivery",
     why: "a redelivered live event is the generic bus's (deduplicated by its window, held by angzarr-bus's conformance suite); no binding drives a bus redelivery to a projector here",
-};
-
-/// A failure the kernel answers (a fact it cannot record, a policy's fact
-/// it retries) is written to no log: the kernel's one log seam is the dead
-/// letter log, and a fact is never dead-lettered.
-const UNBOUND_FAILURE_LOG: Tag = Tag {
-    name: "unbound_failure_log",
-    why: "no log seam: a failure the kernel answers and does not dead-letter is logged nowhere, so its stream, type and fact_id cannot be observed",
 };
 
 /// The kernel checks a policy's outputs for a root and its one output
@@ -239,7 +224,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0961", UNBOUND_PM_EVENTS),
     // concurrency.feature
     ("C-1009", IN_PROCESS_CHAIN),
-    ("C-1016", UNBOUND_COMMUTATIVE_LOG),
     ("C-0460", UNBOUND),
     // dead_letter_queue.feature
     ("C-0996", IN_PROCESS_CHAIN),
@@ -266,25 +250,20 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0636", NO_EDITION_ADMIN),
     ("C-0661", NO_EDITION_ADMIN),
     ("C-0662", NO_EDITION_ADMIN),
-    ("C-1051", UNBOUND_FAILURE_LOG),
     ("C-0639", UNBOUND_PM_EVENTS),
     ("C-1057", NO_EDITION_ADMIN),
-    ("C-1067", UNBOUND_FAILURE_LOG),
     ("C-1053", UNBOUND_EDITION_LIFE),
     ("C-1064", UNBOUND_PARTIAL_END),
     ("C-1056", UNBOUND_EDITION_LIFE),
     // edition_propagation.feature
     ("C-0144", UNBOUND_PM_EVENTS),
     // fact_flow.feature
-    ("C-0492", UNBOUND_FAILURE_LOG),
-    ("C-0786", UNBOUND_FAILURE_LOG),
     // policy_addressing.feature
     ("C-0992", UNBOUND_POLICY_SENDS),
     ("C-0993", UNBOUND_METRICS),
     ("C-0994", UNBOUND_MULTI_SOURCE_POLICY),
     ("C-1059", UNBOUND_METRICS),
     // policy_facts.feature
-    ("C-0977", UNBOUND_FAILURE_LOG),
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
     ("C-0983", UNBOUND_PM_EVENTS),

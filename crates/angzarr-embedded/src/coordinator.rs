@@ -58,6 +58,7 @@ use super::check::{Identified, Input, Malformed, Sampled};
 use super::dead_letter::{self, Cause, Component, DeadLetterLog};
 use super::domain::Domain;
 use super::error::{cover_text, Failure, KernelError, UpcastError};
+use super::log;
 use super::payload::type_name;
 use super::registry::Registry;
 use super::route::{self, Rejected};
@@ -646,7 +647,8 @@ fn declared(command: &Contextual, registry: &Registry, refusal: &Any) -> Result<
 /// (pipeline.md §5): accepted when every pair of a window event's type and
 /// an answered event's type is declared commuting; otherwise ABORTED
 /// `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE` naming the window's types and
-/// the answered ones, each once, in order. Any other mode, and an empty
+/// the answered ones, each once, in order. An acceptance is logged
+/// ([`log::commutative_accepted`]), never recorded on its events. Any other mode, and an empty
 /// window, has nothing to check.
 fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Result<(), KernelError> {
     if command.conflict != ConflictMode::Commutative || command.window.is_empty() {
@@ -656,9 +658,12 @@ fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Resul
     let answered = distinct(events.iter());
     let domain = command.command.domain();
     let catalog = registry.catalog();
-    let commutes =
-        (window.iter()).all(|w| (answered.iter()).all(|a| catalog.commute(domain, w, a)));
-    if commutes {
+    let pairs: Vec<(String, String)> = (window.iter())
+        .flat_map(|w| answered.iter().map(move |a| (w.clone(), a.clone())))
+        .collect();
+    if pairs.iter().all(|(w, a)| catalog.commute(domain, w, a)) {
+        let expected = command.command.expected_sequence().unwrap_or_default();
+        log::commutative_accepted(command.command.cover(), expected, command.head, &pairs);
         return Ok(());
     }
     Err(KernelError::Router(route::spec_coded(

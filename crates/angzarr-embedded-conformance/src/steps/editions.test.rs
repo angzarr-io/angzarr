@@ -240,7 +240,7 @@ fn has_no_fork(w: &mut Coordinator, domain: String, name: String, edition: Strin
 }
 
 #[given(
-    regex = r#"^"(\w+)" sends (\w+), a fact "([\w-]+)" declares, to ("[\w-]+" "[^"]+") on (\w+) in place of (\w+)$"#
+    regex = r#"^"(\w+)" sends (\w+), a fact "([\w-]+)" declares, to ("[\w-]+" "[^"]+") on (\w+)(?: in place of (\w+))?$"#
 )]
 fn sends_fact_instead(
     w: &mut Coordinator,
@@ -1018,4 +1018,64 @@ fn not_invoked_nothing_written(w: &mut Coordinator) {
         );
     }
     nothing_written(w, String::new());
+}
+
+#[given(regex = r#"^"([\w-]+)" "([\w-]+)"'s EditionEnded is written$"#)]
+fn its_edition_ended(w: &mut Coordinator, domain: String, name: String) {
+    let root = crate::tests::world::root(&name);
+    let forks: Vec<Cover> = w
+        .store_covers(&domain)
+        .into_iter()
+        .filter(|cover| cover.edition.is_some() && cover.root.as_ref() == Some(&root))
+        .collect();
+    assert_eq!(forks.len(), 1, "one fork: {forks:?}");
+    write_ended(w, &forks[0]);
+}
+
+/// The sequence of the last event of type `name` on `cover`, if any.
+fn last_of(w: &Coordinator, cover: &Cover, name: &str) -> Option<u64> {
+    let suffix = format!(".{name}");
+    w.pages(cover)
+        .iter()
+        .filter(|page| {
+            matches!(&page.body, Some(event_page::Body::Event(any)) if any.type_url.ends_with(&suffix))
+        })
+        .map(|page| page.plain_sequence())
+        .next_back()
+}
+
+#[then(
+    regex = r#"^"(\w+)"'s position on "([\w-]+)" "([\w-]+)" in edition "([\w-]+)" does not pass (\w+)$"#
+)]
+fn position_held(
+    w: &mut Coordinator,
+    policy: String,
+    domain: String,
+    name: String,
+    edition: String,
+    event: String,
+) {
+    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+    let trigger = last_of(w, &cover, &event).expect("the trigger is recorded");
+    assert!(w.position(&policy, &cover) <= trigger, "held at {trigger}");
+}
+
+#[then(regex = r#"^"(\w+)"'s position moves past (\w+)$"#)]
+fn position_past(w: &mut Coordinator, policy: String, event: String) {
+    let input = w
+        .policies
+        .iter()
+        .find(|def| def.name == policy)
+        .expect("the policy")
+        .input
+        .clone();
+    let passed: Vec<(Cover, u64)> = w
+        .store_covers(&input)
+        .into_iter()
+        .filter_map(|cover| last_of(w, &cover, &event).map(|at| (cover, at)))
+        .collect();
+    assert!(!passed.is_empty(), "the trigger is recorded");
+    for (cover, at) in passed {
+        assert!(w.position(&policy, &cover) > at, "past {at} on {cover:?}");
+    }
 }

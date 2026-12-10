@@ -11,7 +11,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use angzarr_embedded::testing::{MemoryStore, Ready as _, Samples};
+use angzarr_embedded::testing::{Logged, MemoryStore, Ready as _, Samples};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
     ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
@@ -126,6 +126,8 @@ pub(crate) struct Coordinator {
     /// How many EndEdition calls the edition store fails before it takes
     /// one.
     pub(crate) edition_failures: u32,
+    /// What the kernel's log seam recorded during the scenario's calls.
+    pub(crate) logged: Logged,
 }
 
 /// A coordinator elsewhere owning a domain: it keeps every input handed
@@ -268,6 +270,7 @@ impl Coordinator {
             remotes: BTreeMap::new(),
             ended: Vec::new(),
             edition_failures: 0,
+            logged: Logged::new(),
         }
     }
 
@@ -673,12 +676,15 @@ impl Coordinator {
         }
         let store = self.store.clone();
         let kernel = self.kernel(&registry);
-        let result = match input.clone() {
-            Input::Command(book) => kernel.handle_any(&store, book, &sampled).await,
-            Input::Fact(book) => {
-                (kernel.record_any(&store, book, &sampled).await).map(Answer::Accepted)
+        let call = async {
+            match input.clone() {
+                Input::Command(book) => kernel.handle_any(&store, book, &sampled).await,
+                Input::Fact(book) => {
+                    (kernel.record_any(&store, book, &sampled).await).map(Answer::Accepted)
+                }
             }
         };
+        let result = self.logged.during(call).await;
         self.handled.push((input, result));
     }
 
@@ -715,7 +721,8 @@ impl Coordinator {
         let registry = self.registry();
         let sampled = self.samples.next_sample();
         let store = self.store.clone();
-        self.kernel(&registry).resume(&store, &sampled).await
+        let kernel = self.kernel(&registry);
+        self.logged.during(kernel.resume(&store, &sampled)).await
     }
 
     /// An event of the type `event` recorded on `cover`, by a command of

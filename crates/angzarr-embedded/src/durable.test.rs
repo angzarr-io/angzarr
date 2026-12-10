@@ -232,6 +232,52 @@ fn a_fact_whose_handler_fails_is_answered_and_never_dead_lettered() {
     assert!(store.writes().is_empty(), "{:?}", store.writes());
 }
 
+/// A fact not recorded is never dead-lettered, so the kernel's log seam is
+/// its only record (C-0492, C-0786): each failure is logged with the
+/// stream, the fact's type, its fact_id and the reason.
+#[test]
+fn a_fact_not_recorded_is_logged_with_its_stream_type_and_id() {
+    let registry = registry();
+    let kernel = Kernel::new(&registry);
+    let store = Recording::default();
+    let bad = fact(
+        cover("account", 1),
+        crate::pack(&crate::toys::account::fact::PaymentReceived { cents: -1 }),
+        "pi_bad",
+    );
+    let logged = crate::testing::Logged::new();
+    let mut codes = Vec::new();
+    for _resent in 0..2 {
+        let failure = tracing::dispatcher::with_default(&logged.dispatch(), || {
+            kernel
+                .record::<Account, _>(&store, bad.clone(), &at(30))
+                .ready()
+                .err()
+        })
+        .expect("its sender is answered");
+        codes.push(coded_diagnostic::Diagnostic::code(&failure).to_string());
+    }
+    let failed = logged.of(crate::log::FACT);
+    assert_eq!(failed.len(), 2, "each failure: {failed:?}");
+    let field = |n: usize, name| failed[n].field(name).unwrap_or_default().to_string();
+    let payload = bad.page.unwrap_or_default().payload.unwrap_or_default();
+    assert_eq!(
+        field(0, crate::log::STREAM),
+        crate::error::cover_text(&cover("account", 1))
+    );
+    assert_eq!(
+        field(0, crate::log::FACT_TYPE),
+        crate::type_name(&payload.type_url)
+    );
+    assert!(!field(0, crate::log::FACT_ID).is_empty());
+    assert_eq!(
+        field(0, crate::log::FACT_ID),
+        field(1, crate::log::FACT_ID),
+        "a resend names the same fact"
+    );
+    assert_eq!(field(0, crate::log::REASON), codes[0]);
+}
+
 /// A projector (a `ProjectorHandler`) that fails with a bug.
 struct Broken;
 
