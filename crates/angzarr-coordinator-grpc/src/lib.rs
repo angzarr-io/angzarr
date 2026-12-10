@@ -41,9 +41,16 @@
 //!   is accepted, nothing of it is delivered, and the stream stays open
 //!   until the caller leaves or is revoked. Each subscriber's server-side
 //!   buffer holds at most [`Follow::buffer`] books; when it is full the
-//!   subscription reads no further until the subscriber takes one (the
-//!   store is the buffer: nothing is dropped, and a commit push is a flag,
-//!   never queued). A connection closed under it (its age cap) ends the
+//!   subscription reads no further until the subscriber takes one
+//!   (backpressure; a commit push is a flag, never queued). A buffer that
+//!   stays full for [`Follow::patience`] drops the subscriber: its stream
+//!   ends RESOURCE_EXHAUSTED `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW`
+//!   after the books it holds, and it resubscribes from its cursors
+//!   losing nothing (C-0956; EventStoreDB drops a slow subscriber the
+//!   same way). The system over one subscriber: no writer and no other
+//!   subscriber ever waits for a slow one. The stream's last item (that
+//!   drop, a revocation, a failed read) has a slot of its own, so it never
+//!   waits on the subscriber either. A connection closed under it (its age cap) ends the
 //!   stream; the subscriber resumes from the last sequence it received + 1.
 //!   `CorrelationFrom` is UNIMPLEMENTED.
 //! - [`Server`]: the builder. Services are added once and served on every

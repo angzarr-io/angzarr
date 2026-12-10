@@ -69,6 +69,8 @@ mod refusals;
 mod script;
 #[path = "steps/streams.test.rs"]
 mod streams;
+#[path = "steps/subscriptions.test.rs"]
+pub(crate) mod subscriptions;
 #[path = "steps/sync_modes.test.rs"]
 mod sync_modes;
 #[path = "steps/upcasting.test.rs"]

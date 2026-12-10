@@ -78,7 +78,10 @@ const NO_EDITION_ADMIN: Tag = Tag {
 /// No query interface. angzarr-embedded serves no query RPC
 /// (EventQueryService, ListStreams, a TemporalQuery) and no Subscribe: an
 /// application reads its streams through its store, and the kernel loads
-/// them for itself.
+/// them for itself. An application that serves its reads does it through
+/// angzarr-coordinator-grpc; the slow subscriber (C-0956) is bound that
+/// way (`steps/subscriptions.test.rs`); the rest stay tagged here, some
+/// covered by that crate's own tests, cited by ID.
 const NO_QUERY: Tag = Tag {
     name: "unsupported_query",
     why: "no query interface (queries, ListStreams, Subscribe): streams are read through the store",
@@ -277,7 +280,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0953", NO_QUERY),
     ("C-0954", NO_QUERY),
     ("C-0955", NO_QUERY),
-    ("C-0956", NO_QUERY),
     ("C-0957", NO_QUERY),
     // sync_modes.feature
     ("C-0425", IN_PROCESS_CHAIN),

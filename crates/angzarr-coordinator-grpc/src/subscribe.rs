@@ -20,15 +20,16 @@ use angzarr_ports::{
 };
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{Cover, EventBook, Sequence};
+use angzarr_proto::ReasonSurface;
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
-    subscribe_request, DomainFrom, StreamCursor, StreamFrom, SubscribeRequest,
+    subscribe_request, DistributedReason, DomainFrom, StreamCursor, StreamFrom, SubscribeRequest,
 };
 use angzarr_reads::{Invalid, Query, ReadError, ReadPorts, Select};
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
-use angzarr_coordinator_base::{Coded, Refusal};
+use angzarr_coordinator_base::{Code, Coded, Refusal};
 
 use crate::cursor::BadCursor;
 use crate::edge::{unimplemented, Presented};
@@ -72,6 +73,11 @@ pub struct Follow {
     /// How many books the server holds for one subscriber; when they are
     /// all unsent, the subscription reads no further until one is taken.
     pub buffer: NonZeroUsize,
+    /// How long a full buffer may stay full: a subscriber that takes no
+    /// book for this long is dropped RESOURCE_EXHAUSTED
+    /// `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW`, and resubscribes from its
+    /// cursors.
+    pub patience: Duration,
 }
 
 impl Follow {
@@ -81,6 +87,7 @@ impl Follow {
         poll: Duration::from_millis(500),
         revalidate_every: NonZeroU32::new(4).expect("non-zero"),
         buffer: NonZeroUsize::new(16).expect("non-zero"),
+        patience: Duration::from_secs(30),
     };
 }
 
@@ -334,18 +341,91 @@ impl Follower {
 /// caller may not follow (an absent stream that never grows).
 type Followed = Option<Follower>;
 
-/// Send `books`, in order; false once the subscriber is gone.
-async fn send(tx: &Sender, books: Vec<EventBook>) -> bool {
-    for book in books {
-        if tx.send(Ok(book)).await.is_err() {
-            return false;
-        }
+/// A subscriber that kept its buffer full for the follow's patience
+/// (C-0956): dropped RESOURCE_EXHAUSTED under the distributed transport's
+/// key, so it resubscribes from its cursors, losing nothing. The system
+/// over one subscriber: a slow one is shed, never waited for.
+#[derive(Debug)]
+pub(crate) struct TooSlow;
+
+impl Refusal for TooSlow {
+    fn coded(&self) -> Coded {
+        let reason = DistributedReason::SubscriberTooSlow;
+        let code = match reason.surface() {
+            Some(ReasonSurface::GrpcStatus(status)) => {
+                Code::try_from(status).unwrap_or(Code::Internal)
+            }
+            Some(ReasonSurface::Readiness) | None => Code::Internal,
+        };
+        Coded::new(code, reason.as_str_name(), [])
     }
-    true
 }
 
-/// Wait until there is something new to read (true), or the subscription
-/// ends (false: the subscriber left, or was revoked and told so). Every
+/// How a send to the subscriber went.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Sent {
+    /// Every book is in its buffer.
+    Taken,
+    /// The subscriber left.
+    Gone,
+    /// Its buffer stayed full for the follow's patience.
+    TooSlow,
+}
+
+/// The channel to one subscriber: its books, up to the follow's buffer,
+/// and one slot held back for the stream's last item (a revocation, a
+/// failed read, the drop), so that item never waits on the subscriber.
+pub(crate) struct Subscriber {
+    tx: Sender,
+    last: mpsc::OwnedPermit<Result<EventBook, Status>>,
+    patience: Duration,
+}
+
+impl Subscriber {
+    /// A subscriber's channel under `follow`, and the receiving half the
+    /// response streams.
+    pub(crate) fn channel(
+        follow: Follow,
+    ) -> (Subscriber, mpsc::Receiver<Result<EventBook, Status>>) {
+        let (tx, rx) = mpsc::channel(follow.buffer.get().saturating_add(1));
+        let last = tx
+            .clone()
+            .try_reserve_owned()
+            .unwrap_or_else(|_| unreachable!("a new channel has room"));
+        let subscriber = Subscriber {
+            tx,
+            last,
+            patience: follow.patience,
+        };
+        (subscriber, rx)
+    }
+
+    /// Send `books`, in order, each waiting at most the patience for room.
+    pub(crate) async fn send(&self, books: Vec<EventBook>) -> Sent {
+        for book in books {
+            match tokio::time::timeout(self.patience, self.tx.send(Ok(book))).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return Sent::Gone,
+                Err(_) => return Sent::TooSlow,
+            }
+        }
+        Sent::Taken
+    }
+
+    /// End the stream with `status`, its last item, in the slot held back.
+    pub(crate) fn end(self, status: Status) {
+        let _ = self.last.send(Err(status));
+    }
+}
+
+/// How a subscription ends: its subscriber left, or it is told why.
+enum Ending {
+    Gone,
+    Told(Status),
+}
+
+/// Wait until there is something new to read, or the subscription ends
+/// (the subscriber left, was revoked, or a read failed). Every
 /// `follow.revalidate_every`th wake asks the gate again.
 async fn wait_for_news<C, R: Follows, G: Gate>(
     session: &Session<'_, C, R, G>,
@@ -354,57 +434,77 @@ async fn wait_for_news<C, R: Follows, G: Gate>(
     wakes: &mut u32,
     follow: Follow,
     tx: &Sender,
-) -> Result<bool, ReadError> {
+) -> Result<(), Ending> {
     loop {
         let push = followed.as_mut().and_then(|f| f.push.as_mut());
         let woke = woken(push, tx, follow.poll).await;
         if woke == Woke::Gone {
-            return Ok(false);
+            return Err(Ending::Gone);
         }
         *wakes = wakes.wrapping_add(1);
         if wakes.is_multiple_of(follow.revalidate_every.get()) && !session.still_valid().await {
-            let _ = tx.send(Err(status_of(&Unauthenticated.coded()))).await;
-            return Ok(false);
+            return Err(Ending::Told(status_of(&Unauthenticated.coded())));
         }
         let Some(follower) = followed.as_ref() else {
             continue;
         };
-        if woke == Woke::Pushed || reads.change_token().await? != follower.token {
-            return Ok(true);
+        let token = reads.change_token().await;
+        let token = token.map_err(|failure| Ending::Told(status_of(&failure)))?;
+        if woke == Woke::Pushed || token != follower.token {
+            return Ok(());
         }
     }
 }
 
 /// The live half: send what the catch-up read, then wait, read again and
-/// send, until the subscriber leaves, is revoked, or a read fails (sent as
-/// the stream's last item; the subscriber resumes from its position).
+/// send, until the subscription ends: the subscriber leaves, is too slow,
+/// is revoked, or a read fails (each but the first told as the stream's
+/// last item; the subscriber resumes from its cursors).
 async fn serve<C: Sync, R: Follows, G: Gate>(
     session: Session<'_, C, R, G>,
+    reads: &R,
+    followed: Followed,
+    caught_up: Vec<EventBook>,
+    follow: Follow,
+    subscriber: Subscriber,
+) {
+    match follow_live(&session, reads, followed, caught_up, follow, &subscriber).await {
+        Ending::Gone => {}
+        Ending::Told(status) => subscriber.end(status),
+    }
+}
+
+/// [`serve`]'s loop, to the subscription's ending.
+async fn follow_live<C: Sync, R: Follows, G: Gate>(
+    session: &Session<'_, C, R, G>,
     reads: &R,
     mut followed: Followed,
     caught_up: Vec<EventBook>,
     follow: Follow,
-    tx: Sender,
-) {
+    subscriber: &Subscriber,
+) -> Ending {
     let mut wakes = 0;
     let mut books = caught_up;
     loop {
-        if !send(&tx, books).await {
-            return;
+        match subscriber.send(books).await {
+            Sent::Taken => {}
+            Sent::Gone => return Ending::Gone,
+            Sent::TooSlow => return Ending::Told(status_of(&TooSlow)),
         }
-        let ended =
-            match wait_for_news(&session, reads, &mut followed, &mut wakes, follow, &tx).await {
-                Ok(news) => !news,
-                Err(failure) => {
-                    let _ = tx.send(Err(status_of(&failure))).await;
-                    return;
-                }
-            };
-        if ended {
-            return;
+        let waited = wait_for_news(
+            session,
+            reads,
+            &mut followed,
+            &mut wakes,
+            follow,
+            &subscriber.tx,
+        )
+        .await;
+        if let Err(ending) = waited {
+            return ending;
         }
         let Some(follower) = followed.take() else {
-            return;
+            return Ending::Gone;
         };
         let may = |cover: &Cover| {
             session
@@ -416,10 +516,7 @@ async fn serve<C: Sync, R: Follows, G: Gate>(
                 followed = Some(next);
                 books = read;
             }
-            Err(failure) => {
-                let _ = tx.send(Err(status_of(&failure))).await;
-                return;
-            }
+            Err(failure) => return Ending::Told(status_of(&failure)),
         }
     }
 }
@@ -453,7 +550,7 @@ fn spawn_serve<C, R, G>(
     followed: Followed,
     caught_up: Vec<EventBook>,
     follow: Follow,
-    tx: Sender,
+    subscriber: Subscriber,
 ) where
     C: Send + Sync + 'static,
     R: Follows + 'static,
@@ -468,7 +565,7 @@ fn spawn_serve<C, R, G>(
             followed,
             caught_up,
             follow,
-            tx,
+            subscriber,
         )
         .await;
     });
@@ -532,7 +629,7 @@ where
             }
             None => (None, Vec::new()),
         };
-        let (tx, rx) = mpsc::channel(self.follow.buffer.get());
+        let (subscriber, rx) = Subscriber::channel(self.follow);
         spawn_serve(
             Arc::clone(&self.coordinator),
             presented.arrival,
@@ -540,7 +637,7 @@ where
             followed,
             caught_up,
             self.follow,
-            tx,
+            subscriber,
         );
         Ok(Response::new(Box::pin(
             tokio_stream::wrappers::ReceiverStream::new(rx),

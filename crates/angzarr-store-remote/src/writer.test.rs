@@ -37,6 +37,10 @@ pub enum Then {
     /// The call is refused, as a writer refuses a subscriber it will no
     /// longer have.
     Refuse,
+    /// The call ends RESOURCE_EXHAUSTED
+    /// `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW` after its books, as a
+    /// writer drops a subscriber that stopped reading (C-0956).
+    TooSlow,
 }
 
 /// What the writer was asked.
@@ -121,6 +125,11 @@ fn answering<T: Send + 'static>(items: Vec<T>, then: Then) -> Answers<T> {
     let sent = tokio_stream::iter(items.into_iter().map(Ok));
     match then {
         Then::Hold => Box::pin(sent.chain(tokio_stream::pending())),
+        Then::TooSlow => Box::pin(
+            sent.chain(tokio_stream::once(Err(Status::resource_exhausted(
+                "DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW",
+            )))),
+        ),
         Then::End | Then::Refuse => Box::pin(sent),
     }
 }

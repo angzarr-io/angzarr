@@ -201,6 +201,7 @@ fn the_default_policy_is_the_documented_one() {
     assert_eq!(Follow::DEFAULT.poll, Duration::from_millis(500));
     assert_eq!(Follow::DEFAULT.revalidate_every.get(), 4);
     assert_eq!(Follow::DEFAULT.buffer.get(), 16);
+    assert_eq!(Follow::DEFAULT.patience, Duration::from_secs(30));
 }
 
 // ----------------------------------------------------------- what wakes
@@ -397,4 +398,102 @@ fn a_listing_adds_the_new_streams_of_the_timeline_from_their_start() {
             next: 2,
         }]
     );
+}
+
+// ----------------------------------------------------- a slow subscriber
+
+fn held(buffer: usize, patience: Duration) -> Follow {
+    Follow {
+        buffer: NonZeroUsize::new(buffer).unwrap(),
+        patience,
+        ..Follow::DEFAULT
+    }
+}
+
+/// Why: a subscriber that stops reading must not hold the server (C-0956;
+/// the owner's principle, the system over one subscriber): once its
+/// buffer is full and stays full for the follow's patience it is dropped,
+/// and what it was sent before is still its own, in order, then the
+/// drop's status as the stream's last item. The stall is forced: nothing
+/// reads the receiver.
+#[tokio::test]
+async fn a_subscriber_whose_buffer_stays_full_is_dropped_too_slow_after_what_it_holds() {
+    let (subscriber, mut rx) = Subscriber::channel(held(2, Duration::from_millis(1)));
+    let sent = subscriber
+        .send(vec![book(&[0]), book(&[1]), book(&[2])])
+        .await;
+    assert_eq!(sent, Sent::TooSlow);
+    subscriber.end(status_of(&TooSlow));
+    let first = rx.recv().await.expect("held").expect("a book");
+    let second = rx.recv().await.expect("held").expect("a book");
+    assert_eq!((sequences(&first), sequences(&second)), (vec![0], vec![1]));
+    let last = rx
+        .recv()
+        .await
+        .expect("the last item")
+        .expect_err("a status");
+    assert_eq!(last.code(), tonic::Code::ResourceExhausted);
+    assert_eq!(
+        crate::error_info(&last).map(|info| info.reason),
+        Some("DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW".to_string())
+    );
+    assert!(rx.recv().await.is_none(), "nothing after the drop");
+}
+
+/// Why: backpressure, not a drop, while the subscriber keeps taking: a
+/// buffer of one, three books, and a reader taking each in turn.
+#[tokio::test]
+async fn a_subscriber_that_takes_within_its_patience_is_sent_everything() {
+    let (subscriber, mut rx) = Subscriber::channel(held(1, Duration::from_secs(3600)));
+    let reader = tokio::spawn(async move {
+        let mut got = Vec::new();
+        while let Some(Ok(book)) = rx.recv().await {
+            got.extend(sequences(&book));
+        }
+        got
+    });
+    let sent = subscriber
+        .send(vec![book(&[0]), book(&[1]), book(&[2])])
+        .await;
+    assert_eq!(sent, Sent::Taken);
+    drop(subscriber);
+    assert_eq!(reader.await.unwrap(), vec![0, 1, 2]);
+}
+
+/// Why: a subscriber that left is no slow one: its sends end at once.
+#[tokio::test]
+async fn a_subscriber_that_left_is_gone() {
+    let (subscriber, rx) = Subscriber::channel(held(1, Duration::from_secs(3600)));
+    drop(rx);
+    assert_eq!(subscriber.send(vec![book(&[0])]).await, Sent::Gone);
+}
+
+/// Why: the stream's last item (a revocation, a failed read, the drop)
+/// has its slot held back, so it is delivered even onto a full buffer and
+/// never waits on the subscriber.
+#[tokio::test]
+async fn the_last_item_gets_through_a_full_buffer() {
+    let (subscriber, mut rx) = Subscriber::channel(held(1, Duration::from_millis(1)));
+    assert_eq!(subscriber.send(vec![book(&[0])]).await, Sent::Taken);
+    subscriber.end(Status::unavailable("ended"));
+    assert!(rx.recv().await.expect("held").is_ok());
+    let last = rx
+        .recv()
+        .await
+        .expect("the last item")
+        .expect_err("a status");
+    assert_eq!(last.code(), tonic::Code::Unavailable);
+}
+
+/// Why: the drop is the spec's key under the status its option declares
+/// (RESOURCE_EXHAUSTED), so a client knows to resubscribe from its cursors.
+#[test]
+fn too_slow_is_resource_exhausted_under_the_distributed_key() {
+    let coded = TooSlow.coded();
+    assert_eq!(
+        coded.code,
+        angzarr_coordinator_base::Code::ResourceExhausted
+    );
+    assert_eq!(coded.key, "DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW");
+    assert!(coded.args.is_empty());
 }

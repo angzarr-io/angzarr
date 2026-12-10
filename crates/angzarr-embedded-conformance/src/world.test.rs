@@ -135,6 +135,8 @@ pub(crate) struct Coordinator {
     pub(crate) projections: Vec<angzarr_embedded::v1::Projection>,
     /// What the kernel measured through the metrics port.
     pub(crate) metrics: angzarr_embedded::angzarr_ports::metrics::Recorder,
+    /// The kernel's store served to subscribers, and what they received.
+    pub(crate) subscribed: Option<crate::tests::subscriptions::Subscribed>,
 }
 
 /// A coordinator elsewhere owning a domain: it keeps every input handed
@@ -283,6 +285,7 @@ impl Coordinator {
             projections: Vec::new(),
             logged: Logged::new(),
             metrics: Default::default(),
+            subscribed: None,
         }
     }
 

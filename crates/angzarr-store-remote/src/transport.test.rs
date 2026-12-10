@@ -194,6 +194,39 @@ async fn an_ended_subscription_resubscribes_from_what_was_received() {
     );
 }
 
+/// Why (C-0956): a writer drops a subscriber that stopped reading,
+/// RESOURCE_EXHAUSTED `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW`; the run is
+/// not failed by it but subscribes again from the next sequence of each
+/// stream it received, losing nothing (EventStoreDB's model).
+#[tokio::test]
+async fn a_subscription_dropped_too_slow_resubscribes_from_its_cursors() {
+    let writer = Writer::default();
+    let a = cover("a", 1);
+    writer.answers(vec![book(&a, 0..3)], Then::TooSlow);
+    writer.answers(vec![book(&a, 3..4)], Then::Hold);
+    let store = writer.serve(None).await;
+    let scope = Scope::domain("a");
+    let transport = Subscribed { store };
+    let feed = transport
+        .open(opening(&scope, &[], Start::Beginning))
+        .await
+        .unwrap();
+    let mut sequences = Vec::new();
+    for _ in 0..4 {
+        let (token, _) = feed.next().await.unwrap();
+        sequences.push(token.sequence);
+        feed.settle(token, Settle::Handled).await.unwrap();
+    }
+    assert_eq!(sequences, [0, 1, 2, 3], "nothing lost, nothing repeated");
+    assert_eq!(
+        subscriptions(&writer),
+        [
+            subscribed("a", &[], None),
+            subscribed("a", &[(&a, 3)], None)
+        ]
+    );
+}
+
 /// Why: a subscriber the writer will no longer have is told so, not
 /// retried for ever: the run's next delivery is the refusal.
 #[tokio::test]

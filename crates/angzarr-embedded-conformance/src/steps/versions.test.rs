@@ -52,7 +52,9 @@ fn snapshot_of(
     w.snapshot(&cover, sequence, &state_type, &version);
 }
 
-#[given(regex = r#"^order "([\w-]+)" has events at sequences (\d+) (?:and|to) (\d+)$"#)]
+#[given(
+    regex = r#"^order "([\w-]+)" has events at sequences (\d+) (?:and|to) (\d+)(?: on the main timeline)?$"#
+)]
 fn events_at(w: &mut Coordinator, order: String, first: u64, last: u64) {
     let cover = order_named(w, &order);
     assert!(

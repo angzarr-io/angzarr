@@ -180,10 +180,16 @@ dependencies = [
 name = "angzarr-embedded-conformance"
 version = "0.1.0"
 dependencies = [
+ "angzarr-coordinator",
+ "angzarr-coordinator-grpc",
  "angzarr-embedded",
  "angzarr-project",
+ "angzarr-proto-transport-distributed",
+ "angzarr-reads",
  "cucumber",
  "prost",
+ "tokio",
+ "tonic",
 ]
 
 [[package]]

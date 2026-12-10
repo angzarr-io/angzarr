@@ -22,7 +22,9 @@ use angzarr_coordinator_grpc::{
     error_info, Edge, Follow, Follows, Listener, Queries, Running, ServedReads, Server,
 };
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::{BoxFuture, ChangeToken, CommitWait, StoreError};
+use angzarr_ports::{
+    BoxFuture, ChangeToken, CommitSignal, CommitWait, StoreError, WeakCommitSignal,
+};
 use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence, Uuid};
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
@@ -41,11 +43,14 @@ const PATIENCE: Duration = Duration::from_secs(300);
 /// How long a test watches for what must not come.
 const QUIET: Duration = Duration::from_millis(1500);
 
+/// A follow policy whose subscriber is never too slow: its patience never
+/// runs out in a test.
 fn policy(poll: Duration, revalidate_every: u32, buffer: usize) -> Follow {
     Follow {
         poll,
         revalidate_every: NonZeroU32::new(revalidate_every).unwrap(),
         buffer: NonZeroUsize::new(buffer).unwrap(),
+        patience: NEVER,
     }
 }
 
@@ -167,6 +172,48 @@ impl<R: Queries> Queries for Counting<R> {
 impl<R: Follows> Follows for Counting<R> {
     fn next_commit(&self) -> Option<CommitWait> {
         self.reads.next_commit()
+    }
+
+    fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
+        self.reads.change_token()
+    }
+}
+
+/// A read half pushed by the test's own signal, never the store's: a
+/// subscription waiting live holds a wait on it, so the signal outlives
+/// every subscription still served and no longer: `ended` tells, with no
+/// sleep, when the server has let every subscription go.
+struct Signalled<R> {
+    reads: R,
+    signal: WeakCommitSignal,
+}
+
+impl<R: Served> Served for Signalled<R> {
+    fn reach(&self, domain: &str) -> Reach {
+        self.reads.reach(domain)
+    }
+}
+
+impl<R: Queries> Queries for Signalled<R> {
+    fn streams<'a>(
+        &'a self,
+        domain: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+        self.reads.streams(domain)
+    }
+
+    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
+        self.reads.edition_known(name)
+    }
+
+    fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
+        self.reads.events(query)
+    }
+}
+
+impl<R: Follows> Follows for Signalled<R> {
+    fn next_commit(&self) -> Option<CommitWait> {
+        self.signal.upgrade().map(|signal| signal.wait())
     }
 
     fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
@@ -804,9 +851,10 @@ async fn a_subscription_cut_by_the_connection_age_resumes_from_its_position() {
     assert_eq!(got, vec![0, 1, 2]);
 }
 
-/// Why: a subscriber that does not read is held to the policy's buffer,
-/// and loses nothing: the subscription reads no further until it takes a
-/// book, and then every page comes, in order.
+/// Why: a subscriber slower than its buffer, but within its patience, is
+/// held by backpressure, not dropped, and loses nothing: the subscription
+/// reads no further until it takes a book, and then every page comes, in
+/// order.
 #[tokio::test]
 async fn a_slow_subscriber_loses_nothing() {
     let served = serve("sub-slow", policy(NEVER, 1000, 1)).await;
@@ -814,6 +862,81 @@ async fn a_slow_subscriber_loses_nothing() {
     served.write(1, 30, "unread").await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(sequences(&mut books, 30).await, (0..30).collect::<Vec<_>>());
+}
+
+/// Why (C-0956; the owner's principle, the system over one subscriber): a
+/// subscriber that stops reading is held to its buffer for the follow's
+/// patience, then dropped RESOURCE_EXHAUSTED
+/// DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW; it resubscribes from its cursor
+/// and loses nothing. Meanwhile every write completes and another
+/// subscriber is sent everything: neither waits for the slow one. The
+/// stall is forced: the slow subscriber reads nothing until the server has
+/// let it go, which the test's push signal outliving no subscription
+/// tells. Each page, of 16 KiB, is pushed on its own, so it travels as a
+/// book of its own: far more books than the transport, the encoder and
+/// the buffer hold between them.
+#[tokio::test]
+async fn a_subscriber_that_stops_reading_is_dropped_too_slow_and_resumes_losing_nothing() {
+    const BIG: usize = 400;
+    let signal = CommitSignal::new();
+    let weak = signal.downgrade();
+    let follow = Follow {
+        patience: Duration::from_millis(50),
+        ..policy(NEVER, 1000, 1)
+    };
+    let served = serve_wrapped("sub-too-slow", follow, |reads| Signalled {
+        reads,
+        signal: weak.clone(),
+    })
+    .await;
+    let mut slow = served.subscribe(WRITER, from(1, 0)).await.unwrap();
+    let mut other = served.subscribe(WRITER, from(1, 0)).await.unwrap();
+    drop(signal);
+    let notify = || weak.upgrade().expect("a subscription waits").notify();
+    served.write(1, 5, "read").await;
+    notify();
+    assert_eq!(sequences(&mut slow, 5).await, (0..5).collect::<Vec<_>>());
+    assert_eq!(sequences(&mut other, 5).await, (0..5).collect::<Vec<_>>());
+
+    let total = 5 + BIG as u64;
+    let everything: Vec<u64> = (5..total).collect();
+    let reading = tokio::spawn(async move { sequences(&mut other, BIG).await });
+    let page = "x".repeat(16 * 1024);
+    for i in 0..BIG {
+        served.write(1, 1, &format!("{page}{i}")).await;
+        notify();
+    }
+    assert_eq!(reading.await.unwrap(), everything, "the other is sent all");
+    let ended = tokio::time::timeout(Duration::from_secs(60), async {
+        while weak.upgrade().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the slow subscriber is let go");
+
+    let mut got = Vec::new();
+    let status = loop {
+        match tokio::time::timeout(PATIENCE, slow.message()).await {
+            Ok(Ok(Some(book))) => got.extend(book.pages.iter().map(EventPage::plain_sequence)),
+            Ok(Err(status)) => break status,
+            Ok(Ok(None)) => panic!("ended with no status after {got:?}"),
+            Err(_) => panic!("not ended in time"),
+        }
+    };
+    assert_eq!(status.code(), Code::ResourceExhausted);
+    assert_eq!(reason(&status), "DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW");
+    assert!(got.len() < BIG, "dropped before it was sent everything");
+    let cursor = got.last().map_or(5, |last| last + 1);
+    assert_eq!(got, (5..cursor).collect::<Vec<_>>(), "in order, no gap");
+
+    let mut resumed = served.subscribe(WRITER, from(1, cursor)).await.unwrap();
+    let rest = usize::try_from(total - cursor).unwrap();
+    assert_eq!(
+        sequences(&mut resumed, rest).await,
+        (cursor..total).collect::<Vec<_>>(),
+        "every page after its cursor"
+    );
 }
 
 /// Why: a subscriber that leaves ends its subscription, and nothing of it
