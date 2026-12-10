@@ -303,7 +303,7 @@ impl PolicyDispatch {
     /// refused command's type URL (C-0670).
     pub fn react_to_refusal(
         &self,
-        req: &cpb::ReactToRefusalRequest,
+        req: &crate::pb::RefusedCommand,
     ) -> Result<cpb::ReactResponse, CodedError> {
         let unsent = pb::CommandBook::default();
         let sent = req.command.as_ref().unwrap_or(&unsent);

@@ -829,7 +829,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   the step again.
 - **A refusal is Translated into a fact** (decision 14.89). A command its
   target refuses with a typed refusal reaches its policy's ONE ReactToRefusal
-  callback (`Policy::on_refused`, the router's `ReactToRefusalRequest`: the
+  callback (`Policy::on_refused`, handed core's `RefusedCommand`: the
   trigger, the refused `CommandBook` as sent and the typed refusal;
   `Refused` in Rust). The fact it answers (`ReactResponse.fact`, a
   payload) goes to the stream of the triggering event as a step of its

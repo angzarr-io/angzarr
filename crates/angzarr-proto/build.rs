@@ -82,7 +82,11 @@ fn main() {
         // differently from one encode to the next), and a downstream
         // message may hold a `Diagnostic` under angzarr-build's rule that
         // every map is a `BTreeMap`.
-        .btree_map(["."]);
+        .btree_map(["."])
+        // A dead letter's rejected_refusal (decision 14.151) holds a whole
+        // book, command and refusal inline: boxed, so the payload oneof is
+        // as small as its other arms (clippy's large_enum_variant).
+        .boxed(".io.angzarr.v1.AngzarrDeadLetter.payload.rejected_refusal");
     // `Eq` and `Hash` need no configuration: prost-build 0.14 derives them
     // on every message without float fields (directly or nested), which
     // covers the key types (`Uuid`, `Cover`, `EventRef`, `FactOrigin`,

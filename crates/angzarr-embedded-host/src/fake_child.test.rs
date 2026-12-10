@@ -729,7 +729,7 @@ impl PolicyService for Fake {
 
     async fn react_to_refusal(
         &self,
-        request: Request<cpb::ReactToRefusalRequest>,
+        request: Request<angzarr_router::pb::RefusedCommand>,
     ) -> Result<Response<cpb::ReactResponse>, Status> {
         let request = request.into_inner();
         let typed = (request.refusal.as_ref()).map_or(String::new(), |any| any.type_url.clone());

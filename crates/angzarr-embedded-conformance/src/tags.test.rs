@@ -186,6 +186,22 @@ const NO_BOOK_INPUT: Tag = Tag {
     why: "no surface takes an event book from outside: every book is built by the kernel's own upcast splice, which refuses a split not answered whole as the upcaster's rule bug",
 };
 
+/// A failing refusal callback's letter holding the request it was handed
+/// (rejected_refusal; decision 14.151): the kernel letters the refused
+/// command alone (rejected_command).
+const UNBOUND_REFUSAL_LETTER: Tag = Tag {
+    name: "unbound_refusal_letter",
+    why: "decision 14.151: a failing refusal callback dead-letters the refused command (rejected_command), not the request the callback was handed (rejected_refusal)",
+};
+
+/// A command's or fact's (root) field (decision 14.150): no descriptor
+/// names an input's root field, so the kernel checks no input against the
+/// stream its field names before business code.
+const UNBOUND_ROOT_FIELD: Tag = Tag {
+    name: "unbound_root_field",
+    why: "decision 14.150: no descriptor names an input's (root) field, so the kernel checks no input against it (ANGZARR_REASON_NOT_ITS_STREAM) and no generated sender derives a root from it (R9)",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // answer_declarations.feature
@@ -249,8 +265,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1099", SLICE_7D_FACT_STALL),
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
+    ("C-1108", UNBOUND_REFUSAL_LETTER),
     ("C-0983", UNBOUND_PM_EVENTS),
     ("C-1062", UNBOUND_PM_EVENTS),
+    ("C-1109", UNBOUND_PM_EVENTS),
     // process_manager_delivery.feature
     ("C-0997", UNBOUND_PM_EVENTS),
     ("C-0998", UNBOUND_PM_EVENTS),
@@ -272,6 +290,11 @@ const TAGGED: &[(&str, Tag)] = &[
     // query_server.feature
     ("C-0588", NO_QUERY),
     ("C-0589", NO_QUERY),
+    // root_fields.feature
+    ("C-1104", UNBOUND_ROOT_FIELD),
+    ("C-1105", UNBOUND_ROOT_FIELD),
+    ("C-1106", UNBOUND_ROOT_FIELD),
+    ("C-1107", UNBOUND_ROOT_FIELD),
     // rules_version.feature
     ("C-0521", UNBOUND_PM_EVENTS),
     ("C-0554", NO_QUERY),

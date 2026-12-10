@@ -1186,7 +1186,7 @@ impl angzarr_router::router::PolicyComponent for Banking {
 
     async fn react_to_refusal(
         &self,
-        _: &crate::angzarr_router::cpb::ReactToRefusalRequest,
+        _: &crate::angzarr_router::pb::RefusedCommand,
     ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
         Ok(Default::default())
     }
@@ -1941,7 +1941,7 @@ impl angzarr_router::router::PolicyComponent for BadFact {
 
     async fn react_to_refusal(
         &self,
-        _: &crate::angzarr_router::cpb::ReactToRefusalRequest,
+        _: &crate::angzarr_router::pb::RefusedCommand,
     ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
         Ok(Default::default())
     }

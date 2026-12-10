@@ -109,7 +109,8 @@ pub trait DeadLetterLog: Send + Sync {
 /// as `name=value` in name order, a value quoted where it would not parse
 /// back, `coded_diagnostic::quote`; a typed refusal's type name), then a
 /// retried step's `retry_count`, and the command's
-/// `command_id` and `stream`, or the events' first `sequence` and
+/// `command_id` and `stream`, the events' first `sequence` and `stream`,
+/// or a refusal callback's refused `command_id` and its trigger's
 /// `stream`, as the letter holds. Built from angzarr's own
 /// `AngzarrDeadLetter`, so a line and an angzarr DLQ entry say the same
 /// things.
@@ -155,6 +156,16 @@ pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String {
                 fields.push(("fact_id".to_string(), id.to_string()));
             }
             if let Some(cover) = &book.cover {
+                fields.push(("stream".to_string(), cover_text(cover)));
+            }
+        }
+        // A failing refusal callback's request (decision 14.151): the
+        // refused command's id, on its trigger's stream.
+        Some(Payload::RejectedRefusal(request)) => {
+            if let Some(id) = refused_id(request) {
+                fields.push(("command_id".to_string(), id.to_string()));
+            }
+            if let Some(cover) = request.trigger.as_ref().and_then(|t| t.cover.as_ref()) {
                 fields.push(("stream".to_string(), cover_text(cover)));
             }
         }
@@ -518,7 +529,8 @@ impl DeadLetterLog for CallLetters<'_> {
 
 /// `letter`, keyed as the store keeps it: about the stream and place its
 /// payload names (events: their stream and first sequence; a command: its
-/// stream and id), or else `trigger`'s, the event its step ran on (a
+/// stream and id; a refusal callback's request: its trigger's stream and
+/// the refused command's id), or else `trigger`'s, the event its step ran on (a
 /// policy's command the kernel booked malformed has neither stream nor
 /// id). `None` for one about nothing it can name, which only the log
 /// keeps.
@@ -544,6 +556,17 @@ fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<De
                 .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
                 .map(DeadLetterAt::Command),
         ),
+        // A failing refusal callback's request, on its trigger's stream
+        // (dead-letters.md: the stream concerned is the trigger's) at the
+        // refused command's id: each refused command of one trigger keeps
+        // its own letter.
+        Some(Payload::RejectedRefusal(request)) => (request.trigger.as_ref())
+            .and_then(|trigger| trigger.cover.clone())
+            .zip(
+                refused_id(request)
+                    .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
+                    .map(DeadLetterAt::Command),
+            ),
         None => None,
     };
     let (stream, at) = named
@@ -552,6 +575,13 @@ fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<De
             trigger.map(|(cover, sequence)| (cover.clone(), DeadLetterAt::Sequence(sequence)))
         })?;
     Some(DeadLetter { stream, at, letter })
+}
+
+/// The id of the command a refusal callback's request holds.
+fn refused_id(request: &angzarr_proto::v1::RefusedCommand) -> Option<&angzarr_proto::v1::Uuid> {
+    (request.command.as_ref())
+        .and_then(|book| book.page.as_ref())
+        .and_then(|page| page.command_id.as_ref())
 }
 
 #[cfg(test)]

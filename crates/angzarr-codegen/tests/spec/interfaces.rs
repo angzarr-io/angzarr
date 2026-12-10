@@ -289,9 +289,16 @@ fn last_handler(w: &mut Generator) -> (syn::ImplItemFn, String) {
     (f, attribute)
 }
 
-#[then(regex = r#"^its handler (?:for "([^"]+)" )?is marked #\[(handles_cmd|handles_fact)\]$"#)]
-fn marked(w: &mut Generator, _message: String, attribute: String) {
+/// How the generated adapter routes a handler, as a command or a fact
+/// handler: by its attribute, `#[handles_cmd]` or `#[handles_fact]`
+/// (decision 14.110).
+#[then(regex = r#"^its handler (?:for "([^"]+)" )?is routed as an? (command|fact) handler$"#)]
+fn routed_as(w: &mut Generator, _message: String, kind: String) {
     let (_, found) = last_handler(w);
+    let attribute = match kind.as_str() {
+        "command" => "handles_cmd",
+        _ => "handles_fact",
+    };
     assert_eq!(found, attribute);
 }
 

@@ -75,6 +75,15 @@ const SLICE_7D_EMITS: Tag = Tag {
     why: "slice 7d: each command's and fact's emits and every event of the aggregate in its descriptor; the generated descriptor lists neither",
 };
 
+/// A command's or fact's (root) field (decision 14.150): typed roots, the
+/// root derived from the field, and the field's number and kind in the
+/// descriptor. The owner's ruling R9 puts the generated API there; the
+/// generator reads no (root) option yet.
+const PENDING_ROOT_FIELD: Tag = Tag {
+    name: "pending_root_field",
+    why: "decision 14.150 (R9): the generator reads no (root) field option; it types no root, derives none from a field, and its descriptor names no root field",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_options.feature
@@ -87,12 +96,16 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0876", UNBOUND_BUILT),
     ("C-0877", UNBOUND_HANDWRITTEN),
     ("C-1078", SLICE_7B_REFUSAL_OUTPUTS),
+    ("C-1100", PENDING_ROOT_FIELD),
+    ("C-1101", PENDING_ROOT_FIELD),
+    ("C-1102", PENDING_ROOT_FIELD),
     // descriptor.feature
     ("C-0565", UNBOUND_BUILT),
     ("C-0716#2", PENDING_PM_EVENTS),
     ("C-1034", PENDING_PM_EVENTS),
     ("C-1035", SLICE_7D_EMITS),
     ("C-1094", SLICE_7D_EMITS),
+    ("C-1103", PENDING_ROOT_FIELD),
 ];
 
 /// The scenario's ID, its one `@C-NNNN` tag.

@@ -9,7 +9,7 @@ use cucumber::{given, then, when};
 
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
-use angzarr_embedded::v1::{AngzarrDeadLetter, ComponentKind, Cover};
+use angzarr_embedded::v1::{AngzarrDeadLetter, ComponentKind, Cover, RefusedCommand};
 use angzarr_embedded::{Any, Failure, Input};
 
 use crate::tests::answer::{status, Answered};
@@ -229,10 +229,7 @@ async fn records_buy_in(
 }
 
 /// The one ReactToRefusal request the policy was handed.
-fn the_translation(
-    w: &Coordinator,
-    name: &str,
-) -> angzarr_embedded::angzarr_router::cpb::ReactToRefusalRequest {
+fn the_translation(w: &Coordinator, name: &str) -> RefusedCommand {
     let script = locked(&named_policy(w, name).script);
     assert_eq!(script.refusals.len(), 1, "{:?}", script.refusals);
     script.refusals[0].clone()

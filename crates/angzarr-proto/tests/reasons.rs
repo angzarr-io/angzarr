@@ -65,6 +65,7 @@ const LIVE: &[&str] = &[
     "ANGZARR_REASON_EDITION_ENDED",
     "ANGZARR_REASON_CAUSE_NOT_IN_BOOK",
     "ANGZARR_REASON_UNDECLARED_EVENT",
+    "ANGZARR_REASON_NOT_ITS_STREAM",
 ];
 
 fn live() -> Vec<&'static str> {

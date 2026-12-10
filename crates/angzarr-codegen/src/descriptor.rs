@@ -129,6 +129,8 @@ fn commands(component: &Component) -> Vec<CommandDescriptor> {
                 .map(|r| r.full_name().to_string())
                 .collect(),
             emits: Vec::new(),
+            // The (root) field (decision 14.150) is not generated yet.
+            root: None,
         })
         .collect()
 }

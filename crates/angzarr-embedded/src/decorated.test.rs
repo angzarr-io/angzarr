@@ -4712,7 +4712,7 @@ mod typed_refusals {
     }
 
     /// A refusal as a refused policy's ReactToRefusal is handed it
-    /// (`ReactToRefusalRequest.refusal`): its typed object alone, packed, with
+    /// (`RefusedCommand.refusal`): its typed object alone, packed, with
     /// no status (decision 14.124), never English.
     #[test]
     fn a_refusal_reaches_translate_as_its_object() {

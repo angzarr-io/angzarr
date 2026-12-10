@@ -437,6 +437,7 @@ fn a_component_descriptor_names_its_kind_by_arm() {
                 conflict: ConflictMode::Commutative as i32,
                 refuses: vec!["hatpick.v1.ListFull".into()],
                 emits: Vec::new(),
+                root: None,
             }],
             events: vec![EventDescriptor {
                 type_name: "hatpick.v1.ItemAdded".into(),

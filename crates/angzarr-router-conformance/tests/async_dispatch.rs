@@ -103,7 +103,7 @@ impl PolicyComponent for AwaitedPolicy {
     }
     async fn react_to_refusal(
         &self,
-        _req: &cpb::ReactToRefusalRequest,
+        _req: &angzarr_router::pb::RefusedCommand,
     ) -> Result<cpb::ReactResponse, CodedError> {
         Ok(answer_of(&self.translation).await)
     }
@@ -275,7 +275,7 @@ async fn a_boxed_policy_is_awaited_until_it_answers() {
     reactions.send(reacted()).unwrap();
     assert_eq!(poll!(handled.as_mut()), Poll::Ready(Ok(reacted())));
 
-    let req = cpb::ReactToRefusalRequest::default();
+    let req = angzarr_router::pb::RefusedCommand::default();
     let mut translated = pin!(PolicyComponent::react_to_refusal(&policy, &req));
     assert!(poll!(translated.as_mut()).is_pending());
     let fact = cpb::ReactResponse {
@@ -400,7 +400,7 @@ async fn the_routers_own_components_answer_on_the_first_poll() {
         first_poll(PolicyComponent::react(&policy, &source)).await,
         policy.react(&source)
     );
-    let refusal = cpb::ReactToRefusalRequest::default();
+    let refusal = angzarr_router::pb::RefusedCommand::default();
     let translating = translating();
     assert_eq!(
         first_poll(PolicyComponent::react_to_refusal(&translating, &refusal)).await,
@@ -464,7 +464,7 @@ async fn a_router_hosting_its_own_components_answers_on_the_first_poll() {
         first_poll(router.dispatch_react(&source)).await,
         translating().react(&source)
     );
-    let refusal = cpb::ReactToRefusalRequest::default();
+    let refusal = angzarr_router::pb::RefusedCommand::default();
     assert_eq!(
         first_poll(router.dispatch_react_to_refusal(&refusal)).await,
         translating().react_to_refusal(&refusal)

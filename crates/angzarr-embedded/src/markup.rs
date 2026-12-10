@@ -495,6 +495,7 @@ pub fn refusing<A: Refusing<C>, C: DomainMessage>() -> angzarr_proto::v1::Comman
         conflict: angzarr_proto::v1::ConflictMode::Unspecified as i32,
         refuses: A::REFUSES.iter().map(TypeName::full_name).collect(),
         emits: Vec::new(),
+        root: None,
     }
 }
 
@@ -507,6 +508,7 @@ pub fn unrefusing<C: DomainMessage>() -> angzarr_proto::v1::CommandDescriptor {
         conflict: angzarr_proto::v1::ConflictMode::Unspecified as i32,
         refuses: Vec::new(),
         emits: Vec::new(),
+        root: None,
     }
 }
 

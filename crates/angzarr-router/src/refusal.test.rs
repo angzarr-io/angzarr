@@ -74,11 +74,12 @@ fn trigger_book() -> pb::EventBook {
     }
 }
 
-fn request() -> cpb::ReactToRefusalRequest {
-    cpb::ReactToRefusalRequest {
+fn request() -> crate::pb::RefusedCommand {
+    crate::pb::RefusedCommand {
         trigger: Some(trigger_book()),
         command: Some(sent(3, 0)),
         refusal: Some(insufficient()),
+        instance: None,
     }
 }
 
@@ -244,7 +245,7 @@ fn with_no_callback_translate_is_no_refusal_handler() {
     assert_eq!(err.extras.get("command_type"), Some(&hold_funds().type_url));
     assert_eq!(err.grpc, crate::error::GrpcCode::Internal);
     let err = PolicyDispatch::new("p", "wallet")
-        .react_to_refusal(&cpb::ReactToRefusalRequest::default())
+        .react_to_refusal(&crate::pb::RefusedCommand::default())
         .expect_err("no callback");
     assert_eq!(err.extras.get("command_type"), Some(&String::new()));
 }
@@ -266,7 +267,7 @@ fn an_empty_request_reaches_the_callback_as_empty_parts() {
         Ok(vec![crate::policy::fact(None, Any::default())])
     });
     assert_eq!(
-        policy.react_to_refusal(&cpb::ReactToRefusalRequest::default()),
+        policy.react_to_refusal(&crate::pb::RefusedCommand::default()),
         Ok(cpb::ReactResponse {
             outputs: crate::policy::caused_by(
                 vec![crate::policy::fact(None, Any::default())],

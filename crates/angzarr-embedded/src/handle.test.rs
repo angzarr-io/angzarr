@@ -2223,7 +2223,7 @@ fn an_outside_callers_lost_race_with_an_expected_sequence_is_run_again_and_check
 }
 
 /// What an [`Unchecked`] policy's ReactToRefusal answers.
-type Translated = fn(&cpb::ReactToRefusalRequest) -> Result<cpb::ReactResponse, CodedError>;
+type Translated = fn(&angzarr_router::pb::RefusedCommand) -> Result<cpb::ReactResponse, CodedError>;
 
 /// A policy of the account's events, behind a router that checks nothing:
 /// it answers whatever `answer` builds for the triggering event, as a
@@ -2273,7 +2273,7 @@ impl crate::angzarr_router::router::PolicyComponent for Unchecked {
     }
     async fn react_to_refusal(
         &self,
-        request: &cpb::ReactToRefusalRequest,
+        request: &angzarr_router::pb::RefusedCommand,
     ) -> Result<cpb::ReactResponse, CodedError> {
         let trigger = request.trigger.clone().unwrap_or_default();
         let answer = (self.translated)(request)?;

@@ -4694,6 +4694,7 @@ impl<'a> Decorated<'a> {
                             .full_name(),)*
                     ],
                     emits: ::std::vec::Vec::new(),
+                    root: ::core::option::Option::None,
                 }
             }
         });

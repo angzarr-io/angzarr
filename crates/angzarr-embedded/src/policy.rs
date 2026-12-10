@@ -392,7 +392,7 @@ impl<D: Aggregate> EventSource for D {
 /// as it was sent (its cover, its produced provenance and the id the
 /// kernel derived), the target's typed refusal, and the trigger the
 /// command was the policy's reaction to, with its metadata
-/// (`io.angzarr.component.v1.ReactToRefusalRequest`).
+/// (`io.angzarr.v1.RefusedCommand`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Refused {
     command: CommandBook,

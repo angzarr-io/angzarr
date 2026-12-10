@@ -2295,10 +2295,12 @@ impl<'k> Run<'k> {
         event: &EventBook,
         (rejected, delivered): (&Rejected, &Identified),
     ) -> Result<Vec<Order>, StepError> {
-        let request = cpb::ReactToRefusalRequest {
+        let request = angzarr_router::pb::RefusedCommand {
             trigger: Some(event.clone()),
             command: delivered.to_command(),
             refusal: Some(rejected.refusal_object().clone()),
+            // A policy's: no process manager instance.
+            instance: None,
         };
         let answered = policy.dispatch.react_to_refusal(&request).await;
         let error = match answered.map_err(route::from_handler) {

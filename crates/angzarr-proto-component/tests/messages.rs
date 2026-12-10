@@ -6,14 +6,14 @@
 
 use angzarr_proto::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventBook,
-    EventPage, FactOrigin, FactPage, ReferenceBook, Sequence, Uuid,
+    EventPage, FactOrigin, FactPage, ReferenceBook, RefusedCommand, Sequence, Uuid,
 };
 use angzarr_proto_component::v1::{
     handle_response, output, upcast_request, upcasted, Accepted, HandleRequest, HandleResponse,
     NoSequence, Output, ProcessManagerEvent, ProcessManagerReactToRefusalRequest,
     ProcessManagerRequest, ProcessManagerResponse, ProjectRequest, ProjectResponse, ReactRequest,
-    ReactResponse, ReactToRefusalRequest, RecordRequest, RecordResponse, UpcastPages,
-    UpcastRequest, UpcastResponse, Upcasted,
+    ReactResponse, RecordRequest, RecordResponse, UpcastPages, UpcastRequest, UpcastResponse,
+    Upcasted,
 };
 use prost::{Message, Name};
 
@@ -171,17 +171,20 @@ fn react_takes_one_streams_events_and_each_output_names_its_cause() {
     });
 }
 
-/// Decision 14.140: a policy's ReactToRefusal is handed the trigger, the
-/// refused command and the refusal, and answers React's shape, outputs.
+/// Decisions 14.140 and 14.151: a policy's ReactToRefusal is handed core's
+/// RefusedCommand, the trigger, the refused command and the refusal (its
+/// instance, a process manager's stream, unset), and answers React's
+/// shape, outputs.
 #[test]
 fn react_to_refusal_takes_the_trigger_the_refused_command_and_the_refusal() {
-    let request = ReactToRefusalRequest {
+    let request = RefusedCommand {
         trigger: Some(events()),
         command: Some(command()),
         refusal: Some(any("/table.v1.AlreadyBet")),
+        instance: Some(Cover::default()),
     };
     round_trip(&request);
-    assert_eq!(tags(&request), [ld(1), ld(2), ld(3)]);
+    assert_eq!(tags(&request), [ld(1), ld(2), ld(3), ld(4)]);
     round_trip(&ReactResponse {
         outputs: vec![Output {
             body: Some(output::Body::Fact(any("/player.v1.MoveRefused"))),
@@ -204,7 +207,7 @@ fn a_process_managers_react_and_react_to_refusal_answer_one_shape() {
     round_trip(&react);
     assert_eq!(tags(&react), [ld(1), ld(2), ld(3)]);
     let translate = ProcessManagerReactToRefusalRequest {
-        refused: Some(ReactToRefusalRequest::default()),
+        refused: Some(RefusedCommand::default()),
         history: Some(events()),
         recorded_at: Some(prost_types::Timestamp::default()),
     };

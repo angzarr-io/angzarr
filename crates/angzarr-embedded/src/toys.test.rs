@@ -296,6 +296,7 @@ pub fn toy_commands<D: Aggregate>() -> Vec<crate::v1::CommandDescriptor> {
             conflict: crate::v1::ConflictMode::Unspecified as i32,
             refuses: vec![ToyRefusal::full_name()],
             emits: Vec::new(),
+            root: None,
         })
         .collect()
 }

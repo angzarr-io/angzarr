@@ -166,10 +166,11 @@ fn run(policy: PolicyDispatch, edition: Option<&str>) -> prost_types::Any {
     //    payload; the runtime addresses it to the trigger's exact stream.
     let command = delivery.command.clone().expect("the command");
     let fact = policy
-        .react_to_refusal(&cpb::ReactToRefusalRequest {
+        .react_to_refusal(&crate::pb::RefusedCommand {
             trigger: Some(trigger),
             command: Some(command.clone()),
             refusal: Some(refusal),
+            instance: None,
         })
         .expect("translated")
         .outputs

@@ -120,6 +120,7 @@ fn every_declared_name_has_its_constant() {
         reason_args::EVENT_TYPE,
         reason_args::ID,
         reason_args::INPUT_TYPE,
+        reason_args::KEY,
         reason_args::LAST_SEQUENCE,
         reason_args::MESSAGE_TYPE,
         reason_args::OUTPUT_TYPE,

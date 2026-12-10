@@ -337,6 +337,7 @@ impl Business {
                     conflict: conflict.into(),
                     refuses: refuses.difference(&undeclared).cloned().collect(),
                     emits: Vec::new(),
+                    root: None,
                 }
             })
             .collect()
@@ -361,6 +362,7 @@ impl Business {
             .map(|name| FactDescriptor {
                 type_name: format!("{}{name}", self.package),
                 emits: Vec::new(),
+                root: None,
             })
             .collect()
     }
