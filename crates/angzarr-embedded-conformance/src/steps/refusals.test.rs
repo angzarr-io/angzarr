@@ -152,7 +152,7 @@ fn builds_another(w: &mut Coordinator, name: String, command: String, on: String
     let def = named_policy(w, &name);
     let header = Header {
         name,
-        input: def.input.clone(),
+        input: def.inputs[0].clone(),
         output: def.output.clone(),
     };
     let output = header.output.clone();
@@ -288,7 +288,7 @@ fn translate_called_once(
 
 #[then(regex = r"^Translate answers the (\w+) payload alone$")]
 fn answers_payload_alone(w: &mut Coordinator, fact: String) {
-    let input = holds_funds(w).input.clone();
+    let input = holds_funds(w).inputs[0].clone();
     assert_eq!(facts(w, &input, &fact).len(), 1);
 }
 
@@ -314,7 +314,7 @@ fn exactly_one_fact(w: &mut Coordinator, domain: String) {
 
 #[then("the coordinator builds no fact of its own from the refusal")]
 fn no_own_fact(w: &mut Coordinator) {
-    let input = holds_funds(w).input.clone();
+    let input = holds_funds(w).inputs[0].clone();
     let delivered = facts(w, &input, "");
     assert!(
         delivered
@@ -335,7 +335,7 @@ fn no_handler_by_command(w: &mut Coordinator, name: String, command: String) {
 
 /// The refusal fact delivered to the policy's source.
 fn the_refusal_fact(w: &mut Coordinator) -> Delivered {
-    let input = holds_funds(w).input.clone();
+    let input = holds_funds(w).inputs[0].clone();
     let delivered = facts(w, &input, "HoldFundsDeclined");
     assert_eq!(delivered.len(), 1, "{delivered:?}");
     delivered[0].clone()
@@ -636,7 +636,7 @@ fn refusal_fact_fails(w: &mut Coordinator, domain: String, status_name: String, 
 
 #[then("the fact is not sent again, and no dead letter holds it")]
 fn fact_not_sent_again(w: &mut Coordinator) {
-    let input = holds_funds(w).input.clone();
+    let input = holds_funds(w).inputs[0].clone();
     assert_eq!(facts(w, &input, "").len(), 1, "sent once");
     let letters = w.log.letters();
     assert!(

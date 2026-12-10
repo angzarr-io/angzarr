@@ -238,7 +238,7 @@ pub mod adapters {
     );
     #[policy(
         name = "policy-buyin-wallet",
-        source = BuyInState,
+        sources = [BuyInState],
         target = WalletState,
         sends = []
     )]
@@ -296,7 +296,7 @@ pub mod adapters {
     );
     #[policy(
         name = "policy-wallet-buyin",
-        source = WalletState,
+        sources = [WalletState],
         target = BuyInState,
         sends = []
     )]

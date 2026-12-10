@@ -425,7 +425,7 @@ fn policy_domain(log: &Path) -> ComponentConfig {
 }
 
 /// `kind: policy` launches a `PolicyService` child, handed back as a
-/// policy (named by its descriptor, its source its descriptor's one input,
+/// policy (named by its descriptor, its sources its descriptor's inputs,
 /// what it sends its descriptor's), never as a domain.
 #[test]
 fn a_policy_child_comes_up_as_a_policy_not_a_domain() {
@@ -436,7 +436,7 @@ fn a_policy_child_comes_up_as_a_policy_not_a_domain() {
         .policy("table-wallet")
         .expect("handed back as a policy");
     assert_eq!(policy.name(), "TableWalletPolicy");
-    assert_eq!(policy.input_domain(), "table");
+    assert_eq!(policy.input_domains(), ["table"]);
     assert_eq!(
         policy.sends(),
         ["test.wallet.v1.Hold", "test.wallet.v1.HoldTooMuch"],

@@ -286,9 +286,10 @@ impl<S> ProcessManagerHandler for ProcessManagerDispatch<S> {
 pub trait PolicyComponent: MaybeSend + MaybeSync {
     /// The component's name.
     fn name(&self) -> &str;
-    /// The one domain whose events it reacts to, and to which its refusal
-    /// facts go.
-    fn input_domain(&self) -> &str;
+    /// The domains whose events it reacts to (decision 14.118): its
+    /// descriptor's `input_domains`. A refusal's fact goes to the stream of
+    /// the event that caused the refused command, whichever it is.
+    fn input_domains(&self) -> &[String];
     /// The full names of the commands and facts it sends, its descriptor's
     /// `sends` (decision 14.126): the runtime refuses any other output as
     /// its bug, ANGZARR_REASON_UNDECLARED_OUTPUT.
@@ -312,8 +313,8 @@ pub trait PolicyComponent: MaybeSend + MaybeSync {
 pub trait DynPolicyComponent: MaybeSend + MaybeSync {
     /// [`PolicyComponent::name`].
     fn name(&self) -> &str;
-    /// [`PolicyComponent::input_domain`].
-    fn input_domain(&self) -> &str;
+    /// [`PolicyComponent::input_domains`].
+    fn input_domains(&self) -> &[String];
     /// [`PolicyComponent::sends`].
     fn sends(&self) -> &[String];
     /// [`PolicyComponent::react`], boxed.
@@ -332,8 +333,8 @@ impl<T: PolicyComponent> DynPolicyComponent for T {
     fn name(&self) -> &str {
         PolicyComponent::name(self)
     }
-    fn input_domain(&self) -> &str {
-        PolicyComponent::input_domain(self)
+    fn input_domains(&self) -> &[String] {
+        PolicyComponent::input_domains(self)
     }
     fn sends(&self) -> &[String] {
         PolicyComponent::sends(self)
@@ -356,8 +357,8 @@ impl PolicyComponent for dyn DynPolicyComponent + '_ {
     fn name(&self) -> &str {
         DynPolicyComponent::name(self)
     }
-    fn input_domain(&self) -> &str {
-        DynPolicyComponent::input_domain(self)
+    fn input_domains(&self) -> &[String] {
+        DynPolicyComponent::input_domains(self)
     }
     fn sends(&self) -> &[String] {
         DynPolicyComponent::sends(self)
@@ -377,8 +378,8 @@ impl<T: PolicyComponent + ?Sized> PolicyComponent for Box<T> {
     fn name(&self) -> &str {
         (**self).name()
     }
-    fn input_domain(&self) -> &str {
-        (**self).input_domain()
+    fn input_domains(&self) -> &[String] {
+        (**self).input_domains()
     }
     fn sends(&self) -> &[String] {
         (**self).sends()
@@ -401,8 +402,8 @@ impl PolicyComponent for PolicyDispatch {
     fn name(&self) -> &str {
         PolicyDispatch::name(self)
     }
-    fn input_domain(&self) -> &str {
-        PolicyDispatch::input_domain(self)
+    fn input_domains(&self) -> &[String] {
+        PolicyDispatch::input_domains(self)
     }
     fn sends(&self) -> &[String] {
         PolicyDispatch::sends(self)

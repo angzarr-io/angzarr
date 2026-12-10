@@ -61,8 +61,9 @@ fully-qualified type name.
   its own state (14.118): reactions (`on_event`) and refusal callbacks
   (`on_refused`) over its state, each answering a `Reaction` of its own
   events and its outputs.
-- `PolicyDispatch`: one input domain and one output domain, reactions
-  (`on_event`, answering `policy::command` and `policy::fact` outputs)
+- `PolicyDispatch`: one output domain, its `sends`, reactions (`on_event`,
+  each naming its event's domain; its input domains are those, decision
+  14.118), answering `policy::command` and `policy::fact` outputs)
   and the one refusal callback (`on_refused`).
 - `ProjectorDispatch<P>`: the domains it consumes (`for_domains`, each
   named; no wildcard, 14.53), event folds (`on_event`) or one batched

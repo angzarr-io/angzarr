@@ -293,6 +293,12 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         anchor: "toy.wallet.v1.WalletState".to_string(),
     }));
     samples.push(Box::new(policy::OutputNoBody));
+    // A misconfiguration under the crate's own code, no spec key: the
+    // spec's generator refuses it before anything runs.
+    samples.push(Box::new(Misconfigured::UnsourcedEvent {
+        component: "bookkeeping".to_string(),
+        event_type: "toy.ledger.v1.Recorded".to_string(),
+    }));
     samples.push(Box::new(DeadlinePassed {
         deadline: std::time::Duration::from_millis(250),
     }));

@@ -69,13 +69,16 @@ pub struct BusPolicy {
 }
 
 impl BusPolicy {
-    /// `policy`, as the router's table for it.
-    pub fn new<P: super::Policy>(policy: P) -> BusPolicy {
-        BusPolicy::dispatch(super::policy::dispatch(policy))
+    /// `policy`, as the router's table for it; refused as
+    /// [`Registry::policy`](super::Registry::policy) refuses one handling
+    /// an event none of its sources records
+    /// ([`Misconfigured::UnsourcedEvent`]).
+    pub fn new<P: super::Policy>(policy: P) -> Result<BusPolicy, Misconfigured> {
+        super::policy::dispatch(policy).map(BusPolicy::dispatch)
     }
 
-    /// A policy built as angzarr-router's dispatch table: its source its
-    /// input domain and its target its output domain.
+    /// A policy built as angzarr-router's dispatch table: its sources its
+    /// input domains and its target its output domain.
     pub fn dispatch(dispatch: PolicyDispatch) -> BusPolicy {
         let output_domain = dispatch.output_domain().to_string();
         BusPolicy {
@@ -102,9 +105,9 @@ impl BusPolicy {
         self.entry.name()
     }
 
-    /// The domain whose events it handles.
-    pub fn source(&self) -> &str {
-        self.entry.source()
+    /// The domains whose events it handles.
+    pub fn sources(&self) -> &[String] {
+        self.entry.sources()
     }
 }
 
@@ -330,9 +333,16 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
                 if catalog.policy_names().any(|inline| inline == name) {
                     return Err(Misconfigured::ComponentRegistered { component: name });
                 }
+                let Some((first, rest)) = policy.sources().split_first() else {
+                    return Err(Misconfigured::NoInputDomain {
+                        component: name,
+                        kind: crate::v1::ComponentKind::Policy.as_str_name().to_string(),
+                    });
+                };
+                let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
                 Admitted {
                     name,
-                    scope: Scope::domain(policy.source()),
+                    scope: Scope::of(first, &rest),
                 }
             }
         };

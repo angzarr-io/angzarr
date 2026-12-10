@@ -599,9 +599,9 @@ fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
         .unwrap();
     registry
         .policy_dispatch(
-            PolicyDispatch::new("bell-order", "bell", "order")
+            PolicyDispatch::new("bell-order", "order")
                 .sending(["toy.order.v1.AddItem"])
-                .on_event(RUNG, |_, _| {
+                .on_event("bell", RUNG, |_, _| {
                     Ok(vec![angzarr_router::policy::command(
                         order().root,
                         any("/toy.order.v1.AddItem"),

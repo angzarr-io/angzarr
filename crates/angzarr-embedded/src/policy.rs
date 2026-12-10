@@ -53,6 +53,7 @@ use super::check::{check, Arm, Checked, Input, Malformed};
 use super::dead_letter::{self, Cause, Component, DeadLetterLog};
 use super::domain::Domain;
 use super::markup::{Commands, DomainMessage, PolicyContext, TypeName};
+use super::misconfigured::Misconfigured;
 use super::payload::{type_name, Payload};
 
 // ---------------------------------------------------------------- policies
@@ -266,6 +267,35 @@ pub trait EventSource: 'static {
     fn event_types() -> Vec<String>;
 }
 
+/// The domains a policy reads events of ([`Policy::Sources`]): one
+/// [`EventSource`], or two to four of them as a tuple, `(Order, Returns)`.
+pub trait EventSources: 'static {
+    /// Each source's domain and the full names of the events it records,
+    /// in order.
+    fn sources() -> Vec<(&'static str, Vec<String>)>;
+}
+
+impl<S: EventSource> EventSources for S {
+    fn sources() -> Vec<(&'static str, Vec<String>)> {
+        vec![(S::DOMAIN, S::event_types())]
+    }
+}
+
+/// [`EventSources`] for a tuple of sources.
+macro_rules! sources {
+    ($($source:ident),+) => {
+        impl<$($source: EventSource),+> EventSources for ($($source,)+) {
+            fn sources() -> Vec<(&'static str, Vec<String>)> {
+                vec![$(($source::DOMAIN, $source::event_types())),+]
+            }
+        }
+    };
+}
+
+sources!(A, B);
+sources!(A, B, C);
+sources!(A, B, C, D);
+
 /// A domain is the source of its own events: its name, and its
 /// [`Domain::Event`]'s types.
 impl<D: Domain> EventSource for D {
@@ -375,9 +405,10 @@ pub fn no_refusal_handler(refused: &Refused) -> Report {
     )
 }
 
-/// Event → commands and facts: one source domain, one target domain, and
-/// what each source event is owed, each with the root of the target
-/// stream it is for. Stateless: what it owes is a function of the event.
+/// Event → commands and facts: its source domains (the domains of the
+/// events it names, decision 14.118), one target domain, and what each
+/// source event is owed, each with the root of the target stream it is
+/// for. Stateless: what it owes is a function of the event.
 ///
 /// **Policies should not fail for business reasons**: they react to events
 /// the application's own domains created, so an `Err` from
@@ -405,17 +436,19 @@ pub trait Policy: Send + Sync + 'static {
     /// ids, appended after what the old code wrote; history is never
     /// rewritten (angzarr decision 13.4).
     const NAME: &'static str;
-    /// The one domain whose events it handles, and to which it delivers
-    /// its refusal facts, known by its name and its events
-    /// ([`EventSource`]): a domain here, by its own type, or a
-    /// child-hosted one's event set.
-    type Source: EventSource;
+    /// The domains whose events it handles ([`EventSources`]): one
+    /// [`EventSource`] (a domain here, by its own type, or a child-hosted
+    /// one's event set) or several, as a tuple. Its input domains are those
+    /// of the events it names ([`Policy::EVENTS`]), each found among them
+    /// (decision 14.118); a refusal's fact goes to the stream of the event
+    /// that caused the refused command.
+    type Sources: EventSources;
     /// The one domain it sends commands and facts to, known by its name
     /// ([`CommandTarget`]): a domain here, by its own type, or a remote
     /// one's command set.
     type Target: CommandTarget;
     /// The events it handles, in marker order (a marked-up policy's); empty
-    /// for a hand-written one, which reads every event of its source.
+    /// for a hand-written one, which reads every event of its sources.
     const EVENTS: &'static [TypeName] = &[];
     /// The commands and facts of its target it sends: its descriptor's
     /// `sends` (decision 14.126). Any other output is its bug, refused
@@ -676,8 +709,41 @@ pub(crate) fn answered(
         .collect()
 }
 
+/// The domain and full name of each event `P` handles: each of its
+/// `EVENTS` with the first of its sources that records it, or, for a
+/// hand-written policy naming none, every event of every source. An event
+/// none of its sources records is refused
+/// ([`Misconfigured::UnsourcedEvent`]).
+fn sourced_events<P: Policy>() -> Result<Vec<(&'static str, String)>, Misconfigured> {
+    let sources = <P::Sources as EventSources>::sources();
+    if P::EVENTS.is_empty() {
+        let every = sources
+            .into_iter()
+            .flat_map(|(domain, events)| events.into_iter().map(move |event| (domain, event)));
+        return Ok(every.collect());
+    }
+    P::EVENTS
+        .iter()
+        .map(|named| {
+            let event = named.full_name();
+            let domain = sources
+                .iter()
+                .find(|(_, events)| events.contains(&event))
+                .map(|(domain, _)| *domain);
+            match domain {
+                Some(domain) => Ok((domain, event)),
+                None => Err(Misconfigured::UnsourcedEvent {
+                    component: P::NAME.to_string(),
+                    event_type: event,
+                }),
+            }
+        })
+        .collect()
+}
+
 /// `policy` as angzarr-router's table: each event type it handles (its
-/// `EVENTS`, or every event of its source for a hand-written one) runs
+/// `EVENTS`, or every event of its sources for a hand-written one), with
+/// the domain recording it ([`sourced_events`]), runs
 /// [`Policy::on_event`] with the trigger's place and its whole metadata,
 /// each output for the target's stream at the root it names; and its one
 /// Translate callback runs [`Policy::on_refused`]. Either's error is
@@ -686,18 +752,14 @@ pub(crate) fn answered(
 /// answered as the router answers a policy with no callback,
 /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`. The kernel addresses and checks the
 /// outputs ([`check_outputs`]).
-pub(crate) fn dispatch<P: Policy>(policy: P) -> PolicyDispatch {
+pub(crate) fn dispatch<P: Policy>(policy: P) -> Result<PolicyDispatch, Misconfigured> {
     let policy = Arc::new(policy);
     let target = <P::Target as CommandTarget>::DOMAIN;
-    let mut table = PolicyDispatch::new(P::NAME, <P::Source as EventSource>::DOMAIN, target)
-        .sending(P::SENDS.iter().map(TypeName::full_name));
-    let events: Vec<String> = match P::EVENTS.is_empty() {
-        true => <P::Source as EventSource>::event_types(),
-        false => P::EVENTS.iter().map(TypeName::full_name).collect(),
-    };
-    for event_type in events {
+    let mut table =
+        PolicyDispatch::new(P::NAME, target).sending(P::SENDS.iter().map(TypeName::full_name));
+    for (domain, event_type) in sourced_events::<P>()? {
         let policy = Arc::clone(&policy);
-        table = table.on_event(&event_type, move |event, page| {
+        table = table.on_event(domain, &event_type, move |event, page| {
             let trigger = EventRef {
                 stream: page.cover.cloned(),
                 sequence: Some(page.sequence),
@@ -711,7 +773,7 @@ pub(crate) fn dispatch<P: Policy>(policy: P) -> PolicyDispatch {
         });
     }
     let translating = Arc::clone(&policy);
-    table.on_refused(move |_command, refusal, ctx| {
+    Ok(table.on_refused(move |_command, refusal, ctx| {
         let refused = Refused::of(refusal, ctx);
         translating.on_refused(&refused).map_err(|failure| {
             use coded_diagnostic::Diagnostic;
@@ -723,7 +785,7 @@ pub(crate) fn dispatch<P: Policy>(policy: P) -> PolicyDispatch {
                 false => super::route::bug(&failure),
             }
         })
-    })
+    }))
 }
 
 #[cfg(test)]

@@ -270,7 +270,7 @@ mod tx {
 
     impl Policy for Probing {
         const NAME: &'static str = "probing";
-        type Source = Account;
+        type Sources = Account;
         type Target = ProbeDomain;
         const SENDS: &'static [crate::markup::TypeName] = &[crate::markup::TypeName::of::<Probe>()];
 
@@ -384,7 +384,7 @@ mod tx {
 
     impl Policy for ProbeToLedger {
         const NAME: &'static str = "probe-to-ledger";
-        type Source = ProbeDomain;
+        type Sources = ProbeDomain;
         type Target = crate::toys::Ledger;
         const SENDS: &'static [crate::markup::TypeName] =
             &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];

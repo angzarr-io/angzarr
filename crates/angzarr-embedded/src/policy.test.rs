@@ -370,7 +370,7 @@ struct Witness;
 
 impl crate::Policy for Witness {
     const NAME: &'static str = "witness";
-    type Source = crate::toys::Account;
+    type Sources = crate::toys::Account;
     type Target = crate::toys::Ledger;
     const SENDS: &'static [crate::markup::TypeName] =
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
@@ -397,4 +397,65 @@ fn a_policy_is_handed_its_triggers_whole_metadata() {
     let stored = account.pages()[1].meta.clone().unwrap();
     assert!(stored.causation.is_some() && !stored.rules_version.is_empty());
     assert!(WITNESSED.lock().unwrap().contains(&stored), "{stored:?}");
+}
+
+/// A policy over the account's and the ledger's events, naming `EVENTS`.
+struct Both<const NAMED: usize>;
+
+/// What [`Both`] names: a ledger event, an account event, and, with the
+/// third, an event neither records.
+const BOTH_EVENTS: [crate::markup::TypeName; 3] = [
+    crate::markup::TypeName::of::<ledger::Recorded>(),
+    crate::markup::TypeName::of::<crate::toys::account::Opened>(),
+    crate::markup::TypeName {
+        package: "toy.elsewhere.v1",
+        name: "Rang",
+    },
+];
+
+impl<const NAMED: usize> crate::Policy for Both<NAMED> {
+    const NAME: &'static str = "both";
+    type Sources = (crate::toys::Account, crate::toys::Ledger);
+    type Target = crate::toys::Ledger;
+    const EVENTS: &'static [crate::markup::TypeName] = BOTH_EVENTS.split_at(NAMED).0;
+    const SENDS: &'static [crate::markup::TypeName] = &[];
+
+    fn on_event(
+        &self,
+        _event: &crate::Any,
+        _ctx: &crate::markup::PolicyContext,
+    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Report> {
+        Ok(None)
+    }
+}
+
+/// A policy's sources are the domains of the events it names (decision
+/// 14.118, C-0994): each found among its sources, each once, in the order
+/// first named; a hand-written policy naming none reads every event of
+/// every source.
+#[test]
+fn a_policys_input_domains_are_those_of_the_events_it_names() {
+    let named = super::dispatch(Both::<2>).expect("both are sourced");
+    assert_eq!(named.input_domains(), ["ledger", "account"]);
+    let ledger_only = super::dispatch(Both::<1>).expect("sourced");
+    assert_eq!(ledger_only.input_domains(), ["ledger"]);
+    let every = super::dispatch(Both::<0>).expect("every event");
+    assert_eq!(every.input_domains(), ["account", "ledger"]);
+}
+
+/// An event none of a policy's sources records has no domain to read it
+/// from: the policy is refused, naming it.
+#[test]
+fn a_policy_naming_an_event_none_of_its_sources_records_is_refused() {
+    let refused = super::dispatch(Both::<3>).err();
+    assert_eq!(
+        refused,
+        Some(crate::Misconfigured::UnsourcedEvent {
+            component: "both".to_string(),
+            event_type: "toy.elsewhere.v1.Rang".to_string(),
+        })
+    );
+    let mut registry = crate::toys::registry();
+    assert_eq!(registry.policy(Both::<3>).err(), refused);
+    assert_eq!(registry.all_policies().count(), 0);
 }

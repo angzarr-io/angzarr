@@ -42,6 +42,13 @@ pub enum Misconfigured {
     /// A policy or a projector that names no domain it reads: there is no
     /// wildcard domain (decision 14.53). `ANGZARR_REASON_NO_INPUT_DOMAIN`.
     NoInputDomain { component: String, kind: String },
+    /// A policy `component` handling an event (`event_type`, its full name)
+    /// that none of its sources records: its input domains are those of
+    /// the events it names (decision 14.118), and this one has none.
+    UnsourcedEvent {
+        component: String,
+        event_type: String,
+    },
     /// A policy with no output domain:
     /// `ANGZARR_REASON_POLICY_NO_OUTPUT_DOMAIN`.
     PolicyNoOutputDomain { component: String },
@@ -83,6 +90,7 @@ impl Diagnostic for Misconfigured {
             M::PolicyNoOutputDomain { .. } => AngzarrReason::PolicyNoOutputDomain,
             M::RemoteSource { .. } => AngzarrReason::RemoteSource,
             M::EphemeralPolicy { .. } => return "angzarr-embedded-ephemeral-policy",
+            M::UnsourcedEvent { .. } => return coded_diagnostic::code!("unsourced-event"),
         };
         key.as_str_name()
     }
@@ -111,6 +119,13 @@ impl Diagnostic for Misconfigured {
                 vec![text(args::COMPONENT, component), text(args::DOMAIN, domain)]
             }
             M::EphemeralPolicy { component } => vec![text(args::COMPONENT, component)],
+            M::UnsourcedEvent {
+                component,
+                event_type,
+            } => vec![
+                text(args::COMPONENT, component),
+                text("event_type", event_type),
+            ],
         }
     }
 }

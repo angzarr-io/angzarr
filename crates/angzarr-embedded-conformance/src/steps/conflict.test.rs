@@ -92,7 +92,7 @@ fn produced_command(w: &mut Coordinator, name: String) {
 async fn policy_sends(w: &mut Coordinator) {
     let def = w.policies.last().expect("a policy");
     let on = locked(&def.script).reactions[0].on.clone();
-    let cover = w.cover(&def.input.clone(), "p-1");
+    let cover = w.cover(&def.inputs[0].clone(), "p-1");
     w.begin();
     w.record(&cover, &on, None).await;
 }

@@ -86,8 +86,8 @@ impl PolicyComponent for RcPolicy {
     fn name(&self) -> &str {
         &self.0
     }
-    fn input_domain(&self) -> &str {
-        &self.0
+    fn input_domains(&self) -> &[String] {
+        &[]
     }
     fn sends(&self) -> &[String] {
         &[]

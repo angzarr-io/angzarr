@@ -83,9 +83,9 @@ impl PolicyEntry {
         self.dispatch.name()
     }
 
-    /// The domain whose events it handles.
-    pub(crate) fn source(&self) -> &str {
-        self.dispatch.input_domain()
+    /// The domains whose events it handles.
+    pub(crate) fn sources(&self) -> &[String] {
+        self.dispatch.input_domains()
     }
 
     /// What its outputs are held to: its name, output domain and `sends`.
@@ -342,7 +342,7 @@ impl Registry {
     /// registered already ([`Misconfigured::ComponentRegistered`]) and for
     /// a remote domain's events ([`Misconfigured::RemoteSource`]).
     pub fn policy<P: super::Policy>(&mut self, policy: P) -> Result<&mut Self, Misconfigured> {
-        let dispatch = super::policy::dispatch(policy);
+        let dispatch = super::policy::dispatch(policy)?;
         let output_domain = dispatch.output_domain().to_string();
         self.push_policy(Box::new(dispatch), output_domain)
     }
@@ -384,7 +384,7 @@ impl Registry {
             sends: dispatch.sends(),
         };
         self.catalog
-            .list_policy(dispatch.input_domain(), declared)?;
+            .list_policy(dispatch.input_domains(), declared)?;
         self.policies.push(PolicyEntry {
             dispatch,
             output_domain,
@@ -392,14 +392,15 @@ impl Registry {
         Ok(self)
     }
 
-    /// The policies of `source`'s events, in registration order.
+    /// The policies of `source`'s events (one of its sources), in
+    /// registration order.
     pub(crate) fn policies<'r>(
         &'r self,
         source: &'r str,
     ) -> impl Iterator<Item = &'r PolicyEntry> + 'r {
         self.policies
             .iter()
-            .filter(move |entry| entry.source() == source)
+            .filter(move |entry| entry.sources().iter().any(|d| d == source))
     }
 
     /// Every registered policy, in registration order.

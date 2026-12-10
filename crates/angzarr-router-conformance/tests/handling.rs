@@ -472,7 +472,7 @@ async fn second_registered(w: &mut HandlingWorld, kind: String, name: String) {
             name,
             angzarr_router::rebuild::Rebuilder::new(|| ()),
         )),
-        "policy" => builder.policy(PolicyDispatch::new(name, "order", "inventory")),
+        "policy" => builder.policy(PolicyDispatch::new(name, "inventory")),
         "process manager" => builder.process_manager(
             angzarr_router::process_manager::ProcessManagerDispatch::new(
                 name.clone(),
@@ -1020,11 +1020,7 @@ fn stock_short(item: &str, on_hand: u32) -> prost_types::Any {
 )]
 async fn no_refusal_callback(w: &mut HandlingWorld) {
     let router = RouterBuilder::new()
-        .policy(PolicyDispatch::new(
-            "order-fulfillment",
-            "order",
-            "inventory",
-        ))
+        .policy(PolicyDispatch::new("order-fulfillment", "inventory"))
         .build()
         .expect("one policy");
     let outcome = router
@@ -1343,8 +1339,11 @@ async fn answers_command_then_fact(w: &mut HandlingWorld) {
 async fn react(w: &mut HandlingWorld, trigger: pb::EventBook) {
     let (name, input, output) = w.policy.clone().expect("a policy");
     let outputs = w.policy_outputs.clone();
-    let policy = PolicyDispatch::new(name, input, output)
-        .on_event("orders.v1.OrderPlaced", move |_e, _c| Ok(outputs.clone()));
+    let policy = PolicyDispatch::new(name, output).on_event(
+        &input,
+        "orders.v1.OrderPlaced",
+        move |_e, _c| Ok(outputs.clone()),
+    );
     let router = RouterBuilder::new()
         .policy(policy)
         .build()
@@ -1468,12 +1467,12 @@ async fn callback_bugs(w: &mut HandlingWorld, name: String) {
 }
 
 async fn translate(w: &mut HandlingWorld, typed: prost_types::Any) {
-    let (name, input, output) = w.policy.clone().expect("a policy");
+    let (name, _, output) = w.policy.clone().expect("a policy");
     let translated = w.translated.clone();
     let policy = match w.callback {
-        Callback::None => PolicyDispatch::new(name, input, output),
-        Callback::StockShortToStockUnavailable => PolicyDispatch::new(name, input, output)
-            .on_refused(move |command, refusal, _ctx| {
+        Callback::None => PolicyDispatch::new(name, output),
+        Callback::StockShortToStockUnavailable => {
+            PolicyDispatch::new(name, output).on_refused(move |command, refusal, _ctx| {
                 translated
                     .lock()
                     .unwrap()
@@ -1487,7 +1486,8 @@ async fn translate(w: &mut HandlingWorld, typed: prost_types::Any) {
                 Ok(conf::any_of(&conf::orders::v1::StockUnavailable {
                     item: short.item,
                 }))
-            }),
+            })
+        }
     };
     let router = RouterBuilder::new()
         .policy(policy)

@@ -54,7 +54,7 @@ fn test_the_kinds_adapters_match_the_golden_file() {
 fn test_a_policys_adapter_declares_its_sends() {
     let source = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
     let flat: String = source.split_whitespace().collect();
-    let declaration = "#[policy(name=\"policy-ledger-audit\",source=LedgerState,target=AuditState,sends=[Audit])]";
+    let declaration = "#[policy(name=\"policy-ledger-audit\",sources=[LedgerState],target=AuditState,sends=[Audit])]";
     assert!(flat.contains(declaration), "{source}");
 }
 

@@ -85,7 +85,7 @@ pub(crate) struct Script {
 /// One policy.
 pub(crate) struct Policy {
     pub(crate) name: String,
-    pub(crate) input: String,
+    pub(crate) inputs: Vec<String>,
     /// The full names it lists in its sends (decision 14.126).
     pub(crate) sends: Vec<String>,
     pub(crate) script: Arc<Mutex<Script>>,
@@ -158,8 +158,8 @@ impl PolicyComponent for Policy {
         &self.name
     }
 
-    fn input_domain(&self) -> &str {
-        &self.input
+    fn input_domains(&self) -> &[String] {
+        &self.inputs
     }
 
     fn sends(&self) -> &[String] {
@@ -203,8 +203,11 @@ impl PolicyComponent for Policy {
                     [("command_type".to_string(), command_type)],
                 ))
             }
+            // A fact of the trigger's own domain, the stream it goes to.
             Some(Translation::Fact(name)) => Ok(TranslateResponse {
-                fact: Some(payload(&self.input, name)),
+                fact: (request.trigger.as_ref())
+                    .and_then(|book| book.cover.as_ref())
+                    .map(|cover| payload(&cover.domain, name)),
             }),
             Some(Translation::Empty) => Ok(TranslateResponse {
                 fact: Some(Any::default()),

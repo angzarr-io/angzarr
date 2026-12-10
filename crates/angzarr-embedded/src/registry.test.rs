@@ -389,9 +389,17 @@ fn the_registry_names_its_policies_and_projectors_in_order() {
     assert_eq!(registry.catalog().policy_names().count(), 0);
     assert_eq!(registry.catalog().projector_names().count(), 0);
     registry
-        .policy_dispatch(PolicyDispatch::new("b-policy", "x", "y"))
+        .policy_dispatch(PolicyDispatch::new("b-policy", "y").on_event(
+            "x",
+            "x.v1.Noted",
+            |_, _| Ok(vec![]),
+        ))
         .unwrap()
-        .policy_dispatch(PolicyDispatch::new("a-policy", "x", "y"))
+        .policy_dispatch(PolicyDispatch::new("a-policy", "y").on_event(
+            "x",
+            "x.v1.Noted",
+            |_, _| Ok(vec![]),
+        ))
         .unwrap()
         .projector_handler(&["x"], Named("b-view"))
         .unwrap()

@@ -459,7 +459,7 @@ pub struct NoteBumps;
 
 impl Policy for NoteBumps {
     const NAME: &'static str = "counter-notes";
-    type Source = Counter;
+    type Sources = Counter;
     type Target = Counter;
     const SENDS: &'static [TypeName] = &[TypeName::of::<wire::Note>()];
     const EVENTS: &'static [TypeName] = &[TypeName::of::<wire::Bumped>()];
@@ -500,7 +500,7 @@ pub struct BankBumps;
 
 impl Policy for BankBumps {
     const NAME: &'static str = "counter-bank";
-    type Source = Counter;
+    type Sources = Counter;
     type Target = Bank;
     const SENDS: &'static [TypeName] = &[TypeName::of::<wire::Deposit>()];
     const EVENTS: &'static [TypeName] = &[TypeName::of::<wire::Bumped>()];
@@ -853,7 +853,7 @@ pub struct PlayerBumps;
 
 impl Policy for PlayerBumps {
     const NAME: &'static str = "player-bumps";
-    type Source = Player;
+    type Sources = Player;
     type Target = Counter;
     const SENDS: &'static [TypeName] = &[TypeName::of::<wire::Bump>()];
 

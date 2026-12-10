@@ -54,8 +54,8 @@ fn buyin() -> DomainDispatch<TestState> {
 }
 
 fn buyin_wallet() -> PolicyDispatch {
-    PolicyDispatch::new("buyin-wallet", "buyin", "wallet")
-        .on_event(&fq::<BuyInStarted>(), |event, _ctx| {
+    PolicyDispatch::new("buyin-wallet", "wallet")
+        .on_event("buyin", &fq::<BuyInStarted>(), |event, _ctx| {
             let started = BuyInStarted::decode(event.value.as_slice()).expect("BuyInStarted");
             Ok(vec![policy::command(
                 Some(uuid_of(1)),

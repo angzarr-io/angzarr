@@ -90,8 +90,10 @@ impl PolicyComponent for AwaitedPolicy {
     fn name(&self) -> &str {
         "remote-policy"
     }
-    fn input_domain(&self) -> &str {
-        "order"
+    fn input_domains(&self) -> &[String] {
+        static SOURCES: std::sync::LazyLock<Vec<String>> =
+            std::sync::LazyLock::new(|| vec!["order".to_string()]);
+        &SOURCES
     }
     fn sends(&self) -> &[String] {
         &[]
@@ -264,7 +266,7 @@ async fn a_boxed_policy_is_awaited_until_it_answers() {
         translation: pending_translation,
     });
     assert_eq!(PolicyComponent::name(&policy), "remote-policy");
-    assert_eq!(PolicyComponent::input_domain(&policy), "order");
+    assert_eq!(PolicyComponent::input_domains(&policy), ["order"]);
 
     let req = trigger();
     let mut handled = pin!(PolicyComponent::react(&policy, &req));
@@ -365,7 +367,7 @@ async fn first_poll<F: Future>(future: F) -> F::Output {
 
 /// A policy whose one refusal callback answers StockUnreserved.
 fn translating() -> PolicyDispatch {
-    PolicyDispatch::new("p", "order", "inventory")
+    PolicyDispatch::new("p", "inventory")
         .on_refused(|_command, _refusal, _ctx| Ok(stock_unreserved()))
 }
 

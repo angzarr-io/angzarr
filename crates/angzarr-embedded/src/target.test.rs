@@ -441,9 +441,9 @@ fn a_domain_neither_here_nor_remote_is_unknown() {
 /// A policy from the till into the bank: each Rung deposits into the bank
 /// stream of the till's root.
 fn till_to_bank() -> PolicyDispatch {
-    PolicyDispatch::new("till-bank", "till", "bank")
+    PolicyDispatch::new("till-bank", "bank")
         .sending(["toy.bank.v1.Deposit"])
-        .on_event(RUNG, |_, source| {
+        .on_event("till", RUNG, |_, source| {
             Ok(vec![angzarr_router::policy::command(
                 source.cover.and_then(|c| c.root.clone()),
                 any("/toy.bank.v1.Deposit"),
@@ -509,7 +509,7 @@ fn a_policy_step_into_a_remote_domain_goes_to_its_coordinator() {
 
 /// A policy of the till's events, into nothing it ever reaches.
 fn till_policy(name: &str, source: &str) -> PolicyDispatch {
-    PolicyDispatch::new(name, source, "till").on_event(RUNG, |_, _| Ok(vec![]))
+    PolicyDispatch::new(name, "till").on_event(source, RUNG, |_, _| Ok(vec![]))
 }
 
 /// A projector, as the router's `ProjectorHandler`, that projects nothing.

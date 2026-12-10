@@ -193,7 +193,7 @@ fn pm_main_unchanged(w: &mut Coordinator) {
 
 #[then(regex = r#"^the (\w+) fact is delivered to the trigger's stream with edition "([\w-]+)"$"#)]
 fn refusal_fact_in_edition(w: &mut Coordinator, fact: String, edition: String) {
-    let input = w.policies.last().expect("a policy").input.clone();
+    let input = w.policies.last().expect("a policy").inputs[0].clone();
     let facts: Vec<Delivered> = w
         .business(&input)
         .delivered()
@@ -1067,7 +1067,7 @@ fn position_past(w: &mut Coordinator, policy: String, event: String) {
         .iter()
         .find(|def| def.name == policy)
         .expect("the policy")
-        .input
+        .inputs[0]
         .clone();
     let passed: Vec<(Cover, u64)> = w
         .store_covers(&input)

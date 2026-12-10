@@ -176,7 +176,9 @@ impl CoordinatorPort for Remote {
 /// script.
 pub(crate) struct PolicyDef {
     pub(crate) name: String,
-    pub(crate) input: String,
+    /// The domains whose events it reacts to, the first the scenario's
+    /// "translating from".
+    pub(crate) inputs: Vec<String>,
     pub(crate) output: String,
     pub(crate) script: Arc<Mutex<Script>>,
 }
@@ -277,15 +279,27 @@ impl Coordinator {
     /// The policy `name`, from `input` to `output`, registered with its
     /// script empty if it is not yet: its script.
     pub(crate) fn policy(&mut self, name: &str, input: &str, output: &str) -> Arc<Mutex<Script>> {
+        self.policy_from(name, &[input], output)
+    }
+
+    /// [`Coordinator::policy`] reacting to the events of each of `inputs`.
+    pub(crate) fn policy_from(
+        &mut self,
+        name: &str,
+        inputs: &[&str],
+        output: &str,
+    ) -> Arc<Mutex<Script>> {
         if let Some(def) = self.policies.iter().find(|p| p.name == name) {
             return Arc::clone(&def.script);
         }
-        self.domain(input);
+        for input in inputs {
+            self.domain(input);
+        }
         self.domain(output);
         let script = Arc::new(Mutex::new(Script::default()));
         self.policies.push(PolicyDef {
             name: name.to_string(),
-            input: input.to_string(),
+            inputs: inputs.iter().map(|input| input.to_string()).collect(),
             output: output.to_string(),
             script: Arc::clone(&script),
         });
@@ -621,7 +635,7 @@ impl Coordinator {
             let sends = crate::tests::policy::locked(&def.script).sends(&def.output);
             let policy = Policy {
                 name: def.name.clone(),
-                input: def.input.clone(),
+                inputs: def.inputs.clone(),
                 sends,
                 script: Arc::clone(&def.script),
             };

@@ -1521,6 +1521,25 @@ impl<S: Ingests<F>, F: DomainMessage> Translation<S> for F {
     }
 }
 
+/// [`Translation`] for a policy of several sources (decision 14.118): any
+/// fact, since which source ingests it is the trigger's to say, and the
+/// trigger is known only when the refusal comes. Its domain holds it to
+/// what it ingests when it is recorded: a fact it does not take is the
+/// policy's bad output (C-1076).
+macro_rules! translations {
+    ($($source:ident),+) => {
+        impl<$($source: EventSource,)+ F: DomainMessage> Translation<($($source,)+)> for F {
+            fn fact(self) -> Any {
+                pack_message(&self)
+            }
+        }
+    };
+}
+
+translations!(A, B);
+translations!(A, B, C);
+translations!(A, B, C, D);
+
 /// A Translate callback's answer as [`Policy::on_refused`] returns it: its
 /// fact, one the policy's source `S` ingests, packed; or its error as a
 /// [`Report`], whose code and args are the dead letter's `cause`.

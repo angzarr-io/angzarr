@@ -100,25 +100,23 @@ type Seen = Arc<
 /// InsufficientFunds into the buy-in fact FundsUnavailable, and every other
 /// refusal a Bug.
 fn buyin_wallet(seen: Seen) -> PolicyDispatch {
-    PolicyDispatch::new("buyin-wallet", "buyin", "wallet").on_refused(
-        move |command, refusal, ctx| {
-            seen.lock().unwrap().push((
-                command.clone(),
-                refusal.clone(),
-                ctx.trigger.cover.cloned(),
-                ctx.trigger.sequence.sequence,
-                ctx.trigger.meta.and_then(|m| m.correlation_id.clone()),
-                ctx.command.clone(),
-            ));
-            if crate::type_name_from_url(&refusal.type_url) != fq::<InsufficientFunds>() {
-                return Err(CodedError::bug("UNHANDLED_REFUSAL", []).into());
-            }
-            let funds = InsufficientFunds::decode(refusal.value.as_slice()).expect("decodes");
-            Ok(any_of(&FundsUnavailable {
-                available: funds.available,
-            }))
-        },
-    )
+    PolicyDispatch::new("buyin-wallet", "wallet").on_refused(move |command, refusal, ctx| {
+        seen.lock().unwrap().push((
+            command.clone(),
+            refusal.clone(),
+            ctx.trigger.cover.cloned(),
+            ctx.trigger.sequence.sequence,
+            ctx.trigger.meta.and_then(|m| m.correlation_id.clone()),
+            ctx.command.clone(),
+        ));
+        if crate::type_name_from_url(&refusal.type_url) != fq::<InsufficientFunds>() {
+            return Err(CodedError::bug("UNHANDLED_REFUSAL", []).into());
+        }
+        let funds = InsufficientFunds::decode(refusal.value.as_slice()).expect("decodes");
+        Ok(any_of(&FundsUnavailable {
+            available: funds.available,
+        }))
+    })
 }
 
 // The callback's answer is the domestic fact's payload alone.
@@ -193,7 +191,7 @@ fn an_unhandled_refusal_or_a_failing_callback_is_a_bug() {
         .translate(&req)
         .expect_err("a bug");
     assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
-    let failing = PolicyDispatch::new("p", "buyin", "wallet")
+    let failing = PolicyDispatch::new("p", "wallet")
         .on_refused(|_command, _refusal, _ctx| Err(HandlerError::Other("boom".to_string())));
     assert_eq!(
         failing.translate(&request()).expect_err("a bug").code,
@@ -205,13 +203,13 @@ fn an_unhandled_refusal_or_a_failing_callback_is_a_bug() {
 // refused command's type URL (C-0670).
 #[test]
 fn with_no_callback_translate_is_no_refusal_handler() {
-    let err = PolicyDispatch::new("p", "buyin", "wallet")
+    let err = PolicyDispatch::new("p", "wallet")
         .translate(&request())
         .expect_err("no callback");
     assert_eq!(err.code, AngzarrReason::NoRefusalHandler.as_str_name());
     assert_eq!(err.extras.get("command_type"), Some(&hold_funds().type_url));
     assert_eq!(err.grpc, crate::error::GrpcCode::Internal);
-    let err = PolicyDispatch::new("p", "buyin", "wallet")
+    let err = PolicyDispatch::new("p", "wallet")
         .translate(&cpb::TranslateRequest::default())
         .expect_err("no callback");
     assert_eq!(err.extras.get("command_type"), Some(&String::new()));
@@ -223,17 +221,16 @@ fn with_no_callback_translate_is_no_refusal_handler() {
 fn an_empty_request_reaches_the_callback_as_empty_parts() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let captured = seen.clone();
-    let policy =
-        PolicyDispatch::new("p", "buyin", "wallet").on_refused(move |command, refusal, ctx| {
-            captured.lock().unwrap().push((
-                command.clone(),
-                refusal.clone(),
-                ctx.trigger.cover.cloned(),
-                ctx.trigger.sequence,
-                ctx.trigger.meta.cloned(),
-            ));
-            Ok(Any::default())
-        });
+    let policy = PolicyDispatch::new("p", "wallet").on_refused(move |command, refusal, ctx| {
+        captured.lock().unwrap().push((
+            command.clone(),
+            refusal.clone(),
+            ctx.trigger.cover.cloned(),
+            ctx.trigger.sequence,
+            ctx.trigger.meta.cloned(),
+        ));
+        Ok(Any::default())
+    });
     assert_eq!(
         policy.translate(&cpb::TranslateRequest::default()),
         Ok(cpb::TranslateResponse {
@@ -256,7 +253,7 @@ fn an_empty_request_reaches_the_callback_as_empty_parts() {
 // A later on_refused replaces the earlier: there is one callback.
 #[test]
 fn there_is_one_callback_per_policy() {
-    let policy = PolicyDispatch::new("p", "buyin", "wallet")
+    let policy = PolicyDispatch::new("p", "wallet")
         .on_refused(|_c, _r, _x| Ok(any_of(&BuyInFailed { requested: 1 })))
         .on_refused(|_c, _r, _x| Ok(any_of(&BuyInFailed { requested: 2 })));
     assert_eq!(

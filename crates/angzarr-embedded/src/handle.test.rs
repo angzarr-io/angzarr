@@ -208,7 +208,7 @@ const DEEP: i64 = 12;
 
 impl crate::Policy for Deeper {
     const NAME: &'static str = "deeper";
-    type Source = Ledger;
+    type Sources = Ledger;
     type Target = Ledger;
     const SENDS: &'static [crate::markup::TypeName] =
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
@@ -833,7 +833,7 @@ struct DepositsOnly;
 
 impl crate::Policy for DepositsOnly {
     const NAME: &'static str = "deposits-only";
-    type Source = Account;
+    type Sources = Account;
     type Target = Ledger;
     const SENDS: &'static [crate::markup::TypeName] =
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
@@ -1286,7 +1286,7 @@ struct TwoLedgers;
 
 impl crate::Policy for TwoLedgers {
     const NAME: &'static str = "two-ledgers";
-    type Source = Account;
+    type Sources = Account;
     type Target = Ledger;
     const SENDS: &'static [crate::markup::TypeName] =
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
@@ -1526,7 +1526,7 @@ struct SweepNine;
 
 impl crate::Policy for SweepNine {
     const NAME: &'static str = "sweep-nine";
-    type Source = Account;
+    type Sources = Account;
     type Target = Account;
     const SENDS: &'static [crate::markup::TypeName] = &[crate::markup::TypeName::of::<
         crate::toys::account::cmd::Sweep,
@@ -1600,7 +1600,7 @@ struct AnsweringBookkeeping(Answered);
 
 impl crate::Policy for AnsweringBookkeeping {
     const NAME: &'static str = "answering-bookkeeping";
-    type Source = Account;
+    type Sources = Account;
     type Target = Ledger;
     const SENDS: &'static [crate::markup::TypeName] =
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
@@ -1625,7 +1625,7 @@ struct UnansweringBookkeeping;
 
 impl crate::Policy for UnansweringBookkeeping {
     const NAME: &'static str = "unanswering-bookkeeping";
-    type Source = Account;
+    type Sources = Account;
     type Target = Ledger;
     const SENDS: &'static [crate::markup::TypeName] =
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
@@ -2223,8 +2223,8 @@ impl crate::angzarr_router::router::PolicyComponent for Unchecked {
     fn name(&self) -> &str {
         "unchecked"
     }
-    fn input_domain(&self) -> &str {
-        "account"
+    fn input_domains(&self) -> &[String] {
+        crate::toys::sources!("account")
     }
     fn sends(&self) -> &[String] {
         crate::toys::sends!(

@@ -2,7 +2,10 @@
 //! of events, Translate one refusal of a command it sent (decision 14.118;
 //! docs/design/policies.md §6).
 //!
-//! A policy holds NO state and rebuilds nothing. React is handed ONE
+//! A policy may read events of several domains: its sources are the
+//! domains of the events it names (decision 14.118; the descriptor's
+//! `input_domains`), each event registered with the domain that records
+//! it. A policy holds NO state and rebuilds nothing. React is handed ONE
 //! stream's EventBook of one or more pages (decision 14.118): each page of a
 //! declared event type answers its outputs, an undeclared one nothing
 //! (C-0051, C-0710). An output is the destination stream's root, the payload
@@ -157,7 +160,9 @@ pub type RefusalFn =
 /// The dispatch table for one policy component.
 pub struct PolicyDispatch {
     name: String,
-    input_domain: String,
+    /// The domains of the events it names, each once, in the order first
+    /// named.
+    input_domains: Vec<String>,
     output_domain: String,
     sends: Vec<String>,
     handlers: HashMap<String, EventFn>,
@@ -165,17 +170,13 @@ pub struct PolicyDispatch {
 }
 
 impl PolicyDispatch {
-    /// An empty policy table reacting to events of its one source domain,
-    /// `input_domain`, with commands and facts for its one destination
-    /// domain, `output_domain` (decision 14.24).
-    pub fn new(
-        name: impl Into<String>,
-        input_domain: impl Into<String>,
-        output_domain: impl Into<String>,
-    ) -> Self {
+    /// An empty policy table with commands and facts for its one
+    /// destination domain, `output_domain` (decision 14.24). Its sources
+    /// are the domains of the events it names ([`PolicyDispatch::on_event`]).
+    pub fn new(name: impl Into<String>, output_domain: impl Into<String>) -> Self {
         PolicyDispatch {
             name: name.into(),
-            input_domain: input_domain.into(),
+            input_domains: Vec::new(),
             output_domain: output_domain.into(),
             sends: Vec::new(),
             handlers: HashMap::new(),
@@ -183,17 +184,22 @@ impl PolicyDispatch {
         }
     }
 
-    /// Registers the reaction to a fully-qualified event type; it receives
-    /// the event's [`PageContext`]: the source book's cover, the event's
-    /// sequence and its metadata.
+    /// Registers the reaction to a fully-qualified event type that
+    /// `domain` records, which makes `domain` one of its sources; it
+    /// receives the event's [`PageContext`]: the source book's cover, the
+    /// event's sequence and its metadata.
     pub fn on_event(
         mut self,
+        domain: &str,
         full_name: &str,
         thunk: impl for<'a> Fn(&Any, &PageContext<'a>) -> Result<Vec<cpb::Output>, HandlerError>
             + Send
             + Sync
             + 'static,
     ) -> Self {
+        if !self.input_domains.iter().any(|held| held == domain) {
+            self.input_domains.push(domain.to_string());
+        }
         self.handlers.insert(full_name.to_string(), Box::new(thunk));
         self
     }
@@ -226,9 +232,10 @@ impl PolicyDispatch {
         &self.name
     }
 
-    /// The domain whose events this policy consumes.
-    pub fn input_domain(&self) -> &str {
-        &self.input_domain
+    /// The domains whose events this policy consumes: those of the events
+    /// it names, each once, in the order first named.
+    pub fn input_domains(&self) -> &[String] {
+        &self.input_domains
     }
 
     /// The one domain its commands and facts go to: the descriptor's

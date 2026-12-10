@@ -56,6 +56,17 @@ macro_rules! sends {
 }
 pub(crate) use sends;
 
+/// A hand-written `PolicyComponent`'s `input_domains`, built once.
+macro_rules! sources {
+    ($($domain:literal),* $(,)?) => {{
+        static SOURCES: ::std::sync::OnceLock<Vec<String>> = ::std::sync::OnceLock::new();
+        SOURCES
+            .get_or_init(|| vec![$($domain.to_string()),*])
+            .as_slice()
+    }};
+}
+pub(crate) use sources;
+
 // ---------------------------------------------------------------- ids
 
 /// A UUID whose first byte is `tag` and whose last bytes are `n`: ids of
@@ -1204,7 +1215,7 @@ pub struct Bookkeeping;
 
 impl Policy for Bookkeeping {
     const NAME: &'static str = "bookkeeping";
-    type Source = Account;
+    type Sources = Account;
     type Target = Ledger;
     const SENDS: &'static [crate::markup::TypeName] =
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
@@ -1445,7 +1456,7 @@ pub struct Unlucky;
 
 impl crate::Policy for Unlucky {
     const NAME: &'static str = "unlucky";
-    type Source = Account;
+    type Sources = Account;
     type Target = Ledger;
     const SENDS: &'static [crate::markup::TypeName] =
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];

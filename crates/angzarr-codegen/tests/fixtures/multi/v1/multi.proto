@@ -1,0 +1,68 @@
+// A policy of two sources (decision 14.118): the order's and the returns'
+// events each reserve stock in the inventory.
+syntax = "proto3";
+package multi.v1;
+import "io/angzarr/v1/options.proto";
+
+message OrderState {
+  option (io.angzarr.v1.component) = {
+    component_name: "order"
+    aggregate: {domain: "order"}
+  };
+}
+
+message ReturnsState {
+  option (io.angzarr.v1.component) = {
+    component_name: "returns"
+    aggregate: {domain: "returns"}
+  };
+}
+
+message InventoryState {
+  option (io.angzarr.v1.component) = {
+    component_name: "inventory"
+    aggregate: {domain: "inventory"}
+  };
+}
+
+message ToInventory {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-to-inventory"
+    policy: {output_domain: "inventory" sends: "multi.v1.ReserveStock"}
+  };
+}
+
+message PlaceOrder {
+  option (io.angzarr.v1.command) = {
+    component: "multi.v1.OrderState"
+    emits: "multi.v1.OrderPlaced"
+  };
+}
+
+message OrderPlaced {
+  option (io.angzarr.v1.event) = {component: "multi.v1.OrderState"};
+  option (io.angzarr.v1.event) = {component: "multi.v1.ToInventory"};
+}
+
+message ReceiveReturn {
+  option (io.angzarr.v1.command) = {
+    component: "multi.v1.ReturnsState"
+    emits: "multi.v1.ReturnReceived"
+  };
+}
+
+message ReturnReceived {
+  option (io.angzarr.v1.event) = {component: "multi.v1.ReturnsState"};
+  option (io.angzarr.v1.event) = {component: "multi.v1.ToInventory"};
+}
+
+message ReserveStock {
+  option (io.angzarr.v1.command) = {
+    component: "multi.v1.InventoryState"
+    emits: "multi.v1.StockReserved"
+  };
+}
+
+message StockReserved {
+  option (io.angzarr.v1.event) = {component: "multi.v1.InventoryState"};
+}

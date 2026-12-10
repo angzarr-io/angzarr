@@ -54,10 +54,11 @@ fn caused(output: cpb::Output, sequence: u64) -> cpb::Output {
 }
 
 fn order_policy() -> PolicyDispatch {
-    PolicyDispatch::new("order-inventory", "order", "inventory")
-        .on_event("test.order.OrderPlaced", |_event, _ctx| {
-            Ok(vec![reserve(7), hold(8)])
-        })
+    PolicyDispatch::new("order-inventory", "inventory").on_event(
+        "order",
+        "test.order.OrderPlaced",
+        |_event, _ctx| Ok(vec![reserve(7), hold(8)]),
+    )
 }
 
 // The builders carry a root and a payload in the arm of its kind
@@ -189,7 +190,8 @@ fn an_undeclared_event_a_meta_event_or_no_book_answers_nothing() {
 fn react_hands_every_page_of_the_book_in_order() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let captured = seen.clone();
-    let policy = PolicyDispatch::new("p", "order", "inventory").on_event(
+    let policy = PolicyDispatch::new("p", "inventory").on_event(
+        "order",
         "test.order.OrderPlaced",
         move |_event, ctx| {
             captured.lock().unwrap().push(ctx.sequence.sequence);
@@ -211,7 +213,8 @@ fn react_hands_every_page_of_the_book_in_order() {
 fn a_reaction_sees_its_triggers_cover_sequence_and_metadata() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let captured = seen.clone();
-    let policy = PolicyDispatch::new("p", "order", "inventory").on_event(
+    let policy = PolicyDispatch::new("p", "inventory").on_event(
+        "order",
         "test.order.OrderPlaced",
         move |_event, ctx| {
             captured.lock().unwrap().push((
@@ -236,10 +239,11 @@ fn a_reaction_sees_its_triggers_cover_sequence_and_metadata() {
 
 #[test]
 fn a_failing_reaction_is_a_bug() {
-    let policy = PolicyDispatch::new("p", "order", "inventory")
-        .on_event("test.order.OrderPlaced", |_event, _ctx| {
-            Err(HandlerError::Other("boom".to_string()))
-        });
+    let policy = PolicyDispatch::new("p", "inventory").on_event(
+        "order",
+        "test.order.OrderPlaced",
+        |_event, _ctx| Err(HandlerError::Other("boom".to_string())),
+    );
     let err = policy
         .react(&trigger(
             "order",
@@ -253,10 +257,11 @@ fn a_failing_reaction_is_a_bug() {
 // is the refusal's key (C-0875's rule).
 #[test]
 fn a_refusal_from_a_reaction_is_a_bug_caused_by_its_key() {
-    let policy = PolicyDispatch::new("p", "order", "inventory")
-        .on_event("test.order.OrderPlaced", |_event, _ctx| {
-            Err(Refusal::new(typed("test.order.Nope")).into())
-        });
+    let policy = PolicyDispatch::new("p", "inventory").on_event(
+        "order",
+        "test.order.OrderPlaced",
+        |_event, _ctx| Err(Refusal::new(typed("test.order.Nope")).into()),
+    );
     let err = policy
         .react(&trigger(
             "order",
@@ -274,9 +279,34 @@ fn a_refusal_from_a_reaction_is_a_bug_caused_by_its_key() {
 fn accessors_report_name_domains_and_types() {
     let policy = order_policy();
     assert_eq!(policy.name(), "order-inventory");
-    assert_eq!(policy.input_domain(), "order");
+    assert_eq!(policy.input_domains(), ["order"]);
     assert_eq!(policy.output_domain(), "inventory");
     assert_eq!(policy.event_types(), vec!["test.order.OrderPlaced"]);
+}
+
+/// A policy's sources are the domains of the events it names (decision
+/// 14.118): each once, in the order first named, so a policy reading two
+/// domains is run for the events of both.
+#[test]
+fn a_policys_sources_are_the_domains_of_the_events_it_names() {
+    let policy = PolicyDispatch::new("to-inventory", "inventory")
+        .on_event("order", "test.order.OrderPlaced", |_, _| Ok(vec![]))
+        .on_event("returns", "test.returns.ReturnReceived", |_, _| Ok(vec![]))
+        .on_event("order", "test.order.OrderAmended", |_, _| Ok(vec![]));
+    assert_eq!(policy.input_domains(), ["order", "returns"]);
+    let mut types = policy.event_types();
+    types.sort();
+    assert_eq!(
+        types,
+        [
+            "test.order.OrderAmended",
+            "test.order.OrderPlaced",
+            "test.returns.ReturnReceived"
+        ]
+    );
+    assert!(PolicyDispatch::new("idle", "inventory")
+        .input_domains()
+        .is_empty());
 }
 
 /// A policy lists what it sends (decision 14.126): the coordinator holds

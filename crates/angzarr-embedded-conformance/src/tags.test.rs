@@ -178,13 +178,6 @@ const UNBOUND_BUS_REDELIVERY: Tag = Tag {
     why: "a redelivered live event is the generic bus's (deduplicated by its window, held by angzarr-bus's conformance suite); no binding drives a bus redelivery to a projector here",
 };
 
-/// A policy is registered over one input domain
-/// (`router::PolicyComponent::input_domain`).
-const UNBOUND_MULTI_SOURCE_POLICY: Tag = Tag {
-    name: "unbound_multi_source_policy",
-    why: "a policy is registered over one input domain: a policy reacting to events of several domains is not built yet",
-};
-
 /// The in-memory store ends an edition's streams in one transaction: a
 /// store that ends some of them and keeps failing on another cannot be
 /// driven through it.
@@ -253,7 +246,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // fact_flow.feature
     // policy_addressing.feature
     ("C-0993", UNBOUND_METRICS),
-    ("C-0994", UNBOUND_MULTI_SOURCE_POLICY),
     ("C-1059", UNBOUND_METRICS),
     // policy_facts.feature
     // policy_refusal.feature

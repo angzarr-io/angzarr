@@ -241,7 +241,7 @@ fn trigger_dead_lettered(w: &mut Coordinator, reason: String, that: String, afte
 )]
 fn nothing_delivered(w: &mut Coordinator) {
     let def = w.policies.last().expect("a policy");
-    let source = def.input.clone();
+    let source = def.inputs[0].clone();
     let outputs: Vec<String> = crate::tests::policy::locked(&def.script)
         .reactions
         .iter()
@@ -290,7 +290,7 @@ fn no_root_filled(w: &mut Coordinator, delivered: String, domain: String) {
 
 #[then(regex = r"^nothing is (?:delivered|sent) to any other domain$")]
 fn nothing_elsewhere(w: &mut Coordinator) {
-    let source = w.policies.last().expect("a policy").input.clone();
+    let source = w.policies.last().expect("a policy").inputs[0].clone();
     let output = w.policies.last().expect("a policy").output.clone();
     for (name, remote) in &w.remotes {
         if *name != output {
@@ -315,7 +315,43 @@ fn follows_on_policy_bug(w: &mut Coordinator) {
     // The default setting moves the policy's position past the trigger,
     // the dead letter its record (`OnPolicyBug::MovePast`).
     let def = w.policies.last().expect("a policy");
-    let (name, input) = (def.name.clone(), def.input.clone());
+    let (name, input) = (def.name.clone(), def.inputs[0].clone());
     let cover = w.cover(&input, "p-1");
     assert_eq!(w.position(&name, &cover), w.pages(&cover).len() as u64);
+}
+
+#[then(regex = r#"^"([\w-]+)" handles two (\w+) commands$"#)]
+fn handles_two(w: &mut Coordinator, domain: String, command: String) {
+    let handled = deliveries(w, &domain, &command);
+    assert_eq!(handled.len(), 2, "{handled:?}");
+}
+
+/// Each output names its own trigger (C-0994): of the two commands the
+/// policy's destination handled, one was caused by the first stream's
+/// event, the other by the second's, whichever source it came from.
+#[then(
+    regex = r#"^one names the (\w+) event of (\w+) "([\w-]+)" as its causation and the other the (\w+) event of (\w+) "([\w-]+)"$"#
+)]
+fn caused_one_each(
+    w: &mut Coordinator,
+    first: String,
+    first_domain: String,
+    first_root: String,
+    second: String,
+    second_domain: String,
+    second_root: String,
+) {
+    let def = w.policies.last().expect("a policy");
+    let destination = def.output.clone();
+    let mut causes: Vec<Cover> = (w.business(&destination).delivered().iter())
+        .filter_map(Delivered::causation)
+        .filter_map(|cause| cause.stream)
+        .collect();
+    causes.sort_by_key(|cover| cover.domain.clone());
+    let mut wanted = [
+        w.cover(&first_domain, &first_root),
+        w.cover(&second_domain, &second_root),
+    ];
+    wanted.sort_by_key(|cover| cover.domain.clone());
+    assert_eq!(causes, wanted, "caused by {first} and {second}");
 }

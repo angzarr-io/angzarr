@@ -275,7 +275,7 @@ pub mod adapters {
     );
     #[policy(
         name = "policy-ledger-audit",
-        source = LedgerState,
+        sources = [LedgerState],
         target = AuditState,
         sends = [Audit]
     )]

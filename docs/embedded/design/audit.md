@@ -763,7 +763,10 @@ never needs a snapshot migration: the next load replays.
 ```rust
 pub trait Policy: Send + Sync + 'static {
     const NAME: &'static str;            // its outputs' component; its position's handler
-    type Source: EventSource;            // a Domain, or a child-hosted domain's name and events
+    type Sources: EventSources;          // one EventSource (a Domain, or a child-hosted domain's
+                                         // name and events) or a tuple of them; its input domains
+                                         // are those of the events it names
+    const SENDS: &'static [TypeName];    // the commands and facts it may answer
     type Target: CommandTarget;          // a Domain, or a remote domain's name and commands
     fn on_event(&self, event: &Any, ctx: &PolicyContext)
         -> Result<Option<Commands<Self::Target>>, Report>;

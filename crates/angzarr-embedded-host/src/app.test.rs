@@ -1140,6 +1140,13 @@ mod listing {
     use super::*;
     use crate::config::{ComponentConfig, ComponentKindConfig, Expose};
 
+    /// A policy from "left" to "right" that answers nothing: what a listing
+    /// test registers, its one event giving it its source.
+    fn idle_policy(name: &str) -> PolicyDispatch {
+        PolicyDispatch::new(name, "right")
+            .on_event("left", MET.trim_start_matches('/'), |_, _| Ok(vec![]))
+    }
+
     /// An in-process `component` entry of `kind`.
     fn listed(name: &str, kind: ComponentKindConfig) -> ComponentConfig {
         ComponentConfig {
@@ -1194,7 +1201,7 @@ mod listing {
                 registry.command_handler("right", rendezvous(), descriptor("right"))?;
             }
             if with.policy {
-                registry.policy_dispatch(PolicyDispatch::new("left-right", "left", "right"))?;
+                registry.policy_dispatch(idle_policy("left-right"))?;
             }
             if with.projector {
                 registry.projector_handler(&["left"], Still)?;
@@ -1347,7 +1354,7 @@ mod listing {
                     descriptor(domain),
                 )?;
             }
-            registry.policy_dispatch(PolicyDispatch::new("right", "left", "right"))?;
+            registry.policy_dispatch(idle_policy("right"))?;
             Ok(())
         })
         .await
@@ -1422,9 +1429,9 @@ mod resume {
     /// `left-right`: every [`MET`] of `left` sends a Meet to `right`'s
     /// stream of the same root.
     fn left_right() -> PolicyDispatch {
-        PolicyDispatch::new("left-right", "left", "right")
+        PolicyDispatch::new("left-right", "right")
             .sending(["test.meet.v1.Meet"])
-            .on_event(MET.trim_start_matches('/'), |_, source| {
+            .on_event("left", MET.trim_start_matches('/'), |_, source| {
                 Ok(vec![angzarr_embedded::angzarr_router::policy::command(
                     source.cover.and_then(|c| c.root.clone()),
                     any("/test.meet.v1.Meet"),
@@ -1689,10 +1696,11 @@ mod parts {
 
     /// `left-right`, a policy of `left` whose every answer is a bug.
     fn buggy() -> PolicyDispatch {
-        PolicyDispatch::new("left-right", "left", "right")
-            .on_event(MET.trim_start_matches('/'), |_, _| {
-                Err(CodedError::bug("toy-left-right-broken", []).into())
-            })
+        PolicyDispatch::new("left-right", "right").on_event(
+            "left",
+            MET.trim_start_matches('/'),
+            |_, _| Err(CodedError::bug("toy-left-right-broken", []).into()),
+        )
     }
 
     /// The store keeps a policy's dead letter (it is a DeadLetterStore),
@@ -1787,9 +1795,9 @@ mod parts {
         // Root 2's step is a bug; root 1's sends right a Meet.
         registry
             .policy_dispatch(
-                PolicyDispatch::new("left-right", "left", "right")
+                PolicyDispatch::new("left-right", "right")
                     .sending(["test.meet.v1.Meet"])
-                    .on_event(MET.trim_start_matches('/'), |_, source| {
+                    .on_event("left", MET.trim_start_matches('/'), |_, source| {
                         let root = source.cover.and_then(|c| c.root.clone());
                         if root == cover("left", 2).root {
                             return Err(CodedError::bug("toy-left-right-broken", []).into());

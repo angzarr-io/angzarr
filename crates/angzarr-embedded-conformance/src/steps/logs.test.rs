@@ -220,7 +220,7 @@ fn position_at(w: &Coordinator, policy: &str, event: &str) -> (u64, u64) {
         .find(|def| def.name == policy)
         .expect("the policy");
     let suffix = format!(".{event}");
-    for cover in w.store_covers(&def.input) {
+    for cover in w.store_covers(&def.inputs[0]) {
         let at = w
             .pages(&cover)
             .iter()
@@ -237,7 +237,7 @@ fn position_at(w: &Coordinator, policy: &str, event: &str) -> (u64, u64) {
             return (w.position(policy, &cover), at);
         }
     }
-    panic!("no {event} on {}", def.input)
+    panic!("no {event} on {}", def.inputs[0])
 }
 
 /// While its destination is down the fact holds the policy at its trigger;

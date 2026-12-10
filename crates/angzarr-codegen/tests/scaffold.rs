@@ -402,11 +402,23 @@ fn test_adapters_name_each_policy_by_its_domains() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
     let flat: String = source.split_whitespace().collect();
     for name in [
-        "#[policy(name=\"policy-buyin-wallet\",source=BuyInState,target=WalletState,sends=[])]",
-        "#[policy(name=\"policy-wallet-buyin\",source=WalletState,target=BuyInState,sends=[])]",
+        "#[policy(name=\"policy-buyin-wallet\",sources=[BuyInState],target=WalletState,sends=[])]",
+        "#[policy(name=\"policy-wallet-buyin\",sources=[WalletState],target=BuyInState,sends=[])]",
     ] {
         assert!(flat.contains(name), "{name}:\n{source}");
     }
+}
+
+/// A policy of several sources (decision 14.118) reads the events of each:
+/// its adapter names every source domain its events come from, in the
+/// order first named.
+#[test]
+fn test_a_policys_adapter_names_each_of_its_sources() {
+    const MULTI: &[&str] = &["multi/v1/multi.proto"];
+    let source = adapters(&descriptors(MULTI), MULTI, &[]).unwrap();
+    let flat: String = source.split_whitespace().collect();
+    let declaration = "#[policy(name=\"policy-to-inventory\",sources=[OrderState,ReturnsState],target=InventoryState,sends=[ReserveStock])]";
+    assert!(flat.contains(declaration), "{source}");
 }
 
 /// A policy whose target has a command that can refuse, and whose source

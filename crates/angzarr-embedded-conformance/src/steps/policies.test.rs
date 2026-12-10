@@ -124,7 +124,7 @@ pub(crate) fn last_policy(w: &Coordinator) -> Header {
     let def = w.policies.last().expect("a policy");
     Header {
         name: def.name.clone(),
-        input: def.input.clone(),
+        input: def.inputs[0].clone(),
         output: def.output.clone(),
     }
 }
@@ -354,4 +354,74 @@ fn reaction_for_this_stream(w: &mut Coordinator, header: Header, on: String, com
     let order = w.order().root.expect("a root").to_string();
     let reaction = reaction(&on, &header.output, &command, Root::Named(order));
     reacts(w, &header, reaction);
+}
+
+// ------------------------------------------------- several sources (C-0994)
+
+/// A policy reading two domains, as a scenario introduces it:
+/// `"ToInventory" translating OrderPlaced from "order" and ReturnReceived
+/// from "returns" into ReserveStock for "inventory"`.
+#[derive(Debug, Default)]
+pub(crate) struct TwoSources {
+    name: String,
+    /// Each source's event the policy reacts to, and its domain.
+    sources: [(String, String); 2],
+    command: String,
+    output: String,
+}
+
+impl std::str::FromStr for TwoSources {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<TwoSources, String> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let unquoted = |word: &str| word.trim_matches('"').to_string();
+        match words[..] {
+            [name, "translating", first, "from", first_domain, "and", second, "from", second_domain, "into", command, "for", output] => {
+                Ok(TwoSources {
+                    name: unquoted(name),
+                    sources: [
+                        (first.to_string(), unquoted(first_domain)),
+                        (second.to_string(), unquoted(second_domain)),
+                    ],
+                    command: command.to_string(),
+                    output: unquoted(output),
+                })
+            }
+            _ => Err(format!("no two-source policy: {text}")),
+        }
+    }
+}
+
+#[given(
+    regex = r#"^a policy ("\w+" translating \w+ from "[\w-]+" and \w+ from "[\w-]+" into \w+ for "[\w-]+")$"#
+)]
+fn from_two_sources(w: &mut Coordinator, policy: TwoSources) {
+    let inputs = policy.sources.each_ref().map(|(_, domain)| domain.as_str());
+    let script = w.policy_from(&policy.name, &inputs, &policy.output);
+    let mut script = locked(&script);
+    for (on, _) in &policy.sources {
+        // Each output at a root of its own, per trigger.
+        let reaction = reaction(on, &policy.output, &policy.command, Root::Another);
+        script.reactions.push(reaction);
+    }
+}
+
+#[when(
+    regex = r#"^an? (\w+) event is recorded for (\w+) "([\w-]+)" and an? (\w+) event for (\w+) "([\w-]+)"$"#
+)]
+async fn recorded_on_two_sources(
+    w: &mut Coordinator,
+    first: String,
+    first_domain: String,
+    first_root: String,
+    second: String,
+    second_domain: String,
+    second_root: String,
+) {
+    let first_cover = w.cover(&first_domain, &first_root);
+    let second_cover = w.cover(&second_domain, &second_root);
+    w.begin();
+    w.record(&first_cover, &first, None).await;
+    w.record(&second_cover, &second, None).await;
 }

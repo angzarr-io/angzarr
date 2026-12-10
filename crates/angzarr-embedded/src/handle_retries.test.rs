@@ -178,8 +178,8 @@ impl angzarr_router::router::PolicyComponent for FlakyPolicy {
         "flaky-policy"
     }
 
-    fn input_domain(&self) -> &str {
-        "account"
+    fn input_domains(&self) -> &[String] {
+        crate::toys::sources!("account")
     }
     fn sends(&self) -> &[String] {
         crate::toys::sends!(crate::toys::ledger::Record)
@@ -376,8 +376,8 @@ impl angzarr_router::router::PolicyComponent for NegativePayment {
         "negative-payment"
     }
 
-    fn input_domain(&self) -> &str {
-        "account"
+    fn input_domains(&self) -> &[String] {
+        crate::toys::sources!("account")
     }
     fn sends(&self) -> &[String] {
         crate::toys::sends!(crate::toys::account::fact::PaymentReceived)

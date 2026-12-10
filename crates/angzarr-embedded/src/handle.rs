@@ -1186,9 +1186,9 @@ impl<'k> Kernel<'k> {
     ) -> Result<Recorded, Failure<Infallible>> {
         let mut run = Run::new(self, sampled, letters);
         let mut sources: Vec<&str> = Vec::new();
-        for policy in self.registry.all_policies() {
-            if !sources.contains(&policy.source()) {
-                sources.push(policy.source());
+        for source in self.registry.all_policies().flat_map(PolicyEntry::sources) {
+            if !sources.contains(&source.as_str()) {
+                sources.push(source);
             }
         }
         for source in sources {

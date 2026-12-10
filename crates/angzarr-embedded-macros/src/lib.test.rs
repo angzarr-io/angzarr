@@ -590,7 +590,7 @@ fn a_process_manager_marking_no_input_starts_declares_no_starting_type() {
 /// The policy whose impl is `item`, expanded, or why not.
 fn policy(item: Tokens) -> Result<String, String> {
     flow(
-        quote!(name = "s", source = A, target = B, sends = [On]),
+        quote!(name = "s", sources = [A], target = B, sends = [On]),
         item,
         Flow::Policy,
     )
@@ -684,7 +684,7 @@ fn a_policys_translate_callback_is_one_of_its_shape() {
 #[test]
 fn a_policys_sends_are_its_listed_types() {
     let expanded = flow(
-        quote!(name = "s", source = A, target = B, sends = [On, x::Off]),
+        quote!(name = "s", sources = [A], target = B, sends = [On, x::Off]),
         quote!(impl S {}),
         Flow::Policy,
     )
@@ -694,9 +694,9 @@ fn a_policys_sends_are_its_listed_types() {
     assert!(expanded.contains("< On as"), "{expanded}");
     assert!(expanded.contains("< x :: Off as"), "{expanded}");
     for attr in [
-        quote!(name = "s", source = A, target = B),
-        quote!(name = "s", source = A, target = B, sends = On),
-        quote!(name = "s", source = A, target = B, sends = [1]),
+        quote!(name = "s", sources = [A], target = B),
+        quote!(name = "s", sources = [A], target = B, sends = On),
+        quote!(name = "s", sources = [A], target = B, sends = [1]),
     ] {
         let error = flow(attr.clone(), quote!(impl S {}), Flow::Policy)
             .expect_err("refused")
@@ -708,10 +708,39 @@ fn a_policys_sends_are_its_listed_types() {
     }
 }
 
+/// A policy reads the events of each of its sources (decision 14.118):
+/// one source is its `Sources`, several a tuple of them; no list, an empty
+/// one, and anything but types in it are refused.
+#[test]
+fn a_policys_sources_are_a_list_of_domain_types() {
+    let expand = |attr: Tokens| {
+        flow(attr, quote!(impl S {}), Flow::Policy).map(|expanded| expanded.to_string())
+    };
+    let one = expand(quote!(name = "s", sources = [A], target = B, sends = [])).expect("one");
+    assert!(one.contains("type Sources = A ;"), "{one}");
+    let two = expand(quote!(
+        name = "s",
+        sources = [A, x::C],
+        target = B,
+        sends = []
+    ))
+    .expect("two");
+    assert!(two.contains("type Sources = (A , x :: C ,) ;"), "{two}");
+    for attr in [
+        quote!(name = "s", source = A, target = B, sends = []),
+        quote!(name = "s", sources = A, target = B, sends = []),
+        quote!(name = "s", sources = [], target = B, sends = []),
+        quote!(name = "s", sources = [1], target = B, sends = []),
+    ] {
+        let error = expand(attr.clone()).expect_err("refused").to_string();
+        assert!(error.contains("`sources = [<domain>"), "{attr}: {error}");
+    }
+}
+
 #[test]
 fn a_flow_argument_that_is_not_key_value_is_refused() {
     let error = flow(
-        quote!(name = "s", source = A, target = B, translate(On)),
+        quote!(name = "s", sources = [A], target = B, translate(On)),
         quote!(impl S {}),
         Flow::Policy,
     )
@@ -726,7 +755,7 @@ fn a_flow_argument_that_is_not_key_value_is_refused() {
 #[test]
 fn an_unknown_flow_argument_names_the_usage() {
     let policy = flow(
-        quote!(name = "s", source = A, sink = B),
+        quote!(name = "s", sources = [A], sink = B),
         quote!(impl S {}),
         Flow::Policy,
     )

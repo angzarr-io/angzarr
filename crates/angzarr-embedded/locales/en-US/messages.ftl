@@ -47,6 +47,7 @@ downstream = a policy command down the chain failed, at depth { $depth }: { $err
 sync-deadline-passed = the projector was still running when the call's deadline of { $deadline_ms } ms passed
 projector-panicked = the projector { $name } panicked: { $message }
 policy-output-no-body = a policy's output holds neither a command nor a fact
+unsourced-event = policy "{ $component }" handles { $event_type }, which none of its sources records
 unknown-type = stream { $stream }'s domain does not decode the type { $type_url }
 invalid-payload = a { $type_url } for stream { $stream } is not a valid value: { $reason }
 upcast = upcasting a payload for stream { $stream } failed: { $error }

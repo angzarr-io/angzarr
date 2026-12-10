@@ -45,7 +45,9 @@ impl crate::CoordinatorPort for Elsewhere {
 fn a_policy_or_projector_registered_twice_is_refused() {
     let mut registry = Registry::new();
     registry
-        .policy_dispatch(PolicyDispatch::new("audit", "x", "y"))
+        .policy_dispatch(
+            PolicyDispatch::new("audit", "y").on_event("x", "x.v1.Noted", |_, _| Ok(vec![])),
+        )
         .unwrap()
         .projector_handler(&["x"], Named("view"))
         .unwrap();
@@ -54,7 +56,11 @@ fn a_policy_or_projector_registered_twice_is_refused() {
     };
     assert_eq!(
         registry
-            .policy_dispatch(PolicyDispatch::new("audit", "z", "y"))
+            .policy_dispatch(PolicyDispatch::new("audit", "y").on_event(
+                "z",
+                "z.v1.Noted",
+                |_, _| Ok(vec![])
+            ))
             .err(),
         Some(twice())
     );
@@ -141,7 +147,11 @@ fn a_remote_domain_is_listed_apart_and_keeps_its_readers_out() {
     });
     assert_eq!(
         registry
-            .policy_dispatch(PolicyDispatch::new("till", "bank", "account"))
+            .policy_dispatch(PolicyDispatch::new("till", "account").on_event(
+                "bank",
+                "bank.v1.Rang",
+                |_, _| Ok(vec![])
+            ))
             .err(),
         remote_source
     );
@@ -211,14 +221,37 @@ fn every_misconfiguration_is_a_spec_key_with_its_declared_args() {
 fn a_policy_is_listed_with_its_output_domain_and_sends() {
     let mut registry = Registry::new();
     registry
-        .policy_dispatch(PolicyDispatch::new("audit", "x", "y").sending(["y.v1.Note"]))
+        .policy_dispatch(
+            PolicyDispatch::new("audit", "y")
+                .on_event("x", "x.v1.Noted", |_, _| Ok(vec![]))
+                .on_event("w", "w.v1.Noted", |_, _| Ok(vec![]))
+                .sending(["y.v1.Note"]),
+        )
         .unwrap();
     let listed = &registry.catalog().policies;
     assert_eq!(listed.len(), 1);
     let Some(crate::v1::component_descriptor::Kind::Policy(policy)) = &listed[0].kind else {
         panic!("a policy: {listed:?}");
     };
-    assert_eq!(policy.input_domains, ["x"]);
+    assert_eq!(policy.input_domains, ["x", "w"]);
     assert_eq!(policy.output_domain, "y");
     assert_eq!(policy.sends, ["y.v1.Note"]);
+}
+
+/// A policy naming no event reads no domain: there is no wildcard
+/// (decision 14.53), so it is refused, ANGZARR_REASON_NO_INPUT_DOMAIN, and
+/// nothing is listed.
+#[test]
+fn a_policy_naming_no_event_has_no_input_domain_and_is_refused() {
+    let mut registry = Registry::new();
+    assert_eq!(
+        registry
+            .policy_dispatch(PolicyDispatch::new("idle", "y"))
+            .err(),
+        Some(Misconfigured::NoInputDomain {
+            component: "idle".to_string(),
+            kind: ComponentKind::Policy.as_str_name().to_string(),
+        })
+    );
+    assert_eq!(registry.catalog().policy_names().count(), 0);
 }

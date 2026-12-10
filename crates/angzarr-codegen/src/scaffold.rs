@@ -344,7 +344,7 @@ fn projector_methods(component: &Component) -> Vec<Method> {
 }
 
 /// A policy's interface: a reaction per event, and, when its target has a
-/// command that can refuse and its source takes facts, its one required
+/// command that can refuse and its one source takes facts, its one required
 /// `refused` callback: the command refused (the target's command choice),
 /// the refusal (the target's refusal choice, one arm per refusal message
 /// its commands name, so a missing arm does not compile) and the refused
@@ -370,7 +370,13 @@ fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Metho
         body: None,
         default: None,
     });
-    let choice = owner(pool, &component.input_domain).and_then(fact_choice);
+    // A refusal's fact goes to its trigger's stream: one source's fact
+    // choice is what it answers; a policy of several has no callback, its
+    // fact's type being the trigger's domain's, not one choice.
+    let choice = match &component.sources[..] {
+        [one] => owner(pool, one).and_then(fact_choice),
+        _ => None,
+    };
     let callback = choice
         .zip(refusal_choice(target))
         .map(|(fact, refusal)| Method {
@@ -1599,10 +1605,11 @@ fn remote_domain(component: &Component) -> TokenStream {
     }
 }
 
-/// A policy's adapter: its `sends` as its declaration lists them, its
-/// reaction per event, each output in the arm its target declares, and,
-/// when its interface has one, its one `#[on_refused]` callback delegating
-/// to the interface's `refused`.
+/// A policy's adapter: its sources (the owners of its events' domains), its
+/// `sends` as its declaration lists them, its reaction per event, each
+/// output in the arm its target declares, and, when its interface has one
+/// (a policy of one source), its one `#[on_refused]` callback delegating to
+/// the interface's `refused`.
 fn policy_adapter(
     component: &Component,
     components: &[Component],
@@ -1614,14 +1621,17 @@ fn policy_adapter(
     let Adapter {
         name, interface, ..
     } = &adapter;
-    let (Some(source), Some(target)) = (
-        owner(components, &component.input_domain),
-        owner(components, &component.output_domain),
-    ) else {
+    // Each source, the owner of a domain its events come from (decision
+    // 14.118), in the order first named.
+    let sources: Option<Vec<&Component>> = (component.sources.iter())
+        .map(|domain| owner(components, domain))
+        .collect();
+    let (Some(sources), Some(target)) = (sources, owner(components, &component.output_domain))
+    else {
         return quote!();
     };
     let policy_name = &component.component_name;
-    let source_ty = ident(&source.name);
+    let source_tys = sources.iter().map(|source| ident(&source.name));
     let target_ty = ident(&target.name);
     // What it sends, by the domain type's name (decision 14.126).
     let sends = component
@@ -1668,6 +1678,9 @@ fn policy_adapter(
     // answers one of the source's facts.
     let callback = refused
         .then(|| {
+            let [source] = sources[..] else {
+                return None;
+            };
             let fact = format_ident!("{}", fact_choice(source)?);
             let refusal = format_ident!("{}", refusal_choice(target)?);
             Some(quote! {
@@ -1684,7 +1697,7 @@ fn policy_adapter(
 
         #[policy(
             name = #policy_name,
-            source = #source_ty,
+            sources = [#(#source_tys),*],
             target = #target_ty,
             sends = [#(#sends),*]
         )]

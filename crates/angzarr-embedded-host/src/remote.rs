@@ -160,14 +160,12 @@ impl Remote {
         }
     }
 
-    /// The domain its descriptor names as its input: a policy's source,
-    /// the first of its input domains. Empty for any other kind.
-    fn input(&self) -> &str {
+    /// The domains its descriptor names as its inputs: a policy's
+    /// sources. Empty for any other kind.
+    fn inputs(&self) -> &[String] {
         match &self.descriptor.kind {
-            Some(pb::component_descriptor::Kind::Policy(policy)) => {
-                policy.input_domains.first().map_or("", String::as_str)
-            }
-            _ => "",
+            Some(pb::component_descriptor::Kind::Policy(policy)) => &policy.input_domains,
+            _ => &[],
         }
     }
 
@@ -277,8 +275,8 @@ impl CommandHandler for RemoteCommandHandler {
 }
 
 /// A remote policy's handler: its child serves `PolicyService`, and the
-/// kernel runs it as any policy of its source
-/// ([`PolicyComponent::input_domain`], its descriptor's one input).
+/// kernel runs it as any policy of its sources
+/// ([`PolicyComponent::input_domains`], its descriptor's inputs).
 /// Cloning it is cheap.
 #[derive(Clone)]
 pub struct RemotePolicyHandler {
@@ -322,9 +320,9 @@ impl PolicyComponent for RemotePolicyHandler {
         &self.inner.descriptor.name
     }
 
-    /// The domain whose events it handles: its descriptor's one input.
-    fn input_domain(&self) -> &str {
-        self.inner.input()
+    /// The domains whose events it handles: its descriptor's inputs.
+    fn input_domains(&self) -> &[String] {
+        self.inner.inputs()
     }
 
     /// What it sends: its descriptor's `sends`, which the kernel holds

@@ -270,7 +270,8 @@ pub const RESERVE_ROOT: &str = "inv-7";
 /// (passed through unstamped), recording each trigger's sequence in `seen`.
 /// Undeclared events are skipped.
 pub fn order_policy(seen: SequenceSink) -> PolicyDispatch {
-    PolicyDispatch::new("order-policy", "counter", "inventory").on_event(
+    PolicyDispatch::new("order-policy", "inventory").on_event(
+        "counter",
         "test.counter.Increased",
         move |_any, source| {
             seen.lock().unwrap().push(source.sequence.sequence);
@@ -523,7 +524,8 @@ fn read_back(ctx: &angzarr_router::PageContext<'_>) -> (Vec<u8>, u64, Option<pb:
 
 /// The order policy reading back each Increased event's whole context.
 pub fn metadata_policy(seen: MetaSink) -> PolicyDispatch {
-    PolicyDispatch::new("order-policy", "counter", "inventory").on_event(
+    PolicyDispatch::new("order-policy", "inventory").on_event(
+        "counter",
         "test.counter.Increased",
         move |_any, ctx| {
             seen.lock().unwrap().push(read_back(ctx));

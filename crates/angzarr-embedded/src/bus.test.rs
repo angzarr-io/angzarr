@@ -643,7 +643,7 @@ fn ledger() -> Cover {
 }
 
 fn bookkeeping() -> angzarr_bus::Subscription<Box<dyn DynProjectorHandler>, BusPolicy> {
-    angzarr_bus::Subscription::policy(n(1), BusPolicy::new(crate::toys::Bookkeeping))
+    angzarr_bus::Subscription::policy(n(1), BusPolicy::new(crate::toys::Bookkeeping).unwrap())
 }
 
 /// A policy is inline or on a bus, never both: a bus refuses one the
@@ -669,7 +669,7 @@ fn a_bus_refuses_a_policy_run_inline_or_of_a_remote_source() {
     let kernel = Kernel::new(&remote);
     let mut bus = bus_on(&store, &kernel, &Never);
     let banking = BusPolicy::component(Banking, "ledger");
-    assert_eq!(banking.source(), "bank");
+    assert_eq!(banking.sources(), ["bank"]);
     let refused = Some(Misconfigured::RemoteSource {
         domain: "bank".to_string(),
         component: "banking".to_string(),
@@ -865,7 +865,7 @@ struct Answering;
 
 impl crate::Policy for Answering {
     const NAME: &'static str = "answering";
-    type Source = Account;
+    type Sources = Account;
     type Target = crate::toys::Ledger;
     const SENDS: &'static [crate::markup::TypeName] =
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
@@ -894,7 +894,7 @@ async fn a_refusal_fact_replaces_its_command_in_the_outbox() {
     deposit(&store, &registry, 1, 3, crate::toys::LEDGER_LIMIT + 1);
     let kernel = Kernel::new(&registry);
     let mut bus = bus_on(&store, &kernel, &Never);
-    let answering = BusPolicy::new(Answering);
+    let answering = BusPolicy::new(Answering).unwrap();
     bus.subscribe(angzarr_bus::Subscription::policy(n(1), answering))
         .unwrap();
     drain(&mut bus).await;
@@ -927,7 +927,7 @@ async fn a_policys_failed_step_is_reported() {
     opened(&store, &registry, 1, 13);
     let kernel = Kernel::new(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
     let mut bus = bus_on(&store, &kernel, &Never);
-    let unlucky = BusPolicy::new(crate::toys::Unlucky);
+    let unlucky = BusPolicy::new(crate::toys::Unlucky).unwrap();
     bus.subscribe(angzarr_bus::Subscription::policy(n(1), unlucky))
         .unwrap();
     // Held at its step, the stream never reaches its head: the serve ends
@@ -950,7 +950,7 @@ async fn a_served_policys_bug_held_at_its_trigger_is_dead_lettered_in_the_store(
     opened(&store, &registry, 1, 13);
     let kernel = Kernel::new(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
     let mut bus = bus_on(&store, &kernel, &Never);
-    let unlucky = BusPolicy::new(crate::toys::Unlucky);
+    let unlucky = BusPolicy::new(crate::toys::Unlucky).unwrap();
     bus.subscribe(angzarr_bus::Subscription::policy(n(1), unlucky))
         .unwrap();
     serve_until(&mut bus, |served| !served.failures().is_empty()).await;
@@ -976,7 +976,7 @@ async fn a_served_policys_bug_never_moves_a_position_back_over_what_another_inst
     opened(&store, &registry, 1, 13);
     deposit(&store, &registry, 1, 3, 5);
     let kernel = kernel(&registry);
-    let unlucky = BusPolicy::new(crate::toys::Unlucky);
+    let unlucky = BusPolicy::new(crate::toys::Unlucky).unwrap();
     let account = cover("account", 1);
     let stream = StreamRef::try_from(&account).unwrap();
     // The bus read the position at the 13-cent deposit (sequence 1).
@@ -1053,7 +1053,7 @@ async fn a_served_step_another_instance_covered_is_done_and_writes_nothing() {
     use angzarr_ports::faulty::At;
     let (store, registry) = served_past_by_another("bookkeeping");
     let kernel = kernel(&registry);
-    let bookkeeping = BusPolicy::new(crate::toys::Bookkeeping);
+    let bookkeeping = BusPolicy::new(crate::toys::Bookkeeping).unwrap();
     let account = cover("account", 1);
     let stream = StreamRef::try_from(&account).unwrap();
     let page = store.inner().read(stream, 1, Some(2)).await.unwrap().pages[0].clone();
@@ -1082,7 +1082,7 @@ async fn a_served_tombstones_mark_another_instance_covered_is_done() {
     use angzarr_ports::faulty::At;
     let (store, registry) = served_past_by_another("bookkeeping");
     let kernel = kernel(&registry);
-    let bookkeeping = BusPolicy::new(crate::toys::Bookkeeping);
+    let bookkeeping = BusPolicy::new(crate::toys::Bookkeeping).unwrap();
     let account = cover("account", 1);
     let page = angzarr_ports::tombstone::page(1);
     let served = kernel
@@ -1113,7 +1113,7 @@ async fn a_tombstones_mark_another_instance_covered_is_handled() {
         kernel: &kernel,
         clock: &clock,
     };
-    let bookkeeping = BusPolicy::new(crate::toys::Bookkeeping);
+    let bookkeeping = BusPolicy::new(crate::toys::Bookkeeping).unwrap();
     let account = cover("account", 1);
     let page = angzarr_ports::tombstone::page(1);
     let item = angzarr_bus::Item {
@@ -1165,8 +1165,8 @@ impl angzarr_router::router::PolicyComponent for Banking {
         "banking"
     }
 
-    fn input_domain(&self) -> &str {
-        "bank"
+    fn input_domains(&self) -> &[String] {
+        crate::toys::sources!("bank")
     }
     fn sends(&self) -> &[String] {
         &[]
@@ -1465,7 +1465,7 @@ mod refused {
         };
         let host = Host::new(store, kernel, &clock, &Never, EVERY, FULL).pushed_by(store.inner());
         let mut bus = Bus::new(if held { host.retrying(policy) } else { host });
-        let answering = BusPolicy::new(Answering);
+        let answering = BusPolicy::new(Answering).unwrap();
         bus.subscribe(angzarr_bus::Subscription::policy(n(1), answering))
             .unwrap();
         bus
@@ -1531,7 +1531,7 @@ struct Echoing;
 
 impl crate::Policy for Echoing {
     const NAME: &'static str = "answering";
-    type Source = Account;
+    type Sources = Account;
     type Target = crate::toys::Ledger;
     const SENDS: &'static [crate::markup::TypeName] =
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
@@ -1562,7 +1562,7 @@ async fn a_pending_refused_command_is_translated_from_its_trigger() {
     assert_eq!(refused::pending(store.inner()).len(), 1);
     let host = Host::new(&store, &kernel, &clock, &Never, EVERY, FULL).pushed_by(store.inner());
     let mut bus = Bus::new(host);
-    let echoing = BusPolicy::new(Echoing);
+    let echoing = BusPolicy::new(Echoing).unwrap();
     bus.subscribe(angzarr_bus::Subscription::policy(n(1), echoing))
         .unwrap();
     drain(&mut bus).await;
@@ -1624,7 +1624,7 @@ async fn relayed_against(how: fn() -> angzarr_router::error::HandlerError) -> (u
     opened(&store, &registry, 1, 5);
     let kernel = kernel(&registry);
     let mut bus = bus_on(&store, &kernel, &Never);
-    let answering = BusPolicy::new(Answering);
+    let answering = BusPolicy::new(Answering).unwrap();
     bus.subscribe(angzarr_bus::Subscription::policy(n(1), answering))
         .unwrap();
     drain(&mut bus).await;
@@ -1813,7 +1813,7 @@ async fn an_ephemeral_policy_is_refused_naming_it() {
     let registry = registry();
     let kernel = kernel(&registry);
     let mut bus = bus_on(&store, &kernel, &Never);
-    let policy = BusPolicy::new(crate::toys::Bookkeeping);
+    let policy = BusPolicy::new(crate::toys::Bookkeeping).unwrap();
     let ephemeral = angzarr_bus::Subscription::policy(n(1), policy)
         .positions(std::sync::Arc::new(angzarr_bus::MemoryPositions::new()));
     let refused = bus.subscribe(ephemeral).unwrap_err();
@@ -1910,8 +1910,8 @@ impl angzarr_router::router::PolicyComponent for BadFact {
         "bad-fact"
     }
 
-    fn input_domain(&self) -> &str {
-        "account"
+    fn input_domains(&self) -> &[String] {
+        crate::toys::sources!("account")
     }
     fn sends(&self) -> &[String] {
         crate::toys::sends!(crate::toys::account::Opened)

@@ -314,7 +314,7 @@
 //! ## Policies
 //!
 //! ```text
-//! #[policy(name = "buyin-wallet", source = BuyIn, target = Wallet, sends = [HoldFunds])]
+//! #[policy(name = "buyin-wallet", sources = [BuyIn], target = Wallet, sends = [HoldFunds])]
 //! impl BuyInWallet {
 //!     #[on_event(BuyInStarted)]
 //!     fn started(&self, event: &BuyInStarted, ctx: &PolicyContext)
@@ -326,14 +326,16 @@
 //! ```
 //!
 //! - [`policy`], on an inherent impl: `name` (the component its commands'
-//!   ids are derived from), `source` (a `markup::EventSource`: a domain
-//!   here, by its type, or a child-hosted domain's event set) and `target`
-//!   (a `markup::CommandTarget`: a domain here, by its type, or a remote
-//!   domain's command set): one source, one target; and `sends`, the
+//!   ids are derived from), `sources` (each a `markup::EventSource`: a
+//!   domain here, by its type, or a child-hosted domain's event set; its
+//!   input domains are those of the events it marks, decision 14.118, and
+//!   one none of them records is refused at registration) and `target` (a
+//!   `markup::CommandTarget`: a domain here, by its type, or a remote
+//!   domain's command set): one target; and `sends`, the
 //!   target's commands and facts it sends (decision 14.126), its
 //!   descriptor's `sends`: any other output is its bug, refused before
 //!   anything is delivered (`ANGZARR_REASON_UNDECLARED_OUTPUT`).
-//! - [`on_event`]`(Event)`, one per event of the source it handles:
+//! - [`on_event`]`(Event)`, one per event of its sources it handles:
 //!   `fn(&self, event: &Event, ctx: &PolicyContext) -> Result<Commands<Target>, E>`,
 //!   pure, called once per trigger event, each command one the target
 //!   decides and each fact one it ingests, with the root of its stream (for
@@ -341,7 +343,8 @@
 //!   `Result`; `E` is any `Diagnostic` (`Infallible` for a handler that
 //!   cannot fail).
 //! - [`on_refused`], on at most one method: the policy's ONE Translate
-//!   callback (decision 14.89), `fn(&self, refused: &Refused) -> Result<F, E>`.
+//!   callback (decision 14.89), `fn(&self, refused: &Refused) -> Result<F, E>`,
+//!   `F` a fact of the trigger's domain, which it is delivered to.
 //!
 //! **Policies should not fail for business reasons**: they react to events
 //! the application's own domains created, so an `Err` is a bug, an event
@@ -510,7 +513,7 @@
 //! }
 //! ```
 //!
-//! A policy's expansion is its `markup::Policy` impl: `NAME`, `Source`,
+//! A policy's expansion is its `markup::Policy` impl: `NAME`, `Sources`,
 //! `Target`, `EVENTS`, `on_event`, which decodes the trigger by its marked
 //! types, and, with an `#[on_refused]` callback, `on_refused`, which hands
 //! it the refusal and packs its fact (`markup::translated_fact`).
@@ -522,9 +525,10 @@
 //! type; a marked method whose shape is not the one above; a `refuses` type
 //! that is not a domain type; `starts` on an aggregate; an `#[on_refused]`
 //! on a domain; a second `#[on_refused]` on a policy, or one naming a
-//! command; a policy's Translate callback returning anything but a fact of
-//! its source; a policy handler's commands for another domain than its
-//! target.
+//! command; a one-source policy's Translate callback returning anything but
+//! a fact its source ingests (a policy of several sources answers a fact
+//! the trigger's domain is held to when it is recorded); a policy handler's
+//! commands for another domain than its target.
 //!
 //! Which of the messages is a fact is the marker's to say, and the
 //! signature is checked against it. Checking the marker against the
@@ -1550,7 +1554,7 @@
 //!     fn lost(&mut self, _event: Lost) {}
 //! }
 //!
-//! #[policy(name = "timer-lamp", source = Timer, target = Lamp, sends = [SwitchOn])]
+//! #[policy(name = "timer-lamp", sources = [Timer], target = Lamp, sends = [SwitchOn])]
 //! impl TimerLamp {
 //!     #[on_event(Rang)]
 //!     fn rang(&self, _event: &Rang, ctx: &PolicyContext) -> Result<Commands<Lamp>, Infallible> {
@@ -2389,7 +2393,7 @@
 //!     fn lost(&mut self, _event: Lost) {}
 //! }
 //!
-//! #[policy(name = "timer-lamp", source = Timer, target = Lamp, sends = [SwitchOn])]
+//! #[policy(name = "timer-lamp", sources = [Timer], target = Lamp, sends = [SwitchOn])]
 //! impl TimerLamp {
 //!     #[on_event(Rang)]
 //!     fn rang(&self, _event: &Rang, ctx: &PolicyContext) -> Result<Commands<Lamp>, Infallible> {
@@ -2521,7 +2525,7 @@
 //!     fn lost(&mut self, _event: Lost) {}
 //! }
 //!
-//! #[policy(name = "timer-lamp", source = Timer, target = Lamp, sends = [SwitchOn])]
+//! #[policy(name = "timer-lamp", sources = [Timer], target = Lamp, sends = [SwitchOn])]
 //! impl TimerLamp {
 //!     #[on_event(Rang)]
 //!     fn rang(&self, _event: &Rang, ctx: &PolicyContext) -> Result<Commands<Lamp>, Infallible> {
@@ -2658,7 +2662,7 @@
 //!     fn lost(&mut self, _event: Lost) {}
 //! }
 //!
-//! #[policy(name = "timer-lamp", source = Timer, target = Lamp, sends = [SwitchOn])]
+//! #[policy(name = "timer-lamp", sources = [Timer], target = Lamp, sends = [SwitchOn])]
 //! impl TimerLamp {
 //!     #[on_event(Rang)]
 //!     fn rang(&self, _event: &Rang, ctx: &PolicyContext) -> Result<Commands<Lamp>, Infallible> {
@@ -2672,8 +2676,8 @@
 //! }
 //! ```
 //!
-//! Nor a callback returning anything but a fact its source ingests: here,
-//! one of the source's events.
+//! Nor a one-source policy's callback returning anything but a fact its
+//! source ingests: here, one of the source's events.
 //!
 //! ```compile_fail
 //! # use angzarr_embedded::markup::{Bug, FactEmit};
@@ -2790,7 +2794,7 @@
 //!     fn lost(&mut self, _event: Lost) {}
 //! }
 //!
-//! #[policy(name = "timer-lamp", source = Timer, target = Lamp, sends = [SwitchOn])]
+//! #[policy(name = "timer-lamp", sources = [Timer], target = Lamp, sends = [SwitchOn])]
 //! impl TimerLamp {
 //!     #[on_event(Rang)]
 //!     fn rang(&self, _event: &Rang, ctx: &PolicyContext) -> Result<Commands<Lamp>, Infallible> {
@@ -2922,7 +2926,7 @@
 //!     fn lost(&mut self, _event: Lost) {}
 //! }
 //!
-//! #[policy(name = "timer-lamp", source = Timer, target = Lamp, sends = [SwitchOn], translate(SwitchOn))]
+//! #[policy(name = "timer-lamp", sources = [Timer], target = Lamp, sends = [SwitchOn], translate(SwitchOn))]
 //! impl TimerLamp {
 //!     #[on_event(Rang)]
 //!     fn rang(&self, _event: &Rang, ctx: &PolicyContext) -> Result<Commands<Lamp>, Infallible> {
@@ -3054,7 +3058,7 @@
 //!     fn lost(&mut self, _event: Lost) {}
 //! }
 //!
-//! #[policy(name = "timer-lamp", source = Timer, target = Lamp, sends = [SwitchOn])]
+//! #[policy(name = "timer-lamp", sources = [Timer], target = Lamp, sends = [SwitchOn])]
 //! impl TimerLamp {
 //!     #[on_event(Rang)]
 //!     fn rang(&self, _event: &Rang, ctx: &PolicyContext) -> Result<Commands<Timer>, Infallible> {
@@ -3203,9 +3207,9 @@ pub fn state_factory(_attr: TokenStream, _item: TokenStream) -> TokenStream {
     .into()
 }
 
-/// Marks an inherent impl as a POLICY: `#[policy(name = "..", source = <domain>,
-/// target = <domain>, sends = [<command or fact>, ..])]` (see the crate
-/// docs), its source any
+/// Marks an inherent impl as a POLICY: `#[policy(name = "..", sources =
+/// [<domain>, ..], target = <domain>, sends = [<command or fact>, ..])]`
+/// (see the crate docs), each source any
 /// `markup::EventSource` (a domain here, by its type, or a child-hosted
 /// domain's event set) and its target any `markup::CommandTarget` (a
 /// domain here, by its type, or a remote domain's command set), with no
@@ -3224,7 +3228,7 @@ pub fn policy(attr: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Marks a policy's handler for one event of its source:
+/// Marks a policy's handler for one event of its sources:
 /// `fn(&self, event: &E, ctx: &PolicyContext) -> Result<Commands<Target>, Err>`,
 /// always a `Result`, its `Err` any `Diagnostic` and a bug. Inert:
 /// [`policy`] reads it.
@@ -3307,8 +3311,8 @@ impl Parse for FlowArg {
 fn usage(flow: Flow) -> &'static str {
     match flow {
         Flow::Policy => {
-            "#[policy] takes `name = \"..\"`, `source = <domain>`, `target = <domain>` and \
-             `sends = [<command or fact>, ..]`"
+            "#[policy] takes `name = \"..\"`, `sources = [<domain>, ..]`, `target = <domain>` \
+             and `sends = [<command or fact>, ..]`"
         }
         Flow::Projector => {
             "#[projector] takes `name = \"..\"` and `sources = [<domain type or \"name\">, ..]`"
@@ -3390,9 +3394,8 @@ fn type_names<'t>(types: impl IntoIterator<Item = &'t Type>) -> Tokens {
     quote!(&[#(#m::TypeName::of::<<#types as #m::DomainMessage>::Wire>(),)*])
 }
 
-/// A policy's or a projector's arguments: its name, its source (a
-/// policy's `source`, a projector's `sources`), and a policy's target and
-/// `sends`.
+/// A policy's or a projector's arguments: its name, its `sources`, and a
+/// policy's target and `sends`.
 struct FlowArgs {
     name: Expr,
     source: Expr,
@@ -3409,7 +3412,7 @@ impl FlowArgs {
         for FlowArg { key, value } in args {
             match (key.to_string().as_str(), flow) {
                 ("name", _) => name = Some(value),
-                ("source", Flow::Policy) | ("sources", Flow::Projector) => source = Some(value),
+                ("sources", _) => source = Some(value),
                 ("target", Flow::Policy) => target = Some(value),
                 ("sends", Flow::Policy) => sends = Some(value),
                 _ => return Err(Error::new_spanned(key, usage(flow))),
@@ -3447,6 +3450,7 @@ fn flow(attr: Tokens, item: Tokens, flow: Flow) -> syn::Result<Tokens> {
 fn policy_impl(imp: &ItemImpl, args: FlowArgs) -> syn::Result<Tokens> {
     let FlowArgs { name, source, .. } = args;
     let missing = || Error::new(Span::call_site(), usage(Flow::Policy));
+    let source = policy_sources(&source)?;
     let target = args.target.ok_or_else(missing)?;
     let sends = policy_sends(&args.sends.ok_or_else(missing)?)?;
     let sends_constant = type_names(sends.iter());
@@ -3462,7 +3466,7 @@ fn policy_impl(imp: &ItemImpl, args: FlowArgs) -> syn::Result<Tokens> {
                 &self,
                 refused: &#m::Refused,
             ) -> ::core::result::Result<::angzarr_embedded::Any, #m::Report> {
-                #m::translated_fact::<<Self as #m::Policy>::Source, _, _>(
+                #m::translated_fact::<<Self as #m::Policy>::Sources, _, _>(
                     <#self_ty>::#method(self, refused),
                 )
             }
@@ -3476,7 +3480,7 @@ fn policy_impl(imp: &ItemImpl, args: FlowArgs) -> syn::Result<Tokens> {
     Ok(quote! {
         impl #m::Policy for #self_ty {
             const NAME: &'static str = #name;
-            type Source = #source;
+            type Sources = #source;
             type Target = #target;
             const EVENTS: &'static [#m::TypeName] = #events_constant;
             const SENDS: &'static [#m::TypeName] = #sends_constant;
@@ -3511,17 +3515,25 @@ fn policy_impl(imp: &ItemImpl, args: FlowArgs) -> syn::Result<Tokens> {
     })
 }
 
-/// A policy's `sends = [..]` (decision 14.126): the domain types of the
-/// commands and facts it sends, each a path. Anything else is refused; an
-/// empty list is a policy that sends nothing.
-fn policy_sends(sends: &Expr) -> syn::Result<Vec<Type>> {
-    let Expr::Array(array) = sends else {
-        return Err(Error::new_spanned(sends, usage(Flow::Policy)));
+/// A policy's `sources = [..]`, as its `markup::Policy::Sources`: the one
+/// source's type, or a tuple of several (decision 14.118). Anything but a
+/// non-empty list of types is refused.
+fn policy_sources(sources: &Expr) -> syn::Result<Tokens> {
+    let types = match sources {
+        Expr::Array(array) if !array.elems.is_empty() => types_of(&array.elems)?,
+        other => return Err(Error::new_spanned(other, usage(Flow::Policy))),
     };
-    array
-        .elems
+    Ok(match &types[..] {
+        [one] => quote!(#one),
+        several => quote!((#(#several,)*)),
+    })
+}
+
+/// Each of `elems`, a path, as a type; anything else is refused.
+fn types_of(elems: &Punctuated<Expr, Token![,]>) -> syn::Result<Vec<Type>> {
+    elems
         .iter()
-        .map(|sent| match sent {
+        .map(|elem| match elem {
             Expr::Path(path) => Ok(Type::Path(syn::TypePath {
                 qself: path.qself.clone(),
                 path: path.path.clone(),
@@ -3529,6 +3541,16 @@ fn policy_sends(sends: &Expr) -> syn::Result<Vec<Type>> {
             other => Err(Error::new_spanned(other, usage(Flow::Policy))),
         })
         .collect()
+}
+
+/// A policy's `sends = [..]` (decision 14.126): the domain types of the
+/// commands and facts it sends, each a path. Anything else is refused; an
+/// empty list is a policy that sends nothing.
+fn policy_sends(sends: &Expr) -> syn::Result<Vec<Type>> {
+    let Expr::Array(array) = sends else {
+        return Err(Error::new_spanned(sends, usage(Flow::Policy)));
+    };
+    types_of(&array.elems)
 }
 
 /// A policy's one Translate callback (decision 14.89): the one method

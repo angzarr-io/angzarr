@@ -64,7 +64,7 @@ impl ProjectorHandler for Sinking {
 /// answers a ledger record there.
 struct Reacting {
     name: String,
-    source: String,
+    sources: Vec<String>,
     react: Arc<dyn React>,
 }
 
@@ -73,8 +73,8 @@ impl PolicyComponent for Reacting {
         &self.name
     }
 
-    fn input_domain(&self) -> &str {
-        &self.source
+    fn input_domains(&self) -> &[String] {
+        &self.sources
     }
     fn sends(&self) -> &[String] {
         crate::toys::sends!(crate::toys::ledger::Record)
@@ -253,7 +253,7 @@ impl Harness for Embedded {
     fn policy(&self, name: &str, source: &str, react: Arc<dyn React>) -> Self::Policy {
         let policy = Reacting {
             name: name.to_string(),
-            source: source.to_string(),
+            sources: vec![source.to_string()],
             react,
         };
         BusPolicy::component(policy, "ledger")
