@@ -147,6 +147,14 @@ pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String {
                 fields.push(("stream".to_string(), cover_text(cover)));
             }
         }
+        Some(Payload::RejectedFact(book)) => {
+            if let Some(id) = book.page.as_ref().and_then(|p| p.fact_id.as_ref()) {
+                fields.push(("fact_id".to_string(), id.to_string()));
+            }
+            if let Some(cover) = &book.cover {
+                fields.push(("stream".to_string(), cover_text(cover)));
+            }
+        }
         None => {}
     }
     let mut named = std::collections::BTreeSet::new();
@@ -530,7 +538,9 @@ fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<De
                 .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
                 .map(DeadLetterAt::Command),
         ),
-        None => None,
+        // The kernel parks no fact: a fact it cannot record is retried
+        // (docs/design/command-handling.md §3), so it is only logged.
+        Some(Payload::RejectedFact(_)) | None => None,
     };
     let (stream, at) = named
         .filter(|(cover, _)| StreamRef::try_from(cover).is_ok())

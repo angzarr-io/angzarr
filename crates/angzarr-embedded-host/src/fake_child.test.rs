@@ -594,6 +594,7 @@ impl ComponentService for Fake {
                 state,
                 commands: refusing_commands(),
                 events: Vec::new(),
+                ..Default::default()
             }),
         };
         Ok(Response::new(pb::ComponentDescriptor {

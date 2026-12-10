@@ -644,6 +644,7 @@ impl Coordinator {
                     state,
                     commands: aggregate.business.command_descriptors(),
                     events: aggregate.business.event_descriptors(),
+                    facts: Vec::new(),
                 }),
             };
             let descriptor = ComponentDescriptor {

@@ -494,6 +494,7 @@ pub fn refusing<A: Refusing<C>, C: DomainMessage>() -> angzarr_proto::v1::Comman
         type_name: TypeName::of::<C::Wire>().full_name(),
         conflict: angzarr_proto::v1::ConflictMode::Unspecified as i32,
         refuses: A::REFUSES.iter().map(TypeName::full_name).collect(),
+        ..angzarr_proto::v1::CommandDescriptor::default()
     }
 }
 
@@ -505,6 +506,7 @@ pub fn unrefusing<C: DomainMessage>() -> angzarr_proto::v1::CommandDescriptor {
         type_name: TypeName::of::<C::Wire>().full_name(),
         conflict: angzarr_proto::v1::ConflictMode::Unspecified as i32,
         refuses: Vec::new(),
+        ..angzarr_proto::v1::CommandDescriptor::default()
     }
 }
 

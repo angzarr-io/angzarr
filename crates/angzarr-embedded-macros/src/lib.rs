@@ -4693,6 +4693,7 @@ impl<'a> Decorated<'a> {
                         #(#m::TypeName::of::<<#refuses as #m::DomainMessage>::Wire>()
                             .full_name(),)*
                     ],
+                    ..::std::default::Default::default()
                 }
             }
         });

@@ -210,6 +210,34 @@ const NO_BOOK_INPUT: Tag = Tag {
     why: "no surface takes an event book from outside: every book is built by the kernel's own upcast splice, which refuses a split not answered whole as the upcaster's rule bug",
 };
 
+/// Every answer checked against its component's declarations (decision
+/// 14.146): R9's run-time checks, bound by this branch as each lands.
+const UNBOUND_ANSWER_DECLARATIONS: Tag = Tag {
+    name: "unbound_answer_declarations",
+    why: "R9: the kernel does not yet check an answer's events against emits, nor compare the rules version before judging a refusal",
+};
+
+/// The (root) field (decision 14.150): an input of a rooted type checked
+/// against the stream its field names, and a rooted output sent to it.
+const UNBOUND_ROOT_FIELDS: Tag = Tag {
+    name: "unbound_root_fields",
+    why: "R9: the kernel does not yet read a root field from the descriptor; the markup's rooted_by checks a natural key in the handler",
+};
+
+/// A fact its destination cannot record: bounded retries, then parked as a
+/// dead letter, the sender moving on (decisions 14.147, 14.148).
+const UNBOUND_FACT_STALL: Tag = Tag {
+    name: "unbound_fact_stall",
+    why: "slice 7d: the fact stall; the kernel retries an unrecordable fact without bound and parks none",
+};
+
+/// A refusal callback's outputs taking their ids from the refused command
+/// (decision 14.145).
+const UNBOUND_REFUSAL_OUTPUT_IDS: Tag = Tag {
+    name: "unbound_refusal_output_ids",
+    why: "slice 7d: refusal output ids derived from the refused command; the kernel records the callback's one fact",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_discovery.feature
@@ -373,6 +401,27 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0891", UNBOUND_WIRE_VERSIONING),
     ("C-0892", UNBOUND_WIRE_VERSIONING),
     ("C-0893", UNBOUND_WIRE_VERSIONING),
+    // answer_declarations.feature
+    ("C-1089", UNBOUND_ANSWER_DECLARATIONS),
+    ("C-1090", UNBOUND_ANSWER_DECLARATIONS),
+    ("C-1091", UNBOUND_ANSWER_DECLARATIONS),
+    ("C-1092", UNBOUND_ANSWER_DECLARATIONS),
+    ("C-1093", UNBOUND_ANSWER_DECLARATIONS),
+    // root_fields.feature
+    ("C-1104", UNBOUND_ROOT_FIELDS),
+    ("C-1105", UNBOUND_ROOT_FIELDS),
+    ("C-1106", UNBOUND_ROOT_FIELDS),
+    ("C-1107", UNBOUND_ROOT_FIELDS),
+    // policy_facts.feature, dead_letter_queue.feature, edition_forks.feature
+    ("C-0977", UNBOUND_FACT_STALL),
+    ("C-1051", UNBOUND_FACT_STALL),
+    ("C-1095", UNBOUND_FACT_STALL),
+    ("C-1096", UNBOUND_FACT_STALL),
+    ("C-1097", UNBOUND_FACT_STALL),
+    ("C-1098", UNBOUND_FACT_STALL),
+    ("C-1099", UNBOUND_FACT_STALL),
+    // policy_refusal.feature
+    ("C-1088", UNBOUND_REFUSAL_OUTPUT_IDS),
 ];
 
 /// The scenario's ID, its one `@C-NNNN` tag.
