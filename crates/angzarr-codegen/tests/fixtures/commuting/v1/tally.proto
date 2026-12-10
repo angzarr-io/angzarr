@@ -1,0 +1,37 @@
+// An aggregate whose Add is COMMUTATIVE and whose two events commute,
+// declared on both sides (decision 14.122; the owner's ruling Q8).
+syntax = "proto3";
+package commuting.v1;
+import "io/angzarr/v1/options.proto";
+
+message TallyState {
+  option (io.angzarr.v1.component) = {
+    component_name: "tally"
+    aggregate: {domain: "tally"}
+  };
+}
+
+message Add {
+  option (io.angzarr.v1.command) = {
+    component: "commuting.v1.TallyState"
+    emits: "commuting.v1.Added"
+    conflict: CONFLICT_MODE_COMMUTATIVE
+  };
+}
+
+message Note {
+  option (io.angzarr.v1.command) = {
+    component: "commuting.v1.TallyState"
+    emits: "commuting.v1.Noted"
+  };
+}
+
+message Added {
+  option (io.angzarr.v1.event) = {component: "commuting.v1.TallyState"};
+  option (io.angzarr.v1.commutes_with) = "commuting.v1.Noted";
+}
+
+message Noted {
+  option (io.angzarr.v1.event) = {component: "commuting.v1.TallyState"};
+  option (io.angzarr.v1.commutes_with) = "commuting.v1.Added";
+}

@@ -950,3 +950,27 @@ fn test_complete_of_a_manifest_reports_its_pins_that_drift() {
         Notes::default()
     );
 }
+
+/// The adapters carry an aggregate's conflict declarations into its
+/// markup (decision 14.122), so the descriptor the application registers
+/// judges a stale command as the generated descriptor does: a command's
+/// conflict mode on its handler, and each event's commuting events on its
+/// fold. A STRICT command and an event commuting with nothing say nothing.
+#[test]
+fn test_the_adapters_carry_conflict_modes_and_commuting_pairs() {
+    const FILES: &[&str] = &["commuting/v1/tally.proto"];
+    let source = flat(&adapters(&descriptors(FILES), FILES, &[]).unwrap());
+    assert!(
+        source.contains("#[handles_cmd(Add,conflict=COMMUTATIVE)]"),
+        "{source}"
+    );
+    assert!(source.contains("#[handles_cmd(Note)]"), "{source}");
+    assert!(
+        source.contains("#[applies(Added,commutes_with(Noted))]"),
+        "{source}"
+    );
+    assert!(
+        source.contains("#[applies(Noted,commutes_with(Added))]"),
+        "{source}"
+    );
+}

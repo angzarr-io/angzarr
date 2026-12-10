@@ -24,6 +24,7 @@
 //! the crate: descriptors (and, for [`complete`], the user's current file)
 //! in, source out. Reading and writing files is angzarr-build's.
 
+use angzarr_proto::v1::ConflictMode;
 use proc_macro2::TokenStream;
 use prost_reflect::MessageDescriptor;
 use quote::{format_ident, quote};
@@ -1341,7 +1342,7 @@ fn domain_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStream
     let folds = component
         .events
         .iter()
-        .map(|event| fold_method(event, interface));
+        .map(|event| fold_method(event, component, interface));
     let methods: Vec<TokenStream> = handlers.chain(folds).collect();
     let steps = steps(component);
     quote! {
@@ -1398,17 +1399,43 @@ fn snapshots(component: &Component, adapter: &Adapter, domain: &[(&str, &str)]) 
     }
 }
 
-/// A domain adapter's fold of `event`, delegating to `interface`.
-fn fold_method(event: &MessageDescriptor, interface: &TokenStream) -> TokenStream {
+/// A domain adapter's fold of `event`, delegating to `interface`, marked
+/// with the events it commutes with (`(commutes_with)`, decision 14.122),
+/// if any, so the markup's descriptor lists them as the generated one does.
+fn fold_method(
+    event: &MessageDescriptor,
+    component: &crate::model::Component,
+    interface: &TokenStream,
+) -> TokenStream {
     let ty = ident(event.name());
     let m = format_ident!("{}", method(event.name()));
     let apply = format_ident!("apply_{}", snake(event.name()));
+    let commutes = match component.commutes.get(event.full_name()) {
+        Some(others) if !others.is_empty() => {
+            let others = others
+                .iter()
+                .map(|o| ident(o.rsplit('.').next().unwrap_or(o)));
+            quote!(, commutes_with(#(#others),*))
+        }
+        _ => quote!(),
+    };
     quote! {
-        #[applies(#ty)]
+        #[applies(#ty #commutes)]
         fn #m(&mut self, event: #ty) {
             #interface::#apply(&mut self.0, &event);
         }
     }
+}
+
+/// A command's `conflict` marker (decision 14.122): its mode, unless
+/// STRICT, which the markup takes as unset.
+fn conflict(input: &Input) -> TokenStream {
+    let mode = match input.conflict {
+        ConflictMode::Unspecified => return quote!(),
+        ConflictMode::Commutative => format_ident!("COMMUTATIVE"),
+        ConflictMode::AggregateHandles => format_ident!("AGGREGATE_HANDLES"),
+    };
+    quote!(, conflict = #mode)
 }
 
 /// A handler's `starts` marker: a process manager's starting input, a
@@ -1447,11 +1474,12 @@ fn command_method(input: &Input, interface: &TokenStream) -> TokenStream {
     let ty = ident(input.message.name());
     let m = format_ident!("{}", method(input.message.name()));
     let starts = starts(input);
+    let conflict = conflict(input);
     match input.refuses.as_slice() {
         [] => {
             let emit = quote!(Self::emitted::<Failed<Unrefusable>>);
             quote! {
-                #[handles_cmd(#ty #starts)]
+                #[handles_cmd(#ty #starts #conflict)]
                 fn #m(&self, cmd: #ty, ctx: &Context) -> Result<Emit<Self>, Failed<Unrefusable>> {
                     #interface::#m(&self.0, &cmd, ctx).map(#emit)
                 }
@@ -1468,7 +1496,7 @@ fn command_method(input: &Input, interface: &TokenStream) -> TokenStream {
             };
             let refusals: Vec<syn::Ident> = refusals.iter().map(|r| ident(r.name())).collect();
             quote! {
-                #[handles_cmd(#ty #starts, refuses(#(#refusals),*))]
+                #[handles_cmd(#ty #starts #conflict, refuses(#(#refusals),*))]
                 fn #m(&self, cmd: #ty, ctx: &Context) -> Result<Emit<Self>, Failed<Refuses<Self, #ty>>> {
                     #interface::#m(&self.0, &cmd, ctx).map(#emit).#widen
                 }

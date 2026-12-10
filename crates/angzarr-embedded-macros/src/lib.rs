@@ -89,6 +89,12 @@
 //!   a shape (deferred). `E` is `Failed<Unrefusable>` for a command that
 //!   lists no refusal, which cannot refuse (decision 14.95), or, with
 //!   `refuses(T, ..)`, `Refuses<Self, Cmd>` (see *Typed refusals*).
+//!   An aggregate's command may name its conflict mode (decision 14.122):
+//!   `conflict = STRICT` (the default) or `conflict = COMMUTATIVE`, a stale
+//!   command accepted at the head when each pair of a window event and an
+//!   answered event commutes (see [`applies`]). `AGGREGATE_HANDLES` hands
+//!   its handler the window, answered only through it; the markup has no
+//!   window signature, so the mode does not compile.
 //! - [`handles_fact`]`(Fact)`, one per fact (a reaction's or the outside
 //!   world's: not refusable; "if it can't be refused, it's a fact"):
 //!   `fn(&self, fact: Fact, ctx: &Context) -> Result<FactEmit<Self>, Bug>`,
@@ -106,7 +112,11 @@
 //!   `(fact)` has no command handler is held by the types, because a
 //!   policy's fact reaches only a handler that `markup::Ingests` it, and a
 //!   command handler only `Decides`.
-//! - [`applies`]`(Event)`, one per event: `fn(&mut self, event: Event)`,
+//! - [`applies`]`(Event)`, one per event, with `commutes_with(Other, ..)`
+//!   on an aggregate's for the events it commutes with: both sides declare
+//!   a pair (the owner's ruling Q8), and a one-sided pair, or one naming an
+//!   event the aggregate does not apply, does not compile, the error naming
+//!   both events and the declaration to add. `fn(&mut self, event: Event)`,
 //!   or `fn(&mut self, event: Event, page: &PageContext)` to read where
 //!   the event sits, as a handler reads its `&Context`: its stream's cover,
 //!   its sequence and its whole `EventMeta` (`recorded_at`, its cause and
@@ -3673,6 +3683,11 @@ struct Marker {
     refuses_key: Option<Ident>,
     /// `rooted_by = field`: the command's natural key, its stream's root.
     rooted_by: Option<Ident>,
+    /// `conflict = MODE`: a command's conflict mode (decision 14.122).
+    conflict: Option<Ident>,
+    /// `commutes_with(E, ..)`: the events an event commutes with.
+    commutes_with: Vec<Type>,
+    commutes_key: Option<Ident>,
 }
 
 impl Parse for Marker {
@@ -3684,6 +3699,9 @@ impl Parse for Marker {
             refuses: Vec::new(),
             refuses_key: None,
             rooted_by: None,
+            conflict: None,
+            commutes_with: Vec::new(),
+            commutes_key: None,
         };
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
@@ -3705,13 +3723,24 @@ impl Parse for Marker {
                     input.parse::<Token![=]>()?;
                     marker.rooted_by = Some(input.parse()?);
                 }
-                _ => {
-                    return Err(Error::new_spanned(
-                        key,
-                        "a handler marker takes its type, then optionally `starts`, `refuses(..)` \
-                     and `rooted_by = <field>`",
-                    ))
+                "conflict" => {
+                    input.parse::<Token![=]>()?;
+                    marker.conflict = Some(input.parse()?);
                 }
+                "commutes_with" => {
+                    let types;
+                    syn::parenthesized!(types in input);
+                    marker
+                        .commutes_with
+                        .extend(Punctuated::<Type, Token![,]>::parse_terminated(&types)?);
+                    marker.commutes_key = Some(key);
+                }
+                _ => return Err(Error::new_spanned(
+                    key,
+                    "a handler marker takes its type, then optionally `starts`, `refuses(..)`, \
+                     `rooted_by = <field>`, `conflict = <mode>` (a command's) and \
+                     `commutes_with(..)` (an event's)",
+                )),
             }
         }
         Ok(marker)
@@ -3752,6 +3781,54 @@ fn refuse_extras(x: &Marked<'_>, starts_allowed: bool) -> syn::Result<()> {
                  a fact is never refused"
             ),
         ));
+    }
+    Ok(())
+}
+
+/// The conflict mode `mode` names (decision 14.122): STRICT and
+/// COMMUTATIVE. AGGREGATE_HANDLES hands its handler the window, answered
+/// only through it (C-1048); the markup has no such signature, so the mode
+/// is refused rather than declared with a handler free to ignore it.
+fn conflict_mode(mode: &Ident) -> syn::Result<Tokens> {
+    let modes = quote!(::angzarr_embedded::v1::ConflictMode);
+    match mode.to_string().as_str() {
+        "STRICT" => Ok(quote!(#modes::Unspecified as i32)),
+        "COMMUTATIVE" => Ok(quote!(#modes::Commutative as i32)),
+        "AGGREGATE_HANDLES" => Err(Error::new_spanned(
+            mode,
+            "AGGREGATE_HANDLES hands its handler the window of events after the command's \
+             expected sequence, answered only through it; the markup has no window signature, \
+             so declare the command STRICT or COMMUTATIVE",
+        )),
+        _ => Err(Error::new_spanned(
+            mode,
+            "a conflict mode is `STRICT`, `COMMUTATIVE` or `AGGREGATE_HANDLES`",
+        )),
+    }
+}
+
+/// Refuse a conflict declaration where it means nothing: a mode is a
+/// command's, an aggregate's; a commuting pair an aggregate's event's
+/// (decision 14.122; C-1050).
+fn refuse_misplaced_conflict(x: &Marked<'_>, kind: Kind) -> syn::Result<()> {
+    if let Some(mode) = &x.args.conflict {
+        if x.marker != "handles_cmd" || kind != Kind::Aggregate {
+            return Err(Error::new_spanned(
+                mode,
+                "`conflict` is a command's, an aggregate's only: a fact is never stale, and a \
+                 process manager's commands take no mode",
+            ));
+        }
+        conflict_mode(mode)?;
+    }
+    if let Some(commutes) = &x.args.commutes_key {
+        if x.marker != "applies" || kind != Kind::Aggregate {
+            return Err(Error::new_spanned(
+                commutes,
+                "`commutes_with` is an event's, an aggregate's only: conflict modes are an \
+                 aggregate's",
+            ));
+        }
     }
     Ok(())
 }
@@ -4075,7 +4152,48 @@ impl<'a> Decorated<'a> {
             methods,
         };
         decorated.hold_to_markers()?;
+        decorated.hold_to_both_sides()?;
         Ok(decorated)
+    }
+
+    /// Every commuting pair names two of the aggregate's own events (a
+    /// window holds the stream's own; C-1049) and is declared on both
+    /// sides (the owner's ruling Q8): a one-sided pair is refused, naming
+    /// both events and the declaration to add.
+    fn hold_to_both_sides(&self) -> syn::Result<()> {
+        let name = |ty: &Type| ty.to_token_stream().to_string();
+        let appliers: Vec<&Marked<'_>> = self.methods.of(&["applies"]).collect();
+        for x in &appliers {
+            for other in &x.args.commutes_with {
+                let Some(theirs) = appliers.iter().find(|y| name(&y.args.ty) == name(other)) else {
+                    return Err(Error::new_spanned(
+                        other,
+                        format!(
+                            "`{}` is not an event this aggregate applies: a commuting pair names \
+                             two of its own events",
+                            name(other)
+                        ),
+                    ));
+                };
+                let declared = theirs
+                    .args
+                    .commutes_with
+                    .iter()
+                    .any(|back| name(back) == name(&x.args.ty));
+                if !declared {
+                    let (ours, other) = (name(&x.args.ty), name(other));
+                    return Err(Error::new_spanned(
+                        &theirs.args.ty,
+                        format!(
+                            "`{ours}` commutes with `{other}`, but `{other}` does not declare it: \
+                             a pair is declared on both sides; add `commutes_with({ours})` to \
+                             `#[applies({other})]`"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Each signature held to its marker; one handler per type.
@@ -4083,6 +4201,7 @@ impl<'a> Decorated<'a> {
         let mut seen: Vec<(&'static str, String)> = Vec::new();
         for x in self.methods.iter() {
             refuse_extras(x, self.kind == Kind::ProcessManager)?;
+            refuse_misplaced_conflict(x, self.kind)?;
             check_signature(x)?;
             let set = match x.marker {
                 "handles_cmd" | "handles_fact" => "input",
@@ -4240,6 +4359,7 @@ impl<'a> Decorated<'a> {
             quote!(match event { #(#apply_arms)* })
         };
         let commands = self.command_descriptors();
+        let events = self.event_descriptors();
         quote! {
             impl ::angzarr_embedded::Domain for #self_ty {
                 type State = Self;
@@ -4263,28 +4383,58 @@ impl<'a> Decorated<'a> {
                 fn commands() -> ::std::vec::Vec<::angzarr_embedded::v1::CommandDescriptor> {
                     #commands
                 }
+
+                fn events() -> ::std::vec::Vec<::angzarr_embedded::v1::EventDescriptor> {
+                    #events
+                }
             }
         }
     }
 
-    /// Each handled command as its descriptor lists it: its full name and
-    /// the full names of the refusals its `refuses(..)` declares, in
-    /// marker order. Its conflict mode is left unset (STRICT): the markup
-    /// has no conflict syntax.
+    /// Each applied event as its descriptor lists it: its full name and
+    /// the full names of the events its `commutes_with(..)` declares.
+    fn event_descriptors(&self) -> Tokens {
+        let m = markup();
+        let full_name =
+            |ty: &Type| quote!(#m::TypeName::of::<<#ty as #m::DomainMessage>::Wire>().full_name());
+        let descriptors = self.methods.of(&["applies"]).map(|x| {
+            let event = full_name(&x.args.ty);
+            let commutes = x.args.commutes_with.iter().map(full_name);
+            quote! {
+                ::angzarr_embedded::v1::EventDescriptor {
+                    type_name: #event,
+                    commutes_with: ::std::vec![#(#commutes,)*],
+                }
+            }
+        });
+        quote!(::std::vec![#(#descriptors,)*])
+    }
+
+    /// Each handled command as its descriptor lists it: its full name, its
+    /// conflict mode (`conflict = ..`, STRICT when unset) and the full
+    /// names of the refusals its `refuses(..)` declares, in marker order.
     fn command_descriptors(&self) -> Tokens {
         let m = markup();
         let descriptors = self.methods.of(&["handles_cmd"]).map(|x| {
             let command = &x.args.ty;
             let refuses = &x.args.refuses;
+            let conflict = x
+                .args
+                .conflict
+                .as_ref()
+                .and_then(|mode| conflict_mode(mode).ok())
+                .unwrap_or_else(|| {
+                    quote!(::angzarr_embedded::v1::ConflictMode::Unspecified as i32)
+                });
             quote! {
                 ::angzarr_embedded::v1::CommandDescriptor {
                     type_name: #m::TypeName::of::<<#command as #m::DomainMessage>::Wire>()
                         .full_name(),
+                    conflict: #conflict,
                     refuses: ::std::vec![
                         #(#m::TypeName::of::<<#refuses as #m::DomainMessage>::Wire>()
                             .full_name(),)*
                     ],
-                    ..::core::default::Default::default()
                 }
             }
         });

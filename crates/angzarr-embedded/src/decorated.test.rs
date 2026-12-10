@@ -935,7 +935,7 @@ impl Wallet {
 
     /// Records what the context says about the command: its stream, its id
     /// and its correlation.
-    #[handles_cmd(Note, refuses(Refused))]
+    #[handles_cmd(Note, conflict = COMMUTATIVE, refuses(Refused))]
     fn note(&self, _cmd: Note, ctx: &Context) -> Result<Noted, Refuses<Self, Note>> {
         Ok(Noted {
             root: ctx
@@ -1031,7 +1031,7 @@ impl Wallet {
         self.closed = true;
     }
 
-    #[applies(Noted)]
+    #[applies(Noted, commutes_with(Noted))]
     fn noted(&mut self, _event: Noted) {}
 
     #[applies(PaidOut)]
@@ -3890,6 +3890,32 @@ fn handle_in<D: Domain>(
     book: CommandBook,
 ) -> Result<Answer, Failure<Infallible>> {
     ready(kernel_in(registry, log).handle::<D, _>(store, book, &sampled_n(n)))
+}
+
+/// A marked-up aggregate's conflict declarations reach the kernel
+/// (decision 14.122): Note is COMMUTATIVE and two notes commute, so a stale
+/// Note is accepted at the head, where a STRICT command would be ABORTED.
+#[test]
+fn a_marked_up_commutative_command_is_accepted_at_the_head_when_stale() {
+    use ::angzarr_embedded::CommandBookExt as _;
+    let registry = registry();
+    let (store, log) = (Mem::new(), MemoryDeadLetters::new());
+    let open = send("wallet", 1, any(Open { bonus: 0 }), None);
+    handle_in::<Wallet>(&store, &registry, &log, 1, open).unwrap();
+    let cover = send("wallet", 1, any(Note {}), None).cover.unwrap();
+    let opened = pages(&store, &cover).unwrap_or_default().len() as u64;
+    let note = send("wallet", 2, any(Note {}), None);
+    handle_in::<Wallet>(&store, &registry, &log, 2, note).unwrap();
+    // Read before the second note: its window holds that note alone.
+    let stale = send("wallet", 3, any(Note {}), None).at(opened);
+    let answer = handle_in::<Wallet>(&store, &registry, &log, 3, stale);
+    assert!(matches!(answer, Ok(Answer::Accepted(_))), "{answer:?}");
+    let declared = <Wallet as Domain>::events();
+    let noted = declared
+        .iter()
+        .find(|event| event.type_name.ends_with(".Noted"))
+        .expect("Noted is described");
+    assert_eq!(noted.commutes_with, std::slice::from_ref(&noted.type_name));
 }
 
 /// Record fact `book` (sampled at `n` seconds) as [`handle_in`] handles a

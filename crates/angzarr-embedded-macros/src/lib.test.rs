@@ -757,3 +757,129 @@ fn a_projectors_sources_are_named_in_order() {
         format!("const SOURCES : & 'static [& 'static str] = & [{wallet} , \"lamp\" ,] ;");
     assert!(expanded.contains(&sources), "{expanded}");
 }
+
+/// `lamp`'s aggregate expansion of `item`, which must expand.
+fn expanded(kind: Kind, item: Tokens) -> String {
+    domain(quote!(domain = "lamp"), item, kind)
+        .expect("expands")
+        .to_string()
+}
+
+/// A command's conflict mode (decision 14.122) is declared on its marker
+/// and reaches its descriptor, which the coordinator judges a stale
+/// command by.
+#[test]
+fn a_commands_conflict_mode_reaches_its_descriptor() {
+    let expansion = expanded(
+        Kind::Aggregate,
+        quote! {
+            impl Lamp {
+                #[handles_cmd(On, conflict = COMMUTATIVE)]
+                fn on(&self, cmd: On, ctx: &Context) -> Result<Lit, Failed<Unrefusable>> { todo!() }
+                #[handles_cmd(Off)]
+                fn off(&self, cmd: Off, ctx: &Context) -> Result<Dark, Failed<Unrefusable>> { todo!() }
+            }
+        },
+    );
+    assert!(
+        expansion.contains("ConflictMode :: Commutative as i32"),
+        "{expansion}"
+    );
+    assert!(
+        expansion.contains("ConflictMode :: Unspecified as i32"),
+        "{expansion}"
+    );
+}
+
+/// Events declared commuting on both sides (the owner's ruling Q8) reach
+/// the domain's event descriptors, each naming the other.
+#[test]
+fn a_pair_declared_on_both_sides_reaches_the_event_descriptors() {
+    let expansion = expanded(
+        Kind::Aggregate,
+        quote! {
+            impl Lamp {
+                #[applies(Lit, commutes_with(Dimmed))]
+                fn lit(&mut self, event: Lit) {}
+                #[applies(Dimmed, commutes_with(Lit))]
+                fn dimmed(&mut self, event: Dimmed) {}
+            }
+        },
+    );
+    assert!(expansion.contains("fn events ()"), "{expansion}");
+    assert!(expansion.contains("commutes_with"), "{expansion}");
+}
+
+/// A pair declared on one side only is a slip (the owner's ruling Q8):
+/// refused, naming both events and the exact declaration to add.
+#[test]
+fn a_pair_declared_on_one_side_is_refused_naming_the_declaration_to_add() {
+    let error = lamp(quote! {
+        impl Lamp {
+            #[applies(Lit, commutes_with(Dimmed))]
+            fn lit(&mut self, event: Lit) {}
+            #[applies(Dimmed)]
+            fn dimmed(&mut self, event: Dimmed) {}
+        }
+    });
+    assert!(error.contains("`Lit` commutes with `Dimmed`"), "{error}");
+    assert!(
+        error.contains("add `commutes_with(Lit)` to `#[applies(Dimmed)]`"),
+        "{error}"
+    );
+}
+
+/// A window holds the stream's own events, so a pair names two of the
+/// aggregate's own (C-1049).
+#[test]
+fn a_commuting_event_not_its_own_is_refused() {
+    let error = lamp(quote! {
+        impl Lamp {
+            #[applies(Lit, commutes_with(Paid))]
+            fn lit(&mut self, event: Lit) {}
+        }
+    });
+    assert!(
+        error.contains("`Paid` is not an event this aggregate applies"),
+        "{error}"
+    );
+}
+
+/// Conflict modes are an aggregate's only (decision 14.122; C-1050): a
+/// process manager declares neither a mode nor a commuting pair, and a
+/// fact, never stale, takes no mode.
+#[test]
+fn a_conflict_declaration_where_it_means_nothing_is_refused() {
+    let pm = refused(
+        Kind::ProcessManager,
+        quote!(domain = "lamp"),
+        quote! {
+            impl Lamp {
+                #[applies(Lit, commutes_with(Lit))]
+                fn lit(&mut self, event: Lit) {}
+            }
+        },
+    );
+    assert!(pm.contains("an aggregate's only"), "{pm}");
+    let fact = lamp(quote! {
+        impl Lamp {
+            #[handles_fact(Power, conflict = COMMUTATIVE)]
+            fn power(&self, fact: Power, ctx: &Context) -> Result<FactEmit<Self>, Bug> { todo!() }
+        }
+    });
+    assert!(fact.contains("a command's"), "{fact}");
+}
+
+/// AGGREGATE_HANDLES hands the handler the window, answered only through
+/// it (C-1048); the markup has no window signature, so declaring the mode
+/// is refused rather than accepted with a handler that could ignore it.
+#[test]
+fn aggregate_handles_is_refused_until_the_markup_hands_the_window() {
+    let error = lamp(quote! {
+        impl Lamp {
+            #[handles_cmd(On, conflict = AGGREGATE_HANDLES)]
+            fn on(&self, cmd: On, ctx: &Context) -> Result<Lit, Failed<Unrefusable>> { todo!() }
+        }
+    });
+    assert!(error.contains("window"), "{error}");
+}
