@@ -7,7 +7,8 @@
 //!   review f5): recorded in traces and logs only, never on its events,
 //!   under [`CONFLICT`], naming the mode, the expected sequence, the head
 //!   and the pairs matched;
-//! - a fact not recorded (decision 14.120: a fact is never dead-lettered),
+//! - a fact not recorded (decision 14.120; one is parked only at its retry
+//!   cap, for its destination's own bug, decision 14.147),
 //!   under [`FACT`], at each failure, naming its stream, its type, its
 //!   `fact_id` and the reason: a client's fact its sender retries, a
 //!   policy's fact held and sent again, and one refused because its

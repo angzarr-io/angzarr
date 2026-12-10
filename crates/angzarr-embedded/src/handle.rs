@@ -37,11 +37,14 @@
 //!   alone, when the position stays), and
 //!   every call answers the letters it kept ([`Handled::dead_letters`],
 //!   [`Failure::dead_letters`]). The originating command's own failure is
-//!   its caller's: answered, its line logged, never kept. A fact is never
-//!   dead-lettered (decision 14.120): its sender is answered and retries,
-//!   and a policy's fact that fails holds the policy's position, whatever
-//!   [`OnPolicyBug`] says, so it is sent again; but a policy's fact refused
-//!   because its edition ended is skipped.
+//!   its caller's: answered, its line logged, never kept. A client's fact
+//!   is never dead-lettered (decision 14.120): its sender is answered and
+//!   retries. A policy's fact that fails holds the policy's position,
+//!   whatever [`OnPolicyBug`] says, so it is sent again; but one refused
+//!   because its edition ended is skipped, and one its destination's own
+//!   bug keeps from being recorded is retried to the cap, then parked as
+//!   rejected_fact at the destination, and the position moves on
+//!   (decision 14.147).
 //! - **A command refused with a typed refusal** reaches its policy's ONE
 //!   ReactToRefusal callback (decision 14.89), which answers as React does
 //!   (decision 14.140): its outputs, to any aggregate its sends lists,
@@ -146,8 +149,9 @@ pub struct Kernel<'k> {
 /// UNIMPLEMENTED, DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED and the like): run
 /// the step again after a backoff, up to `max_retries` times, then give it
 /// up: a policy's command (no caller is left) is dead-lettered, visibly,
-/// under its key; a fact is never dead-lettered (decision 14.120): its
-/// sender is answered, or its policy holds it; a command its caller waits
+/// under its key; a fact is not (decision 14.120): its sender is answered,
+/// or its policy holds it (but a policy's fact its destination's bug
+/// fails is parked at the cap, decision 14.147); a command its caller waits
 /// for is handed back as last answered, and not dead-lettered (owner
 /// ruling, 2026-10-31). The `n`th retry (from 0) waits `initial_backoff` times
 /// `multiplier` to the `n`, at most `max_backoff`, less a random part of
@@ -1633,8 +1637,10 @@ impl<'k> Run<'k> {
     /// At either cap, a policy's command, which has no caller left, is
     /// dead-lettered with its retries. A command its caller is waiting for
     /// is not: the caller is answered, and holds it (owner ruling,
-    /// 2026-10-31; decision 14.85). A fact never is (decision 14.120): its
-    /// sender is answered, and retries.
+    /// 2026-10-31; decision 14.85). A fact is not (decision 14.120): its
+    /// sender is answered, and retries; but a policy's fact its
+    /// destination's own bug fails ([`Run::parked`]) is retried as a
+    /// retryable failure is and parked at the cap (decision 14.147).
     async fn again(
         &mut self,
         failure: &Failure<Rejected>,
@@ -1665,7 +1671,8 @@ impl<'k> Run<'k> {
             self.wait.wait(backoff).await;
             return Ok(true);
         }
-        if !self.retried(failure, caller) {
+        let parked = Self::parked(failure, caller, command);
+        if !parked && !self.retried(failure, caller) {
             return Ok(false);
         }
         if tries.retries >= self.retry.max_retries {
@@ -1674,6 +1681,10 @@ impl<'k> Run<'k> {
                 Failure::Kernel(error) => Some(error),
                 _ => None,
             };
+            if let (true, Some(error)) = (parked, error) {
+                self.park(command, error, tries.retries);
+                return Ok(false);
+            }
             let payload = dead_letter::rejected(command);
             if let (true, Some(error), Some(payload)) =
                 (Self::callerless(caller, command), error, payload)
@@ -1692,6 +1703,35 @@ impl<'k> Run<'k> {
         self.wait.wait(backoff).await;
         tries.retries += 1;
         Ok(true)
+    }
+
+    /// Whether `failure` of `command` is a policy's well-formed fact its
+    /// destination cannot record because of its own bug (decision 14.147):
+    /// a fatal bug status ([`Class::BugFatal`]) under any key but the
+    /// fact's own badness ([`bad_output`]). Retried under the retry policy,
+    /// then parked ([`Run::park`]) and its sender moves on.
+    fn parked(failure: &Failure<Rejected>, caller: Caller, command: &Identified) -> bool {
+        caller == Caller::Kernel
+            && command.arm() == Arm::Fact
+            && failure_class(failure) == Some(Class::BugFatal)
+            && !is_bad_output(failure)
+    }
+
+    /// Park `fact`, given up on at the retry cap for its destination's own
+    /// `error`: dead-lettered as rejected_fact, as it was sent, at the
+    /// destination aggregate, whose bug it is, with its `retries`
+    /// (decision 14.147; dead-letters.md §2).
+    fn park(&self, fact: &Identified, error: &KernelError, retries: u32) {
+        let Input::Fact(book) = fact.to_input() else {
+            return;
+        };
+        write_at_cap(
+            self.letters,
+            Payload::RejectedFact(book),
+            Component::aggregate(self.registry.catalog(), fact.aggregate()),
+            Cause::Kernel(error),
+            retries,
+        );
     }
 
     /// Whether `command`, given up on at a cap, has no caller left to hold
@@ -1966,9 +2006,9 @@ impl<'k> Run<'k> {
             return Ok(());
         }
         match failure {
-            // A fact is never dead-lettered (decision 14.120): its policy
-            // holds it, to send it again, unless its destination refuses
-            // it as the policy's bad output.
+            // A fact not parked holds its policy, to send it again
+            // (decision 14.120), unless its destination refuses it as
+            // the policy's bad output.
             failure if delivered.arm() == Arm::Fact => Err(self
                 .fact_failed(port, (policy, event), positions, failure)
                 .await),
@@ -2083,8 +2123,8 @@ impl<'k> Run<'k> {
 
     /// Whether a reaction step's `failure` settles the step, so the chain
     /// goes on: a fact refused because its edition ended, skipped (the
-    /// owner's ruling Q4, the one ruled exception to "facts are never
-    /// dropped"); or a command the framework refused (not forked in its
+    /// owner's ruling Q4); a fact parked at its destination for its bug
+    /// ([`Run::parked`]; decision 14.147); or a command the framework refused (not forked in its
     /// edition, no process manager instance), never a typed refusal and so
     /// never translated (decision 14.107), its letter written here unless
     /// its destination wrote one (`raised` the letters before the step).
@@ -2096,7 +2136,7 @@ impl<'k> Run<'k> {
         raised: usize,
     ) -> bool {
         if delivered.arm() == Arm::Fact {
-            return edition_ended(failure);
+            return edition_ended(failure) || Self::parked(failure, Caller::Kernel, delivered);
         }
         let Failure::Kernel(error @ KernelError::Router(coded)) = failure else {
             return false;
@@ -2134,9 +2174,8 @@ impl<'k> Run<'k> {
     /// A policy's step's `failure`, as the chain's, and whether it moves
     /// the position past the trigger: a command retried or re-run to its
     /// cap and dead-lettered, `positions` do what a bug's do
-    /// ([`Run::past_bug`]); any other holds them, and a `fact` always does:
-    /// it is never dead-lettered, so its policy holds it and retries
-    /// (decision 14.120).
+    /// ([`Run::past_bug`]); any other holds them, and a `fact` not parked
+    /// always does: its policy holds it and retries (decision 14.120).
     async fn step_failed<P: Port>(
         &self,
         port: &mut P,
@@ -2160,8 +2199,8 @@ impl<'k> Run<'k> {
     /// (C-1068, C-1076): `event`, its trigger, is dead-lettered as
     /// rejected_events with the destination's reason, and the position does
     /// what a bug's does ([`Run::past_bug`]). Any other failure holds the
-    /// position, to send the fact again (decision 14.120). The fact itself
-    /// is never dead-lettered.
+    /// position, to send the fact again (decision 14.120); a parked fact
+    /// never reaches here ([`Run::settled_by_letter`]).
     async fn fact_failed<P: Port>(
         &self,
         port: &mut P,
@@ -2341,8 +2380,8 @@ impl<'k> Run<'k> {
                 Ok(false) => failure,
                 Err(given_up) => given_up,
             };
-            // A fact is never dead-lettered (decision 14.120): the log
-            // seam is its only record.
+            // A fact not recorded is logged at each give-up; a parked one
+            // also has its letter (decision 14.147).
             if command.arm() == Arm::Fact {
                 log::fact_not_recorded(&command, &failure);
             }
@@ -2448,16 +2487,28 @@ impl<'k> Run<'k> {
 /// router takes in no fact handler (`ANGZARR_REASON_NO_FACT_HANDLER`,
 /// C-0978). Any other failure, given back.
 fn bad_output(failure: Failure<Rejected>) -> Result<KernelError, Failure<Rejected>> {
-    let no_handler = angzarr_proto::v1::AngzarrReason::NoFactHandler.as_str_name();
-    let refused = |coded: &angzarr_router::error::CodedError| {
-        coded.code == no_handler || coded.grpc == angzarr_router::error::GrpcCode::InvalidArgument
-    };
     match failure {
-        Failure::Kernel(error @ KernelError::Router(_)) if matches!(&error, KernelError::Router(coded) if refused(coded)) => {
-            Ok(error)
-        }
-        Failure::Kernel(error) if error.recovery() == Recovery::Invalid => Ok(error),
+        Failure::Kernel(error) if is_bad_output_error(&error) => Ok(error),
         failure => Err(failure),
+    }
+}
+
+/// Whether `failure` refuses a policy's fact as the policy's bad output
+/// ([`bad_output`]).
+fn is_bad_output(failure: &Failure<Rejected>) -> bool {
+    matches!(failure, Failure::Kernel(error) if is_bad_output_error(error))
+}
+
+/// Whether `error` refuses a fact as malformed or of a type no fact
+/// handler takes.
+fn is_bad_output_error(error: &KernelError) -> bool {
+    let no_handler = angzarr_proto::v1::AngzarrReason::NoFactHandler.as_str_name();
+    match error {
+        KernelError::Router(coded) => {
+            coded.code == no_handler
+                || coded.grpc == angzarr_router::error::GrpcCode::InvalidArgument
+        }
+        error => error.recovery() == Recovery::Invalid,
     }
 }
 

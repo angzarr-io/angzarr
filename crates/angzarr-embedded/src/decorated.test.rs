@@ -7256,43 +7256,54 @@ mod router {
         }
     }
 
-    /// A refusal fact its source fails on with a bug is a fact, never
-    /// dead-lettered (decision 14.120): the call is answered the source's
-    /// failure, the policy's position holds the trigger under either
-    /// policy-bug setting (the fact is not the policy's bug), and a resume
-    /// sends the fact again.
+    /// A refusal fact its source fails on with its own bug is parked there
+    /// at the retry cap (decision 14.147): dead-lettered as rejected_fact
+    /// at the source, the source's reason as answered, and the policy's
+    /// position moves on under either policy-bug setting (the fact is not
+    /// the policy's bug), so a resume sends nothing again.
     #[test]
-    fn a_refusal_fact_its_source_fails_on_holds_the_policy_and_is_never_dead_lettered() {
+    fn a_refusal_fact_its_source_fails_on_with_its_bug_is_parked_there() {
         use ::angzarr_embedded::OnPolicyBug;
         for setting in [OnPolicyBug::MovePast, OnPolicyBug::Stay] {
             let (registry, store) = picky();
             let log = MemoryDeadLetters::new();
             let kernel = ::angzarr_embedded::Kernel::new(&registry)
                 .log_with(&log)
+                .on_retryable(::angzarr_embedded::OnRetryable {
+                    max_retries: 0,
+                    ..::angzarr_embedded::OnRetryable::default()
+                })
                 .on_policy_bug(setting);
             let sampled = Sampled {
                 now: at(9),
                 command_id: Uuid::from_bytes([0x79; 16]),
             };
-            let failure =
-                ready(kernel.handle_any(&store, send("picky", 2, any(Note {}), None), &sampled))
-                    .expect_err("the source fails the refusal fact");
-            assert_eq!(
-                source_failed(failure),
-                "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR PICKY_FACT_BROKE",
-                "{setting:?}"
+            let _ =
+                ready(kernel.handle_any(&store, send("picky", 2, any(Note {}), None), &sampled));
+            let letters = log.letters();
+            let [letter] = letters.as_slice() else {
+                panic!("{setting:?}: one letter: {letters:?}");
+            };
+            assert!(
+                matches!(
+                    &letter.payload,
+                    Some(::angzarr_embedded::v1::angzarr_dead_letter::Payload::RejectedFact(_))
+                ),
+                "{setting:?}: the fact parked: {letter:?}"
             );
-            assert!(log.lines().is_empty(), "{setting:?}: {:?}", log.lines());
+            assert_eq!(letter.source_component, "picky", "{setting:?}");
+            assert!(
+                format!("{:?}", letter.why).contains("PICKY_FACT_BROKE"),
+                "{setting:?}: {letter:?}"
+            );
 
-            let resumed = ready(kernel.resume(&store, &sampled))
-                .err()
-                .expect("the position held the trigger: the fact is sent again");
-            assert_eq!(
-                source_failed(resumed),
-                "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR PICKY_FACT_BROKE",
-                "{setting:?}"
+            let resumed = ready(kernel.resume(&store, &sampled));
+            assert!(
+                resumed.is_ok(),
+                "{setting:?}: moved on: {:?}",
+                resumed.err()
             );
-            assert!(log.lines().is_empty(), "{setting:?}: {:?}", log.lines());
+            assert_eq!(log.letters().len(), 1, "{setting:?}: parked once");
         }
     }
 

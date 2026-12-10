@@ -694,8 +694,9 @@ pub trait Outbox: MaybeSend + MaybeSync {
 // ============================================================ dead letters
 
 /// Where on its stream a dead letter is: the event it is about, by its
-/// sequence (a policy's trigger, a projector's events), or the command to
-/// the stream it is about, by its id.
+/// sequence (a policy's trigger, a projector's events), or the input to
+/// the stream it is about, by its id (`Command`: a command's id, or a
+/// parked fact's).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum DeadLetterAt {
     Sequence(u64),

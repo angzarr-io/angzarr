@@ -168,18 +168,21 @@ const UNBOUND_CAUSE_NOT_IN_BOOK: Tag = Tag {
 
 /// Every answer checked against its component's declarations (decision
 /// 14.146, ANGZARR_REASON_UNDECLARED_EVENT): the kernel checks no answered
-/// event against an input's `emits`.
+/// event against an input's `emits`. C-1095 and C-1096 park a fact its
+/// destination fails with that key: parking at the retry cap is the
+/// kernel's (decision 14.147), the cause they name is not.
 const SLICE_7D_DECLARATIONS: Tag = Tag {
     name: "unbound_answer_declarations",
     why: "slice 7d: every answer checked against its declarations (UNDECLARED_EVENT); the kernel checks no answered event against an input's emits",
 };
 
-/// A fact its destination cannot record, retried within a bound, then
-/// dead-lettered as `rejected_fact` (decisions 14.147 and 14.148): the
-/// kernel retries a policy's fact with no bound and dead-letters none.
+/// A fact failing for a transient cause, retried within the longer bound,
+/// then dead-lettered as `rejected_fact` (decision 14.148): the kernel
+/// parks a fact its destination's bug fails at the retry cap (decision
+/// 14.147), but holds one failing for a transient cause with no bound.
 const SLICE_7D_FACT_STALL: Tag = Tag {
     name: "unbound_fact_stall",
-    why: "slice 7d: a fact's bounded retries and its dead letter (rejected_fact); the kernel retries a policy's fact with no bound and dead-letters none",
+    why: "slice 7d: a transient cause's longer bound (the fact retry window) is not kept: a fact failing for one is held with no bound; where the window's clock lives in an in-process kernel is escalated",
 };
 
 /// angzarr-embedded takes no event book from outside: every book it hands
@@ -248,9 +251,9 @@ const TAGGED: &[(&str, Tag)] = &[
     // policy_addressing.feature
     // policy_facts.feature
     ("C-0977", SLICE_7D_FACT_STALL),
-    ("C-1095", SLICE_7D_FACT_STALL),
-    ("C-1096", SLICE_7D_FACT_STALL),
-    ("C-1097", SLICE_7D_FACT_STALL),
+    ("C-1095", SLICE_7D_DECLARATIONS),
+    ("C-1096", SLICE_7D_DECLARATIONS),
+    ("C-1097", NO_DLQ_ADMIN),
     ("C-1098", SLICE_7D_FACT_STALL),
     ("C-1099", SLICE_7D_FACT_STALL),
     // policy_refusal.feature

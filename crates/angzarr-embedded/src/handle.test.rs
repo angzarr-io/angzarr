@@ -2598,60 +2598,6 @@ fn a_policys_outputs_are_delivered_stamped_each_by_its_index() {
     assert_eq!(position(&store, "unchecked", &cover("account", 1)), 1);
 }
 
-/// A policy's fact (decision 14.69) whose handler fails, a bug, is never
-/// dead-lettered (decision 14.120; C-0977): the policy is its sender, so
-/// its step fails and its position holds the trigger, to send the fact
-/// again.
-#[test]
-fn a_policys_fact_whose_handler_fails_holds_the_policy_and_is_never_dead_lettered() {
-    let mut registry = registry();
-    registry
-        .policy_component(
-            Unchecked::answering(|source| {
-                let from_one = source.cover.as_ref() == Some(&cover("account", 1));
-                // A negative payment: the toy's ingest panics, a bug.
-                let fact = crate::angzarr_router::policy::fact(
-                    cover("account", 2).root,
-                    crate::toys::AccountFact::PaymentReceived(-1).to_any(),
-                );
-                match from_one {
-                    true => vec![fact],
-                    false => Vec::new(),
-                }
-            }),
-            "account",
-        )
-        .unwrap();
-    let log = MemoryDeadLetters::new();
-    let store = MemoryStore::new();
-    let failure = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(crate::toys::no_retries())
-        .handle::<Account, _>(
-            &store,
-            command(cover("account", 1), AccountCmd::Open.to_any()),
-            &at(30),
-        )
-        .ready()
-        .expect_err("the fact's step fails");
-    assert!(matches!(failure, Failure::Downstream { .. }), "{failure:?}");
-    assert_eq!(
-        streams(&store),
-        [cover("account", 1)],
-        "nothing recorded for it"
-    );
-    assert!(
-        log.letters().is_empty(),
-        "never dead-lettered: {:?}",
-        log.letters()
-    );
-    assert_eq!(
-        position(&store, "unchecked", &cover("account", 1)),
-        0,
-        "held at the trigger"
-    );
-}
-
 /// The account's opening under a policy answering a fact to account 2 of
 /// a type account's router has no fact handler for, on a kernel doing
 /// `on_bug`: the failure, the store after, and the letters raised.

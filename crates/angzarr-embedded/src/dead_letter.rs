@@ -3,8 +3,10 @@
 //!
 //! angzarr dead-letters what it cannot deliver and has no caller to
 //! answer: a policy's command given up on, a reactor's malformed output, a
-//! projector's or a policy's own failure. A fact never is (decision
-//! 14.120): its sender is answered, and retries. angzarr-embedded is in
+//! projector's or a policy's own failure, and a policy's fact its
+//! destination's own bug keeps from being recorded, parked at the retry
+//! cap (decision 14.147). Any other fact is not: its sender is answered,
+//! and retries (decision 14.120). angzarr-embedded is in
 //! process, so there is no queue and no relay. Every letter goes three
 //! ways:
 //!
@@ -147,9 +149,11 @@ pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String {
                 fields.push(("stream".to_string(), cover_text(cover)));
             }
         }
-        // The kernel dead-letters no fact: one held by another writer is
-        // logged by the stream it names.
+        // A policy's fact parked at its destination (decision 14.147).
         Some(Payload::RejectedFact(book)) => {
+            if let Some(id) = book.page.as_ref().and_then(|p| p.fact_id.as_ref()) {
+                fields.push(("fact_id".to_string(), id.to_string()));
+            }
             if let Some(cover) = &book.cover {
                 fields.push(("stream".to_string(), cover_text(cover)));
             }
@@ -222,8 +226,8 @@ pub(crate) fn write(log: &dyn DeadLetterLog, payload: Payload, component: Compon
 }
 
 /// Write the dead letter for `command`, which its aggregate could not take
-/// for the kernel's `error`: none for a fact, which is never dead-lettered
-/// (decision 14.120).
+/// for the kernel's `error`: none for a fact, which is parked only at its
+/// retry cap ([`write_at_cap`]; decisions 14.120 and 14.147).
 pub(crate) fn write_command(
     log: &dyn DeadLetterLog,
     catalog: &Catalog,
@@ -248,9 +252,9 @@ pub(crate) fn rejected(command: &Identified) -> Option<Payload> {
     command.to_command().map(Payload::RejectedCommand)
 }
 
-/// Write the dead letter for `payload` (a command, or a projector's
-/// events), whose step at `component` failed for the retryable `cause`
-/// after `retries` retries ([`at_cap`]).
+/// Write the dead letter for `payload` (a command, a projector's events,
+/// or a parked fact), whose step at `component` failed for the retried
+/// `cause` after `retries` retries ([`at_cap`]).
 pub(crate) fn write_at_cap(
     log: &dyn DeadLetterLog,
     payload: Payload,
@@ -282,9 +286,9 @@ pub(crate) fn letter(payload: Payload, component: Component, cause: Cause) -> An
     }
 }
 
-/// The dead letter for `payload` (a command, or a projector's events),
-/// whose step at `component` failed for the retryable `cause` after
-/// `retries` retries: its reason the failure's own key and args as last
+/// The dead letter for `payload` (a command, a projector's events, or a
+/// parked fact), whose step at `component` failed for the retried `cause`
+/// after `retries` retries: its reason the failure's own key and args as last
 /// answered, never the retry cap's (decision 14.48, as amended), with its
 /// retry count. It names `component` and its kind.
 pub(crate) fn at_cap(
@@ -532,8 +536,15 @@ fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<De
                 .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
                 .map(DeadLetterAt::Command),
         ),
-        // The kernel dead-letters no fact: one is keyed by its trigger.
-        Some(Payload::RejectedFact(_)) | None => None,
+        // A parked fact, by its id on the stream it was sent to.
+        Some(Payload::RejectedFact(book)) => book.cover.clone().zip(
+            book.page
+                .as_ref()
+                .and_then(|p| p.fact_id.as_ref())
+                .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
+                .map(DeadLetterAt::Command),
+        ),
+        None => None,
     };
     let (stream, at) = named
         .filter(|(cover, _)| StreamRef::try_from(cover).is_ok())

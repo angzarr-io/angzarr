@@ -353,8 +353,8 @@ impl Run<'_> {
             return (true, None);
         }
         match failure {
-            // A fact is never dead-lettered (decision 14.120): its entry
-            // stays pending, relayed again; but a fact its destination
+            // A fact not parked stays pending, relayed again (decision
+            // 14.120); but a fact its destination
             // refuses as the policy's bad output dead-letters its trigger,
             // and is done as the kernel's policy bug setting says
             // (C-1068, C-1076).
