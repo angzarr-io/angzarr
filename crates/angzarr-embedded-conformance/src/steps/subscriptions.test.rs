@@ -38,6 +38,7 @@ use angzarr_reads::{Query, ReadError, Reads};
 use tonic::codegen::tokio_stream::{Stream, StreamExt as _};
 use tonic::{Request, Status};
 
+use crate::tests::edition_admin::Allowed;
 use crate::tests::world::Coordinator as World;
 
 /// The served stream of one subscription.
@@ -619,38 +620,11 @@ fn receives_no_later_page_of(w: &mut World, edition: String, from: u64) {
 
 // ------------------------------------------------- ListStreams, denied
 
-/// A gate giving every caller the allowlist the scenario says: ListStreams
-/// or nothing.
-#[derive(Clone, Copy)]
-struct Listers {
-    may_list: bool,
-}
-
-impl Gate for Listers {
-    type Identity = ();
-
-    fn identify<'a>(
-        &'a self,
-        _arrival: Arrival,
-        _credential: Option<&'a Credential>,
-    ) -> BoxFuture<'a, Result<Principal<()>, Unauthenticated>> {
-        let allowlist = match self.may_list {
-            true => Allowlist::none().read(ReadOp::ListStreams),
-            false => Allowlist::none(),
-        };
-        Box::pin(async move { Ok(Principal::new((), allowlist)) })
-    }
-
-    fn owns(&self, _identity: &(), _cover: &Cover) -> bool {
-        true
-    }
-}
-
 /// A caller of ListStreams on the kernel's store served through the edge:
 /// whether it may list, and what it was answered.
 #[derive(Debug)]
 pub(crate) struct Listing {
-    may_list: bool,
+    allowlist: Allowlist,
     answered: Option<Result<Vec<Cover>, Status>>,
 }
 
@@ -663,7 +637,7 @@ fn payment_has_events(w: &mut World, payment: String) {
 #[given("the caller is not allowed to list streams")]
 fn not_allowed_to_list(w: &mut World) {
     w.listing = Some(Listing {
-        may_list: false,
+        allowlist: Allowlist::none(),
         answered: None,
     });
 }
@@ -679,9 +653,7 @@ fn calls_list_streams(w: &mut World) {
         .map(|aggregate| (aggregate.to_string(), Reach::Ip))
         .collect();
     let reads = ServedReads::new(Reads::new(w.store.clone()), served);
-    let gate = Listers {
-        may_list: listing.may_list,
-    };
+    let gate = Allowed(listing.allowlist.clone());
     let edge = Edge::new(Arc::new(Coordinator::new(NoCommands, reads, gate)));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

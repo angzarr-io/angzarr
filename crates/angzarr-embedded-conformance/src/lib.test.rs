@@ -39,6 +39,8 @@ mod conflict;
 mod dead_letters;
 #[path = "steps/deliveries.test.rs"]
 mod deliveries;
+#[path = "steps/edition_admin.test.rs"]
+pub(crate) mod edition_admin;
 #[path = "steps/edition_life.test.rs"]
 mod edition_life;
 #[path = "steps/editions.test.rs"]

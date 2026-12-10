@@ -69,10 +69,12 @@ const NO_OUTBOX: Tag = Tag {
 /// ends an edition, `Kernel::end_edition`), but ForkStream and ListEditions
 /// are the distributed transport's (docs/design/edition-meta-events.md):
 /// angzarr-embedded serves neither. An application forks a stream, and
-/// lists its editions, through its store.
+/// lists its editions, through its store. EndEdition is served through
+/// angzarr-coordinator-grpc's edge by an adapter over the kernel's
+/// (`steps/edition_admin.test.rs`, C-1085).
 const NO_EDITION_ADMIN: Tag = Tag {
     name: "unsupported_edition_admin",
-    why: "the edition administration RPCs ForkStream and ListEditions are the distributed transport's: angzarr-embedded serves neither (EndEdition is Kernel::end_edition)",
+    why: "the edition administration RPCs ForkStream and ListEditions are the distributed transport's: angzarr-embedded serves neither (EndEdition is Kernel::end_edition, served through the edge)",
 };
 
 /// No query interface. angzarr-embedded serves no query RPC
@@ -154,17 +156,6 @@ const UNBOUND_WIRE_VERSIONING: Tag = Tag {
 const UNBOUND_PM_EVENTS: Tag = Tag {
     name: "unbound_pm_events",
     why: "slice 7b: process managers taking events: the kernel hands a process manager commands and facts, and writes no EventCause",
-};
-
-/// A caller not allowed to end editions (C-1085): angzarr-embedded serves
-/// no EndEdition RPC; its EndEdition is `Kernel::end_edition`, the
-/// application's own call, with no caller to allow or deny. The edge's
-/// PERMISSION_DENIED for it is angzarr-coordinator-grpc's
-/// (`tests/handle.rs`), reached only through a command half embedded does
-/// not provide. Awaiting the owner's ruling on an embedded reading.
-const UNBOUND_PERMISSION: Tag = Tag {
-    name: "unbound_permission_denied",
-    why: "EndEdition is Kernel::end_edition, the application's own call: no caller reaches it to be denied; an embedded reading awaits a ruling",
 };
 
 /// An output or a process manager event naming a cause outside the book it
@@ -265,7 +256,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0661", NO_EDITION_ADMIN),
     ("C-0662", NO_EDITION_ADMIN),
     ("C-0639", UNBOUND_PM_EVENTS),
-    ("C-1085", UNBOUND_PERMISSION),
     ("C-1057", NO_EDITION_ADMIN),
     // edition_propagation.feature
     ("C-0144", UNBOUND_PM_EVENTS),

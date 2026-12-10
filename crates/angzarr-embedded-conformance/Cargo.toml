@@ -29,12 +29,14 @@ cucumber = "0.21"
 # The compensation fixture's messages (handler-contract/compensation.feature):
 # prost as angzarr-embedded has it, already in the graph.
 prost = "0.14"
-# The slow subscriber (C-0956) is served by angzarr-coordinator-grpc's
-# Subscribe, the edge an application's reads are served through: driven in
-# process over the kernel's store. Group A, dev-only, so the licence
-# boundary holds (nothing here is linked into an application).
+# The subscriptions (C-0956, C-1081, C-1082), ListStreams (C-1086) and
+# EndEdition (C-1085) are served by angzarr-coordinator-grpc's edge, the one
+# an application's reads and administration are served through: driven in
+# process over the kernel's store, EndEdition by an adapter over
+# Kernel::end_edition. Group A, dev-only, so the licence boundary holds
+# (nothing here is linked into an application).
 angzarr-coordinator = { path = "../angzarr-coordinator" }
-angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["reads", "subscribe"] }
+angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }
 angzarr-reads = { path = "../angzarr-reads" }
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }

@@ -140,6 +140,9 @@ pub(crate) struct Coordinator {
     /// The kernel's store served to a caller of ListStreams, and what it
     /// was answered.
     pub(crate) listing: Option<crate::tests::subscriptions::Listing>,
+    /// The kernel's EndEdition served to a caller, and what it was
+    /// answered.
+    pub(crate) admin: Option<crate::tests::edition_admin::AdminCall>,
     /// The last ForkStream's stream, and what it came to: the store's
     /// refusal, if any.
     pub(crate) forked: Option<(Cover, Result<(), angzarr_embedded::StoreError>)>,
@@ -293,6 +296,7 @@ impl Coordinator {
             metrics: Default::default(),
             subscribed: None,
             listing: None,
+            admin: None,
             forked: None,
         }
     }
@@ -801,6 +805,12 @@ impl Coordinator {
             Some(cap) => kernel.window_cap(cap),
             None => kernel,
         }
+    }
+
+    /// The next sampled time and command id, as the kernel's every call
+    /// takes them.
+    pub(crate) fn next_sample(&mut self) -> angzarr_embedded::Sampled {
+        self.samples.next_sample()
     }
 
     /// EndEdition of `name` through the kernel, on `store`, its answer

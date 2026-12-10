@@ -642,7 +642,9 @@ fn refused_not_forked(
 fn nothing_written(w: &mut Coordinator, _edition: String) {
     for aggregate in w.aggregates.keys().cloned().collect::<Vec<_>>() {
         for cover in w.store_covers(&aggregate) {
-            let own: Vec<_> = w.persisted(&cover).into_iter().filter(is_event).collect();
+            let own: Vec<_> = (w.persisted(&cover).into_iter())
+                .filter(|page| is_event(page) || is_ended(page))
+                .collect();
             assert!(own.is_empty(), "{cover:?}: {own:?}");
         }
     }
