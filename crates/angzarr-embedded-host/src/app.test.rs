@@ -965,6 +965,23 @@ mod exposure {
         }
     }
 
+    /// Each component exposed to the listener is listed with its exposure
+    /// as configured, and one exposed none is not listed (none, as a name
+    /// never configured is): what a server in front of the App
+    /// (angzarr-embedded-serve) serves each aggregate at.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_exposure_is_each_components_as_configured() {
+        let app = app().await;
+        let exposure = app.exposure();
+        assert_eq!(
+            exposure
+                .iter()
+                .map(|(n, e)| (n.as_str(), *e))
+                .collect::<Vec<_>>(),
+            [("local", Expose::Loopback), ("open", Expose::Ip)]
+        );
+    }
+
     /// A request for an aggregate not exposed to where it arrived from is
     /// refused exactly as an unknown aggregate is: the caller cannot tell a
     /// hidden aggregate from a missing one (the owner's ruling, 2026-10-30).

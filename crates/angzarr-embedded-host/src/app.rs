@@ -540,6 +540,13 @@ impl<R: Stores> App<R> {
         &self.registry
     }
 
+    /// Each `component` entry exposed to the host's listener, by name, as
+    /// configured ([`AppBuilder::exposed`]); one not here is exposed
+    /// `"none"`.
+    pub fn exposure(&self) -> &BTreeMap<String, Expose> {
+        &self.exposed
+    }
+
     /// The host of the remote components.
     pub fn host(&self) -> &Host {
         &self.host
