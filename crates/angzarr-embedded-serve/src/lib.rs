@@ -35,6 +35,9 @@ use angzarr_reads::{ReadPorts, Reads};
 mod answer;
 mod served;
 
+/// The App [`ServedApp`] serves, so a dependent names the one this crate
+/// links.
+pub use angzarr_embedded_host;
 pub use answer::coded;
 pub use served::{exposed, reach_of, ServedApp};
 
