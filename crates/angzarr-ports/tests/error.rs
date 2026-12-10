@@ -524,3 +524,20 @@ fn the_catalog_has_a_message_for_every_code_with_exactly_its_args() {
         []
     );
 }
+
+/// A mark refused because another instance moved the position to its next
+/// or past is covered: that instance wrote it, so the writer owes nothing
+/// and must not fail. One moved short of its next (the other instance has
+/// not settled this event) is not, and neither is any other error: those
+/// would lose an owed event if taken as written.
+#[test]
+fn a_position_moved_to_a_marks_next_or_past_covers_it_and_nothing_else_does() {
+    let moved = |actual| StoreError::position_moved("bookkeeping", stream(), 2, actual);
+    assert!(moved(3).covers_mark(3), "moved to its next");
+    assert!(moved(4).covers_mark(3), "moved past its next");
+    assert!(!moved(2).covers_mark(3), "moved short of its next");
+    assert!(
+        !StoreError::conflict(stream(), 2, 4).covers_mark(3),
+        "another error"
+    );
+}

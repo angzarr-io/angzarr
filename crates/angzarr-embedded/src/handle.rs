@@ -94,7 +94,7 @@ use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
 use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
 use super::store::{
-    write_owned_letters, DeadLetter, Port, Store, StoreError, StorePort, StreamRef, Write,
+    write_owned_letters, Advance, DeadLetter, Port, Store, StoreError, StorePort, StreamRef, Write,
 };
 use super::stream::{Envelope, Stream};
 use super::sync::Waited;
@@ -1572,7 +1572,10 @@ impl<'k> Run<'k> {
                 if page.sequence < positions[k] {
                     continue;
                 }
-                self.run_policy(port, policy, source, &event, path).await?;
+                let trigger = (positions[k], &event);
+                self.run_policy(port, policy, source, trigger, path).await?;
+                // Settled: its mark moved the position past the trigger.
+                positions[k] = page.sequence + 1;
             }
         }
         Ok(())
@@ -1582,16 +1585,18 @@ impl<'k> Run<'k> {
     /// angzarr-router `PolicyComponent`, called once for the one trigger
     /// (decision 46, Q3): each command or fact it answers a step of its
     /// own, its position written after the last (or alone, when no step
-    /// writes it), then the dead letters the step raised kept.
+    /// writes it), then the dead letters the step raised kept. `held` is
+    /// the policy's position as its run holds it, which its mark is
+    /// conditional on ([`Advance`]).
     async fn run_policy<P: Port>(
         &mut self,
         port: &mut P,
         policy: &PolicyEntry,
         source: &Cover,
-        page: &EventPage,
+        (held, page): (u64, &EventPage),
         path: &[Step],
     ) -> Result<(), Failed> {
-        let ran = self.react(port, policy, source, page, path).await;
+        let ran = self.react(port, policy, source, (held, page), path).await;
         let kept = port.write_letters(Some((source, page.sequence))).await;
         match (ran, kept) {
             (Ok(()), Err(e)) => Err((path.to_vec(), StepError::Kernel(KernelError::Store(e)))),
@@ -1619,11 +1624,15 @@ impl<'k> Run<'k> {
         port: &mut P,
         policy: &PolicyEntry,
         source: &Cover,
-        page: &EventPage,
+        (held, page): (u64, &EventPage),
         path: &[Step],
     ) -> Result<(), Failed> {
-        let next = page.sequence + 1;
-        let position = [(policy.name(), source, next)];
+        let position = [Advance {
+            handler: policy.name(),
+            stream: source,
+            held,
+            next: page.sequence + 1,
+        }];
         let trigger = EventRef {
             stream: Some(source.clone()),
             sequence: page.sequence,
@@ -1661,7 +1670,7 @@ impl<'k> Run<'k> {
             // The position follows the last output's write, unless an
             // output before it failed: then it is decided once every
             // output is dispatched.
-            let positions: &[(&str, &Cover, u64)] = match index == last && failed.is_none() {
+            let positions: &[Advance<'_>] = match index == last && failed.is_none() {
                 true => &position,
                 false => &[],
             };
@@ -1693,7 +1702,7 @@ impl<'k> Run<'k> {
         &mut self,
         port: &mut P,
         (policy, event, order): (&PolicyEntry, &EventBook, &Order),
-        positions: &[(&str, &Cover, u64)],
+        positions: &[Advance<'_>],
         path: &[Step],
     ) -> Result<(), (StepError, bool)> {
         let store = |e| (StepError::Kernel(KernelError::Store(e)), false);
@@ -1760,7 +1769,7 @@ impl<'k> Run<'k> {
         policy: &PolicyEntry,
         event: &EventBook,
         trigger: &EventRef,
-        position: &[(&str, &Cover, u64)],
+        position: &[Advance<'_>],
     ) -> Result<Vec<Order>, StepError> {
         let request = hpb::ReactRequest {
             trigger: Some(event.clone()),
@@ -1875,7 +1884,7 @@ impl<'k> Run<'k> {
     async fn past_bug<P: Port>(
         &self,
         port: &mut P,
-        positions: &[(&str, &Cover, u64)],
+        positions: &[Advance<'_>],
     ) -> Result<(), StepError> {
         match self.policy_bug {
             OnPolicyBug::MovePast => port
@@ -1893,7 +1902,7 @@ impl<'k> Run<'k> {
     async fn step_failed<P: Port>(
         &self,
         port: &mut P,
-        positions: &[(&str, &Cover, u64)],
+        positions: &[Advance<'_>],
         failure: Failure<Rejected>,
     ) -> (StepError, bool) {
         let moves = self.retried(&failure, Caller::Kernel) || given_up(&failure);
@@ -1925,7 +1934,7 @@ impl<'k> Run<'k> {
         policy: &PolicyEntry,
         event: &EventBook,
         (rejected, delivered): (&Rejected, &Identified),
-        positions: &[(&str, &Cover, u64)],
+        positions: &[Advance<'_>],
     ) -> Result<Stepped, (StepError, bool)> {
         let request = hpb::TranslateRequest {
             trigger: Some(event.clone()),
@@ -1989,7 +1998,7 @@ impl<'k> Run<'k> {
         &mut self,
         port: &mut P,
         command: Identified,
-        positions: &[(&str, &Cover, u64)],
+        positions: &[Advance<'_>],
     ) -> Result<Stepped, Failure<Rejected>> {
         let mut tries = Tries::default();
         loop {
@@ -2015,7 +2024,7 @@ impl<'k> Run<'k> {
         &mut self,
         port: &mut P,
         command: Identified,
-        positions: &[(&str, &Cover, u64)],
+        positions: &[Advance<'_>],
     ) -> Result<Stepped, Failure<Rejected>> {
         let kernel = Failure::Kernel;
         let store = |e| kernel(KernelError::Store(e));

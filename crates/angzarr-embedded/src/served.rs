@@ -66,7 +66,12 @@ impl<'k> Kernel<'k> {
         policy: &PolicyEntry,
         (source, recorded, page): (&Cover, u64, &EventPage),
     ) -> Result<Recorded, Failure<Infallible>> {
-        let position = [(policy.name(), source, page.sequence + 1)];
+        let position = [Advance {
+            handler: policy.name(),
+            stream: source,
+            held: recorded,
+            next: page.sequence + 1,
+        }];
         let store_failed = |e| Failure::Kernel(KernelError::Store(e));
         let stream = StreamRef::try_from(source).map_err(store_failed)?;
         let marks = [Mark {

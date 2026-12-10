@@ -1359,7 +1359,7 @@ where
         let tracker = self.shared.tracker(pool);
         let record = || async move {
             match tracker.record(&pool.name, stream, (from, to)).await {
-                Err(StoreError::PositionMoved { actual, .. }) if actual >= to => Ok(()),
+                Err(moved) if moved.covers_mark(to) => Ok(()),
                 recorded => recorded,
             }
         };

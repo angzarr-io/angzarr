@@ -54,6 +54,20 @@ pub use angzarr_ports::{
 #[cfg(feature = "purge")]
 pub use angzarr_ports::Purge;
 
+/// A policy's position on the stream it consumes, moved past a trigger:
+/// `handler`'s on `stream`, from `held` (the position its run read when it
+/// took the trigger, or last marked itself) to `next`. Its mark is
+/// conditional on `held`, never on a position read again before the write:
+/// one read again would take another chain's move as its own and write
+/// `next` over it, moving the position back.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Advance<'a> {
+    pub(crate) handler: &'a str,
+    pub(crate) stream: &'a Cover,
+    pub(crate) held: u64,
+    pub(crate) next: u64,
+}
+
 /// The store operations a step makes, keyed by the wire `Cover` the kernel
 /// carries. A stream with no events reads as an empty slice at 0. A write
 /// that moves a position is a policy step's last, so it keeps the dead
@@ -73,7 +87,7 @@ pub(crate) trait Port {
         stream: &Cover,
         expected: u64,
         pages: &[EventPage],
-        positions: &[(&str, &Cover, u64)],
+        positions: &[Advance<'_>],
     ) -> impl Future<Output = Result<u64, StoreError>>;
 
     fn read_from(
@@ -108,11 +122,14 @@ pub(crate) trait Port {
     ) -> impl Future<Output = Result<u64, StoreError>>;
 
     /// A step's positions, each handler's in a write of its own with that
-    /// handler's dead letters, conditional on the position it holds as read
-    /// now; the step's other letters each in their component's write.
+    /// handler's dead letters, each mark conditional on the position its
+    /// run holds ([`Advance::held`]); the step's other letters each in
+    /// their component's write. A mark another instance already moved to
+    /// its next or past is covered ([`StoreError::covers_mark`]): nothing
+    /// is owed, and the write is no failure.
     fn write_positions(
         &mut self,
-        positions: &[(&str, &Cover, u64)],
+        positions: &[Advance<'_>],
     ) -> impl Future<Output = Result<(), StoreError>>;
 
     /// The dead letters raised since the last write that kept any, in a
@@ -145,6 +162,14 @@ pub(crate) async fn write_owned_letters<S: EventStore>(
     Ok(())
 }
 
+/// Whether `refused`, a handler's write of `run`'s marks, is covered:
+/// another instance moved the position to the run's next or past (as
+/// angzarr-bus's reference does for a write of several marks).
+fn covered(refused: &StoreError, run: &[Advance<'_>]) -> bool {
+    let next = run.iter().map(|advance| advance.next).max();
+    next.is_some_and(|next| refused.covers_mark(next))
+}
+
 /// An angzarr-ports store as the kernel's [`Port`]: each `Cover` as a
 /// [`StreamRef`] (a malformed one is the store's
 /// [`StoreError::MalformedStream`]), a read of a stream with no events as
@@ -173,9 +198,11 @@ impl<'s, S> StorePort<'s, S> {
 
     /// The letters a write of `positions` keeps: the step's, placed at
     /// its trigger, when it moves a position; none otherwise.
-    fn placed(&self, positions: &[(&str, &Cover, u64)]) -> Vec<DeadLetter> {
+    fn placed(&self, positions: &[Advance<'_>]) -> Vec<DeadLetter> {
         match positions.first() {
-            Some((_, source, next)) => self.letters.place(Some((source, next.saturating_sub(1)))),
+            Some(advance) => self
+                .letters
+                .place(Some((advance.stream, advance.next.saturating_sub(1)))),
             None => Vec::new(),
         }
     }
@@ -187,7 +214,7 @@ impl<S: Store> Port for StorePort<'_, S> {
         stream: &Cover,
         expected: u64,
         pages: &[EventPage],
-        positions: &[(&str, &Cover, u64)],
+        positions: &[Advance<'_>],
     ) -> Result<u64, StoreError> {
         let write = Write::append(
             &stream.domain,
@@ -245,29 +272,26 @@ impl<S: Store> Port for StorePort<'_, S> {
         self.store.position(PositionKey { handler, stream }).await
     }
 
-    /// Each handler's positions in a write of its own, from the position
-    /// it holds as read now (conditional on it), with the step's letters of
-    /// that handler; the step's other letters each in their component's
-    /// own write.
-    async fn write_positions(
-        &mut self,
-        positions: &[(&str, &Cover, u64)],
-    ) -> Result<(), StoreError> {
+    /// Each handler's positions in a write of its own, conditional on the
+    /// positions its run holds, with the step's letters of that handler;
+    /// the step's other letters each in their component's own write. A
+    /// handler's write refused because another instance moved a position
+    /// to its next or past is covered: that instance wrote it. Its letters
+    /// went with the refused write, so they are kept on their own.
+    async fn write_positions(&mut self, positions: &[Advance<'_>]) -> Result<(), StoreError> {
         let mut letters = self.placed(positions);
-        for run in positions.chunk_by(|a, b| a.0 == b.0) {
-            let handler = run[0].0;
-            let mut marks = Vec::with_capacity(run.len());
-            for (_, stream, next) in run {
-                let stream = StreamRef::try_from(*stream)?;
-                let expected = (self.store)
-                    .position(PositionKey { handler, stream })
-                    .await?;
-                marks.push(Mark {
-                    stream,
-                    expected,
-                    next: *next,
-                });
-            }
+        for run in positions.chunk_by(|a, b| a.handler == b.handler) {
+            let handler = run[0].handler;
+            let marks = run
+                .iter()
+                .map(|advance| {
+                    Ok(Mark {
+                        stream: StreamRef::try_from(advance.stream)?,
+                        expected: advance.held,
+                        next: advance.next,
+                    })
+                })
+                .collect::<Result<Vec<_>, StoreError>>()?;
             let (own, others) = letters
                 .into_iter()
                 .partition(|l: &DeadLetter| l.letter.source_component == handler);
@@ -277,7 +301,10 @@ impl<S: Store> Port for StorePort<'_, S> {
                 dead_letters: &own,
                 ..Write::by(handler)
             };
-            self.store.write(write).await?;
+            match self.store.write(write).await {
+                Err(moved) if covered(&moved, run) => write_owned_letters(self.store, &own).await?,
+                written => drop(written?),
+            }
         }
         write_owned_letters(self.store, &letters).await
     }

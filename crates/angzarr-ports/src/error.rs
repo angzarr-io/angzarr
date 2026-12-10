@@ -183,6 +183,14 @@ impl StoreError {
         }
     }
 
+    /// Whether this refuses a mark whose position another instance already
+    /// moved to `next` or past ([`StoreError::PositionMoved`] with `actual`
+    /// at least `next`): that instance covered the mark, and nothing is
+    /// owed. A position it moved short of `next` is not covered.
+    pub fn covers_mark(&self, next: u64) -> bool {
+        matches!(self, StoreError::PositionMoved { actual, .. } if *actual >= next)
+    }
+
     pub fn foreign_row(owner: &str, row: &'static str, of: &str) -> StoreError {
         StoreError::ForeignRow {
             owner: owner.into(),
