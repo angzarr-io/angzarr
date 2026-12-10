@@ -131,6 +131,8 @@ pub(crate) struct Coordinator {
     /// Main's parts as a given read them, to compare after an edition's
     /// life.
     pub(crate) main_parts: Option<crate::tests::edition_life::MainParts>,
+    /// The projections the last synchronous call answered.
+    pub(crate) projections: Vec<angzarr_embedded::v1::Projection>,
 }
 
 /// A coordinator elsewhere owning a domain: it keeps every input handed
@@ -276,6 +278,7 @@ impl Coordinator {
             ended: Vec::new(),
             end_fault: None,
             main_parts: None,
+            projections: Vec::new(),
             logged: Logged::new(),
         }
     }
@@ -708,8 +711,48 @@ impl Coordinator {
         self.handled.push((input, result));
     }
 
+    /// `input` sent through HandleSync or RecordSync naming `projectors`,
+    /// the scenario's projectors registered to run inline for the call,
+    /// kept with its answer as Handle's and Record's are, its projections
+    /// apart.
+    pub(crate) async fn handle_sync(&mut self, input: impl Into<Input>, projectors: &[String]) {
+        let input = input.into();
+        let mut registry = self.registry();
+        for (name, projected) in &self.projectors {
+            let sources: Vec<&str> = projected.domains.iter().map(String::as_str).collect();
+            registry
+                .projector_handler(&sources, projected.recording(name))
+                .unwrap_or_else(|e| panic!("{name} registers: {e}"));
+        }
+        let sampled = self.samples.next_sample();
+        let store = self.store.clone();
+        let kernel = self.kernel(&registry);
+        let call = async {
+            match input.clone() {
+                Input::Command(book) => {
+                    let answer = kernel.handle_sync(&store, book, projectors, &sampled).await;
+                    answer.map(|answer| match answer {
+                        Answer::Accepted(synced) => {
+                            (Answer::Accepted(synced.handled), synced.projections)
+                        }
+                        Answer::Refused(refused) => (Answer::Refused(refused), Vec::new()),
+                    })
+                }
+                Input::Fact(book) => (kernel.record_sync(&store, book, projectors, &sampled).await)
+                    .map(|synced| (Answer::Accepted(synced.handled), synced.projections)),
+            }
+        };
+        let result = self.logged.during(call).await;
+        let (result, projections) = match result {
+            Ok((answer, projections)) => (Ok(answer), projections),
+            Err(failure) => (Err(failure), Vec::new()),
+        };
+        self.projections = projections;
+        self.handled.push((input, result));
+    }
+
     /// The kernel over `registry`, as the scenario configures it.
-    fn kernel<'k>(&'k self, registry: &'k Registry) -> Kernel<'k> {
+    pub(crate) fn kernel<'k>(&'k self, registry: &'k Registry) -> Kernel<'k> {
         let kernel = Kernel::new(registry)
             .log_with(&self.log)
             .on_retryable(self.retry)

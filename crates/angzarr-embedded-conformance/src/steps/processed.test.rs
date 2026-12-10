@@ -31,8 +31,20 @@ pub(crate) struct Projected {
     pub(crate) fails_on: Option<String>,
 }
 
+impl Projected {
+    /// The handler that records into it, under `name`.
+    pub(crate) fn recording(&self, name: &str) -> Recording {
+        Recording {
+            name: name.to_string(),
+            books: Arc::clone(&self.books),
+            fails: Arc::clone(&self.fails),
+            fails_on: self.fails_on.clone(),
+        }
+    }
+}
+
 /// The projector handler that records what it is handed.
-struct Recording {
+pub(crate) struct Recording {
     name: String,
     books: Arc<Mutex<Vec<EventBook>>>,
     fails: Arc<Mutex<Option<CodedError>>>,
@@ -138,12 +150,7 @@ fn purged_given(w: &mut Coordinator, order: String) {
 pub(crate) async fn catches_up(w: &mut Coordinator, name: String) {
     match w.projectors.get(&name).cloned() {
         Some(projected) => {
-            let recording = Recording {
-                name: name.clone(),
-                books: Arc::clone(&projected.books),
-                fails: Arc::clone(&projected.fails),
-                fails_on: projected.fails_on.clone(),
-            };
+            let recording = projected.recording(&name);
             let registry = w.registry();
             let sources: Vec<&str> = projected.domains.iter().map(String::as_str).collect();
             let store = w.store.clone();

@@ -3,11 +3,26 @@
 //! halves: it reads its sources from the store past its positions, and is
 //! stepped again for what commits after (`CatchUp::follow` steps it on each
 //! commit), so the events it is handed live are read as its catch-up's
-//! are, from its positions, marked only after it answers.
+//! are, from its positions, marked only after it answers. A live event a
+//! broker delivers again is the bus's: a projector served on the kernel's
+//! bus (`angzarr_embedded::Bus`) over a transport that redelivers it.
+
+use std::future::{poll_fn, Future as _};
+use std::num::NonZeroUsize;
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
+use std::time::Duration;
 
 use cucumber::{given, then, when};
 
+use angzarr_embedded::angzarr_bus::{
+    Body, Bus, Credit, Delivery, Feed, Following, Opening, OrderingKey, PullTransport, Pumped,
+    Report, Scope, Settle, Subscription,
+};
+use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::v1::{EventBook, EventPage};
+use angzarr_embedded::{Host, StoreError};
 
 use crate::tests::processed::catches_up;
 use crate::tests::world::Coordinator;
@@ -98,4 +113,126 @@ fn same_shape(w: &mut Coordinator, name: String) {
         assert!(book.cover.is_some(), "{book:?}");
         assert_eq!(book.cover, books[0].cover, "one stream's events");
     }
+}
+
+/// A broker redelivering one event of a stream, by reference, once: what
+/// a live delivery the handler's position already passed looks like at the
+/// handover. Every settlement it is given is kept; then it waits for
+/// nothing more, as a broker with nothing to deliver does. Its clones
+/// share it.
+#[derive(Clone, Default)]
+struct Again(Arc<Redelivery>);
+
+#[derive(Default)]
+struct Redelivery {
+    delivery: Mutex<Option<Delivery>>,
+    settled: Mutex<Vec<Settle>>,
+}
+
+impl Again {
+    fn of(delivery: Delivery) -> Again {
+        let again = Again::default();
+        *again.0.delivery.lock().unwrap() = Some(delivery);
+        again
+    }
+
+    fn settled(&self) -> Vec<Settle> {
+        self.0.settled.lock().unwrap().clone()
+    }
+}
+
+/// [`Again`]'s one feed.
+struct AgainFeed<'t>(&'t Again);
+
+impl PullTransport for Again {
+    type Token = ();
+    type Error = StoreError;
+    type Feed<'t> = AgainFeed<'t>;
+
+    async fn open<'t>(&'t self, _: Opening<'_>) -> Result<AgainFeed<'t>, StoreError> {
+        Ok(AgainFeed(self))
+    }
+}
+
+impl Feed for AgainFeed<'_> {
+    type Token = ();
+    type Error = StoreError;
+
+    async fn next(&self) -> Result<((), Box<Delivery>), StoreError> {
+        let taken = self.0 .0.delivery.lock().unwrap().take();
+        match taken {
+            Some(delivery) => Ok(((), Box::new(delivery))),
+            None => std::future::pending().await,
+        }
+    }
+
+    async fn settle(&self, _: (), settle: Settle) -> Result<(), StoreError> {
+        self.0 .0.settled.lock().unwrap().push(settle);
+        Ok(())
+    }
+
+    async fn close(self) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
+
+/// How often the bus polls: never, here, since its transport is [`Again`].
+const EVERY: Duration = Duration::from_millis(1);
+
+/// `bus` served until `again` has settled its delivery, then stopped.
+async fn served_until_settled<B: Bus>(bus: &mut B, again: &Again) {
+    let (handle, stop) = angzarr_embedded::angzarr_bus::stop();
+    let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
+    let mut fired = false;
+    let served = poll_fn(|cx| {
+        if let Poll::Ready(served) = serving.as_mut().poll(cx) {
+            return Poll::Ready(served);
+        }
+        if !fired && !again.settled().is_empty() {
+            fired = true;
+            handle.fire();
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    })
+    .await;
+    assert!(served.is_ok(), "the bus served");
+}
+
+#[when(regex = r#"^the bus delivers the event at sequence (\d+) of order "([\w-]+)" again$"#)]
+async fn delivers_again(w: &mut Coordinator, sequence: u64, order: String) {
+    w.begin();
+    let stream = w.cover("order", &order);
+    let again = Again::of(Delivery {
+        key: OrderingKey::of(&stream),
+        stream,
+        sequence,
+        attempt: None,
+        body: Body::Reference,
+    });
+    let (name, projected) = w.projectors.iter().next().expect("a projector");
+    let projector: Box<dyn DynProjectorHandler> = Box::new(projected.recording(name));
+    let registry = w.registry();
+    let kernel = w.kernel(&registry);
+    let clock = angzarr_embedded::Timestamp::default;
+    let host = Host::new(
+        &w.store,
+        &kernel,
+        &clock,
+        &w.waits,
+        EVERY,
+        Following::FullScan,
+    );
+    let mut bus = angzarr_embedded::Bus::over(Pumped::new(again.clone()), host);
+    let credit = Credit::new(NonZeroUsize::MIN);
+    let subscription = Subscription::projector(Scope::domain("order"), credit, projector);
+    bus.subscribe(subscription)
+        .expect("the projector subscribes");
+    served_until_settled(&mut bus, &again).await;
+    assert_eq!(again.settled().len(), 1, "the bus settled the delivery");
+}
+
+#[then(regex = r#"^"(\w+)" is not handed it$"#)]
+fn not_handed_it(w: &mut Coordinator, name: String) {
+    assert_eq!(books(w, &name), [], "{name} is handed nothing");
 }

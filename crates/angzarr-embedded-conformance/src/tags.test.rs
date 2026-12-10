@@ -121,12 +121,13 @@ const UNBOUND_FOLD: Tag = Tag {
     why: "the fold is business code's (angzarr-router's); no typed domain binds it here",
 };
 
-/// No step binding drives the scenario yet.
 /// HandleSync is the kernel's `Kernel::handle_sync`, held to these
-/// scenarios by its own tests (angzarr-embedded's `sync.test.rs`).
+/// scenarios by its own tests (angzarr-embedded's `sync.test.rs`). The
+/// world drives it (`Coordinator::handle_sync`), but these scenarios'
+/// steps are not bound yet.
 const UNBOUND_SYNC: Tag = Tag {
     name: "unbound_sync",
-    why: "Kernel::handle_sync serves it, tested in the kernel's sync.test.rs; no step binding drives HandleSync yet",
+    why: "Kernel::handle_sync serves it, tested in the kernel's sync.test.rs; the world drives HandleSync, but these scenarios' steps are not bound yet",
 };
 
 const UNBOUND: Tag = Tag {
@@ -170,14 +171,6 @@ const NO_BOOK_INPUT: Tag = Tag {
     why: "no surface takes an event book from outside: every book is built by the kernel's own upcast splice, which refuses a split not answered whole as the upcaster's rule bug",
 };
 
-/// A catch-up projector reads its sources past its positions, so it is
-/// never handed an event twice; a live redelivery is the generic bus's,
-/// whose dedup by its window angzarr-bus's conformance suite holds.
-const UNBOUND_BUS_REDELIVERY: Tag = Tag {
-    name: "unbound_bus_redelivery",
-    why: "a redelivered live event is the generic bus's (deduplicated by its window, held by angzarr-bus's conformance suite); no binding drives a bus redelivery to a projector here",
-};
-
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_discovery.feature
@@ -190,7 +183,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     ("C-0567", UNBOUND_HOST),
     // catch_up.feature
-    ("C-0959", UNBOUND_BUS_REDELIVERY),
     ("C-0961", UNBOUND_PM_EVENTS),
     // concurrency.feature
     ("C-1009", IN_PROCESS_CHAIN),
@@ -303,13 +295,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0427", IN_PROCESS_CHAIN),
     ("C-0988", UNBOUND_METRICS),
     ("C-0429", IN_PROCESS_CHAIN),
-    ("C-0989", UNBOUND_SYNC),
     ("C-0808", UNBOUND_SYNC),
     ("C-0809", UNBOUND_SYNC),
     ("C-0810", UNBOUND_SYNC),
     ("C-0677", UNBOUND_SYNC),
     ("C-0811", UNBOUND_SYNC),
-    ("C-0991", UNBOUND_SYNC),
     // temporal_query.feature
     ("C-0402", NO_QUERY),
     ("C-0403", NO_QUERY),

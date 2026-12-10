@@ -1,5 +1,7 @@
 //! sync_modes.feature's Handle: a command is accepted or refused to its
-//! caller, who waits for the answer (angzarr-embedded's one mode). The
+//! caller, who waits for the answer (angzarr-embedded's one mode); and
+//! HandleSync and RecordSync (`Kernel::handle_sync`, `Kernel::record_sync`),
+//! the scenario's projectors run inline for the call. The
 //! background declares the components the other scenarios of the feature
 //! drive; a refusal is the business code's typed one.
 
@@ -108,20 +110,16 @@ async fn sent_through(w: &mut Coordinator, name: String, kind: String) {
 /// chain's reactions are on others); in process no projection is
 /// answered with Handle or Record (a `Handled`, never a `HandledSync`).
 #[then(
-    regex = r"^the answer is accepted, holding the (\w+) event with delivery (\w+)(?: and no projections)?$"
+    regex = r"^the answer is accepted, holding the (\w+) event(?: with delivery (\w+))?(?: and no projections)?$"
 )]
 fn accepted_holding(w: &mut Coordinator, event: String, delivery: String) {
     let (_, result) = w.handled.last().expect("an input was handled");
     let Ok(Answer::Accepted(handled)) = result else {
         panic!("accepted, not {result:?}");
     };
-    assert_eq!(
-        handled
-            .delivery()
-            .as_str_name()
-            .trim_start_matches("DELIVERY_OUTCOME_"),
-        delivery
-    );
+    let outcome = handled.delivery().as_str_name();
+    let outcome = outcome.trim_start_matches("DELIVERY_OUTCOME_");
+    assert!(delivery.is_empty() || outcome == delivery, "{outcome}");
     let cover = w.order();
     let events: Vec<String> = (handled.books().iter())
         .filter(|book| book.cover.as_ref() == Some(&cover))
@@ -141,6 +139,14 @@ fn accepted_holding(w: &mut Coordinator, event: String, delivery: String) {
 #[then("the call does not fail")]
 fn does_not_fail(w: &mut Coordinator) {
     assert_eq!(w.answer().status(), None, "{:?}", w.answer());
+}
+
+#[then(regex = r"^the answer is refused, carrying the (\w+) refusal$")]
+fn refused_carrying(w: &mut Coordinator, refusal: String) {
+    let Answered::Refused(object) = w.answer() else {
+        panic!("refused, not {:?}", w.answer());
+    };
+    assert_eq!(bare(&object), refusal);
 }
 
 #[then(regex = r#"^the answer is refused, carrying the (\w+) refusal with order "([\w-]+)"$"#)]
@@ -193,4 +199,43 @@ async fn cancel_through_handle(w: &mut Coordinator, order: String) {
     let cover = w.cover("order", name);
     let book = w.command(&cover, "CancelOrder");
     w.handle(book).await;
+}
+
+#[when(
+    regex = r#"^a CancelOrder command for an unknown order is sent through HandleSync naming the projector "(\w+)"$"#
+)]
+async fn cancel_through_handle_sync(w: &mut Coordinator, projector: String) {
+    w.begin();
+    let cover = w.cover("order", "unknown");
+    let book = w.command(&cover, "CancelOrder");
+    w.handle_sync(book, &[projector]).await;
+}
+
+#[when(regex = r#"^an? (\w+) fact is sent through RecordSync naming the projector "(\w+)"$"#)]
+async fn fact_through_record_sync(w: &mut Coordinator, name: String, projector: String) {
+    w.begin();
+    let cover = w.order();
+    let book = w.fact(&cover, &name, "payment-P1");
+    w.handle_sync(book, &[projector]).await;
+}
+
+#[then("no projection is answered and no events are persisted")]
+fn no_projection_nothing_persisted(w: &mut Coordinator) {
+    assert!(w.projections.is_empty(), "{:?}", w.projections);
+    crate::tests::outcomes::assert_nothing_persisted(w);
+}
+
+/// One projection of `projector`, of the input's stream, its position
+/// past the input's event: it projected what the call recorded.
+#[then(regex = r#"^its projections hold exactly one Projection, projector "(\w+)", covering it$"#)]
+fn one_projection_covering(w: &mut Coordinator, projector: String) {
+    let [projection] = w.projections.as_slice() else {
+        panic!("one projection: {:?}", w.projections);
+    };
+    let (input, _) = w.handled.last().expect("an input was handled");
+    assert_eq!(projection.projector, projector);
+    assert_eq!(projection.cover.as_ref(), input.cover());
+    let head = w.pages(input.cover().expect("a cover")).len() as u64;
+    let next = projection.next_sequence.map(|at| at.sequence);
+    assert_eq!(next, Some(head), "past the recorded event");
 }

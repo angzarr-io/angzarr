@@ -128,7 +128,7 @@ fn names(given: &str, value: &str) -> bool {
     given.len() == value.len() && given.iter().zip(&value).all(|(g, v)| one(g, v))
 }
 
-fn assert_nothing_persisted(w: &Coordinator) {
+pub(crate) fn assert_nothing_persisted(w: &Coordinator) {
     let cover = w.order();
     assert!(w.persisted(&cover).is_empty(), "{:?}", w.persisted(&cover));
 }
