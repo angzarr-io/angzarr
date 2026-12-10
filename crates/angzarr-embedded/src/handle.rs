@@ -94,7 +94,8 @@ use super::error::{class, Class};
 use super::error::{Failure, KernelError, Recovery, Step, StepError};
 use super::log;
 use super::policy::{
-    answered, by_cause, check_outputs, check_refusal_outputs, refusal_answered, Order,
+    answered, by_cause, cause_not_in_book, check_outputs, check_refusal_outputs, page_of,
+    refusal_answered, Order,
 };
 use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
@@ -1999,8 +2000,9 @@ impl<'k> Run<'k> {
     /// `policy`'s answer to `event` (one stored event: its one page, or a
     /// split's parts): its outputs, addressed and checked
     /// ([`check_outputs`]) and each stamped under the page its cause names
-    /// ([`by_cause`]), its trigger. Its own failure is dead-lettered, `position`
-    /// written past it ([`Run::past_bug`]); a retryable failure is run again
+    /// ([`by_cause`]), its trigger. Its own failure, and a malformed answer
+    /// (decision 14.141 among them), is dead-lettered, `position` following
+    /// the bug setting ([`Run::past_bug`]); a retryable failure is run again
     /// under the retry policy ([`Run::retried`], C-0444) and at its retries
     /// dead-lettered with them, `position` doing what a bug's does; a
     /// refused answer is dead-lettered and the position stays.
@@ -2059,25 +2061,12 @@ impl<'k> Run<'k> {
                 });
             }
         };
-        let source = event.cover.clone().unwrap_or_default();
-        let checked: Result<Vec<_>, _> = by_cause(event, outputs)
-            .into_iter()
-            .map(|(page, outputs)| {
-                check_outputs(policy.declared(), &source, outputs).map(|addressed| {
-                    let trigger = EventRef {
-                        stream: Some(source.clone()),
-                        sequence: page.sequence,
-                    };
-                    let meta = page.meta.clone().unwrap_or_default();
-                    answered(policy.name(), &trigger, &meta, addressed)
-                })
-            })
-            .collect();
-        match checked {
-            Ok(orders) => Ok(orders.into_iter().flatten().collect()),
+        match checked_orders(policy, event, outputs) {
+            Ok(orders) => Ok(orders),
             Err(error) => {
                 let error = KernelError::Router(error);
                 dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));
+                self.past_bug(port, position).await?;
                 Err(StepError::Kernel(error))
             }
         }
@@ -2258,7 +2247,8 @@ impl<'k> Run<'k> {
     /// ([`check_refusal_outputs`]) and stamped as React's, their ids the
     /// refused command's (decision 14.145; [`refusal_answered`]); or the
     /// policy's bug (its own ABORTED included, [`route::from_handler`]; an
-    /// answer its checks refuse), the refused command dead-lettered. Inline
+    /// answer its checks refuse, its cause not in the handed book among
+    /// them), the refused command dead-lettered. Inline
     /// ([`Run::refusal_step`]) and relayed from the outbox alike.
     pub(super) async fn react_to_refusal(
         &self,
@@ -2303,10 +2293,20 @@ impl<'k> Run<'k> {
         let trigger = delivered.causation().cloned().unwrap_or_default();
         let source = trigger.stream.clone().unwrap_or_default();
         let catalog = self.registry.catalog();
+        // Each output names the triggering event by its page of the handed
+        // book (decision 14.141).
+        for output in &answer.outputs {
+            if page_of(event, output.cause.as_ref()).is_none() {
+                return Err(cause_not_in_book(
+                    policy.name(),
+                    event,
+                    output.cause.as_ref(),
+                ));
+            }
+        }
         let addressed = check_refusal_outputs(policy.declared(), catalog, &source, answer.outputs)?;
         let meta = (event.pages.iter())
             .find(|page| page.sequence == trigger.sequence)
-            .or_else(|| event.pages.first())
             .and_then(|page| page.meta.clone())
             .unwrap_or_default();
         let refused = delivered.command_id();
@@ -2568,6 +2568,28 @@ mod served;
 #[cfg(test)]
 #[path = "end_edition.test.rs"]
 mod end_edition_tests;
+
+/// `policy`'s React `outputs` for `event`, grouped under the page each
+/// names ([`by_cause`]), checked ([`check_outputs`]) and stamped
+/// ([`answered`]) with that page as its trigger.
+fn checked_orders(
+    policy: &PolicyEntry,
+    event: &EventBook,
+    outputs: Vec<cpb::Output>,
+) -> Result<Vec<Order>, angzarr_router::error::CodedError> {
+    let source = event.cover.clone().unwrap_or_default();
+    let mut orders = Vec::new();
+    for (page, outputs) in by_cause(policy.name(), event, outputs)? {
+        let addressed = check_outputs(policy.declared(), &source, outputs)?;
+        let trigger = EventRef {
+            stream: Some(source.clone()),
+            sequence: page.sequence,
+        };
+        let meta = page.meta.clone().unwrap_or_default();
+        orders.extend(answered(policy.name(), &trigger, &meta, addressed));
+    }
+    Ok(orders)
+}
 
 #[cfg(test)]
 #[path = "handle.test.rs"]

@@ -90,6 +90,9 @@ pub(crate) struct Script {
     pub(crate) sources: Vec<EventBook>,
     /// Every refusal it was handed.
     pub(crate) refusals: Vec<ReactToRefusalRequest>,
+    /// The cause every output of its React names in place of the page that
+    /// caused it: unset (`Some(None)`) or another sequence (C-1080).
+    pub(crate) cause: Option<Option<angzarr_embedded::v1::Sequence>>,
     /// The deepest trigger it answers, for a chain the scenario leaves
     /// unending (a policy answering each event with a command for a new
     /// stream): past it business code answers nothing, so the call
@@ -205,6 +208,10 @@ impl PolicyComponent for Policy {
                 Some(outputs)
             })
             .flatten()
+            .map(|output| match script.cause {
+                Some(cause) => cpb::Output { cause, ..output },
+                None => output,
+            })
             .collect();
         Ok(ReactResponse { outputs })
     }

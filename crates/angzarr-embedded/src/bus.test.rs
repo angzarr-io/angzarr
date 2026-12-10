@@ -1934,6 +1934,8 @@ impl angzarr_router::router::PolicyComponent for BadFact {
             )],
             false => Vec::new(),
         };
+        let first = source.pages.first().and_then(|page| page.sequence);
+        let outputs = crate::angzarr_router::policy::caused_by(outputs, first.unwrap_or_default());
         Ok(crate::angzarr_router::cpb::ReactResponse { outputs })
     }
 

@@ -163,7 +163,7 @@ const UNBOUND_PM_EVENTS: Tag = Tag {
 /// the cause against the book.
 const UNBOUND_CAUSE_NOT_IN_BOOK: Tag = Tag {
     name: "unbound_cause_not_in_book",
-    why: "slice 7b: CAUSE_NOT_IN_BOOK enforcement; the kernel does not check an answer's cause against its book",
+    why: "slice 7d-kernel: a process manager answering events is not run yet (it is an aggregate), so its events' causes are not checked against its book; a policy's are",
 };
 
 /// Every answer checked against its component's declarations (decision
@@ -253,7 +253,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1097", SLICE_7D_FACT_STALL),
     ("C-1098", SLICE_7D_FACT_STALL),
     ("C-1099", SLICE_7D_FACT_STALL),
-    ("C-1080", UNBOUND_CAUSE_NOT_IN_BOOK),
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
     ("C-0983", UNBOUND_PM_EVENTS),

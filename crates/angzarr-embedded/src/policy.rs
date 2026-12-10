@@ -40,7 +40,7 @@ use std::sync::Arc;
 use angzarr_proto::v1::angzarr_dead_letter::Payload as Letter;
 use angzarr_proto::v1::{
     command_page, event_meta, fact_page, CommandBook, CommandPage, Cover, EventBook, EventMeta,
-    EventPage, EventRef, FactPage, Produced, ReferenceBook, Uuid,
+    EventPage, EventRef, FactPage, Produced, ReferenceBook, Sequence, Uuid,
 };
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
@@ -715,26 +715,57 @@ pub(crate) fn depth_of(meta: &EventMeta) -> u32 {
     produced.map_or(0, |produced| produced.depth)
 }
 
-/// `outputs` of a policy's answer to `event` (one stored event: its page,
-/// or a split's parts), grouped by the page each names as its cause
-/// (`Output.cause`; decision 14.118), in page order: each output's trigger
-/// is that page, so a split's parts' outputs derive distinct ids (decision
-/// 14.123). An output naming no page of the book is the first page's.
-pub(crate) fn by_cause(
-    event: &EventBook,
+/// `outputs` of `component`'s answer to `event` (one stored event: its
+/// page, or a split's parts), grouped by the page each names as its cause
+/// (`Output.cause`; decisions 14.118 and 14.141), in page order: each
+/// output's trigger is that page, so a split's parts' outputs derive
+/// distinct ids (decision 14.123). An output whose cause is unset or names
+/// no page of the book is the component's bug ([`cause_not_in_book`]).
+pub(crate) fn by_cause<'e>(
+    component: &str,
+    event: &'e EventBook,
     outputs: Vec<cpb::Output>,
-) -> Vec<(&EventPage, Vec<cpb::Output>)> {
+) -> Result<Vec<(&'e EventPage, Vec<cpb::Output>)>, CodedError> {
     let mut grouped: Vec<(&EventPage, Vec<cpb::Output>)> =
         event.pages.iter().map(|page| (page, Vec::new())).collect();
     for output in outputs {
-        let named = (grouped.iter())
-            .position(|(page, _)| output.cause.is_some() && page.sequence == output.cause);
-        if let Some((_, outputs)) = grouped.get_mut(named.unwrap_or(0)) {
-            outputs.push(output);
-        }
+        let named = page_of(event, output.cause.as_ref())
+            .ok_or_else(|| cause_not_in_book(component, event, output.cause.as_ref()))?;
+        grouped[named].1.push(output);
     }
     grouped.retain(|(_, outputs)| !outputs.is_empty());
-    grouped
+    Ok(grouped)
+}
+
+/// The index of the page of `event` that `cause` names, if it names one.
+pub(crate) fn page_of(event: &EventBook, cause: Option<&Sequence>) -> Option<usize> {
+    let cause = cause?;
+    (event.pages.iter()).position(|page| page.sequence.as_ref() == Some(cause))
+}
+
+/// `component`'s answer to `event` refused: an output (or a process
+/// manager's event) whose `cause` is unset or names no page of the book,
+/// INTERNAL `ANGZARR_REASON_CAUSE_NOT_IN_BOOK` naming the component, the
+/// book's stream and the sequence named, empty when unset (decision 14.141).
+pub(crate) fn cause_not_in_book(
+    component: &str,
+    event: &EventBook,
+    cause: Option<&Sequence>,
+) -> CodedError {
+    use angzarr_proto::v1::reason_args as args;
+    let sequence = cause.map_or_else(String::new, |at| match at.sub {
+        0 => at.sequence.to_string(),
+        sub => format!("{}.{sub}", at.sequence),
+    });
+    let stream = event.cover.as_ref().map(super::error::cover_text);
+    super::route::spec_coded(
+        AngzarrReason::CauseNotInBook,
+        [
+            (args::COMPONENT.to_string(), component.to_string()),
+            (args::STREAM.to_string(), stream.unwrap_or_default()),
+            (args::SEQUENCE.to_string(), sequence),
+        ],
+    )
 }
 
 /// The orders policy `policy` owes for `trigger` (recorded with

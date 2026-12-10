@@ -2228,7 +2228,8 @@ type Translated = fn(&cpb::ReactToRefusalRequest) -> Result<cpb::ReactResponse, 
 /// A policy of the account's events, behind a router that checks nothing:
 /// it answers whatever `answer` builds for the triggering event, as a
 /// remote policy's business code might (decision 14.42), and translates a
-/// refusal as `translated` says.
+/// refusal as `translated` says; each output caused by the page it names,
+/// else the trigger's first ([`caused_by_first`]).
 struct Unchecked {
     answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>,
     translated: Translated,
@@ -2267,15 +2268,31 @@ impl crate::angzarr_router::router::PolicyComponent for Unchecked {
     async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         let trigger = request.events.clone().unwrap_or_default();
         Ok(cpb::ReactResponse {
-            outputs: (self.answer)(&trigger),
+            outputs: caused_by_first(&trigger, (self.answer)(&trigger)),
         })
     }
     async fn react_to_refusal(
         &self,
         request: &cpb::ReactToRefusalRequest,
     ) -> Result<cpb::ReactResponse, CodedError> {
-        (self.translated)(request)
+        let trigger = request.trigger.clone().unwrap_or_default();
+        let answer = (self.translated)(request)?;
+        Ok(cpb::ReactResponse {
+            outputs: caused_by_first(&trigger, answer.outputs),
+        })
     }
+}
+
+/// `outputs`, each one left uncaused naming `trigger`'s first page, as a
+/// router's context stamps it (decision 14.141).
+fn caused_by_first(trigger: &crate::v1::EventBook, outputs: Vec<cpb::Output>) -> Vec<cpb::Output> {
+    let first = trigger.pages.first().and_then(|page| page.sequence);
+    (outputs.into_iter())
+        .map(|output| cpb::Output {
+            cause: output.cause.or(first),
+            ..output
+        })
+        .collect()
 }
 
 /// A ledger `Record` for the stream rooted at `root`, as a policy's
@@ -2293,7 +2310,7 @@ fn record_at(root: crate::v1::Uuid) -> cpb::Output {
 /// What the kernel refuses `answer`'s outputs with, as a policy into
 /// `output_aggregate` of the account's opening, nothing delivered: the
 /// trigger dead-lettered under the refusal's key and args, as answered,
-/// and the position held at the trigger.
+/// and the position past the trigger, as the default bug setting says.
 fn unchecked_refusal(
     output_aggregate: &str,
     answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>,
@@ -2336,8 +2353,109 @@ fn unchecked_refusal(
         ),
         "the trigger: {letter:?}"
     );
-    assert_eq!(position(&store, "unchecked", &cover("account", 1)), 0);
+    assert_eq!(
+        position(&store, "unchecked", &cover("account", 1)),
+        1,
+        "past the trigger, as the default bug setting says"
+    );
     error
+}
+
+/// An output names the handed event that caused it (decision 14.141): one
+/// naming a page the handed book does not hold is never taken as the
+/// first page's; the whole answer is the policy's bug, INTERNAL
+/// ANGZARR_REASON_CAUSE_NOT_IN_BOOK naming the policy, the trigger's stream
+/// and the sequence named, nothing delivered, the trigger dead-lettered
+/// and the position following the bug setting.
+#[test]
+fn a_policys_output_caused_by_no_page_of_its_book_refuses_its_whole_answer() {
+    let refused = unchecked_refusal("ledger", |_| {
+        vec![
+            record_at(ledger_root()),
+            cpb::Output {
+                cause: Some(crate::v1::Sequence::at(5)),
+                ..record_at(ledger_root())
+            },
+        ]
+    });
+    assert_eq!(
+        refused.code,
+        crate::v1::AngzarrReason::CauseNotInBook.as_str_name()
+    );
+    assert_eq!(refused.extras["component"], "unchecked");
+    assert_eq!(refused.extras["sequence"], "5");
+    assert_eq!(
+        refused.extras["stream"],
+        crate::error::cover_text(&cover("account", 1))
+    );
+}
+
+/// A refusal callback's output names the triggering event by its page of
+/// the handed book, as React's does (decision 14.141; reason-keys.md
+/// §10.30): one naming no page of it is the policy's bug, nothing of the
+/// answer delivered, the refused command dead-lettered.
+#[test]
+fn a_refusal_callbacks_output_caused_by_no_page_of_its_book_is_the_policys_bug() {
+    let mut registry = registry();
+    registry
+        .policy_component(
+            Unchecked {
+                answer: |_| {
+                    vec![crate::angzarr_router::policy::command(
+                        Some(ledger_root()),
+                        crate::pack(&ledger::Record {
+                            source_sequence: 0,
+                            cents: LEDGER_LIMIT + 1,
+                        }),
+                    )]
+                },
+                translated: |_| {
+                    let fact = crate::angzarr_router::policy::fact(
+                        cover("account", 1).root,
+                        crate::toys::AccountFact::PaymentReceived(0).to_any(),
+                    );
+                    Ok(cpb::ReactResponse {
+                        outputs: crate::angzarr_router::policy::caused_by(
+                            vec![fact],
+                            crate::v1::Sequence::at(9),
+                        ),
+                    })
+                },
+            },
+            "ledger",
+        )
+        .unwrap();
+    let log = MemoryDeadLetters::new();
+    let store = MemoryStore::new();
+    Kernel::new(&registry)
+        .log_with(&log)
+        .handle::<Account, _>(
+            &store,
+            command(cover("account", 1), AccountCmd::Open.to_any()),
+            &at(30),
+        )
+        .ready()
+        .expect_err("the policy's bug fails its step");
+    let letter = crate::toys::one_letter(log.letters());
+    let Some(crate::v1::angzarr_dead_letter::Why::Reason(reason)) = &letter.why else {
+        panic!("a reason: {letter:?}");
+    };
+    assert_eq!(
+        reason.code,
+        crate::v1::AngzarrReason::CauseNotInBook.as_str_name()
+    );
+    assert!(
+        matches!(
+            &letter.payload,
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedCommand(_))
+        ),
+        "the refused command: {letter:?}"
+    );
+    assert_eq!(
+        pages(&store, &cover("account", 1)).len(),
+        1,
+        "the opening alone"
+    );
 }
 
 /// The kernel, not the router, checks a policy's answer (decision 14.42):

@@ -185,7 +185,7 @@ impl angzarr_router::router::PolicyComponent for FlakyPolicy {
         crate::toys::sends!(crate::toys::ledger::Record)
     }
 
-    async fn react(&self, _: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
+    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         if self.calls.fetch_add(1, SeqCst) < self.fail_first {
             return Err(down());
         }
@@ -193,11 +193,9 @@ impl angzarr_router::router::PolicyComponent for FlakyPolicy {
             source_sequence: 0,
             cents: 1,
         });
+        let output = crate::angzarr_router::policy::command(Some(ledger_root()), record);
         Ok(cpb::ReactResponse {
-            outputs: vec![crate::angzarr_router::policy::command(
-                Some(ledger_root()),
-                record,
-            )],
+            outputs: crate::angzarr_router::policy::caused_by(vec![output], first_page(request)),
         })
     }
 
@@ -393,7 +391,9 @@ impl angzarr_router::router::PolicyComponent for NegativePayment {
             )],
             false => Vec::new(),
         };
-        Ok(cpb::ReactResponse { outputs })
+        Ok(cpb::ReactResponse {
+            outputs: crate::angzarr_router::policy::caused_by(outputs, first_page(request)),
+        })
     }
 
     async fn react_to_refusal(
@@ -568,4 +568,13 @@ fn a_destinations_own_aborted_is_its_bug_dead_lettered_at_once() {
         assert_eq!(letter.retry_count, 0, "never run again");
         assert_eq!(position, 3, "past the deposit, the account's third event");
     }
+}
+
+/// The sequence of the first page `request` hands: the cause a one-event
+/// reaction names (decision 14.141).
+fn first_page(request: &cpb::ReactRequest) -> crate::v1::Sequence {
+    (request.events.as_ref())
+        .and_then(|book| book.pages.first())
+        .and_then(|page| page.sequence)
+        .unwrap_or_default()
 }

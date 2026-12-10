@@ -194,6 +194,11 @@ fn policy_bug(w: &mut Coordinator, reason: String, naming: String) {
     if let Some(field) = word("with field ") {
         wanted.insert("field".to_string(), field);
     }
+    // `stream order "order-1"`: the stream as the arg names it.
+    if let Some(aggregate) = word("stream ").filter(|w| wanted.contains_key(w)) {
+        let root = wanted.remove(&aggregate).unwrap_or_default();
+        wanted.insert("stream".to_string(), text(&w.cover(&aggregate, &root)));
+    }
     if naming.contains("the trigger's stream") {
         let Some(Payload::RejectedEvents(trigger)) = &letters[0].payload else {
             panic!("the trigger dead-lettered: {:?}", letters[0]);
