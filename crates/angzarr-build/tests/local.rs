@@ -23,6 +23,12 @@
 //!   (written as the app's host config configures it) type-checked; the
 //!   orders, whose scaffold takes snapshots, snapshot as their anchor's
 //!   wire type and resume from it, and the catalog takes none.
+//! - `surface-app`: the authoring surface, components declared in the
+//!   app's own protos (`proto/`), implemented against the generated
+//!   interfaces, and one written by hand on the untyped kernel traits,
+//!   registered by its proto name: its tests run the generated layer
+//!   through angzarr-embedded in memory (emits in order, continuations,
+//!   factories, snapshots, conflict modes, a refusal callback, projectors).
 //! - `blackjack-app`: the blackjack example's protos (the spec's): the
 //!   generated layer and the scaffold of the day, `todo!()` bodies and all,
 //!   type-checked. `bare-app` is the same for an aggregate with no events. Nothing
@@ -301,6 +307,24 @@ fn test_the_shapes_apps_domain_types_round_trip_through_the_wire() {
     assert!(
         out.status.success(),
         "the shapes app's tests pass:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `tests/local/surface-app`: the code generated from the app's own protos
+/// is the authoring API: what its components declare there is what the
+/// kernel runs (the payload sets, emits in order, `then` steps, factories,
+/// snapshots, COMMUTATIVE and AGGREGATE_HANDLES commands, the policy's
+/// refusal callback, projectors), and a component written by hand runs
+/// beside them under its generated descriptor.
+#[test]
+#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
+fn test_the_surface_apps_generated_components_run_as_declared() {
+    let out = cargo(&app("surface-app"), &["test", "--quiet"]);
+    assert!(
+        out.status.success(),
+        "the surface app's tests pass:\n{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );

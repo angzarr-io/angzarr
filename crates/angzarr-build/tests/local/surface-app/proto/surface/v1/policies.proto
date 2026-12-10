@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+// A started buy-in holds its stake on the wallet it names; a refused hold
+// comes back to its refusal callback.
+package surface.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message BuyInWalletPolicy {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-buyin-wallet"
+    policy: {output_aggregate: "wallet" sends: "surface.v1.Hold"}
+  };
+}
