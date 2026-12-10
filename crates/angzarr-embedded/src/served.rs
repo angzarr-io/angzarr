@@ -39,7 +39,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<Recorded, Failure<Infallible>> {
         let sampled = sampled(now);
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters);
+        let mut port = StorePort::new(store, &letters, self.publish);
         let run = Run::new(self, &sampled, &letters);
         let marked = (source, recorded, page);
         let reacted = (self.react_outboxed(store, &mut port, run, policy, marked)).await;
@@ -127,7 +127,7 @@ impl<'k> Kernel<'k> {
         }
         let sampled = sampled(now);
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters);
+        let mut port = StorePort::new(store, &letters, self.publish);
         let mut run = Run::new(self, &sampled, &letters);
         let mut relayed = Ok(());
         for entry in &ours {
@@ -251,7 +251,7 @@ impl<'k> Kernel<'k> {
             true => write_at_cap(&letters, payload, component, Cause::Kernel(&error), attempt),
             false => dead_letter::write(&letters, payload, component, Cause::Kernel(&error)),
         }
-        let mut port = StorePort::new(store, &letters);
+        let mut port = StorePort::new(store, &letters, self.publish);
         match port.write_letters(at).await {
             Ok(()) => Err((failure, true)),
             Err(error) => Err((Report::of(&KernelError::Store(error)), false)),
@@ -284,7 +284,7 @@ impl<'k> Kernel<'k> {
             false => Component::projector(name),
         };
         dead_letter::write(&letters, payload, component, Cause::Kernel(&error));
-        let mut port = StorePort::new(store, &letters);
+        let mut port = StorePort::new(store, &letters, self.publish);
         port.write_letters(Some((stream, sequence))).await
     }
 }

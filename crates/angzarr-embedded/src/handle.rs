@@ -128,6 +128,7 @@ pub struct Kernel<'k> {
     wait: &'k dyn Wait,
     sync_deadline: Option<std::time::Duration>,
     snapshots: &'k SnapshotPolicy,
+    publish: Option<&'k dyn crate::Publishes>,
 }
 
 /// What the kernel does with a step's retryable failure (decision 14.37:
@@ -448,6 +449,7 @@ impl<'k> Kernel<'k> {
             wait: default_wait(THREADS),
             sync_deadline: default_sync_deadline(THREADS),
             snapshots: &EVERY_WRITE,
+            publish: None,
         }
     }
 
@@ -456,6 +458,14 @@ impl<'k> Kernel<'k> {
     /// keeps the letter, and the call, which answers it.
     pub fn log_with(mut self, log: &'k dyn DeadLetterLog) -> Kernel<'k> {
         self.dead_letters = log;
+        self
+    }
+
+    /// Publishes each step's committed events to `publish`, right after
+    /// the step's write lands ([`crate::Publishes`]): the live feed a bus
+    /// delivers. None by default.
+    pub fn publish_to(mut self, publish: &'k dyn crate::Publishes) -> Kernel<'k> {
+        self.publish = Some(publish);
         self
     }
 
@@ -583,7 +593,7 @@ impl<'k> Kernel<'k> {
             });
         }
         let letters = CallLetters::new(self.dead_letters, None);
-        let mut port = StorePort::new(store, &letters);
+        let mut port = StorePort::new(store, &letters, self.publish);
         let registry = self.registry;
         let usable =
             |snapshot: &angzarr_proto::v1::Snapshot| registry.snapshot_usable(D::NAME, snapshot);
@@ -744,7 +754,7 @@ impl<'k> Kernel<'k> {
         waited: Option<&mut Waited<'_>>,
     ) -> Result<Handled, Failure<Rejected>> {
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters);
+        let mut port = StorePort::new(store, &letters, self.publish);
         let handled = self
             .chain(&mut port, &letters, checked, sampled, waited)
             .await;
@@ -863,7 +873,7 @@ impl<'k> Kernel<'k> {
         sampled: &Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters);
+        let mut port = StorePort::new(store, &letters, self.publish);
         let resumed = self.resume_on(&mut port, &letters, sampled).await;
         match lettered(resumed.map(Handled::Applied), letters.take())? {
             Handled::Applied(recorded) => Ok(recorded),
@@ -902,7 +912,7 @@ impl<'k> Kernel<'k> {
             return Ok(0);
         }
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters);
+        let mut port = StorePort::new(store, &letters, self.publish);
         let book = EventBook {
             cover: Some(stream.to_cover()),
             snapshot: None,

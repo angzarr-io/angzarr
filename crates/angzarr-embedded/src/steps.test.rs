@@ -33,7 +33,7 @@ impl<'s, S: Store> Coordinator<'s, S> {
         let log = crate::MemoryDeadLetters::new();
         let letters = crate::dead_letter::CallLetters::new(&log, None);
         ready(deduplicate(
-            &mut StorePort::new(self.store, &letters),
+            &mut StorePort::new(self.store, &letters, None),
             self.registry,
             command,
         ))

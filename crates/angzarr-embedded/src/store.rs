@@ -62,7 +62,9 @@ pub use angzarr_ports::Purge;
 /// a write of their own ([`Port::write_letters`]).
 pub(crate) trait Port {
     /// One step's write: `pages` to `stream` at `expected`, as the stream's
-    /// domain's; then, when there are any, the step's `positions` ((handler,
+    /// domain's; once it lands, the pages published (when the kernel
+    /// publishes, [`crate::Publishes`]); then, when there are any, the
+    /// step's `positions` ((handler,
     /// the stream it consumes, its next sequence)) as
     /// [`Port::write_positions`] writes them. Answers the stream's new
     /// length.
@@ -152,11 +154,21 @@ pub(crate) async fn write_owned_letters<S: EventStore>(
 pub(crate) struct StorePort<'s, S> {
     store: &'s S,
     letters: &'s CallLetters<'s>,
+    /// Where a step's committed events are published, if anywhere.
+    publish: Option<&'s dyn crate::Publishes>,
 }
 
 impl<'s, S> StorePort<'s, S> {
-    pub(crate) fn new(store: &'s S, letters: &'s CallLetters<'s>) -> StorePort<'s, S> {
-        StorePort { store, letters }
+    pub(crate) fn new(
+        store: &'s S,
+        letters: &'s CallLetters<'s>,
+        publish: Option<&'s dyn crate::Publishes>,
+    ) -> StorePort<'s, S> {
+        StorePort {
+            store,
+            letters,
+            publish,
+        }
     }
 
     /// The letters a write of `positions` keeps: the step's, placed at
@@ -184,6 +196,10 @@ impl<S: Store> Port for StorePort<'_, S> {
             pages,
         );
         let written = self.store.write(write).await?;
+        if let (Some(publish), false) = (self.publish, pages.is_empty()) {
+            // Committed: a publish that fails loses nothing (crate::publish).
+            let _taken = publish.publish_committed(stream, pages).await;
+        }
         if !positions.is_empty() {
             self.write_positions(positions).await?;
         }
