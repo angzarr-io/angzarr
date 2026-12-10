@@ -7,6 +7,7 @@ angzarr-reads	A	the coordinators' read engine
 angzarr-store-sqlite	C	SQLite adapter of the storage ports	Owner 2026-11-20: not at risk of being served in a real capacity.
 sqlite-store-opener	C	places and opens a project's SQLite event store under a caller-chosen file name	Moved in from rust-support, which licensed it Apache-2.0 OR BSD-3-Clause: unchanged. Depends on angzarr-ports (B), covered by the runtime exception, and on rust-support's os and file-system (C).
 angzarr-embedded	B	the in-process runtime (kernel)	
+angzarr-embedded-serve	A	serves an embedded kernel over the coordinator edges	Owner 2026-12-10: group A, its row before its code. It links angzarr-coordinator and -coordinator-grpc (A) and angzarr-embedded (B); no B or C crate may depend on it.
 angzarr-embedded-host	B	hosts remote components as child processes	
 angzarr-embedded-host-config	C	the schema and loader of angzarr.yaml	Owner 2026-11-20: borderline crate, permissive.
 angzarr-embedded-runner	B	an application's use cases' way to run a command	

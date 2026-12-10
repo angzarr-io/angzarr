@@ -257,6 +257,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-embedded-serve"
+version = "0.1.0"
+
+[[package]]
 name = "angzarr-ports"
 version = "0.1.0"
 dependencies = [
