@@ -643,9 +643,23 @@ impl<R: Stores> App<R> {
         key: &R::Key,
         cover: &Cover,
     ) -> Result<Vec<EventPage>, KernelError> {
+        self.events_in_from(key, cover, 0).await
+    }
+
+    /// As [`App::events_in`], from sequence `from` on (inclusive; a plain
+    /// sequence, so a split's parts come whole): the store's read starts at
+    /// `from`, and only the pages it answers are upcast, so a reader resuming
+    /// from its watermark pays for what it is handed, never for the
+    /// stream's history before it.
+    pub async fn events_in_from(
+        &self,
+        key: &R::Key,
+        cover: &Cover,
+        from: u64,
+    ) -> Result<Vec<EventPage>, KernelError> {
         let stream = StreamRef::try_from(cover)?;
         let store = self.stores.store(key).await?;
-        let pages = store.read(stream, 0, None).await?.pages;
+        let pages = store.read(stream, from, None).await?.pages;
         self.registry
             .catalog()
             .upcast_pages(&cover.aggregate, pages)
@@ -783,6 +797,15 @@ impl<R: Stores<Key = ()>> App<R> {
     /// [`App::events_in`] the one store.
     pub async fn events(&self, cover: &Cover) -> Result<Vec<EventPage>, KernelError> {
         self.events_in(&(), cover).await
+    }
+
+    /// [`App::events_in_from`] the one store.
+    pub async fn events_from(
+        &self,
+        cover: &Cover,
+        from: u64,
+    ) -> Result<Vec<EventPage>, KernelError> {
+        self.events_in_from(&(), cover, from).await
     }
 
     /// [`App::serve_in`] the one store.

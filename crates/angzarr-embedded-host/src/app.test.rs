@@ -155,6 +155,64 @@ async fn events_are_read_through_the_aggregates_upcaster() {
     app.shutdown().await;
 }
 
+/// A read from a sequence on (a catch-up resuming from its watermark)
+/// starts AT `from`: the pages before it are never read nor upcast, so a
+/// resumed reader of a long stream pays for what it is handed, not for the
+/// stream's whole history. The upcaster counts what it is handed: three
+/// events read from 2 upcast one, read whole three.
+#[tokio::test(flavor = "multi_thread")]
+async fn events_from_a_sequence_upcast_only_the_pages_from_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let upcast = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&upcast);
+    let mut config = player_config();
+    config.store.in_memory = true;
+    let app = run_config(&config, move |registry: &mut Registry| {
+        registry.upcast_with(
+            "player",
+            Upcaster::new("player-upcaster", "player").on_event(
+                "test.player.v1.Noted",
+                move |old| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    Ok(Any {
+                        type_url: "/test.player.v1.NotedAgain".to_string(),
+                        value: old.value.clone(),
+                    })
+                },
+            ),
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("the app runs");
+    for n in 1..=3 {
+        app.handle(sit_down(n), &sampled(n)).await.unwrap();
+    }
+    let upcast_by = |before: usize| upcast.load(Ordering::SeqCst) - before;
+
+    let before = upcast.load(Ordering::SeqCst);
+    let read = app.events_from(&player(), 2).await.unwrap();
+    assert_eq!(upcast_by(before), 1, "only the page from 2 is upcast");
+    let sequences: Vec<u64> = read.iter().map(EventPage::plain_sequence).collect();
+    assert_eq!(sequences, [2]);
+    assert_eq!(
+        angzarr_embedded::angzarr_router::page_event(&read[0]).map(|a| a.type_url.as_str()),
+        Some("/test.player.v1.NotedAgain")
+    );
+
+    let before = upcast.load(Ordering::SeqCst);
+    let whole = app.events(&player()).await.unwrap();
+    assert_eq!(upcast_by(before), 3, "a whole read upcasts every page");
+    assert_eq!(whole[2..], read[..]);
+
+    let before = upcast.load(Ordering::SeqCst);
+    assert_eq!(app.events_from(&player(), 3).await.unwrap(), []);
+    assert_eq!(upcast_by(before), 0, "past the head: nothing read");
+    app.shutdown().await;
+}
+
 /// A rule that fails on a stored event is a refused read, named for its
 /// stream, never the event skipped or handed on as it was stored.
 #[tokio::test(flavor = "multi_thread")]
