@@ -259,6 +259,15 @@ dependencies = [
 [[package]]
 name = "angzarr-embedded-serve"
 version = "0.1.0"
+dependencies = [
+ "angzarr-coordinator",
+ "angzarr-coordinator-grpc",
+ "angzarr-embedded",
+ "angzarr-proto-transport-distributed",
+ "angzarr-reads",
+ "tokio",
+ "tonic",
+]
 
 [[package]]
 name = "angzarr-ports"

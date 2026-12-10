@@ -11,7 +11,30 @@ rust-version = "1.89"
 # Group A (licences.tsv): it links the coordinators' edge. No crate of
 # group B or C may depend on it.
 
+# Each dependency, with why:
 [dependencies]
+# The edge's halves and gate: Commands, Served, Reach, Gate, Coordinator,
+# NoCommands, and Coded (the failure every half answers).
+angzarr-coordinator = { path = "../angzarr-coordinator" }
+# The edge itself and its server (EditionAdminService, EventQueryService,
+# EventStreamService): `commands` for EndEdition, `reads` for GetEvents and
+# ListStreams, `subscribe` for Subscribe.
+angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }
+# The kernel served: Kernel::end_edition, KernelError, Sampled, OnRetryable,
+# Wait, Registry, and the storage ports it re-exports.
+angzarr-embedded = { path = "../angzarr-embedded" }
+# The read engine over the kernel's store, the read half's.
+angzarr-reads = { path = "../angzarr-reads" }
+
+# Each dev-dependency, with why:
+[dev-dependencies]
+# The kernel's in-memory store and its samples, the tests' store.
+angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
+# The services' clients the tests call the served edge through.
+angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
+# The served edge's runtime, and a loopback client's channel.
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
 
 [lints]
 workspace = true
