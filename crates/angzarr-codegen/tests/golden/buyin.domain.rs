@@ -533,7 +533,7 @@ pub enum DepositEmits<S> {
     Each(Vec<DepositEmits<S>>),
     Then(
         ::std::boxed::Box<DepositEmits<S>>,
-        ::angzarr_embedded::markup::Step<S, DepositEmits<S>, DepositRefused>,
+        ::angzarr_embedded::markup::Continuation<S, DepositEmits<S>, DepositRefused>,
     ),
 }
 impl<S> From<Deposited> for DepositEmits<S> {
@@ -557,9 +557,10 @@ impl<S> DepositEmits<S> {
         O: Into<DepositEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<DepositRefused>> + 'static,
     {
-        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
-            step(state, ctx).map(Into::into)
-        });
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
         DepositEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
@@ -576,7 +577,7 @@ pub enum HoldEmits<S> {
     Each(Vec<HoldEmits<S>>),
     Then(
         ::std::boxed::Box<HoldEmits<S>>,
-        ::angzarr_embedded::markup::Step<S, HoldEmits<S>, InsufficientFunds>,
+        ::angzarr_embedded::markup::Continuation<S, HoldEmits<S>, InsufficientFunds>,
     ),
 }
 impl<S> From<Held> for HoldEmits<S> {
@@ -600,9 +601,10 @@ impl<S> HoldEmits<S> {
         O: Into<HoldEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<InsufficientFunds>> + 'static,
     {
-        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
-            step(state, ctx).map(Into::into)
-        });
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
         HoldEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
@@ -825,7 +827,7 @@ pub enum StartBuyInEmits<S> {
     Each(Vec<StartBuyInEmits<S>>),
     Then(
         ::std::boxed::Box<StartBuyInEmits<S>>,
-        ::angzarr_embedded::markup::Step<S, StartBuyInEmits<S>, BuyInRefused>,
+        ::angzarr_embedded::markup::Continuation<S, StartBuyInEmits<S>, BuyInRefused>,
     ),
 }
 impl<S> From<BuyInStarted> for StartBuyInEmits<S> {
@@ -849,9 +851,10 @@ impl<S> StartBuyInEmits<S> {
         O: Into<StartBuyInEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<BuyInRefused>> + 'static,
     {
-        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
-            step(state, ctx).map(Into::into)
-        });
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
         StartBuyInEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
@@ -868,7 +871,7 @@ pub enum RecordHeldEmits<S> {
     Each(Vec<RecordHeldEmits<S>>),
     Then(
         ::std::boxed::Box<RecordHeldEmits<S>>,
-        ::angzarr_embedded::markup::Step<S, RecordHeldEmits<S>, BuyInRefused>,
+        ::angzarr_embedded::markup::Continuation<S, RecordHeldEmits<S>, BuyInRefused>,
     ),
 }
 impl<S> From<BuyInHeld> for RecordHeldEmits<S> {
@@ -892,9 +895,10 @@ impl<S> RecordHeldEmits<S> {
         O: Into<RecordHeldEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<BuyInRefused>> + 'static,
     {
-        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
-            step(state, ctx).map(Into::into)
-        });
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
         RecordHeldEmits::Then(::std::boxed::Box::new(self), step)
     }
 }

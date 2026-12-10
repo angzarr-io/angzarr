@@ -61,7 +61,7 @@ fn test_an_emits_enum_holds_exactly_its_inputs_emits() {
         // A fact's has no step.
         "pub enum ArrivedEmits { Posted(Posted), Noted(Noted), Each(Vec<ArrivedEmits>), }",
         // A step fails as its command does.
-        "Then(::std::boxed::Box<BatchEmits<S>>, ::angzarr_embedded::markup::Step<S, BatchEmits<S>, PostRefused>)",
+        "Then(::std::boxed::Box<BatchEmits<S>>, ::angzarr_embedded::markup::Continuation<S, BatchEmits<S>, PostRefused>)",
         // Each converts from its events, and none is an empty `Each`.
         "impl<S> From<Cleared> for FourEmits<S>",
         "pub fn none() -> Self { MaybeEmits::Each(Vec::new()) }",

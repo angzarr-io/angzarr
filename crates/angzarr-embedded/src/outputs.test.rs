@@ -8,7 +8,7 @@
 use angzarr_proto::ids::{compute_root, UuidError};
 use angzarr_proto::v1::Uuid;
 
-use super::{AggregateRoot, Outputs, Rooted, Sendable, Sends, Step, Unrooted, Unsendable};
+use super::{AggregateRoot, Continuation, Outputs, Rooted, Sendable, Sends, Unrooted, Unsendable};
 use crate::markup::{CommandTarget, DomainMessage};
 use crate::wire::WireError;
 
@@ -163,9 +163,9 @@ fn nothing_sent_is_no_commands() {
 /// A continuation runs on the state it is handed, once, and debugs as
 /// opaque, so a generated emits enum holding one still derives `Debug`.
 #[test]
-fn a_step_runs_on_the_state_it_is_handed_and_debugs_opaque() {
-    let step: Step<i64, i64, crate::markup::Unrefusable> =
-        Step::new(|state: &i64, _| Ok(state + 1));
+fn a_continuation_runs_on_the_state_it_is_handed_and_debugs_opaque() {
+    let step: Continuation<i64, i64, crate::markup::Unrefusable> =
+        Continuation::new(|state: &i64, _| Ok(state + 1));
     assert_eq!(format!("{step:?}"), "..");
     let ctx = crate::markup::Context::default();
     assert_eq!(step.run(&41, &ctx).ok(), Some(42));

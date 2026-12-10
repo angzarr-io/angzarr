@@ -208,15 +208,15 @@ impl<M> Outputs<M> {
 /// A decision's continuation, as a generated emits enum's `Then` holds
 /// it: a step on the state `S` once the events before it are applied,
 /// deciding `T` or failing with a refusal `R`. Opaque: it debugs as `..`.
-pub struct Step<S, T, R>(StepFn<S, T, R>);
+pub struct Continuation<S, T, R>(ContinuationFn<S, T, R>);
 
-/// What a [`Step`] runs.
-type StepFn<S, T, R> = Box<dyn FnOnce(&S, &Context) -> Result<T, Failed<R>>>;
+/// What a [`Continuation`] runs.
+type ContinuationFn<S, T, R> = Box<dyn FnOnce(&S, &Context) -> Result<T, Failed<R>>>;
 
-impl<S, T, R> Step<S, T, R> {
+impl<S, T, R> Continuation<S, T, R> {
     /// `step` as a continuation.
     pub fn new(step: impl FnOnce(&S, &Context) -> Result<T, Failed<R>> + 'static) -> Self {
-        Step(Box::new(step))
+        Continuation(Box::new(step))
     }
 
     /// Run it on `state`.
@@ -225,7 +225,7 @@ impl<S, T, R> Step<S, T, R> {
     }
 }
 
-impl<S, T, R> std::fmt::Debug for Step<S, T, R> {
+impl<S, T, R> std::fmt::Debug for Continuation<S, T, R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("..")
     }

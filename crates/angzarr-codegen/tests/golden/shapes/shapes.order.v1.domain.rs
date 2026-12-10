@@ -577,7 +577,7 @@ pub enum PlaceOrderEmits<S> {
     Each(Vec<PlaceOrderEmits<S>>),
     Then(
         ::std::boxed::Box<PlaceOrderEmits<S>>,
-        ::angzarr_embedded::markup::Step<S, PlaceOrderEmits<S>, OrderRefused>,
+        ::angzarr_embedded::markup::Continuation<S, PlaceOrderEmits<S>, OrderRefused>,
     ),
 }
 impl<S> From<OrderPlaced> for PlaceOrderEmits<S> {
@@ -601,9 +601,10 @@ impl<S> PlaceOrderEmits<S> {
         O: Into<PlaceOrderEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<OrderRefused>> + 'static,
     {
-        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
-            step(state, ctx).map(Into::into)
-        });
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
         PlaceOrderEmits::Then(::std::boxed::Box::new(self), step)
     }
 }

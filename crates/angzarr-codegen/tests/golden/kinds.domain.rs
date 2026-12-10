@@ -840,7 +840,7 @@ pub enum PostEmits<S> {
     Each(Vec<PostEmits<S>>),
     Then(
         ::std::boxed::Box<PostEmits<S>>,
-        ::angzarr_embedded::markup::Step<S, PostEmits<S>, PostRefuses>,
+        ::angzarr_embedded::markup::Continuation<S, PostEmits<S>, PostRefuses>,
     ),
 }
 impl<S> From<Posted> for PostEmits<S> {
@@ -864,9 +864,10 @@ impl<S> PostEmits<S> {
         O: Into<PostEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<PostRefuses>> + 'static,
     {
-        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
-            step(state, ctx).map(Into::into)
-        });
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
         PostEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
@@ -884,7 +885,7 @@ pub enum OpenEmits<S> {
     Each(Vec<OpenEmits<S>>),
     Then(
         ::std::boxed::Box<OpenEmits<S>>,
-        ::angzarr_embedded::markup::Step<S, OpenEmits<S>, Unrefusable>,
+        ::angzarr_embedded::markup::Continuation<S, OpenEmits<S>, Unrefusable>,
     ),
 }
 impl<S> From<Posted> for OpenEmits<S> {
@@ -913,9 +914,10 @@ impl<S> OpenEmits<S> {
         O: Into<OpenEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
     {
-        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
-            step(state, ctx).map(Into::into)
-        });
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
         OpenEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
@@ -935,7 +937,7 @@ pub enum FourEmits<S> {
     Each(Vec<FourEmits<S>>),
     Then(
         ::std::boxed::Box<FourEmits<S>>,
-        ::angzarr_embedded::markup::Step<S, FourEmits<S>, Unrefusable>,
+        ::angzarr_embedded::markup::Continuation<S, FourEmits<S>, Unrefusable>,
     ),
 }
 impl<S> From<Posted> for FourEmits<S> {
@@ -974,9 +976,10 @@ impl<S> FourEmits<S> {
         O: Into<FourEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
     {
-        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
-            step(state, ctx).map(Into::into)
-        });
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
         FourEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
@@ -993,7 +996,7 @@ pub enum MaybeEmits<S> {
     Each(Vec<MaybeEmits<S>>),
     Then(
         ::std::boxed::Box<MaybeEmits<S>>,
-        ::angzarr_embedded::markup::Step<S, MaybeEmits<S>, Unrefusable>,
+        ::angzarr_embedded::markup::Continuation<S, MaybeEmits<S>, Unrefusable>,
     ),
 }
 impl<S> From<Posted> for MaybeEmits<S> {
@@ -1017,9 +1020,10 @@ impl<S> MaybeEmits<S> {
         O: Into<MaybeEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
     {
-        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
-            step(state, ctx).map(Into::into)
-        });
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
         MaybeEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
@@ -1037,7 +1041,7 @@ pub enum MaybeBothEmits<S> {
     Each(Vec<MaybeBothEmits<S>>),
     Then(
         ::std::boxed::Box<MaybeBothEmits<S>>,
-        ::angzarr_embedded::markup::Step<S, MaybeBothEmits<S>, Unrefusable>,
+        ::angzarr_embedded::markup::Continuation<S, MaybeBothEmits<S>, Unrefusable>,
     ),
 }
 impl<S> From<Posted> for MaybeBothEmits<S> {
@@ -1066,9 +1070,10 @@ impl<S> MaybeBothEmits<S> {
         O: Into<MaybeBothEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
     {
-        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
-            step(state, ctx).map(Into::into)
-        });
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
         MaybeBothEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
@@ -1086,7 +1091,7 @@ pub enum BatchEmits<S> {
     Each(Vec<BatchEmits<S>>),
     Then(
         ::std::boxed::Box<BatchEmits<S>>,
-        ::angzarr_embedded::markup::Step<S, BatchEmits<S>, PostRefused>,
+        ::angzarr_embedded::markup::Continuation<S, BatchEmits<S>, PostRefused>,
     ),
 }
 impl<S> From<Posted> for BatchEmits<S> {
@@ -1115,9 +1120,10 @@ impl<S> BatchEmits<S> {
         O: Into<BatchEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<PostRefused>> + 'static,
     {
-        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
-            step(state, ctx).map(Into::into)
-        });
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
         BatchEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
@@ -1133,7 +1139,7 @@ pub enum RawEmits<S> {
     Each(Vec<RawEmits<S>>),
     Then(
         ::std::boxed::Box<RawEmits<S>>,
-        ::angzarr_embedded::markup::Step<S, RawEmits<S>, Unrefusable>,
+        ::angzarr_embedded::markup::Continuation<S, RawEmits<S>, Unrefusable>,
     ),
 }
 impl<S> RawEmits<S> {
@@ -1152,9 +1158,10 @@ impl<S> RawEmits<S> {
         O: Into<RawEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
     {
-        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
-            step(state, ctx).map(Into::into)
-        });
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
         RawEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
@@ -1405,7 +1412,7 @@ pub enum AuditEmits<S> {
     Each(Vec<AuditEmits<S>>),
     Then(
         ::std::boxed::Box<AuditEmits<S>>,
-        ::angzarr_embedded::markup::Step<S, AuditEmits<S>, AuditRefuses>,
+        ::angzarr_embedded::markup::Continuation<S, AuditEmits<S>, AuditRefuses>,
     ),
 }
 impl<S> From<Audited> for AuditEmits<S> {
@@ -1429,9 +1436,10 @@ impl<S> AuditEmits<S> {
         O: Into<AuditEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<AuditRefuses>> + 'static,
     {
-        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
-            step(state, ctx).map(Into::into)
-        });
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
         AuditEmits::Then(::std::boxed::Box::new(self), step)
     }
 }

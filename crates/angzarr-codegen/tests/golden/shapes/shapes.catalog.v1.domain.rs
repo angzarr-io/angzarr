@@ -391,7 +391,7 @@ pub enum ListItemEmits<S> {
     Each(Vec<ListItemEmits<S>>),
     Then(
         ::std::boxed::Box<ListItemEmits<S>>,
-        ::angzarr_embedded::markup::Step<S, ListItemEmits<S>, ItemRefused>,
+        ::angzarr_embedded::markup::Continuation<S, ListItemEmits<S>, ItemRefused>,
     ),
 }
 impl<S> From<ItemListed> for ListItemEmits<S> {
@@ -415,9 +415,10 @@ impl<S> ListItemEmits<S> {
         O: Into<ListItemEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<ItemRefused>> + 'static,
     {
-        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
-            step(state, ctx).map(Into::into)
-        });
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
         ListItemEmits::Then(::std::boxed::Box::new(self), step)
     }
 }

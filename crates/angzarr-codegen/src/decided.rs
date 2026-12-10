@@ -87,7 +87,7 @@ fn emits_enum(input: &Input) -> TokenStream {
         pub enum #name<S> {
             #(#events(#events),)*
             Each(Vec<#name<S>>),
-            Then(::std::boxed::Box<#name<S>>, #m::Step<S, #name<S>, #refusal>),
+            Then(::std::boxed::Box<#name<S>>, #m::Continuation<S, #name<S>, #refusal>),
         }
 
         #(
@@ -116,7 +116,7 @@ fn emits_enum(input: &Input) -> TokenStream {
                 O: Into<#name<S>>,
                 F: FnOnce(&S, &Context) -> Result<O, Failed<#refusal>> + 'static,
             {
-                let step = #m::Step::new(move |state: &S, ctx: &Context| step(state, ctx).map(Into::into));
+                let step = #m::Continuation::new(move |state: &S, ctx: &Context| step(state, ctx).map(Into::into));
                 #name::Then(::std::boxed::Box::new(self), step)
             }
         }
