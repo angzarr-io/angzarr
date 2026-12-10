@@ -61,7 +61,7 @@ fn test_an_emits_enum_holds_exactly_its_inputs_emits() {
         // A fact's has no step.
         "pub enum ArrivedEmits { Posted(Posted), Noted(Noted), Each(Vec<ArrivedEmits>), }",
         // A step fails as its command does.
-        "dyn FnOnce(&S, &Context) -> Result<BatchEmits<S>, Failed<PostRefused>>",
+        "Then(::std::boxed::Box<BatchEmits<S>>, ::angzarr_embedded::markup::Step<S, BatchEmits<S>, PostRefused>)",
         // Each converts from its events, and none is an empty `Each`.
         "impl<S> From<Cleared> for FourEmits<S>",
         "pub fn none() -> Self { MaybeEmits::Each(Vec::new()) }",
@@ -84,7 +84,7 @@ fn test_the_adapter_hands_the_markup_each_inputs_events_and_steps() {
         "fnfour_emits(emits:FourEmits<crate::ledger_state_impl::LedgerStateImpl>)->Emit<Self>{",
         "FourEmits::Cleared(event)=>Emit::of(event)",
         "FourEmits::Each(all)=>{all.into_iter().fold(Emit::none(),|emit,next|emit.and(Self::four_emits(next)))}",
-        "step(&this.0,ctx).map(Self::batch_emits).map_err(Failed::widen)",
+        "step.run(&this.0,ctx).map(Self::batch_emits).map_err(Failed::widen)",
         // A fact's events, packed.
         "fnarrived_emits(emits:ArrivedEmits)->::std::vec::Vec<::angzarr_embedded::Any>{",
         "crate::domain::LedgerStateInterface::arrived(&self.0,&fact,ctx).map(|emits|FactEmit::of(Self::arrived_emits(emits)))",

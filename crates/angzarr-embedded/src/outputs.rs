@@ -17,7 +17,7 @@ use angzarr_proto::ids::{compute_root, UuidError};
 use angzarr_proto::v1::Uuid;
 use coded_diagnostic::Report;
 
-use super::markup::{pack_message, Commands, DomainMessage};
+use super::markup::{pack_message, Commands, Context, DomainMessage, Failed};
 use super::policy::CommandTarget;
 
 /// What a policy declares it sends: its generated marker `M` implements
@@ -202,6 +202,32 @@ impl<M> Outputs<M> {
     fn fail(mut self, error: UnderivedRoot) -> Self {
         self.failed.get_or_insert(error);
         self
+    }
+}
+
+/// A decision's continuation, as a generated emits enum's `Then` holds
+/// it: a step on the state `S` once the events before it are applied,
+/// deciding `T` or failing with a refusal `R`. Opaque: it debugs as `..`.
+pub struct Step<S, T, R>(StepFn<S, T, R>);
+
+/// What a [`Step`] runs.
+type StepFn<S, T, R> = Box<dyn FnOnce(&S, &Context) -> Result<T, Failed<R>>>;
+
+impl<S, T, R> Step<S, T, R> {
+    /// `step` as a continuation.
+    pub fn new(step: impl FnOnce(&S, &Context) -> Result<T, Failed<R>> + 'static) -> Self {
+        Step(Box::new(step))
+    }
+
+    /// Run it on `state`.
+    pub fn run(self, state: &S, ctx: &Context) -> Result<T, Failed<R>> {
+        (self.0)(state, ctx)
+    }
+}
+
+impl<S, T, R> std::fmt::Debug for Step<S, T, R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
     }
 }
 

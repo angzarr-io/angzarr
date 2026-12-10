@@ -1319,7 +1319,7 @@ fn steps(component: &Component, implementation: &TokenStream) -> TokenStream {
                             .fold(Emit::none(), |emit, next| emit.and(Self::#convert(next))),
                         #emits::Then(first, step) => Self::#convert(*first).then(
                             move |this: &Self, ctx: &Context| -> ::core::result::Result<Emit<Self>, #failed> {
-                                step(&this.0, ctx).map(Self::#convert)#widen
+                                step.run(&this.0, ctx).map(Self::#convert)#widen
                             },
                         ),
                     }

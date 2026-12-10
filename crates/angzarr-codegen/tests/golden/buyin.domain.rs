@@ -527,14 +527,13 @@ impl ::angzarr_embedded::markup::AggregateRoot for WalletRoot {
     }
 }
 /// What `Deposit`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Deposit` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
 pub enum DepositEmits<S> {
     Deposited(Deposited),
     Each(Vec<DepositEmits<S>>),
     Then(
         ::std::boxed::Box<DepositEmits<S>>,
-        ::std::boxed::Box<
-            dyn FnOnce(&S, &Context) -> Result<DepositEmits<S>, Failed<DepositRefused>>,
-        >,
+        ::angzarr_embedded::markup::Step<S, DepositEmits<S>, DepositRefused>,
     ),
 }
 impl<S> From<Deposited> for DepositEmits<S> {
@@ -558,21 +557,10 @@ impl<S> DepositEmits<S> {
         O: Into<DepositEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<DepositRefused>> + 'static,
     {
-        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
-        DepositEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
-    }
-}
-impl<S> ::std::fmt::Debug for DepositEmits<S> {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match self {
-            DepositEmits::Deposited(event) => {
-                f.debug_tuple(stringify!(Deposited)).field(event).finish()
-            }
-            DepositEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
-            DepositEmits::Then(first, _) => {
-                f.debug_tuple("Then").field(first).finish_non_exhaustive()
-            }
-        }
+        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
+            step(state, ctx).map(Into::into)
+        });
+        DepositEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
 impl ::angzarr_embedded::markup::Sendable for Deposit {
@@ -582,14 +570,13 @@ impl ::angzarr_embedded::markup::Unrooted for Deposit {
     type Root = WalletRoot;
 }
 /// What `Hold`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Hold` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
 pub enum HoldEmits<S> {
     Held(Held),
     Each(Vec<HoldEmits<S>>),
     Then(
         ::std::boxed::Box<HoldEmits<S>>,
-        ::std::boxed::Box<
-            dyn FnOnce(&S, &Context) -> Result<HoldEmits<S>, Failed<InsufficientFunds>>,
-        >,
+        ::angzarr_embedded::markup::Step<S, HoldEmits<S>, InsufficientFunds>,
     ),
 }
 impl<S> From<Held> for HoldEmits<S> {
@@ -613,21 +600,10 @@ impl<S> HoldEmits<S> {
         O: Into<HoldEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<InsufficientFunds>> + 'static,
     {
-        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
-        HoldEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
-    }
-}
-impl<S> ::std::fmt::Debug for HoldEmits<S> {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match self {
-            HoldEmits::Held(event) => {
-                f.debug_tuple(stringify!(Held)).field(event).finish()
-            }
-            HoldEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
-            HoldEmits::Then(first, _) => {
-                f.debug_tuple("Then").field(first).finish_non_exhaustive()
-            }
-        }
+        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
+            step(state, ctx).map(Into::into)
+        });
+        HoldEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
 impl ::angzarr_embedded::markup::Sendable for Hold {
@@ -843,14 +819,13 @@ impl ::angzarr_embedded::markup::AggregateRoot for BuyinRoot {
     }
 }
 /// What `StartBuyIn`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `StartBuyIn` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
 pub enum StartBuyInEmits<S> {
     BuyInStarted(BuyInStarted),
     Each(Vec<StartBuyInEmits<S>>),
     Then(
         ::std::boxed::Box<StartBuyInEmits<S>>,
-        ::std::boxed::Box<
-            dyn FnOnce(&S, &Context) -> Result<StartBuyInEmits<S>, Failed<BuyInRefused>>,
-        >,
+        ::angzarr_embedded::markup::Step<S, StartBuyInEmits<S>, BuyInRefused>,
     ),
 }
 impl<S> From<BuyInStarted> for StartBuyInEmits<S> {
@@ -874,21 +849,10 @@ impl<S> StartBuyInEmits<S> {
         O: Into<StartBuyInEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<BuyInRefused>> + 'static,
     {
-        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
-        StartBuyInEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
-    }
-}
-impl<S> ::std::fmt::Debug for StartBuyInEmits<S> {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match self {
-            StartBuyInEmits::BuyInStarted(event) => {
-                f.debug_tuple(stringify!(BuyInStarted)).field(event).finish()
-            }
-            StartBuyInEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
-            StartBuyInEmits::Then(first, _) => {
-                f.debug_tuple("Then").field(first).finish_non_exhaustive()
-            }
-        }
+        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
+            step(state, ctx).map(Into::into)
+        });
+        StartBuyInEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
 impl ::angzarr_embedded::markup::Sendable for StartBuyIn {
@@ -898,14 +862,13 @@ impl ::angzarr_embedded::markup::Unrooted for StartBuyIn {
     type Root = BuyinRoot;
 }
 /// What `RecordHeld`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `RecordHeld` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
 pub enum RecordHeldEmits<S> {
     BuyInHeld(BuyInHeld),
     Each(Vec<RecordHeldEmits<S>>),
     Then(
         ::std::boxed::Box<RecordHeldEmits<S>>,
-        ::std::boxed::Box<
-            dyn FnOnce(&S, &Context) -> Result<RecordHeldEmits<S>, Failed<BuyInRefused>>,
-        >,
+        ::angzarr_embedded::markup::Step<S, RecordHeldEmits<S>, BuyInRefused>,
     ),
 }
 impl<S> From<BuyInHeld> for RecordHeldEmits<S> {
@@ -929,21 +892,10 @@ impl<S> RecordHeldEmits<S> {
         O: Into<RecordHeldEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<BuyInRefused>> + 'static,
     {
-        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
-        RecordHeldEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
-    }
-}
-impl<S> ::std::fmt::Debug for RecordHeldEmits<S> {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match self {
-            RecordHeldEmits::BuyInHeld(event) => {
-                f.debug_tuple(stringify!(BuyInHeld)).field(event).finish()
-            }
-            RecordHeldEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
-            RecordHeldEmits::Then(first, _) => {
-                f.debug_tuple("Then").field(first).finish_non_exhaustive()
-            }
-        }
+        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
+            step(state, ctx).map(Into::into)
+        });
+        RecordHeldEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
 impl ::angzarr_embedded::markup::Sendable for RecordHeld {

@@ -63,6 +63,8 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::markup::Sends",
     "angzarr_embedded::markup::RetryableStatus",
     "angzarr_embedded::markup::Snapshots",
+    "angzarr_embedded::markup::Step",
+    "angzarr_embedded::markup::Step::new",
     "angzarr_embedded::markup::Translation",
     "angzarr_embedded::markup::Unrefusable",
     "angzarr_embedded::markup::Unrooted",

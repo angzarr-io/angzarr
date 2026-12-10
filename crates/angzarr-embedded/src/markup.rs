@@ -208,7 +208,7 @@ pub trait DomainMessage: Clone + Send + Sync + Sized + 'static {
 /// closure over one), run on the instance with every event so far applied.
 /// It fails as a handler does ([`Fails`]): a refusal with one of its
 /// command's typed refusals, as is or as a [`Failed`], or a bug.
-type Step<A> = Box<dyn FnOnce(&A, &Context) -> Result<Emit<A>, Failed<TypedRefusal>>>;
+type Continuation<A> = Box<dyn FnOnce(&A, &Context) -> Result<Emit<A>, Failed<TypedRefusal>>>;
 
 /// Events for the router to apply, in order, and optionally one
 /// continuation step to run on the instance after them.
@@ -235,7 +235,7 @@ type Step<A> = Box<dyn FnOnce(&A, &Context) -> Result<Emit<A>, Failed<TypedRefus
 /// applier only assigns state.
 pub struct Emit<A: Aggregate> {
     events: Vec<A::Event>,
-    next: Option<Step<A>>,
+    next: Option<Continuation<A>>,
 }
 
 impl<A: Aggregate> Emit<A> {
@@ -280,8 +280,8 @@ impl<A: Aggregate> Emit<A> {
     }
 
     /// `step` after this emit's continuation, if it has one, else as it.
-    fn push(self, step: Step<A>) -> Emit<A> {
-        let next: Step<A> = match self.next {
+    fn push(self, step: Continuation<A>) -> Emit<A> {
+        let next: Continuation<A> = match self.next {
             None => step,
             Some(first) => {
                 Box::new(move |instance, ctx| first(instance, ctx).map(|emit| emit.push(step)))
@@ -728,7 +728,7 @@ pub use super::compensation::{Compensated, Compensation, UndoTargetsCommand};
 /// What a generated policy's reaction answers, and what generated code
 /// implements for it: see [`outputs`](super::outputs).
 pub use super::outputs::{
-    natural_root, AggregateRoot, Outputs, Rooted, Sendable, Sends, UnderivedRoot, Unrooted,
+    natural_root, AggregateRoot, Outputs, Rooted, Sendable, Sends, Step, UnderivedRoot, Unrooted,
     Unsendable,
 };
 

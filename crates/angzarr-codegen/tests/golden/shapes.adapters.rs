@@ -77,7 +77,7 @@ pub mod adapters {
                                 Emit<Self>,
                                 Failed<Refuses<Self, ListItem>>,
                             > {
-                                step(&this.0, ctx)
+                                step.run(&this.0, ctx)
                                     .map(Self::list_item_emits)
                                     .map_err(Failed::widen)
                             })
@@ -169,7 +169,7 @@ pub mod adapters {
                                 Emit<Self>,
                                 Failed<Refuses<Self, PlaceOrder>>,
                             > {
-                                step(&this.0, ctx)
+                                step.run(&this.0, ctx)
                                     .map(Self::place_order_emits)
                                     .map_err(Failed::widen)
                             })

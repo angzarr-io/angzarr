@@ -77,14 +77,17 @@ fn emits_enum(input: &Input) -> TokenStream {
          the state `S` once they are applied, failing as `{message}` does. All of \
          it is one decision, committed in one write."
     );
-    let step =
-        quote!(::std::boxed::Box<dyn FnOnce(&S, &Context) -> Result<#name<S>, Failed<#refusal>>>);
+    let m = {
+        let root = root();
+        quote!(#root::markup)
+    };
     quote! {
         #[doc = #doc]
+        #[derive(Debug)]
         pub enum #name<S> {
             #(#events(#events),)*
             Each(Vec<#name<S>>),
-            Then(::std::boxed::Box<#name<S>>, #step),
+            Then(::std::boxed::Box<#name<S>>, #m::Step<S, #name<S>, #refusal>),
         }
 
         #(
@@ -113,18 +116,8 @@ fn emits_enum(input: &Input) -> TokenStream {
                 O: Into<#name<S>>,
                 F: FnOnce(&S, &Context) -> Result<O, Failed<#refusal>> + 'static,
             {
-                let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
-                #name::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
-            }
-        }
-
-        impl<S> ::std::fmt::Debug for #name<S> {
-            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                match self {
-                    #(#name::#events(event) => f.debug_tuple(stringify!(#events)).field(event).finish(),)*
-                    #name::Each(all) => f.debug_tuple("Each").field(all).finish(),
-                    #name::Then(first, _) => f.debug_tuple("Then").field(first).finish_non_exhaustive(),
-                }
+                let step = #m::Step::new(move |state: &S, ctx: &Context| step(state, ctx).map(Into::into));
+                #name::Then(::std::boxed::Box::new(self), step)
             }
         }
     }

@@ -106,7 +106,7 @@ pub mod adapters {
                             Emit<Self>,
                             Failed<Refuses<Self, Deposit>>,
                         > {
-                            step(&this.0, ctx)
+                            step.run(&this.0, ctx)
                                 .map(Self::deposit_emits)
                                 .map_err(Failed::widen)
                         })
@@ -135,7 +135,7 @@ pub mod adapters {
                             Emit<Self>,
                             Failed<Refuses<Self, Hold>>,
                         > {
-                            step(&this.0, ctx)
+                            step.run(&this.0, ctx)
                                 .map(Self::hold_emits)
                                 .map_err(Failed::widen)
                         })
@@ -255,7 +255,7 @@ pub mod adapters {
                             Emit<Self>,
                             Failed<Refuses<Self, StartBuyIn>>,
                         > {
-                            step(&this.0, ctx)
+                            step.run(&this.0, ctx)
                                 .map(Self::start_buy_in_emits)
                                 .map_err(Failed::widen)
                         })
@@ -284,7 +284,7 @@ pub mod adapters {
                             Emit<Self>,
                             Failed<Refuses<Self, RecordHeld>>,
                         > {
-                            step(&this.0, ctx)
+                            step.run(&this.0, ctx)
                                 .map(Self::record_held_emits)
                                 .map_err(Failed::widen)
                         })

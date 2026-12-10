@@ -161,7 +161,7 @@ pub mod adapters {
                             Emit<Self>,
                             Failed<Refuses<Self, Post>>,
                         > {
-                            step(&this.0, ctx)
+                            step.run(&this.0, ctx)
                                 .map(Self::post_emits)
                                 .map_err(PostRefuses::widen)
                         })
@@ -188,7 +188,7 @@ pub mod adapters {
                             this: &Self,
                             ctx: &Context,
                         | -> ::core::result::Result<Emit<Self>, Failed<Unrefusable>> {
-                            step(&this.0, ctx).map(Self::open_emits)
+                            step.run(&this.0, ctx).map(Self::open_emits)
                         })
                 }
             }
@@ -215,7 +215,7 @@ pub mod adapters {
                             this: &Self,
                             ctx: &Context,
                         | -> ::core::result::Result<Emit<Self>, Failed<Unrefusable>> {
-                            step(&this.0, ctx).map(Self::four_emits)
+                            step.run(&this.0, ctx).map(Self::four_emits)
                         })
                 }
             }
@@ -239,7 +239,7 @@ pub mod adapters {
                             this: &Self,
                             ctx: &Context,
                         | -> ::core::result::Result<Emit<Self>, Failed<Unrefusable>> {
-                            step(&this.0, ctx).map(Self::maybe_emits)
+                            step.run(&this.0, ctx).map(Self::maybe_emits)
                         })
                 }
             }
@@ -264,7 +264,7 @@ pub mod adapters {
                             this: &Self,
                             ctx: &Context,
                         | -> ::core::result::Result<Emit<Self>, Failed<Unrefusable>> {
-                            step(&this.0, ctx).map(Self::maybe_both_emits)
+                            step.run(&this.0, ctx).map(Self::maybe_both_emits)
                         })
                 }
             }
@@ -292,7 +292,7 @@ pub mod adapters {
                             Emit<Self>,
                             Failed<Refuses<Self, Batch>>,
                         > {
-                            step(&this.0, ctx)
+                            step.run(&this.0, ctx)
                                 .map(Self::batch_emits)
                                 .map_err(Failed::widen)
                         })
@@ -314,7 +314,7 @@ pub mod adapters {
                             this: &Self,
                             ctx: &Context,
                         | -> ::core::result::Result<Emit<Self>, Failed<Unrefusable>> {
-                            step(&this.0, ctx).map(Self::raw_emits)
+                            step.run(&this.0, ctx).map(Self::raw_emits)
                         })
                 }
             }
@@ -417,7 +417,7 @@ pub mod adapters {
                             Emit<Self>,
                             Failed<Refuses<Self, Audit>>,
                         > {
-                            step(&this.0, ctx)
+                            step.run(&this.0, ctx)
                                 .map(Self::audit_emits)
                                 .map_err(AuditRefuses::widen)
                         })

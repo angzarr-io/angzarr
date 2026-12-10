@@ -571,14 +571,13 @@ impl ::angzarr_embedded::markup::AggregateRoot for OrdersRoot {
     }
 }
 /// What `PlaceOrder`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `PlaceOrder` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
 pub enum PlaceOrderEmits<S> {
     OrderPlaced(OrderPlaced),
     Each(Vec<PlaceOrderEmits<S>>),
     Then(
         ::std::boxed::Box<PlaceOrderEmits<S>>,
-        ::std::boxed::Box<
-            dyn FnOnce(&S, &Context) -> Result<PlaceOrderEmits<S>, Failed<OrderRefused>>,
-        >,
+        ::angzarr_embedded::markup::Step<S, PlaceOrderEmits<S>, OrderRefused>,
     ),
 }
 impl<S> From<OrderPlaced> for PlaceOrderEmits<S> {
@@ -602,21 +601,10 @@ impl<S> PlaceOrderEmits<S> {
         O: Into<PlaceOrderEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<OrderRefused>> + 'static,
     {
-        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
-        PlaceOrderEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
-    }
-}
-impl<S> ::std::fmt::Debug for PlaceOrderEmits<S> {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match self {
-            PlaceOrderEmits::OrderPlaced(event) => {
-                f.debug_tuple(stringify!(OrderPlaced)).field(event).finish()
-            }
-            PlaceOrderEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
-            PlaceOrderEmits::Then(first, _) => {
-                f.debug_tuple("Then").field(first).finish_non_exhaustive()
-            }
-        }
+        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
+            step(state, ctx).map(Into::into)
+        });
+        PlaceOrderEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
 impl ::angzarr_embedded::markup::Sendable for PlaceOrder {

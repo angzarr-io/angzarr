@@ -409,17 +409,6 @@ fn sends_in_arm(w: &mut Generator, policy: String, output: String, arm: String) 
 
 // ---- C-0797: a handler returns a list of its component's events
 
-/// The emits enum `name` of the domain layer.
-fn emits_enum<'a>(file: &'a syn::File, name: &str) -> &'a syn::ItemEnum {
-    file.items
-        .iter()
-        .find_map(|item| match item {
-            syn::Item::Enum(e) if e.ident == name => Some(e),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("no enum {name}"))
-}
-
 /// The handler returns its input's emits enum (the owner's ruling "R9
 /// generated API"): a list (`Each`) of the component's events, each a
 /// variant, of no fixed cardinality.
@@ -433,13 +422,9 @@ fn returns_a_list(w: &mut Generator, message: String) {
         returns.starts_with(&format!("->Result<{emits}")),
         "{returns}"
     );
-    let e = emits_enum(&file, &emits);
-    let each = e.variants.iter().find(|v| v.ident == "Each").expect("Each");
-    assert!(
-        text(&each.fields).starts_with(&format!("(Vec<{emits}")),
-        "{}",
-        text(&each.fields)
-    );
+    assert!(variants(&file, &emits).contains(&"Each".to_string()));
+    let source = w.interfaces().domain.replace([' ', '\n'], "");
+    assert!(source.contains(&format!("Each(Vec<{emits}")), "{emits}");
     w.handler = Some(message);
 }
 

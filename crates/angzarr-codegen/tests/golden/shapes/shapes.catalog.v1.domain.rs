@@ -385,14 +385,13 @@ impl ::angzarr_embedded::markup::AggregateRoot for CatalogRoot {
     }
 }
 /// What `ListItem`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `ListItem` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
 pub enum ListItemEmits<S> {
     ItemListed(ItemListed),
     Each(Vec<ListItemEmits<S>>),
     Then(
         ::std::boxed::Box<ListItemEmits<S>>,
-        ::std::boxed::Box<
-            dyn FnOnce(&S, &Context) -> Result<ListItemEmits<S>, Failed<ItemRefused>>,
-        >,
+        ::angzarr_embedded::markup::Step<S, ListItemEmits<S>, ItemRefused>,
     ),
 }
 impl<S> From<ItemListed> for ListItemEmits<S> {
@@ -416,21 +415,10 @@ impl<S> ListItemEmits<S> {
         O: Into<ListItemEmits<S>>,
         F: FnOnce(&S, &Context) -> Result<O, Failed<ItemRefused>> + 'static,
     {
-        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
-        ListItemEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
-    }
-}
-impl<S> ::std::fmt::Debug for ListItemEmits<S> {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match self {
-            ListItemEmits::ItemListed(event) => {
-                f.debug_tuple(stringify!(ItemListed)).field(event).finish()
-            }
-            ListItemEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
-            ListItemEmits::Then(first, _) => {
-                f.debug_tuple("Then").field(first).finish_non_exhaustive()
-            }
-        }
+        let step = ::angzarr_embedded::markup::Step::new(move |state: &S, ctx: &Context| {
+            step(state, ctx).map(Into::into)
+        });
+        ListItemEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
 impl ::angzarr_embedded::markup::Sendable for ListItem {
