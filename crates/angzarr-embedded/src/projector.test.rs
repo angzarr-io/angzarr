@@ -277,6 +277,32 @@ fn an_edition_stream_is_handed_as_a_stream_of_its_own() {
     }
 }
 
+/// C-1053 (decision 14.129): an ended edition stream's `EditionEnded` is
+/// handed to the projector following it, in its page's meta-event arm:
+/// it is how an event handler learns the edition is over. Its fork page
+/// still is not.
+#[test]
+fn an_edition_streams_ending_is_handed_to_its_projector() {
+    let registry = registry();
+    let store = MemoryStore::new();
+    opened(&store, &registry, 1, 5);
+    let fork = cover_in("account", 1, "what-if");
+    let head = slice(&store, &cover("account", 1)).next_sequence;
+    crate::toys::fork(&store, &fork);
+    let meta = crate::v1::EventMeta::default();
+    angzarr_ports::Editions::end_edition(&store, "what-if", &meta)
+        .ready()
+        .unwrap();
+
+    let recorder = Recorder::default();
+    let mut catch_up = CatchUp::new(&["account"], recorder.clone()).unwrap();
+    step(&mut catch_up, &store, &registry);
+    let handed = recorder.take();
+    let ended: Vec<&Handed> = handed.iter().filter(|(c, _, _)| c == &fork).collect();
+    let forked: Vec<u64> = (0..head).chain([head + 1]).collect();
+    assert_eq!(ended, [&(fork.clone(), forked, head + 2)]);
+}
+
 /// A book the projector fails is reported, and keeps its stream where it
 /// was: the next step hands it again. The other streams go on.
 #[test]

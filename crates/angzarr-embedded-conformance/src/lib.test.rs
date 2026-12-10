@@ -39,6 +39,8 @@ mod conflict;
 mod dead_letters;
 #[path = "steps/deliveries.test.rs"]
 mod deliveries;
+#[path = "steps/edition_life.test.rs"]
+mod edition_life;
 #[path = "steps/editions.test.rs"]
 pub(crate) mod editions;
 #[path = "steps/facts.test.rs"]
@@ -52,7 +54,7 @@ mod logs;
 #[path = "steps/outcomes.test.rs"]
 mod outcomes;
 #[path = "steps/policies.test.rs"]
-mod policies;
+pub(crate) mod policies;
 #[path = "steps/policy_facts.test.rs"]
 pub(crate) mod policy_facts;
 #[path = "steps/process_managers.test.rs"]

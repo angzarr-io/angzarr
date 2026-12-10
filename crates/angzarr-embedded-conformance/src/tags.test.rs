@@ -178,14 +178,6 @@ const UNBOUND_BUS_REDELIVERY: Tag = Tag {
     why: "a redelivered live event is the generic bus's (deduplicated by its window, held by angzarr-bus's conformance suite); no binding drives a bus redelivery to a projector here",
 };
 
-/// No binding hosts a catch-up projector following a domain's streams
-/// through an EndEdition, nor snapshots each of main's parts around an
-/// edition's life.
-const UNBOUND_EDITION_LIFE: Tag = Tag {
-    name: "unbound_edition_life",
-    why: "no binding follows a projector over an edition's streams, nor snapshots main's streams, outbox, positions and projections around an edition's life",
-};
-
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_discovery.feature
@@ -230,8 +222,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0662", NO_EDITION_ADMIN),
     ("C-0639", UNBOUND_PM_EVENTS),
     ("C-1057", NO_EDITION_ADMIN),
-    ("C-1053", UNBOUND_EDITION_LIFE),
-    ("C-1056", UNBOUND_EDITION_LIFE),
     // edition_propagation.feature
     ("C-0144", UNBOUND_PM_EVENTS),
     // fact_flow.feature

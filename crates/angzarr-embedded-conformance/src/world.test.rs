@@ -128,6 +128,9 @@ pub(crate) struct Coordinator {
     pub(crate) end_fault: Option<crate::tests::editions::EndFault>,
     /// What the kernel's log seam recorded during the scenario's calls.
     pub(crate) logged: Logged,
+    /// Main's parts as a given read them, to compare after an edition's
+    /// life.
+    pub(crate) main_parts: Option<crate::tests::edition_life::MainParts>,
 }
 
 /// A coordinator elsewhere owning a domain: it keeps every input handed
@@ -272,6 +275,7 @@ impl Coordinator {
             remotes: BTreeMap::new(),
             ended: Vec::new(),
             end_fault: None,
+            main_parts: None,
             logged: Logged::new(),
         }
     }
