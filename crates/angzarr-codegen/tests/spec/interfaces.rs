@@ -360,3 +360,88 @@ fn returns_a_list(w: &mut Generator, message: String) {
 fn may_be_empty(_w: &mut Generator) {
     // The list is a `Vec`, which holds none as well as one or many.
 }
+
+// ---- C-1048: an AGGREGATE_HANDLES handler is handed the window
+
+/// The argument types of a signature, after its receiver, by name.
+fn arguments(sig: &syn::Signature) -> Vec<(String, String)> {
+    (sig.inputs.iter())
+        .filter_map(|input| match input {
+            syn::FnArg::Typed(t) => Some((text(&t.pat), text(&t.ty))),
+            syn::FnArg::Receiver(_) => None,
+        })
+        .collect()
+}
+
+/// The aggregate of the scenario and its commands' short names, each with
+/// whether it names AGGREGATE_HANDLES.
+fn commands_by_mode(w: &mut Generator) -> (String, Vec<(String, bool)>) {
+    let anchor = w.last_component.clone().expect("an aggregate");
+    let commands = (w.protos.messages.iter())
+        .filter_map(|(name, message)| {
+            let input = message.input.as_ref()?;
+            let windowed = input.conflict.as_deref() == Some("AGGREGATE_HANDLES");
+            (input.component == anchor && !input.fact).then(|| (short(name).to_string(), windowed))
+        })
+        .collect();
+    (short(&anchor).to_string(), commands)
+}
+
+#[then(
+    regex = r#"^the (\w+) handler takes the window of events after the command's expected sequence$"#
+)]
+fn takes_the_window(w: &mut Generator, message: String) {
+    let (aggregate, _) = commands_by_mode(w);
+    let file = domain(w);
+    let window = ("window".to_string(), format!("Window<{aggregate}Event>"));
+    let interface = handler(&file, &snake(&message));
+    assert_eq!(
+        arguments(&interface.sig).get(1),
+        Some(&window),
+        "{}",
+        text(&interface.sig)
+    );
+    let (adapter, _, args) = adapter_handler(w, &message);
+    assert!(args.contains("conflict=AGGREGATE_HANDLES"), "{args}");
+    let window = ("window".to_string(), "WindowOf<Self>".to_string());
+    assert_eq!(
+        arguments(&adapter.sig).get(1),
+        Some(&window),
+        "{}",
+        text(&adapter.sig)
+    );
+}
+
+/// Both the interface and the adapter answer a `Resolved`, which only the
+/// window's `resolve` makes (angzarr-embedded's markup holds that).
+#[then("it can answer only through the window's resolve")]
+fn answers_through_resolve(w: &mut Generator) {
+    let (_, commands) = commands_by_mode(w);
+    let file = domain(w);
+    for (message, _) in commands.iter().filter(|(_, windowed)| *windowed) {
+        let interface = text(&handler(&file, &snake(message)).sig.output);
+        assert!(interface.contains("Result<Resolved<"), "{interface}");
+        let (adapter, _, _) = adapter_handler(w, message);
+        let adapter = text(&adapter.sig.output);
+        assert!(adapter.contains("Result<Resolved<Emit<Self>>"), "{adapter}");
+    }
+    assert!(text(&file).contains("markup::{Resolved,Window}"));
+}
+
+#[then("the handlers of commands naming another mode take no window")]
+fn others_take_no_window(w: &mut Generator) {
+    let (_, commands) = commands_by_mode(w);
+    let file = domain(w);
+    for (message, _) in commands.iter().filter(|(_, windowed)| !*windowed) {
+        let interface = handler(&file, &snake(message));
+        assert_eq!(
+            arguments(&interface.sig).len(),
+            2,
+            "{}",
+            text(&interface.sig)
+        );
+        assert!(!text(&interface.sig.output).contains("Resolved"));
+        let (adapter, _, _) = adapter_handler(w, message);
+        assert_eq!(arguments(&adapter.sig).len(), 2, "{}", text(&adapter.sig));
+    }
+}

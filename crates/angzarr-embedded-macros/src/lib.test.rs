@@ -930,15 +930,59 @@ fn a_conflict_declaration_where_it_means_nothing_is_refused() {
 }
 
 /// AGGREGATE_HANDLES hands the handler the window, answered only through
-/// it (C-1048); the markup has no window signature, so declaring the mode
-/// is refused rather than accepted with a handler that could ignore it.
+/// it (C-1048): the command is declared in that mode, and its handler is
+/// run with the window the kernel read.
 #[test]
-fn aggregate_handles_is_refused_until_the_markup_hands_the_window() {
-    let error = lamp(quote! {
+fn an_aggregate_handles_command_is_run_with_its_window() {
+    let expansion = expanded(
+        Kind::Aggregate,
+        quote! {
+            impl Lamp {
+                #[handles_cmd(On, conflict = AGGREGATE_HANDLES)]
+                fn on(
+                    &self,
+                    cmd: On,
+                    window: WindowOf<Self>,
+                    ctx: &Context,
+                ) -> Result<Resolved<Lit>, Failed<Unrefusable>> { todo!() }
+            }
+        },
+    );
+    assert!(
+        expansion.contains("ConflictMode :: AggregateHandles as i32"),
+        "{expansion}"
+    );
+    assert!(expansion.contains("windowed :: <"), "{expansion}");
+}
+
+/// The window is the AGGREGATE_HANDLES handler's to resolve: a handler of
+/// that mode taking no window, or answering anything but a `Resolved`, is
+/// refused naming the shape; a handler of another mode answering a
+/// `Resolved` has no window to resolve and is refused too.
+#[test]
+fn an_aggregate_handles_handler_takes_the_window_and_answers_through_it() {
+    let no_window = lamp(quote! {
         impl Lamp {
             #[handles_cmd(On, conflict = AGGREGATE_HANDLES)]
-            fn on(&self, cmd: On, ctx: &Context) -> Result<Lit, Failed<Unrefusable>> { todo!() }
+            fn on(&self, cmd: On, ctx: &Context) -> Result<Resolved<Lit>, Failed<Unrefusable>> { todo!() }
         }
     });
-    assert!(error.contains("window"), "{error}");
+    assert!(
+        no_window.contains("`window: WindowOf<Self>`"),
+        "{no_window}"
+    );
+    let unresolved = lamp(quote! {
+        impl Lamp {
+            #[handles_cmd(On, conflict = AGGREGATE_HANDLES)]
+            fn on(&self, cmd: On, window: WindowOf<Self>, ctx: &Context) -> Result<Lit, Failed<Unrefusable>> { todo!() }
+        }
+    });
+    assert!(unresolved.contains("`Resolved`"), "{unresolved}");
+    let strict = lamp(quote! {
+        impl Lamp {
+            #[handles_cmd(On)]
+            fn on(&self, cmd: On, window: WindowOf<Self>, ctx: &Context) -> Result<Resolved<Lit>, Failed<Unrefusable>> { todo!() }
+        }
+    });
+    assert!(strict.contains("AGGREGATE_HANDLES"), "{strict}");
 }

@@ -234,6 +234,16 @@ fn folds_two(
     }
 }
 
+/// An aggregate whose one command names its conflict mode (decision
+/// 14.122).
+#[given(
+    regex = r#"^an aggregate "([\w-]+)" owning domain "([\w-]+)" with command "([^"]+)" naming conflict mode (\w+)$"#
+)]
+fn command_in_mode(w: &mut Generator, name: String, domain: String, command: String, mode: String) {
+    w.component(&name, "AGGREGATE", &domain).domain = Some(domain.clone());
+    w.input(&command, &name).conflict = Some(mode);
+}
+
 /// An aggregate whose one command returns the one event it folds.
 #[given(
     regex = r#"^an aggregate "([\w-]+)" owning domain "([\w-]+)" with command "([^"]+)" that emits "([^"]+)"$"#

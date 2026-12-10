@@ -422,16 +422,28 @@ fn domain_methods(component: &Component) -> Vec<Method> {
     let decisions = component.inputs.iter().map(|input| {
         let ty = input.message.name();
         let out = decided(component);
-        let (arg, returns) = if input.fact {
-            ("fact", format!("Result<{out}, Bug>"))
+        let mut params = vec![param("ctx", "&Context")];
+        let returns = if input.fact {
+            params.insert(0, param("fact", format!("&{ty}")));
+            format!("Result<{out}, Bug>")
         } else {
+            params.insert(0, param("cmd", format!("&{ty}")));
             let error = refusal_type(input).unwrap_or_else(|| "Unrefusable".to_string());
-            ("cmd", format!("Result<{out}, Failed<{error}>>"))
+            match input.conflict {
+                // Handed the window, answering only through its resolve
+                // (decision 14.122).
+                ConflictMode::AggregateHandles => {
+                    let window = format!("Window<{}Event>", component.name);
+                    params.insert(1, param("window", window));
+                    format!("Result<Resolved<{out}>, Failed<{error}>>")
+                }
+                _ => format!("Result<{out}, Failed<{error}>>"),
+            }
         };
         Method {
             name: method(ty),
             receiver: "&self",
-            params: vec![param(arg, format!("&{ty}")), param("ctx", "&Context")],
+            params,
             returns: Some(returns),
             asynchronous: false,
             refused: false,
@@ -1085,9 +1097,7 @@ pub fn adapters_with(
                 remote_domain(component)
             }
             _ => {
-                macros.extend(["applies", "handles_cmd", "handles_fact"]);
-                markup.extend(["Fails", "FactEmit", "Refuses"]);
-                macros.push(domain_markup(component.kind));
+                domain_imports(component, &mut markup, &mut macros);
                 domain_adapter(component, domain)
             }
         };
@@ -1303,6 +1313,26 @@ fn steps(component: &Component) -> TokenStream {
 
 /// The markup macro of a domain of `kind`: `process_manager` or
 /// `aggregate`.
+/// What a domain's adapter takes from the markup and its macros: an
+/// AGGREGATE_HANDLES command's handler the window and `Resolved` too.
+fn domain_imports(
+    component: &Component,
+    markup: &mut Vec<&'static str>,
+    macros: &mut Vec<&'static str>,
+) {
+    macros.extend(["applies", "handles_cmd", "handles_fact"]);
+    macros.push(domain_markup(component.kind));
+    markup.extend(["Fails", "FactEmit", "Refuses"]);
+    let windowed = ConflictMode::AggregateHandles;
+    if component
+        .inputs
+        .iter()
+        .any(|input| input.conflict == windowed)
+    {
+        markup.extend(["Resolved", "WindowOf"]);
+    }
+}
+
 fn domain_markup(kind: ComponentKind) -> &'static str {
     if kind == ComponentKind::ProcessManager {
         "process_manager"
@@ -1475,39 +1505,53 @@ fn fact_method(input: &Input, interface: &TokenStream) -> TokenStream {
 }
 
 /// A domain adapter's handler of the command `input`, delegating to
-/// `interface`, its refusals widened to the adapter's.
+/// `interface`, its refusals widened to the adapter's. An AGGREGATE_HANDLES
+/// command's takes the window and hands it on, its answer the `Resolved`
+/// the interface's resolved (decision 14.122).
 fn command_method(input: &Input, interface: &TokenStream) -> TokenStream {
     let ty = ident(input.message.name());
     let m = format_ident!("{}", method(input.message.name()));
     let starts = starts(input);
     let conflict = conflict(input);
-    match input.refuses.as_slice() {
-        [] => {
-            let emit = quote!(Self::emitted::<Failed<Unrefusable>>);
-            quote! {
-                #[handles_cmd(#ty #starts #conflict)]
-                fn #m(&self, cmd: #ty, ctx: &Context) -> Result<Emit<Self>, Failed<Unrefusable>> {
-                    #interface::#m(&self.0, &cmd, ctx).map(#emit)
-                }
-            }
-        }
+    let (refuses, failed, widen) = match input.refuses.as_slice() {
+        [] => (quote!(), quote!(Failed<Unrefusable>), quote!()),
         refusals => {
-            let emit = quote!(Self::emitted::<Failed<Refuses<Self, #ty>>>);
             // One type widens by its own `Into`; several, by their
             // domain-layer choice's `widen`.
             let refusal = ident(&refusal_type(input).expect("it refuses with types"));
             let widen = match refusals {
-                [_] => quote!(map_err(Failed::widen)),
-                _ => quote!(map_err(#refusal::widen)),
+                [_] => quote!(.map_err(Failed::widen)),
+                _ => quote!(.map_err(#refusal::widen)),
             };
             let refusals: Vec<syn::Ident> = refusals.iter().map(|r| ident(r.name())).collect();
-            quote! {
-                #[handles_cmd(#ty #starts #conflict, refuses(#(#refusals),*))]
-                fn #m(&self, cmd: #ty, ctx: &Context) -> Result<Emit<Self>, Failed<Refuses<Self, #ty>>> {
-                    #interface::#m(&self.0, &cmd, ctx).map(#emit).#widen
-                }
-            }
+            (
+                quote!(, refuses(#(#refusals),*)),
+                quote!(Failed<Refuses<Self, #ty>>),
+                widen,
+            )
         }
+    };
+    let emit = quote!(Self::emitted::<#failed>);
+    match input.conflict {
+        ConflictMode::AggregateHandles => quote! {
+            #[handles_cmd(#ty #starts #conflict #refuses)]
+            fn #m(
+                &self,
+                cmd: #ty,
+                window: WindowOf<Self>,
+                ctx: &Context,
+            ) -> Result<Resolved<Emit<Self>>, #failed> {
+                #interface::#m(&self.0, &cmd, window, ctx)
+                    .map(|resolved| resolved.map(#emit))
+                    #widen
+            }
+        },
+        _ => quote! {
+            #[handles_cmd(#ty #starts #conflict #refuses)]
+            fn #m(&self, cmd: #ty, ctx: &Context) -> Result<Emit<Self>, #failed> {
+                #interface::#m(&self.0, &cmd, ctx).map(#emit)#widen
+            }
+        },
     }
 }
 

@@ -60,7 +60,8 @@
 //!   (`src/hand_written.test.rs` registers an aggregate and a policy
 //!   with no macro): packing and decoding ([`pack_message`],
 //!   [`type_url_of`], [`decode_message`]); running a domain's handler as
-//!   one decision ([`run_command`], [`run_rooted_command`], [`run_fact`]);
+//!   one decision ([`run_command`], [`run_rooted_command`], [`run_fact`];
+//!   an AGGREGATE_HANDLES command's handler through [`windowed`]);
 //!   a policy's answers ([`policy_answer`], [`translated_fact`]); a
 //!   projector's run ([`projecting`]); a state's descriptor
 //!   ([`state_descriptor`]); and its snapshot as its anchor's wire type
@@ -1335,18 +1336,26 @@ fn input<T: DomainMessage>(any: &Any) -> Result<T, HandlerError> {
 /// [`input`], its failure as the router's [`CodedError`], which a fact's
 /// [`Bug`] keeps (`.bug()`): the code survives to the boundary.
 fn input_coded<T: DomainMessage>(any: &Any) -> Result<T, angzarr_router::error::CodedError> {
-    use angzarr_proto::v1::reason_args;
-    use angzarr_router::error::{AngzarrReason, CodedError};
-    let message_type = || super::payload::type_name(&any.type_url).to_string();
     match decode_message::<T>(any) {
         Ok(Some(value)) => Ok(value),
-        Err(PayloadError::Decode { error, .. }) => {
-            Err(CodedError::undecodable(&message_type(), &error))
-        }
-        Ok(None) | Err(_) => Err(super::route::spec_coded(
+        Ok(None) => Err(unreadable(any, None)),
+        Err(error) => Err(unreadable(any, Some(error))),
+    }
+}
+
+/// `any`, which did not read as what it was handed as (`error`, or `None`
+/// for another type), as the router's ANGZARR_REASON_ANY_DECODE_FAILED:
+/// bytes that do not decode carry prost's text as `ext_err_txt`.
+fn unreadable(any: &Any, error: Option<PayloadError>) -> angzarr_router::error::CodedError {
+    use angzarr_proto::v1::reason_args;
+    use angzarr_router::error::{AngzarrReason, CodedError};
+    let message_type = super::payload::type_name(&any.type_url).to_string();
+    match error {
+        Some(PayloadError::Decode { error, .. }) => CodedError::undecodable(&message_type, &error),
+        _ => super::route::spec_coded(
             AngzarrReason::AnyDecodeFailed,
-            [(reason_args::MESSAGE_TYPE.to_string(), message_type())],
-        )),
+            [(reason_args::MESSAGE_TYPE.to_string(), message_type)],
+        ),
     }
 }
 
@@ -1445,6 +1454,80 @@ where
     ctx.rooted_by(A::NAME, key(&command))
         .map_err(|refusal| super::route::invalid_argument(&refusal))?;
     decide(state, command, &ctx, handler)
+}
+
+/// An AGGREGATE_HANDLES command's window (decision 14.122, C-1048): the
+/// events of its stream after the command's expected sequence, as the
+/// domain's events `E` (upcast; a purge's tombstone is no event), empty at
+/// the head. Its handler takes it by value and answers only through
+/// [`Window::resolve`]: a [`Resolved`] has no other constructor, and a
+/// window none but the kernel's ([`windowed`]), so a handler that ignores
+/// its window does not compile. Only a command of that mode is handed one.
+#[derive(Debug)]
+pub struct Window<E> {
+    events: Vec<E>,
+}
+
+/// The [`Window`] of domain `A`'s events: what an `#[aggregate]`'s
+/// AGGREGATE_HANDLES handler takes, `window: WindowOf<Self>`.
+pub type WindowOf<A> = Window<<A as Domain>::Event>;
+
+impl<E> Window<E> {
+    /// The window's events, oldest first.
+    pub fn events(&self) -> &[E] {
+        &self.events
+    }
+
+    /// The handler's answer, given with the window it decided against: the
+    /// one way to a [`Resolved`].
+    pub fn resolve<O>(self, answer: O) -> Resolved<O> {
+        Resolved { answer }
+    }
+}
+
+/// An AGGREGATE_HANDLES handler's answer, `O` (an [`Emits`] shape),
+/// resolved against its [`Window`]: built only by [`Window::resolve`].
+#[derive(Debug)]
+pub struct Resolved<O> {
+    answer: O,
+}
+
+impl<O> Resolved<O> {
+    /// The answer `f` makes of this one, still resolved: what a generated
+    /// adapter widens its domain layer's answer with.
+    pub fn map<P>(self, f: impl FnOnce(O) -> P) -> Resolved<P> {
+        Resolved {
+            answer: f(self.answer),
+        }
+    }
+}
+
+/// `handler`, an AGGREGATE_HANDLES command's (`#[handles_cmd(C, conflict =
+/// AGGREGATE_HANDLES)]` registers it), as [`run_command`] and
+/// [`run_rooted_command`] run a handler: handed the window of `cctx`
+/// (`CommandContext::window`, read by the kernel), its answer the one it
+/// resolved. An event of the window that is not one of `A`'s is the
+/// router's ANGZARR_REASON_ANY_DECODE_FAILED, a bug.
+pub fn windowed<A, C, O, E>(
+    cctx: &CommandContext,
+    handler: impl FnOnce(&A, C, WindowOf<A>, &Context) -> Result<Resolved<O>, E>,
+) -> Result<impl FnOnce(&A, C, &Context) -> Result<O, E>, HandlerError>
+where
+    A: Domain,
+{
+    let pages = cctx
+        .window
+        .iter()
+        .filter(|page| !angzarr_ports::tombstone::is(page));
+    let events = pages
+        .filter_map(angzarr_router::page_event)
+        .map(|any| A::Event::from_any(any).map_err(|error| unreadable(any, Some(error))))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(HandlerError::Coded)?;
+    let window = Window { events };
+    Ok(move |state: &A, command: C, ctx: &Context| {
+        handler(state, command, window, ctx).map(|resolved| resolved.answer)
+    })
 }
 
 /// `handler`'s decision on `command`, as the router's `Emit`.

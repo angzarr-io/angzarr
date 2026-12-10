@@ -41,8 +41,8 @@ use ::angzarr_embedded::angzarr_router::domain::Emit as RouterEmit;
 use ::angzarr_embedded::markup::{
     self, assert_step_idempotent, Bug, BugExt, CommandContext, Commands, Context, DomainMessage,
     Emit, FactEmit, Failed, PageContext, Policy, PolicyContext, ProcessManager, ProjectionContext,
-    Refused as Translating, Refuses, Refusing, RetryableStatus, TypeName, TypedRefusal,
-    Unrefusable,
+    Refused as Translating, Refuses, Refusing, Resolved, RetryableStatus, TypeName, TypedRefusal,
+    Unrefusable, WindowOf,
 };
 use ::angzarr_embedded::v1::event_meta::Causation;
 use ::angzarr_embedded::v1::{
@@ -408,6 +408,7 @@ mod wire {
     );
     message!("toy.pot.cmd.v1", Mark {});
     message!("toy.pot.cmd.v1", Peek {});
+    message!("toy.pot.cmd.v1", Settle {});
     message!(
         "toy.pot.v1",
         Staked {
@@ -538,6 +539,7 @@ domain_type!(Stake {
 });
 domain_type!(Mark {});
 domain_type!(Peek {});
+domain_type!(Settle {});
 domain_type!(Staked {
     cents: i64,
     window: u32
@@ -1664,6 +1666,23 @@ impl Pot {
             resolution: 0,
             conflict: false,
         })
+    }
+
+    /// AGGREGATE_HANDLES: decided at the head, handed the window, the
+    /// events after its expected sequence, and answered through it: a
+    /// stake of nothing, naming how many events the window held.
+    #[handles_cmd(Settle, conflict = AGGREGATE_HANDLES)]
+    fn settle(
+        &self,
+        _cmd: Settle,
+        window: WindowOf<Self>,
+        _ctx: &Context,
+    ) -> Result<Resolved<Staked>, Failed<Unrefusable>> {
+        let seen = window.events().len() as u32;
+        Ok(window.resolve(Staked {
+            cents: 0,
+            window: seen,
+        }))
     }
 
     #[applies(Staked)]
@@ -3921,6 +3940,43 @@ fn a_marked_up_commutative_command_is_accepted_at_the_head_when_stale() {
         .find(|event| event.type_name.ends_with(".Noted"))
         .expect("Noted is described");
     assert_eq!(noted.commutes_with, std::slice::from_ref(&noted.type_name));
+}
+
+/// An AGGREGATE_HANDLES command behind the head is decided at the head,
+/// its handler handed the window, every event after the expected sequence,
+/// and its resolved answer recorded; at the head the window is empty
+/// (decision 14.122; C-1013, C-1014, C-1048).
+#[test]
+fn a_marked_up_aggregate_handles_command_is_handed_its_window() {
+    use ::angzarr_embedded::CommandBookExt as _;
+    let registry = registry();
+    let (store, log) = (Mem::new(), MemoryDeadLetters::new());
+    let stake = || {
+        any(Stake {
+            cents: 1,
+            acknowledge: true,
+        })
+    };
+    for n in 1..=3 {
+        let staked = handle_in::<Pot>(&store, &registry, &log, n, send("pot", n, stake(), None));
+        assert!(matches!(staked, Ok(Answer::Accepted(_))), "{staked:?}");
+    }
+    let settle = |n: u8, expected: u64| send("pot", n, any(Settle {}), None).at(expected);
+    for (n, expected, seen) in [(4, 1, 2), (5, 4, 0)] {
+        let answer = handle_in::<Pot>(&store, &registry, &log, n, settle(n, expected));
+        assert!(matches!(answer, Ok(Answer::Accepted(_))), "{answer:?}");
+        let cover = send("pot", n, any(Settle {}), None).cover.unwrap();
+        let last = pages(&store, &cover).unwrap().pop().unwrap();
+        let recorded = ::angzarr_embedded::angzarr_router::page_event(&last).cloned();
+        assert_eq!(
+            recorded,
+            Some(any(Staked {
+                cents: 0,
+                window: seen
+            })),
+            "at {expected}"
+        );
+    }
 }
 
 /// Record fact `book` (sampled at `n` seconds) as [`handle_in`] handles a

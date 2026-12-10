@@ -1,0 +1,41 @@
+// An aggregate with an AGGREGATE_HANDLES command, which may refuse, beside
+// a STRICT one (decision 14.122): only the first's handler is handed the
+// window.
+syntax = "proto3";
+package window.v1;
+import "io/angzarr/v1/options.proto";
+
+message OrderState {
+  option (io.angzarr.v1.component) = {
+    component_name: "order"
+    aggregate: {domain: "order"}
+  };
+}
+
+message AddItem {
+  option (io.angzarr.v1.command) = {
+    component: "window.v1.OrderState"
+    emits: "window.v1.ItemAdded"
+    refuses: "window.v1.OrderClosed"
+    conflict: CONFLICT_MODE_AGGREGATE_HANDLES
+  };
+}
+
+message AddNote {
+  option (io.angzarr.v1.command) = {
+    component: "window.v1.OrderState"
+    emits: "window.v1.NoteAdded"
+  };
+}
+
+message ItemAdded {
+  option (io.angzarr.v1.event) = {component: "window.v1.OrderState"};
+}
+
+message NoteAdded {
+  option (io.angzarr.v1.event) = {component: "window.v1.OrderState"};
+}
+
+message OrderClosed {
+  string reason = 1;
+}

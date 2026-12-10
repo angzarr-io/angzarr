@@ -92,9 +92,11 @@
 //!   An aggregate's command may name its conflict mode (decision 14.122):
 //!   `conflict = STRICT` (the default) or `conflict = COMMUTATIVE`, a stale
 //!   command accepted at the head when each pair of a window event and an
-//!   answered event commutes (see [`applies`]). `AGGREGATE_HANDLES` hands
-//!   its handler the window, answered only through it; the markup has no
-//!   window signature, so the mode does not compile.
+//!   answered event commutes (see [`applies`]); or `conflict =
+//!   AGGREGATE_HANDLES`, its handler
+//!   `fn(&self, cmd: Cmd, window: WindowOf<Self>, ctx: &Context) -> Result<Resolved<R>, E>`,
+//!   handed the window and answering through `window.resolve(..)` (see
+//!   below). Only that mode's handler takes a window.
 //! - [`handles_fact`]`(Fact)`, one per fact (a reaction's or the outside
 //!   world's: not refusable; "if it can't be refused, it's a fact"):
 //!   `fn(&self, fact: Fact, ctx: &Context) -> Result<FactEmit<Self>, Bug>`,
@@ -664,6 +666,174 @@
 //!     #[applies(SwitchedOff)]
 //!     fn off(&mut self, _event: SwitchedOff) {
 //!         self.on = false;
+//!     }
+//! }
+//! ```
+//!
+//! An AGGREGATE_HANDLES command (decision 14.122, C-1048) is decided at
+//! the head, its handler handed the window, the events after the
+//! command's expected sequence, by value (`markup::WindowOf<Self>`), and
+//! answering only through it: its success is a `markup::Resolved`, which
+//! only `window.resolve(..)` makes.
+//!
+//! ```
+//! # use angzarr_embedded::markup::{Context, DomainMessage, Failed, Resolved, Unrefusable, WindowOf};
+//! # use angzarr_embedded::WireError;
+//! # use angzarr_embedded_macros::{aggregate, applies, handles_cmd};
+//! # // A compile-only fixture: nothing here runs.
+//! # pub mod wire {
+//! #     macro_rules! wire {
+//! #         ($($name:ident),*) => {$(
+//! #             #[derive(Clone, PartialEq, ::prost::Message)]
+//! #             pub struct $name {}
+//! #             impl ::prost::Name for $name {
+//! #                 const NAME: &'static str = stringify!($name);
+//! #                 const PACKAGE: &'static str = "lamp.v1";
+//! #             }
+//! #         )*};
+//! #     }
+//! #     wire!(LampState, SwitchOn, SwitchedOn);
+//! # }
+//! # macro_rules! domain {
+//! #     ($($name:ident),*) => {$(
+//! #         #[derive(Clone, Debug)]
+//! #         pub struct $name;
+//! #         impl DomainMessage for $name {
+//! #             type Wire = wire::$name;
+//! #             fn to_wire(&self) -> wire::$name { unimplemented!() }
+//! #             fn from_wire(_: wire::$name) -> Result<Self, WireError> { unimplemented!() }
+//! #         }
+//! #     )*};
+//! # }
+//! # domain!(LampState, SwitchOn, SwitchedOn);
+//! # #[derive(Clone, Default)]
+//! # pub struct Lamp { on: bool }
+//! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
+//! #[aggregate(domain = "lamp")]
+//! impl Lamp {
+//!     #[handles_cmd(SwitchOn, conflict = AGGREGATE_HANDLES)]
+//!     fn switch_on(
+//!         &self,
+//!         _cmd: SwitchOn,
+//!         window: WindowOf<Self>,
+//!         _ctx: &Context,
+//!     ) -> Result<Resolved<Option<SwitchedOn>>, Failed<Unrefusable>> {
+//!         // Whatever the window holds, a lamp already on stays as it is.
+//!         let on = self.on || !window.events().is_empty();
+//!         Ok(window.resolve((!on).then_some(SwitchedOn)))
+//!     }
+//!
+//!     #[applies(SwitchedOn)]
+//!     fn on(&mut self, _event: SwitchedOn) {
+//!         self.on = true;
+//!     }
+//! }
+//! ```
+//!
+//! A handler that ignores its window does not compile: it cannot make a
+//! `Resolved` of its own.
+//!
+//! ```compile_fail
+//! # use angzarr_embedded::markup::{Context, DomainMessage, Failed, Resolved, Unrefusable, WindowOf};
+//! # use angzarr_embedded::WireError;
+//! # use angzarr_embedded_macros::{aggregate, applies, handles_cmd};
+//! # // A compile-only fixture: nothing here runs.
+//! # pub mod wire {
+//! #     macro_rules! wire {
+//! #         ($($name:ident),*) => {$(
+//! #             #[derive(Clone, PartialEq, ::prost::Message)]
+//! #             pub struct $name {}
+//! #             impl ::prost::Name for $name {
+//! #                 const NAME: &'static str = stringify!($name);
+//! #                 const PACKAGE: &'static str = "lamp.v1";
+//! #             }
+//! #         )*};
+//! #     }
+//! #     wire!(LampState, SwitchOn, SwitchedOn);
+//! # }
+//! # macro_rules! domain {
+//! #     ($($name:ident),*) => {$(
+//! #         #[derive(Clone, Debug)]
+//! #         pub struct $name;
+//! #         impl DomainMessage for $name {
+//! #             type Wire = wire::$name;
+//! #             fn to_wire(&self) -> wire::$name { unimplemented!() }
+//! #             fn from_wire(_: wire::$name) -> Result<Self, WireError> { unimplemented!() }
+//! #         }
+//! #     )*};
+//! # }
+//! # domain!(LampState, SwitchOn, SwitchedOn);
+//! # #[derive(Clone, Default)]
+//! # pub struct Lamp { on: bool }
+//! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
+//! #[aggregate(domain = "lamp")]
+//! impl Lamp {
+//!     #[handles_cmd(SwitchOn, conflict = AGGREGATE_HANDLES)]
+//!     fn switch_on(
+//!         &self,
+//!         _cmd: SwitchOn,
+//!         _window: WindowOf<Self>,
+//!         _ctx: &Context,
+//!     ) -> Result<Resolved<Option<SwitchedOn>>, Failed<Unrefusable>> {
+//!         Ok(Resolved { answer: (!self.on).then_some(SwitchedOn) })
+//!     }
+//!
+//!     #[applies(SwitchedOn)]
+//!     fn on(&mut self, _event: SwitchedOn) {
+//!         self.on = true;
+//!     }
+//! }
+//! ```
+//!
+//! Nor does one that takes no window: the mode's handler decides against it.
+//!
+//! ```compile_fail
+//! # use angzarr_embedded::markup::{Context, DomainMessage, Failed, Resolved, Unrefusable, WindowOf};
+//! # use angzarr_embedded::WireError;
+//! # use angzarr_embedded_macros::{aggregate, applies, handles_cmd};
+//! # // A compile-only fixture: nothing here runs.
+//! # pub mod wire {
+//! #     macro_rules! wire {
+//! #         ($($name:ident),*) => {$(
+//! #             #[derive(Clone, PartialEq, ::prost::Message)]
+//! #             pub struct $name {}
+//! #             impl ::prost::Name for $name {
+//! #                 const NAME: &'static str = stringify!($name);
+//! #                 const PACKAGE: &'static str = "lamp.v1";
+//! #             }
+//! #         )*};
+//! #     }
+//! #     wire!(LampState, SwitchOn, SwitchedOn);
+//! # }
+//! # macro_rules! domain {
+//! #     ($($name:ident),*) => {$(
+//! #         #[derive(Clone, Debug)]
+//! #         pub struct $name;
+//! #         impl DomainMessage for $name {
+//! #             type Wire = wire::$name;
+//! #             fn to_wire(&self) -> wire::$name { unimplemented!() }
+//! #             fn from_wire(_: wire::$name) -> Result<Self, WireError> { unimplemented!() }
+//! #         }
+//! #     )*};
+//! # }
+//! # domain!(LampState, SwitchOn, SwitchedOn);
+//! # #[derive(Clone, Default)]
+//! # pub struct Lamp { on: bool }
+//! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
+//! #[aggregate(domain = "lamp")]
+//! impl Lamp {
+//!     #[handles_cmd(SwitchOn, conflict = AGGREGATE_HANDLES)]
+//!     fn switch_on(
+//!         &self,
+//!         _cmd: SwitchOn,
+//!         _ctx: &Context,
+//!     ) -> Result<Option<SwitchedOn>, Failed<Unrefusable>> {
+//!         Ok((!self.on).then_some(SwitchedOn))
+//!     }
+//!
+//!     #[applies(SwitchedOn)]
+//!     fn on(&mut self, _event: SwitchedOn) {
+//!         self.on = true;
 //!     }
 //! }
 //! ```
@@ -3838,21 +4008,15 @@ fn refuse_extras(x: &Marked<'_>, starts_allowed: bool) -> syn::Result<()> {
     Ok(())
 }
 
-/// The conflict mode `mode` names (decision 14.122): STRICT and
-/// COMMUTATIVE. AGGREGATE_HANDLES hands its handler the window, answered
-/// only through it (C-1048); the markup has no such signature, so the mode
-/// is refused rather than declared with a handler free to ignore it.
+/// The conflict mode `mode` names (decision 14.122): STRICT, COMMUTATIVE
+/// or AGGREGATE_HANDLES, whose handler is handed the window and answers
+/// only through it (C-1048; [`check_window`]).
 fn conflict_mode(mode: &Ident) -> syn::Result<Tokens> {
     let modes = quote!(::angzarr_embedded::v1::ConflictMode);
     match mode.to_string().as_str() {
         "STRICT" => Ok(quote!(#modes::Unspecified as i32)),
         "COMMUTATIVE" => Ok(quote!(#modes::Commutative as i32)),
-        "AGGREGATE_HANDLES" => Err(Error::new_spanned(
-            mode,
-            "AGGREGATE_HANDLES hands its handler the window of events after the command's \
-             expected sequence, answered only through it; the markup has no window signature, \
-             so declare the command STRICT or COMMUTATIVE",
-        )),
+        "AGGREGATE_HANDLES" => Ok(quote!(#modes::AggregateHandles as i32)),
         _ => Err(Error::new_spanned(
             mode,
             "a conflict mode is `STRICT`, `COMMUTATIVE` or `AGGREGATE_HANDLES`",
@@ -3983,6 +4147,7 @@ fn check_signature(x: &Marked<'_>) -> syn::Result<()> {
                      `refuses(..)` `Result<_, Refuses<Self, Cmd>>`: it may fail",
                 );
             };
+            check_window(x, args)?;
             let refused = args.get(1).map(refused_with);
             match (x.args.refuses.is_empty(), refused.as_deref()) {
                 (false, Some("Refuses")) | (true, Some("Unrefusable")) => Ok(()),
@@ -3998,6 +4163,41 @@ fn check_signature(x: &Marked<'_>) -> syn::Result<()> {
             }
         }
         _ => check_fact_return(sig, output.as_ref()),
+    }
+}
+
+/// Whether `x` is an AGGREGATE_HANDLES command's handler: handed the
+/// window, which it answers through (decision 14.122).
+fn windowed(x: &Marked<'_>) -> bool {
+    (x.args.conflict.as_ref()).is_some_and(|mode| mode == "AGGREGATE_HANDLES")
+}
+
+/// Hold a command handler to its mode (C-1048): an AGGREGATE_HANDLES
+/// handler takes the window after its command, and its success is the
+/// `Resolved` only the window's `resolve` makes; a handler of any other
+/// mode has no window, so it takes none and answers no `Resolved`.
+fn check_window(x: &Marked<'_>, result: &[Type]) -> syn::Result<()> {
+    let sig = &x.method.sig;
+    let fail = |message: &str| Err(Error::new_spanned(sig, message));
+    let resolved = result
+        .first()
+        .and_then(last_ident)
+        .is_some_and(|i| i == "Resolved");
+    match (windowed(x), sig.inputs.len() == 4, resolved) {
+        (true, true, true) | (false, false, false) => Ok(()),
+        (true, false, _) => fail(
+            "an AGGREGATE_HANDLES handler takes `&self`, its command, `window: WindowOf<Self>` \
+             and its `&Context`: it decides against the window",
+        ),
+        (true, true, false) => fail(
+            "an AGGREGATE_HANDLES handler answers `Result<Resolved<_>, _>`, the `Resolved` only \
+             its window's `resolve` makes",
+        ),
+        (false, _, _) => fail(
+            "only an AGGREGATE_HANDLES command's handler takes a window and answers a \
+             `Resolved`: declare `conflict = AGGREGATE_HANDLES`, or take `&self`, the command \
+             and `&Context`",
+        ),
     }
 }
 
@@ -4345,7 +4545,10 @@ impl<'a> Decorated<'a> {
         let route = |x: &Marked<'_>| {
             let (ty, method) = (&x.args.ty, &x.method.sig.ident);
             let name = quote!(&#m::TypeName::of::<<#ty as #m::DomainMessage>::Wire>().full_name());
-            let handler = quote!(<#self_ty>::#method);
+            let handler = match windowed(x) {
+                true => quote!(#m::windowed::<#self_ty, #ty, _, _>(cctx, <#self_ty>::#method)?),
+                false => quote!(<#self_ty>::#method),
+            };
             match (x.marker, &x.args.rooted_by) {
                 ("handles_cmd", None) => quote! {
                     .on_command(#name, |any, state, cctx| {

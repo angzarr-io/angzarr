@@ -119,6 +119,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
         items.extend(structure(message, &at));
     }
     items.extend(handler_context(!package.components.is_empty()));
+    items.extend(window_reexports(package));
     let mut refusals: Vec<&MessageDescriptor> = Vec::new();
     for component in &package.components {
         for refusal in component.inputs.iter().flat_map(|i| &i.refuses) {
@@ -403,6 +404,26 @@ fn handler_reexports() -> TokenStream {
         /// Why an aggregate's or a process manager's `restore` refuses a
         /// snapshot: a diagnostic key and its args, never text.
         pub use #root::markup::Report;
+    }
+}
+
+/// The window an AGGREGATE_HANDLES command's handler is handed and the
+/// `Resolved` it answers through (decision 14.122), re-exported where a
+/// component of `package` has such a command; nothing otherwise.
+fn window_reexports(package: &Package) -> TokenStream {
+    let windowed = (package.components.iter())
+        .flat_map(|component| &component.inputs)
+        .any(|input| input.conflict == angzarr_proto::v1::ConflictMode::AggregateHandles);
+    if !windowed {
+        return quote!();
+    }
+    let root = root();
+    quote! {
+        /// What an AGGREGATE_HANDLES command's handler is handed, the
+        /// events after the command's expected sequence, and answers
+        /// through: `window.resolve(events)`, the one way to the
+        /// `Resolved` it returns.
+        pub use #root::markup::{Resolved, Window};
     }
 }
 

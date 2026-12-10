@@ -63,13 +63,6 @@ const PENDING_CLIENT_ANSWER: Tag = Tag {
     why: "a generated client answer of accepted or a per-command refusal union: no generated client surface answers so yet",
 };
 
-/// An AGGREGATE_HANDLES command's window and its resolve (decision
-/// 14.122): the embedded runtime has no window to hand a handler yet.
-const PENDING_WINDOW: Tag = Tag {
-    name: "pending_conflict_window",
-    why: "an AGGREGATE_HANDLES handler's window and resolve: the embedded runtime hands no window yet",
-};
-
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_options.feature
@@ -80,7 +73,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1042", PENDING_SENDS_SHAPES),
     ("C-1044", PENDING_SENDS_SHAPES),
     ("C-1047", PENDING_CLIENT_ANSWER),
-    ("C-1048", PENDING_WINDOW),
     ("C-0876", UNBOUND_BUILT),
     ("C-0877", UNBOUND_HANDWRITTEN),
     // descriptor.feature

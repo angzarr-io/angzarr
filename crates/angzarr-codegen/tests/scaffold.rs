@@ -409,6 +409,34 @@ fn test_adapters_name_each_policy_by_its_domains() {
     }
 }
 
+/// An AGGREGATE_HANDLES command's handler is handed the window and answers
+/// only through its `resolve` (decision 14.122, C-1048), in the interface
+/// and in the adapter that delegates to it, its refusals widened as any
+/// command's; a STRICT command's beside it takes no window.
+#[test]
+fn test_only_an_aggregate_handles_handler_takes_the_window() {
+    const WINDOW: &[&str] = &["window/v1/window.proto"];
+    let flat = |source: String| source.split_whitespace().collect::<String>();
+    let domain = flat(layer(WINDOW, "window.v1"));
+    for wanted in [
+        "pubuse::angzarr_embedded::markup::{Resolved,Window};",
+        "fnadd_item(&self,cmd:&AddItem,window:Window<OrderStateEvent>,ctx:&Context,)->Result<Resolved<Vec<OrderStateEvent>>,Failed<OrderClosed>>;",
+        "fnadd_note(&self,cmd:&AddNote,ctx:&Context,)->Result<Vec<OrderStateEvent>,Failed<Unrefusable>>;",
+    ] {
+        assert!(domain.contains(wanted), "{wanted}:\n{domain}");
+    }
+    let adapters = flat(adapters(&descriptors(WINDOW), WINDOW, &[]).unwrap());
+    for wanted in [
+        "Resolved,WindowOf",
+        "#[handles_cmd(AddItem,conflict=AGGREGATE_HANDLES,refuses(OrderClosed))]",
+        "window:WindowOf<Self>,ctx:&Context,)->Result<Resolved<Emit<Self>>,Failed<Refuses<Self,AddItem>>>",
+        "crate::domain::OrderStateInterface::add_item(&self.0,&cmd,window,ctx).map(|resolved|{resolved.map(Self::emitted::<Failed<Refuses<Self,AddItem>>>)}).map_err(Failed::widen)",
+        "fnadd_note(&self,cmd:AddNote,ctx:&Context,)->Result<Emit<Self>,Failed<Unrefusable>>",
+    ] {
+        assert!(adapters.contains(wanted), "{wanted}:\n{adapters}");
+    }
+}
+
 /// A policy of several sources (decision 14.118) reads the events of each:
 /// its adapter names every source domain its events come from, in the
 /// order first named.
