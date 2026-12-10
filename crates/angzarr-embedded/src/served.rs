@@ -277,8 +277,10 @@ impl Run<'_> {
     /// Deliver `order` (outbox `entry`) as a step of its own in its target,
     /// then clear the entry once the step is done: landed, settled by its
     /// dead letter, a refusal translated (or its Translate's bug
-    /// dead-lettered), a handler's bug dead-lettered, or a failure given up
-    /// at its cap. A failure the kernel would run again (a store's, a
+    /// dead-lettered), a handler's bug dead-lettered, a policy's fact its
+    /// destination refuses as bad output (its trigger dead-lettered; done
+    /// unless the kernel stays at a policy's bug, [`OnPolicyBug::Stay`]),
+    /// or a failure given up at its cap. A failure the kernel would run again (a store's, a
     /// retryable one with retries off) leaves the entry pending.
     async fn relay<S: Store + Outbox, P: Port>(
         &mut self,
@@ -333,9 +335,17 @@ impl Run<'_> {
             return (true, None);
         }
         match failure {
-            // A fact is never dead-lettered, whatever its failure
-            // (decision 14.120): its entry stays pending, relayed again.
-            failure if delivered.arm() == Arm::Fact => (false, Some(step_error(failure))),
+            // A fact is never dead-lettered (decision 14.120): its entry
+            // stays pending, relayed again; but a fact its destination
+            // refuses as the policy's bad output dead-letters its trigger,
+            // and is done as the kernel's policy bug setting says
+            // (C-1068, C-1076).
+            failure if delivered.arm() == Arm::Fact => {
+                match self.bad_fact(policy, event, failure) {
+                    Ok(step) => (self.policy_bug == OnPolicyBug::MovePast, Some(step)),
+                    Err(failure) => (false, Some(step_error(failure))),
+                }
+            }
             Failure::Rejected(rejected) => {
                 let refused = (&rejected, &delivered);
                 let failed = Box::pin(self.translated(store, port, policy, event, entry, refused));

@@ -1719,3 +1719,91 @@ async fn a_router_held_projector_is_handed_the_tombstone_on_the_bus() {
     drain(&mut bus).await;
     assert_eq!(*seen.lock().unwrap(), [vec![2]]);
 }
+
+/// A policy of the account's events answering each of account 1's with a
+/// fact to account 2 of a type the account's router takes in no fact
+/// handler: the policy's bad output (C-1068, C-1076).
+struct BadFact;
+
+impl angzarr_router::router::PolicyComponent for BadFact {
+    fn name(&self) -> &str {
+        "bad-fact"
+    }
+
+    fn input_domain(&self) -> &str {
+        "account"
+    }
+
+    async fn react(
+        &self,
+        request: &crate::angzarr_router::cpb::ReactRequest,
+    ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
+        let source = request.events.clone().unwrap_or_default();
+        let outputs = match source.cover == Some(cover("account", 1)) {
+            true => vec![crate::angzarr_router::policy::fact(
+                cover("account", 2).root,
+                crate::toys::AccountEvent::Opened.to_any(),
+            )],
+            false => Vec::new(),
+        };
+        Ok(crate::angzarr_router::cpb::ReactResponse { outputs })
+    }
+
+    async fn translate(
+        &self,
+        _: &crate::angzarr_router::cpb::TranslateRequest,
+    ) -> Result<crate::angzarr_router::cpb::TranslateResponse, CodedError> {
+        Ok(Default::default())
+    }
+}
+
+/// [`BadFact`] served on a bus over account 1, opened (two events), on a
+/// kernel doing `on_bug`: the store after, and its pending entries.
+async fn served_bad_fact(on_bug: crate::OnPolicyBug) -> (MemoryStore, usize) {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, 0);
+    {
+        let kernel = kernel(&registry).on_policy_bug(on_bug);
+        let mut bus = bus_on(&store, &kernel, &Never);
+        let bad = BusPolicy::component(BadFact, "account");
+        bus.subscribe(angzarr_bus::Subscription::policy(n(1), bad))
+            .unwrap();
+        drain(&mut bus).await;
+    }
+    let pending = crate::Outbox::pending(&store, 10).ready().unwrap().len();
+    (store, pending)
+}
+
+/// The served relay follows the bad-fact rule the inline chain follows: a
+/// policy's fact its destination takes in no handler is the policy's bad
+/// output, never a fact to send again (C-1068, C-1076). Its trigger is
+/// dead-lettered in the store with the destination's reason, nothing
+/// records the fact, and under `OnPolicyBug::MovePast` its outbox entry is
+/// cleared, done.
+#[tokio::test]
+async fn a_relayed_bad_fact_dead_letters_its_trigger_and_is_cleared() {
+    let (store, pending) = served_bad_fact(crate::OnPolicyBug::MovePast).await;
+    assert_eq!(pending, 0, "done, not sent again");
+    assert_eq!(
+        stored_letters(&store),
+        ["ANGZARR_REASON_NO_FACT_HANDLER"; 2],
+        "each trigger dead-lettered with the destination's reason"
+    );
+    assert_eq!(streams(&store), [cover("account", 1)], "nothing recorded");
+}
+
+/// Under `OnPolicyBug::Stay` the same bad fact holds: its entry stays
+/// pending, as a held position would run the step again, and its trigger's
+/// letter is kept.
+#[tokio::test]
+async fn under_stay_a_relayed_bad_fact_stays_pending() {
+    let (store, pending) = served_bad_fact(crate::OnPolicyBug::Stay).await;
+    assert_eq!(pending, 2, "held");
+    assert_eq!(
+        stored_letters(&store).len(),
+        2,
+        "{:?}",
+        stored_letters(&store)
+    );
+}

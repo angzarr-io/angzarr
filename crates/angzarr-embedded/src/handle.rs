@@ -2101,25 +2101,39 @@ impl<'k> Run<'k> {
         positions: &[(&str, &Cover, u64)],
         failure: Failure<Rejected>,
     ) -> (StepError, bool) {
-        let error = match bad_output(failure) {
-            Ok(error) => error,
+        let step = match self.bad_fact(policy, event, failure) {
+            Ok(step) => step,
             Err(failure) => return self.step_failed(port, positions, failure, true).await,
         };
+        if let Err(error) = self.past_bug(port, positions).await {
+            return (error, false);
+        }
+        (step, true)
+    }
+
+    /// A policy's fact's `failure`, when its destination refuses it as the
+    /// policy's bad output ([`bad_output`]): `event`, its trigger,
+    /// dead-lettered as rejected_events with the destination's reason, and
+    /// the policy's bug, whatever status its destination answered. Any
+    /// other failure, given back. Inline ([`Run::fact_failed`]) and relayed
+    /// from the outbox alike.
+    pub(super) fn bad_fact(
+        &self,
+        policy: &PolicyEntry,
+        event: &EventBook,
+        failure: Failure<Rejected>,
+    ) -> Result<StepError, Failure<Rejected>> {
+        let error = bad_output(failure)?;
         dead_letter::write(
             self.letters,
             Payload::RejectedEvents(event.clone()),
             Component::policy(policy.name()),
             Cause::Kernel(&error),
         );
-        if let Err(error) = self.past_bug(port, positions).await {
-            return (error, false);
-        }
-        // The policy's bug, whatever status its destination answered.
-        let step = match &error {
+        Ok(match &error {
             KernelError::Router(coded) => StepError::PolicyFailed(route::report(coded)),
             _ => StepError::Kernel(error),
-        };
-        (step, true)
+        })
     }
 
     /// `delivered`'s refusal fact (decision 46 #5, the one refusal path):
