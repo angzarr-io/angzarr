@@ -108,7 +108,8 @@ pub use stop::{stop, Fired, Stop, StopHandle};
 pub use store::{ChangeSource, Following, StoreFeed, StoreToken, StoreTransport};
 pub use subscription::{Credit, Handler, Scope, Subscription};
 pub use transport::{
-    Body, Delivery, Feed, Opening, OrderingKey, PullTransport, Settle, Sink, Timer, Transport,
+    Body, Delivery, Feed, Opening, OrderingKey, Publish, PullTransport, Settle, Sink, Start, Timer,
+    Transport,
 };
 
 /// The ports' bounds that differ by target, as the bus uses them.

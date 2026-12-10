@@ -104,6 +104,11 @@ enum Flaw {
     /// A feed counts a delivery taken as soon as it has it: an ask dropped
     /// after it took one loses it.
     DropsOnCancel,
+    // ---- attaching
+    /// A transport never says it is attached.
+    Unattached,
+    /// A transport opened now starts every unmarked stream at its beginning.
+    IgnoresNow,
 }
 
 /// The reference run, with a flaw. See the module.
@@ -502,6 +507,10 @@ impl<T: Transport> Transport for Halting<T> {
                     let (_handle, never) = angzarr_bus::stop();
                     self.inner.run(opening, sink, never).await
                 }
+                Some(Flaw::Unattached) => {
+                    let unattached = Unattached { inner: sink };
+                    self.inner.run(opening, &unattached, stop).await
+                }
                 Some(Flaw::Abandons) => {
                     let mut run = Box::pin(self.inner.run(opening, sink, stop.clone()));
                     let mut fired = Box::pin(stop.fired());
@@ -543,6 +552,10 @@ impl<K: BusSink> BusSink for Mangled<'_, K> {
             },
             (_, settle) => settle,
         }
+    }
+
+    fn attached(&self) {
+        self.inner.attached();
     }
 }
 
@@ -699,6 +712,17 @@ impl Harness for Broken {
     }
 }
 
+/// A sink that never hears the transport is attached.
+struct Unattached<'a, K> {
+    inner: &'a K,
+}
+
+impl<K: BusSink> BusSink for Unattached<'_, K> {
+    async fn deliver(&self, delivery: angzarr_bus::Delivery) -> Settle {
+        self.inner.deliver(delivery).await
+    }
+}
+
 // ---------------------------------------------------------------- the transport harness
 
 /// A pull transport, with a flaw in what it delivers or how it reopens.
@@ -739,8 +763,13 @@ impl<T: PullTransport> PullTransport for Pulled<T> {
                 .collect(),
             _ => opening.marks.to_vec(),
         };
+        let unmarked = match self.flaw {
+            Some(Flaw::IgnoresNow) => angzarr_bus::Start::Beginning,
+            _ => opening.unmarked,
+        };
         let opened = Opening {
             marks: &marks,
+            unmarked,
             ..opening
         };
         Ok(PulledFeed {
@@ -1346,6 +1375,18 @@ mod transport_checks {
     async fn the_drain_check_fails_a_transport_that_ends_with_a_delivery_unsettled() {
         let check = kit::a_stop_drains_what_is_in_flight_and_delivers_nothing_new;
         catches(Flaw::Abandons, "it ended with a delivery unsettled", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_attached_check_fails_a_transport_that_never_says_it() {
+        let check = kit::a_transport_is_attached_once_before_its_first_delivery;
+        catches(Flaw::Unattached, "attached once", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_now_check_fails_a_transport_that_starts_at_the_beginning() {
+        let check = kit::a_stream_opened_now_delivers_only_what_follows_the_attach;
+        catches(Flaw::IgnoresNow, "left == right", check).await;
     }
 
     #[tokio::test(start_paused = true)]

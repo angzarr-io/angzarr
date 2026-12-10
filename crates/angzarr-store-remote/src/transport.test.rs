@@ -45,6 +45,7 @@ fn feed(store: &RemoteStore) -> Pushes<'static> {
     Pushes {
         store,
         marks: BTreeMap::new(),
+        unmarked: Start::Beginning,
         name: "view".to_string(),
         domains: vec!["a".to_string()],
         books: AsyncMutex::new(None),

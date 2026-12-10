@@ -46,7 +46,9 @@ where
         self.pull.ack_wait()
     }
 
-    /// Pumps until `stop` fires, then drains: the feed is asked for nothing
+    /// Opens the feed and says the run is attached ([`Sink::attached`]): an
+    /// opened feed delivers what is published from then on. Then pumps
+    /// until `stop` fires, and drains: the feed is asked for nothing
     /// more (the ask in progress is dropped, which a feed's `next` allows),
     /// every call in progress finishes and settles, and the feed is closed.
     /// A stop fired before the feed is opened opens nothing.
@@ -61,6 +63,8 @@ where
         }
         let slots = opening.credit.instances().get();
         let feed = self.pull.open(opening).await?;
+        // Opened is attached: a feed delivers what is published from then.
+        sink.attached();
         pump(&feed, sink, slots, &stop).await?;
         feed.close().await
     }

@@ -13,6 +13,9 @@
 //!   position records unless that tracker is the store's. A delivery the bus
 //!   settles handled is not delivered again by a feed opened after the bus
 //!   recorded its position. Settling handled changes nothing here.
+//! - **Opened [now](crate::Start::Now)**, a stream no mark lists starts at
+//!   the head the store holds as the feed opens, and one that appears later
+//!   at its first event.
 //! - **Credit**: at most `instances` deliveries unsettled, and one of a
 //!   stream: a stream's next event is delivered only once its last is
 //!   settled.
@@ -46,7 +49,9 @@ use angzarr_proto::v1::Cover;
 
 use super::credit::CreditGate;
 use super::retry::Delayed;
-use super::transport::{Body, Delivery, Feed, Opening, OrderingKey, PullTransport, Settle, Timer};
+use super::transport::{
+    Body, Delivery, Feed, Opening, OrderingKey, PullTransport, Settle, Start, Timer,
+};
 use super::Scope;
 
 /// The store as a transport, polled on a `W`. See the module.
@@ -159,7 +164,7 @@ impl<S: ReadStore + Watch, W: Timer + ?Sized> PullTransport for StoreTransport<'
         Self: 't;
 
     async fn open<'t>(&'t self, opening: Opening<'_>) -> Result<StoreFeed<'t, S, W>, StoreError> {
-        let lanes = (opening.marks.iter())
+        let mut lanes: BTreeMap<Key, Lane> = (opening.marks.iter())
             .filter(|(cover, _)| opening.scope.holds(cover))
             .map(|(cover, mark)| (key(cover), Lane::new(cover.clone(), *mark)))
             .collect();
@@ -171,6 +176,13 @@ impl<S: ReadStore + Watch, W: Timer + ?Sized> PullTransport for StoreTransport<'
             Following::Changes(changes) => Some(changes.cursor().await?),
             Following::FullScan => None,
         };
+        if opening.unmarked == Start::Now {
+            // Each unmarked stream at its head as the feed opens: what is
+            // committed from here on is delivered.
+            for (key, (cover, head)) in listed(self.store, opening.scope).await? {
+                lanes.entry(key).or_insert_with(|| Lane::new(cover, head));
+            }
+        }
         Ok(StoreFeed {
             transport: self,
             scope: opening.scope.clone(),
@@ -336,6 +348,23 @@ impl State {
     }
 }
 
+/// `scope`'s streams and each one's next sequence, as one read unit saw
+/// `store`.
+async fn listed<S: ReadStore>(
+    store: &S,
+    scope: &Scope,
+) -> Result<BTreeMap<Key, (Cover, u64)>, StoreError> {
+    let mut listed = BTreeMap::new();
+    let mut reads = store.begin_read().await?;
+    for domain in scope.domains() {
+        for cover in reads.covers(domain).await? {
+            let head = reads.head(StreamRef::try_from(&cover)?).await?;
+            listed.insert(key(&cover), (cover, head.next_sequence));
+        }
+    }
+    Ok(listed)
+}
+
 /// One subscription's deliveries from the store.
 pub struct StoreFeed<'t, S, W: ?Sized = dyn Timer> {
     transport: &'t StoreTransport<'t, S, W>,
@@ -374,15 +403,7 @@ impl<S: ReadStore + Watch, W: Timer + ?Sized> StoreFeed<'_, S, W> {
     async fn scan(&self) -> Result<(), StoreError> {
         let store = self.transport.store;
         let token = store.change_token().await?;
-        let mut listed = BTreeMap::new();
-        let mut reads = store.begin_read().await?;
-        for domain in self.scope.domains() {
-            for cover in reads.covers(domain).await? {
-                let head = reads.head(StreamRef::try_from(&cover)?).await?;
-                listed.insert(key(&cover), (cover, head.next_sequence));
-            }
-        }
-        drop(reads);
+        let listed = listed(store, &self.scope).await?;
         let mut state = self.lock();
         state.stale = false;
         state.token = Some(token);
