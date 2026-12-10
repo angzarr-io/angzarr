@@ -180,6 +180,9 @@ pub(crate) struct Conn {
     /// Whether the one connection is the database itself (see
     /// [`settling`](Conn::settling)).
     in_memory: bool,
+    /// How many connections a read unit opened for itself.
+    #[cfg(test)]
+    unit_opens: AtomicU64,
 }
 
 impl Conn {
@@ -190,6 +193,8 @@ impl Conn {
             watch: Pooled::one(options),
             sent: AtomicU64::new(0),
             in_memory: false,
+            #[cfg(test)]
+            unit_opens: AtomicU64::new(0),
         }
     }
 
@@ -201,6 +206,8 @@ impl Conn {
             watch: only,
             sent: AtomicU64::new(0),
             in_memory: true,
+            #[cfg(test)]
+            unit_opens: AtomicU64::new(0),
         }
     }
 
@@ -256,6 +263,18 @@ impl Conn {
             settle(&self.pool.pool).await;
         }
         done
+    }
+
+    /// How many connections the store has opened since it was made: every
+    /// pool's, and any a read unit opened for itself.
+    #[cfg(test)]
+    pub(crate) fn opened(&self) -> u64 {
+        let watch = if self.in_memory {
+            0
+        } else {
+            self.watch.opened.load(Ordering::Relaxed)
+        };
+        self.pool.opened.load(Ordering::Relaxed) + watch + self.unit_opens.load(Ordering::Relaxed)
     }
 
     /// Close every connection, the watch's first, waiting until each is
@@ -315,6 +334,9 @@ impl std::future::Future for YieldNow {
 struct Pooled {
     pool: SqlitePool,
     made: Option<Arc<AtomicBool>>,
+    /// How many connections the pool has opened.
+    #[cfg(test)]
+    opened: Arc<AtomicU64>,
 }
 
 /// The SQLite VFS a pool of one connects through once its connection is
@@ -325,17 +347,25 @@ const NO_VFS: &str = "angzarr-store-sqlite-connects-once";
 impl Pooled {
     /// A pool of up to `max` connections that `options` makes.
     fn many(max: u32, options: SqliteConnectOptions) -> Pooled {
-        Pooled {
-            pool: pool(max).connect_lazy_with(options),
-            made: None,
-        }
+        Pooled::lazy(max, options, None)
     }
 
     /// A pool of the one connection `options` makes.
     fn one(options: SqliteConnectOptions) -> Pooled {
+        Pooled::lazy(1, options, Some(Arc::new(AtomicBool::new(false))))
+    }
+
+    /// A pool of up to `max` connections `options` makes, none made yet.
+    fn lazy(max: u32, options: SqliteConnectOptions, made: Option<Arc<AtomicBool>>) -> Pooled {
+        #[cfg(test)]
+        let (opened, counted) = counting(pool(max));
+        #[cfg(not(test))]
+        let counted = pool(max);
         Pooled {
-            pool: pool(1).connect_lazy_with(options),
-            made: Some(Arc::new(AtomicBool::new(false))),
+            pool: counted.connect_lazy_with(options),
+            made,
+            #[cfg(test)]
+            opened,
         }
     }
 
@@ -406,6 +436,18 @@ fn pool(max: u32) -> SqlitePoolOptions {
                 Ok(true)
             })
         })
+}
+
+/// `options`, counting each connection the pool opens.
+#[cfg(test)]
+fn counting(options: SqlitePoolOptions) -> (Arc<AtomicU64>, SqlitePoolOptions) {
+    let opened = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&opened);
+    let options = options.after_connect(move |_, _| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async { Ok(()) })
+    });
+    (opened, options)
 }
 
 /// The one connection of a pool of one, lost.
@@ -2026,7 +2068,11 @@ impl ReadStore for SqliteStore {
     /// waiting for it gives up after [`BUSY_TIMEOUT`]).
     async fn begin_read(&self) -> Result<SqliteRead<'_>, StoreError> {
         let conn = match &self.path {
-            Some(path) => ReadConn::Own(Box::new(crate::migrations::reading(path).await?)),
+            Some(path) => {
+                #[cfg(test)]
+                self.conn.unit_opens.fetch_add(1, Ordering::Relaxed);
+                ReadConn::Own(Box::new(crate::migrations::reading(path).await?))
+            }
             None => ReadConn::Pooled(self.conn.acquire().await?),
         };
         let mut ex = Exec {
@@ -2542,3 +2588,7 @@ mod contiguity_tests;
 #[cfg(test)]
 #[path = "concurrency.test.rs"]
 mod concurrency_tests;
+
+#[cfg(test)]
+#[path = "held.test.rs"]
+mod held_tests;
