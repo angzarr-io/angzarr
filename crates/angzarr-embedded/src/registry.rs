@@ -87,6 +87,15 @@ impl PolicyEntry {
     pub(crate) fn source(&self) -> &str {
         self.dispatch.input_domain()
     }
+
+    /// What its outputs are held to: its name, output domain and `sends`.
+    pub(crate) fn declared(&self) -> super::policy::Declared<'_> {
+        super::policy::Declared {
+            name: self.dispatch.name(),
+            output_domain: &self.output_domain,
+            sends: self.dispatch.sends(),
+        }
+    }
 }
 
 /// Every component an application runs: the [`Catalog`] of what each is,
@@ -369,8 +378,13 @@ impl Registry {
         dispatch: Box<dyn DynPolicyComponent>,
         output_domain: String,
     ) -> Result<&mut Self, Misconfigured> {
+        let declared = super::policy::Declared {
+            name: dispatch.name(),
+            output_domain: &output_domain,
+            sends: dispatch.sends(),
+        };
         self.catalog
-            .list_policy(dispatch.name(), dispatch.input_domain(), &output_domain)?;
+            .list_policy(dispatch.input_domain(), declared)?;
         self.policies.push(PolicyEntry {
             dispatch,
             output_domain,

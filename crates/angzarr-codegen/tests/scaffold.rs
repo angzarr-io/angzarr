@@ -400,11 +400,12 @@ fn test_adapters_match_the_golden_file() {
 #[test]
 fn test_adapters_name_each_policy_by_its_domains() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
+    let flat: String = source.split_whitespace().collect();
     for name in [
-        "#[policy(name = \"policy-buyin-wallet\", source = BuyInState, target = WalletState)]",
-        "#[policy(name = \"policy-wallet-buyin\", source = WalletState, target = BuyInState)]",
+        "#[policy(name=\"policy-buyin-wallet\",source=BuyInState,target=WalletState,sends=[])]",
+        "#[policy(name=\"policy-wallet-buyin\",source=WalletState,target=BuyInState,sends=[])]",
     ] {
-        assert!(source.contains(name), "{name}:\n{source}");
+        assert!(flat.contains(name), "{name}:\n{source}");
     }
 }
 

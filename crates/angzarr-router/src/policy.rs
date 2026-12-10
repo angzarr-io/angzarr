@@ -159,6 +159,7 @@ pub struct PolicyDispatch {
     name: String,
     input_domain: String,
     output_domain: String,
+    sends: Vec<String>,
     handlers: HashMap<String, EventFn>,
     refused: Option<RefusalFn>,
 }
@@ -176,6 +177,7 @@ impl PolicyDispatch {
             name: name.into(),
             input_domain: input_domain.into(),
             output_domain: output_domain.into(),
+            sends: Vec::new(),
             handlers: HashMap::new(),
             refused: None,
         }
@@ -193,6 +195,15 @@ impl PolicyDispatch {
             + 'static,
     ) -> Self {
         self.handlers.insert(full_name.to_string(), Box::new(thunk));
+        self
+    }
+
+    /// Declares the commands and facts it sends, by full name, beside
+    /// those declared already: its descriptor's `sends` (decision 14.126).
+    /// It sends nothing it does not declare: the coordinator refuses any
+    /// other output as its bug, ANGZARR_REASON_UNDECLARED_OUTPUT.
+    pub fn sending<S: Into<String>>(mut self, full_names: impl IntoIterator<Item = S>) -> Self {
+        self.sends.extend(full_names.into_iter().map(Into::into));
         self
     }
 
@@ -225,6 +236,12 @@ impl PolicyDispatch {
     /// them against (decision 14.42).
     pub fn output_domain(&self) -> &str {
         &self.output_domain
+    }
+
+    /// The full names of the commands and facts it declares it sends
+    /// ([`PolicyDispatch::sending`]).
+    pub fn sends(&self) -> &[String] {
+        &self.sends
     }
 
     /// The registered fully-qualified event type names.

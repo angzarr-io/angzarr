@@ -273,7 +273,12 @@ pub mod adapters {
     pub struct LedgerAuditPolicy(
         pub crate::ledger_audit_policy_impl::LedgerAuditPolicyImpl,
     );
-    #[policy(name = "policy-ledger-audit", source = LedgerState, target = AuditState)]
+    #[policy(
+        name = "policy-ledger-audit",
+        source = LedgerState,
+        target = AuditState,
+        sends = [Audit]
+    )]
     impl LedgerAuditPolicy {
         #[on_event(Noted)]
         fn noted(

@@ -73,6 +73,9 @@ pub(crate) struct Script {
     pub(crate) translation: Option<Translation>,
     /// Every handled source failing so.
     pub(crate) fails: Option<CodedError>,
+    /// The bare names of what it lists in its sends, when a scenario names
+    /// them; otherwise it lists what its reactions send.
+    pub(crate) sends: Option<Vec<String>>,
     /// Every trigger it was handed, one event each.
     pub(crate) sources: Vec<EventBook>,
     /// Every refusal it was handed.
@@ -83,7 +86,25 @@ pub(crate) struct Script {
 pub(crate) struct Policy {
     pub(crate) name: String,
     pub(crate) input: String,
+    /// The full names it lists in its sends (decision 14.126).
+    pub(crate) sends: Vec<String>,
     pub(crate) script: Arc<Mutex<Script>>,
+}
+
+impl Script {
+    /// The full names the policy into `output` lists in its sends: those a
+    /// scenario names, in the destination's package, or else every type its
+    /// reactions send.
+    pub(crate) fn sends(&self, output: &str) -> Vec<String> {
+        match &self.sends {
+            None => (self.reactions.iter())
+                .map(|r| format!("{}{}", package(&r.domain), r.command))
+                .collect(),
+            Some(named) => (named.iter())
+                .map(|name| format!("{}{name}", package(output)))
+                .collect(),
+        }
+    }
 }
 
 pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -139,6 +160,10 @@ impl PolicyComponent for Policy {
 
     fn input_domain(&self) -> &str {
         &self.input
+    }
+
+    fn sends(&self) -> &[String] {
+        &self.sends
     }
 
     async fn react(&self, request: &ReactRequest) -> Result<ReactResponse, CodedError> {

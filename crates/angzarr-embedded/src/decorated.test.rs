@@ -1793,6 +1793,11 @@ fn root() -> Uuid {
     Uuid::from_bytes([0x0a; 16])
 }
 
+/// `M`'s full name, as a policy's `sends` lists it.
+fn sent<M: DomainMessage>() -> [String; 1] {
+    [TypeName::of::<M::Wire>().full_name()]
+}
+
 /// A domain value as the `Any` it travels as.
 fn any<M: DomainMessage>(message: M) -> Any {
     pack(&message.to_wire())
@@ -3666,7 +3671,7 @@ impl BuyIn {
 /// policy's bug (`ANGZARR_REASON_NO_REFUSAL_HANDLER`), dead-lettered.
 pub struct BuyInWallet;
 
-#[policy(name = "buyin-wallet", source = BuyIn, target = Wallet)]
+#[policy(name = "buyin-wallet", source = BuyIn, target = Wallet, sends = [Hold])]
 impl BuyInWallet {
     #[on_event(BuyInStarted)]
     fn started(
@@ -3682,7 +3687,7 @@ impl BuyInWallet {
 /// wallet's refusal object and hands the buy-in its own fact.
 pub struct TranslatingBuyInWallet;
 
-#[policy(name = "buyin-wallet", source = BuyIn, target = Wallet)]
+#[policy(name = "buyin-wallet", source = BuyIn, target = Wallet, sends = [Hold])]
 impl TranslatingBuyInWallet {
     #[on_event(BuyInStarted)]
     fn started(
@@ -3758,7 +3763,7 @@ impl Diagnostic for Untranslated {
 /// callback's bug, as there is no declining.
 pub struct ChoosingBuyInWallet;
 
-#[policy(name = "buyin-wallet", source = BuyIn, target = Wallet)]
+#[policy(name = "buyin-wallet", source = BuyIn, target = Wallet, sends = [Hold])]
 impl ChoosingBuyInWallet {
     #[on_event(BuyInStarted)]
     fn started(
@@ -3786,7 +3791,7 @@ impl ChoosingBuyInWallet {
 /// buy-in of its correlation. The buy-in's root IS that correlation.
 pub struct WalletBuyIn;
 
-#[policy(name = "wallet-buyin", source = Wallet, target = BuyIn)]
+#[policy(name = "wallet-buyin", source = Wallet, target = BuyIn, sends = [RecordHeld])]
 impl WalletBuyIn {
     #[on_event(Held)]
     fn held(&self, event: &Held, ctx: &PolicyContext) -> Result<Commands<BuyIn>, Infallible> {
@@ -4354,7 +4359,7 @@ mod policy_events {
 /// stake cannot happen, so it is a bug, not a command to send.
 pub struct FussyBuyInWallet;
 
-#[policy(name = "fussy-buyin-wallet", source = BuyIn, target = Wallet)]
+#[policy(name = "fussy-buyin-wallet", source = BuyIn, target = Wallet, sends = [Hold])]
 impl FussyBuyInWallet {
     #[on_event(BuyInStarted)]
     fn started(
@@ -4575,6 +4580,7 @@ mod typed_refusals {
         const NAME: &'static str = "quiet-buyin-wallet";
         type Source = BuyIn;
         type Target = Wallet;
+        const SENDS: &'static [TypeName] = &[TypeName::of::<<Hold as DomainMessage>::Wire>()];
 
         fn on_event(
             &self,
@@ -5258,7 +5264,7 @@ mod refusal_flow {
 /// bug.
 pub struct RootlessHold;
 
-#[policy(name = "rootless-hold", source = BuyIn, target = Wallet)]
+#[policy(name = "rootless-hold", source = BuyIn, target = Wallet, sends = [Hold])]
 impl RootlessHold {
     #[on_event(BuyInStarted)]
     fn started(
@@ -5274,7 +5280,7 @@ impl RootlessHold {
 /// bug, for a process manager as for an aggregate.
 pub struct RootlessRecord;
 
-#[policy(name = "rootless-record", source = Wallet, target = BuyIn)]
+#[policy(name = "rootless-record", source = Wallet, target = BuyIn, sends = [RecordHeld])]
 impl RootlessRecord {
     #[on_event(Held)]
     fn held(&self, event: &Held, _ctx: &PolicyContext) -> Result<Commands<BuyIn>, Infallible> {
@@ -5291,7 +5297,7 @@ fn shared_buy_in() -> Uuid {
 /// correlation, on ONE buy-in: the root it names, not the correlation.
 pub struct SharedBuyIn;
 
-#[policy(name = "shared-buyin", source = Wallet, target = BuyIn)]
+#[policy(name = "shared-buyin", source = Wallet, target = BuyIn, sends = [RecordHeld])]
 impl SharedBuyIn {
     #[on_event(Held)]
     fn held(&self, event: &Held, _ctx: &PolicyContext) -> Result<Commands<BuyIn>, Infallible> {
@@ -5354,22 +5360,24 @@ mod router {
     /// started buy-in holds its stake on the wallet. `astray` edits each
     /// output before it is answered.
     fn hold_dispatch(astray: fn(&mut cpb::Output)) -> PolicyDispatch {
-        PolicyDispatch::new("hand-built-hold", "buyin", "wallet").on_event(
-            "toy.buyin.v1.BuyInStarted",
-            move |event, _source| -> Result<Vec<cpb::Output>, HandlerError> {
-                let started =
-                    <wire::BuyInStarted as prost::Message>::decode(event.value.as_slice())
-                        .map_err(|e| HandlerError::Other(e.to_string()))?;
-                let mut hold = ::angzarr_embedded::angzarr_router::policy::command(
-                    wallet_cover("wallet").root,
-                    any(Hold {
-                        cents: started.cents,
-                    }),
-                );
-                astray(&mut hold);
-                Ok(vec![hold])
-            },
-        )
+        PolicyDispatch::new("hand-built-hold", "buyin", "wallet")
+            .sending(sent::<Hold>())
+            .on_event(
+                "toy.buyin.v1.BuyInStarted",
+                move |event, _source| -> Result<Vec<cpb::Output>, HandlerError> {
+                    let started =
+                        <wire::BuyInStarted as prost::Message>::decode(event.value.as_slice())
+                            .map_err(|e| HandlerError::Other(e.to_string()))?;
+                    let mut hold = ::angzarr_embedded::angzarr_router::policy::command(
+                        wallet_cover("wallet").root,
+                        any(Hold {
+                            cents: started.cents,
+                        }),
+                    );
+                    astray(&mut hold);
+                    Ok(vec![hold])
+                },
+            )
     }
 
     /// The wallet, the buy-in and `dispatch`, with the wallet opened with
@@ -5540,16 +5548,18 @@ mod router {
     /// kernel error's args.
     #[test]
     fn a_refusal_only_the_kernel_makes_reaches_the_caller() {
-        let selfish = PolicyDispatch::new("self-record", "buyin", "buyin").on_event(
-            "toy.buyin.v1.BuyInStarted",
-            |_event, source| -> Result<Vec<cpb::Output>, HandlerError> {
-                let root = source.cover.and_then(|cover| cover.root.clone());
-                Ok(vec![::angzarr_embedded::angzarr_router::policy::command(
-                    root,
-                    any(RecordHeld { cents: 1 }),
-                )])
-            },
-        );
+        let selfish = PolicyDispatch::new("self-record", "buyin", "buyin")
+            .sending(sent::<RecordHeld>())
+            .on_event(
+                "toy.buyin.v1.BuyInStarted",
+                |_event, source| -> Result<Vec<cpb::Output>, HandlerError> {
+                    let root = source.cover.and_then(|cover| cover.root.clone());
+                    Ok(vec![::angzarr_embedded::angzarr_router::policy::command(
+                        root,
+                        any(RecordHeld { cents: 1 }),
+                    )])
+                },
+            );
         let (registry, store) = opened_with_dispatch(selfish);
         let log = MemoryDeadLetters::new();
         let Err(failed) =
@@ -5870,15 +5880,14 @@ mod router {
             .unwrap();
         registry
             .policy_dispatch(
-                PolicyDispatch::new("wallet-remote", "wallet", "remote").on_event(
-                    "toy.wallet.v1.Held",
-                    |_, source| {
+                PolicyDispatch::new("wallet-remote", "wallet", "remote")
+                    .sending(sent::<Note>())
+                    .on_event("toy.wallet.v1.Held", |_, source| {
                         Ok(vec![::angzarr_embedded::angzarr_router::policy::command(
                             source.cover.and_then(|c| c.root.clone()),
                             any(Note {}),
                         )])
-                    },
-                ),
+                    }),
             )
             .unwrap();
         let store = Mem::new();
@@ -6055,15 +6064,14 @@ mod router {
             .unwrap();
         registry
             .policy_dispatch(
-                PolicyDispatch::new("wallet-remote", "wallet", "remote").on_event(
-                    "toy.wallet.v1.Held",
-                    |_, source| {
+                PolicyDispatch::new("wallet-remote", "wallet", "remote")
+                    .sending(sent::<Note>())
+                    .on_event("toy.wallet.v1.Held", |_, source| {
                         Ok(vec![::angzarr_embedded::angzarr_router::policy::command(
                             source.cover.and_then(|c| c.root.clone()),
                             any(Note {}),
                         )])
-                    },
-                ),
+                    }),
             )
             .unwrap();
         registry
@@ -6589,9 +6597,9 @@ mod router {
             let mut registry = registry();
             registry
                 .policy_dispatch(
-                    PolicyDispatch::new("wallet-meter", "wallet", "meter").on_event(
-                        "toy.wallet.v1.Held",
-                        move |_, source| {
+                    PolicyDispatch::new("wallet-meter", "wallet", "meter")
+                        .sending(sent::<Probe>())
+                        .on_event("toy.wallet.v1.Held", move |_, source| {
                             Ok(vec![::angzarr_embedded::angzarr_router::policy::command(
                                 source.cover.and_then(|c| c.root.clone()),
                                 any(Probe {
@@ -6599,8 +6607,7 @@ mod router {
                                     step: false,
                                 }),
                             )])
-                        },
-                    ),
+                        }),
                 )
                 .unwrap();
             registry
@@ -6800,15 +6807,14 @@ mod router {
             .unwrap();
         registry
             .policy_dispatch(
-                PolicyDispatch::new("wallet-remote", "wallet", "remote").on_event(
-                    "toy.wallet.v1.Held",
-                    |_, source| {
+                PolicyDispatch::new("wallet-remote", "wallet", "remote")
+                    .sending(sent::<Note>())
+                    .on_event("toy.wallet.v1.Held", |_, source| {
                         Ok(vec![::angzarr_embedded::angzarr_router::policy::command(
                             source.cover.and_then(|c| c.root.clone()),
                             any(Note {}),
                         )])
-                    },
-                ),
+                    }),
             )
             .unwrap();
         registry
@@ -7164,6 +7170,7 @@ mod router {
         registry
             .policy_dispatch(
                 PolicyDispatch::new("picky-wallet", "picky", "wallet")
+                    .sending(sent::<Hold>())
                     .on_event("toy.wallet.v1.Noted", |_, _| {
                         Ok(vec![::angzarr_embedded::angzarr_router::policy::command(
                             wallet_cover("wallet").root,

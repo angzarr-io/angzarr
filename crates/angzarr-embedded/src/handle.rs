@@ -2001,7 +2001,7 @@ impl<'k> Run<'k> {
         let checked: Result<Vec<_>, _> = by_cause(event, outputs)
             .into_iter()
             .map(|(page, outputs)| {
-                check_outputs(&policy.output_domain, &source, outputs).map(|addressed| {
+                check_outputs(policy.declared(), &source, outputs).map(|addressed| {
                     let trigger = EventRef {
                         stream: Some(source.clone()),
                         sequence: page.sequence,

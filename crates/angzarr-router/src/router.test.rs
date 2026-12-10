@@ -524,6 +524,11 @@ impl PolicyComponent for Relay {
     fn input_domain(&self) -> &str {
         "order"
     }
+    fn sends(&self) -> &[String] {
+        static SENDS: std::sync::LazyLock<Vec<String>> =
+            std::sync::LazyLock::new(|| vec!["test.Reserve".to_string()]);
+        &SENDS
+    }
     async fn react(&self, _: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         Ok(cpb::ReactResponse {
             outputs: vec![reserve()],
@@ -565,6 +570,7 @@ fn a_hand_written_policy_answers_through_policy_component() {
     let boxed: Box<dyn DynPolicyComponent> = Box::new(Relay);
     assert_eq!(PolicyComponent::name(&boxed), "relay");
     assert_eq!(PolicyComponent::input_domain(&boxed), "order");
+    assert_eq!(PolicyComponent::sends(&boxed), ["test.Reserve"]);
     assert_eq!(
         now(PolicyComponent::react(&boxed, &trigger("order")))
             .expect("policy")
@@ -584,11 +590,13 @@ fn a_hand_written_policy_answers_through_policy_component() {
 #[test]
 fn a_policy_dispatch_answers_through_policy_component() {
     let dispatch = PolicyDispatch::new("s", "order", "inventory")
+        .sending(["test.Reserve"])
         .on_event("test.Created", |_, _| Ok(vec![reserve()]))
         .on_refused(|_, _, _| Ok(any_of_type("test.ReserveFailed")));
     let policy: &dyn DynPolicyComponent = &dispatch;
     assert_eq!(PolicyComponent::name(policy), "s");
     assert_eq!(PolicyComponent::input_domain(policy), "order");
+    assert_eq!(PolicyComponent::sends(policy), ["test.Reserve"]);
     assert_eq!(PolicyComponent::name(&dispatch), "s");
     assert_eq!(PolicyComponent::input_domain(&dispatch), "order");
     assert_eq!(

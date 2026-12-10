@@ -44,6 +44,18 @@ macro_rules! named {
     };
 }
 
+/// A hand-written `PolicyComponent`'s `sends`: the full names of the
+/// given messages, built once.
+macro_rules! sends {
+    ($($ty:ty),* $(,)?) => {{
+        static SENDS: ::std::sync::OnceLock<Vec<String>> = ::std::sync::OnceLock::new();
+        SENDS
+            .get_or_init(|| vec![$(<$ty as ::prost::Name>::full_name()),*])
+            .as_slice()
+    }};
+}
+pub(crate) use sends;
+
 // ---------------------------------------------------------------- ids
 
 /// A UUID whose first byte is `tag` and whose last bytes are `n`: ids of
@@ -1194,6 +1206,8 @@ impl Policy for Bookkeeping {
     const NAME: &'static str = "bookkeeping";
     type Source = Account;
     type Target = Ledger;
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -1433,6 +1447,8 @@ impl crate::Policy for Unlucky {
     const NAME: &'static str = "unlucky";
     type Source = Account;
     type Target = Ledger;
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,

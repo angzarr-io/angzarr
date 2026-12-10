@@ -111,6 +111,14 @@ fn builds(w: &mut Coordinator, header: Header, command: String, on: String) {
     reacts(w, &header, reaction);
 }
 
+#[given(
+    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose sends lists (\w+) only$"#
+)]
+fn sends_only(w: &mut Coordinator, header: Header, sent: String) {
+    let script = w.policy(&header.name, &header.input, &header.output);
+    locked(&script).sends = Some(vec![sent]);
+}
+
 /// The policy registered last.
 pub(crate) fn last_policy(w: &Coordinator) -> Header {
     let def = w.policies.last().expect("a policy");

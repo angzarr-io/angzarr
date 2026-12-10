@@ -48,6 +48,16 @@ fn test_the_kinds_adapters_match_the_golden_file() {
     golden("kinds.adapters.rs", &source);
 }
 
+/// A policy's adapter declares what its declaration's `sends` lists
+/// (decision 14.126), so the embedded runtime holds its outputs to it.
+#[test]
+fn test_a_policys_adapter_declares_its_sends() {
+    let source = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
+    let flat: String = source.split_whitespace().collect();
+    let declaration = "#[policy(name=\"policy-ledger-audit\",source=LedgerState,target=AuditState,sends=[Audit])]";
+    assert!(flat.contains(declaration), "{source}");
+}
+
 #[test]
 fn test_the_kinds_scaffold_matches_the_golden_files() {
     for file in scaffold(&descriptors(&[KINDS]), &[KINDS])

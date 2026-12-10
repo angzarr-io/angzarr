@@ -598,15 +598,16 @@ fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
         .command_handler("bell", Bell, descriptor("Bell", "bell", "bell-1"))
         .unwrap();
     registry
-        .policy_dispatch(PolicyDispatch::new("bell-order", "bell", "order").on_event(
-            RUNG,
-            |_, _| {
-                Ok(vec![angzarr_router::policy::command(
-                    order().root,
-                    any("/toy.order.v1.AddItem"),
-                )])
-            },
-        ))
+        .policy_dispatch(
+            PolicyDispatch::new("bell-order", "bell", "order")
+                .sending(["toy.order.v1.AddItem"])
+                .on_event(RUNG, |_, _| {
+                    Ok(vec![angzarr_router::policy::command(
+                        order().root,
+                        any("/toy.order.v1.AddItem"),
+                    )])
+                }),
+        )
         .unwrap();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();

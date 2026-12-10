@@ -618,9 +618,11 @@ impl Coordinator {
                 .unwrap_or_else(|e| panic!("{domain}'s sidecar registers: {e}"));
         }
         for def in &self.policies {
+            let sends = crate::tests::policy::locked(&def.script).sends(&def.output);
             let policy = Policy {
                 name: def.name.clone(),
                 input: def.input.clone(),
+                sends,
                 script: Arc::clone(&def.script),
             };
             registry

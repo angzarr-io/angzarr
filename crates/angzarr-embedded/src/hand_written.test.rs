@@ -461,6 +461,7 @@ impl Policy for NoteBumps {
     const NAME: &'static str = "counter-notes";
     type Source = Counter;
     type Target = Counter;
+    const SENDS: &'static [TypeName] = &[TypeName::of::<wire::Note>()];
     const EVENTS: &'static [TypeName] = &[TypeName::of::<wire::Bumped>()];
 
     fn on_event(
@@ -501,6 +502,7 @@ impl Policy for BankBumps {
     const NAME: &'static str = "counter-bank";
     type Source = Counter;
     type Target = Bank;
+    const SENDS: &'static [TypeName] = &[TypeName::of::<wire::Deposit>()];
     const EVENTS: &'static [TypeName] = &[TypeName::of::<wire::Bumped>()];
 
     fn on_event(&self, event: &Any, ctx: &PolicyContext) -> Result<Option<Commands<Bank>>, Report> {
@@ -853,6 +855,7 @@ impl Policy for PlayerBumps {
     const NAME: &'static str = "player-bumps";
     type Source = Player;
     type Target = Counter;
+    const SENDS: &'static [TypeName] = &[TypeName::of::<wire::Bump>()];
 
     fn on_event(
         &self,

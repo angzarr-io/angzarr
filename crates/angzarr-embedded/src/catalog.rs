@@ -320,21 +320,21 @@ impl Catalog {
         Ok(())
     }
 
-    /// List policy `name`, of `source`'s events, for `output`. Refused for
-    /// a name listed already and for a remote source.
+    /// List the policy `declared`, of `source`'s events. Refused for a
+    /// name listed already and for a remote source.
     pub(crate) fn list_policy(
         &mut self,
-        name: &str,
         source: &str,
-        output: &str,
+        declared: crate::policy::Declared<'_>,
     ) -> Result<(), Misconfigured> {
+        let name = declared.name;
         self.reader(name, &[source], &self.policies)?;
         self.policies.push(ComponentDescriptor {
             name: name.to_string(),
             kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
                 input_domains: vec![source.to_string()],
-                output_domain: output.to_string(),
-                sends: Vec::new(),
+                output_domain: declared.output_domain.to_string(),
+                sends: declared.sends.to_vec(),
             })),
             ..ComponentDescriptor::default()
         });

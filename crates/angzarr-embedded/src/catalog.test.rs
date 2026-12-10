@@ -203,3 +203,22 @@ fn every_misconfiguration_is_a_spec_key_with_its_declared_args() {
         }
     }
 }
+
+/// A policy is listed by its descriptor (decision 14.126): its sources, its
+/// one output domain and what it sends, so what the catalog says of it is
+/// what the kernel holds its outputs to.
+#[test]
+fn a_policy_is_listed_with_its_output_domain_and_sends() {
+    let mut registry = Registry::new();
+    registry
+        .policy_dispatch(PolicyDispatch::new("audit", "x", "y").sending(["y.v1.Note"]))
+        .unwrap();
+    let listed = &registry.catalog().policies;
+    assert_eq!(listed.len(), 1);
+    let Some(crate::v1::component_descriptor::Kind::Policy(policy)) = &listed[0].kind else {
+        panic!("a policy: {listed:?}");
+    };
+    assert_eq!(policy.input_domains, ["x"]);
+    assert_eq!(policy.output_domain, "y");
+    assert_eq!(policy.sends, ["y.v1.Note"]);
+}

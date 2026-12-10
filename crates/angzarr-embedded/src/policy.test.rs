@@ -12,7 +12,7 @@ use crate::v1::{
     EventMeta, EventRef, Produced, Sequence,
 };
 
-use super::{answered, check_outputs, OutputBody, Refused};
+use super::{answered, check_outputs, Declared, OutputBody, Refused};
 
 fn record() -> crate::Any {
     crate::pack(&ledger::Record {
@@ -29,6 +29,15 @@ fn to_ledger(body: cpb::output::Body) -> cpb::Output {
     }
 }
 
+/// A policy into the ledger that sends the ledger's `Record`.
+fn to_ledger_declared() -> Declared<'static> {
+    Declared {
+        name: "account-ledger",
+        output_domain: "ledger",
+        sends: crate::toys::sends!(ledger::Record),
+    }
+}
+
 fn ledger_in(edition: Option<&str>) -> Cover {
     Cover {
         domain: "ledger".to_string(),
@@ -41,7 +50,7 @@ fn ledger_in(edition: Option<&str>) -> Cover {
 fn an_output_is_addressed_to_the_target_in_its_triggers_edition() {
     let trigger = cover_in("account", 1, "what-if");
     let checked = check_outputs(
-        "ledger",
+        to_ledger_declared(),
         &trigger,
         vec![
             to_ledger(cpb::output::Body::Command(record())),
@@ -57,7 +66,7 @@ fn an_output_is_addressed_to_the_target_in_its_triggers_edition() {
         ]
     );
     let main = check_outputs(
-        "ledger",
+        to_ledger_declared(),
         &cover("account", 1),
         vec![to_ledger(cpb::output::Body::Command(record()))],
     )
@@ -74,7 +83,7 @@ fn an_output_with_no_root_is_the_policys_bug_naming_its_domain_and_type() {
         }),
     ] {
         let refused = check_outputs(
-            "ledger",
+            to_ledger_declared(),
             &cover("account", 1),
             vec![cpb::Output {
                 root: root.clone(),
@@ -100,7 +109,7 @@ fn an_output_with_no_root_is_the_policys_bug_naming_its_domain_and_type() {
 #[test]
 fn an_output_with_no_body_is_the_policys_bug() {
     let refused = check_outputs(
-        "ledger",
+        to_ledger_declared(),
         &cover("account", 1),
         vec![cpb::Output {
             root: Some(ledger_root()),
@@ -127,7 +136,7 @@ fn an_output_never_addresses_its_triggers_own_stream() {
         edition: Some("what-if".to_string()),
     };
     let refused = check_outputs(
-        "ledger",
+        to_ledger_declared(),
         &trigger,
         vec![to_ledger(cpb::output::Body::Fact(record()))],
     )
@@ -141,7 +150,7 @@ fn an_output_never_addresses_its_triggers_own_stream() {
     assert_eq!(extra("command_type"), Some("toy.ledger.cmd.v1.Record"));
     // Its own domain at another root is another stream.
     let elsewhere = check_outputs(
-        "ledger",
+        to_ledger_declared(),
         &trigger,
         vec![cpb::Output {
             root: Some(crate::toys::root(7)),
@@ -152,10 +161,39 @@ fn an_output_never_addresses_its_triggers_own_stream() {
     assert!(elsewhere.is_ok(), "{elsewhere:?}");
 }
 
+/// A policy lists what it sends (decision 14.126), and the kernel holds
+/// every output to the list: one of a type it does not list is its bug,
+/// ANGZARR_REASON_UNDECLARED_OUTPUT naming the policy and the type,
+/// INTERNAL (C-0992).
+#[test]
+fn an_output_the_policy_does_not_list_in_its_sends_is_its_bug() {
+    let recorded = crate::pack(&ledger::Recorded {
+        source_sequence: 0,
+        cents: 1,
+    });
+    let refused = check_outputs(
+        to_ledger_declared(),
+        &cover("account", 1),
+        vec![
+            to_ledger(cpb::output::Body::Command(record())),
+            to_ledger(cpb::output::Body::Fact(recorded)),
+        ],
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, "ANGZARR_REASON_UNDECLARED_OUTPUT");
+    assert_eq!(
+        refused.grpc,
+        crate::angzarr_router::error::GrpcCode::Internal
+    );
+    let extra = |key: &str| refused.extras.get(key).map(String::as_str);
+    assert_eq!(extra("component"), Some("account-ledger"));
+    assert_eq!(extra("output_type"), Some("toy.ledger.v1.Recorded"));
+}
+
 #[test]
 fn one_bad_output_refuses_the_whole_answer() {
     let refused = check_outputs(
-        "ledger",
+        to_ledger_declared(),
         &cover("account", 1),
         vec![
             to_ledger(cpb::output::Body::Command(record())),
@@ -334,6 +372,8 @@ impl crate::Policy for Witness {
     const NAME: &'static str = "witness";
     type Source = crate::toys::Account;
     type Target = crate::toys::Ledger;
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,

@@ -867,6 +867,8 @@ impl crate::Policy for Answering {
     const NAME: &'static str = "answering";
     type Source = Account;
     type Target = crate::toys::Ledger;
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -1165,6 +1167,9 @@ impl angzarr_router::router::PolicyComponent for Banking {
 
     fn input_domain(&self) -> &str {
         "bank"
+    }
+    fn sends(&self) -> &[String] {
+        &[]
     }
 
     async fn react(
@@ -1528,6 +1533,8 @@ impl crate::Policy for Echoing {
     const NAME: &'static str = "answering";
     type Source = Account;
     type Target = crate::toys::Ledger;
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -1905,6 +1912,9 @@ impl angzarr_router::router::PolicyComponent for BadFact {
 
     fn input_domain(&self) -> &str {
         "account"
+    }
+    fn sends(&self) -> &[String] {
+        crate::toys::sends!(crate::toys::account::Opened)
     }
 
     async fn react(

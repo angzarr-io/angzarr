@@ -441,12 +441,14 @@ fn a_domain_neither_here_nor_remote_is_unknown() {
 /// A policy from the till into the bank: each Rung deposits into the bank
 /// stream of the till's root.
 fn till_to_bank() -> PolicyDispatch {
-    PolicyDispatch::new("till-bank", "till", "bank").on_event(RUNG, |_, source| {
-        Ok(vec![angzarr_router::policy::command(
-            source.cover.and_then(|c| c.root.clone()),
-            any("/toy.bank.v1.Deposit"),
-        )])
-    })
+    PolicyDispatch::new("till-bank", "till", "bank")
+        .sending(["toy.bank.v1.Deposit"])
+        .on_event(RUNG, |_, source| {
+            Ok(vec![angzarr_router::policy::command(
+                source.cover.and_then(|c| c.root.clone()),
+                any("/toy.bank.v1.Deposit"),
+            )])
+        })
 }
 
 /// A policy from the local `till` into the remote `bank`: the till's event

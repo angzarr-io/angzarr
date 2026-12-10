@@ -1422,15 +1422,14 @@ mod resume {
     /// `left-right`: every [`MET`] of `left` sends a Meet to `right`'s
     /// stream of the same root.
     fn left_right() -> PolicyDispatch {
-        PolicyDispatch::new("left-right", "left", "right").on_event(
-            MET.trim_start_matches('/'),
-            |_, source| {
+        PolicyDispatch::new("left-right", "left", "right")
+            .sending(["test.meet.v1.Meet"])
+            .on_event(MET.trim_start_matches('/'), |_, source| {
                 Ok(vec![angzarr_embedded::angzarr_router::policy::command(
                     source.cover.and_then(|c| c.root.clone()),
                     any("/test.meet.v1.Meet"),
                 )])
-            },
-        )
+            })
     }
 
     /// A resume is sampled at the wall clock, its id a UUIDv7 of the same
@@ -1787,19 +1786,20 @@ mod parts {
         meeting(&mut registry, "right");
         // Root 2's step is a bug; root 1's sends right a Meet.
         registry
-            .policy_dispatch(PolicyDispatch::new("left-right", "left", "right").on_event(
-                MET.trim_start_matches('/'),
-                |_, source| {
-                    let root = source.cover.and_then(|c| c.root.clone());
-                    if root == cover("left", 2).root {
-                        return Err(CodedError::bug("toy-left-right-broken", []).into());
-                    }
-                    Ok(vec![angzarr_embedded::angzarr_router::policy::command(
-                        cover("right", 1).root,
-                        any("/test.meet.v1.Meet"),
-                    )])
-                },
-            ))
+            .policy_dispatch(
+                PolicyDispatch::new("left-right", "left", "right")
+                    .sending(["test.meet.v1.Meet"])
+                    .on_event(MET.trim_start_matches('/'), |_, source| {
+                        let root = source.cover.and_then(|c| c.root.clone());
+                        if root == cover("left", 2).root {
+                            return Err(CodedError::bug("toy-left-right-broken", []).into());
+                        }
+                        Ok(vec![angzarr_embedded::angzarr_router::policy::command(
+                            cover("right", 1).root,
+                            any("/test.meet.v1.Meet"),
+                        )])
+                    }),
+            )
             .unwrap();
         let app = App::builder(projects, registry).start().await;
         let ok = app.events_in(&"ok".to_string(), &cover("right", 1)).await;

@@ -188,6 +188,9 @@ fn policy_bug(w: &mut Coordinator, reason: String, naming: String) {
     if let Some(command_type) = word("command type ").or_else(|| word("command_type ")) {
         wanted.insert("command_type".to_string(), command_type);
     }
+    if let Some(output_type) = word("output_type ") {
+        wanted.insert("output_type".to_string(), output_type);
+    }
     if let Some(field) = word("with field ") {
         wanted.insert("field".to_string(), field);
     }

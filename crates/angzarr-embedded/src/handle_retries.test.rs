@@ -181,6 +181,9 @@ impl angzarr_router::router::PolicyComponent for FlakyPolicy {
     fn input_domain(&self) -> &str {
         "account"
     }
+    fn sends(&self) -> &[String] {
+        crate::toys::sends!(crate::toys::ledger::Record)
+    }
 
     async fn react(&self, _: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         if self.calls.fetch_add(1, SeqCst) < self.fail_first {
@@ -375,6 +378,9 @@ impl angzarr_router::router::PolicyComponent for NegativePayment {
 
     fn input_domain(&self) -> &str {
         "account"
+    }
+    fn sends(&self) -> &[String] {
+        crate::toys::sends!(crate::toys::account::fact::PaymentReceived)
     }
 
     async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {

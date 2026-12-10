@@ -568,7 +568,10 @@ impl ComponentService for Fake {
                     .filter(|d| !d.is_empty())
                     .collect(),
                 output_domain: env(TARGET_ENV),
-                sends: Vec::new(),
+                // What its React answers (decision 14.126).
+                sends: [HOLD, HOLD_TOO_MUCH]
+                    .map(|url| url.trim_start_matches('/').to_string())
+                    .to_vec(),
             }),
             kind::PROJECTOR => Kind::Projector(pb::ProjectorDescriptor {
                 input_domains: [env(INPUT_ENV)]

@@ -289,6 +289,10 @@ pub trait PolicyComponent: MaybeSend + MaybeSync {
     /// The one domain whose events it reacts to, and to which its refusal
     /// facts go.
     fn input_domain(&self) -> &str;
+    /// The full names of the commands and facts it sends, its descriptor's
+    /// `sends` (decision 14.126): the runtime refuses any other output as
+    /// its bug, ANGZARR_REASON_UNDECLARED_OUTPUT.
+    fn sends(&self) -> &[String];
     /// `PolicyService.React`: the outputs for one stream's book of events.
     fn react(
         &self,
@@ -310,6 +314,8 @@ pub trait DynPolicyComponent: MaybeSend + MaybeSync {
     fn name(&self) -> &str;
     /// [`PolicyComponent::input_domain`].
     fn input_domain(&self) -> &str;
+    /// [`PolicyComponent::sends`].
+    fn sends(&self) -> &[String];
     /// [`PolicyComponent::react`], boxed.
     fn react<'a>(
         &'a self,
@@ -328,6 +334,9 @@ impl<T: PolicyComponent> DynPolicyComponent for T {
     }
     fn input_domain(&self) -> &str {
         PolicyComponent::input_domain(self)
+    }
+    fn sends(&self) -> &[String] {
+        PolicyComponent::sends(self)
     }
     fn react<'a>(
         &'a self,
@@ -350,6 +359,9 @@ impl PolicyComponent for dyn DynPolicyComponent + '_ {
     fn input_domain(&self) -> &str {
         DynPolicyComponent::input_domain(self)
     }
+    fn sends(&self) -> &[String] {
+        DynPolicyComponent::sends(self)
+    }
     async fn react(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         DynPolicyComponent::react(self, req).await
     }
@@ -367,6 +379,9 @@ impl<T: PolicyComponent + ?Sized> PolicyComponent for Box<T> {
     }
     fn input_domain(&self) -> &str {
         (**self).input_domain()
+    }
+    fn sends(&self) -> &[String] {
+        (**self).sends()
     }
     fn react(
         &self,
@@ -388,6 +403,9 @@ impl PolicyComponent for PolicyDispatch {
     }
     fn input_domain(&self) -> &str {
         PolicyDispatch::input_domain(self)
+    }
+    fn sends(&self) -> &[String] {
+        PolicyDispatch::sends(self)
     }
     /// [`PolicyDispatch::react`]'s answer, ready.
     fn react(

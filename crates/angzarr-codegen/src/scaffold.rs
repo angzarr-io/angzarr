@@ -1599,9 +1599,10 @@ fn remote_domain(component: &Component) -> TokenStream {
     }
 }
 
-/// A policy's adapter: its reaction per event, each output in the arm its
-/// target declares, and, when its interface has one, its one
-/// `#[on_refused]` callback delegating to the interface's `refused`.
+/// A policy's adapter: its `sends` as its declaration lists them, its
+/// reaction per event, each output in the arm its target declares, and,
+/// when its interface has one, its one `#[on_refused]` callback delegating
+/// to the interface's `refused`.
 fn policy_adapter(
     component: &Component,
     components: &[Component],
@@ -1622,6 +1623,11 @@ fn policy_adapter(
     let policy_name = &component.component_name;
     let source_ty = ident(&source.name);
     let target_ty = ident(&target.name);
+    // What it sends, by the domain type's name (decision 14.126).
+    let sends = component
+        .sends
+        .iter()
+        .map(|full| ident(full.rsplit('.').next().unwrap_or(full)));
     // Each output in the arm its target declares (decision 14.69).
     let output_enum = format_ident!("{}", output_name(target));
     let arms: Vec<TokenStream> = target
@@ -1676,7 +1682,12 @@ fn policy_adapter(
     quote! {
         #declaration
 
-        #[policy(name = #policy_name, source = #source_ty, target = #target_ty)]
+        #[policy(
+            name = #policy_name,
+            source = #source_ty,
+            target = #target_ty,
+            sends = [#(#sends),*]
+        )]
         impl #name {
             #(#methods)*
             #callback

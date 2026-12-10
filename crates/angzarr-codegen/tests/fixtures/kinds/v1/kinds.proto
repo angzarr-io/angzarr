@@ -210,6 +210,6 @@ message LedgerView {
 message LedgerAuditPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-ledger-audit"
-    policy: {output_domain: "audit"}
+    policy: {output_domain: "audit" sends: "kinds.v1.Audit"}
   };
 }

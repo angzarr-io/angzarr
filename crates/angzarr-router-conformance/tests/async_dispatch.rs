@@ -93,6 +93,9 @@ impl PolicyComponent for AwaitedPolicy {
     fn input_domain(&self) -> &str {
         "order"
     }
+    fn sends(&self) -> &[String] {
+        &[]
+    }
     async fn react(&self, _req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         Ok(answer_of(&self.reactions).await)
     }

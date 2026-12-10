@@ -201,12 +201,14 @@ fn a_policy_step_from_an_in_process_domain_reaches_the_remote_one() {
     host.register(&mut registry).unwrap();
     registry
         .policy_dispatch(
-            PolicyDispatch::new("table-player", "table", "player").on_event(SEATED, |_, page| {
-                Ok(vec![angzarr_embedded::angzarr_router::policy::command(
-                    page.cover.and_then(|c| c.root.clone()),
-                    any("/test.player.v1.SitDown"),
-                )])
-            }),
+            PolicyDispatch::new("table-player", "table", "player")
+                .sending(["test.player.v1.SitDown"])
+                .on_event(SEATED, |_, page| {
+                    Ok(vec![angzarr_embedded::angzarr_router::policy::command(
+                        page.cover.and_then(|c| c.root.clone()),
+                        any("/test.player.v1.SitDown"),
+                    )])
+                }),
         )
         .unwrap();
     let store = MemoryStore::new();

@@ -89,6 +89,9 @@ impl PolicyComponent for RcPolicy {
     fn input_domain(&self) -> &str {
         &self.0
     }
+    fn sends(&self) -> &[String] {
+        &[]
+    }
     async fn react(&self, _req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         across_an_await(Rc::clone(&self.0)).await;
         Ok(cpb::ReactResponse::default())

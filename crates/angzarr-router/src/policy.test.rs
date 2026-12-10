@@ -278,3 +278,19 @@ fn accessors_report_name_domains_and_types() {
     assert_eq!(policy.output_domain(), "inventory");
     assert_eq!(policy.event_types(), vec!["test.order.OrderPlaced"]);
 }
+
+/// A policy lists what it sends (decision 14.126): the coordinator holds
+/// each output to the list, so the table must carry it as declared, every
+/// declaration added to the last.
+#[test]
+fn a_policy_carries_the_sends_it_declares() {
+    let policy = order_policy();
+    assert!(policy.sends().is_empty(), "{:?}", policy.sends());
+    let policy = policy
+        .sending(["test.inventory.Reserve"])
+        .sending(["test.inventory.Restocked"]);
+    assert_eq!(
+        policy.sends(),
+        ["test.inventory.Reserve", "test.inventory.Restocked"]
+    );
+}

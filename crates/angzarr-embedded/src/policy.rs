@@ -84,6 +84,16 @@ fn output_no_body() -> CodedError {
     CodedError::bug(OutputNoBody.code(), [])
 }
 
+/// What a policy declares its outputs are held to: its name, its one
+/// output domain and its `sends` (decision 14.126), the full names of the
+/// commands and facts it may send.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Declared<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) output_domain: &'a str,
+    pub(crate) sends: &'a [String],
+}
+
 /// A policy's outputs for one trigger event (`ReactResponse.outputs`),
 /// checked and addressed by the kernel (decision 14.42), every output
 /// against these rules; one failure refuses the whole answer as the
@@ -94,20 +104,24 @@ fn output_no_body() -> CodedError {
 /// - **body**: a command or a fact, with its payload (a body-less output is
 ///   the same bug, `ANGZARR_REASON_POLICY_COMMAND_NO_ROOT` cannot name its
 ///   type, so it is refused as a handler's bug);
+/// - **declared**: its type one the policy lists in its `sends`
+///   (`ANGZARR_REASON_UNDECLARED_OUTPUT`, naming the policy and the
+///   output's type; decision 14.126);
 /// - **not the trigger's own stream**: its own domain at another root is
 ///   allowed, the trigger's root never, its edition being the trigger's
 ///   (`ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`, naming the stream and its
 ///   type; decision 14.71).
 ///
-/// Each passes as the stream it is for: `output_domain` at its root, in
-/// the `trigger` stream's edition (an Output names none, decision 14.78),
-/// with its body.
+/// Each passes as the stream it is for: the declared output domain at its
+/// root, in the `trigger` stream's edition (an Output names none, decision
+/// 14.78), with its body.
 pub(crate) fn check_outputs(
-    output_domain: &str,
+    declared: Declared<'_>,
     trigger: &Cover,
     outputs: Vec<cpb::Output>,
 ) -> Result<Vec<(Cover, OutputBody)>, CodedError> {
     use angzarr_proto::v1::reason_args as args;
+    let output_domain = declared.output_domain;
     let mut addressed = Vec::with_capacity(outputs.len());
     for output in outputs {
         let body = match output.body {
@@ -128,6 +142,15 @@ pub(crate) fn check_outputs(
                     ],
                 )
             })?;
+        if !declared.sends.contains(&command_type) {
+            return Err(super::route::spec_coded(
+                AngzarrReason::UndeclaredOutput,
+                [
+                    (args::COMPONENT.to_string(), declared.name.to_string()),
+                    (args::OUTPUT_TYPE.to_string(), command_type),
+                ],
+            ));
+        }
         let cover = cover_in(output_domain, trigger, &root);
         if cover.domain == trigger.domain && cover.root == trigger.root {
             return Err(super::route::spec_coded(
@@ -394,6 +417,11 @@ pub trait Policy: Send + Sync + 'static {
     /// The events it handles, in marker order (a marked-up policy's); empty
     /// for a hand-written one, which reads every event of its source.
     const EVENTS: &'static [TypeName] = &[];
+    /// The commands and facts of its target it sends: its descriptor's
+    /// `sends` (decision 14.126). Any other output is its bug, refused
+    /// before anything is delivered
+    /// (`ANGZARR_REASON_UNDECLARED_OUTPUT`).
+    const SENDS: &'static [TypeName];
 
     /// The commands and facts this policy sends for `event` (an event of
     /// its source, packed, the one trigger it is called for: decision 46,
@@ -661,7 +689,8 @@ pub(crate) fn answered(
 pub(crate) fn dispatch<P: Policy>(policy: P) -> PolicyDispatch {
     let policy = Arc::new(policy);
     let target = <P::Target as CommandTarget>::DOMAIN;
-    let mut table = PolicyDispatch::new(P::NAME, <P::Source as EventSource>::DOMAIN, target);
+    let mut table = PolicyDispatch::new(P::NAME, <P::Source as EventSource>::DOMAIN, target)
+        .sending(P::SENDS.iter().map(TypeName::full_name));
     let events: Vec<String> = match P::EVENTS.is_empty() {
         true => <P::Source as EventSource>::event_types(),
         false => P::EVENTS.iter().map(TypeName::full_name).collect(),

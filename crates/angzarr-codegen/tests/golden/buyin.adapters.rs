@@ -236,7 +236,12 @@ pub mod adapters {
     pub struct BuyInWalletPolicy(
         pub crate::buy_in_wallet_policy_impl::BuyInWalletPolicyImpl,
     );
-    #[policy(name = "policy-buyin-wallet", source = BuyInState, target = WalletState)]
+    #[policy(
+        name = "policy-buyin-wallet",
+        source = BuyInState,
+        target = WalletState,
+        sends = []
+    )]
     impl BuyInWalletPolicy {
         #[on_event(BuyInStarted)]
         fn buy_in_started(
@@ -289,7 +294,12 @@ pub mod adapters {
     pub struct WalletBuyInPolicy(
         pub crate::wallet_buy_in_policy_impl::WalletBuyInPolicyImpl,
     );
-    #[policy(name = "policy-wallet-buyin", source = WalletState, target = BuyInState)]
+    #[policy(
+        name = "policy-wallet-buyin",
+        source = WalletState,
+        target = BuyInState,
+        sends = []
+    )]
     impl WalletBuyInPolicy {
         #[on_event(Held)]
         fn held(

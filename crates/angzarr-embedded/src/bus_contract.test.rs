@@ -76,6 +76,9 @@ impl PolicyComponent for Reacting {
     fn input_domain(&self) -> &str {
         &self.source
     }
+    fn sends(&self) -> &[String] {
+        crate::toys::sends!(crate::toys::ledger::Record)
+    }
 
     async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         let book = request.events.clone().unwrap_or_default();

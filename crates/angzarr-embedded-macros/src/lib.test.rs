@@ -590,7 +590,7 @@ fn a_process_manager_marking_no_input_starts_declares_no_starting_type() {
 /// The policy whose impl is `item`, expanded, or why not.
 fn policy(item: Tokens) -> Result<String, String> {
     flow(
-        quote!(name = "s", source = A, target = B),
+        quote!(name = "s", source = A, target = B, sends = [On]),
         item,
         Flow::Policy,
     )
@@ -675,6 +675,36 @@ fn a_policys_translate_callback_is_one_of_its_shape() {
     for (item, why) in cases {
         let error = policy(item).expect_err("refused");
         assert!(error.contains(why), "{why}: {error}");
+    }
+}
+
+/// A policy lists what it sends (decision 14.126): `sends = [..]` is its
+/// `SENDS`, each type's wire name; leaving it out, or naming anything but
+/// a list of types, is refused.
+#[test]
+fn a_policys_sends_are_its_listed_types() {
+    let expanded = flow(
+        quote!(name = "s", source = A, target = B, sends = [On, x::Off]),
+        quote!(impl S {}),
+        Flow::Policy,
+    )
+    .expect("expands")
+    .to_string();
+    assert!(expanded.contains("const SENDS"), "{expanded}");
+    assert!(expanded.contains("< On as"), "{expanded}");
+    assert!(expanded.contains("< x :: Off as"), "{expanded}");
+    for attr in [
+        quote!(name = "s", source = A, target = B),
+        quote!(name = "s", source = A, target = B, sends = On),
+        quote!(name = "s", source = A, target = B, sends = [1]),
+    ] {
+        let error = flow(attr.clone(), quote!(impl S {}), Flow::Policy)
+            .expect_err("refused")
+            .to_string();
+        assert!(
+            error.contains("`sends = [<command or fact>"),
+            "{attr}: {error}"
+        );
     }
 }
 

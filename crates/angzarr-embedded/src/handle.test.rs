@@ -210,6 +210,8 @@ impl crate::Policy for Deeper {
     const NAME: &'static str = "deeper";
     type Source = Ledger;
     type Target = Ledger;
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -833,6 +835,8 @@ impl crate::Policy for DepositsOnly {
     const NAME: &'static str = "deposits-only";
     type Source = Account;
     type Target = Ledger;
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -1284,6 +1288,8 @@ impl crate::Policy for TwoLedgers {
     const NAME: &'static str = "two-ledgers";
     type Source = Account;
     type Target = Ledger;
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -1522,6 +1528,9 @@ impl crate::Policy for SweepNine {
     const NAME: &'static str = "sweep-nine";
     type Source = Account;
     type Target = Account;
+    const SENDS: &'static [crate::markup::TypeName] = &[crate::markup::TypeName::of::<
+        crate::toys::account::cmd::Sweep,
+    >()];
 
     fn on_event(
         &self,
@@ -1593,6 +1602,8 @@ impl crate::Policy for AnsweringBookkeeping {
     const NAME: &'static str = "answering-bookkeeping";
     type Source = Account;
     type Target = Ledger;
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -1616,6 +1627,8 @@ impl crate::Policy for UnansweringBookkeeping {
     const NAME: &'static str = "unanswering-bookkeeping";
     type Source = Account;
     type Target = Ledger;
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -2213,6 +2226,14 @@ impl crate::angzarr_router::router::PolicyComponent for Unchecked {
     fn input_domain(&self) -> &str {
         "account"
     }
+    fn sends(&self) -> &[String] {
+        crate::toys::sends!(
+            crate::toys::ledger::Record,
+            crate::toys::account::cmd::Open,
+            crate::toys::account::fact::PaymentReceived,
+            crate::toys::account::Opened,
+        )
+    }
     async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         let trigger = request.events.clone().unwrap_or_default();
         Ok(cpb::ReactResponse {
@@ -2329,6 +2350,38 @@ fn a_policys_output_with_no_root_refuses_its_whole_answer() {
             crate::angzarr_router::error::GrpcCode::Internal
         );
     }
+}
+
+/// A policy's output of a type it does not list in its sends refuses
+/// the whole answer as its bug (decision 14.126, C-0992):
+/// ANGZARR_REASON_UNDECLARED_OUTPUT naming the policy and the type,
+/// INTERNAL; nothing is sent, not even a declared output before it, and
+/// the trigger is dead-lettered.
+#[test]
+fn a_policys_output_it_does_not_list_in_its_sends_refuses_its_whole_answer() {
+    let refused = unchecked_refusal("ledger", |_| {
+        let recorded = crate::pack(&ledger::Recorded {
+            source_sequence: 0,
+            cents: 1,
+        });
+        vec![
+            record_at(ledger_root()),
+            crate::angzarr_router::policy::command(Some(ledger_root()), recorded),
+        ]
+    });
+    assert_eq!(refused.code, "ANGZARR_REASON_UNDECLARED_OUTPUT");
+    assert_eq!(
+        refused.extras.get("component").map(String::as_str),
+        Some("unchecked")
+    );
+    assert_eq!(
+        refused.extras.get("output_type").map(String::as_str),
+        Some("toy.ledger.v1.Recorded")
+    );
+    assert_eq!(
+        refused.grpc,
+        crate::angzarr_router::error::GrpcCode::Internal
+    );
 }
 
 /// An output addressing its trigger's own stream refuses the whole answer

@@ -170,6 +170,15 @@ impl Remote {
             _ => "",
         }
     }
+
+    /// What its descriptor says it sends: a policy's `sends`. Empty for
+    /// any other kind.
+    fn sends(&self) -> &[String] {
+        match &self.descriptor.kind {
+            Some(pb::component_descriptor::Kind::Policy(policy)) => &policy.sends,
+            _ => &[],
+        }
+    }
 }
 
 /// A remote domain's handler (an aggregate or a process manager). Cloning
@@ -316,6 +325,12 @@ impl PolicyComponent for RemotePolicyHandler {
     /// The domain whose events it handles: its descriptor's one input.
     fn input_domain(&self) -> &str {
         self.inner.input()
+    }
+
+    /// What it sends: its descriptor's `sends`, which the kernel holds
+    /// every output to.
+    fn sends(&self) -> &[String] {
+        self.inner.sends()
     }
 
     /// `PolicyService.React` on the child: its outputs for the one
