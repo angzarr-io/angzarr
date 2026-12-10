@@ -111,6 +111,7 @@ mod digest;
 mod error;
 mod fixture;
 mod handle;
+mod hatch;
 pub mod log;
 pub mod markup;
 mod misconfigured;
@@ -218,6 +219,7 @@ pub use handle::{
     Answer, Handled, Kernel, OnPolicyBug, OnRetryable, Recorded, Wait, DEFAULT_RACE_RUNS,
     DEFAULT_WINDOW_CAP,
 };
+pub use hatch::GeneratedDescriptors;
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
 pub use policy::{
@@ -308,6 +310,21 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.push(Box::new(Misconfigured::UnsourcedEvent {
         component: "bookkeeping".to_string(),
         event_type: "toy.ledger.v1.Recorded".to_string(),
+    }));
+    // The escape hatch's own refusals, under the crate's codes: a
+    // hand-written component's descriptor not found, undecodable, or of
+    // another kind.
+    samples.push(Box::new(Misconfigured::UnknownComponent {
+        component: "bookkeeping".to_string(),
+    }));
+    samples.push(Box::new(Misconfigured::DescriptorUndecodable {
+        component: "bookkeeping".to_string(),
+        ext_err_txt: "failed to decode Protobuf message: invalid wire type".to_string(),
+    }));
+    samples.push(Box::new(Misconfigured::DescriptorOfAnotherKind {
+        component: "bookkeeping".to_string(),
+        kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+        expected: "COMPONENT_KIND_POLICY".to_string(),
     }));
     samples.push(Box::new(DeadlinePassed {
         deadline: std::time::Duration::from_millis(250),

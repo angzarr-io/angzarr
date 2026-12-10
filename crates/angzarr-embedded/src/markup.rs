@@ -1252,7 +1252,8 @@ where
     S: Fn(&A, &CommandContext) -> Result<FactEmit<A>, Bug>,
 {
     let seed = instance.clone();
-    let table = super::route::table::<A>(std::sync::Arc::new(move || seed.clone()));
+    let table =
+        super::route::table::<A>(std::sync::Arc::new(move || seed.clone()), A::RULES_VERSION);
     if let Err(why) = table.check_fact_step_idempotent(instance, ctx, step) {
         panic!("the fact step is not idempotent: {why:?}");
     }

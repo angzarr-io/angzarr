@@ -316,13 +316,14 @@ pub(crate) fn report(error: &CodedError) -> Report {
 /// The router's table for typed aggregate `D`, before its handlers: named
 /// `D::NAME`, folding each
 /// event, upcast by the kernel before it is handed over, through
-/// `D::apply`, answering `D::RULES_VERSION`, its state's type its anchor,
+/// `D::apply`, answering `rules_version` (its descriptor's), its state's type its anchor,
 /// with the state's codec: a delivered starting state restored onto a fresh
 /// state from `fresh`, and the state every answer carries, as its
 /// [`State::snapshot`] offers it ([`Offering`] drops the answer's state
 /// when it offers none).
 pub(crate) fn table<D: Aggregate>(
     fresh: Arc<dyn Fn() -> D::State + Send + Sync>,
+    rules_version: &str,
 ) -> AggregateDispatch<D::State> {
     let anchor = <<D::State as State>::Anchor as prost::Name>::full_name();
     let restore_fresh = Arc::clone(&fresh);
@@ -372,7 +373,7 @@ pub(crate) fn table<D: Aggregate>(
                     .map_or_else(Any::default, |anchor| super::payload::pack(&anchor))
             },
         );
-    AggregateDispatch::new(D::NAME, D::NAME, rebuilder).with_rules_version(D::RULES_VERSION)
+    AggregateDispatch::new(D::NAME, D::NAME, rebuilder).with_rules_version(rules_version)
 }
 
 /// A typed aggregate's table, as the registry dispatches it: its answers as

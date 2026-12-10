@@ -1778,6 +1778,26 @@ impl Aggregate for Tally {
     }
 }
 
+/// The tally's generated descriptor, as its Rust lists it.
+fn tally_descriptor() -> ::angzarr_embedded::v1::ComponentDescriptor {
+    use ::angzarr_embedded::v1::component_descriptor::Kind;
+    ::angzarr_embedded::v1::ComponentDescriptor {
+        name: "tally".to_string(),
+        rules_version: "v1".to_string(),
+        kind: Some(Kind::Aggregate(
+            ::angzarr_embedded::v1::AggregateDescriptor {
+                aggregate: "tally".to_string(),
+                state: Some(StateDescriptor {
+                    type_name: "toy.tally.v1.TallyState".to_string(),
+                }),
+                commands: Tally::commands(),
+                events: Vec::new(),
+                facts: Vec::new(),
+            },
+        )),
+    }
+}
+
 /// The tally's handler, written by hand as angzarr-router's table: every
 /// count counts.
 fn tally_handlers(
@@ -1811,7 +1831,11 @@ fn configured(config: WalletConfig) -> Registry {
         .aggregate::<Pot>(Pot::default)
         .unwrap();
     registry
-        .register::<Tally>(Upcaster::new("tally-upcaster", "tally"), tally_handlers)
+        .register::<Tally>(
+            tally_descriptor(),
+            Upcaster::new("tally-upcaster", "tally"),
+            tally_handlers,
+        )
         .unwrap();
     registry
 }

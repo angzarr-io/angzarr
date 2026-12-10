@@ -820,6 +820,7 @@ mod snapshot {
         let mut plain = crate::Registry::new();
         plain
             .register::<UnsnapshottedAccount>(
+                crate::toys::generated::<UnsnapshottedAccount>(),
                 crate::Upcaster::new("account-upcaster", "account"),
                 |table| table,
             )
@@ -1105,7 +1106,7 @@ mod upcasting {
     /// A registry whose account is [`Seen`], upcast through `upcaster`.
     fn seen_account(upcaster: Upcaster) -> (Registry, Arc<Mutex<Vec<String>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let table = crate::route::table::<Account>(Arc::new(account::AccountState::default));
+        let table = crate::route::table::<Account>(Arc::new(account::AccountState::default), "v2");
         let inner = handlers::<Account>()(table);
         let mut registry = Registry::new();
         registry
@@ -1303,7 +1304,7 @@ mod upcasting {
     /// `upcaster` as its sidecar; beside it the ledger.
     fn handled_account(upcaster: Upcaster) -> (Registry, Arc<Mutex<Vec<String>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let table = crate::route::table::<Account>(Arc::new(account::AccountState::default));
+        let table = crate::route::table::<Account>(Arc::new(account::AccountState::default), "v2");
         let inner = handlers::<Account>()(table);
         let mut registry = Registry::new();
         registry
@@ -1464,8 +1465,10 @@ mod admission {
     }
 
     fn registry() -> Registry {
-        let table =
-            crate::route::table::<Account>(Arc::new(crate::toys::account::AccountState::default));
+        let table = crate::route::table::<Account>(
+            Arc::new(crate::toys::account::AccountState::default),
+            "v2",
+        );
         let inner = handlers::<Account>()(table);
         let mut registry = Registry::new();
         registry

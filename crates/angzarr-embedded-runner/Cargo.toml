@@ -14,12 +14,11 @@ rust-version = "1.89"
 angzarr-embedded = { path = "../angzarr-embedded" }
 coded-diagnostic = { workspace = true }
 
-# The tests run commands to a toy marked-up aggregate (src/note.test.rs),
-# its wire messages prost's, on the kernel's test support (block_on_ready,
-# angzarr-ports' MemoryStore and FaultyStore).
+# The tests run commands to a toy aggregate written by hand
+# (src/note.test.rs), its wire messages prost's, on the kernel's test
+# support (block_on_ready, angzarr-ports' MemoryStore and FaultyStore).
 [dev-dependencies]
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
-angzarr-embedded-macros = { path = "../angzarr-embedded-macros" }
 prost = "0.14"
 
 [lints]

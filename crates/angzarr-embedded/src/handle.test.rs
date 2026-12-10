@@ -1152,6 +1152,7 @@ fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
     registry.policy(Bookkeeping).unwrap();
     registry
         .register::<Account>(
+            crate::toys::generated::<Account>(),
             crate::Upcaster::new("u", "account"),
             crate::toys::handlers::<crate::toys::Account>(),
         )

@@ -294,12 +294,14 @@ mod tx {
         let mut registry = Registry::new();
         registry
             .register::<Account>(
+                crate::toys::generated::<Account>(),
                 Upcaster::new("u", "account"),
                 crate::toys::handlers::<crate::toys::Account>(),
             )
             .unwrap();
         registry
             .register::<ProbeAggregate>(
+                crate::toys::generated::<ProbeAggregate>(),
                 Upcaster::new("u", "probe"),
                 crate::toys::handlers::<ProbeAggregate>(),
             )
@@ -418,6 +420,7 @@ mod tx {
         registry.policy(ProbeToLedger(cents)).unwrap();
         registry
             .register::<crate::toys::Ledger>(
+                crate::toys::generated::<crate::toys::Ledger>(),
                 Upcaster::new("u", "ledger"),
                 crate::toys::handlers::<crate::toys::Ledger>(),
             )

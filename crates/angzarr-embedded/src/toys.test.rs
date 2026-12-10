@@ -386,7 +386,9 @@ pub fn handlers<D: Toy>() -> impl FnOnce(AggregateDispatch<D::State>) -> Aggrega
 
 /// Register toy `D` with `upcaster`, its handlers [`handlers`].
 pub fn register<D: Toy>(registry: &mut Registry, upcaster: Upcaster) -> Result<(), Misconfigured> {
-    registry.register::<D>(upcaster, handlers::<D>()).map(drop)
+    registry
+        .register::<D>(crate::toys::generated::<D>(), upcaster, handlers::<D>())
+        .map(drop)
 }
 
 /// The descriptor angzarr-build generates for typed aggregate `D` when a
@@ -424,6 +426,14 @@ pub fn descriptor_of<D: Aggregate>(
         rules_version: rules_version.to_string(),
         kind: Some(kind),
     }
+}
+
+/// The descriptor angzarr-build generates for aggregate `D` from its
+/// proto, at its rules version: what registers a toy, a component written
+/// by hand ([`Registry::register`]). (A fixture standing in for the
+/// generated descriptor: the toy's declarations, as its Rust lists them.)
+pub fn generated<D: Aggregate>() -> crate::v1::ComponentDescriptor {
+    descriptor_of::<D>(crate::v1::ComponentKind::Aggregate, D::RULES_VERSION, &[])
 }
 
 /// The registry every test runs: the three toys, each with an upcaster
