@@ -10,7 +10,8 @@
 //! Framework-derived values are UUIDv5 under three fixed namespaces:
 //! [`compute_root`] (`"{aggregate}:{key}"` under [`ROOT_NAMESPACE`]),
 //! [`reaction_id`] (the cause, component and index as netstrings under
-//! [`COMMAND_NAMESPACE`]), and [`external_fact_id`] /
+//! [`COMMAND_NAMESPACE`]), [`refusal_output_id`] (the refused command's id,
+//! component and index, under the same namespace), and [`external_fact_id`] /
 //! [`external_fact_correlation`] (one value: `external_id` under
 //! [`FACT_CORRELATION_NAMESPACE`]).
 
@@ -52,7 +53,8 @@ pub enum UuidError {
     MissingCause,
     /// A trigger stream's edition is set but empty (main is unset).
     EmptyEdition,
-    /// A component name passed to [`reaction_id`] is empty.
+    /// A component name passed to [`reaction_id`] or [`refusal_output_id`]
+    /// is empty.
     EmptyComponent,
 }
 
@@ -222,6 +224,34 @@ pub fn reaction_id(
     if at.sub > 0 {
         netstring(&mut name, at.sub.to_string().as_bytes());
     }
+    netstring(&mut name, component.as_bytes());
+    netstring(&mut name, index.to_string().as_bytes());
+    Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
+}
+
+/// The id of the `index`-th output (0-based, commands and facts counted
+/// together) a refusal callback (a policy's or a process manager's
+/// ReactToRefusal) of the component named `component` answers for the
+/// refusal of the command `refused` (decision 14.145; identity-and-streams.md
+/// §3.3): UUIDv5([`COMMAND_NAMESPACE`], name), where name is the netstrings
+/// of the refused command's id (canonical lowercase text), `component` and
+/// `index` (decimal). Three netstrings where a [`reaction_id`]'s name has six
+/// or seven, so the two never coincide; not the trigger's, so a
+/// compensation never shares an id with the trigger's own reaction.
+///
+/// Refuses a malformed command id ([`UuidError::Length`]) and an empty
+/// component.
+pub fn refusal_output_id(
+    refused: &v1::Uuid,
+    component: &str,
+    index: u32,
+) -> Result<v1::Uuid, UuidError> {
+    let refused = uuid::Uuid::from_bytes(refused.to_bytes()?);
+    if component.is_empty() {
+        return Err(UuidError::EmptyComponent);
+    }
+    let mut name = Vec::with_capacity(56 + component.len());
+    netstring(&mut name, refused.hyphenated().to_string().as_bytes());
     netstring(&mut name, component.as_bytes());
     netstring(&mut name, index.to_string().as_bytes());
     Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
