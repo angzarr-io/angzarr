@@ -185,7 +185,7 @@ impl angzarr_router::router::PolicyComponent for FlakyPolicy {
         crate::toys::sends!(crate::toys::ledger::Record)
     }
 
-    async fn react(&self, _: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
+    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         if self.calls.fetch_add(1, SeqCst) < self.fail_first {
             return Err(down());
         }
@@ -193,11 +193,9 @@ impl angzarr_router::router::PolicyComponent for FlakyPolicy {
             source_sequence: 0,
             cents: 1,
         });
+        let output = crate::angzarr_router::policy::command(Some(ledger_root()), record);
         Ok(cpb::ReactResponse {
-            outputs: vec![crate::angzarr_router::policy::command(
-                Some(ledger_root()),
-                record,
-            )],
+            outputs: crate::angzarr_router::policy::caused_by(vec![output], first_page(request)),
         })
     }
 
@@ -393,7 +391,9 @@ impl angzarr_router::router::PolicyComponent for NegativePayment {
             )],
             false => Vec::new(),
         };
-        Ok(cpb::ReactResponse { outputs })
+        Ok(cpb::ReactResponse {
+            outputs: crate::angzarr_router::policy::caused_by(outputs, first_page(request)),
+        })
     }
 
     async fn react_to_refusal(
@@ -404,12 +404,14 @@ impl angzarr_router::router::PolicyComponent for NegativePayment {
     }
 }
 
-/// A policy's fact its destination cannot take is never dead-lettered
-/// (decision 14.120): the policy is its sender, answered, and retries, so
-/// the step fails with no letter and the policy's position stays at its
-/// trigger, to send the fact again.
+/// A well-formed fact its destination cannot record because of its own bug
+/// (the account's ingest panics: INTERNAL) must not stall its sender for
+/// ever (decision 14.147): retried under the retry policy, waiting out
+/// each backoff, then parked at the cap as rejected_fact at the
+/// destination, whose bug it is, its retries counted; the policy's
+/// position moves past the trigger, which is not dead-lettered.
 #[test]
-fn a_policys_fact_its_destination_fails_holds_the_policy_and_is_never_dead_lettered() {
+fn a_policys_fact_its_destinations_bug_fails_is_parked_there_at_the_cap_and_the_policy_moves_on() {
     let plain = registry();
     let mut registry = registry();
     registry
@@ -420,17 +422,144 @@ fn a_policys_fact_its_destination_fails_holds_the_policy_and_is_never_dead_lette
     let account = cover("account", 1);
     crate::toys::caught_up(&store, &registry, &account);
     let trigger = crate::toys::slice(&store, &account).next_sequence;
-    let failure = Kernel::new(&registry)
-        .on_retryable(crate::toys::no_retries())
+    let waits = Waits::default();
+    let log = crate::MemoryDeadLetters::new();
+    let handled = Kernel::new(&registry)
+        .on_retryable(two_retries())
+        .wait_with(&waits)
+        .log_with(&log)
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
         .ready()
-        .expect_err("the fact's step fails");
-    assert!(matches!(failure, Failure::Downstream { .. }), "{failure:?}");
-    assert!(failure.dead_letters().is_empty(), "{failure:?}");
+        .expect("the fact parked, its sender goes on");
+    let crate::Answer::Accepted(handled) = handled else {
+        panic!("accepted: {handled:?}");
+    };
+    let kept = handled.dead_letters();
+    let [kept] = kept else {
+        panic!("one letter kept: {kept:?}");
+    };
+    assert_eq!(
+        kept.stream,
+        cover("account", 2),
+        "on the stream it was sent to"
+    );
+    assert!(
+        matches!(kept.at, angzarr_ports::DeadLetterAt::Command(_)),
+        "by its fact id: {kept:?}"
+    );
+    assert_eq!(
+        waits.waited(),
+        [Duration::from_millis(10), Duration::from_millis(20)],
+        "retried to the cap, each backoff waited out"
+    );
+    let letter = crate::toys::one_letter(log.letters());
+    let Some(crate::v1::angzarr_dead_letter::Payload::RejectedFact(fact)) = &letter.payload else {
+        panic!("the fact parked: {letter:?}");
+    };
+    assert_eq!(fact.cover, Some(cover("account", 2)), "{letter:?}");
+    let page = fact.page.as_ref().expect("its page");
+    assert!(page.fact_id.is_some(), "its id as sent: {fact:?}");
+    assert!(
+        matches!(
+            page.provenance,
+            Some(crate::v1::fact_page::Provenance::Produced(_))
+        ),
+        "its provenance as sent: {fact:?}"
+    );
+    assert_eq!(letter.source_component, "account", "the destination's bug");
+    assert_eq!(
+        letter.source_component_kind(),
+        crate::v1::ComponentKind::Aggregate
+    );
+    assert_eq!(letter.retry_count, 2);
     assert_eq!(
         crate::toys::position(&store, "negative-payment", &account),
-        trigger,
-        "held at the deposit, to send the fact again"
+        trigger + 1,
+        "past the deposit"
+    );
+}
+
+/// A policy answering the account's opening with a fact for the ledger.
+struct FactToLedger;
+
+impl angzarr_router::router::PolicyComponent for FactToLedger {
+    fn name(&self) -> &str {
+        "fact-to-ledger"
+    }
+
+    fn input_aggregates(&self) -> &[String] {
+        crate::toys::sources!("account")
+    }
+    fn sends(&self) -> &[String] {
+        crate::toys::sends!(crate::toys::account::fact::PaymentReceived)
+    }
+
+    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
+        let fact = crate::angzarr_router::policy::fact(
+            Some(ledger_root()),
+            crate::toys::AccountFact::PaymentReceived(1).to_any(),
+        );
+        Ok(cpb::ReactResponse {
+            outputs: crate::angzarr_router::policy::caused_by(vec![fact], first_page(request)),
+        })
+    }
+
+    async fn react_to_refusal(
+        &self,
+        _: &cpb::ReactToRefusalRequest,
+    ) -> Result<cpb::ReactResponse, CodedError> {
+        Err(CodedError::bug("toy-translates-nothing", []))
+    }
+}
+
+/// A fact that fails for a transient cause (its destination unreachable)
+/// is not the destination's bug: it is never parked within the retry
+/// policy's cap (decision 14.148), and the policy's position stays at its
+/// trigger, to send the fact again.
+#[test]
+fn a_policys_fact_its_unreachable_destination_fails_holds_the_policy() {
+    let mut registry = crate::Registry::new();
+    crate::toys::register::<Account>(
+        &mut registry,
+        crate::Upcaster::new("account-upcaster", "account"),
+    )
+    .unwrap();
+    registry
+        .command_handler(
+            "ledger",
+            Answering(down()),
+            crate::toys::descriptor_of::<crate::toys::Ledger>(
+                crate::v1::ComponentKind::Aggregate,
+                "v2",
+                &[],
+            ),
+        )
+        .unwrap();
+    registry.policy_component(FactToLedger, "ledger").unwrap();
+    let store = MemoryStore::new();
+    let account = cover("account", 1);
+    let waits = Waits::default();
+    let log = crate::MemoryDeadLetters::new();
+    let _ = Kernel::new(&registry)
+        .on_retryable(two_retries())
+        .wait_with(&waits)
+        .log_with(&log)
+        .handle::<Account, _>(
+            &store,
+            command(account.clone(), AccountCmd::Open.to_any()),
+            &at(30),
+        )
+        .ready();
+    assert_eq!(waits.waited().len(), 2, "retried");
+    assert!(
+        log.letters().is_empty(),
+        "never parked: {:?}",
+        log.letters()
+    );
+    assert_eq!(
+        crate::toys::position(&store, "fact-to-ledger", &account),
+        0,
+        "held at the opening"
     );
 }
 
@@ -568,4 +697,13 @@ fn a_destinations_own_aborted_is_its_bug_dead_lettered_at_once() {
         assert_eq!(letter.retry_count, 0, "never run again");
         assert_eq!(position, 3, "past the deposit, the account's third event");
     }
+}
+
+/// The sequence of the first page `request` hands: the cause a one-event
+/// reaction names (decision 14.141).
+fn first_page(request: &cpb::ReactRequest) -> crate::v1::Sequence {
+    (request.events.as_ref())
+        .and_then(|book| book.pages.first())
+        .and_then(|page| page.sequence)
+        .unwrap_or_default()
 }

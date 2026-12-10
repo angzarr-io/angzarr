@@ -5162,12 +5162,14 @@ mod refusal_flow {
         );
     }
 
-    /// The refusal fact's id is the refused command's id, and its
-    /// provenance produced by the policy from the refused command's cause:
-    /// its events record both as their fact cause (decision 14.102,
+    /// The refusal fact's id is derived from the refused command's id, the
+    /// policy and its index (decision 14.145), never the trigger's, so it
+    /// cannot share an id with the trigger's own reaction; its provenance
+    /// is produced by the policy from the refused command's cause: its
+    /// events record both as their fact cause (decision 14.102,
     /// identity-and-streams.md §6.3).
     #[test]
-    fn the_refusal_facts_id_is_the_refused_commands() {
+    fn the_refusal_facts_id_derives_from_the_refused_commands() {
         let (registry, store) = funded(true, 10);
         let log = MemoryDeadLetters::new();
         settle_in::<BuyIn>(&store, &registry, &log, 2, start(&correlation(3), 2, 30)).unwrap();
@@ -5179,7 +5181,8 @@ mod refusal_flow {
         let Some(Causation::Fact(cause)) = meta.causation else {
             panic!("a fact's cause: {meta:?}");
         };
-        assert_eq!(cause.fact_id, Some(hold_id));
+        let fact_id = ::angzarr_embedded::ids::refusal_output_id(&hold_id, "buyin-wallet", 0);
+        assert_eq!(cause.fact_id, Some(fact_id.unwrap()));
         let Some(::angzarr_embedded::v1::fact_cause::Provenance::Produced(produced)) =
             cause.provenance
         else {
@@ -7197,7 +7200,7 @@ mod router {
         registry
             .policy_dispatch(
                 PolicyDispatch::new("picky-wallet", "wallet")
-                    .sending(sent::<Hold>())
+                    .sending(sent::<Hold>().into_iter().chain(sent::<Noted>()))
                     .on_event("picky", "toy.wallet.v1.Noted", |_, _| {
                         Ok(vec![::angzarr_embedded::angzarr_router::policy::command(
                             wallet_cover("wallet").root,
@@ -7206,12 +7209,16 @@ mod router {
                     })
                     // Its ReactToRefusal answers every refusal with a fact of
                     // picky's, which picky fails on.
-                    .on_refused(|_, _, _| {
-                        Ok(any(Noted {
+                    .on_refused(|_, _, ctx| {
+                        let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
+                        let noted = any(Noted {
                             root: Vec::new(),
                             command_id: Vec::new(),
                             correlation_id: Vec::new(),
-                        }))
+                        });
+                        Ok(vec![::angzarr_embedded::angzarr_router::policy::fact(
+                            root, noted,
+                        )])
                     }),
             )
             .unwrap();
@@ -7249,43 +7256,54 @@ mod router {
         }
     }
 
-    /// A refusal fact its source fails on with a bug is a fact, never
-    /// dead-lettered (decision 14.120): the call is answered the source's
-    /// failure, the policy's position holds the trigger under either
-    /// policy-bug setting (the fact is not the policy's bug), and a resume
-    /// sends the fact again.
+    /// A refusal fact its source fails on with its own bug is parked there
+    /// at the retry cap (decision 14.147): dead-lettered as rejected_fact
+    /// at the source, the source's reason as answered, and the policy's
+    /// position moves on under either policy-bug setting (the fact is not
+    /// the policy's bug), so a resume sends nothing again.
     #[test]
-    fn a_refusal_fact_its_source_fails_on_holds_the_policy_and_is_never_dead_lettered() {
+    fn a_refusal_fact_its_source_fails_on_with_its_bug_is_parked_there() {
         use ::angzarr_embedded::OnPolicyBug;
         for setting in [OnPolicyBug::MovePast, OnPolicyBug::Stay] {
             let (registry, store) = picky();
             let log = MemoryDeadLetters::new();
             let kernel = ::angzarr_embedded::Kernel::new(&registry)
                 .log_with(&log)
+                .on_retryable(::angzarr_embedded::OnRetryable {
+                    max_retries: 0,
+                    ..::angzarr_embedded::OnRetryable::default()
+                })
                 .on_policy_bug(setting);
             let sampled = Sampled {
                 now: at(9),
                 command_id: Uuid::from_bytes([0x79; 16]),
             };
-            let failure =
-                ready(kernel.handle_any(&store, send("picky", 2, any(Note {}), None), &sampled))
-                    .expect_err("the source fails the refusal fact");
-            assert_eq!(
-                source_failed(failure),
-                "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR PICKY_FACT_BROKE",
-                "{setting:?}"
+            let _ =
+                ready(kernel.handle_any(&store, send("picky", 2, any(Note {}), None), &sampled));
+            let letters = log.letters();
+            let [letter] = letters.as_slice() else {
+                panic!("{setting:?}: one letter: {letters:?}");
+            };
+            assert!(
+                matches!(
+                    &letter.payload,
+                    Some(::angzarr_embedded::v1::angzarr_dead_letter::Payload::RejectedFact(_))
+                ),
+                "{setting:?}: the fact parked: {letter:?}"
             );
-            assert!(log.lines().is_empty(), "{setting:?}: {:?}", log.lines());
+            assert_eq!(letter.source_component, "picky", "{setting:?}");
+            assert!(
+                format!("{:?}", letter.why).contains("PICKY_FACT_BROKE"),
+                "{setting:?}: {letter:?}"
+            );
 
-            let resumed = ready(kernel.resume(&store, &sampled))
-                .err()
-                .expect("the position held the trigger: the fact is sent again");
-            assert_eq!(
-                source_failed(resumed),
-                "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR PICKY_FACT_BROKE",
-                "{setting:?}"
+            let resumed = ready(kernel.resume(&store, &sampled));
+            assert!(
+                resumed.is_ok(),
+                "{setting:?}: moved on: {:?}",
+                resumed.err()
             );
-            assert!(log.lines().is_empty(), "{setting:?}: {:?}", log.lines());
+            assert_eq!(log.letters().len(), 1, "{setting:?}: parked once");
         }
     }
 

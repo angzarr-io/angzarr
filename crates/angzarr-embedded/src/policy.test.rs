@@ -459,3 +459,81 @@ fn a_policy_naming_an_event_none_of_its_sources_records_is_refused() {
     assert_eq!(registry.policy(Both::<3>).err(), refused);
     assert_eq!(registry.all_policies().count(), 0);
 }
+
+/// A book of the account's events at `sequences`.
+fn book_at(sequences: &[u64]) -> crate::v1::EventBook {
+    crate::v1::EventBook {
+        cover: Some(cover("account", 1)),
+        pages: (sequences.iter())
+            .map(|&at| crate::v1::EventPage {
+                sequence: Some(Sequence::at(at)),
+                ..crate::v1::EventPage::default()
+            })
+            .collect(),
+        ..crate::v1::EventBook::default()
+    }
+}
+
+/// `to_ledger`'s command, naming `cause`.
+fn caused(cause: Option<u64>) -> cpb::Output {
+    cpb::Output {
+        cause: cause.map(Sequence::at),
+        ..to_ledger(cpb::output::Body::Command(record()))
+    }
+}
+
+/// Each output names the handed page that caused it (decision 14.141):
+/// grouped under it, in page order, so each takes that page as its
+/// trigger.
+#[test]
+fn outputs_are_grouped_under_the_page_each_names() {
+    let book = book_at(&[2, 3]);
+    let grouped = super::by_cause(
+        "account-ledger",
+        &book,
+        vec![caused(Some(3)), caused(Some(2))],
+    )
+    .expect("every cause a page of the book");
+    let pages: Vec<_> = (grouped.iter())
+        .map(|(page, outputs)| (page.sequence, outputs.len()))
+        .collect();
+    assert_eq!(
+        pages,
+        [(Some(Sequence::at(2)), 1), (Some(Sequence::at(3)), 1)]
+    );
+}
+
+/// An output whose cause is unset, or names a page the handed book does
+/// not hold, is the component's bug, INTERNAL
+/// ANGZARR_REASON_CAUSE_NOT_IN_BOOK naming the component, the book's
+/// stream and the sequence named (empty when unset): never taken as the
+/// first page's (decision 14.141).
+#[test]
+fn an_output_whose_cause_is_not_a_page_of_the_book_is_the_components_bug() {
+    let book = book_at(&[2]);
+    for (cause, sequence) in [(None, ""), (Some(5), "5")] {
+        let refused = super::by_cause(
+            "account-ledger",
+            &book,
+            vec![caused(Some(2)), caused(cause)],
+        )
+        .expect_err("a cause not in the book");
+        assert_eq!(
+            refused.code,
+            crate::v1::AngzarrReason::CauseNotInBook.as_str_name()
+        );
+        assert_eq!(refused.grpc, angzarr_router::error::GrpcCode::Internal);
+        let args: Vec<_> = refused.extras.into_iter().collect();
+        assert_eq!(
+            args,
+            [
+                ("component".to_string(), "account-ledger".to_string()),
+                ("sequence".to_string(), sequence.to_string()),
+                (
+                    "stream".to_string(),
+                    crate::error::cover_text(&cover("account", 1))
+                ),
+            ]
+        );
+    }
+}

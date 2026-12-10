@@ -368,8 +368,9 @@ async fn first_poll<F: Future>(future: F) -> F::Output {
 
 /// A policy whose one refusal callback answers StockUnreserved.
 fn translating() -> PolicyDispatch {
-    PolicyDispatch::new("p", "inventory")
-        .on_refused(|_command, _refusal, _ctx| Ok(stock_unreserved()))
+    PolicyDispatch::new("p", "inventory").on_refused(|_command, _refusal, _ctx| {
+        Ok(vec![angzarr_router::policy::fact(None, stock_unreserved())])
+    })
 }
 
 // No behaviour change: each of the router's own components answers on the

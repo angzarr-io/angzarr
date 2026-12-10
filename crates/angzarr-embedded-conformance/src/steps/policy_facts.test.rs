@@ -352,3 +352,28 @@ fn sent_field(w: &mut Coordinator, field: String, value: String) {
         }
     }
 }
+
+#[given(
+    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose business code answers an (\w+) event with an? (\w+) command for ("[\w-]+" "[^"]+") whose cause is (unset|sequence \d+)$"#
+)]
+fn answers_miscaused(
+    w: &mut Coordinator,
+    header: Header,
+    on: String,
+    name: String,
+    to: Address,
+    cause: String,
+) {
+    let reaction = reaction(&on, &to.aggregate, &name, Root::Named(to.root));
+    reacts(w, &header, reaction);
+    let named =
+        (cause.strip_prefix("sequence ")).map(|at| Sequence::at(at.parse().expect("a sequence")));
+    let script = &w.policies.last().expect("the policy").script;
+    crate::tests::policy::locked(script).cause = Some(named);
+}
+
+#[then(regex = r#"^nothing is sent to "([\w-]+)" "[^"]+"$"#)]
+fn nothing_sent_to(w: &mut Coordinator, aggregate: String) {
+    let delivered = w.business(&aggregate).delivered();
+    assert!(delivered.is_empty(), "{delivered:?}");
+}

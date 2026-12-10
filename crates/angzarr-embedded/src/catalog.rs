@@ -44,6 +44,9 @@ struct Described {
     /// An aggregate's commands, by full name, as its descriptor lists
     /// them: each one's conflict mode and the refusals it declares.
     commands: BTreeMap<String, CommandDescriptor>,
+    /// An aggregate's facts, by full name, as its descriptor lists them
+    /// (`AggregateDescriptor.facts`).
+    facts: BTreeSet<String>,
     /// An aggregate's pairs of event types declared commuting, by full
     /// name, each pair both ways: a pair commutes when either event's
     /// `commutes_with` names the other (pipeline.md §5).
@@ -117,12 +120,14 @@ fn described(
     validate_descriptor(&descriptor)?;
     use component_descriptor::Kind;
     let mut commands = BTreeMap::new();
+    let mut facts = BTreeSet::new();
     let mut commuting = BTreeSet::new();
     let (named, state, starting) = match descriptor.kind {
         Some(Kind::Aggregate(a)) if kind == ComponentKind::Aggregate => {
             commands = (a.commands.into_iter())
                 .map(|command| (command.type_name.clone(), command))
                 .collect();
+            facts = (a.facts.into_iter()).map(|fact| fact.type_name).collect();
             commuting = commuting_pairs(&a.events);
             (a.aggregate, a.state, None)
         }
@@ -153,6 +158,7 @@ fn described(
         rules_version: descriptor.rules_version,
         starting,
         commands,
+        facts,
         commuting,
     })
 }
@@ -476,6 +482,18 @@ impl Catalog {
         self.aggregates.get(aggregate).is_some_and(|listed| {
             let pair = (a.to_string(), b.to_string());
             listed.described().commuting.contains(&pair)
+        })
+    }
+
+    /// The aggregate handled here whose descriptor declares `input`, a
+    /// command's or a fact's full name, among its commands or its facts:
+    /// the aggregate an output of that type is addressed to (policies.md
+    /// §4). `None` when none does.
+    pub(crate) fn taker(&self, input: &str) -> Option<String> {
+        self.aggregates.iter().find_map(|(aggregate, listed)| {
+            let described = listed.described();
+            (described.commands.contains_key(input) || described.facts.contains(input))
+                .then(|| aggregate.clone())
         })
     }
 

@@ -64,12 +64,16 @@ fn buyin_wallet() -> PolicyDispatch {
                 }),
             )])
         })
-        .on_refused(|_command, refusal, _ctx| {
+        .on_refused(|_command, refusal, ctx| {
             let insufficient =
                 InsufficientFunds::decode(refusal.value.as_slice()).expect("InsufficientFunds");
-            Ok(any_of(&FundsUnavailable {
-                available: insufficient.available,
-            }))
+            let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
+            Ok(vec![policy::fact(
+                root,
+                any_of(&FundsUnavailable {
+                    available: insufficient.available,
+                }),
+            )])
         })
 }
 

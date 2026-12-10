@@ -4,8 +4,8 @@
 //! examples documented in the proto.
 
 use angzarr_proto::ids::{
-    compute_root, external_fact_correlation, external_fact_id, reaction_id, UuidError,
-    COMMAND_NAMESPACE, FACT_CORRELATION_NAMESPACE, ROOT_NAMESPACE,
+    compute_root, external_fact_correlation, external_fact_id, reaction_id, refusal_output_id,
+    UuidError, COMMAND_NAMESPACE, FACT_CORRELATION_NAMESPACE, ROOT_NAMESPACE,
 };
 use angzarr_proto::uuid::Uuid as RustUuid;
 use angzarr_proto::v1::{Cover, EventRef, Sequence, Uuid};
@@ -194,6 +194,53 @@ fn reaction_id_matches_the_documented_worked_examples() {
             .unwrap()
             .to_string(),
         "2803d9f5-d632-58a2-9c28-539bff683295"
+    );
+}
+
+/// A refusal callback's outputs take their ids from the refused command
+/// (decision 14.145, identity-and-streams.md §3.3): under the trigger, the
+/// callback's output i and React's output i of one trigger shared an id, so
+/// a compensation was answered DUPLICATE and never recorded.
+#[test]
+fn refusal_output_id_matches_the_documented_worked_examples() {
+    let refused: Uuid = "45764676-e6e4-56fe-8c80-d782423577ee".parse().unwrap();
+    let id = refusal_output_id(&refused, "reminders", 0).unwrap();
+    assert_eq!(id.to_string(), "a5ae614e-e0d8-5fb4-90e6-cf0fdcc152be");
+    // It is UUIDv5 of exactly the documented 56-byte name.
+    let name = "36:45764676-e6e4-56fe-8c80-d782423577ee,9:reminders,1:0,";
+    assert_eq!(name.len(), 56);
+    assert_eq!(
+        id,
+        Uuid::from(RustUuid::new_v5(&COMMAND_NAMESPACE, name.as_bytes()))
+    );
+    assert_eq!(
+        refusal_output_id(&refused, "reminders", 1)
+            .unwrap()
+            .to_string(),
+        "05147532-49bb-50af-b73e-efadcb67a96b"
+    );
+    // Never the reaction id of the trigger that caused the refused command.
+    assert_ne!(id, reaction_id(&trigger(None), "reminders", 0).unwrap());
+}
+
+/// A refused command id that is not 16 bytes, or an empty component, names
+/// no output.
+#[test]
+fn refusal_output_id_refuses_a_malformed_command_id_and_an_empty_component() {
+    let refused: Uuid = "45764676-e6e4-56fe-8c80-d782423577ee".parse().unwrap();
+    assert_eq!(
+        refusal_output_id(
+            &Uuid {
+                value: vec![1; 15].into()
+            },
+            "reminders",
+            0
+        ),
+        Err(UuidError::Length(15))
+    );
+    assert_eq!(
+        refusal_output_id(&refused, "", 0),
+        Err(UuidError::EmptyComponent)
     );
 }
 

@@ -30,8 +30,9 @@
 //! - `policy`: a `PolicyService` from `ANGZARR_FAKE_INPUT` to
 //!   `ANGZARR_FAKE_TARGET`, reacting to a `...Seated` event with
 //!   [`HOLD`] and a `...SeatedBig` one with [`HOLD_TOO_MUCH`], each to the
-//!   event's root; and translating a refusal into the fact
-//!   [`SEAT_RELEASED`], its value the refused command's type URL;
+//!   event's root and caused by it; and answering a refusal with the fact
+//!   [`SEAT_RELEASED`] for the trigger's root, caused by the trigger, its
+//!   value the refused command's type URL;
 //! - `projector`: a `ProjectorService` of `ANGZARR_FAKE_INPUT`'s events,
 //!   failing an event by its type URL's last segment: `...Break` INTERNAL
 //!   (`PROJECTOR_BROKE`), `...Refuse` FAILED_PRECONDITION
@@ -568,8 +569,9 @@ impl ComponentService for Fake {
                     .filter(|d| !d.is_empty())
                     .collect(),
                 output_aggregate: env(TARGET_ENV),
-                // What its React answers (decision 14.126).
-                sends: [HOLD, HOLD_TOO_MUCH]
+                // What its React and its refusal callback answer
+                // (decisions 14.126 and 14.140).
+                sends: [HOLD, HOLD_TOO_MUCH, SEAT_RELEASED]
                     .map(|url| url.trim_start_matches('/').to_string())
                     .to_vec(),
             }),
@@ -715,9 +717,11 @@ impl PolicyService for Fake {
             } else {
                 continue;
             };
-            outputs.push(angzarr_router::policy::command(
-                root.clone(),
-                packed(command, Vec::new()),
+            // Each caused by the event it answers (decision 14.141).
+            let output = angzarr_router::policy::command(root.clone(), packed(command, Vec::new()));
+            outputs.extend(angzarr_router::policy::caused_by(
+                vec![output],
+                page.sequence.unwrap_or_default(),
             ));
         }
         Ok(Response::new(cpb::ReactResponse { outputs }))
@@ -730,14 +734,16 @@ impl PolicyService for Fake {
         let request = request.into_inner();
         let typed = (request.refusal.as_ref()).map_or(String::new(), |any| any.type_url.clone());
         log(&format!("refused {typed}"));
+        let trigger = request.trigger.unwrap_or_default();
+        let root = trigger.cover.and_then(|cover| cover.root);
+        let cause = trigger.pages.first().and_then(|page| page.sequence);
         let refused = (request.command.and_then(|c| c.page))
             .and_then(|page| page.payload)
             .map_or(String::new(), |any| any.type_url);
+        let released =
+            angzarr_router::policy::fact(root, packed(SEAT_RELEASED, refused.into_bytes()));
         Ok(Response::new(cpb::ReactResponse {
-            outputs: vec![angzarr_router::policy::fact(
-                None,
-                packed(SEAT_RELEASED, refused.into_bytes()),
-            )],
+            outputs: angzarr_router::policy::caused_by(vec![released], cause.unwrap_or_default()),
         }))
     }
 }
