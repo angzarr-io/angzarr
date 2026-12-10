@@ -10,7 +10,7 @@ use angzarr_coordinator::{Commands, Reach, Served};
 use angzarr_embedded::angzarr_ports::{is_ended, EventStore as _, StreamRef, Write};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::CommandHandler;
+use angzarr_embedded::angzarr_router::router::{CommandHandler, ProjectorHandler};
 use angzarr_embedded::testing::{MemoryStore, Samples};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
@@ -30,6 +30,8 @@ const OVERFILL: &str = "test.table.v1.Overfill";
 const TABLE_FULL: &str = "test.table.v1.TableFull";
 const ARRIVE: &str = "test.table.v1.Arrive";
 const ARRIVED: &str = "test.table.v1.Arrived";
+/// The table's one projector.
+const SUMMARY: &str = "table-summary";
 
 fn any(type_name: &str) -> Any {
     Any {
@@ -80,6 +82,19 @@ impl CommandHandler for Table {
     }
 }
 
+/// The table's summary: a projector of `table` that projects nothing.
+struct Summary;
+
+impl ProjectorHandler for Summary {
+    fn name(&self) -> &str {
+        SUMMARY
+    }
+
+    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
+        Ok(cpb::ProjectResponse::default())
+    }
+}
+
 fn descriptor() -> ComponentDescriptor {
     ComponentDescriptor {
         name: "Table".to_string(),
@@ -102,11 +117,12 @@ fn descriptor() -> ComponentDescriptor {
 
 pub(crate) type TableApp = App<OneStore<MemoryStore>>;
 
-/// The table on `store`, exposed to loopback.
+/// The table on `store`, exposed to loopback, with its projector.
 pub(crate) async fn table_app(store: MemoryStore) -> Arc<TableApp> {
     let mut registry = Registry::new();
     registry
         .command_handler(AGGREGATE, Table, descriptor())
+        .and_then(|registry| registry.projector_handler(&[AGGREGATE], Summary))
         .expect("registers");
     let app = App::builder(OneStore::new(store), registry)
         .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())
@@ -336,4 +352,55 @@ async fn end_edition_is_the_apps_sampled_afresh_each_call() {
     assert_eq!(empty.map_err(|c| c.code), Err(Code::InvalidArgument));
     let taken = samples.lock().unwrap().next_sample();
     assert_eq!(taken.now.seconds, 1_700_000_005, "one sample per call");
+}
+
+/// The projectors `projections` name, in order.
+fn projectors(projections: &[angzarr_embedded::v1::Projection]) -> Vec<&str> {
+    projections.iter().map(|p| p.projector.as_str()).collect()
+}
+
+/// Why: HandleSync is served (decision 14.121): handled as Handle, and
+/// answered once each named projector has projected the events, one
+/// projection per name (a name listed twice waited for once); a refused
+/// command waits for nothing; naming none is INVALID_ARGUMENT
+/// ANGZARR_REASON_SYNC_NO_PROJECTORS before anything runs (14.107).
+#[tokio::test(flavor = "multi_thread")]
+async fn handle_sync_answers_the_named_projectors_projections() {
+    let app = table_app(MemoryStore::new()).await;
+    let (served, _) = served(Arc::clone(&app));
+    let twice = vec![SUMMARY.to_string(), SUMMARY.to_string()];
+
+    let answer = served.handle_sync(command(1, SEAT), twice.clone()).await;
+    let Answer::Accepted(synced) = answer.expect("handled") else {
+        panic!("accepted")
+    };
+    assert_eq!(synced.answered.delivery, DeliveryOutcome::Applied);
+    let events = synced.answered.events.expect("the stream's events");
+    assert_eq!(types(&events.pages), [any(SEATED).type_url]);
+    assert_eq!(projectors(&synced.projections), [SUMMARY]);
+
+    let refused = served.handle_sync(command(2, OVERFILL), twice).await;
+    assert_eq!(refused.expect("answered"), Answer::Refused(any(TABLE_FULL)));
+
+    let none = served.handle_sync(command(3, SEAT), Vec::new()).await;
+    let none = none.expect_err("no projector named");
+    assert_eq!(none.code, Code::InvalidArgument);
+    assert_eq!(none.key, "ANGZARR_REASON_SYNC_NO_PROJECTORS");
+    assert!(app.events(&cover(3)).await.unwrap().is_empty());
+}
+
+/// Why: RecordSync is served: recorded as Record, and answered with the
+/// named projectors' projections.
+#[tokio::test(flavor = "multi_thread")]
+async fn record_sync_answers_the_named_projectors_projections() {
+    let app = table_app(MemoryStore::new()).await;
+    let (served, _) = served(Arc::clone(&app));
+    let synced = served
+        .record_sync(fact(4), vec![SUMMARY.to_string()])
+        .await
+        .expect("recorded");
+    assert_eq!(synced.answered.delivery, DeliveryOutcome::Applied);
+    let events = synced.answered.events.expect("the stream's events");
+    assert_eq!(types(&events.pages), [any(ARRIVED).type_url]);
+    assert_eq!(projectors(&synced.projections), [SUMMARY]);
 }

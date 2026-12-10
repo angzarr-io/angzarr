@@ -5,10 +5,12 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use angzarr_coordinator::angzarr_coordinator_base::{Answer, Answered, Coded};
-use angzarr_coordinator::{Commands, Reach, Served};
+use angzarr_coordinator::{Commands, Reach, Served, Synced};
 use angzarr_embedded::angzarr_ports::{BoxFuture, Editions};
 use angzarr_embedded::v1::{CommandBook, Cover, EventBook, ReferenceBook};
-use angzarr_embedded::{Answer as AppAnswer, Failure, Handled, KernelError, Malformed, Sampled};
+use angzarr_embedded::{
+    Answer as AppAnswer, Failure, Handled, HandledSync, KernelError, Malformed, Sampled,
+};
 use angzarr_embedded_host::{App, Expose, Stores};
 
 /// What the edge samples each call at: the application's clock and its
@@ -16,11 +18,14 @@ use angzarr_embedded_host::{App, Expose, Stores};
 type Sample = Arc<dyn Fn() -> Sampled + Send + Sync>;
 
 /// An application of one store as the edge's command half: a command is
-/// `App::handle`, a fact `App::record`, `EndEdition` `App::end_edition`,
+/// `App::handle` (`HandleSync`: `App::handle_sync`), a fact `App::record`
+/// (`RecordSync`: `App::record_sync`), `EndEdition` `App::end_edition`,
 /// each sampled afresh by the application's sampler and run under the
 /// App's own retries and wait. Each aggregate is served at its exposure
 /// ([`App::exposure`]), so the edge refuses one not exposed to where a
-/// request arrived as it refuses one nobody serves.
+/// request arrived as it refuses one nobody serves. `HandleAsync` answers
+/// UNIMPLEMENTED: the embedded runtime queues no command (its conformance
+/// tag `divergence_in_process_chain`), so nothing can enqueue one.
 pub struct ServedApp<R: Stores> {
     app: Arc<App<R>>,
     sample: Sample,
@@ -74,6 +79,15 @@ fn failed(failure: &Failure<Infallible>) -> Coded {
     }
 }
 
+/// `synced`, as `HandleSync` and `RecordSync` answer it: as [`answered`],
+/// with the named projectors' projections.
+fn synced_of(synced: HandledSync, cover: Option<Cover>) -> Synced {
+    Synced {
+        answered: answered(&synced.handled, cover),
+        projections: synced.projections,
+    }
+}
+
 /// `handled`, as `Handle` and `Record` answer it: the events of the
 /// stream `cover` names (none persisted: an empty book under its cover),
 /// and the delivery's outcome.
@@ -122,6 +136,42 @@ where
             let handled = self.app.record(book, &(self.sample)()).await;
             let handled = handled.map_err(|failure| failed(&failure))?;
             Ok(answered(&handled, cover))
+        })
+    }
+
+    fn handle_sync<'a>(
+        &'a self,
+        book: CommandBook,
+        projectors: Vec<String>,
+    ) -> BoxFuture<'a, Result<Answer<Synced>, Coded>> {
+        Box::pin(async move {
+            let cover = book.cover.clone();
+            let answer = (self.app)
+                .handle_sync(book, &projectors, &(self.sample)())
+                .await;
+            match answer.map_err(|failure| failed(&failure))? {
+                AppAnswer::Accepted(synced) => Ok(Answer::Accepted(synced_of(synced, cover))),
+                AppAnswer::Refused(rejected) => {
+                    Ok(Answer::Refused(rejected.refusal_object().clone()))
+                }
+            }
+        })
+    }
+
+    fn record_sync<'a>(
+        &'a self,
+        book: ReferenceBook,
+        projectors: Vec<String>,
+    ) -> BoxFuture<'a, Result<Synced, Coded>> {
+        Box::pin(async move {
+            let cover = book.cover.clone();
+            let synced = (self.app)
+                .record_sync(book, &projectors, &(self.sample)())
+                .await;
+            Ok(synced_of(
+                synced.map_err(|failure| failed(&failure))?,
+                cover,
+            ))
         })
     }
 
