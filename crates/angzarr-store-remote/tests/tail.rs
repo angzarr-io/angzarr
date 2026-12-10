@@ -402,6 +402,7 @@ async fn the_transport_announces_what_exists_then_delivers_the_push() {
         scope: &scope,
         credit: Credit::new(std::num::NonZeroUsize::new(2).unwrap()),
         marks: &[],
+        unmarked: angzarr_bus::Start::Beginning,
     };
     let (stopper, stopped) = stop();
     let sink = Recording {
@@ -487,6 +488,59 @@ async fn the_transport_announces_each_stream_from_its_mark_in_the_opening() {
             (account(2).to_cover(), 0),
         ],
         "the marked stream from its mark, the other from its start"
+    );
+}
+
+/// A sink that keeps what it is delivered and says when it is attached.
+struct Attaching {
+    streams: Streams,
+    attached: tokio::sync::Notify,
+}
+
+impl Sink for Attaching {
+    async fn deliver(&self, delivery: Delivery) -> Settle {
+        self.streams.deliver(delivery).await
+    }
+
+    fn attached(&self) {
+        self.attached.notify_one();
+    }
+}
+
+/// Why: a subscriber opened "now" catches up from the store itself, so the
+/// transport announces nothing of what an unmarked stream held when it
+/// joined, and delivers what is committed after it said it was attached.
+#[tokio::test]
+async fn an_unmarked_stream_opened_now_delivers_only_what_follows_the_attach() {
+    let served = serve("tail-now").await;
+    served.writer.append(account(1), 2).await;
+    let remote: RemoteStore = served.remote().await;
+    let transport = RemoteProjectorTransport::new(&remote);
+    let scope = Scope::domain("account");
+    let (stopper, stopped) = stop();
+    let sink = Attaching {
+        streams: Streams {
+            seen: Default::default(),
+            wanted: 1,
+            stop: stopper,
+        },
+        attached: tokio::sync::Notify::new(),
+    };
+    let opened = Opening {
+        unmarked: angzarr_bus::Start::Now,
+        ..opening(&scope)
+    };
+    let appending = async {
+        sink.attached.notified().await;
+        served.writer.append(account(1), 1).await;
+    };
+    let running = tokio::time::timeout(PATIENCE, transport.run(opened, &sink, stopped));
+    let (ran, ()) = tokio::join!(running, appending);
+    ran.expect("drains and ends once stopped").unwrap();
+    assert_eq!(
+        sink.streams.seen.into_inner().unwrap(),
+        [(account(1).to_cover(), 2)],
+        "what followed the attach, nothing before"
     );
 }
 
@@ -655,6 +709,7 @@ fn opening(scope: &Scope) -> Opening<'_> {
         scope,
         credit: Credit::new(std::num::NonZeroUsize::new(2).unwrap()),
         marks: &[],
+        unmarked: angzarr_bus::Start::Beginning,
     }
 }
 

@@ -14,7 +14,7 @@ use crate::remote::Call;
 use crate::RemoteStore;
 use angzarr_bus::{
     Body, Delivery, Feed, MaybeSend, Opening, OrderingKey, PullTransport, Pumped, Settle, Sink,
-    Stop, Transport,
+    Start, Stop, Transport,
 };
 use angzarr_ports::{EventRead, StoreError, StreamRef};
 use angzarr_proto::v1::{Cover, EventBook};
@@ -32,7 +32,8 @@ const HELD: Duration = Duration::from_millis(50);
 /// then announces, stream by stream and one sequence at a time, what the
 /// subscriber has not yet handled: from its mark in the opening
 /// ([`Opening::marks`], read by the bus from the subscriber's tracker,
-/// wherever it keeps them; 0 for a stream not listed) to the head the writer
+/// wherever it keeps them; for a stream not listed, 0, or the head it joins
+/// at when opened [now](Start::Now)) to the head the writer
 /// lists, each a `Body::Reference` the bus fills through
 /// `RemoteStore`. A stop therefore takes nothing new once the delivery in
 /// its handler settles, however far behind the subscriber was. Pushed
@@ -89,6 +90,7 @@ impl PullTransport for Followed {
         let feed = Pushes {
             store: &self.store,
             marks,
+            unmarked: opening.unmarked,
             name: opening.name.to_string(),
             domains: opening.scope.domains().to_vec(),
             books: AsyncMutex::new(None),
@@ -131,6 +133,8 @@ struct Pushes<'s> {
     store: &'s RemoteStore,
     /// The subscriber's mark on each stream it holds one on, as opened.
     marks: BTreeMap<OrderingKey, u64>,
+    /// Where a stream with no mark starts.
+    unmarked: Start,
     name: String,
     domains: Vec<String>,
     /// The joined push; `None` before the first join and after it ended.
@@ -180,8 +184,12 @@ impl Pushes<'_> {
                 let Some(last) = head.next_sequence.checked_sub(1) else {
                     continue;
                 };
-                let marked = self.marks.get(&OrderingKey::of(&stream));
-                owed.push((stream, marked.copied().unwrap_or_default(), last));
+                let marked = self.marks.get(&OrderingKey::of(&stream)).copied();
+                let from = marked.unwrap_or(match self.unmarked {
+                    Start::Beginning => 0,
+                    Start::Now => head.next_sequence,
+                });
+                owed.push((stream, from, last));
             }
         }
         let mut state = self.state();

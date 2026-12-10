@@ -1,0 +1,264 @@
+//! angzarr's NATS JetStream adapter of `angzarr-bus`'s transport port: the
+//! live feed ([`PullTransport`], served through
+//! [`Pumped`](angzarr_bus::Pumped)) and the publish side ([`Publish`]).
+//! Native only: an application wires it in; `angzarr-embedded`'s core does
+//! not depend on it, and stays wasm-clean.
+//!
+//! **Positions are angzarr's, never the broker's.** Each feed is a session:
+//! an ephemeral consumer created when it opens and deleted when it closes,
+//! starting at the beginning or "now" as the opening says, and dropping
+//! (acking) what the opening's marks cover. An ack is sent only after the
+//! bus has recorded its position. What the server keeps of a consumer, or
+//! of acks, is a cache nothing relies on: a lost session is a rejoin from
+//! the marks, with the store's catch-up covering what the feed does not
+//! carry.
+//!
+//! **What JetStream adds, kept here and out of the port:**
+//! - one subject per stream, `<prefix>.<domain>.<edition>.<root>`
+//!   (`subject.rs`), so a subscription filters its domains and JetStream keeps
+//!   each stream's order;
+//! - message-id dedup of a publish repeated within the stream's duplicate
+//!   window (`Nats-Msg-Id`, the subject and the sequence); the bus drops
+//!   repeats by its marks anyway;
+//! - retention that refuses a new publish rather than discarding what a
+//!   consumer has not taken (`discard: new`): a full stream fails the
+//!   publish, and loses nothing committed, which catch-up reads from the
+//!   store.
+//!
+//! **Settling.** Handled is `ack`, held `nak` with its delay, dead-lettered
+//! `term`. Attempts are not reported ([`Delivery::attempt`] is `None`): a
+//! session's consumer is new, so JetStream's count would restart with each
+//! session, and a message held back in the feed would be counted for a
+//! redelivery its handler never saw. The bus counts them.
+//!
+//! # Dependencies
+//!
+//! - `async-nats`, NATS's official Rust client (owner ruling 2026-12-09:
+//!   JetStream is embedded's bus), on its `jetstream` feature, TLS by
+//!   `ring`.
+//! - `tokio` (`sync`, `macros`): the feed's lock over the consumer's
+//!   messages, its wake at a settlement, and `select!` between them;
+//!   async-nats runs on tokio already.
+//! - `futures-util`: `StreamExt::next` over the consumer's messages, which
+//!   async-nats yields as a `futures` stream.
+//! - `prost`: an event's protobuf bytes, the message payload.
+
+mod error;
+mod feed;
+mod subject;
+
+use std::time::Duration;
+
+use angzarr_bus::{Opening, Publish, PullTransport, Start};
+use angzarr_proto::v1::{Cover, EventPage};
+use async_nats::jetstream::consumer::{pull, AckPolicy, DeliverPolicy};
+use async_nats::jetstream::stream::{self, DiscardPolicy};
+use async_nats::jetstream::{self, message::PublishMessage};
+use prost::Message as _;
+
+pub use error::NatsError;
+pub use feed::{NatsFeed, NatsToken};
+
+/// This crate's en-US messages, its name first: what an edge's catalog
+/// embeds to render its diagnostics.
+pub const EN_US: (&str, &str) = (
+    env!("CARGO_PKG_NAME"),
+    include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
+);
+
+/// Where the adapter keeps events on the server, and how a session
+/// consumes them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// The JetStream stream's name.
+    pub stream: String,
+    /// The subjects' first token: every event is under `<prefix>.>`.
+    pub prefix: String,
+    /// How long a delivery may stay unacked before the server sends it
+    /// again ([`Transport::ack_wait`](angzarr_bus::Transport::ack_wait)).
+    pub ack_wait: Duration,
+    /// How many messages a session may have unacked, at least the
+    /// subscription's instances: those in its handlers and those the feed
+    /// holds back behind them.
+    pub window: usize,
+    /// The stream's size limit in bytes, `-1` for none: at it, a publish is
+    /// refused.
+    pub max_bytes: i64,
+    /// The stream's limit in messages, `-1` for none: at it, a publish is
+    /// refused.
+    pub max_messages: i64,
+    /// How long a message is kept, zero for ever: older ones are removed,
+    /// and reached by catch-up from the store.
+    pub max_age: Duration,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            stream: "ANGZARR".to_string(),
+            prefix: "angzarr".to_string(),
+            ack_wait: Duration::from_secs(30),
+            window: 64,
+            max_bytes: -1,
+            max_messages: -1,
+            max_age: Duration::ZERO,
+        }
+    }
+}
+
+/// The bus's transport and publish side over one JetStream stream. See the
+/// crate.
+#[derive(Clone, Debug)]
+pub struct NatsTransport {
+    context: jetstream::Context,
+    settings: Settings,
+}
+
+impl NatsTransport {
+    /// Over `client`'s JetStream, as `settings` say. The stream is made or
+    /// brought to them by [`NatsTransport::ensure_stream`].
+    pub fn new(client: async_nats::Client, settings: Settings) -> NatsTransport {
+        NatsTransport {
+            context: jetstream::new(client),
+            settings,
+        }
+    }
+
+    /// Its settings.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Create the stream, or bring it to the settings: its subjects, limits
+    /// and `discard: new`.
+    pub async fn ensure_stream(&self) -> Result<(), NatsError> {
+        let settings = &self.settings;
+        let config = stream::Config {
+            name: settings.stream.clone(),
+            subjects: vec![format!("{}.>", settings.prefix)],
+            discard: DiscardPolicy::New,
+            max_bytes: settings.max_bytes,
+            max_messages: settings.max_messages,
+            max_age: settings.max_age,
+            ..stream::Config::default()
+        };
+        let made = self.context.create_or_update_stream(config).await;
+        made.map(drop).map_err(|error| NatsError::Stream {
+            stream: settings.stream.clone(),
+            ext_err_txt: error.to_string(),
+        })
+    }
+
+    /// The consumer a session of `opening` reads through.
+    fn consumer(&self, opening: &Opening<'_>) -> pull::Config {
+        let prefix = &self.settings.prefix;
+        let filter_subjects = (opening.scope.domains().iter())
+            .map(|domain| subject::of_domain(prefix, domain))
+            .collect();
+        let deliver_policy = match opening.unmarked {
+            Start::Beginning => DeliverPolicy::All,
+            Start::Now => DeliverPolicy::New,
+        };
+        let window = self.window(opening);
+        pull::Config {
+            description: Some(opening.name.to_string()),
+            deliver_policy,
+            ack_policy: AckPolicy::Explicit,
+            ack_wait: self.settings.ack_wait,
+            // The bus decides the last attempt: the server never stops.
+            max_deliver: -1,
+            filter_subjects,
+            max_ack_pending: i64::try_from(window).unwrap_or(i64::MAX),
+            ..pull::Config::default()
+        }
+    }
+
+    fn window(&self, opening: &Opening<'_>) -> usize {
+        (self.settings.window).max(opening.credit.instances().get())
+    }
+
+    fn consumer_failed(opening: &Opening<'_>, error: impl std::fmt::Display) -> NatsError {
+        NatsError::Consumer {
+            subscription: opening.name.to_string(),
+            ext_err_txt: error.to_string(),
+        }
+    }
+}
+
+impl PullTransport for NatsTransport {
+    type Token = NatsToken;
+    type Error = NatsError;
+    type Feed<'t> = NatsFeed<'t>;
+
+    fn ack_wait(&self) -> Option<Duration> {
+        Some(self.settings.ack_wait)
+    }
+
+    /// Create the session's consumer and start pulling: once this returns,
+    /// whatever is published is delivered (attached).
+    async fn open<'t>(&'t self, opening: Opening<'_>) -> Result<NatsFeed<'t>, NatsError> {
+        let config = self.consumer(&opening);
+        let stream = &self.settings.stream;
+        let created = self.context.create_consumer_on_stream(config, stream).await;
+        let consumer: jetstream::consumer::Consumer<pull::Config> =
+            created.map_err(|error| Self::consumer_failed(&opening, error))?;
+        let name = consumer.cached_info().name.clone();
+        let pulling = consumer
+            .stream()
+            .max_messages_per_batch(self.window(&opening));
+        let messages =
+            (pulling.messages().await).map_err(|error| Self::consumer_failed(&opening, error))?;
+        let marks = (opening.marks.iter())
+            .filter(|(cover, _)| opening.scope.holds(cover))
+            .map(|(cover, mark)| (angzarr_bus::OrderingKey::of(cover), *mark))
+            .collect();
+        Ok(NatsFeed {
+            transport: self,
+            subscription: opening.name.to_string(),
+            consumer: name,
+            messages: tokio::sync::Mutex::new(messages),
+            state: std::sync::Mutex::new(feed::State {
+                gate: angzarr_bus::CreditGate::new(opening.credit),
+                marks,
+                held: Default::default(),
+                parked: Default::default(),
+            }),
+            settled: tokio::sync::Notify::new(),
+        })
+    }
+}
+
+impl Publish for NatsTransport {
+    type Error = NatsError;
+
+    /// Each page to its stream's subject, its payload the event's bytes and
+    /// its message id the subject and sequence; sent in order, then each
+    /// publish's acknowledgement awaited: the server has stored them all.
+    async fn publish<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: &'a [EventPage],
+    ) -> Result<(), NatsError> {
+        let subject = subject::of(&self.settings.prefix, stream);
+        let failed = |sequence: u64, error: &dyn std::fmt::Display| NatsError::Publish {
+            subject: subject.clone(),
+            sequence,
+            ext_err_txt: error.to_string(),
+        };
+        let mut acks = Vec::with_capacity(pages.len());
+        for page in pages {
+            let outgoing = PublishMessage::build()
+                .payload(page.encode_to_vec().into())
+                .message_id(format!("{subject}:{}", page.sequence));
+            let sent = self.context.send_publish(subject.clone(), outgoing).await;
+            acks.push((
+                page.sequence,
+                sent.map_err(|error| failed(page.sequence, &error))?,
+            ));
+        }
+        for (sequence, ack) in acks {
+            ack.await.map_err(|error| failed(sequence, &error))?;
+        }
+        Ok(())
+    }
+}

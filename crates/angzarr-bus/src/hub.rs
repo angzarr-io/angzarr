@@ -82,7 +82,7 @@ use super::positions::{DurablePositions, Positions};
 use super::recovery::{Pages, Recover, Recovered, Resolve, StoreRead};
 use super::retry::{Patience, RetryPolicy};
 use super::served::{Outcome, Unstarted};
-use super::transport::{Body, Delivery, Opening, Settle, Sink, Timer, Transport};
+use super::transport::{Body, Delivery, Opening, Settle, Sink, Start, Timer, Transport};
 use super::{Bus, Credit, Failed, Handler, Report, Scope, Served, Stop, Subscription};
 
 /// The code of a missing sequence's failure, as served.
@@ -607,6 +607,9 @@ where
         scope: &pool.scope,
         credit: pool.credit,
         marks: &marks,
+        // Every stream from its start: the hub has no catch-up of its own
+        // to run once attached, so the feed carries all of it.
+        unmarked: Start::Beginning,
     };
     transport.run(opening, sink, stop).await
 }

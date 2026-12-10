@@ -363,7 +363,7 @@ struct Rig {
 impl Rig {
     async fn with(count: u64) -> Rig {
         let rig = Rig {
-            run: Run::default(),
+            run: scanned(),
             spy: Arc::default(),
             probe: Arc::default(),
         };
@@ -384,7 +384,7 @@ impl Rig {
         };
         Hub::reading(
             Pumped::new(transport),
-            &self.run.store,
+            self.run.store(),
             SpyDispatch(self.spy.clone()),
             reads,
             Sleeps,
@@ -474,7 +474,7 @@ fn reference(sequence: u64) -> (Cover, u64, Body) {
 #[tokio::test(start_paused = true)]
 async fn a_projectors_position_is_the_hubs_and_a_policys_its_dispatchs() {
     let rig = Rig::with(2).await;
-    let mut hub = rig.hub(rig.run.transport(&Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     rig.project(&mut hub, "projector", 1);
     let policy = Subscription::policy(one(), "policy".to_string());
     assert!(hub.subscribe(policy).is_ok());
@@ -541,13 +541,16 @@ async fn a_hub_hands_back_its_dispatch_and_its_transport() {
 #[tokio::test(start_paused = true)]
 async fn a_hub_names_its_subscriptions_and_scopes_and_its_store() {
     let rig = Rig::with(0).await;
-    let mut hub = rig.hub(rig.run.transport(&Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     let two = Subscription::projector(Scope::of(DOMAIN, &["second"]), credit(1), "two".to_string());
     rig.project(&mut hub, "one", 1);
     assert!(hub.subscribe(two).is_ok());
     let (one, both) = (Scope::domain(DOMAIN), Scope::of(DOMAIN, &["second"]));
     assert_eq!(hub.subscriptions(), [("one", &one), ("two", &both)]);
-    assert!(std::ptr::eq(hub.store(), &rig.run.store), "the hub's store");
+    assert!(
+        std::ptr::eq(hub.store(), rig.run.store()),
+        "the hub's store"
+    );
 }
 
 /// What waits ahead of the mark stays unsettled, as many as the transport's
@@ -934,7 +937,7 @@ async fn a_recovery_that_numbers_an_event_wrongly_holds_there_and_is_never_hande
 #[tokio::test(start_paused = true)]
 async fn a_purged_streams_tombstone_is_handed_as_an_event_and_the_position_moves_past_it() {
     let rig = Rig::with(2).await;
-    let mut hub = rig.hub(rig.run.transport(&Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
     serve(&mut hub, move || spy.handed().len() >= 2).await;
@@ -1048,7 +1051,7 @@ impl angzarr_bus::Positions for Counting {
 async fn a_subscription_with_its_own_tracker_reads_its_marks_once_and_records_each_handled_event() {
     let rig = Rig::with(3).await;
     let tracker = Arc::new(Counting::default());
-    let mut hub = rig.hub(rig.run.transport(&Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     let scope = Scope::domain(DOMAIN);
     let own = Subscription::projector(scope, credit(1), "projector".to_string())
         .positions(tracker.clone());
@@ -1072,7 +1075,7 @@ async fn a_subscription_with_its_own_tracker_reads_its_marks_once_and_records_ea
 #[tokio::test(start_paused = true)]
 async fn a_policy_on_a_tracker_that_cannot_commit_with_outputs_is_refused_and_a_projector_is_not() {
     let rig = Rig::with(0).await;
-    let mut hub = rig.hub(rig.run.transport(&Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     let tracker = Arc::new(Counting::default());
     let policy = Subscription::policy(one(), "policy".to_string()).positions(tracker.clone());
     assert_eq!(
@@ -1193,7 +1196,7 @@ async fn a_tracker_that_keeps_its_own_marks_restarted_is_delivered_from_its_mark
     let tracker = Arc::new(SelfMarked::holding(&[(stream(), 3)]));
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let watched = Watched {
-        inner: rig.run.transport(&Soon),
+        inner: transport_of(&rig.run, &Soon),
         delivered: delivered.clone(),
     };
     let mut hub = rig.hub(watched);
@@ -1585,7 +1588,7 @@ async fn trail(run: Run, seed: u64) -> Vec<(u8, u64)> {
         spy: Arc::default(),
         probe: Arc::default(),
     };
-    let mut hub = rig.hub(rig.run.transport(&Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     rig.project(&mut hub, "projector", 3);
     let mut random = Lcg(seed);
     for _ in 0..25 {
@@ -1614,8 +1617,8 @@ async fn trail(run: Run, seed: u64) -> Vec<(u8, u64)> {
 #[tokio::test(start_paused = true)]
 async fn following_a_random_history_by_the_feed_or_by_a_full_scan_hands_the_same_events() {
     for seed in 1..=25 {
-        let scanned = trail(Run::default(), seed).await;
-        let followed = trail(Run::incremental(), seed).await;
+        let scanned = trail(scanned(), seed).await;
+        let followed = trail(incremental(), seed).await;
         assert!(!scanned.is_empty(), "seed {seed} handed something");
         assert_eq!(
             followed, scanned,

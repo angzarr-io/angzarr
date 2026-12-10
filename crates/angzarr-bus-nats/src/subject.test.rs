@@ -1,0 +1,91 @@
+//! A stream's subject: one per stream, reversible, and a valid NATS subject
+//! whatever the domain or edition holds.
+
+use super::*;
+
+fn cover(domain: &str, edition: Option<&str>, root: Option<Vec<u8>>) -> Cover {
+    Cover {
+        domain: domain.to_string(),
+        root: root.map(|value| Uuid {
+            value: value.into(),
+        }),
+        edition: edition.map(str::to_string),
+    }
+}
+
+/// Why: a delivery names its stream from its subject alone, so every
+/// stream, odd names, editions and absent roots included, comes back as it
+/// was published.
+#[test]
+fn a_subject_names_its_stream_back() {
+    let streams = [
+        cover("player", None, Some(vec![1; 16])),
+        cover("player", Some("what-if"), Some(vec![0xab; 16])),
+        cover("odd.name *>\u{e9}_~", Some(""), Some(Vec::new())),
+        cover("run", Some("_"), None),
+    ];
+    for stream in streams {
+        let subject = of("angzarr", &stream);
+        assert_eq!(
+            super::stream("angzarr", &subject),
+            Some(stream),
+            "{subject}"
+        );
+    }
+}
+
+/// Why: NATS splits a subject at `.` and reads `*`, `>` and whitespace as
+/// wildcards or separators: a domain holding one must not leak into the
+/// subject, or one stream's events land on another's subject.
+#[test]
+fn a_subject_has_four_tokens_of_safe_characters() {
+    let subject = of("angzarr", &cover("a.b *>\t", Some("c.d"), Some(vec![7])));
+    let tokens: Vec<&str> = subject.split('.').collect();
+    assert_eq!(tokens.len(), 4, "{subject}");
+    let unsafe_char = |c: char| c == '*' || c == '>' || c.is_whitespace();
+    assert!(!subject.contains(unsafe_char), "{subject}");
+}
+
+/// Why: main's edition and an edition named "" are different streams to
+/// the cover, and an absent root differs from an empty one: neither pair
+/// may share a subject.
+#[test]
+fn absent_and_empty_have_subjects_apart() {
+    let main = of("angzarr", &cover("d", None, Some(vec![1])));
+    let empty = of("angzarr", &cover("d", Some(""), Some(vec![1])));
+    assert_ne!(main, empty);
+    let rootless = of("angzarr", &cover("d", None, None));
+    let empty_root = of("angzarr", &cover("d", None, Some(Vec::new())));
+    assert_ne!(rootless, empty_root);
+}
+
+/// Why: a subscription filters its domains by `<prefix>.<domain>.>`, which
+/// must match the domain's streams and no other domain's, a domain that
+/// shares a prefix with it included.
+#[test]
+fn a_domain_filter_is_the_domain_token_and_the_rest() {
+    let filter = of_domain("angzarr", "player");
+    let base = filter.strip_suffix(".>").expect("a wildcard tail");
+    let player = of("angzarr", &cover("player", None, Some(vec![1])));
+    let players = of("angzarr", &cover("players", None, Some(vec![1])));
+    assert!(player.starts_with(&format!("{base}.")), "{player}");
+    assert!(!players.starts_with(&format!("{base}.")), "{players}");
+}
+
+/// Why: a message on the stream's subjects that this adapter did not
+/// write (another prefix, a token missing or malformed) is no event, and
+/// names no stream.
+#[test]
+fn a_subject_not_ours_names_no_stream() {
+    for subject in [
+        "other.~d._._",
+        "angzarr.~d._",
+        "angzarr.~d._._.extra",
+        "angzarr.d._._",
+        "angzarr.~d._.~0",
+        "angzarr.~d_zz._._",
+        "angzarr._._._",
+    ] {
+        assert_eq!(stream("angzarr", subject), None, "{subject}");
+    }
+}

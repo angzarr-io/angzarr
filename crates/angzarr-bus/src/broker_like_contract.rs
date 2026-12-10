@@ -110,6 +110,10 @@ impl<K: Sink> Sink for Carried<'_, K> {
         }
         settle
     }
+
+    fn attached(&self) {
+        self.inner.attached();
+    }
 }
 
 /// Pending `times` times, waking itself, so what is polled beside it runs.

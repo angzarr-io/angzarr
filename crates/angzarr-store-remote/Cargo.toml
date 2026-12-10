@@ -44,7 +44,6 @@ angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
 angzarr-coordinator = { path = "../angzarr-coordinator", default-features = false }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", features = ["tail", "subscribe"] }
 angzarr-reads = { path = "../angzarr-reads" }
-prost-types = "0.14"
 test-dir.workspace = true
 mutants.workspace = true
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "sync"] }

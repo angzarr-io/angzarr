@@ -52,7 +52,7 @@ jobs:
           GROUP_TABLE: |
             [
               {"name": "ports", "crates": "angzarr-ports"},
-              {"name": "bus", "crates": "angzarr-bus"},
+              {"name": "bus", "crates": "angzarr-bus angzarr-bus-nats"},
               {"name": "yaml", "crates": "angzarr-yaml"},
               {"name": "store-transfer", "crates": "angzarr-store-transfer"},
               {"name": "coordinator-base", "crates": "angzarr-coordinator-base"},
@@ -108,6 +108,8 @@ jobs:
           sudo apt-get install -y -q gdb
           cargo install --git "$CHERENKOV_GIT" --rev "$CHERENKOV_REV" --locked cherenkov
           cherenkov --version
+      # The pinned nats-server the NATS adapter's tests spawn (into target/).
+      - run: just nats-server
       - run: just mutants-all
         env:
           MUTANTS_ONLY: ${{ matrix.crates }}

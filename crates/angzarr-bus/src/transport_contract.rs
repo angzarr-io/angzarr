@@ -24,6 +24,8 @@
 //! | [`a_stop_drains_what_is_in_flight_and_delivers_nothing_new`] | the drain: settle what is in flight, take nothing new |
 //! | [`a_stop_fired_before_the_run_delivers_nothing`] | a stop already fired |
 //! | [`a_delivery_taken_as_the_stop_fires_is_not_lost`] | `Feed::next` is cancel-safe: a delivery a cancelled ask had taken is delivered again, never lost and never settled |
+//! | [`a_transport_is_attached_once_before_its_first_delivery`] | the attached signal a catch-up waits for |
+//! | [`a_stream_opened_now_delivers_only_what_follows_the_attach`] | [`Start::Now`]: nothing from before the attach, everything after it |
 //!
 //! **Broker-like.** [`transport_contract!`](crate::transport_contract) runs
 //! every check twice: exact, and with the harness [`Brokered`]: the transport
@@ -56,7 +58,7 @@ use angzarr_proto::v1::{Cover, EventPage, Uuid};
 
 use super::Carry;
 use crate::stop::{stop, StopHandle};
-use crate::transport::{Body, Delivery, Opening, OrderingKey, Settle, Sink, Transport};
+use crate::transport::{Body, Delivery, Opening, OrderingKey, Settle, Sink, Start, Transport};
 use crate::{Credit, Scope};
 
 /// A transport implementation, as the checks drive it.
@@ -543,6 +545,64 @@ pub async fn a_delivery_taken_as_the_stop_fires_is_not_lost<H: TransportHarness>
     assert!(!owed || delivered == Some((a, 0)), "nothing was lost");
 }
 
+/// Why: a caller that opens at [`Start::Now`] catches up from the store
+/// once the transport says it is attached, so the attach comes before
+/// anything is delivered, and once a run: a transport that never says it,
+/// or says it late, leaves a gap between the store and the feed.
+pub async fn a_transport_is_attached_once_before_its_first_delivery<H: TransportHarness>(
+    harness: H,
+) {
+    let a = stream(&harness.domain(), 1);
+    append(&harness, &a, 1).await;
+    let transport = harness.transport(harness.carry());
+    let scope = Scope::domain(&harness.domain());
+    let sink = Taking::handling();
+    let wait = received(&harness, &sink, 1, "the delivery");
+    running(
+        &harness,
+        &transport,
+        (&scope, credit(1), &[]),
+        &sink,
+        |_| wait,
+    )
+    .await;
+    assert_eq!(sink.attaches(), 1, "attached once");
+    assert!(sink.attached_first(), "attached before the first delivery");
+}
+
+/// Why: a subscription opened at [`Start::Now`] reads what came before
+/// from the store, so its transport must not deliver that (a broker's
+/// retention may not reach it anyway), and must deliver everything
+/// committed once it said it was attached, a stream new since included,
+/// from its first event. A transport that starts at the beginning repeats
+/// the catch-up; one that starts at its first poll loses what fell between.
+pub async fn a_stream_opened_now_delivers_only_what_follows_the_attach<H: TransportHarness>(
+    harness: H,
+) {
+    let (a, b) = (stream(&harness.domain(), 1), stream(&harness.domain(), 2));
+    append(&harness, &a, 2).await;
+    let transport = harness.transport(harness.carry());
+    let scope = Scope::domain(&harness.domain());
+    let sink = Taking::handling();
+    let steps = |_: StopHandle| async {
+        attached(&harness, &sink).await;
+        append(&harness, &a, 1).await;
+        append(&harness, &b, 1).await;
+        received(&harness, &sink, 2, "what followed the attach").await;
+        yields(WAITS).await;
+    };
+    let now = Opening {
+        unmarked: Start::Now,
+        ..opening(&scope, credit(2), &[])
+    };
+    running_opened(&harness, &transport, now, &sink, steps).await;
+    assert_eq!(
+        starts(&sink),
+        [(a, 2), (b, 0)],
+        "what followed the attach, a new stream from its start, nothing before"
+    );
+}
+
 /// A stop fired before the run begins delivers nothing: it ends at once.
 pub async fn a_stop_fired_before_the_run_delivers_nothing<H: TransportHarness>(harness: H) {
     let a = stream(&harness.domain(), 1);
@@ -582,6 +642,8 @@ macro_rules! transport_contract {
             a_stop_drains_what_is_in_flight_and_delivers_nothing_new,
             a_stop_fired_before_the_run_delivers_nothing,
             a_delivery_taken_as_the_stop_fires_is_not_lost,
+            a_transport_is_attached_once_before_its_first_delivery,
+            a_stream_opened_now_delivers_only_what_follows_the_attach,
         );
     };
     (purge, $(#[$t:meta])+, $f:expr) => {
@@ -634,6 +696,8 @@ pub const CHECKS: &[&str] = &[
     "a_stop_drains_what_is_in_flight_and_delivers_nothing_new",
     "a_stop_fired_before_the_run_delivers_nothing",
     "a_delivery_taken_as_the_stop_fires_is_not_lost",
+    "a_transport_is_attached_once_before_its_first_delivery",
+    "a_stream_opened_now_delivers_only_what_follows_the_attach",
 ];
 
 fn stream(domain: &str, n: u8) -> Cover {
@@ -651,12 +715,14 @@ fn credit(instances: usize) -> Credit {
 /// What a run is opened with: its scope, its credit, and its marks.
 type Opened<'a> = (&'a Scope, Credit, &'a [(Cover, u64)]);
 
+/// What a run is opened with, each unmarked stream from its beginning.
 fn opening<'a>(scope: &'a Scope, credit: Credit, marks: &'a [(Cover, u64)]) -> Opening<'a> {
     Opening {
         name: NAME,
         scope,
         credit,
         marks,
+        unmarked: Start::Beginning,
     }
 }
 
@@ -688,6 +754,10 @@ struct Taking {
 
 #[derive(Default)]
 struct Taken {
+    /// How many times the transport said it was attached.
+    attaches: usize,
+    /// Whether it had, when the first delivery came.
+    attached_first: Option<bool>,
     /// Each delivery, in the order it came, but those of what was settled
     /// handled already.
     received: Vec<Delivery>,
@@ -741,6 +811,14 @@ impl Taking {
         self.lock().duplicates
     }
 
+    fn attaches(&self) -> usize {
+        self.lock().attaches
+    }
+
+    fn attached_first(&self) -> bool {
+        self.lock().attached_first == Some(true)
+    }
+
     /// Answer the `at`th delivery received, for a manual sink.
     fn answer(&self, at: usize, settle: Settle) {
         self.lock().answers.insert(at, settle);
@@ -768,6 +846,8 @@ impl Sink for Taking {
         let id = (delivery.key.clone(), delivery.sequence);
         let at = {
             let mut state = self.lock();
+            let attached = state.attaches > 0;
+            state.attached_first.get_or_insert(attached);
             if state.settled.contains(&id) {
                 state.duplicates += 1;
                 return Settle::Handled;
@@ -782,6 +862,11 @@ impl Sink for Taking {
         }
         self.bell.notify();
         settle
+    }
+
+    fn attached(&self) {
+        self.lock().attaches += 1;
+        self.bell.notify();
     }
 }
 
@@ -850,8 +935,24 @@ async fn running<H, T, F>(
     T: Transport,
     F: Future<Output = ()>,
 {
+    let opened = opening(scope, credit, marks);
+    running_opened(harness, transport, opened, sink, steps).await;
+}
+
+/// [`running`], opened as `opened` says.
+async fn running_opened<H, T, F>(
+    harness: &H,
+    transport: &T,
+    opened: Opening<'_>,
+    sink: &Taking,
+    steps: impl FnOnce(StopHandle) -> F,
+) where
+    H: TransportHarness,
+    T: Transport,
+    F: Future<Output = ()>,
+{
     let (handle, stopped) = stop();
-    let mut run = pin!(transport.run(opening(scope, credit, marks), sink, stopped));
+    let mut run = pin!(transport.run(opened, sink, stopped));
     let mut driven = Driven::new(harness, run.as_mut());
     let mut steps = pin!(steps(handle.clone()));
     let early = driven
@@ -892,10 +993,27 @@ async fn crashing<H, T, F>(
 /// Resolves once `sink` has been delivered `count` deliveries, or panics at
 /// the harness's deadline.
 async fn received<H: TransportHarness>(harness: &H, sink: &Taking, count: usize, what: &str) {
+    until(harness, sink, what, || sink.count() >= count).await;
+}
+
+/// Resolves once the transport said it is attached, or panics at the
+/// harness's deadline.
+async fn attached<H: TransportHarness>(harness: &H, sink: &Taking) {
+    until(harness, sink, "attached", || sink.attaches() > 0).await;
+}
+
+/// Resolves once `holds`, checked at each ring of `sink`'s bell, or panics
+/// at the harness's deadline.
+async fn until<H: TransportHarness>(
+    harness: &H,
+    sink: &Taking,
+    what: &str,
+    holds: impl Fn() -> bool,
+) {
     let waiting = async {
         loop {
             let rung = sink.bell.wait();
-            if sink.count() >= count {
+            if holds() {
                 return;
             }
             rung.await;

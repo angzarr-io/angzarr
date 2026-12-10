@@ -137,4 +137,8 @@ allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"]
 crate = "angzarr-store-remote"
 allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"]
 
+[[licenses.exceptions]]
+crate = "angzarr-bus-nats"
+allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"]
+
 # END licences.sh

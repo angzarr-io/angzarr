@@ -72,9 +72,12 @@
 //! # Features
 //!
 //! - `contract`: the conformance suite, [`contract`] and
-//!   [`bus_contract!`](crate::bus_contract) for a bus, and
+//!   [`bus_contract!`](crate::bus_contract) for a bus,
 //!   [`contract::transport`] and
-//!   [`transport_contract!`](crate::transport_contract) for a transport.
+//!   [`transport_contract!`](crate::transport_contract) for a transport, and
+//!   [`contract::reference`], the suites' reference run, whose live feed is
+//!   any transport's (it takes angzarr-ports' in-memory and faulty stores,
+//!   prost-types and tokio's timer).
 
 mod credit;
 mod drain;
@@ -108,7 +111,8 @@ pub use stop::{stop, Fired, Stop, StopHandle};
 pub use store::{ChangeSource, Following, StoreFeed, StoreToken, StoreTransport};
 pub use subscription::{Credit, Handler, Scope, Subscription};
 pub use transport::{
-    Body, Delivery, Feed, Opening, OrderingKey, PullTransport, Settle, Sink, Timer, Transport,
+    Body, Delivery, Feed, Opening, OrderingKey, Publish, PullTransport, Settle, Sink, Start, Timer,
+    Transport,
 };
 
 /// The ports' bounds that differ by target, as the bus uses them.

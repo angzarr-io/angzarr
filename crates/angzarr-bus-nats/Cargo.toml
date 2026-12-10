@@ -1,0 +1,46 @@
+[package]
+name = "angzarr-bus-nats"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"
+description = "angzarr's NATS JetStream adapter of angzarr-bus's transport port: the live feed and the publish side, native only"
+repository = "https://github.com/angzarr-io/angzarr"
+publish = false
+
+# A member of the workspace, with every package field set here: nothing is
+# inherited. Native only: async-nats needs tokio's networking, so no wasm32
+# build, and angzarr-embedded's core never depends on it (an application
+# wires it in).
+
+[features]
+# The bus's purge checks in its contract run (the suite's tombstone check).
+purge = ["angzarr-bus/purge", "angzarr-ports/purge"]
+
+# Each dependency's reason is in the crate's docs (src/lib.rs, "Dependencies").
+[dependencies]
+angzarr-bus = { path = "../angzarr-bus" }
+angzarr-proto = { path = "../angzarr-proto" }
+async-nats = { version = "0.53", default-features = false, features = ["jetstream", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
+coded-diagnostic = { workspace = true }
+futures-util = { version = "0.3", default-features = false }
+prost = "0.14"
+tokio = { version = "1", features = ["sync", "macros"] }
+
+[build-dependencies]
+coded-diagnostic = { workspace = true, features = ["build"] }
+
+# angzarr-bus's bus and transport suites over a spawned nats-server, on the
+# suites' reference run (`contract`); angzarr-ports for the store's error;
+# each check's server stores under a test-dir directory.
+[dev-dependencies]
+angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
+# `purge` on for the tests: the suite's harness gains `purge` whenever
+# angzarr-bus's purge is on anywhere in the build, so the tests always
+# carry it.
+angzarr-bus-nats = { path = ".", features = ["purge"] }
+angzarr-ports = { path = "../angzarr-ports" }
+test-dir = { workspace = true }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

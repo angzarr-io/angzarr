@@ -104,6 +104,11 @@ enum Flaw {
     /// A feed counts a delivery taken as soon as it has it: an ask dropped
     /// after it took one loses it.
     DropsOnCancel,
+    // ---- attaching
+    /// A transport never says it is attached.
+    Unattached,
+    /// A transport opened now starts every unmarked stream at its beginning.
+    IgnoresNow,
 }
 
 /// The reference run, with a flaw. See the module.
@@ -119,7 +124,7 @@ struct Broken {
 impl Broken {
     fn new(flaw: Option<Flaw>) -> Broken {
         Broken {
-            run: Run::default(),
+            run: scanned(),
             flaw,
             spare: AtomicUsize::new(0),
             seen: Arc::default(),
@@ -140,15 +145,12 @@ impl Broken {
     fn hub<T>(&self, transport: T, carry: Carry) -> BrokenBus<'_, T> {
         let letters = match self.is(Flaw::NoLetters) {
             true => &self.spare,
-            false => &self.run.letters,
+            false => self.run.letters(),
         };
         let dispatch = Flawed {
-            inner: Reference {
-                store: &self.run.store,
-                letters,
-            },
+            inner: Reference::new(self.run.store(), letters),
             flaw: self.flaw,
-            real: &self.run.letters,
+            real: self.run.letters(),
         };
         let reads = Reads {
             inner: self.run.reads(),
@@ -169,7 +171,7 @@ impl Broken {
             },
             false => retry(),
         };
-        Hub::reading(transport, &self.run.store, dispatch, reads, Sleeps).retrying(retry, || 0.0)
+        Hub::reading(transport, self.run.store(), dispatch, reads, Sleeps).retrying(retry, || 0.0)
     }
 }
 
@@ -325,7 +327,7 @@ fn mislabeled(served: &angzarr_bus::Served) -> angzarr_bus::Served {
 
 /// The reference dispatch, with a flaw.
 struct Flawed<'s> {
-    inner: Reference<'s>,
+    inner: Reference<'s, StoreError>,
     flaw: Option<Flaw>,
     /// The letters a bus really keeps.
     real: &'s AtomicUsize,
@@ -502,6 +504,10 @@ impl<T: Transport> Transport for Halting<T> {
                     let (_handle, never) = angzarr_bus::stop();
                     self.inner.run(opening, sink, never).await
                 }
+                Some(Flaw::Unattached) => {
+                    let unattached = Unattached { inner: sink };
+                    self.inner.run(opening, &unattached, stop).await
+                }
                 Some(Flaw::Abandons) => {
                     let mut run = Box::pin(self.inner.run(opening, sink, stop.clone()));
                     let mut fired = Box::pin(stop.fired());
@@ -544,6 +550,10 @@ impl<K: BusSink> BusSink for Mangled<'_, K> {
             (_, settle) => settle,
         }
     }
+
+    fn attached(&self) {
+        self.inner.attached();
+    }
 }
 
 // ---------------------------------------------------------------- reads
@@ -556,7 +566,7 @@ struct Reads<'h> {
 
 /// [`Reads`]'s recovery.
 struct Invented<'a> {
-    inner: FaultedPages<'a>,
+    inner: FaultedPages<'a, angzarr_bus::StorePages<'a, MemoryStore>>,
     at: u64,
     to: u64,
     invents: bool,
@@ -634,7 +644,8 @@ impl Harness for Broken {
             Wake::Poll => &Soon,
             Wake::CommitOnly => &Never,
         };
-        let mut transport = StoreTransport::new(&self.run.store, timer, EVERY, Following::FullScan);
+        let mut transport =
+            StoreTransport::new(self.run.store(), timer, EVERY, Following::FullScan);
         if !self.is(Flaw::Deaf) {
             transport = transport.pushed_by(self.run.memory());
         }
@@ -699,6 +710,17 @@ impl Harness for Broken {
     }
 }
 
+/// A sink that never hears the transport is attached.
+struct Unattached<'a, K> {
+    inner: &'a K,
+}
+
+impl<K: BusSink> BusSink for Unattached<'_, K> {
+    async fn deliver(&self, delivery: angzarr_bus::Delivery) -> Settle {
+        self.inner.deliver(delivery).await
+    }
+}
+
 // ---------------------------------------------------------------- the transport harness
 
 /// A pull transport, with a flaw in what it delivers or how it reopens.
@@ -739,8 +761,13 @@ impl<T: PullTransport> PullTransport for Pulled<T> {
                 .collect(),
             _ => opening.marks.to_vec(),
         };
+        let unmarked = match self.flaw {
+            Some(Flaw::IgnoresNow) => angzarr_bus::Start::Beginning,
+            _ => opening.unmarked,
+        };
         let opened = Opening {
             marks: &marks,
+            unmarked,
             ..opening
         };
         Ok(PulledFeed {
@@ -821,7 +848,7 @@ impl TransportHarness for Broken {
 
     fn transport(&self, carry: Carry) -> Self::Transport<'_> {
         let pulled = Pulled {
-            inner: self.run.transport(&Soon),
+            inner: transport_of(&self.run, &Soon),
             flaw: self.flaw,
             seen: self.seen.clone(),
         };
@@ -1346,6 +1373,18 @@ mod transport_checks {
     async fn the_drain_check_fails_a_transport_that_ends_with_a_delivery_unsettled() {
         let check = kit::a_stop_drains_what_is_in_flight_and_delivers_nothing_new;
         catches(Flaw::Abandons, "it ended with a delivery unsettled", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_attached_check_fails_a_transport_that_never_says_it() {
+        let check = kit::a_transport_is_attached_once_before_its_first_delivery;
+        catches(Flaw::Unattached, "attached once", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_now_check_fails_a_transport_that_starts_at_the_beginning() {
+        let check = kit::a_stream_opened_now_delivers_only_what_follows_the_attach;
+        catches(Flaw::IgnoresNow, "left == right", check).await;
     }
 
     #[tokio::test(start_paused = true)]

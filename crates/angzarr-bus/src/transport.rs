@@ -44,6 +44,19 @@
 //! receive batch) bounds how many: the bus never hands one back to make
 //! room.
 //!
+//! **Attached, and from where.** A run says once that it is attached
+//! ([`Sink::attached`]), before its first delivery: from then on every event
+//! published is delivered. A stream with no mark in the [`Opening`] starts
+//! at its beginning, or, opened [`Start::Now`], at what follows the attach,
+//! the caller reading what came before from the store: a broker's
+//! retention never bounds what a subscription reaches.
+//!
+//! **Publishing.** [`Publish`] is the other side: what puts committed events
+//! on the feed, one message per stored sequence under its stream's
+//! [`OrderingKey`]. It is a seam: the coordinator drives it right after its
+//! commit, and a database's write log can drive it without the port
+//! changing.
+//!
 //! A transport delivers; the bus decides. Positions, ordering, dedup and
 //! the reading of predecessors are the bus's ([`Hub`](crate::Hub)), so a
 //! transport needs to keep nothing but its own cursor, and every
@@ -205,6 +218,25 @@ pub struct Opening<'a> {
     /// A purged stream starts at its mark too: the tombstone stands at the
     /// next sequence, and is the next delivery.
     pub marks: &'a [(Cover, u64)],
+    /// Where a stream [`Opening::marks`] does not list starts.
+    pub unmarked: Start,
+}
+
+/// Where a stream an [`Opening`] holds no mark for starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Start {
+    /// At its first event: all of it is delivered.
+    #[default]
+    Beginning,
+    /// At what is committed once the transport is attached
+    /// ([`Sink::attached`]): what came before is not delivered, and the
+    /// caller reads it from the store (catch-up), so a broker's retention
+    /// never bounds what a subscription can reach. A stream committed to
+    /// first after the attach starts at its first event. JetStream: deliver
+    /// policy `new`; Kafka: the latest offsets; RabbitMQ and SQS: a queue
+    /// bound now; the store's own transport: each stream's head as the
+    /// feed opens.
+    Now,
 }
 
 /// What a transport delivers into: one subscription of a bus.
@@ -212,6 +244,42 @@ pub trait Sink: MaybeSend + MaybeSync {
     /// One delivery: its settlement, once its turn in its stream has been
     /// handled. The call may wait; its delivery stays unsettled meanwhile.
     fn deliver(&self, delivery: Delivery) -> impl Future<Output = Settle> + MaybeSend + '_;
+
+    /// The transport is attached: every event published from this call on
+    /// is delivered by this run (at least once, as the run's contract
+    /// says). Called once per run, before its first delivery; not at all by
+    /// a run that ends before it attaches (a stop already fired). A caller
+    /// that opened at [`Start::Now`] catches up from the store only after
+    /// it, so nothing falls between what the store held and the live feed.
+    /// JetStream: the consumer created; Kafka: partitions assigned;
+    /// RabbitMQ: `basic.consume-ok`; a pull transport: its feed opened
+    /// ([`Pumped`](crate::Pumped) calls it).
+    fn attached(&self) {}
+}
+
+/// The publish side: what puts committed events on the live feed a
+/// [`Transport`] delivers. Whatever triggers a publish is the caller's and
+/// not the port's: the coordinator, right after its commit; a database's
+/// write log (a change feed) can drive the same call. A commit is in the
+/// store before it is published, so a publish that fails, or never
+/// happens (a crash between the two), loses nothing: a subscription
+/// reaches it by catching up from the store.
+pub trait Publish: MaybeSend + MaybeSync {
+    /// Why it failed.
+    type Error;
+
+    /// Publish `pages`, committed on `stream`, in their order: one message
+    /// per stored sequence, keyed by [`OrderingKey::of`]`(stream)`.
+    /// Resolves once the broker holds every one. Publishing a page again is
+    /// harmless: the bus drops what its marks cover, and an adapter may
+    /// drop it first by its broker's own dedup. A broker that will not take
+    /// it (at its limits) answers an error rather than discarding what a
+    /// subscription has not taken.
+    fn publish<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: &'a [EventPage],
+    ) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend + 'a;
 }
 
 /// A transport: runs one subscription's deliveries into a sink.
@@ -279,7 +347,9 @@ pub trait PullTransport: MaybeSend + MaybeSync {
     }
 
     /// Open `opening`'s feed, delivering each stream from its mark in
-    /// [`Opening::marks`] (or past it, where the broker's own cursor is).
+    /// [`Opening::marks`] (or past it, where the broker's own cursor is),
+    /// and each stream with none as [`Opening::unmarked`] says. Once it
+    /// returns, the feed is attached.
     fn open<'t>(
         &'t self,
         opening: Opening<'_>,

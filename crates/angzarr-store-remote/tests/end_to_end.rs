@@ -135,6 +135,7 @@ async fn a_client_folds_what_a_real_kernel_commits() {
                 scope: &scope,
                 credit: Credit::new(std::num::NonZeroUsize::new(2).unwrap()),
                 marks: &[],
+                unmarked: angzarr_bus::Start::Beginning,
             };
             transport.run(opening, &folded, stopped).await
         })
