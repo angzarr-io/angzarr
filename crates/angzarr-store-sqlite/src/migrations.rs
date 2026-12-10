@@ -414,61 +414,85 @@ impl Migrations for SqliteStore {
             .await
     }
 
-    /// Planned first without a lock, so a run with nothing to do takes
-    /// none (and runs on a store opened read-only); then on a connection
-    /// of its own to write, for a store on a file, or on its own for one
-    /// in memory.
+    /// Forward, as [`migrate_to`](SqliteStore::migrate_to) moves it.
     async fn run_to(&self, target: u64) -> Result<Vec<AppliedMigration>, StoreError> {
-        self.conn()
-            .settling(async {
-                let found = self.applied().await?;
-                if plan_run(&self.migrations(), &found, target)?.is_empty() {
-                    return Ok(Vec::new());
-                }
-                match self.path() {
-                    Some(path) => {
-                        let mut conn = writing(path, false).await?;
-                        let ran = run_to(&mut conn, Some(path), self.migrator(), target).await;
-                        conn.close().await.map_err(unavailable)?;
-                        ran
-                    }
-                    None => {
-                        run_to(
-                            &mut *self.connection().await?,
-                            None,
-                            self.migrator(),
-                            target,
-                        )
-                        .await
-                    }
-                }
-            })
-            .await
+        self.migrate_to(Direction::Run, target).await
     }
 
     /// As [`run_to`](Migrations::run_to), through [`undo_to`].
     async fn undo_to(&self, target: u64) -> Result<Vec<AppliedMigration>, StoreError> {
+        self.migrate_to(Direction::Undo, target).await
+    }
+}
+
+/// Which way a migration moves the store: forward ([`run_to`]) or back
+/// ([`undo_to`]).
+#[derive(Clone, Copy)]
+enum Direction {
+    Run,
+    Undo,
+}
+
+impl Direction {
+    fn plan(
+        self,
+        build: &[Migration],
+        ledger: &[AppliedMigration],
+        target: u64,
+    ) -> Result<Vec<u64>, StoreError> {
+        match self {
+            Direction::Run => plan_run(build, ledger, target),
+            Direction::Undo => plan_undo(build, ledger, target),
+        }
+    }
+
+    async fn apply(
+        self,
+        conn: &mut SqliteConnection,
+        path: Option<&Path>,
+        migrator: &Migrator,
+        target: u64,
+    ) -> Result<Vec<AppliedMigration>, StoreError> {
+        match self {
+            Direction::Run => run_to(conn, path, migrator, target).await,
+            Direction::Undo => undo_to(conn, path, migrator, target).await,
+        }
+    }
+}
+
+impl SqliteStore {
+    /// Planned first without a lock, so a run with nothing to do takes
+    /// none (and runs on a store opened read-only); then on a connection
+    /// of its own to write, for a store on a file, or on its own for one
+    /// in memory.
+    async fn migrate_to(
+        &self,
+        direction: Direction,
+        target: u64,
+    ) -> Result<Vec<AppliedMigration>, StoreError> {
         self.conn()
             .settling(async {
                 let found = self.applied().await?;
-                if plan_undo(&self.migrations(), &found, target)?.is_empty() {
+                if direction
+                    .plan(&self.migrations(), &found, target)?
+                    .is_empty()
+                {
                     return Ok(Vec::new());
                 }
                 match self.path() {
                     Some(path) => {
                         let mut conn = writing(path, false).await?;
-                        let undone = undo_to(&mut conn, Some(path), self.migrator(), target).await;
+                        let moved = direction
+                            .apply(&mut conn, Some(path), self.migrator(), target)
+                            .await;
                         conn.close().await.map_err(unavailable)?;
-                        undone
+                        moved
                     }
                     None => {
-                        undo_to(
-                            &mut *self.connection().await?,
-                            None,
-                            self.migrator(),
-                            target,
-                        )
-                        .await
+                        let mut conn = self.connection().await?;
+                        direction
+                            .apply(&mut conn, None, self.migrator(), target)
+                            .await
                     }
                 }
             })
