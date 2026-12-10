@@ -173,6 +173,7 @@ impl Registry {
                 state: Some(state),
                 commands: D::commands(),
                 events: D::events(),
+                facts: Vec::new(),
             }),
         };
         let descriptor = ComponentDescriptor {

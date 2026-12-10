@@ -147,6 +147,13 @@ pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String {
                 fields.push(("stream".to_string(), cover_text(cover)));
             }
         }
+        // The kernel dead-letters no fact: one held by another writer is
+        // logged by the stream it names.
+        Some(Payload::RejectedFact(book)) => {
+            if let Some(cover) = &book.cover {
+                fields.push(("stream".to_string(), cover_text(cover)));
+            }
+        }
         None => {}
     }
     let mut named = std::collections::BTreeSet::new();
@@ -530,7 +537,8 @@ fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<De
                 .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
                 .map(DeadLetterAt::Command),
         ),
-        None => None,
+        // The kernel dead-letters no fact: one is keyed by its trigger.
+        Some(Payload::RejectedFact(_)) | None => None,
     };
     let (stream, at) = named
         .filter(|(cover, _)| StreamRef::try_from(cover).is_ok())

@@ -122,6 +122,7 @@ fn table_descriptor() -> ComponentDescriptor {
                 ..CommandDescriptor::default()
             }],
             events: Vec::new(),
+            facts: Vec::new(),
         })),
     }
 }

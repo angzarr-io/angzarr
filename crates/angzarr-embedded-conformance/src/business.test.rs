@@ -336,6 +336,7 @@ impl Business {
                     type_name: format!("{}{name}", self.package),
                     conflict: conflict.into(),
                     refuses: refuses.difference(&undeclared).cloned().collect(),
+                    emits: Vec::new(),
                 }
             })
             .collect()

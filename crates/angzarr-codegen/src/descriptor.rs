@@ -83,6 +83,9 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
             state: state(),
             commands: commands(component),
             events: events(component),
+            // The facts' and commands' `emits` are slice 7d's (decision
+            // 14.146): not described yet.
+            facts: Vec::new(),
         }),
         ComponentKind::ProcessManager => Kind::ProcessManager(ProcessManagerDescriptor {
             aggregate: component.aggregate.clone(),
@@ -90,6 +93,7 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
             input_aggregates: component.sources.clone(),
             starting_types: component.starting_types.clone(),
             sends: component.sends.clone(),
+            events: Vec::new(),
         }),
         ComponentKind::Policy => Kind::Policy(PolicyDescriptor {
             input_aggregates: component.sources.clone(),
@@ -124,6 +128,7 @@ fn commands(component: &Component) -> Vec<CommandDescriptor> {
                 .iter()
                 .map(|r| r.full_name().to_string())
                 .collect(),
+            emits: Vec::new(),
         })
         .collect()
 }

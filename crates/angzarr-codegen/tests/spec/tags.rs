@@ -67,6 +67,14 @@ const SLICE_7B_REFUSAL_OUTPUTS: Tag = Tag {
     why: "slice 7b: a policy's refusal callback answering a list over its sends; the generated callback answers one fact of the source",
 };
 
+/// Each command's and fact's `emits`, and every event of an aggregate, in
+/// its descriptor (decision 14.146): the generated descriptor lists
+/// neither yet.
+const SLICE_7D_EMITS: Tag = Tag {
+    name: "pending_descriptor_emits",
+    why: "slice 7d: each command's and fact's emits and every event of the aggregate in its descriptor; the generated descriptor lists neither",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_options.feature
@@ -83,6 +91,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0565", UNBOUND_BUILT),
     ("C-0716#2", PENDING_PM_EVENTS),
     ("C-1034", PENDING_PM_EVENTS),
+    ("C-1035", SLICE_7D_EMITS),
+    ("C-1094", SLICE_7D_EMITS),
 ];
 
 /// The scenario's ID, its one `@C-NNNN` tag.

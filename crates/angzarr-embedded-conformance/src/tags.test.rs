@@ -200,6 +200,29 @@ const UNBOUND_EDITION_SUBSCRIPTIONS: Tag = Tag {
     why: "slice 7b: an aggregate subscription to every edition, and one edition's through its ancestors; a subscription with no edition is taken as main",
 };
 
+/// Every answer checked against its component's declarations (decision
+/// 14.146, ANGZARR_REASON_UNDECLARED_EVENT): the kernel checks no answered
+/// event against an input's `emits`.
+const SLICE_7D_DECLARATIONS: Tag = Tag {
+    name: "unbound_answer_declarations",
+    why: "slice 7d: every answer checked against its declarations (UNDECLARED_EVENT); the kernel checks no answered event against an input's emits",
+};
+
+/// A fact its destination cannot record, retried within a bound, then
+/// dead-lettered as `rejected_fact` (decisions 14.147 and 14.148): the
+/// kernel retries a policy's fact with no bound and dead-letters none.
+const SLICE_7D_FACT_STALL: Tag = Tag {
+    name: "unbound_fact_stall",
+    why: "slice 7d: a fact's bounded retries and its dead letter (rejected_fact); the kernel retries a policy's fact with no bound and dead-letters none",
+};
+
+/// A refusal callback's outputs taking their ids from the refused command
+/// (decision 14.145): the kernel records the callback's one fact.
+const SLICE_7D_REFUSAL_IDS: Tag = Tag {
+    name: "unbound_refusal_output_ids",
+    why: "slice 7d: a refusal callback's outputs, their ids derived from the refused command; the kernel records the callback's one fact",
+};
+
 /// angzarr-embedded takes no event book from outside: every book it hands
 /// a handler it builds itself, from the store, splicing its upcaster's
 /// answer (angzarr-proto's `split::splice`), which refuses a split not
@@ -212,6 +235,12 @@ const NO_BOOK_INPUT: Tag = Tag {
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
+    // answer_declarations.feature
+    ("C-1089", SLICE_7D_DECLARATIONS),
+    ("C-1090", SLICE_7D_DECLARATIONS),
+    ("C-1091", SLICE_7D_DECLARATIONS),
+    ("C-1092", SLICE_7D_DECLARATIONS),
+    ("C-1093", SLICE_7D_DECLARATIONS),
     // component_discovery.feature
     ("C-0561", UNBOUND_HOST),
     ("C-0562", UNBOUND_HOST),
@@ -242,6 +271,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1031", NO_DLQ_ADMIN),
     ("C-1032", NO_DLQ_ADMIN),
     // edition_forks.feature
+    ("C-1051", SLICE_7D_FACT_STALL),
     ("C-0628", NO_EDITION_ADMIN),
     ("C-1083", UNBOUND_FORK_FROM_EDITION),
     ("C-1084", UNBOUND_FORK_FROM_EDITION),
@@ -261,9 +291,16 @@ const TAGGED: &[(&str, Tag)] = &[
     // fact_flow.feature
     // policy_addressing.feature
     // policy_facts.feature
+    ("C-0977", SLICE_7D_FACT_STALL),
+    ("C-1095", SLICE_7D_FACT_STALL),
+    ("C-1096", SLICE_7D_FACT_STALL),
+    ("C-1097", SLICE_7D_FACT_STALL),
+    ("C-1098", SLICE_7D_FACT_STALL),
+    ("C-1099", SLICE_7D_FACT_STALL),
     ("C-1080", UNBOUND_CAUSE_NOT_IN_BOOK),
     // policy_refusal.feature
     ("C-0980", UNBOUND_REFUSAL_OUTPUTS),
+    ("C-1088", SLICE_7D_REFUSAL_IDS),
     ("C-0616", NO_OUTBOX),
     ("C-0983", UNBOUND_PM_EVENTS),
     ("C-1062", UNBOUND_PM_EVENTS),

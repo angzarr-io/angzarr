@@ -209,6 +209,7 @@ fn descriptor(add_item: ConflictMode, change_address: ConflictMode) -> Component
         type_name: type_name.to_string(),
         conflict: conflict as i32,
         refuses: refuses.iter().map(|r| r.to_string()).collect(),
+        emits: Vec::new(),
     };
     let event = |type_name: &str, commutes_with: &[&str]| EventDescriptor {
         type_name: type_name.to_string(),
@@ -233,6 +234,7 @@ fn descriptor(add_item: ConflictMode, change_address: ConflictMode) -> Component
                 event(ORDER_CREATED, &[]),
                 event(ORDER_CANCELLED, &[]),
             ],
+            facts: Vec::new(),
         })),
     }
 }
