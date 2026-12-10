@@ -1571,6 +1571,24 @@ async fn a_migrated_database_keeps_no_store_wide_position() {
     );
 }
 
+/// The owner's ruling R3 (2026-12-10): an outbox entry is a component's
+/// own and is cleared by its writes, so no table follows the edition
+/// streams a write of one touched. A migrated database holds no
+/// `outbox_edition_streams`, nor its index or trigger.
+#[tokio::test]
+async fn a_migrated_database_keeps_no_outbox_edition_streams() {
+    let path = database();
+    drop(SqliteStore::open(&path).await.unwrap());
+    let mut conn = raw(&path).await;
+    let named: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE name LIKE 'outbox_edition%'")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    conn.close().await.unwrap();
+    assert_eq!(named, Vec::<String>::new());
+}
+
 /// The released schema: migrations 0001 and 0002, as the released adapter
 /// applied them.
 fn released() -> Migrator {
