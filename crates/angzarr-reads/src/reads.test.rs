@@ -65,7 +65,11 @@ fn events_from_a_sequence_return_pages_in_order_and_chunk_by_size() {
     );
     for book in &books {
         assert_eq!(book.cover, Some(cover("player", 1)));
-        assert_eq!(book.next_sequence, 5, "the head as read");
+        assert_eq!(
+            book.next_sequence,
+            Some(Sequence::at(5)),
+            "the head as read"
+        );
         assert!(book.snapshot.is_none(), "no snapshots");
     }
 }
@@ -103,7 +107,7 @@ fn reading_past_the_head_is_one_empty_book_at_the_head() {
             [EventBook {
                 cover: Some(cover("player", 1)),
                 pages: Vec::new(),
-                next_sequence: 5,
+                next_sequence: Some(Sequence::at(5)),
                 ..EventBook::default()
             }],
             "from {from}"
@@ -122,7 +126,7 @@ fn an_absent_stream_reads_as_empty_at_zero() {
         [EventBook {
             cover: Some(cover("player", 9)),
             pages: Vec::new(),
-            next_sequence: 0,
+            next_sequence: Some(Sequence::at(0)),
             ..EventBook::default()
         }]
     );
@@ -138,7 +142,7 @@ fn each_selection_answers_its_pages_of_a_stream() {
     let read = |select| {
         let books = block_on(reads.events(&query(cover("player", 1), select))).unwrap();
         assert_eq!(books.len(), 1);
-        assert_eq!(books[0].next_sequence, 6);
+        assert_eq!(books[0].next_sequence, Some(Sequence::at(6)));
         sequences(&books[0])
     };
     assert_eq!(read(Select::All), [0, 1, 2, 3, 4, 5]);
@@ -164,7 +168,7 @@ fn as_of_a_time_is_cut_from_a_read_or_asked_of_the_time_port() {
     let books =
         block_on(reads_over(&handle).events(&query(cover("player", 1), at.clone()))).unwrap();
     assert_eq!(sequences(&books[0]), [0, 1, 2]);
-    assert_eq!(books[0].next_sequence, 6);
+    assert_eq!(books[0].next_sequence, Some(Sequence::at(6)));
     assert_eq!(handle.calls(), 1);
 
     let clock = Arc::new(Clock {
@@ -179,7 +183,7 @@ fn as_of_a_time_is_cut_from_a_read_or_asked_of_the_time_port() {
     )
     .unwrap();
     assert_eq!(sequences(&books[0]), [0, 1, 2]);
-    assert_eq!(books[0].next_sequence, 6);
+    assert_eq!(books[0].next_sequence, Some(Sequence::at(6)));
     assert_eq!(clock.asked.load(Ordering::SeqCst), 1);
     assert_eq!(handle.calls(), before, "the port answered, no stream read");
 }
@@ -210,7 +214,7 @@ fn a_correlation_on_one_stream_keeps_only_its_pages() {
         }))
         .unwrap();
         assert_eq!(books.len(), 1);
-        assert_eq!(books[0].next_sequence, 4);
+        assert_eq!(books[0].next_sequence, Some(Sequence::at(4)));
         sequences(&books[0])
     };
     assert_eq!(read(Some(uuid(0xA1)), Select::All), [0, 2, 3]);
@@ -243,7 +247,9 @@ fn a_write_during_the_read_does_not_tear_the_books() {
         books.iter().map(sequences).collect::<Vec<_>>(),
         [vec![0, 1], vec![2]]
     );
-    assert!(books.iter().all(|book| book.next_sequence == 3));
+    assert!(books
+        .iter()
+        .all(|book| book.next_sequence == Some(Sequence::at(3))));
     assert_eq!(handle.calls(), 1, "one store read for the request");
 
     let books = block_on(reads.events(&query(cover("player", 1), Select::All))).unwrap();
@@ -285,7 +291,7 @@ fn every_page_read_is_upcast_when_a_port_is_given() {
             panic!("an event")
         };
         assert_eq!(any.type_url, "/up.player");
-        assert_eq!(any.value, [page.sequence as u8]);
+        assert_eq!(any.value, [page.plain_sequence() as u8]);
     }
     assert_eq!(*port.asked.lock().unwrap(), ["player"], "one request");
 
@@ -487,7 +493,7 @@ fn a_read_of_a_stream_not_visible_is_empty() {
     let denied = EventBook {
         cover: Some(cover("order", 2)),
         pages: Vec::new(),
-        next_sequence: 0,
+        next_sequence: Some(Sequence::at(0)),
         ..EventBook::default()
     };
     let books = block_on(reads.events(&query(cover("order", 2), Select::All))).unwrap();
@@ -531,8 +537,13 @@ fn correlated_reads_and_list_streams_drop_what_is_not_visible() {
     .unwrap();
     assert!(by_domain.is_empty(), "a domain not visible has no books");
 
-    let listed = block_on(reads.list_streams()).unwrap();
+    let listed = block_on(reads.list_streams(None)).unwrap();
     assert_eq!(listed, [cover("player", 1), cover("player", 3)]);
+    let of_order = block_on(reads.list_streams(Some("order"))).unwrap();
+    assert!(
+        of_order.is_empty(),
+        "a domain filter answers what is visible of it"
+    );
 }
 
 /// A closure is a predicate; the engine's default sees every stream.
@@ -540,7 +551,7 @@ fn correlated_reads_and_list_streams_drop_what_is_not_visible() {
 fn every_stream_is_visible_by_default() {
     let handle = Handle::new();
     block_on(seed(&handle.store, main_stream("order", 2), 1));
-    let listed = block_on(reads_over(&handle).list_streams()).unwrap();
+    let listed = block_on(reads_over(&handle).list_streams(None)).unwrap();
     assert_eq!(listed, [cover("order", 2)]);
     assert!(Visible::visible(&only_player, &cover("player", 1)));
     assert!(!Visible::visible(&only_player, &cover("order", 1)));
@@ -578,7 +589,7 @@ fn a_correlation_answers_one_book_per_stream_in_every_domain() {
             (
                 b.cover.as_ref().unwrap().domain.clone(),
                 sequences(b),
-                b.next_sequence,
+                b.next_sequence.map_or(0, |at| at.sequence),
             )
         })
         .collect();
@@ -686,7 +697,7 @@ fn list_streams_answers_one_cover_per_stream_of_every_edition() {
         &handle.store,
         contract::edition_stream("order", 2, "y"),
     ));
-    let mut listed = block_on(reads_over(&handle).list_streams()).unwrap();
+    let mut listed = block_on(reads_over(&handle).list_streams(None)).unwrap();
     let mut expected = vec![
         cover("player", 1),
         cover("order", 2),
@@ -711,7 +722,7 @@ fn get_event_book_past_the_limit_is_resource_exhausted() {
     let fits = reads_over(&handle).with_limits(pages_per_book(5));
     let book = block_on(fits.event_book(&q)).unwrap();
     assert_eq!(sequences(&book), [0, 1, 2, 3, 4]);
-    assert_eq!(book.next_sequence, 5);
+    assert_eq!(book.next_sequence, Some(Sequence::at(5)));
 
     let over = reads_over(&handle).with_limits(Limits {
         max_pages: 4,
@@ -739,7 +750,7 @@ fn get_event_book_of_an_absent_stream_is_the_empty_book() {
         block_on(reads_over(&handle).event_book(&query(cover("player", 9), Select::All))).unwrap();
     assert_eq!(book.cover, Some(cover("player", 9)));
     assert!(book.pages.is_empty());
-    assert_eq!(book.next_sequence, 0);
+    assert_eq!(book.next_sequence, Some(Sequence::at(0)));
 }
 
 /// A unary read of a domain and correlation answers the one stream that has
@@ -810,7 +821,7 @@ fn a_read_only_store_handle_serves_every_read() {
             .len(),
         2
     );
-    assert_eq!(block_on(reads.list_streams()).unwrap().len(), 3);
+    assert_eq!(block_on(reads.list_streams(None)).unwrap().len(), 3);
     let _: Option<StoreError> = None;
 }
 

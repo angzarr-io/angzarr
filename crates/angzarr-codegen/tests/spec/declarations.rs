@@ -3,7 +3,7 @@
 
 use cucumber::given;
 
-use crate::protos::{Status, full};
+use crate::protos::full;
 use crate::world::Generator;
 
 /// `domain`'s aggregate, `<Domain>State`.
@@ -83,12 +83,19 @@ fn stateful(
     }
 }
 
-/// A process manager with an input, and the option the input carries.
+/// A stateful component with an input, and the option the input carries.
 #[given(
-    regex = r#"^a process manager "([\w-]+)" owning domain "([\w-]+)" with input "([^"]+)" carrying \((command|fact)\)$"#
+    regex = r#"^(an aggregate|a process manager) "([\w-]+)" owning domain "([\w-]+)" with input "([^"]+)" carrying \((command|fact)\)$"#
 )]
-fn pm_carrying(w: &mut Generator, name: String, domain: String, input: String, option: String) {
-    w.component(&name, "PROCESS_MANAGER", &domain).domain = Some(domain.clone());
+fn carrying(
+    w: &mut Generator,
+    words: String,
+    name: String,
+    domain: String,
+    input: String,
+    option: String,
+) {
+    w.component(&name, kind_of(&words), &domain).domain = Some(domain.clone());
     w.input(&input, &name).fact = option == "fact";
 }
 
@@ -132,6 +139,21 @@ fn projector_component_with_event(w: &mut Generator, name: String, event: String
         .push((component, Some(domain)));
 }
 
+/// A component anchored on a message named outright, its domain (an
+/// aggregate's) its package's, and its component_name the one given.
+#[given(
+    regex = r#"^(an aggregate|a projector) anchored on "([^"]+)" whose component_name is "([^"]*)"$"#
+)]
+fn anchored_named(w: &mut Generator, words: String, anchor: String, name: String) {
+    let kind = kind_of(&words);
+    let domain = anchor.split('.').next().unwrap_or_default().to_string();
+    let component = w.declare(&anchor, &full(&anchor), kind);
+    component.component_name = Some(name);
+    if kind == "AGGREGATE" {
+        component.domain = Some(domain);
+    }
+}
+
 #[given(
     regex = r#"^an aggregate anchored on "([^"]+)" owning domain "([\w-]+)" whose component_name is (empty|"[^"]*")$"#
 )]
@@ -160,15 +182,142 @@ fn two_aggregates(w: &mut Generator, first: String, a: String, second: String, b
     }
 }
 
-/// A policy, in a package of its own: it owns no domain.
+/// A policy, in a package of its own: it owns no domain; the events it
+/// names, and what it sends, as the scenario says.
 #[given(
-    regex = r#"^a policy "([\w-]+)" with (?:output_domain "([\w-]+)"|no output_domain)(?: whose \(event\) entries name "([^"]+)")?$"#
+    regex = r#"^a policy "([\w-]+)" with (?:output_domain "([\w-]+)"|no output_domain)(?: whose \(event\) entries name "([^"]+)"(?: and "([^"]+)")?(?: and whose sends lists "([^"]+)")?)?$"#
 )]
-fn policy(w: &mut Generator, name: String, output: String, event: String) {
+fn policy(
+    w: &mut Generator,
+    name: String,
+    output: String,
+    event: String,
+    second: String,
+    sends: String,
+) {
     w.component(&name, "POLICY", "policies").output_domain = Some(output).filter(|o| !o.is_empty());
-    if !event.is_empty() {
-        w.consumed(&event, &name);
+    for event in [event, second].iter().filter(|e| !e.is_empty()) {
+        w.consumed(event, &name);
     }
+    if !sends.is_empty() {
+        w.sends(&name, &sends);
+    }
+}
+
+/// The component declared last sends `sends` (and, said `only`, nothing
+/// else: the step adds only it).
+#[given(regex = r#"^its sends lists "([^"]+)"(?: only)?$"#)]
+fn its_sends(w: &mut Generator, sends: String) {
+    let name = w.last_component.clone().expect("a component");
+    w.sends(&name, &sends);
+}
+
+/// A stateful component folding the two events named.
+#[given(
+    regex = r#"^(an aggregate|a process manager) "([\w-]+)" owning domain "([\w-]+)" that folds "([^"]+)" and "([^"]+)"$"#
+)]
+fn folds_two(
+    w: &mut Generator,
+    words: String,
+    name: String,
+    domain: String,
+    first: String,
+    second: String,
+) {
+    w.component(&name, kind_of(&words), &domain).domain = Some(domain.clone());
+    let component = w.named(&name);
+    for event in [first, second] {
+        w.protos
+            .message(&full(&event))
+            .events
+            .push((component.clone(), None));
+    }
+}
+
+/// An aggregate whose one command returns the one event it folds.
+#[given(
+    regex = r#"^an aggregate "([\w-]+)" owning domain "([\w-]+)" with command "([^"]+)" that emits "([^"]+)"$"#
+)]
+fn command_emitting(
+    w: &mut Generator,
+    name: String,
+    domain: String,
+    command: String,
+    event: String,
+) {
+    w.component(&name, "AGGREGATE", &domain).domain = Some(domain.clone());
+    let component = w.named(&name);
+    w.input(&command, &name).emits.push(full(&event));
+    w.protos
+        .message(&full(&event))
+        .events
+        .push((component, None));
+}
+
+/// An aggregate taking one command and one fact.
+#[given(
+    regex = r#"^an aggregate "([\w-]+)" owning domain "([\w-]+)" with command "([^"]+)" and fact "([^"]+)"$"#
+)]
+fn command_and_fact(
+    w: &mut Generator,
+    name: String,
+    domain: String,
+    command: String,
+    fact: String,
+) {
+    w.component(&name, "AGGREGATE", &domain).domain = Some(domain.clone());
+    w.input(&command, &name);
+    w.input(&fact, &name).fact = true;
+}
+
+/// A command naming its conflict mode (or none, STRICT), and what it
+/// refuses with.
+#[given(
+    regex = r#"^a command "([^"]+)" for "(\w+)" naming (?:conflict mode (\w+)|no conflict mode)(?: and refuses "([^"]+)")?$"#
+)]
+fn command_with_mode(
+    w: &mut Generator,
+    command: String,
+    component: String,
+    mode: String,
+    refusal: String,
+) {
+    let input = w.input(&command, &component);
+    input.conflict = Some(mode).filter(|m| !m.is_empty());
+    if !refusal.is_empty() {
+        input.refuses.push(full(&refusal));
+        w.protos.message(&full(&refusal));
+    }
+}
+
+/// An event its aggregate folds, commuting with another it folds. Both
+/// sides declare the pair (the owner's ruling Q8): the scenario names one
+/// side, and a one-sided pair fails generation (C-1070), so the other
+/// side is declared too.
+#[given(
+    regex = r#"^the event "([^"]+)", folded by "(\w+)", declaring it commutes with "([^"]+)"$"#
+)]
+fn event_commuting(w: &mut Generator, event: String, component: String, other: String) {
+    let component = w.named(&component);
+    let (event, other) = (full(&event), full(&other));
+    for (this, that) in [(&event, &other), (&other, &event)] {
+        let message = w.protos.message(this);
+        message.events.push((component.clone(), None));
+        message.commutes_with.push(that.clone());
+    }
+}
+
+#[given(regex = r#"^the event "([^"]+)" declares it commutes with "([^"]+)"$"#)]
+fn declares_commuting(w: &mut Generator, event: String, other: String) {
+    w.protos
+        .message(&full(&event))
+        .commutes_with
+        .push(full(&other));
+}
+
+#[given(regex = r#"^the event "([^"]+)" declares no commuting event$"#)]
+fn declares_no_commuting(w: &mut Generator, event: String) {
+    assert!(w.protos.message(&full(&event)).commutes_with.is_empty());
 }
 
 #[given(regex = r#"^a projector "([\w-]+)" whose \(event\) entries name "([^"]+)" and "([^"]+)"$"#)]
@@ -265,7 +414,7 @@ fn no_folder(w: &mut Generator, event: String) {
 }
 
 #[given(
-    regex = r#"^a command "([^"]+)" for "(\w+)" whose \(command\)\.(emits|refuses) lists "([^"]+)"$"#
+    regex = r#"^a command "([^"]+)" for "(\w+)" whose \(command\)\.(emits|refuses) lists "([^"]+)"(?: and "([^"]+)")?$"#
 )]
 fn command_listing(
     w: &mut Generator,
@@ -273,16 +422,19 @@ fn command_listing(
     component: String,
     list: String,
     listed: String,
+    second: String,
 ) {
-    let input = w.input(&command, &component);
-    match list.as_str() {
-        "emits" => input.emits.push(full(&listed)),
-        _ => input.refuses.push(full(&listed)),
-    }
-    // A refusal type is a message of its own, unless the scenario names
-    // one that does not resolve (`wallet.NoSuchRefusal`).
-    if list == "refuses" && !listed.contains("NoSuch") {
-        w.protos.message(&full(&listed));
+    for listed in [listed, second].into_iter().filter(|l| !l.is_empty()) {
+        let input = w.input(&command, &component);
+        match list.as_str() {
+            "emits" => input.emits.push(full(&listed)),
+            _ => input.refuses.push(full(&listed)),
+        }
+        // A refusal type is a message of its own, unless the scenario
+        // names one that does not resolve (`wallet.NoSuchRefusal`).
+        if list == "refuses" && !listed.contains("NoSuch") {
+            w.protos.message(&full(&listed));
+        }
     }
 }
 
@@ -362,40 +514,6 @@ fn declares_no_refuses(w: &mut Generator, command: String) {
         .as_ref()
         .expect("a command");
     assert!(input.refuses.is_empty(), "{command} refuses");
-}
-
-#[given(
-    regex = r#"^the message "([^"]+)"(?:, which no command's refuses names,)? (carries no \(refusal_status\)|is marked \(refusal_status\) (\w+))$"#
-)]
-fn refusal_status(w: &mut Generator, message: String, said: String, status: String) {
-    w.protos.message(&full(&message)).status = if status.is_empty() {
-        assert!(said.starts_with("carries no"));
-        Status::Absent
-    } else {
-        Status::Marked(status)
-    };
-}
-
-/// The framework's own message, imported, marked as the scenario says.
-#[given(
-    regex = r#"^the descriptor set includes "io\.angzarr\.v1\.ExpectedSequenceMismatch", marked \(refusal_status\) (\w+)$"#
-)]
-fn includes_sequence_mismatch(w: &mut Generator, status: String) {
-    assert_eq!(status, "REFUSAL_STATUS_FAILED_PRECONDITION");
-    w.protos
-        .imports
-        .push("io/angzarr/v1/types.proto".to_string());
-}
-
-#[given(regex = r#"^no command's refuses names "([^"]+)"$"#)]
-fn no_command_refuses(w: &mut Generator, message: String) {
-    let refused = w
-        .protos
-        .messages
-        .values()
-        .filter_map(|m| m.input.as_ref())
-        .any(|i| i.refuses.contains(&message));
-    assert!(!refused, "{message}");
 }
 
 #[given(regex = r#"^the message "([^"]+)" carries \(command\) and \(fact\) naming "(\w+)"$"#)]

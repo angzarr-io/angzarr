@@ -1,17 +1,16 @@
-//! [`RemoteStore`]: the subscriber's reads of the writer's store.
+//! [`RemoteStore`]: a subscriber's reads of the writer's store, and its
+//! subscriptions.
 
 use std::fmt;
 
-use angzarr_ports::{Arg, Cause, EventRead, Slice, StoreError, StreamRef};
-use angzarr_proto::v1::{Cover, EventBook};
+use angzarr_ports::{Arg, Cause, EventRead, ListStreams, Slice, StoreError, StreamRef};
+use angzarr_proto::v1::{Cover, EventBook, Sequence};
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
-use angzarr_proto_transport_distributed::v1::{query, Query, SequenceRange};
-use angzarr_proto_transport_tail::v1::follow_upstream::Item;
-use angzarr_proto_transport_tail::v1::remote_projector_service_client::RemoteProjectorServiceClient;
-use angzarr_proto_transport_tail::v1::{FollowRequest, FollowUpstream, ListStreamsRequest};
-use tokio::sync::mpsc;
-use tonic::codegen::tokio_stream::wrappers::ReceiverStream;
-use tonic::codegen::tokio_stream::{self, StreamExt};
+use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
+use angzarr_proto_transport_distributed::v1::{
+    query, subscribe_request, DomainFrom, ListStreamsRequest, Query, SequenceRange, StreamCursor,
+    SubscribeRequest,
+};
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 use tonic::{Request, Status, Streaming};
@@ -40,7 +39,9 @@ impl fmt::Debug for Bearer {
 }
 
 /// The writer's store, read from another process: `EventRead` over
-/// `GetEvents` and `ListStreams`. No connection is made until a call is.
+/// `EventQueryService.GetEvents`, `ListStreams` over its `ListStreams`, and
+/// a domain's live events over `EventStreamService.Subscribe`. It writes
+/// nothing. No connection is made until a call is.
 #[derive(Clone)]
 pub struct RemoteStore {
     channel: Channel,
@@ -57,6 +58,14 @@ fn unavailable(status: &Status) -> StoreError {
             ("ext_err_txt", Arg::Str(status.message().to_string())),
         ],
     ))
+}
+
+/// One stream's resume point: the next sequence the subscriber needs.
+pub(crate) fn cursor(cover: &Cover, next: u64) -> StreamCursor {
+    StreamCursor {
+        cover: Some(cover.clone()),
+        next_sequence: Some(Sequence::at(next)),
+    }
 }
 
 impl RemoteStore {
@@ -76,13 +85,39 @@ impl RemoteStore {
         request
     }
 
-    /// Every stream of `domain` (every domain when `None`) the bearer owns,
-    /// in the store's order: `RemoteProjectorService.ListStreams`.
-    pub async fn list_streams(&self, domain: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+    /// Subscribe to every stream of `domain` on `edition`'s timeline (main
+    /// when `None`), each from its cursor in `seen` and from its start when
+    /// not listed: catch-up, then live (`EventStreamService.Subscribe`,
+    /// `DomainFrom`).
+    pub(crate) async fn subscribe(
+        &self,
+        domain: &str,
+        edition: Option<&str>,
+        seen: Vec<StreamCursor>,
+    ) -> Result<Streaming<EventBook>, StoreError> {
+        let request = self.presenting(SubscribeRequest {
+            target: Some(subscribe_request::Target::Domain(DomainFrom {
+                domain: domain.to_string(),
+                seen,
+                edition: edition.map(str::to_string),
+            })),
+        });
+        Ok(EventStreamServiceClient::new(self.channel.clone())
+            .subscribe(request)
+            .await
+            .map_err(|status| unavailable(&status))?
+            .into_inner())
+    }
+}
+
+impl ListStreams for RemoteStore {
+    /// Every stream of `domain` (every domain when `None`) the bearer may
+    /// see, every timeline's, in the store's order.
+    async fn list_streams(&self, domain: Option<&str>) -> Result<Vec<Cover>, StoreError> {
         let request = self.presenting(ListStreamsRequest {
             domain: domain.map(str::to_string),
         });
-        let mut covers = RemoteProjectorServiceClient::new(self.channel.clone())
+        let mut covers = EventQueryServiceClient::new(self.channel.clone())
             .list_streams(request)
             .await
             .map_err(|status| unavailable(&status))?
@@ -97,46 +132,6 @@ impl RemoteStore {
         }
         Ok(listed)
     }
-
-    /// Join the writer's push of `domains`' books, with `credit` unsent
-    /// books allowed (zero: the writer's default):
-    /// `RemoteProjectorService.Follow`, whose upstream carries the opening
-    /// first and is then kept open ([`Call::_upstream`]).
-    pub(crate) async fn follow(
-        &self,
-        name: &str,
-        domains: &[String],
-        credit: u32,
-    ) -> Result<Call, StoreError> {
-        let opening = FollowUpstream {
-            item: Some(Item::Open(FollowRequest {
-                name: name.to_string(),
-                domains: domains.to_vec(),
-                credit,
-                present: Vec::new(),
-            })),
-        };
-        let (upstream, later) = mpsc::channel(1);
-        let items = tokio_stream::once(opening).chain(ReceiverStream::new(later));
-        let books = RemoteProjectorServiceClient::new(self.channel.clone())
-            .follow(self.presenting(items))
-            .await
-            .map_err(|status| unavailable(&status))?
-            .into_inner();
-        Ok(Call {
-            books,
-            _upstream: upstream,
-        })
-    }
-}
-
-/// A joined `Follow` call: the books it is sent, and its upstream.
-pub(crate) struct Call {
-    pub(crate) books: Streaming<EventBook>,
-    /// What the follower sends after its opening. Kept open for the call's
-    /// life: dropping it half-closes the call, which ends any presence the
-    /// follower holds (notices.md §5), so presence's heartbeats are sent here.
-    pub(crate) _upstream: mpsc::Sender<FollowUpstream>,
 }
 
 impl EventRead for RemoteStore {
@@ -149,8 +144,8 @@ impl EventRead for RemoteStore {
         let request = self.presenting(Query {
             cover: Some(stream.to_cover()),
             selection: Some(query::Selection::Range(SequenceRange {
-                lower: from,
-                upper: to,
+                lower: Some(Sequence::at(from)),
+                upper: to.map(Sequence::at),
             })),
             correlation_id: None,
         });
@@ -165,14 +160,14 @@ impl EventRead for RemoteStore {
             .await
             .map_err(|status| unavailable(&status))?
         {
-            slice.next_sequence = book.next_sequence;
+            slice.next_sequence = book.next_sequence.map_or(0, |head| head.sequence);
             slice.pages.extend(book.pages);
         }
         // The last event's time is known only when the read reached it.
         slice.last_recorded_at = slice
             .pages
             .last()
-            .filter(|page| page.sequence + 1 == slice.next_sequence)
+            .filter(|page| page.plain_sequence() + 1 == slice.next_sequence)
             .and_then(|page| page.meta.as_ref()?.recorded_at);
         Ok(slice)
     }

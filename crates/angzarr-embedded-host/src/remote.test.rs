@@ -47,8 +47,11 @@ fn refusal() -> Any {
 /// The typed refusal travels as the status's other detail; the router gets
 /// it as `CodedError::refusal`, a FAILED_PRECONDITION, so its
 /// `refusal_response` is what the refused policy is given.
+/// A FAILED_PRECONDITION keeps its reason and metadata; a typed detail
+/// beside them is not carried, since a refusal is an OK answer, never a
+/// status (decision 14.124).
 #[test]
-fn a_failed_precondition_is_the_routers_refusal() {
+fn a_failed_precondition_keeps_its_reason_and_carries_no_object() {
     let status = status_with_details(
         Code::FailedPrecondition,
         "table is full",
@@ -61,16 +64,15 @@ fn a_failed_precondition_is_the_routers_refusal() {
             code: "TABLE_FULL".to_string(),
             extras: BTreeMap::from([("seats".to_string(), "6".to_string())]),
             grpc: GrpcCode::FailedPrecondition,
-            refusal: Some(Box::new(refusal())),
         }
     );
     assert!(!is_retryable(&coded));
 }
 
-/// The detail order is not the contract: the refusal is the detail that is
-/// not the ErrorInfo.
+/// The detail order is not the contract: the ErrorInfo is found after
+/// another detail too.
 #[test]
-fn the_refusal_is_found_before_the_error_info_too() {
+fn the_error_info_is_found_after_another_detail_too() {
     let status = status_with_details(
         Code::FailedPrecondition,
         "table is full",
@@ -78,7 +80,6 @@ fn the_refusal_is_found_before_the_error_info_too() {
     );
     let coded = status_to_coded("player", &status);
     assert_eq!(coded.code, "TABLE_FULL");
-    assert_eq!(coded.refusal, Some(Box::new(refusal())));
 }
 
 #[test]
@@ -123,7 +124,6 @@ fn a_child_not_running_is_retryable() {
                 ),
             ]),
             grpc: GrpcCode::Unavailable,
-            refusal: None,
         }
     );
     assert!(is_retryable(&coded));
@@ -165,7 +165,6 @@ fn another_status_keeps_its_code() {
         BTreeMap::from([("type_url".to_string(), "/x.Y".to_string())])
     );
     assert_eq!(coded.grpc, GrpcCode::Internal);
-    assert_eq!(coded.refusal, None);
     assert!(!is_retryable(&coded));
 }
 
@@ -252,9 +251,8 @@ fn a_childs_status_message_is_not_forwarded() {
     }
 }
 
-/// A child's refusal under `code`, a business status (the owner's ruling,
-/// 2026-10-29): its reason, metadata and typed refusal kept, under `grpc`,
-/// and not retried.
+/// A child's failure under `code`, a business status: its reason and
+/// metadata kept, under `grpc`, and not retried.
 fn refused_under(code: Code, grpc: GrpcCode) {
     let status = status_with_details(
         code,
@@ -269,42 +267,41 @@ fn refused_under(code: Code, grpc: GrpcCode) {
         "{code:?}"
     );
     assert_eq!(coded.grpc, grpc, "{code:?}");
-    assert_eq!(coded.refusal.as_deref(), Some(&refusal()), "{code:?}");
     assert!(!is_retryable(&coded), "{code:?}");
 }
 
 #[test]
-fn a_childs_invalid_argument_is_a_refusal_with_its_object() {
+fn a_childs_invalid_argument_keeps_its_reason() {
     refused_under(Code::InvalidArgument, GrpcCode::InvalidArgument);
 }
 
 #[test]
-fn a_childs_not_found_is_a_refusal_with_its_object() {
+fn a_childs_not_found_keeps_its_reason() {
     refused_under(Code::NotFound, GrpcCode::NotFound);
 }
 
-/// ALREADY_EXISTS is a business status: the refusal arrives as itself.
+/// ALREADY_EXISTS is a business status: it arrives as itself.
 #[test]
-fn a_childs_already_exists_is_a_refusal_with_its_object() {
+fn a_childs_already_exists_keeps_its_reason() {
     refused_under(Code::AlreadyExists, GrpcCode::AlreadyExists);
 }
 
-/// OUT_OF_RANGE is a business status: the refusal arrives as itself.
+/// OUT_OF_RANGE is a business status: it arrives as itself.
 #[test]
-fn a_childs_out_of_range_is_a_refusal_with_its_object() {
+fn a_childs_out_of_range_keeps_its_reason() {
     refused_under(Code::OutOfRange, GrpcCode::OutOfRange);
 }
 
-/// PERMISSION_DENIED is a business status: the refusal arrives as itself.
+/// PERMISSION_DENIED is a business status: it arrives as itself.
 #[test]
-fn a_childs_permission_denied_is_a_refusal_with_its_object() {
+fn a_childs_permission_denied_keeps_its_reason() {
     refused_under(Code::PermissionDenied, GrpcCode::PermissionDenied);
 }
 
 /// A child's bug (INTERNAL, UNKNOWN, DATA_LOSS) keeps its reason and its
-/// status, carries no typed refusal, and is not retried.
+/// status, and is not retried.
 #[test]
-fn a_childs_bug_status_is_no_refusal() {
+fn a_childs_bug_status_keeps_its_reason() {
     for (code, grpc) in [
         (Code::Internal, GrpcCode::Internal),
         (Code::Unknown, GrpcCode::Unknown),
@@ -318,7 +315,6 @@ fn a_childs_bug_status_is_no_refusal() {
         let coded = status_to_coded("player", &status);
         assert_eq!(coded.code, "PLAYER_BROKE", "{code:?}");
         assert_eq!(coded.grpc, grpc, "{code:?}");
-        assert_eq!(coded.refusal, None, "{code:?}");
         assert!(!is_retryable(&coded), "{code:?}");
     }
 }
@@ -327,7 +323,7 @@ fn a_childs_bug_status_is_no_refusal() {
 /// UNAVAILABLE with no details is unavailability; one it sent with its
 /// reason, and a DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED or UNIMPLEMENTED,
 /// keeps the reason, a retryable bug; an ABORTED keeps the reason, a
-/// business answer to return at once. None carries a typed refusal.
+/// business answer to return at once.
 #[test]
 fn a_childs_retryable_status_keeps_its_class() {
     let bare = status_to_coded("player", &tonic::Status::unavailable("gone"));
@@ -352,7 +348,6 @@ fn a_childs_retryable_status_keeps_its_class() {
             _ => Class::BugRetryable,
         };
         assert_eq!(class(coded.grpc as i32), expected, "{code:?}");
-        assert_eq!(coded.refusal, None, "{code:?}");
     }
 }
 
@@ -368,24 +363,13 @@ fn a_childs_own_unknown_is_unhandled() {
     assert!(!is_retryable(&coded));
 }
 
-/// A typed detail on a status outside the business set is no refusal.
-#[test]
-fn only_a_business_status_carries_a_refusal() {
-    let status = status_with_details(
-        Code::Internal,
-        "bad",
-        vec![error_info("BAD", &[]), refusal()],
-    );
-    assert_eq!(status_to_coded("player", &status).refusal, None);
-}
-
 #[test]
 fn only_unavailability_is_retryable() {
-    let other = CodedError::refused(
-        angzarr_router::error::BusinessStatus::InvalidArgument,
-        refusal(),
-    );
-    assert!(!is_retryable(&other));
-    let stale = CodedError::immediate("SEAT_MOVED", []);
-    assert!(!is_retryable(&stale));
+    let coded = |grpc| CodedError {
+        code: "SEAT_MOVED".to_string(),
+        extras: BTreeMap::new(),
+        grpc,
+    };
+    assert!(!is_retryable(&coded(GrpcCode::InvalidArgument)));
+    assert!(!is_retryable(&coded(GrpcCode::Aborted)));
 }

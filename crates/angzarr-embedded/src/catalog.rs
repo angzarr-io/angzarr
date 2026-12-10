@@ -22,8 +22,8 @@ use std::fmt;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use angzarr_proto::v1::{
-    component_descriptor, ComponentDescriptor, ComponentKind, PolicyDescriptor,
-    ProjectorDescriptor, Snapshot, StateDescriptor,
+    component_descriptor, CommandDescriptor, ComponentDescriptor, ComponentKind, ConflictMode,
+    EventDescriptor, PolicyDescriptor, ProjectorDescriptor, Snapshot, StateDescriptor,
 };
 
 use super::misconfigured::{kind_of, validate_descriptor, Misconfigured};
@@ -41,6 +41,13 @@ struct Described {
     /// descriptor lists them (`ComponentDescriptor.starting_types`): the
     /// kernel's start rule. `None` for an aggregate.
     starting: Option<BTreeSet<String>>,
+    /// An aggregate's commands, by full name, as its descriptor lists
+    /// them: each one's conflict mode and the refusals it declares.
+    commands: BTreeMap<String, CommandDescriptor>,
+    /// An aggregate's pairs of event types declared commuting, by full
+    /// name, each pair both ways: a pair commutes when either event's
+    /// `commutes_with` names the other (pipeline.md §5).
+    commuting: BTreeSet<(String, String)>,
 }
 
 /// One domain handled here.
@@ -109,8 +116,16 @@ fn described(
 ) -> Result<Described, Misconfigured> {
     validate_descriptor(&descriptor)?;
     use component_descriptor::Kind;
+    let mut commands = BTreeMap::new();
+    let mut commuting = BTreeSet::new();
     let (named, state, starting) = match descriptor.kind {
-        Some(Kind::Aggregate(a)) if kind == ComponentKind::Aggregate => (a.domain, a.state, None),
+        Some(Kind::Aggregate(a)) if kind == ComponentKind::Aggregate => {
+            commands = (a.commands.into_iter())
+                .map(|command| (command.type_name.clone(), command))
+                .collect();
+            commuting = commuting_pairs(&a.events);
+            (a.domain, a.state, None)
+        }
         Some(Kind::ProcessManager(pm)) if kind == ComponentKind::ProcessManager => (
             pm.domain,
             pm.state,
@@ -137,7 +152,22 @@ fn described(
         state: state.unwrap_or_default(),
         rules_version: descriptor.rules_version,
         starting,
+        commands,
+        commuting,
     })
+}
+
+/// Every pair of `events`' types declared commuting, both ways: a
+/// declaration on either event of a pair is the pair's.
+fn commuting_pairs(events: &[EventDescriptor]) -> BTreeSet<(String, String)> {
+    let mut pairs = BTreeSet::new();
+    for event in events {
+        for other in &event.commutes_with {
+            pairs.insert((event.type_name.clone(), other.clone()));
+            pairs.insert((other.clone(), event.type_name.clone()));
+        }
+    }
+    pairs
 }
 
 /// The domain a domain's descriptor (an aggregate's or a process
@@ -302,8 +332,9 @@ impl Catalog {
         self.policies.push(ComponentDescriptor {
             name: name.to_string(),
             kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
-                input_domain: source.to_string(),
+                input_domains: vec![source.to_string()],
                 output_domain: output.to_string(),
+                sends: Vec::new(),
             })),
             ..ComponentDescriptor::default()
         });
@@ -408,6 +439,39 @@ impl Catalog {
             .map(|listed| listed.described().rules_version.clone())
     }
 
+    /// The conflict mode `domain`'s descriptor declares for `command`, a
+    /// full name (decision 14.122): STRICT for a command it does not list,
+    /// and for a domain handled elsewhere.
+    pub(crate) fn conflict(&self, domain: &str, command: &str) -> ConflictMode {
+        self.domains
+            .get(domain)
+            .and_then(|listed| {
+                let described = listed.described();
+                described.commands.get(command).map(|c| c.conflict())
+            })
+            .unwrap_or(ConflictMode::Unspecified)
+    }
+
+    /// Whether `domain`'s descriptor declares `refusal` among `command`'s
+    /// refusals, both full names (decision 14.124): a command it does not
+    /// list declares none, so cannot refuse.
+    pub(crate) fn declares_refusal(&self, domain: &str, command: &str, refusal: &str) -> bool {
+        self.domains.get(domain).is_some_and(|listed| {
+            let described = listed.described();
+            (described.commands.get(command))
+                .is_some_and(|c| c.refuses.iter().any(|r| r == refusal))
+        })
+    }
+
+    /// Whether `domain`'s descriptor declares events `a` and `b`, full
+    /// names, commuting (pipeline.md §5).
+    pub(crate) fn commute(&self, domain: &str, a: &str, b: &str) -> bool {
+        self.domains.get(domain).is_some_and(|listed| {
+            let pair = (a.to_string(), b.to_string());
+            listed.described().commuting.contains(&pair)
+        })
+    }
+
     /// `domain`'s starting input types, by full name, if it is a process
     /// manager's: what the kernel's start rule admits with no instance.
     pub(crate) fn starting_types(&self, domain: &str) -> Option<BTreeSet<String>> {
@@ -496,7 +560,7 @@ impl Catalog {
 fn reads(descriptor: &ComponentDescriptor, domain: &str) -> bool {
     use component_descriptor::Kind;
     match &descriptor.kind {
-        Some(Kind::Policy(policy)) => policy.input_domain == domain,
+        Some(Kind::Policy(policy)) => policy.input_domains.iter().any(|d| d == domain),
         Some(Kind::Projector(projector)) => projector.input_domains.iter().any(|d| d == domain),
         _ => false,
     }

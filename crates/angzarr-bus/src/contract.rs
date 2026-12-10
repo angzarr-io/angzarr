@@ -87,8 +87,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 
 use angzarr_ports::{BoxFuture, CommitSignal, MaybeSend, MaybeSync, StoreError};
-use angzarr_proto::ids::policy_command_id;
-use angzarr_proto::v1::{event_meta::Causation, Cover, EventPage, EventRef, Uuid};
+use angzarr_proto::ids::reaction_id;
+use angzarr_proto::v1::{event_meta::Causation, Cover, EventPage, EventRef, Sequence, Uuid};
 use coded_diagnostic::Report as Cause;
 
 use super::stop::stop;
@@ -295,7 +295,7 @@ pub async fn a_crash_hands_again_exactly_what_the_stored_position_does_not_cover
 }
 
 /// A policy answering two outputs per trigger delivers each once, its
-/// command id `policy_command_id(trigger, name, index)`; its checkpoint
+/// command id `reaction_id(trigger, name, index)`; its checkpoint
 /// lost and the bus re-served, it runs again and lands nothing more.
 pub async fn a_re_served_policy_delivers_nothing_twice<H: Harness>(harness: H) {
     let domains = harness.domains();
@@ -2266,7 +2266,7 @@ fn stream_of(delivery: &Delivery) -> &Cover {
 fn trigger(stream: &Cover, sequence: u64) -> EventRef {
     EventRef {
         stream: Some(stream.clone()),
-        sequence,
+        sequence: Some(Sequence::at(sequence)),
     }
 }
 
@@ -2274,17 +2274,17 @@ fn trigger(stream: &Cover, sequence: u64) -> EventRef {
 /// of `stream`.
 fn derived(stream: &Cover, sequence: u64, index: usize) -> Uuid {
     let index = u32::try_from(index).unwrap_or(u32::MAX);
-    match policy_command_id(&trigger(stream, sequence), RELAY, index) {
+    match reaction_id(&trigger(stream, sequence), RELAY, index) {
         Ok(id) => id,
         Err(error) => panic!("a trigger with a root derives an id: {error:?}"),
     }
 }
 
-/// Each page's causation's command id.
+/// Each page's causation's id: its command's, or its fact's.
 fn causes(pages: &[EventPage]) -> Vec<Uuid> {
     let cause = |page: &EventPage| match page.meta.as_ref()?.causation.as_ref()? {
         Causation::Command(command) => command.command_id.clone(),
-        Causation::Fact(fact) => fact.command_id.clone(),
+        Causation::Fact(fact) => fact.fact_id.clone(),
     };
     pages
         .iter()

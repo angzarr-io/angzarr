@@ -8,7 +8,7 @@ use angzarr_ports::{
     EditionKnown, EventRead, ListStreams, ReadByCorrelation, StoreError, StreamRef,
 };
 use angzarr_proto::uuid::Uuid as StreamUuid;
-use angzarr_proto::v1::{Cover, EventBook, EventPage, Uuid};
+use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence, Uuid};
 
 use crate::{Invalid, Limits, ReadError, Select, Visible};
 
@@ -134,9 +134,10 @@ impl<S: ReadPorts> Reads<S> {
         Ok(self.books(streams))
     }
 
-    /// ListStreams: one cover per visible stream, every domain and edition.
-    pub async fn list_streams(&self) -> Result<Vec<Cover>, ReadError> {
-        let mut covers = ListStreams::list_streams(&self.store).await?;
+    /// ListStreams: one cover per visible stream, every edition's, of
+    /// every domain or of `domain` alone (decision 14.128).
+    pub async fn list_streams(&self, domain: Option<&str>) -> Result<Vec<Cover>, ReadError> {
+        let mut covers = ListStreams::list_streams(&self.store, domain).await?;
         covers.retain(|cover| self.sees(cover));
         Ok(covers)
     }
@@ -250,7 +251,7 @@ impl<S: ReadPorts> Reads<S> {
                 streams.push(Stream {
                     cover,
                     pages,
-                    next_sequence: book.next_sequence,
+                    next_sequence: book.next_sequence.map_or(0, |at| at.sequence),
                 });
             }
         }
@@ -300,7 +301,7 @@ impl<S: ReadPorts> Reads<S> {
                     .map(|pages| EventBook {
                         cover: Some(cover.clone()),
                         pages,
-                        next_sequence,
+                        next_sequence: Some(Sequence::at(next_sequence)),
                         ..EventBook::default()
                     })
                     .collect()
@@ -331,7 +332,7 @@ fn empty_book(cover: Cover, next_sequence: u64) -> EventBook {
     EventBook {
         cover: Some(cover),
         pages: Vec::new(),
-        next_sequence,
+        next_sequence: Some(Sequence::at(next_sequence)),
         ..EventBook::default()
     }
 }

@@ -68,17 +68,18 @@
 //!   head; one above main's head is a conflict
 //!   (`a_fork_below_mains_head_lands_at_its_stated_sequence`,
 //!   `a_fork_above_mains_head_is_a_conflict`).
-//! - **RULED(14.107) Deletion is by enumeration:** `DeleteEdition` lists
-//!   an edition's forked streams by their forks and removes each stream's
-//!   rows directly (`Editions::remove_edition_stream`): its events, the
-//!   fork included, snapshot, positions, dead letters and the outbox
-//!   entries of its edition written with it; nothing is appended, nothing
-//!   propagates (`a_removed_edition_stream_loses_every_row_of_it`,
-//!   `an_edition_is_deleted_by_removing_each_forked_stream`,
-//!   `a_removed_edition_stream_takes_the_outbox_entries_written_with_it`).
-//!   Afterwards a step's position on a removed stream is refused
-//!   `EditionNotFound`, an input `EditionNotForked`, and only a fork brings
-//!   the name back (`after_deletion_only_a_fork_brings_the_edition_back`).
+//! - **RULED(14.129) Editions end, never deleted:** `EndEdition` lists an
+//!   edition's forked streams by their forks and appends one
+//!   `EditionEnded` meta-event (`is_ended`) to each not yet ended
+//!   (`Editions::end_edition`); nothing is removed, and ending again is a
+//!   no-op per stream
+//!   (`ending_an_edition_appends_an_edition_ended_to_each_forked_stream`,
+//!   `ending_an_edition_again_ends_only_what_has_not_ended`). An ended
+//!   stream takes no more events, a tombstone included
+//!   (`an_ended_stream_takes_no_more_events`,
+//!   `an_ended_stream_is_not_purged`). Only a fork makes an edition: a
+//!   step's position on a stream of an edition no stream is forked in is
+//!   refused `EditionNotFound` (`only_a_fork_makes_an_edition`).
 //! - **RULED(12) One trait set,** `Send` except on `wasm32`
 //!   (`MaybeSend`/`MaybeSync`); native non-`Send` backends unsupported
 //!   (tests/send.rs, tests/wasm.rs).
@@ -132,7 +133,7 @@
 //!   the component, a letter written again replacing the one kept; read
 //!   and drained per stream, in key order, or by key, with no order across
 //!   streams (`dead_letters_are_read_per_stream_in_key_order`); removed
-//!   with their stream by a purge and an edition stream's removal.
+//!   with their stream by a purge.
 //! - **RULED(W2) Positions are written only in a write;** `PositionStore`
 //!   is reads alone.
 
@@ -277,6 +278,12 @@ mod editions {
     angzarr_ports::store_contract!(editions, #[tokio::test], MemoryStore::new());
 }
 
+#[cfg(feature = "purge")]
+mod editions_purge {
+    use super::*;
+    angzarr_ports::store_contract!(editions_purge, #[tokio::test], MemoryStore::new());
+}
+
 mod read {
     use super::*;
     angzarr_ports::store_contract!(read, #[tokio::test], pair());
@@ -344,11 +351,6 @@ mod outbox {
     angzarr_ports::store_contract!(outbox, #[tokio::test], MemoryStore::new());
 }
 
-mod editions_outbox {
-    use super::*;
-    angzarr_ports::store_contract!(editions_outbox, #[tokio::test], MemoryStore::new());
-}
-
 mod outbox_watch {
     use super::*;
     angzarr_ports::store_contract!(outbox_watch, #[tokio::test], MemoryStore::new());
@@ -368,11 +370,6 @@ mod dead_letters_watch {
 mod dead_letters_purge {
     use super::*;
     angzarr_ports::store_contract!(dead_letters_purge, #[tokio::test], MemoryStore::new());
-}
-
-mod dead_letters_editions {
-    use super::*;
-    angzarr_ports::store_contract!(dead_letters_editions, #[tokio::test], MemoryStore::new());
 }
 
 mod export {

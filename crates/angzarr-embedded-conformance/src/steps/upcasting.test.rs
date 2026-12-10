@@ -8,16 +8,15 @@ use std::sync::{Arc, Mutex};
 
 use cucumber::{given, then, when};
 
-use angzarr_embedded::angzarr_router::error::GrpcCode;
-use angzarr_embedded::angzarr_router::hpb::{
-    self, upcast_request, upcasted, HandleRequest, UpcastRequest, UpcastResponse,
+use angzarr_embedded::angzarr_router::cpb::{
+    self, upcast_request, upcasted, UpcastRequest, UpcastResponse,
 };
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::coded_diagnostic::Report;
-use angzarr_embedded::v1::command_page;
-use angzarr_embedded::{Any, UpcastError, UpcastPort};
+use angzarr_embedded::v1::Sequence;
+use angzarr_embedded::{Answer, Any, Input, UpcastError, UpcastPort};
 
-use crate::tests::business::Rule;
+use crate::tests::business::{Delivered, Rule};
 use crate::tests::policy::{bare, internal, locked};
 use crate::tests::world::Coordinator;
 
@@ -37,6 +36,9 @@ pub(crate) enum Keying {
     Extra(u64),
     /// Two entries for this sequence.
     Twice(u64),
+    /// This sequence's entry split into parts 0 and 2 of two, with no
+    /// part 1.
+    Gapped(u64),
 }
 
 /// One domain's sidecar: its rules, old type name to current, whether it
@@ -69,14 +71,14 @@ impl Sidecar {
 
     /// The answer to `request`, keyed as the script says.
     fn answer(&self, request: &UpcastRequest) -> UpcastResponse {
-        let keyed = |sequence: u64, payload: &Any| hpb::Upcasted {
-            key: Some(upcasted::Key::Sequence(sequence)),
+        let keyed = |sequence: u64, payload: &Any| cpb::Upcasted {
+            key: Some(upcasted::Key::Sequence(Sequence::at(sequence))),
             payload: Some(self.upcast_one(payload)),
         };
         let pages = match &request.input {
             None => Vec::new(),
-            Some(upcast_request::Input::LonePayload(payload)) => vec![hpb::Upcasted {
-                key: Some(upcasted::Key::NoSequence(hpb::NoSequence {})),
+            Some(upcast_request::Input::LonePayload(payload)) => vec![cpb::Upcasted {
+                key: Some(upcasted::Key::NoSequence(cpb::NoSequence {})),
                 payload: Some(self.upcast_one(payload)),
             }],
             Some(upcast_request::Input::Pages(pages)) => {
@@ -85,11 +87,11 @@ impl Sidecar {
                     .iter()
                     .filter_map(|p| {
                         angzarr_embedded::angzarr_router::page_event(p)
-                            .map(|e| (p.sequence, e.clone()))
+                            .map(|e| (p.plain_sequence(), e.clone()))
                     })
                     .collect();
                 let by = |sequence: u64| events.iter().find(|(s, _)| *s == sequence).cloned();
-                let mut answer: Vec<hpb::Upcasted> = match &self.keying {
+                let mut answer: Vec<cpb::Upcasted> = match &self.keying {
                     Keying::InOrder(order) => order
                         .iter()
                         .filter_map(|s| by(*s))
@@ -99,12 +101,29 @@ impl Sidecar {
                 };
                 match &self.keying {
                     Keying::Missing(sequence) => {
-                        answer.retain(|u| u.key != Some(upcasted::Key::Sequence(*sequence)))
+                        let key = Some(upcasted::Key::Sequence(Sequence::at(*sequence)));
+                        answer.retain(|u| u.key != key)
                     }
                     Keying::Extra(sequence) => answer.push(keyed(*sequence, &Any::default())),
                     Keying::Twice(sequence) => {
                         if let Some((s, e)) = by(*sequence) {
                             answer.push(keyed(s, &e));
+                        }
+                    }
+                    Keying::Gapped(sequence) => {
+                        if let Some((s, e)) = by(*sequence) {
+                            let key = Some(upcasted::Key::Sequence(Sequence::at(s)));
+                            answer.retain(|u| u.key != key);
+                            for (sub, sub_count) in [(0, Some(2)), (2, None)] {
+                                answer.push(cpb::Upcasted {
+                                    key: Some(upcasted::Key::Sequence(Sequence {
+                                        sequence: s,
+                                        sub,
+                                        sub_count,
+                                    })),
+                                    payload: Some(self.upcast_one(&e)),
+                                });
+                            }
                         }
                     }
                     Keying::BySequence | Keying::InOrder(_) => {}
@@ -134,19 +153,9 @@ impl UpcastPort for Port {
 }
 
 /// The input a delivery hands business code, its type and bytes.
-fn handed(delivered: &HandleRequest) -> (String, Vec<u8>, bool) {
-    let page = delivered.input.as_ref().and_then(|b| b.page.as_ref());
-    match page.and_then(|p| p.body.as_ref()) {
-        Some(command_page::Body::Command(c)) => {
-            let p = c.payload.clone().unwrap_or_default();
-            (bare(&p), p.value, false)
-        }
-        Some(command_page::Body::Fact(f)) => {
-            let p = f.payload.clone().unwrap_or_default();
-            (bare(&p), p.value, true)
-        }
-        None => (String::new(), Vec::new(), false),
-    }
+fn handed(delivered: &Delivered) -> (String, Vec<u8>, bool) {
+    let p = delivered.payload().unwrap_or_default();
+    (bare(&p), p.value, delivered.is_fact())
 }
 
 #[given(regex = r#"^an "(\w+)" aggregate whose upcaster sidecar upcasts (\w+) to (\w+)$"#)]
@@ -168,12 +177,10 @@ fn sidecar_upcasts(
     let domain = w.domain_of(&name);
     w.sidecar(&domain).rules.insert(old, current.clone());
     if !unhandled.is_empty() {
-        let mut error = internal("ANGZARR_REASON_UNKNOWN_COMMAND_TYPE");
-        error.grpc = GrpcCode::Internal;
         w.business(&domain).rule(Rule {
             input: current,
             once: None,
-            error,
+            refusal: internal("ANGZARR_REASON_UNKNOWN_COMMAND_TYPE").into(),
         });
     }
 }
@@ -208,46 +215,38 @@ fn keyed_in_order(w: &mut Coordinator, _order: String, a: u64, b: u64, c: u64) {
 }
 
 #[given(
-    regex = r#"^the "order" upcaster sidecar answers the pages of order "([\w-]+)" with (no entry for|an entry for|two entries for) sequence (\d+)$"#
+    regex = r#"^the "order" upcaster sidecar answers the pages of order "([\w-]+)" (?:with (no entry for|an entry for|two entries for)|(split into parts 0 and 2 of)) sequence (\d+)$"#
 )]
-fn keyed_badly(w: &mut Coordinator, _order: String, how: String, sequence: u64) {
+fn keyed_badly(w: &mut Coordinator, _order: String, how: String, split: String, sequence: u64) {
     w.sidecar("order").keying = match how.as_str() {
+        _ if !split.is_empty() => Keying::Gapped(sequence),
         "no entry for" => Keying::Missing(sequence),
         "an entry for" => Keying::Extra(sequence),
         _ => Keying::Twice(sequence),
     };
 }
 
-#[given(regex = r#"^a "(\w+)" process manager whose starting input is (\w+)$"#)]
-fn process_manager_starting(w: &mut Coordinator, name: String, starting: String) {
-    let domain = name.to_lowercase();
-    w.names.insert(name, domain.clone());
-    w.process_manager(&domain, &[starting.as_str()]);
-}
-
 /// A client's input of the type `name` to `cover`, its payload `content`'s
 /// bytes.
-fn input_of(
-    w: &mut Coordinator,
-    fact: bool,
-    name: &str,
-    content: &str,
-) -> angzarr_embedded::v1::CommandBook {
+fn input_of(w: &mut Coordinator, fact: bool, name: &str, content: &str) -> Input {
     let cover = w.order();
-    let mut book = match fact {
-        true => w.fact(&cover, name, "delivery-1"),
-        false => w.command(&cover, name),
-    };
-    let body = book.page.as_mut().and_then(|p| p.body.as_mut());
-    let payload = match body {
-        Some(command_page::Body::Command(c)) => c.payload.as_mut(),
-        Some(command_page::Body::Fact(f)) => f.payload.as_mut(),
-        None => None,
-    };
-    if let Some(payload) = payload {
-        payload.value = content.as_bytes().to_vec();
+    let value = content.as_bytes().to_vec();
+    match fact {
+        true => {
+            let mut book = w.fact(&cover, name, "delivery-1");
+            if let Some(payload) = book.page.as_mut().and_then(|p| p.payload.as_mut()) {
+                payload.value = value;
+            }
+            book.into()
+        }
+        false => {
+            let mut book = w.command(&cover, name);
+            if let Some(payload) = book.page.as_mut().and_then(|p| p.payload.as_mut()) {
+                payload.value = value;
+            }
+            book.into()
+        }
     }
-    book
 }
 
 #[when(
@@ -276,26 +275,16 @@ async fn client_sends(
     w.handle(book).await;
 }
 
-#[when(regex = r"^a client sends (\w+) for a (?:correlation|root) with no instance$")]
-async fn sends_without_instance(w: &mut Coordinator, name: String) {
-    w.begin();
-    let domain = w
-        .policies
-        .first()
-        .map(|p| p.output.clone())
-        .unwrap_or_else(|| "fulfillment".to_string());
-    let cover = w.cover(&domain, "0192a6b0-0000-7000-8000-0000000000f2");
-    let book = w.command(&cover, &name);
-    w.handle(book).await;
-}
-
 #[then(regex = r"^business code receives an? (\w+) event at sequence (\d+)$")]
 fn receives_event(w: &mut Coordinator, event: String, sequence: u64) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
-    let pages = delivered.history.map(|e| e.pages).unwrap_or_default();
+    let pages = delivered
+        .history()
+        .map(|e| e.pages.clone())
+        .unwrap_or_default();
     let page = pages
         .iter()
-        .find(|p| p.sequence == sequence)
+        .find(|p| p.plain_sequence() == sequence)
         .expect("the event");
     assert_eq!(
         angzarr_embedded::angzarr_router::page_event(page).map(bare),
@@ -318,7 +307,7 @@ fn handed_as(w: &mut Coordinator, name: String, fact: String, content: String) {
     let domain = w
         .handled
         .last()
-        .and_then(|(b, _)| b.cover.clone())
+        .and_then(|(b, _)| b.cover().cloned())
         .expect("a stream")
         .domain;
     let delivered = w.business(&domain).delivered().pop().expect("delivered");
@@ -340,7 +329,11 @@ fn never_handed(w: &mut Coordinator, name: String) {
 #[then(regex = r"^the (?:command|fact) is accepted$")]
 fn accepted(w: &mut Coordinator) {
     let (_, result) = w.handled.last().expect("an input was handled");
-    assert!(result.is_ok(), "{:?}", w.answer());
+    assert!(
+        matches!(result, Ok(Answer::Accepted(_))),
+        "{:?}",
+        w.answer()
+    );
 }
 
 #[then(
@@ -377,7 +370,7 @@ fn starts_an_instance(w: &mut Coordinator) {
     let cover = w
         .handled
         .last()
-        .and_then(|(b, _)| b.cover.clone())
+        .and_then(|(b, _)| b.cover().cloned())
         .expect("a stream");
     assert!(!w.persisted(&cover).is_empty(), "the instance's events");
 }
@@ -387,12 +380,15 @@ fn starts_an_instance(w: &mut Coordinator) {
 )]
 fn receives_in_sequence(w: &mut Coordinator) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
-    let pages = delivered.history.map(|e| e.pages).unwrap_or_default();
+    let pages = delivered
+        .history()
+        .map(|e| e.pages.clone())
+        .unwrap_or_default();
     let got: Vec<(u64, String)> = pages
         .iter()
         .map(|p| {
             let event = angzarr_embedded::angzarr_router::page_event(p).map(bare);
-            (p.sequence, event.unwrap_or_default())
+            (p.plain_sequence(), event.unwrap_or_default())
         })
         .collect();
     assert_eq!(
@@ -408,7 +404,10 @@ fn receives_in_sequence(w: &mut Coordinator) {
 #[then("each event keeps the sequence and EventMeta it was stored with")]
 fn keeps_meta(w: &mut Coordinator) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
-    let pages = delivered.history.map(|e| e.pages).unwrap_or_default();
+    let pages = delivered
+        .history()
+        .map(|e| e.pages.clone())
+        .unwrap_or_default();
     let stored = w.pages(&w.order());
     for (handed, stored) in pages.iter().zip(&stored) {
         assert_eq!(handed.sequence, stored.sequence);

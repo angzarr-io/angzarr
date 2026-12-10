@@ -145,6 +145,26 @@ pub trait Domain: Sized + 'static {
     /// decided is the state replayed. Pure: the same state, event and page
     /// always give the same result.
     fn apply(state: &mut Self::State, event: &Self::Event, page: &PageContext<'_>);
+
+    /// The commands the domain handles, as its descriptor lists them
+    /// (`AggregateDescriptor.commands`, decision 14.122): each one's full
+    /// name, its conflict mode and the refusals it declares, by full name.
+    /// The kernel judges a stale command by its mode, and a refusal its
+    /// command does not declare is the handler's bug,
+    /// `ANGZARR_REASON_UNDECLARED_REFUSAL` (decision 14.124). A command not
+    /// listed is STRICT and cannot refuse. `#[aggregate]` and angzarr-build
+    /// generate it from the declarations; none by default.
+    fn commands() -> Vec<angzarr_proto::v1::CommandDescriptor> {
+        Vec::new()
+    }
+
+    /// The events the domain stores, as its descriptor lists them
+    /// (`AggregateDescriptor.events`): each one's full name and the events
+    /// it commutes with, which a stale COMMUTATIVE command is judged by
+    /// (pipeline.md §5). None by default.
+    fn events() -> Vec<angzarr_proto::v1::EventDescriptor> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]

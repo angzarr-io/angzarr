@@ -486,7 +486,6 @@ fn every_core_key_is_forwarded_under_its_own_key() {
             code: key.to_string(),
             extras: [("type_url".to_string(), "/a.B".to_string())].into(),
             grpc: angzarr_embedded::angzarr_router::error::GrpcCode::Internal,
-            refusal: None,
         });
         if error.code() != key {
             problems.push(format!("{key} is {}", error.code()));
@@ -555,14 +554,16 @@ fn a_spec_keyed_error_is_held_to_its_keys_args() {
     use coded_diagnostic::Report;
     let mut problems = Vec::new();
     spec_keyed(
-        &Report::new("ANGZARR_REASON_CHAIN_TOO_DEEP").arg("stream", "a/b"),
+        &Report::new("ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH")
+            .arg("stream", "a/b")
+            .arg("expected", "3"),
         &mut problems,
     );
     assert_eq!(
         problems,
         [
-            "ANGZARR_REASON_CHAIN_TOO_DEEP: gives stream, which it does not declare",
-            "ANGZARR_REASON_CHAIN_TOO_DEEP: its message names limit, which it does not give",
+            "ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH: gives stream, which it does not declare",
+            "ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH: its message names actual, which it does not give",
         ]
     );
     let mut nested = Vec::new();

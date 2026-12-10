@@ -24,7 +24,8 @@
 //! [`Export`](angzarr_ports::Export) (every row as stored, in one read
 //! transaction: for carrying a store across a proto generation),
 //! [`Editions`](angzarr_ports::Editions) (listing from the fork rows and
-//! removal of an edition stream's rows, migration 0008; with it
+//! ending an edition, an `EditionEnded` appended to each of its streams;
+//! with it
 //! [`EditionKnown`](angzarr_ports::EditionKnown), derived from the listing),
 //! [`Migrations`](angzarr_ports::Migrations) (through sqlx's migrator; every
 //! open, to read or to write, runs what is pending) and
@@ -44,14 +45,16 @@
 //! fork (an `EditionCreated` meta-event, at main's head or below it), and it
 //! reads main's events below that, then its own; an edition stream with none
 //! of its own reads as main's, and anything else written to it first is
-//! refused (`StoreError::EditionNotForked`). An edition exists while a fork
-//! of it remains: no table names one, [`Editions`](angzarr_ports::Editions)
-//! lists them from the streams' first rows (a partial index holds just the
-//! edition streams' rows) and removes an edition stream's events, snapshot,
-//! positions, dead letters and the outbox entries of its edition written
-//! with it. A read unit refuses a stream of an edition that does not exist
+//! refused (`StoreError::EditionNotForked`). An edition exists once a
+//! stream is forked in it: no table names one,
+//! [`Editions`](angzarr_ports::Editions) lists them from the streams' first
+//! rows (a partial index holds just the edition streams' rows) and ends one
+//! by appending an `EditionEnded` to each of its streams not yet ended
+//! (decision 14.129: editions end, never deleted). An ended stream takes no
+//! more events (`StoreError::EditionEnded`); its positions still move. A
+//! read unit refuses a stream of an edition that does not exist
 //! (`StoreError::UnknownEdition`), and a step's position on a stream with no
-//! row of an edition that no longer exists is refused
+//! row of an edition that does not exist is refused
 //! (`StoreError::EditionNotFound`).
 //!
 //! Every page and snapshot row records the wire package that wrote it

@@ -42,10 +42,18 @@ fn each_denial_has_its_reason_code_and_args() {
         ),
         (
             Denied::SelectionNotAllowed {
-                operation: "follow",
+                operation: "subscribe",
             },
             "selection_not_allowed",
             "angzarr-coordinator-denied-selection-not-allowed",
+            1,
+        ),
+        (
+            Denied::AdminNotAllowed {
+                operation: "end_edition",
+            },
+            "admin_not_allowed",
+            "angzarr-coordinator-denied-admin-not-allowed",
             1,
         ),
     ];

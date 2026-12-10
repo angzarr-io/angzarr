@@ -544,9 +544,9 @@ pub use ::angzarr_embedded::markup::PolicyContext;
 /// The refused command's context, whole, as its target's handler
 /// was handed it: what a fact's continuation step reads.
 pub use ::angzarr_embedded::markup::CommandContext;
-/// The refused answer a policy's refusal callback reads besides
-/// the refused command and the refusal: the status it travelled as,
-/// the delivery, the trigger and its metadata.
+/// The refused answer a policy's refusal callback reads: the
+/// refused command as delivered, the refusal, the trigger and its
+/// metadata.
 pub use ::angzarr_embedded::markup::Refused;
 /// What a projector's handler reads besides the event: the stream
 /// it is from (its source domain and root), its sequence there and
@@ -556,12 +556,10 @@ pub use ::angzarr_embedded::markup::ProjectionContext;
 /// step it completes paired, in code, with the undo that reverses
 /// it, and the rollback built from them.
 pub use ::angzarr_embedded::markup::Compensation;
-/// What a command handler fails with, one of four classes:
-/// `Failed::Rejected`, one of the command's typed refusals under
-/// a [`BusinessStatus`] (the one the refusal message declares);
-/// `Failed::immediate(&bug)`, ABORTED under the
-/// [`Bug`]'s key, "re-read and re-decide", back to a caller at
-/// once and re-run as a policy's step; `Failed::Bug`, a [`Bug`],
+/// What a command handler fails with, one of three:
+/// `Failed::Rejected`, one of the command's typed refusals, an OK
+/// answer the caller reads from the response body;
+/// `Failed::Bug`, a [`Bug`],
 /// dead-lettered at once; or `Failed::retryable_bug(status, &bug)`,
 /// a [`Bug`] under the [`RetryableStatus`] the handler picks,
 /// retried with capped backoff, then dead-lettered.
@@ -574,21 +572,10 @@ pub use ::angzarr_embedded::markup::Compensation;
 /// since the work may have happened (a command is, by its
 /// `command_id`); `ResourceExhausted` means wait longer before
 /// resending (a quota or a capacity limit was hit).
-pub use ::angzarr_embedded::markup::{
-    BusinessStatus, Failed, RetryableStatus, Unrefusable,
-};
+pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
 /// Why an aggregate's or a process manager's `restore` refuses a
 /// snapshot: a diagnostic key and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
-/// A typed refusal message: the status it is refused under, the
-/// `(refusal_status)` its message declares (there is no default).
-/// Every refusal message of the domain layer implements it; a
-/// generated adapter refuses under it, and a hand-written handler
-/// reads it for the same status.
-pub trait Refusal {
-    /// The business status the refusal is refused with.
-    const REFUSAL_STATUS: BusinessStatus;
-}
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
@@ -1202,26 +1189,6 @@ impl ::angzarr_embedded::Payload for AuditStateEvent {
         [::angzarr_embedded::markup::type_url_of::<Audited>()].to_vec()
     }
 }
-impl Refusal for PostRefused {
-    const REFUSAL_STATUS: BusinessStatus = BusinessStatus::OutOfRange;
-}
-impl PostRefused {
-    /// `failed`, its refusal under the status this message declares
-    /// ([`Refusal::REFUSAL_STATUS`]), whatever status it was given;
-    /// any other failure unchanged. What the generated adapter
-    /// refuses with.
-    pub fn with_declared_status(failed: Failed<PostRefused>) -> Failed<PostRefused> {
-        match failed {
-            Failed::Rejected { rejection, .. } => {
-                Failed::Rejected {
-                    rejection,
-                    status: <PostRefused as Refusal>::REFUSAL_STATUS,
-                }
-            }
-            other => other,
-        }
-    }
-}
 /// A bug of the handler refusing with this, as it fails:
 /// `Failed::Bug`.
 impl ::core::convert::From<Bug> for Failed<PostRefused> {
@@ -1316,26 +1283,6 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for PostRefused {
         args
     }
 }
-impl Refusal for Unreasoned {
-    const REFUSAL_STATUS: BusinessStatus = BusinessStatus::FailedPrecondition;
-}
-impl Unreasoned {
-    /// `failed`, its refusal under the status this message declares
-    /// ([`Refusal::REFUSAL_STATUS`]), whatever status it was given;
-    /// any other failure unchanged. What the generated adapter
-    /// refuses with.
-    pub fn with_declared_status(failed: Failed<Unreasoned>) -> Failed<Unreasoned> {
-        match failed {
-            Failed::Rejected { rejection, .. } => {
-                Failed::Rejected {
-                    rejection,
-                    status: <Unreasoned as Refusal>::REFUSAL_STATUS,
-                }
-            }
-            other => other,
-        }
-    }
-}
 /// A bug of the handler refusing with this, as it fails:
 /// `Failed::Bug`.
 impl ::core::convert::From<Bug> for Failed<Unreasoned> {
@@ -1366,26 +1313,6 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Unreasoned {
         args
     }
 }
-impl Refusal for Listed {
-    const REFUSAL_STATUS: BusinessStatus = BusinessStatus::FailedPrecondition;
-}
-impl Listed {
-    /// `failed`, its refusal under the status this message declares
-    /// ([`Refusal::REFUSAL_STATUS`]), whatever status it was given;
-    /// any other failure unchanged. What the generated adapter
-    /// refuses with.
-    pub fn with_declared_status(failed: Failed<Listed>) -> Failed<Listed> {
-        match failed {
-            Failed::Rejected { rejection, .. } => {
-                Failed::Rejected {
-                    rejection,
-                    status: <Listed as Refusal>::REFUSAL_STATUS,
-                }
-            }
-            other => other,
-        }
-    }
-}
 /// A bug of the handler refusing with this, as it fails:
 /// `Failed::Bug`.
 impl ::core::convert::From<Bug> for Failed<Listed> {
@@ -1404,26 +1331,6 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Listed {
     }
     fn args(&self) -> Vec<(&str, ::angzarr_embedded::coded_diagnostic::Arg)> {
         Vec::new()
-    }
-}
-impl Refusal for Elsewhere {
-    const REFUSAL_STATUS: BusinessStatus = BusinessStatus::FailedPrecondition;
-}
-impl Elsewhere {
-    /// `failed`, its refusal under the status this message declares
-    /// ([`Refusal::REFUSAL_STATUS`]), whatever status it was given;
-    /// any other failure unchanged. What the generated adapter
-    /// refuses with.
-    pub fn with_declared_status(failed: Failed<Elsewhere>) -> Failed<Elsewhere> {
-        match failed {
-            Failed::Rejected { rejection, .. } => {
-                Failed::Rejected {
-                    rejection,
-                    status: <Elsewhere as Refusal>::REFUSAL_STATUS,
-                }
-            }
-            other => other,
-        }
     }
 }
 /// A bug of the handler refusing with this, as it fails:
@@ -1456,26 +1363,6 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Elsewhere {
         args
     }
 }
-impl Refusal for Mislabeled {
-    const REFUSAL_STATUS: BusinessStatus = BusinessStatus::FailedPrecondition;
-}
-impl Mislabeled {
-    /// `failed`, its refusal under the status this message declares
-    /// ([`Refusal::REFUSAL_STATUS`]), whatever status it was given;
-    /// any other failure unchanged. What the generated adapter
-    /// refuses with.
-    pub fn with_declared_status(failed: Failed<Mislabeled>) -> Failed<Mislabeled> {
-        match failed {
-            Failed::Rejected { rejection, .. } => {
-                Failed::Rejected {
-                    rejection,
-                    status: <Mislabeled as Refusal>::REFUSAL_STATUS,
-                }
-            }
-            other => other,
-        }
-    }
-}
 /// A bug of the handler refusing with this, as it fails:
 /// `Failed::Bug`.
 impl ::core::convert::From<Bug> for Failed<Mislabeled> {
@@ -1504,32 +1391,6 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Mislabeled {
             ),
         ));
         args
-    }
-}
-impl PostRefuses {
-    /// `failed`, its refusal under the status the chosen type
-    /// declares ([`Refusal::REFUSAL_STATUS`]), whatever status it
-    /// was given; any other failure unchanged. What the generated
-    /// adapter refuses with.
-    pub fn with_declared_status(failed: Failed<PostRefuses>) -> Failed<PostRefuses> {
-        match failed {
-            Failed::Rejected { rejection, .. } => {
-                let status = match &rejection {
-                    PostRefuses::PostRefused(_) => {
-                        <PostRefused as Refusal>::REFUSAL_STATUS
-                    }
-                    PostRefuses::Unreasoned(_) => <Unreasoned as Refusal>::REFUSAL_STATUS,
-                    PostRefuses::Listed(_) => <Listed as Refusal>::REFUSAL_STATUS,
-                    PostRefuses::Elsewhere(_) => <Elsewhere as Refusal>::REFUSAL_STATUS,
-                    PostRefuses::Mislabeled(_) => <Mislabeled as Refusal>::REFUSAL_STATUS,
-                };
-                Failed::Rejected {
-                    rejection,
-                    status,
-                }
-            }
-            other => other,
-        }
     }
 }
 /// What Post refuses with: one of its refuses types.
@@ -1578,19 +1439,17 @@ impl PostRefuses {
         Mislabeled: Into<Y>,
     {
         match failed {
-            Failed::Rejected { rejection, status } => {
-                Failed::Rejected {
-                    rejection: match rejection {
+            Failed::Rejected(rejection) => {
+                Failed::Rejected(
+                    match rejection {
                         PostRefuses::PostRefused(refusal) => refusal.into(),
                         PostRefuses::Unreasoned(refusal) => refusal.into(),
                         PostRefuses::Listed(refusal) => refusal.into(),
                         PostRefuses::Elsewhere(refusal) => refusal.into(),
                         PostRefuses::Mislabeled(refusal) => refusal.into(),
                     },
-                    status,
-                }
+                )
             }
-            Failed::Immediate(report) => Failed::Immediate(report),
             Failed::Bug(report) => Failed::Bug(report),
             Failed::RetryableBug { status, report } => {
                 Failed::RetryableBug {
@@ -1659,31 +1518,6 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for PostRefuses {
         }
     }
 }
-impl AuditRefuses {
-    /// `failed`, its refusal under the status the chosen type
-    /// declares ([`Refusal::REFUSAL_STATUS`]), whatever status it
-    /// was given; any other failure unchanged. What the generated
-    /// adapter refuses with.
-    pub fn with_declared_status(failed: Failed<AuditRefuses>) -> Failed<AuditRefuses> {
-        match failed {
-            Failed::Rejected { rejection, .. } => {
-                let status = match &rejection {
-                    AuditRefuses::PostRefused(_) => {
-                        <PostRefused as Refusal>::REFUSAL_STATUS
-                    }
-                    AuditRefuses::Unreasoned(_) => {
-                        <Unreasoned as Refusal>::REFUSAL_STATUS
-                    }
-                };
-                Failed::Rejected {
-                    rejection,
-                    status,
-                }
-            }
-            other => other,
-        }
-    }
-}
 /// What Audit refuses with: one of its refuses types.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AuditRefuses {
@@ -1709,16 +1543,14 @@ impl AuditRefuses {
         Unreasoned: Into<Y>,
     {
         match failed {
-            Failed::Rejected { rejection, status } => {
-                Failed::Rejected {
-                    rejection: match rejection {
+            Failed::Rejected(rejection) => {
+                Failed::Rejected(
+                    match rejection {
                         AuditRefuses::PostRefused(refusal) => refusal.into(),
                         AuditRefuses::Unreasoned(refusal) => refusal.into(),
                     },
-                    status,
-                }
+                )
             }
-            Failed::Immediate(report) => Failed::Immediate(report),
             Failed::Bug(report) => Failed::Bug(report),
             Failed::RetryableBug { status, report } => {
                 Failed::RetryableBug {

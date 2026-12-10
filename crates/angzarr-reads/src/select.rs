@@ -39,15 +39,18 @@ impl Select {
         }
     }
 
-    /// Whether the selection keeps `page`.
+    /// Whether the selection keeps `page`, by the plain sequence of the
+    /// stored event it is: every part of a split, or none
+    /// (upcasting.md, section 7).
     pub fn keeps(&self, page: &EventPage) -> bool {
         match self {
             Select::All => true,
             Select::Range { from, to } => {
-                page.sequence >= *from && to.is_none_or(|to| page.sequence < to)
+                let at = page.plain_sequence();
+                at >= *from && to.is_none_or(|to| at < to)
             }
-            Select::Sequences(set) => set.contains(&page.sequence),
-            Select::AsOfSequence(n) => page.sequence <= *n,
+            Select::Sequences(set) => set.contains(&page.plain_sequence()),
+            Select::AsOfSequence(n) => page.plain_sequence() <= *n,
             Select::AsOfTime(time) => page
                 .meta
                 .as_ref()

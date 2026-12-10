@@ -5,11 +5,11 @@ mod dedup {
     //! costs. No claims, no fingerprints, no commands table.
     use crate::toys::prelude::*;
     use crate::v1::DeliveryOutcome;
-    use crate::{Failure, Handled, Payload};
+    use crate::{Handled, Payload};
 
     use crate::toys::{
-        at, command, cover, fact, handle, opened, payloads, registry, AccountCmd, AccountEvent,
-        AccountFact, Edit,
+        accepted, at, command, cover, fact, handle, opened, payloads, record, registry, AccountCmd,
+        AccountEvent, AccountFact, Edit,
     };
 
     fn deposit(n: u128, cents: i64) -> crate::v1::CommandBook {
@@ -22,11 +22,13 @@ mod dedup {
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
 
-        let first =
-            handle::<crate::toys::Account>(&store, &registry, deposit(3, 25), &at(20)).unwrap();
+        let first = accepted(
+            handle::<crate::toys::Account>(&store, &registry, deposit(3, 25), &at(20)).unwrap(),
+        );
         assert_eq!(first.delivery(), DeliveryOutcome::Applied);
-        let retry =
-            handle::<crate::toys::Account>(&store, &registry, deposit(3, 25), &at(21)).unwrap();
+        let retry = accepted(
+            handle::<crate::toys::Account>(&store, &registry, deposit(3, 25), &at(21)).unwrap(),
+        );
         assert_eq!(retry.delivery(), DeliveryOutcome::Duplicate);
         assert!(matches!(retry, Handled::Duplicate(..)));
         assert_eq!(
@@ -54,7 +56,8 @@ mod dedup {
 
         // A sweep of an empty account withdraws nothing: applied, no events.
         let sweep = || command(cover("account", 1), AccountCmd::Sweep.to_any()).id(7);
-        let first = handle::<crate::toys::Account>(&store, &registry, sweep(), &at(20)).unwrap();
+        let first =
+            accepted(handle::<crate::toys::Account>(&store, &registry, sweep(), &at(20)).unwrap());
         assert_eq!(first.delivery(), DeliveryOutcome::Applied);
         assert!(payloads::<AccountEvent>(&first.books()).is_empty());
 
@@ -64,8 +67,9 @@ mod dedup {
             AccountFact::PaymentReceived(50).to_any(),
             "pi_1",
         );
-        handle::<crate::toys::Account>(&store, &registry, payment, &at(21)).unwrap();
-        let again = handle::<crate::toys::Account>(&store, &registry, sweep(), &at(22)).unwrap();
+        record::<crate::toys::Account>(&store, &registry, payment, &at(21)).unwrap();
+        let again =
+            accepted(handle::<crate::toys::Account>(&store, &registry, sweep(), &at(22)).unwrap());
         assert_eq!(
             again.delivery(),
             DeliveryOutcome::Applied,
@@ -85,12 +89,14 @@ mod dedup {
         let store = MemoryStore::new();
         let stream = cover("account", 1);
         let open = || command(stream.clone(), AccountCmd::Open.to_any()).id(5);
-        handle::<crate::toys::Account>(&store, &registry, open(), &at(20)).unwrap();
-        let retry = handle::<crate::toys::Account>(&store, &registry, open(), &at(21)).unwrap();
+        accepted(handle::<crate::toys::Account>(&store, &registry, open(), &at(20)).unwrap());
+        let retry =
+            accepted(handle::<crate::toys::Account>(&store, &registry, open(), &at(21)).unwrap());
         assert_eq!(retry.delivery(), DeliveryOutcome::Duplicate);
 
         assert_eq!(store.purge(sref(&stream), 1).ready(), Ok(1));
-        let again = handle::<crate::toys::Account>(&store, &registry, open(), &at(22)).unwrap();
+        let again =
+            accepted(handle::<crate::toys::Account>(&store, &registry, open(), &at(22)).unwrap());
         assert_eq!(
             again.delivery(),
             DeliveryOutcome::Applied,
@@ -114,9 +120,12 @@ mod dedup {
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
 
-        handle::<crate::toys::Account>(&store, &registry, deposit(3, 25), &at(20)).unwrap();
-        let reused =
-            handle::<crate::toys::Account>(&store, &registry, deposit(3, 999), &at(21)).unwrap();
+        accepted(
+            handle::<crate::toys::Account>(&store, &registry, deposit(3, 25), &at(20)).unwrap(),
+        );
+        let reused = accepted(
+            handle::<crate::toys::Account>(&store, &registry, deposit(3, 999), &at(21)).unwrap(),
+        );
         assert_eq!(
             reused.delivery(),
             DeliveryOutcome::Duplicate,
@@ -135,9 +144,12 @@ mod dedup {
         opened(&store, &registry, 1, 100);
         opened(&store, &registry, 2, 100);
 
-        handle::<crate::toys::Account>(&store, &registry, deposit(3, 25), &at(20)).unwrap();
+        accepted(
+            handle::<crate::toys::Account>(&store, &registry, deposit(3, 25), &at(20)).unwrap(),
+        );
         let other = command(cover("account", 2), AccountCmd::Deposit(25).to_any()).id(3);
-        let applied = handle::<crate::toys::Account>(&store, &registry, other, &at(21)).unwrap();
+        let applied =
+            accepted(handle::<crate::toys::Account>(&store, &registry, other, &at(21)).unwrap());
         assert_eq!(applied.delivery(), DeliveryOutcome::Applied);
     }
 
@@ -154,16 +166,16 @@ mod dedup {
             )
         };
 
-        handle::<crate::toys::Account>(&store, &registry, payment(), &at(20)).unwrap();
-        let again = handle::<crate::toys::Account>(&store, &registry, payment(), &at(21)).unwrap();
+        record::<crate::toys::Account>(&store, &registry, payment(), &at(20)).unwrap();
+        let again = record::<crate::toys::Account>(&store, &registry, payment(), &at(21)).unwrap();
         assert_eq!(again.delivery(), DeliveryOutcome::Duplicate);
         let meta = again.books()[0].pages[0].meta.clone().unwrap();
         let Some(crate::v1::event_meta::Causation::Fact(cause)) = meta.causation else {
             panic!("a fact's cause: {meta:?}");
         };
         assert_eq!(
-            cause.command_id,
-            Some(crate::ids::fact_command_id("pi_1234")),
+            cause.fact_id,
+            Some(crate::ids::external_fact_id("pi_1234")),
             "the id is on the event, where the lookup finds it"
         );
     }
@@ -177,13 +189,14 @@ mod dedup {
         let refused = handle::<crate::toys::Account>(&store, &registry, early(), &at(5));
         assert!(matches!(
             refused,
-            Err(Failure::Rejected(r))
+            Ok(crate::Answer::Refused(r))
                 if r.rejection::<crate::toys::Refused>() == Some(&crate::toys::Refused::NotOpen)
         ));
         assert!(streams(&store).is_empty());
 
         opened(&store, &registry, 1, 0);
-        let retried = handle::<crate::toys::Account>(&store, &registry, early(), &at(20)).unwrap();
+        let retried =
+            accepted(handle::<crate::toys::Account>(&store, &registry, early(), &at(20)).unwrap());
         assert_eq!(retried.delivery(), DeliveryOutcome::Applied);
     }
 
@@ -221,7 +234,7 @@ mod dedup {
             let early = self.first_read();
             let mut slice = self.store.read(stream, from, to).await?;
             if early {
-                slice.pages.retain(|p| p.sequence < self.before);
+                slice.pages.retain(|p| p.plain_sequence() < self.before);
                 slice.next_sequence = self.before;
             }
             Ok(slice)
@@ -235,7 +248,7 @@ mod dedup {
             let early = self.first_read();
             let mut pages = self.store.find_command(stream, command_id).await?;
             if early {
-                pages.retain(|p| p.sequence < self.before);
+                pages.retain(|p| p.plain_sequence() < self.before);
             }
             Ok(pages)
         }
@@ -278,7 +291,9 @@ mod dedup {
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
         let before = pages(&store, &cover("account", 1)).len() as u64;
-        handle::<crate::toys::Account>(&store, &registry, deposit(3, 25), &at(20)).unwrap();
+        accepted(
+            handle::<crate::toys::Account>(&store, &registry, deposit(3, 25), &at(20)).unwrap(),
+        );
 
         let log = crate::MemoryDeadLetters::new();
         let kernel = crate::Kernel::new(&registry).log_with(&log);
@@ -292,7 +307,7 @@ mod dedup {
             .ready()
             .unwrap();
         assert!(
-            matches!(retry, Handled::Duplicate(..)),
+            matches!(retry, crate::Answer::Accepted(Handled::Duplicate(..))),
             "found, not re-applied"
         );
         let deposits = pages(&store, &cover("account", 1)).len() as u64;
@@ -312,17 +327,14 @@ mod pipeline {
     use crate::{check, pack, Failure, KernelError, Malformed, Payload, Recovery};
 
     use crate::toys::{
-        account, at, command, cover, handle, mismatch_of, opened, registry, Account, AccountCmd,
-        Edit,
+        accepted, account, at, command, cover, handle, mismatch_of, opened, registry, Account,
+        AccountCmd, Edit,
     };
 
     /// The staleness check's expected sequence and head, if `failure` is
-    /// its refusal.
-    fn mismatch(failure: &Failure<crate::Rejected>) -> Option<(u64, u64)> {
-        match failure {
-            Failure::Rejected(rejected) => mismatch_of(rejected),
-            _ => None,
-        }
+    /// its ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`.
+    fn mismatch<R>(failure: &Failure<R>) -> Option<(u64, u64)> {
+        mismatch_of(failure)
     }
 
     fn deposit(n: u128) -> crate::v1::CommandBook {
@@ -336,23 +348,24 @@ mod pipeline {
         opened(&store, &registry, 1, 100);
 
         let at_head = || deposit(3).expecting(2);
-        handle::<Account>(&store, &registry, at_head(), &at(20)).unwrap();
-        handle::<Account>(&store, &registry, deposit(4), &at(21)).unwrap();
+        accepted(handle::<Account>(&store, &registry, at_head(), &at(20)).unwrap());
+        accepted(handle::<Account>(&store, &registry, deposit(4), &at(21)).unwrap());
 
         // The stream is at 4 now; the retry still expects 2.
-        let retry = handle::<Account>(&store, &registry, at_head(), &at(22)).unwrap();
+        let retry = accepted(handle::<Account>(&store, &registry, at_head(), &at(22)).unwrap());
         assert_eq!(
             retry.delivery(),
             DeliveryOutcome::Duplicate,
             "the retry's events are found before its sequence is checked"
         );
 
-        // A new command expecting 2 is refused: the head is 4.
+        // A new command expecting 2 is ABORTED: the head is 4, and its
+        // caller re-reads and decides again (conflict-modes.md, STRICT).
         let stale = handle::<Account>(&store, &registry, deposit(5).expecting(2), &at(23))
             .err()
             .unwrap();
         assert_eq!(mismatch(&stale), Some((2, 4)));
-        assert_eq!(stale.recovery(), Recovery::Business);
+        assert_eq!(stale.recovery(), Recovery::Retry);
     }
 
     #[test]
@@ -360,7 +373,7 @@ mod pipeline {
         let registry = registry();
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
-        handle::<Account>(&store, &registry, deposit(3), &at(20)).unwrap();
+        accepted(handle::<Account>(&store, &registry, deposit(3), &at(20)).unwrap());
 
         let mut forged = deposit(3);
         forged.page_mut().correlation_id = Some(crate::v1::Uuid {
@@ -412,13 +425,15 @@ mod pipeline {
         // Applied under that id already: the duplicate is found first, the
         // payload never decoded (and never compared: a reused id goes
         // undetected).
-        let dup = handle::<Account>(
-            &store,
-            &registry,
-            command(cover("account", 1), pack(&account::v9::Bonus { cents: 1 })).id(2),
-            &at(22),
-        )
-        .unwrap();
+        let dup = accepted(
+            handle::<Account>(
+                &store,
+                &registry,
+                command(cover("account", 1), pack(&account::v9::Bonus { cents: 1 })).id(2),
+                &at(22),
+            )
+            .unwrap(),
+        );
         assert_eq!(dup.delivery(), DeliveryOutcome::Duplicate);
     }
 
@@ -451,7 +466,7 @@ mod pipeline {
         let contextual = coordinator.load(novel).unwrap();
         assert_eq!(contextual.head(), 2);
         assert_eq!(
-            contextual.snapshot().map(|s| s.sequence),
+            contextual.snapshot().map(|s| s.plain_sequence()),
             Some(1),
             "the deposit's snapshot"
         );
@@ -509,7 +524,7 @@ mod pipeline {
         assert_eq!(prepared.command().command_id(), &crate::toys::command_id(3));
         let pages = prepared.decide(&at(30), &registry, &log).unwrap();
         assert_eq!(pages.len(), 1);
-        assert_eq!(pages[0].sequence, 2, "at the head");
+        assert_eq!(pages[0].plain_sequence(), 2, "at the head");
         let mut stream = prepared.into_stream();
         assert_eq!(stream.commit(&pages, &registry), Ok(3));
         assert_eq!(stream.state().cents, 105);
@@ -566,15 +581,15 @@ mod snapshot {
     use coded_diagnostic::code;
 
     use crate::toys::{
-        account, at, command, cover, opened, registry, root, set, shelf, Account, AccountCmd, Edit,
-        Shelf,
+        accepted, account, at, command, cover, opened, registry, root, set, shelf, Account,
+        AccountCmd, Edit, Shelf,
     };
 
     /// A snapshot of an account at sequence 1 claiming `cents`: a poisoned one
     /// shows when it is used.
     fn poisoned(rules: &str, cents: i64) -> Snapshot {
         Snapshot {
-            sequence: 1,
+            sequence: Some(crate::v1::Sequence::at(1)),
             state: Some(pack(&account::AccountState {
                 open: true,
                 cents,
@@ -598,7 +613,7 @@ mod snapshot {
             panic!("never applied");
         };
         let contextual = coordinator.load(novel).unwrap();
-        let used = contextual.snapshot().map(|s| s.sequence);
+        let used = contextual.snapshot().map(|s| s.plain_sequence());
         let prepared = contextual.decode::<Account>(&registry).unwrap();
         (used, prepared.stream().state().cents)
     }
@@ -636,7 +651,7 @@ mod snapshot {
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 100);
         let foreign = Snapshot {
-            sequence: 1,
+            sequence: Some(crate::v1::Sequence::at(1)),
             state: Some(pack(&shelf::ShelfState::default())),
             rules_version: "v2".to_string(),
         };
@@ -660,7 +675,7 @@ mod snapshot {
             let store = MemoryStore::new();
             opened(&store, &registry, 1, 100);
             let ahead = Snapshot {
-                sequence,
+                sequence: Some(crate::v1::Sequence::at(sequence)),
                 ..poisoned("v2", 999)
             };
             store
@@ -676,7 +691,7 @@ mod snapshot {
                 let deposit = command(cover("account", 1), AccountCmd::Deposit(1).to_any()).id(n);
                 let handled = handle::<Account>(&store, &registry, deposit, &at(20))
                     .unwrap_or_else(|e| panic!("a snapshot at {sequence}, command {n}: {e}"));
-                assert_eq!(handled.books()[0].next_sequence, head);
+                assert_eq!(accepted(handled).books()[0].head(), head);
             }
         }
     }
@@ -701,15 +716,15 @@ mod snapshot {
         opened(&store, &registry, 1, 100);
 
         let snapshot = stored().expect("written with the deposit");
-        assert_eq!(snapshot.sequence, 1, "the last event's");
+        assert_eq!(snapshot.plain_sequence(), 1, "the last event's");
         assert_eq!(snapshot.rules_version, "v2", "the domain's current rules");
         assert_eq!(state(&snapshot).cents, 100);
         assert!(registry.catalog().snapshot_usable("account", &snapshot));
 
         let deposit = command(stream.clone(), AccountCmd::Deposit(5).to_any()).id(3);
-        handle::<Account>(&store, &registry, deposit, &at(12)).unwrap();
+        accepted(handle::<Account>(&store, &registry, deposit, &at(12)).unwrap());
         let snapshot = stored().unwrap();
-        assert_eq!(snapshot.sequence, 2, "the newest replaces the last");
+        assert_eq!(snapshot.plain_sequence(), 2, "the newest replaces the last");
         assert_eq!(state(&snapshot).cents, 105);
 
         let sweep_nothing = command(cover("account", 2), AccountCmd::Sweep.to_any()).id(4);
@@ -718,7 +733,7 @@ mod snapshot {
             .read_snapshot(sref(&cover("account", 2)))
             .ready()
             .unwrap();
-        handle::<Account>(&store, &registry, sweep_nothing, &at(13)).unwrap();
+        accepted(handle::<Account>(&store, &registry, sweep_nothing, &at(13)).unwrap());
         assert_eq!(
             store
                 .read_snapshot(sref(&cover("account", 2)))
@@ -843,7 +858,7 @@ mod snapshot {
                     .ready()
                     .unwrap_or_else(|e| panic!("command {id}: {e}"));
                 let snapshot = store.read_snapshot(sref(&stream)).ready().unwrap();
-                snapshot.map(|s| s.sequence)
+                snapshot.map(|s| s.plain_sequence())
             })
             .collect()
     }
@@ -934,7 +949,7 @@ mod snapshot {
             .ready()
             .unwrap();
         let snapshot = stream.snapshot(&registry).unwrap();
-        assert_eq!(snapshot.sequence, 0);
+        assert_eq!(snapshot.plain_sequence(), 0);
         assert_eq!(snapshot.rules_version, "v1");
         assert_eq!(
             snapshot.state.as_ref().unwrap().type_url,
@@ -994,7 +1009,7 @@ mod snapshot {
         use crate::KernelError;
         use coded_diagnostic::Diagnostic;
         let snapshot = Snapshot {
-            sequence: 0,
+            sequence: Some(crate::v1::Sequence::at(0)),
             state: Some(pack(&crate::toys::ledger::LedgerSnapshot {
                 next_source: 1,
                 total: -5,
@@ -1031,7 +1046,6 @@ mod upcasting {
         AccountEvent, Edit,
     };
     use crate::{pack, Failure, KernelError, Payload, Registry, Upcaster};
-    use angzarr_proto::v1 as pb;
 
     /// The account's router table with no upcaster of its own, recording
     /// the type of every command it is handed.
@@ -1047,30 +1061,37 @@ mod upcasting {
         fn command_types(&self) -> Vec<String> {
             self.inner.command_types()
         }
-        async fn dispatch(
+        async fn handle(
             &self,
-            req: &crate::angzarr_router::hpb::HandleRequest,
-        ) -> Result<crate::angzarr_router::hpb::HandleResponse, CodedError> {
-            let sent = req
-                .input
-                .as_ref()
+            req: &crate::angzarr_router::cpb::HandleRequest,
+        ) -> Result<crate::angzarr_router::cpb::HandleResponse, CodedError> {
+            let sent = (req.command.as_ref())
                 .and_then(|book| book.page.as_ref())
-                .and_then(|page| match &page.body {
-                    Some(pb::command_page::Body::Command(c)) => c.payload.clone(),
-                    Some(pb::command_page::Body::Fact(f)) => f.payload.clone(),
-                    None => None,
-                })
-                .map(|payload| payload.type_url)
+                .and_then(|page| page.payload.as_ref())
+                .map(|payload| payload.type_url.clone())
                 .unwrap_or_default();
             self.seen.lock().unwrap().push(sent);
-            self.inner.dispatch(req).await
+            self.inner.handle(req).await
+        }
+
+        async fn record(
+            &self,
+            req: &crate::angzarr_router::cpb::RecordRequest,
+        ) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
+            let sent = (req.fact.as_ref())
+                .and_then(|book| book.page.as_ref())
+                .and_then(|page| page.payload.as_ref())
+                .map(|payload| payload.type_url.clone())
+                .unwrap_or_default();
+            self.seen.lock().unwrap().push(sent);
+            self.inner.record(req).await
         }
     }
 
     /// A registry whose account is [`Seen`], upcast through `upcaster`.
     fn seen_account(upcaster: Upcaster) -> (Registry, Arc<Mutex<Vec<String>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let table = crate::route::table::<Account>(Arc::new(account::AccountState::default), false);
+        let table = crate::route::table::<Account>(Arc::new(account::AccountState::default));
         let inner = handlers::<Account>()(table);
         let mut registry = Registry::new();
         registry
@@ -1091,18 +1112,22 @@ mod upcasting {
         (registry, seen)
     }
 
+    /// `book` handled at `seconds`, with no retries: what an accepted
+    /// command came to. No command these tests send is refused by its
+    /// domain, so a refusal panics.
     fn any(
         store: &MemoryStore,
         registry: &Registry,
         book: crate::v1::CommandBook,
         seconds: i64,
-    ) -> Result<crate::Handled, Failure<crate::Rejected>> {
+    ) -> Result<crate::Handled, Failure<std::convert::Infallible>> {
         let log = crate::MemoryDeadLetters::new();
-        crate::Kernel::new(registry)
+        let answer = crate::Kernel::new(registry)
             .log_with(&log)
             .on_retryable(crate::toys::no_retries())
             .handle_any(store, book, &at(seconds))
-            .ready()
+            .ready()?;
+        Ok(crate::toys::accepted(answer))
     }
 
     #[test]
@@ -1139,10 +1164,10 @@ mod upcasting {
     impl crate::UpcastPort for Down {
         fn upcast<'a>(
             &'a self,
-            _: &'a crate::angzarr_router::hpb::UpcastRequest,
+            _: &'a crate::angzarr_router::cpb::UpcastRequest,
         ) -> crate::angzarr_router::send::BoxFuture<
             'a,
-            Result<crate::angzarr_router::hpb::UpcastResponse, crate::UpcastError>,
+            Result<crate::angzarr_router::cpb::UpcastResponse, crate::UpcastError>,
         > {
             Box::pin(std::future::ready(Err(crate::UpcastError::Unavailable {
                 cause: coded_diagnostic::Report::new("toy-sidecar-down"),
@@ -1231,16 +1256,31 @@ mod upcasting {
         fn command_types(&self) -> Vec<String> {
             self.inner.command_types()
         }
-        async fn dispatch(
+        async fn handle(
             &self,
-            req: &crate::angzarr_router::hpb::HandleRequest,
-        ) -> Result<crate::angzarr_router::hpb::HandleResponse, CodedError> {
-            let types = (req.history.iter())
+            req: &crate::angzarr_router::cpb::HandleRequest,
+        ) -> Result<crate::angzarr_router::cpb::HandleResponse, CodedError> {
+            self.saw(&req.history);
+            self.inner.handle(req).await
+        }
+
+        async fn record(
+            &self,
+            req: &crate::angzarr_router::cpb::RecordRequest,
+        ) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
+            self.saw(&req.history);
+            self.inner.record(req).await
+        }
+    }
+
+    impl History {
+        /// Note the type of every stored event in `history`.
+        fn saw(&self, history: &Option<crate::v1::EventBook>) {
+            let types = (history.iter())
                 .flat_map(|book| &book.pages)
                 .filter_map(crate::angzarr_router::page_event)
                 .map(|payload| payload.type_url.clone());
             self.seen.lock().unwrap().extend(types);
-            self.inner.dispatch(req).await
         }
     }
 
@@ -1249,7 +1289,7 @@ mod upcasting {
     /// `upcaster` as its sidecar; beside it the ledger.
     fn handled_account(upcaster: Upcaster) -> (Registry, Arc<Mutex<Vec<String>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let table = crate::route::table::<Account>(Arc::new(account::AccountState::default), false);
+        let table = crate::route::table::<Account>(Arc::new(account::AccountState::default));
         let inner = handlers::<Account>()(table);
         let mut registry = Registry::new();
         registry
@@ -1284,12 +1324,15 @@ mod upcasting {
             meta: Some(EventMeta {
                 causation: Some(Causation::Command(crate::v1::CommandCause {
                     command_id: Some(crate::toys::command_id(u128::from(sequence) + 1)),
+                    provenance: Some(crate::v1::command_cause::Provenance::Client(
+                        crate::v1::ClientCause {},
+                    )),
                 })),
                 correlation_id: Some(crate::toys::command_id(u128::from(sequence) + 1)),
                 recorded_at: Some(crate::toys::instant(sequence as i64)),
                 rules_version: "v2".to_string(),
             }),
-            sequence,
+            sequence: Some(crate::v1::Sequence::at(sequence)),
         };
         let log = [
             page(0, pack(&account::Opened {})),
@@ -1389,25 +1432,26 @@ mod admission {
         fn name(&self) -> &str {
             self.0.name()
         }
-        fn kind(&self) -> pb::ComponentKind {
-            pb::ComponentKind::ProcessManager
-        }
         fn command_types(&self) -> Vec<String> {
             self.0.command_types()
         }
-        async fn dispatch(
+        async fn handle(
             &self,
-            req: &crate::angzarr_router::hpb::HandleRequest,
-        ) -> Result<crate::angzarr_router::hpb::HandleResponse, CodedError> {
-            self.0.dispatch(req).await
+            req: &crate::angzarr_router::cpb::HandleRequest,
+        ) -> Result<crate::angzarr_router::cpb::HandleResponse, CodedError> {
+            self.0.handle(req).await
+        }
+        async fn record(
+            &self,
+            req: &crate::angzarr_router::cpb::RecordRequest,
+        ) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
+            self.0.record(req).await
         }
     }
 
     fn registry() -> Registry {
-        let table = crate::route::table::<Account>(
-            Arc::new(crate::toys::account::AccountState::default),
-            true,
-        );
+        let table =
+            crate::route::table::<Account>(Arc::new(crate::toys::account::AccountState::default));
         let inner = handlers::<Account>()(table);
         let mut registry = Registry::new();
         registry
@@ -1424,17 +1468,36 @@ mod admission {
         registry
     }
 
+    /// `book` handled at `seconds`, with no retries: what an accepted
+    /// command came to. No command these tests send is refused by its
+    /// domain, so a refusal panics.
     fn any(
         store: &MemoryStore,
         registry: &Registry,
         book: crate::v1::CommandBook,
         seconds: i64,
-    ) -> Result<Handled, Failure<crate::Rejected>> {
+    ) -> Result<Handled, Failure<std::convert::Infallible>> {
+        let log = crate::MemoryDeadLetters::new();
+        let answer = crate::Kernel::new(registry)
+            .log_with(&log)
+            .on_retryable(crate::toys::no_retries())
+            .handle_any(store, book, &at(seconds))
+            .ready()?;
+        Ok(crate::toys::accepted(answer))
+    }
+
+    /// `book`, a fact, recorded at `seconds`, with no retries.
+    fn recorded(
+        store: &MemoryStore,
+        registry: &Registry,
+        book: crate::v1::ReferenceBook,
+        seconds: i64,
+    ) -> Result<Handled, Failure<std::convert::Infallible>> {
         let log = crate::MemoryDeadLetters::new();
         crate::Kernel::new(registry)
             .log_with(&log)
             .on_retryable(crate::toys::no_retries())
-            .handle_any(store, book, &at(seconds))
+            .record_any(store, book, &at(seconds))
             .ready()
     }
 
@@ -1457,31 +1520,21 @@ mod admission {
         assert_eq!(refused.recovery(), crate::Recovery::Business);
         assert!(pages(&store, &stream).is_empty(), "nothing written");
 
-        // A non-starting fact is dead-lettered (decision 14.69, C-0593),
-        // never refused: its sender answered FACT_DEAD_LETTERED, the
-        // letter kept.
+        // A non-starting fact is never dead-lettered (decision 14.120):
+        // its sender is answered the same key, and retries; no letter is
+        // kept.
         let paid = fact(
             stream.clone(),
             AccountFact::PaymentReceived(5).to_any(),
             "pi_1",
         );
-        let failure = any(&store, &registry, paid, 11).err().unwrap();
-        assert!(
-            matches!(
-                failure,
-                Failure::Kernel(KernelError::FactDeadLettered { .. })
-            ),
-            "{failure:?}"
-        );
+        let failure = recorded(&store, &registry, paid, 11).err().unwrap();
+        let Failure::Kernel(KernelError::Router(error)) = &failure else {
+            panic!("the framework's key: {failure:?}");
+        };
+        assert_eq!(error.code, "ANGZARR_REASON_PM_NO_INSTANCE");
         let kept = store.dead_letters(sref(&stream)).ready().unwrap();
-        let whys: Vec<_> = kept
-            .iter()
-            .filter_map(|l| match &l.letter.why {
-                Some(crate::v1::angzarr_dead_letter::Why::Reason(r)) => Some(r.code.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(whys, ["ANGZARR_REASON_PM_NO_INSTANCE"]);
+        assert!(kept.is_empty(), "no fact is dead-lettered: {kept:?}");
         assert!(pages(&store, &stream).is_empty(), "nothing written");
 
         // A starting type starts it; then any input is dispatched.
@@ -1505,24 +1558,27 @@ mod admission {
     #[test]
     fn a_reactions_fact_is_admitted_whatever_stream_its_causation_names() {
         use super::super::{admit, Admitted};
-        use crate::v1::{reaction_delivery, ReactionDelivery};
+        use crate::v1::{fact_page, FactPage, Produced, ReferenceBook};
         let registry = registry();
         for trigger in [1, 2] {
             let trigger = crate::v1::EventRef {
                 stream: Some(cover("account", trigger)),
-                sequence: 0,
+                sequence: Some(pb::Sequence::at(0)),
             };
-            let delivery = ReactionDelivery {
+            let book = ReferenceBook {
                 cover: Some(cover("account", 1)),
-                body: Some(reaction_delivery::Body::Fact(
-                    AccountFact::PaymentReceived(5).to_any(),
-                )),
-                command_id: crate::ids::policy_command_id(&trigger, "refunds", 0).ok(),
-                correlation_id: Some(crate::toys::correlation(1)),
-                causation: Some(trigger),
-                component: "refunds".to_string(),
+                page: Some(FactPage {
+                    payload: Some(AccountFact::PaymentReceived(5).to_any()),
+                    provenance: Some(fact_page::Provenance::Produced(Produced {
+                        causation: Some(trigger.clone()),
+                        component: "refunds".to_string(),
+                        depth: 1,
+                    })),
+                    fact_id: crate::ids::reaction_id(&trigger, "refunds", 0).ok(),
+                    correlation_id: Some(crate::toys::correlation(1)),
+                }),
             };
-            let fact = crate::check::check_reaction(delivery, registry.catalog())
+            let fact = crate::check::check(book, registry.catalog())
                 .unwrap()
                 .identify(&at(1));
             let current = Ok(fact.payload().clone());
@@ -1597,21 +1653,31 @@ mod rules_version {
             Vec::new()
         }
 
-        async fn dispatch(
+        async fn handle(
             &self,
-            _: &crate::angzarr_router::hpb::HandleRequest,
-        ) -> Result<crate::angzarr_router::hpb::HandleResponse, CodedError> {
-            Ok(crate::angzarr_router::hpb::HandleResponse {
-                events: vec![crate::Any {
-                    type_url: "/orders.v1.ItemAdded".to_string(),
-                    value: Vec::new(),
-                }],
-                state: self.state.map(|type_url| crate::Any {
-                    type_url: type_url.to_string(),
-                    value: Vec::new(),
-                }),
+            _: &crate::angzarr_router::cpb::HandleRequest,
+        ) -> Result<crate::angzarr_router::cpb::HandleResponse, CodedError> {
+            use crate::angzarr_router::cpb;
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![crate::Any {
+                        type_url: "/orders.v1.ItemAdded".to_string(),
+                        value: Vec::new(),
+                    }],
+                    state: self.state.map(|type_url| crate::Any {
+                        type_url: type_url.to_string(),
+                        value: Vec::new(),
+                    }),
+                })),
                 rules_version: self.reported.to_string(),
             })
+        }
+
+        async fn record(
+            &self,
+            _: &crate::angzarr_router::cpb::RecordRequest,
+        ) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
+            Err(CodedError::bug("toy-order-records-no-fact", []))
         }
     }
 
@@ -1637,6 +1703,7 @@ mod rules_version {
                             state: Some(pb::StateDescriptor {
                                 type_name: "orders.v1.OrderState".to_string(),
                             }),
+                            ..pb::AggregateDescriptor::default()
                         },
                     )),
                 },
@@ -1729,8 +1796,7 @@ mod rules_version {
             .log_with(&log)
             .handle_any(&store, add_item(), &at(10))
             .ready()
-            .err()
-            .expect("refused");
+            .expect_err("refused");
         let Failure::Kernel(error) = &failure else {
             panic!("a kernel error: {failure:?}");
         };

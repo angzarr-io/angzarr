@@ -64,33 +64,15 @@ const NO_OUTBOX: Tag = Tag {
     why: "the command chain delivers each step in process and writes no outbox entry (positions say what is owed); only a policy served on a bus writes one, and no step drives that path",
 };
 
-/// No Deliver. A policy's output and a refusal fact reach a destination as
-/// a `ReactionDelivery` only from the kernel's own chain (decision 14.79):
-/// angzarr-embedded serves no framework-only `Deliver` RPC, so nothing
-/// outside its process delivers one, and a scenario that has a policy's
-/// coordinator outside deliver a refusal fact has nothing to drive.
-const NO_DELIVER: Tag = Tag {
-    name: "unsupported_deliver",
-    why: "no Deliver RPC: a ReactionDelivery is only the kernel's own chain's",
-};
-
-/// What a caller waits for and the kernel gives up on (a chain past its
-/// depth limit) is handed back to that caller, never dead-lettered: only
-/// work with no caller left is (owner ruling, 2026-10-31; `OnRetryable`).
-const WAITING_CALLER_ANSWERED: Tag = Tag {
-    name: "divergence_waiting_caller_answered",
-    why: "what a waiting caller's call gives up on is answered to it and not dead-lettered (owner ruling 2026-10-31)",
-};
-
-/// No edition administration. Editions are core (the kernel reads and
-/// writes them, and refuses an input to a stream not forked), but their
-/// administration RPCs (ForkStream, ListEditions, DeleteEdition) are the
-/// distributed transport's (docs/design/edition-meta-events.md):
-/// angzarr-embedded serves none. An application forks a stream through its
-/// store, and deletes an edition by removing each forked stream there.
+/// No edition administration RPC. Editions are core (the kernel reads
+/// and writes them, refuses an input to a stream not forked or ended, and
+/// ends an edition, `Kernel::end_edition`), but ForkStream and ListEditions
+/// are the distributed transport's (docs/design/edition-meta-events.md):
+/// angzarr-embedded serves neither. An application forks a stream, and
+/// lists its editions, through its store.
 const NO_EDITION_ADMIN: Tag = Tag {
     name: "unsupported_edition_admin",
-    why: "the edition administration RPCs (ForkStream, ListEditions, DeleteEdition) are the distributed transport's: angzarr-embedded serves none",
+    why: "the edition administration RPCs ForkStream and ListEditions are the distributed transport's: angzarr-embedded serves neither (EndEdition is Kernel::end_edition)",
 };
 
 /// No query interface. angzarr-embedded serves no query RPC
@@ -152,41 +134,98 @@ const UNBOUND: Tag = Tag {
     why: "no step binding drives it yet",
 };
 
-/// Notices (presence rosters, up and down) are not built: no holder, no
-/// roster, no notice book exists in angzarr-embedded yet. A later phase
-/// builds them in the kernel and turns each of these tags into a binding.
-const UNBOUND_NOTICES: Tag = Tag {
-    name: "unbound_notices",
-    why: "notices are not implemented yet; the notices phase builds them and binds this scenario",
-};
-
-/// Follow is the distributed transport's `RemoteProjectorService`: a
-/// follower is another process reading a bidirectional gRPC call, and its
-/// credit is the connection's HTTP/2 flow control and the writer's channel.
-/// angzarr-embedded serves no RPC and has no connection to close a window
-/// on; `Registry::remote_projector` is the in-process seam a hub plugs in at.
-/// angzarr-coordinator-grpc's `tests/tail.rs` and `TailHub`'s unit tests,
-/// and angzarr-store-remote's tests, hold these scenarios.
-const NO_FOLLOW: Tag = Tag {
-    name: "unsupported_follow",
-    why: "Follow is the distributed transport's bidirectional RPC: angzarr-embedded serves no call, window or follower; angzarr-coordinator-grpc's tests/tail.rs and angzarr-store-remote's tests hold it",
-};
-
-/// Liveness by heartbeat is the distributed transport's: a holder in process
-/// has no connection to go silent and no writer to drop it, so a lapse is
-/// never judged. Notices are not implemented yet either; the notices phase
-/// decides whether this stays a divergence or is bound.
-const NO_LAPSE: Tag = Tag {
-    name: "divergence_no_lapse",
-    why: "a holder in process sends no heartbeats and has no connection a writer could drop: no lapse is judged; notices are not implemented yet",
-};
-
 /// Wire versioning (a store stamped with its package, legacy detection, the
 /// frozen-package gates) is not built in angzarr-embedded or its stores: no
 /// binding drives it and no store stamps a version yet.
 const UNBOUND_WIRE_VERSIONING: Tag = Tag {
     name: "unbound_wire_versioning",
     why: "store version stamping, legacy detection and the frozen-package gates are not implemented yet",
+};
+
+/// Process managers taking events: the kernel hands a process manager
+/// commands and facts and starts one on them, and an event-caused process
+/// manager event has no causation arm (`EventMeta.causation` is a command
+/// or a fact), a public contract the owner has yet to settle.
+const UNBOUND_PM_EVENTS: Tag = Tag {
+    name: "unbound_pm_events",
+    why: "process managers taking events is escalated: EventMeta.causation has no arm for an event-caused process manager event, and the kernel hands a process manager commands and facts",
+};
+
+/// Refusal counts are metrics, and angzarr-embedded has no metrics port
+/// yet.
+const UNBOUND_METRICS: Tag = Tag {
+    name: "unbound_metrics",
+    why: "pending: metrics port (owner decision)",
+};
+
+/// The kernel accepts a stale COMMUTATIVE command whose pairs commute, but
+/// has no log seam to record the acceptance on.
+const UNBOUND_COMMUTATIVE_LOG: Tag = Tag {
+    name: "unbound_commutative_log",
+    why: "no log seam: a stale COMMUTATIVE command is accepted at the head, but the mode, expected sequence, head and pairs matched are recorded in no trace or log",
+};
+
+/// Split upcasts (decision 14.123) are not built: the kernel keys an
+/// upcaster's answer by plain sequence, so a split is answered as a keying
+/// error, and no part, part count or split check exists.
+const UNBOUND_UPCAST_SPLIT: Tag = Tag {
+    name: "unbound_upcast_split",
+    why: "the kernel keys an upcaster's answer by plain sequence: a split event is a keying error, so no part, part count or ANGZARR_REASON_SPLIT_INCOMPLETE check exists yet",
+};
+
+/// A catch-up projector reads its sources past its positions, so it is
+/// never handed an event twice; a live redelivery is the generic bus's,
+/// whose dedup by its window angzarr-bus's conformance suite holds.
+const UNBOUND_BUS_REDELIVERY: Tag = Tag {
+    name: "unbound_bus_redelivery",
+    why: "a redelivered live event is the generic bus's (deduplicated by its window, held by angzarr-bus's conformance suite); no binding drives a bus redelivery to a projector here",
+};
+
+/// A failure the kernel answers (a fact it cannot record, a policy's fact
+/// it retries) is written to no log: the kernel's one log seam is the dead
+/// letter log, and a fact is never dead-lettered.
+const UNBOUND_FAILURE_LOG: Tag = Tag {
+    name: "unbound_failure_log",
+    why: "no log seam: a failure the kernel answers and does not dead-letter is logged nowhere, so its stream, type and fact_id cannot be observed",
+};
+
+/// The kernel checks a policy's outputs for a root and its one output
+/// domain, but not each output's type against the descriptor's `sends`.
+const UNBOUND_POLICY_SENDS: Tag = Tag {
+    name: "unbound_policy_sends",
+    why: "the kernel does not check an output's type against the policy descriptor's sends: ANGZARR_REASON_UNDECLARED_OUTPUT is not raised yet",
+};
+
+/// A policy is registered over one input domain
+/// (`router::PolicyComponent::input_domain`).
+const UNBOUND_MULTI_SOURCE_POLICY: Tag = Tag {
+    name: "unbound_multi_source_policy",
+    why: "a policy is registered over one input domain: a policy reacting to events of several domains is not built yet",
+};
+
+/// The kernel stops an in-process chain past its depth limit
+/// (`Kernel::limit`, `DEFAULT_DEPTH_LIMIT` 8, `ChainTooDeep`), where the
+/// spec has no limit, only a measure (rule A21), and the measure waits on
+/// the metrics port.
+const UNBOUND_DEPTH_UNLIMITED: Tag = Tag {
+    name: "unbound_depth_unlimited",
+    why: "the kernel still stops a chain past its depth limit (Kernel::limit, ChainTooDeep), and the causation-depth measure is pending: metrics port (owner decision)",
+};
+
+/// The in-memory store ends an edition's streams in one transaction: a
+/// store that ends some of them and keeps failing on another cannot be
+/// driven through it.
+const UNBOUND_PARTIAL_END: Tag = Tag {
+    name: "unbound_partial_end",
+    why: "the in-memory store ends every stream of an edition in one transaction, so an EndEdition that ends some streams and keeps failing on another cannot be driven",
+};
+
+/// No binding hosts a catch-up projector following a domain's streams
+/// through an EndEdition, nor snapshots each of main's parts around an
+/// edition's life.
+const UNBOUND_EDITION_LIFE: Tag = Tag {
+    name: "unbound_edition_life",
+    why: "no binding follows a projector over an edition's streams, nor snapshots main's streams, outbox, positions and projections around an edition's life",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
@@ -200,26 +239,28 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0836", UNBOUND_HOST),
     ("C-0566", UNBOUND_HOST),
     ("C-0567", UNBOUND_HOST),
+    // catch_up.feature
+    ("C-0959", UNBOUND_BUS_REDELIVERY),
+    ("C-0961", UNBOUND_PM_EVENTS),
     // concurrency.feature
-    ("C-0729", IN_PROCESS_CHAIN),
+    ("C-1009", IN_PROCESS_CHAIN),
+    ("C-1016", UNBOUND_COMMUTATIVE_LOG),
     ("C-0460", UNBOUND),
     // dead_letter_queue.feature
-    ("C-0443", IN_PROCESS_CHAIN),
+    ("C-0996", IN_PROCESS_CHAIN),
     ("C-0738", IN_PROCESS_CHAIN),
     ("C-0744", IN_PROCESS_CHAIN),
     ("C-0445", UNBOUND),
     ("C-0447", NO_CLAIM_CHECK),
-    ("C-0730", IN_PROCESS_CHAIN),
-    ("C-0731", IN_PROCESS_CHAIN),
     ("C-0732", IN_PROCESS_CHAIN),
     ("C-0733", IN_PROCESS_CHAIN),
     // dlq_admin.feature
     ("C-0802", NO_DLQ_ADMIN),
-    ("C-0803", NO_DLQ_ADMIN),
+    ("C-1029", NO_DLQ_ADMIN),
     ("C-0804", NO_DLQ_ADMIN),
-    ("C-0805", NO_DLQ_ADMIN),
-    ("C-0806", NO_DLQ_ADMIN),
-    ("C-0807", NO_DLQ_ADMIN),
+    ("C-1030", NO_DLQ_ADMIN),
+    ("C-1031", NO_DLQ_ADMIN),
+    ("C-1032", NO_DLQ_ADMIN),
     // edition_forks.feature
     ("C-0628", NO_EDITION_ADMIN),
     ("C-0631", NO_EDITION_ADMIN),
@@ -228,86 +269,42 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0817", NO_QUERY),
     ("C-0814", NO_EDITION_ADMIN),
     ("C-0636", NO_EDITION_ADMIN),
-    ("C-0644", NO_EDITION_ADMIN),
-    ("C-0646", NO_EDITION_ADMIN),
-    ("C-0640", NO_EDITION_ADMIN),
-    ("C-0816", NO_EDITION_ADMIN),
-    ("C-0641", NO_EDITION_ADMIN),
-    ("C-0647", NO_OUTBOX),
-    ("C-0642", NO_EDITION_ADMIN),
-    ("C-0643", NO_EDITION_ADMIN),
     ("C-0661", NO_EDITION_ADMIN),
     ("C-0662", NO_EDITION_ADMIN),
+    ("C-1051", UNBOUND_FAILURE_LOG),
+    ("C-0639", UNBOUND_PM_EVENTS),
+    ("C-1057", NO_EDITION_ADMIN),
+    ("C-1067", UNBOUND_FAILURE_LOG),
+    ("C-1053", UNBOUND_EDITION_LIFE),
+    ("C-1064", UNBOUND_PARTIAL_END),
+    ("C-1056", UNBOUND_EDITION_LIFE),
     // edition_propagation.feature
-    ("C-0410", NO_EDITION_ADMIN),
+    ("C-0144", UNBOUND_PM_EVENTS),
     // fact_flow.feature
-    ("C-0609", NO_DELIVER),
-    ("C-0782", NO_DELIVER),
-    // follow.feature
-    ("C-0935", NO_FOLLOW),
-    ("C-0936", NO_FOLLOW),
-    ("C-0937", NO_FOLLOW),
-    ("C-0938", NO_FOLLOW),
-    ("C-0939", NO_FOLLOW),
-    ("C-0940", NO_FOLLOW),
-    ("C-0941", NO_FOLLOW),
-    ("C-0942", UNBOUND_NOTICES),
-    ("C-0943", UNBOUND_NOTICES),
-    ("C-0944", NO_FOLLOW),
-    ("C-0945", NO_FOLLOW),
-    ("C-0946", NO_FOLLOW),
-    ("C-0947", NO_FOLLOW),
-    ("C-0948", NO_FOLLOW),
-    ("C-0949", NO_FOLLOW),
-    ("C-0950", NO_FOLLOW),
-    ("C-0951", NO_FOLLOW),
-    ("C-0952", UNBOUND_NOTICES),
-    // notices.feature
-    ("C-0894", UNBOUND_NOTICES),
-    ("C-0895", UNBOUND_NOTICES),
-    ("C-0896", UNBOUND_NOTICES),
-    ("C-0897", UNBOUND_NOTICES),
-    ("C-0898", UNBOUND_NOTICES),
-    ("C-0899", UNBOUND_NOTICES),
-    ("C-0900", UNBOUND_NOTICES),
-    ("C-0901", UNBOUND_NOTICES),
-    ("C-0902", UNBOUND_NOTICES),
-    ("C-0924", UNBOUND_NOTICES),
-    ("C-0903", UNBOUND_NOTICES),
-    ("C-0904", NO_LAPSE),
-    ("C-0905", NO_LAPSE),
-    ("C-0906", UNBOUND_NOTICES),
-    ("C-0934", NO_LAPSE),
-    ("C-0907", UNBOUND_NOTICES),
-    ("C-0908", UNBOUND_NOTICES),
-    ("C-0909", UNBOUND_NOTICES),
-    ("C-0910", UNBOUND_NOTICES),
-    ("C-0911", UNBOUND_NOTICES),
-    ("C-0912", UNBOUND_NOTICES),
-    ("C-0913", UNBOUND_NOTICES),
-    ("C-0914", UNBOUND_NOTICES),
-    ("C-0915", UNBOUND_NOTICES),
-    ("C-0916", UNBOUND_NOTICES),
-    ("C-0917", UNBOUND_NOTICES),
-    ("C-0918", UNBOUND_NOTICES),
-    ("C-0919", UNBOUND_NOTICES),
-    ("C-0920", UNBOUND_NOTICES),
-    ("C-0921", UNBOUND_NOTICES),
-    ("C-0922", UNBOUND_NOTICES),
-    ("C-0923", UNBOUND_NOTICES),
-    ("C-0925", UNBOUND_NOTICES),
-    ("C-0926", UNBOUND_NOTICES),
-    ("C-0927", UNBOUND_NOTICES),
-    ("C-0928", UNBOUND_NOTICES),
-    ("C-0929", UNBOUND_NOTICES),
-    ("C-0930", UNBOUND_NOTICES),
-    ("C-0931", UNBOUND_NOTICES),
-    ("C-0932", UNBOUND_NOTICES),
-    ("C-0933", UNBOUND_NOTICES),
+    ("C-0492", UNBOUND_FAILURE_LOG),
+    ("C-0786", UNBOUND_FAILURE_LOG),
     // policy_addressing.feature
-    ("C-0737", WAITING_CALLER_ANSWERED),
+    ("C-0992", UNBOUND_POLICY_SENDS),
+    ("C-0993", UNBOUND_METRICS),
+    ("C-0994", UNBOUND_MULTI_SOURCE_POLICY),
+    ("C-1059", UNBOUND_DEPTH_UNLIMITED),
+    // policy_facts.feature
+    ("C-0977", UNBOUND_FAILURE_LOG),
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
+    ("C-0983", UNBOUND_PM_EVENTS),
+    ("C-1062", UNBOUND_PM_EVENTS),
+    // process_manager_delivery.feature
+    ("C-0997", UNBOUND_PM_EVENTS),
+    ("C-0998", UNBOUND_PM_EVENTS),
+    ("C-1061", UNBOUND_PM_EVENTS),
+    ("C-0578", UNBOUND_PM_EVENTS),
+    ("C-0999", UNBOUND_PM_EVENTS),
+    ("C-1000", UNBOUND_PM_EVENTS),
+    ("C-1001", UNBOUND_PM_EVENTS),
+    ("C-1002", UNBOUND_PM_EVENTS),
+    ("C-0599", UNBOUND_PM_EVENTS),
+    ("C-0603", UNBOUND_PM_EVENTS),
     // projector_delivery.feature
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
@@ -316,11 +313,13 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0588", NO_QUERY),
     ("C-0589", NO_QUERY),
     // rules_version.feature
+    ("C-0521", UNBOUND_PM_EVENTS),
     ("C-0554", NO_QUERY),
     ("C-0555", NO_QUERY),
     ("C-0556", NO_QUERY),
     ("C-0560", NO_QUERY),
     ("C-0558#4", IN_PROCESS_CHAIN),
+    ("C-0559", UNBOUND_PM_EVENTS),
     // state_building.feature
     ("C-0281", UNBOUND_FOLD),
     ("C-0282", UNBOUND_FOLD),
@@ -355,16 +354,23 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0830", NO_QUERY),
     ("C-0831", NO_QUERY),
     ("C-0832", NO_QUERY),
+    ("C-0953", NO_QUERY),
+    ("C-0954", NO_QUERY),
+    ("C-0955", NO_QUERY),
+    ("C-0956", NO_QUERY),
+    ("C-0957", NO_QUERY),
     // sync_modes.feature
     ("C-0425", IN_PROCESS_CHAIN),
-    ("C-0426", IN_PROCESS_CHAIN),
     ("C-0427", IN_PROCESS_CHAIN),
+    ("C-0988", UNBOUND_METRICS),
     ("C-0429", IN_PROCESS_CHAIN),
+    ("C-0989", UNBOUND_SYNC),
     ("C-0808", UNBOUND_SYNC),
     ("C-0809", UNBOUND_SYNC),
     ("C-0810", UNBOUND_SYNC),
     ("C-0677", UNBOUND_SYNC),
     ("C-0811", UNBOUND_SYNC),
+    ("C-0991", UNBOUND_SYNC),
     // temporal_query.feature
     ("C-0402", NO_QUERY),
     ("C-0403", NO_QUERY),
@@ -375,7 +381,13 @@ const TAGGED: &[(&str, Tag)] = &[
     // upcasting.feature
     ("C-0585", NO_QUERY),
     ("C-0586", UNBOUND),
+    ("C-0680", UNBOUND_PM_EVENTS),
     ("C-0681", UNBOUND_HOST),
+    ("C-1003", UNBOUND_UPCAST_SPLIT),
+    ("C-1004", NO_QUERY),
+    ("C-1005", UNBOUND_UPCAST_SPLIT),
+    ("C-1006", UNBOUND_UPCAST_SPLIT),
+    ("C-1007", UNBOUND_UPCAST_SPLIT),
     // wire_versioning.feature
     ("C-0883", UNBOUND_WIRE_VERSIONING),
     ("C-0884", UNBOUND_WIRE_VERSIONING),

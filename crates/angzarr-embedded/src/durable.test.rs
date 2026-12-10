@@ -68,8 +68,7 @@ fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
     let failure = kernel
         .handle::<Account, _>(&store, deposit(3, 13), &at(30))
         .ready()
-        .err()
-        .expect("the policy's error fails the call");
+        .expect_err("the policy's error fails the call");
     assert!(
         matches!(
             &failure,
@@ -114,9 +113,9 @@ fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
     assert_eq!(kept(&store, &account), failure.dead_letters());
 }
 
-/// A refused reaction of a policy that translates no refusals is kept,
-/// keyed by its target's stream and its derived command id, in the write
-/// that moves the policy past its trigger.
+/// A refused command of a policy that translates no refusals is kept,
+/// whole (`RejectedCommand`), keyed by its target's stream and its derived
+/// command id, in the write that moves the policy past its trigger.
 #[test]
 fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
     let plain = registry();
@@ -131,17 +130,18 @@ fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
     let failure = kernel
         .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
         .ready()
-        .err()
-        .expect("the step is refused");
+        .expect_err("the step is refused");
     let letters = failure.dead_letters();
     assert_eq!(letters.len(), 1, "{letters:?}");
-    let Some(Payload::RejectedReaction(delivery)) = &letters[0].letter.payload else {
-        panic!("the refused reaction: {letters:?}");
+    let Some(Payload::RejectedCommand(refused)) = &letters[0].letter.payload else {
+        panic!("the refused command: {letters:?}");
     };
-    let id = delivery.command_id.clone().unwrap();
+    let id = (refused.page.as_ref())
+        .and_then(|page| page.command_id.clone())
+        .unwrap();
     assert_eq!(
         letters[0].stream,
-        delivery.cover.clone().unwrap(),
+        refused.cover.clone().unwrap(),
         "its target's stream"
     );
     assert_eq!(
@@ -179,8 +179,7 @@ fn under_stay_a_policys_bug_is_kept_alone_and_once_across_resumes() {
     let failure = kernel
         .handle::<Account, _>(&store, deposit(3, 13), &at(30))
         .ready()
-        .err()
-        .expect("the policy's error fails the call");
+        .expect_err("the policy's error fails the call");
     assert_eq!(failure.dead_letters().len(), 1, "{failure:?}");
     let carrying: Vec<_> = store
         .writes()
@@ -204,12 +203,11 @@ fn under_stay_a_policys_bug_is_kept_alone_and_once_across_resumes() {
     assert_eq!(log.lines().len(), 2, "logged each time");
 }
 
-/// A fact whose handler fails is dead-lettered (C-0599; decision 14.109):
-/// its letter is kept, keyed by its stream and command id, even with its
-/// sender waiting, the sender answered FACT_DEAD_LETTERED, and nothing else
-/// is written.
+/// A fact is never dead-lettered (decision 14.120): one whose handler fails
+/// is its sender's, answered with the handler's bug, which it retries;
+/// nothing is written, no letter kept or answered.
 #[test]
-fn a_fact_whose_handler_fails_is_dead_lettered_and_its_letter_kept() {
+fn a_fact_whose_handler_fails_is_answered_and_never_dead_lettered() {
     let registry = registry();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
@@ -220,32 +218,18 @@ fn a_fact_whose_handler_fails_is_dead_lettered_and_its_letter_kept() {
         "pi_bad",
     );
     let failure = kernel
-        .handle::<Account, _>(&store, bad, &at(30))
+        .record::<Account, _>(&store, bad, &at(30))
         .ready()
         .err()
         .expect("its sender is answered");
     assert!(
-        matches!(
-            &failure,
-            Failure::Kernel(crate::KernelError::FactDeadLettered { stream, .. })
-                if *stream == cover("account", 1)
-        ),
-        "{failure:?}"
+        matches!(&failure, Failure::Kernel(crate::KernelError::Router(_))),
+        "the handler's bug: {failure:?}"
     );
-    let letters = places(&kept(&store, &cover("account", 1)));
-    assert_eq!(letters.len(), 1, "{letters:?}");
-    assert!(
-        matches!(letters[0].1, DeadLetterAt::Command(_)),
-        "{letters:?}"
-    );
-    assert_eq!(log.lines().len(), 1, "logged");
-    let written: Vec<_> = store
-        .writes()
-        .into_iter()
-        .filter(|w| !w.letters.is_empty())
-        .collect();
-    assert_eq!(written.len(), 1, "one write keeps it: {written:?}");
-    assert_eq!(written[0].wrote, None, "and nothing else: {written:?}");
+    assert!(failure.dead_letters().is_empty(), "{failure:?}");
+    assert!(kept(&store, &cover("account", 1)).is_empty());
+    assert!(log.letters().is_empty(), "{:?}", log.letters());
+    assert!(store.writes().is_empty(), "{:?}", store.writes());
 }
 
 /// A projector (a `ProjectorHandler`) that fails with a bug.
@@ -258,8 +242,8 @@ impl angzarr_router::router::ProjectorHandler for Broken {
 
     async fn dispatch(
         &self,
-        _: &crate::angzarr_router::hpb::ProjectRequest,
-    ) -> Result<crate::angzarr_router::hpb::ProjectResponse, CodedError> {
+        _: &crate::angzarr_router::cpb::ProjectRequest,
+    ) -> Result<crate::angzarr_router::cpb::ProjectResponse, CodedError> {
         Err(CodedError::bug("toy-view-broken", []))
     }
 }
@@ -282,8 +266,7 @@ fn a_projectors_bug_is_kept_and_answered() {
     let failure = kernel
         .handle::<Account, _>(&store, deposit(3, 5), &at(30))
         .ready()
-        .err()
-        .expect("the projector fails the call");
+        .expect_err("the projector fails the call");
     assert!(matches!(failure, Failure::Projection { .. }), "{failure:?}");
     let at_first = (
         account.clone(),
@@ -294,10 +277,11 @@ fn a_projectors_bug_is_kept_and_answered() {
     assert_eq!(kept(&store, &account), failure.dead_letters());
 }
 
-/// A fact given up at the race re-run cap is dead-lettered (decision
-/// 14.109): its letter is kept, and its sender answered FACT_DEAD_LETTERED.
+/// A fact given up at the race re-run cap is never dead-lettered (decision
+/// 14.120): its sender is answered RETRY_CAP_EXHAUSTED, and retries; no
+/// letter is kept.
 #[test]
-fn a_fact_given_up_at_the_race_cap_is_dead_lettered_and_kept() {
+fn a_fact_given_up_at_the_race_cap_is_answered_and_never_kept() {
     // The race fixture is races.test.rs's; here, the fact's own: a store
     // that loses its one race.
     let registry = registry();
@@ -325,23 +309,19 @@ fn a_fact_given_up_at_the_race_cap_is_dead_lettered_and_kept() {
         "pi_lost",
     );
     let failure = kernel
-        .handle::<Account, _>(&store, paid, &at(30))
+        .record::<Account, _>(&store, paid, &at(30))
         .ready()
         .err()
         .expect("its sender is answered");
     assert!(
         matches!(
             &failure,
-            Failure::Kernel(crate::KernelError::FactDeadLettered { stream, .. }) if *stream == account
+            Failure::Kernel(crate::KernelError::RetryCapExhausted { stream, .. }) if *stream == account
         ),
         "{failure:?}"
     );
-    let letters = kept(&store, &account);
-    assert_eq!(letters.len(), 1, "{letters:?}");
-    assert!(
-        matches!(letters[0].at, DeadLetterAt::Command(_)),
-        "{letters:?}"
-    );
+    assert!(kept(&store, &account).is_empty());
+    assert!(log.letters().is_empty(), "{:?}", log.letters());
 }
 
 /// A call's letters reach the kernel's log as they are raised, a bare
@@ -380,22 +360,20 @@ fn memory_dead_letters_drain_takes_what_was_written_once() {
 /// log is handed and the one the store keeps alike.
 #[test]
 fn a_dead_letter_occurs_at_the_calls_sampled_instant() {
-    let registry = registry();
+    let plain = registry();
+    let mut registry = registry();
+    registry.policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = Recording::default();
-    let bad = fact(
-        cover("account", 1),
-        crate::pack(&crate::toys::account::fact::PaymentReceived { cents: -1 }),
-        "pi_bad",
-    );
+    opened(store.inner(), &plain, 1, 0);
     let sampled = at(1_700_000_123);
     assert!(
         kernel
-            .handle::<Account, _>(&store, bad, &sampled)
+            .handle::<Account, _>(&store, deposit(3, 13), &sampled)
             .ready()
             .is_err(),
-        "dead-lettered, its sender answered"
+        "the policy's bug dead-lettered, the call failed"
     );
     let logged = log.letters();
     assert_eq!(logged.len(), 1);

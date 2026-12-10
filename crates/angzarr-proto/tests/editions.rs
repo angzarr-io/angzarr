@@ -1,5 +1,5 @@
-//! Editions as per-stream forks (decisions 14.32 and 14.107): the one
-//! meta-event, EditionCreated, an EventPage's `meta_event` arm in
+//! Editions as per-stream forks (decisions 14.32, 14.107 and 14.129): the
+//! meta-events, EditionCreated and EditionEnded, an EventPage's `meta_event` arm in
 //! types.proto (decision 14.106; the `io.angzarr.v1.meta` package is gone),
 //! and meta.proto's `EditionSummary`, core's because every store lists
 //! editions. EditionAdminService and its requests are the distributed
@@ -7,7 +7,8 @@
 
 use angzarr_proto::protos::FILES;
 use angzarr_proto::v1::{
-    meta_event, Cover, EditionCreated, EditionSummary, EventRef, MetaEvent, Uuid,
+    meta_event, Cover, EditionCreated, EditionEnded, EditionSummary, EventRef, MetaEvent, Sequence,
+    Uuid,
 };
 use prost::{Message, Name};
 
@@ -39,11 +40,11 @@ fn an_edition_summary_lists_every_fork() {
         forks: vec![
             EventRef {
                 stream: Some(stream("what-if")),
-                sequence: 12,
+                sequence: Some(Sequence::at(12)),
             },
             EventRef {
                 stream: Some(stream("what-if")),
-                sequence: 0,
+                sequence: Some(Sequence::at(0)),
             },
         ],
     };
@@ -61,6 +62,7 @@ fn an_edition_summary_lists_every_fork() {
 #[test]
 fn edition_messages_are_core_types() {
     assert_eq!(EditionCreated::type_url(), "/io.angzarr.v1.EditionCreated");
+    assert_eq!(EditionEnded::type_url(), "/io.angzarr.v1.EditionEnded");
     assert_eq!(MetaEvent::type_url(), "/io.angzarr.v1.MetaEvent");
 }
 

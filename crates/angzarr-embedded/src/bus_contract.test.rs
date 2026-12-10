@@ -14,8 +14,8 @@ use angzarr_bus::contract::{
 };
 use angzarr_bus::{Pumped, RetryPolicy, StoreTransport};
 use angzarr_ports::faulty::{Fault, FaultyStore};
+use angzarr_router::cpb::{self, ProjectRequest, ProjectResponse};
 use angzarr_router::error::{CodedError, RetryableStatus};
-use angzarr_router::hpb::{self, ProjectRequest, ProjectResponse};
 use angzarr_router::router::{DynProjectorHandler, PolicyComponent, ProjectorHandler};
 use coded_diagnostic::Diagnostic as _;
 
@@ -46,7 +46,7 @@ impl ProjectorHandler for Sinking {
         };
         let delivery = Delivery::Event {
             stream,
-            sequence: page.sequence,
+            sequence: page.plain_sequence(),
         };
         match self.sink.handle(delivery).await {
             Ok(()) => Ok(ProjectResponse::default()),
@@ -77,31 +77,33 @@ impl PolicyComponent for Reacting {
         &self.source
     }
 
-    async fn react(&self, request: &hpb::ReactRequest) -> Result<hpb::ReactResponse, CodedError> {
-        let book = request.trigger.clone().unwrap_or_default();
+    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
+        let book = request.events.clone().unwrap_or_default();
+        let cause = book.pages.first().and_then(|page| page.sequence);
         let trigger = EventRef {
             stream: book.cover.clone(),
-            sequence: book.pages.first().map_or(0, |page| page.sequence),
+            sequence: cause,
         };
         let roots = (self.react.react(&trigger).await)
             .map_err(|report| CodedError::bug(report.code(), []))?;
         let record = pack(&ledger::Record {
-            source_sequence: trigger.sequence,
+            source_sequence: cause.as_ref().map_or(0, |s| s.sequence),
             cents: 0,
         });
-        let outputs = roots.into_iter().map(|root| hpb::Output {
+        let outputs = roots.into_iter().map(|root| cpb::Output {
             root: Some(root),
-            body: Some(hpb::output::Body::Command(record.clone())),
+            body: Some(cpb::output::Body::Command(record.clone())),
+            cause,
         });
-        Ok(hpb::ReactResponse {
+        Ok(cpb::ReactResponse {
             outputs: outputs.collect(),
         })
     }
 
     async fn translate(
         &self,
-        _: &hpb::TranslateRequest,
-    ) -> Result<hpb::TranslateResponse, CodedError> {
+        _: &cpb::TranslateRequest,
+    ) -> Result<cpb::TranslateResponse, CodedError> {
         Err(CodedError::bug("toy-relay-translates-nothing", []))
     }
 }

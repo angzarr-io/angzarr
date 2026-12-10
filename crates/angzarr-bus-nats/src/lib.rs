@@ -231,8 +231,9 @@ impl PullTransport for NatsTransport {
 impl Publish for NatsTransport {
     type Error = NatsError;
 
-    /// Each page to its stream's subject, its payload the event's bytes and
-    /// its message id the subject and sequence; sent in order, then each
+    /// Each page (a stored event, never an upcast part) to its stream's
+    /// subject, its payload the event's bytes and its message id the subject
+    /// and plain sequence; sent in order, then each
     /// publish's acknowledgement awaited: the server has stored them all.
     async fn publish<'a>(
         &'a self,
@@ -247,14 +248,12 @@ impl Publish for NatsTransport {
         };
         let mut acks = Vec::with_capacity(pages.len());
         for page in pages {
+            let sequence = page.plain_sequence();
             let outgoing = PublishMessage::build()
                 .payload(page.encode_to_vec().into())
-                .message_id(format!("{subject}:{}", page.sequence));
+                .message_id(format!("{subject}:{sequence}"));
             let sent = self.context.send_publish(subject.clone(), outgoing).await;
-            acks.push((
-                page.sequence,
-                sent.map_err(|error| failed(page.sequence, &error))?,
-            ));
+            acks.push((sequence, sent.map_err(|error| failed(sequence, &error))?));
         }
         for (sequence, ack) in acks {
             ack.await.map_err(|error| failed(sequence, &error))?;

@@ -98,13 +98,17 @@ pub enum StoreError {
     /// ALREADY_EXISTS), or of main, which is never forked into. Nothing
     /// was written.
     EditionAlreadyForked { stream: Box<Cover> },
+    /// A write of events to an edition stream whose `EditionEnded` is
+    /// written: an ended stream's last event is its `EditionEnded` (decision
+    /// 14.129; FAILED_PRECONDITION `ANGZARR_REASON_EDITION_ENDED` at the
+    /// coordinator). Nothing was written.
+    EditionEnded { stream: Box<Cover> },
     /// An edition operation with no edition: main is unnamed, and is
-    /// neither forked into nor deleted (INVALID_ARGUMENT).
+    /// neither forked into nor ended (INVALID_ARGUMENT).
     EditionNameRequired,
-    /// The edition does not exist: no fork event of it remains (NOT_FOUND).
-    /// A step's position on a stream of it with no rows is refused so:
-    /// work in flight after a deletion leaves no row of the edition behind,
-    /// and only a fork brings the name back (decision 14.107).
+    /// The edition does not exist: no stream is forked in it (NOT_FOUND).
+    /// Ending it, or a step's position on a stream of it, is refused so:
+    /// only a fork makes an edition (decision 14.107).
     EditionNotFound { name: String },
     /// A store a newer build migrated: its ledger's highest version,
     /// `applied`, is beyond the build's highest, `build` (a
@@ -238,6 +242,12 @@ impl StoreError {
         }
     }
 
+    pub fn edition_ended(stream: impl Into<Cover>) -> StoreError {
+        StoreError::EditionEnded {
+            stream: Box::new(stream.into()),
+        }
+    }
+
     /// The stream the error is about, if it names one.
     pub fn stream(&self) -> Option<&Cover> {
         match self {
@@ -249,7 +259,8 @@ impl StoreError {
             | StoreError::DeadLetterUnreadable { stream, .. }
             | StoreError::UnknownEdition { stream }
             | StoreError::EditionNotForked { stream }
-            | StoreError::EditionAlreadyForked { stream } => Some(stream),
+            | StoreError::EditionAlreadyForked { stream }
+            | StoreError::EditionEnded { stream } => Some(stream),
             StoreError::Unavailable(_)
             | StoreError::ForeignRow { .. }
             | StoreError::EditionNameRequired
@@ -367,6 +378,7 @@ impl StoreError {
             StoreError::EditionNotFound { .. } => code!("edition-not-found"),
             StoreError::EditionNotForked { .. } => code!("store-edition-not-forked"),
             StoreError::EditionAlreadyForked { .. } => code!("store-edition-already-forked"),
+            StoreError::EditionEnded { .. } => code!("store-edition-ended"),
             StoreError::NewerThanBuild { .. } => code!("store-newer-than-build"),
             StoreError::MigrationFailed { .. } => code!("store-migration-failed"),
             StoreError::MigrationChanged { .. } => code!("store-migration-changed"),
@@ -441,7 +453,8 @@ impl StoreError {
             StoreError::EditionNameRequired => Vec::new(),
             StoreError::EditionNotFound { name } => vec![("name", Arg::Str(name.clone()))],
             StoreError::EditionNotForked { stream }
-            | StoreError::EditionAlreadyForked { stream } => {
+            | StoreError::EditionAlreadyForked { stream }
+            | StoreError::EditionEnded { stream } => {
                 vec![("stream", stream_arg(stream))]
             }
             StoreError::NewerThanBuild { applied, build } => vec![
@@ -496,9 +509,9 @@ impl StoreError {
             | StoreError::UnknownEdition { .. }
             | StoreError::EditionNameRequired
             | StoreError::EditionNotFound { .. } => Recovery::Invalid,
-            StoreError::EditionNotForked { .. } | StoreError::EditionAlreadyForked { .. } => {
-                Recovery::Invalid
-            }
+            StoreError::EditionNotForked { .. }
+            | StoreError::EditionAlreadyForked { .. }
+            | StoreError::EditionEnded { .. } => Recovery::Invalid,
             StoreError::NewerThanBuild { .. }
             | StoreError::BackupExists { .. }
             | StoreError::MigrationUnknown { .. }
@@ -595,6 +608,7 @@ pub(crate) fn samples() -> Vec<StoreError> {
         },
         StoreError::edition_not_forked(stream()),
         StoreError::edition_already_forked(stream()),
+        StoreError::edition_ended(stream()),
         StoreError::NewerThanBuild {
             applied: 6,
             build: 5,

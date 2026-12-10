@@ -2,8 +2,8 @@
 //! calls alone, as the angzarr-embedded kernel composes them (plan ruling
 //! 4: the seam is router dispatch). Each hop is its own step (plan ruling
 //! 2): the test plays the runtime between hops, building each request from
-//! the last answer (decision 14.79's ReactionDelivery, the refusal read off
-//! the target's status), and commits nothing.
+//! the last answer (the produced command, the refusal the target answered
+//! in its refused arm), and commits nothing.
 //!
 //! The owner's words (decision 14.31): "policy calls foreign command handler,
 //! which refuses. policy then calls its domain command handler and passes it a
@@ -12,9 +12,9 @@
 
 use prost::Message;
 
+use crate::cpb;
 use crate::domain::{DomainDispatch, Emit, FactEmit};
-use crate::error::{BusinessStatus, CodedError};
-use crate::hpb;
+use crate::error::Refusal;
 use crate::pb;
 use crate::policy::{self, PolicyDispatch};
 use crate::test_support::*;
@@ -27,20 +27,17 @@ fn wallet() -> DomainDispatch<TestState> {
         &fq::<HoldFunds>(),
         |command, _state, _ctx| {
             let hold = HoldFunds::decode(command.value.as_slice()).expect("HoldFunds");
-            Err(CodedError::refused(
-                BusinessStatus::FailedPrecondition,
-                any_of(&InsufficientFunds {
-                    available: 100,
-                    requested: hold.amount,
-                }),
-            )
+            Err(Refusal::of(&InsufficientFunds {
+                available: 100,
+                requested: hold.amount,
+            })
             .into())
         },
     )
 }
 
 fn buyin() -> DomainDispatch<TestState> {
-    DomainDispatch::process_manager("buyin", "buyin", fresh_rebuilder())
+    DomainDispatch::new("buyin", "buyin", fresh_rebuilder())
         .on_command(&fq::<StartBuyIn>(), |command, _state, _ctx| {
             let start = StartBuyIn::decode(command.value.as_slice()).expect("StartBuyIn");
             Ok(Emit::of([any_of(&BuyInStarted {
@@ -68,59 +65,50 @@ fn buyin_wallet() -> PolicyDispatch {
             )])
         })
         .on_refused(|_command, refusal, _ctx| {
-            let typed = refusal.typed.as_ref().expect("typed");
             let insufficient =
-                InsufficientFunds::decode(typed.value.as_slice()).expect("InsufficientFunds");
+                InsufficientFunds::decode(refusal.value.as_slice()).expect("InsufficientFunds");
             Ok(any_of(&FundsUnavailable {
                 available: insufficient.available,
             }))
         })
 }
 
-/// The output as the policy's coordinator delivers it (decision 14.79):
-/// to its destination's stream in the trigger's edition, with the identity
-/// it derives, its causation the trigger.
-fn delivered(
-    output: &hpb::Output,
-    edition: Option<&str>,
-    trigger: pb::EventRef,
-) -> pb::ReactionDelivery {
-    let body = match output.body.clone().expect("an arm") {
-        hpb::output::Body::Command(any) => pb::reaction_delivery::Body::Command(any),
-        hpb::output::Body::Fact(any) => pb::reaction_delivery::Body::Fact(any),
+/// The output as the policy's coordinator sends it to Handle: to its
+/// destination's stream in the trigger's edition, with the identity it
+/// derives, produced by the trigger event its output names.
+fn sent(output: &cpb::Output, edition: Option<&str>, trigger: &pb::Cover) -> cpb::HandleRequest {
+    let Some(cpb::output::Body::Command(payload)) = output.body.clone() else {
+        panic!("a command");
     };
-    pb::ReactionDelivery {
-        cover: Some(pb::Cover {
-            domain: "wallet".to_string(),
-            root: output.root.clone(),
-            edition: edition.map(str::to_string),
+    cpb::HandleRequest {
+        command: Some(pb::CommandBook {
+            cover: Some(pb::Cover {
+                domain: "wallet".to_string(),
+                root: output.root.clone(),
+                edition: edition.map(str::to_string),
+            }),
+            page: Some(pb::CommandPage {
+                payload: Some(payload),
+                provenance: Some(pb::command_page::Provenance::Produced(produced(
+                    trigger, output,
+                ))),
+                command_id: Some(uuid_of(9)),
+                correlation_id: Some(uuid_of(INSTANCE)),
+            }),
         }),
-        body: Some(body),
-        command_id: Some(uuid_of(9)),
-        correlation_id: Some(uuid_of(INSTANCE)),
-        causation: Some(trigger),
-        component: "buyin-wallet".to_string(),
+        ..Default::default()
     }
 }
 
-/// A delivery as the destination's coordinator hands it to Handle: its
-/// input book, the arm as delivered, its causation the trigger.
-fn handled(delivery: &pb::ReactionDelivery) -> hpb::HandleRequest {
-    let page = match delivery.body.clone().expect("an arm") {
-        pb::reaction_delivery::Body::Command(any) => command_page(any),
-        pb::reaction_delivery::Body::Fact(any) => fact_page(any),
-    };
-    hpb::HandleRequest {
-        input: Some(pb::CommandBook {
-            cover: delivery.cover.clone(),
-            page: Some(pb::CommandPage {
-                command_id: delivery.command_id.clone(),
-                correlation_id: delivery.correlation_id.clone(),
-                ..page
-            }),
+/// The policy's provenance: the trigger event its output names as cause.
+fn produced(trigger: &pb::Cover, output: &cpb::Output) -> pb::Produced {
+    pb::Produced {
+        causation: Some(pb::EventRef {
+            stream: Some(trigger.clone()),
+            sequence: output.cause,
         }),
-        causation: delivery.causation.clone(),
-        ..Default::default()
+        component: "buyin-wallet".to_string(),
+        depth: 1,
     }
 }
 
@@ -130,71 +118,89 @@ fn run(policy: PolicyDispatch, edition: Option<&str>) -> prost_types::Any {
     let pm = buyin();
     let instance = stream("buyin", edition, INSTANCE);
 
-    // 1. The PM starts: a client's StartBuyIn to a new instance.
+    // 1. The buy-in starts: a client's StartBuyIn to a new instance.
     let mut start = command_for(any_of(&StartBuyIn { amount: 150 }));
-    start.input.as_mut().unwrap().cover = Some(instance.clone());
-    let started = pm.dispatch(&start).expect("started").events;
+    start.command.as_mut().unwrap().cover = Some(instance.clone());
+    let started = accepted(&pm.handle(&start).expect("started"))
+        .events
+        .clone();
 
     // 2. The runtime commits BuyInStarted at sequence 0; the policy reacts
-    //    to that one trigger.
+    //    to the book of it.
     let trigger = pb::EventBook {
         cover: Some(instance.clone()),
-        pages: vec![sequenced_event_page(0, started[0].clone())],
+        pages: vec![
+            sequenced_event_page(0, any_of(&BuyInStarted { amount: 1 })),
+            sequenced_event_page(1, started[0].clone()),
+        ],
         ..Default::default()
     };
     let outputs = policy
-        .react(&hpb::ReactRequest {
-            trigger: Some(trigger.clone()),
+        .react(&cpb::ReactRequest {
+            events: Some(trigger.clone()),
         })
         .expect("reacted")
         .outputs;
-    assert_eq!(outputs.len(), 1);
-    let at = pb::EventRef {
-        stream: Some(instance.clone()),
-        sequence: 0,
-    };
-    let delivery = delivered(&outputs[0], edition, at.clone());
+    assert_eq!(outputs.len(), 2, "one per started event");
+    assert_eq!(outputs[1].cause, Some(pb::Sequence::at(1)));
+    let delivery = sent(&outputs[1], edition, &instance);
 
-    // 3. The wallet (forked in the edition by the runtime) refuses.
-    let refused = wallet().dispatch(&handled(&delivery)).expect_err("refused");
-    let refusal = refused.as_refusal().expect("a typed refusal");
-    assert_eq!(refusal.status(), pb::RefusalStatus::FailedPrecondition);
+    // 3. The wallet (forked in the edition by the runtime) refuses: an OK
+    //    answer in its refused arm.
+    let answer = wallet().handle(&delivery).expect("answered");
+    let refusal = refused(&answer).clone();
+    assert_eq!(
+        refusal,
+        any_of(&InsufficientFunds {
+            available: 100,
+            requested: 150
+        })
+    );
 
-    // 4. Back to the policy: Translate answers the domestic fact's payload;
-    //    the runtime addresses it to the trigger's exact stream under the
-    //    refused command's identity.
+    // 4. Back to the policy: Translate, handed the whole trigger book, finds
+    //    the event the command names and answers the domestic fact's
+    //    payload; the runtime addresses it to the trigger's exact stream.
+    let command = delivery.command.clone().expect("the command");
     let fact = policy
-        .translate(&hpb::TranslateRequest {
+        .translate(&cpb::TranslateRequest {
             trigger: Some(trigger),
-            command: Some(delivery.clone()),
+            command: Some(command.clone()),
             refusal: Some(refusal),
         })
         .expect("translated")
         .fact
         .expect("a fact");
-    let refusal_fact = pb::ReactionDelivery {
-        cover: Some(instance.clone()),
-        body: Some(pb::reaction_delivery::Body::Fact(fact)),
-        ..delivery
+    let page = command.page.expect("a page");
+    let Some(pb::command_page::Provenance::Produced(cause)) = page.provenance else {
+        panic!("produced");
     };
 
-    // 5. The buy-in records its own event for the fact.
-    let mut recorded = handled(&refusal_fact);
-    recorded.history = Some(pb::EventBook {
-        cover: Some(instance),
-        pages: vec![sequenced_event_page(0, started[0].clone())],
-        next_sequence: 1,
+    // 5. The buy-in records its own event for the fact, its provenance the
+    //    refused command's.
+    let recorded = cpb::RecordRequest {
+        fact: Some(pb::ReferenceBook {
+            cover: Some(instance.clone()),
+            page: Some(pb::FactPage {
+                payload: Some(fact),
+                provenance: Some(pb::fact_page::Provenance::Produced(cause)),
+                fact_id: page.command_id,
+                correlation_id: page.correlation_id,
+            }),
+        }),
+        history: Some(pb::EventBook {
+            cover: Some(instance),
+            pages: vec![sequenced_event_page(0, started[0].clone())],
+            next_sequence: Some(pb::Sequence::at(1)),
+            ..Default::default()
+        }),
         ..Default::default()
-    });
-    let events = pm.dispatch(&recorded).expect("recorded").events;
-    assert_eq!(
-        recorded.causation,
-        Some(at),
-        "the fact's trigger rides along"
-    );
-    events[0].clone()
+    };
+    let answer = pm.record(&recorded).expect("recorded");
+    answer.accepted.expect("accepted").events[0].clone()
 }
 
+// C-0964 end to end: the destination's refusal is an answer, not an error,
+// and the policy's one callback turns it into the source's domestic fact.
 #[test]
 fn a_refusal_is_translated_for_the_policies_source_in_process() {
     assert_eq!(

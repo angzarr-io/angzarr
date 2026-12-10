@@ -6,8 +6,8 @@
 
 mod common;
 
+use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
-use angzarr_router::hpb;
 use angzarr_router::pb;
 use angzarr_router::router::CommandHandler;
 use angzarr_router_conformance as conf;
@@ -20,7 +20,7 @@ struct CounterWorld {
     /// The stream's history supplied to the next dispatch.
     prior: Option<pb::EventBook>,
     /// Outcome of the dispatched command.
-    result: Option<Result<hpb::HandleResponse, CodedError>>,
+    result: Option<Result<cpb::HandleResponse, CodedError>>,
     /// Historical-state evidence the handler recorded during dispatch.
     observed: conf::ObservedSink,
 }
@@ -28,10 +28,10 @@ struct CounterWorld {
 impl CounterWorld {
     /// Dispatches through the kernel-facing [`CommandHandler`], awaiting
     /// its answer.
-    async fn dispatch(&mut self, mut req: hpb::HandleRequest) {
+    async fn dispatch(&mut self, mut req: cpb::HandleRequest) {
         req.history = self.prior.clone();
         let counter = conf::counter_aggregate(self.observed.clone());
-        self.result = Some(CommandHandler::dispatch(&counter, &req).await);
+        self.result = Some(CommandHandler::handle(&counter, &req).await);
     }
 
     fn last_observed(&self) -> conf::Observed {
@@ -43,12 +43,16 @@ impl CounterWorld {
             .expect("the handler recorded an observation")
     }
 
-    fn answer(&self) -> &hpb::HandleResponse {
+    fn answer(&self) -> &cpb::HandleResponse {
         self.result
             .as_ref()
             .expect("a command was dispatched")
             .as_ref()
-            .expect("expected a successful answer")
+            .expect("expected an OK answer")
+    }
+
+    fn accepted(&self) -> &cpb::Accepted {
+        conf::accepted(self.answer()).expect("expected an accepted answer")
     }
 
     fn error(&self) -> &CodedError {
@@ -74,7 +78,7 @@ async fn prior_increases(w: &mut CounterWorld, n: u32) {
     regex = r#"^a counter that has already recorded (\d+) increases under the "([^"]*)" type-URL prefix$"#
 )]
 async fn prior_increases_prefixed(w: &mut CounterWorld, n: u32, prefix: String) {
-    let carrier = hpb::HandleRequest {
+    let carrier = cpb::HandleRequest {
         history: conf::prior_history(n),
         ..Default::default()
     };
@@ -121,14 +125,14 @@ async fn unhandled_command(w: &mut CounterWorld) {
 
 #[then(regex = r"^(\d+) increases are recorded$")]
 async fn recorded(w: &mut CounterWorld, count: usize) {
-    assert_eq!(w.answer().events.len(), count, "recorded event count");
+    assert_eq!(w.accepted().events.len(), count, "recorded event count");
 }
 
 #[then("the answer's events are Increased payloads alone, with no sequence, cover or metadata")]
 async fn payloads_alone(w: &mut CounterWorld) {
-    // HandleResponse.events are payloads: an Any holds no sequence, cover
-    // or metadata to stamp (decision 14.78).
-    for event in &w.answer().events {
+    // Accepted.events are payloads: an Any holds no sequence, cover or
+    // metadata to stamp (decision 14.78).
+    for event in &w.accepted().events {
         assert_eq!(
             angzarr_router::type_name_from_url(&event.type_url),
             "test.counter.Increased"
@@ -136,25 +140,10 @@ async fn payloads_alone(w: &mut CounterWorld) {
     }
 }
 
-#[then(regex = r"^the command is refused ([A-Z_]+) with reason (ANGZARR_REASON_[A-Z_]+)$")]
-async fn refused_with(w: &mut CounterWorld, status: String, reason: String) {
-    let err = w.error();
-    assert_eq!(err.code, reason);
-    assert_eq!(err.grpc, conf::status_named(&status));
-}
-
-#[then(regex = r#"^the refusal's error info carries refusal_type "([^"]*)"$"#)]
-async fn refusal_type_carried(w: &mut CounterWorld, refusal_type: String) {
-    assert_eq!(
-        w.error().extras.get("refusal_type"),
-        Some(&refusal_type),
-        "the refusal_type arg"
-    );
-}
-
-#[then(regex = r"^the refusal's status details carry the ValueNotPositive with n (\d+)$")]
-async fn details_carry(w: &mut CounterWorld, n: u32) {
-    let typed = w.error().refusal.as_deref().expect("a refusal object");
+#[then(regex = r"^the answer is refused, carrying the ValueNotPositive with n (\d+)$")]
+async fn refused_carrying(w: &mut CounterWorld, n: u32) {
+    // A refusal is an OK answer in the refused arm (decision 14.124).
+    let typed = conf::refused(w.answer()).expect("a refused answer");
     assert_eq!(
         angzarr_router::type_name_from_url(&typed.type_url),
         "test.counter.ValueNotPositive"
@@ -198,13 +187,9 @@ async fn observed_count(w: &mut CounterWorld, count: u32, next_sequence: u64) {
 
 #[then("no events are recorded")]
 async fn no_events(w: &mut CounterWorld) {
-    // A refusal is an error status: no HandleResponse, so no events
-    // (decision 14.95).
+    // A refused answer has no accepted arm, so no events (decision 14.124).
     assert!(
-        w.result
-            .as_ref()
-            .expect("a command was dispatched")
-            .is_err(),
+        conf::accepted(w.answer()).is_none(),
         "a refusal answers no events"
     );
 }

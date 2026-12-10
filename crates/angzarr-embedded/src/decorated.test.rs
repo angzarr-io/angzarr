@@ -39,20 +39,20 @@ use std::fmt;
 
 use ::angzarr_embedded::angzarr_router::domain::Emit as RouterEmit;
 use ::angzarr_embedded::markup::{
-    self, assert_step_idempotent, Bug, BugExt, BusinessStatus, CommandContext, Commands, Context,
-    DomainMessage, Emit, FactEmit, Failed, PageContext, Policy, PolicyContext, ProcessManager,
-    ProjectionContext, Refused as Translating, Refuses, Refusing, RetryableStatus, TypeName,
-    TypedRefusal, Unrefusable,
+    self, assert_step_idempotent, Bug, BugExt, CommandContext, Commands, Context, DomainMessage,
+    Emit, FactEmit, Failed, PageContext, Policy, PolicyContext, ProcessManager, ProjectionContext,
+    Refused as Translating, Refuses, Refusing, RetryableStatus, TypeName, TypedRefusal,
+    Unrefusable,
 };
 use ::angzarr_embedded::v1::event_meta::Causation;
 use ::angzarr_embedded::v1::{
-    command_page, Command, CommandBook, CommandPage, Cover, EventBook, EventPage, EventRef, Fact,
-    FactOrigin, StateDescriptor, Uuid,
+    command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventBook,
+    EventPage, EventRef, FactOrigin, FactPage, ReferenceBook, Sequence, StateDescriptor, Uuid,
 };
 use ::angzarr_embedded::{
-    pack, type_name, Any, Decoder, Domain, Envelope, Executed, Failure, Handled, KernelError,
-    MemoryDeadLetters, NotSnapshotted, Payload, PayloadError, Recovery, Registry, Rejected,
-    Sampled, State, StepError, Stream, Timestamp, Upcaster, WireError,
+    pack, type_name, Answer, Any, Decoder, Domain, Envelope, Executed, Failure, Handled,
+    KernelError, MemoryDeadLetters, NotSnapshotted, Payload, PayloadError, Recovery, Registry,
+    Rejected, Sampled, State, StepError, Stream, Timestamp, Upcaster, WireError,
 };
 use angzarr_embedded_macros::{
     aggregate, applies, handles_cmd, handles_fact, on_event, on_refused, policy, process_manager,
@@ -692,7 +692,7 @@ impl From<Refused> for TypedRefusal {
 }
 
 /// A refusal as is, from a continuation step or `?`: the typed refusal it
-/// travels as, FAILED_PRECONDITION.
+/// travels as.
 impl<A: Domain> markup::Fails<A> for Refused {
     fn into_failed(self) -> Failed<TypedRefusal> {
         Failed::rejected(self)
@@ -949,7 +949,7 @@ impl Wallet {
                 .to_vec(),
             command_id: ctx
                 .command
-                .command_id
+                .input_id
                 .clone()
                 .unwrap_or_default()
                 .value
@@ -1286,7 +1286,7 @@ impl Badge {
 
     #[applies(Issued)]
     fn issued(&mut self, _event: Issued, page: &PageContext) {
-        self.seen.push((page.sequence, page.meta.cloned()));
+        self.seen.push((page.sequence.sequence, page.meta.cloned()));
     }
 }
 
@@ -1346,29 +1346,6 @@ impl Diagnostic for MeterBroke {
     }
 }
 
-/// The meter's immediate return: its seat moved under the command, so the
-/// caller re-reads and re-decides.
-#[derive(Clone, PartialEq, Debug)]
-pub struct MeterMoved {
-    seat: i64,
-}
-
-impl fmt::Display for MeterMoved {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the meter at seat {} moved", self.seat)
-    }
-}
-
-impl Diagnostic for MeterMoved {
-    fn code(&self) -> &str {
-        "toy-meter-moved"
-    }
-
-    fn args(&self) -> Vec<(&str, Arg)> {
-        vec![("seat", self.seat.into())]
-    }
-}
-
 /// The most a meter reads.
 const METER_LIMIT: i64 = 1000;
 
@@ -1400,29 +1377,24 @@ fn probe_attempts() -> u32 {
 }
 
 /// The status a probe's `status` picks for its retryable bug: 1
-/// UNAVAILABLE, 2 DEADLINE_EXCEEDED, 3 RESOURCE_EXHAUSTED; any other is
-/// an immediate return.
-fn probe_status(status: i64) -> Option<RetryableStatus> {
+/// UNAVAILABLE, 2 DEADLINE_EXCEEDED, 3 RESOURCE_EXHAUSTED.
+fn probe_status(status: i64) -> RetryableStatus {
     match status {
-        1 => Some(RetryableStatus::Unavailable),
-        2 => Some(RetryableStatus::DeadlineExceeded),
-        3 => Some(RetryableStatus::ResourceExhausted),
-        _ => None,
+        1 => RetryableStatus::Unavailable,
+        2 => RetryableStatus::DeadlineExceeded,
+        3 => RetryableStatus::ResourceExhausted,
+        other => panic!("no probe status {other}"),
     }
 }
 
 /// A probe's failure at `seat` while its dependency is down: a retryable
-/// bug under the status `status` picks, else an immediate return.
+/// bug under the status `status` picks.
 fn probe_failure<X>(status: i64, seat: i64) -> Failed<X> {
-    match probe_status(status) {
-        Some(retryable) => Failed::retryable_bug(retryable, &MeterBroke { seat }),
-        None => Failed::immediate(&MeterMoved { seat }),
-    }
+    Failed::retryable_bug(probe_status(status), &MeterBroke { seat })
 }
 
-/// A handler that fails both ways, [`Failed`]: a typed refusal under a
-/// status of the business set, one by `?` from the wallet's own
-/// [`Refused`], and a bug; beside a handler that returns its refusal
+/// A handler that fails both ways, [`Failed`]: a typed refusal, one by
+/// `?` from the wallet's own [`Refused`], and a bug; beside a handler that returns its refusal
 /// choice as is. Every refusing command lists `refuses(Refused)`.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Meter {
@@ -1436,19 +1408,17 @@ impl markup::Snapshots for Meter {
 
 #[aggregate(domain = "meter")]
 impl Meter {
-    /// A negative reading is the caller's mistake (INVALID_ARGUMENT); one
-    /// over the limit refuses by `?` (FAILED_PRECONDITION); a zero reading
-    /// is the meter's bug.
+    /// A negative reading refuses; one over the limit refuses by `?`; a
+    /// zero reading is the meter's bug.
     #[handles_cmd(Gauge, refuses(Refused))]
     fn gauge(&self, cmd: Gauge, _ctx: &Context) -> Result<Gauged, Failed<Refuses<Self, Gauge>>> {
         if cmd.reading == 0 {
             return Err(Failed::bug(&MeterBroke { seat: 3 }));
         }
         if cmd.reading < 0 {
-            return Err(
-                Failed::rejected(Refused::NotPositive { cents: cmd.reading })
-                    .with_status(BusinessStatus::InvalidArgument),
-            );
+            return Err(Failed::rejected(Refused::NotPositive {
+                cents: cmd.reading,
+            }));
         }
         within(cmd.reading).map_err(Failed::rejected)?;
         Ok(Gauged {
@@ -1457,8 +1427,8 @@ impl Meter {
     }
 
     /// A reading, then a step that fails both ways: a zero reading is the
-    /// step's bug, a negative one its refusal (INVALID_ARGUMENT); either
-    /// fails the whole decision.
+    /// step's bug, a negative one its refusal; either fails the whole
+    /// decision.
     #[handles_cmd(Tune, refuses(Refused))]
     fn tune(&self, cmd: Tune, _ctx: &Context) -> Result<Emit<Self>, Refuses<Self, Tune>> {
         let reading = cmd.reading;
@@ -1467,9 +1437,8 @@ impl Meter {
     }
 
     /// A typed-refusal handler's two ways to fail: a zero code is its bug,
-    /// a negative one its typed refusal under NOT_FOUND.
-    /// A code over 100 is the probe's failure (a retryable bug or an
-    /// immediate return, [`probe_failure`]) of the code less 100.
+    /// a negative one its typed refusal. A code over 100 is the probe's
+    /// retryable bug ([`probe_failure`]) of the code less 100.
     #[handles_cmd(Seal, refuses(MeterSealed))]
     fn seal(&self, cmd: Seal, _ctx: &Context) -> Result<Sealed, Failed<Refuses<Self, Seal>>> {
         if cmd.code == 0 {
@@ -1479,7 +1448,7 @@ impl Meter {
             return Err(probe_failure(cmd.code - 100, 9));
         }
         if cmd.code < 0 {
-            return Err(Failed::rejected(MeterSealed {}).with_status(BusinessStatus::NotFound));
+            return Err(Failed::rejected(MeterSealed {}));
         }
         Ok(Sealed {})
     }
@@ -1541,8 +1510,7 @@ impl Meter {
             return Err(Failed::bug(&MeterBroke { seat: self.reading }));
         }
         if reading < 0 {
-            return Err(Failed::from(Refused::NotPositive { cents: reading })
-                .with_status(BusinessStatus::InvalidArgument));
+            return Err(Failed::from(Refused::NotPositive { cents: reading }));
         }
         Ok(Some(Gauged { reading }))
     }
@@ -1682,8 +1650,12 @@ impl Pot {
     #[handles_cmd(Peek)]
     fn peek(&self, _cmd: Peek, ctx: &Context) -> Result<Peeked, Failed<Unrefusable>> {
         let expected_sequence = match &ctx.command.arm {
-            markup::InputArm::Command { expected_sequence } => expected_sequence.unwrap_or(0),
-            markup::InputArm::Fact { .. } => 0,
+            markup::InputArm::Command {
+                provenance: Some(command_page::Provenance::Client(client)),
+            } => (client.handling.as_ref())
+                .and_then(|handling| handling.expected_sequence.as_ref())
+                .map_or(0, |sequence| sequence.sequence),
+            _ => 0,
         };
         Ok(Peeked {
             next_sequence: ctx.command.next_sequence,
@@ -1840,10 +1812,8 @@ fn send(domain: &str, n: u8, payload: Any, correlation: Option<Uuid>) -> Command
             edition: None,
         }),
         page: Some(CommandPage {
-            body: Some(command_page::Body::Command(Command {
-                payload: Some(payload),
-                handling: None,
-            })),
+            payload: Some(payload),
+            provenance: Some(client()),
             command_id: Some(Uuid::from_bytes([n; 16])),
             correlation_id: correlation,
         }),
@@ -1857,7 +1827,7 @@ fn execute<D: Domain>(
     stream: &mut Stream<D>,
     registry: &Registry,
     n: u8,
-    book: CommandBook,
+    book: impl Into<::angzarr_embedded::Input>,
 ) -> Result<Vec<Any>, Failure<Rejected>> {
     let sampled = Sampled {
         now: at(i64::from(n)),
@@ -1870,24 +1840,27 @@ fn execute<D: Domain>(
     }
 }
 
+/// A client's provenance, with no expected sequence.
+fn client() -> command_page::Provenance {
+    command_page::Provenance::Client(ClientProvenance { handling: None })
+}
+
 /// A fact to `domain`'s stream from `external_id`, with no ids: the kernel
 /// derives them.
-fn fact(domain: &str, payload: Any, external_id: &str) -> CommandBook {
-    CommandBook {
+fn fact(domain: &str, payload: Any, external_id: &str) -> ReferenceBook {
+    ReferenceBook {
         cover: Some(Cover {
             domain: domain.to_string(),
             root: Some(root()),
             edition: None,
         }),
-        page: Some(CommandPage {
-            body: Some(command_page::Body::Fact(Fact {
-                payload: Some(payload),
-                origin: Some(FactOrigin {
-                    external_id: external_id.to_string(),
-                    description: "toy payout".to_string(),
-                }),
+        page: Some(FactPage {
+            payload: Some(payload),
+            provenance: Some(fact_page::Provenance::External(FactOrigin {
+                external_id: external_id.to_string(),
+                description: "toy payout".to_string(),
             })),
-            ..CommandPage::default()
+            ..FactPage::default()
         }),
     }
 }
@@ -1915,8 +1888,7 @@ fn opened(registry: &Registry, bonus: i64) -> Stream<Wallet> {
 
 /// The refusal `failure` is, as its caller receives it: a wallet's
 /// [`Refused`], decoded from the typed object it travels as, by its code
-/// and args; any other typed refusal as the router keyed it
-/// (`ANGZARR_REASON_COMMAND_REFUSED` and its `refusal_type`).
+/// and args; any other typed refusal by its object's type name.
 fn rejection(failure: Failure<Rejected>) -> (String, Vec<(String, String)>) {
     match failure {
         Failure::Rejected(rejected) => match rejected.refusal::<Refused>() {
@@ -1965,7 +1937,7 @@ fn holding(cents: i64, moved: i64) -> Wallet {
 fn context(n: u8) -> Context {
     Context::new(at(i64::from(n))).with_command(CommandContext {
         cover: Some(wallet().cover().clone()),
-        command_id: Some(Uuid::from_bytes([n; 16])),
+        input_id: Some(Uuid::from_bytes([n; 16])),
         correlation_id: Some(Uuid::from_bytes([n; 16])),
         recorded_at: Some(at(i64::from(n))),
         ..CommandContext::default()
@@ -2815,7 +2787,7 @@ mod snapshot {
         );
 
         let snapshot = ::angzarr_embedded::v1::Snapshot {
-            sequence: 0,
+            sequence: Some(Sequence::at(0)),
             state: Some(pack(&wire::LampState {})),
             rules_version: env!("CARGO_PKG_VERSION").to_string(),
         };
@@ -2957,8 +2929,8 @@ mod failed {
             1,
             send("meter", 1, any(Gauge { reading: 0 }), None),
         )
-        .err()
-        .expect("the meter broke");
+        .expect_err("the meter broke");
+        let failure: Failure<Infallible> = failure;
 
         assert!(
             matches!(
@@ -2972,35 +2944,20 @@ mod failed {
         assert_eq!(pages(&store, &meter_cover()), None, "nothing written");
     }
 
-    /// A handler's refusal under a status of the business set other than
-    /// FAILED_PRECONDITION is still a business refusal, under that status:
-    /// `Recovery::Business`, its own code and args, nothing dead-lettered
-    /// and nothing written.
+    /// A handler's refusal is the command's answer, never the call's
+    /// failure, and carries no status (decision 14.124): its typed object,
+    /// nothing dead-lettered and nothing written.
     #[test]
-    fn a_refusal_goes_out_under_its_business_status() {
-        let registry = registry();
+    fn a_handlers_refusal_is_the_commands_answer() {
         let store = Mem::new();
         let log = MemoryDeadLetters::new();
 
-        let failure = handle_in::<Meter>(
-            &store,
-            &registry,
-            &log,
-            1,
-            send("meter", 1, any(Gauge { reading: -4 }), None),
-        )
-        .err()
-        .expect("refused");
+        let rejected = refusing(&store, &log, any(Gauge { reading: -4 }));
 
-        let Failure::Rejected(rejected) = &failure else {
-            panic!("a business refusal, not {failure:?}");
-        };
-        assert_eq!(rejected.status(), BusinessStatus::InvalidArgument);
         assert_eq!(
             rejected.refusal::<Refused>().as_ref().map(|r| said(r)),
             Some(said(&Refused::NotPositive { cents: -4 }))
         );
-        assert_eq!(failure.recovery(), Recovery::Business);
         assert!(log.lines().is_empty(), "a refusal is not dead-lettered");
         assert_eq!(pages(&store, &meter_cover()), None, "nothing written");
     }
@@ -3038,10 +2995,20 @@ mod failed {
     }
 
     /// `book` (command 1) to the meter, failing.
-    fn failing(store: &Mem, log: &MemoryDeadLetters, payload: Any) -> Failure<Rejected> {
+    fn failing(store: &Mem, log: &MemoryDeadLetters, payload: Any) -> Failure<Infallible> {
         handle_in::<Meter>(store, &registry(), log, 1, send("meter", 1, payload, None))
-            .err()
-            .expect("failed")
+            .expect_err("failed")
+    }
+
+    /// `book` (command 1) to the meter, refused.
+    fn refusing(store: &Mem, log: &MemoryDeadLetters, payload: Any) -> Rejected {
+        refused_answer(handle_in::<Meter>(
+            store,
+            &registry(),
+            log,
+            1,
+            send("meter", 1, payload, None),
+        ))
     }
 
     /// A continuation step's bug fails the whole decision as a handler's
@@ -3066,24 +3033,19 @@ mod failed {
         assert_eq!(pages(&store, &meter_cover()), None, "nothing written");
     }
 
-    /// A continuation step's refusal keeps its status: a business refusal
-    /// of the whole decision, nothing dead-lettered or written.
+    /// A continuation step's refusal refuses the whole decision, as the
+    /// handler's own would: nothing dead-lettered or written.
     #[test]
-    fn a_steps_refusal_keeps_its_status() {
+    fn a_steps_refusal_refuses_the_whole_decision() {
         let store = Mem::new();
         let log = MemoryDeadLetters::new();
 
-        let failure = failing(&store, &log, any(Tune { reading: -2 }));
+        let rejected = refusing(&store, &log, any(Tune { reading: -2 }));
 
-        let Failure::Rejected(rejected) = &failure else {
-            panic!("a business refusal, not {failure:?}");
-        };
-        assert_eq!(rejected.status(), BusinessStatus::InvalidArgument);
         assert_eq!(
             rejected.refusal::<Refused>().as_ref().map(|r| said(r)),
             Some(said(&Refused::NotPositive { cents: -2 }))
         );
-        assert_eq!(failure.recovery(), Recovery::Business);
         assert!(log.lines().is_empty(), "a refusal is not dead-lettered");
         assert_eq!(pages(&store, &meter_cover()), None, "nothing written");
     }
@@ -3109,64 +3071,45 @@ mod failed {
         assert_eq!(pages(&store, &meter_cover()), None, "nothing written");
     }
 
-    /// ... and its typed refusal goes out under its status, keyed
-    /// ANGZARR_REASON_COMMAND_REFUSED with its object's type, the object packed beside.
+    /// ... and its typed refusal is the answer, keyed by its object's type
+    /// with no args (there is no reason key for a refusal), the object
+    /// packed beside.
     #[test]
-    fn a_typed_refusal_goes_out_under_its_status_with_its_object() {
+    fn a_typed_refusal_is_answered_with_its_object() {
         let store = Mem::new();
         let log = MemoryDeadLetters::new();
 
-        let failure = failing(&store, &log, any(Seal { code: -1 }));
+        let rejected = refusing(&store, &log, any(Seal { code: -1 }));
 
-        let Failure::Rejected(rejected) = &failure else {
-            panic!("a business refusal, not {failure:?}");
-        };
-        assert_eq!(rejected.status(), BusinessStatus::NotFound);
         assert_eq!(rejected.refusal::<MeterSealed>(), Some(MeterSealed {}));
         assert_eq!(
-            said(rejected),
-            (
-                "ANGZARR_REASON_COMMAND_REFUSED".to_string(),
-                vec![(
-                    "refusal_type".to_string(),
-                    "toy.meter.v1.MeterSealed".to_string()
-                )]
-            )
+            said(&rejected),
+            ("toy.meter.v1.MeterSealed".to_string(), vec![])
         );
-        assert_eq!(failure.recovery(), Recovery::Business);
         assert!(log.lines().is_empty(), "a refusal is not dead-lettered");
     }
 
-    /// A failure reads as its refusal's code and args, whatever its
-    /// status, or its bug's: never English.
+    /// A failure reads as its refusal's code and args, or its bug's: never
+    /// English.
     #[test]
     fn a_failure_reads_as_its_refusal_or_its_bug() {
         let refused: Failed<Refused> = Failed::from(Refused::Overdrawn { short: 2 });
-        let invalid: Failed<Refused> =
-            Failed::from(Refused::AlreadyOpen).with_status(BusinessStatus::InvalidArgument);
+        let open: Failed<Refused> = Failed::from(Refused::AlreadyOpen);
         let broke: Failed<Refused> = Failed::bug(&MeterBroke { seat: 4 });
 
         assert_eq!(refused.to_string(), "toy-wallet-overdrawn short=2");
-        assert_eq!(invalid.to_string(), "toy-wallet-already-open");
+        assert_eq!(open.to_string(), "toy-wallet-already-open");
         assert_eq!(broke.to_string(), "toy-meter-broke seat=4");
     }
 
-    /// A retryable bug and an immediate return read as their report's code
-    /// and args, whatever the status; `with_status` leaves them, and
-    /// `widen` keeps them as they are, status and report.
+    /// A retryable bug reads as its report's code and args, whatever its
+    /// status, and `widen` keeps it as it is, status and report.
     #[test]
-    fn a_retryable_bug_and_an_immediate_return_read_as_their_report() {
+    fn a_retryable_bug_reads_as_its_report() {
         let offline: Failed<Refused> =
             Failed::retryable_bug(RetryableStatus::ResourceExhausted, &MeterBroke { seat: 4 });
-        let moved: Failed<Refused> = Failed::immediate(&MeterMoved { seat: 2 });
 
         assert_eq!(offline.to_string(), "toy-meter-broke seat=4");
-        assert_eq!(moved.to_string(), "toy-meter-moved seat=2");
-        assert_eq!(
-            offline.clone().with_status(BusinessStatus::NotFound),
-            offline
-        );
-        assert_eq!(moved.clone().with_status(BusinessStatus::NotFound), moved);
         assert_eq!(
             offline.widen::<Refused>(),
             Failed::RetryableBug {
@@ -3174,25 +3117,21 @@ mod failed {
                 report: Report::of(&MeterBroke { seat: 4 }),
             }
         );
-        assert_eq!(
-            moved.widen::<Refused>(),
-            Failed::Immediate(Report::of(&MeterMoved { seat: 2 }))
-        );
     }
 
     /// `?` on the domain's own rejection inside a handler returning
-    /// `Failed` refuses with it, FAILED_PRECONDITION; and a handler still
-    /// returning its rejection as is refuses as before.
+    /// `Failed` refuses with it; and a handler still returning its
+    /// rejection as is refuses as before.
     #[test]
-    fn the_domains_own_rejection_refuses_under_failed_precondition() {
+    fn the_domains_own_rejection_refuses_by_question_mark() {
         let registry = registry();
         let mut meter = Stream::<Meter>::new(root(), None).unwrap();
 
         let over = run(&mut meter, &registry, 1, any(Gauge { reading: 2000 }));
-        let Err(Failure::Rejected(ref rejected)) = over else {
-            panic!("refused by `?`, not {over:?}");
-        };
-        assert_eq!(rejected.status(), BusinessStatus::FailedPrecondition);
+        assert!(
+            matches!(over, Err(Failure::Rejected(_))),
+            "refused by `?`, not {over:?}"
+        );
         assert_eq!(
             rejection(over.unwrap_err()),
             said(&Refused::OverLimit {
@@ -3203,10 +3142,10 @@ mod failed {
 
         run(&mut meter, &registry, 2, any(Gauge { reading: 7 })).unwrap();
         let busy = run(&mut meter, &registry, 3, any(Calibrate {}));
-        let Err(Failure::Rejected(ref rejected)) = busy else {
-            panic!("refused as before, not {busy:?}");
-        };
-        assert_eq!(rejected.status(), BusinessStatus::FailedPrecondition);
+        assert!(
+            matches!(busy, Err(Failure::Rejected(_))),
+            "refused as before, not {busy:?}"
+        );
         assert_eq!(
             rejection(busy.unwrap_err()),
             said(&Refused::NotEmpty { cents: 7 })
@@ -3442,7 +3381,6 @@ mod full_context {
             ),
             (Some("badge"), Some("silver"))
         );
-        assert!(error.refusal.is_none());
         assert!(badge.pages().is_empty());
     }
 
@@ -3476,11 +3414,13 @@ mod full_context {
     fn full_meta() -> ::angzarr_embedded::v1::EventMeta {
         ::angzarr_embedded::v1::EventMeta {
             causation: Some(Causation::Fact(::angzarr_embedded::v1::FactCause {
-                command_id: Some(correlation(7)),
-                origin: Some(FactOrigin {
-                    external_id: "pi_1234".to_string(),
-                    ..FactOrigin::default()
-                }),
+                fact_id: Some(correlation(7)),
+                provenance: Some(::angzarr_embedded::v1::fact_cause::Provenance::External(
+                    FactOrigin {
+                        external_id: "pi_1234".to_string(),
+                        ..FactOrigin::default()
+                    },
+                )),
             })),
             correlation_id: Some(correlation(8)),
             recorded_at: Some(at(1_700_000_000)),
@@ -3532,7 +3472,7 @@ mod full_context {
         let book = EventBook {
             cover: Some(Cover::natural("badge", "gold")),
             pages: vec![EventPage {
-                sequence: 0,
+                sequence: Some(Sequence::at(0)),
                 body: ev(any(Issued {
                     key: "gold".to_string(),
                 })),
@@ -3541,7 +3481,7 @@ mod full_context {
             ..EventBook::default()
         };
         ready(
-            seen.dispatch(&::angzarr_embedded::angzarr_router::hpb::ProjectRequest {
+            seen.dispatch(&::angzarr_embedded::angzarr_router::cpb::ProjectRequest {
                 events: Some(book),
             }),
         )
@@ -3681,17 +3621,15 @@ impl BuyIn {
         Ok(BuyInHeld { cents: cmd.cents })
     }
 
-    /// A timeout, a fact, not a starting one: dead-lettered for a
-    /// correlation with no buy-in. Records the fact's origin, from the one
-    /// context.
+    /// A timeout, a fact, not a starting one: not taken for a correlation
+    /// with no buy-in. Records the fact's origin, from the one context.
     #[handles_fact(BuyInExpired)]
     fn expired(&self, _fact: BuyInExpired, ctx: &Context) -> Result<FactEmit<Self>, Bug> {
         let external_id = match &ctx.command.arm {
-            markup::InputArm::Fact { origin } => origin
-                .as_ref()
-                .map(|origin| origin.external_id.clone())
-                .unwrap_or_default(),
-            markup::InputArm::Command { .. } => String::new(),
+            markup::InputArm::Fact {
+                provenance: Some(fact_page::Provenance::External(origin)),
+            } => origin.external_id.clone(),
+            _ => String::new(),
         };
         Ok(FactEmit::of([event(&Expired { external_id })]))
     }
@@ -3756,7 +3694,7 @@ impl TranslatingBuyInWallet {
     }
 
     /// A wallet short by exactly 23 cannot happen: the callback's error, a
-    /// bug, naming the refused command it read from its delivery.
+    /// bug, naming the refused command by the id its book carries.
     #[on_refused]
     fn hold_refused(&self, refused: &Translating) -> Result<HoldLost, Report> {
         let short = refused
@@ -3765,7 +3703,8 @@ impl TranslatingBuyInWallet {
             .or_else(|| refused.command::<Hold>().map(|hold| hold.cents))
             .unwrap_or_default();
         if short == 23 {
-            let command = (refused.delivery().command_id.clone())
+            let command = (refused.command_book().page.as_ref())
+                .and_then(|page| page.command_id.clone())
                 .unwrap_or_default()
                 .to_string();
             return Err(Report::new("toy-buyin-wallet-impossible-short")
@@ -3889,48 +3828,55 @@ fn buy_in_cover(c: &Uuid) -> Cover {
     }
 }
 
-/// A book of `body` for the stream at `cover`, command id `[n; 16]` (a
-/// fact's derived), with `correlation` if given.
-fn book(cover: Cover, n: u8, body: command_page::Body, correlation: Option<Uuid>) -> CommandBook {
-    let fact = matches!(body, command_page::Body::Fact(_));
+/// A client's command `payload`, numbered `n` (its command id `[n; 16]`),
+/// to the stream at `cover`, in `correlation`.
+fn command_to(cover: Cover, n: u8, payload: Any, correlation: Option<Uuid>) -> CommandBook {
     CommandBook {
         cover: Some(cover),
         page: Some(CommandPage {
-            body: Some(body),
-            command_id: (!fact).then(|| Uuid::from_bytes([n; 16])),
+            payload: Some(payload),
+            provenance: Some(client()),
+            command_id: Some(Uuid::from_bytes([n; 16])),
             correlation_id: correlation,
         }),
     }
 }
 
-/// Command `payload`, numbered `n`, to the stream at `cover`, in
-/// `correlation`.
-fn command_to(cover: Cover, n: u8, payload: Any, correlation: Option<Uuid>) -> CommandBook {
-    book(
-        cover,
-        n,
-        command_page::Body::Command(Command {
+/// Fact `payload` from `external_id`, to the stream at `cover`, its id
+/// the kernel's to derive.
+fn fact_to(cover: Cover, payload: Any, external_id: &str) -> ReferenceBook {
+    ReferenceBook {
+        cover: Some(cover),
+        page: Some(FactPage {
             payload: Some(payload),
-            handling: None,
-        }),
-        correlation,
-    )
-}
-
-/// Fact `payload` from `external_id`, to the stream at `cover`.
-fn fact_to(cover: Cover, payload: Any, external_id: &str) -> CommandBook {
-    book(
-        cover,
-        0,
-        command_page::Body::Fact(Fact {
-            payload: Some(payload),
-            origin: Some(FactOrigin {
+            provenance: Some(fact_page::Provenance::External(FactOrigin {
                 external_id: external_id.to_string(),
                 description: "toy".to_string(),
-            }),
+            })),
+            ..FactPage::default()
         }),
-        None,
-    )
+    }
+}
+
+/// The capped-off kernel over `registry`, its dead letters to `log`.
+fn kernel_in<'k>(
+    registry: &'k Registry,
+    log: &'k MemoryDeadLetters,
+) -> ::angzarr_embedded::Kernel<'k> {
+    ::angzarr_embedded::Kernel::new(registry)
+        .log_with(log)
+        .on_retryable(::angzarr_embedded::OnRetryable {
+            max_retries: 0,
+            ..::angzarr_embedded::OnRetryable::default()
+        })
+}
+
+/// What a call sampled at `n` seconds samples.
+fn sampled_n(n: u8) -> Sampled {
+    Sampled {
+        now: at(i64::from(n)),
+        command_id: Uuid::from_bytes([0x70 | n; 16]),
+    }
 }
 
 /// Handle `book` (sampled at `n` seconds) through the kernel and `store`
@@ -3942,20 +3888,30 @@ fn handle_in<D: Domain>(
     log: &MemoryDeadLetters,
     n: u8,
     book: CommandBook,
-) -> Result<Handled, Failure<Rejected>> {
-    let sampled = Sampled {
-        now: at(i64::from(n)),
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    };
-    ready(
-        ::angzarr_embedded::Kernel::new(registry)
-            .log_with(log)
-            .on_retryable(::angzarr_embedded::OnRetryable {
-                max_retries: 0,
-                ..::angzarr_embedded::OnRetryable::default()
-            })
-            .handle::<D, _>(store, book, &sampled),
-    )
+) -> Result<Answer, Failure<Infallible>> {
+    ready(kernel_in(registry, log).handle::<D, _>(store, book, &sampled_n(n)))
+}
+
+/// Record fact `book` (sampled at `n` seconds) as [`handle_in`] handles a
+/// command.
+fn record_in<D: Domain>(
+    store: &Mem,
+    registry: &Registry,
+    log: &MemoryDeadLetters,
+    n: u8,
+    book: ReferenceBook,
+) -> Result<Handled, Failure<Infallible>> {
+    ready(kernel_in(registry, log).record::<D, _>(store, book, &sampled_n(n)))
+}
+
+/// The refusal a command was answered with. Panics on anything else.
+#[track_caller]
+fn refused_answer(answer: Result<Answer, Failure<Infallible>>) -> Rejected {
+    match answer {
+        Ok(Answer::Refused(rejected)) => rejected,
+        Ok(Answer::Accepted(_)) => panic!("refused, not accepted"),
+        Err(failure) => panic!("refused, not failed: {failure:?}"),
+    }
 }
 
 /// The stored pages of the stream at `cover`; `None` when it has none.
@@ -4081,11 +4037,11 @@ mod process_manager {
     }
 
     /// A fact that is not a starting one, for a correlation with no
-    /// instance, is dead-lettered (C-0593): never refused, so its sender is
-    /// answered ANGZARR_REASON_FACT_DEAD_LETTERED, its cause the start
-    /// rule's key; nothing recorded, its letter told.
+    /// instance, is never dead-lettered (decision 14.120): its sender is
+    /// answered the start rule's key, and retries; nothing recorded, no
+    /// letter.
     #[test]
-    fn a_non_starting_fact_for_no_instance_is_dead_lettered() {
+    fn a_non_starting_fact_for_no_instance_is_answered_and_never_dead_lettered() {
         let registry = buy_ins();
         let store = Mem::new();
         let log = MemoryDeadLetters::new();
@@ -4094,26 +4050,12 @@ mod process_manager {
             any(BuyInExpired {}),
             "timeout-3",
         );
-        let dead_lettered = handle_in::<BuyIn>(&store, &registry, &log, 2, expired)
+        let answered = record_in::<BuyIn>(&store, &registry, &log, 2, expired)
             .err()
-            .expect("dead-lettered");
-        assert_eq!(dead_lettered.code(), "ANGZARR_REASON_FACT_DEAD_LETTERED");
-        assert!(
-            dead_lettered
-                .to_string()
-                .contains("cause=ANGZARR_REASON_PM_NO_INSTANCE"),
-            "{dead_lettered}"
-        );
+            .expect("no instance to record it");
+        assert_eq!(answered.code(), "ANGZARR_REASON_PM_NO_INSTANCE");
         assert_eq!(buy_in_events(&store, &correlation(3)), None);
-        let reasons: Vec<_> = log
-            .letters()
-            .into_iter()
-            .filter_map(|l| match l.why {
-                Some(::angzarr_embedded::v1::angzarr_dead_letter::Why::Reason(r)) => Some(r.code),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(reasons, ["ANGZARR_REASON_PM_NO_INSTANCE"]);
+        assert!(log.letters().is_empty(), "{:?}", log.letters());
     }
 
     /// In memory, the kernel's start rule reads whether the stream holds
@@ -4186,7 +4128,7 @@ mod process_manager {
             "timeout-7",
         );
         let Ok(Handled::Applied(recorded)) =
-            handle_in::<BuyIn>(&store, &registry, &log, 3, expired)
+            record_in::<BuyIn>(&store, &registry, &log, 3, expired)
         else {
             panic!("the timeout is applied");
         };
@@ -4231,7 +4173,10 @@ mod process_manager {
         let log = MemoryDeadLetters::new();
         handle_in::<BuyIn>(&store, &registry, &log, 2, start(&correlation(8), 2, 0)).unwrap();
         let again = handle_in::<BuyIn>(&store, &registry, &log, 3, start(&correlation(8), 2, 0));
-        assert!(matches!(again, Ok(Handled::Duplicate(..))));
+        assert!(matches!(
+            again,
+            Ok(Answer::Accepted(Handled::Duplicate(..)))
+        ));
         assert_eq!(
             buy_in_events(&store, &correlation(8)),
             buy_in(&["BuyInStarted"])
@@ -4355,7 +4300,7 @@ mod policy_events {
                 root: Some(source.clone()),
                 edition: None,
             }),
-            sequence: 3,
+            sequence: Some(Sequence::at(3)),
         };
         let ctx = PolicyContext::new(trigger, correlation(1), at(1));
         assert_eq!(ctx.source_root(), &source);
@@ -4468,10 +4413,10 @@ mod policy_errors {
 }
 
 /// Every handler reads angzarr-router's whole `CommandContext`, its
-/// `Context`'s `command`: under AGGREGATE_HANDLES the conflict window and nonce it must
-/// acknowledge, and under any resolution the stream's cover, the next
-/// sequence, whether the stream has history, the expected sequence and the
-/// resolution.
+/// `Context`'s `command`: the stream's cover, the next sequence, whether
+/// the stream has history, and the expected sequence its client decided
+/// against; under AGGREGATE_HANDLES, its window too, the events after
+/// that expected sequence, which the handler resolves (conflict-modes.md).
 mod handler_context {
     use super::*;
     use ::angzarr_embedded::CommandBookExt as _;
@@ -4495,9 +4440,10 @@ mod handler_context {
     }
 
     /// A command whose expected sequence is the head is decided; one
-    /// issued before the last write is refused, before its handler runs,
-    /// with the coordinator's `ExpectedSequenceMismatch` (decision 14.94):
-    /// there is no window and no conflict concept (decision 14.92).
+    /// issued before the last write, under the default STRICT conflict
+    /// mode, is ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` naming
+    /// the expected sequence and the actual head, before its handler runs
+    /// (conflict-modes.md): not a refusal.
     #[test]
     fn a_stake_at_the_head_is_decided_and_one_behind_it_refused() {
         let registry = registry();
@@ -4509,15 +4455,21 @@ mod handler_context {
                 window: 0
             })]),
         );
-        let refused = execute(&mut pot, &registry, 2, staking(2, 7, 0));
-        let Err(Failure::Rejected(rejected)) = refused else {
-            panic!("refused, not {refused:?}");
+        let stale = execute(&mut pot, &registry, 2, staking(2, 7, 0));
+        let Err(Failure::Kernel(KernelError::Router(error))) = &stale else {
+            panic!("aborted, not {stale:?}");
         };
-        assert_eq!(rejected.status(), BusinessStatus::FailedPrecondition);
+        assert_eq!(error.code, "ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH");
         assert_eq!(
-            said(&rejected).0,
-            "ANGZARR_REASON_COMMAND_REFUSED",
-            "the framework's one typed refusal"
+            error.grpc,
+            ::angzarr_embedded::angzarr_router::error::GrpcCode::Aborted
+        );
+        assert_eq!(
+            (
+                error.extras.get("expected").map(String::as_str),
+                error.extras.get("actual").map(String::as_str)
+            ),
+            (Some("0"), Some("1"))
         );
         assert_eq!(pot.len(), 1, "nothing recorded past the first stake");
     }
@@ -4617,7 +4569,7 @@ mod typed_refusals {
 
     /// A typed refusal of a policy's command that its policy does not
     /// translate is the policy's bug (decision 14.89): the refused hold is
-    /// dead-lettered as it was delivered, by the policy, under
+    /// dead-lettered as it was sent, produced by the policy, under
     /// ANGZARR_REASON_NO_REFUSAL_HANDLER naming the command's type (C-0618).
     #[test]
     fn an_untranslated_typed_refusal_is_the_policys_bug_and_dead_lettered() {
@@ -4647,50 +4599,42 @@ mod typed_refusals {
             0,
         );
         assert_eq!(letter.source_component, "quiet-buyin-wallet");
+        let Some(Letter::RejectedCommand(book)) = &letter.payload else {
+            panic!("the refused command: {letter:?}");
+        };
+        let provenance = book.page.as_ref().and_then(|page| page.provenance.clone());
         assert!(
-            matches!(&letter.payload, Some(Letter::RejectedReaction(delivery))
-                if delivery.component == "quiet-buyin-wallet"),
+            matches!(&provenance, Some(command_page::Provenance::Produced(produced))
+                if produced.component == "quiet-buyin-wallet"),
             "{letter:?}"
         );
     }
 
-    /// A typed refusal is keyed, as on the wire,
-    /// ANGZARR_REASON_COMMAND_REFUSED with its object's full type name as
-    /// `refusal_type`, and displays that code and args.
+    /// A typed refusal is keyed by its object's full type name, with no
+    /// args: a refusal is the business's answer, not a reason (decision
+    /// 14.124), and displays that key.
     #[test]
-    fn a_typed_refusal_is_keyed_command_refused_with_its_type() {
+    fn a_typed_refusal_is_keyed_by_its_type() {
         let typed = TypedRefusal::of(&WalletClosed {});
-        assert_eq!(typed.code(), "ANGZARR_REASON_COMMAND_REFUSED");
-        assert!(
-            matches!(&typed.args()[..], [("refusal_type", Arg::Str(t))] if t == "toy.wallet.v1.WalletClosed"),
-            "{:?}",
-            typed.args()
-        );
-        assert_eq!(
-            typed.to_string(),
-            "ANGZARR_REASON_COMMAND_REFUSED refusal_type=toy.wallet.v1.WalletClosed"
-        );
+        assert_eq!(typed.code(), "toy.wallet.v1.WalletClosed");
+        assert!(typed.args().is_empty(), "{:?}", typed.args());
+        assert_eq!(typed.to_string(), "toy.wallet.v1.WalletClosed");
         assert_eq!(typed.object::<WalletClosed>(), Some(WalletClosed {}));
         assert_eq!(typed.packed(), &any(WalletClosed {}));
     }
 
     /// A refusal as a refused policy's Translate is handed it
-    /// (`io.angzarr.handler.v1.Refusal`): the status it travelled as and
-    /// its typed object, never English.
+    /// (`TranslateRequest.refusal`): its typed object alone, packed, with
+    /// no status (decision 14.124), never English.
     #[test]
-    fn a_refusal_reaches_translate_as_its_status_and_object() {
+    fn a_refusal_reaches_translate_as_its_object() {
         let registry = registry();
         let mut closed = super::wallet();
         let Err(Failure::Rejected(typed)) = run(&mut closed, &registry, 1, any(Hold { cents: 1 }))
         else {
             panic!("refused");
         };
-        let refusal = typed.as_refusal();
-        assert_eq!(
-            refusal.status,
-            ::angzarr_embedded::v1::RefusalStatus::FailedPrecondition as i32
-        );
-        assert_eq!(refusal.typed, Some(any(WalletClosed {})));
+        assert_eq!(typed.refusal_object(), &any(WalletClosed {}));
     }
 
     /// A handler with `refuses` refuses with one of its typed objects, as
@@ -4713,10 +4657,8 @@ mod typed_refusals {
         assert_eq!(wallet.len(), 2, "nothing was recorded");
     }
 
-    /// As its caller receives it: the object packed; keyed
-    /// ANGZARR_REASON_COMMAND_REFUSED with the object's type as
-    /// `refusal_type`, as on the wire, and its `Display` is that code and
-    /// args, never English (decision 14.37).
+    /// As its caller receives it: the object packed, keyed by its type,
+    /// and its `Display` is that key, never English (decision 14.37).
     #[test]
     fn a_typed_refusals_object_is_packed_beside_its_key() {
         let registry = registry();
@@ -4729,8 +4671,7 @@ mod typed_refusals {
             (rejection.refusal_object().clone(), rejection.to_string()),
             (
                 any(WalletClosed {}),
-                "ANGZARR_REASON_COMMAND_REFUSED refusal_type=toy.wallet.v1.WalletClosed"
-                    .to_string()
+                "toy.wallet.v1.WalletClosed".to_string()
             )
         );
     }
@@ -4751,10 +4692,7 @@ mod typed_refusals {
             rejection.refusal::<Refused>(),
             Some(Refused::Overdrawn { short: 20 })
         );
-        assert_eq!(
-            rejection.to_string(),
-            "ANGZARR_REASON_COMMAND_REFUSED refusal_type=toy.wallet.v1.Refused"
-        );
+        assert_eq!(rejection.to_string(), "toy.wallet.v1.Refused");
     }
 
     /// `REFUSES` names a command's typed refusal objects, in order.
@@ -4776,7 +4714,7 @@ mod typed_refusals {
 fn trigger(c: &Uuid) -> EventRef {
     EventRef {
         stream: Some(buy_in_cover(c)),
-        sequence: 0,
+        sequence: Some(Sequence::at(0)),
     }
 }
 
@@ -4784,23 +4722,27 @@ fn trigger(c: &Uuid) -> EventRef {
 /// buy-in at correlation `c`, refused with `refusal`, as its Translate
 /// callback is handed it.
 fn hold_refusal(c: &Uuid, cents: i64, refusal: Any) -> Translating {
-    let delivery = ::angzarr_embedded::v1::ReactionDelivery {
+    let command = CommandBook {
         cover: Some(Cover {
             domain: "wallet".to_string(),
             root: Some(root()),
             edition: None,
         }),
-        body: Some(::angzarr_embedded::v1::reaction_delivery::Body::Command(
-            any(Hold { cents }),
-        )),
-        command_id: Some(Uuid::from_bytes([0x09; 16])),
-        correlation_id: Some(c.clone()),
-        causation: Some(trigger(c)),
-        component: "buyin-wallet".to_string(),
+        page: Some(CommandPage {
+            payload: Some(any(Hold { cents })),
+            provenance: Some(command_page::Provenance::Produced(
+                ::angzarr_embedded::v1::Produced {
+                    causation: Some(trigger(c)),
+                    component: "buyin-wallet".to_string(),
+                    depth: 1,
+                },
+            )),
+            command_id: Some(Uuid::from_bytes([0x09; 16])),
+            correlation_id: Some(c.clone()),
+        }),
     };
     Translating::new(
-        delivery,
-        BusinessStatus::FailedPrecondition,
+        command,
         refusal,
         trigger(c),
         ::angzarr_embedded::v1::EventMeta::default(),
@@ -4823,7 +4765,6 @@ mod policy_refusals {
             TranslatingBuyInWallet.on_refused(&refusal).unwrap(),
             any(HoldLost { short: 20 })
         );
-        assert_eq!(refusal.status(), Some(BusinessStatus::FailedPrecondition));
         assert_eq!(refusal.command::<Hold>(), Some(Hold { cents: 30 }));
         assert_eq!(refusal.trigger(), &trigger(&correlation(1)));
     }
@@ -4863,7 +4804,7 @@ mod policy_refusals {
     }
 
     /// A Translate callback's error is its answer, a bug: its code and
-    /// args, the refused command named from the delivery it was handed.
+    /// args, the refused command named from the book it was handed.
     #[test]
     fn a_translating_callbacks_error_is_its_answer() {
         let refusal = hold_refusal(&correlation(1), 30, insufficient(23));
@@ -4921,23 +4862,22 @@ fn settle_in<D: Domain>(
     log: &MemoryDeadLetters,
     n: u8,
     book: CommandBook,
-) -> Result<::angzarr_embedded::Recorded, Failure<Rejected>> {
-    let sampled = Sampled {
-        now: at(i64::from(n)),
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    };
-    let handled = ready(
-        ::angzarr_embedded::Kernel::new(registry)
-            .log_with(log)
-            .on_retryable(::angzarr_embedded::OnRetryable {
-                max_retries: 0,
-                ..::angzarr_embedded::OnRetryable::default()
-            })
-            .handle::<D, _>(store, book, &sampled),
-    )?;
-    match handled {
+) -> Result<::angzarr_embedded::Recorded, Failure<Infallible>> {
+    match accepted_or_failed(handle_in::<D>(store, registry, log, n, book))? {
         Handled::Applied(recorded) => Ok(recorded),
         Handled::Duplicate(..) => Ok(::angzarr_embedded::Recorded::default()),
+    }
+}
+
+/// What an accepted command came to, or the call's failure. Panics on a
+/// refusal.
+#[track_caller]
+fn accepted_or_failed(
+    answer: Result<Answer, Failure<Infallible>>,
+) -> Result<Handled, Failure<Infallible>> {
+    match answer? {
+        Answer::Accepted(handled) => Ok(handled),
+        Answer::Refused(rejected) => panic!("accepted or failed, not refused {rejected:?}"),
     }
 }
 
@@ -5101,8 +5041,7 @@ mod refusal_flow {
         };
         let failure =
             ready(kernel.handle::<BuyIn, _>(&store, start(&correlation(9), 2, 30), &sampled))
-                .err()
-                .expect("the callback's error fails the call");
+                .expect_err("the callback's error fails the call");
         assert!(
             matches!(
                 &failure,
@@ -5135,30 +5074,31 @@ mod refusal_flow {
         );
     }
 
-    /// The refusal fact's id is the refused command's id, and its origin's
-    /// external id that id's canonical text: its events record it as their
-    /// fact cause (decision 14.102).
+    /// The refusal fact's id is the refused command's id, and its
+    /// provenance produced by the policy from the refused command's cause:
+    /// its events record both as their fact cause (decision 14.102,
+    /// identity-and-streams.md §6.3).
     #[test]
     fn the_refusal_facts_id_is_the_refused_commands() {
         let (registry, store) = funded(true, 10);
         let log = MemoryDeadLetters::new();
         settle_in::<BuyIn>(&store, &registry, &log, 2, start(&correlation(3), 2, 30)).unwrap();
         let pages = pages(&store, &buy_in_cover(&correlation(3))).expect("the buy-in");
-        let hold_id = ::angzarr_embedded::ids::policy_command_id(
-            &trigger(&correlation(3)),
-            "buyin-wallet",
-            0,
-        )
-        .unwrap();
+        let hold_id =
+            ::angzarr_embedded::ids::reaction_id(&trigger(&correlation(3)), "buyin-wallet", 0)
+                .unwrap();
         let meta = pages[1].meta.clone().expect("meta");
         let Some(Causation::Fact(cause)) = meta.causation else {
             panic!("a fact's cause: {meta:?}");
         };
-        assert_eq!(cause.command_id, Some(hold_id.clone()));
-        assert_eq!(
-            cause.origin.map(|origin| origin.external_id),
-            Some(hold_id.to_string())
-        );
+        assert_eq!(cause.fact_id, Some(hold_id));
+        let Some(::angzarr_embedded::v1::fact_cause::Provenance::Produced(produced)) =
+            cause.provenance
+        else {
+            panic!("a refusal fact is produced: {:?}", cause.provenance);
+        };
+        assert_eq!(produced.component, "buyin-wallet");
+        assert_eq!(produced.causation, Some(trigger(&correlation(3))));
     }
 
     /// Translate: the policy's callback hands the buy-in its own fact,
@@ -5336,8 +5276,8 @@ impl SharedBuyIn {
 mod router {
     use super::*;
     use ::angzarr_embedded::angzarr_proto::v1 as pb;
+    use ::angzarr_embedded::angzarr_router::cpb;
     use ::angzarr_embedded::angzarr_router::error::HandlerError;
-    use ::angzarr_embedded::angzarr_router::hpb;
     use ::angzarr_embedded::angzarr_router::policy::PolicyDispatch;
     use ::angzarr_embedded::StepError;
 
@@ -5387,10 +5327,10 @@ mod router {
     /// A hand-built policy for (buy-in, wallet), the router's own table: a
     /// started buy-in holds its stake on the wallet. `astray` edits each
     /// output before it is answered.
-    fn hold_dispatch(astray: fn(&mut hpb::Output)) -> PolicyDispatch {
+    fn hold_dispatch(astray: fn(&mut cpb::Output)) -> PolicyDispatch {
         PolicyDispatch::new("hand-built-hold", "buyin", "wallet").on_event(
             "toy.buyin.v1.BuyInStarted",
-            move |event, _source| -> Result<Vec<hpb::Output>, HandlerError> {
+            move |event, _source| -> Result<Vec<cpb::Output>, HandlerError> {
                 let started =
                     <wire::BuyInStarted as prost::Message>::decode(event.value.as_slice())
                         .map_err(|e| HandlerError::Other(e.to_string()))?;
@@ -5576,7 +5516,7 @@ mod router {
     fn a_refusal_only_the_kernel_makes_reaches_the_caller() {
         let selfish = PolicyDispatch::new("self-record", "buyin", "buyin").on_event(
             "toy.buyin.v1.BuyInStarted",
-            |_event, source| -> Result<Vec<hpb::Output>, HandlerError> {
+            |_event, source| -> Result<Vec<cpb::Output>, HandlerError> {
                 let root = source.cover.and_then(|cover| cover.root.clone());
                 Ok(vec![::angzarr_embedded::angzarr_router::policy::command(
                     root,
@@ -5631,21 +5571,56 @@ mod router {
             vec!["toy.wallet.cmd.v1.Note".to_string()]
         }
 
-        async fn dispatch(
+        async fn handle(
             &self,
-            req: &hpb::HandleRequest,
-        ) -> Result<hpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+            req: &cpb::HandleRequest,
+        ) -> Result<cpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
         {
-            let next = req.history.as_ref().map_or(0, |b| b.next_sequence);
-            Ok(hpb::HandleResponse {
-                events: vec![any(Noted {
-                    root: vec![next as u8],
-                    command_id: Vec::new(),
-                    correlation_id: Vec::new(),
-                })],
-                state: None,
+            let next = req.history.as_ref().map_or(0, |b| b.head());
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![any(Noted {
+                        root: vec![next as u8],
+                        command_id: Vec::new(),
+                        correlation_id: Vec::new(),
+                    })],
+                    state: None,
+                })),
                 rules_version: "remote-1".to_string(),
             })
+        }
+        async fn record(
+            &self,
+            req: &cpb::RecordRequest,
+        ) -> Result<cpb::RecordResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+        {
+            as_recorded(self.handle(&as_handle(req)).await)
+        }
+    }
+
+    /// `req`, a fact, as the request a handler here answers a command:
+    /// its history and its instant (these handlers read nothing else).
+    fn as_handle(req: &cpb::RecordRequest) -> cpb::HandleRequest {
+        cpb::HandleRequest {
+            command: None,
+            history: req.history.clone(),
+            recorded_at: req.recorded_at,
+            window: Vec::new(),
+        }
+    }
+
+    /// A handler's answer to a command, as its answer to a fact: accepted
+    /// with the same events, or the same failure. A fact cannot be refused.
+    fn as_recorded(
+        answer: Result<cpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>,
+    ) -> Result<cpb::RecordResponse, ::angzarr_embedded::angzarr_router::error::CodedError> {
+        let response = answer?;
+        match response.answer {
+            Some(cpb::handle_response::Answer::Accepted(accepted)) => Ok(cpb::RecordResponse {
+                accepted: Some(accepted),
+                rules_version: response.rules_version,
+            }),
+            other => panic!("a fact is never refused: {other:?}"),
         }
     }
 
@@ -5666,6 +5641,7 @@ mod router {
                     state: Some(StateDescriptor {
                         type_name: "toy.remote.v1.State".to_string(),
                     }),
+                    ..pb::AggregateDescriptor::default()
                 },
             )),
         }
@@ -5691,7 +5667,7 @@ mod router {
             command_id: Uuid::from_bytes([0x74; 16]),
         };
         let handled = ready(kernel.handle_any(&store, note(), &sampled)).unwrap();
-        assert!(matches!(handled, Handled::Applied(_)));
+        assert!(matches!(handled, Answer::Accepted(Handled::Applied(_))));
         let remote_cover = Cover {
             domain: "remote".to_string(),
             root: Some(root()),
@@ -5713,12 +5689,15 @@ mod router {
             meta.causation,
             Some(Causation::Command(::angzarr_embedded::v1::CommandCause {
                 command_id: Some(Uuid::from_bytes([4; 16])),
+                provenance: Some(::angzarr_embedded::v1::command_cause::Provenance::Client(
+                    ::angzarr_embedded::v1::ClientCause {}
+                )),
             }))
         );
         assert_eq!(meta.correlation_id, Some(correlation(4)));
         let again = ready(kernel.handle_any(&store, note(), &sampled)).unwrap();
         assert!(
-            matches!(again, Handled::Duplicate(..)),
+            matches!(again, Answer::Accepted(Handled::Duplicate(..))),
             "a retry is a duplicate"
         );
         assert_eq!(
@@ -5744,13 +5723,20 @@ mod router {
             Remote.command_types()
         }
 
-        async fn dispatch(
+        async fn handle(
             &self,
-            req: &hpb::HandleRequest,
-        ) -> Result<hpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+            req: &cpb::HandleRequest,
+        ) -> Result<cpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
         {
             self.0.lock().unwrap().push(req.recorded_at);
-            Remote.dispatch(req).await
+            Remote.handle(req).await
+        }
+        async fn record(
+            &self,
+            req: &cpb::RecordRequest,
+        ) -> Result<cpb::RecordResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+        {
+            as_recorded(self.handle(&as_handle(req)).await)
         }
     }
 
@@ -5814,14 +5800,14 @@ mod router {
             Remote.command_types()
         }
 
-        async fn dispatch(
+        async fn handle(
             &self,
-            req: &hpb::HandleRequest,
-        ) -> Result<hpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+            req: &cpb::HandleRequest,
+        ) -> Result<cpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
         {
             use ::angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
             if self.up.load(std::sync::atomic::Ordering::SeqCst) {
-                return Remote.dispatch(req).await;
+                return Remote.handle(req).await;
             }
             Err(CodedError {
                 code: "ANGZARR_REASON_HANDLER_UNAVAILABLE".to_string(),
@@ -5831,8 +5817,14 @@ mod router {
                 ]
                 .into(),
                 grpc: GrpcCode::Unavailable,
-                refusal: None,
             })
+        }
+        async fn record(
+            &self,
+            req: &cpb::RecordRequest,
+        ) -> Result<cpb::RecordResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+        {
+            as_recorded(self.handle(&as_handle(req)).await)
         }
     }
 
@@ -5878,8 +5870,7 @@ mod router {
 
         let origin =
             ready(kernel.handle_any(&store, send("remote", 3, any(Note {}), None), &sampled))
-                .err()
-                .expect("unreachable");
+                .expect_err("unreachable");
         assert!(
             matches!(
                 &origin,
@@ -5905,8 +5896,7 @@ mod router {
             2,
             send("wallet", 2, any(Hold { cents: 5 }), None),
         )
-        .err()
-        .expect("the policy's step is unreachable");
+        .expect_err("the policy's step is unreachable");
         assert!(
             matches!(
                 &held,
@@ -5952,10 +5942,10 @@ mod router {
             Remote.command_types()
         }
 
-        async fn dispatch(
+        async fn handle(
             &self,
-            req: &hpb::HandleRequest,
-        ) -> Result<hpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+            req: &cpb::HandleRequest,
+        ) -> Result<cpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
         {
             use std::sync::atomic::Ordering::SeqCst;
             self.calls.fetch_add(1, SeqCst);
@@ -5964,7 +5954,14 @@ mod router {
                 .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
                 .is_ok();
             let up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(!down));
-            Flaky { up }.dispatch(req).await
+            Flaky { up }.handle(req).await
+        }
+        async fn record(
+            &self,
+            req: &cpb::RecordRequest,
+        ) -> Result<cpb::RecordResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+        {
+            as_recorded(self.handle(&as_handle(req)).await)
         }
     }
 
@@ -6110,8 +6107,7 @@ mod router {
             send("remote", 3, any(Note {}), None),
             &sampled_at(9),
         ))
-        .err()
-        .expect("still unreachable after the cap");
+        .expect_err("still unreachable after the cap");
         assert!(
             matches!(
                 &failed,
@@ -6152,14 +6148,12 @@ mod router {
         assert!(log.lines().is_empty(), "{:?}", log.lines());
     }
 
-    /// A fact is dead-lettered even with its sender waiting (decision
-    /// 14.109), so a fact whose remote handler fails retryably is
-    /// dead-lettered once when retrying is off: its sender is answered
-    /// FACT_DEAD_LETTERED and the handler is called once, never run again.
-    /// Without the letter, a runner configured to retry nothing would lose
-    /// every fact its remote could not take.
+    /// A fact is never dead-lettered (decision 14.120): a fact whose remote
+    /// handler fails retryably, with retrying off, is handed back to its
+    /// sender at once, which holds it and retries; the handler is called
+    /// once, and nothing is written or dead-lettered.
     #[test]
-    fn a_facts_retryable_failure_is_dead_lettered_with_retrying_off() {
+    fn a_facts_retryable_failure_is_handed_back_and_never_dead_lettered() {
         use std::sync::atomic::Ordering::SeqCst;
         let (registry, calls) = recovering(usize::MAX);
         let store = Mem::new();
@@ -6172,7 +6166,7 @@ mod router {
                 ..capped()
             })
             .wait_with(&waits);
-        let failed = ready(kernel.handle_any(
+        let failed = ready(kernel.record_any(
             &store,
             fact("remote", any(Note {}), "ext-1"),
             &sampled_at(9),
@@ -6182,13 +6176,13 @@ mod router {
         assert!(
             matches!(
                 &failed,
-                Failure::Kernel(KernelError::FactDeadLettered { .. })
+                Failure::Kernel(KernelError::HandlerUnavailable { .. })
             ),
             "{failed:?}"
         );
         assert_eq!(calls.load(SeqCst), 1, "never run again");
         assert!(waits.micros().is_empty());
-        assert_eq!(log.lines().len(), 1, "{:?}", log.lines());
+        assert!(log.lines().is_empty(), "{:?}", log.lines());
     }
 
     /// As a policy's step, the same: retried up to the cap, then
@@ -6220,8 +6214,7 @@ mod router {
                 send("wallet", 2, any(Hold { cents: 5 }), None),
                 &sampled_at(2),
             ))
-            .err()
-            .expect("the policy's step is unreachable");
+            .expect_err("the policy's step is unreachable");
             assert!(
                 matches!(
                     &held,
@@ -6265,7 +6258,7 @@ mod router {
             &sampled_at(9),
         ));
         assert!(
-            matches!(handled, Ok(Handled::Applied(_))),
+            matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
             "{:?}",
             handled.err()
         );
@@ -6296,13 +6289,20 @@ mod router {
             Remote.command_types()
         }
 
-        async fn dispatch(
+        async fn handle(
             &self,
-            _: &hpb::HandleRequest,
-        ) -> Result<hpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+            _: &cpb::HandleRequest,
+        ) -> Result<cpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
         {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err(self.error.clone())
+        }
+        async fn record(
+            &self,
+            req: &cpb::RecordRequest,
+        ) -> Result<cpb::RecordResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+        {
+            as_recorded(self.handle(&as_handle(req)).await)
         }
     }
 
@@ -6318,7 +6318,6 @@ mod router {
                 code: code.to_string(),
                 extras: Default::default(),
                 grpc,
-                refusal: None,
             },
             calls: std::sync::Arc::clone(&calls),
         }));
@@ -6429,8 +6428,8 @@ mod router {
         }
     }
 
-    /// A marked-up handler's retryable bug and immediate return
-    /// (`Failed::retryable_bug`, `Failed::immediate`), through the kernel
+    /// A marked-up handler's retryable bug (`Failed::retryable_bug`),
+    /// through the kernel
     /// as an application runs it: the meter's [`Meter::probe`] and
     /// [`Meter::seal`], their dependency [`PROBE`].
     mod marked_up {
@@ -6475,12 +6474,16 @@ mod router {
             waits: &Waits,
             n: u8,
             payload: Any,
-        ) -> Result<Handled, Failure<Rejected>> {
+        ) -> Result<Handled, Failure<Infallible>> {
             let kernel = ::angzarr_embedded::Kernel::new(registry)
                 .log_with(log)
                 .on_retryable(capped())
                 .wait_with(waits);
-            ready(kernel.handle_any(store, send("meter", n, payload, None), &sampled_at(n)))
+            accepted_or_failed(ready(kernel.handle_any(
+                store,
+                send("meter", n, payload, None),
+                &sampled_at(n),
+            )))
         }
 
         /// A handler's retryable bug is retried up to the cap, each wait
@@ -6542,43 +6545,6 @@ mod router {
             }
         }
 
-        /// An immediate return (a handler's, a step's, a typed-refusal
-        /// handler's) goes back to an outside caller at once as ABORTED
-        /// under its own key and args: never retried, nothing waited,
-        /// nothing dead-lettered, nothing written, `Recovery::Retry`.
-        #[test]
-        fn an_immediate_return_goes_back_to_a_caller_at_once_under_its_key() {
-            for (payload, seat) in [
-                (probe(4, false), "5"),
-                (probe(4, true), "6"),
-                (any(Seal { code: 104 }), "9"),
-            ] {
-                probe_down_for(u32::MAX);
-                let registry = registry();
-                let store = Mem::new();
-                let log = MemoryDeadLetters::new();
-                let waits = Waits::drawing(0.0);
-
-                let failed = handled(&registry, &store, &log, &waits, 3, payload)
-                    .err()
-                    .expect("moved");
-
-                let error = coded(&failed);
-                assert_eq!(error.grpc, GrpcCode::Aborted, "{failed:?}");
-                assert_eq!(error.code, "toy-meter-moved", "{failed:?}");
-                assert_eq!(
-                    error.extras.get("seat").map(String::as_str),
-                    Some(seat),
-                    "{failed:?}"
-                );
-                assert_eq!(failed.recovery(), Recovery::Retry);
-                assert_eq!(probe_attempts(), 1, "not retried: {failed:?}");
-                assert!(waits.micros().is_empty(), "{failed:?}");
-                assert!(log.lines().is_empty(), "{:?}", log.lines());
-                assert_eq!(pages(&store, &meter_cover()), None, "nothing written");
-            }
-        }
-
         /// The wallets' registry with a policy probing the meter (`status`)
         /// on each wallet's `Held`.
         fn probing(status: i64) -> Registry {
@@ -6602,19 +6568,17 @@ mod router {
             registry
         }
 
-        /// As a policy's step, a handler's retryable bug and its immediate
-        /// return alike have the kernel for their caller: the step is
-        /// reloaded and run again under the capped backoff, then
-        /// dead-lettered with its cause and retry count.
+        /// As a policy's step, a handler's retryable bug has the kernel
+        /// for its caller: the step is reloaded and run again under the
+        /// capped backoff, then dead-lettered with its cause and retry
+        /// count.
         #[test]
-        fn a_policy_steps_retryable_bug_or_immediate_return_is_rerun_then_dead_lettered() {
-            for (status, cause) in [
-                (
+        fn a_policy_steps_retryable_bug_is_rerun_then_dead_lettered() {
+            {
+                let (status, cause) = (
                     1,
                     ": ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=toy-meter-broke cause.seat=5",
-                ),
-                (4, ": toy-meter-moved seat=5"),
-            ] {
+                );
                 probe_down_for(u32::MAX);
                 let registry = probing(status);
                 let store = Mem::new();
@@ -6636,8 +6600,7 @@ mod router {
                     send("wallet", 2, any(Hold { cents: 5 }), None),
                     &sampled_at(2),
                 ))
-                .err()
-                .expect("the policy's step failed");
+                .expect_err("the policy's step failed");
 
                 assert!(
                     matches!(held, Failure::Downstream { .. }),
@@ -6681,8 +6644,7 @@ mod router {
                         1,
                         send("meter", 1, payload, None),
                     )
-                    .err()
-                    .expect("down");
+                    .expect_err("down");
 
                     let error = coded(&failed);
                     assert_eq!(error.grpc, GrpcCode::from(status), "{status:?}: {failed:?}");
@@ -6705,12 +6667,12 @@ mod router {
         }
     }
 
-    /// A caller's own `expected_sequence` ahead of the head is refused at
-    /// once, `ExpectedSequenceMismatch` (decision 14.94: behind and ahead
-    /// are one refusal), before the handler runs: never retried, never
+    /// A caller's own `expected_sequence` ahead of the head is ABORTED at
+    /// once, `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` (behind and ahead
+    /// are one answer), before the handler runs: never retried, never
     /// dead-lettered.
     #[test]
-    fn a_callers_expected_sequence_ahead_is_refused_at_once() {
+    fn a_callers_expected_sequence_ahead_is_aborted_at_once() {
         let (registry, _) = recovering(0);
         let store = Mem::new();
         let log = MemoryDeadLetters::new();
@@ -6721,16 +6683,21 @@ mod router {
             .wait_with(&waits);
         use ::angzarr_embedded::CommandBookExt as _;
         let ahead = send("remote", 3, any(Note {}), None).at(5);
-        let failed = ready(kernel.handle_any(&store, ahead, &sampled_at(9)))
-            .err()
-            .expect("ahead");
-        let Failure::Rejected(rejected) = &failed else {
-            panic!("refused: {failed:?}");
+        let failed = ready(kernel.handle_any(&store, ahead, &sampled_at(9))).expect_err("ahead");
+        let Failure::Kernel(KernelError::Router(error)) = &failed else {
+            panic!("aborted: {failed:?}");
         };
-        assert_eq!(rejected.status(), BusinessStatus::FailedPrecondition);
+        assert_eq!(error.code, "ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH");
         assert_eq!(
-            rejected.refusal_object().type_url,
-            "/io.angzarr.v1.ExpectedSequenceMismatch"
+            error.grpc,
+            ::angzarr_embedded::angzarr_router::error::GrpcCode::Aborted
+        );
+        assert_eq!(
+            (
+                error.extras.get("expected").map(String::as_str),
+                error.extras.get("actual").map(String::as_str)
+            ),
+            (Some("5"), Some("0"))
         );
         assert!(waits.micros().is_empty(), "{:?}", waits.micros());
         assert!(log.lines().is_empty(), "{:?}", log.lines());
@@ -6750,12 +6717,19 @@ mod router {
             Remote.command_types()
         }
 
-        async fn dispatch(
+        async fn handle(
             &self,
-            _: &hpb::HandleRequest,
-        ) -> Result<hpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+            _: &cpb::HandleRequest,
+        ) -> Result<cpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
         {
             Err(self.error.clone())
+        }
+        async fn record(
+            &self,
+            req: &cpb::RecordRequest,
+        ) -> Result<cpb::RecordResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+        {
+            as_recorded(self.handle(&as_handle(req)).await)
         }
     }
 
@@ -6775,7 +6749,6 @@ mod router {
             code: code.to_string(),
             extras: [("seat".to_string(), "3".to_string())].into(),
             grpc,
-            refusal: None,
         })
     }
 
@@ -6844,14 +6817,12 @@ mod router {
         };
         let failed =
             ready(kernel.handle_any(&store, send("remote", 3, any(Note {}), None), &sampled))
-                .err()
-                .expect("failed");
+                .expect_err("failed");
         let Failure::Kernel(KernelError::Router(error)) = &failed else {
             panic!("{grpc:?}, the router's error: {failed:?}");
         };
         assert_eq!(error.code, "PLAYER_BROKE");
         assert_eq!(error.grpc, grpc);
-        assert!(error.refusal.is_none(), "no typed refusal: {error:?}");
         assert_eq!(
             error.extras.get("seat").map(String::as_str),
             Some("3"),
@@ -6903,8 +6874,7 @@ mod router {
 
             let origin =
                 ready(kernel.handle_any(&store, send("remote", 3, any(Note {}), None), &sampled))
-                    .err()
-                    .expect("failed");
+                    .expect_err("failed");
             assert!(
                 matches!(
                     &origin,
@@ -6936,8 +6906,7 @@ mod router {
                 2,
                 send("wallet", 2, any(Hold { cents: 5 }), None),
             )
-            .err()
-            .expect("the policy's step fails");
+            .expect_err("the policy's step fails");
             assert!(
                 matches!(
                     &held,
@@ -6985,8 +6954,7 @@ mod router {
         };
         run(1, send("wallet", 1, any(Open { bonus: 50 }), None)).unwrap();
         let held = run(2, send("wallet", 2, any(Hold { cents: 5 }), None))
-            .err()
-            .expect("the policy's step fails");
+            .expect_err("the policy's step fails");
         assert!(
             matches!(
                 &held,
@@ -7058,8 +7026,7 @@ mod router {
 
         let origin =
             ready(kernel.handle_any(&store, send("remote", 3, any(Note {}), None), &sampled))
-                .err()
-                .expect("failed");
+                .expect_err("failed");
         assert!(
             matches!(
                 &origin,
@@ -7086,8 +7053,7 @@ mod router {
             2,
             send("wallet", 2, any(Hold { cents: 5 }), None),
         )
-        .err()
-        .expect("the policy's step fails");
+        .expect_err("the policy's step fails");
         assert!(
             matches!(
                 &held,
@@ -7124,21 +7090,21 @@ mod router {
             Remote.command_types()
         }
 
-        async fn dispatch(
+        async fn handle(
             &self,
-            req: &hpb::HandleRequest,
-        ) -> Result<hpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+            req: &cpb::HandleRequest,
+        ) -> Result<cpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+        {
+            Remote.handle(req).await
+        }
+
+        async fn record(
+            &self,
+            _: &cpb::RecordRequest,
+        ) -> Result<cpb::RecordResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
         {
             use ::angzarr_embedded::angzarr_router::error::CodedError;
-            let fact = req
-                .input
-                .as_ref()
-                .and_then(|c| c.page.as_ref())
-                .is_some_and(|p| matches!(p.body, Some(pb::command_page::Body::Fact(_))));
-            match fact {
-                true => Err(CodedError::bug("PICKY_FACT_BROKE", [])),
-                false => Remote.dispatch(req).await,
-            }
+            Err(CodedError::bug("PICKY_FACT_BROKE", []))
         }
     }
 
@@ -7190,39 +7156,65 @@ mod router {
         (registry, store)
     }
 
-    /// A refusal fact its source fails on with a bug, not for having no
-    /// handler for it, is dead-lettered at the source as its handler's bug
-    /// (never as an unhandled refusal): the fact's dead letter is the
-    /// record to replay, so the step is done and the policy's position
-    /// moves past the trigger.
-    #[test]
-    fn a_refusal_fact_its_source_fails_on_is_dead_lettered_at_the_source() {
-        let (registry, store) = picky();
-        let log = MemoryDeadLetters::new();
-        let kernel = ::angzarr_embedded::Kernel::new(&registry).log_with(&log);
-        let sampled = Sampled {
-            now: at(9),
-            command_id: Uuid::from_bytes([0x79; 16]),
-        };
-        ready(kernel.handle_any(&store, send("picky", 2, any(Note {}), None), &sampled))
-            .expect("the refusal fact's step is done");
-        let lines = log.lines();
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0]
-                .contains("picky: ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=PICKY_FACT_BROKE"),
-            "the source's handler's bug, its code the cause: {}",
-            lines[0]
-        );
+    /// The source's failure `failure` reached, as the chain's: the
+    /// refusal fact's step, down the chain, with its code.
+    #[track_caller]
+    fn source_failed(failure: Failure<std::convert::Infallible>) -> String {
+        match failure {
+            Failure::Downstream {
+                error: ::angzarr_embedded::StepError::Kernel(KernelError::Router(coded)),
+                dead_letters,
+                ..
+            } => {
+                assert!(
+                    dead_letters.is_empty(),
+                    "never dead-lettered: {dead_letters:?}"
+                );
+                let cause = coded.extras.get("cause").cloned().unwrap_or_default();
+                format!("{} {cause}", coded.code)
+            }
+            other => panic!("the refusal fact's step failed down the chain: {other:?}"),
+        }
+    }
 
-        let log = MemoryDeadLetters::new();
-        let kernel = ::angzarr_embedded::Kernel::new(&registry).log_with(&log);
-        let resumed = ready(kernel.resume(&store, &sampled)).expect("nothing left owed");
-        assert!(
-            resumed.steps().is_empty(),
-            "the position moved past the trigger"
-        );
-        assert!(log.lines().is_empty(), "{:?}", log.lines());
+    /// A refusal fact its source fails on with a bug is a fact, never
+    /// dead-lettered (decision 14.120): the call is answered the source's
+    /// failure, the policy's position holds the trigger under either
+    /// policy-bug setting (the fact is not the policy's bug), and a resume
+    /// sends the fact again.
+    #[test]
+    fn a_refusal_fact_its_source_fails_on_holds_the_policy_and_is_never_dead_lettered() {
+        use ::angzarr_embedded::OnPolicyBug;
+        for setting in [OnPolicyBug::MovePast, OnPolicyBug::Stay] {
+            let (registry, store) = picky();
+            let log = MemoryDeadLetters::new();
+            let kernel = ::angzarr_embedded::Kernel::new(&registry)
+                .log_with(&log)
+                .on_policy_bug(setting);
+            let sampled = Sampled {
+                now: at(9),
+                command_id: Uuid::from_bytes([0x79; 16]),
+            };
+            let failure =
+                ready(kernel.handle_any(&store, send("picky", 2, any(Note {}), None), &sampled))
+                    .expect_err("the source fails the refusal fact");
+            assert_eq!(
+                source_failed(failure),
+                "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR PICKY_FACT_BROKE",
+                "{setting:?}"
+            );
+            assert!(log.lines().is_empty(), "{setting:?}: {:?}", log.lines());
+
+            let resumed = ready(kernel.resume(&store, &sampled))
+                .err()
+                .expect("the position held the trigger: the fact is sent again");
+            assert_eq!(
+                source_failed(resumed),
+                "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR PICKY_FACT_BROKE",
+                "{setting:?}"
+            );
+            assert!(log.lines().is_empty(), "{setting:?}: {:?}", log.lines());
+        }
     }
 
     /// A source like [`Picky`] whose fact handler answers a code of its own
@@ -7238,34 +7230,34 @@ mod router {
             Remote.command_types()
         }
 
-        async fn dispatch(
+        async fn handle(
             &self,
-            req: &hpb::HandleRequest,
-        ) -> Result<hpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+            req: &cpb::HandleRequest,
+        ) -> Result<cpb::HandleResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
+        {
+            Remote.handle(req).await
+        }
+
+        async fn record(
+            &self,
+            _: &cpb::RecordRequest,
+        ) -> Result<cpb::RecordResponse, ::angzarr_embedded::angzarr_router::error::CodedError>
         {
             use ::angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
-            let fact = req
-                .input
-                .as_ref()
-                .and_then(|c| c.page.as_ref())
-                .is_some_and(|p| matches!(p.body, Some(pb::command_page::Body::Fact(_))));
-            match fact {
-                true => Err(CodedError {
-                    code: "PICKY_BUSY".to_string(),
-                    extras: Default::default(),
-                    grpc: GrpcCode::Unavailable,
-                    refusal: None,
-                }),
-                false => Remote.dispatch(req).await,
-            }
+            Err(CodedError {
+                code: "PICKY_BUSY".to_string(),
+                extras: Default::default(),
+                grpc: GrpcCode::Unavailable,
+            })
         }
     }
 
     /// A refusal fact its source fails on with a retryable bug is retried
-    /// to the cap, then dead-lettered at the source, and the policy's
-    /// position moves past the trigger: a resume does not run it again.
+    /// to the cap within the call, then held, never dead-lettered
+    /// (decision 14.120): the call is answered the source's failure as last
+    /// answered, and a resume sends the fact again.
     #[test]
-    fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_moved_past() {
+    fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
         let (registry, store) = picky_with(Box::new(Unsteady));
         let log = MemoryDeadLetters::new();
         let waits = Waits::drawing(0.0);
@@ -7277,15 +7269,12 @@ mod router {
             now: at(9),
             command_id: Uuid::from_bytes([0x79; 16]),
         };
-        ready(kernel.handle_any(&store, send("picky", 2, any(Note {}), None), &sampled))
-            .expect("the refusal fact's step is done");
+        let failure =
+            ready(kernel.handle_any(&store, send("picky", 2, any(Note {}), None), &sampled))
+                .expect_err("the source still cannot take it");
         assert_eq!(waits.micros(), [10_000, 30_000, 50_000]);
-        let lines = log.lines();
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].contains("picky: PICKY_BUSY retry_count=3"),
-            "its own key, as last answered: {lines:?}"
-        );
+        assert_eq!(source_failed(failure), "PICKY_BUSY ");
+        assert!(log.lines().is_empty(), "{:?}", log.lines());
 
         let log = MemoryDeadLetters::new();
         let kernel = ::angzarr_embedded::Kernel::new(&registry)
@@ -7294,38 +7283,11 @@ mod router {
                 max_retries: 0,
                 ..capped()
             });
-        let resumed = ready(kernel.resume(&store, &sampled)).expect("nothing left owed");
-        assert!(
-            resumed.steps().is_empty(),
-            "the position moved past the trigger"
-        );
-    }
-
-    /// `OnPolicyBug::Stay` holds a position for the policy's own bug only:
-    /// a refusal fact its source fails on is dead-lettered at the source,
-    /// that dead letter its record, so the position still moves past and a
-    /// resume runs nothing again.
-    #[test]
-    fn under_stay_a_refusal_fact_its_source_fails_on_still_moves_past() {
-        use ::angzarr_embedded::{Kernel, OnPolicyBug};
-        let (registry, store) = picky();
-        let log = MemoryDeadLetters::new();
-        let kernel = Kernel::new(&registry)
-            .log_with(&log)
-            .on_policy_bug(OnPolicyBug::Stay);
-        let sampled = Sampled {
-            now: at(9),
-            command_id: Uuid::from_bytes([0x79; 16]),
-        };
-        ready(kernel.handle_any(&store, send("picky", 2, any(Note {}), None), &sampled))
-            .expect("the refusal fact's step is done");
-        assert_eq!(log.lines().len(), 1, "{:?}", log.lines());
-        let resumed = ready(kernel.resume(&store, &sampled)).expect("nothing left owed");
-        assert!(
-            resumed.steps().is_empty(),
-            "the position moved past the trigger"
-        );
-        assert_eq!(log.lines().len(), 1, "not again: {:?}", log.lines());
+        let resumed = ready(kernel.resume(&store, &sampled))
+            .err()
+            .expect("the position held the trigger: the fact is sent again");
+        assert_eq!(source_failed(resumed), "PICKY_BUSY ");
+        assert!(log.lines().is_empty(), "{:?}", log.lines());
     }
 
     /// A domain's input goes through the router too: a command type the
@@ -7511,7 +7473,7 @@ fn handle_async(
     n: u8,
     payload: Any,
     root: Uuid,
-) -> Result<Handled, Failure<Rejected>> {
+) -> Result<Handled, Failure<Infallible>> {
     let sampled = Sampled {
         now: at(i64::from(n)),
         command_id: Uuid::from_bytes([n; 16]),
@@ -7519,11 +7481,11 @@ fn handle_async(
     let mut book = send("wallet", n, payload, None);
     book.cover.as_mut().unwrap().root = Some(root);
     let log = MemoryDeadLetters::new();
-    ready(
+    accepted_or_failed(ready(
         ::angzarr_embedded::Kernel::new(registry)
             .log_with(&log)
             .handle::<Wallet, _>(store, book, &sampled),
-    )
+    ))
 }
 
 mod projector {
@@ -7721,15 +7683,15 @@ mod projector {
 
         async fn dispatch(
             &self,
-            request: &::angzarr_embedded::angzarr_router::hpb::ProjectRequest,
+            request: &::angzarr_embedded::angzarr_router::cpb::ProjectRequest,
         ) -> Result<
-            ::angzarr_embedded::angzarr_router::hpb::ProjectResponse,
+            ::angzarr_embedded::angzarr_router::cpb::ProjectResponse,
             ::angzarr_embedded::angzarr_router::error::CodedError,
         > {
             let events = request.events.clone().unwrap_or_default();
             let domain = events.cover.unwrap_or_default().domain;
             self.0.lock().unwrap().push(domain);
-            Ok(::angzarr_embedded::angzarr_router::hpb::ProjectResponse::default())
+            Ok(::angzarr_embedded::angzarr_router::cpb::ProjectResponse::default())
         }
     }
 

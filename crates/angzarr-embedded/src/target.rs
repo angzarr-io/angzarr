@@ -18,31 +18,36 @@
 //! nothing of its stream is loaded, admitted, decided or written here, and
 //! no policy or projector here handles its events
 //! ([`Misconfigured::RemoteSource`](super::Misconfigured::RemoteSource)). Its answer
-//! comes back as a local domain's would: its events, a duplicate, or a
-//! refusal under the class its status gives. A policy's step into a remote
+//! comes back as a local domain's would: its events, a duplicate, its
+//! refusal, or a failure under the class its status gives. A policy's step into a remote
 //! domain goes the same way, the policy's position written here.
 
 use std::future::Future;
 use std::pin::Pin;
 
-use angzarr_proto::v1::{CommandBook, DeliveryOutcome, EventBook, ReactionDelivery};
+use angzarr_proto::v1::{CommandBook, DeliveryOutcome, EventBook, ReferenceBook};
 use angzarr_router::error::CodedError;
 use angzarr_router::router::DynCommandHandler;
+use prost_types::Any;
 
-/// What a coordinator answers for one command, in core's messages: the
-/// addressed stream's persisted events and what it did with the delivery
-/// (APPLIED or DUPLICATE), as `CommandHandlerCoordinatorService.Handle`
-/// and `Deliver` answer. That answer is the distributed transport's
-/// `CommandResult` (decisions 14.64 and 14.105), which the kernel never
-/// names: a port over that transport builds this from its `events` and
-/// its `delivery`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Answered {
-    /// The addressed stream's events: those persisted, or, for a duplicate,
-    /// those the stream already held; its cover unset means the command's.
-    pub events: Option<EventBook>,
-    /// What the coordinator did with the delivery.
-    pub delivery: DeliveryOutcome,
+/// What a coordinator answers for one input, in core's messages, as
+/// `CommandHandlerCoordinatorService.Handle` and `Record` answer it (the
+/// distributed transport's `CommandResult` and `Accepted`, decisions 14.64
+/// and 14.105, which the kernel never names: a port over that transport
+/// builds this from them).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answered {
+    /// The input was accepted: the addressed stream's events (those
+    /// persisted, or, for a duplicate, those the stream already held; its
+    /// cover unset means the input's) and what the coordinator did with
+    /// the delivery.
+    Accepted {
+        events: Option<EventBook>,
+        delivery: DeliveryOutcome,
+    },
+    /// The command was refused: its typed refusal, packed (never for a
+    /// fact).
+    Refused(Any),
 }
 
 /// What a [`CoordinatorPort`]'s call is: a `Send` future, so the kernel's
@@ -50,23 +55,22 @@ pub struct Answered {
 pub type Coordinated<'a> = Pin<Box<dyn Future<Output = Result<Answered, CodedError>> + Send + 'a>>;
 
 /// A coordinator elsewhere that owns a domain's streams, as the kernel
-/// reaches it: angzarr's `CommandHandlerCoordinatorService.Handle`. It is
-/// handed the book as the kernel identified it (its command id fixed
-/// here, so a retry is deduplicated there; its correlation as its sender
-/// set it, or unset), or a reaction as the kernel stamped it, and answers
-/// as `Handle` does ([`Answered`]): the persisted events, under APPLIED or
-/// DUPLICATE; or an error status, as the router carries one
-/// ([`CodedError`]: a typed refusal, a bug, a retryable failure), which
-/// the kernel treats as it treats a local handler's.
+/// reaches it: angzarr's `CommandHandlerCoordinatorService`. It is handed
+/// the input as the kernel identified it (its id fixed here, so a retry is
+/// deduplicated there; a client's correlation as its sender set it, or
+/// unset), a produced one included (decision 14.119: `Handle` and
+/// `Record` take either provenance), and answers as `Handle` or `Record`
+/// does ([`Answered`]); or an error status, as the router carries one
+/// ([`CodedError`]: a bug, a retryable failure), which the kernel treats
+/// as it treats a local handler's.
 pub trait CoordinatorPort: Send + Sync {
-    /// Handle `book`, a client's command or fact for one of this
-    /// coordinator's domains (`Handle`).
+    /// Handle `book`, a command for one of this coordinator's domains
+    /// (`Handle`).
     fn handle(&self, book: CommandBook) -> Coordinated<'_>;
 
-    /// Deliver `delivery`, a policy's output or a refusal fact the kernel
-    /// stamped, for one of this coordinator's domains (`Deliver`, the
-    /// framework-only RPC; decision 14.79).
-    fn deliver(&self, delivery: ReactionDelivery) -> Coordinated<'_>;
+    /// Record `book`, a fact for one of this coordinator's domains
+    /// (`Record`).
+    fn record(&self, book: ReferenceBook) -> Coordinated<'_>;
 }
 
 /// What a domain name resolves to ([`Registry::target`](super::Registry::target)).

@@ -1,22 +1,26 @@
-//! The distributed transport's messages (decision 14.64), as the merged
-//! spec shapes them: its envelopes wrap core's messages unchanged; one
-//! result per command RPC (decision 14.105); plain DLQ admin results
+//! The distributed transport's messages (decision 14.64), as the spec shapes
+//! them: its envelopes wrap core's messages unchanged; one result per
+//! command RPC, a business answer accepted or refused (decisions 14.105 and
+//! 14.124), and accepted only for a fact (decision 14.121); plain DLQ admin
+//! results
 //! (decision 14.106); minimal envelopes and a transport's own dead-letter
 //! why (decision 14.107); the official CloudEvents format (decision
 //! 14.108). Field numbers are contiguous from 1 (decision 14.100).
 
 use angzarr_proto::v1::{
     angzarr_dead_letter, AngzarrDeadLetter, CommandBook, Cover, DeliveryOutcome, Diagnostic,
-    EditionSummary, EventBook, EventRef, Projection, ReactionDelivery, Uuid,
+    EditionSummary, EventBook, EventRef, Projection, ReferenceBook, Sequence, Uuid,
 };
 use angzarr_proto_transport_distributed::cloudevents::v1::{cloud_event, CloudEvent};
 use angzarr_proto_transport_distributed::sererr::v1::CapturedError;
 use angzarr_proto_transport_distributed::v1::{
-    bus_envelope, delete_dead_letter_response, subscribe_request, BusEnvelope, ClaimCheck,
+    addressed, bus_envelope, command_result, command_sync_result, delete_dead_letter_response,
+    subscribe_request, Accepted, AcceptedSync, Addressed, BusEnvelope, ClaimCheck,
     CloudEventsResponse, CommandResult, CommandSyncResult, CorrelationFrom, CorrelationQuery,
-    DeadLetterEnvelope, DeadLetterRemoved, DeleteDeadLetterResponse, DeleteEditionRequest,
-    ExecuteResponse, ForkStreamRequest, HandleSyncRequest, ListEditionsResponse, PayloadReference,
-    PayloadRetrievalFailed, StoredDeadLetter, StreamCursor, StreamFrom, SubscribeRequest,
+    DeadLetterEnvelope, DeadLetterRemoved, DeleteDeadLetterResponse, DomainFrom, EndEditionRequest,
+    ExecuteResponse, ForkStreamRequest, HandleSyncRequest, ListEditionsResponse,
+    ListStreamsRequest, PayloadReference, PayloadRetrievalFailed, RecordSyncRequest,
+    StoredDeadLetter, StreamCursor, StreamFrom, SubscribeRequest,
 };
 use prost::{Message, Name};
 
@@ -88,36 +92,84 @@ fn the_messages_are_the_transports_by_name() {
     assert_eq!(CloudEvent::full_name(), "io.cloudevents.v1.CloudEvent");
 }
 
+/// Decisions 14.105, 14.121 and 14.124: a command's answer is accepted with
+/// its events and delivery, or refused with its typed refusal (an OK body,
+/// never a status); a fact's is accepted only; a sync answer adds the
+/// projections it waited for.
 #[test]
-fn a_command_answers_its_events_and_delivery_and_a_sync_one_its_projections() {
-    let result = CommandResult {
+fn a_command_answers_accepted_or_refused_and_a_fact_accepted_only() {
+    let accepted = Accepted {
         events: Some(EventBook::default()),
         delivery: DeliveryOutcome::Duplicate as i32,
     };
-    round_trip(&result);
-    assert_eq!(tags(&result), [ld(1), varint(2)]);
-    let sync = CommandSyncResult {
+    round_trip(&accepted);
+    assert_eq!(tags(&accepted), [ld(1), varint(2)]);
+    let refusal = prost_types::Any {
+        type_url: "/draws.v1.DrawClosed".into(),
+        value: vec![],
+    };
+    for (result, tag) in [
+        (command_result::Answer::Accepted(accepted.clone()), ld(1)),
+        (command_result::Answer::Refused(refusal.clone()), ld(2)),
+    ] {
+        let result = CommandResult {
+            answer: Some(result),
+        };
+        round_trip(&result);
+        assert_eq!(tags(&result), [tag]);
+    }
+    let sync = AcceptedSync {
         events: Some(EventBook::default()),
         delivery: DeliveryOutcome::Applied as i32,
         projections: vec![Projection {
             cover: Some(stream("what-if")),
             projector: "draw-history".into(),
-            next_sequence: 3,
+            next_sequence: Some(Sequence::at(3)),
             projection: None,
         }],
     };
     round_trip(&sync);
     assert_eq!(tags(&sync), [ld(1), varint(2), ld(3)]);
-    // HandleSync names the projectors it waits for (decision 14.107).
+    for (result, tag) in [
+        (command_sync_result::Answer::Accepted(sync), ld(1)),
+        (command_sync_result::Answer::Refused(refusal), ld(2)),
+    ] {
+        let result = CommandSyncResult {
+            answer: Some(result),
+        };
+        round_trip(&result);
+        assert_eq!(tags(&result), [tag]);
+    }
+    // HandleSync and RecordSync name the projectors they wait for
+    // (decision 14.107).
     let request = HandleSyncRequest {
         command: Some(CommandBook::default()),
         projectors: vec!["draw-history".into()],
     };
     round_trip(&request);
     assert_eq!(tags(&request), [ld(1), ld(2)]);
-    // A policy's coordinator answers ReactionDeliveries (decision 14.79).
+    let request = RecordSyncRequest {
+        fact: Some(ReferenceBook::default()),
+        projectors: vec!["draw-history".into()],
+    };
+    round_trip(&request);
+    assert_eq!(tags(&request), [ld(1), ld(2)]);
+}
+
+/// Decision 14.119: a policy's coordinator answers each output in its own
+/// book, a command's CommandBook or a fact's ReferenceBook.
+#[test]
+fn a_policys_outputs_are_addressed_command_or_fact_books() {
+    let command = Addressed {
+        book: Some(addressed::Book::Command(CommandBook::default())),
+    };
+    let fact = Addressed {
+        book: Some(addressed::Book::Fact(ReferenceBook::default())),
+    };
+    assert_eq!(command.encode_to_vec(), [ld(1), 0]);
+    assert_eq!(fact.encode_to_vec(), [ld(2), 0]);
     round_trip(&ExecuteResponse {
-        outputs: vec![ReactionDelivery::default()],
+        outputs: vec![command, fact],
     });
 }
 
@@ -164,6 +216,12 @@ fn a_dead_letter_envelope_is_the_core_entry_and_its_stack_trace() {
 
 #[test]
 fn a_bus_envelope_claim_checks_a_page_in_place_of_its_payload() {
+    // A fact rides its own book, at 4 (decision 14.119).
+    let fact = BusEnvelope {
+        body: Some(bus_envelope::Body::Fact(ReferenceBook::default())),
+        claim_checks: vec![],
+    };
+    assert_eq!(fact.encode_to_vec(), [ld(4), 0]);
     let envelope = BusEnvelope {
         body: Some(bus_envelope::Body::Command(CommandBook::default())),
         claim_checks: vec![ClaimCheck {
@@ -209,13 +267,14 @@ fn a_correlation_query_tells_main_from_an_empty_edition() {
 }
 
 #[test]
-fn a_subscription_targets_a_stream_or_a_correlation_and_resumes_per_stream() {
-    // Decisions 14.105 and 14.106: per-stream catch-up, an inclusive start,
-    // no store-wide position.
+fn a_subscription_targets_a_stream_a_correlation_or_a_domain_and_resumes_per_stream() {
+    // Decisions 14.105, 14.106 and 14.128: per-stream catch-up, an
+    // inclusive start, no store-wide position; a domain target is the
+    // broker-free fallback's (C1).
     let from = SubscribeRequest {
         target: Some(subscribe_request::Target::Stream(StreamFrom {
             cover: Some(stream("what-if")),
-            from_sequence: 4,
+            from_sequence: Some(Sequence::at(4)),
         })),
     };
     round_trip(&from);
@@ -224,56 +283,79 @@ fn a_subscription_targets_a_stream_or_a_correlation_and_resumes_per_stream() {
             correlation_id: Some(uuid(0xc0)),
             seen: vec![StreamCursor {
                 cover: Some(stream("what-if")),
-                next_sequence: 7,
+                next_sequence: Some(Sequence::at(7)),
             }],
             edition: Some("what-if".into()),
         })),
     };
     round_trip(&correlation);
+    let domain = SubscribeRequest {
+        target: Some(subscribe_request::Target::Domain(DomainFrom {
+            domain: "lists".into(),
+            seen: vec![StreamCursor::default()],
+            edition: None,
+        })),
+    };
+    round_trip(&domain);
     assert_eq!(tags(&from), [ld(1)]);
     assert_eq!(tags(&correlation), [ld(2)]);
+    assert_eq!(tags(&domain), [ld(3)]);
     assert_eq!(
         StreamCursor {
             cover: None,
-            next_sequence: 7
+            next_sequence: Some(Sequence::at(7))
         }
         .encode_to_vec(),
-        [varint(2), 7]
+        [ld(2), 2, varint(1), 7]
     );
+}
+
+/// Decision 14.128: ListStreams filters by domain, unset listing every
+/// domain's streams.
+#[test]
+fn list_streams_takes_an_optional_domain() {
+    let all = ListStreamsRequest { domain: None };
+    assert!(all.encode_to_vec().is_empty());
+    let lists = ListStreamsRequest {
+        domain: Some("lists".into()),
+    };
+    round_trip(&lists);
+    assert_eq!(tags(&lists), [ld(1)]);
 }
 
 #[test]
 fn fork_stream_states_its_fork_sequence() {
     let request = ForkStreamRequest {
         stream: Some(stream("what-if")),
-        fork_sequence: 5,
+        fork_sequence: Some(Sequence::at(5)),
     };
     round_trip(&request);
-    // Field 2, a plain uint64; 0 (a fork at the start) encodes as nothing.
+    // Field 2, a Sequence.
     assert_eq!(
         ForkStreamRequest {
             stream: None,
-            fork_sequence: 3
+            fork_sequence: Some(Sequence::at(3))
         }
         .encode_to_vec(),
-        [varint(2), 3]
+        [ld(2), 2, varint(1), 3]
     );
     assert!(ForkStreamRequest::default().encode_to_vec().is_empty());
 }
 
 #[test]
-fn editions_are_listed_as_core_summaries_and_deleted_by_name() {
+fn editions_are_listed_as_core_summaries_and_ended_by_name() {
+    // Decision 14.129: an edition ends; nothing is deleted.
     let response = ListEditionsResponse {
         editions: vec![EditionSummary {
             name: "what-if".into(),
             forks: vec![EventRef {
                 stream: Some(stream("what-if")),
-                sequence: 12,
+                sequence: Some(Sequence::at(12)),
             }],
         }],
     };
     round_trip(&response);
-    let request = DeleteEditionRequest {
+    let request = EndEditionRequest {
         name: "what-if".into(),
     };
     assert_eq!(tags(&request), [ld(1)]);

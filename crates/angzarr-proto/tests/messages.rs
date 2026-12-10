@@ -40,17 +40,15 @@ fn every_io_angzarr_v1_proto_is_generated_and_embedded() {
 #[test]
 fn the_coordinators_records_are_angzarr_protos() {
     // Named here, so a message the spec drops or renames fails the build.
-    // The handler layer's messages are angzarr-proto-handler's (decision
-    // 14.78); these are core's own records and envelopes.
+    // The component services' messages are angzarr-proto-component's
+    // (decision 14.78); these are core's own records and envelopes.
     assert_eq!(v1::Projection::type_url(), "/io.angzarr.v1.Projection");
+    assert_eq!(v1::CommandBook::type_url(), "/io.angzarr.v1.CommandBook");
     assert_eq!(
-        v1::ReactionDelivery::type_url(),
-        "/io.angzarr.v1.ReactionDelivery"
+        v1::ReferenceBook::type_url(),
+        "/io.angzarr.v1.ReferenceBook"
     );
-    assert_eq!(
-        v1::ExpectedSequenceMismatch::type_url(),
-        "/io.angzarr.v1.ExpectedSequenceMismatch"
-    );
+    assert_eq!(v1::Sequence::type_url(), "/io.angzarr.v1.Sequence");
 }
 
 #[test]

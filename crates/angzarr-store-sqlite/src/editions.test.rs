@@ -1,16 +1,16 @@
 //! What is particular to SQLite in the edition administration: the fork
 //! rules the suite does not reach (a fork page anywhere but first), the
-//! edition-exists guard on a step's positions, the outbox entries an
-//! edition stream's removal takes (and the rows that say which), the change
-//! feed and the push, `EditionKnown`, the plans of the two lookups the
-//! partial index serves, and a database from before the edition tables.
+//! edition-exists guard on a step's positions, an end's change feed and
+//! push and the streams it leaves alone, `EditionKnown`, the plans of the
+//! lookups the partial index serves, and a database from before the edition
+//! tables.
 
 use std::borrow::Cow;
 
 use angzarr_ports::angzarr_proto::v1::{EditionSummary, EventPage};
 use angzarr_ports::contract::{
-    append, command, created_page, edition_stream, entry, entry_in, event_ref, fork, main_stream,
-    mark, page, put,
+    append, command, created_page, edition_stream, ended_meta, ended_page, entry_in, event_ref,
+    fork, main_stream, mark, page, put,
 };
 use angzarr_ports::{
     Changed, Changes, CommitNotify, EditionKnown, Editions, EventStore, Outbox, PositionKey,
@@ -27,13 +27,6 @@ use crate::test_database::database;
 
 fn key<'a>(handler: &'a str, stream: StreamRef<'a>) -> PositionKey<'a> {
     PositionKey { handler, stream }
-}
-
-/// Rows of `table` in the store's database, counted by a statement of the
-/// test's own.
-async fn count(store: &SqliteStore, sql: &str) -> i64 {
-    let mut conn = store.connection().await.unwrap();
-    sqlx::query_scalar(sql).fetch_one(&mut *conn).await.unwrap()
 }
 
 /// Why: a fork is the first page of its edition stream and only that one: a
@@ -166,137 +159,12 @@ async fn a_position_on_a_forked_or_a_main_stream_lands() {
     assert_eq!(store.position(key("a", e)).await, Ok(2));
 }
 
-/// Why: an edition's outbox entries are its rows, whichever stream of the
-/// write they are tied to: an entry put with positions on two streams of
-/// its edition goes with the removal of either, and with no row left
-/// naming a stream for an entry that is gone.
+/// Why: an end is a commit like a write: the change feed tells a follower
+/// each stream it ended, written to (not purged) at the head past its
+/// `EditionEnded`, and the push wakes a wait armed before it; a refusal (an
+/// empty name) does neither.
 #[tokio::test]
-async fn an_entry_written_with_two_streams_goes_with_the_removal_of_either() {
-    for removed in [0usize, 1] {
-        let store = SqliteStore::open_in_memory().await.unwrap();
-        let streams = [
-            edition_stream("tasks", 1, "x"),
-            edition_stream("tasks", 2, "x"),
-        ];
-        for s in streams {
-            fork(&store, s).await;
-        }
-        let entries = [entry_in(1, "a", 1, "x")];
-        let positions = [
-            mark(key("a", streams[0]), 0, 1),
-            mark(key("a", streams[1]), 0, 1),
-        ];
-        store
-            .write(Write {
-                marks: &positions,
-                outbox: &entries,
-                ..Write::by("a")
-            })
-            .await
-            .unwrap();
-        assert_eq!(
-            count(&store, "SELECT count(*) FROM outbox_edition_streams").await,
-            2
-        );
-        store.remove_edition_stream(streams[removed]).await.unwrap();
-        assert_eq!(
-            store.pending(10).await,
-            Ok(vec![]),
-            "removing stream {removed}"
-        );
-        assert_eq!(
-            count(&store, "SELECT count(*) FROM outbox_edition_streams").await,
-            0,
-            "no row left for the gone entry"
-        );
-    }
-}
-
-/// Why: only the entries of the stream's own edition, put by a write that
-/// touched it, are its rows: an entry of another edition put by a write
-/// that touched the stream, and a main entry, stay pending; and an entry
-/// put again while pending keeps the streams of its first write, not the
-/// second's.
-#[tokio::test]
-async fn a_removal_takes_only_the_entries_of_its_own_edition_written_with_it() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
-    let (x, x2, y) = (
-        edition_stream("tasks", 1, "x"),
-        edition_stream("tasks", 2, "x"),
-        edition_stream("tasks", 1, "y"),
-    );
-    for s in [x, x2, y] {
-        fork(&store, s).await;
-    }
-    let entries = [
-        entry_in(1, "a", 1, "y"),
-        entry_in(2, "a", 2, "x"),
-        entry(3, "a", 3),
-    ];
-    let on_x = [mark(key("a", x), 0, 1)];
-    store
-        .write(Write {
-            marks: &on_x,
-            outbox: &entries,
-            ..Write::by("a")
-        })
-        .await
-        .unwrap();
-    let again = [entry_in(2, "a", 9, "x")];
-    let on_x2 = [mark(key("a", x2), 0, 1)];
-    store
-        .write(Write {
-            marks: &on_x2,
-            outbox: &again,
-            ..Write::by("a")
-        })
-        .await
-        .unwrap();
-    for removed in [y, x2] {
-        store.remove_edition_stream(removed).await.unwrap();
-        let left = store.pending(10).await.unwrap();
-        assert_eq!(left.len(), 3, "after {removed:?}: {left:?}");
-    }
-    store.remove_edition_stream(x).await.unwrap();
-    let left = store.pending(10).await.unwrap();
-    assert_eq!(left.len(), 2, "{left:?}");
-    assert!(left.iter().all(|e| e.id != entries[1].id), "{left:?}");
-}
-
-/// Why: an entry the relay clears is delivered; the rows that tied it to
-/// edition streams go with it, so they never pile up.
-#[tokio::test]
-async fn a_cleared_entry_leaves_no_stream_rows_behind() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
-    let e = edition_stream("tasks", 1, "x");
-    fork(&store, e).await;
-    let entries = [entry_in(1, "a", 1, "x")];
-    let positions = [mark(key("a", e), 0, 1)];
-    store
-        .write(Write {
-            marks: &positions,
-            outbox: &entries,
-            ..Write::by("a")
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        count(&store, "SELECT count(*) FROM outbox_edition_streams").await,
-        1
-    );
-    assert_eq!(store.clear("a", &[entries[0].id]).await, Ok(1));
-    assert_eq!(
-        count(&store, "SELECT count(*) FROM outbox_edition_streams").await,
-        0
-    );
-}
-
-/// Why: a removal is a commit like a purge: the change feed tells a follower
-/// the stream was purged, and the push wakes a wait armed before it; a
-/// refusal (main) does neither. The stream is told at the head it reads as
-/// once removed, main's: main holds events, so that is not 0.
-#[tokio::test]
-async fn a_removal_is_a_purge_to_the_feed_and_a_commit_to_the_push() {
+async fn an_end_is_a_write_to_the_feed_and_a_commit_to_the_push() {
     let store = SqliteStore::open_in_memory().await.unwrap();
     let main = main_stream("tasks", 1);
     append(&store, main, 0, &[page(0, 1), page(1, 1)])
@@ -307,40 +175,41 @@ async fn a_removal_is_a_purge_to_the_feed_and_a_commit_to_the_push() {
     let cursor = store.changes_cursor().await.unwrap();
     let mut wait = store.next_commit();
     assert_eq!(
-        store.remove_edition_stream(main_stream("tasks", 1)).await,
+        store.end_edition("", &ended_meta()).await,
         Err(StoreError::EditionNameRequired)
     );
     let Changed::Streams { changes, .. } = store.changed_since(&cursor, 10).await.unwrap() else {
         panic!("not an overflow");
     };
     assert_eq!(changes, vec![], "a refusal changes nothing");
-    assert_eq!(store.remove_edition_stream(e).await, Ok(1));
+    assert_eq!(store.end_edition("x", &ended_meta()).await, Ok(1));
     let Changed::Streams { changes, .. } = store.changed_since(&cursor, 10).await.unwrap() else {
         panic!("not an overflow");
     };
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].stream, e.to_cover());
-    assert!(changes[0].purged, "removed");
-    assert_eq!(changes[0].head, 2, "it reads as main's");
+    assert!(!changes[0].purged, "ended, nothing removed");
+    assert_eq!(changes[0].head, 4, "its fork at 2, its end at 3");
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
     let woke = std::pin::Pin::new(&mut wait).poll(&mut Context::from_waker(Waker::noop()));
     assert_eq!(woke, Poll::Ready(()));
 }
 
-/// Why: a removal takes only the one stream: the same root in another
-/// domain, the same stream in another edition, and the unforked main
-/// stream keep every row (events, snapshot, positions).
+/// Why: an end takes only its edition's streams: the same root in another
+/// domain of the edition ends with it, while the same stream in another
+/// edition and the unforked main stream keep every row as they were
+/// (events, snapshot, positions).
 #[tokio::test]
-async fn a_removal_keeps_the_neighbours_of_its_stream() {
+async fn an_end_keeps_the_neighbours_of_its_edition() {
     let store = SqliteStore::open_in_memory().await.unwrap();
-    let e = edition_stream("tasks", 1, "x");
-    let streams = [
+    let (e, sibling) = (
+        edition_stream("tasks", 1, "x"),
         edition_stream("notes", 1, "x"),
-        edition_stream("tasks", 1, "y"),
-        main_stream("tasks", 1),
-    ];
+    );
+    let streams = [edition_stream("tasks", 1, "y"), main_stream("tasks", 1)];
     fork(&store, e).await;
+    fork(&store, sibling).await;
     for s in streams {
         if s.edition.is_some() {
             fork(&store, s).await;
@@ -351,22 +220,23 @@ async fn a_removal_keeps_the_neighbours_of_its_stream() {
             .unwrap();
         put(&store, key("a", s), 1).await.unwrap();
     }
-    store
-        .write_snapshot(e, &angzarr_ports::contract::snapshot(0, "v"))
-        .await
-        .unwrap();
-    put(&store, key("a", e), 1).await.unwrap();
-    store.remove_edition_stream(e).await.unwrap();
-    for s in streams {
+    let before = [
+        store.read(streams[0], 0, None).await.unwrap(),
+        store.read(streams[1], 0, None).await.unwrap(),
+    ];
+    assert_eq!(store.end_edition("x", &ended_meta()).await, Ok(2));
+    for (s, read) in streams.into_iter().zip(before) {
+        assert_eq!(store.read(s, 0, None).await, Ok(read), "{s:?}");
         assert_eq!(store.position(key("a", s)).await, Ok(1), "{s:?}");
         assert!(store.read_snapshot(s).await.unwrap().is_some(), "{s:?}");
     }
-    assert_eq!(store.position(key("a", e)).await, Ok(0));
-    assert_eq!(store.read_snapshot(e).await, Ok(None));
-    assert_eq!(
-        count(&store, "SELECT count(*) FROM events WHERE edition = 'x'").await,
-        1
-    );
+    for s in [e, sibling] {
+        assert_eq!(
+            store.read(s, 0, None).await.unwrap().pages,
+            [created_page(0), ended_page(1)],
+            "{s:?}"
+        );
+    }
 }
 
 /// Why: the listing is one summary per edition, forks by stream, each at
@@ -397,8 +267,8 @@ async fn a_listing_gives_each_streams_fork_sequence_and_orders_by_domain_and_roo
 }
 
 /// Why: `EditionKnown` is what the read engine asks first: an edition is
-/// known while a fork of it remains, unknown before the fork and after the
-/// last stream is removed.
+/// known once a stream is forked in it, unknown before the fork, and known
+/// still once it has ended (decision 14.129: editions end, never deleted).
 #[tokio::test]
 async fn an_edition_is_known_while_a_fork_of_it_remains() {
     let store = SqliteStore::open_in_memory().await.unwrap();
@@ -408,8 +278,8 @@ async fn an_edition_is_known_while_a_fork_of_it_remains() {
     assert_eq!(store.edition_known("x").await, Ok(true));
     assert_eq!(store.edition_known("y").await, Ok(false));
     assert_eq!(store.edition_known("").await, Ok(false), "main has no name");
-    store.remove_edition_stream(e).await.unwrap();
-    assert_eq!(store.edition_known("x").await, Ok(false));
+    store.end_edition("x", &ended_meta()).await.unwrap();
+    assert_eq!(store.edition_known("x").await, Ok(true), "ended, not gone");
 }
 
 /// Why: a read unit's refusal of an unknown edition is as of its moment: an
@@ -445,14 +315,15 @@ async fn plan_of(store: &SqliteStore, sql: &str, args: &[&str]) -> Vec<String> {
 
 /// Why: the edition lookups cross every domain, so they must not read the
 /// table: a read unit asks whether an edition exists before every read, and
-/// the listing is one pass. Both are served by the partial index of the
-/// edition streams' rows, whatever main holds.
+/// the listing and an end's enumeration are one pass each. All are served
+/// by the partial index of the edition streams' rows, whatever main holds.
 #[tokio::test]
 async fn the_edition_lookups_use_the_index_of_edition_rows() {
     let store = SqliteStore::open_in_memory().await.unwrap();
     for (name, sql, args) in [
         ("LIST_EDITIONS", statements::LIST_EDITIONS, &[][..]),
         ("EDITION_EXISTS", statements::EDITION_EXISTS, &["x"][..]),
+        ("EDITION_STREAMS", statements::EDITION_STREAMS, &["x"][..]),
     ] {
         let plan = plan_of(&store, sql, args).await;
         let on_events: Vec<&String> = plan
@@ -471,10 +342,9 @@ fn stored(page: &EventPage) -> Vec<u8> {
     page.encode_to_vec()
 }
 
-/// Why: a database from before the edition tables (at 0007), holding an edition's
-/// fork and an outbox entry pending from its edition's step, opens migrated:
-/// the edition is listed, and removing its stream takes the entry that was
-/// tied to it, which the migration recorded from the stream it was ordered on.
+/// Why: a database from before the edition tables (at 0007), holding an
+/// edition's fork and outbox entries pending from its edition's step, opens
+/// migrated: the edition is listed, and its entries stay pending.
 #[tokio::test]
 async fn a_database_before_the_edition_tables_opens_migrated_and_keeps_its_edition() {
     let path = database();
@@ -529,14 +399,11 @@ async fn a_database_before_the_edition_tables_opens_migrated_and_keeps_its_editi
         store.list_editions().await.unwrap()[0].forks,
         [event_ref(e, 0)]
     );
-    assert_eq!(store.remove_edition_stream(e).await, Ok(1));
-    let left = store.pending(10).await.unwrap();
     assert_eq!(
-        left.len(),
-        2,
-        "the entry tied to the stream is gone: {left:?}"
+        store.pending(10).await.map(|left| left.len()),
+        Ok(3),
+        "every entry still pending"
     );
-    assert!(left.iter().all(|l| l.id != command(1)), "{left:?}");
 }
 
 /// Why: the feed tells each stream once, however many of its commits the
@@ -575,22 +442,21 @@ async fn a_streams_repeated_writes_fold_into_one_unpurged_change() {
 /// as purged: the purge is not lost to the fold of its earlier write
 /// (`purged` accumulates over the stream's commits, it is not the last or
 /// the first commit's alone).
+#[cfg(feature = "purge")]
 #[tokio::test]
-async fn a_write_then_a_removal_in_one_window_is_one_purged_change() {
+async fn a_write_then_a_purge_in_one_window_is_one_purged_change() {
+    use angzarr_ports::Purge;
     let store = SqliteStore::open_in_memory().await.unwrap();
-    append(&store, main_stream("tasks", 1), 0, &[page(0, 1)])
-        .await
-        .unwrap();
-    let e = edition_stream("tasks", 1, "x");
+    let s = main_stream("tasks", 1);
     let cursor = store.changes_cursor().await.unwrap();
-    fork(&store, e).await;
-    assert_eq!(store.remove_edition_stream(e).await, Ok(1));
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    assert_eq!(store.purge(s, 1).await, Ok(1));
     let Changed::Streams { changes, next } = store.changed_since(&cursor, 10).await.unwrap() else {
         panic!("not an overflow");
     };
     assert_eq!(changes.len(), 1, "one stream, told once");
-    assert_eq!(changes[0].stream, e.to_cover());
-    assert!(changes[0].purged, "its removal is not lost to its fork");
+    assert_eq!(changes[0].stream, s.to_cover());
+    assert!(changes[0].purged, "its purge is not lost to its write");
     assert_eq!(
         next,
         store.changes_cursor().await.unwrap(),

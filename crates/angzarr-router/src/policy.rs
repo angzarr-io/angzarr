@@ -1,20 +1,22 @@
-//! PolicyDispatch — a stateless policy: React to one source event,
-//! Translate one refusal of a command it sent (decision 14.78;
+//! PolicyDispatch — a stateless policy: React to one source stream's book
+//! of events, Translate one refusal of a command it sent (decision 14.118;
 //! docs/design/policies.md §6).
 //!
 //! A policy holds NO state and rebuilds nothing. React is handed ONE
-//! trigger event (decision 46, Q3: a policy is a function of one event and
-//! is called once per trigger): a declared event type answers its outputs,
-//! an undeclared one nothing (C-0051, C-0710). An output is the destination
-//! stream's root and the payload in the arm of its kind, a command or a
-//! fact (decisions 14.78 and 14.91): everything else (its domain, edition,
-//! identity, correlation and causation) is the coordinator's, which also
-//! checks every output (decision 14.42). The router passes the outputs
-//! through as business code returned them, in order.
+//! stream's EventBook of one or more pages (decision 14.118): each page of a
+//! declared event type answers its outputs, an undeclared one nothing
+//! (C-0051, C-0710). An output is the destination stream's root, the payload
+//! in the arm of its kind, a command or a fact (decisions 14.78 and 14.91),
+//! and its cause: the router names the handed event that caused it, by its
+//! sequence (and part), so batching keeps derived ids and the refusal path
+//! working. Everything else (its domain, edition, identity, correlation and
+//! provenance) is the coordinator's, which also checks every output
+//! (decision 14.42). The router passes the outputs through as business code
+//! returned them, in order.
 //!
-//! Refusals take ONE path (decision 46 #5) through ONE callback per policy
-//! (decision 14.89, [`PolicyDispatch::on_refused`]): it takes the refused
-//! command and its target's typed refusal, and answers a domestic fact's
+//! Refusals take ONE path through ONE callback per policy (decision 14.89,
+//! [`PolicyDispatch::on_refused`]): it takes the refused command's payload
+//! and the destination's typed refusal, and answers a domestic fact's
 //! payload, or a bug for a refusal it does not handle. There is no
 //! pass-through and no policy that declines; a policy written by hand with
 //! no callback answers ANGZARR_REASON_NO_REFUSAL_HANDLER.
@@ -23,8 +25,8 @@ use std::collections::HashMap;
 
 use prost_types::Any;
 
+use crate::cpb;
 use crate::error::{call_handler, AngzarrReason, CodedError, HandlerError};
-use crate::hpb;
 use crate::pb;
 use crate::PageContext;
 use angzarr_proto::v1::reason_args;
@@ -32,54 +34,125 @@ use angzarr_proto::v1::reason_args;
 /// Reacts to one source event. Generated thunks unmarshal to the typed
 /// event and call the typed business method; the event's place and
 /// metadata arrive as a [`PageContext`]. It answers the outputs, built with
-/// [`command`] and [`fact`].
+/// [`command`] and [`fact`]; the router names their cause.
 pub type EventFn = Box<
-    dyn for<'a> Fn(&Any, &PageContext<'a>) -> Result<Vec<hpb::Output>, HandlerError> + Send + Sync,
+    dyn for<'a> Fn(&Any, &PageContext<'a>) -> Result<Vec<cpb::Output>, HandlerError> + Send + Sync,
 >;
 
-/// A command for the policy's destination stream rooted at `root`: an
-/// Output in the command arm (decision 14.91), what generated code builds
-/// for a type its destination declares `(command)`.
-pub fn command(root: Option<pb::Uuid>, payload: Any) -> hpb::Output {
-    hpb::Output {
+/// A command for the destination stream rooted at `root`: an Output in the
+/// command arm (decision 14.91), what generated code builds for a type its
+/// destination declares `(command)`. Its cause is the router's to name
+/// ([`caused_by`]).
+pub fn command(root: Option<pb::Uuid>, payload: Any) -> cpb::Output {
+    cpb::Output {
         root,
-        body: Some(hpb::output::Body::Command(payload)),
+        body: Some(cpb::output::Body::Command(payload)),
+        cause: None,
     }
 }
 
-/// A fact for the policy's destination stream rooted at `root`: an Output
-/// in the fact arm (decision 14.91), what generated code builds for a type
-/// its destination declares `(fact)`.
-pub fn fact(root: Option<pb::Uuid>, payload: Any) -> hpb::Output {
-    hpb::Output {
+/// A fact for the destination stream rooted at `root`: an Output in the
+/// fact arm (decision 14.91), what generated code builds for a type its
+/// destination declares `(fact)`. Its cause is the router's to name
+/// ([`caused_by`]).
+pub fn fact(root: Option<pb::Uuid>, payload: Any) -> cpb::Output {
+    cpb::Output {
         root,
-        body: Some(hpb::output::Body::Fact(payload)),
+        body: Some(cpb::output::Body::Fact(payload)),
+        cause: None,
     }
 }
 
-/// What the policy's one refusal callback is handed beside the refused
-/// command and its refusal: the full context, read-only (decision 46, Q1).
+/// `outputs`, each naming `cause` as the handed event that caused it
+/// (policies.md §1): what its derived id and its produced provenance name.
+/// Business code never names a cause: the router names the event it handed
+/// the handler.
+pub fn caused_by(outputs: Vec<cpb::Output>, cause: pb::Sequence) -> Vec<cpb::Output> {
+    outputs
+        .into_iter()
+        .map(|output| cpb::Output {
+            cause: Some(cause),
+            ..output
+        })
+        .collect()
+}
+
+/// What an event handler's one refusal callback is handed beside the
+/// refused command's payload and its refusal: the full context, read-only
+/// (decision 46, Q1).
 #[derive(Debug, Clone, Copy)]
 pub struct RefusalContext<'a> {
-    /// The triggering event the policy reacted to: its cover, sequence and
-    /// metadata (the refused command's causation).
+    /// The triggering event the handler reacted to: its cover, sequence and
+    /// metadata (the event the refused command's provenance names).
     pub trigger: PageContext<'a>,
-    /// The refused command exactly as it was delivered (decision 14.79):
-    /// its cover (the destination and root) and the identity the
+    /// The refused command exactly as it was sent: its cover (the
+    /// destination and root), its provenance and the identity the
     /// coordinator stamped.
-    pub delivery: &'a pb::ReactionDelivery,
+    pub command: &'a pb::CommandBook,
+}
+
+/// The page of `trigger` that caused `command`: the one at the sequence its
+/// produced provenance names, else the book's first. The coordinator hands
+/// a book holding it (policies.md §6).
+pub(crate) fn trigger_page<'a>(
+    trigger: &'a pb::EventBook,
+    command: &pb::CommandBook,
+) -> Option<&'a pb::EventPage> {
+    let cause = command
+        .page
+        .as_ref()
+        .and_then(|page| match &page.provenance {
+            Some(pb::command_page::Provenance::Produced(produced)) => produced.causation.as_ref(),
+            _ => None,
+        })
+        .and_then(|causation| causation.sequence);
+    trigger
+        .pages
+        .iter()
+        .find(|page| cause.is_some() && page.sequence == cause)
+        .or_else(|| trigger.pages.first())
+}
+
+/// The refused command's payload and its [`RefusalContext`], from a
+/// Translate request's trigger book and command (either may be absent: the
+/// router guards no envelope).
+pub(crate) fn refusal_context<'a>(
+    trigger: Option<&'a pb::EventBook>,
+    command: &'a pb::CommandBook,
+) -> RefusalContext<'a> {
+    let page = trigger.and_then(|book| trigger_page(book, command));
+    let cover = trigger.and_then(|book| book.cover.as_ref());
+    RefusalContext {
+        trigger: match page {
+            Some(page) => PageContext::of(cover, page),
+            None => PageContext {
+                cover,
+                sequence: pb::Sequence::default(),
+                meta: None,
+            },
+        },
+        command,
+    }
+}
+
+/// The ANGZARR_REASON_NO_REFUSAL_HANDLER of a hand-written event handler
+/// with no refusal callback, naming the refused command's type URL (C-0670).
+pub(crate) fn no_refusal_handler(command: &Any) -> CodedError {
+    CodedError::keyed(
+        AngzarrReason::NoRefusalHandler,
+        [(
+            reason_args::COMMAND_TYPE.to_string(),
+            command.type_url.clone(),
+        )],
+    )
 }
 
 /// The policy's ONE refusal callback (decision 14.89): the refused
-/// command's payload (its target's command choice), the target's typed
-/// refusal with the status it travelled as, and the context; answers a fact
-/// of the policy's own source domain, packed, or a bug for a refusal it does
-/// not handle.
-pub type RefusalFn = Box<
-    dyn for<'a> Fn(&Any, &hpb::Refusal, &RefusalContext<'a>) -> Result<Any, HandlerError>
-        + Send
-        + Sync,
->;
+/// command's payload (one of the commands it sends), the destination's
+/// typed refusal, packed, and the context; answers a fact of the policy's
+/// own source domain, packed, or a bug for a refusal it does not handle.
+pub type RefusalFn =
+    Box<dyn for<'a> Fn(&Any, &Any, &RefusalContext<'a>) -> Result<Any, HandlerError> + Send + Sync>;
 
 /// The dispatch table for one policy component.
 pub struct PolicyDispatch {
@@ -114,7 +187,7 @@ impl PolicyDispatch {
     pub fn on_event(
         mut self,
         full_name: &str,
-        thunk: impl for<'a> Fn(&Any, &PageContext<'a>) -> Result<Vec<hpb::Output>, HandlerError>
+        thunk: impl for<'a> Fn(&Any, &PageContext<'a>) -> Result<Vec<cpb::Output>, HandlerError>
             + Send
             + Sync
             + 'static,
@@ -128,7 +201,7 @@ impl PolicyDispatch {
     /// sent reaches it.
     pub fn on_refused(
         mut self,
-        thunk: impl for<'a> Fn(&Any, &hpb::Refusal, &RefusalContext<'a>) -> Result<Any, HandlerError>
+        thunk: impl for<'a> Fn(&Any, &Any, &RefusalContext<'a>) -> Result<Any, HandlerError>
             + Send
             + Sync
             + 'static,
@@ -159,40 +232,38 @@ impl PolicyDispatch {
         self.handlers.keys().cloned().collect()
     }
 
-    /// `PolicyService.React`: the outputs for the trigger book's one event
-    /// (decision 46, Q3), as business code returned them, commands and facts
+    /// `PolicyService.React`: the outputs for each event of the handed
+    /// book, in page order, each output naming the event that caused it
+    /// ([`caused_by`]), as business code returned them, commands and facts
     /// in one index space and in order (decision 14.69); none for an
-    /// undeclared event type, or a book with no page. The router guards no
-    /// envelope (decision 14.42): the coordinator hands one page.
-    pub fn react(&self, req: &hpb::ReactRequest) -> Result<hpb::ReactResponse, CodedError> {
-        let Some(trigger) = req.trigger.as_ref() else {
-            return Ok(hpb::ReactResponse::default());
+    /// undeclared event type, a meta-event or a book with no page. The
+    /// router guards no envelope (decision 14.42).
+    pub fn react(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
+        let mut outputs = Vec::new();
+        let Some(book) = req.events.as_ref() else {
+            return Ok(cpb::ReactResponse { outputs });
         };
-        let Some((page, event)) = trigger
-            .pages
-            .first()
-            .and_then(|page| crate::page_event(page).map(|event| (page, event)))
-        else {
-            return Ok(hpb::ReactResponse::default());
-        };
-        let Some(thunk) = self
-            .handlers
-            .get(crate::type_name_from_url(&event.type_url))
-        else {
-            return Ok(hpb::ReactResponse::default()); // a policy reacts to its declared types only (C-0051)
-        };
-        let context = PageContext {
-            cover: trigger.cover.as_ref(),
-            sequence: page.sequence,
-            meta: page.meta.as_ref(),
-        };
-        let outputs = call_handler(|| thunk(event, &context))?;
-        Ok(hpb::ReactResponse { outputs })
+        for page in &book.pages {
+            let Some(event) = crate::page_event(page) else {
+                continue;
+            };
+            // A policy reacts to its declared types only (C-0051).
+            let Some(thunk) = self
+                .handlers
+                .get(crate::type_name_from_url(&event.type_url))
+            else {
+                continue;
+            };
+            let context = PageContext::of(book.cover.as_ref(), page);
+            let answered = call_handler(|| thunk(event, &context))?;
+            outputs.extend(caused_by(answered, context.sequence));
+        }
+        Ok(cpb::ReactResponse { outputs })
     }
 
     /// `PolicyService.Translate`: the policy's one refusal callback run on
-    /// the refused command's payload and the target's refusal, its answer
-    /// the domestic fact's payload alone (C-0691): the coordinator
+    /// the refused command's payload and the destination's refusal, its
+    /// answer the domestic fact's payload alone (C-0971): the coordinator
     /// addresses, identifies and delivers it. A failing callback, or one
     /// answering a bug for a refusal it does not handle, is a policy bug
     /// (dead-lettered and alerted; C-0854). With no callback (a policy
@@ -200,40 +271,23 @@ impl PolicyDispatch {
     /// refused command's type URL (C-0670).
     pub fn translate(
         &self,
-        req: &hpb::TranslateRequest,
-    ) -> Result<hpb::TranslateResponse, CodedError> {
+        req: &cpb::TranslateRequest,
+    ) -> Result<cpb::TranslateResponse, CodedError> {
+        let unsent = pb::CommandBook::default();
+        let sent = req.command.as_ref().unwrap_or(&unsent);
         let untyped = Any::default();
-        let delivered = pb::ReactionDelivery::default();
-        let delivery = req.command.as_ref().unwrap_or(&delivered);
-        let command = match &delivery.body {
-            Some(
-                pb::reaction_delivery::Body::Command(any) | pb::reaction_delivery::Body::Fact(any),
-            ) => any,
-            None => &untyped,
-        };
+        let command = sent
+            .page
+            .as_ref()
+            .and_then(|page| page.payload.as_ref())
+            .unwrap_or(&untyped);
         let Some(refused) = self.refused.as_ref() else {
-            return Err(CodedError::keyed(
-                AngzarrReason::NoRefusalHandler,
-                [(
-                    reason_args::COMMAND_TYPE.to_string(),
-                    command.type_url.clone(),
-                )],
-            ));
+            return Err(no_refusal_handler(command));
         };
-        let unrefused = hpb::Refusal::default();
-        let refusal = req.refusal.as_ref().unwrap_or(&unrefused);
-        let trigger = req.trigger.as_ref();
-        let page = trigger.and_then(|t| t.pages.first());
-        let context = RefusalContext {
-            trigger: PageContext {
-                cover: trigger.and_then(|t| t.cover.as_ref()),
-                sequence: page.map_or(0, |p| p.sequence),
-                meta: page.and_then(|p| p.meta.as_ref()),
-            },
-            delivery,
-        };
+        let refusal = req.refusal.as_ref().unwrap_or(&untyped);
+        let context = refusal_context(req.trigger.as_ref(), sent);
         let fact = call_handler(|| refused(command, refusal, &context))?;
-        Ok(hpb::TranslateResponse { fact: Some(fact) })
+        Ok(cpb::TranslateResponse { fact: Some(fact) })
     }
 }
 

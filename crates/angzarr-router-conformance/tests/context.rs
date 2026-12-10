@@ -4,8 +4,8 @@
 
 mod common;
 
+use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
-use angzarr_router::hpb;
 use angzarr_router::pb;
 use angzarr_router::router::{CommandHandler, PolicyComponent, ProjectorHandler};
 use angzarr_router_conformance as conf;
@@ -18,7 +18,7 @@ struct ContextWorld {
     covers: conf::CoverSink,
     applied: conf::SequenceSink,
     pages: conf::PageSink,
-    fact: Option<Result<hpb::HandleResponse, CodedError>>,
+    fact: Option<Result<cpb::RecordResponse, CodedError>>,
     /// What a policy handler or a projector fold read of its event.
     read: conf::MetaSink,
 }
@@ -32,11 +32,11 @@ async fn order_policy(_w: &mut ContextWorld, _target: String) {}
 #[given("a tracking projector")]
 async fn tracking(_w: &mut ContextWorld) {}
 
-#[when(regex = r"^an? (\w+) fact is handled over (\d+|no) prior (?:Increased )?events$")]
-async fn fact_handled(w: &mut ContextWorld, fact: String, prior: String) {
+#[when(regex = r"^an? (\w+) fact is recorded over (\d+|no) prior (?:Increased )?events$")]
+async fn fact_recorded(w: &mut ContextWorld, fact: String, prior: String) {
     let prior = prior.parse().unwrap_or(0);
     let ledger = conf::ledger_aggregate(w.covers.clone(), w.applied.clone());
-    w.fact = Some(CommandHandler::dispatch(&ledger, &conf::ledger_fact(&fact, prior)).await);
+    w.fact = Some(CommandHandler::record(&ledger, &conf::ledger_fact(&fact, prior)).await);
 }
 
 // The router folds the command's own event too, at the sequence it will be
@@ -51,7 +51,7 @@ async fn applied_at(w: &mut ContextWorld, first: u64, second: u64, emitted: u64)
 #[when(regex = r#"^an IncreaseBy command for ledger root "([^"]*)" is dispatched$"#)]
 async fn ledger_command(w: &mut ContextWorld, label: String) {
     let ledger = conf::ledger_aggregate(w.covers.clone(), w.applied.clone());
-    CommandHandler::dispatch(&ledger, &conf::ledger_command(&label))
+    CommandHandler::handle(&ledger, &conf::ledger_command(&label))
         .await
         .expect("dispatch");
 }
@@ -61,7 +61,7 @@ async fn ledger_command(w: &mut ContextWorld, label: String) {
 )]
 async fn ledger_command_over(w: &mut ContextWorld, label: String, first: u64, second: u64) {
     let ledger = conf::ledger_aggregate(w.covers.clone(), w.applied.clone());
-    CommandHandler::dispatch(
+    CommandHandler::handle(
         &ledger,
         &conf::ledger_command_over(&label, &[first, second]),
     )
@@ -99,8 +99,8 @@ fn metadata(text: &str) -> pb::EventMeta {
 )]
 async fn policy_metadata(w: &mut ContextWorld, label: String, sequence: u64, meta: String) {
     let policy = conf::metadata_policy(w.read.clone());
-    let trigger = hpb::ReactRequest {
-        trigger: Some(conf::metadata_book(&label, sequence, metadata(&meta))),
+    let trigger = cpb::ReactRequest {
+        events: Some(conf::metadata_book(&label, sequence, metadata(&meta))),
     };
     PolicyComponent::react(&policy, &trigger)
         .await
@@ -112,7 +112,7 @@ async fn policy_metadata(w: &mut ContextWorld, label: String, sequence: u64, met
 )]
 async fn projector_metadata(w: &mut ContextWorld, label: String, sequence: u64, meta: String) {
     let projector = conf::metadata_projector(w.read.clone());
-    let run = hpb::ProjectRequest {
+    let run = cpb::ProjectRequest {
         events: Some(conf::metadata_book(&label, sequence, metadata(&meta))),
     };
     ProjectorHandler::dispatch(&projector, &run)
@@ -133,9 +133,12 @@ async fn saw_metadata(w: &mut ContextWorld, label: String, sequence: u64, meta: 
 fn recorded(w: &ContextWorld) -> &[prost_types::Any] {
     &w.fact
         .as_ref()
-        .expect("a fact was handled")
+        .expect("a fact was recorded")
         .as_ref()
-        .expect("fact handling succeeded")
+        .expect("recording the fact succeeded")
+        .accepted
+        .as_ref()
+        .expect("an accepted answer")
         .events
 }
 
@@ -167,7 +170,7 @@ async fn fact_refused(w: &mut ContextWorld, code: String) {
     let err = w
         .fact
         .as_ref()
-        .expect("a fact was handled")
+        .expect("a fact was recorded")
         .as_ref()
         .expect_err("the fact is refused");
     assert_eq!(err.code, code);

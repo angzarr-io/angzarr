@@ -1,43 +1,44 @@
-//! Givens and thens about a policy's facts (policy_facts.feature): what
-//! its destination recorded of them, the identity the kernel stamped on
-//! each, and what was dead-lettered when one could not be recorded or was
-//! of an arm its destination does not declare.
+//! Givens and thens about a policy's outputs (policy_facts.feature,
+//! policy_addressing.feature): what its destination recorded of them, the
+//! identity the kernel stamped on each, what a destination refused as the
+//! policy's bad output, and what became of the trigger.
+
+use std::collections::BTreeMap;
 
 use cucumber::{given, then};
 
-use angzarr_embedded::angzarr_router::hpb::HandleRequest;
-use angzarr_embedded::ids::policy_command_id;
+use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_embedded::ids::reaction_id;
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{
-    command_page, reaction_delivery, AngzarrDeadLetter, CommandPage, EventPage, EventRef,
+    command_page, event_meta, fact_cause, fact_page, AngzarrDeadLetter, EventPage, EventRef,
+    Produced, Sequence, Uuid,
 };
+use angzarr_embedded::{Failure, Input, Recovery};
 
-use crate::tests::business::{typed_refusal, Rule};
+use crate::tests::business::{Delivered, Refusal, Rule};
 use crate::tests::outcomes::reason_of;
-use crate::tests::policies::sends_as_fact;
-use crate::tests::policy::bare;
-use crate::tests::world::{cause_of, origin_of, Coordinator};
+use crate::tests::policies::{arm_of, reaction, reacts, Address, Header};
+use crate::tests::policy::{bare, Root};
+use crate::tests::world::{cause_of, origin_of, root, Coordinator};
 
-/// The page a delivery carried, with its causation.
-fn page(delivered: &HandleRequest) -> (CommandPage, Option<EventRef>) {
-    let page = delivered
-        .input
-        .as_ref()
-        .and_then(|b| b.page.clone())
-        .expect("a page");
-    (page, delivered.causation.clone())
+/// The input a delivery carried, with its causation when a component
+/// produced it.
+fn page(delivered: &Delivered) -> (Input, Option<EventRef>) {
+    (delivered.input().expect("an input"), delivered.causation())
 }
 
-/// A page's payload type, by bare name, and whether it is a fact.
-fn input(page: &CommandPage) -> (String, bool) {
-    match &page.body {
-        Some(command_page::Body::Command(c)) => {
-            (c.payload.as_ref().map(bare).unwrap_or_default(), false)
-        }
-        Some(command_page::Body::Fact(f)) => {
-            (f.payload.as_ref().map(bare).unwrap_or_default(), true)
-        }
-        None => (String::new(), false),
+/// An input's payload type, by bare name, and whether it is a fact.
+fn input(input: &Input) -> (String, bool) {
+    let name = input.payload().map(bare).unwrap_or_default();
+    (name, matches!(input, Input::Fact(_)))
+}
+
+/// An input's id: a command's command id, a fact's fact id.
+fn id_of(input: &Input) -> Option<Uuid> {
+    match input {
+        Input::Command(book) => book.page.as_ref()?.command_id.clone(),
+        Input::Fact(book) => book.page.as_ref()?.fact_id.clone(),
     }
 }
 
@@ -48,8 +49,8 @@ fn delivered(
     domain: &str,
     name: &str,
     fact: bool,
-) -> (CommandPage, Option<EventRef>) {
-    let found: Vec<(CommandPage, Option<EventRef>)> = w
+) -> (Input, Option<EventRef>) {
+    let found: Vec<(Input, Option<EventRef>)> = w
         .business(domain)
         .delivered()
         .iter()
@@ -96,43 +97,6 @@ fn letters(w: &Coordinator) -> Vec<AngzarrDeadLetter> {
     w.log.letters()
 }
 
-/// A dead letter's rejected reaction, its type by bare name and whether
-/// it is a fact.
-fn rejected(letter: &AngzarrDeadLetter) -> Option<(String, bool)> {
-    match &letter.payload {
-        Some(Payload::RejectedReaction(delivery)) => match &delivery.body {
-            Some(reaction_delivery::Body::Command(any)) => Some((bare(any), false)),
-            Some(reaction_delivery::Body::Fact(any)) => Some((bare(any), true)),
-            None => None,
-        },
-        _ => None,
-    }
-}
-
-#[given(
-    regex = r#"^an? (\w+) event was recorded for order "([\w-]+)" and its (\w+) applied by "([\w-]+)" "([^"]+)"$"#
-)]
-async fn recorded_and_applied(
-    w: &mut Coordinator,
-    event: String,
-    order: String,
-    command: String,
-    domain: String,
-    name: String,
-) {
-    let cover = w.cover("order", &order);
-    w.record(&cover, &event, None).await;
-    recording(w, &domain, &name, &command);
-}
-
-#[given(
-    regex = r#"^"([\w-]+)" now declares (\w+) with the \(fact\) option instead of \(command\), and the policy's generated code sends it in the fact arm$"#
-)]
-fn now_a_fact(w: &mut Coordinator, domain: String, name: String) {
-    w.business(&domain).declare_fact(&name);
-    sends_as_fact(w, &name);
-}
-
 #[then(regex = r#"^"([\w-]+)" "([^"]+)" records the (\w+) fact$"#)]
 fn records_the_fact(w: &mut Coordinator, domain: String, name: String, fact: String) {
     let (delivered, _) = delivered(w, &domain, &fact, true);
@@ -140,190 +104,251 @@ fn records_the_fact(w: &mut Coordinator, domain: String, name: String, fact: Str
     let meta = page.meta.expect("stamped");
     let (cause, origin) = cause_of(&meta);
     assert_eq!(origin, origin_of(&delivered), "the fact's origin");
-    assert_eq!(cause, delivered.command_id, "its causation");
+    assert_eq!(cause, id_of(&delivered), "its causation");
 }
 
 #[then(
-    regex = r#"^the (?:fact|(\w+) command)'s command_id is the reaction command id of that (\w+) event, the policy "(\w+)" and index (\d+)$"#
+    regex = r#"^the (?:fact's fact_id|(\w+) command's command_id) is the reaction id of that (\w+) event, the policy "(\w+)" and index (\d+)$"#
 )]
-fn reaction_id(w: &mut Coordinator, command: String, event: String, policy: String, index: u32) {
+fn reaction_id_of(w: &mut Coordinator, command: String, event: String, policy: String, index: u32) {
     let output = w.policies.last().expect("a policy").output.clone();
     let (delivered, causation) = delivered(w, &output, &command, command.is_empty());
     let trigger = trigger(w, "order-1", &event);
-    let derived = policy_command_id(&trigger, &policy, index).expect("a reaction id");
-    assert_eq!(delivered.command_id, Some(derived));
+    let derived = reaction_id(&trigger, &policy, index).expect("a reaction id");
+    assert_eq!(id_of(&delivered), Some(derived));
     assert_eq!(causation, Some(trigger), "its causation");
 }
 
 #[then(
-    regex = r#"^the events it records carry the fact cause with that command_id and an origin whose external_id is that command_id's canonical text and whose description names (\w+) and "(\w+)"$"#
+    regex = r#"^the events it records carry the fact cause with that fact_id and the produced provenance naming that (\w+) event and "(\w+)"$"#
 )]
-fn fact_cause(w: &mut Coordinator, fact: String, policy: String) {
+fn fact_cause(w: &mut Coordinator, event: String, policy: String) {
     let output = w.policies.last().expect("a policy").output.clone();
     let (delivered, _) = delivered(w, &output, "", true);
-    let id = delivered.command_id.clone().expect("an id");
+    let id = id_of(&delivered).expect("an id");
+    let trigger = trigger(w, "order-1", &event);
     let cover = w
         .store_covers(&output)
         .into_iter()
         .find(|c| !w.persisted(c).is_empty())
         .expect("a stream it recorded on");
     for page in w.persisted(&cover) {
-        let (cause, origin) = cause_of(&page.meta.expect("stamped"));
-        assert_eq!(cause, Some(id.clone()));
-        let origin = origin.expect("the fact arm, its origin");
-        assert_eq!(origin.external_id, id.to_string());
-        assert!(origin.description.contains(&fact), "{origin:?}");
-        assert!(origin.description.contains(&policy), "{origin:?}");
+        let meta = page.meta.expect("stamped");
+        let Some(event_meta::Causation::Fact(cause)) = meta.causation else {
+            panic!("the fact cause, not {:?}", meta.causation);
+        };
+        assert_eq!(cause.fact_id, Some(id.clone()));
+        let Some(fact_cause::Provenance::Produced(produced)) = cause.provenance else {
+            panic!("the produced provenance, not {:?}", cause.provenance);
+        };
+        assert_eq!(produced.causation, Some(trigger.clone()));
+        assert_eq!(produced.component, policy);
     }
-}
-
-#[then(regex = r"^the (\w+) fact carries the command_id the (\w+) command carried$")]
-fn same_id(w: &mut Coordinator, _fact: String, command: String) {
-    let def = w.policies.last().expect("a policy");
-    let (policy, output) = (def.name.clone(), def.output.clone());
-    let applied = w
-        .store_covers(&output)
-        .iter()
-        .flat_map(|cover| w.pages(cover))
-        .find(|p| {
-            angzarr_embedded::angzarr_router::page_event(p).is_some_and(|a| bare(a) == command)
-        })
-        .expect("the command's event");
-    let carried = applied.meta.as_ref().and_then(|m| cause_of(m).0);
-    // The id the kernel stamps on the policy's fact (C-0775): the
-    // reaction's, whatever its arm.
-    let stamped = policy_command_id(&trigger(w, "order-1", "OrderPlaced"), &policy, 0).ok();
-    assert_eq!(stamped, carried);
-}
-
-#[then(
-    regex = r#"^it is answered DUPLICATE, and nothing new is appended to stream "([\w-]+)" root "([^"]+)"$"#
-)]
-fn answered_duplicate(w: &mut Coordinator, domain: String, name: String) {
-    // Found by its id before the handler: never delivered.
-    assert!(w.business(&domain).delivered().is_empty());
-    let cover = w.cover(&domain, &name);
-    assert!(w.persisted(&cover).is_empty(), "{:?}", w.persisted(&cover));
-}
-
-#[then(
-    regex = r#"^the (?:(\w+) )?fact is dead-lettered (?:at "[\w-]+" )?as rejected_reaction, and an alert is raised$"#
-)]
-fn fact_dead_lettered(w: &mut Coordinator, fact: String) {
-    let letters = letters(w);
-    assert!(
-        letters.iter().any(|l| match rejected(l) {
-            Some((name, true)) => fact.is_empty() || name == fact,
-            _ => false,
-        }),
-        "{letters:?}"
-    );
-    assert!(!w.alerts().is_empty(), "an alert");
 }
 
 #[given(
-    regex = r#"^(?:"([\w-]+)"'s business process answers the|the "([\w-]+)" business process answers every) (\w+) fact FAILED_PRECONDITION$"#
+    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose business code answers an (\w+) event with an? (\w+) (command|fact) for ("[\w-]+" "[^"]+")$"#
 )]
-fn rejects_fact(w: &mut Coordinator, of: String, every: String, fact: String) {
-    let domain = if of.is_empty() { every } else { of };
-    let business = w.business(&domain);
-    business.declare_fact(&fact);
-    business.rule(Rule {
+fn answers_one(
+    w: &mut Coordinator,
+    header: Header,
+    on: String,
+    name: String,
+    arm: String,
+    to: Address,
+) {
+    let mut reaction = reaction(&on, &to.domain, &name, Root::Named(to.root));
+    reaction.arm = arm_of(&arm);
+    reacts(w, &header, reaction);
+}
+
+/// The destination's coordinator refuses the fact as malformed: its own
+/// key, INVALID_ARGUMENT.
+#[given(
+    regex = r#"^"([\w-]+)"'s coordinator rejects the (\w+) fact INVALID_ARGUMENT as malformed$"#
+)]
+fn rejects_malformed(w: &mut Coordinator, domain: String, fact: String) {
+    let refusal = Refusal::Error(CodedError {
+        code: "MALFORMED_FACT".to_string(),
+        extras: BTreeMap::new(),
+        grpc: GrpcCode::InvalidArgument,
+    });
+    w.business(&domain).rule(Rule {
         input: fact,
         once: None,
-        error: typed_refusal(
-            &crate::tests::world::package(&domain),
-            "FactRejected",
-            angzarr_embedded::angzarr_router::error::BusinessStatus::FailedPrecondition,
-        ),
+        refusal,
     });
 }
 
-#[then(
-    regex = r#"^the policy's delivery of it is answered INTERNAL with reason ANGZARR_REASON_FACT_DEAD_LETTERED(?:, naming the stream "([\w-]+)" "([^"]+)" and its cause)?$"#
-)]
-fn delivery_answered_dead_lettered(w: &mut Coordinator, domain: String, name: String) {
-    // In process, the destination's answer to the policy's delivery is the
-    // kernel's own: the fact dead-lettered there, its step complete (its
-    // position moved past, below). The letter names the stream.
-    let letters = letters(w);
-    let letter = letters
+/// The facts `domain`'s business was handed since the first when.
+fn facts_to(w: &mut Coordinator, domain: &str) -> usize {
+    w.business(domain)
+        .delivered()
         .iter()
-        .find(|l| matches!(rejected(l), Some((_, true))))
-        .unwrap_or_else(|| panic!("a fact dead-lettered: {letters:?}"));
-    if !domain.is_empty() {
-        let Some(Payload::RejectedReaction(delivery)) = &letter.payload else {
-            panic!("a rejected reaction");
-        };
-        assert_eq!(delivery.cover, Some(w.cover(&domain, &name)));
+        .filter(|d| d.is_fact())
+        .count()
+}
+
+#[then("the policy's step fails as a bug in the policy, and the fact is not sent again")]
+fn fails_as_policy_bug(w: &mut Coordinator) {
+    let (_, result) = w.handled.last().expect("an input was handled");
+    let Err(Failure::Downstream { error, .. }) = result else {
+        panic!("the policy's step failed: {result:?}");
+    };
+    assert_eq!(error.recovery(), Recovery::Bug, "{error:?}");
+    let output = w.policies.last().expect("a policy").output.clone();
+    assert_eq!(facts_to(w, &output), 1, "sent once");
+}
+
+#[then(regex = r"^no dead letter holds the (\w+) fact$")]
+fn no_letter_holds(w: &mut Coordinator, fact: String) {
+    for letter in letters(w) {
+        assert!(
+            matches!(letter.payload, Some(Payload::RejectedEvents(_)))
+                && !format!("{:?}", letter.payload).contains(&fact),
+            "{letter:?}"
+        );
     }
-    assert!(
-        reason_of(letter).is_some(),
-        "its cause, the reason: {letter:?}"
-    );
 }
 
-#[then(regex = r#"^no refusal fact is recorded on "([\w-]+)" "([^"]+)"$"#)]
-fn no_refusal_fact(w: &mut Coordinator, domain: String, name: String) {
-    // The trigger is recorded there; a refusal fact would be recorded
-    // after it, in the fact arm.
-    let cover = w.cover(&domain, &name);
-    let facts: Vec<_> = w
-        .persisted(&cover)
-        .into_iter()
-        .filter(|p| {
-            p.meta.as_ref().is_some_and(|m| {
-                matches!(
-                    m.causation,
-                    Some(angzarr_embedded::v1::event_meta::Causation::Fact(_))
-                )
-            })
-        })
-        .collect();
-    assert!(facts.is_empty(), "{facts:?}");
-    let def = w.policies.last().expect("a policy");
-    assert!(
-        crate::tests::policy::locked(&def.script)
-            .refusals
-            .is_empty(),
-        "Translate called"
-    );
-}
-
-#[then(regex = r"^the (\w+) trigger is not dead-lettered$")]
-fn trigger_not_dead_lettered(w: &mut Coordinator, _event: String) {
+/// The trigger the dead letter of a policy's bug holds: its stream and its
+/// sequence.
+pub(crate) fn dead_lettered_trigger(w: &Coordinator) -> (angzarr_embedded::v1::Cover, u64) {
     let letters = letters(w);
-    assert!(
-        !letters
-            .iter()
-            .any(|l| matches!(l.payload, Some(Payload::RejectedEvents(_)))),
-        "{letters:?}"
-    );
+    let book = letters
+        .iter()
+        .find_map(|l| match &l.payload {
+            Some(Payload::RejectedEvents(book)) => Some(book.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a trigger dead-lettered: {letters:?}"));
+    let at = book.pages.first().map_or(0, |p| p.plain_sequence());
+    (book.cover.expect("its stream"), at)
 }
 
-#[then(regex = r#"^the policy "(\w+)"'s position on order "([\w-]+)" is past the (\w+) event$"#)]
-fn position_past(w: &mut Coordinator, policy: String, order: String, event: String) {
-    let trigger = trigger(w, &order, &event);
-    let cover = trigger.stream.clone().expect("its stream");
-    assert!(w.position(&policy, &cover) > trigger.sequence);
+/// The default setting, `OnPolicyBug::MovePast`: past the trigger, its
+/// dead letter its record.
+pub(crate) fn past_its_trigger(w: &Coordinator, policy: &str) {
+    let (cover, at) = dead_lettered_trigger(w);
+    assert!(w.position(policy, &cover) > at, "past the trigger at {at}");
+}
+
+#[then(regex = r#"^the policy "(\w+)"'s position on order "[\w-]+" follows its bug setting$"#)]
+fn order_position_follows(w: &mut Coordinator, policy: String) {
+    past_its_trigger(w, &policy);
 }
 
 #[then(
-    regex = r#"^the (\w+) (command|fact) is refused INTERNAL with reason (\w+) by "([\w-]+)"'s router, dead-lettered as rejected_reaction, and an alert is raised$"#
+    regex = r#"^"([\w-]+)"'s router answers the (\w+) (?:fact|command) INTERNAL with reason (\w+)$"#
 )]
-fn arm_refused(w: &mut Coordinator, name: String, arm: String, reason: String, domain: String) {
+fn router_answers(w: &mut Coordinator, _domain: String, name: String, reason: String) {
     let letters = letters(w);
     let letter = letters
         .iter()
         .find(|l| reason_of(l).is_some_and(|r| r.code == reason))
-        .unwrap_or_else(|| panic!("no dead letter of {reason}: {letters:?}"));
-    assert_eq!(rejected(letter), Some((name, arm == "fact")));
-    let addressed = match &letter.payload {
-        Some(Payload::RejectedReaction(delivery)) => {
-            delivery.cover.as_ref().map(|c| c.domain.clone())
-        }
-        _ => None,
-    };
-    assert_eq!(addressed.as_deref(), Some(domain.as_str()));
+        .unwrap_or_else(|| panic!("no answer of {reason}: {letters:?}"));
+    let named = reason_of(letter)
+        .expect("a reason")
+        .flat_args()
+        .into_iter()
+        .any(|(_, value)| value.ends_with(&format!(".{name}")));
+    assert!(named, "{name} in {letter:?}");
     assert!(!w.alerts().is_empty(), "an alert");
+}
+
+/// Every input the policy's coordinator sent its one destination, owned
+/// elsewhere, in order.
+fn sent(w: &Coordinator) -> Vec<Input> {
+    let output = w.policies.last().expect("a policy").output.clone();
+    w.remotes
+        .get(&output)
+        .map(|remote| remote.delivered())
+        .unwrap_or_default()
+}
+
+#[then(
+    regex = r#"^both commands are addressed to domain "([\w-]+)", roots "([^"]+)" and "([^"]+)", on the main timeline$"#
+)]
+fn both_addressed(w: &mut Coordinator, domain: String, first: String, second: String) {
+    let covers: Vec<_> = sent(w).iter().filter_map(|i| i.cover().cloned()).collect();
+    assert_eq!(
+        covers,
+        [w.cover(&domain, &first), w.cover(&domain, &second)]
+    );
+    assert!(covers.iter().all(|c| c.edition.is_none()), "{covers:?}");
+}
+
+/// The produced provenance of the one input sent.
+fn produced(input: &Input) -> Produced {
+    let produced = match input {
+        Input::Command(book) => match book.page.as_ref().and_then(|p| p.provenance.clone()) {
+            Some(command_page::Provenance::Produced(produced)) => Some(produced),
+            _ => None,
+        },
+        Input::Fact(book) => match book.page.as_ref().and_then(|p| p.provenance.clone()) {
+            Some(fact_page::Provenance::Produced(produced)) => Some(produced),
+            _ => None,
+        },
+    };
+    produced.unwrap_or_else(|| panic!("a produced provenance: {input:?}"))
+}
+
+/// The quoted words of `text`, in order.
+fn quoted(text: &str) -> Vec<String> {
+    text.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
+}
+
+#[then(
+    regex = r#"^the sent (?:CommandBook|reference book)'s (cover|command_id|fact_id|correlation_id|produced causation|produced component|provenance) is (.+)$"#
+)]
+fn sent_field(w: &mut Coordinator, field: String, value: String) {
+    let sent = sent(w);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let input = &sent[0];
+    let words = quoted(&value);
+    match field.as_str() {
+        "cover" => {
+            let trigger = trigger(w, "order-1", "OrderPlaced");
+            let edition = trigger.stream.and_then(|c| c.edition);
+            let expected = angzarr_embedded::v1::Cover {
+                edition,
+                ..w.cover(&words[0], &words[1])
+            };
+            assert_eq!(input.cover(), Some(&expected));
+        }
+        "command_id" | "fact_id" => {
+            let trigger = trigger(w, "order-1", "OrderPlaced");
+            let derived = reaction_id(&trigger, &words[0], 0).expect("a reaction id");
+            assert_eq!(id_of(input), Some(derived));
+        }
+        "correlation_id" => {
+            let correlation = match input {
+                Input::Command(book) => book.page.as_ref().and_then(|p| p.correlation_id.clone()),
+                Input::Fact(book) => book.page.as_ref().and_then(|p| p.correlation_id.clone()),
+            };
+            assert_eq!(correlation, Some(root(&words[0])));
+        }
+        "produced causation" => {
+            let at: u64 = value
+                .rsplit(' ')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .expect("a sequence");
+            let expected = EventRef {
+                stream: Some(w.cover(&words[0], &words[1])),
+                sequence: Some(Sequence::at(at)),
+            };
+            assert_eq!(produced(input).causation, Some(expected));
+        }
+        "produced component" => assert_eq!(produced(input).component, words[0]),
+        _ => {
+            // Produced, with no Handling: the produced arm has none.
+            assert_eq!(value, "produced, with no Handling");
+            produced(input);
+        }
+    }
 }

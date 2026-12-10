@@ -330,7 +330,7 @@ impl State {
     }
 
     /// A stream the change feed named, at `head` (its next sequence, 0 if
-    /// the store holds nothing of it: an edition's stream removed). A
+    /// the store holds nothing of it). A
     /// purge is a write like another: the tombstone is its next event.
     fn seen(&mut self, cover: Cover, head: u64) {
         let key = key(&cover);

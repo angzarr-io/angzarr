@@ -18,7 +18,7 @@ malformed-bad-root = the root is { $len ->
     }, not a UUID's 16
 malformed-empty-edition = the edition is set but empty: the main timeline is the unset edition
 malformed-no-page = the book has no page
-malformed-no-body = the page has neither a command nor a fact
+malformed-no-provenance = the page has no provenance: a command is a client's or produced, a fact external or produced
 malformed-no-payload = the command or fact has no payload
 malformed-bad-command-id = the command id is { $len ->
         [one] one byte
@@ -28,16 +28,16 @@ malformed-bad-correlation-id = the correlation id is { $len ->
         [one] one byte
        *[other] { $len } bytes
     }, not a UUID's 16
-malformed-bad-trigger = the policy command's trigger cannot name a command id: { $reason ->
+malformed-bad-cause = the produced input's cause cannot name an id: { $reason ->
         [bad-root] its root is not a UUID's 16 bytes
-        [missing-trigger] it needs a stream with a root
+        [missing-cause] it needs a stream with a root, and a sequence
         [empty-edition] its stream's edition is set but empty
-        [empty-component] the reacting component has no name
+        [empty-component] the sending component has no name
        *[other] { $reason }
     }
-malformed-fact-without-origin = a fact without its origin
+malformed-produced-without-id = the produced input has no id: its sender's coordinator derives it
 malformed-empty-external-id = the fact's external id is empty: it is the fact's identity
-malformed-fact-command-id-not-derived = the fact's command id is not the one derived from its external id
+malformed-fact-id-not-derived = the fact's id is not the one derived from its external id
 
 projection-failed = the command committed, then { $failures ->
     [one] projector { $projector } failed: { $error }
@@ -51,6 +51,7 @@ unknown-type = stream { $stream }'s domain does not decode the type { $type_url 
 invalid-payload = a { $type_url } for stream { $stream } is not a valid value: { $reason }
 upcast = upcasting a payload for stream { $stream } failed: { $error }
 wrong-domain = stream { $stream } was given to the { $expected } domain's code
+chain-too-deep = the command chain went deeper than its limit of { $limit } steps
 before-snapshot = stream { $stream } holds its events from { $first } on only, after its snapshot
 unregistered-domain = a stored { $domain } stream was read, but no domain "{ $domain }" is registered
 replay-out-of-sequence = page { $index } of the log claims sequence { $found }, not the one due

@@ -116,11 +116,11 @@ fn open_as_skips_the_credential_and_hits_the_same_checks() {
 fn a_read_op_outside_the_allowlist_is_denied_before_anything_else() {
     let (coordinator, sink) = coordinator();
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
-    // `list_streams` and `follow` are not in this principal's allowlist; the
+    // `list_streams` and `subscribe` are not in this principal's allowlist; the
     // streams are unserved and unowned, and still the first failure is the
     // operation's.
     let stranger = [cover("nowhere", 7)];
-    for op in [ReadOp::ListStreams, ReadOp::Follow] {
+    for op in [ReadOp::ListStreams, ReadOp::Subscribe] {
         assert_eq!(
             session.authorize_streams(op, &stranger),
             Err(Denied::SelectionNotAllowed {
@@ -237,7 +237,7 @@ fn a_principal_cannot_widen_its_allowlist_through_metadata() {
     let credential = Credential::bearer("tok-fact")
         .with_metadata("allowlist", "*")
         .with_metadata("send", "command:*")
-        .with_metadata("read", "events,follow,list_streams,correlated")
+        .with_metadata("read", "events,subscribe,list_streams,correlated")
         .with_metadata("owns", "*")
         .with_metadata("principal", "tok-both");
     let session = block_on(coordinator.open(Arrival::Loopback, Some(&credential))).unwrap();
@@ -250,7 +250,7 @@ fn a_principal_cannot_widen_its_allowlist_through_metadata() {
         .authorize_streams(ReadOp::Events, &[cover("table", 1)])
         .is_err());
     assert!(session
-        .authorize_streams(ReadOp::Follow, &[cover("table", 1)])
+        .authorize_streams(ReadOp::Subscribe, &[cover("table", 1)])
         .is_err());
     assert_eq!(sink.reasons(), ["selection_not_allowed"; 2]);
 }
@@ -278,7 +278,7 @@ fn trusted_admits_what_reach_admits() {
     assert!(block_on(local.still_valid()));
     assert_eq!(
         local.authorize_streams(
-            ReadOp::Follow,
+            ReadOp::Subscribe,
             &[cover("table", 1), cover("lobby", 200), cover("lobby", 0)]
         ),
         Ok(())

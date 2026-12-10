@@ -1,6 +1,6 @@
 //! The features keep a read-only container free of command code: with
 //! `commands` off the crate has no `commands` module, no `Commands`, no
-//! `Caller`, no `Unserved`, no `NoCommands`; the default build has both
+//! `Synced`, no `Unserved`, no `NoCommands`; the default build has both
 //! halves. Each case builds a probe example against the feature set, in the
 //! same target directory as the tests (cargo's own lock serializes them).
 
@@ -43,7 +43,7 @@ fn a_reads_only_build_has_no_commands_module() {
         "the command half is linked into a reads-only build"
     );
     let text = stderr(&commands);
-    for name in ["Caller", "NoCommands"] {
+    for name in ["Synced", "NoCommands"] {
         assert!(
             text.contains(name),
             "the build failed, but not on `{name}`: {text}"

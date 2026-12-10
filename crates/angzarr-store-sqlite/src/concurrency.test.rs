@@ -31,7 +31,7 @@ const UNBLOCKED: Duration = Duration::from_secs(3);
 /// The sequences of `s`, as `store` reads them now.
 async fn sequences(store: &SqliteStore, s: StreamRef<'_>) -> Vec<u64> {
     let slice = store.read(s, 0, None).await.unwrap();
-    slice.pages.iter().map(|page| page.sequence).collect()
+    slice.pages.iter().map(EventPage::plain_sequence).collect()
 }
 
 /// `pages` appended to `s` at `expected` on a task of its own.

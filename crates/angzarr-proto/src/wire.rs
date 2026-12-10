@@ -143,7 +143,7 @@ pub mod v0 {
 /// its `TryFrom` (the registry's step is a `TryFrom`; nothing here fails).
 mod from_v0 {
     use super::v0;
-    use crate::v1::{self, event_meta::Causation};
+    use crate::v1::{self, event_meta::Causation, fact_cause};
 
     impl From<v0::Uuid> for v1::Uuid {
         fn from(old: v0::Uuid) -> v1::Uuid {
@@ -160,19 +160,21 @@ mod from_v0 {
         }
     }
 
-    /// A fact's cause carries its command id and its origin; any other
-    /// event's is its command's. (v0 recorded `command_id` on every
-    /// persisted event and `fact` iff a Fact produced it.)
+    /// A fact's cause carries its id (v0's command id) and its external
+    /// origin; any other event's is its command's, its provenance unknown
+    /// and so unset. (v0 recorded `command_id` on every persisted event and
+    /// `fact` iff a Fact produced it.)
     impl From<v0::EventMeta> for v1::EventMeta {
         fn from(old: v0::EventMeta) -> v1::EventMeta {
             let command_id = old.command_id.map(v1::Uuid::from);
             let causation = match (old.fact, command_id) {
-                (Some(origin), command_id) => Some(Causation::Fact(v1::FactCause {
-                    command_id,
-                    origin: Some(origin.into()),
+                (Some(origin), fact_id) => Some(Causation::Fact(v1::FactCause {
+                    fact_id,
+                    provenance: Some(fact_cause::Provenance::External(origin.into())),
                 })),
                 (None, Some(command_id)) => Some(Causation::Command(v1::CommandCause {
                     command_id: Some(command_id),
+                    provenance: None,
                 })),
                 (None, None) => None,
             };
@@ -190,7 +192,7 @@ mod from_v0 {
             v1::EventPage {
                 body: old.payload.map(v1::event_page::Body::Event),
                 meta: old.meta.map(v1::EventMeta::from),
-                sequence: old.sequence,
+                sequence: Some(v1::Sequence::at(old.sequence)),
             }
         }
     }
@@ -198,7 +200,7 @@ mod from_v0 {
     impl From<v0::Snapshot> for v1::Snapshot {
         fn from(old: v0::Snapshot) -> v1::Snapshot {
             v1::Snapshot {
-                sequence: old.sequence,
+                sequence: Some(v1::Sequence::at(old.sequence)),
                 state: old.state,
                 rules_version: old.rules_version,
             }
@@ -322,19 +324,20 @@ fn top_level(mut bytes: &[u8]) -> Option<Vec<(u32, u8)>> {
     Some(fields)
 }
 
-/// The version a stored page's bytes are in. Decisive because field 3 is a
-/// message in v0 (`payload`) and the sequence varint in v1, and every
-/// persisted page holds its payload or event and its meta.
+/// The version a stored page's bytes are in. `(3, LEN)` is either (v0's
+/// `payload`, v1's `sequence`); decisive because every persisted page holds
+/// its meta, at 8 in v0 and at 2 in v1.
 pub fn shape_of_page(bytes: &[u8]) -> Shape {
-    const V0_ONLY: [(u32, u8); 3] = [(3, LEN), (8, LEN), (9, VARINT)];
-    const V1_ONLY: [(u32, u8); 4] = [(1, LEN), (2, LEN), (4, LEN), (3, VARINT)];
+    const V0_ONLY: [(u32, u8); 2] = [(8, LEN), (9, VARINT)];
+    const V1_ONLY: [(u32, u8); 3] = [(1, LEN), (2, LEN), (4, LEN)];
+    const EITHER: (u32, u8) = (3, LEN);
     let Some(fields) = top_level(bytes) else {
         return Shape::Unrecognised;
     };
     let any = |set: &[(u32, u8)]| fields.iter().any(|f| set.contains(f));
     let only = fields
         .iter()
-        .all(|f| V0_ONLY.contains(f) || V1_ONLY.contains(f));
+        .all(|f| *f == EITHER || V0_ONLY.contains(f) || V1_ONLY.contains(f));
     match (only, any(&V0_ONLY), any(&V1_ONLY)) {
         (true, true, false) => Shape::V0,
         (true, false, true) => Shape::V1,
@@ -346,14 +349,14 @@ pub fn shape_of_page(bytes: &[u8]) -> Shape {
 /// varint in v0 and the state message in v1.
 pub fn shape_of_snapshot(bytes: &[u8]) -> Shape {
     const V0_FIELDS: [(u32, u8); 3] = [(2, VARINT), (3, LEN), (5, LEN)];
-    const V1_FIELDS: [(u32, u8); 3] = [(1, VARINT), (2, LEN), (3, LEN)];
+    const V1_FIELDS: [(u32, u8); 3] = [(1, LEN), (2, LEN), (3, LEN)];
     let Some(fields) = top_level(bytes) else {
         return Shape::Unrecognised;
     };
     let within = |set: &[(u32, u8)]| fields.iter().all(|f| set.contains(f));
     if fields.contains(&(2, VARINT)) && within(&V0_FIELDS) {
         Shape::V0
-    } else if fields.contains(&(2, LEN)) && within(&V1_FIELDS) {
+    } else if (fields.contains(&(2, LEN)) || fields.contains(&(1, LEN))) && within(&V1_FIELDS) {
         Shape::V1
     } else if !fields.iter().any(|f| f.0 == 2) && fields.contains(&(3, LEN)) && within(&V0_FIELDS) {
         // A v0 snapshot at sequence 0: no sequence on the wire.

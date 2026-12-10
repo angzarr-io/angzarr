@@ -1,17 +1,18 @@
 //! Dead letters: what the kernel gives up on, as angzarr's
 //! `AngzarrDeadLetter`.
 //!
-//! angzarr dead-letters what it cannot deliver and cannot refuse to a
-//! caller: a fact whose ingest failed or could not be recorded (its caller
-//! answered `ANGZARR_REASON_FACT_DEAD_LETTERED`), a reactor's malformed
-//! command. angzarr-embedded is in process, so there is no queue
-//! and no relay. Every letter goes three ways:
+//! angzarr dead-letters what it cannot deliver and has no caller to
+//! answer: a policy's command given up on, a reactor's malformed output, a
+//! projector's or a policy's own failure. A fact never is (decision
+//! 14.120): its sender is answered, and retries. angzarr-embedded is in
+//! process, so there is no queue and no relay. Every letter goes three
+//! ways:
 //!
 //! - **to the application's [`DeadLetterLog`]**, at once, as one line;
 //! - **into the store, durably** (owner ruling Q5, 2026-10-31), when the
 //!   step that raised it has no caller left: a policy's step, kept in the
 //!   SAME write as the position it moves past (or in a write of its own
-//!   when the position stays), a projector's, a dead-lettered fact's. A store
+//!   when the position stays), a projector's. A store
 //!   that keeps them is an angzarr-ports
 //!   [`DeadLetterStore`](super::DeadLetterStore); one that does not drops
 //!   them. A letter is keyed by the stream it is about and its place there
@@ -32,12 +33,11 @@
 //!
 //! - a reaction its destination refused with a typed refusal, which never
 //!   reaches its policy's Translate, or a client's asynchronous one: the
-//!   `refusal` arm, the object whole (its key implied,
-//!   `ANGZARR_REASON_COMMAND_REFUSED`);
+//!   `refusal` arm, the object whole, keyed by its type;
 //! - every other failure, the `reason` arm, the key the spec spells and its
 //!   args as they were answered (decision 14.48, as amended), never
 //!   angzarr-embedded's own code where the spec has one:
-//!   - a policy's step or a fact given up at the race re-run cap
+//!   - a policy's command given up at the race re-run cap
 //!     ([`KernelError::RetryCapExhausted`](super::KernelError::RetryCapExhausted)):
 //!     `ANGZARR_REASON_RETRY_CAP_EXHAUSTED` with its attempts and the cap,
 //!     `retry_count` the retries (the runs after the first);
@@ -50,7 +50,7 @@
 //!     (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`,
 //!     `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN`,
 //!     `ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`); a chain deeper than its
-//!     limit (`ANGZARR_REASON_CHAIN_TOO_DEEP`, decision 14.49); a
+//!     limit (embedded's own bound, `angzarr-embedded-chain-too-deep`); a
 //!     projector's failure;
 //!   - the framework's own refusals of a reaction: its edition stream not
 //!     forked (`ANGZARR_REASON_EDITION_NOT_FORKED`), a process manager
@@ -75,9 +75,7 @@
 use std::sync::Mutex;
 
 use angzarr_proto::v1::angzarr_dead_letter::{Payload, Why};
-use angzarr_proto::v1::{
-    command_page, reaction_delivery, AngzarrDeadLetter, ComponentKind, Cover, ReactionDelivery,
-};
+use angzarr_proto::v1::{AngzarrDeadLetter, ComponentKind, Cover};
 use angzarr_router::error::CodedError;
 use prost_types::Timestamp;
 
@@ -109,8 +107,8 @@ pub trait DeadLetterLog: Send + Sync {
 /// A dead letter as one line, keys and values only: [`DEAD_LETTER_PREFIX`],
 /// the component that produced it, its why (a reason's code and its args
 /// as `name=value` in name order, a value quoted where it would not parse
-/// back, `coded_diagnostic::quote`; a typed refusal's implied key and its
-/// `refusal_type`), then a retried step's `retry_count`, and the command's
+/// back, `coded_diagnostic::quote`; a typed refusal's type name), then a
+/// retried step's `retry_count`, and the command's
 /// `command_id` and `stream`, or the events' first `sequence` and
 /// `stream`, as the letter holds. Built from angzarr's own
 /// `AngzarrDeadLetter`, so a line and an angzarr DLQ entry say the same
@@ -126,11 +124,7 @@ pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String {
             fields.extend(pairs);
         }
         Some(Why::Refusal(refusal)) => {
-            line.push_str(&format!(" {}", AngzarrReason::CommandRefused.as_str_name()));
-            fields.push((
-                args::REFUSAL_TYPE.to_string(),
-                type_name(&refusal.type_url).to_string(),
-            ));
+            line.push_str(&format!(" {}", type_name(&refusal.type_url)));
         }
         Some(Why::Transport(transport)) => {
             line.push_str(&format!(" {}", type_name(&transport.type_url)));
@@ -143,26 +137,15 @@ pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String {
     match &letter.payload {
         Some(Payload::RejectedEvents(book)) => {
             if let (Some(page), Some(cover)) = (book.pages.first(), &book.cover) {
-                fields.push(("sequence".to_string(), page.sequence.to_string()));
+                fields.push(("sequence".to_string(), page.plain_sequence().to_string()));
                 fields.push(("stream".to_string(), cover_text(cover)));
             }
-        }
-        Some(Payload::FailedEditionRemoval(cover)) => {
-            fields.push(("stream".to_string(), cover_text(cover)));
         }
         Some(Payload::RejectedCommand(book)) => {
             if let Some(id) = book.page.as_ref().and_then(|p| p.command_id.as_ref()) {
                 fields.push(("command_id".to_string(), id.to_string()));
             }
             if let Some(cover) = &book.cover {
-                fields.push(("stream".to_string(), cover_text(cover)));
-            }
-        }
-        Some(Payload::RejectedReaction(delivery)) => {
-            if let Some(id) = &delivery.command_id {
-                fields.push(("command_id".to_string(), id.to_string()));
-            }
-            if let Some(cover) = &delivery.cover {
                 fields.push(("stream".to_string(), cover_text(cover)));
             }
         }
@@ -238,29 +221,30 @@ pub(crate) fn write(log: &dyn DeadLetterLog, payload: Payload, component: Compon
 }
 
 /// Write the dead letter for `command`, which its domain could not take
-/// for the kernel's `error`.
+/// for the kernel's `error`: none for a fact, which is never dead-lettered
+/// (decision 14.120).
 pub(crate) fn write_command(
     log: &dyn DeadLetterLog,
     catalog: &Catalog,
     command: &Identified,
     error: &KernelError,
 ) {
-    write(
-        log,
-        rejected(command),
-        Component::domain(catalog, command.domain()),
-        Cause::Kernel(error),
-    );
+    if let Some(payload) = rejected(command) {
+        write(
+            log,
+            payload,
+            Component::domain(catalog, command.domain()),
+            Cause::Kernel(error),
+        );
+    }
 }
 
-/// The payload of a letter about `command`: a reaction's
-/// `rejected_reaction`, as it was delivered (decision 14.79), or a
-/// client's `rejected_command`, its ids assigned and its handling as sent.
-pub(crate) fn rejected(command: &Identified) -> Payload {
-    match command.to_delivery() {
-        Some(delivery) => Payload::RejectedReaction(delivery),
-        None => Payload::RejectedCommand(command.to_book()),
-    }
+/// The payload of a letter about `command`: a command's
+/// `rejected_command`, a client's or a produced one, its ids assigned and
+/// a client's Handling as sent. `None` for a fact: angzarr never
+/// dead-letters one (decision 14.120); its sender is answered and retries.
+pub(crate) fn rejected(command: &Identified) -> Option<Payload> {
+    command.to_command().map(Payload::RejectedCommand)
 }
 
 /// Write the dead letter for `payload` (a command, or a projector's
@@ -350,27 +334,10 @@ fn named(payload: &Payload) -> (&str, &str) {
             domain(book.cover.as_ref()),
             book.page
                 .as_ref()
-                .and_then(|p| match &p.body {
-                    Some(command_page::Body::Command(c)) => c.payload.as_ref(),
-                    Some(command_page::Body::Fact(f)) => f.payload.as_ref(),
-                    None => None,
-                })
+                .and_then(|p| p.payload.as_ref())
                 .map_or("", |p| type_name(&p.type_url)),
         ),
-        Payload::RejectedReaction(delivery) => {
-            (domain(delivery.cover.as_ref()), delivery_type(delivery))
-        }
         _ => ("", ""),
-    }
-}
-
-/// A reaction's payload type, either arm.
-fn delivery_type(delivery: &ReactionDelivery) -> &str {
-    match &delivery.body {
-        Some(reaction_delivery::Body::Command(any) | reaction_delivery::Body::Fact(any)) => {
-            type_name(&any.type_url)
-        }
-        None => "",
     }
 }
 
@@ -461,9 +428,8 @@ impl DeadLetterLog for MemoryDeadLetters {
 /// the step that raised it moves (a policy's step, written in that one
 /// write), or in a write of its own at the step's end. The originating
 /// command's own letters are never placed: they come only with its
-/// failure, which ends the call (answered to its caller, never kept),
-/// but a fact the kernel dead-lettered has its letter placed before its
-/// sender is answered `ANGZARR_REASON_FACT_DEAD_LETTERED`. Every letter
+/// failure, which ends the call (answered to its caller, never kept).
+/// Every letter
 /// placed is the call's, whether its write lands or not (a step whose
 /// write fails holds its position, so it runs again and raises the letter
 /// again).
@@ -557,14 +523,8 @@ fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<De
         Some(Payload::RejectedEvents(book)) => book.cover.clone().zip(
             book.pages
                 .first()
-                .map(|p| DeadLetterAt::Sequence(p.sequence)),
+                .map(|p| DeadLetterAt::Sequence(p.plain_sequence())),
         ),
-        Some(Payload::RejectedReaction(delivery)) => delivery.cover.clone().zip(
-            (delivery.command_id.as_ref())
-                .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
-                .map(DeadLetterAt::Command),
-        ),
-        Some(Payload::FailedEditionRemoval(_)) => None,
         Some(Payload::RejectedCommand(book)) => book.cover.clone().zip(
             book.page
                 .as_ref()

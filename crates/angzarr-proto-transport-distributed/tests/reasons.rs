@@ -25,11 +25,7 @@ fn the_keys_are_the_distribution_only_ones() {
             "DISTRIBUTED_REASON_COMPONENT_NOT_REGISTERED",
             "DISTRIBUTED_REASON_COMMANDS_NOT_SERVED",
             "DISTRIBUTED_REASON_PAYLOAD_UNAVAILABLE",
-            // Decision 14.106: the DLQ admin's failures.
-            "DISTRIBUTED_REASON_DEAD_LETTER_STORE_UNAVAILABLE",
-            "DISTRIBUTED_REASON_DEAD_LETTER_NOT_FOUND",
-            "DISTRIBUTED_REASON_DEAD_LETTER_QUERY_INVALID",
-            // Decision 14.117: a follower that stopped taking books.
+            // A subscriber that stopped taking books (C2: lossless drop).
             "DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW",
         ]
     );
@@ -45,8 +41,6 @@ fn a_keys_args_are_its_options_and_found_by_its_name() {
         DistributedReason::PayloadUnavailable.args(),
         &[reason_args::URI, reason_args::CAUSE]
     );
-    assert_eq!(DistributedReason::DeadLetterNotFound.args(), &["id"]);
-    assert_eq!(DistributedReason::DeadLetterQueryInvalid.args(), &["field"]);
     for key in every_key() {
         assert_eq!(
             reason_key_args(key.as_str_name()),
@@ -98,18 +92,6 @@ fn a_keys_surface_is_its_options() {
         (
             DistributedReason::PayloadUnavailable,
             status(Code::Unavailable),
-        ),
-        (
-            DistributedReason::DeadLetterStoreUnavailable,
-            status(Code::Unavailable),
-        ),
-        (
-            DistributedReason::DeadLetterNotFound,
-            status(Code::NotFound),
-        ),
-        (
-            DistributedReason::DeadLetterQueryInvalid,
-            status(Code::InvalidArgument),
         ),
         (DistributedReason::Unspecified, None),
     ] {

@@ -15,9 +15,10 @@
 //! listener beside that answer ([`Unserved::Hidden`]), for it to log
 //! locally: the host writes to no terminal of its own.
 
+use std::convert::Infallible;
 use std::fmt;
 
-use angzarr_embedded::{Failure, Rejected};
+use angzarr_embedded::Failure;
 use coded_diagnostic::{code, Arg, Diagnostic};
 
 use crate::config::Expose;
@@ -90,16 +91,16 @@ pub enum Unserved {
     /// `answer`, exactly as an unknown domain is; `hidden` is the real
     /// reason, the listener's to log locally, never the caller's.
     Hidden {
-        answer: Failure<Rejected>,
+        answer: Failure<Infallible>,
         hidden: NotExposed,
     },
     /// The kernel's own failure, answered as it is.
-    Failed(Failure<Rejected>),
+    Failed(Failure<Infallible>),
 }
 
 impl Unserved {
     /// What the caller is answered.
-    pub fn answer(&self) -> &Failure<Rejected> {
+    pub fn answer(&self) -> &Failure<Infallible> {
         match self {
             Unserved::Hidden { answer, .. } | Unserved::Failed(answer) => answer,
         }

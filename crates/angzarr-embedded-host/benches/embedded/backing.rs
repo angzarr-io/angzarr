@@ -9,12 +9,13 @@
 //! stands in for FULL against NORMAL: it bounds from above what skipping
 //! fsync at commit buys.
 
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use angzarr_embedded::{Failure, Handled, Kernel, Registry, Rejected, SnapshotPolicy};
+use angzarr_embedded::{Answer, Failure, Kernel, Registry, SnapshotPolicy};
 use angzarr_embedded_host::{App, OneStore};
 use angzarr_store_sqlite::SqliteStore;
 use test_dir::{OnPanic, TestDir};
@@ -160,7 +161,7 @@ impl Entry {
         }
     }
 
-    pub async fn send(&self, root: u128, times: u32) -> Result<Handled, Failure<Rejected>> {
+    pub async fn send(&self, root: u128, times: u32) -> Result<Answer, Failure<Infallible>> {
         let book = domain::add(root, next_id(), times);
         let sampled = domain::sampled();
         match self {

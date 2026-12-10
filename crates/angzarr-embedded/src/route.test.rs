@@ -11,7 +11,8 @@ use coded_diagnostic::code;
 fn a_fold_that_fails_carries_its_cause_as_a_key_and_args() {
     use crate::toys::{account, command, cover, registry, Ready};
     use angzarr_proto::v1::AngzarrReason;
-    use angzarr_router::hpb::HandleRequest;
+    use angzarr_router::cpb::HandleRequest;
+    use angzarr_router::router::DynCommandHandler;
 
     let registry = registry();
     let stream = cover("account", 1);
@@ -22,24 +23,21 @@ fn a_fold_that_fails_carries_its_cause_as_a_key_and_args() {
         history: Some(crate::v1::EventBook {
             cover: Some(stream.clone()),
             pages: vec![EventPage {
-                sequence: 0,
+                sequence: Some(crate::v1::Sequence::at(0)),
                 body: Some(crate::v1::event_page::Body::Event(corrupt)),
                 meta: None,
             }],
             snapshot: None,
-            next_sequence: 1,
-            notices: Vec::new(),
+            next_sequence: Some(crate::v1::Sequence::at(1)),
         }),
-        input: Some(command(
+        command: Some(command(
             stream,
             crate::pack(&account::cmd::Deposit { cents: 1 }),
         )),
         ..HandleRequest::default()
     };
-    let error = registry
-        .handler("account")
-        .expect("registered")
-        .dispatch(&request)
+    let handler = registry.handler("account").expect("registered");
+    let error = DynCommandHandler::handle(handler, &request)
         .ready()
         .expect_err("the persisted event does not fold");
     assert_eq!(error.code, AngzarrReason::FoldFailed.as_str_name());
@@ -52,58 +50,34 @@ fn a_fold_that_fails_carries_its_cause_as_a_key_and_args() {
     );
 }
 
-/// A handler's typed refusal goes out under whichever of the six business
-/// statuses it gave, keyed ANGZARR_REASON_COMMAND_REFUSED with its object
-/// beside, and `Rejected` reads that same status and object back. A
-/// handler's own key under a business status is no refusal (decision
-/// 14.95): no `Rejected` reads it.
+/// A handler's typed refusal goes out as the router's refused answer, its
+/// object alone and no status (decision 14.124: a refusal is an answer,
+/// never a gRPC error), and `Rejected` reads it back keyed by the object's
+/// type, with no args.
 #[test]
-fn a_refusal_goes_out_and_reads_back_under_each_business_status() {
-    use angzarr_router::error::{BusinessStatus, CodedError, GrpcCode, HandlerError};
+fn a_refusal_goes_out_as_its_object_and_reads_back_keyed_by_its_type() {
+    use angzarr_router::error::HandlerError;
     use coded_diagnostic::Diagnostic;
 
     use super::{rejection, Rejected};
 
     let object = Any {
         type_url: "type.googleapis.com/toy.meter.v1.MeterSealed".to_string(),
-        value: Vec::new(),
+        value: vec![1, 2],
     };
-    for status in [
-        BusinessStatus::FailedPrecondition,
-        BusinessStatus::InvalidArgument,
-        BusinessStatus::NotFound,
-        BusinessStatus::AlreadyExists,
-        BusinessStatus::OutOfRange,
-        BusinessStatus::PermissionDenied,
-    ] {
-        let HandlerError::Coded(typed) = rejection((), status, object.clone()) else {
-            panic!("a rejection is coded");
-        };
-        assert_eq!(typed.grpc, GrpcCode::from(status), "{status:?}");
-        assert_eq!(typed.code, "ANGZARR_REASON_COMMAND_REFUSED", "{status:?}");
-        assert_eq!(
-            typed.extras.get("refusal_type").map(String::as_str),
-            Some("toy.meter.v1.MeterSealed")
-        );
-        let read = Rejected::of(&typed).expect("a typed refusal");
-        assert_eq!(read.status(), status);
-        assert_eq!(read.code(), "ANGZARR_REASON_COMMAND_REFUSED");
-        assert_eq!(read.refusal_object(), &object);
-        assert_eq!(read.as_coded(), typed, "read back as it went out");
-        assert_eq!(
-            read.as_refusal(),
-            typed.as_refusal().expect("Translate's form"),
-            "what a refused policy's Translate is handed"
-        );
-
-        let untyped = CodedError {
-            refusal: None,
-            ..typed
-        };
-        assert_eq!(Rejected::of(&untyped), None, "{status:?}");
-    }
-    let bug = CodedError::bug("toy-meter-low", []);
-    assert_eq!(Rejected::of(&bug), None);
+    let HandlerError::Refused(refusal) = rejection((), object.clone()) else {
+        panic!("a rejection is the router's refusal");
+    };
+    assert_eq!(refusal.packed(), &object);
+    assert_eq!(refusal.key(), "toy.meter.v1.MeterSealed");
+    let read = Rejected::of(object.clone());
+    assert_eq!(read.code(), "toy.meter.v1.MeterSealed");
+    assert!(read.args().is_empty(), "a refusal's object is its detail");
+    assert_eq!(
+        read.refusal_object(),
+        &object,
+        "what a refused policy's Translate is handed"
+    );
 }
 
 /// What this thread holds allocated, net: every allocation counted against
@@ -165,18 +139,14 @@ mod counted {
 /// nothing behind.
 #[test]
 fn a_stream_of_distinct_child_codes_leaks_nothing() {
-    use angzarr_router::error::{BusinessStatus, CodedError};
+    use angzarr_router::error::CodedError;
     use coded_diagnostic::Diagnostic;
 
     let answered = |n: usize| {
-        let refusal = CodedError::refused(
-            BusinessStatus::FailedPrecondition,
-            Any {
-                type_url: format!("type.googleapis.com/child.v1.Refused{n}"),
-                value: n.to_string().into_bytes(),
-            },
-        );
-        let rejected = super::Rejected::of(&refusal).expect("a typed refusal");
+        let rejected = super::Rejected::of(Any {
+            type_url: format!("type.googleapis.com/child.v1.Refused{n}"),
+            value: n.to_string().into_bytes(),
+        });
         let shown = (
             rejected.to_string(),
             rejected.code().len(),
@@ -208,23 +178,18 @@ fn a_stream_of_distinct_child_codes_leaks_nothing() {
     );
 }
 
-/// A kept refusal is the handler's value beside the report: two
-/// rejections are equal by their reports, refusal objects and statuses
-/// alone, kept or not, and a kept one shows only that it is kept.
+/// A kept refusal is the handler's value beside the object: two
+/// rejections are equal by their refusal objects alone, kept or not, and a
+/// kept one shows only that it is kept.
 #[test]
-fn a_rejection_is_compared_and_shown_by_its_report_not_its_kept_value() {
-    use angzarr_router::error::{BusinessStatus, CodedError};
+fn a_rejection_is_compared_and_shown_by_its_object_not_its_kept_value() {
     use std::sync::Arc;
 
-    let coded = |code: &str| {
-        CodedError::refused(
-            BusinessStatus::FailedPrecondition,
-            crate::pack(&crate::toys::ToyRefusal {
-                code: code.to_string(),
-            }),
-        )
+    let of = |code: &str| {
+        super::Rejected::of(crate::pack(&crate::toys::ToyRefusal {
+            code: code.to_string(),
+        }))
     };
-    let of = |code: &str| super::Rejected::of(&coded(code)).expect("a typed refusal");
     let bare = of("toy-account-overdrawn");
     let kept = of("toy-account-overdrawn")
         .kept(Some(Arc::new(crate::toys::Refused::Overdrawn { short: 8 })));
@@ -256,8 +221,11 @@ fn a_spec_key_is_coded_under_its_declared_status() {
         coded.extras.get("type_url").map(String::as_str),
         Some("/a.B")
     );
-    assert_eq!(coded.refusal, None);
     for (grpc, expected) in [
+        (
+            super::spec_coded(AngzarrReason::ExpectedSequenceMismatch, []).grpc,
+            GrpcCode::Aborted,
+        ),
         (
             super::spec_coded(AngzarrReason::EditionNotForked, []).grpc,
             GrpcCode::FailedPrecondition,
@@ -284,7 +252,7 @@ fn a_spec_key_is_coded_under_its_declared_status() {
         Some(GrpcCode::FailedPrecondition)
     );
     assert_eq!(
-        AngzarrReason::FactDeadLettered.key(),
-        "ANGZARR_REASON_FACT_DEAD_LETTERED"
+        AngzarrReason::ExpectedSequenceMismatch.key(),
+        "ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH"
     );
 }

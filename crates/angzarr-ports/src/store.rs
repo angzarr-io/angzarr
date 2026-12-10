@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{
-    event_page, meta_event, AngzarrDeadLetter, Cover, EditionSummary, EventBook, EventPage,
-    MetaEvent, Snapshot,
+    event_page, meta_event, AngzarrDeadLetter, Cover, EditionEnded, EditionSummary, EventBook,
+    EventMeta, EventPage, MetaEvent, Sequence, Snapshot,
 };
 use prost_types::{Any, Timestamp};
 
@@ -189,12 +189,15 @@ pub struct Written {
 ///   then its own, numbered on; main's later events never reach it. Every
 ///   read, lookup and write sees that history. Snapshots and positions
 ///   never fall through.
-/// - An edition exists while a fork of it remains. Its deletion is by
-///   enumeration: each forked stream's rows are removed directly
-///   ([`Editions::remove_edition_stream`]), and nothing is appended for it.
-///   A step's position on a stream of an edition that no longer exists,
-///   with no rows of it, is refused [`StoreError::EditionNotFound`], so
-///   nothing re-creates a deleted edition but a fork.
+/// - An edition exists once a stream is forked in it. Editions END, and
+///   are never deleted (decision 14.129): an ended stream's last event is
+///   its `EditionEnded` ([`is_ended`]), appended by
+///   [`Editions::end_edition`], and any later write of events to it is
+///   refused [`StoreError::EditionEnded`] (a write of marks on it lands: a
+///   handler moves past the `EditionEnded` it was handed). A step's
+///   position on a stream of an edition that does not exist, with no rows
+///   of it, is refused [`StoreError::EditionNotFound`], so only a fork
+///   makes an edition.
 /// - Main is never written by any of it.
 pub trait EventStore: MaybeSend + MaybeSync {
     /// Land `write` at once, or none of it. Refused, writing nothing: its
@@ -203,8 +206,8 @@ pub trait EventStore: MaybeSend + MaybeSync {
     /// ([`StoreError::Discontinuous`]); a mark whose stored position is not
     /// the one it expects ([`StoreError::PositionMoved`]); a row of a
     /// component other than its owner ([`StoreError::ForeignRow`]); the
-    /// edition refusals above. An empty page list checks `expected` and
-    /// writes no event.
+    /// edition refusals above, an ended stream's included. An empty page
+    /// list checks `expected` and writes no event.
     fn write(
         &self,
         write: Write<'_>,
@@ -384,6 +387,8 @@ impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
 ///   from its default state there, and what the edition writes after it
 ///   continues past it. An edition stream with no row of its own reads as
 ///   main's: a purge of it removes nothing and appends nothing.
+///   An ended edition stream takes no tombstone, as it takes no event: its
+///   purge is refused [`StoreError::EditionEnded`], removing nothing.
 /// - A head is a length and sequences never restart, so a stream purged
 ///   and written again can never pass the guard or a position for the
 ///   stream it was.
@@ -426,9 +431,34 @@ pub fn is_fork(page: &EventPage) -> bool {
     )
 }
 
+/// Whether `page` is a stream's end in its edition: its body is the
+/// framework meta-event `EditionEnded` (decision 14.129), the last event of
+/// an ended stream.
+pub fn is_ended(page: &EventPage) -> bool {
+    matches!(
+        &page.body,
+        Some(event_page::Body::MetaEvent(MetaEvent {
+            kind: Some(meta_event::Kind::Ended(_)),
+        }))
+    )
+}
+
+/// The `EditionEnded` page at `sequence`, stamped `meta`: what
+/// [`Editions::end_edition`] appends to each stream it ends.
+pub fn edition_ended(sequence: u64, meta: &EventMeta) -> EventPage {
+    EventPage {
+        body: Some(event_page::Body::MetaEvent(MetaEvent {
+            kind: Some(meta_event::Kind::Ended(EditionEnded {})),
+        })),
+        meta: Some(meta.clone()),
+        sequence: Some(Sequence::at(sequence)),
+    }
+}
+
 /// Opt-in: the administration of editions as per-stream forks (14.32).
 /// There is no registry: an edition is known while a fork event of it
 /// exists. A fork is a write (see [`EventStore`]); main is never written.
+/// Nothing is ever removed: an edition ends (decision 14.129).
 pub trait Editions: MaybeSend + MaybeSync {
     /// `ListEditions`: one summary per edition holding a fork event, by
     /// name, derived on each call: every stream's fork, as the reference of
@@ -437,25 +467,26 @@ pub trait Editions: MaybeSend + MaybeSync {
         &self,
     ) -> impl Future<Output = Result<Vec<EditionSummary>, StoreError>> + MaybeSend;
 
-    /// `DeleteEdition`'s step for one stream (decision 14.107: deletion by
-    /// enumeration, nothing appended, nothing propagated): remove every row
-    /// of edition stream `stream` directly: its events, the fork included,
-    /// its snapshot, the positions on it, the dead letters about it, and the
-    /// outbox entries of its edition written with it. It then reads as
-    /// main's again, and a later input to it is refused
-    /// [`StoreError::EditionNotForked`]. Refused for main
-    /// ([`StoreError::EditionNameRequired`]), removing nothing. A stream with
-    /// no row left answers 0. Returns how many events it removed.
-    fn remove_edition_stream(
+    /// `EndEdition` (decision 14.129; edition-meta-events.md §4): append
+    /// one `EditionEnded` page, stamped `meta`, at the head of every stream
+    /// forked in edition `name` that has not ended, in one transaction
+    /// where the store allows. Idempotent per stream: an ended stream is
+    /// left as it is. Nothing is removed, and main is never touched.
+    /// Refused, writing nothing: an empty name
+    /// ([`StoreError::EditionNameRequired`]); an edition no stream is forked
+    /// in ([`StoreError::EditionNotFound`]). Returns how many streams it
+    /// ended now (0 when every one had ended already).
+    fn end_edition(
         &self,
-        stream: StreamRef<'_>,
+        name: &str,
+        meta: &EventMeta,
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
 }
 
 /// Opt-in: whether an edition exists, with no write and no administration:
 /// the one question a reader of editions asks, so a read-only handle can
 /// answer "unknown edition" ([`StoreError::UnknownEdition`], NOT_FOUND on the
-/// wire) without holding [`Editions`], whose `remove_edition_stream` writes.
+/// wire) without holding [`Editions`], whose `end_edition` writes.
 ///
 /// An edition exists while a fork of it remains (see [`Editions`]); main has
 /// no name and is not asked about. Every [`Editions`] store is one (below:
@@ -573,13 +604,18 @@ pub trait ReadByCorrelation: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<Vec<EventBook>, StoreError>> + MaybeSend;
 }
 
-/// Opt-in: every stream of every domain. REQUIRED of any backend serving
-/// angzarr's `QueryService`, whose `GetAggregateRoots` lists every stream
-/// across all domains. Not folded into [`EventStore::covers`]: that needs a
-/// domain, and the base contract has no list of domains. It answers exactly
-/// `covers(d)` over every domain `d` holding a stream, in domain order.
+/// Opt-in: every stream, or one domain's. REQUIRED of any backend serving
+/// `EventQueryService.ListStreams`, which lists every stream across all
+/// domains, or with its domain filter one domain's (decision 14.128). Not
+/// folded into [`EventStore::covers`]: that needs a domain, and the base
+/// contract has no list of domains. With no `domain` it answers exactly
+/// `covers(d)` over every domain `d` holding a stream, in domain order; with
+/// one, exactly `covers(domain)`.
 pub trait ListStreams: MaybeSend + MaybeSync {
-    fn list_streams(&self) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
+    fn list_streams(
+        &self,
+        domain: Option<&str>,
+    ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
 }
 
 /// Opt-in: a driver's record of what its handler (a projector, a policy:
@@ -615,9 +651,8 @@ pub struct OutboxEntry {
     pub origin: String,
     /// The message, opaque: a `CommandBook` today.
     pub message: Any,
-    /// The edition whose processing wrote it (`None`: main's). An edition's
-    /// entries are its rows: removing an edition stream removes those
-    /// written with it (decision 14.107).
+    /// The edition whose processing wrote it (`None`: main's): an edition's
+    /// entries are its rows, kept apart from main's (decision 14.107).
     pub edition: Option<String>,
 }
 
@@ -699,9 +734,8 @@ impl DeadLetter {
 /// per stream or by key. Ordering is per stream only: a stream's letters
 /// in key order ([`DeadLetterKey`]), and nothing orders one stream's
 /// against another's. A letter about an edition stream is that stream's,
-/// never main's. A [`Purge`] of a stream, and the removal of an edition
-/// stream ([`Editions::remove_edition_stream`]), remove its letters with
-/// its other rows.
+/// never main's. A [`Purge`] of a stream removes its letters with its other
+/// rows.
 pub trait DeadLetterStore: MaybeSend + MaybeSync {
     /// Every letter about `stream`, in key order.
     fn dead_letters(
@@ -871,8 +905,11 @@ impl<T: PositionStore + ?Sized> PositionStore for Arc<T> {
 }
 
 impl<T: ListStreams + ?Sized> ListStreams for Arc<T> {
-    fn list_streams(&self) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend {
-        (**self).list_streams()
+    fn list_streams(
+        &self,
+        domain: Option<&str>,
+    ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend {
+        (**self).list_streams(domain)
     }
 }
 

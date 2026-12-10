@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use angzarr_embedded::KernelError;
 use angzarr_proto::v1 as pb;
-use angzarr_router::hpb;
+use angzarr_router::cpb;
 use angzarr_router::router::{CommandHandler, PolicyComponent, ProjectorHandler};
 use coded_diagnostic::Report;
 
@@ -64,7 +64,7 @@ pub enum Outcome {
 /// events for a policy (its first page, the trigger) or a projector.
 #[derive(Clone, Debug)]
 pub enum Input {
-    Command(Box<hpb::HandleRequest>),
+    Command(Box<cpb::HandleRequest>),
     Events(Box<pb::EventBook>),
 }
 
@@ -77,12 +77,12 @@ impl Input {
     /// `type_url`, `payload` its encoded message (empty: every field its
     /// default).
     pub fn command(domain: &str, type_url: &str, payload: Vec<u8>) -> Input {
-        Input::Command(Box::new(hpb::HandleRequest {
-            input: Some(pb::CommandBook {
+        Input::Command(Box::new(cpb::HandleRequest {
+            command: Some(pb::CommandBook {
                 cover: Some(probe_cover(domain)),
                 page: Some(pb::CommandPage {
-                    body: Some(pb::command_page::Body::Command(pb::Command {
-                        payload: Some(packed(type_url, payload)),
+                    payload: Some(packed(type_url, payload)),
+                    provenance: Some(pb::command_page::Provenance::Client(pb::ClientProvenance {
                         handling: None,
                     })),
                     ..pb::CommandPage::default()
@@ -92,7 +92,7 @@ impl Input {
                 cover: Some(probe_cover(domain)),
                 ..pb::EventBook::default()
             }),
-            ..hpb::HandleRequest::default()
+            ..cpb::HandleRequest::default()
         }))
     }
 
@@ -102,13 +102,12 @@ impl Input {
         Input::Events(Box::new(pb::EventBook {
             cover: Some(probe_cover(domain)),
             pages: vec![pb::EventPage {
-                sequence: 0,
+                sequence: Some(pb::Sequence::at(0)),
                 body: Some(pb::event_page::Body::Event(packed(type_url, payload))),
                 ..pb::EventPage::default()
             }],
-            next_sequence: 1,
+            next_sequence: Some(pb::Sequence::at(1)),
             snapshot: None,
-            notices: Vec::new(),
         }))
     }
 }
@@ -315,21 +314,21 @@ async fn handle(
     let answered = match (kind, input) {
         (ComponentKindConfig::Domain, Input::Command(command)) => {
             RemoteCommandHandler::new(name, descriptor, link, call_timeout)
-                .dispatch(&command)
+                .handle(&command)
                 .await
                 .map(drop)
         }
         (ComponentKindConfig::Policy, Input::Events(book)) => {
             RemotePolicyHandler::new(name, descriptor, link, call_timeout)
-                .react(&hpb::ReactRequest {
-                    trigger: Some(*book),
+                .react(&cpb::ReactRequest {
+                    events: Some(*book),
                 })
                 .await
                 .map(drop)
         }
         (ComponentKindConfig::Projector, Input::Events(book)) => {
             RemoteProjectorHandler::new(name, descriptor, link, call_timeout)
-                .dispatch(&hpb::ProjectRequest {
+                .dispatch(&cpb::ProjectRequest {
                     events: Some(*book),
                 })
                 .await

@@ -17,20 +17,17 @@ publish = false
 # features. The coordinator crate's own features are enabled by these.
 [features]
 default = ["commands", "reads"]
-# The CommandHandlerCoordinatorService (`Handle`). A read-only container
-# builds without it.
+# The CommandHandlerCoordinatorService (`Handle`, `Record` and their
+# variants) and the EditionAdminService (`EndEdition`). A read-only
+# container builds without it.
 commands = ["angzarr-coordinator/commands"]
-# The EventQueryService (`GetEvents`).
+# The EventQueryService (`GetEvents`, `ListStreams`).
 reads = ["angzarr-coordinator/reads", "dep:angzarr-reads"]
-# The EventStreamService (`Subscribe`, one stream: catch-up, then live on
-# the store's commit push with its change token polled as the fallback).
+# The EventStreamService (`Subscribe`, one stream or one domain's: catch-up,
+# then live on the store's commit push with its change token polled as the fallback).
 # Off by default: a read half that follows needs a store with `Watch` and
 # `CommitNotify`. It links tokio's timer and `select!`.
 subscribe = ["reads", "tokio/time", "tokio/macros"]
-# The RemoteProjectorService (a remote projector's push, `Follow`, with credit)
-# and `ListStreams` with an optional domain filter: docs/design/remote-tail.md.
-# Off by default.
-tail = ["reads", "dep:angzarr-proto-transport-tail", "dep:angzarr-bus", "tokio/time", "tokio/macros"]
 # TLS on a TCP listener (`Listener::tls`): the server does the handshake.
 # Off by default; with it off nothing of TLS is linked. It enables tonic's
 # `tls-ring` and never `tls-aws-lc`, so ring is the one crypto provider.
@@ -49,10 +46,6 @@ angzarr-ports = { path = "../angzarr-ports" }
 angzarr-proto = { path = "../angzarr-proto" }
 # The services as tonic stubs (server side).
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
-# The store tail's stubs, behind the `tail` feature.
-angzarr-proto-transport-tail = { path = "../angzarr-proto-transport-tail", optional = true }
-# The remote projector's writer half (`RemoteProjector`), behind `tail`.
-angzarr-bus = { path = "../angzarr-bus", optional = true }
 # The read engine, behind the `reads` feature.
 angzarr-reads = { path = "../angzarr-reads", optional = true }
 # google.rpc.Status and ErrorInfo, on the wire as googleapis defines them
@@ -80,12 +73,7 @@ coded-diagnostic = { workspace = true, features = ["build"] }
 [dev-dependencies]
 # The tests' counter domain's store; `contract`'s stream and page builders.
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "contract"] }
-# The remote projector's tests (tests/tail.rs) run with `tail` on whatever
-# the build's feature set is, so the crate kills its own mutants there.
-angzarr-coordinator-grpc = { path = ".", features = ["tail"] }
-angzarr-bus = { path = "../angzarr-bus" }
 mutants.workspace = true
-angzarr-proto-transport-tail = { path = "../angzarr-proto-transport-tail" }
 # Each test's scratch directory (a short path, for a socket).
 test-dir.workspace = true
 # A UDS client: tonic's channel over a connector, whose stream hyper reads

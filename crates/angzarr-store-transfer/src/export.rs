@@ -426,7 +426,8 @@ impl Counts {
                 count.head = Count(sequence + 1);
             }
             ExportRow::Snapshot { stored, .. } => {
-                let sequence = Snapshot::decode(stored.as_slice()).map_or(0, |s| s.sequence);
+                let sequence = Snapshot::decode(stored.as_slice())
+                    .map_or(0, |s| s.sequence.map_or(0, |at| at.sequence));
                 count.snapshot = Some(Count(sequence));
             }
             ExportRow::Position { .. } => count.positions.0 += 1,

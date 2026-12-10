@@ -1,8 +1,12 @@
-//! A stream addressed by its natural key, and a command wrapped for it.
+//! A stream addressed by its natural key, and a command or a fact wrapped
+//! for it.
 
-use crate::toys::{command_id, registry, Account, AccountCmd};
-use crate::v1::{command_page, CommandBook, Cover, Handling};
-use crate::{check, ids, CommandBookExt, CoverExt, Payload};
+use crate::toys::{command_id, origin, registry, Account, AccountCmd, AccountFact};
+use crate::v1::{
+    command_page, fact_page, ClientProvenance, CommandBook, Cover, FactPage, Handling, Produced,
+    ReferenceBook, Sequence,
+};
+use crate::{check, ids, CommandBookExt, CoverExt, Payload, ReferenceBookExt};
 
 #[test]
 fn a_natural_cover_is_the_main_stream_rooted_at_its_keys_uuidv5() {
@@ -40,12 +44,13 @@ fn a_command_book_carries_the_payload_to_the_cover_with_no_ids_and_no_handling()
     let page = book.page.expect("a page");
     assert_eq!(page.command_id, None);
     assert_eq!(page.correlation_id, None);
+    assert_eq!(page.payload, Some(payload));
     assert_eq!(
-        page.body,
-        Some(command_page::Body::Command(crate::v1::Command {
-            payload: Some(payload),
-            handling: None,
-        }))
+        page.provenance,
+        Some(command_page::Provenance::Client(ClientProvenance {
+            handling: None
+        })),
+        "a client's command, deciding against no stated head"
     );
     // The book the kernel checks, as a hand-built one would be.
     let checked = check(
@@ -56,10 +61,10 @@ fn a_command_book_carries_the_payload_to_the_cover_with_no_ids_and_no_handling()
     assert_eq!(checked.domain(), <Account as crate::Domain>::NAME);
 }
 
-/// The command's Handling, if its page holds a command.
+/// The command's Handling, if its page holds a client's command.
 fn handling(book: &CommandBook) -> Option<Handling> {
-    match book.page.as_ref().and_then(|page| page.body.as_ref()) {
-        Some(command_page::Body::Command(command)) => command.handling,
+    match book.page.as_ref().and_then(|page| page.provenance.as_ref()) {
+        Some(command_page::Provenance::Client(client)) => client.handling,
         _ => None,
     }
 }
@@ -70,26 +75,60 @@ fn at_sets_the_commands_expected_sequence() {
     assert_eq!(
         handling(&book.clone().at(7)),
         Some(Handling {
-            expected_sequence: Some(7),
+            expected_sequence: Some(Sequence::at(7)),
         })
     );
     assert_eq!(
         handling(&book.at(7).at(3)),
         Some(Handling {
-            expected_sequence: Some(3),
+            expected_sequence: Some(Sequence::at(3)),
         }),
         "the last head sent is the one named"
     );
 }
 
+/// Only a client decides against a head: a produced command carries no
+/// Handling, so `at` leaves it as stamped.
 #[test]
-fn at_leaves_a_fact_unchanged() {
-    let fact = crate::toys::fact(
-        crate::toys::cover("account", 1),
-        AccountCmd::Open.to_any(),
-        "ext-1",
+fn at_leaves_a_produced_command_unchanged() {
+    let produced = CommandBook {
+        page: Some(crate::v1::CommandPage {
+            provenance: Some(command_page::Provenance::Produced(Produced {
+                component: "bookkeeping".to_string(),
+                ..Produced::default()
+            })),
+            ..crate::v1::CommandPage::default()
+        }),
+        ..CommandBook::command(crate::toys::cover("account", 1), AccountCmd::Open.to_any())
+    };
+    assert_eq!(produced.clone().at(7), produced);
+}
+
+/// An external fact is its own book, with its origin and no ids: the
+/// kernel derives its id and correlation from the origin's external id.
+#[test]
+fn a_fact_book_carries_the_payload_from_its_origin_with_no_ids() {
+    let cover = crate::toys::cover("account", 1);
+    let payload = AccountFact::PaymentReceived(5).to_any();
+    let book = ReferenceBook::fact(cover.clone(), payload.clone(), origin("pi_5"));
+    assert_eq!(
+        book,
+        ReferenceBook {
+            cover: Some(cover.clone()),
+            page: Some(FactPage {
+                payload: Some(payload),
+                provenance: Some(fact_page::Provenance::External(origin("pi_5"))),
+                fact_id: None,
+                correlation_id: None,
+            }),
+        }
     );
-    assert_eq!(fact.clone().at(7), fact);
+    assert_eq!(
+        ReferenceBook::fact_of(cover, &AccountFact::PaymentReceived(5), origin("pi_5")),
+        book,
+        "a fact of a payload is the fact of its packing"
+    );
+    check(book, registry().catalog()).expect("well formed");
 }
 
 #[test]

@@ -23,18 +23,8 @@ impl TryFrom<crate::wire::shapes::common::v1::Money> for Money {
         })
     }
 }
-/// What a command handler fails with, and the status a typed
-/// refusal is refused under.
-pub use ::angzarr_embedded::markup::{BusinessStatus, Failed, Unrefusable};
-/// A typed refusal message: the status it is refused under, the
-/// `(refusal_status)` its message declares (there is no default).
-/// Every refusal message of the domain layer implements it; a
-/// generated adapter refuses under it, and a hand-written handler
-/// reads it for the same status.
-pub trait Refusal {
-    /// The business status the refusal is refused with.
-    const REFUSAL_STATUS: BusinessStatus;
-}
+/// What a command handler fails with.
+pub use ::angzarr_embedded::markup::{Failed, Unrefusable};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as

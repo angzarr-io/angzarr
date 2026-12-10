@@ -13,15 +13,15 @@ use std::time::Duration;
 
 use angzarr_embedded::testing::{MemoryStore, Ready as _, Samples};
 use angzarr_embedded::v1::{
-    command_page, component_descriptor, event_page, meta_event, AggregateDescriptor, Command,
-    CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover, EditionCreated, EventMeta,
-    EventPage, Fact, FactOrigin, Handling, MetaEvent, ProcessManagerDescriptor, ReactionDelivery,
-    Snapshot, StateDescriptor, Uuid,
+    command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
+    ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
+    EditionCreated, EventMeta, EventPage, FactOrigin, FactPage, Handling, MetaEvent,
+    ProcessManagerDescriptor, ReferenceBook, Sequence, Snapshot, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
-    Answered as PortAnswer, Any, Coordinated, CoordinatorPort, EventStore, Failure, Handled,
+    Answer, Answered as PortAnswer, Any, Coordinated, CoordinatorPort, EventStore, Failure, Input,
     Kernel, MemoryDeadLetters, OnRetryable, PositionKey, PositionStore, Recorded, Registry,
-    Rejected, SnapshotStore, StreamRef, Timestamp, Wait, Write, DEAD_LETTER_PREFIX,
+    SnapshotStore, StreamRef, Timestamp, Wait, Write, DEAD_LETTER_PREFIX,
 };
 
 use crate::tests::answer::Answered;
@@ -82,9 +82,10 @@ pub(crate) struct Coordinator {
     pub(crate) waits: Waits,
     pub(crate) log: MemoryDeadLetters,
     /// Inputs given, not yet handled.
-    pub(crate) pending: Vec<CommandBook>,
-    /// Every input handled, with its answer, in order.
-    pub(crate) handled: Vec<(CommandBook, Result<Handled, Failure<Rejected>>)>,
+    pub(crate) pending: Vec<Input>,
+    /// Every input handled, with its answer, in order: a fact's is
+    /// accepted or the call's failure.
+    pub(crate) handled: Vec<(Input, Result<Answer, Failure<Infallible>>)>,
     /// Each stream's length when the first when began: what the givens
     /// wrote.
     baseline: Option<BTreeMap<String, u64>>,
@@ -99,6 +100,8 @@ pub(crate) struct Coordinator {
     pub(crate) absent: BTreeSet<String>,
     /// The chain's depth limit, if not the kernel's default.
     pub(crate) depth: Option<usize>,
+    /// The window cap, if not the kernel's default.
+    pub(crate) window_cap: Option<u64>,
     /// Each component's domain, by the name a scenario gives it.
     pub(crate) names: BTreeMap<String, String>,
     /// The correlation an order's events are recorded under when a when
@@ -116,46 +119,56 @@ pub(crate) struct Coordinator {
     /// Each catch-up projector a scenario declares, by name: its source
     /// domain and every book it was handed (processed_state.feature).
     pub(crate) projectors: BTreeMap<String, crate::tests::processed::Projected>,
-    /// Domains another coordinator owns, by name: each the deliveries its
+    /// Domains another coordinator owns, by name: each the inputs its
     /// port was handed, as the policy's coordinator stamped them.
     pub(crate) remotes: BTreeMap<String, Remote>,
+    /// What each EndEdition came to: how many streams it ended, or why
+    /// not.
+    pub(crate) ended: Vec<Result<u64, angzarr_embedded::KernelError>>,
+    /// How many EndEdition calls the edition store fails before it takes
+    /// one.
+    pub(crate) edition_failures: u32,
 }
 
-/// A coordinator elsewhere owning a domain: it keeps every
-/// `ReactionDelivery` handed to it and applies each, persisting nothing
-/// the scenario reads.
+/// A coordinator elsewhere owning a domain: it keeps every input handed
+/// to it and accepts each, persisting nothing the scenario reads.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Remote(Arc<Mutex<Vec<ReactionDelivery>>>);
+pub(crate) struct Remote(Arc<Mutex<Vec<Input>>>);
 
 impl Remote {
-    /// Every delivery handed to it, in order.
-    pub(crate) fn delivered(&self) -> Vec<ReactionDelivery> {
+    /// Every input handed to it, in order.
+    pub(crate) fn delivered(&self) -> Vec<Input> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+
+    /// `input` kept, and accepted.
+    fn keep(&self, input: Input) -> Coordinated<'_> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(input);
+        Box::pin(async { Ok(applied()) })
+    }
 }
 
 /// A remote coordinator's answer: applied, its events not the scenario's.
 fn applied() -> PortAnswer {
-    PortAnswer {
+    PortAnswer::Accepted {
         events: None,
         delivery: angzarr_embedded::v1::DeliveryOutcome::Applied,
     }
 }
 
 impl CoordinatorPort for Remote {
-    fn handle(&self, _book: CommandBook) -> Coordinated<'_> {
-        Box::pin(async { Ok(applied()) })
+    fn handle(&self, book: CommandBook) -> Coordinated<'_> {
+        self.keep(book.into())
     }
 
-    fn deliver(&self, delivery: ReactionDelivery) -> Coordinated<'_> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(delivery);
-        Box::pin(async { Ok(applied()) })
+    fn record(&self, book: ReferenceBook) -> Coordinated<'_> {
+        self.keep(book.into())
     }
 }
 
@@ -247,6 +260,7 @@ impl Coordinator {
             policies: Vec::new(),
             absent: BTreeSet::new(),
             depth: None,
+            window_cap: None,
             names: BTreeMap::new(),
             order_correlation: None,
             resumed: Vec::new(),
@@ -255,6 +269,8 @@ impl Coordinator {
             sidecars: BTreeMap::new(),
             clock: None,
             remotes: BTreeMap::new(),
+            ended: Vec::new(),
+            edition_failures: 0,
         }
     }
 
@@ -320,12 +336,11 @@ impl Coordinator {
     /// `RemoveEverything`, the one C-0540 sends to no handler.
     fn order_domain(&mut self) {
         let business = self.business("order");
-        let mut error = crate::tests::policy::internal("ANGZARR_REASON_UNKNOWN_COMMAND_TYPE");
-        error.grpc = angzarr_embedded::angzarr_router::error::GrpcCode::Internal;
+        let error = crate::tests::policy::internal("ANGZARR_REASON_UNKNOWN_COMMAND_TYPE");
         business.rule(crate::tests::business::Rule {
             input: "RemoveEverything".to_string(),
             once: None,
-            error,
+            refusal: error.into(),
         });
     }
 
@@ -392,7 +407,7 @@ impl Coordinator {
         let pages: Vec<EventPage> = (head..)
             .zip(names)
             .map(|(sequence, name)| EventPage {
-                sequence,
+                sequence: Some(Sequence::at(sequence)),
                 body: Some(event_page::Body::Event(Any {
                     type_url: self.type_url(&cover.domain, name),
                     value: Vec::new(),
@@ -421,7 +436,7 @@ impl Coordinator {
         rules_version: &str,
     ) {
         let snapshot = Snapshot {
-            sequence,
+            sequence: Some(Sequence::at(sequence)),
             state: Some(Any {
                 type_url: state_type.to_string(),
                 value: b"given".to_vec(),
@@ -464,14 +479,6 @@ impl Coordinator {
             .expect("the in-memory store reads")
     }
 
-    /// The policy `name`'s position on `cover` written back to its start,
-    /// so its next catch-up runs it over every event again.
-    pub(crate) fn rewind(&self, name: &str, cover: &Cover) {
-        angzarr_embedded::testing::mark(&self.store, name, sref(cover), 0)
-            .ready()
-            .expect("the position is written");
-    }
-
     /// Every stream of `domain` the store holds.
     pub(crate) fn store_covers(&self, domain: &str) -> Vec<Cover> {
         self.store
@@ -490,7 +497,7 @@ impl Coordinator {
             .unwrap_or(0);
         self.pages(cover)
             .into_iter()
-            .filter(|page| page.sequence >= from)
+            .filter(|page| page.plain_sequence() >= from)
             .filter(|page| {
                 !angzarr_embedded::angzarr_router::page_event(page)
                     .is_some_and(|p| p.type_url.ends_with(".OrderNoteAdded"))
@@ -505,17 +512,26 @@ impl Coordinator {
             type_url: self.type_url(&cover.domain, name),
             value: Vec::new(),
         };
-        self.book(
-            cover,
-            command_page::Body::Command(Command {
+        self.business(&cover.domain).sent(name);
+        self.inputs += 1;
+        let mut bytes = [0x0c; 16];
+        bytes[12..].copy_from_slice(&self.inputs.to_be_bytes());
+        CommandBook {
+            cover: Some(cover.clone()),
+            page: Some(CommandPage {
                 payload: Some(payload),
-                handling: None,
+                provenance: Some(command_page::Provenance::Client(ClientProvenance {
+                    handling: None,
+                })),
+                command_id: Some(Uuid::from_bytes(bytes)),
+                ..CommandPage::default()
             }),
-        )
+        }
     }
 
-    /// A fact of the type `name` to `cover` from `external_id`.
-    pub(crate) fn fact(&mut self, cover: &Cover, name: &str, external_id: &str) -> CommandBook {
+    /// A fact of the type `name` to `cover` from `external_id`, its fact
+    /// id left to the coordinator, which derives it from its origin.
+    pub(crate) fn fact(&mut self, cover: &Cover, name: &str, external_id: &str) -> ReferenceBook {
         let payload = Any {
             type_url: self.type_url(&cover.domain, name),
             value: Vec::new(),
@@ -524,43 +540,25 @@ impl Coordinator {
             external_id: external_id.to_string(),
             description: "a webhook".to_string(),
         };
-        self.book(
-            cover,
-            command_page::Body::Fact(Fact {
-                payload: Some(payload),
-                origin: Some(origin),
-            }),
-        )
-    }
-
-    fn book(&mut self, cover: &Cover, body: command_page::Body) -> CommandBook {
         self.inputs += 1;
-        let command_id = match &body {
-            command_page::Body::Fact(_) => None,
-            command_page::Body::Command(_) => {
-                let mut bytes = [0x0c; 16];
-                bytes[12..].copy_from_slice(&self.inputs.to_be_bytes());
-                Some(Uuid::from_bytes(bytes))
-            }
-        };
-        CommandBook {
+        ReferenceBook {
             cover: Some(cover.clone()),
-            page: Some(CommandPage {
-                body: Some(body),
-                command_id,
-                ..CommandPage::default()
+            page: Some(FactPage {
+                payload: Some(payload),
+                provenance: Some(fact_page::Provenance::External(origin)),
+                ..FactPage::default()
             }),
         }
     }
 
-    /// `book`, a command, expecting `expected` (`None`: unset; its
-    /// `Command.handling`, decision 14.79).
+    /// `book`, a client's command, expecting `expected` (`None`: unset;
+    /// its `Handling`, decision 14.79).
     pub(crate) fn handled_as(mut book: CommandBook, expected: Option<u64>) -> CommandBook {
-        if let Some(command_page::Body::Command(command)) =
-            book.page.as_mut().and_then(|page| page.body.as_mut())
+        if let Some(command_page::Provenance::Client(client)) =
+            book.page.as_mut().and_then(|page| page.provenance.as_mut())
         {
-            command.handling = expected.map(|expected| Handling {
-                expected_sequence: Some(expected),
+            client.handling = expected.map(|expected| Handling {
+                expected_sequence: Some(Sequence::at(expected)),
             });
         }
         book
@@ -587,11 +585,14 @@ impl Coordinator {
                         starting_types: (domain.starting.iter())
                             .map(|s| format!("{package}{s}"))
                             .collect(),
+                        ..ProcessManagerDescriptor::default()
                     })
                 }
                 _ => component_descriptor::Kind::Aggregate(AggregateDescriptor {
                     domain: name.clone(),
                     state,
+                    commands: domain.business.command_descriptors(),
+                    events: domain.business.event_descriptors(),
                 }),
             };
             let descriptor = ComponentDescriptor {
@@ -601,7 +602,6 @@ impl Coordinator {
             };
             let process = Process {
                 business: Arc::clone(&domain.business),
-                kind: domain.kind,
             };
             registry
                 .command_handler(name, process, descriptor)
@@ -665,20 +665,24 @@ impl Coordinator {
         }
     }
 
-    /// `book`, handled by the kernel as its caller sends it, and kept with
-    /// its answer.
-    pub(crate) async fn handle(&mut self, book: CommandBook) {
+    /// `input`, handled (a command) or recorded (a fact) by the kernel as
+    /// its caller sends it, and kept with its answer.
+    pub(crate) async fn handle(&mut self, input: impl Into<Input>) {
+        let input = input.into();
         let registry = self.registry();
         let mut sampled = self.samples.next_sample();
         if let Some(now) = self.clock {
             sampled.now = now;
         }
         let store = self.store.clone();
-        let result = self
-            .kernel(&registry)
-            .handle_any(&store, book.clone(), &sampled)
-            .await;
-        self.handled.push((book, result));
+        let kernel = self.kernel(&registry);
+        let result = match input.clone() {
+            Input::Command(book) => kernel.handle_any(&store, book, &sampled).await,
+            Input::Fact(book) => {
+                (kernel.record_any(&store, book, &sampled).await).map(Answer::Accepted)
+            }
+        };
+        self.handled.push((input, result));
     }
 
     /// The kernel over `registry`, as the scenario configures it.
@@ -687,10 +691,30 @@ impl Coordinator {
             .log_with(&self.log)
             .on_retryable(self.retry)
             .wait_with(&self.waits);
+        let kernel = match self.window_cap {
+            Some(cap) => kernel.window_cap(cap),
+            None => kernel,
+        };
         match self.depth {
             Some(limit) => kernel.limit(limit),
             None => kernel,
         }
+    }
+
+    /// EndEdition of `name` through the kernel, on `store`, its answer
+    /// kept.
+    pub(crate) async fn end_edition<E: angzarr_embedded::angzarr_ports::Editions>(
+        &mut self,
+        store: E,
+        name: &str,
+    ) {
+        let registry = self.registry();
+        let sampled = self.samples.next_sample();
+        let ended = self
+            .kernel(&registry)
+            .end_edition(&store, name, &sampled)
+            .await;
+        self.ended.push(ended);
     }
 
     /// Every policy step still owed, run by position.
@@ -722,7 +746,7 @@ impl Coordinator {
         };
         let head = self.pages(&main).len() as u64;
         let page = EventPage {
-            sequence: head,
+            sequence: Some(Sequence::at(head)),
             body: Some(event_page::Body::MetaEvent(MetaEvent {
                 kind: Some(meta_event::Kind::Created(EditionCreated {})),
             })),
@@ -742,14 +766,22 @@ impl Coordinator {
     /// Every pending input, handled in order.
     pub(crate) async fn handle_pending(&mut self) {
         self.begin();
-        for book in std::mem::take(&mut self.pending) {
-            self.handle(book).await;
+        for input in std::mem::take(&mut self.pending) {
+            self.handle(input).await;
         }
     }
 
-    /// The book of the input handled last.
-    pub(crate) fn last_book(&self) -> CommandBook {
+    /// The input handled last.
+    pub(crate) fn last_book(&self) -> Input {
         self.handled.last().expect("an input was handled").0.clone()
+    }
+
+    /// The command handled last.
+    pub(crate) fn last_command(&self) -> CommandBook {
+        match self.last_book() {
+            Input::Command(book) => book,
+            Input::Fact(book) => panic!("a command was handled last, not {book:?}"),
+        }
     }
 
     /// Every answer, in order.
@@ -776,24 +808,34 @@ impl Coordinator {
     }
 }
 
-/// An event's cause as its meta names it (decision 14.102): its command
-/// id, either arm, and, for a fact's, its origin.
+/// An event's cause as its meta names it (decision 14.102): its input's
+/// id, either arm, and, for an outside system's fact, its origin.
 pub(crate) fn cause_of(
     meta: &angzarr_embedded::v1::EventMeta,
 ) -> (Option<Uuid>, Option<FactOrigin>) {
     use angzarr_embedded::v1::event_meta::Causation;
+    use angzarr_embedded::v1::fact_cause::Provenance;
     match &meta.causation {
         Some(Causation::Command(cause)) => (cause.command_id.clone(), None),
-        Some(Causation::Fact(cause)) => (cause.command_id.clone(), cause.origin.clone()),
+        Some(Causation::Fact(cause)) => {
+            let origin = match &cause.provenance {
+                Some(Provenance::External(origin)) => Some(origin.clone()),
+                _ => None,
+            };
+            (cause.fact_id.clone(), origin)
+        }
         None => (None, None),
     }
 }
 
-/// An input page's fact origin, for a fact.
-pub(crate) fn origin_of(page: &CommandPage) -> Option<FactOrigin> {
-    match &page.body {
-        Some(command_page::Body::Fact(fact)) => fact.origin.clone(),
-        _ => None,
+/// An input's fact origin, for an outside system's fact.
+pub(crate) fn origin_of(input: &Input) -> Option<FactOrigin> {
+    let Input::Fact(book) = input else {
+        return None;
+    };
+    match book.page.as_ref()?.provenance.as_ref()? {
+        fact_page::Provenance::External(origin) => Some(origin.clone()),
+        fact_page::Provenance::Produced(_) => None,
     }
 }
 

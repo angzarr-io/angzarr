@@ -2,7 +2,7 @@
 //! keeps, how its cursor is made, and what it does at the edges of its
 //! memory.
 
-use angzarr_proto::v1::{Cover, EventPage, Uuid};
+use angzarr_proto::v1::{Cover, EventPage, Sequence, Uuid};
 
 use crate::memory::MemoryStore;
 use crate::{ChangeCursor, Changed, Changes, EventStore, StreamRef, Write};
@@ -20,7 +20,7 @@ async fn append(store: &MemoryStore, stream: &Cover, count: u64) {
     let head = store.head(sref).await.unwrap().next_sequence;
     let pages: Vec<EventPage> = (head..head + count)
         .map(|sequence| EventPage {
-            sequence,
+            sequence: Some(Sequence::at(sequence)),
             ..EventPage::default()
         })
         .collect();

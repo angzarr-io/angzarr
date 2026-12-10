@@ -15,11 +15,11 @@ publish = false
 [dependencies]
 # Every error is a Diagnostic; the catalog's parity test is its.
 coded-diagnostic = { workspace = true }
-# The wire types (CommandBook, ReactionDelivery, Projection).
+# The wire types (CommandBook, ReferenceBook, Projection).
 angzarr-proto = { path = "../angzarr-proto" }
 # The ports' BoxFuture, MaybeSend and MaybeSync.
 angzarr-ports = { path = "../angzarr-ports" }
-# Coded, Refusal, Code and Answered.
+# Coded, Refusal, Code, Answer and Answered.
 angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
 # The read engine, behind the `reads` feature: the gate's read operations
 # and filter are built on it. It links no command code, so a reads-only

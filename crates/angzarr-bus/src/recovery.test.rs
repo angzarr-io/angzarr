@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{EventStore, Slice, Write};
-use angzarr_proto::v1::{event_page, Uuid};
+use angzarr_proto::v1::{event_page, Sequence, Uuid};
 use prost_types::Any;
 
 use super::*;
@@ -19,7 +19,7 @@ fn stream() -> Cover {
 
 fn page(sequence: u64) -> EventPage {
     EventPage {
-        sequence,
+        sequence: Some(Sequence::at(sequence)),
         body: Some(event_page::Body::Event(Any {
             type_url: "type.googleapis.com/angzarr.bus.test.Happened".to_string(),
             value: Vec::new(),
@@ -76,7 +76,7 @@ async fn sequences(pages: &mut impl Pages<Error = StoreError>) -> Vec<u64> {
     while let Some(recovered) = pages.next().await {
         let recovered = recovered.expect("a page is read");
         assert!(
-            matches!(&recovered.body, Body::Event(page) if page.sequence == recovered.sequence),
+            matches!(&recovered.body, Body::Event(page) if page.plain_sequence() == recovered.sequence),
             "the event itself"
         );
         sequences.push(recovered.sequence);

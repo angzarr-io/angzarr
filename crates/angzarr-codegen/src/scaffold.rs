@@ -8,9 +8,8 @@
 //!   selects ([`ScaffoldConfig`]), which take snapshots of the state it
 //!   holds) of the component's interface, importing nothing of
 //!   angzarr-embedded directly: their context types, `Failed`,
-//!   `BusinessStatus`, `RetryableStatus`, `Compensation` and `Bug` are the
-//!   generated domain layer's re-exports and its own
-//!   (`Failed::retryable_bug(status, &bug)` and `Failed::immediate(&bug)`
+//!   `RetryableStatus`, `Compensation` and `Bug` are the generated domain
+//!   layer's re-exports and its own (`Failed::retryable_bug(status, &bug)`
 //!   included);
 //! - the CLI's, regenerated into `OUT_DIR` every build: each component's
 //!   interface, a trait over the domain types, in the domain layer
@@ -1461,14 +1460,12 @@ fn command_method(input: &Input, interface: &TokenStream) -> TokenStream {
         refusals => {
             let emit = quote!(Self::emitted::<Failed<Refuses<Self, #ty>>>);
             // One type widens by its own `Into`; several, by their
-            // domain-layer choice's `widen`. A refusal is refused under the
-            // status its message declares first.
+            // domain-layer choice's `widen`.
             let refusal = ident(&refusal_type(input).expect("it refuses with types"));
             let widen = match refusals {
-                [_] => quote!(Failed::widen),
-                _ => quote!(#refusal::widen),
+                [_] => quote!(map_err(Failed::widen)),
+                _ => quote!(map_err(#refusal::widen)),
             };
-            let widen = quote!(map_err(#refusal::with_declared_status).map_err(#widen));
             let refusals: Vec<syn::Ident> = refusals.iter().map(|r| ident(r.name())).collect();
             quote! {
                 #[handles_cmd(#ty #starts, refuses(#(#refusals),*))]

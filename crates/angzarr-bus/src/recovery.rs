@@ -133,7 +133,7 @@ impl<S: EventRead> Pages for StorePages<'_, S> {
         }
         let page = self.read.pop_front()?;
         Some(Ok(Recovered {
-            sequence: page.sequence,
+            sequence: page.plain_sequence(),
             body: Body::Event(Box::new(page)),
         }))
     }

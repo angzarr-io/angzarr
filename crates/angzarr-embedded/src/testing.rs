@@ -22,11 +22,16 @@ use std::task::{Context, Poll, Waker};
 pub use angzarr_ports::faulty::{At, Fault, FaultyStore, Meanwhile, WriteRecord, INJECTED};
 pub use angzarr_ports::memory::MemoryStore;
 
+use std::convert::Infallible;
+
 use crate::v1::event_meta::Causation;
-use crate::v1::{event_page, CommandBook, CommandCause, Cover, EventMeta, EventPage, Uuid};
+use crate::v1::{
+    command_cause, event_page, ClientCause, CommandBook, CommandCause, Cover, EventMeta, EventPage,
+    Sequence, Uuid,
+};
 use crate::{
-    CommandBookExt, Domain, EventStore, Failure, Handled, Kernel, OnRetryable, Payload, Registry,
-    Rejected, Sampled, Stream, StreamRef, Timestamp, Write,
+    Answer, CommandBookExt, Domain, EventStore, Failure, Handled, Kernel, OnRetryable, Payload,
+    Registry, Rejected, Sampled, Stream, StreamRef, Timestamp, Write,
 };
 
 /// Move `handler`'s position on `stream` to `next` from where it stands:
@@ -142,6 +147,7 @@ impl<D: Domain> Harness<D> {
         let meta = EventMeta {
             causation: Some(Causation::Command(CommandCause {
                 command_id: Some(sampled.command_id.clone()),
+                provenance: Some(command_cause::Provenance::Client(ClientCause {})),
             })),
             correlation_id: Some(sampled.command_id),
             recorded_at: Some(sampled.now),
@@ -150,7 +156,7 @@ impl<D: Domain> Harness<D> {
         let pages: Vec<EventPage> = (head..)
             .zip(events)
             .map(|(sequence, event)| EventPage {
-                sequence,
+                sequence: Some(Sequence::at(sequence)),
                 body: Some(event_page::Body::Event(event.to_any())),
                 meta: Some(meta.clone()),
             })
@@ -219,7 +225,7 @@ impl<D: Domain> Harness<D> {
 
 /// **Then**: what one handling answered.
 pub struct Then<D: Domain> {
-    handled: Result<Handled, Failure<Rejected>>,
+    handled: Result<Answer, Failure<Infallible>>,
     cover: Cover,
     domain: PhantomData<fn() -> D>,
 }
@@ -239,19 +245,20 @@ impl<D: Domain> Then<D> {
     #[track_caller]
     pub fn refused(self) -> Rejected {
         match self.handled {
-            Err(Failure::Rejected(rejected)) => rejected,
+            Ok(Answer::Refused(rejected)) => rejected,
             Err(other) => panic!("a refusal, not {other:?}"),
-            Ok(handled) => panic!("a refusal, not {}", outcome(&handled)),
+            Ok(Answer::Accepted(handled)) => panic!("a refusal, not {}", outcome(&handled)),
         }
     }
 
     /// The events the decision recorded on the stream, or the failure.
-    /// Panics on a duplicate.
+    /// Panics on a refusal and on a duplicate.
     #[track_caller]
-    pub fn result(self) -> Result<Vec<D::Event>, Failure<Rejected>> {
+    pub fn result(self) -> Result<Vec<D::Event>, Failure<Infallible>> {
         let recorded = match self.handled? {
-            Handled::Applied(recorded) => recorded,
-            other => panic!("events, not {}", outcome(&other)),
+            Answer::Accepted(Handled::Applied(recorded)) => recorded,
+            Answer::Accepted(other) => panic!("events, not {}", outcome(&other)),
+            Answer::Refused(rejected) => panic!("events, not the refusal {rejected:?}"),
         };
         let pages = recorded
             .books()
@@ -265,7 +272,7 @@ impl<D: Domain> Then<D> {
     }
 
     /// The kernel's answer as it gave it.
-    pub fn handled(self) -> Result<Handled, Failure<Rejected>> {
+    pub fn handled(self) -> Result<Answer, Failure<Infallible>> {
         self.handled
     }
 }

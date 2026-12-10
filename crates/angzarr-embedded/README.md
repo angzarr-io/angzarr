@@ -40,9 +40,15 @@ policies (`BusPolicy`) from the store, over its own transport or any other
 - Markup (angzarr-embedded-macros) generates a domain's, policy's or projector's glue
   from a hand-written impl.
 
-One command, end to end, in angzarr's normative order: validate
-(`check`), identify, load then deduplicate (by command id, on the
-stream's events), check the expected sequence against the head (a
-command's, refused `ExpectedSequenceMismatch` when it is not the head),
-decode (upcast by type URL) and decide or ingest.
+One input (a command, `Kernel::handle`, or a fact, `Kernel::record`),
+end to end, in angzarr's normative order: validate (`check`, its
+provenance included), identify, load then deduplicate (by input id, on
+the stream's events), judge a client command's expected sequence by its
+conflict mode (STRICT: anything but the head is ABORTED
+`ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`, a status, never a refusal;
+AGGREGATE_HANDLES and COMMUTATIVE: decided at the head with the window,
+up to the window cap), decode (upcast by type URL) and decide or ingest.
+A command is answered accepted or refused with one of its declared
+refusals; a fact is answered accepted, or its failure, and is never
+dead-lettered.
 See `docs/design/audit.md`.

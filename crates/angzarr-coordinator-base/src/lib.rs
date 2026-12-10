@@ -13,13 +13,18 @@
 //!   [`upcast_pages`] and [`upcast_input`]; a sidecar that cannot be reached
 //!   is `ANGZARR_REASON_UPCASTER_UNAVAILABLE`.
 //! - [`Wait`]: the injected timer and jitter source a retry's backoff uses.
-//! - [`Answered`]: what a coordinator answers for one command, the events
-//!   and the [`DeliveryOutcome`](angzarr_proto::v1::DeliveryOutcome) (the
-//!   distributed transport's `CommandResult`, without its transport).
+//! - [`end_edition`]: `EndEdition` over the store's `Editions`, all-or-retry
+//!   inside the call under a [`Backoff`], UNAVAILABLE at its cap.
+//! - [`Answer`]: the business's answer to one command, accepted or its
+//!   typed refusal, both OK (decision 14.124); [`Answered`]: what a
+//!   coordinator did with an accepted input, the events and the
+//!   [`DeliveryOutcome`](angzarr_proto::v1::DeliveryOutcome) (the
+//!   distributed transport's `Accepted`, without its transport).
 
 mod answered;
 mod code;
 mod coded;
+mod editions;
 pub mod store;
 mod upcast;
 mod wait;
@@ -28,10 +33,13 @@ mod wait;
 #[path = "support.test.rs"]
 mod support;
 
-pub use answered::Answered;
+pub use answered::{Answer, Answered};
 pub use code::Code;
 pub use coded::{flat_args, Coded, Refusal};
-pub use upcast::{upcast_input, upcast_pages, Input, Key, Upcast, UpcastError, Upcasted};
+pub use editions::{end_edition, Backoff};
+pub use upcast::{
+    upcast_input, upcast_pages, Input, Key, RuleProblem, Upcast, UpcastError, Upcasted,
+};
 pub use wait::Wait;
 
 /// This crate's en-US Fluent catalog, its name first: what a runtime that

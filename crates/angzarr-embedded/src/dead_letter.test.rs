@@ -30,7 +30,7 @@ fn a_dead_letter_line_starts_with_the_warning_and_names_the_command() {
     .identify(&at(30));
     let letter = AngzarrDeadLetter {
         payload: Some(angzarr_dead_letter::Payload::RejectedCommand(
-            book.to_book(),
+            book.to_command().expect("a command"),
         )),
         why: Some(reason(
             "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
@@ -89,8 +89,8 @@ fn a_dead_letter_line_starts_with_the_warning_and_names_the_command() {
 }
 
 /// A letter's why, each arm (decision 14.101): a reason by its code and
-/// args; a typed refusal by the key it implies, ANGZARR_REASON_COMMAND_REFUSED,
-/// and its type; a transport failure by its type.
+/// args; a typed refusal by its type, its key (decision 14.124: no
+/// reason wraps a refusal); a transport failure by its type.
 #[test]
 fn a_line_shows_each_arm_of_its_why() {
     let of = |why| {
@@ -104,14 +104,12 @@ fn a_line_shows_each_arm_of_its_why() {
         of(reason("toy-down", &[("seat", "3")])),
         "DEAD_LETTER account: toy-down seat=3"
     );
-    let refusal = pack(&crate::v1::ExpectedSequenceMismatch {
-        expected: 1,
-        head: 3,
+    let refusal = pack(&crate::toys::ToyRefusal {
+        code: "toy-account-overdrawn".to_string(),
     });
     assert_eq!(
         of(Why::Refusal(refusal)),
-        "DEAD_LETTER account: ANGZARR_REASON_COMMAND_REFUSED \
-         refusal_type=io.angzarr.v1.ExpectedSequenceMismatch"
+        "DEAD_LETTER account: toy.v1.ToyRefusal"
     );
     let transport = crate::Any {
         type_url: "type.googleapis.com/toy.transport.v1.ClaimLost".to_string(),
@@ -123,55 +121,13 @@ fn a_line_shows_each_arm_of_its_why() {
     );
 }
 
-/// An edition removal's dead letter names its stream.
+/// A fact whose handler panics is never dead-lettered (decision 14.120):
+/// the router catches the panic, a handler's bug (cause
+/// ANGZARR_REASON_HANDLER_PANICKED; decision 14.37), and the kernel answers
+/// its sender with it, keyed, never the panic's English, so the sender
+/// retries; nothing is written and no letter is placed.
 #[test]
-fn an_edition_removals_line_names_its_stream() {
-    let letter = AngzarrDeadLetter {
-        payload: Some(angzarr_dead_letter::Payload::FailedEditionRemoval(
-            crate::toys::cover_in("account", 1, "what-if"),
-        )),
-        source_component: "account".to_string(),
-        ..AngzarrDeadLetter::default()
-    };
-    let line = dead_letter_line(&letter);
-    assert!(
-        line.ends_with(&format!(" stream={ACCOUNT_1}@what-if")),
-        "{line}"
-    );
-}
-
-/// A reaction's letter names the reaction's command id and stream.
-#[test]
-fn a_rejected_reactions_line_names_its_command_and_stream() {
-    let letter = AngzarrDeadLetter {
-        payload: Some(angzarr_dead_letter::Payload::RejectedReaction(
-            crate::v1::ReactionDelivery {
-                cover: Some(cover("account", 1)),
-                command_id: Some(crate::toys::command_id(7)),
-                ..crate::v1::ReactionDelivery::default()
-            },
-        )),
-        why: Some(reason("toy-down", &[])),
-        source_component: "bookkeeping".to_string(),
-        ..AngzarrDeadLetter::default()
-    };
-    let line = dead_letter_line(&letter);
-    assert!(
-        line.ends_with(&format!(
-            " command_id={} stream={ACCOUNT_1}",
-            crate::toys::command_id(7)
-        )),
-        "{line}"
-    );
-}
-
-/// A fact whose handler panics is dead-lettered (C-0599; decision
-/// 14.109): the router catches the panic, a handler's bug (cause
-/// ANGZARR_REASON_HANDLER_PANICKED; decision 14.37), the kernel
-/// dead-letters the fact, its sender is answered FACT_DEAD_LETTERED, and
-/// nothing is written.
-#[test]
-fn a_panicking_ingest_is_dead_lettered_and_answered() {
+fn a_panicking_ingest_is_answered_to_its_sender_and_never_dead_lettered() {
     let registry = registry();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
@@ -183,68 +139,25 @@ fn a_panicking_ingest_is_dead_lettered_and_answered() {
         "pi_bad",
     );
     let failure = kernel
-        .handle::<Account, _>(&store, bad, &at(30))
+        .record::<Account, _>(&store, bad, &at(30))
         .ready()
         .err()
         .expect("its sender is answered");
+    let Failure::Kernel(KernelError::Router(coded)) = &failure else {
+        panic!("the handler's bug, answered: {failure:?}");
+    };
+    assert_eq!(coded.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    assert_eq!(
+        coded.extras.get("cause").map(String::as_str),
+        Some("ANGZARR_REASON_HANDLER_PANICKED")
+    );
     assert!(
-        matches!(
-            failure,
-            Failure::Kernel(KernelError::FactDeadLettered { .. })
-        ),
-        "{failure:?}"
+        coded.extras.values().all(|v| !v.contains("negative")),
+        "the panic's text stays out: {coded:?}"
     );
     assert!(streams(&store).is_empty(), "nothing written");
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1);
-    assert!(lines[0].starts_with(DEAD_LETTER_PREFIX));
-    assert!(
-        lines[0].contains("cause=ANGZARR_REASON_HANDLER_PANICKED"),
-        "{}",
-        lines[0]
-    );
-    assert!(lines[0].contains(&crate::ids::fact_command_id("pi_bad").to_string()));
-}
-
-/// A dead letter carries its error's code and args, never rendered
-/// English: the operator's text is produced where the line is displayed.
-#[test]
-fn a_panicking_ingests_dead_letter_carries_its_code_not_english() {
-    let registry = registry();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
-    let store = MemoryStore::new();
-    let bad = fact(
-        cover("account", 1),
-        pack(&account::fact::PaymentReceived { cents: -1 }),
-        "pi_bad",
-    );
-    let _ = kernel.handle::<Account, _>(&store, bad, &at(30)).ready();
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1);
-    assert!(
-        lines[0].contains(
-            "account: ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=ANGZARR_REASON_HANDLER_PANICKED"
-        ),
-        "the spec's key, never the kernel's code: {}",
-        lines[0]
-    );
-    let why = reason(
-        "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
-        &[("cause", "ANGZARR_REASON_HANDLER_PANICKED")],
-    );
-    crate::toys::assert_letter(
-        &crate::toys::one_letter(log.letters()),
-        crate::v1::ComponentKind::Aggregate,
-        &why,
-        0,
-    );
-    assert!(!lines[0].contains("panicked:"), "{}", lines[0]);
-    assert!(
-        !lines[0].contains("negative"),
-        "the panic's text stays out: {}",
-        lines[0]
-    );
+    assert!(log.letters().is_empty(), "a fact is never dead-lettered");
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
 }
 
 /// A dead letter's value that would not parse back is quoted (decision
@@ -427,7 +340,8 @@ fn deposit_book() -> crate::v1::CommandBook {
     )
     .unwrap()
     .identify(&at(30))
-    .to_book()
+    .to_command()
+    .expect("a command")
 }
 
 /// The letter for `cause`, about the deposit book.
@@ -439,7 +353,9 @@ fn letter_for(cause: Cause) -> AngzarrDeadLetter {
     )
 }
 
-/// A kernel error the spec has no key for keeps angzarr-embedded's code.
+/// A kernel error the spec has no key for keeps angzarr-embedded's code:
+/// an unregistered domain, and the chain's own depth bound, which the
+/// spec does not have (embedded's own limit).
 #[test]
 fn a_kernel_error_with_no_spec_key_keeps_its_own_code() {
     let error = KernelError::UnregisteredDomain {
@@ -450,10 +366,15 @@ fn a_kernel_error_with_no_spec_key_keeps_its_own_code() {
     assert_eq!(diagnostic.code, code!("unregistered-domain"));
     assert_eq!(letter.why, Some(Why::Reason(diagnostic)));
     assert_eq!(letter.retry_count, 0);
+    let too_deep = KernelError::ChainTooDeep { limit: 4 };
+    let deep = letter_for(Cause::Kernel(&too_deep));
+    let diagnostic = too_deep.to_wire();
+    assert_eq!(diagnostic.code, code!("chain-too-deep"));
+    assert_eq!(deep.why, Some(Why::Reason(diagnostic)));
 }
 
 /// The kernel's spec-keyed errors are keyed as the spec spells them
-/// (decisions 14.49, 14.51): the chain's limit, an unreachable handler,
+/// (decisions 14.49, 14.51): an unreachable handler,
 /// a store that could not answer and an upcaster sidecar that could not be
 /// reached, each with its key's args; never angzarr-ports' or
 /// angzarr-embedded's code.
@@ -466,10 +387,6 @@ fn a_spec_keyed_errors_letter_carries_its_key_and_args() {
     }
     .code();
     for (error, why) in [
-        (
-            KernelError::ChainTooDeep { limit: 4 },
-            reason("ANGZARR_REASON_CHAIN_TOO_DEEP", &[("limit", "4")]),
-        ),
         (
             KernelError::HandlerUnavailable {
                 stream: cover("account", 1),
@@ -538,7 +455,10 @@ fn a_malformed_kernel_books_letter_is_keyed_where_the_spec_has_a_key() {
             },
             reason("ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN", &naming),
         ),
-        (Malformed::NoBody, reason(code!("malformed-no-body"), &[])),
+        (
+            Malformed::NoProvenance,
+            reason(code!("malformed-no-provenance"), &[]),
+        ),
     ] {
         let letter = letter_for(Cause::Malformed(&malformed));
         assert_eq!(letter.why, Some(why.clone()), "{malformed:?}");
@@ -551,57 +471,39 @@ fn a_malformed_kernel_books_letter_is_keyed_where_the_spec_has_a_key() {
     }
 }
 
-/// A malformed book's letter names its payload's type, a fact's too; a
-/// reaction's by its body; events name no command, and leave it empty,
-/// unless the answer refused names the output.
+/// A malformed command's letter names its payload's type and its
+/// domain, a produced one's too; events name no command, and leave it
+/// empty, unless the answer refused names the output.
 #[test]
 fn a_malformed_books_letter_names_its_payloads_type() {
     use crate::Malformed;
-    let fact = check(
-        crate::toys::fact(
-            cover("account", 1),
-            pack(&account::fact::PaymentReceived { cents: 1 }),
-            "pi_1",
-        ),
-        registry().catalog(),
-    )
-    .unwrap()
-    .identify(&at(30))
-    .to_book();
-    let command_type = |letter: AngzarrDeadLetter| match letter.why {
-        Some(Why::Reason(reason)) => reason
-            .flat_args()
-            .into_iter()
-            .find(|(name, _)| name == "command_type")
-            .map(|(_, v)| v),
-        _ => None,
+    let produced = crate::v1::CommandBook {
+        cover: Some(cover("ledger", 1)),
+        page: Some(crate::v1::CommandPage {
+            payload: Some(pack(&crate::toys::ledger::Record {
+                source_sequence: 4,
+                cents: 1,
+            })),
+            provenance: Some(crate::v1::command_page::Provenance::Produced(
+                crate::v1::Produced {
+                    component: "bookkeeping".to_string(),
+                    ..crate::v1::Produced::default()
+                },
+            )),
+            ..crate::v1::CommandPage::default()
+        }),
     };
     let letter = super::letter(
-        angzarr_dead_letter::Payload::RejectedCommand(fact),
-        ACCOUNT,
-        Cause::Malformed(&Malformed::NoRoot),
-    );
-    assert_eq!(
-        command_type(letter).as_deref(),
-        Some("toy.account.fact.v1.PaymentReceived")
-    );
-    let reaction = super::letter(
-        angzarr_dead_letter::Payload::RejectedReaction(crate::v1::ReactionDelivery {
-            cover: Some(cover("ledger", 1)),
-            body: Some(crate::v1::reaction_delivery::Body::Fact(pack(
-                &account::fact::PaymentReceived { cents: 1 },
-            ))),
-            ..crate::v1::ReactionDelivery::default()
-        }),
+        angzarr_dead_letter::Payload::RejectedCommand(produced),
         Component::policy("bookkeeping"),
         Cause::Malformed(&Malformed::NoRoot),
     );
     assert_eq!(
-        reaction.why,
+        letter.why,
         Some(reason(
             "ANGZARR_REASON_POLICY_COMMAND_NO_ROOT",
             &[
-                ("command_type", "toy.account.fact.v1.PaymentReceived"),
+                ("command_type", "toy.ledger.cmd.v1.Record"),
                 ("domain", "ledger")
             ]
         ))

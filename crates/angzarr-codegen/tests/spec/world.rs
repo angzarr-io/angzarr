@@ -28,8 +28,6 @@ pub struct Generator {
     pub last_input: Option<String>,
     /// What linting the protos warned of.
     pub warnings: Vec<Warning>,
-    /// The refusal a scenario had its handler refuse with, by full name.
-    pub last_refusal: Option<String>,
     /// The Rust handler interfaces generated of the protos.
     pub layers: Option<Result<Layers, CodegenError>>,
 }
@@ -114,6 +112,16 @@ impl Generator {
         self.names.get(name).cloned().unwrap_or_else(|| full(name))
     }
 
+    /// The `ComponentOptions` of the component the scenario calls `name`.
+    pub fn component_named(&mut self, name: &str) -> &mut crate::protos::Component {
+        let anchor = self.named(name);
+        self.protos
+            .message(&anchor)
+            .component
+            .as_mut()
+            .expect("a component")
+    }
+
     /// The input `name` (`order.ShipOrder`) for the component `component`.
     pub fn input(&mut self, name: &str, component: &str) -> &mut crate::protos::Input {
         let component = self.named(component);
@@ -148,11 +156,42 @@ impl Generator {
                 && c.domain.as_deref().map(package) == event_package;
             owns.then(|| name.clone())
         });
+        // With no owner in the scenario, the owner is outside the set: the
+        // entry names its package's domain, as the override does.
+        let outside = (!folded && owner.is_none())
+            .then(|| event_package.clone())
+            .flatten();
         let message = self.protos.message(&event);
         if !folded && let Some(owner) = owner {
             message.events.push((owner, None));
         }
-        message.events.push((consumer, None));
+        message.events.push((consumer, outside));
+    }
+
+    /// The component `name` sends `sends`. Its destination is the
+    /// aggregate of its package's domain, declared here taking it as a
+    /// command when the scenario declares no aggregate of that domain (the
+    /// scenarios naming only the sender leave the destination implied).
+    pub fn sends(&mut self, name: &str, sends: &str) {
+        let sends = full(sends);
+        let package_of = sends
+            .rsplit_once('.')
+            .map(|(p, _)| p.to_string())
+            .expect("a full name");
+        let owned = self.protos.messages.values().any(|m| {
+            m.component.as_ref().is_some_and(|c| {
+                c.kind == "AGGREGATE"
+                    && c.domain.as_deref().map(package) == Some(package_of.clone())
+            })
+        });
+        if !owned {
+            let owner = format!("{}State", anchor_of(&package_of));
+            let last = self.last_component.clone();
+            self.component(&owner, "AGGREGATE", &package_of).domain = Some(package_of.clone());
+            self.last_component = last;
+            self.input(&sends, &owner);
+        }
+        self.component_named(name).sends.push(sends);
     }
 
     /// The protos compiled and generated from: the descriptors.

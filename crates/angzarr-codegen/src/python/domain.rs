@@ -213,21 +213,13 @@ fn diagnostic(refusal: &MessageDescriptor) -> String {
         }
         None => format!("{base:?}"),
     };
-    // The status it is refused with (decision 14.95), a google.rpc.Code
-    // number: its message's `(refusal_status)`, which has no default.
-    let status = crate::model::message_status(refusal);
     format!(
         "\n    def key(self) -> str:\n        \
          \"\"\"Its diagnostic key: its full name and its reason.\"\"\"\n        \
          return {key}\n\n    \
          def args(self) -> dict[str, object]:\n        \
          \"\"\"Its diagnostic args: the fields it sets.\"\"\"\n        \
-         return _args(self)\n\n    \
-         def status(self) -> int:\n        \
-         \"\"\"The status it is refused with, a google.rpc.Code: its message's\n        \
-         refusal_status.\n        \
-         \"\"\"\n        \
-         return {status}\n",
+         return _args(self)\n",
     )
 }
 

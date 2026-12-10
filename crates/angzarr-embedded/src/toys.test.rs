@@ -17,11 +17,10 @@ use std::fmt;
 pub use angzarr_ports::memory::MemoryStore;
 
 use crate::angzarr_router::domain::{CommandContext, DomainDispatch, Emit, InputArm};
-use crate::angzarr_router::error::BusinessStatus;
 use crate::markup::{Commands, PolicyContext};
 use crate::v1::{
-    command_page, Command, CommandBook, CommandPage, Cover, EventPage, Fact, FactOrigin, Handling,
-    Uuid,
+    command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventPage,
+    FactOrigin, FactPage, Handling, ReferenceBook, Sequence, Uuid,
 };
 use crate::{
     ids, pack, Any, Decoder, Domain, Misconfigured, Payload, PayloadError, Policy, Registry,
@@ -114,8 +113,8 @@ pub fn command(cover: Cover, payload: Any) -> CommandBook {
     CommandBook {
         cover: Some(cover),
         page: Some(CommandPage {
-            body: Some(command_page::Body::Command(Command {
-                payload: Some(payload),
+            payload: Some(payload),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
             ..CommandPage::default()
@@ -123,24 +122,31 @@ pub fn command(cover: Cover, payload: Any) -> CommandBook {
     }
 }
 
-/// A fact to `cover` from `external_id`, with no ids.
-pub fn fact(cover: Cover, payload: Any, external_id: &str) -> CommandBook {
-    CommandBook {
+/// The toy payment provider's origin for `external_id`.
+pub fn origin(external_id: &str) -> FactOrigin {
+    FactOrigin {
+        external_id: external_id.to_string(),
+        description: "toy payments webhook".to_string(),
+    }
+}
+
+/// A fact to `cover` from `external_id`, its id the one derived from its
+/// origin (identity-and-streams.md §6.4), its correlation left to the
+/// kernel.
+pub fn fact(cover: Cover, payload: Any, external_id: &str) -> ReferenceBook {
+    let origin = origin(external_id);
+    ReferenceBook {
         cover: Some(cover),
-        page: Some(CommandPage {
-            body: Some(command_page::Body::Fact(Fact {
-                payload: Some(payload),
-                origin: Some(FactOrigin {
-                    external_id: external_id.to_string(),
-                    description: "toy payments webhook".to_string(),
-                }),
-            })),
-            ..CommandPage::default()
+        page: Some(FactPage {
+            payload: Some(payload),
+            fact_id: None,
+            provenance: Some(fact_page::Provenance::External(origin)),
+            correlation_id: None,
         }),
     }
 }
 
-/// Edits to a book, for building cases.
+/// Edits to a command's book, for building cases.
 pub trait Edit: Sized {
     fn page_mut(&mut self) -> &mut CommandPage;
 
@@ -156,12 +162,13 @@ pub trait Edit: Sized {
         self
     }
 
-    /// A command expecting the stream at `sequence` (its
-    /// `Command.handling`); a fact's book unchanged.
+    /// A client's command expecting the stream at `sequence` (its
+    /// `Handling`).
     fn expecting(mut self, sequence: u64) -> Self {
-        if let Some(command_page::Body::Command(command)) = self.page_mut().body.as_mut() {
-            command.handling = Some(Handling {
-                expected_sequence: Some(sequence),
+        if let Some(command_page::Provenance::Client(client)) = self.page_mut().provenance.as_mut()
+        {
+            client.handling = Some(Handling {
+                expected_sequence: Some(Sequence::at(sequence)),
             });
         }
         self
@@ -171,6 +178,23 @@ pub trait Edit: Sized {
 impl Edit for CommandBook {
     fn page_mut(&mut self) -> &mut CommandPage {
         self.page.get_or_insert_with(CommandPage::default)
+    }
+}
+
+/// Edits to a fact's book, for building cases.
+pub trait EditFact: Sized {
+    fn page_mut(&mut self) -> &mut FactPage;
+
+    /// In the correlation `n`.
+    fn correlated(mut self, n: u128) -> Self {
+        self.page_mut().correlation_id = Some(correlation(n));
+        self
+    }
+}
+
+impl EditFact for ReferenceBook {
+    fn page_mut(&mut self) -> &mut FactPage {
+        self.page.get_or_insert_with(FactPage::default)
     }
 }
 
@@ -215,11 +239,13 @@ pub trait Toy: Domain {
 fn toy_ctx<'a, D: Domain>(cctx: &CommandContext) -> ToyCtx<'a, D> {
     ToyCtx {
         stream: cctx.cover.clone().unwrap_or_default(),
-        command_id: cctx.command_id.clone().unwrap_or_default(),
+        command_id: cctx.input_id.clone().unwrap_or_default(),
         correlation_id: cctx.correlation_id.clone().unwrap_or_default(),
         source: match &cctx.arm {
-            InputArm::Fact { origin } => origin.clone(),
-            InputArm::Command { .. } => None,
+            InputArm::Fact {
+                provenance: Some(fact_page::Provenance::External(origin)),
+            } => Some(origin.clone()),
+            _ => None,
         },
         recorded_at: cctx.recorded_at.unwrap_or_default(),
         rules_version: D::RULES_VERSION,
@@ -236,6 +262,19 @@ named!(
         code: String,
     }
 );
+
+/// Every command of toy `D`, as its descriptor lists it: STRICT, declaring
+/// the toy refusal every toy refuses with.
+pub fn toy_commands<D: Domain>() -> Vec<crate::v1::CommandDescriptor> {
+    use prost::Name as _;
+    (<D::Command as Payload>::type_urls().iter())
+        .map(|url| crate::v1::CommandDescriptor {
+            type_name: crate::type_name(url).to_string(),
+            conflict: crate::v1::ConflictMode::Unspecified as i32,
+            refuses: vec![ToyRefusal::full_name()],
+        })
+        .collect()
+}
 
 /// A toy's rejection as the typed refusal it travels as.
 pub fn toy_refusal(rejection: &dyn Diagnostic) -> Any {
@@ -255,11 +294,7 @@ pub fn handlers<D: Toy>() -> impl FnOnce(DomainDispatch<D::State>) -> DomainDisp
                     Ok(events) => Ok(Emit::of(events.iter().map(Payload::to_any))),
                     Err(rejection) => {
                         let refusal = toy_refusal(&rejection);
-                        Err(crate::rejection(
-                            rejection,
-                            BusinessStatus::FailedPrecondition,
-                            refusal,
-                        ))
+                        Err(crate::rejection(rejection, refusal))
                     }
                 }
             });
@@ -301,9 +336,14 @@ pub fn descriptor_of<D: Domain>(
                 domain,
                 state,
                 starting_types: starting.iter().map(|t| t.to_string()).collect(),
+                ..Default::default()
             })
         }
-        _ => Kind::Aggregate(crate::v1::AggregateDescriptor { domain, state }),
+        _ => Kind::Aggregate(crate::v1::AggregateDescriptor {
+            domain,
+            state,
+            ..Default::default()
+        }),
     };
     crate::v1::ComponentDescriptor {
         name: D::NAME.to_string(),
@@ -632,6 +672,10 @@ impl Domain for Account {
     const NAME: &'static str = "account";
     const RULES_VERSION: &'static str = "v2";
 
+    fn commands() -> Vec<crate::v1::CommandDescriptor> {
+        toy_commands::<Self>()
+    }
+
     fn apply(s: &mut AccountState, e: &AccountEvent, _: &crate::PageContext<'_>) {
         APPLIED.with(|applied| applied.set(applied.get() + 1));
         match e {
@@ -695,22 +739,23 @@ impl Toy for Account {
     fn ingest(s: &AccountState, fact: &AccountFact, ctx: &ToyCtx<'_, Self>) -> Vec<AccountEvent> {
         let AccountFact::PaymentReceived(cents) = *fact;
         assert!(cents >= 0, "toy ingest bug: a negative payment");
-        let source = ctx.source.clone().expect("a fact has its origin");
         // What the rest of the context says, pinned here: a wrong value is a
         // panic, so the fact tests fail on it.
         assert_eq!(ctx.stream.domain, "account");
-        // A client's fact is identified by its external id; a reaction's
-        // (a policy's fact, a refusal fact) by its stamp, its origin's
-        // external id the stamp's text.
-        assert!(
-            ctx.command_id == ids::fact_command_id(&source.external_id)
-                || source.external_id == ctx.command_id.to_string(),
-            "{source:?}"
-        );
+        // An outside system's fact is identified by its external id; a
+        // produced one (a policy's fact, a refusal fact) by its stamp, its
+        // text standing in for the external id.
+        let external_id = match &ctx.source {
+            Some(source) => {
+                assert_eq!(ctx.command_id, ids::external_fact_id(&source.external_id));
+                source.external_id.clone()
+            }
+            None => ctx.command_id.to_string(),
+        };
         assert!(ctx.correlation_id.is_well_formed());
         vec![AccountEvent::Received(account::Received {
             cents,
-            external_id: source.external_id.clone(),
+            external_id,
             recorded_seconds: ctx.recorded_at.seconds,
             rules_version: ctx.rules_version.to_string(),
             matched: s.open,
@@ -917,6 +962,10 @@ impl Domain for Shelf {
     const NAME: &'static str = "shelf";
     const RULES_VERSION: &'static str = "v1";
 
+    fn commands() -> Vec<crate::v1::CommandDescriptor> {
+        toy_commands::<Self>()
+    }
+
     fn apply(s: &mut ShelfState, e: &ShelfEvent, _: &crate::PageContext<'_>) {
         match e {
             ShelfEvent::WasSet(set) => {
@@ -1107,6 +1156,10 @@ impl Domain for Ledger {
     const NAME: &'static str = "ledger";
     const RULES_VERSION: &'static str = "v1";
 
+    fn commands() -> Vec<crate::v1::CommandDescriptor> {
+        toy_commands::<Self>()
+    }
+
     fn apply(s: &mut LedgerState, e: &ledger::Recorded, _: &crate::PageContext<'_>) {
         s.next_source = e.source_sequence + 1;
         s.total += e.cents;
@@ -1153,11 +1206,16 @@ impl Policy for Bookkeeping {
             Err(_) => return Ok(None),
         };
         let record = ledger::Record {
-            source_sequence: ctx.trigger().sequence,
+            source_sequence: trigger_sequence(ctx),
             cents,
         };
         Ok(Some(Commands::none().send(ledger_root(), &record)))
     }
+}
+
+/// The plain sequence of the event `ctx`'s policy reacts to.
+pub fn trigger_sequence(ctx: &PolicyContext) -> u64 {
+    ctx.trigger().sequence.as_ref().map_or(0, |s| s.sequence)
 }
 
 // ---------------------------------------------------------------- running
@@ -1169,12 +1227,45 @@ pub fn handle<D: Domain>(
     registry: &Registry,
     book: CommandBook,
     sampled: &Sampled,
-) -> Result<crate::Handled, crate::Failure<crate::Rejected>> {
+) -> Result<crate::Answer, crate::Failure<Infallible>> {
     let log = crate::MemoryDeadLetters::new();
     let kernel = crate::Kernel::new(registry)
         .log_with(&log)
         .on_retryable(no_retries());
     kernel.handle::<D, _>(store, book, sampled).ready()
+}
+
+/// Record `book` through the kernel over `store`, as [`handle`] handles a
+/// command.
+pub fn record<D: Domain>(
+    store: &impl Store,
+    registry: &Registry,
+    book: ReferenceBook,
+    sampled: &Sampled,
+) -> Result<crate::Handled, crate::Failure<Infallible>> {
+    let log = crate::MemoryDeadLetters::new();
+    let kernel = crate::Kernel::new(registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+    kernel.record::<D, _>(store, book, sampled).ready()
+}
+
+/// What an accepted command came to. Panics on a refusal.
+#[track_caller]
+pub fn accepted(answer: crate::Answer) -> crate::Handled {
+    match answer {
+        crate::Answer::Accepted(handled) => handled,
+        crate::Answer::Refused(rejected) => panic!("accepted, not refused {rejected:?}"),
+    }
+}
+
+/// The refusal a command was answered with. Panics on an acceptance.
+#[track_caller]
+pub fn refused(answer: crate::Answer) -> crate::Rejected {
+    match answer {
+        crate::Answer::Refused(rejected) => rejected,
+        crate::Answer::Accepted(_) => panic!("refused, not accepted"),
+    }
 }
 
 /// Retrying turned off: what a test that is not about retrying runs with,
@@ -1207,7 +1298,7 @@ pub fn slice(store: &impl EventStore, stream: &Cover) -> crate::Slice {
 /// (decision 14.107).
 pub fn fork_page(sequence: u64) -> EventPage {
     EventPage {
-        sequence,
+        sequence: Some(Sequence::at(sequence)),
         body: Some(crate::v1::event_page::Body::MetaEvent(
             crate::v1::MetaEvent {
                 kind: Some(crate::v1::meta_event::Kind::Created(
@@ -1238,22 +1329,24 @@ pub fn fork(store: &impl Store, stream: &Cover) {
         .expect("the fork is written");
 }
 
-/// The expected sequence and head of `rejected`, if it is the
-/// coordinator's stale refusal, `ExpectedSequenceMismatch` (decision 14.94).
-pub fn mismatch_of(rejected: &crate::Rejected) -> Option<(u64, u64)> {
-    use prost::Name as _;
-    let refusal = rejected.refusal_object();
-    if refusal.type_url != crate::v1::ExpectedSequenceMismatch::type_url() {
+/// The expected sequence and the actual head of `failure`, if it is the
+/// kernel's ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`
+/// (conflict-modes.md).
+pub fn mismatch_of<R>(failure: &crate::Failure<R>) -> Option<(u64, u64)> {
+    use crate::v1::{reason_args, AngzarrReason};
+    let crate::Failure::Kernel(crate::KernelError::Router(coded)) = failure else {
+        return None;
+    };
+    if coded.code != AngzarrReason::ExpectedSequenceMismatch.as_str_name() {
         return None;
     }
-    let mismatch: crate::v1::ExpectedSequenceMismatch =
-        prost::Message::decode(&refusal.value[..]).expect("an ExpectedSequenceMismatch");
-    Some((mismatch.expected, mismatch.head))
+    let arg = |name: &str| coded.extras.get(name)?.parse().ok();
+    Some((arg(reason_args::EXPECTED)?, arg(reason_args::ACTUAL)?))
 }
 
 /// Every stream holding an event, in every domain, in the ports' order.
 pub fn streams(store: &MemoryStore) -> Vec<Cover> {
-    store.list_streams().ready().unwrap()
+    store.list_streams(None).ready().unwrap()
 }
 
 /// `handler`'s position on `stream`.
@@ -1355,7 +1448,7 @@ impl crate::Policy for Unlucky {
             return Err(crate::markup::Report::new("toy-unlucky-deposit").arg("cents", cents));
         }
         let record = ledger::Record {
-            source_sequence: ctx.trigger().sequence,
+            source_sequence: trigger_sequence(ctx),
             cents,
         };
         Ok(Some(
@@ -1385,7 +1478,7 @@ pub fn assert_letter(
     assert_eq!(letter.retry_count, retries, "{letter:?}");
     let key = match why {
         Why::Reason(reason) => reason.code.clone(),
-        Why::Refusal(_) => "ANGZARR_REASON_COMMAND_REFUSED".to_string(),
+        Why::Refusal(refusal) => crate::type_name(&refusal.type_url).to_string(),
         Why::Transport(transport) => crate::type_name(&transport.type_url).to_string(),
     };
     let line = crate::dead_letter_line(letter);

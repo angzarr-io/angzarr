@@ -77,7 +77,7 @@ fn a_policy_descriptor_names_its_derived_input_domain_and_its_output_domain() {
     let d = descriptor("policy-order-inventory");
     assert_eq!(d.rules_version, VERSION);
     let policy = policy(d);
-    assert_eq!(policy.input_domain, "order");
+    assert_eq!(policy.input_domains, ["order"]);
     assert_eq!(policy.output_domain, "inventory");
 }
 
@@ -169,7 +169,7 @@ fn shipped(name: &str) -> ComponentDescriptor {
 #[test]
 fn a_policys_source_is_derived_from_an_owner_in_another_file() {
     let policy = policy(shipped("policy-order-shipping"));
-    assert_eq!(policy.input_domain, "order");
+    assert_eq!(policy.input_domains, ["order"]);
     assert_eq!(policy.output_domain, "shipping");
 }
 
@@ -177,7 +177,7 @@ fn a_policys_source_is_derived_from_an_owner_in_another_file() {
 #[test]
 fn a_policys_source_is_a_process_managers_domain_when_it_owns_the_event() {
     let policy = policy(shipped("policy-fulfillment-shipping"));
-    assert_eq!(policy.input_domain, "fulfillment");
+    assert_eq!(policy.input_domains, ["fulfillment"]);
 }
 
 /// A projector's sources are each owner's domain once, in the order of the

@@ -85,5 +85,5 @@ async fn a_shared_store_answers_its_record_and_its_listing() {
     }];
     store.write(Write::marks("h", &marks)).await.unwrap();
     assert_eq!(store.processed("h").await, Ok(vec![(stream.to_cover(), 1)]));
-    assert_eq!(store.list_streams().await, Ok(vec![stream.to_cover()]));
+    assert_eq!(store.list_streams(None).await, Ok(vec![stream.to_cover()]));
 }

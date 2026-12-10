@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use angzarr_embedded::v1::{command_page, Command, CommandBook, CommandPage, Cover, Uuid};
+use angzarr_embedded::v1::{command_page, ClientProvenance, CommandBook, CommandPage, Cover, Uuid};
 use angzarr_embedded::{
-    Any, Handled, KernelError, Misconfigured, Registry, Sampled, StoreError, Timestamp,
+    Answer, Any, Handled, KernelError, Misconfigured, Registry, Sampled, StoreError, Timestamp,
     UpcastError, Upcaster,
 };
 use coded_diagnostic::Report;
@@ -45,11 +45,11 @@ fn sit_down(n: u8) -> CommandBook {
     CommandBook {
         cover: Some(player()),
         page: Some(CommandPage {
-            body: Some(command_page::Body::Command(Command {
-                payload: Some(Any {
-                    type_url: "/test.player.v1.SitDown".to_string(),
-                    value: Vec::new(),
-                }),
+            payload: Some(Any {
+                type_url: "/test.player.v1.SitDown".to_string(),
+                value: Vec::new(),
+            }),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
             command_id: Some(Uuid::from_bytes([n; 16])),
@@ -81,7 +81,7 @@ async fn run_handles_a_command_for_a_remote_domain() {
     let app = run_config(&config, nothing).await.expect("the app runs");
     assert!(matches!(
         app.handle(sit_down(1), &sampled(1)).await,
-        Ok(Handled::Applied(_))
+        Ok(Answer::Accepted(Handled::Applied(_)))
     ));
     let events: Vec<_> = app
         .events(&player())
@@ -425,11 +425,21 @@ impl angzarr_embedded::angzarr_router::router::CommandHandler for NoHandler {
         Vec::new()
     }
 
-    async fn dispatch(
+    async fn handle(
         &self,
-        _: &angzarr_embedded::angzarr_router::hpb::HandleRequest,
+        _: &angzarr_embedded::angzarr_router::cpb::HandleRequest,
     ) -> Result<
-        angzarr_embedded::angzarr_router::hpb::HandleResponse,
+        angzarr_embedded::angzarr_router::cpb::HandleResponse,
+        angzarr_embedded::angzarr_router::error::CodedError,
+    > {
+        unreachable!("never registered")
+    }
+
+    async fn record(
+        &self,
+        _: &angzarr_embedded::angzarr_router::cpb::RecordRequest,
+    ) -> Result<
+        angzarr_embedded::angzarr_router::cpb::RecordResponse,
         angzarr_embedded::angzarr_router::error::CodedError,
     > {
         unreachable!("never registered")
@@ -450,12 +460,15 @@ mod fixtures {
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
 
+    use angzarr_embedded::angzarr_router::cpb::{
+        handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
+    };
     use angzarr_embedded::angzarr_router::error::CodedError;
-    use angzarr_embedded::angzarr_router::hpb::{HandleRequest, HandleResponse};
     use angzarr_embedded::angzarr_router::router::CommandHandler;
     use angzarr_embedded::v1::{
-        command_page, component_descriptor, AggregateDescriptor, Command, CommandBook, CommandPage,
-        ComponentDescriptor, ComponentKind, Cover, ProcessManagerDescriptor, StateDescriptor, Uuid,
+        command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
+        CommandPage, ComponentDescriptor, ComponentKind, Cover, ProcessManagerDescriptor,
+        StateDescriptor, Uuid,
     };
     use angzarr_embedded::Any;
 
@@ -483,8 +496,8 @@ mod fixtures {
         CommandBook {
             cover: Some(cover(domain, root)),
             page: Some(CommandPage {
-                body: Some(command_page::Body::Command(Command {
-                    payload: Some(any(type_url)),
+                payload: Some(any(type_url)),
+                provenance: Some(command_page::Provenance::Client(ClientProvenance {
                     handling: None,
                 })),
                 command_id: Some(Uuid::from_bytes([n; 16])),
@@ -519,9 +532,14 @@ mod fixtures {
                     domain,
                     state,
                     starting_types: starting.iter().map(|t| t.to_string()).collect(),
+                    ..ProcessManagerDescriptor::default()
                 })
             }
-            _ => component_descriptor::Kind::Aggregate(AggregateDescriptor { domain, state }),
+            _ => component_descriptor::Kind::Aggregate(AggregateDescriptor {
+                domain,
+                state,
+                ..AggregateDescriptor::default()
+            }),
         };
         ComponentDescriptor {
             name: name.to_string(),
@@ -533,10 +551,17 @@ mod fixtures {
     /// One event, `type_url`.
     fn decided(type_url: &str, rules_version: &str) -> HandleResponse {
         HandleResponse {
-            events: vec![any(type_url)],
-            state: None,
+            answer: Some(handle_response::Answer::Accepted(Accepted {
+                events: vec![any(type_url)],
+                state: None,
+            })),
             rules_version: rules_version.to_string(),
         }
+    }
+
+    /// A fixture aggregate takes no facts.
+    pub fn no_facts(_: &RecordRequest) -> Result<RecordResponse, CodedError> {
+        unreachable!("the fixture aggregates take no facts")
     }
 
     pub const MET: &str = "/test.meet.v1.Met";
@@ -587,9 +612,13 @@ mod fixtures {
             vec!["test.meet.v1.Meet".to_string()]
         }
 
-        async fn dispatch(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
+        async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
             let met = self.0.meet();
             Ok(decided(if met { MET } else { ALONE }, VERSION))
+        }
+
+        async fn record(&self, req: &RecordRequest) -> Result<RecordResponse, CodedError> {
+            no_facts(req)
         }
     }
 }
@@ -665,9 +694,13 @@ mod concurrency {
         };
         let (left, right) = (send("left", 1), send("right", 2));
         let (left, right) = (left.await.unwrap(), right.await.unwrap());
-        assert!(matches!(left, Ok(Handled::Applied(_))), "{:?}", left.err());
         assert!(
-            matches!(right, Ok(Handled::Applied(_))),
+            matches!(left, Ok(Answer::Accepted(Handled::Applied(_)))),
+            "{:?}",
+            left.err()
+        );
+        assert!(
+            matches!(right, Ok(Answer::Accepted(Handled::Applied(_)))),
             "{:?}",
             right.err()
         );
@@ -705,8 +738,16 @@ mod concurrency {
         };
         let (one, two) = (send(1), send(2));
         let (one, two) = (one.await.unwrap(), two.await.unwrap());
-        assert!(matches!(one, Ok(Handled::Applied(_))), "{:?}", one.err());
-        assert!(matches!(two, Ok(Handled::Applied(_))), "{:?}", two.err());
+        assert!(
+            matches!(one, Ok(Answer::Accepted(Handled::Applied(_)))),
+            "{:?}",
+            one.err()
+        );
+        assert!(
+            matches!(two, Ok(Answer::Accepted(Handled::Applied(_)))),
+            "{:?}",
+            two.err()
+        );
         assert_eq!(payloads(&app, &fixtures::cover("left", 1)).await, [MET]);
         assert_eq!(payloads(&app, &fixtures::cover("left", 2)).await, [MET]);
     }
@@ -773,7 +814,7 @@ mod exposure {
 
     /// The kernel's refusal of `domain` as unknown: what a caller gets for
     /// a domain that is not registered, and for one not exposed to it.
-    fn unknown(domain: &str) -> Failure<Rejected> {
+    fn unknown(domain: &str) -> Failure<std::convert::Infallible> {
         Failure::Kernel(KernelError::Malformed(Malformed::UnknownDomain {
             domain: domain.to_string(),
         }))
@@ -798,7 +839,10 @@ mod exposure {
                 .serve(book.clone(), arrived, &sampled(1))
                 .await
                 .unwrap_or_else(|e| panic!("{domain} from {arrived:?}: {e:?}"));
-            let events = response.events.expect("the stream's events");
+            let Answered::Accepted { events, delivery } = response else {
+                panic!("{domain} from {arrived:?}: accepted, not {response:?}");
+            };
+            let events = events.expect("the stream's events");
             assert_eq!(events.cover, book.cover, "{domain} from {arrived:?}");
             let payloads: Vec<_> = events
                 .pages
@@ -811,7 +855,7 @@ mod exposure {
                 .collect();
             assert_eq!(payloads, [MET], "{domain} from {arrived:?}");
             assert_eq!(
-                response.delivery,
+                delivery,
                 DeliveryOutcome::Applied,
                 "{domain} from {arrived:?}"
             );
@@ -884,8 +928,10 @@ mod exposure {
 /// process manager is refused at run, and a decision with no events is
 /// answered with the addressed stream, empty.
 mod exposure_edges {
+    use angzarr_embedded::angzarr_router::cpb::{
+        handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
+    };
     use angzarr_embedded::angzarr_router::error::CodedError;
-    use angzarr_embedded::angzarr_router::hpb::{HandleRequest, HandleResponse};
     use angzarr_embedded::angzarr_router::router::CommandHandler;
     use angzarr_embedded::v1::{ComponentKind, DeliveryOutcome, EventBook};
 
@@ -910,27 +956,28 @@ mod exposure_edges {
         }
     }
 
-    /// A domain answering every input with no events, of `kind`.
-    struct Quiet(ComponentKind);
+    /// A domain answering every input with no events; its kind is its
+    /// descriptor's.
+    struct Quiet;
 
     impl CommandHandler for Quiet {
         fn name(&self) -> &str {
             "Quiet"
         }
 
-        fn kind(&self) -> ComponentKind {
-            self.0
-        }
-
         fn command_types(&self) -> Vec<String> {
             vec!["test.meet.v1.Meet".to_string()]
         }
 
-        async fn dispatch(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
+        async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
             Ok(HandleResponse {
+                answer: Some(handle_response::Answer::Accepted(Accepted::default())),
                 rules_version: VERSION.to_string(),
-                ..HandleResponse::default()
             })
+        }
+
+        async fn record(&self, req: &RecordRequest) -> Result<RecordResponse, CodedError> {
+            no_facts(req)
         }
     }
 
@@ -954,7 +1001,7 @@ mod exposure_edges {
         config.store.in_memory = true;
         run_config(&config, move |registry: &mut Registry| {
             let described = descriptor_of("quiet", kind, &["test.meet.v1.Meet"]);
-            registry.command_handler("quiet", Quiet(kind), described)?;
+            registry.command_handler("quiet", Quiet, described)?;
             Ok(())
         })
         .await
@@ -1021,13 +1068,15 @@ mod exposure_edges {
             .await
             .expect("served");
         assert_eq!(
-            response.events,
-            Some(EventBook {
-                cover: book.cover,
-                ..EventBook::default()
-            })
+            response,
+            Answered::Accepted {
+                events: Some(EventBook {
+                    cover: book.cover,
+                    ..EventBook::default()
+                }),
+                delivery: DeliveryOutcome::Applied,
+            }
         );
-        assert_eq!(response.delivery, DeliveryOutcome::Applied);
     }
 }
 
@@ -1037,8 +1086,8 @@ mod exposure_edges {
 /// listed one nobody registered is refused, and so is one registered and
 /// listed nowhere; the children started are stopped.
 mod listing {
+    use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
     use angzarr_embedded::angzarr_router::error::CodedError;
-    use angzarr_embedded::angzarr_router::hpb::{ProjectRequest, ProjectResponse};
     use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
     use angzarr_embedded::angzarr_router::router::ProjectorHandler;
 
@@ -1479,7 +1528,7 @@ mod parts {
             .await;
         let handled = app.handle(meet("left", 1), &sampled(1)).await;
         assert!(
-            matches!(handled, Ok(Handled::Applied(_))),
+            matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
             "{:?}",
             handled.err()
         );
@@ -1500,15 +1549,25 @@ mod parts {
             Vec::new()
         }
 
-        async fn dispatch(
+        async fn handle(
             &self,
-            _: &angzarr_embedded::angzarr_router::hpb::HandleRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::hpb::HandleResponse, CodedError> {
-            Ok(angzarr_embedded::angzarr_router::hpb::HandleResponse {
-                events: vec![any(MET)],
-                state: Some(any("/test.stated.v1.State")),
+            _: &angzarr_embedded::angzarr_router::cpb::HandleRequest,
+        ) -> Result<angzarr_embedded::angzarr_router::cpb::HandleResponse, CodedError> {
+            use angzarr_embedded::angzarr_router::cpb;
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![any(MET)],
+                    state: Some(any("/test.stated.v1.State")),
+                })),
                 rules_version: VERSION.to_string(),
             })
+        }
+
+        async fn record(
+            &self,
+            req: &angzarr_embedded::angzarr_router::cpb::RecordRequest,
+        ) -> Result<angzarr_embedded::angzarr_router::cpb::RecordResponse, CodedError> {
+            no_facts(req)
         }
     }
 
@@ -1535,7 +1594,7 @@ mod parts {
             )
             .await
             .unwrap();
-            stored.push(snapshot.map(|s| s.sequence));
+            stored.push(snapshot.map(|s| s.plain_sequence()));
         }
         assert_eq!(stored, [None, Some(1), Some(1)]);
     }
@@ -1608,8 +1667,7 @@ mod parts {
         let failure = app
             .handle(meet("left", 1), &sampled(1))
             .await
-            .err()
-            .expect("the policy's bug fails the call");
+            .expect_err("the policy's bug fails the call");
         assert_eq!(failure.dead_letters().len(), 1, "{failure:?}");
         let left = cover("left", 1);
         let kept = app
@@ -1632,8 +1690,8 @@ mod parts {
 
         async fn dispatch(
             &self,
-            _: &angzarr_embedded::angzarr_router::hpb::ProjectRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::hpb::ProjectResponse, CodedError> {
+            _: &angzarr_embedded::angzarr_router::cpb::ProjectRequest,
+        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProjectResponse, CodedError> {
             *self.0.lock().unwrap() += 1;
             Ok(Default::default())
         }

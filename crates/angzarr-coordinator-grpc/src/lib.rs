@@ -3,45 +3,49 @@
 //!
 //! - [`Edge`]: an [`angzarr_coordinator::Coordinator`] (commands, reads and
 //!   gate) served. With the `commands` feature it is a
-//!   `CommandHandlerCoordinatorService` (`Handle`, `HandleSync` and
-//!   `Deliver`, a framework principal's alone, through the gate;
-//!   `HandleAsync` is UNIMPLEMENTED, keyed); with `reads`, an
-//!   `EventQueryService` (`GetEvents`; the other RPCs are UNIMPLEMENTED,
-//!   keyed). On every request the arrival is the one its listener declared
-//!   ([`arrival_of`]) and the credential is the `authorization` bearer
-//!   ([`bearer`]), handed to the gate's `identify`; a refused request is the
-//!   status the gate's contract names (UNAUTHENTICATED for a bad or revoked
-//!   credential, the endpoint's own unknown-domain for anything else the
-//!   gate forbids). [`Server::add_edge`] adds both services.
+//!   `CommandHandlerCoordinatorService` (`Handle`, `HandleAsync`,
+//!   `HandleSync` for commands, `Record` and `RecordSync` for facts, each
+//!   input of either provenance, through the gate; a business refusal is an
+//!   OK answer carrying the typed refusal, never a status) and an
+//!   `EditionAdminService` (`EndEdition`, for a principal whose allowlist
+//!   names it; `ForkStream` and `ListEditions` are UNIMPLEMENTED, keyed);
+//!   with `reads`, an `EventQueryService` (`GetEvents`, and `ListStreams`
+//!   with its domain filter, each stream one the caller may list; the
+//!   other RPCs are UNIMPLEMENTED, keyed). On every request the arrival is
+//!   the one its listener declared ([`arrival_of`]) and the credential is
+//!   the `authorization` bearer ([`bearer`]), handed to the gate's
+//!   `identify`; a refused request is the status the gate's contract names
+//!   (UNAUTHENTICATED for a bad or revoked credential, the endpoint's own
+//!   unknown-domain for anything else the gate forbids). [`Server::add_edge`]
+//!   adds the services.
 //! - With `subscribe` (off by default; it needs `reads`), an
-//!   `EventStreamService`: `Subscribe` to ONE stream (`StreamFrom`), served
-//!   by [`Server::add_event_stream`] for a read half that [`Follows`]. The
-//!   gate is asked as for a follow read (`ReadOp::Follow`); the stream's
-//!   pages from `from_sequence` (inclusive) are delivered through the
-//!   GetEvents read path (catch-up), then every page committed after
-//!   (live), with no gap and no duplicate: the subscription keeps the next
-//!   sequence it owes, reads from it, and drops what it has delivered. It
-//!   goes live on the store's commit push (`angzarr_ports::CommitNotify`,
-//!   armed before every read) and polls the store's change token as the
-//!   fallback for commits the push cannot see (another process's), every
-//!   [`Follow::poll`]. The gate's `still_valid` is asked again every
-//!   [`Follow::revalidate_every`] wakes, and a revoked caller's stream ends
-//!   UNAUTHENTICATED. A stream the caller may not follow is answered as an
-//!   absent one that never grows: the call is accepted, nothing is
-//!   delivered, and the stream stays open until the caller leaves or is
-//!   revoked. Each subscriber's server-side buffer holds at most
-//!   [`Follow::buffer`] books; when it is full the subscription reads no
-//!   further until the subscriber takes one (the store is the buffer:
-//!   nothing is dropped, and a commit push is a flag, never queued). A
-//!   connection closed under it (its age cap) ends the stream; the
-//!   subscriber resumes from the last sequence it received + 1.
+//!   `EventStreamService`: `Subscribe` to one stream (`StreamFrom`) or to
+//!   every stream of one domain on one timeline (`DomainFrom`, each listed
+//!   stream from its cursor, any other from its start), served by
+//!   [`Server::add_event_stream`] for a read half that [`Follows`]. The
+//!   gate is asked as for a subscribe read (`ReadOp::Subscribe`); each
+//!   stream's pages from its resume point (inclusive; a position is the
+//!   stored event's plain sequence, so a split's parts travel whole) are
+//!   delivered through the GetEvents read path (catch-up), then every page
+//!   committed after (live), with no gap and no duplicate: the subscription
+//!   keeps the next sequence it owes each stream, reads from it, and drops
+//!   what it has delivered. A domain subscription lists its domain's
+//!   streams at every read, so a stream that starts later is read from its
+//!   start. It goes live on the store's commit push
+//!   (`angzarr_ports::CommitNotify`, armed before every read) and polls the
+//!   store's change token as the fallback for commits the push cannot see
+//!   (another process's), every [`Follow::poll`]. The gate's `still_valid`
+//!   is asked again every [`Follow::revalidate_every`] wakes, and a revoked
+//!   caller's stream ends UNAUTHENTICATED. A stream the caller may not
+//!   subscribe to is answered as an absent one that never grows: the call
+//!   is accepted, nothing of it is delivered, and the stream stays open
+//!   until the caller leaves or is revoked. Each subscriber's server-side
+//!   buffer holds at most [`Follow::buffer`] books; when it is full the
+//!   subscription reads no further until the subscriber takes one (the
+//!   store is the buffer: nothing is dropped, and a commit push is a flag,
+//!   never queued). A connection closed under it (its age cap) ends the
+//!   stream; the subscriber resumes from the last sequence it received + 1.
 //!   `CorrelationFrom` is UNIMPLEMENTED.
-//! - With `tail` (off by default; it needs `reads`), the
-//!   `RemoteProjectorService`: a remote projector's push (`Follow`: committed
-//!   books of some domains, within the subscriber's credit, never holding the
-//!   writer) and `ListStreams` with an optional domain filter, served by
-//!   [`Server::add_remote_projector`] for a read half that [`Tails`]. The
-//!   behaviour is docs/design/remote-tail.md.
 //! - [`Server`]: the builder. Services are added once and served on every
 //!   [`Listener`]; `grpc.health.v1.Health` is always served (SERVING once
 //!   bound, NOT_SERVING when shutdown begins; [`Running::health`] lets the
@@ -100,6 +104,7 @@
 
 mod arrival;
 mod bearer;
+mod cursor;
 mod edge;
 mod error;
 mod limits;
@@ -110,22 +115,18 @@ mod status;
 mod uds;
 
 #[cfg(feature = "commands")]
+mod admin;
+#[cfg(feature = "commands")]
 mod command;
-#[cfg(feature = "tail")]
-mod opening;
 #[cfg(feature = "reads")]
 mod query;
 #[cfg(feature = "subscribe")]
 mod subscribe;
-#[cfg(feature = "tail")]
-mod tail;
 
 pub use arrival::{arrival_for_bind, arrival_of, Arrival, Reach};
 pub use bearer::{bearer, AuthorizationError, Bearer};
 pub use edge::Edge;
 pub use error::ListenError;
-#[cfg(feature = "tail")]
-pub use opening::OpeningRefused;
 #[cfg(feature = "reads")]
 pub use query::{Queries, ServedReads};
 pub use server::{Bound, BoundEndpoint, Health, HealthStatus, Listener, Running, Server};
@@ -135,8 +136,6 @@ pub use status::{
 };
 #[cfg(feature = "subscribe")]
 pub use subscribe::{Follow, Follows};
-#[cfg(feature = "tail")]
-pub use tail::{TailHub, Tails, WithTail};
 
 /// This crate's en-US Fluent catalog, its name first: what a runtime that
 /// shows these errors embeds to render them (`locales/en-US/messages.ftl`,
@@ -163,14 +162,10 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     let authorization = bearer::samples()
         .into_iter()
         .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
-    let all = listen.chain(authorization);
-    #[cfg(feature = "tail")]
-    let all = all.chain(
-        opening::samples()
-            .into_iter()
-            .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>),
-    );
-    all.collect()
+    let cursor = cursor::samples()
+        .into_iter()
+        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
+    listen.chain(authorization).chain(cursor).collect()
 }
 
 /// The coordinators' shared vocabulary, as this crate uses it.

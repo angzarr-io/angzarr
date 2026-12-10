@@ -3,7 +3,7 @@
 
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{EventStore, Mark, PositionKey, PositionStore, StreamRef, Write};
-use angzarr_proto::v1::{event_page, Cover, EventPage, Uuid};
+use angzarr_proto::v1::{event_page, Cover, EventPage, Sequence, Uuid};
 use coded_diagnostic::Report as Cause;
 use prost_types::Any;
 
@@ -23,7 +23,7 @@ async fn append(store: &MemoryStore, stream: &Cover, count: u64) {
     for _ in 0..count {
         let head = EventStore::head(store, sref).await.unwrap().next_sequence;
         let page = [EventPage {
-            sequence: head,
+            sequence: Some(Sequence::at(head)),
             body: Some(event_page::Body::Event(Any::default())),
             meta: None,
         }];

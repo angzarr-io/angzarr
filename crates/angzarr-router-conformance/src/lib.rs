@@ -4,16 +4,15 @@
 //! fixture/FIXTURE.md; the order aggregate, the fulfillment process manager
 //! and the order-fulfillment policy of handling.feature), and the "parse a
 //! skeleton, set the scenario's data" helpers the step definitions call.
-//! The requests are the handler layer's (`io.angzarr.handler.v1`, decision
-//! 14.78). The cucumber step defs live in `tests/`.
+//! The requests are the component contract's (`io.angzarr.component.v1`,
+//! decision 14.118). The cucumber step defs live in `tests/`.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
 use angzarr_router::domain::{DomainDispatch, Emit, FactEmit};
-use angzarr_router::error::{
-    Bug, BugExt, BusinessStatus, CodedError, HandlerError, RetryableStatus,
-};
+use angzarr_router::error::{Bug, BugExt, CodedError, HandlerError, Refusal, RetryableStatus};
 use angzarr_router::policy::{self, PolicyDispatch};
+use angzarr_router::process_manager::{ProcessManagerDispatch, Reaction};
 use angzarr_router::projector::ProjectorDispatch;
 use angzarr_router::rebuild::Rebuilder;
 use prost::Message;
@@ -32,8 +31,8 @@ pub mod orders {
     }
 }
 
-/// Re-export the router's framework types under `pb` and `hpb`.
-pub use angzarr_router::{hpb, pb};
+/// Re-export the router's framework types under `pb` and `cpb`.
+pub use angzarr_router::{cpb, pb};
 pub use counter::CounterState;
 
 const FILE_DESCRIPTOR_SET: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/conformance_fds.bin"));
@@ -57,7 +56,7 @@ const SKEL_INCREASED_EVENT: &str = include_str!(concat!(
     "/handler-contract/fixture/txtpb/event_increased.txtpb"
 ));
 
-const HANDLE_REQUEST: &str = "io.angzarr.handler.v1.HandleRequest";
+const HANDLE_REQUEST: &str = "io.angzarr.component.v1.HandleRequest";
 const EVENT_PAGE: &str = "io.angzarr.v1.EventPage";
 
 /// What the IncreaseBy handler observed at dispatch time: the historical-state
@@ -75,7 +74,7 @@ pub struct Observed {
 pub type ObservedSink = Arc<Mutex<Vec<Observed>>>;
 
 /// The descriptor pool over the fixture and framework protos — resolves
-/// `io.angzarr.v1.*` envelopes, `io.angzarr.handler.v1.*` requests and
+/// `io.angzarr.v1.*` envelopes, `io.angzarr.component.v1.*` requests and
 /// `test.counter.*` payloads, so Any-expanded textproto fixtures decode.
 pub fn pool() -> &'static DescriptorPool {
     static POOL: OnceLock<DescriptorPool> = OnceLock::new();
@@ -113,30 +112,33 @@ pub fn event_page(sequence: u64, event: prost_types::Any) -> pb::EventPage {
     pb::EventPage {
         body: Some(pb::event_page::Body::Event(event)),
         meta: None,
-        sequence,
+        sequence: Some(pb::Sequence::at(sequence)),
     }
 }
 
-/// A command page whose Command arm carries `payload`, with no Handling.
+/// The book head after `n` events: `next_sequence` n.
+pub fn head(n: u64) -> Option<pb::Sequence> {
+    Some(pb::Sequence::at(n))
+}
+
+/// A client's command page carrying `payload`, with no Handling.
 pub fn command_page(payload: prost_types::Any) -> pb::CommandPage {
     pb::CommandPage {
-        body: Some(pb::command_page::Body::Command(pb::Command {
-            payload: Some(payload),
-            handling: None,
-        })),
+        payload: Some(payload),
+        provenance: Some(pb::command_page::Provenance::Client(
+            pb::ClientProvenance::default(),
+        )),
         ..Default::default()
     }
 }
 
-/// A command page whose Fact arm carries `payload`, from `external_id`.
-pub fn fact_page(payload: prost_types::Any, external_id: &str) -> pb::CommandPage {
-    pb::CommandPage {
-        body: Some(pb::command_page::Body::Fact(pb::Fact {
-            payload: Some(payload),
-            origin: Some(pb::FactOrigin {
-                external_id: external_id.to_string(),
-                description: "conformance".to_string(),
-            }),
+/// An external fact's page carrying `payload`, from `external_id`.
+pub fn fact_page(payload: prost_types::Any, external_id: &str) -> pb::FactPage {
+    pb::FactPage {
+        payload: Some(payload),
+        provenance: Some(pb::fact_page::Provenance::External(pb::FactOrigin {
+            external_id: external_id.to_string(),
+            description: "conformance".to_string(),
         })),
         ..Default::default()
     }
@@ -183,13 +185,10 @@ pub fn counter_aggregate(observed: ObservedSink) -> DomainDispatch<CounterState>
         })
 }
 
-/// IncreaseBy's typed refusal, under the status its message declares
-/// (INVALID_ARGUMENT; fixture/counter.proto).
-pub fn value_not_positive(n: u32) -> CodedError {
-    CodedError::refused(
-        BusinessStatus::InvalidArgument,
-        any_of(&counter::ValueNotPositive { n }),
-    )
+/// IncreaseBy's typed refusal (fixture/counter.proto), answered OK in the
+/// refused arm (decision 14.124).
+pub fn value_not_positive(n: u32) -> Refusal {
+    Refusal::of(&counter::ValueNotPositive { n })
 }
 
 fn increased_any() -> prost_types::Any {
@@ -236,8 +235,8 @@ pub fn counter_projector(domains: &[&str]) -> ProjectorDispatch<ProjectorState> 
 
 /// A run of `n` Increased events whose cover carries `domain` — the
 /// projector's delivery.
-pub fn delivery(domain: &str, n: u32) -> hpb::ProjectRequest {
-    hpb::ProjectRequest {
+pub fn delivery(domain: &str, n: u32) -> cpb::ProjectRequest {
+    cpb::ProjectRequest {
         events: Some(pb::EventBook {
             cover: Some(pb::Cover {
                 domain: domain.to_string(),
@@ -252,7 +251,7 @@ pub fn delivery(domain: &str, n: u32) -> hpb::ProjectRequest {
 }
 
 /// The count a CounterProjector answer carries.
-pub fn projected_count(answer: &hpb::ProjectResponse) -> u32 {
+pub fn projected_count(answer: &cpb::ProjectResponse) -> u32 {
     let payload = answer.projection.as_ref().expect("a projection");
     counter::CounterProjectorState::decode(payload.value.as_slice())
         .expect("a CounterProjectorState")
@@ -274,13 +273,13 @@ pub fn order_policy(seen: SequenceSink) -> PolicyDispatch {
     PolicyDispatch::new("order-policy", "counter", "inventory").on_event(
         "test.counter.Increased",
         move |_any, source| {
-            seen.lock().unwrap().push(source.sequence);
+            seen.lock().unwrap().push(source.sequence.sequence);
             Ok(vec![reserve_output()])
         },
     )
 }
 
-fn reserve_output() -> hpb::Output {
+fn reserve_output() -> cpb::Output {
     policy::command(
         Some(pb::Uuid {
             value: root_of(RESERVE_ROOT).into(),
@@ -289,11 +288,11 @@ fn reserve_output() -> hpb::Output {
     )
 }
 
-/// React's request: a trigger book holding one event of `event_fq` in the
+/// React's request: a book holding one event of `event_fq` in the
 /// "counter" domain at sequence `seq`.
-pub fn policy_event_source(event_fq: &str, seq: u64) -> hpb::ReactRequest {
-    hpb::ReactRequest {
-        trigger: Some(pb::EventBook {
+pub fn policy_event_source(event_fq: &str, seq: u64) -> cpb::ReactRequest {
+    cpb::ReactRequest {
+        events: Some(pb::EventBook {
             cover: Some(pb::Cover {
                 domain: "counter".to_string(),
                 ..Default::default()
@@ -316,8 +315,8 @@ pub fn policy_event_source(event_fq: &str, seq: u64) -> hpb::ReactRequest {
 // ---------------------------------------------------------------------------
 
 /// An IncreaseBy request with the scenario's `n` set on the inner message.
-pub fn increase_command(n: u32) -> hpb::HandleRequest {
-    let mut req: hpb::HandleRequest = parse_txtpb(HANDLE_REQUEST, SKEL_INCREASE);
+pub fn increase_command(n: u32) -> cpb::HandleRequest {
+    let mut req: cpb::HandleRequest = parse_txtpb(HANDLE_REQUEST, SKEL_INCREASE);
     let any = inner_command_any(&mut req);
     let mut inner =
         counter::IncreaseBy::decode(any.value.as_slice()).expect("decode IncreaseBy skeleton");
@@ -327,13 +326,13 @@ pub fn increase_command(n: u32) -> hpb::HandleRequest {
 }
 
 /// The FailHard request (no scenario data).
-pub fn failhard_command() -> hpb::HandleRequest {
+pub fn failhard_command() -> cpb::HandleRequest {
     parse_txtpb(HANDLE_REQUEST, SKEL_FAILHARD)
 }
 
 /// A request whose command type has no registered handler (drives
 /// ANGZARR_REASON_UNKNOWN_COMMAND_TYPE).
-pub fn unhandled_command() -> hpb::HandleRequest {
+pub fn unhandled_command() -> cpb::HandleRequest {
     parse_txtpb(HANDLE_REQUEST, SKEL_UNHANDLED)
 }
 
@@ -346,13 +345,13 @@ pub fn prior_history(n: u32) -> Option<pb::EventBook> {
     let page: pb::EventPage = parse_txtpb(EVENT_PAGE, SKEL_INCREASED_EVENT);
     let pages = (0..u64::from(n))
         .map(|seq| pb::EventPage {
-            sequence: seq,
+            sequence: Some(pb::Sequence::at(seq)),
             ..page.clone()
         })
         .collect();
     Some(pb::EventBook {
         pages,
-        next_sequence: u64::from(n),
+        next_sequence: head(u64::from(n)),
         ..Default::default()
     })
 }
@@ -368,7 +367,7 @@ pub fn corrupt_prior_history() -> Option<pb::EventBook> {
     }
     Some(pb::EventBook {
         pages: vec![page],
-        next_sequence: 1,
+        next_sequence: head(1),
         ..Default::default()
     })
 }
@@ -380,44 +379,40 @@ pub fn starting_state_history(count: u32, sequence: u64, event_at: u64) -> Optio
     Some(pb::EventBook {
         snapshot: Some(pb::Snapshot {
             state: Some(any_of(&CounterState { count })),
-            sequence,
+            sequence: Some(pb::Sequence::at(sequence)),
             ..Default::default()
         }),
         pages: vec![pb::EventPage {
-            sequence: event_at,
+            sequence: Some(pb::Sequence::at(event_at)),
             ..parse_txtpb(EVENT_PAGE, SKEL_INCREASED_EVENT)
         }],
-        next_sequence: event_at + 1,
+        next_sequence: head(event_at + 1),
         ..Default::default()
     })
 }
 
-fn inner_command_any(req: &mut hpb::HandleRequest) -> &mut prost_types::Any {
-    let book = req.input.as_mut().expect("an input book");
-    match book.page.as_mut().and_then(|p| p.body.as_mut()) {
-        Some(pb::command_page::Body::Command(pb::Command {
-            payload: Some(any), ..
-        })) => any,
-        other => panic!("conformance fixtures carry an inline command, got {other:?}"),
-    }
+fn inner_command_any(req: &mut cpb::HandleRequest) -> &mut prost_types::Any {
+    req.command
+        .as_mut()
+        .and_then(|book| book.page.as_mut())
+        .and_then(|page| page.payload.as_mut())
+        .expect("conformance fixtures carry a command payload")
 }
 
 /// Rewrites every Any type URL in `req` (the command) and its history (the
 /// events) to `prefix` + the fully-qualified name.
-pub fn with_type_url_prefix(mut req: hpb::HandleRequest, prefix: &str) -> hpb::HandleRequest {
+pub fn with_type_url_prefix(mut req: cpb::HandleRequest, prefix: &str) -> cpb::HandleRequest {
     let rewrite = |any: &mut prost_types::Any| {
         any.type_url = format!(
             "{prefix}{}",
             angzarr_router::type_name_from_url(&any.type_url)
         );
     };
-    if let Some(Some(pb::command_page::Body::Command(pb::Command {
-        payload: Some(any), ..
-    }))) = req
-        .input
+    if let Some(any) = req
+        .command
         .as_mut()
         .and_then(|book| book.page.as_mut())
-        .map(|page| page.body.as_mut())
+        .and_then(|page| page.payload.as_mut())
     {
         rewrite(any);
     }
@@ -474,9 +469,10 @@ fn increased_page(seq: u64) -> pb::EventPage {
 /// C-0758).
 pub type MetaSink = Arc<Mutex<Vec<(Vec<u8>, u64, Option<pb::EventMeta>)>>>;
 
-/// An event's metadata, every field set: produced by the fact whose command
-/// id is the label `command`'s UUID v5 and whose external id is `fact`
-/// (the causation's fact arm, decision 14.102), in correlation
+/// An event's metadata, every field set: produced by the fact whose id is
+/// the label `command`'s UUID v5 and whose external id is `fact` (the
+/// causation's fact arm with its provenance, decisions 14.102 and 14.127),
+/// in correlation
 /// `correlation`, decided under `rules_version`, recorded at `second`.
 pub fn full_meta(
     command: &str,
@@ -487,11 +483,11 @@ pub fn full_meta(
 ) -> pb::EventMeta {
     pb::EventMeta {
         causation: Some(pb::event_meta::Causation::Fact(pb::FactCause {
-            command_id: Some(uuid_of(command)),
-            origin: Some(pb::FactOrigin {
+            fact_id: Some(uuid_of(command)),
+            provenance: Some(pb::fact_cause::Provenance::External(pb::FactOrigin {
                 external_id: fact.to_string(),
                 ..Default::default()
-            }),
+            })),
         })),
         correlation_id: Some(uuid_of(correlation)),
         recorded_at: Some(prost_types::Timestamp {
@@ -522,7 +518,7 @@ fn read_back(ctx: &angzarr_router::PageContext<'_>) -> (Vec<u8>, u64, Option<pb:
         .and_then(|c| c.root.as_ref())
         .map(|r| r.value.to_vec())
         .unwrap_or_default();
-    (root, ctx.sequence, ctx.meta.cloned())
+    (root, ctx.sequence.sequence, ctx.meta.cloned())
 }
 
 /// The order policy reading back each Increased event's whole context.
@@ -558,7 +554,7 @@ pub fn ledger_aggregate(seen: CoverSink, applied: SequenceSink) -> DomainDispatc
         "test.counter.Increased",
         move |state: &mut CounterState, _, ctx| {
             state.count += 1;
-            applied.lock().unwrap().push(ctx.sequence);
+            applied.lock().unwrap().push(ctx.sequence.sequence);
             Ok(())
         },
     );
@@ -581,9 +577,9 @@ pub fn ledger_aggregate(seen: CoverSink, applied: SequenceSink) -> DomainDispatc
 }
 
 /// An IncreaseBy command for the ledger root `label`.
-pub fn ledger_command(label: &str) -> hpb::HandleRequest {
-    hpb::HandleRequest {
-        input: Some(pb::CommandBook {
+pub fn ledger_command(label: &str) -> cpb::HandleRequest {
+    cpb::HandleRequest {
+        command: Some(pb::CommandBook {
             cover: Some(cover_of("ledger", label)),
             page: Some(command_page(any_of(&counter::IncreaseBy { n: 1 }))),
         }),
@@ -592,35 +588,37 @@ pub fn ledger_command(label: &str) -> hpb::HandleRequest {
 }
 
 /// [`ledger_command`] over prior Increased events at `sequences`.
-pub fn ledger_command_over(label: &str, sequences: &[u64]) -> hpb::HandleRequest {
+pub fn ledger_command_over(label: &str, sequences: &[u64]) -> cpb::HandleRequest {
     let mut req = ledger_command(label);
     req.history = Some(pb::EventBook {
         pages: sequences.iter().map(|s| increased_page(*s)).collect(),
-        next_sequence: sequences.last().map_or(0, |s| s + 1),
+        next_sequence: head(sequences.last().map_or(0, |s| s + 1)),
         ..Default::default()
     });
     req
 }
 
-/// A `test.counter.<fact>` fact (empty payload) for the ledger, delivered in
-/// the Fact arm over `prior` Increased events.
-pub fn ledger_fact(fact: &str, prior: u64) -> hpb::HandleRequest {
-    let mut req = ledger_command("ledger-1");
-    req.input.as_mut().expect("an input book").page = Some(fact_page(
-        prost_types::Any {
-            type_url: angzarr_router::type_url(&format!("test.counter.{fact}")),
-            value: Vec::new(),
-        },
-        "fact-1",
-    ));
-    if prior > 0 {
-        req.history = Some(pb::EventBook {
+/// A `test.counter.<fact>` fact (empty payload) for the ledger, recorded
+/// in a reference book over `prior` Increased events.
+pub fn ledger_fact(fact: &str, prior: u64) -> cpb::RecordRequest {
+    cpb::RecordRequest {
+        fact: Some(pb::ReferenceBook {
+            cover: Some(cover_of("ledger", "ledger-1")),
+            page: Some(fact_page(
+                prost_types::Any {
+                    type_url: angzarr_router::type_url(&format!("test.counter.{fact}")),
+                    value: Vec::new(),
+                },
+                "fact-1",
+            )),
+        }),
+        history: (prior > 0).then(|| pb::EventBook {
             pages: (0..prior).map(increased_page).collect(),
-            next_sequence: prior,
+            next_sequence: head(prior),
             ..Default::default()
-        });
+        }),
+        recorded_at: None,
     }
-    req
 }
 
 /// (root bytes, sequence) pairs a projector fold observed.
@@ -637,15 +635,15 @@ pub fn tracking_projector(seen: PageSink) -> ProjectorDispatch<()> {
                 .and_then(|c| c.root.as_ref())
                 .map(|r| r.value.to_vec())
                 .unwrap_or_default();
-            seen.lock().unwrap().push((root, ctx.sequence));
+            seen.lock().unwrap().push((root, ctx.sequence.sequence));
             Ok(())
         },
     )
 }
 
 /// A run of Increased events of "counter" root `label` at `sequences`.
-pub fn tracked_book(label: &str, sequences: &[u64]) -> hpb::ProjectRequest {
-    hpb::ProjectRequest {
+pub fn tracked_book(label: &str, sequences: &[u64]) -> cpb::ProjectRequest {
+    cpb::ProjectRequest {
         events: Some(pb::EventBook {
             cover: Some(cover_of("counter", label)),
             pages: sequences.iter().map(|s| increased_page(*s)).collect(),
@@ -655,7 +653,8 @@ pub fn tracked_book(label: &str, sequences: &[u64]) -> hpb::ProjectRequest {
 }
 
 // ---------------------------------------------------------------------------
-// The order aggregate and the fulfillment process manager: the
+// The order aggregate, the fulfillment process manager and the
+// order-fulfillment policy: the
 // handler-contract tier (angzarr-project
 // features/handler-contract/handling.feature).
 // ---------------------------------------------------------------------------
@@ -678,24 +677,19 @@ pub struct OrderObserved {
 /// the handler's own log: it is handed to nothing that crosses a boundary.
 #[derive(Debug, Clone)]
 pub enum AddItemFails {
-    /// A typed refusal: the refusal object ItemOutOfStock, under the
-    /// FAILED_PRECONDITION its message declares.
+    /// A typed refusal: the refusal object ItemOutOfStock.
     Refuses { item: String, on_hand: u32 },
+    /// A typed refusal: the refusal object PriceMoved (C-1060: re-read and
+    /// decide again is a refusal, never ABORTED), with the text it logs for
+    /// itself.
+    PriceMoved { item: String, logs: String },
     /// An unclassified error whose text is `text`.
     Errs { text: String },
     /// A panic with `text`.
     Panics { text: String },
     /// A bug with its own `code` and `args`: what a key of business code's
-    /// own is, a rejection that is not a typed refusal included (decision
-    /// 14.95).
+    /// own is, a rejection that is not a typed refusal included.
     Bug {
-        code: String,
-        args: Vec<(String, String)>,
-        logs: String,
-    },
-    /// An immediate-return business error ("re-read and re-decide",
-    /// ABORTED) under the handler's own `code` and `args`.
-    Immediate {
         code: String,
         args: Vec<(String, String)>,
         logs: String,
@@ -714,14 +708,15 @@ impl AddItemFails {
     /// The failure as business code answers it.
     pub fn fail(&self) -> HandlerError {
         match self {
-            AddItemFails::Refuses { item, on_hand } => CodedError::refused(
-                BusinessStatus::FailedPrecondition,
-                any_of(&orders::v1::ItemOutOfStock {
-                    item: item.clone(),
-                    on_hand: *on_hand,
-                }),
-            )
+            AddItemFails::Refuses { item, on_hand } => Refusal::of(&orders::v1::ItemOutOfStock {
+                item: item.clone(),
+                on_hand: *on_hand,
+            })
             .into(),
+            AddItemFails::PriceMoved { item, logs } => {
+                let _ = logs; // the handler's own log
+                Refusal::of(&orders::v1::PriceMoved { item: item.clone() }).into()
+            }
             AddItemFails::Errs { text } => HandlerError::Other(text.clone()),
             AddItemFails::Panics { text } => panic!("{text}"),
             AddItemFails::Bug { code, args, logs } => {
@@ -737,18 +732,14 @@ impl AddItemFails {
                 let _ = logs; // the handler's own log
                 CodedError::retryable_bug(*status, code, args.clone()).into()
             }
-            AddItemFails::Immediate { code, args, logs } => {
-                let _ = logs; // the handler's own log
-                CodedError::immediate(code, args.clone()).into()
-            }
         }
     }
 }
 
 impl AddItemFails {
-    /// The failure as a FACT handler answers it: only a bug (decisions
-    /// 14.72 and 14.98), so a refusal or a re-run is the bug it becomes
-    /// through the deliberate [`Bug::from_error`].
+    /// The failure as a FACT handler answers it: only a bug (decision
+    /// 14.121), so a refusal is the bug it becomes through the deliberate
+    /// [`Bug::from_error`] (C-0875).
     pub fn fail_as_bug(&self) -> Bug {
         match self {
             AddItemFails::Errs { text } => Bug::new(text),
@@ -758,7 +749,8 @@ impl AddItemFails {
             } => Bug::retryable(*status, code, args.clone()),
             AddItemFails::Panics { .. }
             | AddItemFails::Refuses { .. }
-            | AddItemFails::Immediate { .. } => match self.fail() {
+            | AddItemFails::PriceMoved { .. } => match self.fail() {
+                HandlerError::Refused(refusal) => Bug::from_error(refusal),
                 HandlerError::Coded(coded) => Bug::from_error(coded),
                 HandlerError::Other(text) => Bug::new(text),
             },
@@ -993,8 +985,7 @@ pub fn order_history(
             .zip(0u64..)
             .map(|((kind, value), sequence)| event_page(sequence, order_event(kind, value)))
             .collect(),
-        next_sequence: history.len() as u64,
-        notices: Vec::new(),
+        next_sequence: head(history.len() as u64),
     }
 }
 
@@ -1005,9 +996,9 @@ pub fn order_command(
     item: &str,
     history: &[(String, String)],
     snapshot: Option<pb::Snapshot>,
-) -> hpb::HandleRequest {
-    hpb::HandleRequest {
-        input: Some(pb::CommandBook {
+) -> cpb::HandleRequest {
+    cpb::HandleRequest {
+        command: Some(pb::CommandBook {
             cover: Some(cover_of("order", "order-1")),
             page: Some(command_page(prost_types::Any {
                 type_url: angzarr_router::type_url(&format!("orders.v1.{command}")),
@@ -1020,32 +1011,37 @@ pub fn order_command(
         }),
         history: Some(order_history(history, snapshot)),
         recorded_at: None,
-        causation: None,
+        window: Vec::new(),
     }
 }
 
-/// An `orders.v1.<fact>` fact for `item`, delivered in the Fact arm over
+/// An `orders.v1.<fact>` fact for `item`, recorded in a reference book over
 /// `history`.
-pub fn order_fact(fact: &str, item: &str, history: &[(String, String)]) -> hpb::HandleRequest {
-    let mut req = order_command("AddItem", item, history, None);
-    req.input.as_mut().expect("an input book").page = Some(fact_page(
-        prost_types::Any {
-            type_url: angzarr_router::type_url(&format!("orders.v1.{fact}")),
-            value: orders::v1::ItemDelivered {
-                item: item.to_string(),
-            }
-            .encode_to_vec(),
-        },
-        "delivery-1",
-    ));
-    req
+pub fn order_fact(fact: &str, item: &str, history: &[(String, String)]) -> cpb::RecordRequest {
+    cpb::RecordRequest {
+        fact: Some(pb::ReferenceBook {
+            cover: Some(cover_of("order", "order-1")),
+            page: Some(fact_page(
+                prost_types::Any {
+                    type_url: angzarr_router::type_url(&format!("orders.v1.{fact}")),
+                    value: orders::v1::ItemDelivered {
+                        item: item.to_string(),
+                    }
+                    .encode_to_vec(),
+                },
+                "delivery-1",
+            )),
+        }),
+        history: Some(order_history(history, None)),
+        recorded_at: None,
+    }
 }
 
 /// A delivered snapshot of OrderState holding `items`, recorded under
 /// `rules_version` (which the router never judges: decision 14.1).
 pub fn order_snapshot(items: &[&str], rules_version: &str) -> pb::Snapshot {
     pb::Snapshot {
-        sequence: 0,
+        sequence: Some(pb::Sequence::at(0)),
         state: Some(any_of(&orders::v1::OrderState {
             items: items.iter().map(|i| (i.to_string(), 1)).collect(),
             ..Default::default()
@@ -1054,14 +1050,15 @@ pub fn order_snapshot(items: &[&str], rules_version: &str) -> pb::Snapshot {
     }
 }
 
-/// The fulfillment process manager at `rules_version`: a domain (decision
-/// 14.31) whose StartFulfillment command, its starting input, records one
-/// FulfillmentStarted event when `writes` says so (it counts into its
-/// state's `placed`), or nothing.
+/// The fulfillment process manager at `rules_version`: an event handler
+/// with its own state (decision 14.118) that answers each OrderPlaced event
+/// with one FulfillmentStarted event (folded into its state's `placed`) and,
+/// when `sends` says so, one ReserveStock command for the inventory, rooted
+/// at [`RESERVE_ROOT`].
 pub fn fulfillment_pm(
     rules_version: &str,
-    writes: Writes,
-) -> DomainDispatch<orders::v1::FulfillmentState> {
+    sends: Sends,
+) -> ProcessManagerDispatch<orders::v1::FulfillmentState> {
     let rebuilder = Rebuilder::of_message().apply(
         "orders.v1.FulfillmentStarted",
         |state: &mut orders::v1::FulfillmentState, _event| {
@@ -1069,34 +1066,44 @@ pub fn fulfillment_pm(
             Ok(())
         },
     );
-    DomainDispatch::process_manager("fulfillment", "fulfillment", rebuilder)
+    ProcessManagerDispatch::new("fulfillment", "fulfillment", rebuilder)
         .with_rules_version(rules_version)
-        .on_command("orders.v1.StartFulfillment", move |_c, _s, _ctx| {
-            Ok(match writes {
-                Writes::FulfillmentStarted => {
-                    Emit::of([any_of(&orders::v1::FulfillmentStarted {})])
-                }
-                Writes::Nothing => Emit::none(),
+        .on_event("orders.v1.OrderPlaced", move |_event, _state, _ctx| {
+            let outputs = match sends {
+                Sends::ReserveStock => vec![policy::command(
+                    Some(uuid_of(RESERVE_ROOT)),
+                    any_of(&orders::v1::ReserveStock {
+                        item: "apple".to_string(),
+                    }),
+                )],
+                Sends::Nothing => Vec::new(),
+            };
+            Ok(Reaction {
+                events: vec![any_of(&orders::v1::FulfillmentStarted {})],
+                outputs,
             })
         })
 }
 
-/// Whether the fulfillment process manager writes its event.
+/// Whether the fulfillment process manager sends a command beside its
+/// event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Writes {
-    FulfillmentStarted,
+pub enum Sends {
+    ReserveStock,
     Nothing,
 }
 
-/// A StartFulfillment command for the fulfillment instance of correlation
-/// "order-1" (its root; decision 14.30), over no prior events.
-pub fn start_fulfillment() -> hpb::HandleRequest {
-    hpb::HandleRequest {
-        input: Some(pb::CommandBook {
+/// The fulfillment process manager's request: a book of the order stream
+/// "order-1" holding OrderPlaced at `sequences`, over its instance's stream
+/// with no prior events.
+pub fn order_placed_delivery(sequences: &[u64]) -> cpb::ProcessManagerRequest {
+    cpb::ProcessManagerRequest {
+        events: Some(order_placed_book(sequences)),
+        history: Some(pb::EventBook {
             cover: Some(cover_of("fulfillment", "order-1")),
-            page: Some(command_page(any_of(&orders::v1::StartFulfillment {}))),
+            ..Default::default()
         }),
-        ..Default::default()
+        recorded_at: None,
     }
 }
 
@@ -1118,13 +1125,32 @@ pub fn read_order_state(
     (image.type_url.clone(), items, state.delivered, state.notes)
 }
 
-/// An "order" trigger book: one OrderPlaced event of the order stream
-/// "order-1" at `sequence`.
-pub fn order_placed_trigger(sequence: u64) -> pb::EventBook {
+/// A book of the order stream "order-1": OrderPlaced events at
+/// `sequences`.
+pub fn order_placed_book(sequences: &[u64]) -> pb::EventBook {
     pb::EventBook {
         cover: Some(cover_of("order", "order-1")),
-        pages: vec![event_page(sequence, any_of(&orders::v1::OrderPlaced {}))],
+        pages: sequences
+            .iter()
+            .map(|sequence| event_page(*sequence, any_of(&orders::v1::OrderPlaced {})))
+            .collect(),
         ..Default::default()
+    }
+}
+
+/// The accepted arm of a Handle answer, when it is accepted.
+pub fn accepted(answer: &cpb::HandleResponse) -> Option<&cpb::Accepted> {
+    match &answer.answer {
+        Some(cpb::handle_response::Answer::Accepted(accepted)) => Some(accepted),
+        _ => None,
+    }
+}
+
+/// The typed refusal of a Handle answer, when it is refused.
+pub fn refused(answer: &cpb::HandleResponse) -> Option<&prost_types::Any> {
+    match &answer.answer {
+        Some(cpb::handle_response::Answer::Refused(refusal)) => Some(refusal),
+        _ => None,
     }
 }
 
@@ -1152,19 +1178,5 @@ pub fn status_named(name: &str) -> angzarr_router::error::GrpcCode {
 }
 
 #[cfg(test)]
-mod smoke {
-    use super::*;
-
-    /// The whole pipeline works: compile the fixtures, extern the framework
-    /// types to the router crate, build the pool, and parse an Any-expanded
-    /// request skeleton into the router's own HandleRequest.
-    #[test]
-    fn parses_the_increase_request_skeleton() {
-        let req: hpb::HandleRequest = parse_txtpb(HANDLE_REQUEST, SKEL_INCREASE);
-        let book = req.input.expect("an input book");
-        assert_eq!(book.cover.as_ref().expect("cover").domain, "counter");
-        let any = angzarr_router::command_payload(book.page.as_ref().expect("page"))
-            .expect("command any");
-        assert!(any.type_url.ends_with("test.counter.IncreaseBy"));
-    }
-}
+#[path = "lib.test.rs"]
+mod tests;

@@ -5,11 +5,14 @@
 //! key as its reason and the args as its metadata, and text is rendered only
 //! where it is shown, from a catalog keyed by the code.
 //!
-//! Every outcome but success is one of these (decision 14.95): a typed
-//! refusal ([`CodedError::refused`], a command's only), a re-run
-//! ([`CodedError::immediate`], ABORTED) or a bug ([`CodedError::bug`] and
-//! the router's own keys). There is no untyped business rejection: a key
-//! business code raises of its own is a bug's cause.
+//! A business answer is never one of these (decision 14.124): a command's
+//! typed refusal is a [`Refusal`], answered OK in `HandleResponse`'s
+//! refused arm. Every outcome with no business answer is a [`CodedError`]:
+//! a bug ([`CodedError::bug`] and the router's own keys) or a bug the
+//! handler marks retryable ([`CodedError::retryable_bug`]). There is no
+//! untyped business rejection and no handler-chosen ABORTED (ABORTED is the
+//! coordinator's alone): a key business code raises of its own is a bug's
+//! cause.
 //!
 //! The router answers a status and a key, and never classifies (decision
 //! 14.42): which of decision 14.37's four classes a status is, and what
@@ -124,104 +127,6 @@ impl From<RetryableStatus> for GrpcCode {
     }
 }
 
-/// The statuses a typed refusal may carry, and only those: the business
-/// statuses of `io.angzarr.v1.RefusalStatus`, one of which each refusal
-/// message declares as its `(refusal_status)` (decisions 14.82 and 14.95):
-/// the six business-fatal ones, and [`BusinessStatus::Aborted`] (decision
-/// 14.111).
-/// [`CodedError::refused`] takes one, so a bug's or a retryable status is
-/// refused by type (owner ruling, 2026-10-29).
-///
-/// ```compile_fail
-/// use angzarr_router::error::{CodedError, GrpcCode};
-/// let _ = CodedError::refused(GrpcCode::Internal, prost_types::Any::default());
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BusinessStatus {
-    FailedPrecondition,
-    InvalidArgument,
-    NotFound,
-    AlreadyExists,
-    OutOfRange,
-    PermissionDenied,
-    /// ABORTED, "re-read and re-decide" (decision 14.111): the caller acted
-    /// on a version that has moved. Its class is the coordinator's
-    /// (decision 14.42): 14.37's immediate return, never a policy's
-    /// Translate.
-    Aborted,
-}
-
-impl From<BusinessStatus> for GrpcCode {
-    fn from(status: BusinessStatus) -> Self {
-        match status {
-            BusinessStatus::FailedPrecondition => GrpcCode::FailedPrecondition,
-            BusinessStatus::InvalidArgument => GrpcCode::InvalidArgument,
-            BusinessStatus::NotFound => GrpcCode::NotFound,
-            BusinessStatus::AlreadyExists => GrpcCode::AlreadyExists,
-            BusinessStatus::OutOfRange => GrpcCode::OutOfRange,
-            BusinessStatus::PermissionDenied => GrpcCode::PermissionDenied,
-            BusinessStatus::Aborted => GrpcCode::Aborted,
-        }
-    }
-}
-
-/// A refusal message's declared status (`io.angzarr.v1.RefusalStatus`),
-/// as generated code reads it: `UNSPECIFIED`, which no refusal may
-/// declare (decision 14.95), is refused with itself.
-impl TryFrom<angzarr_proto::v1::RefusalStatus> for BusinessStatus {
-    type Error = angzarr_proto::v1::RefusalStatus;
-    fn try_from(
-        status: angzarr_proto::v1::RefusalStatus,
-    ) -> Result<Self, angzarr_proto::v1::RefusalStatus> {
-        use angzarr_proto::v1::RefusalStatus;
-        match status {
-            RefusalStatus::InvalidArgument => Ok(BusinessStatus::InvalidArgument),
-            RefusalStatus::NotFound => Ok(BusinessStatus::NotFound),
-            RefusalStatus::AlreadyExists => Ok(BusinessStatus::AlreadyExists),
-            RefusalStatus::PermissionDenied => Ok(BusinessStatus::PermissionDenied),
-            RefusalStatus::FailedPrecondition => Ok(BusinessStatus::FailedPrecondition),
-            RefusalStatus::OutOfRange => Ok(BusinessStatus::OutOfRange),
-            RefusalStatus::Aborted => Ok(BusinessStatus::Aborted),
-            RefusalStatus::Unspecified => Err(status),
-        }
-    }
-}
-
-/// The handler layer's `RefusalStatus` of a business status: what a refused
-/// policy's Translate is handed (`io.angzarr.handler.v1.Refusal.status`).
-impl From<BusinessStatus> for angzarr_proto::v1::RefusalStatus {
-    fn from(status: BusinessStatus) -> Self {
-        use angzarr_proto::v1::RefusalStatus;
-        match status {
-            BusinessStatus::FailedPrecondition => RefusalStatus::FailedPrecondition,
-            BusinessStatus::InvalidArgument => RefusalStatus::InvalidArgument,
-            BusinessStatus::NotFound => RefusalStatus::NotFound,
-            BusinessStatus::AlreadyExists => RefusalStatus::AlreadyExists,
-            BusinessStatus::OutOfRange => RefusalStatus::OutOfRange,
-            BusinessStatus::PermissionDenied => RefusalStatus::PermissionDenied,
-            BusinessStatus::Aborted => RefusalStatus::Aborted,
-        }
-    }
-}
-
-/// A status a host or a binding hands over at run time is checked: a
-/// non-business status is refused with itself.
-impl TryFrom<GrpcCode> for BusinessStatus {
-    type Error = GrpcCode;
-    fn try_from(code: GrpcCode) -> Result<Self, GrpcCode> {
-        match code {
-            GrpcCode::FailedPrecondition => Ok(BusinessStatus::FailedPrecondition),
-            GrpcCode::InvalidArgument => Ok(BusinessStatus::InvalidArgument),
-            GrpcCode::NotFound => Ok(BusinessStatus::NotFound),
-            GrpcCode::AlreadyExists => Ok(BusinessStatus::AlreadyExists),
-            GrpcCode::OutOfRange => Ok(BusinessStatus::OutOfRange),
-            GrpcCode::PermissionDenied => Ok(BusinessStatus::PermissionDenied),
-            GrpcCode::Aborted => Ok(BusinessStatus::Aborted),
-            other => Err(other),
-        }
-    }
-}
-
 /// The router's reason keys (decisions 14.37, 14.42, 14.44) are core's
 /// [`AngzarrReason`], reasons.proto's one enum for core's layer (decision
 /// 14.104): one value per condition, each answered as its full value name
@@ -260,23 +165,85 @@ pub struct CodedError {
     pub code: String,
     pub extras: BTreeMap<String, String>,
     pub grpc: GrpcCode,
-    /// A refusal's TYPED refusal object, packed: one of the command's
-    /// `CommandOptions.refuses` types (options.proto; decision 14.95).
-    /// Carried in the refusal's status details; the refused policy's
-    /// Translate receives it as `Refusal.typed`. Boxed, so the common error
-    /// stays small.
-    pub refusal: Option<Box<prost_types::Any>>,
 }
 
-/// What a business handler may fail with: a coded error (refusals and
-/// classified failures keep their code and gRPC code) or an unclassified
-/// error, which the boundary maps to ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with no cause.
-/// `Other`'s text is for the handler's own log; it never crosses a
-/// boundary (decision 14.37).
+/// A command's TYPED refusal, packed: one of the command's
+/// `CommandOptions.refuses` types (options.proto; decision 14.82). It is
+/// the business's answer, never an error status (decision 14.124): the
+/// router answers it OK, in `HandleResponse`'s refused arm, and the
+/// refusing domain records nothing. Only a command may refuse; a fact's
+/// handling, a policy, a process manager and a projector cannot, and a
+/// refusal reaching one of them is a bug whose cause is the refusal's key,
+/// its fully-qualified type ([`Bug::from_error`]).
+///
+/// Its display is that key, never English (decision 14.37).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refusal(prost_types::Any);
+
+impl Refusal {
+    /// The refusal `packed` (an `Any` of one of the command's `refuses`
+    /// types), as generated code packs it.
+    pub fn new(packed: prost_types::Any) -> Self {
+        Refusal(packed)
+    }
+
+    /// `message` packed under the canonical type-URL prefix.
+    pub fn of<M: prost::Message + prost::Name>(message: &M) -> Self {
+        Refusal(prost_types::Any {
+            type_url: M::type_url(),
+            value: message.encode_to_vec(),
+        })
+    }
+
+    /// The packed refusal.
+    pub fn packed(&self) -> &prost_types::Any {
+        &self.0
+    }
+
+    /// The packed refusal, owned.
+    pub fn into_packed(self) -> prost_types::Any {
+        self.0
+    }
+
+    /// Its key: the refusal's fully-qualified type name.
+    pub fn key(&self) -> &str {
+        let url = &self.0.type_url;
+        url.rsplit_once('/').map_or(url.as_str(), |(_, name)| name)
+    }
+
+    /// The bug this refusal is where nothing may refuse:
+    /// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its cause the refusal's key,
+    /// the refusal object dropped.
+    pub(crate) fn as_bug(&self) -> CodedError {
+        CodedError::bug(self.key(), [])
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.key())
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// What a business handler may answer besides its events: a command's
+/// typed refusal ([`Refusal`], the business's answer), a coded error
+/// (classified failures keep their code and gRPC code) or an unclassified
+/// error, which the boundary maps to ANGZARR_REASON_UNHANDLED_HANDLER_ERROR
+/// with no cause. `Other`'s text is for the handler's own log; it never
+/// crosses a boundary (decision 14.37).
 #[derive(Debug)]
 pub enum HandlerError {
+    Refused(Refusal),
     Coded(CodedError),
     Other(String),
+}
+
+impl From<Refusal> for HandlerError {
+    fn from(refusal: Refusal) -> Self {
+        HandlerError::Refused(refusal)
+    }
 }
 
 impl From<CodedError> for HandlerError {
@@ -286,25 +253,22 @@ impl From<CodedError> for HandlerError {
 }
 
 /// A fact handler's failure: a CLASSIFIED BUG, the one failure a fact's
-/// handling (its handler or any continuation step) may answer (decisions
-/// 14.72 and 14.98: a fact never refuses and never asks for a re-run). It
+/// handling (its handler or any continuation step) may answer (decision
+/// 14.121: Record's answer has no refused arm). It
 /// carries a bug code, args and an optional retryable status, or bare text
 /// for the handler's own log (which, like [`HandlerError::Other`]'s, never
-/// crosses a boundary). It has no refusal and no typed refusal, and no way
-/// to hold a [`CodedError`] that is one: its constructors take a bug code,
-/// args and a retryable status only, and [`Bug::from_error`] turns a
-/// refusal or a re-run into the bug it is.
+/// crosses a boundary). It has no refusal: its constructors take a bug
+/// code, args and a retryable status only, and [`Bug::from_error`] turns a
+/// [`Refusal`] into the bug it is.
 ///
 /// A refusal cannot be put into a `Bug`:
 ///
 /// ```compile_fail
-/// use angzarr_router::error::{Bug, BusinessStatus, CodedError};
-/// let refusal = CodedError::refused(BusinessStatus::FailedPrecondition, prost_types::Any::default());
-/// let _ = Bug::coded(refusal, []);
+/// use angzarr_router::error::{Bug, Refusal};
+/// let _ = Bug::coded(Refusal::new(prost_types::Any::default()), []);
 /// ```
 ///
-/// nor a typed refusal object, nor the error itself (the representation is
-/// private):
+/// nor the error itself (the representation is private):
 ///
 /// ```compile_fail
 /// use angzarr_router::error::{Bug, CodedError};
@@ -329,7 +293,7 @@ enum BugRepr {
     /// Unclassified: text for the handler's own log.
     Text(String),
     /// Classified: a bug or retryable bug [`CodedError`], or a router key
-    /// that is itself a bug; never a refusal or a re-run.
+    /// that is itself a bug; never a refusal.
     Coded(CodedError),
 }
 
@@ -359,16 +323,20 @@ impl Bug {
     }
 
     /// The bug `err` is, by a deliberate call: a [`CodedError`] keeps its
-    /// code, args and status when it is already a bug or a router key (an
+    /// code, args and status (it is a bug or a router key already; an
     /// undecodable payload stays ANGZARR_REASON_ANY_DECODE_FAILED), and a
-    /// refusal or a re-run becomes a bug carrying its key as the cause
-    /// ([`CodedError::as_fact_failure`]); any other error is an
-    /// unclassified bug with its text for the log.
+    /// [`Refusal`] becomes a bug carrying its key, the refusal's type, as
+    /// the cause (C-0875); any other error is an unclassified bug with its
+    /// text for the log.
     pub fn from_error<E: std::error::Error + 'static>(err: E) -> Self {
-        match (&err as &dyn std::any::Any).downcast_ref::<CodedError>() {
-            Some(coded) => Bug(BugRepr::Coded(coded.clone().as_fact_failure())),
-            None => Bug::new(err),
+        let any: &dyn std::any::Any = &err;
+        if let Some(coded) = any.downcast_ref::<CodedError>() {
+            return Bug(BugRepr::Coded(coded.clone()));
         }
+        if let Some(refusal) = any.downcast_ref::<Refusal>() {
+            return Bug(BugRepr::Coded(refusal.as_bug()));
+        }
+        Bug::new(err)
     }
 }
 
@@ -429,7 +397,6 @@ impl CodedError {
             code: code.to_string(),
             extras: extras.into_iter().collect(),
             grpc,
-            refusal: None,
         }
     }
 
@@ -536,70 +503,9 @@ impl CodedError {
         Self::bug(AngzarrReason::HandlerPanicked.as_str_name(), [])
     }
 
-    /// A typed refusal, a command's only (decision 14.95): `refusal` is
-    /// one of the command's `refuses` types, packed, refused under
-    /// `status`, the business status its message declares
-    /// (`(io.angzarr.v1.refusal_status)`; generated code passes it). Its
-    /// wire reason is ANGZARR_REASON_COMMAND_REFUSED, its `refusal_type`
-    /// arg the object's fully-qualified type, and the object itself rides
-    /// the status details (decision 14.37). The refusing domain records
-    /// nothing.
-    pub fn refused(status: BusinessStatus, refusal: prost_types::Any) -> Self {
-        let full_name = refusal
-            .type_url
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .to_string();
-        CodedError {
-            grpc: status.into(),
-            ..Self::keyed(
-                AngzarrReason::CommandRefused,
-                [(reason_args::REFUSAL_TYPE.to_string(), full_name)],
-            )
-        }
-        .with_refusal(refusal)
-    }
-
-    /// This error's typed refusal as a refused policy's Translate receives
-    /// it (`io.angzarr.handler.v1.Refusal`; decision 14.95): the object and
-    /// the business status it travelled as. `None` for anything but a
-    /// typed refusal (a re-run or a bug never reaches Translate).
-    pub fn as_refusal(&self) -> Option<angzarr_proto_handler::v1::Refusal> {
-        let typed = self.refusal.as_deref()?;
-        let status = BusinessStatus::try_from(self.grpc).ok()?;
-        Some(angzarr_proto_handler::v1::Refusal {
-            status: angzarr_proto::v1::RefusalStatus::from(status) as i32,
-            typed: Some(typed.clone()),
-        })
-    }
-
-    /// This error as a FACT's handling answers it (decisions 14.72 and
-    /// 14.98): a fact's handling never refuses and never asks for a
-    /// re-run, so a typed refusal or a business or ABORTED status becomes
-    /// the bug it is, ANGZARR_REASON_UNHANDLED_HANDLER_ERROR (INTERNAL)
-    /// with this error's key and args as its cause (a typed refusal's key is
-    /// its type, and it has no args), the refusal object dropped; a bug, retryable or not, is answered unchanged.
-    pub fn as_fact_failure(self) -> Self {
-        let bug_status = matches!(self.grpc, GrpcCode::Aborted)
-            || BusinessStatus::try_from(self.grpc).is_ok()
-            || self.refusal.is_some();
-        if !bug_status {
-            return self;
-        }
-        if self.refusal.is_some() {
-            // A refusal's key is its type (decision 14.95), not the wire
-            // reason it travelled under.
-            let key = self.extras.get(reason_args::REFUSAL_TYPE);
-            return Self::bug(key.unwrap_or(&self.code), []);
-        }
-        Self::bug(&self.code, self.extras)
-    }
-
     /// A bug: a defect, never a business answer, a domain's own key
-    /// included (decision 14.95: a rejection that is not a typed refusal is
-    /// a bug). It goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR
-    /// (INTERNAL), with `code` and `details` as its cause, flattened as
+    /// included (a rejection that is not a typed refusal is a bug). It
+    /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR (INTERNAL), with `code` and `details` as its cause, flattened as
     /// `cause=<code>` and `cause.<arg>=<value>` (decision 14.37); the
     /// runtime alerts it and dead-letters the input, and it never reaches
     /// a policy's Translate.
@@ -628,16 +534,6 @@ impl CodedError {
         )
     }
 
-    /// A handler's immediate-return business error, "re-read and
-    /// re-decide" (decision 14.37, owner's rulings 2026-10-29, latest):
-    /// ABORTED under the handler's own `code`, its args `details`.
-    /// Returned at once to the caller, never a policy's Translate; for a
-    /// policy step the runtime reloads and re-runs the step. A command's
-    /// only: from a fact's handling it is a bug ([`Self::as_fact_failure`]).
-    pub fn immediate(code: &str, details: impl IntoIterator<Item = (String, String)>) -> Self {
-        Self::coded(code, details, GrpcCode::Aborted)
-    }
-
     /// The router's own key `reason` with its args `extras`, under the
     /// status its `(io.angzarr.v1.reason)` option declares (decision
     /// 14.65): a type no handler claims, a component's misconfiguration, a
@@ -649,15 +545,6 @@ impl CodedError {
     ) -> Self {
         let grpc = GrpcCode::of_surface(reason.surface()).unwrap_or(GrpcCode::Internal);
         Self::coded(reason.as_str_name(), extras, grpc)
-    }
-
-    /// This refusal carrying its typed refusal object (one of the
-    /// command's `refuses` types, packed).
-    fn with_refusal(self, refusal: prost_types::Any) -> Self {
-        CodedError {
-            refusal: Some(Box::new(refusal)),
-            ..self
-        }
     }
 }
 
@@ -702,12 +589,15 @@ fn write_value(f: &mut std::fmt::Formatter<'_>, value: &str) -> std::fmt::Result
 /// fold then carries it as its `cause`.
 impl std::error::Error for CodedError {}
 
-/// The single handler-error mapping: coded errors pass through carrying
-/// their resolved gRPC code; unclassified errors become
-/// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR (INTERNAL) with no cause, their text left to the
-/// handler's own log.
+/// The single handler-error mapping where nothing may refuse (a fact's
+/// handling, a policy, a process manager, a projector, an upcaster): coded
+/// errors pass through carrying their resolved gRPC code; a [`Refusal`]
+/// is the bug it is there, its key the cause; unclassified errors become
+/// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR (INTERNAL) with no cause, their
+/// text left to the handler's own log.
 pub fn map_handler_error(err: HandlerError) -> CodedError {
     match err {
+        HandlerError::Refused(refusal) => refusal.as_bug(),
         HandlerError::Coded(coded) => coded,
         HandlerError::Other(escaped) => {
             tracing::error!(
@@ -728,8 +618,19 @@ pub fn map_handler_error(err: HandlerError) -> CodedError {
 pub(crate) fn call_handler<T>(
     handler: impl FnOnce() -> Result<T, HandlerError>,
 ) -> Result<T, CodedError> {
+    call_command(handler)?.map_err(|refusal| refusal.as_bug())
+}
+
+/// [`call_handler`] for a command's handler, the one that may refuse: its
+/// [`Refusal`] is its business answer, `Ok(Err(refusal))`, and every other
+/// failure the status it maps to.
+pub(crate) fn call_command<T>(
+    handler: impl FnOnce() -> Result<T, HandlerError>,
+) -> Result<Result<T, Refusal>, CodedError> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(handler)) {
-        Ok(answer) => answer.map_err(map_handler_error),
+        Ok(Ok(answer)) => Ok(Ok(answer)),
+        Ok(Err(HandlerError::Refused(refusal))) => Ok(Err(refusal)),
+        Ok(Err(err)) => Err(map_handler_error(err)),
         Err(_) => Err(CodedError::panicked()),
     }
 }

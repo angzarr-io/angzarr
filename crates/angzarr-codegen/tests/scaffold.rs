@@ -569,7 +569,7 @@ fn test_adapters_forward_each_handlers_context() {
     let wallet = inherent_impl(&file, "WalletState");
     assert_eq!(
         text(&methods(wallet)[0].block),
-        "{crate::domain::WalletStateInterface::deposit(&self.0,&cmd,ctx).map(Self::emitted::<Failed<Refuses<Self,Deposit>>>).map_err(DepositRefused::with_declared_status).map_err(Failed::widen)}"
+        "{crate::domain::WalletStateInterface::deposit(&self.0,&cmd,ctx).map(Self::emitted::<Failed<Refuses<Self,Deposit>>>).map_err(Failed::widen)}"
     );
     let policy = inherent_impl(&file, "BuyInWalletPolicy");
     let reaction = methods(policy)[0];

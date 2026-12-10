@@ -5,7 +5,7 @@ use std::path::PathBuf;
 /// pool the harness uses to parse `.txtpb` fixtures (textproto, with Any
 /// expansion) into typed messages.
 ///
-/// `io.angzarr.v1.*`, `io.angzarr.handler.v1.*` and `google.rpc.*` are
+/// `io.angzarr.v1.*`, `io.angzarr.component.v1.*` and `google.rpc.*` are
 /// extern-pathed to the router crate
 /// so we DON'T regenerate them: the harness must build the SAME Rust types
 /// `DomainDispatch::dispatch` consumes. extern_path suppresses codegen
@@ -29,17 +29,17 @@ fn main() {
     let fixture = features.join("handler-contract/fixture");
     let counter = fixture.join("counter.proto");
     let order = fixture.join("order.proto");
-    // The fixture pool parses the handler layer's requests (HandleRequest,
-    // decision 14.78) and core's EventPage from the .txtpb fixtures. The
-    // message-annotation counter.proto imports neither, so the harness
-    // names them explicitly — its descriptor needs are its own, not an
-    // artifact of what the fixture proto imports. The handler layer's
-    // protos come from the angzarr-project package, the one core's are
-    // generated from; core's resolve from angzarr-proto's embedded copies,
-    // the first include.
+    // The fixture pool parses the component contract's requests
+    // (HandleRequest, decision 14.118) and core's EventPage from the .txtpb
+    // fixtures. The message-annotation counter.proto imports neither, so
+    // the harness names them explicitly — its descriptor needs are its own,
+    // not an artifact of what the fixture proto imports. The component
+    // contract's protos come from the angzarr-project package, the one
+    // core's are generated from; core's resolve from angzarr-proto's
+    // embedded copies, the first include.
     let spec_proto = angzarr_project::proto_dir().to_path_buf();
     let types = framework_proto.join("io/angzarr/v1/types.proto");
-    let command_handler = spec_proto.join("io/angzarr/handler/v1/command_handler.proto");
+    let command_handler = spec_proto.join("io/angzarr/component/v1/command_handler.proto");
 
     let fds_path = out_dir.join("conformance_fds.bin");
 
@@ -49,7 +49,7 @@ fn main() {
     config
         .enable_type_names()
         .extern_path(".io.angzarr.v1", "::angzarr_router::pb")
-        .extern_path(".io.angzarr.handler.v1", "::angzarr_router::hpb")
+        .extern_path(".io.angzarr.component.v1", "::angzarr_router::cpb")
         .extern_path(
             ".google.rpc",
             "::angzarr_router::angzarr_proto::google::rpc",

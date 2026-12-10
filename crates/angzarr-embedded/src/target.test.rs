@@ -4,13 +4,16 @@
 //! step alike, and its answer comes back as a local domain's would.
 //!
 //! The coordinator here is a fake [`CoordinatorPort`]: it records every
-//! book (`Handle`) and reaction (`Deliver`) it is handed and answers with
+//! command (`Handle`) and fact (`Record`) it is handed and answers with
 //! what the test gave it.
 
 use std::sync::{Arc, Mutex};
 
-use angzarr_router::error::{BusinessStatus, CodedError};
-use angzarr_router::hpb::{HandleRequest, HandleResponse, ProjectRequest, ProjectResponse};
+use angzarr_router::cpb::{
+    self, HandleRequest, HandleResponse, ProjectRequest, ProjectResponse, RecordRequest,
+    RecordResponse,
+};
+use angzarr_router::error::CodedError;
 use angzarr_router::policy::PolicyDispatch;
 use angzarr_router::router::CommandHandler;
 
@@ -18,13 +21,13 @@ use super::*;
 use crate::toys::prelude::*;
 use crate::toys::{at, command, command_id, cover, Edit};
 use crate::v1::{
-    command_page, component_descriptor, reaction_delivery, AggregateDescriptor, Command,
-    CommandBook, ComponentDescriptor, ComponentKind, DeliveryOutcome, EventBook, EventPage,
-    ReactionDelivery, StateDescriptor,
+    command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
+    ComponentDescriptor, ComponentKind, DeliveryOutcome, EventBook, EventPage, ReferenceBook,
+    Sequence, StateDescriptor,
 };
 use crate::{
-    pack, Any, Failure, Handled, Kernel, KernelError, Malformed, MemoryDeadLetters, Misconfigured,
-    Registry,
+    pack, Answer, Any, Failure, Handled, Kernel, KernelError, Malformed, MemoryDeadLetters,
+    Misconfigured, Registry,
 };
 use coded_diagnostic::Diagnostic;
 
@@ -37,53 +40,58 @@ fn any(type_url: &str) -> Any {
 
 /// What the fake coordinator answers.
 #[derive(Clone)]
-enum Answer {
+enum Reply {
+    /// Accepted, with these events and this outcome.
     Events(DeliveryOutcome, Vec<Any>),
-    Refused(CodedError),
+    /// Refused, with this typed refusal (`Handle`'s refused arm).
+    Refused(Any),
+    /// An error status, as the router carries one.
+    Failed(CodedError),
 }
 
-/// A coordinator elsewhere, owning the `bank` domain: every book and
-/// reaction it is handed, in order, and one answer for all of them.
+/// A coordinator elsewhere, owning the `bank` domain: every command and
+/// fact it is handed, in order, and one answer for all of them.
 #[derive(Clone)]
 struct FakeCoordinator {
     handed: Arc<Mutex<Vec<CommandBook>>>,
-    delivered: Arc<Mutex<Vec<ReactionDelivery>>>,
-    answer: Answer,
+    recorded: Arc<Mutex<Vec<ReferenceBook>>>,
+    reply: Reply,
 }
 
 impl FakeCoordinator {
-    fn answering(answer: Answer) -> FakeCoordinator {
+    fn answering(reply: Reply) -> FakeCoordinator {
         FakeCoordinator {
             handed: Arc::default(),
-            delivered: Arc::default(),
-            answer,
+            recorded: Arc::default(),
+            reply,
         }
     }
 
-    /// The books handed by `Handle`.
+    /// The commands handed by `Handle`.
     fn handed(&self) -> Vec<CommandBook> {
         self.handed.lock().unwrap().clone()
     }
 
-    /// The reactions handed by `Deliver`.
-    fn delivered(&self) -> Vec<ReactionDelivery> {
-        self.delivered.lock().unwrap().clone()
+    /// The facts handed by `Record`.
+    fn recorded(&self) -> Vec<ReferenceBook> {
+        self.recorded.lock().unwrap().clone()
     }
 
     /// The test's answer, for a call on `cover`.
-    fn answer(&self, cover: Option<crate::v1::Cover>) -> Coordinated<'_> {
-        let answer = self.answer.clone();
+    fn reply(&self, cover: Option<crate::v1::Cover>) -> Coordinated<'_> {
+        let reply = self.reply.clone();
         Box::pin(async move {
-            match answer {
-                Answer::Refused(error) => Err(error),
-                Answer::Events(delivery, payloads) => Ok(Answered {
+            match reply {
+                Reply::Failed(error) => Err(error),
+                Reply::Refused(refusal) => Ok(Answered::Refused(refusal)),
+                Reply::Events(delivery, payloads) => Ok(Answered::Accepted {
                     events: Some(EventBook {
                         cover,
                         pages: payloads
                             .into_iter()
                             .enumerate()
                             .map(|(n, payload)| EventPage {
-                                sequence: n as u64,
+                                sequence: Some(Sequence::at(n as u64)),
                                 body: Some(crate::v1::event_page::Body::Event(payload)),
                                 ..EventPage::default()
                             })
@@ -101,13 +109,13 @@ impl CoordinatorPort for FakeCoordinator {
     fn handle(&self, book: CommandBook) -> Coordinated<'_> {
         let cover = book.cover.clone();
         self.handed.lock().unwrap().push(book);
-        self.answer(cover)
+        self.reply(cover)
     }
 
-    fn deliver(&self, delivery: ReactionDelivery) -> Coordinated<'_> {
-        let cover = delivery.cover.clone();
-        self.delivered.lock().unwrap().push(delivery);
-        self.answer(cover)
+    fn record(&self, book: ReferenceBook) -> Coordinated<'_> {
+        let cover = book.cover.clone();
+        self.recorded.lock().unwrap().push(book);
+        self.reply(cover)
     }
 }
 
@@ -131,12 +139,18 @@ impl CommandHandler for Till {
         vec!["toy.till.v1.Ring".to_string()]
     }
 
-    async fn dispatch(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
+    async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
         Ok(HandleResponse {
-            events: vec![any(&format!("/{RUNG}"))],
-            state: None,
+            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                events: vec![any(&format!("/{RUNG}"))],
+                state: None,
+            })),
             rules_version: "till-1".to_string(),
         })
+    }
+
+    async fn record(&self, _: &RecordRequest) -> Result<RecordResponse, CodedError> {
+        Err(CodedError::bug("toy-till-records-no-fact", []))
     }
 }
 
@@ -154,6 +168,7 @@ fn descriptor_of(domain: &str) -> ComponentDescriptor {
             state: Some(StateDescriptor {
                 type_name: "toy.till.v1.State".to_string(),
             }),
+            ..AggregateDescriptor::default()
         })),
     }
 }
@@ -180,7 +195,7 @@ fn deposit(n: u128) -> CommandBook {
 /// handler, a remote coordinator, or nothing.
 #[test]
 fn a_domain_resolves_to_a_local_handler_or_a_remote_coordinator() {
-    let coordinator = FakeCoordinator::answering(Answer::Events(DeliveryOutcome::Applied, vec![]));
+    let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let registry = registry_with(&coordinator);
     assert!(
         matches!(registry.target("till"), Some(Target::Local(h)) if h.name() == "Till"),
@@ -199,7 +214,7 @@ fn a_domain_resolves_to_a_local_handler_or_a_remote_coordinator() {
 /// to a coordinator elsewhere, or routing it twice, is refused.
 #[test]
 fn a_domain_is_either_local_or_remote_never_both() {
-    let coordinator = FakeCoordinator::answering(Answer::Events(DeliveryOutcome::Applied, vec![]));
+    let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let mut registry = registry_with(&coordinator);
     let taken = |domain: &str| {
         Some(Misconfigured::AlreadyRegistered {
@@ -229,7 +244,7 @@ fn a_domain_is_either_local_or_remote_never_both() {
 #[test]
 fn a_command_for_a_remote_domain_reaches_its_coordinator_and_answers_as_if_local() {
     let coordinator =
-        FakeCoordinator::answering(Answer::Events(DeliveryOutcome::Applied, deposited()));
+        FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let registry = registry_with(&coordinator);
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
@@ -245,12 +260,18 @@ fn a_command_for_a_remote_domain_reaches_its_coordinator_and_answers_as_if_local
     let page = handed[0].page.as_ref().unwrap();
     assert_eq!(page.command_id, Some(command_id(1)));
     assert!(
-        matches!(&page.body, Some(command_page::Body::Command(Command { payload: Some(p), handling: None }))
-            if p.type_url == "/toy.bank.v1.Deposit"),
+        matches!(&page.payload, Some(p) if p.type_url == "/toy.bank.v1.Deposit"),
         "{page:?}"
     );
+    assert_eq!(
+        page.provenance,
+        Some(command_page::Provenance::Client(ClientProvenance {
+            handling: None
+        })),
+        "a client's command, as sent"
+    );
 
-    let Handled::Applied(recorded) = &handled else {
+    let Answer::Accepted(Handled::Applied(recorded)) = &handled else {
         panic!("applied, as a local domain's command is");
     };
     let books = recorded.books();
@@ -277,7 +298,7 @@ fn a_command_for_a_remote_domain_reaches_its_coordinator_and_answers_as_if_local
 #[test]
 fn a_remote_command_is_sent_with_the_id_sampled_here() {
     let coordinator =
-        FakeCoordinator::answering(Answer::Events(DeliveryOutcome::Applied, deposited()));
+        FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let registry = registry_with(&coordinator);
     let log = MemoryDeadLetters::new();
     let sampled = at(7);
@@ -301,7 +322,7 @@ fn a_remote_command_is_sent_with_the_id_sampled_here() {
 #[test]
 fn a_remote_duplicate_is_a_duplicate() {
     let coordinator =
-        FakeCoordinator::answering(Answer::Events(DeliveryOutcome::Duplicate, deposited()));
+        FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Duplicate, deposited()));
     let registry = registry_with(&coordinator);
     let log = MemoryDeadLetters::new();
     let handled = Kernel::new(&registry)
@@ -309,35 +330,33 @@ fn a_remote_duplicate_is_a_duplicate() {
         .handle_any(&MemoryStore::new(), deposit(1), &at(1))
         .ready()
         .expect("handled remotely");
-    let Handled::Duplicate(book, _) = handled else {
+    let Answer::Accepted(Handled::Duplicate(book, _)) = handled else {
         panic!("a duplicate, as a local stream's is");
     };
     assert_eq!(book.pages.len(), 1);
 }
 
-/// The coordinator's typed refusal is the caller's rejection, its object
-/// and status as sent, as a local handler's is; nothing dead-lettered.
+/// The coordinator's typed refusal is the caller's refused answer, its
+/// object as sent, as a local handler's is (decision 14.124: a refusal is
+/// an answer, carrying no status); nothing dead-lettered.
 #[test]
 fn a_remote_refusal_is_the_callers_rejection() {
     let object = pack(&crate::toys::ToyRefusal {
         code: "BANK_CLOSED".to_string(),
     });
-    let refusal = CodedError::refused(BusinessStatus::FailedPrecondition, object.clone());
-    let coordinator = FakeCoordinator::answering(Answer::Refused(refusal));
+    let coordinator = FakeCoordinator::answering(Reply::Refused(object.clone()));
     let registry = registry_with(&coordinator);
     let log = MemoryDeadLetters::new();
-    let failed = Kernel::new(&registry)
+    let answer = Kernel::new(&registry)
         .log_with(&log)
         .handle_any(&MemoryStore::new(), deposit(1), &at(1))
         .ready()
-        .err()
-        .expect("refused");
-    let Failure::Rejected(rejected) = &failed else {
-        panic!("refused: {failed:?}");
+        .expect("answered");
+    let Answer::Refused(rejected) = &answer else {
+        panic!("refused: {answer:?}");
     };
-    assert_eq!(rejected.code(), "ANGZARR_REASON_COMMAND_REFUSED");
+    assert_eq!(rejected.code(), "toy.v1.ToyRefusal", "keyed by its type");
     assert_eq!(rejected.refusal_object(), &object);
-    assert_eq!(rejected.status(), BusinessStatus::FailedPrecondition);
     assert!(
         rejected.rejection::<crate::toys::ToyRefusal>().is_none(),
         "a refusal from another process is its object alone"
@@ -352,15 +371,14 @@ fn a_remote_refusal_is_the_callers_rejection() {
 #[test]
 fn a_remote_framework_key_under_a_business_status_is_no_refusal() {
     let not_forked = crate::spec_coded(crate::v1::AngzarrReason::EditionNotForked, []);
-    let coordinator = FakeCoordinator::answering(Answer::Refused(not_forked.clone()));
+    let coordinator = FakeCoordinator::answering(Reply::Failed(not_forked.clone()));
     let registry = registry_with(&coordinator);
     let log = MemoryDeadLetters::new();
     let failed = Kernel::new(&registry)
         .log_with(&log)
         .handle_any(&MemoryStore::new(), deposit(1), &at(1))
         .ready()
-        .err()
-        .expect("answered");
+        .expect_err("answered");
     assert_eq!(failed, Failure::Kernel(KernelError::Router(not_forked)));
     assert_eq!(failed.recovery(), crate::Recovery::Business);
     assert!(log.lines().is_empty(), "{:?}", log.lines());
@@ -372,15 +390,14 @@ fn a_remote_framework_key_under_a_business_status_is_no_refusal() {
 #[test]
 fn a_remote_bug_is_dead_lettered_from_its_domain_of_no_known_kind() {
     let bug = CodedError::bug("BANK_BROKE", [("seat".to_string(), "3".to_string())]);
-    let coordinator = FakeCoordinator::answering(Answer::Refused(bug));
+    let coordinator = FakeCoordinator::answering(Reply::Failed(bug));
     let registry = registry_with(&coordinator);
     let log = MemoryDeadLetters::new();
     let failed = Kernel::new(&registry)
         .log_with(&log)
         .handle_any(&MemoryStore::new(), deposit(1), &at(1))
         .ready()
-        .err()
-        .expect("a bug");
+        .expect_err("a bug");
     assert!(
         matches!(&failed, Failure::Kernel(KernelError::Router(_))),
         "{failed:?}"
@@ -398,7 +415,7 @@ fn a_remote_bug_is_dead_lettered_from_its_domain_of_no_known_kind() {
 /// domain, and no coordinator is asked.
 #[test]
 fn a_domain_neither_here_nor_remote_is_unknown() {
-    let coordinator = FakeCoordinator::answering(Answer::Events(DeliveryOutcome::Applied, vec![]));
+    let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let registry = registry_with(&coordinator);
     let log = MemoryDeadLetters::new();
     let failed = Kernel::new(&registry)
@@ -409,8 +426,7 @@ fn a_domain_neither_here_nor_remote_is_unknown() {
             &at(1),
         )
         .ready()
-        .err()
-        .expect("refused");
+        .expect_err("refused");
     assert!(
         matches!(
             &failed,
@@ -434,15 +450,16 @@ fn till_to_bank() -> PolicyDispatch {
 }
 
 /// A policy from the local `till` into the remote `bank`: the till's event
-/// sets off a step the kernel hands to the bank's coordinator as a
-/// reaction (`Deliver`; decision 14.79), with the step's derived command
-/// id, the trigger its causation and the policy its component; the chain
-/// records both streams' events, and the policy's position on the till
-/// moves past its trigger.
+/// sets off a step the kernel hands to the bank's coordinator by `Handle`,
+/// its provenance produced (decision 14.119: `Handle` takes either
+/// provenance), with the step's derived command id, the trigger its
+/// causation and the policy its component; the chain records both
+/// streams' events, and the policy's position on the till moves past its
+/// trigger.
 #[test]
 fn a_policy_step_into_a_remote_domain_goes_to_its_coordinator() {
     let coordinator =
-        FakeCoordinator::answering(Answer::Events(DeliveryOutcome::Applied, deposited()));
+        FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let mut registry = registry_with(&coordinator);
     registry.policy_dispatch(till_to_bank()).unwrap();
     let log = MemoryDeadLetters::new();
@@ -454,29 +471,33 @@ fn a_policy_step_into_a_remote_domain_goes_to_its_coordinator() {
         .ready()
         .expect("handled");
 
+    assert!(coordinator.recorded().is_empty(), "a command, never a fact");
+    let handed = coordinator.handed();
+    assert_eq!(handed.len(), 1, "{handed:?}");
+    assert_eq!(handed[0].cover, Some(cover("bank", 1)));
+    let page = handed[0].page.as_ref().unwrap();
     assert!(
-        coordinator.handed().is_empty(),
-        "a reaction is no client's Handle"
-    );
-    let delivered = coordinator.delivered();
-    assert_eq!(delivered.len(), 1, "{delivered:?}");
-    assert_eq!(delivered[0].cover, Some(cover("bank", 1)));
-    assert!(
-        delivered[0].command_id.is_some(),
+        page.command_id.is_some(),
         "the step's derived command id is fixed here"
     );
-    assert_eq!(delivered[0].component, "till-bank");
+    let Some(command_page::Provenance::Produced(produced)) = &page.provenance else {
+        panic!("a produced command: {page:?}");
+    };
+    assert_eq!(produced.component, "till-bank");
     assert_eq!(
-        delivered[0].causation,
+        produced.causation,
         Some(crate::v1::EventRef {
             stream: Some(cover("till", 1)),
-            sequence: 0,
+            sequence: Some(Sequence::at(0)),
         })
     );
     assert!(matches!(
-        &delivered[0].body,
-        Some(reaction_delivery::Body::Command(p)) if p.type_url == "/toy.bank.v1.Deposit"
+        &page.payload,
+        Some(p) if p.type_url == "/toy.bank.v1.Deposit"
     ));
+    let Answer::Accepted(handled) = handled else {
+        panic!("accepted");
+    };
     let books = handled.books();
     let covers: Vec<_> = books.iter().map(|b| b.cover.clone()).collect();
     assert_eq!(covers, [Some(cover("till", 1)), Some(cover("bank", 1))]);
@@ -508,7 +529,7 @@ impl angzarr_router::router::ProjectorHandler for Quiet {
 /// refused, naming both.
 #[test]
 fn a_policy_of_a_remote_domains_events_is_refused() {
-    let coordinator = FakeCoordinator::answering(Answer::Events(DeliveryOutcome::Applied, vec![]));
+    let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let mut registry = registry_with(&coordinator);
     let refused = registry
         .policy_dispatch(till_policy("bank-till", "bank"))
@@ -523,7 +544,7 @@ fn a_policy_of_a_remote_domains_events_is_refused() {
 /// The same, a projector of a remote domain's events, among its sources.
 #[test]
 fn a_projector_of_a_remote_domains_events_is_refused() {
-    let coordinator = FakeCoordinator::answering(Answer::Events(DeliveryOutcome::Applied, vec![]));
+    let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let mut registry = registry_with(&coordinator);
     let refused = registry
         .projector_handler(&["till", "bank"], Quiet)
@@ -540,7 +561,7 @@ fn a_projector_of_a_remote_domains_events_is_refused() {
 /// component; a policy of a local domain is not.
 #[test]
 fn routing_remote_a_domain_whose_events_a_component_here_handles_is_refused() {
-    let coordinator = FakeCoordinator::answering(Answer::Events(DeliveryOutcome::Applied, vec![]));
+    let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let mut registry = Registry::new();
     registry
         .policy_dispatch(till_policy("bank-till", "bank"))
@@ -577,7 +598,7 @@ fn routing_remote_a_domain_whose_events_a_component_here_handles_is_refused() {
 #[test]
 fn a_remote_command_without_a_correlation_is_sent_without_one() {
     let coordinator =
-        FakeCoordinator::answering(Answer::Events(DeliveryOutcome::Applied, deposited()));
+        FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let registry = registry_with(&coordinator);
     let log = MemoryDeadLetters::new();
     Kernel::new(&registry)
@@ -594,7 +615,7 @@ fn a_remote_command_without_a_correlation_is_sent_without_one() {
 #[test]
 fn a_remote_command_keeps_the_correlation_its_caller_set() {
     let coordinator =
-        FakeCoordinator::answering(Answer::Events(DeliveryOutcome::Applied, deposited()));
+        FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let registry = registry_with(&coordinator);
     let log = MemoryDeadLetters::new();
     Kernel::new(&registry)
@@ -611,7 +632,7 @@ fn a_remote_command_keeps_the_correlation_its_caller_set() {
 #[test]
 fn a_remote_policy_step_carries_its_triggers_correlation() {
     let coordinator =
-        FakeCoordinator::answering(Answer::Events(DeliveryOutcome::Applied, deposited()));
+        FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let mut registry = registry_with(&coordinator);
     registry.policy_dispatch(till_to_bank()).unwrap();
     let log = MemoryDeadLetters::new();
@@ -621,9 +642,36 @@ fn a_remote_policy_step_carries_its_triggers_correlation() {
         .handle_any(&MemoryStore::new(), ring, &at(1))
         .ready()
         .expect("handled");
-    let delivered = coordinator.delivered();
+    let handed = coordinator.handed();
+    let page = handed[0].page.as_ref().unwrap();
+    assert_eq!(page.correlation_id, Some(crate::toys::correlation(6)));
+}
+
+/// A fact for a remote domain reaches its coordinator by `Record`, never
+/// `Handle`, its id the one derived from its origin (fixed here, so a
+/// resend is deduplicated there), and the coordinator's events come back
+/// as a local domain's would.
+#[test]
+fn a_fact_for_a_remote_domain_is_recorded_by_its_coordinator() {
+    let coordinator =
+        FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
+    let registry = registry_with(&coordinator);
+    let log = MemoryDeadLetters::new();
+    let fact = crate::toys::fact(cover("bank", 1), any("/toy.bank.v1.Paid"), "pi_9");
+    let handled = Kernel::new(&registry)
+        .log_with(&log)
+        .record_any(&MemoryStore::new(), fact, &at(1))
+        .ready()
+        .expect("recorded remotely");
+    assert!(coordinator.handed().is_empty(), "a fact, never a command");
+    let recorded = coordinator.recorded();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    let page = recorded[0].page.as_ref().unwrap();
     assert_eq!(
-        delivered[0].correlation_id,
-        Some(crate::toys::correlation(6))
+        page.fact_id,
+        Some(crate::ids::external_fact_id("pi_9")),
+        "{page:?}"
     );
+    assert_eq!(handled.delivery(), DeliveryOutcome::Applied);
+    assert_eq!(handled.books().len(), 1);
 }

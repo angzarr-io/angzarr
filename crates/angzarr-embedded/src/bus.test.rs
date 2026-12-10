@@ -25,7 +25,7 @@ use angzarr_router::error::{CodedError, RetryableStatus};
 use angzarr_router::router::{DynProjectorHandler, ProjectorHandler};
 
 use crate::angzarr_ports::Uuid;
-use crate::angzarr_router::hpb::{ProjectRequest, ProjectResponse};
+use crate::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use crate::toys::prelude::*;
 use crate::toys::{at, command, cover, no_retries, opened, registry, Account, AccountCmd, Edit};
 use crate::v1::{Cover, EventPage, Snapshot};
@@ -122,7 +122,11 @@ impl ProjectorHandler for Worker {
     async fn dispatch(&self, request: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
         let book = request.events.clone().unwrap_or_default();
         let cover = book.cover.clone().unwrap_or_default();
-        let sequences: Vec<u64> = book.pages.iter().map(|page| page.sequence).collect();
+        let sequences: Vec<u64> = book
+            .pages
+            .iter()
+            .map(|page| page.plain_sequence())
+            .collect();
         let this = Some((
             cover.clone(),
             sequences.first().copied().unwrap_or(u64::MAX),
@@ -131,7 +135,7 @@ impl ProjectorHandler for Worker {
         let (fails, yields, buggy) = {
             let mut log = self.log();
             log.handed.push((cover.clone(), sequences.clone()));
-            log.nexts.push(book.next_sequence);
+            log.nexts.push(book.head());
             *log.running.entry(stream.clone()).or_default() += 1;
             let of_one = log.running[&stream];
             log.most_of_one = log.most_of_one.max(of_one);
@@ -718,9 +722,9 @@ async fn a_policy_on_the_bus_steps_as_an_inline_one_and_resume_leaves_it_alone()
     for (page, sequence) in pages(&store, &ledger()).iter().zip(0..) {
         let trigger = crate::v1::EventRef {
             stream: Some(account.clone()),
-            sequence,
+            sequence: Some(crate::v1::Sequence::at(sequence)),
         };
-        let derived = crate::ids::policy_command_id(&trigger, "bookkeeping", 0).unwrap();
+        let derived = crate::ids::reaction_id(&trigger, "bookkeeping", 0).unwrap();
         let caused = page.meta.as_ref().and_then(|meta| meta.causation.clone());
         let id = match caused {
             Some(crate::v1::event_meta::Causation::Command(cause)) => cause.command_id,
@@ -975,7 +979,7 @@ impl crate::CoordinatorPort for Nowhere {
         Box::pin(async { Err(CodedError::bug("toy-nowhere", [])) })
     }
 
-    fn deliver(&self, _: crate::v1::ReactionDelivery) -> crate::Coordinated<'_> {
+    fn record(&self, _: crate::v1::ReferenceBook) -> crate::Coordinated<'_> {
         Box::pin(async { Err(CodedError::bug("toy-nowhere", [])) })
     }
 }
@@ -994,15 +998,15 @@ impl angzarr_router::router::PolicyComponent for Banking {
 
     async fn react(
         &self,
-        _: &crate::angzarr_router::hpb::ReactRequest,
-    ) -> Result<crate::angzarr_router::hpb::ReactResponse, CodedError> {
+        _: &crate::angzarr_router::cpb::ReactRequest,
+    ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
         Ok(Default::default())
     }
 
     async fn translate(
         &self,
-        _: &crate::angzarr_router::hpb::TranslateRequest,
-    ) -> Result<crate::angzarr_router::hpb::TranslateResponse, CodedError> {
+        _: &crate::angzarr_router::cpb::TranslateRequest,
+    ) -> Result<crate::angzarr_router::cpb::TranslateResponse, CodedError> {
         Ok(Default::default())
     }
 }
@@ -1302,13 +1306,22 @@ mod refused {
         facts.count()
     }
 
-    /// The pending outbox entries' deliveries.
-    pub fn pending(store: &MemoryStore) -> Vec<crate::v1::ReactionDelivery> {
+    /// The full type names of the pending outbox entries' messages: each
+    /// a stamped `CommandBook` or `ReferenceBook`, packed.
+    pub fn pending(store: &MemoryStore) -> Vec<String> {
         let pending = crate::Outbox::pending(store, 10).ready().unwrap();
-        let decode = |e: &crate::OutboxEntry| {
-            <crate::v1::ReactionDelivery as prost::Message>::decode(&e.message.value[..]).unwrap()
-        };
-        pending.iter().map(decode).collect()
+        let name = |e: &crate::OutboxEntry| crate::type_name(&e.message.type_url).to_string();
+        pending.iter().map(name).collect()
+    }
+
+    /// A command's book, as an outbox entry's message names it.
+    pub fn command_book() -> String {
+        <crate::v1::CommandBook as prost::Name>::full_name()
+    }
+
+    /// A fact's book, as an outbox entry's message names it.
+    pub fn fact_book() -> String {
+        <crate::v1::ReferenceBook as prost::Name>::full_name()
     }
 }
 
@@ -1324,11 +1337,9 @@ async fn a_pending_refused_command_is_translated_when_the_policy_is_next_served(
     assert_eq!(failures(&asked).len(), 1, "the swap's failure reported");
     let pending = refused::pending(store.inner());
     assert_eq!(pending.len(), 1);
-    assert!(
-        matches!(
-            pending[0].body,
-            Some(crate::v1::reaction_delivery::Body::Command(_))
-        ),
+    assert_eq!(
+        pending[0],
+        refused::command_book(),
         "the command, as it was"
     );
     assert_eq!(refused::received(store.inner()), 0);
@@ -1402,13 +1413,15 @@ fn failing_ledger(how: fn() -> angzarr_router::error::HandlerError) -> Registry 
     registry
 }
 
+/// The ledger answering ABORTED: "re-read and re-decide", never a
+/// refusal (a refusal carries no status, decision 14.124).
 fn aborted() -> angzarr_router::error::HandlerError {
-    let refusal = crate::toys::toy_refusal(&crate::toys::TooLarge);
-    crate::rejection(
-        crate::toys::TooLarge,
-        angzarr_router::error::BusinessStatus::Aborted,
-        refusal,
-    )
+    CodedError {
+        code: "toy-ledger-aborted".to_string(),
+        extras: Default::default(),
+        grpc: angzarr_router::error::GrpcCode::Aborted,
+    }
+    .into()
 }
 
 fn unavailable() -> angzarr_router::error::HandlerError {
@@ -1420,7 +1433,6 @@ fn faulty() -> angzarr_router::error::HandlerError {
         code: "toy-ledger-fault".to_string(),
         extras: Default::default(),
         grpc: angzarr_router::error::GrpcCode::Internal,
-        refusal: None,
     }
     .into()
 }
@@ -1447,10 +1459,10 @@ async fn relayed_against(how: fn() -> angzarr_router::error::HandlerError) -> (u
     (received, pending)
 }
 
-/// A relayed command the target refuses declaring ABORTED is not
-/// translated: it is the kernel's to run again, left pending.
+/// A relayed command the target answers ABORTED is no refusal, so is
+/// not translated: it is the kernel's to run again, left pending.
 #[tokio::test]
-async fn a_relayed_command_refused_as_aborted_is_not_translated() {
+async fn a_relayed_command_answered_aborted_is_not_translated() {
     let (received, pending) = relayed_against(aborted).await;
     assert_eq!(received, 0, "no refusal fact");
     assert_eq!(pending, 2, "both outputs left pending");
@@ -1552,11 +1564,9 @@ async fn the_refusal_fact_alone_is_pending_when_its_relay_fails() {
     drain(&mut bus).await;
     let pending = refused::pending(store.inner());
     assert_eq!(pending.len(), 1, "one entry: {pending:?}");
-    assert!(
-        matches!(
-            pending[0].body,
-            Some(crate::v1::reaction_delivery::Body::Fact(_))
-        ),
+    assert_eq!(
+        pending[0],
+        refused::fact_book(),
         "the fact, not the command: {pending:?}"
     );
     let mut again = refused::served(&store, &kernel, false);
@@ -1685,9 +1695,12 @@ async fn a_router_held_projector_is_handed_the_tombstone_on_the_bus() {
     let projector: Box<dyn DynProjectorHandler> = Box::new(
         angzarr_router::projector::ProjectorDispatch::new("folder", || ()).with_fold(
             move |_, pages, _| {
-                sink.lock()
-                    .unwrap()
-                    .push(pages.iter().map(|p| p.sequence).collect::<Vec<u64>>());
+                sink.lock().unwrap().push(
+                    pages
+                        .iter()
+                        .map(|p| p.plain_sequence())
+                        .collect::<Vec<u64>>(),
+                );
                 Ok(())
             },
         ),

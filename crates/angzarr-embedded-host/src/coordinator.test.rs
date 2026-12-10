@@ -1,12 +1,13 @@
 //! [`RemoteCoordinator`] against a real coordinator: core's gRPC server in
 //! front of an `App` ([`crate::served`]), over loopback TCP.
 
-use angzarr_embedded::angzarr_router::error::{BusinessStatus, CodedError, GrpcCode};
+use angzarr_embedded::angzarr_router::error::GrpcCode;
 use angzarr_embedded::v1::{
-    command_page, reaction_delivery, AngzarrReason, Command, CommandBook, CommandPage,
-    DeliveryOutcome, EventRef, Fact, FactOrigin, ReactionDelivery, Uuid,
+    command_page, fact_page, AngzarrReason, ClientProvenance, CommandBook, CommandPage,
+    DeliveryOutcome, EventBook, EventRef, FactOrigin, FactPage, Produced, ReferenceBook, Sequence,
+    Uuid,
 };
-use angzarr_embedded::{Answered, CoordinatorPort};
+use angzarr_embedded::{ids, Answered, CoordinatorPort};
 use angzarr_proto::v1::reason_args as args;
 
 use super::{BearerNotText, RemoteCoordinator};
@@ -21,8 +22,8 @@ fn command(n: u8, type_url: &str, id: u8) -> CommandBook {
     CommandBook {
         cover: Some(cover(n)),
         page: Some(CommandPage {
-            body: Some(command_page::Body::Command(Command {
-                payload: Some(any(type_url)),
+            payload: Some(any(type_url)),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
             command_id: Some(Uuid::from_bytes([id; 16])),
@@ -31,20 +32,18 @@ fn command(n: u8, type_url: &str, id: u8) -> CommandBook {
     }
 }
 
-/// Fact `type_url` for stream `n`, recorded under `origin`: no command id,
+/// Fact `type_url` for stream `n`, recorded under `origin`: no fact id,
 /// which the owner derives from the origin.
-fn fact(n: u8, type_url: &str, origin: &str) -> CommandBook {
-    CommandBook {
+fn fact(n: u8, type_url: &str, origin: &str) -> ReferenceBook {
+    ReferenceBook {
         cover: Some(cover(n)),
-        page: Some(CommandPage {
-            body: Some(command_page::Body::Fact(Fact {
-                payload: Some(any(type_url)),
-                origin: Some(FactOrigin {
-                    external_id: origin.to_string(),
-                    description: "a test".to_string(),
-                }),
+        page: Some(FactPage {
+            payload: Some(any(type_url)),
+            provenance: Some(fact_page::Provenance::External(FactOrigin {
+                external_id: origin.to_string(),
+                description: "a test".to_string(),
             })),
-            ..CommandPage::default()
+            ..FactPage::default()
         }),
     }
 }
@@ -56,10 +55,17 @@ async fn port(served: &Coordinated) -> RemoteCoordinator {
         .expect("a visible-ASCII token")
 }
 
-/// The payloads of an answer's events, in order.
-fn payloads(answered: &Answered) -> Vec<String> {
-    answered
-        .events
+/// An accepted answer's events and delivery. Panics on a refusal.
+fn accepted(answered: Answered) -> (Option<EventBook>, DeliveryOutcome) {
+    match answered {
+        Answered::Accepted { events, delivery } => (events, delivery),
+        Answered::Refused(refusal) => panic!("accepted, not refused {refusal:?}"),
+    }
+}
+
+/// The payloads of `events`, in order.
+fn payloads(events: &Option<EventBook>) -> Vec<String> {
+    events
         .iter()
         .flat_map(|book| book.pages.iter())
         .filter_map(|page| angzarr_embedded::angzarr_router::page_event(page))
@@ -76,34 +82,36 @@ async fn a_command_handled_there_answers_the_events_it_persisted_applied() {
     let served = serve().await;
     let port = port(&served).await;
 
-    let answered = port.handle(command(1, SEAT, 1)).await.expect("applied");
+    let (events, delivery) = accepted(port.handle(command(1, SEAT, 1)).await.expect("applied"));
 
-    assert_eq!(answered.delivery, DeliveryOutcome::Applied);
-    assert_eq!(payloads(&answered), [any(SEATED).type_url]);
+    assert_eq!(delivery, DeliveryOutcome::Applied);
+    assert_eq!(payloads(&events), [any(SEATED).type_url]);
     let stored = served.events(&cover(1)).await;
     assert_eq!(stored.len(), 1, "the owner's store holds the event");
     assert_eq!(
-        answered.events.as_ref().map(|book| book.pages.clone()),
+        events.as_ref().map(|book| book.pages.clone()),
         Some(stored),
         "the answer is what was persisted"
     );
 }
 
-/// WHY: a fact (a statement of the past, always accepted) goes by the same
-/// `Handle`; it must be recorded on the owner's stream like a command's
-/// events, so a runner's facts land where the daemon keeps them.
+/// WHY: a fact (a statement of the past, always accepted) goes by
+/// `Record` (decision 14.121); it must be recorded on the owner's stream
+/// like a command's events, so a runner's facts land where the daemon
+/// keeps them.
 #[tokio::test]
-async fn a_fact_handled_there_is_recorded_on_the_owners_stream() {
+async fn a_fact_recorded_there_is_recorded_on_the_owners_stream() {
     let served = serve().await;
     let port = port(&served).await;
 
-    let answered = port
-        .handle(fact(2, ARRIVE, "arrival-1"))
-        .await
-        .expect("recorded");
+    let (events, delivery) = accepted(
+        port.record(fact(2, ARRIVE, "arrival-1"))
+            .await
+            .expect("recorded"),
+    );
 
-    assert_eq!(answered.delivery, DeliveryOutcome::Applied);
-    assert_eq!(payloads(&answered), [any(ARRIVED).type_url]);
+    assert_eq!(delivery, DeliveryOutcome::Applied);
+    assert_eq!(payloads(&events), [any(ARRIVED).type_url]);
     assert_eq!(served.events(&cover(2)).await.len(), 1);
 }
 
@@ -115,34 +123,32 @@ async fn a_fact_handled_there_is_recorded_on_the_owners_stream() {
 async fn a_retry_of_the_same_command_answers_duplicate_with_the_streams_events() {
     let served = serve().await;
     let port = port(&served).await;
-    let first = port.handle(command(3, SEAT, 3)).await.expect("applied");
+    let (first, _) = accepted(port.handle(command(3, SEAT, 3)).await.expect("applied"));
 
-    let retried = port.handle(command(3, SEAT, 3)).await.expect("a duplicate");
+    let (retried, delivery) =
+        accepted(port.handle(command(3, SEAT, 3)).await.expect("a duplicate"));
 
-    assert_eq!(retried.delivery, DeliveryOutcome::Duplicate);
+    assert_eq!(delivery, DeliveryOutcome::Duplicate);
     assert_eq!(payloads(&retried), payloads(&first), "the stream's events");
     assert_eq!(served.events(&cover(3)).await.len(), 1, "written once");
 }
 
 /// WHY: the kernel treats a remote domain's refusal as it treats a local
 /// handler's, and a refused policy's Translate needs the typed object. So
-/// the error that comes back must be the router's own `CodedError` for the
-/// refusal (key, args, business status, typed object), equal to what the
-/// handler raised on the other side; and nothing is written there.
+/// the answer that comes back must be the refused answer carrying the
+/// typed object whole, as the handler answered it on the other side
+/// (decision 14.124: OK, never a status); and nothing is written there.
 #[tokio::test]
-async fn a_typed_refusal_comes_back_as_the_routers_coded_error() {
+async fn a_typed_refusal_comes_back_as_the_refused_answer() {
     let served = serve().await;
     let port = port(&served).await;
 
     let refused = port
         .handle(command(4, OVERFILL, 4))
         .await
-        .expect_err("refused");
+        .expect("refused is an answer");
 
-    assert_eq!(
-        refused,
-        CodedError::refused(BusinessStatus::FailedPrecondition, table_full())
-    );
+    assert_eq!(refused, Answered::Refused(table_full()));
     assert!(served.events(&cover(4)).await.is_empty(), "nothing written");
 }
 
@@ -199,28 +205,37 @@ async fn a_secret_a_header_cannot_carry_is_refused_when_the_port_is_built() {
     assert_eq!(built.err(), Some(BearerNotText));
 }
 
-/// WHY: a policy step into a remote domain goes by `Deliver`, the
-/// framework-only RPC, not `Handle`. The reaction must reach the server's
-/// endpoint as the kernel stamped it (body, ids, causation, component) and
-/// the endpoint's answer must come back.
+/// WHY: a policy step into a remote domain goes by `Handle` too, with its
+/// produced provenance (decision 14.121: either provenance on the one
+/// RPC): the command must reach the owner as the kernel stamped it (its
+/// derived id, its cause, its component) and be decided there.
 #[tokio::test]
-async fn a_reaction_is_delivered_by_deliver() {
+async fn a_policys_produced_command_is_handled_by_handle() {
     let served = serve().await;
     let port = port(&served).await;
-    let delivery = ReactionDelivery {
+    let cause = EventRef {
+        stream: Some(cover(9)),
+        sequence: Some(Sequence::at(0)),
+    };
+    let component = "saga-hall-table";
+    let id = ids::reaction_id(&cause, component, 0).expect("a well-formed cause");
+    let book = CommandBook {
         cover: Some(cover(7)),
-        body: Some(reaction_delivery::Body::Command(any(SEAT))),
-        command_id: Some(Uuid::from_bytes([7; 16])),
-        correlation_id: Some(Uuid::from_bytes([0x17; 16])),
-        causation: Some(EventRef {
-            stream: Some(cover(9)),
-            sequence: 0,
+        page: Some(CommandPage {
+            payload: Some(any(SEAT)),
+            provenance: Some(command_page::Provenance::Produced(Produced {
+                causation: Some(cause),
+                component: component.to_string(),
+                depth: 1,
+            })),
+            command_id: Some(id),
+            correlation_id: Some(Uuid::from_bytes([0x17; 16])),
         }),
-        component: "saga-hall-table".to_string(),
     };
 
-    let answered = port.deliver(delivery.clone()).await.expect("delivered");
+    let (events, delivery) = accepted(port.handle(book).await.expect("handled"));
 
-    assert_eq!(answered.delivery, DeliveryOutcome::Applied);
-    assert_eq!(served.delivered(), [delivery]);
+    assert_eq!(delivery, DeliveryOutcome::Applied);
+    assert_eq!(payloads(&events), [any(SEATED).type_url]);
+    assert_eq!(served.events(&cover(7)).await.len(), 1);
 }

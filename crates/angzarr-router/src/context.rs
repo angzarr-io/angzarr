@@ -1,37 +1,42 @@
 //! The context every command or fact handler is handed beside its input
-//! and rebuilt state ([`CommandContext`]), from the `HandleRequest` the
-//! coordinator delivered ([`command_context`]): the full angzarr context,
+//! and rebuilt state ([`CommandContext`]), from the request the coordinator
+//! delivered: a command's `HandleRequest` ([`command_context`]) or a fact's
+//! `RecordRequest` ([`fact_context`]). It is the full angzarr context,
 //! read-only (decision 46, Q1), withholding nothing but what is truly
 //! internal. Kernel: every component dispatcher reads it, and a coordinator
 //! stamps a decision's events with its [`CommandContext::event_meta`].
 
-use crate::hpb;
+use crate::cpb;
 use crate::pb;
 
-/// The input's kind, by its book's body arm (decision 14.79), with what
-/// that kind alone carries.
+/// The input's kind, by the verb that delivered it (decision 14.121), with
+/// its provenance as delivered (decision 14.119): exactly one arm, unset
+/// only on a malformed page, which the coordinator never delivers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputArm {
-    /// A command (the Command arm): its expected sequence as the client
-    /// sent it (`Handling.expected_sequence`; unset: the client stated
-    /// none). The coordinator never stamps it, and has already refused a
-    /// command whose expected sequence is not the head (decision 14.94).
-    Command { expected_sequence: Option<u64> },
-    /// A fact (the Fact arm): where it came from (`Fact.origin`), copied
-    /// onto every event it produces (the fact arm of their causation).
-    Fact { origin: Option<pb::FactOrigin> },
+    /// A command (Handle): a client's (its Handling, the expected sequence
+    /// it decided against, which the coordinator has already judged; its
+    /// conflict mode is the command's, decision 14.122) or an event
+    /// handler's (Produced: the event that caused it, the sending
+    /// component and the causation depth).
+    Command {
+        provenance: Option<pb::command_page::Provenance>,
+    },
+    /// A fact (Record): where it came from, an outside system
+    /// (`FactOrigin`) or an event handler (Produced).
+    Fact {
+        provenance: Option<pb::fact_page::Provenance>,
+    },
 }
 
 impl Default for InputArm {
     fn default() -> Self {
-        InputArm::Command {
-            expected_sequence: None,
-        }
+        InputArm::Command { provenance: None }
     }
 }
 
 /// Per-dispatch facts the business method may need beyond its typed
-/// command and rebuilt state.
+/// input and rebuilt state.
 #[derive(Debug, Clone, Default)]
 pub struct CommandContext {
     /// The stream's next event sequence: the history's head
@@ -45,47 +50,50 @@ pub struct CommandContext {
     /// The cover of the input being handled: the stream's domain, root and
     /// edition.
     pub cover: Option<pb::Cover>,
-    /// The input's kind and what it alone carries.
+    /// The input's kind and its provenance.
     pub arm: InputArm,
-    /// The input's command id (types.proto, CommandPage.command_id): a
-    /// client's, a policy's derived one, or a fact's derived from its
-    /// origin; as delivered.
-    pub command_id: Option<pb::Uuid>,
-    /// The input's correlation (CommandPage.correlation_id), as delivered.
+    /// The input's id (types.proto): a command's `command_id` (a client's,
+    /// or derived for a produced one) or a fact's `fact_id` (derived from
+    /// its provenance); as delivered.
+    pub input_id: Option<pb::Uuid>,
+    /// The input's correlation, as delivered.
     pub correlation_id: Option<pb::Uuid>,
-    /// When the input was accepted (`HandleRequest.recorded_at`; decision
-    /// 14.37): stamped by the coordinator, or the angzarr-embedded kernel,
-    /// as delivered. Business code reads it rather than a clock of its own.
+    /// When the input was accepted (`recorded_at`; decision 14.37): stamped
+    /// by the coordinator, or the angzarr-embedded kernel, as delivered.
+    /// Business code reads it rather than a clock of its own.
     pub recorded_at: Option<prost_types::Timestamp>,
-    /// A policy's output or a refusal fact only: its trigger, the event the
-    /// policy reacted to (`HandleRequest.causation`; decision 14.79). Unset
-    /// for a client's input. Never stamped on the events the input
-    /// produces (their causation is the input).
-    pub causation: Option<pb::EventRef>,
+    /// An AGGREGATE_HANDLES command's window (`HandleRequest.window`;
+    /// decision 14.122): the stream's events after the expected sequence
+    /// its client decided against, which the handler resolves. Empty at
+    /// the head, for any other command and for a fact.
+    pub window: Vec<pb::EventPage>,
 }
 
 impl CommandContext {
     /// The metadata every event of this decision is stamped with
     /// (types.proto, EventMeta), under `rules_version`: its causation, the
-    /// input's arm with its command id (the deduplication key) and, for a
-    /// fact, its origin (decision 14.102); its correlation; and the instant
-    /// it is recorded at (`HandleRequest.recorded_at`). No actor: who did it
-    /// belongs in a security log. No trigger: a policy's input's events name
-    /// that input, not the event that set it off.
+    /// input's arm with its id (the deduplication key) and its provenance,
+    /// a client's without its Handling, which is never persisted (decisions
+    /// 14.102 and 14.127); its correlation; and the instant it is recorded
+    /// at (the request's `recorded_at`). No actor: who did it belongs in a
+    /// security log.
     ///
     /// The ONE builder of it: a coordinator stamps the events it keeps with
-    /// it, from the `HandleRequest` it handed the handler, and the router
-    /// folds the decision's own events with it
+    /// it, from the request it handed the handler, and the router folds the
+    /// decision's own events with it
     /// ([`crate::rebuild::Rebuilder::apply_emitted`]), so an applier reads
     /// at decide time exactly what replay will hand it.
     pub fn event_meta(&self, rules_version: &str) -> pb::EventMeta {
         let causation = match &self.arm {
-            InputArm::Command { .. } => pb::event_meta::Causation::Command(pb::CommandCause {
-                command_id: self.command_id.clone(),
-            }),
-            InputArm::Fact { origin } => pb::event_meta::Causation::Fact(pb::FactCause {
-                command_id: self.command_id.clone(),
-                origin: origin.clone(),
+            InputArm::Command { provenance } => {
+                pb::event_meta::Causation::Command(pb::CommandCause {
+                    command_id: self.input_id.clone(),
+                    provenance: provenance.as_ref().map(command_cause),
+                })
+            }
+            InputArm::Fact { provenance } => pb::event_meta::Causation::Fact(pb::FactCause {
+                fact_id: self.input_id.clone(),
+                provenance: provenance.as_ref().map(fact_cause),
             }),
         };
         pb::EventMeta {
@@ -97,39 +105,76 @@ impl CommandContext {
     }
 }
 
-/// The input's arm as its book's page carries it. A page with no body is
-/// read as a command with no expected sequence: the router guards no
-/// envelope (decision 14.42).
-fn arm_of(page: Option<&pb::CommandPage>) -> InputArm {
-    match page.and_then(|p| p.body.as_ref()) {
-        Some(pb::command_page::Body::Fact(fact)) => InputArm::Fact {
-            origin: fact.origin.clone(),
-        },
-        Some(pb::command_page::Body::Command(command)) => InputArm::Command {
-            expected_sequence: command.handling.and_then(|h| h.expected_sequence),
-        },
-        None => InputArm::default(),
+/// A command's provenance as its events record it: a client's is its id
+/// alone (its Handling is never persisted), a produced one's is copied.
+fn command_cause(provenance: &pb::command_page::Provenance) -> pb::command_cause::Provenance {
+    match provenance {
+        pb::command_page::Provenance::Client(_) => {
+            pb::command_cause::Provenance::Client(pb::ClientCause {})
+        }
+        pb::command_page::Provenance::Produced(produced) => {
+            pb::command_cause::Provenance::Produced(produced.clone())
+        }
     }
 }
 
-/// The context a handler of `req` is handed, from the `HandleRequest`
-/// alone, whole: the next sequence and whether the stream has history
-/// (pages or a starting state) from its history; its cover, arm and
-/// identity as delivered; when it was accepted; and, for a policy's input,
-/// its trigger.
-pub fn command_context(req: &hpb::HandleRequest) -> CommandContext {
-    let history = req.history.as_ref();
-    let book = req.input.as_ref();
-    let page = book.and_then(|b| b.page.as_ref());
+/// A fact's provenance as its events record it: copied.
+fn fact_cause(provenance: &pb::fact_page::Provenance) -> pb::fact_cause::Provenance {
+    match provenance {
+        pb::fact_page::Provenance::External(origin) => {
+            pb::fact_cause::Provenance::External(origin.clone())
+        }
+        pb::fact_page::Provenance::Produced(produced) => {
+            pb::fact_cause::Provenance::Produced(produced.clone())
+        }
+    }
+}
+
+/// The context of a delivery whose stream is `history`: the next sequence
+/// and whether the stream has history (pages or a starting state).
+fn over(history: Option<&pb::EventBook>) -> CommandContext {
     CommandContext {
         next_sequence: crate::next_sequence(history),
         had_prior_events: history.is_some_and(|b| crate::rebuild::Live::of(b).had_events()),
+        ..CommandContext::default()
+    }
+}
+
+/// The context a command handler of `req` is handed, from the
+/// `HandleRequest` alone, whole: its stream's head and history evidence,
+/// the command's cover, provenance and identity as delivered, when it was
+/// accepted, and its window.
+pub fn command_context(req: &cpb::HandleRequest) -> CommandContext {
+    let book = req.command.as_ref();
+    let page = book.and_then(|b| b.page.as_ref());
+    CommandContext {
         cover: book.and_then(|b| b.cover.clone()),
-        arm: arm_of(page),
-        command_id: page.and_then(|p| p.command_id.clone()),
+        arm: InputArm::Command {
+            provenance: page.and_then(|p| p.provenance.clone()),
+        },
+        input_id: page.and_then(|p| p.command_id.clone()),
         correlation_id: page.and_then(|p| p.correlation_id.clone()),
         recorded_at: req.recorded_at,
-        causation: req.causation.clone(),
+        window: req.window.clone(),
+        ..over(req.history.as_ref())
+    }
+}
+
+/// The context a fact handler of `req` is handed, from the `RecordRequest`
+/// alone, whole: as [`command_context`], with the fact's provenance and
+/// `fact_id`, and no window.
+pub fn fact_context(req: &cpb::RecordRequest) -> CommandContext {
+    let book = req.fact.as_ref();
+    let page = book.and_then(|b| b.page.as_ref());
+    CommandContext {
+        cover: book.and_then(|b| b.cover.clone()),
+        arm: InputArm::Fact {
+            provenance: page.and_then(|p| p.provenance.clone()),
+        },
+        input_id: page.and_then(|p| p.fact_id.clone()),
+        correlation_id: page.and_then(|p| p.correlation_id.clone()),
+        recorded_at: req.recorded_at,
+        ..over(req.history.as_ref())
     }
 }
 

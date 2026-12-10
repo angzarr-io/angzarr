@@ -1,0 +1,215 @@
+//! A scripted writer the tests subscribe to and read from: the query and
+//! stream services' tonic stubs served on loopback TCP. It records what it
+//! is asked, answers `ListStreams` and `GetEvents` from what it holds, and
+//! answers each `Subscribe` with the next scripted answer.
+
+use std::collections::VecDeque;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
+use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
+use angzarr_proto_transport_distributed::v1::event_query_service_server::{
+    EventQueryService, EventQueryServiceServer,
+};
+use angzarr_proto_transport_distributed::v1::event_stream_service_server::{
+    EventStreamService, EventStreamServiceServer,
+};
+use angzarr_proto_transport_distributed::v1::{
+    query, subscribe_request, CorrelationQuery, DomainFrom, ListStreamsRequest, Query,
+    SequenceRange, SubscribeRequest,
+};
+use tonic::codegen::tokio_stream::{self, Stream, StreamExt};
+use tonic::transport::server::TcpIncoming;
+use tonic::transport::{Endpoint, Server};
+use tonic::{Request, Response, Status};
+
+use crate::{Bearer, RemoteStore};
+
+type Answers<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
+
+/// How a scripted subscription goes on after its books.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    /// The call stays open, sending nothing more.
+    Hold,
+    /// The call ends, as a writer dropping a subscriber does.
+    End,
+    /// The call is refused, as a writer refuses a subscriber it will no
+    /// longer have.
+    Refuse,
+}
+
+/// What the writer was asked.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Asked {
+    ListStreams(Option<String>),
+    GetEvents(Option<Cover>, Option<SequenceRange>),
+    Subscribe(DomainFrom),
+    /// The bearer presented on a call, if any.
+    Bearer(Option<String>),
+}
+
+#[derive(Default)]
+struct Held {
+    streams: Vec<(Cover, Vec<EventPage>)>,
+    script: VecDeque<(Vec<EventBook>, Then)>,
+    asked: Vec<Asked>,
+}
+
+/// The writer: what it holds and what it was asked, shared with its server.
+#[derive(Clone, Default)]
+pub struct Writer {
+    held: Arc<Mutex<Held>>,
+}
+
+impl Writer {
+    /// `stream` holds `pages`.
+    pub fn holds(&self, stream: Cover, pages: Vec<EventPage>) {
+        self.held.lock().unwrap().streams.push((stream, pages));
+    }
+
+    /// The next `Subscribe` answers `books`, then goes on as `then`.
+    pub fn answers(&self, books: Vec<EventBook>, then: Then) {
+        self.held.lock().unwrap().script.push_back((books, then));
+    }
+
+    /// Everything asked so far, bearers apart.
+    pub fn asked(&self) -> Vec<Asked> {
+        (self.held.lock().unwrap().asked.iter())
+            .filter(|asked| !matches!(asked, Asked::Bearer(_)))
+            .cloned()
+            .collect()
+    }
+
+    /// The bearers presented so far, one per call.
+    pub fn bearers(&self) -> Vec<Option<String>> {
+        (self.held.lock().unwrap().asked.iter())
+            .filter_map(|asked| match asked {
+                Asked::Bearer(bearer) => Some(bearer.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn record<T>(&self, request: &Request<T>, asked: Asked) {
+        let bearer = (request.metadata().get("authorization"))
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let mut held = self.held.lock().unwrap();
+        held.asked.push(Asked::Bearer(bearer));
+        held.asked.push(asked);
+    }
+
+    /// Served on loopback; a store reaching it, presenting `bearer`. The
+    /// server lives as long as the test's runtime.
+    pub async fn serve(&self, bearer: Option<Bearer>) -> RemoteStore {
+        let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = incoming.local_addr().unwrap();
+        let router = Server::builder()
+            .add_service(EventQueryServiceServer::new(self.clone()))
+            .add_service(EventStreamServiceServer::new(self.clone()));
+        tokio::spawn(router.serve_with_incoming(incoming));
+        let channel = Endpoint::from_shared(format!("http://{address}"))
+            .unwrap()
+            .connect_lazy();
+        RemoteStore::new(channel, bearer)
+    }
+}
+
+/// A stream sending `items`, then ending or holding open.
+fn answering<T: Send + 'static>(items: Vec<T>, then: Then) -> Answers<T> {
+    let sent = tokio_stream::iter(items.into_iter().map(Ok));
+    match then {
+        Then::Hold => Box::pin(sent.chain(tokio_stream::pending())),
+        Then::End | Then::Refuse => Box::pin(sent),
+    }
+}
+
+/// Whether `page` is in `range`.
+fn within(page: &EventPage, range: Option<&SequenceRange>) -> bool {
+    let at = page.plain_sequence();
+    let bound = |bound: &Option<Sequence>| bound.as_ref().map(|b| b.sequence);
+    let lower = range.and_then(|r| bound(&r.lower)).unwrap_or(0);
+    let upper = range.and_then(|r| bound(&r.upper));
+    at >= lower && upper.is_none_or(|upper| at < upper)
+}
+
+#[tonic::async_trait]
+impl EventQueryService for Writer {
+    async fn get_event_book(&self, _: Request<Query>) -> Result<Response<EventBook>, Status> {
+        Err(Status::unimplemented("not a subscriber's call"))
+    }
+
+    type GetEventsStream = Answers<EventBook>;
+
+    async fn get_events(
+        &self,
+        request: Request<Query>,
+    ) -> Result<Response<Self::GetEventsStream>, Status> {
+        let range = match &request.get_ref().selection {
+            Some(query::Selection::Range(range)) => Some(*range),
+            _ => None,
+        };
+        let cover = request.get_ref().cover.clone();
+        self.record(&request, Asked::GetEvents(cover.clone(), range));
+        let held = self.held.lock().unwrap();
+        let Some((stream, pages)) = held.streams.iter().find(|(s, _)| Some(s) == cover.as_ref())
+        else {
+            return Ok(Response::new(answering(Vec::new(), Then::End)));
+        };
+        let book = EventBook {
+            cover: Some(stream.clone()),
+            pages: (pages.iter())
+                .filter(|page| within(page, range.as_ref()))
+                .cloned()
+                .collect(),
+            next_sequence: Some(Sequence::at(pages.len() as u64)),
+            ..EventBook::default()
+        };
+        Ok(Response::new(answering(vec![book], Then::End)))
+    }
+
+    type GetCorrelatedEventsStream = Answers<EventBook>;
+
+    async fn get_correlated_events(
+        &self,
+        _: Request<CorrelationQuery>,
+    ) -> Result<Response<Self::GetCorrelatedEventsStream>, Status> {
+        Err(Status::unimplemented("not a subscriber's call"))
+    }
+
+    type ListStreamsStream = Answers<Cover>;
+
+    async fn list_streams(
+        &self,
+        request: Request<ListStreamsRequest>,
+    ) -> Result<Response<Self::ListStreamsStream>, Status> {
+        let domain = request.get_ref().domain.clone();
+        self.record(&request, Asked::ListStreams(domain.clone()));
+        let covers = (self.held.lock().unwrap().streams.iter())
+            .map(|(cover, _)| cover.clone())
+            .filter(|cover| domain.as_ref().is_none_or(|d| *d == cover.domain))
+            .collect();
+        Ok(Response::new(answering(covers, Then::End)))
+    }
+}
+
+#[tonic::async_trait]
+impl EventStreamService for Writer {
+    type SubscribeStream = Answers<EventBook>;
+
+    async fn subscribe(
+        &self,
+        request: Request<SubscribeRequest>,
+    ) -> Result<Response<Self::SubscribeStream>, Status> {
+        let Some(subscribe_request::Target::Domain(from)) = request.get_ref().target.clone() else {
+            return Err(Status::invalid_argument("a domain target only, here"));
+        };
+        self.record(&request, Asked::Subscribe(from));
+        let next = self.held.lock().unwrap().script.pop_front();
+        match next.unwrap_or((Vec::new(), Then::Hold)) {
+            (_, Then::Refuse) => Err(Status::permission_denied("no longer yours")),
+            (books, then) => Ok(Response::new(answering(books, then))),
+        }
+    }
+}

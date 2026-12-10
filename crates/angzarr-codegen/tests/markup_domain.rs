@@ -194,7 +194,7 @@ fn test_markup_domain_accepts_policy_components() {
 
 /// A message named as one of the names the domain layer gives the
 /// runtime's types (`Context`, `PolicyContext`, `CommandContext`,
-/// `Rejection`, `Bug`, `Failed`, `BusinessStatus`, `RetryableStatus`) is
+/// `Rejection`, `Bug`, `Failed`, `RetryableStatus`) is
 /// refused, naming
 /// both, never renamed.
 #[test]
@@ -280,7 +280,7 @@ fn test_markup_domain_has_each_components_command_event_and_refusal_enums() {
 /// a handler fails with under its own names, so a user file imports only
 /// `crate::domain`: a handler's `Context`, a policy reaction's
 /// `PolicyContext`, a refused command's `CommandContext`, the refused answer `Refused`, `Failed`,
-/// `Unrefusable`, `BusinessStatus` and `RetryableStatus`, and `Bug`, a diagnostic key and its args, which a
+/// `Unrefusable` and `RetryableStatus`, and `Bug`, a diagnostic key and its args, which a
 /// command handler's `Failed` of its rejection or of a typed refusal takes
 /// by `?`.
 #[test]
@@ -303,7 +303,7 @@ fn test_markup_domain_gives_the_users_files_the_contexts_and_the_bug() {
         "PolicyContext",
         "CommandContext",
         "Refused",
-        "{BusinessStatus,Failed,RetryableStatus,Unrefusable,}",
+        "{Failed,RetryableStatus,Unrefusable}",
     ] {
         assert!(
             reexports.contains(&format!("angzarr_embedded::markup::{name}")),

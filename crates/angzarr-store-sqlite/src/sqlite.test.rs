@@ -11,7 +11,7 @@
 //! **Editions are per-stream forks**: an edition stream is forked by its
 //! fork event as its first own event, at or below main's head, and reads
 //! main below the fork; any other first write to it is refused
-//! `EditionNotForked`. The `Editions` port (listing, deletion by
+//! `EditionNotForked`. The `Editions` port (listing, ending by
 //! enumeration) and `EditionKnown` are the store's too, and the suite's
 //! edition sections run on it.
 
@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, EventPage};
+use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
 use angzarr_ports::contract::{
     append, at, command, correlated, edition_stream, main_stream, page, snapshot,
 };
@@ -139,10 +139,11 @@ mod editions_on_a_file {
     );
 }
 
-mod editions_outbox {
+#[cfg(feature = "purge")]
+mod editions_purge {
     use super::*;
     angzarr_ports::store_contract!(
-        editions_outbox,
+        editions_purge,
         #[tokio::test],
         SqliteStore::open_in_memory().await.unwrap()
     );
@@ -289,15 +290,6 @@ mod dead_letters_purge {
     use super::*;
     angzarr_ports::store_contract!(
         dead_letters_purge,
-        #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
-    );
-}
-
-mod dead_letters_editions {
-    use super::*;
-    angzarr_ports::store_contract!(
-        dead_letters_editions,
         #[tokio::test],
         SqliteStore::open_in_memory().await.unwrap()
     );
@@ -1044,7 +1036,7 @@ async fn inserting(path: &Path, page: &EventPage) -> SqliteConnection {
          VALUES ('tasks', '', ?, ?, NULL, ?, 1)",
     )
     .bind(vec![1u8; 16])
-    .bind(i64::try_from(page.sequence).unwrap())
+    .bind(i64::try_from(page.plain_sequence()).unwrap())
     .bind(page.encode_to_vec())
     .execute(&mut conn)
     .await
@@ -1612,7 +1604,7 @@ async fn released_database(path: &Path) -> Vec<EventPage> {
              VALUES ('tasks', '', ?, ?, ?, ?, 1)",
         )
         .bind(vec![1u8; 16])
-        .bind(i64::try_from(page.sequence).unwrap())
+        .bind(i64::try_from(page.plain_sequence()).unwrap())
         .bind(command(n).as_bytes().to_vec())
         .bind(page.encode_to_vec())
         .execute(&mut conn)
@@ -1679,8 +1671,7 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
             cover: Some(s.to_cover()),
             pages: written.clone(),
             snapshot: None,
-            next_sequence: 2,
-            notices: Vec::new(),
+            next_sequence: Some(Sequence::at(2)),
         }],
         "by correlation"
     );
@@ -2150,7 +2141,10 @@ async fn an_append_racing_a_purge_lands_after_it_on_a_new_stream() {
 /// page's.
 fn holds_together(slice: &Slice) {
     assert_eq!(
-        slice.pages.last().map_or(0, |page| page.sequence + 1),
+        slice
+            .pages
+            .last()
+            .map_or(0, |page| page.plain_sequence() + 1),
         slice.next_sequence,
         "{slice:?}"
     );
@@ -2627,7 +2621,7 @@ async fn a_read_to_the_end_is_one_statement_from_anywhere() {
         assert_eq!(slice.pages.len(), expected, "from {from}");
         assert_eq!(slice.next_sequence, 3, "the head, from {from}");
         assert!(
-            slice.pages.iter().all(|p| p.sequence >= from),
+            slice.pages.iter().all(|p| p.plain_sequence() >= from),
             "only pages from {from}: {slice:?}"
         );
     }
@@ -3095,7 +3089,7 @@ impl angzarr_ports::contract::OpenFixture for Opens {
             )
             .bind(stream.domain)
             .bind(stream.root.as_bytes().to_vec())
-            .bind(i64::try_from(page.sequence).unwrap())
+            .bind(i64::try_from(page.plain_sequence()).unwrap())
             .bind(command(n).as_bytes().to_vec())
             .bind(page.encode_to_vec())
             .execute(&mut conn)

@@ -45,7 +45,6 @@ pub mod adapters {
         ) -> Result<Emit<Self>, Failed<Refuses<Self, Post>>> {
             crate::domain::LedgerStateInterface::post(&self.0, &cmd, ctx)
                 .map(Self::emitted::<Failed<Refuses<Self, Post>>>)
-                .map_err(PostRefuses::with_declared_status)
                 .map_err(PostRefuses::widen)
         }
         #[handles_cmd(Open)]
@@ -92,7 +91,6 @@ pub mod adapters {
         ) -> Result<Emit<Self>, Failed<Refuses<Self, Batch>>> {
             crate::domain::LedgerStateInterface::batch(&self.0, &cmd, ctx)
                 .map(Self::emitted::<Failed<Refuses<Self, Batch>>>)
-                .map_err(PostRefused::with_declared_status)
                 .map_err(Failed::widen)
         }
         #[handles_cmd(Raw)]
@@ -206,7 +204,6 @@ pub mod adapters {
         ) -> Result<Emit<Self>, Failed<Refuses<Self, Audit>>> {
             crate::domain::AuditStateInterface::audit(&self.0, &cmd, ctx)
                 .map(Self::emitted::<Failed<Refuses<Self, Audit>>>)
-                .map_err(AuditRefuses::with_declared_status)
                 .map_err(AuditRefuses::widen)
         }
         #[applies(Audited)]

@@ -1,8 +1,9 @@
 //! The whole point of the crate, end to end on a real Unix socket: a client
 //! that has only a socket path and a bearer token sends a Fact over
-//! `Handle` and reads it back over `GetEvents`, through the real tonic
-//! stack, the gate and the reads engine. Every refusal is the status the
-//! gate's contract names, and nothing is written for a refused request.
+//! `Record` or a Command over `Handle` and reads it back over `GetEvents`,
+//! through the real tonic stack, the gate and the reads engine. A business
+//! refusal is an OK answer; every other refusal is the status the gate's
+//! contract names, and nothing is written for a refused request.
 //!
 //! Each test forces the interleaving it concerns (a token is revoked
 //! between two calls, not "soon"); none waits for a time.
@@ -14,10 +15,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use angzarr_coordinator_grpc::error_info;
-use angzarr_proto::v1::{CommandBook, DeliveryOutcome};
+use angzarr_proto::v1::{
+    CommandPage, DeliveryOutcome, EventPage, FactPage, ReferenceBook, Sequence,
+};
+use angzarr_proto_transport_distributed::v1::{command_result, Accepted, CommandResult};
 use counter::{
-    bearing, command, commands, counted, cover, delivered, events, fact_of, from_sequence,
-    presenting, serve, DOMAIN, FRAMEWORK, OTHER, READER, SEVEN, WRITER,
+    bearing, command, command_of, commands, counted, cover, events, fact_of, from_sequence,
+    presenting, serve, DOMAIN, LIMIT_REACHED, OTHER, OVERFLOW, READER, SEVEN, WRITER,
 };
 use test_dir::TestDir;
 use tonic::Code;
@@ -38,16 +42,16 @@ async fn a_fact_with_a_valid_bearer_is_applied_and_read_back_by_get_events() {
     let channel = support::uds(&harness.path).await;
 
     let first = commands(&channel)
-        .handle(bearing(counted(7, "one"), WRITER))
+        .record(bearing(counted(7, "one"), WRITER))
         .await
         .expect("applied")
         .into_inner();
     assert_eq!(first.delivery(), DeliveryOutcome::Applied);
     let book = first.events.expect("the events the fact caused");
-    assert_eq!(book.pages[0].sequence, 0);
-    let last = book.pages.last().unwrap().sequence;
+    assert_eq!(book.pages[0].plain_sequence(), 0);
+    let last = book.pages.last().unwrap().plain_sequence();
     commands(&channel)
-        .handle(bearing(counted(7, "two"), WRITER))
+        .record(bearing(counted(7, "two"), WRITER))
         .await
         .expect("applied");
 
@@ -56,8 +60,8 @@ async fn a_fact_with_a_valid_bearer_is_applied_and_read_back_by_get_events() {
         .expect("read");
     assert_eq!(books.len(), 1, "one book");
     assert_eq!(books[0].pages.len(), 1);
-    assert_eq!(books[0].pages[0].sequence, 1);
-    assert_eq!(books[0].next_sequence, 2);
+    assert_eq!(books[0].pages[0].plain_sequence(), 1);
+    assert_eq!(books[0].next_sequence, Some(Sequence::at(2)));
 
     // The gate was shown the bearer's secret, from a loopback arrival.
     let identified = harness.tokens.identified();
@@ -83,7 +87,7 @@ async fn a_request_with_no_bearer_is_unauthenticated_and_writes_nothing() {
     let channel = support::uds(&harness.path).await;
 
     let status = commands(&channel)
-        .handle(tonic::Request::new(counted(7, "x")))
+        .record(tonic::Request::new(counted(7, "x")))
         .await
         .expect_err("refused");
 
@@ -110,7 +114,7 @@ async fn an_invalid_bearer_is_unauthenticated_and_writes_nothing() {
     let channel = support::uds(&harness.path).await;
 
     let status = commands(&channel)
-        .handle(bearing(counted(7, "x"), "not-a-token"))
+        .record(bearing(counted(7, "x"), "not-a-token"))
         .await
         .expect_err("refused");
 
@@ -133,7 +137,7 @@ async fn a_malformed_authorization_is_unauthenticated_before_the_gate() {
     let channel = support::uds(&harness.path).await;
 
     let status = commands(&channel)
-        .handle(presenting(counted(7, "x"), "Basic dXNlcjpwYXNz"))
+        .record(presenting(counted(7, "x"), "Basic dXNlcjpwYXNz"))
         .await
         .expect_err("refused");
 
@@ -149,26 +153,39 @@ async fn a_malformed_authorization_is_unauthenticated_before_the_gate() {
 }
 
 /// Why: the allowlist is closed. A body kind a principal may not send (a
-/// Command from a principal whose list has only Facts) and a Fact type it
-/// may not send are both refused, answered as the endpoint answers a domain
-/// it does not serve (the gate contract), the real reasons going to the
-/// audit sink, and nothing is written. A reader may send nothing at all.
+/// reader's command or fact) and a type it may not send (a writer's
+/// command or fact of an unlisted type) are each refused, answered as the
+/// endpoint answers a domain it does not serve (the gate contract), the
+/// real reasons going to the audit sink, and nothing is written.
 #[tokio::test]
 async fn a_body_the_allowlist_forbids_is_refused_and_writes_nothing() {
     let dir = TestDir::new("handle-forbidden");
     let harness = serve(socket(&dir)).await;
     let channel = support::uds(&harness.path).await;
 
-    let refused: [(CommandBook, &str); 3] = [
-        (command(7), WRITER),
+    let mut statuses = Vec::new();
+    for (book, token) in [
+        (command_of(7, "type.invalid/counter.v1.Unlisted", 1), WRITER),
+        (command(7, 2), READER),
+    ] {
+        statuses.push(commands(&channel).handle(bearing(book, token)).await);
+    }
+    let mut recorded = Vec::new();
+    for (book, token) in [
         (fact_of(7, OTHER, b"x", "x"), WRITER),
         (counted(7, "x"), READER),
-    ];
-    for (book, token) in refused {
-        let status = commands(&channel)
-            .handle(bearing(book, token))
-            .await
-            .expect_err("refused");
+    ] {
+        recorded.push(commands(&channel).record(bearing(book, token)).await);
+    }
+    let statuses = statuses
+        .into_iter()
+        .map(|answer| answer.expect_err("refused"))
+        .chain(
+            recorded
+                .into_iter()
+                .map(|answer| answer.expect_err("refused")),
+        );
+    for status in statuses {
         assert_eq!(status.code(), Code::NotFound);
         assert_eq!(status.message(), "counter-unknown-domain");
         let info = error_info(&status).expect("keyed");
@@ -179,10 +196,11 @@ async fn a_body_the_allowlist_forbids_is_refused_and_writes_nothing() {
     }
 
     let denied = harness.tokens.denied();
-    assert_eq!(denied.len(), 3, "each real reason was audited: {denied:?}");
-    assert!(denied[0].contains("BodyKindNotAllowed"), "{denied:?}");
-    assert!(denied[1].contains("TypeNotAllowed"), "{denied:?}");
-    assert!(denied[2].contains("BodyKindNotAllowed"), "{denied:?}");
+    assert_eq!(denied.len(), 4, "each real reason was audited: {denied:?}");
+    assert!(denied[0].contains("TypeNotAllowed"), "{denied:?}");
+    assert!(denied[1].contains("BodyKindNotAllowed"), "{denied:?}");
+    assert!(denied[2].contains("TypeNotAllowed"), "{denied:?}");
+    assert!(denied[3].contains("BodyKindNotAllowed"), "{denied:?}");
     let seen = events(&channel, WRITER, from_sequence(7, 0)).await.unwrap();
     assert!(seen[0].pages.is_empty(), "nothing was written");
 }
@@ -198,12 +216,12 @@ async fn a_request_after_still_valid_goes_false_is_refused() {
     let channel = support::uds(&harness.path).await;
 
     commands(&channel)
-        .handle(bearing(counted(7, "before"), WRITER))
+        .record(bearing(counted(7, "before"), WRITER))
         .await
         .expect("applied while valid");
     harness.tokens.revoke("writer");
     let status = commands(&channel)
-        .handle(bearing(counted(7, "after"), WRITER))
+        .record(bearing(counted(7, "after"), WRITER))
         .await
         .expect_err("refused once revoked");
 
@@ -232,12 +250,12 @@ async fn a_duplicate_fact_is_a_duplicate_and_writes_no_page() {
     let channel = support::uds(&harness.path).await;
 
     let first = commands(&channel)
-        .handle(bearing(counted(7, "same-origin"), WRITER))
+        .record(bearing(counted(7, "same-origin"), WRITER))
         .await
         .expect("applied")
         .into_inner();
     let second = commands(&channel)
-        .handle(bearing(counted(7, "same-origin"), WRITER))
+        .record(bearing(counted(7, "same-origin"), WRITER))
         .await
         .expect("answered")
         .into_inner();
@@ -246,7 +264,7 @@ async fn a_duplicate_fact_is_a_duplicate_and_writes_no_page() {
     assert_eq!(second.delivery(), DeliveryOutcome::Duplicate);
     let seen = events(&channel, WRITER, from_sequence(7, 0)).await.unwrap();
     assert_eq!(seen[0].pages.len(), 1, "one page for two deliveries");
-    assert_eq!(seen[0].next_sequence, 1);
+    assert_eq!(seen[0].next_sequence, Some(Sequence::at(1)));
 }
 
 /// Why: a read is a filter, never an error: a stream the gate does not give
@@ -259,7 +277,7 @@ async fn get_events_hides_a_stream_the_gate_does_not_own_and_needs_a_credential(
     let channel = support::uds(&harness.path).await;
     for n in [7, 8] {
         commands(&channel)
-            .handle(bearing(counted(n, "o"), WRITER))
+            .record(bearing(counted(n, "o"), WRITER))
             .await
             .expect("applied");
     }
@@ -268,7 +286,11 @@ async fn get_events_hides_a_stream_the_gate_does_not_own_and_needs_a_credential(
     assert_eq!(own[0].pages.len(), 1);
     let other = events(&channel, SEVEN, from_sequence(8, 0)).await.unwrap();
     assert!(other[0].pages.is_empty());
-    assert_eq!(other[0].next_sequence, 0, "as an absent stream is");
+    assert_eq!(
+        other[0].next_sequence,
+        Some(Sequence::at(0)),
+        "as an absent stream is"
+    );
     assert_eq!(other[0].cover, Some(cover(8)));
 
     let status = events(&channel, "nope", from_sequence(7, 0))
@@ -277,84 +299,245 @@ async fn get_events_hides_a_stream_the_gate_does_not_own_and_needs_a_credential(
     assert_eq!(status.code(), Code::Unauthenticated);
 }
 
-/// Why: a policy's step into a domain another coordinator owns arrives by
-/// `Deliver`, the framework's RPC. A framework principal's delivery must
-/// be handled as the distributed design has it (the endpoint's own rule,
-/// here a fact recorded), APPLIED, and read back; redelivered under the
-/// same command id, it is a DUPLICATE that writes nothing.
+/// An `Accepted` answer's delivery; a refused one is a test failure.
+fn accepted(result: CommandResult) -> Accepted {
+    match result.answer {
+        Some(command_result::Answer::Accepted(accepted)) => accepted,
+        other => panic!("expected accepted, got {other:?}"),
+    }
+}
+
+/// C-0985: a command the business accepts is answered accepted, holding
+/// its events with delivery APPLIED; sent again under its command id it is
+/// a DUPLICATE that writes nothing.
 #[tokio::test]
-async fn a_framework_principals_delivery_is_applied_and_read_back() {
-    let dir = TestDir::new("deliver-ok");
+async fn an_accepted_command_is_answered_with_its_events_and_the_delivery() {
+    let dir = TestDir::new("handle-cmd");
     let harness = serve(socket(&dir)).await;
     let channel = support::uds(&harness.path).await;
 
-    let first = commands(&channel)
-        .deliver(bearing(delivered(4, 1), FRAMEWORK))
-        .await
-        .expect("delivered")
-        .into_inner();
-    let again = commands(&channel)
-        .deliver(bearing(delivered(4, 1), FRAMEWORK))
-        .await
-        .expect("redelivered")
-        .into_inner();
+    let first = accepted(
+        commands(&channel)
+            .handle(bearing(command(4, 1), WRITER))
+            .await
+            .expect("answered")
+            .into_inner(),
+    );
+    let again = accepted(
+        commands(&channel)
+            .handle(bearing(command(4, 1), WRITER))
+            .await
+            .expect("answered")
+            .into_inner(),
+    );
 
     assert_eq!(first.delivery(), DeliveryOutcome::Applied);
+    let book = first.events.expect("the command's events");
+    assert_eq!(book.pages.len(), 1);
     assert_eq!(again.delivery(), DeliveryOutcome::Duplicate);
-    let read = events(&channel, FRAMEWORK, from_sequence(4, 0))
-        .await
-        .expect("read");
-    assert_eq!(read.len(), 1);
-    assert_eq!(read[0].pages.len(), 1, "recorded once");
+    let read = events(&channel, WRITER, from_sequence(4, 0)).await.unwrap();
+    assert_eq!(read[0].pages.len(), 1, "written once");
 }
 
-/// Why: `Deliver` is the framework's alone (decision 14.79): a client's
-/// delivery is PERMISSION_DENIED under its own key, shown (the operation
-/// exists; only who may call it is refused), and nothing is written.
+/// C-0986: a refusal is the business's answer, not an error (decision
+/// 14.124): the call is OK, carrying the typed refusal whole and no text of
+/// the coordinator's, and nothing is written.
 #[tokio::test]
-async fn a_clients_delivery_is_refused_and_nothing_is_written() {
-    let dir = TestDir::new("deliver-client");
+async fn a_refused_command_is_answered_ok_with_its_typed_refusal() {
+    let dir = TestDir::new("handle-refused");
     let harness = serve(socket(&dir)).await;
     let channel = support::uds(&harness.path).await;
 
-    let status = commands(&channel)
-        .deliver(bearing(delivered(5, 1), WRITER))
+    let answer = commands(&channel)
+        .handle(bearing(command_of(5, OVERFLOW, 1), WRITER))
         .await
-        .expect_err("refused");
+        .expect("the call does not fail")
+        .into_inner();
 
-    assert_eq!(status.code(), Code::PermissionDenied);
-    let info = error_info(&status).expect("keyed");
-    assert_eq!(info.reason, "angzarr-coordinator-framework-only");
-    assert_eq!(
-        info.metadata.get("operation").map(String::as_str),
-        Some("deliver")
-    );
-    let read = events(&channel, WRITER, from_sequence(5, 0))
-        .await
-        .expect("read");
-    assert!(read.iter().all(|book| book.pages.is_empty()), "{read:?}");
+    match answer.answer {
+        Some(command_result::Answer::Refused(refusal)) => {
+            assert_eq!(refusal.type_url, LIMIT_REACHED);
+            assert_eq!(refusal.value, vec![3]);
+        }
+        other => panic!("expected refused, got {other:?}"),
+    }
+    let read = events(&channel, WRITER, from_sequence(5, 0)).await.unwrap();
+    assert!(read[0].pages.is_empty(), "nothing was written");
 }
 
-/// Why: only Handle, HandleSync, Deliver and GetEvents are served; the other RPCs say so with a
-/// typed status (key and operation), never answering as if they had run.
+/// C-0425: HandleAsync answers Empty, nothing of the decision; the command
+/// is processed (here, before the answer: the endpoint's choice).
+#[tokio::test]
+async fn handle_async_answers_empty_and_the_command_is_processed() {
+    let dir = TestDir::new("handle-async");
+    let harness = serve(socket(&dir)).await;
+    let channel = support::uds(&harness.path).await;
+
+    commands(&channel)
+        .handle_async(bearing(command(6, 1), WRITER))
+        .await
+        .expect("enqueued");
+
+    let read = events(&channel, WRITER, from_sequence(6, 0)).await.unwrap();
+    assert_eq!(read[0].pages.len(), 1);
+}
+
+/// C-1069: an input that names neither provenance arm is malformed:
+/// INVALID_ARGUMENT, whichever verb carries it, and nothing is written.
+#[tokio::test]
+async fn an_input_with_no_provenance_is_invalid_argument() {
+    let dir = TestDir::new("handle-provenance");
+    let harness = serve(socket(&dir)).await;
+    let channel = support::uds(&harness.path).await;
+
+    let mut bare_command = command(3, 1);
+    let page: &mut CommandPage = bare_command.page.as_mut().unwrap();
+    page.provenance = None;
+    let mut bare_fact: ReferenceBook = counted(3, "x");
+    let page: &mut FactPage = bare_fact.page.as_mut().unwrap();
+    page.provenance = None;
+    let statuses = [
+        commands(&channel)
+            .handle(bearing(bare_command, WRITER))
+            .await
+            .expect_err("refused"),
+        commands(&channel)
+            .record(bearing(bare_fact, WRITER))
+            .await
+            .expect_err("refused"),
+    ];
+
+    for status in statuses {
+        assert_eq!(status.code(), Code::InvalidArgument);
+        assert_eq!(
+            error_info(&status).expect("keyed").reason,
+            "angzarr-coordinator-no-provenance"
+        );
+    }
+    let read = events(&channel, WRITER, from_sequence(3, 0)).await.unwrap();
+    assert!(read[0].pages.is_empty(), "nothing was written");
+}
+
+/// C-1054, C-1055, C-1058: EndEdition ends every stream forked into the
+/// edition (one EditionEnded each, nothing removed); an edition with no
+/// fork is NOT_FOUND, and main (the empty name) cannot be ended. Only an
+/// administrator may end one: to anyone else the operation is absent.
+#[tokio::test]
+async fn end_edition_ends_every_forked_stream_and_is_an_administrators() {
+    use angzarr_ports::contract::fork;
+    use angzarr_ports::{EventRead, StreamRef};
+    use angzarr_proto_transport_distributed::v1::edition_admin_service_client::EditionAdminServiceClient;
+    use angzarr_proto_transport_distributed::v1::EndEditionRequest;
+
+    let dir = TestDir::new("end-edition");
+    let harness = serve(socket(&dir)).await;
+    let channel = support::uds(&harness.path).await;
+    let root = angzarr_proto::uuid::Uuid::try_from(&cover(2).root.unwrap()).unwrap();
+    let stream = StreamRef {
+        domain: DOMAIN,
+        root,
+        edition: Some("what-if"),
+    };
+    fork(&*harness.store, stream).await;
+    let mut admin = EditionAdminServiceClient::new(channel.clone());
+    let end = |name: &str| EndEditionRequest {
+        name: name.to_string(),
+    };
+
+    let denied = admin
+        .end_edition(bearing(end("what-if"), WRITER))
+        .await
+        .expect_err("not the writer's");
+    assert_eq!(denied.code(), Code::Unimplemented);
+    admin
+        .end_edition(bearing(end("what-if"), counter::ADMIN))
+        .await
+        .expect("ended");
+    let read = EventRead::read(&*harness.store, stream, 0, None)
+        .await
+        .unwrap();
+    let ended: Vec<&EventPage> = read
+        .pages
+        .iter()
+        .filter(|page| angzarr_ports::is_ended(page))
+        .collect();
+    assert_eq!(ended.len(), 1, "one EditionEnded: {:?}", read.pages);
+
+    let missing = admin
+        .end_edition(bearing(end("never"), counter::ADMIN))
+        .await
+        .expect_err("no such edition");
+    assert_eq!(missing.code(), Code::NotFound);
+    let main = admin
+        .end_edition(bearing(end(""), counter::ADMIN))
+        .await
+        .expect_err("main is unnamed");
+    assert_eq!(main.code(), Code::InvalidArgument);
+}
+
+/// C-0832, C-0957: ListStreams answers one cover per stream, of every
+/// domain or of the one asked for; each one the caller may list (a read is
+/// a filter: another's stream is absent, and a caller that may not list
+/// sees none).
+#[tokio::test]
+async fn list_streams_answers_each_listable_stream_of_the_domain_asked() {
+    use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
+    use angzarr_proto_transport_distributed::v1::ListStreamsRequest;
+    use tokio_stream::StreamExt;
+
+    let dir = TestDir::new("list-streams");
+    let harness = serve(socket(&dir)).await;
+    let channel = support::uds(&harness.path).await;
+    for n in [7, 8] {
+        commands(&channel)
+            .record(bearing(counted(n, "o"), WRITER))
+            .await
+            .expect("applied");
+    }
+    let list = |domain: Option<&str>, token: &str| {
+        let mut q = EventQueryServiceClient::new(channel.clone());
+        let request = ListStreamsRequest {
+            domain: domain.map(str::to_string),
+        };
+        let token = token.to_string();
+        async move {
+            let mut covers: Vec<_> = q
+                .list_streams(bearing(request, &token))
+                .await
+                .expect("listed")
+                .into_inner()
+                .collect::<Result<Vec<_>, _>>()
+                .await
+                .expect("streamed");
+            covers.sort_by_key(|cover| cover.root.clone().unwrap_or_default().value);
+            covers
+        }
+    };
+
+    assert_eq!(list(None, WRITER).await, [cover(7), cover(8)]);
+    assert_eq!(list(Some(DOMAIN), WRITER).await, [cover(7), cover(8)]);
+    assert_eq!(list(Some("payment"), WRITER).await, []);
+    assert_eq!(list(None, SEVEN).await, [cover(7)]);
+    assert_eq!(list(None, READER).await, []);
+}
+
+/// Why: the RPCs not served say so with a typed status (key and
+/// operation), never answering as if they had run.
 #[tokio::test]
 async fn the_other_rpcs_are_unimplemented_with_a_typed_status() {
+    use angzarr_proto_transport_distributed::v1::edition_admin_service_client::EditionAdminServiceClient;
     use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
-    use angzarr_proto_transport_distributed::v1::CorrelationQuery;
+    use angzarr_proto_transport_distributed::v1::{
+        CorrelationQuery, ForkStreamRequest, ListEditionsRequest,
+    };
 
     let dir = TestDir::new("unimplemented");
     let harness = serve(socket(&dir)).await;
     let channel = support::uds(&harness.path).await;
-    let mut c = commands(&channel);
     let mut q = EventQueryServiceClient::new(channel.clone());
+    let mut admin = EditionAdminServiceClient::new(channel.clone());
 
     let statuses = [
-        (
-            "handle_async",
-            c.handle_async(bearing(CommandBook::default(), WRITER))
-                .await
-                .unwrap_err(),
-        ),
         (
             "get_event_book",
             q.get_event_book(bearing(from_sequence(7, 0), WRITER))
@@ -364,6 +547,20 @@ async fn the_other_rpcs_are_unimplemented_with_a_typed_status() {
         (
             "get_correlated_events",
             q.get_correlated_events(bearing(CorrelationQuery::default(), WRITER))
+                .await
+                .unwrap_err(),
+        ),
+        (
+            "fork_stream",
+            admin
+                .fork_stream(bearing(ForkStreamRequest::default(), WRITER))
+                .await
+                .unwrap_err(),
+        ),
+        (
+            "list_editions",
+            admin
+                .list_editions(bearing(ListEditionsRequest::default(), WRITER))
                 .await
                 .unwrap_err(),
         ),
@@ -392,7 +589,7 @@ async fn the_server_stops_cleanly() {
     let path = harness.path.clone();
     let channel = support::uds(&path).await;
     commands(&channel)
-        .handle(bearing(counted(7, "once"), WRITER))
+        .record(bearing(counted(7, "once"), WRITER))
         .await
         .expect("serves until told to stop");
     drop(channel);
@@ -420,29 +617,11 @@ async fn a_trusted_gate_serves_a_request_with_no_credential() {
     let channel = support::uds(&path).await;
 
     let answered = commands(&channel)
-        .handle(tonic::Request::new(counted(7, "t")))
+        .record(tonic::Request::new(counted(7, "t")))
         .await
         .expect("served")
         .into_inner();
 
     assert_eq!(answered.delivery(), DeliveryOutcome::Applied);
     running.shutdown().await.expect("stops");
-}
-
-/// Why: without the `tail` feature ListStreams is not served: it says so
-/// with a typed status, as every RPC this crate does not serve does (with
-/// `tail` it is served: docs/design/remote-tail.md §3).
-#[cfg(not(feature = "tail"))]
-#[tokio::test]
-async fn list_streams_is_unimplemented_without_the_tail_feature() {
-    use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
-
-    let dir = TestDir::new("list-streams-off");
-    let harness = serve(socket(&dir)).await;
-    let channel = support::uds(&harness.path).await;
-    let mut q = EventQueryServiceClient::new(channel.clone());
-    let status = q.list_streams(bearing((), WRITER)).await.unwrap_err();
-    assert_eq!(status.code(), Code::Unimplemented);
-    let info = error_info(&status).expect("keyed");
-    assert_eq!(info.reason, "angzarr-coordinator-unimplemented");
 }

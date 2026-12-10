@@ -13,7 +13,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{Cover, EditionSummary, EventBook, EventPage, Snapshot};
+use angzarr_proto::v1::{Cover, EditionSummary, EventBook, EventMeta, EventPage, Snapshot};
 use prost_types::Timestamp;
 
 use crate::error::StoreError;
@@ -71,9 +71,10 @@ pub trait DynPositionStore: MaybeSend + MaybeSync {
 /// [`Editions`], object-safe: core's edition admin.
 pub trait DynEditions: MaybeSend + MaybeSync {
     fn list_editions(&self) -> BoxFuture<'_, Result<Vec<EditionSummary>, StoreError>>;
-    fn remove_edition_stream<'a>(
+    fn end_edition<'a>(
         &'a self,
-        stream: StreamRef<'a>,
+        name: &'a str,
+        meta: &'a EventMeta,
     ) -> BoxFuture<'a, Result<u64, StoreError>>;
 }
 
@@ -108,7 +109,10 @@ pub trait DynEditionKnown: MaybeSend + MaybeSync {
 
 /// [`ListStreams`], object-safe.
 pub trait DynListStreams: MaybeSend + MaybeSync {
-    fn list_streams(&self) -> BoxFuture<'_, Result<Vec<Cover>, StoreError>>;
+    fn list_streams<'a>(
+        &'a self,
+        domain: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<Cover>, StoreError>>;
 }
 
 /// [`Outbox`], object-safe: core's relay.
@@ -184,11 +188,12 @@ impl<T: Editions> DynEditions for T {
     fn list_editions(&self) -> BoxFuture<'_, Result<Vec<EditionSummary>, StoreError>> {
         Box::pin(Editions::list_editions(self))
     }
-    fn remove_edition_stream<'a>(
+    fn end_edition<'a>(
         &'a self,
-        stream: StreamRef<'a>,
+        name: &'a str,
+        meta: &'a EventMeta,
     ) -> BoxFuture<'a, Result<u64, StoreError>> {
-        Box::pin(Editions::remove_edition_stream(self, stream))
+        Box::pin(Editions::end_edition(self, name, meta))
     }
 }
 
@@ -231,8 +236,11 @@ impl<T: EditionKnown> DynEditionKnown for T {
 }
 
 impl<T: ListStreams> DynListStreams for T {
-    fn list_streams(&self) -> BoxFuture<'_, Result<Vec<Cover>, StoreError>> {
-        Box::pin(ListStreams::list_streams(self))
+    fn list_streams<'a>(
+        &'a self,
+        domain: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<Cover>, StoreError>> {
+        Box::pin(ListStreams::list_streams(self, domain))
     }
 }
 

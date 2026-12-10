@@ -28,6 +28,7 @@ fn aggregate() -> AggregateDescriptor {
     AggregateDescriptor {
         domain: "order".to_string(),
         state: state(),
+        ..AggregateDescriptor::default()
     }
 }
 
@@ -36,13 +37,15 @@ fn process_manager() -> ProcessManagerDescriptor {
         domain: "order".to_string(),
         state: state(),
         starting_types: vec!["toy.Start".to_string()],
+        ..ProcessManagerDescriptor::default()
     }
 }
 
 fn policy() -> PolicyDescriptor {
     PolicyDescriptor {
-        input_domain: "cart".to_string(),
+        input_domains: vec!["cart".to_string()],
         output_domain: "inventory".to_string(),
+        ..PolicyDescriptor::default()
     }
 }
 
@@ -142,7 +145,7 @@ fn each_rule_refuses_under_its_key() {
         ),
         (
             named(Kind::Policy(PolicyDescriptor {
-                input_domain: String::new(),
+                input_domains: Vec::new(),
                 ..policy()
             })),
             "ANGZARR_REASON_NO_INPUT_DOMAIN",

@@ -124,14 +124,11 @@ dependencies = [
 name = "angzarr-coordinator-grpc"
 version = "0.1.0"
 dependencies = [
- "angzarr-bus",
  "angzarr-coordinator",
  "angzarr-coordinator-base",
- "angzarr-coordinator-grpc",
  "angzarr-ports",
  "angzarr-proto",
  "angzarr-proto-transport-distributed",
- "angzarr-proto-transport-tail",
  "angzarr-reads",
  "coded-diagnostic",
  "http-body",
@@ -268,7 +265,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=153e6aac169c64f73d9338e6481303cbd688579e#153e6aac169c64f73d9338e6481303cbd688579e"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=d80461bf54b186fd726e52fdd1328160976c8983#d80461bf54b186fd726e52fdd1328160976c8983"
 
 [[package]]
 name = "angzarr-proto"
@@ -291,7 +288,6 @@ version = "0.1.0"
 dependencies = [
  "angzarr-project",
  "angzarr-proto",
- "angzarr-proto-handler",
  "bytes",
  "prost",
  "prost-build",
@@ -299,18 +295,6 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
-]
-
-[[package]]
-name = "angzarr-proto-handler"
-version = "0.1.0"
-dependencies = [
- "angzarr-project",
- "angzarr-proto",
- "bytes",
- "prost",
- "prost-build",
- "prost-types",
 ]
 
 [[package]]
@@ -342,20 +326,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "angzarr-proto-transport-tail"
-version = "0.1.0"
-dependencies = [
- "angzarr-project",
- "angzarr-proto",
- "prost",
- "prost-build",
- "prost-types",
- "tonic",
- "tonic-prost",
- "tonic-prost-build",
-]
-
-[[package]]
 name = "angzarr-reads"
 version = "0.1.0"
 dependencies = [
@@ -373,7 +343,7 @@ version = "0.1.0"
 dependencies = [
  "angzarr-ports",
  "angzarr-proto",
- "angzarr-proto-handler",
+ "angzarr-proto-component",
  "prost",
  "prost-types",
  "tracing",
@@ -415,18 +385,10 @@ name = "angzarr-store-remote"
 version = "0.1.0"
 dependencies = [
  "angzarr-bus",
- "angzarr-coordinator",
- "angzarr-coordinator-grpc",
- "angzarr-embedded",
  "angzarr-ports",
  "angzarr-proto",
  "angzarr-proto-transport-distributed",
- "angzarr-proto-transport-tail",
- "angzarr-reads",
- "angzarr-store-remote",
- "angzarr-store-sqlite",
  "mutants",
- "test-dir",
  "tokio",
  "tonic",
 ]

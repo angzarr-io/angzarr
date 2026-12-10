@@ -33,7 +33,8 @@ fn row<const N: usize>(
 /// One row per `StoreError` variant: its key, its status and its args.
 fn table() -> Vec<Row> {
     let mut rows = stream_rows();
-    rows.extend(edition_and_migration_rows());
+    rows.extend(edition_rows());
+    rows.extend(migration_rows());
     rows
 }
 
@@ -127,8 +128,8 @@ fn stream_rows() -> Vec<Row> {
     ]
 }
 
-/// The rows after the reads' and the writes': editions and migrations.
-fn edition_and_migration_rows() -> Vec<Row> {
+/// The editions' rows.
+fn edition_rows() -> Vec<Row> {
     let stream = format!("account/{ROOT}");
     let in_edition = format!("account/{ROOT}@what-if");
     vec![
@@ -139,12 +140,27 @@ fn edition_and_migration_rows() -> Vec<Row> {
             Code::FailedPrecondition,
             [("stream", &stream), ("edition", "what-if")],
         ),
+        // The owner's ruling Q4: an input to an ended edition's stream is
+        // refused per stream under the spec's key, its stream and edition.
+        row(
+            StoreError::edition_ended(cover(Some("what-if"))),
+            "ANGZARR_REASON_EDITION_ENDED",
+            Code::FailedPrecondition,
+            [("stream", &stream), ("edition", "what-if")],
+        ),
         row(
             StoreError::edition_already_forked(cover(Some("what-if"))),
             "angzarr-ports-store-edition-already-forked",
             Code::AlreadyExists,
             [("stream", &in_edition)],
         ),
+    ]
+}
+
+/// The migrations' and the wire's rows.
+fn migration_rows() -> Vec<Row> {
+    let stream = format!("account/{ROOT}");
+    vec![
         row(
             StoreError::NewerThanBuild {
                 applied: 6,

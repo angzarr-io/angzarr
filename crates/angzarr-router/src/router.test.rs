@@ -1,23 +1,26 @@
 //! RouterBuilder / Router: one router hosts ONE component (owner ruling: one
 //! coordinator, one component, one business process). Build-time validation
-//! (C-0060, C-0580) and dispatch to that component, on the handler layer's
-//! messages (decision 14.78).
+//! (C-0060, C-0580) and dispatch to that component, on the component
+//! contract's messages (decision 14.118).
 
 use prost_types::Any;
 
+use crate::cpb;
 use crate::domain::{DomainDispatch, Emit, FactEmit};
 use crate::error::{AngzarrReason, CodedError};
-use crate::hpb;
 use crate::pb;
 use crate::policy::{self, PolicyDispatch};
+use crate::process_manager::{ProcessManagerDispatch, Reaction};
 use crate::projector::ProjectorDispatch;
 use crate::rebuild::Rebuilder;
 use crate::router::{
-    CommandHandler, DynCommandHandler, DynPolicyComponent, DynProjectorHandler, PolicyComponent,
-    ProjectorHandler, Router, RouterBuilder,
+    CommandHandler, DynCommandHandler, DynPolicyComponent, DynProcessManagerHandler,
+    DynProjectorHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler, Router,
+    RouterBuilder,
 };
 use crate::test_support::{
-    command_page, event_page, fact_page, fresh_rebuilder, now, uuid_of, LedgerState, TestState,
+    accepted, command_page, event_page, fact_page, fresh_rebuilder, now, uuid_of, LedgerState,
+    TestState,
 };
 use crate::type_url;
 
@@ -38,9 +41,9 @@ fn aggregate(label: &'static str, domain: &str, commands: &[&str]) -> DomainDisp
     agg
 }
 
-fn command(domain: &str, fq: &str) -> hpb::HandleRequest {
-    hpb::HandleRequest {
-        input: Some(pb::CommandBook {
+fn command(domain: &str, fq: &str) -> cpb::HandleRequest {
+    cpb::HandleRequest {
+        command: Some(pb::CommandBook {
             cover: Some(pb::Cover {
                 domain: domain.to_string(),
                 ..Default::default()
@@ -51,18 +54,53 @@ fn command(domain: &str, fq: &str) -> hpb::HandleRequest {
     }
 }
 
-/// A Fact-arm delivery of `fq` to `domain`.
-fn fact(domain: &str, fq: &str) -> hpb::HandleRequest {
-    let mut req = command(domain, fq);
-    req.input.as_mut().unwrap().page = Some(fact_page(any_of_type(fq)));
-    req
+/// A fact of `fq` recorded to `domain`.
+fn fact(domain: &str, fq: &str) -> cpb::RecordRequest {
+    cpb::RecordRequest {
+        fact: Some(pb::ReferenceBook {
+            cover: Some(pb::Cover {
+                domain: domain.to_string(),
+                ..Default::default()
+            }),
+            page: Some(fact_page(any_of_type(fq))),
+        }),
+        ..Default::default()
+    }
 }
 
-fn emitted_label(resp: &hpb::HandleResponse) -> String {
-    resp.events
+fn label_of(events: &[Any]) -> String {
+    events
         .first()
         .map(|any| crate::type_name_from_url(&any.type_url).to_string())
         .unwrap_or_default()
+}
+
+fn emitted_label(resp: &cpb::HandleResponse) -> String {
+    label_of(&accepted(resp).events)
+}
+
+fn recorded_label(resp: &cpb::RecordResponse) -> String {
+    label_of(&resp.accepted.as_ref().expect("accepted").events)
+}
+
+/// A process manager in `pm` answering each `test.Created` with a
+/// `test.Started` event and a `test.Reserve` command.
+fn pm(name: &'static str) -> ProcessManagerDispatch<LedgerState> {
+    ProcessManagerDispatch::new(name, "pm", Rebuilder::<LedgerState>::of_message())
+        .with_rules_version("9")
+        .on_event("test.Created", |_, _, _| {
+            Ok(Reaction {
+                events: vec![any_of_type("test.Started")],
+                outputs: vec![reserve()],
+            })
+        })
+}
+
+fn pm_request(domain: &str) -> cpb::ProcessManagerRequest {
+    cpb::ProcessManagerRequest {
+        events: trigger(domain).events,
+        ..Default::default()
+    }
 }
 
 fn build_err(builder: RouterBuilder) -> CodedError {
@@ -86,10 +124,7 @@ fn with_one(builder: RouterBuilder, kind: &str, name: &'static str) -> RouterBui
     match kind {
         "aggregate" => builder.aggregate(aggregate(name, "order", &["test.Create"])),
         "policy" => builder.policy(PolicyDispatch::new(name, "order", "inventory")),
-        "process manager" => builder.process_manager(
-            DomainDispatch::process_manager(name, "pm", fresh_rebuilder())
-                .on_command("test.Start", |_, _, _| Ok(Emit::none())),
-        ),
+        "process manager" => builder.process_manager(pm(name)),
         _ => builder.projector(ProjectorDispatch::new(name, || ())),
     }
 }
@@ -139,21 +174,21 @@ fn a_router_dispatches_commands_and_facts_to_its_aggregate() {
         )
         .build()
         .expect("build");
-    let resp = now(router.dispatch_command(&command("order", "test.Create"))).expect("command");
+    let resp = now(router.dispatch_handle(&command("order", "test.Create"))).expect("command");
     assert_eq!(emitted_label(&resp), "created");
-    let resp = now(router.dispatch_command(&fact("order", "test.Paid"))).expect("fact");
-    assert_eq!(emitted_label(&resp), "paid");
-    let err = now(router.dispatch_command(&command("order", "test.Unknown"))).unwrap_err();
+    let resp = now(router.dispatch_record(&fact("order", "test.Paid"))).expect("fact");
+    assert_eq!(recorded_label(&resp), "paid");
+    let err = now(router.dispatch_handle(&command("order", "test.Unknown"))).unwrap_err();
     assert_eq!(err.code, "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE");
     crate::test_support::assert_bug(&err);
-    let err = now(router.dispatch_command(&fact("order", "test.Unrecorded"))).unwrap_err();
+    let err = now(router.dispatch_record(&fact("order", "test.Unrecorded"))).unwrap_err();
     assert_eq!(err.code, AngzarrReason::NoFactHandler.as_str_name());
     crate::test_support::assert_bug(&err);
 }
 
-fn trigger(domain: &str) -> hpb::ReactRequest {
-    hpb::ReactRequest {
-        trigger: Some(pb::EventBook {
+fn trigger(domain: &str) -> cpb::ReactRequest {
+    cpb::ReactRequest {
+        events: Some(pb::EventBook {
             cover: Some(pb::Cover {
                 domain: domain.to_string(),
                 ..Default::default()
@@ -164,7 +199,7 @@ fn trigger(domain: &str) -> hpb::ReactRequest {
     }
 }
 
-fn reserve() -> hpb::Output {
+fn reserve() -> cpb::Output {
     policy::command(Some(uuid_of(1)), any_of_type("test.Reserve"))
 }
 
@@ -181,7 +216,7 @@ fn a_router_runs_its_policy() {
         now(router.dispatch_react(&trigger("order")))
             .expect("policy")
             .outputs,
-        [reserve()]
+        policy::caused_by(vec![reserve()], pb::Sequence::at(0))
     );
     // Decision 14.42: the coordinator delivers only the input domain's
     // events, and the router guards no envelope: a trigger from another
@@ -195,28 +230,30 @@ fn a_router_runs_its_policy() {
     );
 }
 
-// A process manager is a domain (decision 14.31): the router hosts it as it
-// hosts an aggregate, and a command to it answers its own events only.
+// A process manager is an event handler with its own state (decision
+// 14.118): the router hands it a book of events and answers its events,
+// its outputs and its rules version; Translate reaches its one callback.
 #[test]
-fn a_router_runs_its_process_manager_as_a_domain() {
+fn a_router_runs_its_process_manager() {
     let router = RouterBuilder::new()
-        .process_manager(
-            DomainDispatch::process_manager("pm", "pm", Rebuilder::<LedgerState>::of_message())
-                .with_rules_version("9")
-                .on_command("test.Start", |_, _, _| {
-                    Ok(Emit::of([any_of_type("test.Started")]))
-                }),
-        )
+        .process_manager(pm("pm").on_refused(|_, _, _, _| Ok(Reaction::default())))
         .build()
         .expect("build");
-    let resp = now(router.dispatch_command(&command("pm", "test.Start"))).expect("pm");
-    assert_eq!(emitted_label(&resp), "test.Started");
+    let resp = now(router.dispatch_pm_react(&pm_request("order"))).expect("pm");
+    assert_eq!(label_of(&resp.events), "test.Started");
     assert_eq!(resp.rules_version, "9");
+    assert_eq!(
+        resp.outputs,
+        policy::caused_by(vec![reserve()], pb::Sequence::at(0))
+    );
+    let resp = now(router.dispatch_pm_translate(&cpb::ProcessManagerTranslateRequest::default()))
+        .expect("translated");
+    assert!(resp.events.is_empty() && resp.outputs.is_empty());
 }
 
-fn run(domain: &str) -> hpb::ProjectRequest {
-    hpb::ProjectRequest {
-        events: trigger(domain).trigger,
+fn run(domain: &str) -> cpb::ProjectRequest {
+    cpb::ProjectRequest {
+        events: trigger(domain).events,
     }
 }
 
@@ -232,36 +269,56 @@ fn a_router_answers_its_projectors_projection() {
     assert_eq!(projection.projection, Some(any_of_type("test.Projected")));
 }
 
+// Dispatching a kind the router does not host is a misroute:
+// ANGZARR_REASON_NO_COMPONENT_OF_KIND, UNIMPLEMENTED (C-0670), for every
+// verb of every other kind.
 #[test]
 fn a_router_refuses_dispatch_of_another_kind() {
     let no_kind = AngzarrReason::NoComponentOfKind.as_str_name();
-    let router: Router = with_one(RouterBuilder::new(), "policy", "s")
-        .build()
-        .expect("build");
-    assert_eq!(
-        now(router.dispatch_command(&command("order", "test.Create")))
-            .unwrap_err()
-            .code,
-        no_kind
-    );
-    assert_eq!(
-        now(router.dispatch_project(&run("order")))
-            .unwrap_err()
-            .code,
-        no_kind
-    );
-    let aggregate_router = with_one(RouterBuilder::new(), "aggregate", "a")
-        .build()
-        .expect("build");
-    let err = now(aggregate_router.dispatch_react(&trigger("order"))).unwrap_err();
-    assert_eq!(err.code, no_kind);
-    assert_eq!(err.grpc, crate::error::GrpcCode::Unimplemented);
-    assert_eq!(
-        now(aggregate_router.dispatch_translate(&hpb::TranslateRequest::default()))
-            .unwrap_err()
-            .code,
-        no_kind
-    );
+    for kind in KINDS {
+        let router: Router = with_one(RouterBuilder::new(), kind, "one")
+            .build()
+            .expect("build");
+        let answers = [
+            (
+                "aggregate",
+                now(router.dispatch_handle(&command("order", "test.Create"))).err(),
+            ),
+            (
+                "aggregate",
+                now(router.dispatch_record(&fact("order", "test.Paid"))).err(),
+            ),
+            (
+                "policy",
+                now(router.dispatch_react(&trigger("order"))).err(),
+            ),
+            (
+                "policy",
+                now(router.dispatch_translate(&cpb::TranslateRequest::default())).err(),
+            ),
+            (
+                "process manager",
+                now(router.dispatch_pm_react(&pm_request("order"))).err(),
+            ),
+            (
+                "process manager",
+                now(router.dispatch_pm_translate(&cpb::ProcessManagerTranslateRequest::default()))
+                    .err(),
+            ),
+            (
+                "projector",
+                now(router.dispatch_project(&run("order"))).err(),
+            ),
+        ];
+        for (verb_kind, err) in answers {
+            if verb_kind == kind {
+                continue;
+            }
+            let err = err.unwrap_or_else(|| panic!("a {kind} router answered a {verb_kind} verb"));
+            assert_eq!(err.code, no_kind, "{kind} router, {verb_kind} verb");
+            assert_eq!(err.grpc, crate::error::GrpcCode::Unimplemented);
+        }
+    }
 }
 
 // --- boxed and hand-written components ---------------------------------------
@@ -277,7 +334,7 @@ fn boxed_components_build_routers() {
         .aggregate(boxed)
         .build()
         .expect("build");
-    let resp = now(router.dispatch_command(&command("order", "test.Create"))).expect("dispatch");
+    let resp = now(router.dispatch_handle(&command("order", "test.Create"))).expect("dispatch");
     assert_eq!(emitted_label(&resp), "boxed");
 
     let projector: Box<dyn DynProjectorHandler> =
@@ -287,7 +344,7 @@ fn boxed_components_build_routers() {
         .build()
         .expect("build");
     let projection =
-        now(router.dispatch_project(&hpb::ProjectRequest::default())).expect("dispatch");
+        now(router.dispatch_project(&cpb::ProjectRequest::default())).expect("dispatch");
     assert_eq!(projection.projection, Some(any_of_type("boxed")));
 }
 
@@ -301,8 +358,14 @@ impl CommandHandler for Plain {
     fn command_types(&self) -> Vec<String> {
         vec!["test.Plain".to_string()]
     }
-    async fn dispatch(&self, _: &hpb::HandleRequest) -> Result<hpb::HandleResponse, CodedError> {
-        Ok(hpb::HandleResponse::default())
+    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        Ok(cpb::HandleResponse::default())
+    }
+    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        Ok(cpb::RecordResponse {
+            rules_version: "plain".to_string(),
+            ..Default::default()
+        })
     }
 }
 
@@ -313,10 +376,15 @@ fn a_hand_written_aggregate_builds_a_router() {
         .build()
         .expect("build");
     assert_eq!(
-        now(router.dispatch_command(&command("plain", "test.Plain"))).expect("dispatch"),
-        hpb::HandleResponse::default()
+        now(router.dispatch_handle(&command("plain", "test.Plain"))).expect("dispatch"),
+        cpb::HandleResponse::default()
     );
-    assert_eq!(CommandHandler::kind(&Plain), pb::ComponentKind::Aggregate);
+    assert_eq!(
+        now(router.dispatch_record(&fact("plain", "test.Plain")))
+            .expect("dispatch")
+            .rules_version,
+        "plain"
+    );
 }
 
 // A host registering components one at a time (the C ABI) refuses another
@@ -343,27 +411,56 @@ fn a_router_refuses_another_component_naming_both() {
 // and a `dyn` twin is the component again, answering what it answers.
 #[test]
 fn a_dyn_twin_is_its_component_again() {
-    let pm: Box<dyn DynCommandHandler> = Box::new(
-        DomainDispatch::process_manager("pm", "pm", Rebuilder::<LedgerState>::of_message())
+    let agg: Box<dyn DynCommandHandler> = Box::new(
+        DomainDispatch::new("agg", "agg", Rebuilder::<LedgerState>::of_message())
             .with_rules_version("3")
-            .on_command("test.Start", |_, _, _| Ok(Emit::none())),
+            .on_command("test.Start", |_, _, _| Ok(Emit::none()))
+            .on_fact("test.Seen", |_, _, _| Ok(FactEmit::none())),
     );
-    let held: &dyn DynCommandHandler = &*pm;
-    assert_eq!(CommandHandler::name(held), "pm");
-    assert_eq!(
-        CommandHandler::kind(held),
-        pb::ComponentKind::ProcessManager
-    );
+    let held: &dyn DynCommandHandler = &*agg;
+    assert_eq!(CommandHandler::name(held), "agg");
     assert_eq!(CommandHandler::command_types(held), ["test.Start"]);
     assert_eq!(
-        now(CommandHandler::dispatch(held, &command("pm", "test.Start")))
-            .expect("dispatch")
+        now(CommandHandler::handle(held, &command("agg", "test.Start")))
+            .expect("handled")
             .rules_version,
         "3"
     );
-    assert_eq!(CommandHandler::name(&pm), "pm");
-    assert_eq!(CommandHandler::kind(&pm), pb::ComponentKind::ProcessManager);
-    assert_eq!(CommandHandler::command_types(&pm), ["test.Start"]);
+    assert_eq!(
+        now(CommandHandler::record(held, &fact("agg", "test.Seen")))
+            .expect("recorded")
+            .rules_version,
+        "3"
+    );
+    assert_eq!(CommandHandler::name(&agg), "agg");
+    assert_eq!(CommandHandler::command_types(&agg), ["test.Start"]);
+    assert_eq!(
+        now(CommandHandler::record(&agg, &fact("agg", "test.Seen")))
+            .expect("recorded")
+            .rules_version,
+        "3"
+    );
+
+    let boxed_pm: Box<dyn DynProcessManagerHandler> =
+        Box::new(pm("pm").on_refused(|_, _, _, _| Ok(Reaction::default())));
+    let held: &dyn DynProcessManagerHandler = &*boxed_pm;
+    assert_eq!(ProcessManagerHandler::name(held), "pm");
+    assert_eq!(ProcessManagerHandler::name(&boxed_pm), "pm");
+    assert_eq!(
+        now(ProcessManagerHandler::react(held, &pm_request("order")))
+            .expect("reacted")
+            .rules_version,
+        "9"
+    );
+    assert_eq!(
+        now(ProcessManagerHandler::translate(
+            &boxed_pm,
+            &cpb::ProcessManagerTranslateRequest::default()
+        ))
+        .expect("translated")
+        .rules_version,
+        "9"
+    );
 
     let projector: Box<dyn DynProjectorHandler> =
         Box::new(ProjectorDispatch::new("p", || ()).finish(|_, _| Ok(any_of_type("p"))));
@@ -397,8 +494,8 @@ fn describe_answers_the_descriptor_it_was_given_unchanged() {
         rules_version: String::new(),
         kind: Some(pb::component_descriptor::Kind::Policy(
             pb::PolicyDescriptor {
-                input_domain: String::new(),
                 output_domain: "inventory".to_string(),
+                ..Default::default()
             },
         )),
     };
@@ -427,36 +524,37 @@ impl PolicyComponent for Relay {
     fn input_domain(&self) -> &str {
         "order"
     }
-    async fn react(&self, _: &hpb::ReactRequest) -> Result<hpb::ReactResponse, CodedError> {
-        Ok(hpb::ReactResponse {
+    async fn react(&self, _: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
+        Ok(cpb::ReactResponse {
             outputs: vec![reserve()],
         })
     }
     async fn translate(
         &self,
-        req: &hpb::TranslateRequest,
-    ) -> Result<hpb::TranslateResponse, CodedError> {
-        let refused = match req.command.as_ref().and_then(|d| d.body.as_ref()) {
-            Some(pb::reaction_delivery::Body::Command(a)) => a.type_url.clone(),
-            _ => String::new(),
-        };
-        Ok(hpb::TranslateResponse {
+        req: &cpb::TranslateRequest,
+    ) -> Result<cpb::TranslateResponse, CodedError> {
+        let refused = req
+            .command
+            .as_ref()
+            .and_then(|book| book.page.as_ref())
+            .and_then(|page| page.payload.as_ref())
+            .map(|payload| payload.type_url.clone())
+            .unwrap_or_default();
+        Ok(cpb::TranslateResponse {
             fact: Some(any_of_type(&format!("relayed{refused}"))),
         })
     }
 }
 
 /// A refusal of a `test.Reserve` command, triggered by an `order` event.
-fn reserve_refused() -> hpb::TranslateRequest {
-    hpb::TranslateRequest {
-        trigger: trigger("order").trigger,
-        command: Some(pb::ReactionDelivery {
-            body: Some(pb::reaction_delivery::Body::Command(any_of_type(
-                "test.Reserve",
-            ))),
+fn reserve_refused() -> cpb::TranslateRequest {
+    cpb::TranslateRequest {
+        trigger: trigger("order").events,
+        command: Some(pb::CommandBook {
+            page: Some(command_page(any_of_type("test.Reserve"))),
             ..Default::default()
         }),
-        refusal: Some(hpb::Refusal::default()),
+        refusal: Some(any_of_type("test.Short")),
     }
 }
 
@@ -497,7 +595,7 @@ fn a_policy_dispatch_answers_through_policy_component() {
         now(PolicyComponent::react(policy, &trigger("order")))
             .expect("policy")
             .outputs,
-        [reserve()]
+        policy::caused_by(vec![reserve()], pb::Sequence::at(0))
     );
     assert_eq!(
         now(PolicyComponent::translate(policy, &reserve_refused()))

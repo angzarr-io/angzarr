@@ -1,13 +1,18 @@
 //! The kernel's checks of a policy's answer (decision 14.42): each output
 //! addressed to the target domain in the trigger's edition, rooted, never
-//! the trigger's own stream; and each stamped as a `ReactionDelivery`.
+//! the trigger's own stream; and each stamped with produced provenance
+//! (decision 14.119).
 
-use angzarr_router::hpb;
+use angzarr_router::cpb;
 
+use crate::check::Input;
 use crate::toys::{cover, cover_in, ledger, ledger_root};
-use crate::v1::{reaction_delivery, Cover, EventRef};
+use crate::v1::{
+    command_cause, command_page, event_meta, fact_page, CommandBook, CommandCause, Cover,
+    EventMeta, EventRef, Produced, Sequence,
+};
 
-use super::{answered, check_outputs, Refused};
+use super::{answered, check_outputs, OutputBody, Refused};
 
 fn record() -> crate::Any {
     crate::pack(&ledger::Record {
@@ -16,10 +21,11 @@ fn record() -> crate::Any {
     })
 }
 
-fn to_ledger(body: hpb::output::Body) -> hpb::Output {
-    hpb::Output {
+fn to_ledger(body: cpb::output::Body) -> cpb::Output {
+    cpb::Output {
         root: Some(ledger_root()),
         body: Some(body),
+        cause: None,
     }
 }
 
@@ -38,28 +44,22 @@ fn an_output_is_addressed_to_the_target_in_its_triggers_edition() {
         "ledger",
         &trigger,
         vec![
-            to_ledger(hpb::output::Body::Command(record())),
-            to_ledger(hpb::output::Body::Fact(record())),
+            to_ledger(cpb::output::Body::Command(record())),
+            to_ledger(cpb::output::Body::Fact(record())),
         ],
     )
     .unwrap();
     assert_eq!(
         checked,
         [
-            (
-                ledger_in(Some("what-if")),
-                reaction_delivery::Body::Command(record())
-            ),
-            (
-                ledger_in(Some("what-if")),
-                reaction_delivery::Body::Fact(record())
-            ),
+            (ledger_in(Some("what-if")), OutputBody::Command(record())),
+            (ledger_in(Some("what-if")), OutputBody::Fact(record())),
         ]
     );
     let main = check_outputs(
         "ledger",
         &cover("account", 1),
-        vec![to_ledger(hpb::output::Body::Command(record()))],
+        vec![to_ledger(cpb::output::Body::Command(record()))],
     )
     .unwrap();
     assert_eq!(main[0].0, ledger_in(None));
@@ -76,9 +76,10 @@ fn an_output_with_no_root_is_the_policys_bug_naming_its_domain_and_type() {
         let refused = check_outputs(
             "ledger",
             &cover("account", 1),
-            vec![hpb::Output {
+            vec![cpb::Output {
                 root: root.clone(),
-                body: Some(hpb::output::Body::Command(record())),
+                body: Some(cpb::output::Body::Command(record())),
+                cause: None,
             }],
         )
         .unwrap_err();
@@ -101,9 +102,10 @@ fn an_output_with_no_body_is_the_policys_bug() {
     let refused = check_outputs(
         "ledger",
         &cover("account", 1),
-        vec![hpb::Output {
+        vec![cpb::Output {
             root: Some(ledger_root()),
             body: None,
+            cause: None,
         }],
     )
     .unwrap_err();
@@ -127,7 +129,7 @@ fn an_output_never_addresses_its_triggers_own_stream() {
     let refused = check_outputs(
         "ledger",
         &trigger,
-        vec![to_ledger(hpb::output::Body::Fact(record()))],
+        vec![to_ledger(cpb::output::Body::Fact(record()))],
     )
     .unwrap_err();
     assert_eq!(refused.code, "ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER");
@@ -141,9 +143,10 @@ fn an_output_never_addresses_its_triggers_own_stream() {
     let elsewhere = check_outputs(
         "ledger",
         &trigger,
-        vec![hpb::Output {
+        vec![cpb::Output {
             root: Some(crate::toys::root(7)),
-            body: Some(hpb::output::Body::Command(record())),
+            body: Some(cpb::output::Body::Command(record())),
+            cause: None,
         }],
     );
     assert!(elsewhere.is_ok(), "{elsewhere:?}");
@@ -155,42 +158,93 @@ fn one_bad_output_refuses_the_whole_answer() {
         "ledger",
         &cover("account", 1),
         vec![
-            to_ledger(hpb::output::Body::Command(record())),
-            hpb::Output {
+            to_ledger(cpb::output::Body::Command(record())),
+            cpb::Output {
                 root: None,
-                body: Some(hpb::output::Body::Command(record())),
+                body: Some(cpb::output::Body::Command(record())),
+                cause: None,
             },
         ],
     );
     assert!(refused.is_err());
 }
 
+/// The trigger's place, `sequence` of account 1.
+fn trigger_at(sequence: u64) -> EventRef {
+    EventRef {
+        stream: Some(cover("account", 1)),
+        sequence: Some(Sequence::at(sequence)),
+    }
+}
+
+/// An event's metadata, recorded by a produced command `depth` deep (0: a
+/// client's command), in correlation 9.
+fn recorded_by(depth: u32) -> EventMeta {
+    let provenance = (depth > 0).then(|| {
+        command_cause::Provenance::Produced(Produced {
+            causation: Some(trigger_at(0)),
+            component: "upstream".to_string(),
+            depth,
+        })
+    });
+    EventMeta {
+        causation: Some(event_meta::Causation::Command(CommandCause {
+            command_id: Some(crate::toys::command_id(1)),
+            provenance,
+        })),
+        correlation_id: Some(crate::toys::correlation(9)),
+        ..EventMeta::default()
+    }
+}
+
+/// The produced provenance, id and correlation `order`'s input carries.
+fn stamp_of(order: &super::Order) -> (Produced, Option<crate::v1::Uuid>, Option<crate::v1::Uuid>) {
+    match &order.input {
+        Input::Command(book) => {
+            let page = book.page.clone().unwrap();
+            let Some(command_page::Provenance::Produced(produced)) = page.provenance else {
+                panic!("a policy's command is produced: {page:?}");
+            };
+            (produced, page.command_id, page.correlation_id)
+        }
+        Input::Fact(book) => {
+            let page = book.page.clone().unwrap();
+            let Some(fact_page::Provenance::Produced(produced)) = page.provenance else {
+                panic!("a policy's fact is produced: {page:?}");
+            };
+            (produced, page.fact_id, page.correlation_id)
+        }
+    }
+}
+
+/// Each output's identity is derived from (trigger, policy, index), so a
+/// re-run of the policy deduplicates at its target; commands and facts
+/// share one index space (decision 14.69); each carries the trigger's
+/// correlation and produced provenance naming the trigger, the policy, and
+/// the trigger's depth + 1 (decisions 14.119, 14.126).
 #[test]
 fn each_output_is_stamped_its_reaction_identity_commands_and_facts_in_one_index_space() {
-    let trigger = EventRef {
-        stream: Some(cover("account", 1)),
-        sequence: 4,
-    };
-    let correlation = crate::toys::correlation(9);
+    let trigger = trigger_at(4);
     let orders = answered(
         "bookkeeping",
         &trigger,
-        &correlation,
+        &recorded_by(2),
         vec![
-            (ledger_in(None), reaction_delivery::Body::Command(record())),
-            (ledger_in(None), reaction_delivery::Body::Fact(record())),
+            (ledger_in(None), OutputBody::Command(record())),
+            (ledger_in(None), OutputBody::Fact(record())),
         ],
     );
     assert_eq!(orders.len(), 2);
     for (index, order) in orders.iter().enumerate() {
-        let delivery = &order.delivery;
+        let (produced, id, correlation) = stamp_of(order);
         assert_eq!(
-            delivery.command_id,
-            crate::ids::policy_command_id(&trigger, "bookkeeping", index as u32).ok()
+            id,
+            crate::ids::reaction_id(&trigger, "bookkeeping", index as u32).ok()
         );
-        assert_eq!(delivery.correlation_id, Some(correlation.clone()));
-        assert_eq!(delivery.causation, Some(trigger.clone()));
-        assert_eq!(delivery.component, "bookkeeping");
+        assert_eq!(correlation, Some(crate::toys::correlation(9)));
+        assert_eq!(produced.causation, Some(trigger.clone()));
+        assert_eq!(produced.component, "bookkeeping");
+        assert_eq!(produced.depth, 3);
         assert_eq!(order.trigger(), &trigger);
         assert_eq!(order.cover(), &ledger_in(None));
     }
@@ -198,36 +252,69 @@ fn each_output_is_stamped_its_reaction_identity_commands_and_facts_in_one_index_
     assert_eq!(orders[1].arm(), crate::Arm::Fact);
 }
 
+/// A trigger a client's command recorded is depth 0: its outputs are
+/// depth 1, the first produced step (decision 14.126).
 #[test]
-fn a_refusal_reads_back_its_command_its_typed_object_and_its_status() {
-    use crate::angzarr_router::error::BusinessStatus;
-    let delivery = crate::v1::ReactionDelivery {
+fn an_output_of_a_clients_event_is_one_deep() {
+    let orders = answered(
+        "bookkeeping",
+        &trigger_at(1),
+        &recorded_by(0),
+        vec![(ledger_in(None), OutputBody::Command(record()))],
+    );
+    assert_eq!(stamp_of(&orders[0]).0.depth, 1);
+}
+
+/// An order survives the outbox: packed as its book and unpacked, it is
+/// the same order, its trigger and component read back from its produced
+/// provenance (the served relay reads nothing else, policies.md §5).
+#[test]
+fn an_order_unpacks_as_it_was_packed() {
+    let orders = answered(
+        "bookkeeping",
+        &trigger_at(3),
+        &recorded_by(0),
+        vec![
+            (ledger_in(None), OutputBody::Command(record())),
+            (ledger_in(None), OutputBody::Fact(record())),
+        ],
+    );
+    for order in &orders {
+        let unpacked = super::Order::unpacked(&order.packed()).expect("an order");
+        assert_eq!(unpacked.input, order.input);
+        assert_eq!(unpacked.trigger(), order.trigger());
+        assert_eq!(unpacked.component, "bookkeeping");
+        assert_eq!(unpacked.id(), order.id());
+    }
+}
+
+/// A refusal hands the policy's Translate the refused command whole, its
+/// typed refusal and the trigger: what it needs to answer the refusal fact
+/// (policies.md §4). It carries no status (decision 14.124). With no
+/// translation of its own, a policy answers as the router answers one with
+/// no callback.
+#[test]
+fn a_refusal_reads_back_its_command_and_its_typed_object() {
+    let command = CommandBook {
         cover: Some(ledger_in(None)),
-        body: Some(reaction_delivery::Body::Command(record())),
-        ..crate::v1::ReactionDelivery::default()
-    };
-    let trigger = EventRef {
-        stream: Some(cover("account", 1)),
-        sequence: 2,
-    };
-    let refused = Refused::new(
-        delivery.clone(),
-        BusinessStatus::OutOfRange,
-        crate::pack(&crate::toys::ToyRefusal {
-            code: "toy-ledger-too-large".to_string(),
+        page: Some(crate::v1::CommandPage {
+            payload: Some(record()),
+            ..crate::v1::CommandPage::default()
         }),
+    };
+    let trigger = trigger_at(2);
+    let refusal = crate::pack(&crate::toys::ToyRefusal {
+        code: "toy-ledger-too-large".to_string(),
+    });
+    let refused = Refused::new(
+        command.clone(),
+        refusal.clone(),
         trigger.clone(),
-        crate::v1::EventMeta::default(),
+        EventMeta::default(),
     );
     assert_eq!(refused.command_payload(), &record());
-    assert_eq!(refused.delivery(), &delivery);
-    assert_eq!(refused.status(), Some(BusinessStatus::OutOfRange));
-    assert_eq!(
-        refused.refusal_object(),
-        Some(&crate::pack(&crate::toys::ToyRefusal {
-            code: "toy-ledger-too-large".to_string(),
-        }))
-    );
+    assert_eq!(refused.command_book(), &command);
+    assert_eq!(refused.refusal_object(), &refusal);
     assert_eq!(refused.trigger(), &trigger);
     let report = super::no_refusal_handler(&refused);
     assert_eq!(

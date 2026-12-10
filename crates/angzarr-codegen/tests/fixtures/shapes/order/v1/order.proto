@@ -83,7 +83,6 @@ message Label {
 }
 
 message OrderRefused {
-  option (io.angzarr.v1.refusal_status) = REFUSAL_STATUS_FAILED_PRECONDITION;
 
   string kind = 1;
   Shipment shipment = 2;

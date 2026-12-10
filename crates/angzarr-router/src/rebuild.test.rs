@@ -101,9 +101,9 @@ fn an_applier_failing_on_a_persisted_event_is_a_handler_bug_naming_it() {
 #[test]
 fn an_applier_failing_with_a_coded_error_gives_the_fold_its_cause() {
     let r = fresh_rebuilder().apply(&cover_full_name(), |_state: &mut TestState, _event| {
-        Err(Box::new(crate::error::CodedError::immediate(
-            "BAD_COVER",
-            [("field".to_string(), "domain".to_string())],
+        Err(Box::new(crate::error::CodedError::unknown_type(
+            crate::error::AngzarrReason::UnknownCommandType,
+            "/bad.Cover",
         )))
     });
     let err = r
@@ -115,11 +115,36 @@ fn an_applier_failing_with_a_coded_error_gives_the_fold_its_cause() {
     assert_eq!(err.code, "ANGZARR_REASON_FOLD_FAILED");
     assert_eq!(
         err.extras.get("cause").map(String::as_str),
-        Some("BAD_COVER")
+        Some("ANGZARR_REASON_UNKNOWN_COMMAND_TYPE")
     );
     assert_eq!(
-        err.extras.get("cause.field").map(String::as_str),
-        Some("domain")
+        err.extras.get("cause.type_url").map(String::as_str),
+        Some("/bad.Cover")
+    );
+}
+
+// A state applier cannot refuse: a Refusal it returns is a bug, and the
+// fold's cause must name it by its key (the refusal's type), as the
+// projector's fold does. Without this the failure surfaced as FOLD_FAILED
+// with no cause, and the refusal was invisible to the operator.
+#[test]
+fn an_applier_returning_a_refusal_gives_the_fold_the_refusals_key_as_cause() {
+    let r = fresh_rebuilder().apply(&cover_full_name(), |_state: &mut TestState, _event| {
+        Err(Box::new(crate::error::Refusal::of(&InsufficientFunds {
+            available: 1,
+            requested: 2,
+        })))
+    });
+    let err = r
+        .rebuild(Some(&pb::EventBook {
+            pages: vec![sequenced_event_page(2, cover_any("a"))],
+            ..Default::default()
+        }))
+        .expect_err("the applier failed");
+    assert_eq!(err.code, "ANGZARR_REASON_FOLD_FAILED");
+    assert_eq!(
+        err.extras.get("cause").map(String::as_str),
+        Some("test.wallet.InsufficientFunds")
     );
 }
 
@@ -196,7 +221,7 @@ fn the_starting_state_is_decoded_before_the_pages_fold() {
 
     let book = pb::EventBook {
         snapshot: Some(pb::Snapshot {
-            sequence: 0,
+            sequence: Some(pb::Sequence::at(0)),
             state: Some(cover_any("base")),
             ..Default::default()
         }),
@@ -217,7 +242,7 @@ fn the_starting_state_is_decoded_before_the_pages_fold() {
 fn every_given_page_is_folded_even_at_or_below_the_starting_states_sequence() {
     let book = pb::EventBook {
         snapshot: Some(pb::Snapshot {
-            sequence: 2,
+            sequence: Some(pb::Sequence::at(2)),
             state: Some(cover_any("start")),
             ..Default::default()
         }),
@@ -258,7 +283,7 @@ fn snapshot_only_is_prior_history() {
     let r = fresh_rebuilder();
     let book = pb::EventBook {
         snapshot: Some(pb::Snapshot {
-            sequence: 5,
+            sequence: Some(pb::Sequence::at(5)),
             state: Some(cover_any("")),
             ..Default::default()
         }),
@@ -286,7 +311,7 @@ fn snapshot_without_state_decode_not_invoked() {
     let r = counting_decode(calls.clone());
     let book = pb::EventBook {
         snapshot: Some(pb::Snapshot {
-            sequence: 3, // no state payload
+            sequence: Some(pb::Sequence::at(3)), // no state payload
             ..Default::default()
         }),
         ..Default::default()
@@ -353,7 +378,7 @@ fn without_a_codec_every_page_folds_onto_fresh_state() {
     let r = cover_applier(fresh_rebuilder());
     let book = pb::EventBook {
         snapshot: Some(pb::Snapshot {
-            sequence: 2,
+            sequence: Some(pb::Sequence::at(2)),
             state: Some(cover_any("snap")),
             ..Default::default()
         }),
@@ -375,7 +400,7 @@ fn a_stateless_snapshot_folds_every_page_onto_fresh_state() {
     let r = cover_applier(starting_at(fresh_rebuilder(), "snapshot"));
     let book = pb::EventBook {
         snapshot: Some(pb::Snapshot {
-            sequence: 2,
+            sequence: Some(pb::Sequence::at(2)),
             ..Default::default()
         }),
         pages: vec![
@@ -396,7 +421,7 @@ fn context_appliers_see_the_book_cover_and_page_sequence() {
         s.applied.push(format!(
             "{}@{}#{}",
             ctx.cover.map_or("", |c| c.domain.as_str()),
-            ctx.sequence,
+            ctx.sequence.sequence,
             ctx.meta
                 .and_then(|m| m.correlation_id.as_ref())
                 .map_or(0, |u| u.value[0])
@@ -448,7 +473,7 @@ type FoldCalls = Arc<std::sync::Mutex<Vec<(Vec<u64>, String)>>>;
 fn batch_rebuilder(calls: FoldCalls) -> crate::rebuild::Rebuilder<TestState> {
     starting_at(fresh_rebuilder(), "snap").with_fold(move |s: &mut TestState, pages, cover| {
         calls.lock().unwrap().push((
-            pages.iter().map(|p| p.sequence).collect(),
+            pages.iter().map(pb::EventPage::plain_sequence).collect(),
             cover.map(|c| c.domain.clone()).unwrap_or_default(),
         ));
         s.applied.push(format!("fold{}", pages.len()));
@@ -466,7 +491,7 @@ fn a_batched_fold_sees_every_page_in_one_call() {
             ..Default::default()
         }),
         snapshot: Some(pb::Snapshot {
-            sequence: 1,
+            sequence: Some(pb::Sequence::at(1)),
             state: Some(cover_any("snap")),
             ..Default::default()
         }),
@@ -510,7 +535,7 @@ fn failing_fold(failure: FoldFailure, calls: Arc<AtomicUsize>) -> Rebuilder<Test
 fn three_pages() -> pb::EventBook {
     let mut book = book_of_covers(&["a", "b", "c"]);
     for (page, seq) in book.pages.iter_mut().zip(4..) {
-        page.sequence = seq;
+        page.sequence = Some(pb::Sequence::at(seq));
     }
     book
 }
@@ -799,7 +824,7 @@ fn a_panicking_codec_fails_the_rebuild_naming_the_snapshot() {
     let snap_state = cover_any("snap");
     let book = pb::EventBook {
         snapshot: Some(pb::Snapshot {
-            sequence: 3,
+            sequence: Some(pb::Sequence::at(3)),
             state: Some(snap_state.clone()),
             ..Default::default()
         }),
@@ -826,7 +851,7 @@ fn a_stream_whose_last_page_is_a_tombstone_has_no_prior_events() {
     let r = cover_applier(fresh_rebuilder());
     let book = pb::EventBook {
         pages: vec![angzarr_ports::tombstone::page(3)],
-        next_sequence: 4,
+        next_sequence: Some(pb::Sequence::at(4)),
         ..Default::default()
     };
     let (state, info) = r.rebuild(Some(&book)).expect("rebuild");
@@ -844,7 +869,7 @@ fn events_after_a_tombstone_are_prior_events_and_those_before_it_are_not_folded(
             angzarr_ports::tombstone::page(1),
             sequenced_event_page(2, cover_any("new")),
         ],
-        next_sequence: 3,
+        next_sequence: Some(pb::Sequence::at(3)),
         ..Default::default()
     };
     let (state, info) = r.rebuild(Some(&book)).expect("rebuild");
@@ -858,12 +883,12 @@ fn a_snapshot_older_than_the_tombstone_is_no_prior_history() {
     let r = starting_at(cover_applier(fresh_rebuilder()), "snap");
     let book = pb::EventBook {
         snapshot: Some(pb::Snapshot {
-            sequence: 0,
+            sequence: Some(pb::Sequence::at(0)),
             state: Some(Any::default()),
             ..Default::default()
         }),
         pages: vec![angzarr_ports::tombstone::page(1)],
-        next_sequence: 2,
+        next_sequence: Some(pb::Sequence::at(2)),
         ..Default::default()
     };
     let (state, info) = r.rebuild(Some(&book)).expect("rebuild");

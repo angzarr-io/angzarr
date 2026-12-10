@@ -22,6 +22,8 @@ use angzarr_proto::v1::CommandCause;
 use super::*;
 use crate::contract::{command, created_page, edition_stream, main_stream, page};
 #[cfg(feature = "purge")]
+use crate::contract::{ended_meta, ended_page};
+#[cfg(feature = "purge")]
 use crate::Purge;
 
 // ------------------------------------------------- counting allocations
@@ -111,6 +113,7 @@ fn by(sequence: u64, id: Uuid) -> EventPage {
     if let Some(meta) = p.meta.as_mut() {
         meta.causation = Some(Causation::Command(CommandCause {
             command_id: Some(id.into()),
+            ..CommandCause::default()
         }));
     }
     p
@@ -358,27 +361,13 @@ fn find_command_finds_one_command_among_many() {
 
 #[cfg(feature = "purge")]
 /// The lookup follows the stream's rows out: a purge takes its command ids,
-/// a removed edition stream finds main's again, and a fork whose main was
-/// purged below it finds only its own.
+/// and a fork whose main was purged below it finds only its own.
 #[test]
-fn find_command_follows_purge_and_removal() {
+fn find_command_follows_a_purge() {
     let store = MemoryStore::new();
     let main = main_stream("account", 1);
     let e = edition_stream("account", 1, "what-if");
     grow(&store, main, 0, 100);
-    assert_eq!(put(&store, e, 100, &[created_page(100)]), 101);
-    grow(&store, e, 101, 150);
-    assert_eq!(now(store.remove_edition_stream(e)), Ok(50));
-    assert_eq!(
-        find(&store, e, command_no(120)),
-        [],
-        "the removed stream's own are gone"
-    );
-    assert_eq!(
-        find(&store, e, command_no(60)),
-        [by(60, command_no(60))],
-        "it reads as main's again"
-    );
     assert_eq!(put(&store, e, 80, &[created_page(80)]), 81);
     grow(&store, e, 81, 90);
     assert_eq!(now(store.purge(main, 100)), Ok(100));
@@ -430,7 +419,7 @@ fn a_purge_that_removes_nothing_is_no_change_in_the_feed() {
 
 #[cfg(feature = "purge")]
 /// A read unit keeps its moment through every kind of write to the stream
-/// it reads: an append, a fork, a purge, a removal.
+/// it reads: an append, a fork, an end, a purge.
 #[test]
 fn a_held_read_unit_keeps_its_moment_through_every_write() {
     let store = MemoryStore::new();
@@ -450,13 +439,8 @@ fn a_held_read_unit_keeps_its_moment_through_every_write() {
     grow(&store, main, 300, 310);
     grow(&store, e, 250, 260);
     assert_eq!(before, as_began(&mut unit), "after appends");
-    assert_eq!(now(store.remove_edition_stream(e)), Ok(60));
-    assert_eq!(put(&store, e, 305, &[created_page(305)]), 306);
-    assert_eq!(
-        before,
-        as_began(&mut unit),
-        "after a removal and a new fork"
-    );
+    assert_eq!(now(store.end_edition("what-if", &ended_meta())), Ok(1));
+    assert_eq!(before, as_began(&mut unit), "after an end");
     assert_eq!(now(store.purge(main, 310)), Ok(310));
     assert_eq!(before, as_began(&mut unit), "after a purge");
     assert_eq!(before.0.next_sequence, 300);
@@ -467,7 +451,11 @@ fn a_held_read_unit_keeps_its_moment_through_every_write() {
         [crate::tombstone::page(310)],
         "its tombstone"
     );
-    assert_eq!(read(&store, e, 0, None).pages, [created_page(305)]);
+    assert_eq!(
+        read(&store, e, 0, None).pages.last(),
+        Some(&ended_page(260)),
+        "its end"
+    );
 }
 
 /// A stream written step by step while read units are held reads as one

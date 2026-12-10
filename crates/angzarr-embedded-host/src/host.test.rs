@@ -2,8 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use angzarr_proto::v1 as pb;
-use angzarr_router::error::GrpcCode;
-use angzarr_router::hpb;
+use angzarr_router::cpb;
 use angzarr_router::router::CommandHandler;
 use prost_types::Any;
 
@@ -22,19 +21,19 @@ fn for_sockets(prefix: &str) -> TestDir {
     TestDir::under(&base, prefix, OnPanic::from_env())
 }
 
-fn command(domain: &str, type_url: &str) -> hpb::HandleRequest {
-    hpb::HandleRequest {
-        input: Some(pb::CommandBook {
+fn command(domain: &str, type_url: &str) -> cpb::HandleRequest {
+    cpb::HandleRequest {
+        command: Some(pb::CommandBook {
             cover: Some(pb::Cover {
                 domain: domain.to_string(),
                 ..Default::default()
             }),
             page: Some(pb::CommandPage {
-                body: Some(pb::command_page::Body::Command(pb::Command {
-                    payload: Some(Any {
-                        type_url: type_url.to_string(),
-                        value: Vec::new(),
-                    }),
+                payload: Some(Any {
+                    type_url: type_url.to_string(),
+                    value: Vec::new(),
+                }),
+                provenance: Some(pb::command_page::Provenance::Client(pb::ClientProvenance {
                     handling: None,
                 })),
                 ..Default::default()
@@ -44,8 +43,16 @@ fn command(domain: &str, type_url: &str) -> hpb::HandleRequest {
     }
 }
 
+/// The events an accepted `response` answers. Panics on a refusal.
+fn accepted_events(response: &cpb::HandleResponse) -> &[Any] {
+    match &response.answer {
+        Some(cpb::handle_response::Answer::Accepted(accepted)) => &accepted.events,
+        other => panic!("accepted, not {other:?}"),
+    }
+}
+
 /// A future run to its end on a runtime of its own (with its timer), as
-/// the kernel's caller runs it: `handler.dispatch(&c).awaited()`.
+/// the kernel's caller runs it: `handler.handle(&c).awaited()`.
 trait Awaited: std::future::Future + Sized {
     fn awaited(self) -> Self::Output {
         tokio::runtime::Builder::new_current_thread()
@@ -88,7 +95,6 @@ fn start_describes_each_remote_domain() {
     assert_eq!(handlers.len(), 1);
     let handler = &handlers[0];
     assert_eq!(handler.name(), "player");
-    assert_eq!(handler.kind(), pb::ComponentKind::Aggregate);
     let descriptor = handler.descriptor();
     assert_eq!(descriptor.name, "player");
     assert_eq!(
@@ -148,10 +154,10 @@ fn a_command_round_trips_through_the_child() {
     let host = started(vec![player(mode::SERVE)]);
     let handler = host.handler("player").unwrap();
     let response = handler
-        .dispatch(&command("player", "/examples.blackjack.SitDown"))
+        .handle(&command("player", "/examples.blackjack.SitDown"))
         .awaited()
         .expect("dispatched");
-    assert_eq!(response.events, [fake_child::noted(0)]);
+    assert_eq!(accepted_events(&response), [fake_child::noted(0)]);
     assert_eq!(response.rules_version, pid_of(&handler));
     host.shutdown();
 }
@@ -168,29 +174,28 @@ fn dispatch_works_inside_a_tokio_runtime() {
         .unwrap();
     let response = runtime.block_on(async {
         handler
-            .dispatch(&command("player", "/examples.blackjack.SitDown"))
+            .handle(&command("player", "/examples.blackjack.SitDown"))
             .await
     });
     assert!(response.is_ok(), "{response:?}");
     host.shutdown();
 }
 
-/// A child's FAILED_PRECONDITION, with its typed refusal in the details,
-/// is the router's refusal.
+/// A child's refusal is its OK answer, the typed refusal whole in the
+/// refused arm (decision 14.124), never a status.
 #[test]
-fn a_refusal_comes_back_as_the_routers_refusal() {
+fn a_refusal_comes_back_as_the_refused_answer() {
     let host = started(vec![player(mode::SERVE)]);
-    let refused = host
-        .handler("player")
-        .unwrap()
-        .dispatch(&command("player", "/examples.blackjack.Refuse"))
+    let handler = host.handler("player").unwrap();
+    let refused = handler
+        .handle(&command("player", "/examples.blackjack.Refuse"))
         .awaited()
-        .expect_err("refused");
-    assert_eq!(refused.grpc, GrpcCode::FailedPrecondition);
-    assert_eq!(refused.code, "TABLE_FULL");
-    assert_eq!(refused.extras.get("seats").map(String::as_str), Some("6"));
-    assert_eq!(refused.refusal.as_deref(), Some(&fake_child::refusal()));
-    assert!(!is_retryable(&refused));
+        .expect("refused is an answer, not an error");
+    assert_eq!(
+        refused.answer,
+        Some(cpb::handle_response::Answer::Refused(fake_child::refusal()))
+    );
+    assert_eq!(refused.rules_version, pid_of(&handler));
     host.shutdown();
 }
 
@@ -208,7 +213,7 @@ fn a_handler_reaches_its_child_as_soon_as_start_returns() {
     let answered = host
         .handler("player")
         .unwrap()
-        .dispatch(&command("player", "/examples.blackjack.SitDown"))
+        .handle(&command("player", "/examples.blackjack.SitDown"))
         .awaited();
     hold.notify_one();
     assert!(answered.is_ok(), "{answered:?}");
@@ -223,7 +228,7 @@ fn a_dead_child_is_retryable_then_restarted() {
     let handler = host.handler("player").unwrap();
     let first = pid_of(&handler);
     let died = handler
-        .dispatch(&command("player", "/examples.blackjack.Die"))
+        .handle(&command("player", "/examples.blackjack.Die"))
         .awaited()
         .expect_err("the child died mid-call");
     assert!(is_retryable(&died), "{died:?}");
@@ -252,7 +257,7 @@ fn a_dead_child_is_retryable_then_restarted() {
         });
     assert_eq!(restarted, Ok(true), "the child was restarted");
     let answered = handler
-        .dispatch(&command("player", "/examples.blackjack.SitDown"))
+        .handle(&command("player", "/examples.blackjack.SitDown"))
         .awaited()
         .expect("the restarted child answers");
     assert!(answered.rules_version.starts_with("pid-"));
@@ -272,7 +277,7 @@ fn a_hung_child_times_out_retryably() {
     let handler = host.handler("player").unwrap();
     let started = Instant::now();
     let hung = handler
-        .dispatch(&command("player", "/examples.blackjack.Hang"))
+        .handle(&command("player", "/examples.blackjack.Hang"))
         .awaited()
         .expect_err("timed out");
     assert!(started.elapsed() >= Duration::from_millis(300));
@@ -284,7 +289,7 @@ fn a_hung_child_times_out_retryably() {
         Some(crate::remote::causes::TIMEOUT)
     );
     assert!(handler
-        .dispatch(&command("player", "/examples.blackjack.SitDown"))
+        .handle(&command("player", "/examples.blackjack.SitDown"))
         .awaited()
         .is_ok());
     host.shutdown();
@@ -309,7 +314,7 @@ fn stdout_ending_is_not_the_child_ending() {
     let handler = host.handler("player").unwrap();
     for _ in 0..3 {
         let response = handler
-            .dispatch(&command("player", "/examples.blackjack.SitDown"))
+            .handle(&command("player", "/examples.blackjack.SitDown"))
             .awaited()
             .expect("still serving");
         assert_eq!(response.rules_version, pid_of(&handler));
@@ -402,7 +407,10 @@ fn the_python_player_comes_up_by_its_default_launch() {
     config.supervision.handshake_timeout_ms = 120_000;
     let host = Host::start(config).expect("the player comes up");
     let handler = host.handler("player").unwrap();
-    assert_eq!(handler.kind(), pb::ComponentKind::Aggregate);
+    assert_eq!(
+        angzarr_embedded::kind_of(&handler.descriptor()),
+        pb::ComponentKind::Aggregate
+    );
     assert!(!handler.name().is_empty());
     assert_eq!(
         host.shutdown(),
@@ -418,7 +426,7 @@ fn stdout_is_never_read() {
     assert!(host
         .handler("player")
         .unwrap()
-        .dispatch(&command("player", "/examples.blackjack.SitDown"))
+        .handle(&command("player", "/examples.blackjack.SitDown"))
         .awaited()
         .is_ok());
     host.shutdown();
@@ -633,10 +641,12 @@ fn described(kind: pb::ComponentKind) -> pb::ComponentDescriptor {
             domain: "order".to_string(),
             state: state(),
             starting_types: vec!["orders.v1.Place".to_string()],
+            ..pb::ProcessManagerDescriptor::default()
         }),
         pb::ComponentKind::Policy => Kind::Policy(pb::PolicyDescriptor {
-            input_domain: "order".to_string(),
+            input_domains: vec!["order".to_string()],
             output_domain: "inventory".to_string(),
+            sends: Vec::new(),
         }),
         pb::ComponentKind::Projector => Kind::Projector(pb::ProjectorDescriptor {
             input_domains: vec!["order".to_string()],
@@ -644,6 +654,7 @@ fn described(kind: pb::ComponentKind) -> pb::ComponentDescriptor {
         _ => Kind::Aggregate(pb::AggregateDescriptor {
             domain: "order".to_string(),
             state: state(),
+            ..pb::AggregateDescriptor::default()
         }),
     };
     pb::ComponentDescriptor {
@@ -752,7 +763,7 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
         ),
         (
             Policy,
-            |d| policy_of(d).input_domain.clear(),
+            |d| policy_of(d).input_domains.clear(),
             "ANGZARR_REASON_NO_INPUT_DOMAIN",
         ),
         (
@@ -801,6 +812,7 @@ fn a_restarted_child_must_describe_the_same_component() {
         kind: Some(Kind::Aggregate(pb::AggregateDescriptor {
             domain: "order".to_string(),
             state: None,
+            ..pb::AggregateDescriptor::default()
         })),
         ..aggregate.clone()
     };
@@ -823,7 +835,7 @@ fn a_restarted_child_must_describe_the_same_component() {
     policy_of(&mut rerouted).output_domain = "billing".to_string();
     assert!(!same_component(PolicyKind, &policy, &rerouted));
     let mut resourced = policy.clone();
-    policy_of(&mut resourced).input_domain = "cart".to_string();
+    policy_of(&mut resourced).input_domains = vec!["cart".to_string()];
     assert!(!same_component(PolicyKind, &policy, &resourced));
 
     let projector = described(Projector);
@@ -977,7 +989,7 @@ fn a_described_child_is_up_only_while_its_health_reports_serving() {
     let pid = pid_of(&handler);
     let sit = || {
         handler
-            .dispatch(&command("player", "/examples.blackjack.SitDown"))
+            .handle(&command("player", "/examples.blackjack.SitDown"))
             .awaited()
     };
     let mut turned = |status: &[u8]| {
@@ -1119,9 +1131,9 @@ impl OnTheClock {
         assert_eq!(up, Ok(true), "child {n} came up");
     }
 
-    fn sit(&self) -> Result<hpb::HandleResponse, angzarr_router::error::CodedError> {
+    fn sit(&self) -> Result<cpb::HandleResponse, angzarr_router::error::CodedError> {
         self.handler()
-            .dispatch(&command("player", "/examples.blackjack.SitDown"))
+            .handle(&command("player", "/examples.blackjack.SitDown"))
             .awaited()
     }
 }
@@ -1339,7 +1351,7 @@ fn a_command_in_flight_on_a_restarted_child_fails_retryably_once() {
     let handler = supervised.handler();
     let in_flight = std::thread::spawn(move || {
         handler
-            .dispatch(&command("player", "/examples.blackjack.Hang"))
+            .handle(&command("player", "/examples.blackjack.Hang"))
             .awaited()
     });
     fake.set_read_timeout(Some(Duration::from_secs(20)))

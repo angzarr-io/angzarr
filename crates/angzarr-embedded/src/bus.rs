@@ -19,7 +19,7 @@
 //!   tombstone is such an event.
 //! - **A policy's item is a step through the outbox**
 //!   (`Kernel::react_served`): the kernel reacts, routes and stamps the
-//!   outputs (their ids `ids::policy_command_id`'s), writes them to the
+//!   outputs (their ids `ids::reaction_id`'s), writes them to the
 //!   outbox with the policy's position past the event in one write, then
 //!   relays them (each a step in its target, then cleared), and settles
 //!   what they wrote (the targets' inline policies and the inline

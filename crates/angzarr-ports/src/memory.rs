@@ -23,8 +23,8 @@
 //! - **Editions** are per-stream forks (14.32), and this is their
 //!   reference backend: for what-if and AI experimentation, in games and
 //!   elsewhere, create a stream in an edition, run steps there, read both
-//!   timelines side by side, delete the edition, and main is unchanged
-//!   byte for byte. An edition stream keeps only its own rows (its fork
+//!   timelines side by side, end the edition, and main is unchanged byte
+//!   for byte. An edition stream keeps only its own rows (its fork
 //!   and after); a read lays them over main's events below its fork
 //!   sequence.
 
@@ -33,7 +33,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
-use angzarr_proto::v1::{Cover, EditionSummary, EventBook, EventPage, EventRef, Snapshot};
+use angzarr_proto::v1::{
+    Cover, EditionSummary, EventBook, EventMeta, EventPage, EventRef, Sequence, Snapshot,
+};
 use prost::Message;
 use prost_types::Timestamp;
 
@@ -42,10 +44,10 @@ use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
 use crate::notify::{CommitNotify, CommitSignal, CommitWait};
 use crate::store::{
-    is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore,
-    Editions, EventStore, Export, ExportRow, ListStreams, Outbox, OutboxEntry, PositionStore,
-    Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, Watch, Write,
-    Written,
+    edition_ended, is_ended, is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
+    DeadLetterStore, Editions, EventStore, Export, ExportRow, ListStreams, Outbox, OutboxEntry,
+    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, SnapshotStore,
+    Watch, Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
@@ -90,13 +92,10 @@ fn place(position: PositionKey<'_>) -> PositionPlace {
     (key(position.stream), position.handler.to_string())
 }
 
-/// One pending outbox entry, with the streams of the write that put it
-/// (its stream, and the streams its positions are on): what an edition
-/// stream's removal takes with it (decision 14.107).
+/// One pending outbox entry.
 #[derive(Clone)]
 struct Pending {
     entry: OutboxEntry,
-    streams: Vec<Key>,
 }
 
 /// The most pages a log's chunk grows to.
@@ -144,6 +143,11 @@ impl Log {
 
     fn first(&self) -> Option<&EventPage> {
         self.get(0)
+    }
+
+    /// Whether the log's last page is its stream's `EditionEnded`.
+    fn is_ended(&self) -> bool {
+        (self.len.checked_sub(1)).is_some_and(|at| self.get(at).is_some_and(is_ended))
     }
 
     /// The pages at positions `from..to`, borrowed.
@@ -308,7 +312,7 @@ impl Data {
             },
             Some(first) => View {
                 below: main,
-                fork: (first.sequence as usize).min(main.len()),
+                fork: (first.plain_sequence() as usize).min(main.len()),
                 own,
             },
         }
@@ -369,7 +373,7 @@ impl Data {
             .iter()
             .map(|page| ExportRow::Page {
                 stream: stream.clone(),
-                sequence: page.sequence,
+                sequence: page.plain_sequence(),
                 stored: page.encode_to_vec(),
             })
             .collect();
@@ -427,33 +431,6 @@ impl Data {
         log.push(tombstone::page(head));
         removed
     }
-
-    /// Delete every own row of stream `k`: an edition stream's removal.
-    fn drop_stream(&mut self, k: &Key) -> u64 {
-        if self.snapshots.contains_key(k) {
-            Arc::make_mut(&mut self.snapshots).remove(k);
-        }
-        if self.letters_of(k).next().is_some() {
-            Arc::make_mut(&mut self.dead_letters).retain(|(stream, ..), _| stream != k);
-        }
-        Arc::make_mut(&mut self.streams)
-            .remove(k)
-            .map_or(0, |log| log.len() as u64)
-    }
-
-    /// Remove every row of edition stream `k`: what a purge removes, the
-    /// positions on it, and the pending outbox entries of its edition
-    /// written with it (decision 14.107: deletion by enumeration).
-    fn remove(&mut self, k: &Key) -> u64 {
-        if self.positions.keys().any(|(stream, _)| stream == k) {
-            Arc::make_mut(&mut self.positions).retain(|(stream, _), _| stream != k);
-        }
-        let written_with = |p: &Pending| p.entry.edition == k.1 && p.streams.contains(k);
-        if self.outbox.iter().any(written_with) {
-            Arc::make_mut(&mut self.outbox).retain(|p| !written_with(p));
-        }
-        self.drop_stream(k)
-    }
 }
 
 /// Refuse an append to a stream of `length` that does not expect that
@@ -473,8 +450,12 @@ fn check_append(
 /// Refuse pages whose sequences do not run on from `expected`.
 fn check_run(stream: StreamRef<'_>, expected: u64, pages: &[EventPage]) -> Result<(), StoreError> {
     for (due, page) in (expected..).zip(pages) {
-        if page.sequence != due {
-            return Err(StoreError::discontinuous(stream, due, page.sequence));
+        if page.sequence != Some(Sequence::at(due)) {
+            return Err(StoreError::discontinuous(
+                stream,
+                due,
+                page.plain_sequence(),
+            ));
         }
     }
     Ok(())
@@ -504,7 +485,7 @@ fn last_recorded_at(view: View<'_>) -> Option<Timestamp> {
 fn cause(page: &EventPage) -> Option<Uuid> {
     let id = match page.meta.as_ref()?.causation.as_ref()? {
         Causation::Command(cause) => cause.command_id.as_ref(),
-        Causation::Fact(cause) => cause.command_id.as_ref(),
+        Causation::Fact(cause) => cause.fact_id.as_ref(),
     };
     Uuid::try_from(id?).ok()
 }
@@ -579,6 +560,9 @@ fn check_events<'a>(
     if !data.own(&k).is_empty() {
         if pages.first().is_some_and(is_fork) {
             return Err(StoreError::edition_already_forked(stream));
+        }
+        if !pages.is_empty() && data.own(&k).is_ended() {
+            return Err(StoreError::edition_ended(stream));
         }
         check_append(stream, length, expected, pages)?;
         return Ok((landing(k), length + pages.len() as u64));
@@ -719,14 +703,6 @@ impl State {
         removed
     }
 
-    /// Remove edition stream `k` (see [`Data::remove`]), its commands with
-    /// it.
-    fn remove(&mut self, k: &Key) -> u64 {
-        self.changes.record(cover(k), true);
-        self.commands.remove(k);
-        Arc::make_mut(&mut self.data).remove(k)
-    }
-
     fn find_command(&self, k: &Key, id: Uuid) -> Vec<EventPage> {
         find_in(&self.commands, k, self.data.view(k), id)
     }
@@ -827,8 +803,6 @@ impl EventStore for MemoryStore {
         if !letters.is_empty() {
             Arc::make_mut(&mut data.dead_letters).extend(letters);
         }
-        let mut streams: Vec<Key> = landing_key.into_iter().collect();
-        streams.extend(write.marks.iter().map(|mark| key(mark.stream)));
         let cleared = |kept: &Pending| {
             kept.entry.origin == write.owner && write.cleared.contains(&kept.entry.id)
         };
@@ -839,7 +813,6 @@ impl EventStore for MemoryStore {
             if !data.outbox.iter().any(|kept| kept.entry.id == entry.id) {
                 Arc::make_mut(&mut data.outbox).push(Pending {
                     entry: entry.clone(),
-                    streams: streams.clone(),
                 });
             }
         }
@@ -908,6 +881,9 @@ impl crate::Purge for MemoryStore {
     async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
         let k = key(stream);
         let mut state = self.lock();
+        if state.data.own(&k).is_ended() {
+            return Err(StoreError::edition_ended(stream));
+        }
         let head = state.data.view(&k).len() as u64;
         if head != expected {
             return Err(StoreError::conflict(stream, expected, head));
@@ -942,16 +918,30 @@ impl Editions for MemoryStore {
         Ok(editions.into_values().collect())
     }
 
-    async fn remove_edition_stream(&self, stream: StreamRef<'_>) -> Result<u64, StoreError> {
-        if stream.edition.is_none() {
+    /// Under the store's lock, so every stream is ended in one commit.
+    async fn end_edition(&self, name: &str, meta: &EventMeta) -> Result<u64, StoreError> {
+        if name.is_empty() {
             return Err(StoreError::EditionNameRequired);
         }
-        let k = key(stream);
         let mut state = self.lock();
-        let removed = state.remove(&k);
-        Arc::make_mut(&mut state.data).commits += 1;
-        self.signal.notify();
-        Ok(removed)
+        let streams: Vec<Key> = state.data.edition_streams(name).cloned().collect();
+        if streams.is_empty() {
+            return Err(StoreError::EditionNotFound {
+                name: name.to_string(),
+            });
+        }
+        let open: Vec<Key> = (streams.into_iter())
+            .filter(|k| !state.data.own(k).is_ended())
+            .collect();
+        for k in &open {
+            let head = state.data.view(k).len() as u64;
+            state.land(k.clone(), &[edition_ended(head, meta)]);
+        }
+        if !open.is_empty() {
+            Arc::make_mut(&mut state.data).commits += 1;
+            self.signal.notify();
+        }
+        Ok(open.len() as u64)
     }
 }
 
@@ -1185,7 +1175,7 @@ impl ReadByCorrelation for MemoryStore {
                 (!mine.is_empty()).then(|| EventBook {
                     cover: Some(cover(&k)),
                     pages: mine,
-                    next_sequence: view.len() as u64,
+                    next_sequence: Some(Sequence::at(view.len() as u64)),
                     ..EventBook::default()
                 })
             })
@@ -1194,13 +1184,13 @@ impl ReadByCorrelation for MemoryStore {
 }
 
 impl ListStreams for MemoryStore {
-    async fn list_streams(&self) -> Result<Vec<Cover>, StoreError> {
+    async fn list_streams(&self, domain: Option<&str>) -> Result<Vec<Cover>, StoreError> {
         Ok(self
             .lock()
             .data
             .streams
             .iter()
-            .filter(|(_, log)| !log.is_empty())
+            .filter(|(k, log)| !log.is_empty() && domain.is_none_or(|d| k.0 == d))
             .map(|(k, _)| cover(k))
             .collect())
     }

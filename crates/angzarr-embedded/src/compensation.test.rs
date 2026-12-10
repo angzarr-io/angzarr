@@ -1,9 +1,9 @@
 //! The compensation tooling's edges, beside the handler-contract tier's
-//! `compensation.feature` (the conformance crate's): a reply of no step's,
-//! a step whose undo becomes a command refused at registration (decision
-//! 14.83), and the refusal as a diagnostic. A toy order process manager
-//! with two steps, each undone by a fact of its destination's; `Ship` is
-//! the destination's command.
+//! `compensation.feature` (the conformance crate's): a rollback's events
+//! and undos kept apart, a reply of no step's, a step whose undo is a
+//! command refused at registration (decision 14.83), and the refusal as a
+//! diagnostic. A toy order process manager with two steps, each undone by
+//! a fact of its destination's; `Ship` is the destination's command.
 
 use coded_diagnostic::Diagnostic as _;
 
@@ -61,8 +61,13 @@ enum Event {
     Charged,
     Unrelated,
     Failed(&'static str),
-    ReleaseDue,
-    RefundDue,
+}
+
+/// What the toy sends: each step's undo, a fact.
+#[derive(Clone, PartialEq, Debug)]
+enum Undo {
+    Release,
+    Refund,
 }
 
 impl From<Charged> for Event {
@@ -83,7 +88,7 @@ impl From<Reserved> for Event {
     }
 }
 
-fn order() -> Compensation<State, Event, &'static str> {
+fn order() -> Compensation<State, Event, Undo, &'static str> {
     Compensation::new(
         |_: &State, reason| Event::Failed(reason),
         |state: &State| state.failed,
@@ -91,20 +96,29 @@ fn order() -> Compensation<State, Event, &'static str> {
     .step::<Warehouse, Release, _>(
         "reserve",
         |s: &State| s.reserved.then_some(Reserved {}),
-        |_| Event::ReleaseDue,
+        |_| Undo::Release,
     )
     .and_then(|order| {
         order.step::<Warehouse, Refund, _>(
             "charge",
             |s: &State| s.charged.then_some(Charged {}),
-            |_| Event::RefundDue,
+            |_| Undo::Refund,
         )
     })
     .expect("both undos become facts")
 }
 
+/// The answer's two parts: `events` its own, `outputs` what it sends.
+fn answered(events: Vec<Event>, outputs: Vec<Undo>) -> Compensated<Event, Undo> {
+    Compensated { events, outputs }
+}
+
+/// A rollback records the failure as the PM's own event and sends each
+/// completed step's undo itself, a fact, newest first (decision 14.118;
+/// the owner's ruling Q6): no undo is an event an outbound policy turns
+/// into a fact.
 #[test]
-fn a_rollback_undoes_the_recorded_steps_newest_first_after_the_failure() {
+fn a_rollback_records_the_failure_and_sends_the_recorded_steps_undos_newest_first() {
     let state = State {
         reserved: true,
         charged: true,
@@ -112,7 +126,7 @@ fn a_rollback_undoes_the_recorded_steps_newest_first_after_the_failure() {
     };
     assert_eq!(
         order().rollback(&state, "no"),
-        [Event::Failed("no"), Event::RefundDue, Event::ReleaseDue]
+        answered(vec![Event::Failed("no")], vec![Undo::Refund, Undo::Release])
     );
     let only_charged = State {
         charged: true,
@@ -120,28 +134,40 @@ fn a_rollback_undoes_the_recorded_steps_newest_first_after_the_failure() {
     };
     assert_eq!(
         order().rollback(&only_charged, "no"),
-        [Event::Failed("no"), Event::RefundDue]
+        answered(vec![Event::Failed("no")], vec![Undo::Refund])
+    );
+    assert_eq!(
+        order().rollback(&State::default(), "no"),
+        answered(vec![Event::Failed("no")], Vec::new())
     );
 }
 
+/// A step that completes after the rollback (steps in flight together) is
+/// recorded and undone at once; before it, recorded alone; a reply of no
+/// step's is never undone.
 #[test]
 fn a_reply_is_undone_only_once_rolled_back_and_only_for_its_step() {
     let live = State::default();
-    assert_eq!(order().reply(&live, Charged {}), [Event::Charged]);
+    assert_eq!(
+        order().reply(&live, Charged {}),
+        answered(vec![Event::Charged], Vec::new())
+    );
     let failed = State {
         failed: true,
         ..State::default()
     };
     assert_eq!(
         order().reply(&failed, Charged {}),
-        [Event::Charged, Event::RefundDue]
+        answered(vec![Event::Charged], vec![Undo::Refund])
     );
     assert_eq!(
         order().reply(&failed, Reserved {}),
-        [Event::Reserved, Event::ReleaseDue]
+        answered(vec![Event::Reserved], vec![Undo::Release])
     );
-    // No step is recorded by it: the reply alone.
-    assert_eq!(order().reply(&failed, Unrelated {}), [Event::Unrelated]);
+    assert_eq!(
+        order().reply(&failed, Unrelated {}),
+        answered(vec![Event::Unrelated], Vec::new())
+    );
 }
 
 /// A step whose undo becomes one of its destination's commands is refused
@@ -150,7 +176,7 @@ fn a_reply_is_undone_only_once_rolled_back_and_only_for_its_step() {
 #[test]
 fn registering_a_step_whose_undo_becomes_a_command_is_refused() {
     let refused = order()
-        .step::<Warehouse, Ship, _>("ship", |_: &State| None::<Unrelated>, |_| Event::ReleaseDue)
+        .step::<Warehouse, Ship, _>("ship", |_: &State| None::<Unrelated>, |_| Undo::Release)
         .expect_err("Ship is the warehouse's command");
     assert_eq!(
         (refused.step, refused.command.as_str()),

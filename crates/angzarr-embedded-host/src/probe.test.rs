@@ -337,19 +337,21 @@ fn a_probes_input_is_on_its_root_of_the_type_given() {
     let Input::Command(command) = Input::command("player", "/x.SitDown", vec![8, 1]) else {
         panic!("a command");
     };
-    let book = command.input.unwrap();
+    let book = command.command.unwrap();
     let cover = book.cover.unwrap();
     assert_eq!(
         (cover.domain.as_str(), cover.root),
         ("player", root.clone())
     );
-    let Some(pb::command_page::Body::Command(pb::Command {
-        payload: Some(payload),
-        handling: None,
-    })) = book.page.unwrap().body
-    else {
-        panic!("a command page");
-    };
+    let page = book.page.unwrap();
+    assert_eq!(
+        page.provenance,
+        Some(pb::command_page::Provenance::Client(pb::ClientProvenance {
+            handling: None
+        })),
+        "a client's command, at no expected sequence"
+    );
+    let payload = page.payload.expect("a payload");
     assert_eq!(
         (payload.type_url.as_str(), payload.value),
         ("/x.SitDown", vec![8, 1])
@@ -357,11 +359,11 @@ fn a_probes_input_is_on_its_root_of_the_type_given() {
     let Input::Events(book) = Input::event("table", "/x.Seated", vec![2]) else {
         panic!("events");
     };
-    let cover = book.cover.unwrap();
+    let cover = book.cover.clone().unwrap();
     assert_eq!((cover.domain.as_str(), cover.root), ("table", root));
-    assert_eq!(book.next_sequence, 1);
+    assert_eq!(book.head(), 1);
     let page = &book.pages[0];
-    assert_eq!(page.sequence, 0);
+    assert_eq!(page.plain_sequence(), 0);
     let payload = angzarr_router::page_event(page).unwrap();
     assert_eq!(
         (payload.type_url.as_str(), payload.value.as_slice()),

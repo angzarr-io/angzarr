@@ -31,8 +31,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use angzarr_proto::v1 as pb;
+use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError, GrpcCode};
-use angzarr_router::hpb;
 use angzarr_router::router::{CommandHandler, PolicyComponent, ProjectorHandler};
 use angzarr_router::send::BoxFuture;
 use prost::Message;
@@ -161,10 +161,12 @@ impl Remote {
     }
 
     /// The domain its descriptor names as its input: a policy's source,
-    /// its one. Empty for any other kind.
+    /// the first of its input domains. Empty for any other kind.
     fn input(&self) -> &str {
         match &self.descriptor.kind {
-            Some(pb::component_descriptor::Kind::Policy(policy)) => &policy.input_domain,
+            Some(pb::component_descriptor::Kind::Policy(policy)) => {
+                policy.input_domains.first().map_or("", String::as_str)
+            }
             _ => "",
         }
     }
@@ -236,11 +238,6 @@ impl CommandHandler for RemoteCommandHandler {
         &self.inner.descriptor.name
     }
 
-    /// The kind its descriptor gives.
-    fn kind(&self) -> pb::ComponentKind {
-        angzarr_embedded::kind_of(&self.inner.descriptor)
-    }
-
     /// None: the wire descriptor carries no command types, and the router
     /// hosts one component, which every command reaches.
     fn command_types(&self) -> Vec<String> {
@@ -249,11 +246,22 @@ impl CommandHandler for RemoteCommandHandler {
 
     /// `CommandHandlerService.Handle` on the child, awaited until it
     /// answers or the call timeout passes (retryable).
-    async fn dispatch(&self, req: &hpb::HandleRequest) -> Result<hpb::HandleResponse, CodedError> {
+    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
         let req = req.clone();
         self.inner
             .call(move |channel| async move {
                 CommandHandlerServiceClient::new(channel).handle(req).await
+            })
+            .await
+    }
+
+    /// `CommandHandlerService.Record` on the child, as
+    /// [`RemoteCommandHandler::handle`].
+    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        let req = req.clone();
+        self.inner
+            .call(move |channel| async move {
+                CommandHandlerServiceClient::new(channel).record(req).await
             })
             .await
     }
@@ -312,7 +320,7 @@ impl PolicyComponent for RemotePolicyHandler {
 
     /// `PolicyService.React` on the child: its outputs for the one
     /// trigger event, which the kernel addresses and checks.
-    async fn react(&self, req: &hpb::ReactRequest) -> Result<hpb::ReactResponse, CodedError> {
+    async fn react(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         let req = req.clone();
         self.inner
             .call(move |channel| async move { PolicyServiceClient::new(channel).react(req).await })
@@ -324,8 +332,8 @@ impl PolicyComponent for RemotePolicyHandler {
     /// kernel addresses and identifies (decisions 14.42 and 14.89).
     async fn translate(
         &self,
-        req: &hpb::TranslateRequest,
-    ) -> Result<hpb::TranslateResponse, CodedError> {
+        req: &cpb::TranslateRequest,
+    ) -> Result<cpb::TranslateResponse, CodedError> {
         let req = req.clone();
         self.inner
             .call(move |channel| async move {
@@ -399,8 +407,8 @@ impl UpcastPort for RemoteUpcaster {
     /// child's reason.
     fn upcast<'a>(
         &'a self,
-        request: &'a hpb::UpcastRequest,
-    ) -> BoxFuture<'a, Result<hpb::UpcastResponse, UpcastError>> {
+        request: &'a cpb::UpcastRequest,
+    ) -> BoxFuture<'a, Result<cpb::UpcastResponse, UpcastError>> {
         Box::pin(async move {
             let sent = request.clone();
             self.inner
@@ -416,7 +424,7 @@ impl UpcastPort for RemoteUpcaster {
 impl RemoteUpcaster {
     /// The sidecar's failed `Upcast` of `request`, in the kernel's terms
     /// (see [`UpcastPort::upcast`]).
-    fn refused(&self, request: &hpb::UpcastRequest, error: CodedError) -> UpcastError {
+    fn refused(&self, request: &cpb::UpcastRequest, error: CodedError) -> UpcastError {
         if is_retryable(&error) {
             let cause = error.extras.get("cause").cloned().unwrap_or_default();
             return UpcastError::Unavailable {
@@ -430,8 +438,8 @@ impl RemoteUpcaster {
             };
         }
         let source = match &request.input {
-            Some(hpb::upcast_request::Input::LonePayload(payload)) => Some(payload),
-            Some(hpb::upcast_request::Input::Pages(pages)) => {
+            Some(cpb::upcast_request::Input::LonePayload(payload)) => Some(payload),
+            Some(cpb::upcast_request::Input::Pages(pages)) => {
                 pages.events.first().and_then(angzarr_router::page_event)
             }
             None => None,
@@ -504,8 +512,8 @@ impl ProjectorHandler for RemoteProjectorHandler {
     /// `ProjectorService.Project` on the child.
     async fn dispatch(
         &self,
-        req: &hpb::ProjectRequest,
-    ) -> Result<hpb::ProjectResponse, CodedError> {
+        req: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
         let req = req.clone();
         self.inner
             .call(move |channel| async move {
@@ -541,11 +549,6 @@ pub(crate) fn status_to_coded(domain: &str, status: &tonic::Status) -> CodedErro
         .iter()
         .find(is_info)
         .and_then(|detail| ErrorInfo::decode(detail.value.as_slice()).ok());
-    let refusal = details
-        .iter()
-        .find(|detail| !is_info(detail))
-        .cloned()
-        .map(Box::new);
     let grpc = match status.code() {
         Code::InvalidArgument => GrpcCode::InvalidArgument,
         Code::NotFound => GrpcCode::NotFound,
@@ -575,15 +578,7 @@ pub(crate) fn status_to_coded(domain: &str, status: &tonic::Status) -> CodedErro
             Default::default(),
         ),
     };
-    CodedError {
-        code,
-        extras,
-        grpc,
-        // Only a business status carries its typed object to a policy.
-        refusal: refusal.filter(|_| {
-            angzarr_embedded::class(grpc as i32) == angzarr_embedded::Class::BusinessFatal
-        }),
-    }
+    CodedError { code, extras, grpc }
 }
 
 /// The transport's own text for a status the call failed with on the

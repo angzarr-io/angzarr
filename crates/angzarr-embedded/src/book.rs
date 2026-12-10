@@ -1,4 +1,4 @@
-//! Addressing a stream and wrapping a command for it, as every caller of
+//! Addressing a stream and wrapping an input for it, as every caller of
 //! the kernel does: angzarr's wire types, built in one place.
 //!
 //! - [`CoverExt::natural`]: the stream of the entity a natural key names,
@@ -6,15 +6,21 @@
 //!   in the main edition.
 //! - [`CommandBookExt::command`]: a client's command to a stream, with no
 //!   ids and no expected sequence, its payload packed (or
-//!   [`CommandBookExt::command_of`] a domain's payload, packing it); [`CommandBookExt::at`] sends it at the head its
-//!   sender read, [`CommandBookExt::with_id`] under the sender's command
-//!   id.
+//!   [`CommandBookExt::command_of`] a domain's payload, packing it);
+//!   [`CommandBookExt::at`] sends it at the head its sender read,
+//!   [`CommandBookExt::with_id`] under the sender's command id.
+//! - [`ReferenceBookExt::fact`]: an external fact to a stream, from its
+//!   origin, with no ids (its fact id is its origin's derivation).
 //!
-//! Both are extension traits on the wire types, so a book is still a
-//! [`CommandBook`]: nothing parallel to angzarr's types.
+//! All are extension traits on the wire types, so a book is still a
+//! [`CommandBook`] or a [`ReferenceBook`]: nothing parallel to angzarr's
+//! types.
 
 use angzarr_proto::ids;
-use angzarr_proto::v1::{command_page, Command, CommandBook, CommandPage, Cover, Handling, Uuid};
+use angzarr_proto::v1::{
+    command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, FactOrigin,
+    FactPage, Handling, ReferenceBook, Sequence, Uuid,
+};
 use prost_types::Any;
 
 use super::payload::Payload;
@@ -38,7 +44,7 @@ impl CoverExt for Cover {
     }
 }
 
-/// A [`CommandBook`] built for one command.
+/// A [`CommandBook`] built for one client's command.
 pub trait CommandBookExt: Sized {
     /// A client's command carrying `payload` (packed: a domain's
     /// [`Payload::to_any`](super::Payload::to_any), or [`pack`](super::pack)
@@ -52,11 +58,11 @@ pub trait CommandBookExt: Sized {
     /// command enum's value, or one of its variants'.
     fn command_of(cover: Cover, payload: &impl Payload) -> Self;
 
-    /// The same book, sent at `head`: its command's expected sequence, the
-    /// head its sender read (`Command.handling`; decision 14.79), refused
-    /// `ExpectedSequenceMismatch` unless it is the head when it is loaded
-    /// (decision 14.94). A fact has no expected sequence: its book is
-    /// unchanged.
+    /// The same book, sent at `head`: its client's expected sequence, the
+    /// head its sender read (`ClientProvenance.handling`), judged by the
+    /// command's conflict mode when it is not the head it is loaded at
+    /// (decision 14.122). A book whose command is not a client's is
+    /// unchanged: only a client's command carries Handling.
     fn at(self, head: u64) -> Self;
 
     /// The same book, under the client's command id `command_id`.
@@ -68,8 +74,8 @@ impl CommandBookExt for CommandBook {
         CommandBook {
             cover: Some(cover),
             page: Some(CommandPage {
-                body: Some(command_page::Body::Command(Command {
-                    payload: Some(payload),
+                payload: Some(payload),
+                provenance: Some(command_page::Provenance::Client(ClientProvenance {
                     handling: None,
                 })),
                 ..CommandPage::default()
@@ -82,11 +88,11 @@ impl CommandBookExt for CommandBook {
     }
 
     fn at(mut self, head: u64) -> CommandBook {
-        if let Some(command_page::Body::Command(command)) =
-            self.page.as_mut().and_then(|page| page.body.as_mut())
+        if let Some(command_page::Provenance::Client(client)) =
+            self.page.as_mut().and_then(|page| page.provenance.as_mut())
         {
-            command.handling = Some(Handling {
-                expected_sequence: Some(head),
+            client.handling = Some(Handling {
+                expected_sequence: Some(Sequence::at(head)),
             });
         }
         self
@@ -97,6 +103,35 @@ impl CommandBookExt for CommandBook {
             .get_or_insert_with(CommandPage::default)
             .command_id = Some(command_id);
         self
+    }
+}
+
+/// A [`ReferenceBook`] built for one external fact.
+pub trait ReferenceBookExt: Sized {
+    /// An external fact carrying `payload` (packed) to `cover`, from
+    /// `origin`: no fact id (the kernel derives it from the origin's
+    /// external id) and no correlation.
+    fn fact(cover: Cover, payload: Any, origin: FactOrigin) -> Self;
+
+    /// [`ReferenceBookExt::fact`] of a domain's fact payload, packed by
+    /// its [`Payload::to_any`](super::Payload::to_any).
+    fn fact_of(cover: Cover, payload: &impl Payload, origin: FactOrigin) -> Self;
+}
+
+impl ReferenceBookExt for ReferenceBook {
+    fn fact(cover: Cover, payload: Any, origin: FactOrigin) -> ReferenceBook {
+        ReferenceBook {
+            cover: Some(cover),
+            page: Some(FactPage {
+                payload: Some(payload),
+                provenance: Some(fact_page::Provenance::External(origin)),
+                ..FactPage::default()
+            }),
+        }
+    }
+
+    fn fact_of(cover: Cover, payload: &impl Payload, origin: FactOrigin) -> ReferenceBook {
+        ReferenceBook::fact(cover, payload.to_any(), origin)
     }
 }
 

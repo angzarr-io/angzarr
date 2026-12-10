@@ -39,9 +39,17 @@ impl<'s, S: Store> Coordinator<'s, S> {
         ))
     }
 
-    /// Step 4: check the expected sequence against the head.
+    /// Step 4: judge the expected sequence by the command's conflict mode,
+    /// under the default window cap.
     pub fn load(&mut self, command: Box<Novel>) -> Result<Contextual, Failure<Rejected>> {
-        load(*command)
+        let log = crate::MemoryDeadLetters::new();
+        let letters = crate::dead_letter::CallLetters::new(&log, None);
+        ready(load(
+            &mut StorePort::new(self.store, &letters, None),
+            *command,
+            self.registry,
+            crate::DEFAULT_WINDOW_CAP,
+        ))
     }
 }
 

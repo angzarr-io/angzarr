@@ -31,7 +31,7 @@
 
 use angzarr_ports::tombstone;
 use angzarr_proto::v1::{event_page, EventPage};
-use angzarr_router::hpb::{self, upcast_request, upcasted, UpcastRequest, UpcastResponse};
+use angzarr_router::cpb::{self, upcast_request, upcasted, UpcastRequest, UpcastResponse};
 use angzarr_router::send::BoxFuture;
 use coded_diagnostic::Report;
 use prost::{Message, Name};
@@ -84,7 +84,7 @@ pub(crate) async fn upcast_input(
     let mut answered = port.upcast(&request).await?.pages.into_iter();
     match (answered.next(), answered.next()) {
         (
-            Some(hpb::Upcasted {
+            Some(cpb::Upcasted {
                 key: Some(upcasted::Key::NoSequence(_)),
                 payload: Some(payload),
             }),
@@ -117,7 +117,7 @@ pub(crate) async fn upcast_pages(
     }
     let request = UpcastRequest {
         domain: domain.to_string(),
-        input: Some(upcast_request::Input::Pages(hpb::UpcastPages {
+        input: Some(upcast_request::Input::Pages(cpb::UpcastPages {
             events: sent.clone(),
         })),
     };
@@ -127,20 +127,20 @@ pub(crate) async fn upcast_pages(
         else {
             return Err(UpcastError::AnswerKeys);
         };
-        if by_sequence.insert(sequence, payload).is_some() {
+        if by_sequence.insert(sequence.sequence, payload).is_some() {
             return Err(UpcastError::AnswerKeys);
         }
     }
     if by_sequence.len() != sent.len()
         || !sent
             .iter()
-            .all(|page| by_sequence.contains_key(&page.sequence))
+            .all(|page| by_sequence.contains_key(&page.plain_sequence()))
     {
         return Err(UpcastError::AnswerKeys);
     }
     Ok(pages
         .iter()
-        .map(|page| match by_sequence.remove(&page.sequence) {
+        .map(|page| match by_sequence.remove(&page.plain_sequence()) {
             Some(event) if angzarr_router::page_event(page).is_some() => EventPage {
                 body: Some(event_page::Body::Event(event)),
                 ..page.clone()
@@ -280,8 +280,8 @@ impl Upcaster {
         };
         let pages = match &request.input {
             None => Vec::new(),
-            Some(upcast_request::Input::LonePayload(payload)) => vec![hpb::Upcasted {
-                key: Some(upcasted::Key::NoSequence(hpb::NoSequence {})),
+            Some(upcast_request::Input::LonePayload(payload)) => vec![cpb::Upcasted {
+                key: Some(upcasted::Key::NoSequence(cpb::NoSequence {})),
                 payload: Some(upcast(payload)?),
             }],
             Some(upcast_request::Input::Pages(pages)) => pages
@@ -289,8 +289,8 @@ impl Upcaster {
                 .iter()
                 .filter_map(|page| {
                     angzarr_router::page_event(page).map(|event| {
-                        Ok(hpb::Upcasted {
-                            key: Some(upcasted::Key::Sequence(page.sequence)),
+                        Ok(cpb::Upcasted {
+                            key: Some(upcasted::Key::Sequence(page.sequence.unwrap_or_default())),
                             payload: Some(upcast(event)?),
                         })
                     })

@@ -24,12 +24,14 @@ pub enum Denied {
     NotOwner { domain: String },
     /// The principal may not use this read operation.
     SelectionNotAllowed { operation: &'static str },
+    /// The principal may not do this administration operation.
+    AdminNotAllowed { operation: &'static str },
 }
 
 impl Denied {
     /// The audit log's reason, one stable word: `not_exposed`,
-    /// `type_not_allowed`, `body_kind_not_allowed`, `not_owner` or
-    /// `selection_not_allowed`.
+    /// `type_not_allowed`, `body_kind_not_allowed`, `not_owner`,
+    /// `selection_not_allowed` or `admin_not_allowed`.
     pub fn reason(&self) -> &'static str {
         match self {
             Denied::NotExposed(_) => "not_exposed",
@@ -37,6 +39,7 @@ impl Denied {
             Denied::BodyKindNotAllowed { .. } => "body_kind_not_allowed",
             Denied::NotOwner { .. } => "not_owner",
             Denied::SelectionNotAllowed { .. } => "selection_not_allowed",
+            Denied::AdminNotAllowed { .. } => "admin_not_allowed",
         }
     }
 }
@@ -55,6 +58,7 @@ impl Diagnostic for Denied {
             Denied::BodyKindNotAllowed { .. } => code!("denied-body-kind-not-allowed"),
             Denied::NotOwner { .. } => code!("denied-not-owner"),
             Denied::SelectionNotAllowed { .. } => code!("denied-selection-not-allowed"),
+            Denied::AdminNotAllowed { .. } => code!("denied-admin-not-allowed"),
         }
     }
 
@@ -68,7 +72,9 @@ impl Diagnostic for Denied {
             Denied::TypeNotAllowed { type_url } => vec![("type_url", type_url.as_str().into())],
             Denied::BodyKindNotAllowed { kind } => vec![("kind", (*kind).into())],
             Denied::NotOwner { domain } => vec![("domain", domain.as_str().into())],
-            Denied::SelectionNotAllowed { operation } => vec![("operation", (*operation).into())],
+            Denied::SelectionNotAllowed { operation } | Denied::AdminNotAllowed { operation } => {
+                vec![("operation", (*operation).into())]
+            }
         }
     }
 }
@@ -91,7 +97,10 @@ pub(crate) fn samples() -> Vec<Box<dyn Diagnostic>> {
             domain: "player".to_string(),
         },
         Denied::SelectionNotAllowed {
-            operation: "follow",
+            operation: "subscribe",
+        },
+        Denied::AdminNotAllowed {
+            operation: "end_edition",
         },
     ];
     variants

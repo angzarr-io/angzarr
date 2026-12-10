@@ -1,15 +1,18 @@
 //! The handler-contract tier's `compensation.feature` (angzarr decision
-//! 14.74), run against the markup's
-//! compensation tooling ([`Compensation`]): the shipment process manager of
-//! the tier's `fixture/compensation.proto`, its messages written here as
-//! prost declares them, its destinations as their stand-ins declare them
-//! (the inventory takes ReleaseStock as a fact and RestockItems as a
-//! command; the payment domain RefundPayment as a fact).
+//! 14.74; the owner's ruling Q6), run against the markup's compensation
+//! tooling ([`Compensation`]): the shipment process manager of the tier's
+//! `fixture/compensation.proto`, its messages written here as prost
+//! declares them, its destinations as their stand-ins declare them (the
+//! inventory takes ReleaseStock as a fact and RestockItems as a command;
+//! the payment domain RefundPayment as a fact). The shipment's React and
+//! Translate are written here as an author writes them, each answering
+//! what the tooling builds.
 
 use std::fmt;
 
 use angzarr_embedded::markup::{
-    CommandTarget, Compensation, DomainMessage, EventSource, Ingests, TypeName, UndoTargetsCommand,
+    CommandTarget, Compensated, Compensation, DomainMessage, EventSource, Ingests, TypeName,
+    UndoTargetsCommand,
 };
 use angzarr_embedded::WireError;
 use cucumber::{given, then, when};
@@ -49,6 +52,11 @@ message!(StockReserved {
     reservation_id: "1"
 });
 message!(PaymentCharged { charge_id: "1" });
+message!(AddressUndeliverable {});
+message!(ReservationRecorded {
+    reservation_id: "1"
+});
+message!(ChargeRecorded { charge_id: "1" });
 message!(ReleaseStock {
     reservation_id: "1"
 });
@@ -56,6 +64,8 @@ message!(RestockItems {
     reservation_id: "1"
 });
 message!(RefundPayment { charge_id: "1" });
+message!(OutOfStock {});
+message!(PaymentDeclined {});
 
 /// The shipment's state: the journal, folded.
 #[derive(Clone, Debug, Default)]
@@ -65,14 +75,12 @@ pub(crate) struct ShipmentState {
     failed: bool,
 }
 
-/// The shipment's events, as a scenario names them.
+/// The shipment's own events, as a scenario names them.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Event {
-    StockReserved,
-    PaymentCharged,
+    ReservationRecorded,
+    ChargeRecorded,
     ShipmentFailed(String),
-    StockReleaseDue,
-    RefundDue,
 }
 
 impl fmt::Display for Event {
@@ -84,15 +92,25 @@ impl fmt::Display for Event {
     }
 }
 
-impl From<StockReserved> for Event {
-    fn from(_: StockReserved) -> Event {
-        Event::StockReserved
+impl From<ReservationRecorded> for Event {
+    fn from(_: ReservationRecorded) -> Event {
+        Event::ReservationRecorded
     }
 }
 
-impl From<PaymentCharged> for Event {
-    fn from(_: PaymentCharged) -> Event {
-        Event::PaymentCharged
+impl From<ChargeRecorded> for Event {
+    fn from(_: ChargeRecorded) -> Event {
+        Event::ChargeRecorded
+    }
+}
+
+/// What the shipment sends: a fact, by its full type name.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Sent(String);
+
+impl Sent {
+    fn of<M: DomainMessage>() -> Sent {
+        Sent(TypeName::of::<M::Wire>().full_name())
     }
 }
 
@@ -139,67 +157,93 @@ impl EventSource for Payment {
 
 impl Ingests<RefundPayment> for Payment {}
 
-/// One scenario: the shipment's state, which undo "reserve stock" becomes,
-/// its compensation once registered (or registration's refusal), and what
-/// it recorded.
+/// The shipment's tooling, its steps registered.
+type Shipped = Compensation<ShipmentState, Event, Sent>;
+
+/// Which call answered.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Call {
+    React,
+    Translate,
+}
+
+/// One scenario: the shipment's state, which undo "reserve stock" sends,
+/// its compensation once registered (or registration's refusal), and the
+/// call that answered with what.
 #[derive(Default, cucumber::World)]
 pub(crate) struct Shipment {
     state: ShipmentState,
-    /// "reserve stock"'s undo becomes RestockItems, a command, not
+    /// "reserve stock"'s undo sends RestockItems, a command, not
     /// ReleaseStock.
     restocks: bool,
-    registered: Option<Result<Compensation<ShipmentState, Event>, UndoTargetsCommand>>,
-    recorded: Vec<Event>,
+    registered: Option<Result<Shipped, UndoTargetsCommand>>,
+    answered: Option<(Call, Compensated<Event, Sent>)>,
 }
 
 impl fmt::Debug for Shipment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Shipment")
             .field("state", &self.state)
-            .field("recorded", &self.recorded)
+            .field("answered", &self.answered)
             .finish()
     }
 }
 
-/// The shipment's steps, in order, with "reserve stock"'s undo becoming
+/// The shipment's steps, in order, with "reserve stock"'s undo sending
 /// RestockItems where `restocks`, else ReleaseStock; refused at
-/// registration where an undo becomes a command.
-fn steps(restocks: bool) -> Result<Compensation<ShipmentState, Event>, UndoTargetsCommand> {
+/// registration where an undo is a command.
+fn steps(restocks: bool) -> Result<Shipped, UndoTargetsCommand> {
     let compensation = Compensation::new(
         |_: &ShipmentState, reason: String| Event::ShipmentFailed(reason),
         |state: &ShipmentState| state.failed,
     );
     let reserved = |state: &ShipmentState| {
-        (!state.reservation_id.is_empty()).then(|| StockReserved {
+        (!state.reservation_id.is_empty()).then(|| ReservationRecorded {
             reservation_id: state.reservation_id.clone(),
         })
     };
-    let release = |_: &StockReserved| Event::StockReleaseDue;
     let compensation = if restocks {
-        compensation.step::<Inventory, RestockItems, _>("reserve stock", reserved, release)
+        compensation.step::<Inventory, RestockItems, _>("reserve stock", reserved, |_| {
+            Sent::of::<RestockItems>()
+        })
     } else {
-        compensation.step::<Inventory, ReleaseStock, _>("reserve stock", reserved, release)
+        compensation.step::<Inventory, ReleaseStock, _>("reserve stock", reserved, |_| {
+            Sent::of::<ReleaseStock>()
+        })
     }?;
     compensation.step::<Payment, RefundPayment, _>(
         "charge payment",
         |state: &ShipmentState| {
-            (!state.charge_id.is_empty()).then(|| PaymentCharged {
+            (!state.charge_id.is_empty()).then(|| ChargeRecorded {
                 charge_id: state.charge_id.clone(),
             })
         },
-        |_: &PaymentCharged| Event::RefundDue,
+        |_| Sent::of::<RefundPayment>(),
     )
+}
+
+/// An event of another domain the shipment handles.
+enum Handed {
+    StockReserved(StockReserved),
+    PaymentCharged(PaymentCharged),
+    AddressUndeliverable(AddressUndeliverable),
+}
+
+/// A refusal of a command the shipment sent.
+enum Refusal {
+    OutOfStock(OutOfStock),
+    PaymentDeclined(PaymentDeclined),
 }
 
 impl Shipment {
     /// Its steps' registration, on first use (the shipment starting).
-    fn registration(&mut self) -> &Result<Compensation<ShipmentState, Event>, UndoTargetsCommand> {
+    fn registration(&mut self) -> &Result<Shipped, UndoTargetsCommand> {
         let restocks = self.restocks;
         self.registered.get_or_insert_with(|| steps(restocks))
     }
 
     /// Its compensation, registered.
-    fn compensation(&mut self) -> &Compensation<ShipmentState, Event> {
+    fn compensation(&mut self) -> &Shipped {
         match self.registration() {
             Ok(compensation) => compensation,
             Err(refused) => panic!("registration refused: {refused}"),
@@ -214,19 +258,86 @@ impl Shipment {
             other => panic!("no step {other:?}"),
         }
     }
+
+    /// The shipment's React, as its author writes it: a step's completion
+    /// recorded, or the work that cannot finish rolled back.
+    fn react(&mut self, handed: Handed) {
+        let state = self.state.clone();
+        let compensation = self.compensation();
+        let answer = match handed {
+            Handed::StockReserved(e) => compensation.reply(
+                &state,
+                ReservationRecorded {
+                    reservation_id: e.reservation_id,
+                },
+            ),
+            Handed::PaymentCharged(e) => compensation.reply(
+                &state,
+                ChargeRecorded {
+                    charge_id: e.charge_id,
+                },
+            ),
+            Handed::AddressUndeliverable(_) => {
+                compensation.rollback(&state, "address undeliverable".to_string())
+            }
+        };
+        self.answered = Some((Call::React, answer));
+    }
+
+    /// The shipment's Translate, as its author writes it: a refused step
+    /// rolls the shipment back.
+    fn translate(&mut self, refusal: Refusal) {
+        let reason = match refusal {
+            Refusal::OutOfStock(_) => "out of stock",
+            Refusal::PaymentDeclined(_) => "payment declined",
+        };
+        let state = self.state.clone();
+        let answer = self.compensation().rollback(&state, reason.to_string());
+        self.answered = Some((Call::Translate, answer));
+    }
+
+    /// The answer of `call`.
+    fn answer(&self, call: Call) -> &Compensated<Event, Sent> {
+        match &self.answered {
+            Some((answered, answer)) if *answered == call => answer,
+            other => panic!("not answered by {call:?}: {other:?}"),
+        }
+    }
+
+    /// The answer, whichever call gave it.
+    fn any_answer(&self) -> &Compensated<Event, Sent> {
+        &self.answered.as_ref().expect("answered").1
+    }
+}
+
+/// `name` as the fixture's full type name.
+fn fixture(name: &str) -> Sent {
+    Sent(format!("{PACKAGE}.{name}"))
+}
+
+/// `listed`, "A then B" or "A", as each fact sent.
+fn facts(listed: &str) -> Vec<Sent> {
+    listed.split(" then ").map(fixture).collect()
 }
 
 #[given("the shipment process manager's steps, registered at startup")]
 fn registered(_: &mut Shipment) {}
 
-#[given(regex = r#"^"reserve stock" is registered with an undo that becomes "([^"]+)"$"#)]
-fn undo_becomes(w: &mut Shipment, target: String) {
+#[given(regex = r#"^"reserve stock" is registered with an undo that sends "([^"]+)"$"#)]
+fn undo_sends(w: &mut Shipment, target: String) {
     w.restocks = match target.as_str() {
         "test.compensation.RestockItems" => true,
         "test.compensation.ReleaseStock" => false,
         other => panic!("no fixture type {other}"),
     };
 }
+
+/// A command sent and not yet answered completes no step: the state has
+/// nothing of it.
+#[given(
+    regex = r"^the shipment has (?:completed no step and )?sent (?:ReserveStock|ChargePayment)$"
+)]
+fn sent(_: &mut Shipment) {}
 
 #[given(regex = r#"^the shipment has completed "([^"]+)"(?: and "([^"]+)")?$"#)]
 fn completed(w: &mut Shipment, first: String, second: String) {
@@ -236,28 +347,44 @@ fn completed(w: &mut Shipment, first: String, second: String) {
     }
 }
 
-#[given("the shipment has completed no step")]
-fn completed_none(_: &mut Shipment) {}
+#[given(regex = r#"^the shipment has completed "([^"]+)" and sent ChargePayment$"#)]
+fn completed_and_sent(w: &mut Shipment, done: String) {
+    w.complete(&done);
+}
 
-#[given(regex = r#"^the shipment has completed "([^"]+)" and rolled back$"#)]
+#[given(regex = r#"^the shipment has completed "([^"]+)", sent ChargePayment, and rolled back$"#)]
 fn rolled_back(w: &mut Shipment, done: String) {
     w.complete(&done);
     w.state.failed = true;
 }
 
-#[when(regex = r#"^it rolls back because "([^"]+)"$"#)]
-fn rolls_back(w: &mut Shipment, reason: String) {
-    let state = w.state.clone();
-    w.recorded = w.compensation().rollback(&state, reason);
+#[when("the inventory's StockReserved event is handed to the shipment")]
+fn stock_reserved(w: &mut Shipment) {
+    w.react(Handed::StockReserved(StockReserved {
+        reservation_id: "r1".to_string(),
+    }));
 }
 
-#[when(regex = r#"^the reply completing "charge payment" arrives$"#)]
-fn reply(w: &mut Shipment) {
-    let state = w.state.clone();
-    let charged = PaymentCharged {
+#[when("the payment domain's PaymentCharged event is handed to the shipment")]
+fn payment_charged(w: &mut Shipment) {
+    w.react(Handed::PaymentCharged(PaymentCharged {
         charge_id: "c1".to_string(),
-    };
-    w.recorded = w.compensation().reply(&state, charged);
+    }));
+}
+
+#[when("the shipping domain's AddressUndeliverable event is handed to the shipment")]
+fn undeliverable(w: &mut Shipment) {
+    w.react(Handed::AddressUndeliverable(AddressUndeliverable {}));
+}
+
+#[when("the payment domain refuses ChargePayment with PaymentDeclined")]
+fn declined(w: &mut Shipment) {
+    w.translate(Refusal::PaymentDeclined(PaymentDeclined {}));
+}
+
+#[when("the inventory refuses ReserveStock with OutOfStock")]
+fn out_of_stock(w: &mut Shipment) {
+    w.translate(Refusal::OutOfStock(OutOfStock {}));
 }
 
 #[when("the shipment process manager starts")]
@@ -265,20 +392,54 @@ fn starts(w: &mut Shipment) {
     let _ = w.registration();
 }
 
-/// `listed`, "A, B and C" or "A and B" or "A", as each event's text.
-fn listed(listed: &str) -> Vec<String> {
-    let (rest, last) = listed.rsplit_once(" and ").unwrap_or(("", listed));
-    rest.split(", ")
-        .filter(|s| !s.is_empty())
-        .chain(std::iter::once(last))
-        .map(str::to_string)
-        .collect()
+#[then(regex = r"^it records (\w+) alone, and sends nothing$")]
+fn records_alone(w: &mut Shipment, event: String) {
+    let answer = w.answer(Call::React);
+    let recorded: Vec<String> = answer.events.iter().map(Event::to_string).collect();
+    assert_eq!(recorded, [event]);
+    assert!(answer.outputs.is_empty(), "{:?}", answer.outputs);
 }
 
-#[then(regex = r"^it records (.+?)(?:, in that order| alone)$")]
-fn records(w: &mut Shipment, events: String) {
-    let recorded: Vec<String> = w.recorded.iter().map(Event::to_string).collect();
-    assert_eq!(recorded, listed(&events));
+#[then(regex = r#"^its answer records ShipmentFailed "([^"]+)"$"#)]
+fn react_records_failed(w: &mut Shipment, reason: String) {
+    assert_eq!(
+        w.answer(Call::React).events,
+        [Event::ShipmentFailed(reason)]
+    );
+}
+
+#[then(regex = r"^its answer sends the facts (.+), in one write with ShipmentFailed$")]
+fn react_sends(w: &mut Shipment, listed: String) {
+    let answer = w.answer(Call::React);
+    assert!(
+        matches!(answer.events[..], [Event::ShipmentFailed(_)]),
+        "{answer:?}"
+    );
+    assert_eq!(answer.outputs, facts(&listed));
+}
+
+#[then(
+    regex = r#"^the shipment's Translate answer records ShipmentFailed "([^"]+)"( alone, and sends nothing)?$"#
+)]
+fn translate_records_failed(w: &mut Shipment, reason: String, alone: String) {
+    let answer = w.answer(Call::Translate);
+    assert_eq!(answer.events, [Event::ShipmentFailed(reason)]);
+    if !alone.is_empty() {
+        assert!(answer.outputs.is_empty(), "{:?}", answer.outputs);
+    }
+}
+
+#[then(regex = r"^it sends the fact (\w+) alone$")]
+fn sends_alone(w: &mut Shipment, fact: String) {
+    assert_eq!(w.any_answer().outputs, [fixture(&fact)]);
+}
+
+#[then(regex = r"^it records (\w+) and sends the fact (\w+) at once$")]
+fn records_and_undoes(w: &mut Shipment, event: String, fact: String) {
+    let answer = w.answer(Call::React);
+    let recorded: Vec<String> = answer.events.iter().map(Event::to_string).collect();
+    assert_eq!(recorded, [event]);
+    assert_eq!(answer.outputs, [fixture(&fact)]);
 }
 
 #[then("registration succeeds")]

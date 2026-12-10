@@ -1,6 +1,6 @@
 //! Upcasting by type URL, for events and (discouraged) commands, in
 //! registration order, with strict decoding.
-use crate::angzarr_router::hpb::{
+use crate::angzarr_router::cpb::{
     self, upcast_request, upcasted, UpcastRequest, UpcastResponse, Upcasted,
 };
 use crate::toys::prelude::*;
@@ -11,8 +11,8 @@ use crate::{
 };
 
 use crate::toys::{
-    account, account_upcaster, at, command, command_id, cover, handle, instant, opened, payloads,
-    ready, registry, registry_with_upcasters, Account, AccountEvent, Edit,
+    accepted, account, account_upcaster, at, command, command_id, cover, handle, instant, opened,
+    payloads, ready, registry, registry_with_upcasters, Account, AccountEvent, Edit,
 };
 
 fn page(sequence: u64, payload: crate::Any) -> EventPage {
@@ -22,13 +22,16 @@ fn page(sequence: u64, payload: crate::Any) -> EventPage {
             causation: Some(crate::v1::event_meta::Causation::Command(
                 crate::v1::CommandCause {
                     command_id: Some(command_id(sequence as u128)),
+                    provenance: Some(crate::v1::command_cause::Provenance::Client(
+                        crate::v1::ClientCause {},
+                    )),
                 },
             )),
             correlation_id: Some(command_id(sequence as u128)),
             recorded_at: Some(instant(sequence as i64)),
             rules_version: "v2".to_string(),
         }),
-        sequence,
+        sequence: Some(crate::v1::Sequence::at(sequence)),
     }
 }
 
@@ -68,7 +71,7 @@ fn upcasting_by_type_url_runs_the_chain_in_registration_order() {
     assert_eq!(
         upcaster.dispatch(&elsewhere).unwrap().pages,
         [keyed(
-            old.sequence,
+            old.plain_sequence(),
             pack(&account::v0::Credited { euros: 2 })
         )],
         "another domain's pages answered unchanged, keyed by sequence"
@@ -77,13 +80,13 @@ fn upcasting_by_type_url_runs_the_chain_in_registration_order() {
 
 /// A request's pages.
 fn pages_of(events: Vec<EventPage>) -> upcast_request::Input {
-    upcast_request::Input::Pages(hpb::UpcastPages { events })
+    upcast_request::Input::Pages(cpb::UpcastPages { events })
 }
 
 /// One answer keyed by `sequence`.
 fn keyed(sequence: u64, payload: crate::Any) -> Upcasted {
     Upcasted {
-        key: Some(upcasted::Key::Sequence(sequence)),
+        key: Some(upcasted::Key::Sequence(crate::v1::Sequence::at(sequence))),
         payload: Some(payload),
     }
 }
@@ -139,7 +142,7 @@ fn an_answer_whose_keys_are_not_the_pages_sequences_is_the_rules_bug() {
         vec![
             keyed(3, deposited()),
             Upcasted {
-                key: Some(upcasted::Key::NoSequence(hpb::NoSequence {})),
+                key: Some(upcasted::Key::NoSequence(cpb::NoSequence {})),
                 payload: Some(deposited()),
             },
         ],
@@ -165,7 +168,7 @@ fn an_answer_whose_keys_are_not_the_pages_sequences_is_the_rules_bug() {
 fn a_lone_payload_is_answered_by_one_payload_keyed_no_sequence() {
     let old = pack(&account::cmd::v0::Credit { euros: 2 });
     let lone = Upcasted {
-        key: Some(upcasted::Key::NoSequence(hpb::NoSequence {})),
+        key: Some(upcasted::Key::NoSequence(cpb::NoSequence {})),
         payload: Some(pack(&account::cmd::Deposit { cents: 200 })),
     };
     assert_eq!(
@@ -206,7 +209,7 @@ fn a_lone_payload_is_answered_by_one_payload_keyed_no_sequence() {
 #[test]
 fn a_meta_event_page_is_not_sent_and_kept() {
     let fork = EventPage {
-        sequence: 0,
+        sequence: Some(crate::v1::Sequence::at(0)),
         body: Some(event_page::Body::MetaEvent(crate::v1::MetaEvent {
             kind: Some(crate::v1::meta_event::Kind::Created(
                 crate::v1::EditionCreated {},
@@ -295,7 +298,7 @@ fn an_old_command_is_upcast_then_decided() {
         pack(&account::cmd::v0::Credit { euros: 2 }),
     )
     .id(5);
-    let handled = handle::<Account>(&store, &registry, old, &at(20)).unwrap();
+    let handled = accepted(handle::<Account>(&store, &registry, old, &at(20)).unwrap());
     assert_eq!(
         payloads::<AccountEvent>(&handled.books()),
         [AccountEvent::Deposited(200)]

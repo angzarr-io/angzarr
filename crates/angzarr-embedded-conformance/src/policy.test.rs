@@ -9,12 +9,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use angzarr_embedded::angzarr_router::error::{AngzarrReason, CodedError, GrpcCode};
-use angzarr_embedded::angzarr_router::hpb::{
+use angzarr_embedded::angzarr_router::cpb::{
     self, ReactRequest, ReactResponse, TranslateRequest, TranslateResponse,
 };
+use angzarr_embedded::angzarr_router::error::{AngzarrReason, CodedError, GrpcCode};
 use angzarr_embedded::angzarr_router::router::PolicyComponent;
-use angzarr_embedded::v1::{reaction_delivery, EventBook};
+use angzarr_embedded::v1::EventBook;
 use angzarr_embedded::{type_name, Any};
 
 use crate::tests::world::{package, root as root_of};
@@ -110,7 +110,7 @@ pub(crate) fn payload(domain: &str, name: &str) -> Any {
 
 impl Reaction {
     /// The output business code returns for `page` of `source`.
-    fn output(&self, source: &EventBook, page: &angzarr_embedded::v1::EventPage) -> hpb::Output {
+    fn output(&self, source: &EventBook, page: &angzarr_embedded::v1::EventPage) -> cpb::Output {
         let meta = page.meta.clone().unwrap_or_default();
         let root = match &self.root {
             Root::Named(name) => Some(root_of(name)),
@@ -121,11 +121,12 @@ impl Reaction {
             Root::Unnamed => None,
         };
         let payload = payload(&self.domain, &self.command);
-        hpb::Output {
+        cpb::Output {
             root,
+            cause: page.sequence,
             body: Some(match self.arm {
-                Arm::Fact => hpb::output::Body::Fact(payload),
-                Arm::Command => hpb::output::Body::Command(payload),
+                Arm::Fact => cpb::output::Body::Fact(payload),
+                Arm::Command => cpb::output::Body::Command(payload),
             }),
         }
     }
@@ -142,7 +143,7 @@ impl PolicyComponent for Policy {
 
     async fn react(&self, request: &ReactRequest) -> Result<ReactResponse, CodedError> {
         let mut script = locked(&self.script);
-        let source = request.trigger.clone().unwrap_or_default();
+        let source = request.events.clone().unwrap_or_default();
         script.sources.push(source.clone());
         if let Some(fails) = &script.fails {
             return Err(fails.clone());
@@ -152,7 +153,7 @@ impl PolicyComponent for Policy {
             .iter()
             .filter_map(|page| {
                 let name = bare(angzarr_embedded::angzarr_router::page_event(page)?);
-                let outputs: Vec<hpb::Output> = (script.reactions.iter())
+                let outputs: Vec<cpb::Output> = (script.reactions.iter())
                     .filter(|r| r.on == name)
                     .map(|r| r.output(&source, page))
                     .collect();
@@ -168,12 +169,10 @@ impl PolicyComponent for Policy {
         script.refusals.push(request.clone());
         match &script.translation {
             None => {
-                let command_type = match request.command.as_ref().and_then(|c| c.body.as_ref()) {
-                    Some(
-                        reaction_delivery::Body::Command(any) | reaction_delivery::Body::Fact(any),
-                    ) => any.type_url.clone(),
-                    None => String::new(),
-                };
+                let command_type = (request.command.as_ref())
+                    .and_then(|c| c.page.as_ref())
+                    .and_then(|page| page.payload.as_ref())
+                    .map_or_else(String::new, |any| any.type_url.clone());
                 Err(angzarr_embedded::spec_coded(
                     AngzarrReason::NoRefusalHandler,
                     [("command_type".to_string(), command_type)],
@@ -196,6 +195,5 @@ pub(crate) fn internal(code: &str) -> CodedError {
         code: code.to_string(),
         extras: BTreeMap::new(),
         grpc: GrpcCode::Internal,
-        refusal: None,
     }
 }

@@ -189,7 +189,7 @@ impl NatsFeed<'_> {
         };
         let delivery = Delivery {
             key: OrderingKey::of(&stream),
-            sequence: page.sequence,
+            sequence: page.plain_sequence(),
             attempt: None,
             stream,
             body: Body::Event(Box::new(page)),

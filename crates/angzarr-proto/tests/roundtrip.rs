@@ -1,20 +1,21 @@
-//! Core's messages as the merged spec shapes them (decisions 14.78 to
-//! 14.109): each round-trips, and the field numbers the rewrite assigned
+//! Core's messages as the spec shapes them (decisions 14.78 to 14.135):
+//! each round-trips, and the field numbers the rewrite assigned
 //! (contiguous from 1, in declaration order, oneof members included;
 //! decision 14.100) are the ones on the wire.
 
 use std::collections::HashSet;
 use std::hash::Hash;
 
-use angzarr_proto::ids::{fact_command_id, policy_command_id};
+use angzarr_proto::ids::{external_fact_id, reaction_id};
 use angzarr_proto::v1::{
-    angzarr_dead_letter, command_page, component_descriptor, event_meta, event_page, meta_event,
-    reaction_delivery, AggregateDescriptor, AngzarrDeadLetter, Command, CommandBook, CommandCause,
-    CommandOptions, CommandPage, ComponentDescriptor, ComponentKind, Cover, DeliveryOutcome,
-    Diagnostic, EditionCreated, EventMeta, EventPage, EventRef, ExpectedSequenceMismatch, Fact,
-    FactCause, FactOptions, FactOrigin, Handling, MetaEvent, PolicyDescriptor,
-    ProcessManagerDescriptor, ProjectorDescriptor, ReactionDelivery, Snapshot, StateDescriptor,
-    Uuid,
+    angzarr_dead_letter, command_cause, command_page, component_descriptor, event_meta, event_page,
+    fact_cause, fact_page, meta_event, AggregateDescriptor, AngzarrDeadLetter, ClientCause,
+    ClientProvenance, CommandBook, CommandCause, CommandDescriptor, CommandOptions, CommandPage,
+    ComponentDescriptor, ComponentKind, ConflictMode, Cover, DeliveryOutcome, Diagnostic,
+    EditionCreated, EditionEnded, EventDescriptor, EventMeta, EventPage, EventRef, FactCause,
+    FactOptions, FactOrigin, FactPage, Handling, MetaEvent, PolicyDescriptor,
+    ProcessManagerDescriptor, Produced, ProjectorDescriptor, ReferenceBook, Sequence, Snapshot,
+    StateDescriptor, Uuid,
 };
 use prost::{Message, Name};
 
@@ -39,7 +40,11 @@ fn trigger() -> EventRef {
             root: Some(uuid(0xab)),
             edition: Some("what-if".into()),
         }),
-        sequence: u64::MAX,
+        sequence: Some(Sequence {
+            sequence: u64::MAX,
+            sub: 1,
+            sub_count: None,
+        }),
     }
 }
 
@@ -75,14 +80,22 @@ const fn ld(n: u8) -> u8 {
 
 fn handling() -> Handling {
     Handling {
-        expected_sequence: Some(u64::from(u32::MAX) + 1),
+        expected_sequence: Some(Sequence::at(u64::from(u32::MAX) + 1)),
+    }
+}
+
+fn produced() -> Produced {
+    Produced {
+        causation: Some(trigger()),
+        component: "list-to-draw".into(),
+        depth: 3,
     }
 }
 
 fn client_command() -> CommandPage {
     CommandPage {
-        body: Some(command_page::Body::Command(Command {
-            payload: Some(any("/draws.v1.Draw", &[9])),
+        payload: Some(any("/draws.v1.Draw", &[9])),
+        provenance: Some(command_page::Provenance::Client(ClientProvenance {
             handling: Some(handling()),
         })),
         command_id: Some(uuid(0x5e)),
@@ -90,88 +103,150 @@ fn client_command() -> CommandPage {
     }
 }
 
-fn client_fact() -> CommandPage {
+fn produced_command() -> CommandPage {
     CommandPage {
-        body: Some(command_page::Body::Fact(Fact {
-            payload: Some(any("/payments.v1.PaymentReceived", &[7])),
-            origin: Some(fact_origin()),
-        })),
-        command_id: Some(fact_command_id("pi_1234")),
+        provenance: Some(command_page::Provenance::Produced(produced())),
+        command_id: Some(reaction_id(&trigger(), "list-to-draw", 2).unwrap()),
+        ..client_command()
+    }
+}
+
+fn external_fact() -> FactPage {
+    FactPage {
+        payload: Some(any("/payments.v1.PaymentReceived", &[7])),
+        provenance: Some(fact_page::Provenance::External(fact_origin())),
+        fact_id: Some(external_fact_id("pi_1234")),
         correlation_id: Some(uuid(0xc0)),
+    }
+}
+
+fn produced_fact() -> FactPage {
+    FactPage {
+        provenance: Some(fact_page::Provenance::Produced(produced())),
+        fact_id: Some(reaction_id(&trigger(), "list-to-draw", 0).unwrap()),
+        ..external_fact()
+    }
+}
+
+fn cover() -> Cover {
+    Cover {
+        domain: "draws".into(),
+        root: Some(uuid(0xcd)),
+        edition: None, // main timeline (unset)
     }
 }
 
 fn book(page: CommandPage) -> CommandBook {
     CommandBook {
-        cover: Some(Cover {
-            domain: "draws".into(),
-            root: Some(uuid(0xcd)),
-            edition: None, // main timeline (unset)
-        }),
+        cover: Some(cover()),
         page: Some(page),
     }
 }
 
-// Decision 14.79: a CommandPage is identity plus a body; the Command arm
-// carries its Handling, the Fact arm its origin.
+fn reference(page: FactPage) -> ReferenceBook {
+    ReferenceBook {
+        cover: Some(cover()),
+        page: Some(page),
+    }
+}
+
+// Decisions 14.119 and 14.121: a command travels in a CommandBook and a fact
+// in a ReferenceBook; each page names who sent it, a client's command
+// carrying its Handling and an external fact its origin.
 #[test]
-fn a_command_page_carries_handling_in_the_command_arm_and_origin_in_the_fact_arm() {
-    for page in [client_command(), client_fact()] {
+fn a_command_and_a_fact_each_travel_in_their_own_book_with_their_provenance() {
+    for page in [client_command(), produced_command()] {
         let original = book(page);
         assert_eq!(round_trip(&original), original);
     }
-    match round_trip(&client_command()).body {
-        Some(command_page::Body::Command(c)) => assert_eq!(c.handling, Some(handling())),
-        other => panic!("expected the command arm, got {other:?}"),
+    for page in [external_fact(), produced_fact()] {
+        let original = reference(page);
+        assert_eq!(round_trip(&original), original);
     }
-    match round_trip(&client_fact()).body {
-        Some(command_page::Body::Fact(f)) => assert_eq!(f.origin, Some(fact_origin())),
-        other => panic!("expected the fact arm, got {other:?}"),
+    match round_trip(&client_command()).provenance {
+        Some(command_page::Provenance::Client(c)) => assert_eq!(c.handling, Some(handling())),
+        other => panic!("expected the client arm, got {other:?}"),
     }
-    // The fact's command id is derived from its external id.
+    match round_trip(&produced_fact()).provenance {
+        Some(fact_page::Provenance::Produced(p)) => assert_eq!(p, produced()),
+        other => panic!("expected the produced arm, got {other:?}"),
+    }
+    // An external fact's id is derived from its external id.
     assert_eq!(
-        client_fact().command_id.unwrap().to_string(),
+        external_fact().fact_id.unwrap().to_string(),
         "917f26ae-ea2e-58af-86de-77013a69617e"
     );
 }
 
 #[test]
-fn command_page_fields_are_numbered_from_one_in_declaration_order() {
-    // body: command 1, fact 2; command_id 3, correlation_id 4.
-    assert_eq!(tags(&client_command()), [ld(1), ld(3), ld(4)]);
-    assert_eq!(tags(&client_fact()), [ld(2), ld(3), ld(4)]);
-    // Command: payload 1, handling 2; Fact: payload 1, origin 2.
-    let command = Command {
-        payload: Some(any("/a", &[])),
-        handling: Some(Handling::default()),
+fn page_fields_are_numbered_from_one_in_declaration_order() {
+    // CommandPage: payload 1; provenance client 2, produced 3; command_id
+    // 4, correlation_id 5.
+    assert_eq!(tags(&client_command()), [ld(1), ld(2), ld(4), ld(5)]);
+    assert_eq!(tags(&produced_command()), [ld(1), ld(3), ld(4), ld(5)]);
+    // FactPage: payload 1; provenance external 2, produced 3; fact_id 4,
+    // correlation_id 5.
+    assert_eq!(tags(&external_fact()), [ld(1), ld(2), ld(4), ld(5)]);
+    assert_eq!(tags(&produced_fact()), [ld(1), ld(3), ld(4), ld(5)]);
+    // Produced: causation 1, component 2, depth 3 (a varint).
+    let produced = Produced {
+        depth: 0,
+        ..produced()
     };
-    assert_eq!(tags(&command), [ld(1), ld(2)]);
-    let fact = Fact {
-        payload: Some(any("/a", &[])),
-        origin: Some(FactOrigin::default()),
-    };
-    assert_eq!(tags(&fact), [ld(1), ld(2)]);
-    // CommandBook: cover 1, page 2, and nothing else.
+    assert_eq!(tags(&produced), [ld(1), ld(2)]);
+    assert_eq!(
+        Produced {
+            depth: 4,
+            ..Produced::default()
+        }
+        .encode_to_vec(),
+        [3 << 3, 4]
+    );
+    // The books: cover 1, page 2, and nothing else.
     assert_eq!(tags(&book(CommandPage::default())), [ld(1), ld(2)]);
+    assert_eq!(tags(&reference(FactPage::default())), [ld(1), ld(2)]);
 }
 
 #[test]
 fn an_absent_expected_sequence_is_distinct_from_zero() {
     assert_eq!(round_trip(&Handling::default()).expected_sequence, None);
     let zero = Handling {
-        expected_sequence: Some(0),
+        expected_sequence: Some(Sequence::at(0)),
     };
-    assert_eq!(round_trip(&zero).expected_sequence, Some(0));
-    assert_eq!(zero.encode_to_vec(), [1 << 3, 0], "field 1, present at 0");
+    assert_eq!(round_trip(&zero).expected_sequence, Some(Sequence::at(0)));
+    assert_eq!(zero.encode_to_vec(), [ld(1), 0], "field 1, present at 0");
 }
 
-// Decision 14.102: an event's causation mirrors its input, the command arm
-// or the fact arm with its origin.
+// Decision 14.123: a part of a split event is (sequence, sub); only part
+// (n, 0) carries the count, and an unsplit event is its sequence alone.
+#[test]
+fn a_sequence_is_numbered_sequence_sub_and_count() {
+    let head = Sequence {
+        sequence: 9,
+        sub: 0,
+        sub_count: Some(2),
+    };
+    let second = Sequence {
+        sequence: 9,
+        sub: 1,
+        sub_count: None,
+    };
+    for part in [&head, &second] {
+        assert_eq!(&round_trip(part), part);
+    }
+    assert_eq!(head.encode_to_vec(), [1 << 3, 9, 3 << 3, 2]);
+    assert_eq!(second.encode_to_vec(), [1 << 3, 9, 2 << 3, 1]);
+    assert_eq!(Sequence::at(9).encode_to_vec(), [1 << 3, 9]);
+}
+
+// Decisions 14.102 and 14.127: an event's causation mirrors its input, the
+// command arm or the fact arm, each with the input's id and provenance.
 #[test]
 fn event_meta_causation_is_a_oneof_of_command_and_fact() {
     let command = EventMeta {
         causation: Some(event_meta::Causation::Command(CommandCause {
             command_id: Some(uuid(1)),
+            provenance: Some(command_cause::Provenance::Client(ClientCause {})),
         })),
         correlation_id: Some(uuid(2)),
         recorded_at: Some(prost_types::Timestamp {
@@ -182,17 +257,56 @@ fn event_meta_causation_is_a_oneof_of_command_and_fact() {
     };
     let fact = EventMeta {
         causation: Some(event_meta::Causation::Fact(FactCause {
-            command_id: Some(fact_command_id("pi_1234")),
-            origin: Some(fact_origin()),
+            fact_id: Some(external_fact_id("pi_1234")),
+            provenance: Some(fact_cause::Provenance::External(fact_origin())),
         })),
         ..command.clone()
     };
-    for meta in [&command, &fact] {
+    let reaction = EventMeta {
+        causation: Some(event_meta::Causation::Command(CommandCause {
+            command_id: Some(uuid(1)),
+            provenance: Some(command_cause::Provenance::Produced(produced())),
+        })),
+        ..command.clone()
+    };
+    for meta in [&command, &fact, &reaction] {
         assert_eq!(&round_trip(meta), meta);
     }
     // command 1, fact 2, correlation_id 3, recorded_at 4, rules_version 5.
     assert_eq!(tags(&command), [ld(1), ld(3), ld(4), ld(5)]);
     assert_eq!(tags(&fact), [ld(2), ld(3), ld(4), ld(5)]);
+    // CommandCause: command_id 1, client 2, produced 3; FactCause: fact_id
+    // 1, external 2, produced 3.
+    let cause = |provenance| CommandCause {
+        command_id: Some(uuid(1)),
+        provenance: Some(provenance),
+    };
+    assert_eq!(
+        tags(&cause(command_cause::Provenance::Client(ClientCause {}))),
+        [ld(1), ld(2)]
+    );
+    assert_eq!(
+        tags(&cause(command_cause::Provenance::Produced(
+            Produced::default()
+        ))),
+        [ld(1), ld(3)]
+    );
+    let fact_cause = |provenance| FactCause {
+        fact_id: Some(uuid(1)),
+        provenance: Some(provenance),
+    };
+    assert_eq!(
+        tags(&fact_cause(fact_cause::Provenance::External(
+            FactOrigin::default()
+        ))),
+        [ld(1), ld(2)]
+    );
+    assert_eq!(
+        tags(&fact_cause(fact_cause::Provenance::Produced(
+            Produced::default()
+        ))),
+        [ld(1), ld(3)]
+    );
 }
 
 // Decision 14.106: a page's body is a domain's event or a framework
@@ -203,7 +317,7 @@ fn an_event_page_body_is_an_event_or_a_meta_event() {
         body: Some(event_page::Body::Event(any("/orders.v1.OrderPlaced", &[1]))),
         meta: Some(EventMeta::default()),
         // Above u32::MAX: the widened sequence survives the wire.
-        sequence: u64::from(u32::MAX) + 7,
+        sequence: Some(Sequence::at(u64::from(u32::MAX) + 7)),
     };
     let fork = EventPage {
         body: Some(event_page::Body::MetaEvent(MetaEvent {
@@ -211,14 +325,34 @@ fn an_event_page_body_is_an_event_or_a_meta_event() {
         })),
         ..event.clone()
     };
-    for page in [&event, &fork] {
+    let end = EventPage {
+        body: Some(event_page::Body::MetaEvent(MetaEvent {
+            kind: Some(meta_event::Kind::Ended(EditionEnded {})),
+        })),
+        ..event.clone()
+    };
+    for page in [&event, &fork, &end] {
         assert_eq!(&round_trip(page), page);
     }
-    // event 1, meta 2, sequence 3 (a varint), meta_event 4.
+    // MetaEvent: created 1, ended 2 (decision 14.129).
+    assert_eq!(
+        tags(&MetaEvent {
+            kind: Some(meta_event::Kind::Ended(EditionEnded {}))
+        }),
+        [ld(2)]
+    );
+    // event 1, meta 2, sequence 3 (a Sequence), meta_event 4.
+    assert_eq!(
+        tags(&EventPage {
+            sequence: Some(Sequence::default()),
+            ..EventPage::default()
+        }),
+        [ld(3)]
+    );
     let bare = |body| EventPage {
         body: Some(body),
         meta: None,
-        sequence: 0,
+        sequence: None,
     };
     assert_eq!(
         tags(&bare(event_page::Body::Event(any("/a", &[])))),
@@ -236,15 +370,16 @@ fn an_event_page_body_is_an_event_or_a_meta_event() {
         .encode_to_vec(),
         [ld(2), 0]
     );
-    // EditionCreated is empty (decision 14.107): the page's sequence is the
-    // fork point and its cover names the edition.
+    // EditionCreated and EditionEnded are empty (decisions 14.107 and
+    // 14.129): the page's sequence and cover say where and which edition.
     assert!(EditionCreated {}.encode_to_vec().is_empty());
+    assert!(EditionEnded {}.encode_to_vec().is_empty());
 }
 
 #[test]
 fn a_snapshot_records_its_state_and_rules_version_in_fields_one_to_three() {
     let original = Snapshot {
-        sequence: u64::from(u32::MAX) + 9,
+        sequence: Some(Sequence::at(u64::from(u32::MAX) + 9)),
         state: Some(any("/draws.v1.DrawState", &[1, 1])),
         rules_version: "1.4.2".into(),
     };
@@ -264,54 +399,6 @@ fn a_snapshot_records_its_state_and_rules_version_in_fields_one_to_three() {
         }
         .encode_to_vec(),
         [ld(2), 0]
-    );
-}
-
-// Decision 14.79: a policy's output or refusal fact is a ReactionDelivery,
-// its body a oneof of the two arms (decision 14.91), never core's Command
-// or Fact.
-#[test]
-fn a_reaction_delivery_carries_its_arm_identity_and_trigger() {
-    let output = ReactionDelivery {
-        cover: Some(Cover {
-            domain: "draws".into(),
-            root: Some(uuid(0xcd)),
-            edition: Some("what-if".into()),
-        }),
-        body: Some(reaction_delivery::Body::Command(any(
-            "/draws.v1.Draw",
-            &[9],
-        ))),
-        command_id: Some(policy_command_id(&trigger(), "list-to-draw", 2).unwrap()),
-        correlation_id: Some(uuid(0xc0)),
-        causation: Some(trigger()),
-        component: "list-to-draw".into(),
-    };
-    let fact = ReactionDelivery {
-        body: Some(reaction_delivery::Body::Fact(any("/draws.v1.Drawn", &[]))),
-        ..output.clone()
-    };
-    for delivery in [&output, &fact] {
-        assert_eq!(&round_trip(delivery), delivery);
-    }
-    // cover 1, command 2 or fact 3, command_id 4, correlation_id 5,
-    // causation 6, component 7.
-    assert_eq!(tags(&output), [ld(1), ld(2), ld(4), ld(5), ld(6), ld(7)]);
-    assert_eq!(tags(&fact), [ld(1), ld(3), ld(4), ld(5), ld(6), ld(7)]);
-}
-
-#[test]
-fn the_staleness_refusal_carries_the_expected_sequence_and_the_head() {
-    // Decision 14.94: core's one refusal, raised by the coordinator.
-    let refusal = ExpectedSequenceMismatch {
-        expected: 3,
-        head: 5,
-    };
-    assert_eq!(round_trip(&refusal), refusal);
-    assert_eq!(refusal.encode_to_vec(), [1 << 3, 3, 2 << 3, 5]);
-    assert_eq!(
-        ExpectedSequenceMismatch::full_name(),
-        "io.angzarr.v1.ExpectedSequenceMismatch"
     );
 }
 
@@ -345,15 +432,27 @@ fn a_component_descriptor_names_its_kind_by_arm() {
         component_descriptor::Kind::Aggregate(AggregateDescriptor {
             domain: "lists".into(),
             state: Some(state.clone()),
+            commands: vec![CommandDescriptor {
+                type_name: "hatpick.v1.AddItem".into(),
+                conflict: ConflictMode::Commutative as i32,
+                refuses: vec!["hatpick.v1.ListFull".into()],
+            }],
+            events: vec![EventDescriptor {
+                type_name: "hatpick.v1.ItemAdded".into(),
+                commutes_with: vec!["hatpick.v1.NoteAdded".into()],
+            }],
         }),
         component_descriptor::Kind::ProcessManager(ProcessManagerDescriptor {
             domain: "buy-in".into(),
             state: Some(state),
-            starting_types: vec!["io.angzarr.examples.v1.StartBuyIn".into()],
+            input_domains: vec!["table".into()],
+            starting_types: vec!["io.angzarr.examples.v1.SeatReserved".into()],
+            sends: vec!["io.angzarr.examples.v1.HoldFunds".into()],
         }),
         component_descriptor::Kind::Policy(PolicyDescriptor {
-            input_domain: "order".into(),
+            input_domains: vec!["order".into()],
             output_domain: "inventory".into(),
+            sends: vec!["inventory.v1.ReserveStock".into()],
         }),
         component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_domains: vec!["wallet".into()],
@@ -376,6 +475,25 @@ fn a_component_descriptor_names_its_kind_by_arm() {
         .encode_to_vec(),
         [ld(1), 1, b'a']
     );
+    // AggregateDescriptor: domain 1, state 2, commands 3, events 4;
+    // CommandDescriptor: type_name 1, conflict 2 (a varint), refuses 3.
+    assert_eq!(
+        tags(&AggregateDescriptor {
+            domain: "d".into(),
+            state: Some(StateDescriptor::default()),
+            commands: vec![CommandDescriptor::default()],
+            events: vec![EventDescriptor::default()],
+        }),
+        [ld(1), ld(2), ld(3), ld(4)]
+    );
+    assert_eq!(
+        CommandDescriptor {
+            conflict: ConflictMode::AggregateHandles as i32,
+            ..CommandDescriptor::default()
+        }
+        .encode_to_vec(),
+        [2 << 3, 1]
+    );
     // ComponentKind stays the bare tag dead letters store.
     for (kind, number) in [
         (ComponentKind::Unspecified, 0),
@@ -397,17 +515,14 @@ fn a_dead_letter_has_one_payload_and_one_why() {
         [("domain".to_string(), "draws".to_string())],
     );
     let whys = [
-        angzarr_dead_letter::Why::Refusal(any(
-            "/io.angzarr.v1.ExpectedSequenceMismatch",
-            &[8, 3, 16, 5],
-        )),
+        angzarr_dead_letter::Why::Refusal(any("/draws.v1.DrawClosed", &[8, 3])),
         angzarr_dead_letter::Why::Reason(reason),
         angzarr_dead_letter::Why::Transport(any(
             "/io.angzarr.transport.distributed.v1.PayloadRetrievalFailed",
             &[],
         )),
     ];
-    for (why, tag) in whys.into_iter().zip([ld(5), ld(6), ld(7)]) {
+    for (why, tag) in whys.into_iter().zip([ld(3), ld(4), ld(5)]) {
         let original = AngzarrDeadLetter {
             payload: Some(angzarr_dead_letter::Payload::RejectedCommand(book(
                 client_command(),
@@ -422,34 +537,27 @@ fn a_dead_letter_has_one_payload_and_one_why() {
         assert_eq!(original.encode_to_vec()[0], ld(1));
         assert!(original.encode_to_vec().contains(&tag));
     }
-    // The payloads: rejected_command 1, rejected_reaction 2, rejected_events
-    // 3, failed_edition_removal 4 (the stream's Cover, decision 14.107).
-    let removal = AngzarrDeadLetter {
-        payload: Some(angzarr_dead_letter::Payload::FailedEditionRemoval(
-            Cover::default(),
+    // The payloads: rejected_command 1, rejected_events 2 (a fact is never
+    // dead-lettered, decision 14.120).
+    let events = AngzarrDeadLetter {
+        payload: Some(angzarr_dead_letter::Payload::RejectedEvents(
+            angzarr_proto::v1::EventBook::default(),
         )),
         ..AngzarrDeadLetter::default()
     };
-    assert_eq!(removal.encode_to_vec(), [ld(4), 0]);
-    let reaction = AngzarrDeadLetter {
-        payload: Some(angzarr_dead_letter::Payload::RejectedReaction(
-            ReactionDelivery::default(),
-        )),
-        ..AngzarrDeadLetter::default()
-    };
-    assert_eq!(reaction.encode_to_vec(), [ld(2), 0]);
-    // retry_count 8 (a varint), source_component 10, its kind 11.
+    assert_eq!(events.encode_to_vec(), [ld(2), 0]);
+    // retry_count 6 (a varint), occurred_at 7, source_component 8, its kind 9.
     let counted = AngzarrDeadLetter {
         retry_count: 2,
         ..AngzarrDeadLetter::default()
     };
-    assert_eq!(counted.encode_to_vec(), [8 << 3, 2]);
+    assert_eq!(counted.encode_to_vec(), [6 << 3, 2]);
     let named = AngzarrDeadLetter {
         source_component: "c".into(),
         source_component_kind: ComponentKind::Projector as i32,
         ..AngzarrDeadLetter::default()
     };
-    assert_eq!(named.encode_to_vec(), [ld(10), 1, b'c', 11 << 3, 4]);
+    assert_eq!(named.encode_to_vec(), [ld(8), 1, b'c', 9 << 3, 4]);
 }
 
 /// Main is unset, not a magic name: an unset edition is absent from the wire
@@ -467,8 +575,8 @@ fn edition_unset_is_main_and_a_set_empty_string_is_distinguishable() {
     assert_eq!(round_trip(&main).edition, None);
     assert_eq!(Cover::default().edition, None, "the default cover is main");
     let empty = cover(Some(""));
-    // Field 4, wire type 2, length 0: present on the wire though empty.
-    assert!(empty.encode_to_vec().ends_with(&[ld(4), 0x00]));
+    // Field 3, wire type 2, length 0: present on the wire though empty.
+    assert!(empty.encode_to_vec().ends_with(&[ld(3), 0x00]));
     assert_ne!(empty.encode_to_vec(), main.encode_to_vec());
     assert_eq!(round_trip(&empty).edition.as_deref(), Some(""));
     let named = cover(Some("what-if"));
@@ -502,14 +610,11 @@ fn type_names_are_io_angzarr_v1() {
     assert_eq!(MetaEvent::full_name(), "io.angzarr.v1.MetaEvent");
     assert_eq!(EditionCreated::full_name(), "io.angzarr.v1.EditionCreated");
     assert_eq!(CommandPage::full_name(), "io.angzarr.v1.CommandPage");
-    assert_eq!(
-        ReactionDelivery::full_name(),
-        "io.angzarr.v1.ReactionDelivery"
-    );
+    assert_eq!(ReferenceBook::full_name(), "io.angzarr.v1.ReferenceBook");
     // angzarr's type URL prefix is "/" (identity-and-streams.md §1), which
     // is prost's default when no type-name domain is configured.
     assert_eq!(EventPage::type_url(), "/io.angzarr.v1.EventPage");
-    let b = book(client_fact());
+    let b = book(produced_command());
     let packed = prost_types::Any::from_msg(&b).expect("pack");
     assert_eq!(packed.type_url, "/io.angzarr.v1.CommandBook");
     assert_eq!(packed.to_msg::<CommandBook>().expect("unpack"), b);
@@ -523,17 +628,23 @@ fn a_command_and_a_fact_are_declared_by_their_own_options() {
         component: "io.angzarr.examples.v1.TableState".into(),
         emits: vec!["io.angzarr.examples.v1.BetPlaced".into()],
         refuses: vec!["io.angzarr.examples.v1.AlreadyBet".into()],
+        conflict: ConflictMode::Unspecified as i32,
     };
     assert_eq!(round_trip(&command), command);
     assert_eq!(tags(&command)[..], [ld(1), ld(2), ld(3)]);
+    // conflict 4, a varint; unset is STRICT (decision 14.122).
+    let commutative = CommandOptions {
+        conflict: ConflictMode::Commutative as i32,
+        ..CommandOptions::default()
+    };
+    assert_eq!(commutative.encode_to_vec(), [4 << 3, 2]);
     let fact = FactOptions {
         component: "io.angzarr.examples.v1.BuyInState".into(),
         emits: vec!["io.angzarr.examples.v1.FundsHeld".into()],
     };
     assert_eq!(round_trip(&fact), fact);
     assert_eq!(tags(&fact)[..], [ld(1), ld(2)]);
-    // The two share component and emits by number, so converting a message
-    // between (command) and (fact) keeps them (decision 14.98).
+    // The two share component and emits by number.
     let converted = FactOptions::decode(&*command.encode_to_vec()).unwrap();
     assert_eq!(converted.component, command.component);
     assert_eq!(converted.emits, command.emits);

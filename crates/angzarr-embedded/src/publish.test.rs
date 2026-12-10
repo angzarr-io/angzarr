@@ -47,7 +47,7 @@ impl angzarr_bus::Publish for Recorder<'_> {
     {
         let held = pages(self.store, stream);
         let committed = published.iter().all(|page| held.contains(page));
-        let sequences = published.iter().map(|page| page.sequence).collect();
+        let sequences = published.iter().map(|page| page.plain_sequence()).collect();
         (self.published.lock().unwrap()).push((stream.clone(), sequences, committed));
         std::future::ready(match self.failing {
             true => Err(None),

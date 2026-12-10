@@ -4,15 +4,15 @@ mod ingest {
     //! Facts: ingested, never decided and never refused, with a read-only
     //! context.
     use crate::toys::prelude::*;
-    use crate::v1::CommandBook;
+    use crate::v1::ReferenceBook;
     use crate::{ids, Payload};
 
     use crate::toys::{
-        account, at, command, cover, fact, handle, opened, payloads, registry, Account, AccountCmd,
-        AccountEvent, AccountFact,
+        account, at, command, cover, fact, handle, opened, payloads, record, refused, registry,
+        Account, AccountCmd, AccountEvent, AccountFact,
     };
 
-    fn payment(cents: i64, external_id: &str) -> CommandBook {
+    fn payment(cents: i64, external_id: &str) -> ReferenceBook {
         fact(
             cover("account", 1),
             AccountFact::PaymentReceived(cents).to_any(),
@@ -26,7 +26,7 @@ mod ingest {
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 0);
 
-        let handled = handle::<Account>(&store, &registry, payment(70, "pi_7"), &at(40)).unwrap();
+        let handled = record::<Account>(&store, &registry, payment(70, "pi_7"), &at(40)).unwrap();
         assert_eq!(
             payloads::<AccountEvent>(&handled.books()),
             [AccountEvent::Received(account::Received {
@@ -42,8 +42,13 @@ mod ingest {
         let Some(crate::v1::event_meta::Causation::Fact(cause)) = meta.causation else {
             panic!("a fact's cause: {:?}", meta.causation);
         };
-        assert_eq!(cause.command_id, Some(ids::fact_command_id("pi_7")));
-        assert_eq!(cause.origin.unwrap().external_id, "pi_7");
+        assert_eq!(cause.fact_id, Some(ids::external_fact_id("pi_7")));
+        assert_eq!(
+            cause.provenance,
+            Some(crate::v1::fact_cause::Provenance::External(
+                crate::toys::origin("pi_7")
+            ))
+        );
     }
 
     #[test]
@@ -52,22 +57,20 @@ mod ingest {
         let store = MemoryStore::new();
 
         // The account was never opened: a Deposit command would be refused.
-        let handled = handle::<Account>(&store, &registry, payment(70, "pi_8"), &at(40)).unwrap();
+        let handled = record::<Account>(&store, &registry, payment(70, "pi_8"), &at(40)).unwrap();
         let [AccountEvent::Received(received)] = &payloads::<AccountEvent>(&handled.books())[..]
         else {
             panic!("one event");
         };
         assert!(!received.matched, "recorded as unmatched");
-        assert!(
-            handle::<Account>(
-                &store,
-                &registry,
-                command(cover("account", 1), AccountCmd::Deposit(70).to_any()),
-                &at(41)
-            )
-            .is_err(),
-            "where the command is refused"
-        );
+        let answer = handle::<Account>(
+            &store,
+            &registry,
+            command(cover("account", 1), AccountCmd::Deposit(70).to_any()),
+            &at(41),
+        )
+        .unwrap();
+        refused(answer); // where the command is refused
     }
 
     #[test]
@@ -75,8 +78,8 @@ mod ingest {
         let registry = registry();
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 0);
-        let handled = handle::<Account>(&store, &registry, payment(1, "pi_9"), &at(40)).unwrap();
-        assert_eq!(handled.books()[0].pages[0].sequence, 2);
+        let handled = record::<Account>(&store, &registry, payment(1, "pi_9"), &at(40)).unwrap();
+        assert_eq!(handled.books()[0].pages[0].plain_sequence(), 2);
     }
 }
 
@@ -326,13 +329,15 @@ mod tx {
         let book = command(cover("account", 1), AccountCmd::Deposit(5).to_any())
             .id(3)
             .correlated(6);
-        let handled = kernel
-            .handle::<Account, _>(&store, book, &at(50))
-            .ready()
-            .unwrap();
+        let handled = crate::toys::accepted(
+            kernel
+                .handle::<Account, _>(&store, book, &at(50))
+                .ready()
+                .unwrap(),
+        );
         let trigger = crate::v1::EventRef {
             stream: Some(cover("account", 1)),
-            sequence: 2,
+            sequence: Some(crate::v1::Sequence::at(2)),
         };
         assert_eq!(
             probes(&handled.books()),
@@ -340,7 +345,7 @@ mod tx {
                 rules_version: "p7".to_string(),
                 domain: "probe".to_string(),
                 recorded_seconds: 50,
-                command_id: ids::policy_command_id(&trigger, "probing", 0)
+                command_id: ids::reaction_id(&trigger, "probing", 0)
                     .unwrap()
                     .value
                     .to_vec(),
@@ -357,10 +362,12 @@ mod tx {
 
         // Again: the probe stream is at 2 now, and decide sees its state.
         let book = command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(4);
-        let handled = kernel
-            .handle::<Account, _>(&store, book, &at(51))
-            .ready()
-            .unwrap();
+        let handled = crate::toys::accepted(
+            kernel
+                .handle::<Account, _>(&store, book, &at(51))
+                .ready()
+                .unwrap(),
+        );
         let probed = &probes(&handled.books())[0];
         assert_eq!((probed.first, probed.next), (2, 3));
         assert_eq!((probed.bumps_committed, probed.bumps_seen), (1, 2));
@@ -386,7 +393,7 @@ mod tx {
         ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Report>
         {
             let record = crate::toys::ledger::Record {
-                source_sequence: ctx.trigger().sequence,
+                source_sequence: crate::toys::trigger_sequence(ctx),
                 cents: 1,
             };
             Ok(Some(
@@ -462,7 +469,7 @@ mod tx {
             } if path.len() == 2
                 && path[0].stream.domain == "probe"
                 && path[1].stream.domain == "ledger"
-                && path[1].cause.sequence == 0
+                && path[1].cause.sequence == Some(crate::v1::Sequence::at(0))
         ));
         assert_eq!(
             streams(&store).len(),

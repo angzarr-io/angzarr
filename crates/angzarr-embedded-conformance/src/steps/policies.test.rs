@@ -6,7 +6,7 @@ use cucumber::{given, when};
 
 use angzarr_embedded::v1::Cover;
 
-use crate::tests::policy::{locked, Arm, Reaction, Root, Translation};
+use crate::tests::policy::{locked, Arm, Reaction, Root};
 use crate::tests::world::Coordinator;
 
 /// A policy as a scenario introduces it: `"OrderToInventory" translating
@@ -92,20 +92,6 @@ fn policy(w: &mut Coordinator, header: Header) {
 )]
 fn sends_to_root(w: &mut Coordinator, header: Header, command: String, to: Address, on: String) {
     let reaction = reaction(&on, &to.domain, &command, Root::Named(to.root));
-    reacts(w, &header, reaction);
-}
-
-#[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") that sends (\w+) to "([\w-]+)" root the trigger's correlation on (\w+)$"#
-)]
-fn sends_to_correlation(
-    w: &mut Coordinator,
-    header: Header,
-    command: String,
-    domain: String,
-    on: String,
-) {
-    let reaction = reaction(&on, &domain, &command, Root::TriggerCorrelation);
     reacts(w, &header, reaction);
 }
 
@@ -247,46 +233,11 @@ fn answers_in_order(
     }
 }
 
-/// From here on the last policy sends each of its reactions of type
-/// `command` as a fact.
-pub(crate) fn sends_as_fact(w: &Coordinator, command: &str) {
-    let def = w.policies.last().expect("a policy");
-    for reaction in &mut locked(&def.script).reactions {
-        if reaction.command == command {
-            reaction.arm = Arm::Fact;
-        }
-    }
-}
-
 #[given(
     regex = r#"^no component of "([\w-]+)" is registered with the policy's coordinator, and it knows no coordinator for "[\w-]+"$"#
 )]
 fn unregistered(w: &mut Coordinator, domain: String) {
     w.absent.insert(domain);
-}
-
-#[given(regex = r"^a coordinator whose chain depth limit is (\d+)$")]
-fn depth_limit(w: &mut Coordinator, limit: usize) {
-    w.depth = Some(limit);
-}
-
-#[given(regex = r#"^no policy translates from "([\w-]+)" to "([\w-]+)"$"#)]
-fn no_policy(w: &mut Coordinator, input: String, output: String) {
-    assert!(!w
-        .policies
-        .iter()
-        .any(|p| p.input == input && p.output == output));
-}
-
-#[given(regex = r#"^"(\w+)"'s callback fails with INTERNAL$"#)]
-fn callback_fails(w: &mut Coordinator, name: String) {
-    let def = w
-        .policies
-        .iter()
-        .find(|p| p.name == name)
-        .expect("the policy");
-    let code = crate::tests::policy::internal("CALLBACK_FAILED");
-    locked(&def.script).translation = Some(Translation::Fails(code));
 }
 
 #[when(
@@ -346,57 +297,6 @@ pub(crate) fn payment_received(w: &mut Coordinator) -> angzarr_embedded::v1::Com
 }
 
 #[given(
-    regex = r"^a policy's (\w+) reaction(?:, delivered as a ReactionDelivery with no Handling)?$"
-)]
-fn policy_emitted(w: &mut Coordinator, command: String) {
-    reactor(w, "order", &command, Root::Named("order-1".to_string()));
-    let book = payment_received(w);
-    w.pending.push(book);
-}
-
-#[given(
-    regex = r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" that sends (\w+) to ("[\w-]+" "[^"]+") on (\w+), with no expected sequence$"#
-)]
-fn sends_unhandled(
-    w: &mut Coordinator,
-    name: String,
-    input: String,
-    output: String,
-    command: String,
-    to: Address,
-    on: String,
-) {
-    let header = Header {
-        name,
-        input,
-        output,
-    };
-    let reaction = reaction(&on, &to.domain, &command, Root::Named(to.root.clone()));
-    reacts(w, &header, reaction);
-    // The stream it reaches holds three events, its head at 3.
-    let cover = w.cover(&to.domain, &to.root);
-    if w.pages(&cover).is_empty() {
-        w.write(&cover, &["OrderCreated", "ItemAdded", "OrderNoteAdded"]);
-    }
-    w.speak_of(&to.root);
-}
-
-#[given(regex = r#"^a (\w+) event at sequence (\d+) of a "([\w-]+)" stream$"#)]
-fn event_at_sequence(w: &mut Coordinator, event: String, sequence: usize, domain: String) {
-    let cover = w.cover(&domain, "p-1");
-    let mut names = vec!["PaymentOpened"; sequence];
-    names.push(&event);
-    w.write(&cover, &names);
-}
-
-#[when(regex = r#"^the policy "(\w+)" runs on the (\w+) event$"#)]
-async fn policy_runs(w: &mut Coordinator, _name: String, _event: String) {
-    w.begin();
-    let resumed = w.resume().await;
-    w.resumed.push(resumed);
-}
-
-#[given(
     regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose business code answers an (\w+) event with one (command|fact) Output (\w+) for root "([^"]+)"$"#
 )]
 fn answers_one_output(
@@ -413,8 +313,9 @@ fn answers_one_output(
     owned_elsewhere(w, &header.output);
 }
 
-/// `domain` owned by a coordinator elsewhere, so each `ReactionDelivery`
-/// the policy's coordinator stamps for it is seen whole as it leaves.
+/// `domain` owned by a coordinator elsewhere, so each CommandBook and
+/// reference book the policy's coordinator stamps for it is seen whole as
+/// it leaves.
 fn owned_elsewhere(w: &mut Coordinator, domain: &str) {
     w.remotes.entry(domain.to_string()).or_default();
 }
@@ -445,15 +346,4 @@ fn reaction_for_this_stream(w: &mut Coordinator, header: Header, on: String, com
     let order = w.order().root.expect("a root").to_string();
     let reaction = reaction(&on, &header.output, &command, Root::Named(order));
     reacts(w, &header, reaction);
-}
-
-#[when("the policy's coordinator delivers the reaction through Deliver")]
-async fn delivers_through_deliver(w: &mut Coordinator) {
-    // The policy's coordinator is this kernel: its reaction to a source
-    // event is delivered as a step of the source's chain.
-    let def = w.policies.last().expect("a policy");
-    let on = locked(&def.script).reactions[0].on.clone();
-    let cover = w.cover(&def.input.clone(), "p-1");
-    w.begin();
-    w.record(&cover, &on, None).await;
 }

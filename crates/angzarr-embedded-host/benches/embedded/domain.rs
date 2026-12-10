@@ -9,7 +9,7 @@ use std::fmt;
 
 use angzarr_embedded::angzarr_router::domain::{DomainDispatch, Emit};
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic, Report};
-use angzarr_embedded::v1::{command_page, Command, CommandBook, CommandPage, Cover, Uuid};
+use angzarr_embedded::v1::{command_page, ClientProvenance, CommandBook, CommandPage, Cover, Uuid};
 use angzarr_embedded::{
     pack, Any, Domain, PageContext, Payload, PayloadError, Registry, Sampled, State, Timestamp,
     Upcaster,
@@ -161,8 +161,8 @@ pub fn add(root: u128, id: u128, times: u32) -> CommandBook {
         cover: Some(stream(root)),
         page: Some(CommandPage {
             command_id: Some(Uuid::from_bytes(id.to_be_bytes())),
-            body: Some(command_page::Body::Command(Command {
-                payload: Some(Add { n: 1, times }.to_any()),
+            payload: Some(Add { n: 1, times }.to_any()),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
             ..CommandPage::default()

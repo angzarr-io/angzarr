@@ -1,6 +1,6 @@
-//! `Subscribe` over a real Unix socket: one stream, caught up from the
-//! subscriber's resume point and then followed live, as a subscriber that
-//! has only a socket path and a token sees it. Live is pushed by the
+//! `Subscribe` over a real Unix socket: one stream, or every stream of a
+//! domain, caught up from the subscriber's resume point and then followed
+//! live, as a subscriber that has only a socket path and a token sees it. Live is pushed by the
 //! store's commit signal; a commit the push cannot see (another process's)
 //! is found by the change token's poll. Each test names its follow policy,
 //! so which of the two delivered a page is never in doubt.
@@ -23,10 +23,10 @@ use angzarr_coordinator_grpc::{
 };
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, ChangeToken, CommitWait, StoreError};
-use angzarr_proto::v1::{Cover, EventBook, Uuid};
+use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence, Uuid};
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
-    subscribe_request, CorrelationFrom, StreamFrom, SubscribeRequest,
+    subscribe_request, CorrelationFrom, DomainFrom, StreamCursor, StreamFrom, SubscribeRequest,
 };
 use angzarr_reads::{Query, ReadError, Reads};
 use counter::{bearing, commands, counted, cover, Counter, Tokens, DOMAIN, READER, SEVEN, WRITER};
@@ -65,6 +65,17 @@ impl<R: Served> Served for Unpushed<R> {
 }
 
 impl<R: Queries> Queries for Unpushed<R> {
+    fn streams<'a>(
+        &'a self,
+        domain: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+        self.0.streams(domain)
+    }
+
+    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
+        self.0.edition_known(name)
+    }
+
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
         self.0.events(query)
     }
@@ -93,6 +104,17 @@ impl<R: Served> Served for Failing<R> {
 }
 
 impl<R: Queries> Queries for Failing<R> {
+    fn streams<'a>(
+        &'a self,
+        domain: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+        self.reads.streams(domain)
+    }
+
+    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
+        self.reads.edition_known(name)
+    }
+
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
         self.reads.events(query)
     }
@@ -125,6 +147,17 @@ impl<R: Served> Served for Counting<R> {
 }
 
 impl<R: Queries> Queries for Counting<R> {
+    fn streams<'a>(
+        &'a self,
+        domain: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+        self.reads.streams(domain)
+    }
+
+    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
+        self.reads.edition_known(name)
+    }
+
     fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
         self.events.fetch_add(1, Ordering::SeqCst);
         self.reads.events(query)
@@ -207,7 +240,7 @@ impl Following {
     async fn write(&self, stream: u8, n: usize, tag: &str) {
         for i in 0..n {
             commands(&self.channel)
-                .handle(bearing(counted(stream, &format!("{tag}-{i}")), WRITER))
+                .record(bearing(counted(stream, &format!("{tag}-{i}")), WRITER))
                 .await
                 .expect("applied");
         }
@@ -243,7 +276,7 @@ fn from_cover(cover: Option<Cover>, from_sequence: u64) -> SubscribeRequest {
     SubscribeRequest {
         target: Some(subscribe_request::Target::Stream(StreamFrom {
             cover,
-            from_sequence,
+            from_sequence: Some(Sequence::at(from_sequence)),
         })),
     }
 }
@@ -260,7 +293,7 @@ async fn sequences(books: &mut Streaming<EventBook>, count: usize) -> Vec<u64> {
             .expect("the stream is still open");
         assert_eq!(book.cover.as_ref().map(|c| c.domain.as_str()), Some(DOMAIN));
         assert!(!book.pages.is_empty(), "no empty book is sent");
-        got.extend(book.pages.iter().map(|page| page.sequence));
+        got.extend(book.pages.iter().map(EventPage::plain_sequence));
     }
     got
 }
@@ -345,6 +378,161 @@ async fn writes_racing_the_catch_up_are_delivered_once_each_in_order() {
     writer.await.unwrap();
     assert_eq!(got, (0..45).collect::<Vec<_>>());
     quiet(&mut books, "a repeat").await;
+}
+
+// --------------------------------------------------- a domain's streams
+
+/// A subscription to every stream of the counter's domain on `edition`,
+/// each listed stream from its cursor.
+fn domain(seen: &[(u8, u64)], edition: Option<&str>) -> SubscribeRequest {
+    let seen = seen
+        .iter()
+        .map(|&(stream, next)| StreamCursor {
+            cover: Some(Cover {
+                edition: edition.map(str::to_string),
+                ..cover(stream)
+            }),
+            next_sequence: Some(Sequence::at(next)),
+        })
+        .collect();
+    SubscribeRequest {
+        target: Some(subscribe_request::Target::Domain(DomainFrom {
+            domain: DOMAIN.to_string(),
+            seen,
+            edition: edition.map(str::to_string),
+        })),
+    }
+}
+
+/// The next `count` pages, keyed by their stream's root byte, each
+/// stream's in the order they came.
+async fn by_stream(books: &mut Streaming<EventBook>, count: usize) -> BTreeMap<u8, Vec<u64>> {
+    let mut got: BTreeMap<u8, Vec<u64>> = BTreeMap::new();
+    let mut seen = 0;
+    while seen < count {
+        let book = tokio::time::timeout(PATIENCE, books.message())
+            .await
+            .unwrap_or_else(|_| panic!("only {got:?} came in time"))
+            .expect("no error")
+            .expect("the stream is still open");
+        let root = book
+            .cover
+            .as_ref()
+            .and_then(|c| c.root.as_ref())
+            .expect("a root");
+        let pages = got.entry(root.value[0]).or_default();
+        pages.extend(book.pages.iter().map(EventPage::plain_sequence));
+        seen += book.pages.len();
+    }
+    got
+}
+
+/// C-0953: a domain subscription catches up every stream of the domain,
+/// each in sequence order, then goes live, a stream that starts after it
+/// opened included; another domain's commits never reach it.
+#[tokio::test]
+async fn a_domain_subscription_catches_up_every_stream_then_goes_live() {
+    let served = serve("sub-domain", pushed()).await;
+    served.write(1, 3, "one").await;
+    served.write(2, 2, "two").await;
+    let mut books = served.subscribe(WRITER, domain(&[], None)).await.unwrap();
+    assert_eq!(
+        by_stream(&mut books, 5).await,
+        BTreeMap::from([(1, vec![0, 1, 2]), (2, vec![0, 1])])
+    );
+    served.write(3, 1, "three").await;
+    served.write(1, 1, "one-more").await;
+    assert_eq!(
+        by_stream(&mut books, 2).await,
+        BTreeMap::from([(1, vec![3]), (3, vec![0])])
+    );
+}
+
+/// C-0954: each listed stream resumes from its cursor, inclusive; a stream
+/// not listed is read from its start.
+#[tokio::test]
+async fn a_domain_subscription_resumes_each_stream_from_its_cursor() {
+    let served = serve("sub-domain-cursor", pushed()).await;
+    served.write(1, 4, "one").await;
+    served.write(2, 2, "two").await;
+    let mut books = served
+        .subscribe(WRITER, domain(&[(1, 3)], None))
+        .await
+        .unwrap();
+    assert_eq!(
+        by_stream(&mut books, 3).await,
+        BTreeMap::from([(1, vec![3]), (2, vec![0, 1])])
+    );
+    quiet(&mut books, "a page below the cursor").await;
+}
+
+/// C-0955: a domain subscription in an edition reads only the streams
+/// forked into it, as the edition reads them.
+#[tokio::test]
+async fn a_domain_subscription_in_an_edition_reads_only_its_forked_streams() {
+    let served = serve("sub-domain-edition", pushed()).await;
+    served.write(1, 2, "one").await;
+    served.write(2, 2, "two").await;
+    let root = angzarr_proto::uuid::Uuid::try_from(&cover(1).root.unwrap()).unwrap();
+    let forked = angzarr_ports::StreamRef {
+        domain: DOMAIN,
+        root,
+        edition: Some("what-if"),
+    };
+    angzarr_ports::contract::fork(&*served.store, forked).await;
+    let as_read = counter::events(
+        &served.channel,
+        WRITER,
+        angzarr_proto_transport_distributed::v1::Query {
+            cover: Some(Cover {
+                edition: Some("what-if".to_string()),
+                ..cover(1)
+            }),
+            ..counter::from_sequence(1, 0)
+        },
+    )
+    .await
+    .unwrap();
+    let expected: Vec<u64> = as_read[0]
+        .pages
+        .iter()
+        .map(EventPage::plain_sequence)
+        .collect();
+
+    let mut books = served
+        .subscribe(WRITER, domain(&[], Some("what-if")))
+        .await
+        .unwrap();
+    assert_eq!(
+        by_stream(&mut books, expected.len()).await,
+        BTreeMap::from([(1, expected)])
+    );
+    quiet(&mut books, "a stream not forked into the edition").await;
+}
+
+/// C-0831, C-0830: a domain subscription naming an edition nothing is
+/// forked into is NOT_FOUND; one whose cursor is of another domain is
+/// INVALID_ARGUMENT; neither delivers anything.
+#[tokio::test]
+async fn a_domain_subscription_to_an_unknown_edition_or_with_a_foreign_cursor_is_refused() {
+    let served = serve("sub-domain-refused", pushed()).await;
+    served.write(1, 1, "one").await;
+    let status = served
+        .subscribe(WRITER, domain(&[], Some("what-if")))
+        .await
+        .unwrap_err();
+    assert_eq!(status.code(), Code::NotFound);
+
+    let mut foreign = domain(&[(1, 0)], None);
+    if let Some(subscribe_request::Target::Domain(from)) = foreign.target.as_mut() {
+        from.seen[0].cover.as_mut().unwrap().domain = "payment".to_string();
+    }
+    let status = served.subscribe(WRITER, foreign).await.unwrap_err();
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        reason(&status),
+        "angzarr-coordinator-grpc-subscribe-bad-cursor"
+    );
 }
 
 // ------------------------------------------------ the fallback: the poll
@@ -486,7 +674,7 @@ async fn a_stream_the_caller_may_not_follow_answers_as_an_absent_one() {
     // Its own stream it follows.
     let mut owned = served.subscribe(SEVEN, from(7, 0)).await.unwrap();
     commands(&served.channel)
-        .handle(bearing(counted(7, "owned"), SEVEN))
+        .record(bearing(counted(7, "owned"), SEVEN))
         .await
         .unwrap();
     assert_eq!(sequences(&mut owned, 1).await, vec![0]);
@@ -597,7 +785,7 @@ async fn a_subscription_cut_by_the_connection_age_resumes_from_its_position() {
     let mut got = sequences(&mut books, 2).await;
     let cut = tokio::time::timeout(PATIENCE, async {
         while let Ok(Some(book)) = books.message().await {
-            got.extend(book.pages.iter().map(|page| page.sequence));
+            got.extend(book.pages.iter().map(EventPage::plain_sequence));
         }
     })
     .await;
@@ -608,7 +796,7 @@ async fn a_subscription_cut_by_the_connection_age_resumes_from_its_position() {
         .await
         .unwrap();
     commands(&channel)
-        .handle(bearing(counted(1, "after-the-cut"), WRITER))
+        .record(bearing(counted(1, "after-the-cut"), WRITER))
         .await
         .unwrap();
     let missing = (3 - resume) as usize;

@@ -2,12 +2,18 @@
 //! it completes paired, in code, with the undo that reverses it, and the
 //! rollback built from them, so an author never writes it twice.
 //!
-//! The journal is the PM's own events, folded into its state: a step is
-//! completed once the event recording its reply is folded, and the state
-//! says so ([`Compensation::step`]'s `recorded`). An undo is an event of
-//! the PM's own, built from that record, which the PM's outbound policy
-//! turns into what the step's destination declares: a fact (decisions 14.69
-//! and 14.83), so an undo is never refused and compensation never loops.
+//! A process manager handles events only (decision 14.118): a step
+//! completes when its destination records the event that says so, which
+//! the PM records as an event of its own. The journal is the PM's own
+//! events, folded into its state: a step is completed once its recording
+//! event is folded, and the state says so ([`Compensation::step`]'s
+//! `recorded`). A rollback starts from either of the PM's calls, React
+//! handed an event meaning the work cannot finish or Translate handed the
+//! refusal of a command it sent (the owner's ruling Q6), and both answer
+//! the same [`Compensated`]: the failed event, and each completed step's
+//! undo, newest first, which the PM sends itself in the same outbox write.
+//! An undo is a fact of the step's destination (decision 14.83), so it is
+//! never refused and compensation never loops.
 //!
 //! ```ignore
 //! let compensation = Compensation::new(
@@ -17,12 +23,13 @@
 //! .step::<Inventory, ReleaseStock, _>(
 //!     "reserve stock",
 //!     |state| (!state.reservation_id.is_empty())
-//!         .then(|| StockReserved { reservation_id: state.reservation_id.clone() }),
-//!     |reserved| StockReleaseDue { reservation_id: reserved.reservation_id.clone() }.into(),
+//!         .then(|| ReservationRecorded { reservation_id: state.reservation_id.clone() }),
+//!     |recorded| release_stock_output(recorded),
 //! )?;
-//! // a step refused: the failed event, then each completed step's undo,
-//! // newest first
-//! let events = compensation.rollback(state, "payment declined".into());
+//! // the work cannot finish: the failed event, and the completed steps'
+//! // undos to send, newest first
+//! let Compensated { events, outputs } =
+//!     compensation.rollback(state, "payment declined".into());
 //! ```
 //!
 //! Which event undoes which step is known only here, so registering a step
@@ -46,30 +53,42 @@ type Failed<S, E, R> = Box<dyn Fn(&S, R) -> E + Send + Sync>;
 /// Whether the state has rolled back.
 type RolledBack<S> = Box<dyn Fn(&S) -> bool + Send + Sync>;
 /// A step's undo, when the state records it done.
-type Recorded<S, E> = Box<dyn Fn(&S) -> Option<E> + Send + Sync>;
-/// A step's undo of a reply recording it done, the reply's type erased.
-type Replied<E> = Box<dyn Fn(&dyn Any) -> Option<E> + Send + Sync>;
+type Recorded<S, O> = Box<dyn Fn(&S) -> Option<O> + Send + Sync>;
+/// A step's undo of the event recording it done, that event's type erased.
+type Replied<O> = Box<dyn Fn(&dyn Any) -> Option<O> + Send + Sync>;
 
-/// A process manager's steps, each with its undo, and the events that
-/// roll it back: `S` its state, `E` its events, `R` a rollback's reason.
-pub struct Compensation<S, E, R = String> {
+/// What a process manager's call answers when the tooling builds it: its
+/// own `events`, and the `outputs` it sends with them, in one outbox write
+/// (decision 14.118; `ProcessManagerResponse`'s `events` and `outputs`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Compensated<E, O> {
+    /// Its own events, in order.
+    pub events: Vec<E>,
+    /// What it sends: here, steps' undos, each a fact.
+    pub outputs: Vec<O>,
+}
+
+/// A process manager's steps, each with its undo, and the answer that
+/// rolls it back: `S` its state, `E` its events, `O` what it sends (an
+/// undo), `R` a rollback's reason.
+pub struct Compensation<S, E, O, R = String> {
     failed: Failed<S, E, R>,
     rolled_back: RolledBack<S>,
-    steps: Vec<Step<S, E>>,
+    steps: Vec<Step<S, O>>,
 }
 
 /// One registered step.
-struct Step<S, E> {
+struct Step<S, O> {
     name: &'static str,
-    /// The type of the event recording it done.
+    /// The type of the PM's event recording it done.
     forward: TypeId,
     /// Its undo, when the state records it done.
-    recorded: Recorded<S, E>,
-    /// Its undo of a reply recording it done.
-    replied: Replied<E>,
+    recorded: Recorded<S, O>,
+    /// Its undo of the event recording it done.
+    replied: Replied<O>,
 }
 
-impl<S, E, R> Compensation<S, E, R> {
+impl<S, E, O, R> Compensation<S, E, O, R> {
     /// No steps yet: `failed` builds a rollback's failed event from the
     /// state and the reason, whose fold marks the state rolled back,
     /// which `rolled_back` reads.
@@ -85,17 +104,17 @@ impl<S, E, R> Compensation<S, E, R> {
     }
 
     /// These steps and the step `name`, registered after them (a rollback
-    /// undoes it before them): `recorded` reads from the state the event
-    /// `F` that recorded it done, or `None` while it is not; `undo` builds
-    /// its undo from that event. Its undo becomes `U` at `D`, the step's
-    /// destination: checked here, at registration, against what `D`
-    /// declares; a `U` that is one of `D`'s commands, which may be refused,
-    /// is refused ([`UndoTargetsCommand`]; decision 14.83).
+    /// undoes it before them): `recorded` reads from the state the PM's
+    /// event `F` that recorded it done, or `None` while it is not; `undo`
+    /// builds from that event the output sending its undo, a `U` to `D`,
+    /// the step's destination. Checked here, at registration, against what
+    /// `D` declares: a `U` that is one of `D`'s commands, which may be
+    /// refused, is refused ([`UndoTargetsCommand`]; decision 14.83).
     pub fn step<D, U, F>(
         mut self,
         name: &'static str,
         recorded: impl Fn(&S) -> Option<F> + Send + Sync + 'static,
-        undo: impl Fn(&F) -> E + Send + Sync + 'static,
+        undo: impl Fn(&F) -> O + Send + Sync + 'static,
     ) -> Result<Self, UndoTargetsCommand>
     where
         D: CommandTarget,
@@ -120,19 +139,27 @@ impl<S, E, R> Compensation<S, E, R> {
         Ok(self)
     }
 
-    /// The rollback of `state` for `reason`: the failed event, then the
-    /// undo of each step the state records done, newest first (the
-    /// reverse of their registration). One handling's events.
-    pub fn rollback(&self, state: &S, reason: R) -> Vec<E> {
-        let failed = (self.failed)(state, reason);
-        let undos = self.steps.iter().rev().filter_map(|s| (s.recorded)(state));
-        std::iter::once(failed).chain(undos).collect()
+    /// The rollback of `state` for `reason`: the failed event alone, and
+    /// the undo of each step the state records done, newest first (the
+    /// reverse of their registration). One call's answer, from React or
+    /// Translate alike.
+    pub fn rollback(&self, state: &S, reason: R) -> Compensated<E, O> {
+        Compensated {
+            events: vec![(self.failed)(state, reason)],
+            outputs: self
+                .steps
+                .iter()
+                .rev()
+                .filter_map(|s| (s.recorded)(state))
+                .collect(),
+        }
     }
 
-    /// The events recording `reply`, the event that records a step done:
-    /// the reply alone, or, once `state` has rolled back (a reply that
-    /// arrived late), the reply and at once its step's undo.
-    pub fn reply<F>(&self, state: &S, reply: F) -> Vec<E>
+    /// The answer recording `reply`, the PM's event that records a step
+    /// done: that event, sending nothing, or, once `state` has rolled back
+    /// (a step that completed after the rollback), that event and at once
+    /// its step's undo.
+    pub fn reply<F>(&self, state: &S, reply: F) -> Compensated<E, O>
     where
         F: Into<E> + 'static,
     {
@@ -145,11 +172,14 @@ impl<S, E, R> Compensation<S, E, R> {
         } else {
             None
         };
-        std::iter::once(reply.into()).chain(undo).collect()
+        Compensated {
+            events: vec![reply.into()],
+            outputs: undo.into_iter().collect(),
+        }
     }
 }
 
-impl<S, E, R> fmt::Debug for Compensation<S, E, R> {
+impl<S, E, O, R> fmt::Debug for Compensation<S, E, O, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let steps: Vec<&str> = self.steps.iter().map(|s| s.name).collect();
         f.debug_struct("Compensation")

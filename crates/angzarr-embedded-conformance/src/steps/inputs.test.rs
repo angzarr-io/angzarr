@@ -14,7 +14,7 @@ fn command_expecting(w: &mut Coordinator, name: String, expected: u64) {
     let cover = w.order();
     let book = w.command(&cover, &name);
     w.pending
-        .push(Coordinator::handled_as(book, Some(expected)));
+        .push(Coordinator::handled_as(book, Some(expected)).into());
 }
 
 #[given(
@@ -23,7 +23,7 @@ fn command_expecting(w: &mut Coordinator, name: String, expected: u64) {
 fn command_unhandled(w: &mut Coordinator, name: String) {
     let cover = w.order();
     let book = w.command(&cover, &name);
-    w.pending.push(book);
+    w.pending.push(book.into());
 }
 
 #[given(
@@ -46,18 +46,18 @@ async fn applied_with_id(w: &mut Coordinator, command_id: String, sequence: u64)
     regex = r"^a retry of that AddItem command, with the same command_id and expected sequence (\d+)$"
 )]
 fn retry_of_applied(w: &mut Coordinator, expected: u64) {
-    let book = Coordinator::handled_as(w.last_book(), Some(expected));
-    w.pending.push(book);
+    let book = Coordinator::handled_as(w.last_command(), Some(expected));
+    w.pending.push(book.into());
 }
 
 #[given(
-    regex = r#"^an? (\w+) (fact|command) for the "order" stream, sent through \w+ by a (?:client|caller) waiting for the answer$"#
+    regex = r#"^an? (\w+) (fact|command) for the "order" stream(?: with no expected sequence)?, sent through \w+ by a (?:client|caller) waiting for the answer$"#
 )]
 fn input_for_order(w: &mut Coordinator, name: String, kind: String) {
     let cover = w.order();
     let book = match kind.as_str() {
-        "fact" => w.fact(&cover, &name, "shipment-S1"),
-        _ => w.command(&cover, &name),
+        "fact" => w.fact(&cover, &name, "shipment-S1").into(),
+        _ => w.command(&cover, &name).into(),
     };
     w.pending.push(book);
 }
@@ -69,24 +69,13 @@ async fn processes(w: &mut Coordinator) {
     w.handle_pending().await;
 }
 
-#[when("the caller sends the same command twice")]
-async fn sends_twice(w: &mut Coordinator) {
-    w.begin();
-    let book = w.pending.pop().expect("a command");
-    w.handle(book.clone()).await;
-    w.handle(book).await;
-}
-
 #[when("the coordinator processes the same command again")]
 async fn processes_again(w: &mut Coordinator) {
     let book = w.last_book();
     w.handle(book).await;
 }
 
-#[given(
-    regex = r"^(?:AddItem's \(command\) declaration names (?:no refuses type|the refusal \w+ in its refuses, declared FAILED_PRECONDITION)|the order aggregate declares command AddItem)$"
-)]
-fn declared(_w: &mut Coordinator) {
-    // What a command declares is its generated code's: the coordinator
-    // never reads it, so its refusals are the business code's to answer.
+#[given(regex = r"^the order aggregate declares command (\w+)$")]
+fn declares_command(w: &mut Coordinator, name: String) {
+    w.business("order").sent(&name);
 }

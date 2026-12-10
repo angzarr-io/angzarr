@@ -1,5 +1,6 @@
-//! `EventQueryService`: `GetEvents` through the gate onto the reads engine;
-//! the other RPCs are UNIMPLEMENTED with a typed status.
+//! `EventQueryService`: `GetEvents` and `ListStreams` (with its domain
+//! filter) through the gate onto the reads engine; the other RPCs are
+//! UNIMPLEMENTED with a typed status.
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
@@ -7,10 +8,10 @@ use std::slice::from_ref;
 
 use angzarr_coordinator::{Gate, Reach, ReadOp, Served};
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
-use angzarr_proto::v1::{Cover, EventBook};
+use angzarr_proto::v1::{Cover, EventBook, Sequence};
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
 use angzarr_proto_transport_distributed::v1::temporal_query::PointInTime;
-use angzarr_proto_transport_distributed::v1::{query, CorrelationQuery, Query};
+use angzarr_proto_transport_distributed::v1::{query, CorrelationQuery, ListStreamsRequest, Query};
 use angzarr_reads::{Query as ReadQuery, ReadError, ReadPorts, Reads, Select};
 use tonic::{Request, Response, Status};
 
@@ -27,18 +28,14 @@ pub trait Queries: Served + MaybeSend + MaybeSync {
     ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>>;
 
     /// Every stream of `domain` (every domain when `None`) the store holds,
-    /// for `ListStreams`; `None` for a read half that does not list (the RPC
-    /// is then UNIMPLEMENTED, as it always was). With the `tail` feature
-    /// [`ServedReads`] lists.
-    // The default body IS `None`: a mutant that replaces it is the same code.
-    #[cfg_attr(test, mutants::skip)]
+    /// one cover each, for `ListStreams`.
     fn streams<'a>(
         &'a self,
         domain: Option<&'a str>,
-    ) -> Option<BoxFuture<'a, Result<Vec<Cover>, ReadError>>> {
-        let _ = domain;
-        None
-    }
+    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>>;
+
+    /// Whether some stream is forked into edition `name`.
+    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>>;
 }
 
 /// A [`Reads`] engine and the reach it serves each domain at.
@@ -68,18 +65,17 @@ impl<S: ReadPorts + MaybeSend + MaybeSync> Queries for ServedReads<S> {
         Box::pin(async move { self.reads.events(query).await })
     }
 
-    #[cfg(feature = "tail")]
     fn streams<'a>(
         &'a self,
         domain: Option<&'a str>,
-    ) -> Option<BoxFuture<'a, Result<Vec<Cover>, ReadError>>> {
-        Some(Box::pin(async move {
-            let mut covers = self.reads.list_streams().await?;
-            if let Some(domain) = domain {
-                covers.retain(|cover| cover.domain == domain);
-            }
-            Ok(covers)
-        }))
+    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+        Box::pin(async move { self.reads.list_streams(domain).await })
+    }
+
+    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
+        Box::pin(async move {
+            Ok(angzarr_ports::EditionKnown::edition_known(self.reads.store(), name).await?)
+        })
     }
 }
 
@@ -88,20 +84,29 @@ type Books =
 type Covers =
     Pin<Box<dyn tonic::codegen::tokio_stream::Stream<Item = Result<Cover, Status>> + Send>>;
 
+/// A wire position as the stored event's plain sequence: the reads engine
+/// selects whole stored events (a split's parts travel together), and an
+/// unset one is 0, the stream's start.
+fn plain(at: Option<Sequence>) -> u64 {
+    at.map_or(0, |at| at.sequence)
+}
+
 /// The wire query as the reads engine's: which pages of the stream, from
 /// which correlation. An unset selection is every page.
 fn read_query(query: Query) -> ReadQuery {
     let select = match query.selection {
         None => Select::All,
         Some(query::Selection::Range(range)) => Select::Range {
-            from: range.lower,
-            to: range.upper,
+            from: plain(range.lower),
+            to: range.upper.map(|upper| upper.sequence),
         },
         Some(query::Selection::Sequences(set)) => {
-            Select::Sequences(set.values.into_iter().collect())
+            Select::Sequences(set.values.into_iter().map(|at| at.sequence).collect())
         }
         Some(query::Selection::Temporal(temporal)) => match temporal.point_in_time {
-            Some(PointInTime::AsOfSequence(sequence)) => Select::AsOfSequence(sequence),
+            Some(PointInTime::AsOfSequence(sequence)) => {
+                Select::AsOfSequence(plain(Some(sequence)))
+            }
             Some(PointInTime::AsOfTime(time)) => Select::AsOfTime(time),
             None => Select::All,
         },
@@ -148,6 +153,7 @@ where
             // A stream the caller may not read is an absent one: empty at 0.
             Err(_denied) => vec![EventBook {
                 cover: Some(query.cover),
+                next_sequence: Some(Sequence::at(0)),
                 ..EventBook::default()
             }],
         };
@@ -167,19 +173,36 @@ where
 
     type ListStreamsStream = Covers;
 
-    async fn list_streams(&self, request: Request<()>) -> Result<Response<Covers>, Status> {
-        if self.coordinator.reads().streams(None).is_none() {
-            return Err(unimplemented("list_streams"));
+    /// One cover per stream of the request's domain (every domain when
+    /// unset; C-0832, C-0957), each one the caller may list. A read is a
+    /// filter, never an error: a caller that may not list, or owns none,
+    /// is answered no stream.
+    async fn list_streams(
+        &self,
+        request: Request<ListStreamsRequest>,
+    ) -> Result<Response<Covers>, Status> {
+        let presented = Presented::of(&request)?;
+        let session = self.session(&presented).await?;
+        if !session.still_valid().await {
+            return Err(status_of(&angzarr_coordinator::Unauthenticated.coded()));
         }
-        #[cfg(feature = "tail")]
-        {
-            let presented = Presented::of(&request)?;
-            crate::tail::listed(self, &presented, None).await
-        }
-        #[cfg(not(feature = "tail"))]
-        {
-            let _ = request;
-            Err(unimplemented("list_streams"))
-        }
+        let domain = request.into_inner().domain;
+        let mut covers = match session.authorize_streams(ReadOp::ListStreams, &[]) {
+            Ok(()) => self
+                .coordinator
+                .reads()
+                .streams(domain.as_deref())
+                .await
+                .map_err(|failure| status_of(&failure))?,
+            Err(_denied) => Vec::new(),
+        };
+        covers.retain(|cover| {
+            session
+                .authorize_streams(ReadOp::ListStreams, from_ref(cover))
+                .is_ok()
+        });
+        Ok(Response::new(Box::pin(tokio_stream::iter(
+            covers.into_iter().map(Ok),
+        ))))
     }
 }

@@ -114,27 +114,16 @@ pub(crate) const OWN_FIRST: &str =
 pub(crate) const LIST_EDITIONS: &str = "SELECT edition, domain, root, MIN(sequence) FROM events \
      WHERE edition <> '' GROUP BY edition, domain, root ORDER BY edition, domain, root";
 
-/// Row `(1)` while some stream holds a row of edition `?1`, a fork of it
-/// remaining: the edition exists.
+/// Row `(1)` while some stream holds a row of edition `?1`, a fork of it:
+/// the edition exists.
 pub(crate) const EDITION_EXISTS: &str =
     "SELECT 1 FROM events WHERE edition = ?1 AND edition <> '' LIMIT 1";
 
-/// Delete every position on a stream (`?1` domain, `?2` edition column,
-/// `?3` root).
-pub(crate) const DELETE_POSITIONS: &str =
-    "DELETE FROM positions WHERE domain = ?1 AND edition = ?2 AND root = ?3";
-
-/// Keep that the write of an outbox entry (`?1`) touched edition stream
-/// `?2` (domain), `?3` (edition), `?4` (root).
-pub(crate) const PUT_OUTBOX_EDITION_STREAM: &str =
-    "INSERT INTO outbox_edition_streams (id, domain, edition, root) VALUES (?1, ?2, ?3, ?4) \
-     ON CONFLICT DO NOTHING";
-
-/// Delete the pending entries of edition `?3` written with its stream
-/// `?1` (domain), `?2` (root): the stream's removal takes them,
-/// undelivered. Their stream rows go with them (the migration's trigger).
-pub(crate) const DELETE_EDITION_OUTBOX: &str = "DELETE FROM outbox WHERE edition = ?3 AND id IN \
-     (SELECT id FROM outbox_edition_streams WHERE domain = ?1 AND edition = ?3 AND root = ?2)";
+/// Rows `(domain, root)` of every stream forked in edition `?1`, by
+/// stream: what `EndEdition` ends. As [`LIST_EDITIONS`], `edition <> ''`
+/// is there for the planner to use `events_of_editions`.
+pub(crate) const EDITION_STREAMS: &str = "SELECT DISTINCT domain, root FROM events \
+     WHERE edition = ?1 AND edition <> '' ORDER BY domain, root";
 
 /// Rows `(edition, root)` of `?1`'s streams holding a row of their own,
 /// main first (`''` sorts first), then by edition, each by root.
@@ -310,6 +299,7 @@ fn of_stream<D: Dialect>(
         .add(Expr::col(root_column).eq(root(cover)))
 }
 
+#[cfg(feature = "purge")]
 fn event_of<D: Dialect>(cover: &Cover) -> Condition {
     of_stream::<D>(cover, Events::Domain, Events::Edition, Events::Root)
 }
@@ -349,7 +339,7 @@ pub(crate) fn insert_pages<D: Dialect>(
             .and_then(|m| m.causation.as_ref())
             .and_then(|causation| match causation {
                 Causation::Command(cause) => cause.command_id.as_ref(),
-                Causation::Fact(cause) => cause.command_id.as_ref(),
+                Causation::Fact(cause) => cause.fact_id.as_ref(),
             })
             .map(|id| id.value.to_vec());
         let (correlation_id, recorded_at) = meta_columns(page);
@@ -358,7 +348,7 @@ pub(crate) fn insert_pages<D: Dialect>(
                 cover.domain.clone().into(),
                 D::edition(cover).into(),
                 root(cover).into(),
-                sequence_column(page.sequence).into(),
+                sequence_column(page.plain_sequence()).into(),
                 command_id.into(),
                 page.encode_to_vec().into(),
                 correlation_id.into(),
@@ -377,15 +367,6 @@ pub(crate) fn snapshot_of<D: Dialect>(cover: &Cover) -> sea_query::SelectStateme
         .column(Snapshots::Wire)
         .from(Snapshots::Table)
         .cond_where(snapshot_of_stream::<D>(cover))
-        .to_owned()
-}
-
-/// Delete the stream's own events, and with them the command ids recorded
-/// in their rows.
-pub(crate) fn delete_events<D: Dialect>(cover: &Cover) -> DeleteStatement {
-    Query::delete()
-        .from_table(Events::Table)
-        .cond_where(event_of::<D>(cover))
         .to_owned()
 }
 
@@ -412,6 +393,7 @@ pub(crate) fn delete_events_between<D: Dialect>(
 pub(crate) const TOMBSTONE_CANDIDATES: &str = "SELECT sequence, page, wire FROM events WHERE \
      domain = ?1 AND root = ?2 AND edition = ?3 AND instr(page, ?4) > 0 ORDER BY sequence DESC";
 
+#[cfg(feature = "purge")]
 /// Delete the stream's snapshot.
 pub(crate) fn delete_snapshot<D: Dialect>(cover: &Cover) -> DeleteStatement {
     Query::delete()

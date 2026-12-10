@@ -22,10 +22,13 @@
 //!    [`Deduplicated::Duplicate`], and nothing below runs. The load comes
 //!    first so that a concurrent commit of the same command (a retry
 //!    racing its original) can never slip between the two reads unseen.
-//! 4. [`load`]: a command whose expected sequence is not the head step 3
-//!    loaded is refused `ExpectedSequenceMismatch` (decisions 14.93 and
-//!    14.94), behind or ahead alike, and its handler never runs. There is no
-//!    conflict concept (decision 14.92).
+//! 4. [`load`]: a client's expected sequence judged by its command's
+//!    conflict mode, as its descriptor declares it (decision 14.122;
+//!    pipeline.md §5): STRICT answers anything but the head ABORTED
+//!    `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`, before its handler runs;
+//!    AGGREGATE_HANDLES and COMMUTATIVE read the window, the events from
+//!    the expected sequence to the head; in every mode a window ahead of
+//!    the head or longer than the window cap is the mismatch.
 //! 5. [`decide`]: the `HandleRequest` (the stream's snapshot and events,
 //!    upcast; the input with its ids, its payload upcast through the
 //!    domain's port before step 3 decided anything by its type, decision
@@ -36,17 +39,22 @@
 //!    of the request's context and the rules version the answer reports,
 //!    which must be the registered one, as its state's type must be the
 //!    registered state's. The router catches a panicking handler, a bug.
+//!    A refusal its command does not declare is the handler's bug, INTERNAL
+//!    `ANGZARR_REASON_UNDECLARED_REFUSAL`; a stale COMMUTATIVE command's
+//!    events must be declared commuting with every event of the window, or
+//!    it is ABORTED `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE`.
 
 use angzarr_proto::v1::{
-    event_page, ComponentKind, Cover, DeliveryOutcome, EventBook, EventMeta, EventPage, Snapshot,
+    event_page, ComponentKind, ConflictMode, Cover, DeliveryOutcome, EventBook, EventMeta,
+    EventPage, Sequence, Snapshot,
 };
+use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
-use angzarr_router::hpb;
 
 use angzarr_proto::v1::reason_args as args;
 use prost_types::{Any, Timestamp};
 
-use super::check::{Arm, Identified, Malformed, Sampled};
+use super::check::{Identified, Input, Malformed, Sampled};
 use super::dead_letter::{self, Cause, Component, DeadLetterLog};
 use super::domain::Domain;
 use super::error::{cover_text, Failure, KernelError, UpcastError};
@@ -56,7 +64,7 @@ use super::route::{self, Rejected};
 use super::snapshot_policy::SnapshotPolicy;
 use super::store::Port;
 use super::stream::Stream;
-use super::target::CoordinatorPort;
+use super::target::{Answered, CoordinatorPort};
 use super::upcast::{upcast_input, upcast_pages};
 
 /// What step 3 found.
@@ -110,6 +118,13 @@ impl History {
             || self.pages.iter().any(angzarr_ports::is_fork)
     }
 
+    /// Whether this history's stream has ended: its `EditionEnded` read
+    /// (decision 14.129). Nothing is written after it, so it is among the
+    /// pages past any snapshot.
+    pub(crate) fn ended(&self) -> bool {
+        self.pages.iter().any(angzarr_ports::is_ended)
+    }
+
     /// The stream this history is, folded as `D`'s under `cover`: resumed
     /// from its snapshot ([`Stream::resume`]), or replayed from its first
     /// event ([`Stream::replay`]), each event checked and upcast as replay
@@ -147,6 +162,12 @@ pub(crate) struct Contextual {
     pub(crate) head: u64,
     /// The last event's `recorded_at`: the floor for the next.
     pub(crate) last_recorded_at: Option<Timestamp>,
+    /// The command's conflict mode, as its descriptor declares it.
+    pub(crate) conflict: ConflictMode,
+    /// The window (pipeline.md §5): a stale client command's events from
+    /// its expected sequence to the head, their event arm only, upcast.
+    /// Empty at the head, and for any other input.
+    pub(crate) window: Vec<EventPage>,
 }
 
 impl Contextual {
@@ -158,7 +179,7 @@ impl Contextual {
     /// The sequence of the snapshot the load started from, if it started
     /// from one: what the snapshot policy counts a write's events from.
     pub(crate) fn snapshot_sequence(&self) -> Option<u64> {
-        self.snapshot.as_ref().map(|snapshot| snapshot.sequence)
+        self.snapshot.as_ref().map(Snapshot::plain_sequence)
     }
 
     /// The stream as this command's step left it: the history it was
@@ -182,23 +203,19 @@ pub(crate) fn unknown_domain(domain: &str) -> KernelError {
     })
 }
 
-/// The router's (or a remote coordinator's) answer `error` to `command`,
-/// in the kernel's terms: a typed refusal ([`Rejected::of`]) is
-/// [`Failure::Rejected`]; a handler that could not be reached,
-/// [`KernelError::HandlerUnavailable`]; anything else, a framework key
-/// under a business status included (decision 14.95: only a typed refusal
-/// is one), [`KernelError::Router`].
-pub(crate) fn refused(command: &Identified, error: CodedError) -> Failure<Rejected> {
+/// The router's (or a remote coordinator's) failure `error` for
+/// `command`, in the kernel's terms: a handler that could not be reached,
+/// [`KernelError::HandlerUnavailable`]; anything else,
+/// [`KernelError::Router`]. A typed refusal is never a failure: it is the
+/// refused arm of an answer (decision 14.124).
+pub(crate) fn router_failure(command: &Identified, error: CodedError) -> Failure<Rejected> {
     if error.code == AngzarrReason::HandlerUnavailable.as_str_name() {
         return Failure::Kernel(KernelError::HandlerUnavailable {
             stream: command.cover().clone(),
             cause: error.extras.get(args::CAUSE).cloned().unwrap_or_default(),
         });
     }
-    match Rejected::of(&error) {
-        Some(rejected) => Failure::Rejected(rejected),
-        None => Failure::Kernel(KernelError::Router(error)),
-    }
+    Failure::Kernel(KernelError::Router(error))
 }
 
 /// Step 3 over `port`: load the stream, refuse an input to an edition
@@ -215,6 +232,9 @@ pub(crate) async fn deduplicate<P: Port>(
     if !loaded.history.forked_in(command.cover()) {
         return Err(not_forked(&command));
     }
+    if loaded.history.ended() {
+        return Err(edition_refused(&command, AngzarrReason::EditionEnded));
+    }
     let recorded = port
         .find_command(command.cover(), command.command_id())
         .await
@@ -230,9 +250,10 @@ pub(crate) async fn deduplicate<P: Port>(
             events: Box::new(EventBook {
                 cover: Some(command.cover().clone()),
                 snapshot: None,
-                next_sequence: pages.last().map_or(0, |p| p.sequence + 1),
+                next_sequence: Some(Sequence::at(
+                    pages.last().map_or(0, |p| p.plain_sequence() + 1),
+                )),
                 pages,
-                notices: Vec::new(),
             }),
         }),
         Admitted::Dispatch => Ok(Deduplicated::Novel(Box::new(Novel { command, loaded }))),
@@ -248,9 +269,18 @@ pub(crate) async fn deduplicate<P: Port>(
 /// typed refusal, so a policy's reaction so refused is dead-lettered and
 /// never reaches its Translate.
 fn not_forked(command: &Identified) -> Failure<Rejected> {
+    edition_refused(command, AngzarrReason::EditionNotForked)
+}
+
+/// An input to `command`'s stream refused for its edition under `reason`
+/// (FAILED_PRECONDITION), naming the stream and the edition: not forked
+/// ([`not_forked`]), or ended (`ANGZARR_REASON_EDITION_ENDED`, decision
+/// 14.129; the owner's ruling Q4, checked per stream), before business code
+/// either way, and nothing written.
+fn edition_refused(command: &Identified, reason: AngzarrReason) -> Failure<Rejected> {
     let cover = command.cover();
     Failure::Kernel(KernelError::Router(route::spec_coded(
-        AngzarrReason::EditionNotForked,
+        reason,
         [
             (args::STREAM.to_string(), cover_text(cover)),
             (
@@ -358,7 +388,7 @@ pub(crate) async fn read_history<P: Port>(
         .await
         .map_err(KernelError::Store)?
         .filter(|s| usable(s));
-    let from = snapshot.as_ref().map_or(0, |s| s.sequence + 1);
+    let from = snapshot.as_ref().map_or(0, |s| s.plain_sequence() + 1);
     let mut slice = port
         .read_from(stream, from)
         .await
@@ -368,7 +398,7 @@ pub(crate) async fn read_history<P: Port>(
         // (a purge left it, or it was written ahead of them), so it is
         // unusable, like one under other rules, and the stream is read
         // from its events.
-        (Some(s), read) if s.sequence >= read.next_sequence => {
+        (Some(s), read) if s.plain_sequence() >= read.next_sequence => {
             slice = port
                 .read_from(stream, 0)
                 .await
@@ -385,25 +415,38 @@ pub(crate) async fn read_history<P: Port>(
     Ok((history, slice.next_sequence))
 }
 
-/// Step 4: a command whose expected sequence is set and not the head step 3
-/// loaded is refused `ExpectedSequenceMismatch { expected, head }`, the
-/// framework's one typed refusal, FAILED_PRECONDITION under
-/// `ANGZARR_REASON_COMMAND_REFUSED` (decisions 14.93 and 14.94;
-/// docs/design/pipeline.md §5), before its handler runs. One with none, a
-/// reaction and a fact are decided on the current state.
-pub(crate) fn load(novel: Novel) -> Result<Contextual, Failure<Rejected>> {
+/// Step 4: a client's command whose expected sequence is set is judged by
+/// its conflict mode (decision 14.122; docs/design/pipeline.md §5), each
+/// answer a status, never a refusal, before its handler runs: STRICT
+/// answers anything but the head ABORTED
+/// `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` (expected, actual);
+/// AGGREGATE_HANDLES and COMMUTATIVE are decided at the head with the
+/// window read; in every mode an expected sequence ahead of the head, or a
+/// window longer than `window_cap` events, is the mismatch. One with none,
+/// a produced command and a fact are decided on the current state.
+pub(crate) async fn load<P: Port>(
+    port: &mut P,
+    novel: Novel,
+    registry: &Registry,
+    window_cap: u64,
+) -> Result<Contextual, Failure<Rejected>> {
     let Novel { command, loaded } = novel;
-    if let Some(expected) = command.expected_sequence() {
-        if expected != loaded.head {
-            return Err(Failure::Rejected(Rejected::mismatch(expected, loaded.head)));
-        }
-    }
     let current = loaded.current.map_err(|error| {
         Failure::Kernel(KernelError::Upcast {
             stream: command.cover().clone(),
             error,
         })
     })?;
+    let conflict = (registry.catalog()).conflict(command.domain(), type_name(&current.type_url));
+    let window = match command.expected_sequence() {
+        None => Vec::new(),
+        Some(expected) => {
+            judge(expected, loaded.head, conflict, window_cap).map_err(Failure::Kernel)?;
+            window(port, registry, &command, &loaded.history, expected)
+                .await
+                .map_err(Failure::Kernel)?
+        }
+    };
     let History {
         snapshot,
         pages,
@@ -416,7 +459,88 @@ pub(crate) fn load(novel: Novel) -> Result<Contextual, Failure<Rejected>> {
         pages,
         head: loaded.head,
         last_recorded_at,
+        conflict,
+        window,
     })
+}
+
+/// A client's `expected` sequence against the stream's `head`, under its
+/// command's `conflict` mode: the mismatch when it is ahead, when its
+/// window is longer than `window_cap`, or, STRICT, when it is not the
+/// head.
+fn judge(
+    expected: u64,
+    head: u64,
+    conflict: ConflictMode,
+    window_cap: u64,
+) -> Result<(), KernelError> {
+    let stale = match conflict {
+        ConflictMode::Unspecified => expected != head,
+        ConflictMode::AggregateHandles | ConflictMode::Commutative => {
+            expected > head || head - expected > window_cap
+        }
+    };
+    match stale {
+        true => Err(mismatch(expected, head)),
+        false => Ok(()),
+    }
+}
+
+/// `command`'s window: its stream's events from `expected` on, their event
+/// arm only (a meta-event is the system layer's), upcast as the history
+/// is. Taken from `history` when it holds them, else read from the store
+/// (a snapshot past `expected`).
+async fn window<P: Port>(
+    port: &mut P,
+    registry: &Registry,
+    command: &Identified,
+    history: &History,
+    expected: u64,
+) -> Result<Vec<EventPage>, KernelError> {
+    let held = (history.pages.first()).is_some_and(|first| first.plain_sequence() <= expected)
+        || (history.snapshot.is_none() && expected == 0);
+    let pages = match held {
+        true => history.pages.clone(),
+        false => {
+            (port.read_from(command.cover(), expected).await)
+                .map_err(KernelError::Store)?
+                .pages
+        }
+    };
+    let pages: Vec<EventPage> = (pages.into_iter())
+        .filter(|page| page.plain_sequence() >= expected)
+        .filter(|page| matches!(page.body, Some(event_page::Body::Event(_))))
+        .collect();
+    upcast_window(registry, command, pages).await
+}
+
+/// `pages` of `command`'s stream through its domain's upcaster, if any.
+async fn upcast_window(
+    registry: &Registry,
+    command: &Identified,
+    pages: Vec<EventPage>,
+) -> Result<Vec<EventPage>, KernelError> {
+    match registry.catalog().upcast_port(command.domain()) {
+        Some(port) => upcast_pages(port, command.domain(), &pages).await,
+        None => Ok(pages),
+    }
+    .map_err(|error| KernelError::Upcast {
+        stream: command.cover().clone(),
+        error,
+    })
+}
+
+/// A client's expected sequence `expected` that is not the stream's
+/// `actual` head: ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`
+/// (decision 14.122), whether behind, ahead or past the window cap.
+pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
+    KernelError::Router(route::spec_coded(
+        AngzarrReason::ExpectedSequenceMismatch,
+        [
+            (args::EXPECTED.to_string(), expected.to_string()),
+            (args::ACTUAL.to_string(), actual.to_string()),
+        ],
+    ))
 }
 
 /// Step 5: `command` through its domain's router, against its stream's
@@ -448,10 +572,19 @@ pub(crate) async fn decide(
         .await
         .map_err(kernel)?;
     // The handler's own refusal, as it made it, when it is in process:
-    // kept beside the refusal's report for the caller to match.
-    let (response, kept) = route::catching(|| handler.dispatch(&request)).await;
-    let response =
-        response.map_err(|error| failed(command, error, kept, registry, dead_letters))?;
+    // kept beside the refusal's object for the caller to match.
+    let (answered, kept) = route::catching(|| request.dispatch(handler)).await;
+    let answered = answered.map_err(|error| failed(command, error, registry, dead_letters))?;
+    let (accepted, rules_version) = match answered {
+        Answer::Accepted(accepted, rules_version) => (accepted, rules_version),
+        Answer::Refused(refusal) => {
+            if let Err(undeclared) = declared(command, registry, &refusal) {
+                return Err(failed(command, undeclared, registry, dead_letters));
+            }
+            return Err(Failure::Rejected(Rejected::of(refusal).kept(kept)));
+        }
+    };
+    commuting(command, registry, &accepted.events).map_err(kernel)?;
     let dead_letter = |error: KernelError| {
         dead_letter::write_command(dead_letters, registry.catalog(), identified, &error);
         Err(Failure::Kernel(error))
@@ -459,14 +592,14 @@ pub(crate) async fn decide(
     // Read after the answer: a child described again is registered by its
     // new descriptor before it gets work, so its answer meets its version.
     let registered = registry.catalog().rules_version(domain).unwrap_or_default();
-    if response.rules_version != registered {
+    if rules_version != registered {
         return dead_letter(KernelError::RulesVersionMismatch {
             stream: identified.cover().clone(),
             registered,
-            reported: response.rules_version,
+            reported: rules_version,
         });
     }
-    if let Some(state) = &response.state {
+    if let Some(state) = &accepted.state {
         let registered = registry
             .catalog()
             .state(domain)
@@ -480,20 +613,133 @@ pub(crate) async fn decide(
             });
         }
     }
-    let meta =
-        angzarr_router::domain::command_context(&request).event_meta(&response.rules_version);
-    Ok(stamped(response, command.head, &meta))
+    let meta = request.context().event_meta(&rules_version);
+    Ok(stamped(accepted, rules_version, command.head, &meta))
+}
+
+/// `refusal`, a typed refusal answered for `command`: one its command's
+/// descriptor declares, or the handler's bug, INTERNAL
+/// `ANGZARR_REASON_UNDECLARED_REFUSAL` naming both types (decision 14.124):
+/// a command that declares none cannot refuse.
+fn declared(command: &Contextual, registry: &Registry, refusal: &Any) -> Result<(), CodedError> {
+    let command_type = type_name(&command.current.type_url);
+    let refusal_type = type_name(&refusal.type_url);
+    let domain = command.command.domain();
+    if registry
+        .catalog()
+        .declares_refusal(domain, command_type, refusal_type)
+    {
+        return Ok(());
+    }
+    Err(route::spec_coded(
+        AngzarrReason::UndeclaredRefusal,
+        [
+            (args::COMMAND_TYPE.to_string(), command_type.to_string()),
+            (args::REFUSAL_TYPE.to_string(), refusal_type.to_string()),
+        ],
+    ))
+}
+
+/// A stale COMMUTATIVE `command`'s answered `events` against its window
+/// (pipeline.md §5): accepted when every pair of a window event's type and
+/// an answered event's type is declared commuting; otherwise ABORTED
+/// `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE` naming the window's types and
+/// the answered ones, each once, in order. Any other mode, and an empty
+/// window, has nothing to check.
+fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Result<(), KernelError> {
+    if command.conflict != ConflictMode::Commutative || command.window.is_empty() {
+        return Ok(());
+    }
+    let window = distinct(command.window.iter().filter_map(angzarr_router::page_event));
+    let answered = distinct(events.iter());
+    let domain = command.command.domain();
+    let catalog = registry.catalog();
+    let commutes =
+        (window.iter()).all(|w| (answered.iter()).all(|a| catalog.commute(domain, w, a)));
+    if commutes {
+        return Ok(());
+    }
+    Err(KernelError::Router(route::spec_coded(
+        AngzarrReason::ConflictNotCommutative,
+        [
+            (args::WINDOW_EVENT_TYPES.to_string(), window.join(", ")),
+            (args::COMMAND_EVENT_TYPES.to_string(), answered.join(", ")),
+        ],
+    )))
+}
+
+/// The full names of `payloads`' types, each once, in order.
+fn distinct<'a>(payloads: impl Iterator<Item = &'a Any>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for payload in payloads {
+        let name = type_name(&payload.type_url);
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+/// What a handler answered: accepted (its events and state, under the
+/// rules version it reported) or, for a command, refused.
+enum Answer {
+    Accepted(cpb::Accepted, String),
+    Refused(Any),
+}
+
+/// What step 5 hands business code: a command's `HandleRequest` or a
+/// fact's `RecordRequest` (decision 14.121).
+pub(crate) enum Request {
+    Handle(cpb::HandleRequest),
+    Record(cpb::RecordRequest),
+}
+
+impl Request {
+    /// The context the handler is handed with it, whose `event_meta`
+    /// stamps every event it answers.
+    pub(crate) fn context(&self) -> angzarr_router::domain::CommandContext {
+        match self {
+            Request::Handle(request) => angzarr_router::domain::command_context(request),
+            Request::Record(request) => angzarr_router::domain::fact_context(request),
+        }
+    }
+
+    /// The request through `handler`'s verb, its answer as accepted or
+    /// refused.
+    async fn dispatch(
+        &self,
+        handler: &dyn angzarr_router::router::DynCommandHandler,
+    ) -> Result<Answer, CodedError> {
+        match self {
+            Request::Handle(request) => {
+                let response = handler.handle(request).await?;
+                Ok(match response.answer {
+                    Some(cpb::handle_response::Answer::Refused(refusal)) => {
+                        Answer::Refused(refusal)
+                    }
+                    Some(cpb::handle_response::Answer::Accepted(accepted)) => {
+                        Answer::Accepted(accepted, response.rules_version)
+                    }
+                    None => Answer::Accepted(cpb::Accepted::default(), response.rules_version),
+                })
+            }
+            Request::Record(request) => {
+                let response = handler.record(request).await?;
+                Ok(Answer::Accepted(
+                    response.accepted.unwrap_or_default(),
+                    response.rules_version,
+                ))
+            }
+        }
+    }
 }
 
 /// The router's `error` for `command`, as the kernel fails it: a type the
-/// domain does not read named as sent (decision 14.39); a fact's error,
-/// which is never a refusal, its business process's bug (decision 14.72);
-/// else its refusal ([`refused`]), keeping the handler's own (`kept`), or a
-/// router error, dead-lettered when it is a handler's bug.
+/// domain does not read named as sent (decision 14.39); else a router
+/// error, dead-lettered when it is a handler's bug.
 fn failed(
     command: &Contextual,
     error: CodedError,
-    kept: Option<route::Typed>,
     registry: &Registry,
     dead_letters: &dyn DeadLetterLog,
 ) -> Failure<Rejected> {
@@ -504,12 +750,7 @@ fn failed(
         }
         _ => error,
     };
-    let error = match identified.arm() {
-        Arm::Fact => error.as_fact_failure(),
-        Arm::Command => error,
-    };
-    match refused(identified, error) {
-        Failure::Rejected(rejected) => Failure::Rejected(rejected.kept(kept)),
+    match router_failure(identified, error) {
         Failure::Kernel(KernelError::Router(coded)) if route::is_handler_fault(&coded) => {
             let error = KernelError::Router(coded);
             dead_letter::write_command(dead_letters, registry.catalog(), identified, &error);
@@ -522,20 +763,20 @@ fn failed(
 /// The answer's events, kept from the stream's `head` on, each a domain
 /// event stamped with `meta`, and its state as the snapshot at the last of
 /// them, under the rules version it reported.
-fn stamped(response: hpb::HandleResponse, head: u64, meta: &EventMeta) -> Decided {
+fn stamped(accepted: cpb::Accepted, rules_version: String, head: u64, meta: &EventMeta) -> Decided {
     let pages: Vec<EventPage> = (head..)
-        .zip(response.events)
+        .zip(accepted.events)
         .map(|(sequence, event)| EventPage {
             body: Some(angzarr_proto::v1::event_page::Body::Event(event)),
             meta: Some(meta.clone()),
-            sequence,
+            sequence: Some(Sequence::at(sequence)),
         })
         .collect();
-    let snapshot = match (pages.last(), response.state) {
+    let snapshot = match (pages.last(), accepted.state) {
         (Some(last), Some(state)) => Some(Snapshot {
             sequence: last.sequence,
             state: Some(state),
-            rules_version: response.rules_version,
+            rules_version,
         }),
         _ => None,
     };
@@ -566,7 +807,7 @@ pub(crate) async fn write_snapshot<P: Port>(
     since: Option<u64>,
     policy: &SnapshotPolicy,
 ) {
-    let due = snapshot.filter(|s| policy.due(&stream.domain, since, s.sequence));
+    let due = snapshot.filter(|s| policy.due(&stream.domain, since, s.plain_sequence()));
     if let Some(snapshot) = due {
         let _ = port.write_snapshot(stream, &snapshot).await;
     }
@@ -585,17 +826,16 @@ fn as_sent(mut error: CodedError, sent: &Any, current: &Any) -> CodedError {
     error
 }
 
-/// The `HandleRequest` step 5 hands `command`'s domain (decision 14.98):
-/// the input, its payload upcast and its handling as sent; its stream's
-/// history, its pages upcast, at the head; the instant the input is
+/// The request step 5 hands `command`'s domain (decision 14.121): the
+/// input, its payload upcast and its provenance as sent; its stream's
+/// history, its pages upcast, at the head; and the instant the input is
 /// accepted at, `max(now, the stream's last)`, what its events are
-/// recorded at (decision 14.37); and, for a reaction, its causation, the
-/// event its policy reacted to.
+/// recorded at (decision 14.37).
 pub(crate) async fn handle_request(
     command: &Contextual,
     registry: &Registry,
     now: Timestamp,
-) -> Result<hpb::HandleRequest, KernelError> {
+) -> Result<Request, KernelError> {
     let identified = &command.command;
     let pages = match registry.catalog().upcast_port(identified.domain()) {
         Some(port) => upcast_pages(port, identified.domain(), &command.pages).await,
@@ -612,18 +852,34 @@ pub(crate) async fn handle_request(
         .into_iter()
         .filter(|page| matches!(page.body, Some(event_page::Body::Event(_))))
         .collect();
-    Ok(hpb::HandleRequest {
-        input: Some(identified.with_payload(command.current.clone()).to_book()),
-        history: Some(EventBook {
-            cover: Some(identified.cover().clone()),
-            snapshot: command.snapshot.clone(),
-            pages,
-            next_sequence: command.head,
-            notices: Vec::new(),
-        }),
-        recorded_at: Some(crate::not_before(command.last_recorded_at.as_ref(), now)),
-        causation: identified.causation().cloned(),
-    })
+    let history = Some(EventBook {
+        cover: Some(identified.cover().clone()),
+        snapshot: command.snapshot.clone(),
+        pages,
+        next_sequence: Some(Sequence::at(command.head)),
+    });
+    let recorded_at = Some(crate::not_before(command.last_recorded_at.as_ref(), now));
+    Ok(
+        match identified.with_payload(command.current.clone()).to_input() {
+            Input::Command(book) => Request::Handle(cpb::HandleRequest {
+                command: Some(book),
+                history,
+                recorded_at,
+                // Only an AGGREGATE_HANDLES handler resolves the window
+                // (the conflict-modes review, a1): a COMMUTATIVE one is
+                // checked by its answer's event types.
+                window: match command.conflict {
+                    ConflictMode::AggregateHandles => command.window.clone(),
+                    _ => Vec::new(),
+                },
+            }),
+            Input::Fact(book) => Request::Record(cpb::RecordRequest {
+                fact: Some(book),
+                history,
+                recorded_at,
+            }),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -639,38 +895,40 @@ pub(crate) enum Forwarded {
 }
 
 /// `command`, identified here, handed to the coordinator `port` that owns
-/// its stream (a client's by `Handle`, a reaction by `Deliver`), and its
-/// answer in the kernel's terms: its events, under their delivery; or its
-/// refusal as [`refused`] reads a local handler's, a handler's bug
-/// dead-lettered by its code and args as a local one is. An answer naming
-/// no stream is for the command's.
+/// its stream (a command by `Handle`, a fact by `Record`, either
+/// provenance), and its answer in the kernel's terms: its events, under
+/// their delivery; its refusal, as a local handler's; or its failure, a
+/// handler's bug dead-lettered by its code and args as a local one is. An
+/// answer naming no stream is for the command's.
 pub(crate) async fn forward(
     port: &dyn CoordinatorPort,
     command: &Identified,
     dead_letters: &dyn DeadLetterLog,
 ) -> Result<Forwarded, Failure<Rejected>> {
-    let answered = match command.to_delivery() {
-        Some(delivery) => port.deliver(delivery).await,
-        None => port.handle(command.to_remote_book()).await,
+    let answered = match command.to_remote_input() {
+        Input::Command(book) => port.handle(book).await,
+        Input::Fact(book) => port.record(book).await,
     };
     match answered {
-        Ok(answered) => {
-            let mut events = answered.events.unwrap_or_default();
+        Ok(Answered::Accepted { events, delivery }) => {
+            let mut events = events.unwrap_or_default();
             if events.cover.is_none() {
                 events.cover = Some(command.cover().clone());
             }
-            Ok(match answered.delivery {
+            Ok(match delivery {
                 DeliveryOutcome::Duplicate => Forwarded::Duplicate(events),
                 _ => Forwarded::Applied(events),
             })
         }
+        Ok(Answered::Refused(refusal)) => Err(Failure::Rejected(Rejected::of(refusal))),
         Err(error) => {
-            let failure = refused(command, error);
+            let failure = router_failure(command, error);
             if let Failure::Kernel(error @ KernelError::Router(coded)) = &failure {
-                if route::is_handler_fault(coded) {
+                let payload = dead_letter::rejected(command);
+                if let (true, Some(payload)) = (route::is_handler_fault(coded), payload) {
                     dead_letter::write(
                         dead_letters,
-                        dead_letter::rejected(command),
+                        payload,
                         // Its kind is its coordinator's to say: unknown here.
                         Component {
                             name: command.domain(),
@@ -688,3 +946,7 @@ pub(crate) async fn forward(
 #[cfg(test)]
 #[path = "coordinator.test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "conflict.test.rs"]
+mod conflict_tests;

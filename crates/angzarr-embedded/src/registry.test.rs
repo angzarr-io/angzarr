@@ -82,7 +82,7 @@ fn a_snapshot_is_usable_only_under_a_compatible_version_and_the_state_type() {
     let registry = registry();
     let state = pack(&account::AccountState::default());
     let snapshot = |rules: &str, state: &crate::Any| Snapshot {
-        sequence: 3,
+        sequence: Some(crate::v1::Sequence::at(3)),
         state: Some(state.clone()),
         rules_version: rules.to_string(),
     };
@@ -120,10 +120,17 @@ impl angzarr_router::router::CommandHandler for Hello {
         Vec::new()
     }
 
-    async fn dispatch(
+    async fn handle(
         &self,
-        _: &angzarr_router::hpb::HandleRequest,
-    ) -> Result<angzarr_router::hpb::HandleResponse, angzarr_router::error::CodedError> {
+        _: &angzarr_router::cpb::HandleRequest,
+    ) -> Result<angzarr_router::cpb::HandleResponse, angzarr_router::error::CodedError> {
+        Ok(Default::default())
+    }
+
+    async fn record(
+        &self,
+        _: &angzarr_router::cpb::RecordRequest,
+    ) -> Result<angzarr_router::cpb::RecordResponse, angzarr_router::error::CodedError> {
         Ok(Default::default())
     }
 }
@@ -154,6 +161,7 @@ fn aggregate_of(
         angzarr_proto::v1::AggregateDescriptor {
             domain: domain.to_string(),
             state,
+            ..Default::default()
         },
     )
 }
@@ -169,6 +177,7 @@ fn process_manager_of(
             domain: domain.to_string(),
             state,
             starting_types: starting.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
         },
     )
 }
@@ -365,9 +374,9 @@ impl angzarr_router::router::ProjectorHandler for Named {
 
     async fn dispatch(
         &self,
-        _: &angzarr_router::hpb::ProjectRequest,
-    ) -> Result<angzarr_router::hpb::ProjectResponse, angzarr_router::error::CodedError> {
-        Ok(angzarr_router::hpb::ProjectResponse::default())
+        _: &angzarr_router::cpb::ProjectRequest,
+    ) -> Result<angzarr_router::cpb::ProjectResponse, angzarr_router::error::CodedError> {
+        Ok(angzarr_router::cpb::ProjectResponse::default())
     }
 }
 
@@ -418,7 +427,7 @@ fn a_snapshot_is_usable_under_the_registered_major_and_minor() {
             .unwrap();
     }
     let snapshot = |rules: &str| Snapshot {
-        sequence: 3,
+        sequence: Some(crate::v1::Sequence::at(3)),
         state: Some(crate::Any {
             type_url: "/toy.hello.v1.State".to_string(),
             value: Vec::new(),

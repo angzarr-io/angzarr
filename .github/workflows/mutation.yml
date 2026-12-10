@@ -63,7 +63,7 @@ jobs:
               {"name": "build", "crates": "angzarr-build angzarr-codegen"},
               {"name": "embedded", "crates": "angzarr-embedded angzarr-embedded-catalog-check angzarr-embedded-conformance angzarr-embedded-host angzarr-embedded-host-config angzarr-embedded-macros angzarr-embedded-runner angzarr-store-sqlite"},
               {"name": "sqlite-store-opener", "crates": "sqlite-store-opener"},
-              {"name": "proto", "crates": "angzarr-proto angzarr-proto-component angzarr-proto-handler angzarr-proto-transport-distributed angzarr-proto-transport-embedded angzarr-proto-transport-tail"},
+              {"name": "proto", "crates": "angzarr-proto angzarr-proto-component angzarr-proto-transport-distributed angzarr-proto-transport-embedded"},
               {"name": "router-conformance", "crates": "angzarr-router-conformance"},
               {"name": "sealed", "crates": "angzarr-sealed"},
               {"name": "store-remote", "crates": "angzarr-store-remote"}

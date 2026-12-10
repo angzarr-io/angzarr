@@ -31,11 +31,10 @@ use super::store::DeadLetter;
 /// Why a command, or a step its chain set off, failed.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Failure<R> {
-    /// The domain refused it, deliberately: under its own code, a business
-    /// status (FAILED_PRECONDITION, INVALID_ARGUMENT, NOT_FOUND,
-    /// ALREADY_EXISTS, OUT_OF_RANGE, PERMISSION_DENIED); under the
-    /// router's, a FAILED_PRECONDITION. Nothing was staged, appended or
-    /// applied.
+    /// The domain refused it, deliberately, with one of its command's
+    /// declared typed refusals (decision 14.124): no status, the business's
+    /// answer. Nothing was staged, appended or applied. Internal to the
+    /// chain: the public verbs answer it as [`Answer::Refused`](super::Answer::Refused).
     Rejected(R),
     /// A step further down the chain failed: a policy's command rejected by
     /// its target, a malformed policy book, a gap, a chain too deep, a store
@@ -109,10 +108,10 @@ pub enum KernelError {
     /// re-run instead. `attempts` is how many times business code ran,
     /// `cap` the limit reached. Nothing is persisted; a policy's step is
     /// dead-lettered under this error, and a command its caller waits for
-    /// is the caller's (owner ruling, 2026-10-31). angzarr's INTERNAL,
-    /// `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`: the retries are spent, so no
-    /// caller retries it. A fact at the cap is dead-lettered and answered
-    /// [`KernelError::FactDeadLettered`].
+    /// is the caller's (owner ruling, 2026-10-31). angzarr's ABORTED
+    /// `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`: a transient race its caller
+    /// re-reads and resends (C-1011). A fact at the cap is answered so,
+    /// never dead-lettered (decision 14.120).
     RetryCapExhausted {
         stream: Cover,
         attempts: u32,
@@ -141,16 +140,6 @@ pub enum KernelError {
         registered: String,
         state_type: String,
     },
-    /// A fact could not be recorded on `stream`: its handler failed, its
-    /// retryable failure outlasted its retries, it lost its race at the
-    /// write until the cap, or a process manager has no instance for it.
-    /// It is dead-lettered, and its sender, waiting or not, is answered
-    /// angzarr's INTERNAL `ANGZARR_REASON_FACT_DEAD_LETTERED`, `cause` the
-    /// failure's key, non-retryable (decisions 14.100 and 14.109).
-    FactDeadLettered {
-        stream: Cover,
-        cause: Report,
-    },
     /// A command's or fact's payload type that the domain does not decode,
     /// after the upcaster: refused naming its type URL (angzarr's
     /// INVALID_ARGUMENT). Found at step 5, after deduplication.
@@ -178,7 +167,9 @@ pub enum KernelError {
         expected: &'static str,
     },
     /// A command chain went deeper than its limit: a policy cycle, or a
-    /// cascade longer than allowed.
+    /// cascade longer than allowed. angzarr-embedded's own: its in-process
+    /// chain needs a bound where a distributed system has none (decision
+    /// 14.126: no step cap, the depth is measured).
     ChainTooDeep {
         limit: usize,
     },
@@ -358,18 +349,6 @@ pub enum ChainProblem {
 /// that does not replay, an event the store cannot read back.
 pub use angzarr_ports::Recovery;
 
-impl Failure<super::route::Rejected> {
-    /// The domain's own refusal, typed as `R`, when this is a refusal its
-    /// handler in this process made ([`Rejected::rejection`](super::Rejected::rejection)):
-    /// for a typed domain `D`, `failure.rejection::<D::Rejection>()`.
-    pub fn rejection<R: std::any::Any>(&self) -> Option<&R> {
-        match self {
-            Failure::Rejected(rejected) => rejected.rejection(),
-            _ => None,
-        }
-    }
-}
-
 impl<R> Failure<R> {
     /// The dead letters the call wrote before it failed, whole and keyed
     /// as the store keeps them (owner ruling Q5): what its steps with no
@@ -468,8 +447,7 @@ impl KernelError {
             KernelError::RetryCapExhausted { .. } => Spec(K::RetryCapExhausted),
             KernelError::RulesVersionMismatch { .. } => Spec(K::RulesVersionMismatch),
             KernelError::StateTypeMismatch { .. } => Spec(K::StateTypeMismatch),
-            KernelError::FactDeadLettered { .. } => Spec(K::FactDeadLettered),
-            KernelError::ChainTooDeep { .. } => Spec(K::ChainTooDeep),
+            KernelError::ChainTooDeep { .. } => Own(code!("chain-too-deep")),
             KernelError::HandlerUnavailable { .. } => Spec(K::HandlerUnavailable),
             KernelError::SyncNoProjectors => Spec(K::SyncNoProjectors),
             KernelError::SyncProjectorNotSubscribed { .. } => Spec(K::SyncProjectorNotSubscribed),
@@ -498,17 +476,18 @@ impl KernelError {
             | KernelError::SyncProjectorNotSubscribed { .. } => Recovery::Invalid,
             KernelError::Store(error) => error.recovery(),
             KernelError::Router(error) => router_recovery(error),
+            // ABORTED: a transient race its caller re-reads and resends
+            // (C-1011).
             KernelError::HandlerUnavailable { .. }
+            | KernelError::RetryCapExhausted { .. }
             | KernelError::SyncProjectionFailed { .. }
             | KernelError::Upcast {
                 error: UpcastError::Unavailable { .. },
                 ..
             } => Recovery::Retry,
             KernelError::Upcast { .. }
-            | KernelError::RetryCapExhausted { .. }
             | KernelError::RulesVersionMismatch { .. }
             | KernelError::StateTypeMismatch { .. }
-            | KernelError::FactDeadLettered { .. }
             | KernelError::WrongDomain { .. }
             | KernelError::ChainTooDeep { .. }
             | KernelError::BeforeSnapshot { .. }
@@ -650,7 +629,6 @@ impl KernelError {
             KernelError::RetryCapExhausted { stream, .. }
             | KernelError::RulesVersionMismatch { stream, .. }
             | KernelError::StateTypeMismatch { stream, .. }
-            | KernelError::FactDeadLettered { stream, .. }
             | KernelError::UnknownType { stream, .. }
             | KernelError::InvalidPayload { stream, .. }
             | KernelError::Upcast { stream, .. }
@@ -700,7 +678,6 @@ impl KernelError {
                 (args::REGISTERED, registered.as_str().into()),
                 (args::STATE_TYPE, state_type.as_str().into()),
             ],
-            KernelError::FactDeadLettered { cause, .. } => vec![(args::CAUSE, Arg::nested(cause))],
             KernelError::UnknownType { type_url, .. } => {
                 vec![("type_url", type_url.as_str().into())]
             }
@@ -712,7 +689,7 @@ impl KernelError {
             ],
             KernelError::Upcast { error, .. } => vec![("error", Arg::nested(error))],
             KernelError::WrongDomain { expected, .. } => vec![("expected", (*expected).into())],
-            KernelError::ChainTooDeep { limit } => vec![(args::LIMIT, (*limit).into())],
+            KernelError::ChainTooDeep { limit } => vec![("limit", (*limit).into())],
             KernelError::BeforeSnapshot { first, .. } => vec![("first", (*first).into())],
             KernelError::UnregisteredDomain { domain } => vec![("domain", domain.as_str().into())],
             KernelError::Replay(error) => error.args(),

@@ -21,9 +21,9 @@ use std::future::Future;
 use std::sync::Arc;
 
 use angzarr_ports::tombstone;
+use angzarr_router::cpb;
 use angzarr_router::domain::DomainDispatch;
-use angzarr_router::error::{BusinessStatus, CodedError, GrpcCode, HandlerError};
-use angzarr_router::hpb;
+use angzarr_router::error::{CodedError, GrpcCode, HandlerError, Refusal};
 use angzarr_router::rebuild::{FoldFailure, Rebuilder};
 use angzarr_router::PageContext;
 use coded_diagnostic::{Arg, Diagnostic, Report};
@@ -36,28 +36,26 @@ use super::error::PayloadError;
 use super::payload::{type_name, Payload};
 
 /// A domain's typed refusal of a command, as its caller receives it
-/// (decision 14.95): `ANGZARR_REASON_COMMAND_REFUSED` and its
-/// `refusal_type`, the typed refusal object (one of the command's
-/// `refuses` types, or the coordinator's `ExpectedSequenceMismatch`), and
-/// the business status it went out under. The refusing domain recorded
-/// nothing.
+/// (decision 14.124): the refused arm of the answer, never a status. The
+/// typed refusal object is one of the command's `refuses` types; its
+/// report is its key (the refusal's fully-qualified type) with no args.
+/// The refusing domain recorded nothing.
 ///
 /// A domain's handler in this process refused with a value (a marked-up
 /// domain's `Refuses` choice, a hand-written domain's own), which is kept
-/// beside the report, to match as a value ([`Rejected::rejection`]); a
+/// beside the object, to match as a value ([`Rejected::rejection`]); a
 /// refusal from another process is its object alone. Two rejections are
-/// equal when their reports, refusal objects and statuses are.
+/// equal when their objects are.
 #[derive(Clone, Debug)]
 pub struct Rejected {
     report: Report,
     refusal: Any,
-    status: BusinessStatus,
     kept: Option<Kept>,
 }
 
 impl PartialEq for Rejected {
     fn eq(&self, other: &Rejected) -> bool {
-        (&self.report, &self.refusal, self.status) == (&other.report, &other.refusal, other.status)
+        self.refusal == other.refusal
     }
 }
 
@@ -76,37 +74,13 @@ impl fmt::Debug for Kept {
 }
 
 impl Rejected {
-    /// The router's answer `error`, if it is a typed refusal (a business
-    /// status with its typed object; [`CodedError::as_refusal`]), in the
-    /// kernel's terms: under the key it went out under, its metadata the
-    /// args. `None` for anything else.
-    pub(crate) fn of(error: &CodedError) -> Option<Rejected> {
-        let refusal = error.refusal.as_deref()?.clone();
-        let status = BusinessStatus::try_from(error.grpc).ok()?;
-        let report = error
-            .extras
-            .iter()
-            .fold(Report::new(error.code.clone()), |report, (name, value)| {
-                report.arg(name.clone(), value.as_str())
-            });
-        Some(Rejected {
-            report,
+    /// The typed refusal `refusal`, packed, as the kernel answers it.
+    pub(crate) fn of(refusal: Any) -> Rejected {
+        Rejected {
+            report: Report::new(type_name(&refusal.type_url).to_string()),
             refusal,
-            status,
             kept: None,
-        })
-    }
-
-    /// The coordinator's own typed refusal (decisions 14.93 and 14.94): a
-    /// command's expected sequence that is not the head it loaded,
-    /// `ExpectedSequenceMismatch { expected, head }`, FAILED_PRECONDITION.
-    pub(crate) fn mismatch(expected: u64, head: u64) -> Rejected {
-        let object = angzarr_proto::v1::ExpectedSequenceMismatch { expected, head };
-        let error = CodedError::refused(
-            BusinessStatus::FailedPrecondition,
-            super::payload::pack(&object),
-        );
-        Rejected::of(&error).unwrap_or_else(|| unreachable!("a typed refusal is one"))
+        }
     }
 
     /// The same rejection, keeping `typed`, the refusal its handler made.
@@ -118,39 +92,20 @@ impl Rejected {
     }
 
     /// The domain's own refusal, as its handler in this process made it,
-    /// if it is an `R`. `None` for a refusal from another process or the
-    /// coordinator's (its object alone: [`Rejected::refusal_object`]), and
-    /// for any other type.
+    /// if it is an `R`. `None` for a refusal from another process (its
+    /// object alone: [`Rejected::refusal_object`]), and for any other type.
     pub fn rejection<R: std::any::Any>(&self) -> Option<&R> {
         let kept: &(dyn std::any::Any + Send + Sync) = &*self.kept.as_ref()?.0;
         kept.downcast_ref::<R>()
     }
 
-    /// The refusal as a report: its key and args.
+    /// The refusal as a report: its key.
     pub fn report(&self) -> &Report {
         &self.report
     }
 
-    /// The business status the refusal went out under.
-    pub fn status(&self) -> BusinessStatus {
-        self.status
-    }
-
-    /// The refusal as a refused policy's Translate is handed it
-    /// (`io.angzarr.handler.v1.Refusal`): its status and its typed object.
-    pub fn as_refusal(&self) -> hpb::Refusal {
-        hpb::Refusal {
-            status: angzarr_proto::v1::RefusalStatus::from(self.status) as i32,
-            typed: Some(self.refusal.clone()),
-        }
-    }
-
-    /// The refusal as the router carries it: its status, key and object.
-    pub fn as_coded(&self) -> CodedError {
-        CodedError::refused(self.status, self.refusal.clone())
-    }
-
-    /// The typed refusal object, packed.
+    /// The typed refusal object, packed: what a refused policy's Translate
+    /// is handed.
     pub fn refusal_object(&self) -> &Any {
         &self.refusal
     }
@@ -189,22 +144,16 @@ pub(crate) fn is_handler_fault(error: &CodedError) -> bool {
     super::error::class(error.grpc as i32) == super::error::Class::BugFatal
 }
 
-/// A hand-written handler's typed refusal (decision 14.95): `refusal`, one
-/// of the command's `refuses` types, packed, under `status`, the business
-/// status its message declares, as the router carries it
-/// (`ANGZARR_REASON_COMMAND_REFUSED`, the object's type as
-/// `refusal_type` and the object in the details).
+/// A hand-written handler's typed refusal (decision 14.124): `refusal`,
+/// one of the command's `refuses` types, packed, as the router carries it
+/// (the refused arm of its answer).
 ///
 /// `rejection`, the refusal as the handler made it, is kept for the
 /// kernel's caller, typed ([`Rejected::rejection`]), when the kernel
 /// dispatched the handler in this process.
-pub fn rejection<R: Send + Sync + 'static>(
-    rejection: R,
-    status: BusinessStatus,
-    refusal: Any,
-) -> HandlerError {
+pub fn rejection<R: Send + Sync + 'static>(rejection: R, refusal: Any) -> HandlerError {
     offer(rejection);
-    HandlerError::Coded(CodedError::refused(status, refusal))
+    HandlerError::Refused(Refusal::new(refusal))
 }
 
 thread_local! {
@@ -283,7 +232,6 @@ pub(crate) fn invalid_argument(refused: &dyn Diagnostic) -> HandlerError {
         code: refused.code().to_string(),
         extras: flat_args(refused).into_iter().collect(),
         grpc: GrpcCode::InvalidArgument,
-        refusal: None,
     })
 }
 
@@ -325,7 +273,6 @@ pub fn spec_coded(
         code: key.key().to_string(),
         extras: extras.into_iter().collect(),
         grpc: key.grpc().unwrap_or(GrpcCode::Internal),
-        refusal: None,
     }
 }
 
@@ -342,7 +289,6 @@ pub(crate) fn internal(
         code: code.to_string(),
         extras: extras.into_iter().collect(),
         grpc: GrpcCode::Internal,
-        refusal: None,
     }
 }
 
@@ -366,7 +312,7 @@ pub(crate) fn report(error: &CodedError) -> Report {
 // ------------------------------------------------------------- the table
 
 /// The router's table for typed domain `D`, before its handlers: named
-/// `D::NAME` (a process manager's if `process_manager`), folding each
+/// `D::NAME`, folding each
 /// event, upcast by the kernel before it is handed over, through
 /// `D::apply`, answering `D::RULES_VERSION`, its state's type its anchor,
 /// with the state's codec: a delivered starting state restored onto a fresh
@@ -375,7 +321,6 @@ pub(crate) fn report(error: &CodedError) -> Report {
 /// when it offers none).
 pub(crate) fn table<D: Domain>(
     fresh: Arc<dyn Fn() -> D::State + Send + Sync>,
-    process_manager: bool,
 ) -> DomainDispatch<D::State> {
     let anchor = <<D::State as State>::Anchor as prost::Name>::full_name();
     let restore_fresh = Arc::clone(&fresh);
@@ -396,12 +341,7 @@ pub(crate) fn table<D: Domain>(
                     cause: Some(cause.to_wire()),
                 };
                 let event = D::Event::from_any(any).map_err(|e| failed(&e))?;
-                let page = PageContext {
-                    cover,
-                    sequence: page.sequence,
-                    meta: page.meta.as_ref(),
-                };
-                D::apply(state, &event, &page);
+                D::apply(state, &event, &PageContext::of(cover, page));
             }
             Ok(())
         })
@@ -430,11 +370,7 @@ pub(crate) fn table<D: Domain>(
                     .map_or_else(Any::default, |anchor| super::payload::pack(&anchor))
             },
         );
-    let base = match process_manager {
-        true => DomainDispatch::process_manager(D::NAME, D::NAME, rebuilder),
-        false => DomainDispatch::new(D::NAME, D::NAME, rebuilder),
-    };
-    base.with_rules_version(D::RULES_VERSION)
+    DomainDispatch::new(D::NAME, D::NAME, rebuilder).with_rules_version(D::RULES_VERSION)
 }
 
 /// A typed domain's table, as the registry dispatches it: its answers as
@@ -449,27 +385,44 @@ where
     DomainDispatch<S>: angzarr_router::router::CommandHandler,
 {
     fn name(&self) -> &str {
-        self.0.name()
-    }
-
-    fn kind(&self) -> angzarr_proto::v1::ComponentKind {
-        self.0.kind()
+        angzarr_router::router::CommandHandler::name(&self.0)
     }
 
     fn command_types(&self) -> Vec<String> {
-        self.0.command_types()
+        angzarr_router::router::CommandHandler::command_types(&self.0)
     }
 
-    fn dispatch(
+    fn handle(
         &self,
-        req: &hpb::HandleRequest,
-    ) -> impl Future<Output = Result<hpb::HandleResponse, CodedError>> + angzarr_ports::MaybeSend
+        req: &cpb::HandleRequest,
+    ) -> impl Future<Output = Result<cpb::HandleResponse, CodedError>> + angzarr_ports::MaybeSend
     {
-        std::future::ready(self.0.dispatch(req).map(|mut response| {
-            response.state = response.state.filter(|state| !state.type_url.is_empty());
+        std::future::ready(self.0.handle(req).map(|mut response| {
+            if let Some(cpb::handle_response::Answer::Accepted(accepted)) = &mut response.answer {
+                accepted.state = offered(accepted.state.take());
+            }
             response
         }))
     }
+
+    fn record(
+        &self,
+        req: &cpb::RecordRequest,
+    ) -> impl Future<Output = Result<cpb::RecordResponse, CodedError>> + angzarr_ports::MaybeSend
+    {
+        std::future::ready(self.0.record(req).map(|mut response| {
+            if let Some(accepted) = &mut response.accepted {
+                accepted.state = offered(accepted.state.take());
+            }
+            response
+        }))
+    }
+}
+
+/// `state`, unless it is the `Any` with no type URL a state that offers no
+/// snapshot is encoded as.
+fn offered(state: Option<Any>) -> Option<Any> {
+    state.filter(|state| !state.type_url.is_empty())
 }
 
 #[cfg(test)]

@@ -72,10 +72,6 @@ fn every_constructor() -> Vec<(&'static str, CodedError)> {
         ("unhandled", CodedError::unhandled()),
         ("panicked", CodedError::panicked()),
         (
-            "refused",
-            CodedError::refused(BusinessStatus::FailedPrecondition, typed_refusal()),
-        ),
-        (
             "bug",
             CodedError::bug("LEDGER_OFFLINE", [arg("ledger", "main")]),
         ),
@@ -88,8 +84,8 @@ fn every_constructor() -> Vec<(&'static str, CodedError)> {
             ),
         ),
         (
-            "immediate",
-            CodedError::immediate("PRICE_MOVED", [arg("item", "apple")]),
+            "map_handler_error(Refused)",
+            map_handler_error(HandlerError::Refused(Refusal::new(typed_refusal()))),
         ),
         (
             "map_handler_error(Other)",
@@ -230,23 +226,53 @@ fn a_panic_is_unhandled_handler_error_caused_by_handler_panicked() {
     );
 }
 
-// Owner's ruling on 14.37: a typed refusal's reason is ANGZARR_REASON_COMMAND_REFUSED,
-// `refusal_type` its object's fully-qualified type, the object in the
-// status details.
+// Decision 14.124: a typed refusal is the business's answer, never a
+// status; its key is its fully-qualified type, which is also its display
+// (never English, decision 14.37), and it carries the packed object.
 #[test]
-fn a_typed_refusal_is_command_refused_naming_its_type() {
-    let err = CodedError::refused(BusinessStatus::FailedPrecondition, typed_refusal());
+fn a_refusal_is_its_packed_object_keyed_by_its_type() {
+    let refusal = Refusal::new(typed_refusal());
+    assert_eq!(refusal.key(), "test.wallet.InsufficientFunds");
+    assert_eq!(refusal.to_string(), "test.wallet.InsufficientFunds");
+    assert_eq!(refusal.packed(), &typed_refusal());
+    assert_eq!(refusal.clone().into_packed(), typed_refusal());
+    let of = Refusal::of(&pb::Cover::default());
+    assert_eq!(of.packed().type_url, "/io.angzarr.v1.Cover");
+    assert!(matches!(
+        HandlerError::from(refusal.clone()),
+        HandlerError::Refused(r) if r == refusal
+    ));
+}
+
+// A command's handler alone may refuse: its refusal is its answer through
+// call_command, and every other failure the status it maps to.
+#[test]
+fn a_commands_refusal_is_its_answer_and_its_bugs_are_statuses() {
+    let refused = call_command::<()>(|| Err(Refusal::new(typed_refusal()).into()))
+        .expect("a refusal is an answer");
+    assert_eq!(refused, Err(Refusal::new(typed_refusal())));
+    assert_eq!(call_command(|| Ok(3)), Ok(Ok(3)));
+    let bug = call_command::<()>(|| Err(HandlerError::Other("boom".to_string())))
+        .expect_err("a bug is a status");
+    assert_eq!(bug, CodedError::unhandled());
+    let panicked = call_command::<()>(|| panic!("boom")).expect_err("a panic is a status");
+    assert_eq!(panicked, CodedError::panicked());
+}
+
+// Where nothing may refuse (a fact, a policy, a process manager, a
+// projector), a refusal is the bug it is: UNHANDLED_HANDLER_ERROR, its
+// cause the refusal's key, the object dropped (C-0875).
+#[test]
+fn a_refusal_where_nothing_may_refuse_is_a_bug_caused_by_its_key() {
+    let expected = CodedError::bug("test.wallet.InsufficientFunds", []);
     assert_eq!(
-        err.grpc,
-        GrpcCode::FailedPrecondition,
-        "its declared status"
+        call_handler::<()>(|| Err(Refusal::new(typed_refusal()).into())),
+        Err(expected.clone())
     );
-    assert_eq!(err.code, "ANGZARR_REASON_COMMAND_REFUSED");
     assert_eq!(
-        err.extras,
-        [arg("refusal_type", "test.wallet.InsufficientFunds")].into()
+        map_handler_error(HandlerError::Refused(Refusal::new(typed_refusal()))),
+        expected
     );
-    assert_eq!(err.refusal.as_deref(), Some(&typed_refusal()));
 }
 
 #[test]
@@ -289,8 +315,7 @@ fn a_fold_failures_own_failure_is_its_cause_not_text() {
 /// The keys reasons.proto says are "Raised by the router" (decision
 /// 14.104): core's AngzarrReason holds the component host's and the
 /// coordinator's too.
-const ROUTER_KEYS: [AngzarrReason; 13] = [
-    AngzarrReason::CommandRefused,
+const ROUTER_KEYS: [AngzarrReason; 12] = [
     AngzarrReason::UnhandledHandlerError,
     AngzarrReason::HandlerPanicked,
     AngzarrReason::FoldFailed,
@@ -328,9 +353,6 @@ fn answered(reason: AngzarrReason) -> CodedError {
     match reason {
         AngzarrReason::UnhandledHandlerError => CodedError::unhandled(),
         AngzarrReason::HandlerPanicked => CodedError::panicked(),
-        AngzarrReason::CommandRefused => {
-            CodedError::refused(BusinessStatus::FailedPrecondition, typed_refusal())
-        }
         AngzarrReason::FoldFailed | AngzarrReason::FoldFailedEmitted => CodedError::fold_failed(
             reason,
             FoldAt::Range { first: 1, last: 2 },
@@ -561,31 +583,6 @@ fn a_bug_is_unhandled_handler_error_with_the_handlers_code_as_its_cause() {
 
 // --- the statuses a handler picks (owner ruling, 2026-10-29) ---------------------
 
-const BUSINESS: [(BusinessStatus, GrpcCode); 7] = [
-    (
-        BusinessStatus::FailedPrecondition,
-        GrpcCode::FailedPrecondition,
-    ),
-    (BusinessStatus::InvalidArgument, GrpcCode::InvalidArgument),
-    (BusinessStatus::NotFound, GrpcCode::NotFound),
-    (BusinessStatus::AlreadyExists, GrpcCode::AlreadyExists),
-    (BusinessStatus::OutOfRange, GrpcCode::OutOfRange),
-    (BusinessStatus::PermissionDenied, GrpcCode::PermissionDenied),
-    // Decision 14.111: a refusal may declare ABORTED.
-    (BusinessStatus::Aborted, GrpcCode::Aborted),
-];
-const BUGS: [GrpcCode; 3] = [GrpcCode::Internal, GrpcCode::Unknown, GrpcCode::DataLoss];
-// Decision 14.37 (owner's rulings, 2026-10-29, latest): four classes.
-// ABORTED is a business error returned at once ("re-read and re-decide");
-// the router gains DEADLINE_EXCEEDED and RESOURCE_EXHAUSTED, retryable
-// bugs beside UNAVAILABLE and UNIMPLEMENTED. A handler's own ABORTED is
-// `immediate`; a typed refusal may declare it too (decision 14.111).
-const RETRYABLE: [GrpcCode; 4] = [
-    GrpcCode::Unavailable,
-    GrpcCode::Unimplemented,
-    GrpcCode::DeadlineExceeded,
-    GrpcCode::ResourceExhausted,
-];
 // The statuses a handler may pick for a retryable bug, and their wire codes.
 const RETRYABLE_STATUSES: [(RetryableStatus, GrpcCode); 3] = [
     (RetryableStatus::Unavailable, GrpcCode::Unavailable),
@@ -604,39 +601,6 @@ const RETRYABLE_STATUSES: [(RetryableStatus, GrpcCode); 3] = [
 fn deadline_exceeded_and_resource_exhausted_carry_their_wire_numbers() {
     assert_eq!(GrpcCode::DeadlineExceeded as i32, 4);
     assert_eq!(GrpcCode::ResourceExhausted as i32, 8);
-}
-
-#[test]
-fn each_business_status_builds_a_refusal_with_that_status() {
-    let wrong: Vec<String> = BUSINESS
-        .into_iter()
-        .filter_map(|(status, grpc)| {
-            let err = CodedError::refused(status, typed_refusal());
-            (err.grpc != grpc).then(|| format!("{status:?} built a refusal with {:?}", err.grpc))
-        })
-        .collect();
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-// By type: `refused` takes a BusinessStatus, so a bug's status does not
-// compile (the compile_fail doctest on BusinessStatus). A status a host
-// hands over at run time is checked: TryFrom accepts the business set only.
-#[test]
-fn only_a_business_status_converts_to_a_business_status() {
-    for (status, grpc) in BUSINESS {
-        assert_eq!(
-            BusinessStatus::try_from(grpc),
-            Ok(status),
-            "{grpc:?} is a business status"
-        );
-    }
-    for grpc in BUGS.into_iter().chain(RETRYABLE) {
-        assert_eq!(
-            BusinessStatus::try_from(grpc),
-            Err(grpc),
-            "{grpc:?} is no business status"
-        );
-    }
 }
 
 #[test]
@@ -697,18 +661,6 @@ fn a_handlers_retryable_bug_keeps_its_status_through_the_boundary() {
     );
 }
 
-// Decision 14.37 (owner's rulings, 2026-10-29, latest): a handler may
-// choose the immediate-return business class, "re-read and re-decide":
-// ABORTED under its OWN key and args, returned at once, never OnRefused.
-#[test]
-fn a_handlers_immediate_rejection_is_aborted_under_its_own_code() {
-    let err = CodedError::immediate("PRICE_MOVED", [arg("item", "apple")]);
-    assert_eq!(err.grpc, GrpcCode::Aborted);
-    assert_eq!(err.code, "PRICE_MOVED");
-    assert_eq!(err.status_message(), "PRICE_MOVED");
-    assert_eq!(err.extras, [arg("item", "apple")].into());
-}
-
 // A value that would not parse back is quoted (decision 14.37's display
 // rule, owner ruling 2026-10-29): one empty, or holding whitespace, `=`,
 // `"` or `\`, is written double-quoted, its `"` and `\` escaped with a
@@ -733,115 +685,6 @@ fn a_value_that_would_not_parse_back_is_quoted() {
          cause.empty=\"\" cause.ext_err_txt=\"database is locked\" cause.pair=\"k=v\" \
          cause.path=\"C:\\\\dir\" cause.said=\"say \\\"hi\\\"\" cause.tab=\"a\tb\""
     );
-}
-
-// --- a refusal as Translate receives it, and a fact's failures --------------------
-
-// The handler layer's Refusal (decision 14.95): the typed object and the
-// business status it travelled as; nothing else is a refusal.
-#[test]
-fn a_typed_refusal_is_the_handler_layers_refusal() {
-    for (status, _) in BUSINESS {
-        let refused = CodedError::refused(status, typed_refusal());
-        assert_eq!(
-            refused.as_refusal(),
-            Some(crate::hpb::Refusal {
-                status: pb::RefusalStatus::from(status) as i32,
-                typed: Some(typed_refusal()),
-            }),
-            "{status:?}"
-        );
-    }
-    for other in [
-        CodedError::bug("LEDGER_OFFLINE", []),
-        CodedError::immediate("PRICE_MOVED", []),
-        CodedError::retryable_bug(RetryableStatus::Unavailable, "DOWN", []),
-    ] {
-        assert_eq!(other.as_refusal(), None, "{other:?}");
-    }
-}
-
-#[test]
-fn a_business_status_is_its_refusal_status_and_back() {
-    use angzarr_proto::v1::RefusalStatus;
-    for (status, grpc) in BUSINESS {
-        let refusal = RefusalStatus::from(status);
-        assert_eq!(
-            refusal as i32, grpc as i32,
-            "{status:?}: its google.rpc.Code"
-        );
-        assert_eq!(BusinessStatus::try_from(refusal), Ok(status));
-    }
-    assert_eq!(
-        BusinessStatus::try_from(RefusalStatus::Unspecified),
-        Err(RefusalStatus::Unspecified),
-        "no refusal declares UNSPECIFIED (decision 14.95)"
-    );
-}
-
-// Decision 14.111: a refusal message may declare REFUSAL_STATUS_ABORTED,
-// and it goes out as ABORTED ("re-read and re-decide").
-#[test]
-fn a_refusal_declaring_aborted_goes_out_as_aborted() {
-    use angzarr_proto::v1::RefusalStatus;
-    assert_eq!(
-        BusinessStatus::try_from(RefusalStatus::Aborted).map(GrpcCode::from),
-        Ok(GrpcCode::Aborted)
-    );
-}
-
-// Decisions 14.72 and 14.98: a fact's handling never refuses and never
-// asks for a re-run; such an answer is the bug it is, its key and args the
-// cause. A bug, retryable or not, is unchanged.
-#[test]
-fn a_facts_refusal_or_rerun_is_a_bug_and_its_bugs_are_unchanged() {
-    let refused =
-        CodedError::refused(BusinessStatus::FailedPrecondition, typed_refusal()).as_fact_failure();
-    assert_eq!(refused.grpc, GrpcCode::Internal);
-    assert_eq!(
-        refused.code,
-        AngzarrReason::UnhandledHandlerError.as_str_name()
-    );
-    assert_eq!(
-        refused.extras,
-        [arg("cause", "test.wallet.InsufficientFunds")].into(),
-        "the refusal's key is its type"
-    );
-    assert_eq!(refused.refusal, None, "the refusal object is dropped");
-    let rerun = CodedError::immediate("PRICE_MOVED", [arg("item", "apple")]).as_fact_failure();
-    assert_eq!(rerun.grpc, GrpcCode::Internal);
-    assert_eq!(
-        rerun.extras,
-        [arg("cause", "PRICE_MOVED"), arg("cause.item", "apple")].into()
-    );
-    for (status, _) in BUSINESS {
-        let business = CodedError {
-            grpc: status.into(),
-            ..CodedError::unhandled()
-        };
-        assert_eq!(
-            business.as_fact_failure().grpc,
-            GrpcCode::Internal,
-            "{status:?}"
-        );
-    }
-    for unchanged in [
-        CodedError::bug("LEDGER_OFFLINE", [arg("ledger", "main")]),
-        CodedError::retryable_bug(RetryableStatus::Unavailable, "DOWN", []),
-        CodedError::unhandled(),
-        CodedError::persisted_corrupt("/a.B"),
-    ] {
-        assert_eq!(unchanged.clone().as_fact_failure(), unchanged);
-    }
-}
-
-// A refusal travels under the status its message declares (decision
-// 14.95), never a default.
-#[test]
-fn a_refusal_travels_under_its_declared_status() {
-    let err = CodedError::refused(BusinessStatus::InvalidArgument, typed_refusal());
-    assert_eq!(err.grpc, GrpcCode::InvalidArgument);
-    assert_eq!(err.code, "ANGZARR_REASON_COMMAND_REFUSED");
 }
 
 // --- Bug: a fact's one failure, a classified bug and never a refusal ----------------
@@ -883,19 +726,14 @@ fn from_error_makes_a_bug_of_any_error_and_a_refusal_needs_that_deliberate_call(
         HandlerError::from(Bug::from_error(undecodable.clone())).into_coded(),
         undecodable
     );
-    // A refusal or a re-run becomes the bug it is: no refusal object, no
-    // business status.
-    let refusal = CodedError::refused(BusinessStatus::FailedPrecondition, typed_refusal());
-    let bug = HandlerError::from(Bug::from_error(refusal)).into_coded();
-    assert_eq!(bug.refusal, None);
+    // C-0875: a refusal becomes the bug it is, its cause the refusal's
+    // key, its fully-qualified type; the object is dropped.
+    let bug = HandlerError::from(Bug::from_error(Refusal::new(typed_refusal()))).into_coded();
     assert_eq!(bug.grpc, GrpcCode::Internal);
     assert_eq!(bug.code, AngzarrReason::UnhandledHandlerError.as_str_name());
-    let rerun =
-        HandlerError::from(Bug::from_error(CodedError::immediate("PRICE_MOVED", []))).into_coded();
-    assert_eq!(rerun.grpc, GrpcCode::Internal);
     assert_eq!(
-        rerun.extras.get("cause").map(String::as_str),
-        Some("PRICE_MOVED")
+        bug.extras,
+        [arg("cause", "test.wallet.InsufficientFunds")].into()
     );
 }
 
@@ -903,12 +741,12 @@ fn from_error_makes_a_bug_of_any_error_and_a_refusal_needs_that_deliberate_call(
 fn the_bug_extension_converts_a_results_error_deliberately() {
     let ok: Result<u8, CodedError> = Ok(3);
     assert_eq!(ok.bug().expect("ok"), 3);
-    let refused: Result<(), CodedError> = Err(CodedError::refused(
-        BusinessStatus::FailedPrecondition,
-        typed_refusal(),
-    ));
+    let refused: Result<(), Refusal> = Err(Refusal::new(typed_refusal()));
     let bug = refused.bug().expect_err("a bug");
-    assert_eq!(HandlerError::from(bug).into_coded().refusal, None);
+    assert_eq!(
+        HandlerError::from(bug).into_coded(),
+        CodedError::bug("test.wallet.InsufficientFunds", [])
+    );
 }
 
 impl HandlerError {
@@ -917,6 +755,7 @@ impl HandlerError {
         match self {
             HandlerError::Coded(e) => e,
             HandlerError::Other(t) => panic!("not coded: {t}"),
+            HandlerError::Refused(r) => panic!("not coded: {r}"),
         }
     }
 }

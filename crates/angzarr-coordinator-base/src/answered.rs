@@ -1,11 +1,51 @@
-//! [`Answered`]: what a coordinator answers for one command.
+//! [`Answer`]: the business's answer to one command, accepted or refused;
+//! [`Answered`]: what a coordinator did with an accepted input.
 
 use angzarr_proto::v1::{DeliveryOutcome, EventBook};
+use prost_types::Any;
 
-/// What a coordinator answers for one command, in core's messages: the
-/// addressed stream's events and what it did with the delivery, as the
-/// distributed transport's `CommandResult` carries them (`events` and
-/// `delivery`; decision 14.105), without the transport. Never persisted.
+/// The business's answer to one command (decision 14.124): accepted, `A`
+/// (an [`Answered`], or a sync form's answer around one), or refused, the
+/// typed refusal packed (one of the command's `refuses` types). Both are OK
+/// answers: a refusal is never a status, and a status is no business answer
+/// at all. A fact is never refused, so `Record` answers `A` alone.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer<A = Answered> {
+    Accepted(A),
+    Refused(Any),
+}
+
+impl<A> Answer<A> {
+    /// The accepted arm, if accepted.
+    pub fn accepted(&self) -> Option<&A> {
+        match self {
+            Answer::Accepted(accepted) => Some(accepted),
+            Answer::Refused(_) => None,
+        }
+    }
+
+    /// The typed refusal, if refused.
+    pub fn refused(&self) -> Option<&Any> {
+        match self {
+            Answer::Accepted(_) => None,
+            Answer::Refused(refusal) => Some(refusal),
+        }
+    }
+
+    /// The accepted arm through `f`; a refusal as it is.
+    pub fn map<B>(self, f: impl FnOnce(A) -> B) -> Answer<B> {
+        match self {
+            Answer::Accepted(accepted) => Answer::Accepted(f(accepted)),
+            Answer::Refused(refusal) => Answer::Refused(refusal),
+        }
+    }
+}
+
+/// What a coordinator did with one accepted command or fact, in core's
+/// messages: the addressed stream's events and what it did with the
+/// delivery, as the distributed transport's `Accepted` carries them
+/// (`events` and `delivery`; decision 14.105), without the transport. Never
+/// persisted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Answered {
     /// The addressed stream's events: those persisted, or, for a duplicate,

@@ -32,8 +32,7 @@ fn grpc_errors_have_catalog_messages() {
         "listen-tls-config",
         "listen-zero-connection-age-grace",
         "listen-io",
-        "follow-not-open",
-        "follow-opened-twice",
+        "subscribe-bad-cursor",
     ]
     .into_iter()
     .map(|suffix| format!("angzarr-coordinator-grpc-{suffix}"))

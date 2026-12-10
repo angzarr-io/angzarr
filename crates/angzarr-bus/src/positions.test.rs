@@ -3,7 +3,7 @@
 
 use angzarr_ports::memory::MemoryStore;
 use angzarr_proto::v1::{
-    event_page, meta_event, Cover, EditionCreated, EventPage, MetaEvent, Uuid,
+    event_page, meta_event, Cover, EditionCreated, EventPage, MetaEvent, Sequence, Uuid,
 };
 
 use super::*;
@@ -43,7 +43,7 @@ impl PositionsHarness for InStore {
         let sref = StreamRef::try_from(stream).unwrap();
         let head = self.store.head(sref).await.unwrap().next_sequence;
         let created = EventPage {
-            sequence: head,
+            sequence: Some(Sequence::at(head)),
             body: Some(event_page::Body::MetaEvent(MetaEvent {
                 kind: Some(meta_event::Kind::Created(EditionCreated {})),
             })),

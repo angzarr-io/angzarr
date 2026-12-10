@@ -13,7 +13,9 @@ use angzarr_ports::memory::MemoryStore;
 #[cfg(feature = "purge")]
 use angzarr_ports::Purge;
 use angzarr_ports::{EventStore, Mark, PositionKey, PositionStore, StreamRef, Write};
-use angzarr_proto::v1::{event_page, meta_event, EditionCreated, EventPage, MetaEvent, Uuid};
+use angzarr_proto::v1::{
+    event_page, meta_event, EditionCreated, EventPage, MetaEvent, Sequence, Uuid,
+};
 use prost_types::Any;
 
 use super::*;
@@ -54,7 +56,7 @@ fn stream(n: u8) -> Cover {
 
 fn page(sequence: u64) -> EventPage {
     EventPage {
-        sequence,
+        sequence: Some(Sequence::at(sequence)),
         body: Some(event_page::Body::Event(Any {
             type_url: "type.googleapis.com/angzarr.bus.test.Happened".to_string(),
             value: Vec::new(),
@@ -78,7 +80,7 @@ async fn fork(store: &MemoryStore, stream: &Cover) {
     let sref = StreamRef::try_from(stream).unwrap();
     let head = store.head(sref).await.unwrap().next_sequence;
     let created = EventPage {
-        sequence: head,
+        sequence: Some(Sequence::at(head)),
         body: Some(event_page::Body::MetaEvent(MetaEvent {
             kind: Some(meta_event::Kind::Created(EditionCreated {})),
         })),

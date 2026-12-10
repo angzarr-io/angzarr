@@ -449,7 +449,7 @@ fn test_reading_an_existing_database_opens_it_read_only() {
     let store = block_on(home.opener().open_existing(&path))
         .unwrap()
         .expect("found");
-    let streams = block_on(store.list_streams()).unwrap();
+    let streams = block_on(store.list_streams(None)).unwrap();
     assert!(streams.len() < 2, "readable: {}", streams.len());
 }
 
@@ -484,7 +484,7 @@ fn backups(home: &Home, path: &Path) -> Vec<PathBuf> {
 
 /// How many streams `store` holds.
 async fn streams(store: &SqliteStore) -> usize {
-    store.list_streams().await.unwrap().len()
+    store.list_streams(None).await.unwrap().len()
 }
 
 /// The versions of the ledger of the store at `path` on disk, read

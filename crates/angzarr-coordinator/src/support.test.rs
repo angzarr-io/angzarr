@@ -24,11 +24,14 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use angzarr_proto::v1::{command_page, CommandBook, CommandPage, Cover, Uuid};
+use angzarr_proto::v1::{
+    command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, FactOrigin,
+    FactPage, ReferenceBook, Uuid,
+};
 
 use crate::{
-    Allowlist, Arrival, AuditSink, BodyKind, Credential, Denied, Gate, Principal, Reach, ReadOp,
-    Served, Unauthenticated,
+    AdminOp, Allowlist, Arrival, AuditSink, BodyKind, Credential, Denied, Gate, Principal, Reach,
+    ReadOp, Served, Unauthenticated,
 };
 
 /// The type URL of the fact the table's agents send.
@@ -52,32 +55,36 @@ pub fn cover(domain: &str, n: u8) -> Cover {
     }
 }
 
-/// A command (`kind` Command) or fact (`kind` Fact) of `type_url`, command
-/// id `id`, addressed to stream `root` of `domain`. (The payload's `Any` is
-/// filled by `Default` and a field write: no direct prost-types.)
-pub fn book(domain: &str, root: u8, kind: BodyKind, type_url: &str, id: u8) -> CommandBook {
-    let body = match kind {
-        BodyKind::Command => {
-            let mut command = angzarr_proto::v1::Command::default();
-            command
-                .payload
-                .get_or_insert_with(Default::default)
-                .type_url = type_url.to_string();
-            command_page::Body::Command(command)
-        }
-        BodyKind::Fact => {
-            let mut fact = angzarr_proto::v1::Fact::default();
-            fact.payload.get_or_insert_with(Default::default).type_url = type_url.to_string();
-            command_page::Body::Fact(fact)
-        }
+/// A client's command of `type_url`, command id `id`, addressed to stream
+/// `root` of `domain`, with no expected sequence.
+pub fn command(domain: &str, root: u8, type_url: &str, id: u8) -> CommandBook {
+    let mut page = CommandPage {
+        provenance: Some(command_page::Provenance::Client(ClientProvenance::default())),
+        command_id: Some(uuid(id)),
+        ..CommandPage::default()
     };
+    page.payload.get_or_insert_with(Default::default).type_url = type_url.to_string();
     CommandBook {
         cover: Some(cover(domain, root)),
-        page: Some(CommandPage {
-            body: Some(body),
-            command_id: Some(uuid(id)),
-            correlation_id: None,
-        }),
+        page: Some(page),
+    }
+}
+
+/// An external fact of `type_url`, fact id `id`, addressed to stream `root`
+/// of `domain`.
+pub fn fact(domain: &str, root: u8, type_url: &str, id: u8) -> ReferenceBook {
+    let mut page = FactPage {
+        provenance: Some(fact_page::Provenance::External(FactOrigin {
+            external_id: format!("ext-{id}"),
+            ..FactOrigin::default()
+        })),
+        fact_id: Some(uuid(id)),
+        ..FactPage::default()
+    };
+    page.payload.get_or_insert_with(Default::default).type_url = type_url.to_string();
+    ReferenceBook {
+        cover: Some(cover(domain, root)),
+        page: Some(page),
     }
 }
 
@@ -93,7 +100,6 @@ struct Entry {
     token: &'static str,
     agent: Agent,
     allowlist: Allowlist,
-    framework: bool,
 }
 
 /// An application's gate over a token table: it compares with
@@ -115,9 +121,9 @@ pub struct TestGate {
 impl TestGate {
     /// Three tokens: `tok-fact` (a fact-only agent owning root 1), `tok-both`
     /// (facts and commands, roots 1 and 2, reads events and correlated) and
-    /// `tok-fw` (a framework component owning root 1).
+    /// `tok-admin` (may end an edition, and send nothing).
     pub fn new() -> TestGate {
-        let entry = |token, name, roots: Vec<u8>, allowlist, framework| Entry {
+        let entry = |token, name, roots: Vec<u8>, allowlist| Entry {
             token,
             agent: Agent {
                 name,
@@ -125,7 +131,6 @@ impl TestGate {
                 revoked: Arc::new(AtomicBool::new(false)),
             },
             allowlist,
-            framework,
         };
         TestGate {
             entries: vec![
@@ -134,7 +139,6 @@ impl TestGate {
                     "fact-only",
                     vec![1],
                     Allowlist::none().send(BodyKind::Fact, FACT),
-                    false,
                 ),
                 entry(
                     "tok-both",
@@ -145,16 +149,12 @@ impl TestGate {
                         .send(BodyKind::Command, COMMAND)
                         .read(ReadOp::Events)
                         .read(ReadOp::Correlated),
-                    false,
                 ),
                 entry(
-                    "tok-fw",
-                    "framework",
+                    "tok-admin",
+                    "admin",
                     vec![1],
-                    Allowlist::none()
-                        .send(BodyKind::Fact, FACT)
-                        .send(BodyKind::Command, COMMAND),
-                    true,
+                    Allowlist::none().admin(AdminOp::EndEdition),
                 ),
             ],
             identified: AtomicUsize::new(0),
@@ -188,13 +188,18 @@ impl TestGate {
 
 impl Entry {
     fn principal(&self) -> Principal<Agent> {
-        let principal = Principal::new(self.agent.clone(), self.allowlist.clone());
-        #[cfg(feature = "commands")]
-        if self.framework {
-            return principal.framework();
+        Principal::new(self.agent.clone(), self.allowlist.clone())
+    }
+}
+
+impl TestGate {
+    /// A redirecting stamp's move of the stream to root 9.
+    fn maybe_redirect(&self, cover: Option<&mut Cover>) {
+        if self.redirect.load(Ordering::SeqCst) {
+            if let Some(cover) = cover {
+                cover.root = Some(uuid(9));
+            }
         }
-        let _ = self.framework;
-        principal
     }
 }
 
@@ -240,11 +245,16 @@ impl Gate for TestGate {
         if let Some(page) = book.page.as_mut() {
             page.correlation_id = Some(uuid(identity.roots[0]));
         }
-        if self.redirect.load(Ordering::SeqCst) {
-            if let Some(cover) = book.cover.as_mut() {
-                cover.root = Some(uuid(9));
-            }
+        self.maybe_redirect(book.cover.as_mut());
+        book
+    }
+
+    fn stamp_fact(&self, identity: &Agent, mut book: ReferenceBook) -> ReferenceBook {
+        self.stamps.lock().unwrap().push(identity.name);
+        if let Some(page) = book.page.as_mut() {
+            page.correlation_id = Some(uuid(identity.roots[0]));
         }
+        self.maybe_redirect(book.cover.as_mut());
         book
     }
 
@@ -316,7 +326,7 @@ pub fn arc<T>(value: T) -> Arc<T> {
 }
 
 #[cfg(feature = "commands")]
-pub use endpoint::{Bare, Endpoint, Failure};
+pub use endpoint::{Bare, Endpoint, Failure, REFUSED};
 
 /// The endpoints and their own failure type.
 #[cfg(feature = "commands")]
@@ -324,12 +334,12 @@ mod endpoint {
     use std::collections::BTreeSet;
     use std::sync::Mutex;
 
-    use angzarr_coordinator_base::{Answered, Code, Coded, Refusal};
+    use angzarr_coordinator_base::{Answer, Answered, Code, Coded, Refusal};
     use angzarr_ports::BoxFuture;
-    use angzarr_proto::v1::{CommandBook, EventBook, ReactionDelivery};
+    use angzarr_proto::v1::{CommandBook, EventBook, ReferenceBook, Uuid};
 
     use super::served;
-    use crate::{Caller, Commands, Reach, Served};
+    use crate::{Commands, Reach, Served, Synced};
 
     /// An endpoint's own failure: its native unknown-domain, apart from a
     /// coded refusal.
@@ -358,14 +368,20 @@ mod endpoint {
         }
     }
 
-    /// An endpoint that applies a command id once (the second is a
-    /// duplicate), takes `deliver`, and records what it was given.
+    /// An endpoint that applies an input id once (the second is a
+    /// duplicate), refuses the command type [`REFUSED`] with its typed
+    /// refusal, takes every operation, and records what it was given.
     pub struct Endpoint {
         pub reach: std::collections::BTreeMap<String, Reach>,
-        pub handled: Mutex<Vec<(CommandBook, Caller)>>,
-        pub delivered: Mutex<Vec<ReactionDelivery>>,
+        pub handled: Mutex<Vec<CommandBook>>,
+        pub recorded: Mutex<Vec<ReferenceBook>>,
+        pub synced: Mutex<Vec<Vec<String>>>,
+        pub ended: Mutex<Vec<String>>,
         seen: Mutex<BTreeSet<Vec<u8>>>,
     }
+
+    /// The command type the endpoint refuses.
+    pub const REFUSED: &str = "type.example/Overdraw";
 
     impl Endpoint {
         pub fn new() -> Endpoint {
@@ -376,9 +392,49 @@ mod endpoint {
             Endpoint {
                 reach,
                 handled: Mutex::new(Vec::new()),
-                delivered: Mutex::new(Vec::new()),
+                recorded: Mutex::new(Vec::new()),
+                synced: Mutex::new(Vec::new()),
+                ended: Mutex::new(Vec::new()),
                 seen: Mutex::new(BTreeSet::new()),
             }
+        }
+
+        /// Whether no command and no fact reached it.
+        pub fn untouched(&self) -> bool {
+            self.handled.lock().unwrap().is_empty() && self.recorded.lock().unwrap().is_empty()
+        }
+
+        /// APPLIED the first time `id` is seen, DUPLICATE after.
+        fn answer(&self, id: Option<&Uuid>, events: EventBook) -> Answered {
+            let id = id.map(|id| id.value.to_vec()).unwrap_or_default();
+            if self.seen.lock().unwrap().insert(id) {
+                Answered::applied(events)
+            } else {
+                Answered::duplicate(events)
+            }
+        }
+
+        fn decide(&self, book: CommandBook) -> Answer {
+            let page = book.page.clone().unwrap_or_default();
+            let events = EventBook {
+                cover: book.cover.clone(),
+                ..EventBook::default()
+            };
+            self.handled.lock().unwrap().push(book);
+            match page.payload {
+                Some(payload) if payload.type_url == REFUSED => Answer::Refused(payload),
+                _ => Answer::Accepted(self.answer(page.command_id.as_ref(), events)),
+            }
+        }
+
+        fn take(&self, book: ReferenceBook) -> Answered {
+            let id = book.page.as_ref().and_then(|page| page.fact_id.clone());
+            let events = EventBook {
+                cover: book.cover.clone(),
+                ..EventBook::default()
+            };
+            self.recorded.lock().unwrap().push(book);
+            self.answer(id.as_ref(), events)
         }
     }
 
@@ -395,48 +451,59 @@ mod endpoint {
             Failure::UnknownDomain(domain.to_string())
         }
 
-        fn handle<'a>(
-            &'a self,
-            book: CommandBook,
-            caller: Caller,
-        ) -> BoxFuture<'a, Result<Answered, Failure>> {
+        fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Failure>> {
+            Box::pin(async move { Ok(self.decide(book)) })
+        }
+
+        fn handle_async<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<(), Failure>> {
             Box::pin(async move {
-                let id = book
-                    .page
-                    .as_ref()
-                    .and_then(|page| page.command_id.as_ref())
-                    .map(|id| id.value.to_vec())
-                    .unwrap_or_default();
-                let events = EventBook {
-                    cover: book.cover.clone(),
-                    ..EventBook::default()
-                };
-                self.handled.lock().unwrap().push((book, caller));
-                if self.seen.lock().unwrap().insert(id) {
-                    Ok(Answered::applied(events))
-                } else {
-                    Ok(Answered::duplicate(events))
-                }
+                self.handled.lock().unwrap().push(book);
+                Ok(())
             })
         }
 
-        fn deliver<'a>(
+        fn handle_sync<'a>(
             &'a self,
-            delivery: ReactionDelivery,
-        ) -> BoxFuture<'a, Result<Answered, Failure>> {
+            book: CommandBook,
+            projectors: Vec<String>,
+        ) -> BoxFuture<'a, Result<Answer<Synced>, Failure>> {
             Box::pin(async move {
-                let events = EventBook {
-                    cover: delivery.cover.clone(),
-                    ..EventBook::default()
-                };
-                self.delivered.lock().unwrap().push(delivery);
-                Ok(Answered::applied(events))
+                self.synced.lock().unwrap().push(projectors);
+                Ok(self.decide(book).map(|answered| Synced {
+                    answered,
+                    projections: Vec::new(),
+                }))
+            })
+        }
+
+        fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, Failure>> {
+            Box::pin(async move { Ok(self.take(book)) })
+        }
+
+        fn record_sync<'a>(
+            &'a self,
+            book: ReferenceBook,
+            projectors: Vec<String>,
+        ) -> BoxFuture<'a, Result<Synced, Failure>> {
+            Box::pin(async move {
+                self.synced.lock().unwrap().push(projectors);
+                Ok(Synced {
+                    answered: self.take(book),
+                    projections: Vec::new(),
+                })
+            })
+        }
+
+        fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), Failure>> {
+            Box::pin(async move {
+                self.ended.lock().unwrap().push(name);
+                Ok(())
             })
         }
     }
 
-    /// An endpoint that implements `handle` alone: `deliver`, `handle_async`
-    /// and `handle_sync` are the defaults.
+    /// An endpoint that implements `handle` alone: every other operation
+    /// is the default.
     pub struct Bare(pub Endpoint);
 
     impl Served for Bare {
@@ -452,12 +519,8 @@ mod endpoint {
             self.0.unknown_domain(domain)
         }
 
-        fn handle<'a>(
-            &'a self,
-            book: CommandBook,
-            caller: Caller,
-        ) -> BoxFuture<'a, Result<Answered, Failure>> {
-            self.0.handle(book, caller)
+        fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Failure>> {
+            self.0.handle(book)
         }
     }
 }

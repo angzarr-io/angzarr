@@ -14,11 +14,13 @@ use angzarr_store_sqlite::SqliteStore;
 use coded_diagnostic::{Arg, Diagnostic, Report};
 
 use crate::toys::{self, cover, cover_in, ledger, ledger_root, AccountCmd, Bookkeeping, Edit};
-use crate::v1::{command_page, Command, CommandBook, CommandPage, Cover, Snapshot, Uuid};
+use crate::v1::{
+    command_page, ClientProvenance, CommandBook, CommandPage, Cover, Sequence, Snapshot, Uuid,
+};
 use crate::{
-    pack, Any, Domain, EventStore, Failure, Handled, Kernel, KernelError, MemoryDeadLetters,
-    Payload, PayloadError, PositionKey, PositionStore, Recovery, Registry, Rejected, Sampled,
-    SnapshotStore, State, StoreError, Stream, StreamRef, Timestamp, Upcaster,
+    pack, Answer, Any, Domain, EventStore, Failure, Handled, Kernel, KernelError,
+    MemoryDeadLetters, Payload, PayloadError, PositionKey, PositionStore, Recovery, Registry,
+    Sampled, SnapshotStore, State, StoreError, Stream, StreamRef, Timestamp, Upcaster,
 };
 
 /// A message in `tally.v1`.
@@ -154,8 +156,8 @@ fn add(stream: Cover, id: u8, n: i64) -> CommandBook {
         cover: Some(stream),
         page: Some(CommandPage {
             command_id: Some(Uuid::from_bytes([id; 16])),
-            body: Some(command_page::Body::Command(Command {
-                payload: Some(Add { n }.to_any()),
+            payload: Some(Add { n }.to_any()),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
             ..CommandPage::default()
@@ -171,15 +173,19 @@ fn sampled(seconds: i64) -> Sampled {
 }
 
 /// `book` through the kernel for a `D` stream, over `store`, with the
-/// registry's policies.
+/// registry's policies: what an accepted command came to. No command
+/// these tests send is refused, so a refusal panics.
 async fn handle<D: Domain>(
     store: &SqliteStore,
     registry: &Registry,
     book: CommandBook,
-) -> Result<Handled, Failure<Rejected>> {
+) -> Result<Handled, Failure<std::convert::Infallible>> {
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(registry).log_with(&log);
-    kernel.handle::<D, _>(store, book, &sampled(10)).await
+    match kernel.handle::<D, _>(store, book, &sampled(10)).await? {
+        Answer::Accepted(handled) => Ok(handled),
+        Answer::Refused(rejected) => panic!("accepted, not refused {rejected:?}"),
+    }
 }
 
 /// `stream`'s pages as stored.
@@ -339,7 +345,7 @@ async fn a_snapshot_at_or_past_the_head_is_not_used() {
                 .unwrap();
         }
         let ahead = Snapshot {
-            sequence,
+            sequence: Some(Sequence::at(sequence)),
             state: Some(pack(&Count { n: 999 })),
             rules_version: "v1".to_string(),
         };
@@ -349,7 +355,7 @@ async fn a_snapshot_at_or_past_the_head_is_not_used() {
             let handled = handle::<Tally>(&store, &registry, add(stream.clone(), id, 10))
                 .await
                 .unwrap_or_else(|e| panic!("a snapshot at {sequence}, command {id}: {e}"));
-            assert_eq!(handled.books()[0].next_sequence, head);
+            assert_eq!(handled.books()[0].head(), head);
         }
         assert_eq!(count(&store, &registry, &stream).await, 22);
     }
@@ -594,10 +600,10 @@ impl crate::angzarr_router::router::ProjectorHandler for Quiet {
 
     async fn dispatch(
         &self,
-        _: &crate::angzarr_router::hpb::ProjectRequest,
-    ) -> Result<crate::angzarr_router::hpb::ProjectResponse, crate::angzarr_router::error::CodedError>
+        _: &crate::angzarr_router::cpb::ProjectRequest,
+    ) -> Result<crate::angzarr_router::cpb::ProjectResponse, crate::angzarr_router::error::CodedError>
     {
-        Ok(crate::angzarr_router::hpb::ProjectResponse::default())
+        Ok(crate::angzarr_router::cpb::ProjectResponse::default())
     }
 }
 

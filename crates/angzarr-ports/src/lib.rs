@@ -10,8 +10,9 @@
 //! in a page's `meta_event` arm, which a store recognises by that arm
 //! ([`is_fork`]). Every store reads an edition stream as main below its own
 //! fork, then its own events, and refuses any other first input to an
-//! unforked one; an edition is deleted by enumeration, each stream's rows
-//! removed directly, nothing appended or propagated. [`Editions`] adds the
+//! unforked one. An edition ENDS, never deleted (decision 14.129): an
+//! `EditionEnded` ([`is_ended`]) is appended to each of its streams, after
+//! which a stream takes no more events. [`Editions`] adds the
 //! administration. Main is never written by any of it.
 //!
 //! # The ports
@@ -23,13 +24,13 @@
 //! | [`PositionStore`] | a handler's next sequence per stream, moved only by a conditional [`Mark`] | base |
 //! | [`EventStore::write`] | ONE handling step's atomic write, of one component's rows only: optionally one stream's events at an expected length, with the step's marks, outbox entries and dead letters; there is no unit of work | base |
 //! | `Purge` (the `purge` feature, off by default) | delete a stream, never the positions on it; absent from a default build, which is append-only (reading a tombstone is in every build) | opt-in, feature |
-//! | [`Editions`] | per-stream forks' administration: `ListEditions`, and removing an edition stream's rows (`DeleteEdition`'s step) | opt-in |
+//! | [`Editions`] | per-stream forks' administration: `ListEditions` and `EndEdition` | opt-in |
 //! | [`EditionKnown`] | does a fork of an edition exist: the one question a reader of editions asks, with no write; every [`Editions`] store has it | opt-in |
 //! | [`EventRead`] | [`EventStore`]'s read, head and covers, with no `write`; every [`EventStore`] is one | read-only |
 //! | [`ReadStore`] / [`ReadUnit`] | reads that all see one moment | opt-in |
 //! | [`Watch`] | a cheap "anything committed?" | opt-in |
 //! | [`CommitNotify`] | a push when this process commits ([`CommitSignal`], [`CommitWait`], [`WeakCommitSignal`]); [`Watch`] is its fallback for other processes | opt-in |
-//! | [`ReadUntilTime`], [`ReadByCorrelation`], [`ListStreams`] | core's queries | opt-in |
+//! | [`ReadUntilTime`], [`ReadByCorrelation`], [`ListStreams`] (every domain's, or one's) | core's queries | opt-in |
 //! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a purge never touches: the tombstone is its next event | opt-in |
 //! | [`Outbox`] | the transactional outbox's relay side, kind-agnostic (entries are written in a [`Write`]) | opt-in |
 //! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]) | opt-in |
@@ -58,8 +59,8 @@
 //! - `memory`: [`memory::MemoryStore`], a real backend in memory, held to
 //!   every section of the suite, editions included: for tests, games, and
 //!   anything that needs no durability, and the reference backend for
-//!   what-if and AI experimentation (create a stream in an edition, run
-//!   steps there, read both timelines, delete the edition, and main is
+//!   what-if and AI experimentation (fork a stream into an edition, run
+//!   steps there, read both timelines, end the edition, and main is
 //!   unchanged).
 //! - `contract`: the conformance suite, [`contract`] and
 //!   [`store_contract!`]. A store whose handles share nothing runs its
@@ -112,10 +113,10 @@ pub use send::{MaybeSend, MaybeSync};
 #[cfg(feature = "purge")]
 pub use store::Purge;
 pub use store::{
-    is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore,
-    EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, ListStreams, Mark, Outbox,
-    OutboxEntry, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
-    SnapshotStore, Store, Watch, Write, Written,
+    edition_ended, is_ended, is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
+    DeadLetterStore, EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, ListStreams,
+    Mark, Outbox, OutboxEntry, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit,
+    ReadUntilTime, SnapshotStore, Store, Watch, Write, Written,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use wire::{Shape, WireStamp, WireVersion};

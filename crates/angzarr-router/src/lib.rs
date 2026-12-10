@@ -1,21 +1,23 @@
 //! angzarr-router — the Rust client library's router, and the reference
 //! router (decision 14.42).
 //!
-//! It keeps dispatch only, on the handler layer's messages
-//! (`io.angzarr.handler.v1`, decision 14.78): it routes a command or a fact
-//! (one `Handle`, decision 14.98) by its type to business code, folds the
-//! starting state and the pages it is given, runs a handler's [`Emit`]
-//! (continuations included, as one decision; decision 14.104), runs a
-//! policy's reaction to its one trigger event and its one refusal
-//! callback (decision 14.89), runs a projector and an upcaster's rules,
-//! and turns whatever escapes business code into a key and its args. It
-//! answers success only: every other outcome is a [`error::CodedError`], a
-//! gRPC status (decision 14.95). Everything generic beside it (upcasting
-//! on the read paths, snapshots, admission, descriptor validation, the
-//! reason catalog and classification, policy output checks, refusal
-//! addressing, envelope guards, the expected-sequence check) is the
-//! coordinator's. angzarr-project's handler-contract tier is its complete
-//! contract, and every router in every language is held to it.
+//! It keeps dispatch only, on the component contract's messages
+//! (`io.angzarr.component.v1`, decision 14.118): it routes a command
+//! (`Handle`) or a fact (`Record`; two verbs, decision 14.121) by its type
+//! to business code, folds the starting state and the pages it is given,
+//! runs a handler's [`Emit`] (continuations included, as one decision;
+//! decision 14.104), runs a policy's and a process manager's reaction to one
+//! stream's book of events, naming each output's cause, and their one
+//! refusal callback (decision 14.89), runs a projector and an upcaster's
+//! rules, and turns whatever escapes business code into a key and its args.
+//! A business answer is an OK answer (decision 14.124): a command's is
+//! accepted or refused with its typed [`error::Refusal`]; every outcome with
+//! no business answer is an [`error::CodedError`], a gRPC status. Everything
+//! generic beside it (upcasting on the read paths, snapshots, admission,
+//! descriptor validation, the reason catalog and classification, output
+//! checks and stamping, refusal addressing, envelope guards, conflict
+//! modes) is the coordinator's. angzarr-project's handler-contract tier is
+//! its complete contract, and every router in every language is held to it.
 //!
 //! [`Emit`]: domain::Emit
 
@@ -25,6 +27,7 @@ pub mod context;
 pub mod domain;
 pub mod error;
 pub mod policy;
+pub mod process_manager;
 pub mod projector;
 pub mod rebuild;
 pub mod router;
@@ -32,23 +35,23 @@ pub mod send;
 pub mod upcaster;
 
 /// The io.angzarr.v1 wire types: angzarr-core's angzarr-proto, core's
-/// records and envelopes (the books, pages and covers the handler layer's
-/// requests carry). The router generates none; `pb::X` is
+/// records and envelopes (the books, pages and covers the component
+/// contract's requests carry). The router generates none; `pb::X` is
 /// `angzarr_proto::v1::X`, the one type under two names.
 pub use angzarr_proto::v1 as pb;
 
-/// The handler layer's messages (`io.angzarr.handler.v1`, decision
-/// 14.78): angzarr-core's angzarr-proto-handler, what each kind of business
-/// logic is handed and answers. `hpb::X` is
-/// `angzarr_proto_handler::v1::X`. The services that carry them are the
-/// component contract's (angzarr-proto-component); the router needs none.
-pub use angzarr_proto_handler::v1 as hpb;
+/// The component contract's messages (`io.angzarr.component.v1`, decision
+/// 14.118): angzarr-core's angzarr-proto-component, what each kind of
+/// business logic is handed and answers. `cpb::X` is
+/// `angzarr_proto_component::v1::X`. The services that carry them are
+/// generated beside them; the router serves none (its host does).
+pub use angzarr_proto_component::v1 as cpb;
 
 /// angzarr-core's wire-type crates, re-exported so a dependent names the
 /// very crates this router was built with (their types are `pb`'s and
-/// `hpb`'s).
+/// `cpb`'s).
 pub use angzarr_proto;
-pub use angzarr_proto_handler;
+pub use angzarr_proto_component;
 
 use prost_types::Any;
 
@@ -71,12 +74,13 @@ pub fn type_name_from_url(type_url: &str) -> &str {
     }
 }
 
-/// Returns the next sequence number from an EventBook.
-///
-/// The framework precomputes next_sequence on load (snapshots mean
-/// counting pages gives the wrong answer); handlers MUST use this value.
+/// The next sequence of a stream, from its EventBook: the plain sequence
+/// of `next_sequence`, which the framework precomputes on load (snapshots
+/// mean counting pages gives the wrong answer); handlers MUST use this
+/// value. 0 for no book.
 pub fn next_sequence(book: Option<&pb::EventBook>) -> u64 {
-    book.map_or(0, |b| b.next_sequence)
+    book.and_then(|b| b.next_sequence)
+        .map_or(0, |at| at.sequence)
 }
 
 /// The domain event of a page: its body's `event` arm. A framework
@@ -85,22 +89,6 @@ pub fn next_sequence(book: Option<&pb::EventBook>) -> u64 {
 pub fn page_event(page: &pb::EventPage) -> Option<&Any> {
     match &page.body {
         Some(pb::event_page::Body::Event(event)) => Some(event),
-        _ => None,
-    }
-}
-
-/// The payload of a command page's Command arm, when the page carries one.
-pub fn command_payload(page: &pb::CommandPage) -> Option<&Any> {
-    match &page.body {
-        Some(pb::command_page::Body::Command(command)) => command.payload.as_ref(),
-        _ => None,
-    }
-}
-
-/// The payload of a command page's Fact arm, when the page carries one.
-pub fn fact_payload(page: &pb::CommandPage) -> Option<&Any> {
-    match &page.body {
-        Some(pb::command_page::Body::Fact(fact)) => fact.payload.as_ref(),
         _ => None,
     }
 }
@@ -115,13 +103,14 @@ pub fn decode_message<M: prost::Message + prost::Name + Default>(
     M::decode(bytes).map_err(|e| error::CodedError::undecodable(&M::full_name(), &e))
 }
 
-/// Where a folded event sits: its book's cover (domain, root) and the page's
-/// sequence. Projector folds and
-/// state appliers receive it, e.g. for idempotent per-page handling.
+/// Where a folded or handled event sits: its book's cover (domain, root)
+/// and the page's sequence, with its part when an upcast split it
+/// (docs/design/upcasting.md §7). Projector folds, state appliers and event
+/// handlers receive it, e.g. for idempotent per-page handling.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PageContext<'a> {
     pub cover: Option<&'a pb::Cover>,
-    pub sequence: u64,
+    pub sequence: pb::Sequence,
     /// The page's metadata (types.proto, EventMeta): its causation (the
     /// command or fact arm, decision 14.102), correlation_id, recorded_at
     /// and rules version. An applier sees the same meta for an event at
@@ -134,7 +123,7 @@ pub struct PageContext<'a> {
     /// - A page folded at decide time ([`rebuild::Rebuilder::apply_emitted`],
     ///   [`rebuild::PageOrigin::Emitted`]: the decision's own events, every
     ///   step's) is folded with the meta its coordinator will stamp on it,
-    ///   built from the `HandleRequest` the router was handed
+    ///   built from the request the router was handed
     ///   ([`context::CommandContext::event_meta`], the one builder a
     ///   coordinator stamps with too). The answered events themselves are
     ///   payloads only: the coordinator wraps and stamps them.
@@ -142,6 +131,18 @@ pub struct PageContext<'a> {
     /// A policy reads its trigger's correlation here (decision 14.36: it
     /// may name that correlation as the root).
     pub meta: Option<&'a pb::EventMeta>,
+}
+
+impl<'a> PageContext<'a> {
+    /// The context of `page`, a page of a book with `cover`: its sequence
+    /// (sequence 0 when unset) and its meta, as delivered.
+    pub fn of(cover: Option<&'a pb::Cover>, page: &'a pb::EventPage) -> Self {
+        PageContext {
+            cover,
+            sequence: page.sequence.unwrap_or_default(),
+            meta: page.meta.as_ref(),
+        }
+    }
 }
 
 #[cfg(test)]

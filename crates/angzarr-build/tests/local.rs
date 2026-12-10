@@ -275,9 +275,9 @@ fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
             "tally: 2 events from ledger",
             // Audit, the view's other source.
             "view: Audited from audit (4)",
-            // Post refuses OVER_LIMIT, whose refusal_status is OUT_OF_RANGE
-            // (decision 14.52): refused under it, not FAILED_PRECONDITION.
-            "post refused: OutOfRange",
+            // Post refuses OVER_LIMIT: the answer's body is the typed
+            // refusal (decision 14.95).
+            "post refused: /kinds.v1.PostRefused",
             // The policy swapped for one written by hand under the
             // generated one's name: the same command id.
             "swapped",

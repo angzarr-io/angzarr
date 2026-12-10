@@ -3,8 +3,8 @@
 
 use prost_types::Any;
 
+use crate::cpb;
 use crate::error::{AngzarrReason, HandlerError};
-use crate::hpb;
 use crate::pb;
 use crate::test_support::*;
 use crate::type_url;
@@ -28,18 +28,18 @@ fn order_upcaster() -> UpcasterDispatch {
         })
 }
 
-fn pages(events: Vec<pb::EventPage>) -> hpb::UpcastRequest {
-    hpb::UpcastRequest {
+fn pages(events: Vec<pb::EventPage>) -> cpb::UpcastRequest {
+    cpb::UpcastRequest {
         domain: "order".to_string(),
-        input: Some(hpb::upcast_request::Input::Pages(hpb::UpcastPages {
+        input: Some(cpb::upcast_request::Input::Pages(cpb::UpcastPages {
             events,
         })),
     }
 }
 
-fn keyed(sequence: u64, payload: Option<Any>) -> hpb::Upcasted {
-    hpb::Upcasted {
-        key: Some(hpb::upcasted::Key::Sequence(sequence)),
+fn keyed(sequence: u64, payload: Option<Any>) -> cpb::Upcasted {
+    cpb::Upcasted {
+        key: Some(cpb::upcasted::Key::Sequence(pb::Sequence::at(sequence))),
         payload,
     }
 }
@@ -105,7 +105,7 @@ fn a_streams_pages_are_answered_keyed_by_sequence() {
 fn a_meta_event_page_is_answered_with_no_payload() {
     let fork = pb::EventPage {
         body: Some(pb::event_page::Body::MetaEvent(pb::MetaEvent::default())),
-        sequence: 2,
+        sequence: Some(pb::Sequence::at(2)),
         ..Default::default()
     };
     let answer = order_upcaster()
@@ -119,9 +119,9 @@ fn a_meta_event_page_is_answered_with_no_payload() {
 #[test]
 fn a_lone_payload_is_answered_keyed_no_sequence() {
     let answer = order_upcaster()
-        .dispatch(&hpb::UpcastRequest {
+        .dispatch(&cpb::UpcastRequest {
             domain: "order".to_string(),
-            input: Some(hpb::upcast_request::Input::LonePayload(typed(
+            input: Some(cpb::upcast_request::Input::LonePayload(typed(
                 "orders.v1.ItemAdded",
                 9,
             ))),
@@ -129,8 +129,8 @@ fn a_lone_payload_is_answered_keyed_no_sequence() {
         .expect("upcast");
     assert_eq!(
         answer.pages,
-        vec![hpb::Upcasted {
-            key: Some(hpb::upcasted::Key::NoSequence(hpb::NoSequence {})),
+        vec![cpb::Upcasted {
+            key: Some(cpb::upcasted::Key::NoSequence(cpb::NoSequence {})),
             payload: Some(typed("orders.v3.ItemAdded", 9)),
         }]
     );
@@ -139,7 +139,7 @@ fn a_lone_payload_is_answered_keyed_no_sequence() {
 #[test]
 fn a_request_with_no_input_answers_none() {
     let answer = order_upcaster()
-        .dispatch(&hpb::UpcastRequest::default())
+        .dispatch(&cpb::UpcastRequest::default())
         .expect("upcast");
     assert!(answer.pages.is_empty());
 }
@@ -159,9 +159,9 @@ fn a_failing_rule_fails_the_request_as_a_bug() {
     assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert_bug(&err);
     let err = failing
-        .dispatch(&hpb::UpcastRequest {
+        .dispatch(&cpb::UpcastRequest {
             domain: "order".to_string(),
-            input: Some(hpb::upcast_request::Input::LonePayload(typed(
+            input: Some(cpb::upcast_request::Input::LonePayload(typed(
                 "orders.v1.ItemAdded",
                 1,
             ))),
@@ -175,4 +175,85 @@ fn accessors_report_name_and_domain() {
     let u = order_upcaster();
     assert_eq!(u.name(), "order-upcaster");
     assert_eq!(u.domain(), "order");
+}
+
+/// orders.v1.Batch splits into one v2 ItemAdded per byte of its value; v2
+/// is brought on to v3 by the order rules.
+fn splitting_upcaster() -> UpcasterDispatch {
+    order_upcaster().split_rule("orders.v1.Batch", |any| {
+        Ok(any
+            .value
+            .iter()
+            .map(|v| typed("orders.v2.ItemAdded", *v))
+            .collect())
+    })
+}
+
+fn part(sequence: u64, sub: u32, sub_count: Option<u32>, payload: Any) -> cpb::Upcasted {
+    cpb::Upcasted {
+        key: Some(cpb::upcasted::Key::Sequence(pb::Sequence {
+            sequence,
+            sub,
+            sub_count,
+        })),
+        payload: Some(payload),
+    }
+}
+
+// A rule may split one stored event into parts (decision 14.123,
+// upcasting.md §7): the parts are answered (n, 0), (n, 1), ... in order,
+// consecutive, part (n, 0) carrying the count, and each part is brought on
+// through the rules its own type reaches. The coordinator's splice refuses
+// any other shape, so the router must produce exactly this one.
+#[test]
+fn a_split_answers_its_parts_keyed_n_sub_with_the_count_on_part_zero() {
+    let answer = splitting_upcaster()
+        .dispatch(&pages(vec![
+            sequenced_event_page(4, typed("orders.v1.Batch", 0)),
+            sequenced_event_page(
+                5,
+                Any {
+                    type_url: type_url("orders.v1.Batch"),
+                    value: vec![1, 2, 3],
+                },
+            ),
+            sequenced_event_page(6, typed("orders.v1.ItemAdded", 9)),
+        ]))
+        .expect("upcast");
+    assert_eq!(
+        answer.pages,
+        vec![
+            // A split into one part is no split: the plain key.
+            keyed(4, Some(typed("orders.v3.ItemAdded", 0))),
+            part(5, 0, Some(3), typed("orders.v3.ItemAdded", 1)),
+            part(5, 1, None, typed("orders.v3.ItemAdded", 2)),
+            part(5, 2, None, typed("orders.v3.ItemAdded", 3)),
+            keyed(6, Some(typed("orders.v3.ItemAdded", 9))),
+        ]
+    );
+}
+
+// A split into no parts would drop a stored event (a merge, which is
+// deferred), and a lone command or fact payload has no sequence to split
+// under: both are rule bugs (upcasting.md §5), never answered.
+#[test]
+fn a_split_into_no_parts_or_of_a_lone_payload_is_a_rule_bug() {
+    let empty = UpcasterDispatch::new("u", "order").split_rule("orders.v1.Batch", |_| Ok(vec![]));
+    let err = empty
+        .dispatch(&pages(vec![sequenced_event_page(
+            1,
+            typed("orders.v1.Batch", 0),
+        )]))
+        .expect_err("no parts");
+    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    let err = splitting_upcaster()
+        .dispatch(&cpb::UpcastRequest {
+            domain: "order".to_string(),
+            input: Some(cpb::upcast_request::Input::LonePayload(Any {
+                type_url: type_url("orders.v1.Batch"),
+                value: vec![1, 2],
+            })),
+        })
+        .expect_err("a lone payload cannot split");
+    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
 }

@@ -100,7 +100,7 @@ fn a_snapshot_is_told_by_its_second_field() {
 #[test]
 fn a_v0_page_decodes_as_the_current_page() {
     let page = decode_page(0, &old_page(4, None).encode_to_vec()).unwrap();
-    assert_eq!(page.sequence, 4);
+    assert_eq!(page.sequence, Some(v1::Sequence::at(4)));
     let Some(v1::event_page::Body::Event(event)) = page.body else {
         panic!("the payload is the event arm");
     };
@@ -121,8 +121,11 @@ fn a_v0_fact_page_decodes_with_a_fact_cause_carrying_its_origin() {
     let Some(Causation::Fact(cause)) = page.meta.unwrap().causation else {
         panic!("a fact's page has a fact cause");
     };
-    assert_eq!(cause.origin.unwrap().external_id, "stripe-1");
-    assert_eq!(cause.command_id.unwrap().value.as_ref(), [7u8; 16]);
+    let Some(v1::fact_cause::Provenance::External(origin)) = cause.provenance else {
+        panic!("a v0 fact was an external one");
+    };
+    assert_eq!(origin.external_id, "stripe-1");
+    assert_eq!(cause.fact_id.unwrap().value.as_ref(), [7u8; 16]);
 }
 
 #[test]
@@ -142,7 +145,7 @@ fn a_v0_snapshot_decodes_as_the_current_snapshot() {
         rules_version: "2".into(),
     };
     let snapshot = decode_snapshot(0, &old.encode_to_vec()).unwrap();
-    assert_eq!(snapshot.sequence, 9);
+    assert_eq!(snapshot.sequence, Some(v1::Sequence::at(9)));
     assert_eq!(snapshot.rules_version, "2");
     assert_eq!(snapshot.state.unwrap().type_url, "/t.v1.State");
 }

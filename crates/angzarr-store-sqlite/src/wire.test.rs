@@ -14,7 +14,7 @@
 //! not imported, because the frozen package is the spec's, and a test must
 //! not move when the spec's pin does.
 
-use angzarr_ports::angzarr_proto::v1::{EventPage, Snapshot};
+use angzarr_ports::angzarr_proto::v1::{EventPage, Sequence, Snapshot};
 use angzarr_ports::contract::{append, main_stream, page};
 use angzarr_ports::{EventStore, SnapshotStore, StoreError};
 use prost::Message;
@@ -183,7 +183,7 @@ async fn an_unstamped_legacy_store_is_detected_by_shape_and_reads_as_current() {
     let slice = store.read(main_stream("tasks", 1), 0, None).await.unwrap();
     assert_eq!(slice.next_sequence, 2);
     let page: &EventPage = &slice.pages[1];
-    assert_eq!(page.sequence, 1);
+    assert_eq!(page.plain_sequence(), 1);
     let Some(angzarr_ports::angzarr_proto::v1::event_page::Body::Event(event)) = &page.body else {
         panic!("a legacy payload reads as the current event arm: {page:?}");
     };
@@ -199,7 +199,7 @@ async fn an_unstamped_legacy_store_is_detected_by_shape_and_reads_as_current() {
         .await
         .unwrap()
         .expect("the legacy snapshot maps");
-    assert_eq!(snapshot.sequence, 1);
+    assert_eq!(snapshot.sequence, Some(Sequence::at(1)));
     assert_eq!(snapshot.rules_version, "1.0.0");
     store.close().await.unwrap();
 

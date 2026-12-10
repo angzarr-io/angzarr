@@ -8,14 +8,14 @@ use super::*;
 #[test]
 fn an_unimplemented_operation_is_keyed_with_its_name() {
     let coded = Unimplemented {
-        operation: "deliver",
+        operation: "record",
     }
     .coded();
     assert_eq!(coded.code, Code::Unimplemented);
     assert_eq!(coded.key, "angzarr-coordinator-unimplemented");
     assert_eq!(
         coded.args.get("operation").map(String::as_str),
-        Some("deliver")
+        Some("record")
     );
     assert_eq!(coded.args.len(), 1);
     assert_eq!(coded.coded(), coded);
@@ -44,19 +44,63 @@ fn unauthenticated_is_coded_unauthenticated() {
     assert!(coded.args.is_empty());
 }
 
-/// A client calling a framework-only operation is PERMISSION_DENIED, keyed,
-/// with the operation.
+/// C-1069 (the owner's ruling Q10): a command or a fact whose page sets
+/// neither provenance arm is malformed, INVALID_ARGUMENT under the edge's
+/// key with the input's kind; a book with no page has none either. Either
+/// arm is enough: who may claim `produced` is the deployment's to enforce.
 #[test]
-fn framework_only_is_permission_denied_with_its_operation() {
-    let coded = FrameworkOnly {
-        operation: "deliver",
-    }
-    .coded();
-    assert_eq!(coded.code, Code::PermissionDenied);
-    assert_eq!(coded.key, "angzarr-coordinator-framework-only");
-    assert_eq!(coded.args.len(), 1);
+fn an_input_with_no_provenance_arm_is_invalid_argument() {
+    use angzarr_proto::v1::{
+        command_page, fact_page, ClientProvenance, CommandPage, FactOrigin, FactPage, Produced,
+    };
+    let command = |provenance| CommandBook {
+        cover: None,
+        page: Some(CommandPage {
+            provenance,
+            ..CommandPage::default()
+        }),
+    };
+    let fact = |provenance| ReferenceBook {
+        cover: None,
+        page: Some(FactPage {
+            provenance,
+            ..FactPage::default()
+        }),
+    };
+    let no_command = NoProvenance {
+        input: BodyKind::Command,
+    };
+    let no_fact = NoProvenance {
+        input: BodyKind::Fact,
+    };
+    assert_eq!(NoProvenance::check_command(&command(None)), Err(no_command));
     assert_eq!(
-        coded.args.get("operation").map(String::as_str),
-        Some("deliver")
+        NoProvenance::check_command(&CommandBook::default()),
+        Err(no_command)
+    );
+    assert_eq!(NoProvenance::check_fact(&fact(None)), Err(no_fact));
+    assert_eq!(
+        NoProvenance::check_fact(&ReferenceBook::default()),
+        Err(no_fact)
+    );
+    for arm in [
+        command_page::Provenance::Client(ClientProvenance::default()),
+        command_page::Provenance::Produced(Produced::default()),
+    ] {
+        assert_eq!(NoProvenance::check_command(&command(Some(arm))), Ok(()));
+    }
+    for arm in [
+        fact_page::Provenance::External(FactOrigin::default()),
+        fact_page::Provenance::Produced(Produced::default()),
+    ] {
+        assert_eq!(NoProvenance::check_fact(&fact(Some(arm))), Ok(()));
+    }
+    let coded = no_fact.coded();
+    assert_eq!(coded.code, Code::InvalidArgument);
+    assert_eq!(coded.key, "angzarr-coordinator-no-provenance");
+    assert_eq!(coded.args.get("input").map(String::as_str), Some("fact"));
+    assert_eq!(
+        no_command.to_string(),
+        "angzarr-coordinator-no-provenance input=command"
     );
 }

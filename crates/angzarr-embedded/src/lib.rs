@@ -43,9 +43,12 @@
 //!    Events found are answered [`Handled::Duplicate`], and nothing below
 //!    runs. (Loading first closes the race in which a retry's lookup misses
 //!    an original that commits before the retry loads.)
-//! 4. **Check**: a command whose expected sequence is not the head step 3
-//!    loaded is refused `ExpectedSequenceMismatch` (decision 14.94). There
-//!    is no conflict concept (decision 14.92).
+//! 4. **Check**: a client's expected sequence is judged by its command's
+//!    conflict mode (decision 14.122; pipeline.md §5): STRICT answers
+//!    anything but the head ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`;
+//!    AGGREGATE_HANDLES hands the handler the window to resolve;
+//!    COMMUTATIVE accepts only declared commuting event pairs. A window
+//!    ahead of the head or past [`Kernel::window_cap`] is the mismatch.
 //! 5. **Dispatch**: angzarr-router's `CommandHandler` for the domain gets
 //!    the `HandleRequest` (the snapshot, the events, upcast, and the input)
 //!    and runs its handler: a command's, which may refuse with a typed
@@ -176,10 +179,12 @@ pub use angzarr_router::PageContext;
 /// feature, off by default: it brings sqlx and SQLite.
 #[cfg(feature = "sqlite")]
 pub use angzarr_store_sqlite;
-pub use book::{CommandBookExt, CoverExt};
+pub use book::{CommandBookExt, CoverExt, ReferenceBookExt};
 pub use bus::{Bus, BusPolicy, Clock, Host, KernelDispatch, StoreFed};
 pub use catalog::{Catalog, Description};
-pub use check::{check, Arm, Body, Checked, Identified, Malformed, Sampled};
+pub use check::{
+    check, Arm, Body, Checked, CommandFrom, FactFrom, Identified, Input, Malformed, Sampled,
+};
 /// coded-diagnostic, the crate every error here implements
 /// (`Diagnostic`, `Arg`, `Report`, `display`, and its `catalog` parity
 /// check), re-exported so a dependent names the one this crate is built on.
@@ -194,8 +199,8 @@ pub use error::{
 };
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::{
-    Handled, Kernel, OnPolicyBug, OnRetryable, Recorded, Wait, DEFAULT_DEPTH_LIMIT,
-    DEFAULT_RACE_RUNS,
+    Answer, Handled, Kernel, OnPolicyBug, OnRetryable, Recorded, Wait, DEFAULT_DEPTH_LIMIT,
+    DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
@@ -225,8 +230,8 @@ pub use wire::WireError;
 
 /// angzarr's id helpers: `Display`/`FromStr` for [`v1::Uuid`] (text only at
 /// display and input), and the UUIDv5 derivations ([`ids::compute_root`],
-/// [`ids::policy_command_id`], [`ids::fact_command_id`],
-/// [`ids::fact_correlation`]).
+/// [`ids::reaction_id`], [`ids::external_fact_id`],
+/// [`ids::external_fact_correlation`]).
 pub use angzarr_proto::ids;
 /// angzarr's wire contract, as the kernel uses it: the `io.angzarr.v1`
 /// messages.
@@ -333,14 +338,14 @@ fn malformed_samples() -> Vec<Malformed> {
         Malformed::BadRoot { len: 15 },
         Malformed::EmptyEdition,
         Malformed::NoPage,
-        Malformed::NoBody,
+        Malformed::NoProvenance,
         Malformed::NoPayload,
         Malformed::BadCommandId { len: 1 },
         Malformed::BadCorrelationId { len: 17 },
-        Malformed::BadTrigger(ids::UuidError::MissingTrigger),
-        Malformed::FactWithoutOrigin,
+        Malformed::BadCause(ids::UuidError::MissingCause),
+        Malformed::ProducedWithoutId,
         Malformed::EmptyExternalId,
-        Malformed::FactCommandIdNotDerived,
+        Malformed::FactIdNotDerived,
     ]
 }
 
@@ -363,12 +368,6 @@ fn kernel_samples() -> Vec<KernelError> {
             stream: sample_stream(),
             registered: "toy.account.v1.Account".to_string(),
             state_type: "toy.account.v1.Ledger".to_string(),
-        },
-        KernelError::FactDeadLettered {
-            stream: sample_stream(),
-            cause: Report::new("ANGZARR_REASON_PM_NO_INSTANCE")
-                .arg("stream", "toy/0")
-                .arg("type_url", "/toy.v1.Deposit"),
         },
         KernelError::UnknownType {
             stream: sample_stream(),

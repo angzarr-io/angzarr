@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use angzarr_ports::memory::MemoryStore;
 
+use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{CodedError, GrpcCode};
-use crate::angzarr_router::hpb;
 use crate::toys::prelude::*;
 use crate::toys::{at, command, cover, opened, registry, slice, AccountCmd, Edit};
 use crate::v1::{CommandBook, DeliveryOutcome, Projection};
@@ -126,8 +126,8 @@ impl angzarr_router::router::ProjectorHandler for View {
 
     async fn dispatch(
         &self,
-        request: &hpb::ProjectRequest,
-    ) -> Result<hpb::ProjectResponse, CodedError> {
+        request: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
         if let Some(barrier) = &self.barrier {
             barrier.pass().await;
         }
@@ -136,10 +136,10 @@ impl angzarr_router::router::ProjectorHandler for View {
             return Err(error);
         }
         let pages = request.events.iter().flat_map(|book| &book.pages);
-        let sequences: Vec<u64> = pages.map(|page| page.sequence).collect();
+        let sequences: Vec<u64> = pages.map(|page| page.plain_sequence()).collect();
         let count = sequences.len();
         self.seen.lock().unwrap().extend(sequences);
-        Ok(hpb::ProjectResponse {
+        Ok(cpb::ProjectResponse {
             projection: Some(counted(self.name, count)),
         })
     }
@@ -150,7 +150,7 @@ fn deposit_projection(name: &str) -> Projection {
     Projection {
         cover: Some(cover("account", 1)),
         projector: name.to_string(),
-        next_sequence: 3,
+        next_sequence: Some(crate::v1::Sequence::at(3)),
         projection: Some(counted(name, 1)),
     }
 }
@@ -178,7 +178,7 @@ fn account_sequences(store: &MemoryStore) -> Vec<u64> {
     slice(store, &cover("account", 1))
         .pages
         .iter()
-        .map(|page| page.sequence)
+        .map(|page| page.plain_sequence())
         .collect()
 }
 
@@ -252,7 +252,7 @@ fn handle_sync_answers_only_once_the_named_projector_has_applied_the_events() {
     let Poll::Ready(answered) = poll_once(call.as_mut()) else {
         panic!("answered once the projector applied");
     };
-    let synced = answered.unwrap();
+    let synced = answered.unwrap().accepted().expect("accepted");
     assert_eq!(view.seen(), [2], "the deposit, applied");
     assert_eq!(synced.handled.delivery(), DeliveryOutcome::Applied);
     let books = synced.handled.books();
@@ -278,7 +278,9 @@ fn each_named_projector_answers_one_projection_a_name_listed_twice_waited_for_on
     let synced = kernel
         .handle_sync(&store, deposit(3, 25), &names, &at(30))
         .ready()
-        .unwrap();
+        .unwrap()
+        .accepted()
+        .expect("accepted");
     assert_eq!(
         synced.projections,
         [deposit_projection("balances"), deposit_projection("audit")],
@@ -298,7 +300,9 @@ fn a_projector_not_named_runs_as_handle_runs_it_and_answers_nothing() {
     let synced = kernel
         .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
         .ready()
-        .unwrap();
+        .unwrap()
+        .accepted()
+        .expect("accepted");
     assert_eq!(synced.projections, [deposit_projection("balances")]);
     assert_eq!(other.seen(), [2], "run inline, as every registered one is");
 }
@@ -314,7 +318,9 @@ fn a_projector_that_answers_at_once_starts_no_timer() {
     kernel
         .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
         .ready()
-        .unwrap();
+        .unwrap()
+        .accepted()
+        .expect("accepted");
     assert_eq!(timer.asked(), [] as [Duration; 0]);
 }
 
@@ -329,11 +335,15 @@ fn a_duplicate_redelivery_answers_the_same_events_and_projections_and_waits_agai
     let first = kernel
         .handle_sync(&store, deposit(3, 25), &names, &at(30))
         .ready()
-        .unwrap();
+        .unwrap()
+        .accepted()
+        .expect("accepted");
     let again = kernel
         .handle_sync(&store, deposit(3, 25), &names, &at(31))
         .ready()
-        .unwrap();
+        .unwrap()
+        .accepted()
+        .expect("accepted");
     assert_eq!(again.handled.delivery(), DeliveryOutcome::Duplicate);
     assert_eq!(
         again.handled.books(),
@@ -359,11 +369,15 @@ fn a_handle_duplicate_still_runs_no_projector() {
     kernel
         .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
         .ready()
-        .unwrap();
+        .unwrap()
+        .accepted()
+        .expect("accepted");
     let handled = kernel
         .handle_any(&store, deposit(3, 25), &at(31))
         .ready()
-        .unwrap();
+        .unwrap()
+        .accepted()
+        .expect("accepted");
     assert_eq!(handled.delivery(), DeliveryOutcome::Duplicate);
     assert_eq!(
         view.seen(),
@@ -374,7 +388,11 @@ fn a_handle_duplicate_still_runs_no_projector() {
 
 /// `failure` is the kernel's `error`, answered under its spec key `key`,
 /// INVALID_ARGUMENT, with `extras`.
-fn refused(failure: Failure<crate::Rejected>, error: KernelError, extras: &[(&str, &str)]) {
+fn refused(
+    failure: Failure<std::convert::Infallible>,
+    error: KernelError,
+    extras: &[(&str, &str)],
+) {
     assert_eq!(failure, Failure::Kernel(error.clone()));
     assert_eq!(failure.recovery(), Recovery::Invalid);
     let coded = error.as_coded().unwrap();
@@ -469,7 +487,6 @@ fn view_store_down() -> CodedError {
             .into_iter()
             .collect(),
         grpc: GrpcCode::Unavailable,
-        refusal: None,
     }
 }
 
@@ -523,7 +540,9 @@ fn a_named_projector_that_fails_fails_the_call_its_decision_committed_and_a_rese
     let again = kernel
         .handle_sync(&store, deposit(3, 25), &names, &at(31))
         .ready()
-        .unwrap();
+        .unwrap()
+        .accepted()
+        .expect("accepted");
     assert_eq!(again.handled.delivery(), DeliveryOutcome::Duplicate);
     assert_eq!(again.projections, [deposit_projection("balances")]);
     assert_eq!(view.seen(), [2]);
@@ -570,8 +589,8 @@ impl angzarr_router::router::ProjectorHandler for Counting {
 
     async fn dispatch(
         &self,
-        request: &hpb::ProjectRequest,
-    ) -> Result<hpb::ProjectResponse, CodedError> {
+        request: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
         *self.calls.lock().unwrap() += 1;
         angzarr_router::router::ProjectorHandler::dispatch(&self.view, request).await
     }
@@ -629,7 +648,7 @@ fn without_a_deadline_the_call_waits_as_long_as_the_projector_takes() {
         panic!("answered once the projector applied");
     };
     assert_eq!(
-        answered.unwrap().projections,
+        answered.unwrap().accepted().expect("accepted").projections,
         [deposit_projection("balances")]
     );
     assert_eq!(timer.asked(), [] as [Duration; 0], "no timer at all");
@@ -667,7 +686,9 @@ fn a_decision_that_records_nothing_answers_an_empty_projection_for_each_name() {
     let synced = kernel
         .handle_sync(&store, nothing, &names(&["balances"]), &at(30))
         .ready()
-        .unwrap();
+        .unwrap()
+        .accepted()
+        .expect("accepted");
     assert_eq!(synced.handled.delivery(), DeliveryOutcome::Applied);
     assert_eq!(synced.handled.books(), []);
     assert_eq!(
@@ -675,7 +696,7 @@ fn a_decision_that_records_nothing_answers_an_empty_projection_for_each_name() {
         [Projection {
             cover: Some(cover("account", 1)),
             projector: "balances".to_string(),
-            next_sequence: 0,
+            next_sequence: Some(crate::v1::Sequence::at(0)),
             projection: None,
         }]
     );
@@ -693,7 +714,9 @@ fn handle_sync_is_a_send_future_over_a_send_store() {
     let names = names(&["balances"]);
     let synced = send(kernel.handle_sync(&store, deposit(3, 25), &names, &at(30)))
         .ready()
-        .unwrap();
+        .unwrap()
+        .accepted()
+        .expect("accepted");
     assert_eq!(synced.projections.len(), 1);
 }
 
@@ -747,7 +770,7 @@ impl angzarr_router::router::ProjectorHandler for Panicking {
         "boom"
     }
 
-    async fn dispatch(&self, _: &hpb::ProjectRequest) -> Result<hpb::ProjectResponse, CodedError> {
+    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
         panic!("the view is corrupt")
     }
 }

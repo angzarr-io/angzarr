@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 use prost::{Message, Name};
 use prost_types::Any;
 
-use crate::hpb;
+use crate::cpb;
 use crate::pb;
 use crate::rebuild::Rebuilder;
 use crate::{type_url, TYPE_URL_PREFIX};
@@ -55,7 +55,7 @@ pub fn event_page(event: Any) -> pb::EventPage {
 pub fn sequenced_event_page(seq: u64, event: Any) -> pb::EventPage {
     pb::EventPage {
         body: Some(pb::event_page::Body::Event(event)),
-        sequence: seq,
+        sequence: Some(pb::Sequence::at(seq)),
         ..Default::default()
     }
 }
@@ -94,25 +94,22 @@ pub fn fresh_rebuilder() -> Rebuilder<TestState> {
     Rebuilder::new(TestState::default)
 }
 
-/// A command page whose Command arm carries `command`, with no Handling.
+/// A client's command page carrying `command`, with no Handling.
 pub fn command_page(command: Any) -> pb::CommandPage {
     pb::CommandPage {
-        body: Some(pb::command_page::Body::Command(pb::Command {
-            payload: Some(command),
-            handling: None,
-        })),
+        payload: Some(command),
+        provenance: Some(pb::command_page::Provenance::Client(
+            pb::ClientProvenance::default(),
+        )),
         ..Default::default()
     }
 }
 
-/// A command page whose Fact arm carries `fact`, from the external id
-/// "ext-1".
-pub fn fact_page(fact: Any) -> pb::CommandPage {
-    pb::CommandPage {
-        body: Some(pb::command_page::Body::Fact(pb::Fact {
-            payload: Some(fact),
-            origin: Some(origin("ext-1")),
-        })),
+/// An external fact page carrying `fact`, from the external id "ext-1".
+pub fn fact_page(fact: Any) -> pb::FactPage {
+    pb::FactPage {
+        payload: Some(fact),
+        provenance: Some(pb::fact_page::Provenance::External(origin("ext-1"))),
         ..Default::default()
     }
 }
@@ -125,19 +122,51 @@ pub fn origin(external_id: &str) -> pb::FactOrigin {
     }
 }
 
-/// Wraps a command Any as the input of a HandleRequest.
-pub fn command_for(command: Any) -> hpb::HandleRequest {
+/// Wraps a command Any as the command of a HandleRequest.
+pub fn command_for(command: Any) -> cpb::HandleRequest {
     request(command_page(command))
 }
 
-/// Wraps a page as the input of a HandleRequest, with no history.
-pub fn request(page: pb::CommandPage) -> hpb::HandleRequest {
-    hpb::HandleRequest {
-        input: Some(pb::CommandBook {
+/// Wraps a page as the command of a HandleRequest, with no history.
+pub fn request(page: pb::CommandPage) -> cpb::HandleRequest {
+    cpb::HandleRequest {
+        command: Some(pb::CommandBook {
             page: Some(page),
             ..Default::default()
         }),
         ..Default::default()
+    }
+}
+
+/// Wraps a fact Any as the fact of a RecordRequest, with no history.
+pub fn fact_for(fact: Any) -> cpb::RecordRequest {
+    record(fact_page(fact))
+}
+
+/// Wraps a page as the fact of a RecordRequest, with no history.
+pub fn record(page: pb::FactPage) -> cpb::RecordRequest {
+    cpb::RecordRequest {
+        fact: Some(pb::ReferenceBook {
+            page: Some(page),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// The accepted arm of a Handle answer; panics on a refusal.
+pub fn accepted(answer: &cpb::HandleResponse) -> &cpb::Accepted {
+    match &answer.answer {
+        Some(cpb::handle_response::Answer::Accepted(accepted)) => accepted,
+        other => panic!("expected an accepted answer, got {other:?}"),
+    }
+}
+
+/// The refused arm of a Handle answer; panics on an acceptance.
+pub fn refused(answer: &cpb::HandleResponse) -> &Any {
+    match &answer.answer {
+        Some(cpb::handle_response::Answer::Refused(refusal)) => refusal,
+        other => panic!("expected a refused answer, got {other:?}"),
     }
 }
 

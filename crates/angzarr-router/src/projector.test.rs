@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use prost::Message;
 use prost_types::Any;
 
+use crate::cpb;
 use crate::error::{AngzarrReason, HandlerError};
-use crate::hpb;
 use crate::pb;
 use crate::projector::{PageContext, ProjectorDispatch};
 use crate::test_support::*;
@@ -44,14 +44,14 @@ fn run(domain: &str, pages: Vec<pb::EventPage>) -> pb::EventBook {
 }
 
 /// Project's request for `events`.
-fn project(events: pb::EventBook) -> hpb::ProjectRequest {
-    hpb::ProjectRequest {
+fn project(events: pb::EventBook) -> cpb::ProjectRequest {
+    cpb::ProjectRequest {
         events: Some(events),
     }
 }
 
 /// Project's request for a run of `domain` over `pages`.
-fn book(domain: &str, pages: Vec<pb::EventPage>) -> hpb::ProjectRequest {
+fn book(domain: &str, pages: Vec<pb::EventPage>) -> cpb::ProjectRequest {
     project(run(domain, pages))
 }
 
@@ -64,7 +64,7 @@ fn counted(count: usize) -> Any {
 }
 
 /// The count a counting finisher answered.
-fn count(answer: &hpb::ProjectResponse) -> u64 {
+fn count(answer: &cpb::ProjectResponse) -> u64 {
     let payload = answer.projection.as_ref().expect("a projection");
     String::from_utf8(payload.value.clone())
         .unwrap()
@@ -192,7 +192,7 @@ fn a_run_with_no_cover_is_read_with_an_empty_cover() {
         .expect("finished");
     assert_eq!(count(&proj), 0, "the empty domain is not order");
     let proj = counting_projector(None)
-        .dispatch(&hpb::ProjectRequest::default())
+        .dispatch(&cpb::ProjectRequest::default())
         .expect("finished");
     assert_eq!(count(&proj), 0, "no run");
 }
@@ -205,7 +205,7 @@ fn no_finish_answers_no_projection() {
         .on_event(&cover_full_name(), fold_cover)
         .dispatch(&book("order", cover_pages("order", 3)))
         .expect("dispatch");
-    assert_eq!(proj, hpb::ProjectResponse { projection: None });
+    assert_eq!(proj, cpb::ProjectResponse { projection: None });
 }
 
 #[test]
@@ -241,24 +241,36 @@ fn a_failing_fold_is_a_handler_bug_naming_its_page() {
     for (failure, cause) in [
         (HandlerError::Other("boom".to_string()), vec![]),
         (
-            HandlerError::Coded(crate::error::CodedError::immediate(
-                "SOME_CODE",
-                [("x".to_string(), "1".to_string())],
+            HandlerError::Coded(crate::error::CodedError::unknown_type(
+                crate::error::AngzarrReason::UnknownCommandType,
+                "/x.Y",
             )),
-            vec![("cause", "SOME_CODE"), ("cause.x", "1")],
+            vec![
+                ("cause", "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE"),
+                ("cause.type_url", "/x.Y"),
+            ],
+        ),
+        // A projector cannot refuse: a refusal is a bug whose cause is its
+        // key, the refusal's type (C-0875's rule).
+        (
+            HandlerError::Refused(crate::error::Refusal::new(any_of(&InsufficientFunds {
+                available: 1,
+                requested: 2,
+            }))),
+            vec![("cause", "test.wallet.InsufficientFunds")],
         ),
     ] {
         let failure = std::sync::Mutex::new(Some(failure));
         let d = ProjectorDispatch::new("write-model", Folded::default)
             .with_projection_type("test.Board")
             .on_event(&cover_full_name(), move |_p, _any, ctx| {
-                if ctx.sequence == 1 {
+                if ctx.sequence.sequence == 1 {
                     return Err(failure.lock().unwrap().take().expect("one failure"));
                 }
                 Ok(())
             });
         let mut events = run("order", cover_pages("order", 2));
-        events.pages[1].sequence = 1;
+        events.pages[1].sequence = Some(pb::Sequence::at(1));
         let err = d
             .dispatch(&project(events))
             .expect_err("handler error must fail dispatch");
@@ -322,7 +334,7 @@ fn folds_observe_the_run_cover_and_page_sequence() {
                 ctx.cover
                     .and_then(|c| c.root.clone())
                     .map(|r| r.value.to_vec()),
-                ctx.sequence,
+                ctx.sequence.sequence,
                 ctx.meta.and_then(|m| m.recorded_at),
             ));
             Ok(())
@@ -330,7 +342,7 @@ fn folds_observe_the_run_cover_and_page_sequence() {
     );
     let mut events = run("order", cover_pages("order", 2));
     events.cover.as_mut().unwrap().root = Some(uuid_of(9));
-    events.pages[0].sequence = 4;
+    events.pages[0].sequence = Some(pb::Sequence::at(4));
     let recorded_at = prost_types::Timestamp {
         seconds: 1_700_000_000,
         nanos: 0,
@@ -361,7 +373,7 @@ fn batched(calls: FoldCalls) -> ProjectorDispatch<Folded> {
         .for_domains(["order"])
         .with_fold(move |p: &mut Folded, pages, cover| {
             calls.lock().unwrap().push((
-                pages.iter().map(|pg| pg.sequence).collect(),
+                pages.iter().map(pb::EventPage::plain_sequence).collect(),
                 cover.domain.clone(),
             ));
             p.entries.extend(pages.iter().map(|_| "folded".to_string()));
@@ -375,7 +387,7 @@ fn a_batched_fold_sees_every_page_of_a_consumed_run_in_one_call() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let mut events = run("order", cover_pages("order", 3));
     for (seq, page) in events.pages.iter_mut().enumerate() {
-        page.sequence = seq as u64 + 4;
+        page.sequence = Some(pb::Sequence::at(seq as u64 + 4));
     }
     let proj = batched(calls.clone())
         .dispatch(&project(events))
@@ -403,7 +415,7 @@ fn a_batched_fold_is_not_called_for_an_undeclared_domain_or_no_pages() {
 fn a_batched_fold_failure_names_its_page_or_the_batchs_range() {
     let mut events = run("order", cover_pages("order", 3));
     for (page, seq) in events.pages.iter_mut().zip(4..) {
-        page.sequence = seq;
+        page.sequence = Some(pb::Sequence::at(seq));
     }
     let events = project(events);
     let failing = |page_index: Option<usize>| {
@@ -449,7 +461,7 @@ fn purged_run(before: usize, after: usize) -> Vec<pb::EventPage> {
     pages.push(angzarr_ports::tombstone::page(before as u64));
     pages.extend(cover_pages("order", after));
     for (seq, page) in pages.iter_mut().enumerate() {
-        page.sequence = seq as u64;
+        page.sequence = Some(pb::Sequence::at(seq as u64));
     }
     pages
 }
@@ -493,7 +505,9 @@ fn a_projector_with_a_tombstone_handler_is_handed_it_after_the_reset() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&seen);
     let projector = counting_projector(None).on_event(&tombstone_name(), move |p, _any, ctx| {
-        sink.lock().unwrap().push((p.entries.len(), ctx.sequence));
+        sink.lock()
+            .unwrap()
+            .push((p.entries.len(), ctx.sequence.sequence));
         Ok(())
     });
     let proj = projector

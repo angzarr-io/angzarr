@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use angzarr_ports::CommitSignal;
-use angzarr_proto::v1::{EventPage, Uuid as WireUuid};
+use angzarr_proto::v1::{EventPage, Sequence, Uuid as WireUuid};
 
 use super::*;
 
@@ -24,17 +24,19 @@ fn book(sequences: &[u64]) -> EventBook {
         pages: sequences
             .iter()
             .map(|&sequence| EventPage {
-                sequence,
+                sequence: Some(Sequence::at(sequence)),
                 ..EventPage::default()
             })
             .collect(),
-        next_sequence: sequences.last().map_or(0, |last| last.saturating_add(1)),
+        next_sequence: Some(Sequence::at(
+            sequences.last().map_or(0, |last| last.saturating_add(1)),
+        )),
         ..EventBook::default()
     }
 }
 
 fn sequences(book: &EventBook) -> Vec<u64> {
-    book.pages.iter().map(|page| page.sequence).collect()
+    book.pages.iter().map(EventPage::plain_sequence).collect()
 }
 
 // ------------------------------------------------------------- the cover
@@ -115,6 +117,35 @@ fn a_fresh_book_drops_what_was_delivered_and_moves_the_watermark() {
     let next = position.fresh(book(&[3, 4, 5])).expect("pages 4 and 5");
     assert_eq!(sequences(&next), vec![4, 5]);
     assert_eq!(position.next, 6);
+}
+
+/// Why: a split's parts travel in one book and share their stored event's
+/// sequence (upcasting.md §7): the watermark passes the split whole, so a
+/// part is never sent again nor the next part taken as delivered.
+#[test]
+fn the_watermark_passes_a_split_whole() {
+    let mut position = Position {
+        cover: cover(),
+        next: 1,
+    };
+    let part = |sub, sub_count| EventPage {
+        sequence: Some(Sequence {
+            sequence: 1,
+            sub,
+            sub_count,
+        }),
+        ..EventPage::default()
+    };
+    let mut split = book(&[]);
+    split.pages = vec![part(0, Some(2)), part(1, None)];
+    let fresh = position.fresh(split.clone()).expect("both parts");
+    assert_eq!(fresh.pages.len(), 2);
+    assert_eq!(position.next, 2);
+    assert_eq!(
+        position.fresh(split),
+        None,
+        "a split sent is not sent again"
+    );
 }
 
 /// Why: a purge keeps its stream and leaves a tombstone, an event like
@@ -214,5 +245,156 @@ async fn a_subscriber_gone_wins_over_a_push() {
     assert_eq!(
         woken(Some(&mut wait), &tx, Duration::from_secs(3600)).await,
         Woke::Gone
+    );
+}
+
+// ------------------------------------------------------ the domain target
+
+fn order(root: u8, edition: Option<&str>) -> Cover {
+    Cover {
+        domain: "order".to_string(),
+        root: Some(WireUuid {
+            value: vec![root; 16].into(),
+        }),
+        edition: edition.map(str::to_string),
+    }
+}
+
+fn cursor(cover: Cover, next: u64) -> StreamCursor {
+    StreamCursor {
+        cover: Some(cover),
+        next_sequence: Some(Sequence::at(next)),
+    }
+}
+
+fn domain_from(seen: Vec<StreamCursor>, edition: Option<&str>) -> DomainFrom {
+    DomainFrom {
+        domain: "order".to_string(),
+        seen,
+        edition: edition.map(str::to_string),
+    }
+}
+
+/// C-0954: a domain subscription resumes each listed stream from its cursor
+/// (its next sequence, inclusive).
+#[test]
+fn a_domain_target_starts_each_listed_stream_at_its_cursor() {
+    let watched = Watched::domain(domain_from(vec![cursor(order(1, None), 3)], None)).unwrap();
+    assert_eq!(
+        watched.target,
+        Target::Domain {
+            domain: "order".to_string(),
+            edition: None,
+        }
+    );
+    assert_eq!(
+        watched.positions,
+        [Position {
+            cover: order(1, None),
+            next: 3,
+        }]
+    );
+}
+
+/// C-0830: a domain target with no domain, an empty edition, a cursor whose
+/// stream is not whole, of another domain or timeline, or two cursors for
+/// one stream, is malformed: INVALID_ARGUMENT before anything is read.
+#[test]
+fn a_malformed_domain_target_is_invalid_argument() {
+    let refused = |from: DomainFrom| {
+        let refused = Watched::domain(from).unwrap_err();
+        assert_eq!(
+            refused.coded().code,
+            angzarr_coordinator_base::Code::InvalidArgument,
+            "{refused:?}"
+        );
+        refused.coded().key
+    };
+    let mut no_domain = domain_from(Vec::new(), None);
+    no_domain.domain = String::new();
+    assert_eq!(refused(no_domain), "angzarr-reads-no-domain");
+    assert_eq!(
+        refused(domain_from(Vec::new(), Some(""))),
+        "angzarr-reads-empty-edition"
+    );
+    let bad_root = StreamCursor {
+        cover: Some(Cover {
+            root: None,
+            ..order(1, None)
+        }),
+        next_sequence: None,
+    };
+    assert_eq!(
+        refused(domain_from(vec![bad_root], None)),
+        "angzarr-reads-bad-root"
+    );
+    let foreign = "angzarr-coordinator-grpc-subscribe-bad-cursor";
+    let mut payment = order(1, None);
+    payment.domain = "payment".to_string();
+    assert_eq!(
+        refused(domain_from(vec![cursor(payment, 0)], None)),
+        foreign
+    );
+    assert_eq!(
+        refused(domain_from(
+            vec![cursor(order(1, Some("what-if")), 0)],
+            None
+        )),
+        foreign
+    );
+    assert_eq!(
+        refused(domain_from(
+            vec![cursor(order(1, None), 0), cursor(order(1, None), 2)],
+            None
+        )),
+        foreign
+    );
+}
+
+/// C-0953, C-0955: what a domain's listing adds is each stream of the
+/// subscription's timeline it does not yet read, from its start; another
+/// timeline's streams, and those the gate does not give, are never read,
+/// and a stream already read keeps its watermark.
+#[test]
+fn a_listing_adds_the_new_streams_of_the_timeline_from_their_start() {
+    let mut watched = Watched::domain(domain_from(
+        vec![cursor(order(1, Some("what-if")), 3)],
+        Some("what-if"),
+    ))
+    .unwrap();
+    let listed = vec![
+        order(1, None),
+        order(1, Some("what-if")),
+        order(2, Some("what-if")),
+        order(3, Some("what-if")),
+        order(4, Some("other")),
+    ];
+    watched.admit(listed, &|cover: &Cover| cover != &order(3, Some("what-if")));
+    assert_eq!(
+        watched.positions,
+        [
+            Position {
+                cover: order(1, Some("what-if")),
+                next: 3,
+            },
+            Position {
+                cover: order(2, Some("what-if")),
+                next: 0,
+            },
+        ]
+    );
+    // A stream target lists nothing.
+    let mut one = Watched::stream(StreamFrom {
+        cover: Some(order(1, None)),
+        from_sequence: Some(Sequence::at(2)),
+    })
+    .unwrap();
+    one.admit(vec![order(2, None)], &|_: &Cover| true);
+    assert_eq!(
+        one.positions,
+        [Position {
+            cover: order(1, None),
+            next: 2,
+        }]
     );
 }

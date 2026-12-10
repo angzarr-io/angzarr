@@ -12,6 +12,8 @@ use prost_reflect::{
 
 mod resolve;
 
+use angzarr_proto::v1::ConflictMode;
+
 use crate::error::{CodegenError, MarkupError, ProtoError, UseError};
 use crate::warnings::Warning;
 
@@ -19,7 +21,7 @@ const COMPONENT: &str = "io.angzarr.v1.component";
 const COMMAND: &str = "io.angzarr.v1.command";
 const FACT: &str = "io.angzarr.v1.fact";
 const EVENT: &str = "io.angzarr.v1.event";
-const REFUSAL_STATUS: &str = "io.angzarr.v1.refusal_status";
+const COMMUTES_WITH: &str = "io.angzarr.v1.commutes_with";
 /// The well-known types the domain layer maps, each as its own type on
 /// both sides: angzarr-embedded's `Timestamp`, and prost's `Duration`.
 pub(crate) const TIMESTAMP: &str = "google.protobuf.Timestamp";
@@ -107,6 +109,9 @@ pub(crate) struct Input {
     /// (derived: the declaration is the component's, not the input's).
     pub starts: bool,
     pub fact: bool,
+    /// How the coordinator judges a client's stale command
+    /// (`CommandOptions.conflict`, decision 14.122); STRICT for a fact.
+    pub conflict: ConflictMode,
 }
 
 impl Input {
@@ -153,6 +158,13 @@ pub(crate) struct Component {
     /// Empty for an aggregate or a process manager, which subscribes to
     /// nothing.
     pub sources: Vec<String>,
+    /// A policy's or process manager's `sends`: the full names of the
+    /// commands and facts it may send (decision 14.126).
+    pub sends: Vec<String>,
+    /// The events each of an aggregate's events commutes with
+    /// (`(commutes_with)`, decision 14.122), by the event's full name; an
+    /// event declaring none is absent.
+    pub commutes: BTreeMap<String, Vec<String>>,
 }
 
 impl Component {
@@ -344,8 +356,7 @@ pub(crate) fn build_markup(
 /// `PolicyContext`, a refused command's `CommandContext`, a projector's
 /// `ProjectionContext`, the two classes
 /// a handler fails with, the defect `Bug`, the typed `Refusal` and the refused answer
-/// `Refused`, and Rust's `Failed` of a refusal or of `Unrefusable`, with its `BusinessStatus` and its
-/// `RetryableStatus`.
+/// `Refused`, and Rust's `Failed` of a refusal or of `Unrefusable`, with its `RetryableStatus`.
 pub(crate) const RESERVED: &[&str] = &[
     "Context",
     "PolicyContext",
@@ -356,7 +367,6 @@ pub(crate) const RESERVED: &[&str] = &[
     "Unrefusable",
     "Bug",
     "Failed",
-    "BusinessStatus",
     "RetryableStatus",
 ];
 
@@ -517,8 +527,9 @@ fn declare(
     let owners = markup.owners(&declaring);
     for component in &mut declared {
         component.derive_sources(&owners);
+        markup.commuting(&mut component.component);
     }
-    resolve::check(&markup, &declaring, &messages, &declared)?;
+    resolve::check(&markup, &declaring, &declared)?;
     Ok(declared.into_iter().map(|d| d.component).collect())
 }
 
@@ -531,8 +542,8 @@ struct Markup<'a> {
     command: Option<ExtensionDescriptor>,
     fact: Option<ExtensionDescriptor>,
     event: Option<ExtensionDescriptor>,
-    /// `(refusal_status)`, where the set's options.proto has one.
-    refusal_status: Option<ExtensionDescriptor>,
+    /// `(commutes_with)`, where the set's options.proto has one.
+    commutes_with: Option<ExtensionDescriptor>,
 }
 
 impl<'a> Markup<'a> {
@@ -544,19 +555,57 @@ impl<'a> Markup<'a> {
             command: pool.get_extension_by_name(COMMAND),
             fact: pool.get_extension_by_name(FACT),
             event: pool.get_extension_by_name(EVENT),
-            refusal_status: pool.get_extension_by_name(REFUSAL_STATUS),
+            commutes_with: pool.get_extension_by_name(COMMUTES_WITH),
         })
     }
 
-    /// The `(refusal_status)` `message` declares, as its `RefusalStatus`
-    /// number (0 for `REFUSAL_STATUS_UNSPECIFIED`); `None` when it declares
-    /// none.
-    fn status(&self, message: &MessageDescriptor) -> Option<i32> {
-        let ext = self.refusal_status.as_ref()?;
+    /// The events `message` declares it commutes with
+    /// (`(commutes_with)`), by full name.
+    fn commutes_with(&self, message: &MessageDescriptor) -> Vec<String> {
+        let Some(ext) = self.commutes_with.as_ref() else {
+            return Vec::new();
+        };
         let options = message.options();
+        if !options.has_extension(ext) {
+            return Vec::new();
+        }
         options
-            .has_extension(ext)
-            .then(|| options.get_extension(ext).as_enum_number().unwrap_or(0))
+            .get_extension(ext)
+            .as_list()
+            .map(|l| {
+                l.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The domain of the aggregate whose command or fact `full_name` is;
+    /// `None` when it is no message, no input, or another kind's.
+    fn aggregate_input_domain(&self, full_name: &str) -> Option<String> {
+        let message = self.pool.get_message_by_name(full_name)?;
+        let (declared, _) = self.input(&message)?;
+        let owner = self
+            .pool
+            .get_message_by_name(&string_field(&declared, "component"))?;
+        let (kind, declaration) = ComponentKind::declared(&self.component(&owner)?)?;
+        (kind == ComponentKind::Aggregate).then(|| string_field(&declaration, "domain"))
+    }
+
+    /// The commuting events of each event `component` folds that declares
+    /// some, kept on the component.
+    fn commuting(&self, component: &mut Component) {
+        if !component.kind.is_domain() {
+            return;
+        }
+        for event in &component.events {
+            let others = self.commutes_with(event);
+            if !others.is_empty() {
+                component
+                    .commutes
+                    .insert(event.full_name().to_string(), others);
+            }
+        }
     }
 
     /// The `(component)` `message` declares.
@@ -677,6 +726,8 @@ impl<'a> Markup<'a> {
                 inputs: Vec::new(),
                 events: Vec::new(),
                 sources: Vec::new(),
+                sends: strings_field(&declaration, "sends"),
+                commutes: BTreeMap::new(),
             },
         }))
     }
@@ -861,21 +912,23 @@ fn command_input(
             .iter()
             .any(|t| t == message.full_name()),
         fact,
+        conflict: conflict_mode(declared),
     })
 }
 
-/// The status a refusal message declares (`(refusal_status)`), its
-/// `google.rpc.Code` number: 0 where it declares none, or where the set's
-/// options.proto has no `refusal_status`.
-pub(crate) fn message_status(message: &MessageDescriptor) -> i32 {
-    let Some(ext) = message.parent_pool().get_extension_by_name(REFUSAL_STATUS) else {
-        return 0;
+/// The conflict mode a `(command)` names; STRICT (unspecified) where it
+/// names none, or for a `(fact)`, which has no such field.
+fn conflict_mode(declared: &DynamicMessage) -> ConflictMode {
+    let Some(field) =
+        prost_reflect::ReflectMessage::descriptor(declared).get_field_by_name("conflict")
+    else {
+        return ConflictMode::Unspecified;
     };
-    let options = message.options();
-    if !options.has_extension(&ext) {
-        return 0;
-    }
-    options.get_extension(&ext).as_enum_number().unwrap_or(0)
+    declared
+        .get_field(&field)
+        .as_enum_number()
+        .and_then(|n| ConflictMode::try_from(n).ok())
+        .unwrap_or(ConflictMode::Unspecified)
 }
 
 /// The messages and enums reachable from a component's roots.

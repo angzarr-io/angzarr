@@ -6,8 +6,8 @@
 
 mod common;
 
+use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
-use angzarr_router::hpb;
 use angzarr_router::router::ProjectorHandler;
 use angzarr_router_conformance as conf;
 use cucumber::writer::Stats as _;
@@ -16,7 +16,7 @@ use cucumber::{given, then, when, World};
 #[derive(Debug, Default, World)]
 struct ProjectorWorld {
     /// Outcome of the dispatched run.
-    result: Option<Result<hpb::ProjectResponse, CodedError>>,
+    result: Option<Result<cpb::ProjectResponse, CodedError>>,
     /// The projector's declared domains.
     domains: Vec<&'static str>,
 }
@@ -24,7 +24,7 @@ struct ProjectorWorld {
 impl ProjectorWorld {
     /// Projects through the kernel-facing [`ProjectorHandler`], awaiting
     /// its answer.
-    async fn project(&mut self, req: hpb::ProjectRequest) {
+    async fn project(&mut self, req: cpb::ProjectRequest) {
         let projector = conf::counter_projector(&self.domains);
         self.result = Some(ProjectorHandler::dispatch(&projector, &req).await);
     }

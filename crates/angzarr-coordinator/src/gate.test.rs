@@ -6,14 +6,10 @@ fn a_principal_is_an_identity_with_a_closed_allowlist() {
     let principal = Principal::new("run-1", Allowlist::none());
     assert_eq!(*principal.identity(), "run-1");
     assert_eq!(principal.allowlist(), &Allowlist::none());
-    #[cfg(feature = "commands")]
-    {
-        assert_eq!(principal.caller(), Caller::Client);
-        assert_eq!(principal.framework().caller(), Caller::Framework);
-    }
 }
 
-/// The defaults: stamp is the identity, an identity is still valid.
+/// The defaults: both stamps leave the book as it is, an identity is still
+/// valid.
 #[test]
 fn the_defaults_stamp_nothing_and_hold_an_identity_good() {
     struct Plain;
@@ -30,8 +26,10 @@ fn the_defaults_stamp_nothing_and_hold_an_identity_good() {
             false
         }
     }
-    let book = crate::support::book("d", 1, crate::BodyKind::Fact, "x/Y", 3);
+    let book = crate::support::command("d", 1, "x/Y", 3);
     assert_eq!(Plain.stamp(&1, book.clone()), book);
+    let fact = crate::support::fact("d", 1, "x/Y", 3);
+    assert_eq!(Plain.stamp_fact(&1, fact.clone()), fact);
     assert!(block_on(Plain.still_valid(&1)));
 }
 
@@ -45,7 +43,13 @@ fn trusted_identifies_nobody_and_owns_everything() {
             block_on(Trusted.identify(Arrival::Ip, credential)).expect("trusted identifies");
         assert_eq!(*principal.identity(), ());
         assert_eq!(
-            principal.allowlist().permits_read(crate::ReadOp::Follow),
+            principal.allowlist().permits_read(crate::ReadOp::Subscribe),
+            Ok(())
+        );
+        assert_eq!(
+            principal
+                .allowlist()
+                .permits_admin(crate::AdminOp::EndEdition),
             Ok(())
         );
     }

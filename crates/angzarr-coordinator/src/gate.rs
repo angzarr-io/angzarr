@@ -4,43 +4,29 @@
 //! the [`Principal`]'s [`Allowlist`] is closed by construction.
 
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
-use angzarr_proto::v1::{CommandBook, Cover};
+use angzarr_proto::v1::{CommandBook, Cover, ReferenceBook};
 
 use crate::{Allowlist, Arrival, Credential, Denied, Unauthenticated};
 
-#[cfg(feature = "commands")]
-use crate::Caller;
-
-/// A caller the application has identified: its own identity value, what it
-/// may do (the [`Allowlist`], data the platform enforces), and, where the
-/// command half is built, whether it is a client or a framework component.
-/// Immutable once built: nothing the gate or a request does can widen it.
+/// A caller the application has identified: its own identity value and what
+/// it may do (the [`Allowlist`], data the platform enforces). Immutable once
+/// built: nothing the gate or a request does can widen it. There is no
+/// client-or-framework distinction: every input RPC takes either provenance,
+/// and who may claim `produced` is the deployment's to enforce
+/// (pipeline.md §1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Principal<I> {
     identity: I,
     allowlist: Allowlist,
-    #[cfg(feature = "commands")]
-    caller: Caller,
 }
 
 impl<I> Principal<I> {
-    /// `identity`, allowed what `allowlist` lists, and (where the command
-    /// half is built) a client.
+    /// `identity`, allowed what `allowlist` lists.
     pub fn new(identity: I, allowlist: Allowlist) -> Principal<I> {
         Principal {
             identity,
             allowlist,
-            #[cfg(feature = "commands")]
-            caller: Caller::Client,
         }
-    }
-
-    /// This principal is a framework component (a policy's or a process
-    /// manager's coordinator, by its own identity), not a client.
-    #[cfg(feature = "commands")]
-    pub fn framework(mut self) -> Principal<I> {
-        self.caller = Caller::Framework;
-        self
     }
 
     /// The application's identity value.
@@ -48,15 +34,9 @@ impl<I> Principal<I> {
         &self.identity
     }
 
-    /// What this principal may send and read.
+    /// What this principal may send, read and administer.
     pub fn allowlist(&self) -> &Allowlist {
         &self.allowlist
-    }
-
-    /// Client or framework.
-    #[cfg(feature = "commands")]
-    pub fn caller(&self) -> Caller {
-        self.caller
     }
 }
 
@@ -80,7 +60,7 @@ pub trait Gate: MaybeSend + MaybeSync {
     ) -> BoxFuture<'a, Result<Principal<Self::Identity>, Unauthenticated>>;
 
     /// Whether `identity` owns the stream `cover` names. Asked for every
-    /// stream a request names; for the list, correlation and follow reads it
+    /// stream a request names; for the list, correlation and subscribe reads it
     /// is a filter, and a stream not owned is dropped, never errored.
     fn owns(&self, identity: &Self::Identity, cover: &Cover) -> bool;
 
@@ -90,6 +70,13 @@ pub trait Gate: MaybeSend + MaybeSync {
     /// the request was (a stamp cannot redirect a command), and the
     /// frontend still validates it. Default: the book unchanged.
     fn stamp(&self, identity: &Self::Identity, book: CommandBook) -> CommandBook {
+        let _ = identity;
+        book
+    }
+
+    /// The same stamp onto a fact, under the same rules as
+    /// [`stamp`](Gate::stamp). Default: the book unchanged.
+    fn stamp_fact(&self, identity: &Self::Identity, book: ReferenceBook) -> ReferenceBook {
         let _ = identity;
         book
     }

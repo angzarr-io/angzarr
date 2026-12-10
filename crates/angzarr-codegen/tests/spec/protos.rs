@@ -19,6 +19,8 @@ pub struct Component {
     pub domain: Option<String>,
     pub output_domain: Option<String>,
     pub starting_types: Vec<String>,
+    /// A policy's or process manager's `sends`.
+    pub sends: Vec<String>,
 }
 
 /// A command's `CommandOptions`, or a fact's `FactOptions`.
@@ -28,29 +30,13 @@ pub struct Input {
     pub emits: Vec<String>,
     /// A command's only.
     pub refuses: Vec<String>,
+    /// A command's `conflict` mode (`COMMUTATIVE`), when it names one.
+    pub conflict: Option<String>,
     /// Declared by `(fact)`, not `(command)`.
     pub fact: bool,
     /// Declared by both options, `(command)` and `(fact)`.
     pub both: bool,
 }
-
-/// What a scenario says of a message's `(refusal_status)` option.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Status {
-    /// Nothing: a message some command's `refuses` names is written with
-    /// a valid status, so a scenario about something else is not refused
-    /// for lacking one; any other message carries none.
-    #[default]
-    Unsaid,
-    /// The scenario says it carries none.
-    Absent,
-    /// The scenario marks it (`REFUSAL_STATUS_NOT_FOUND`).
-    Marked(String),
-}
-
-/// The status a message no scenario marked is written with when a
-/// command's `refuses` names it.
-const DEFAULT_STATUS: &str = "REFUSAL_STATUS_FAILED_PRECONDITION";
 
 /// One message, with its options.
 #[derive(Clone, Debug, Default)]
@@ -59,8 +45,8 @@ pub struct Message {
     pub input: Option<Input>,
     /// Its `(event)` entries: the component, and the domain it names.
     pub events: Vec<(String, Option<String>)>,
-    /// Its `(refusal_status)`.
-    pub status: Status,
+    /// Its `(commutes_with)` entries, by full name.
+    pub commutes_with: Vec<String>,
 }
 
 /// Every message a scenario declared, by full name.
@@ -105,6 +91,9 @@ fn component_option(c: &Component) -> String {
     if !c.starting_types.is_empty() {
         let _ = write!(arm, " starting_types: {}", list(&c.starting_types));
     }
+    if !c.sends.is_empty() {
+        let _ = write!(arm, " sends: {}", list(&c.sends));
+    }
     let _ = writeln!(out, "    {}: {{{arm} }}", c.kind.to_lowercase());
     format!("  option (io.angzarr.v1.component) = {{\n{out}  }};\n")
 }
@@ -116,6 +105,9 @@ fn input_option(i: &Input) -> String {
     }
     if !i.refuses.is_empty() {
         let _ = writeln!(out, "    refuses: {}", list(&i.refuses));
+    }
+    if let Some(mode) = &i.conflict {
+        let _ = writeln!(out, "    conflict: CONFLICT_MODE_{mode}");
     }
     let options: &[&str] = match (i.both, i.fact) {
         (true, _) => &["command", "fact"],
@@ -136,15 +128,10 @@ fn event_option((component, domain): &(String, Option<String>)) -> String {
     format!("  option (io.angzarr.v1.event) = {{component: \"{component}\"{domain}}};\n")
 }
 
-fn message(name: &str, m: &Message, refused: bool) -> String {
+fn message(name: &str, m: &Message) -> String {
     let mut out = format!("message {name} {{\n");
-    let status = match &m.status {
-        Status::Marked(status) => Some(status.as_str()),
-        Status::Unsaid if refused => Some(DEFAULT_STATUS),
-        Status::Unsaid | Status::Absent => None,
-    };
-    if let Some(status) = status {
-        let _ = writeln!(out, "  option (io.angzarr.v1.refusal_status) = {status};");
+    for other in &m.commutes_with {
+        let _ = writeln!(out, "  option (io.angzarr.v1.commutes_with) = \"{other}\";");
     }
     out += &m
         .component
@@ -179,20 +166,10 @@ impl Protos {
             });
             file.push_str(&body);
         };
-        let refused: Vec<&String> = self
-            .messages
-            .values()
-            .filter_map(|m| m.input.as_ref())
-            .flat_map(|i| &i.refuses)
-            .collect();
         for (full, m) in &self.messages {
             text(
                 full,
-                message(
-                    full.rsplit_once('.').expect("a full name").1,
-                    m,
-                    refused.contains(&full),
-                ),
+                message(full.rsplit_once('.').expect("a full name").1, m),
             );
         }
         files

@@ -102,7 +102,6 @@ message Refunded {
 // a code names one. Whatever the reason, the refusal is refused under the
 // status its message declares (OUT_OF_RANGE), never one of its code's.
 message TillRefused {
-  option (io.angzarr.v1.refusal_status) = REFUSAL_STATUS_OUT_OF_RANGE;
   enum Reason {
     REASON_UNSPECIFIED = 0;
     REASON_TILL_CLOSED = 1;
@@ -113,12 +112,10 @@ message TillRefused {
 }
 
 message CardDeclined {
-  option (io.angzarr.v1.refusal_status) = REFUSAL_STATUS_FAILED_PRECONDITION;
   string issuer = 1;
 }
 
 // A refusal whose reason is text, not a code.
 message Unbalanced {
-  option (io.angzarr.v1.refusal_status) = REFUSAL_STATUS_FAILED_PRECONDITION;
   string reason = 1;
 }

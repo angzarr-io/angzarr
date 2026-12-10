@@ -116,24 +116,29 @@ pub fn fold_error(
     let at = match failure.page_index.and_then(|index| pages.get(index)) {
         Some(page) => return page_fold_error(origin, page, state_type_url, failure.cause.as_ref()),
         None => FoldAt::Range {
-            first: pages.first().map_or(0, |p| p.sequence),
-            last: pages.last().map_or(0, |p| p.sequence),
+            first: pages.first().map_or(0, pb::EventPage::plain_sequence),
+            last: pages.last().map_or(0, pb::EventPage::plain_sequence),
         },
     };
     CodedError::fold_failed(origin.reason(), at, state_type_url, failure.cause.as_ref())
 }
 
 /// An applier's failure as a fold's cause: its key and args when it failed
-/// with a [`CodedError`], else none (its text stays in its own log;
+/// with a [`CodedError`], a [`Refusal`](crate::error::Refusal)'s key (an
+/// applier cannot refuse), else none (its text stays in its own log;
 /// decision 14.37).
 fn applier_cause(err: &(dyn std::error::Error + Send + Sync + 'static)) -> Option<pb::Diagnostic> {
-    match err.downcast_ref::<CodedError>() {
-        Some(coded) => Some(coded.diagnostic()),
-        None => {
-            tracing::debug!(error = %err, "an applier's unclassified failure");
-            None
-        }
+    if let Some(coded) = err.downcast_ref::<CodedError>() {
+        return Some(coded.diagnostic());
     }
+    if let Some(refusal) = err.downcast_ref::<crate::error::Refusal>() {
+        return Some(pb::Diagnostic {
+            code: refusal.key().to_string(),
+            ..Default::default()
+        });
+    }
+    tracing::debug!(error = %err, "an applier's unclassified failure");
+    None
 }
 
 /// A panicking fold's cause: ANGZARR_REASON_HANDLER_PANICKED, with no args (the panic's
@@ -200,7 +205,7 @@ pub fn page_fold_error(
     CodedError::fold_failed(
         origin.reason(),
         FoldAt::Page {
-            sequence: page.sequence,
+            sequence: page.plain_sequence(),
             type_url,
         },
         state_type_url,
@@ -361,7 +366,7 @@ impl<S> Rebuilder<S> {
                         return Err(CodedError::fold_failed(
                             AngzarrReason::FoldFailed,
                             FoldAt::Page {
-                                sequence: snapshot.sequence,
+                                sequence: snapshot.sequence.unwrap_or_default().sequence,
                                 type_url: &start.type_url,
                             },
                             &self.state_type_url,
@@ -397,11 +402,7 @@ impl<S> Rebuilder<S> {
             else {
                 continue;
             };
-            let ctx = PageContext {
-                cover: book.cover.as_ref(),
-                sequence: page.sequence,
-                meta: page.meta.as_ref(),
-            };
+            let ctx = PageContext::of(book.cover.as_ref(), page);
             if let Err(cause) = run_applier(thunk, &mut state, event, &ctx) {
                 return Err(page_fold_error(
                     PageOrigin::Persisted,
@@ -464,7 +465,7 @@ impl<S> Rebuilder<S> {
             .map(|(event, sequence)| pb::EventPage {
                 body: Some(pb::event_page::Body::Event(event.clone())),
                 meta: Some(meta.clone()),
-                sequence,
+                sequence: Some(pb::Sequence::at(sequence)),
             })
             .collect();
         self.apply_pages(state, &numbered, cover, PageOrigin::Emitted)
@@ -505,11 +506,7 @@ impl<S> Rebuilder<S> {
         else {
             return Ok(false);
         };
-        let ctx = PageContext {
-            cover,
-            sequence: page.sequence,
-            meta: page.meta.as_ref(),
-        };
+        let ctx = PageContext::of(cover, page);
         run_applier(thunk, state, event, &ctx)
             .map_err(|cause| page_fold_error(origin, page, &self.state_type_url, cause.as_ref()))?;
         Ok(true)
@@ -545,9 +542,10 @@ impl<'a> Live<'a> {
                 pages: &book.pages,
             };
         };
-        let tombstone = book.pages[at].sequence;
+        let tombstone = book.pages[at].plain_sequence();
+        let after = |s: &&pb::Snapshot| s.sequence.is_some_and(|at| at.sequence > tombstone);
         Live {
-            snapshot: book.snapshot.as_ref().filter(|s| s.sequence > tombstone),
+            snapshot: book.snapshot.as_ref().filter(after),
             pages: &book.pages[at + 1..],
         }
     }

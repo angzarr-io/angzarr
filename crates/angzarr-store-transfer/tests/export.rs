@@ -4,12 +4,13 @@
 use std::io::Write as _;
 
 use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Why;
+use angzarr_ports::angzarr_proto::v1::command_cause::Provenance;
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::event_page::Body;
-use angzarr_ports::angzarr_proto::v1::CommandCause;
 use angzarr_ports::angzarr_proto::v1::{
     AngzarrDeadLetter, Diagnostic, EventMeta, EventPage, FactOrigin, Snapshot,
 };
+use angzarr_ports::angzarr_proto::v1::{ClientCause, CommandCause, Sequence};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, DeadLetter, DeadLetterAt, EventStore, Export, ExportRow, Mark, Migration,
@@ -47,6 +48,7 @@ fn page_of(sequence: u64, payload: Any) -> EventPage {
         meta: Some(EventMeta {
             causation: Some(Causation::Command(CommandCause {
                 command_id: Some(uuid(0xC0 + sequence as u8).into()),
+                provenance: Some(Provenance::Client(ClientCause {})),
             })),
             correlation_id: Some(uuid(0xCC).into()),
             recorded_at: Some(Timestamp {
@@ -55,7 +57,7 @@ fn page_of(sequence: u64, payload: Any) -> EventPage {
             }),
             rules_version: "markup-1".to_string(),
         }),
-        sequence,
+        sequence: Some(Sequence::at(sequence)),
     }
 }
 
@@ -102,7 +104,7 @@ async fn store() -> MemoryStore {
         .await
         .unwrap();
     let snapshot = Snapshot {
-        sequence: 1,
+        sequence: Some(Sequence::at(1)),
         state: Some(origin("state")),
         rules_version: "markup-1".to_string(),
     };
@@ -163,8 +165,8 @@ async fn export_writes_header_records_then_end() {
     assert_eq!(header["formatVersion"], 1);
     assert_eq!(header["generation"], GENERATION);
     assert_eq!(
-        GENERATION, "20261019",
-        "this build's protos: the draft before the rewrite"
+        GENERATION, "20261209",
+        "this build's protos: the draft of the Sequence identity"
     );
     assert_eq!(header["store"], "angzarr-ports", "MemoryStore's package");
     assert_eq!(header["ledger"], serde_json::json!([]));
@@ -181,13 +183,15 @@ async fn export_writes_header_records_then_end() {
         first["page"]["meta"]["recordedAt"], "2025-10-31T17:15:50.139429316Z",
         "a Timestamp in RFC 3339"
     );
-    assert!(
-        first["page"].get("sequence").is_none(),
-        "sequence 0, the default, omitted"
+    assert_eq!(
+        first["page"]["sequence"],
+        serde_json::json!({}),
+        "sequence 0, sub 0: each a default, omitted"
     );
     assert_eq!(
-        records[2]["page"]["page"]["sequence"], "1",
-        "a uint64 as a string"
+        records[2]["page"]["page"]["sequence"],
+        serde_json::json!({"sequence": "1"}),
+        "a Sequence, its uint64 as a string"
     );
     assert_eq!(
         records[3]["snapshot"]["snapshot"]["state"]["externalId"],

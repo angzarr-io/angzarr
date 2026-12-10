@@ -31,6 +31,10 @@ mod tags;
 #[path = "world.test.rs"]
 mod world;
 
+#[path = "steps/catch_up.test.rs"]
+mod catch_up;
+#[path = "steps/conflict.test.rs"]
+mod conflict;
 #[path = "steps/dead_letters.test.rs"]
 mod dead_letters;
 #[path = "steps/deliveries.test.rs"]
@@ -48,7 +52,7 @@ mod outcomes;
 #[path = "steps/policies.test.rs"]
 mod policies;
 #[path = "steps/policy_facts.test.rs"]
-mod policy_facts;
+pub(crate) mod policy_facts;
 #[path = "steps/process_managers.test.rs"]
 mod process_managers;
 #[path = "steps/processed.test.rs"]

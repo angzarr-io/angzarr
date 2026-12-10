@@ -1,19 +1,18 @@
-//! DomainDispatch: one Handle for commands and facts (decision 14.98),
-//! routed by arm and type before rebuild; every handler's Emit run to its
-//! end as one decision (decision 14.104), with no step cap; success only,
-//! every other outcome an error (decision 14.95), a fact's error always a
-//! bug's (decision 14.72); the step-idempotence test helper.
+//! DomainDispatch: Handle for commands and Record for facts (decision
+//! 14.121), each routed by type through its own table before rebuild; every
+//! handler's Emit run to its end as one decision (decision 14.104), with no
+//! step cap; a command's refusal an OK answer in the refused arm and every
+//! outcome with no business answer an error (decision 14.124), a fact's
+//! error always a bug's; the step-idempotence test helper.
 
 use std::sync::{Arc, Mutex};
 
 use prost::Message;
 use prost_types::Any;
 
+use crate::cpb;
 use crate::domain::{Continues, DomainDispatch, Emit, FactEmit, InputArm, NotIdempotent};
-use crate::error::{
-    AngzarrReason, Bug, BugExt, BusinessStatus, CodedError, GrpcCode, HandlerError, RetryableStatus,
-};
-use crate::hpb;
+use crate::error::{AngzarrReason, Bug, BugExt, GrpcCode, HandlerError, Refusal, RetryableStatus};
 use crate::pb;
 use crate::test_support::*;
 use crate::type_url;
@@ -30,7 +29,10 @@ type Applied = Arc<Mutex<Vec<(String, u64)>>>;
 fn recording(applied: Applied) -> crate::rebuild::Rebuilder<TestState> {
     fresh_rebuilder().apply_with_context(&cover_full_name(), move |s: &mut TestState, any, ctx| {
         let domain = pb::Cover::decode(any.value.as_slice())?.domain;
-        applied.lock().unwrap().push((domain.clone(), ctx.sequence));
+        applied
+            .lock()
+            .unwrap()
+            .push((domain.clone(), ctx.sequence.sequence));
         s.applied.push(domain);
         Ok(())
     })
@@ -51,25 +53,38 @@ fn bumps(applied: Applied) -> DomainDispatch<TestState> {
         })
 }
 
-/// `req` over a history of bumps of `history`, at sequences 0...
-fn over(mut req: hpb::HandleRequest, history: &[&str]) -> hpb::HandleRequest {
-    req.history = Some(pb::EventBook {
+/// A history of bumps of `history`, at sequences 0...
+fn bumped(history: &[&str]) -> pb::EventBook {
+    pb::EventBook {
         pages: history
             .iter()
             .zip(0..)
             .map(|(k, seq)| sequenced_event_page(seq, cover_any(k)))
             .collect(),
-        next_sequence: history.len() as u64,
+        next_sequence: Some(pb::Sequence::at(history.len() as u64)),
         ..Default::default()
-    });
+    }
+}
+
+/// `req` over a history of bumps of `history`.
+fn over(mut req: cpb::HandleRequest, history: &[&str]) -> cpb::HandleRequest {
+    req.history = Some(bumped(history));
     req
 }
 
-fn events_of(resp: &hpb::HandleResponse) -> Vec<String> {
-    resp.events
+fn keys(events: &[Any]) -> Vec<String> {
+    events
         .iter()
         .map(|e| pb::Cover::decode(e.value.as_slice()).unwrap().domain)
         .collect()
+}
+
+fn events_of(resp: &cpb::HandleResponse) -> Vec<String> {
+    keys(&accepted(resp).events)
+}
+
+fn recorded_of(resp: &cpb::RecordResponse) -> Vec<String> {
+    keys(&resp.accepted.as_ref().expect("accepted").events)
 }
 
 // --- routing, before rebuild (decision 14.98) -----------------------------------
@@ -78,58 +93,58 @@ fn events_of(resp: &hpb::HandleResponse) -> Vec<String> {
 fn a_command_runs_its_command_handler_and_a_fact_its_fact_handler() {
     let applied = Applied::default();
     let resp = bumps(applied.clone())
-        .dispatch(&command_for(typed("test.Bump", "a")))
+        .handle(&command_for(typed("test.Bump", "a")))
         .expect("handled");
     assert_eq!(events_of(&resp), ["a"]);
     assert_eq!(resp.rules_version, "1.4.2");
     let resp = bumps(applied)
-        .dispatch(&request(fact_page(typed("test.Seen", "f"))))
+        .record(&fact_for(typed("test.Seen", "f")))
         .expect("recorded");
-    assert_eq!(events_of(&resp), ["f"]);
+    assert_eq!(recorded_of(&resp), ["f"]);
 }
 
+// Two verbs (decision 14.121): each routes through its own table only, so
+// a fact sent to Handle and a command sent to Record are claimed by no
+// handler of that verb (C-0705), each naming the type it was given.
 #[test]
-fn an_arm_that_does_not_match_its_handlers_kind_is_refused_naming_the_type() {
+fn a_type_sent_to_the_other_verb_is_refused_naming_the_type() {
     let d = bumps(Applied::default());
-    // A fact type sent as a command, and a command type sent as a fact.
+    // A fact type sent to Handle, and a command type sent to Record.
     let err = d
-        .dispatch(&command_for(typed("test.Seen", "x")))
+        .handle(&command_for(typed("test.Seen", "x")))
         .expect_err("no command handler");
     assert_eq!(err.code, AngzarrReason::UnknownCommandType.as_str_name());
     assert_eq!(err.extras.get("type_url"), Some(&type_url("test.Seen")));
     assert_bug(&err);
     let err = d
-        .dispatch(&request(fact_page(typed("test.Bump", "x"))))
+        .record(&fact_for(typed("test.Bump", "x")))
         .expect_err("no fact handler");
     assert_eq!(err.code, AngzarrReason::NoFactHandler.as_str_name());
     assert_eq!(err.extras.get("type_url"), Some(&type_url("test.Bump")));
     assert_bug(&err);
 }
 
-// The router guards no envelope: no input, no page or no payload is a
-// command of no type; a fact with no payload is a fact of no type.
+// The router guards no envelope: no command, no page or no payload is a
+// command of no type; no fact, no page or no payload a fact of no type.
 #[test]
 fn a_delivery_with_no_payload_is_an_input_of_no_type() {
     let d = bumps(Applied::default());
     for req in [
-        hpb::HandleRequest::default(),
+        cpb::HandleRequest::default(),
         request(pb::CommandPage::default()),
-        request(pb::CommandPage {
-            body: Some(pb::command_page::Body::Command(pb::Command::default())),
-            ..Default::default()
-        }),
     ] {
-        let err = d.dispatch(&req).expect_err("no type");
+        let err = d.handle(&req).expect_err("no type");
         assert_eq!(err.code, AngzarrReason::UnknownCommandType.as_str_name());
         assert_eq!(err.extras.get("type_url"), Some(&String::new()));
     }
-    let err = d
-        .dispatch(&request(pb::CommandPage {
-            body: Some(pb::command_page::Body::Fact(pb::Fact::default())),
-            ..Default::default()
-        }))
-        .expect_err("no type");
-    assert_eq!(err.code, AngzarrReason::NoFactHandler.as_str_name());
+    for req in [
+        cpb::RecordRequest::default(),
+        record(pb::FactPage::default()),
+    ] {
+        let err = d.record(&req).expect_err("no type");
+        assert_eq!(err.code, AngzarrReason::NoFactHandler.as_str_name());
+        assert_eq!(err.extras.get("type_url"), Some(&String::new()));
+    }
 }
 
 // An unknown input is reported before any rebuild: a corrupt history is
@@ -140,18 +155,18 @@ fn an_unknown_input_is_refused_before_the_history_is_folded() {
     let mut req = command_for(typed("test.Unknown", "x"));
     req.history = Some(pb::EventBook {
         pages: vec![event_page(corrupt_cover_any())],
-        next_sequence: 1,
+        next_sequence: Some(pb::Sequence::at(1)),
         ..Default::default()
     });
-    let err = d.dispatch(&req).expect_err("unknown");
+    let err = d.handle(&req).expect_err("unknown");
     assert_eq!(err.code, AngzarrReason::UnknownCommandType.as_str_name());
     let mut req = command_for(typed("test.Bump", "x"));
     req.history = Some(pb::EventBook {
         pages: vec![event_page(corrupt_cover_any())],
-        next_sequence: 1,
+        next_sequence: Some(pb::Sequence::at(1)),
         ..Default::default()
     });
-    let err = d.dispatch(&req).expect_err("the history does not fold");
+    let err = d.handle(&req).expect_err("the history does not fold");
     assert_eq!(err.code, AngzarrReason::FoldFailed.as_str_name());
 }
 
@@ -177,7 +192,7 @@ fn every_steps_events_are_answered_in_order_as_one_list() {
             .then(|_state, _ctx| Ok(Emit::of([cover_any("d")])))
     });
     let resp = d
-        .dispatch(&over(command_for(typed("test.Bump", "")), &["h"]))
+        .handle(&over(command_for(typed("test.Bump", "")), &["h"]))
         .expect("decided");
     assert_eq!(events_of(&resp), ["a", "b", "c", "d"]);
     // Each step's events are folded at the sequences they will be given,
@@ -192,7 +207,7 @@ fn every_steps_events_are_answered_in_order_as_one_list() {
             ("d".to_string(), 4)
         ]
     );
-    assert_eq!(resp.state, None, "TestState has no codec");
+    assert_eq!(accepted(&resp).state, None, "TestState has no codec");
 }
 
 #[test]
@@ -211,7 +226,7 @@ fn a_step_decides_on_the_state_with_every_earlier_event_folded_in() {
             },
         )
     });
-    d.dispatch(&over(command_for(typed("test.Bump", "")), &["h"]))
+    d.handle(&over(command_for(typed("test.Bump", "")), &["h"]))
         .expect("decided");
     assert_eq!(
         *seen.lock().unwrap(),
@@ -220,24 +235,29 @@ fn a_step_decides_on_the_state_with_every_earlier_event_folded_in() {
     );
 }
 
+// C-0966: a refusal in any step refuses the whole decision, an OK answer
+// in the refused arm carrying that refusal and no events, even those an
+// earlier step emitted (decision 14.124).
 #[test]
-fn a_refusal_or_a_bug_in_any_step_fails_the_whole_decision() {
+fn a_refusal_in_any_step_refuses_the_whole_decision() {
     let refusing = chained(Applied::default(), || {
-        Emit::of([cover_any("a")]).then(|_state, _ctx| {
-            Err(CodedError::refused(BusinessStatus::FailedPrecondition, cover_any("no")).into())
-        })
+        Emit::of([cover_any("a")]).then(|_state, _ctx| Err(Refusal::new(cover_any("no")).into()))
     });
-    let err = refusing
-        .dispatch(&command_for(typed("test.Bump", "")))
-        .expect_err("refused");
-    assert_eq!(err.code, AngzarrReason::CommandRefused.as_str_name());
-    assert_eq!(err.grpc, GrpcCode::FailedPrecondition);
+    let resp = refusing
+        .handle(&command_for(typed("test.Bump", "")))
+        .expect("a refusal is an answer");
+    assert_eq!(refused(&resp), &cover_any("no"));
+}
+
+// C-0967: a bug in any step fails the whole decision: a status, no answer.
+#[test]
+fn a_bug_in_any_step_fails_the_whole_decision() {
     let failing = chained(Applied::default(), || {
         Emit::of([cover_any("a")]).then(|_state, _ctx| Err(HandlerError::Other("boom".to_string())))
     });
     assert_eq!(
         failing
-            .dispatch(&command_for(typed("test.Bump", "")))
+            .handle(&command_for(typed("test.Bump", "")))
             .expect_err("a bug")
             .code,
         AngzarrReason::UnhandledHandlerError.as_str_name()
@@ -246,7 +266,7 @@ fn a_refusal_or_a_bug_in_any_step_fails_the_whole_decision() {
         Emit::of([cover_any("a")]).then(|_state, _ctx| panic!("step panicked"))
     });
     let err = panicking
-        .dispatch(&command_for(typed("test.Bump", "")))
+        .handle(&command_for(typed("test.Bump", "")))
         .expect_err("a bug");
     assert_eq!(
         err.extras.get("cause").map(String::as_str),
@@ -260,7 +280,7 @@ fn a_steps_event_that_does_not_fold_is_fold_failed_emitted_at_its_sequence() {
         Emit::of([cover_any("a")]).then(|_state, _ctx| Ok(Emit::of([corrupt_cover_any()])))
     });
     let err = d
-        .dispatch(&over(command_for(typed("test.Bump", "")), &["h", "i"]))
+        .handle(&over(command_for(typed("test.Bump", "")), &["h", "i"]))
         .expect_err("does not fold");
     assert_eq!(err.code, AngzarrReason::FoldFailedEmitted.as_str_name());
     assert_eq!(err.extras.get("sequence").map(String::as_str), Some("3"));
@@ -277,9 +297,9 @@ fn a_long_chain_has_no_step_cap() {
         emit
     });
     let resp = d
-        .dispatch(&command_for(typed("test.Bump", "")))
+        .handle(&command_for(typed("test.Bump", "")))
         .expect("decided");
-    assert_eq!(resp.events.len(), 101);
+    assert_eq!(accepted(&resp).events.len(), 101);
 }
 
 #[test]
@@ -296,7 +316,7 @@ fn an_emit_shows_its_own_events_and_whether_it_continues() {
     assert!(shown.contains("Emit"), "{shown}");
 }
 
-// --- a fact's handling never refuses (decisions 14.72 and 14.98) ------------------
+// --- a fact's handling never refuses (decision 14.121) ------------------------------
 
 fn fact_failing(fail: fn() -> Bug) -> DomainDispatch<TestState> {
     DomainDispatch::new("facts", "facts", fresh_rebuilder())
@@ -304,26 +324,24 @@ fn fact_failing(fail: fn() -> Bug) -> DomainDispatch<TestState> {
 }
 
 fn command_refusing() -> DomainDispatch<TestState> {
-    DomainDispatch::new("cmds", "cmds", fresh_rebuilder()).on_command(
-        "test.Bump",
-        |_cmd, _state, _ctx| {
-            Err(CodedError::refused(BusinessStatus::FailedPrecondition, cover_any("no")).into())
-        },
-    )
+    DomainDispatch::new("cmds", "cmds", fresh_rebuilder())
+        .with_rules_version("3")
+        .on_command("test.Bump", |_cmd, _state, _ctx| {
+            Err(Refusal::new(cover_any("no")).into())
+        })
 }
 
-fn seen() -> hpb::HandleRequest {
-    request(fact_page(typed("test.Seen", "")))
+fn seen() -> cpb::RecordRequest {
+    fact_for(typed("test.Seen", ""))
 }
 
 #[test]
 fn a_facts_unclassified_bug_is_the_unhandled_handler_error_with_no_cause() {
     let err = fact_failing(|| Bug::new("ledger exploded"))
-        .dispatch(&seen())
+        .record(&seen())
         .expect_err("a bug");
     assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert_eq!(err.grpc, GrpcCode::Internal);
-    assert_eq!(err.refusal, None);
     assert!(
         err.extras.is_empty(),
         "no cause, and the text stays in the log: {err:?}"
@@ -338,7 +356,7 @@ fn a_facts_classified_bug_carries_its_cause_and_a_retryable_one_its_status() {
             [("ledger".to_string(), "main".to_string())],
         )
     })
-    .dispatch(&seen())
+    .record(&seen())
     .expect_err("a bug");
     assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert_eq!(err.grpc, GrpcCode::Internal);
@@ -357,14 +375,13 @@ fn a_facts_classified_bug_carries_its_cause_and_a_retryable_one_its_status() {
             [("ledger".to_string(), "main".to_string())],
         )
     })
-    .dispatch(&seen())
+    .record(&seen())
     .expect_err("a retryable bug");
     assert_eq!(err.grpc, GrpcCode::Unavailable, "a bug's own status");
     assert_eq!(
         err.extras.get("cause").map(String::as_str),
         Some("LEDGER_OFFLINE")
     );
-    assert_eq!(err.refusal, None);
 }
 
 #[test]
@@ -375,18 +392,22 @@ fn a_facts_undecodable_payload_keeps_its_router_key_through_from_error() {
             .bug()
             .expect_err("undecodable")
     })
-    .dispatch(&seen())
+    .record(&seen())
     .expect_err("a bug");
     assert_eq!(err.code, AngzarrReason::AnyDecodeFailed.as_str_name());
     assert_eq!(err.grpc, GrpcCode::Internal);
 }
 
+// C-0964: a command's typed refusal is the business's OK answer, in the
+// refused arm, packed as the handler returned it, with no events and the
+// rules version (decision 14.124); it is never a status.
 #[test]
-fn a_command_still_refuses_and_a_commands_refusal_is_not_a_bug() {
-    let err = command_refusing()
-        .dispatch(&command_for(typed("test.Bump", "")))
-        .expect_err("refused");
-    assert_eq!(err.code, AngzarrReason::CommandRefused.as_str_name());
+fn a_commands_refusal_is_an_ok_answer_in_the_refused_arm() {
+    let resp = command_refusing()
+        .handle(&command_for(typed("test.Bump", "")))
+        .expect("a refusal is an answer");
+    assert_eq!(refused(&resp), &cover_any("no"));
+    assert_eq!(resp.rules_version, "3");
 }
 
 // --- a fact's steps: one decision, bugs only --------------------------------------
@@ -408,9 +429,9 @@ fn a_fact_with_steps_emits_every_steps_events_in_order_as_one_decision() {
                 })
                 .then(|_s, _c| Ok(FactEmit::of([cover_any("c")])))
         })
-        .dispatch(&seen())
+        .record(&seen())
         .expect("recorded");
-    assert_eq!(events_of(&resp), ["a", "b", "d", "c"]);
+    assert_eq!(recorded_of(&resp), ["a", "b", "d", "c"]);
 }
 
 #[test]
@@ -418,7 +439,7 @@ fn a_bug_in_a_fact_step_fails_the_whole_decision() {
     let err = fact_with_steps(|| {
         FactEmit::of([cover_any("a")]).then(|_s, _c| Err(Bug::new("step exploded")))
     })
-    .dispatch(&seen())
+    .record(&seen())
     .expect_err("the decision fails");
     assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert_eq!(err.grpc, GrpcCode::Internal);
@@ -432,7 +453,7 @@ fn a_bug_in_a_fact_step_fails_the_whole_decision() {
             ))
         })
     })
-    .dispatch(&seen())
+    .record(&seen())
     .expect_err("the decision fails");
     assert_eq!(err.grpc, GrpcCode::Unavailable);
 }
@@ -509,13 +530,13 @@ fn a_handler_and_its_appliers_see_the_input_and_the_streams_cover() {
             Ok(FactEmit::of([cover_any("x")]))
         },
     );
-    let mut req = request(fact_page(typed("test.Seen", "")));
-    req.input.as_mut().unwrap().cover = Some(stream("ctx", None, 3));
-    d.dispatch(&req).expect("recorded");
+    let mut req = fact_for(typed("test.Seen", ""));
+    req.fact.as_mut().unwrap().cover = Some(stream("ctx", None, 3));
+    d.record(&req).expect("recorded");
     assert_eq!(
         *seen.lock().unwrap(),
         vec![InputArm::Fact {
-            origin: Some(origin("ext-1"))
+            provenance: Some(pb::fact_page::Provenance::External(origin("ext-1")))
         }]
     );
     // With no history the emitted events fold under the input's cover.
@@ -525,7 +546,7 @@ fn a_handler_and_its_appliers_see_the_input_and_the_streams_cover() {
         cover: Some(stream("ctx", None, 4)),
         ..Default::default()
     });
-    d.dispatch(&req).expect("recorded");
+    d.record(&req).expect("recorded");
     assert_eq!(
         *covers.lock().unwrap(),
         vec![Some(stream("ctx", None, 4))],
@@ -534,27 +555,52 @@ fn a_handler_and_its_appliers_see_the_input_and_the_streams_cover() {
 }
 
 #[test]
-fn accessors_report_name_domain_kind_and_types() {
+fn accessors_report_name_domain_and_types() {
     let d = bumps(Applied::default());
     assert_eq!(d.name(), "bumps");
     assert_eq!(d.domain(), "bumps");
-    assert_eq!(d.kind(), pb::ComponentKind::Aggregate);
     assert_eq!(d.command_types(), ["test.Bump"]);
     assert_eq!(d.fact_types(), ["test.Seen"]);
-    let pm = DomainDispatch::process_manager("pm", "fulfillment", fresh_rebuilder());
-    assert_eq!(pm.kind(), pb::ComponentKind::ProcessManager);
-    assert_eq!(pm.domain(), "fulfillment");
-    assert_eq!(pm.name(), "pm");
-    assert!(pm.command_types().is_empty() && pm.fact_types().is_empty());
+}
+
+// Record answers accepted only (decision 14.121): the events and the state
+// after them, with the rules version; a refused fact cannot be expressed.
+#[test]
+fn record_answers_accepted_with_the_state_and_rules_version() {
+    let d = DomainDispatch::new(
+        "ledger",
+        "ledger",
+        crate::rebuild::Rebuilder::<LedgerState>::of_message().apply(
+            &cover_full_name(),
+            |s: &mut LedgerState, _any| {
+                s.balance += 1;
+                Ok(())
+            },
+        ),
+    )
+    .with_rules_version("9")
+    .on_fact("test.Seen", |_fact, _state, _ctx| {
+        Ok(FactEmit::of([cover_any("x")]))
+    });
+    let resp = d.record(&seen()).expect("recorded");
+    assert_eq!(resp.rules_version, "9");
+    let accepted = resp.accepted.expect("accepted");
+    assert_eq!(keys(&accepted.events), ["x"]);
+    assert_eq!(
+        accepted.state,
+        Some(any_of(&LedgerState { balance: 1 })),
+        "the state with the fact's events folded in"
+    );
 }
 
 #[test]
 fn an_undeclared_rules_version_reports_empty() {
     let resp = DomainDispatch::new("t", "t", fresh_rebuilder())
         .on_command("test.Bump", |_, _, _| Ok(Emit::none()))
-        .dispatch(&command_for(typed("test.Bump", "")))
+        .handle(&command_for(typed("test.Bump", "")))
         .expect("handled");
     assert_eq!(resp.rules_version, "");
+    assert!(accepted(&resp).events.is_empty());
 }
 
 // --- the step-idempotence test helper (decision 14.104) ---------------------------
@@ -654,7 +700,7 @@ fn the_helper_folds_the_first_runs_events_at_the_contexts_head() {
     let rebuilder = crate::rebuild::Rebuilder::new(Notes::default).apply_with_context(
         &cover_full_name(),
         move |s: &mut Notes, any, ctx| {
-            captured.lock().unwrap().push(ctx.sequence);
+            captured.lock().unwrap().push(ctx.sequence.sequence);
             s.notes
                 .push(pb::Cover::decode(any.value.as_slice())?.domain);
             Ok(())

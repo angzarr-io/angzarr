@@ -495,8 +495,8 @@ impl<S: Watch> Watch for FaultyStore<S> {
 }
 
 impl<S: ListStreams> ListStreams for FaultyStore<S> {
-    async fn list_streams(&self) -> Result<Vec<Cover>, StoreError> {
-        self.inner.list_streams().await
+    async fn list_streams(&self, domain: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+        self.inner.list_streams(domain).await
     }
 }
 

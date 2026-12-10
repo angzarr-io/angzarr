@@ -4,16 +4,18 @@
 //! wraps unchanged.
 //!
 //! - The coordinator services, as tonic client and server stubs:
-//!   `CommandHandlerCoordinatorService` (Handle, HandleAsync, HandleSync
-//!   with its `HandleSyncRequest`, and the framework-only Deliver),
-//!   answering `CommandResult` and `CommandSyncResult` (decision 14.105);
-//!   `PolicyCoordinatorService` (`Execute`, answering `ReactionDelivery`s);
-//!   `ProjectorCoordinatorService`; `EventQueryService` (`Query`,
-//!   `CorrelationQuery`, `TemporalQuery`, `ListStreams`);
-//!   `EventStreamService` (`SubscribeRequest`, a stream or a correlation,
-//!   caught up per stream); `EditionAdminService` and its requests; and
-//!   `DlqAdminService`, which answers plain results (decision 14.106). No
-//!   `connect` is generated: hand a client the channel your transport made.
+//!   `CommandHandlerCoordinatorService` (a command's Handle, HandleAsync and
+//!   HandleSync, answering `CommandResult` and `CommandSyncResult`, accepted
+//!   or refused; a fact's Record and RecordSync, answering `Accepted` and
+//!   `AcceptedSync`; decisions 14.105, 14.121 and 14.124);
+//!   `PolicyCoordinatorService` (`Execute`, answering `Addressed` command or
+//!   fact books); `ProjectorCoordinatorService`; `EventQueryService`
+//!   (`Query`, `CorrelationQuery`, `TemporalQuery`, `ListStreams` with its
+//!   domain filter); `EventStreamService` (`SubscribeRequest`, a stream, a
+//!   correlation or a domain, caught up per stream); `EditionAdminService`
+//!   (`ForkStream`, `ListEditions`, `EndEdition`); and `DlqAdminService`,
+//!   which answers plain results (decision 14.106). No `connect` is
+//!   generated: hand a client the channel your transport made.
 //! - The bus envelope and its claim check (`BusEnvelope`, `ClaimCheck`,
 //!   `PayloadReference`, the URI naming the store; decision 14.107), and the
 //!   dead-letter envelope (`DeadLetterEnvelope`: core's `AngzarrDeadLetter`

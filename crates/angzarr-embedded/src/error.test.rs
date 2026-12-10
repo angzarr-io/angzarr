@@ -30,12 +30,13 @@ fn the_kernel_classifies_every_status_itself() {
     }
 }
 
-/// The chain's limit and an unreachable handler on the wire, under
-/// decision 14.49's keys: the limit INTERNAL (a fatal bug) with its
-/// `limit`, the unreachable handler UNAVAILABLE (a retryable bug) with its
-/// domain and cause.
+/// An unreachable handler on the wire, under decision 14.49's key,
+/// UNAVAILABLE (a retryable bug) with its domain and cause. The chain's
+/// depth limit is embedded's own bound, which the spec has no key for: it
+/// keeps its own code and has no coordinator's answer.
 #[test]
-fn the_limits_and_an_unreachable_handler_are_coded_under_their_keys() {
+fn the_limit_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its_key() {
+    use coded_diagnostic::{code, Diagnostic};
     use std::collections::BTreeMap;
 
     use angzarr_router::error::GrpcCode;
@@ -58,14 +59,13 @@ fn the_limits_and_an_unreachable_handler_are_coded_under_their_keys() {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
     };
+    let deep = KernelError::ChainTooDeep { limit: 8 };
+    assert_eq!(deep.code(), code!("chain-too-deep"));
     assert_eq!(
-        coded(KernelError::ChainTooDeep { limit: 8 }),
-        (
-            AngzarrReason::ChainTooDeep.as_str_name().to_string(),
-            extras(&[("limit", "8")]),
-            GrpcCode::Internal
-        )
+        deep.to_string(),
+        concat!(code!("chain-too-deep"), " limit=8")
     );
+    assert!(deep.as_coded().is_none(), "no spec key: no wire answer");
     assert_eq!(
         coded(KernelError::HandlerUnavailable {
             stream: stream(),
@@ -222,7 +222,7 @@ fn spec_keyed(
                 attempts: 3,
                 cap: 3,
             },
-            GrpcCode::Internal,
+            GrpcCode::Aborted,
         ),
         (
             KernelError::RulesVersionMismatch {
@@ -240,14 +240,6 @@ fn spec_keyed(
             },
             GrpcCode::Internal,
         ),
-        (
-            KernelError::FactDeadLettered {
-                stream: stream(),
-                cause: coded_diagnostic::Report::new("x-bad"),
-            },
-            GrpcCode::Internal,
-        ),
-        (KernelError::ChainTooDeep { limit: 8 }, GrpcCode::Internal),
         (
             KernelError::HandlerUnavailable {
                 stream: stream(),

@@ -7,47 +7,12 @@ use cucumber::given;
 
 use angzarr_embedded::OnRetryable;
 
-use crate::tests::business::{rejection, Answer, Race};
-use crate::tests::world::package;
+use crate::tests::business::Race;
 use crate::tests::world::Coordinator;
-
-/// The delivery a scenario names, from 1.
-fn nth(ordinal: &str) -> usize {
-    match ordinal {
-        "first" => 1,
-        "second" => 2,
-        "third" => 3,
-        other => panic!("no ordinal {other}"),
-    }
-}
-
-#[given(
-    regex = r"^business code (?:refuses|rejects) the (?:command|reaction) with an? (\w+) refusal$"
-)]
-fn refuses(w: &mut Coordinator, refusal: String) {
-    w.business("order")
-        .every(|a| a.refuse = Some(rejection(&package("order"), &refusal)));
-}
-
-#[given(
-    regex = r"^business code (?:refuses|rejects) the (first|second) delivery with an? (\w+) refusal$"
-)]
-fn refuses_nth(w: &mut Coordinator, ordinal: String, refusal: String) {
-    w.business("order").nth(nth(&ordinal), |a| {
-        a.refuse = Some(rejection(&package("order"), &refusal))
-    });
-}
 
 #[given(regex = r"^the business process answers every (?:delivery|run) with an ItemAdded event$")]
 fn answers_every(w: &mut Coordinator) {
     w.business("order").every(|a| a.refuse = None);
-}
-
-#[given(
-    regex = r"^the (?:ingest )?handler answers (?:every run )?with a ShipmentDispatched event$"
-)]
-fn ingests(w: &mut Coordinator) {
-    w.business("order").every(|a: &mut Answer| a.refuse = None);
 }
 
 #[given(

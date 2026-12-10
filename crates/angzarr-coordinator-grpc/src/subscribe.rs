@@ -1,8 +1,12 @@
-//! `EventStreamService`: `Subscribe` to one stream (`StreamFrom`) through
-//! the gate as a follow read: catch-up through the GetEvents read path from
-//! the resume point, then live, woken by the store's commit push and, as
-//! the fallback for commits the push cannot see, its change token polled.
-//! `CorrelationFrom` is UNIMPLEMENTED. The crate's header has the behaviour.
+//! `EventStreamService`: `Subscribe` to one stream (`StreamFrom`) or to
+//! every stream of one domain (`DomainFrom`, decision 14.128) through the
+//! gate as a subscribe read: catch-up through the GetEvents read path from
+//! each stream's resume point, then live, woken by the store's commit push
+//! and, as the fallback for commits the push cannot see, its change token
+//! polled. A domain subscription lists the domain's streams on its
+//! timeline at every read, so a stream that starts after it opened is read
+//! from its start. `CorrelationFrom` is UNIMPLEMENTED. The crate's header
+//! has the behaviour.
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::pin::Pin;
@@ -15,13 +19,18 @@ use angzarr_ports::{
     BoxFuture, ChangeToken, CommitNotify, CommitWait, MaybeSend, MaybeSync, Watch,
 };
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{Cover, EventBook};
+use angzarr_proto::v1::{Cover, EventBook, Sequence};
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
-use angzarr_proto_transport_distributed::v1::{subscribe_request, StreamFrom, SubscribeRequest};
+use angzarr_proto_transport_distributed::v1::{
+    subscribe_request, DomainFrom, StreamCursor, StreamFrom, SubscribeRequest,
+};
 use angzarr_reads::{Invalid, Query, ReadError, ReadPorts, Select};
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
+use angzarr_coordinator_base::{Coded, Refusal};
+
+use crate::cursor::BadCursor;
 use crate::edge::{unimplemented, Presented};
 use crate::{status_of, Edge, Queries, ServedReads};
 
@@ -128,12 +137,129 @@ impl Position {
     /// `book` as the subscriber is owed it: its pages below the watermark
     /// dropped (delivered already), none when nothing is left; the
     /// watermark moved past its last page.
+    /// Positions are plain sequences: a split's parts travel in one book
+    /// (upcasting.md §7), so the watermark passes a split whole.
     pub(crate) fn fresh(&mut self, mut book: EventBook) -> Option<EventBook> {
         let next = self.next;
-        book.pages.retain(|page| page.sequence >= next);
-        let last = book.pages.last()?.sequence;
+        book.pages.retain(|page| page.plain_sequence() >= next);
+        let last = book.pages.last()?.plain_sequence();
         self.next = last.saturating_add(1);
         Some(book)
+    }
+}
+
+/// A resume point as the watermark it sets: the stored event's plain
+/// sequence (unset is the stream's start).
+fn plain(at: Option<Sequence>) -> u64 {
+    at.map_or(0, |at| at.sequence)
+}
+
+/// Why a subscription request is refused before anything is read.
+#[derive(Debug)]
+pub(crate) enum Refused {
+    Read(ReadError),
+    Cursor(BadCursor),
+}
+
+impl From<Invalid> for Refused {
+    fn from(invalid: Invalid) -> Refused {
+        Refused::Read(invalid.into())
+    }
+}
+
+impl Refusal for Refused {
+    fn coded(&self) -> Coded {
+        match self {
+            Refused::Read(failure) => failure.coded(),
+            Refused::Cursor(bad) => bad.coded(),
+        }
+    }
+}
+
+/// What a subscription reads: one stream, or every stream of one domain on
+/// one timeline.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Target {
+    Stream,
+    Domain {
+        domain: String,
+        edition: Option<String>,
+    },
+}
+
+/// A subscription's streams: its target, and one position per stream it
+/// has read or was given a cursor for, in the order first met.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Watched {
+    pub(crate) target: Target,
+    pub(crate) positions: Vec<Position>,
+}
+
+impl Watched {
+    /// A `StreamFrom`: its one stream, from its resume point.
+    pub(crate) fn stream(from: StreamFrom) -> Result<Watched, Refused> {
+        let cover = followed_cover(from.cover)?;
+        Ok(Watched {
+            target: Target::Stream,
+            positions: vec![Position {
+                cover,
+                next: plain(from.from_sequence),
+            }],
+        })
+    }
+
+    /// A `DomainFrom`: its domain (required) on its timeline (unset is
+    /// main, a set name non-empty), each listed stream from its cursor; a
+    /// cursor of another domain or timeline, or two for one stream, is
+    /// malformed.
+    pub(crate) fn domain(from: DomainFrom) -> Result<Watched, Refused> {
+        if from.domain.is_empty() {
+            return Err(Invalid::NoDomain.into());
+        }
+        if from.edition.as_deref() == Some("") {
+            return Err(Invalid::EmptyEdition.into());
+        }
+        let mut positions: Vec<Position> = Vec::with_capacity(from.seen.len());
+        for StreamCursor {
+            cover,
+            next_sequence,
+        } in from.seen
+        {
+            let cover = followed_cover(cover)?;
+            if cover.domain != from.domain || cover.edition != from.edition {
+                return Err(Refused::Cursor(BadCursor::Foreign));
+            }
+            if positions.iter().any(|position| position.cover == cover) {
+                return Err(Refused::Cursor(BadCursor::Repeated));
+            }
+            positions.push(Position {
+                cover,
+                next: plain(next_sequence),
+            });
+        }
+        Ok(Watched {
+            target: Target::Domain {
+                domain: from.domain,
+                edition: from.edition,
+            },
+            positions,
+        })
+    }
+
+    /// `listed`, a domain's streams of every timeline, taken in: each one
+    /// on the subscription's timeline that it has no position for, and
+    /// that `may` admits, from its start. A stream subscription lists
+    /// nothing.
+    pub(crate) fn admit(&mut self, listed: Vec<Cover>, may: &dyn Fn(&Cover) -> bool) {
+        let Target::Domain { edition, .. } = &self.target else {
+            return;
+        };
+        for cover in listed {
+            let tracked = self.positions.iter().any(|known| known.cover == cover);
+            if cover.edition == *edition && !tracked && may(&cover) {
+                self.positions.push(Position { cover, next: 0 });
+            }
+        }
     }
 }
 
@@ -164,32 +290,38 @@ async fn woken(push: Option<&mut CommitWait>, tx: &Sender, poll: Duration) -> Wo
     }
 }
 
-/// A subscription that is followed: its position, and what it read last
+/// A subscription that is followed: its streams, and what it read last
 /// (the push armed and the change token taken before that read).
 struct Follower {
-    position: Position,
+    watched: Watched,
     push: Option<CommitWait>,
     token: ChangeToken,
 }
 
 impl Follower {
-    /// Arm the push and take the token, then read from the watermark: a
-    /// commit after the arming is either in this read or resolves the push
-    /// (and changes the token), so none is missed.
+    /// Arm the push and take the token, then (for a domain) list its
+    /// streams, then read each from its watermark: a commit after the
+    /// arming is either in this read or resolves the push (and changes the
+    /// token), so none is missed, a new stream's first commit included.
     async fn read<R: Follows>(
         reads: &R,
-        mut position: Position,
+        mut watched: Watched,
+        may: &(dyn Fn(&Cover) -> bool + Sync),
     ) -> Result<(Follower, Vec<EventBook>), ReadError> {
         let push = reads.next_commit();
         let token = reads.change_token().await?;
-        let books = reads.events(&position.query()).await?;
-        let books = books
-            .into_iter()
-            .filter_map(|book| position.fresh(book))
-            .collect();
+        if let Target::Domain { domain, .. } = &watched.target {
+            let listed = reads.streams(Some(domain)).await?;
+            watched.admit(listed, may);
+        }
+        let mut books = Vec::new();
+        for position in &mut watched.positions {
+            let read = reads.events(&position.query()).await?;
+            books.extend(read.into_iter().filter_map(|book| position.fresh(book)));
+        }
         Ok((
             Follower {
-                position,
+                watched,
                 push,
                 token,
             },
@@ -246,7 +378,7 @@ async fn wait_for_news<C, R: Follows, G: Gate>(
 /// The live half: send what the catch-up read, then wait, read again and
 /// send, until the subscriber leaves, is revoked, or a read fails (sent as
 /// the stream's last item; the subscriber resumes from its position).
-async fn serve<C, R: Follows, G: Gate>(
+async fn serve<C: Sync, R: Follows, G: Gate>(
     session: Session<'_, C, R, G>,
     reads: &R,
     mut followed: Followed,
@@ -274,7 +406,12 @@ async fn serve<C, R: Follows, G: Gate>(
         let Some(follower) = followed.take() else {
             return;
         };
-        match Follower::read(reads, follower.position).await {
+        let may = |cover: &Cover| {
+            session
+                .authorize_streams(ReadOp::Subscribe, from_ref(cover))
+                .is_ok()
+        };
+        match Follower::read(reads, follower.watched, &may).await {
             Ok((next, read)) => {
                 followed = Some(next);
                 books = read;
@@ -285,6 +422,27 @@ async fn serve<C, R: Follows, G: Gate>(
             }
         }
     }
+}
+
+/// A domain subscription's `edition` is one some stream is forked into, or
+/// the call is NOT_FOUND (C-0831), as a stream's read in it answers. (A
+/// stream subscription's read answers it itself.)
+async fn known_edition<R: Follows>(reads: &R, domain: &str, edition: &str) -> Result<(), Status> {
+    let known = reads
+        .edition_known(edition)
+        .await
+        .map_err(|failure| status_of(&failure))?;
+    if known {
+        return Ok(());
+    }
+    let asked = Cover {
+        domain: domain.to_string(),
+        root: None,
+        edition: Some(edition.to_string()),
+    };
+    Err(status_of(&ReadError::from(
+        angzarr_ports::StoreError::unknown_edition(asked),
+    )))
 }
 
 /// The served half of a subscription, on a task of its own.
@@ -335,34 +493,45 @@ where
         if !session.still_valid().await {
             return Err(status_of(&Unauthenticated.coded()));
         }
-        let StreamFrom {
-            cover,
-            from_sequence,
-        } = match request.into_inner().target {
-            Some(subscribe_request::Target::Stream(from)) => from,
+        let watched = match request.into_inner().target {
+            Some(subscribe_request::Target::Stream(from)) => Watched::stream(from),
+            Some(subscribe_request::Target::Domain(from)) => Watched::domain(from),
             Some(subscribe_request::Target::Correlation(_)) => {
                 return Err(unimplemented("subscribe_correlation"))
             }
-            None => return Err(status_of(&ReadError::from(Invalid::NoTarget))),
+            None => Err(Invalid::NoTarget.into()),
+        }
+        .map_err(|refused| status_of(&refused))?;
+        if let Target::Domain {
+            domain,
+            edition: Some(edition),
+        } = &watched.target
+        {
+            known_edition(self.coordinator.reads(), domain, edition).await?;
+        }
+        // The first catch-up is read here, so what refuses it is the call's
+        // status, not the stream's. The operation is asked of the gate once;
+        // each stream it names is then a filter: one the caller may not
+        // subscribe to is an absent one that never grows.
+        let followed = session
+            .authorize_streams(ReadOp::Subscribe, &[])
+            .is_ok()
+            .then_some(watched);
+        let (followed, caught_up) = match followed {
+            Some(mut watched) => {
+                let may = |cover: &Cover| {
+                    session
+                        .authorize_streams(ReadOp::Subscribe, from_ref(cover))
+                        .is_ok()
+                };
+                watched.positions.retain(|position| may(&position.cover));
+                let (follower, books) = Follower::read(self.coordinator.reads(), watched, &may)
+                    .await
+                    .map_err(|failure| status_of(&failure))?;
+                (Some(follower), books)
+            }
+            None => (None, Vec::new()),
         };
-        let cover =
-            followed_cover(cover).map_err(|invalid| status_of(&ReadError::from(invalid)))?;
-        let position = Position {
-            cover,
-            next: from_sequence,
-        };
-        // The first catch-up is read here, so what refuses it (an unknown
-        // edition) is the call's status, not the stream's.
-        let (followed, caught_up) =
-            match session.authorize_streams(ReadOp::Follow, from_ref(&position.cover)) {
-                Ok(()) => {
-                    let (follower, books) = Follower::read(self.coordinator.reads(), position)
-                        .await
-                        .map_err(|failure| status_of(&failure))?;
-                    (Some(follower), books)
-                }
-                Err(_denied) => (None, Vec::new()),
-            };
         let (tx, rx) = mpsc::channel(self.follow.buffer.get());
         spawn_serve(
             Arc::clone(&self.coordinator),

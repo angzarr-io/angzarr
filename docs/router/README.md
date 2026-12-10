@@ -6,27 +6,31 @@ its own (decision 14.42), and every router, in every language, is held to
 the same contract, angzarr-project's handler-contract tier
 (`features/handler-contract/`).
 
-The router keeps dispatch, and only dispatch, on the handler layer's
-messages (`io.angzarr.handler.v1`, decision 14.78). For one component (an
-aggregate, a process manager, a policy or a projector) it:
+The router keeps dispatch, and only dispatch, on the component contract's
+messages (`io.angzarr.component.v1`, decisions 14.78 and 14.118). For one
+component (an aggregate, a process manager, a policy or a projector) it:
 
-- routes an input by its arm and type URL to the business code registered
-  for it, one `Handle` for commands and facts (decision 14.98), refusing a
-  type nothing handles (`ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`,
+- routes a command (`Handle`) or a fact (`Record`, decision 14.121) by its
+  type URL to the business code registered for it, failing a type nothing
+  handles (`ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`,
   `ANGZARR_REASON_NO_FACT_HANDLER`);
 - folds the starting state and every page it is given;
 - runs the handler's `Emit` to its end, continuations included, as one
-  decision with no step cap (decision 14.104), and answers success only:
-  the events, the state after them and the build's rules version
-  (decision 14.95);
-- answers every other outcome as a status: a command's typed refusal
-  under the status its message declares (`ANGZARR_REASON_COMMAND_REFUSED`,
-  the object in the details), a re-run (ABORTED), or a bug; a fact's
-  handling never refuses, so any error it answers is a bug's;
-- runs a policy's reaction to its one trigger event (decision 46, Q3),
-  answering outputs of a root and a payload in the arm of their kind, and
-  its one refusal callback (decision 14.89), or
-  `ANGZARR_REASON_NO_REFUSAL_HANDLER` without one;
+  decision with no step cap (decision 14.104), and answers its business
+  outcome as an OK answer (decision 14.124): a command accepted (the
+  events, the state after them) or refused (the typed refusal object, one
+  of the command's declared refusals), a fact accepted only, beside the
+  build's rules version;
+- answers a status only when there is no business answer: a bug, a
+  panic, a type nothing handles; a fact's handling never refuses, so a
+  refusal from a fact handler is answered as the bug it is;
+- runs a policy's reaction to every event of the book it is handed,
+  answering outputs of a root, a payload in the arm of their kind and the
+  sequence of the event that caused each, and its one refusal callback
+  (decision 14.89), or `ANGZARR_REASON_NO_REFUSAL_HANDLER` without one;
+- runs a process manager, an event handler with its own state (decision
+  14.118): its reaction to each event answers its own events and its
+  outputs, its refusal callback the same;
 - runs a projector, answering its projection payload;
 - holds an upcaster's rules, answering a sidecar's request keyed by
   sequence or `NoSequence` (decisions 14.96 and 14.97); `Handle` itself
@@ -40,7 +44,10 @@ pages they cover, and deciding when to write one (14.40); admission
 (deduplication, a process manager's start rule) and the expected-sequence
 check (14.94); validating the descriptor angzarr-cli generates; the reason
 catalog and classifying a status; addressing, stamping and checking a
-policy's outputs; delivering refusal facts; and envelope guards (14.42).
+policy's outputs; delivering refusal facts; envelope guards (14.42); and
+the client verbs (`HandleAsync`, `HandleSync`, `RecordSync`), `Subscribe`
+and `ListStreams`, which a client calls on the coordinator, never on a
+component.
 The coordinator has no conflict concept (14.92).
 
 The router has no transport: the host serves the coordinator's gRPC
@@ -55,9 +62,10 @@ semantics it guarantees.
 
 ```
 crates/
-├── router/        # the router: Rebuilder, DomainDispatch (aggregate or PM)
-│                  # and Emit, PolicyDispatch, ProjectorDispatch,
-│                  # UpcasterDispatch, Router, CodedError
+├── router/        # the router: Rebuilder, DomainDispatch and Emit,
+│                  # ProcessManagerDispatch, PolicyDispatch,
+│                  # ProjectorDispatch, UpcasterDispatch, Router,
+│                  # Refusal, CodedError
 └── conformance/   # cucumber-rs harness: the handler-contract tier against the router
 tools/archlint/    # the architecture linter (archlint.toml)
 ```
@@ -67,11 +75,11 @@ tools/archlint/    # the architecture linter (archlint.toml)
 The wire types are angzarr-core's crates, pinned by commit: core's
 records and envelopes from `angzarr-proto` (re-exported as
 `angzarr_router::pb`, the same types as `angzarr_proto::v1`), and the
-handler layer's requests and answers from `angzarr-proto-handler`
-(`angzarr_router::hpb`, the same types as `angzarr_proto_handler::v1`). The
-router generates none and has no build script; the conformance harness's
-fixture pool imports the protos angzarr-proto embeds, and the handler
-layer's from the `angzarr-project` cargo package. The same package
+component contract's requests and answers from `angzarr-proto-component`
+(`angzarr_router::cpb`, the same types as `angzarr_proto_component::v1`).
+The router generates none and has no build script; the conformance
+harness's fixture pool imports the protos angzarr-proto embeds, and the
+component contract's from the `angzarr-project` cargo package. The same package
 supplies the handler-contract tier's features and fixtures, at the one
 commit Cargo.lock pins for every crate. The reason keys are core's
 `AngzarrReason` (decision 14.104), the router raising those its comment

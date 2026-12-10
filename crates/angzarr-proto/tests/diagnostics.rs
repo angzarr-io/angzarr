@@ -47,7 +47,7 @@ fn typed() -> Diagnostic {
 }
 
 #[test]
-fn a_diagnostic_is_a_code_and_its_typed_args_in_fields_1_and_3() {
+fn a_diagnostic_is_a_code_and_its_typed_args_in_fields_1_and_2() {
     assert_eq!(Diagnostic::full_name(), "io.angzarr.v1.Diagnostic");
     assert_eq!(DiagnosticArg::full_name(), "io.angzarr.v1.DiagnosticArg");
     let bytes = Diagnostic {
@@ -61,7 +61,7 @@ fn a_diagnostic_is_a_code_and_its_typed_args_in_fields_1_and_3() {
             (1 << 3) | 2,
             1,
             b'X',
-            (3 << 3) | 2,
+            (2 << 3) | 2,
             6, // name (1+1+1) and text (1+1+1)
             (1 << 3) | 2,
             1,
@@ -99,29 +99,6 @@ fn a_diagnostic_encodes_to_the_same_bytes_every_time() {
         typed().encode_to_vec(),
         round_trip(&typed()).encode_to_vec()
     );
-}
-
-/// Old data carried `map<string, string> args` in field 2. That field is
-/// retired and there is no legacy decode: a reader yields the code with no
-/// args.
-#[test]
-fn old_map_bytes_decode_to_the_code_with_no_args() {
-    let mut old = vec![(1 << 3) | 2, 3];
-    old.extend_from_slice(b"old");
-    // One map entry, field 2: key "k", value "v".
-    old.extend_from_slice(&[
-        (2 << 3) | 2,
-        6,
-        (1 << 3) | 2,
-        1,
-        b'k',
-        (2 << 3) | 2,
-        1,
-        b'v',
-    ]);
-    let d = Diagnostic::decode(&*old).expect("old bytes decode");
-    assert_eq!(d.code, "old");
-    assert!(d.typed_args.is_empty());
 }
 
 #[test]

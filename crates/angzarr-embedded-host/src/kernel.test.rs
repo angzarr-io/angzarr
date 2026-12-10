@@ -3,20 +3,19 @@
 //! written to the store; and a policy step from an in-process domain into
 //! the remote one.
 
+use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::hpb;
 use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
 use angzarr_embedded::angzarr_router::router::CommandHandler;
 use angzarr_embedded::v1::{
-    command_page, component_descriptor, AggregateDescriptor, Command, CommandBook, CommandPage,
-    ComponentDescriptor, Cover, EventPage, StateDescriptor, Uuid,
+    command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
+    CommandPage, ComponentDescriptor, Cover, EventPage, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
-    Any, EventStore, Failure, Handled, Kernel, KernelError, MemoryDeadLetters, Misconfigured,
-    Recovery, Registry, Sampled, StreamRef, Timestamp, DEAD_LETTER_PREFIX,
+    Answer, Any, EventStore, Failure, Handled, Kernel, KernelError, MemoryDeadLetters,
+    Misconfigured, Recovery, Registry, Sampled, StreamRef, Timestamp, DEAD_LETTER_PREFIX,
 };
 use angzarr_ports::memory::MemoryStore;
-use coded_diagnostic::{Arg, Diagnostic};
 
 use super::Host;
 use crate::fake_child::{config, domain, mode, noted};
@@ -45,8 +44,8 @@ fn send(domain: &str, n: u8, payload: Any) -> CommandBook {
     CommandBook {
         cover: Some(cover(domain)),
         page: Some(CommandPage {
-            body: Some(command_page::Body::Command(Command {
-                payload: Some(payload),
+            payload: Some(payload),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
             command_id: Some(Uuid::from_bytes([n; 16])),
@@ -106,12 +105,18 @@ impl CommandHandler for Table {
         vec!["test.table.v1.Seat".to_string()]
     }
 
-    async fn dispatch(&self, _: &hpb::HandleRequest) -> Result<hpb::HandleResponse, CodedError> {
-        Ok(hpb::HandleResponse {
-            events: vec![any(&format!("/{SEATED}"))],
-            state: None,
+    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        Ok(cpb::HandleResponse {
+            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                events: vec![any(&format!("/{SEATED}"))],
+                state: None,
+            })),
             rules_version: "table-1".to_string(),
         })
+    }
+
+    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        unreachable!("the table takes no facts")
     }
 }
 
@@ -128,6 +133,7 @@ fn descriptor_in(domain: &str) -> ComponentDescriptor {
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             domain: domain.to_string(),
             state: state("test.table.v1.State"),
+            ..AggregateDescriptor::default()
         })),
     }
 }
@@ -165,7 +171,7 @@ fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
         &sampled(1),
     ))
     .expect("handled");
-    assert!(matches!(handled, Handled::Applied(_)));
+    assert!(matches!(handled, Answer::Accepted(Handled::Applied(_))));
     block_on(kernel.handle_any(
         &store,
         send("player", 2, any("/test.player.v1.Bet")),
@@ -212,7 +218,9 @@ fn a_policy_step_from_an_in_process_domain_reaches_the_remote_one() {
         send("table", 1, any("/test.table.v1.Seat")),
         &sampled(1),
     ))
-    .expect("handled");
+    .expect("handled")
+    .accepted()
+    .expect("accepted");
     assert_eq!(
         handled.books().len(),
         2,
@@ -227,69 +235,35 @@ fn a_policy_step_from_an_in_process_domain_reaches_the_remote_one() {
     host.shutdown();
 }
 
-/// A child's FAILED_PRECONDITION is the domain's refusal, through the
-/// kernel: a business rejection under its own code and args.
+/// A child's refusal is the domain's answer, through the kernel: refused
+/// with its typed refusal whole (decision 14.124), nothing written and
+/// nothing dead-lettered.
 #[test]
-fn a_remote_refusal_is_a_business_rejection() {
+fn a_remote_refusal_is_the_refused_answer() {
     let host = host();
     let mut registry = Registry::new();
     host.register(&mut registry).unwrap();
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
-    let refused = block_on(kernel.handle_any(
+    let answer = block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.Refuse")),
         &sampled(1),
     ))
-    .err()
-    .expect("refused");
-    let Failure::Rejected(rejected) = &refused else {
-        panic!("a business rejection: {refused:?}");
+    .expect("answered");
+    let Answer::Refused(rejected) = &answer else {
+        panic!("refused: {answer:?}");
     };
-    assert_eq!(rejected.code(), "TABLE_FULL");
-    assert!(
-        matches!(rejected.args().as_slice(), [("seats", Arg::Str(v))] if v == "6"),
-        "its args: {rejected:?}"
-    );
-    assert_eq!(refused.recovery(), Recovery::Business);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
-    host.shutdown();
-}
-
-/// A child's ALREADY_EXISTS under a code of its own is a business refusal
-/// through the kernel (the owner's ruling, 2026-10-29), though
-/// angzarr-router's `GrpcCode` has no variant for it: a rejection under
-/// its code and args, with its typed refusal, nothing dead-lettered.
-#[test]
-fn a_remote_already_exists_is_a_business_rejection() {
-    let host = host();
-    let mut registry = Registry::new();
-    host.register(&mut registry).unwrap();
-    let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
-    let refused = block_on(kernel.handle_any(
-        &store,
-        send("player", 1, any("/test.player.v1.Taken")),
-        &sampled(1),
-    ))
-    .err()
-    .expect("refused");
-    let Failure::Rejected(rejected) = &refused else {
-        panic!("a business rejection: {refused:?}");
-    };
-    assert_eq!(rejected.code(), "SEAT_TAKEN");
-    assert!(
-        matches!(rejected.args().as_slice(), [("seat", Arg::Str(v))] if v == "3"),
-        "its args: {rejected:?}"
-    );
     assert_eq!(
         rejected.refusal_object(),
         &crate::fake_child::refusal(),
         "its typed refusal"
     );
-    assert_eq!(refused.recovery(), Recovery::Business);
+    assert!(
+        pages(&store, &cover("player")).is_empty(),
+        "nothing written"
+    );
     assert!(log.lines().is_empty(), "{:?}", log.lines());
     host.shutdown();
 }
@@ -310,8 +284,7 @@ fn a_remote_internal_failure_under_its_own_code_is_a_dead_lettered_bug() {
         send("player", 1, any("/test.player.v1.Break")),
         &sampled(1),
     ))
-    .err()
-    .expect("failed");
+    .expect_err("failed");
     assert!(
         matches!(&failed, Failure::Kernel(KernelError::Router(e)) if e.code == "PLAYER_BROKE"),
         "{failed:?}"
@@ -388,8 +361,8 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
         .map(|v| v.to_string())
         .expect("registered");
     let mut generations = handler.generations();
-    let died = block_on(handler.dispatch(&hpb::HandleRequest {
-        input: Some(send("player", 9, any("/test.player.v1.Die"))),
+    let died = block_on(handler.handle(&cpb::HandleRequest {
+        command: Some(send("player", 9, any("/test.player.v1.Die"))),
         ..Default::default()
     }));
     assert!(died.is_err(), "the child died mid-call: {died:?}");

@@ -2,14 +2,14 @@
 //! owns, stamp, handle; and every refusal after identify answered as a
 //! missing domain is.
 
-use angzarr_coordinator_base::{Code, Coded};
-use angzarr_proto::v1::{reaction_delivery, ReactionDelivery};
+use angzarr_coordinator_base::{Answer, Code, Coded};
+use angzarr_proto::v1::{CommandBook, ReferenceBook};
 
 use crate::support::{
-    arc, block_on, book, cover, Bare, Endpoint, Failure, Sink, TestGate, COMMAND, FACT,
+    arc, block_on, cover, Bare, Endpoint, Failure, Sink, TestGate, COMMAND, FACT, REFUSED,
 };
 use crate::{
-    Arrival, BodyKind, Caller, Coordinator, Credential, Denied, NoCommands, Reach, Trusted,
+    Arrival, Coordinator, Credential, Denied, NoCommands, NoProvenance, Reach, Trusted,
     Unauthenticated, Unimplemented,
 };
 
@@ -36,23 +36,31 @@ fn missing(domain: &str) -> Failure {
     Failure::UnknownDomain(domain.to_string())
 }
 
-fn fact(domain: &str, root: u8, id: u8) -> angzarr_proto::v1::CommandBook {
-    book(domain, root, BodyKind::Fact, FACT, id)
+fn fact(domain: &str, root: u8, id: u8) -> ReferenceBook {
+    crate::support::fact(domain, root, FACT, id)
 }
 
-fn command(domain: &str, root: u8, id: u8) -> angzarr_proto::v1::CommandBook {
-    book(domain, root, BodyKind::Command, COMMAND, id)
+fn command(domain: &str, root: u8, id: u8) -> CommandBook {
+    crate::support::command(domain, root, COMMAND, id)
+}
+
+fn fact_of(domain: &str, root: u8, type_url: &str, id: u8) -> ReferenceBook {
+    crate::support::fact(domain, root, type_url, id)
+}
+
+fn command_of(domain: &str, root: u8, type_url: &str, id: u8) -> CommandBook {
+    crate::support::command(domain, root, type_url, id)
 }
 
 #[test]
 fn a_fact_on_an_owned_stream_is_applied_and_again_is_duplicate() {
     let (coordinator, sink) = coordinator();
     let session = open(&coordinator, "tok-fact", Arrival::Loopback);
-    let first = block_on(session.handle(fact("table", 1, 7))).unwrap();
+    let first = block_on(session.record(fact("table", 1, 7))).unwrap();
     assert!(!first.is_duplicate());
-    let again = block_on(session.handle(fact("table", 1, 7))).unwrap();
+    let again = block_on(session.record(fact("table", 1, 7))).unwrap();
     assert!(again.is_duplicate());
-    assert_eq!(coordinator.commands().handled.lock().unwrap().len(), 2);
+    assert_eq!(coordinator.commands().recorded.lock().unwrap().len(), 2);
     assert_eq!(sink.reasons(), Vec::<&str>::new());
 }
 
@@ -60,9 +68,9 @@ fn a_fact_on_an_owned_stream_is_applied_and_again_is_duplicate() {
 fn a_fact_on_a_stream_not_owned_is_answered_as_an_unknown_domain() {
     let (coordinator, sink) = coordinator();
     let session = open(&coordinator, "tok-fact", Arrival::Loopback);
-    let failure = block_on(session.handle(fact("table", 2, 7))).unwrap_err();
+    let failure = block_on(session.record(fact("table", 2, 7))).unwrap_err();
     assert_eq!(failure, missing("table"));
-    assert!(coordinator.commands().handled.lock().unwrap().is_empty());
+    assert!(coordinator.commands().untouched());
     assert_eq!(sink.reasons(), ["not_owner"]);
 }
 
@@ -72,7 +80,7 @@ fn a_command_body_for_a_fact_only_principal_is_answered_as_an_unknown_domain() {
     let session = open(&coordinator, "tok-fact", Arrival::Loopback);
     let failure = block_on(session.handle(command("table", 1, 7))).unwrap_err();
     assert_eq!(failure, missing("table"));
-    assert!(coordinator.commands().handled.lock().unwrap().is_empty());
+    assert!(coordinator.commands().untouched());
     assert_eq!(sink.reasons(), ["body_kind_not_allowed"]);
     assert_eq!(
         sink.denials.lock().unwrap()[0].2,
@@ -90,15 +98,13 @@ fn a_type_outside_the_allowlist_is_answered_as_an_unknown_domain() {
         "type.example/Joined2",
         "",
     ] {
-        let failure =
-            block_on(session.handle(book("table", 1, BodyKind::Fact, url, 7))).unwrap_err();
+        let failure = block_on(session.record(fact_of("table", 1, url, 7))).unwrap_err();
         assert_eq!(failure, missing("table"), "{url:?}");
     }
     // A command type sent as a fact is not the command's allowance.
-    let failure =
-        block_on(session.handle(book("table", 1, BodyKind::Fact, COMMAND, 7))).unwrap_err();
+    let failure = block_on(session.record(fact_of("table", 1, COMMAND, 7))).unwrap_err();
     assert_eq!(failure, missing("table"));
-    assert!(coordinator.commands().handled.lock().unwrap().is_empty());
+    assert!(coordinator.commands().untouched());
     assert_eq!(sink.reasons(), ["type_not_allowed"; 5]);
 }
 
@@ -112,7 +118,7 @@ fn a_denial_answers_exactly_as_a_missing_domain_does() {
     let ghost = {
         let fw = Coordinator::new(Endpoint::serving(Default::default()), (), Trusted);
         let session = block_on(fw.open(Arrival::Loopback, None)).unwrap();
-        block_on(session.handle(fact("table", 1, 1))).unwrap_err()
+        block_on(session.record(fact("table", 1, 1))).unwrap_err()
     };
     assert_eq!(ghost, missing("table"));
 
@@ -121,15 +127,15 @@ fn a_denial_answers_exactly_as_a_missing_domain_does() {
     let remote = open(&coordinator, "tok-both", Arrival::Ip);
     let denials = [
         // not owned
-        block_on(both.handle(fact("table", 9, 1))).unwrap_err(),
+        block_on(both.record(fact("table", 9, 1))).unwrap_err(),
         // body kind not allowed
         block_on(fact_only.handle(command("table", 1, 1))).unwrap_err(),
         // type not allowed
-        block_on(both.handle(book("table", 1, BodyKind::Fact, "x/Y", 1))).unwrap_err(),
+        block_on(both.record(fact_of("table", 1, "x/Y", 1))).unwrap_err(),
         // not exposed to where it arrived from
-        block_on(remote.handle(fact("table", 1, 1))).unwrap_err(),
-        // no body at all
-        block_on(both.handle(angzarr_proto::v1::CommandBook {
+        block_on(remote.record(fact("table", 1, 1))).unwrap_err(),
+        // no page at all
+        block_on(both.handle(CommandBook {
             cover: Some(cover("table", 1)),
             page: None,
         }))
@@ -147,7 +153,7 @@ fn a_denial_answers_exactly_as_a_missing_domain_does() {
             crate::angzarr_coordinator_base::Refusal::coded(&ghost)
         );
     }
-    assert!(coordinator.commands().handled.lock().unwrap().is_empty());
+    assert!(coordinator.commands().untouched());
 }
 
 /// The real reason is the audit log's: it never reaches the caller, and the
@@ -159,10 +165,10 @@ fn the_real_reason_reaches_the_audit_sink_and_never_the_caller() {
     let fact_only = open(&coordinator, "tok-fact", Arrival::Loopback);
     let remote = open(&coordinator, "tok-both", Arrival::Ip);
     let answers = [
-        block_on(both.handle(fact("table", 9, 1))).unwrap_err(),
+        block_on(both.record(fact("table", 9, 1))).unwrap_err(),
         block_on(fact_only.handle(command("table", 1, 1))).unwrap_err(),
-        block_on(both.handle(book("table", 1, BodyKind::Fact, "x/Y", 1))).unwrap_err(),
-        block_on(remote.handle(fact("table", 1, 1))).unwrap_err(),
+        block_on(both.record(fact_of("table", 1, "x/Y", 1))).unwrap_err(),
+        block_on(remote.record(fact("table", 1, 1))).unwrap_err(),
     ];
     assert_eq!(
         sink.reasons(),
@@ -192,7 +198,7 @@ fn the_real_reason_goes_to_the_audit_sink_and_never_the_token() {
     let token = "tok-both";
     let credential = Credential::bearer(token).with_metadata("run", "run-4417");
     let session = block_on(coordinator.open(Arrival::Loopback, Some(&credential))).unwrap();
-    let failure = block_on(session.handle(fact("table", 9, 1))).unwrap_err();
+    let failure = block_on(session.record(fact("table", 9, 1))).unwrap_err();
     assert_eq!(sink.reasons(), ["not_owner"]);
     for shown in [
         sink.text(),
@@ -220,7 +226,7 @@ fn an_unauthenticated_request_is_not_hidden() {
     assert_ne!(Failure::from(coded), missing("table"));
     // Nothing was denied: the request never reached the checks.
     assert_eq!(sink.reasons(), Vec::<&str>::new());
-    assert!(coordinator.commands().handled.lock().unwrap().is_empty());
+    assert!(coordinator.commands().untouched());
 }
 
 /// A session outlives a token: a revoked identity is UNAUTHENTICATED on its
@@ -229,15 +235,15 @@ fn an_unauthenticated_request_is_not_hidden() {
 fn a_revoked_principal_is_unauthenticated_on_its_next_request_not_hidden() {
     let (coordinator, sink) = coordinator();
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
-    assert!(block_on(session.handle(fact("table", 1, 1))).is_ok());
+    assert!(block_on(session.record(fact("table", 1, 1))).is_ok());
     // The interleaving the test is about: revoked between two requests.
     coordinator.gate().revoke("tok-both");
     for failure in [
-        block_on(session.handle(fact("table", 1, 2))).unwrap_err(),
-        block_on(session.handle_async(fact("table", 1, 3))).unwrap_err(),
-        block_on(session.handle_sync(fact("table", 1, 4), Vec::new())).unwrap_err(),
+        block_on(session.record(fact("table", 1, 2))).unwrap_err(),
+        block_on(session.handle_async(command("table", 1, 3))).unwrap_err(),
+        block_on(session.handle_sync(command("table", 1, 4), Vec::new())).unwrap_err(),
         // Even a request that would have been denied is told as it is.
-        block_on(session.handle(fact("table", 9, 5))).unwrap_err(),
+        block_on(session.record(fact("table", 9, 5))).unwrap_err(),
     ] {
         assert_eq!(failure, Failure::Coded(Unauthenticated.coded()));
         assert_eq!(
@@ -245,7 +251,7 @@ fn a_revoked_principal_is_unauthenticated_on_its_next_request_not_hidden() {
             Code::Unauthenticated
         );
     }
-    assert_eq!(coordinator.commands().handled.lock().unwrap().len(), 1);
+    assert_eq!(coordinator.commands().recorded.lock().unwrap().len(), 1);
     assert_eq!(sink.reasons(), Vec::<&str>::new());
     assert_eq!(sink.unauthenticated.lock().unwrap().len(), 4);
 }
@@ -259,17 +265,17 @@ fn stamp_runs_after_the_gate_and_its_book_is_still_checked_by_the_endpoint() {
     let (coordinator, _sink) = coordinator();
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
     // Denied by ownership, by type and by body: stamp is never asked.
-    let _ = block_on(session.handle(fact("table", 9, 1)));
-    let _ = block_on(session.handle(book("table", 1, BodyKind::Fact, "x/Y", 1)));
-    let _ = block_on(session.handle(fact("nowhere", 1, 1)));
+    let _ = block_on(session.record(fact("table", 9, 1)));
+    let _ = block_on(session.record(fact_of("table", 1, "x/Y", 1)));
+    let _ = block_on(session.record(fact("nowhere", 1, 1)));
     assert!(coordinator.gate().stamps.lock().unwrap().is_empty());
     // Allowed: stamped once, over what the caller put in the payload.
     let mut sent = fact("table", 2, 1);
     sent.page.as_mut().unwrap().correlation_id = Some(crate::support::uuid(77));
-    block_on(session.handle(sent)).unwrap();
+    block_on(session.record(sent)).unwrap();
     assert_eq!(*coordinator.gate().stamps.lock().unwrap(), ["both"]);
-    let handled = coordinator.commands().handled.lock().unwrap();
-    let received = handled[0].0.page.as_ref().unwrap();
+    let recorded = coordinator.commands().recorded.lock().unwrap();
+    let received = recorded[0].page.as_ref().unwrap();
     assert_eq!(received.correlation_id, Some(crate::support::uuid(1)));
 }
 
@@ -283,115 +289,180 @@ fn a_stamp_that_moves_the_stream_is_refused_as_an_unknown_domain() {
         .redirect
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
-    let failure = block_on(session.handle(fact("table", 1, 1))).unwrap_err();
+    let failure = block_on(session.record(fact("table", 1, 1))).unwrap_err();
     assert_eq!(failure, missing("table"));
-    assert!(coordinator.commands().handled.lock().unwrap().is_empty());
+    assert!(coordinator.commands().untouched());
     assert_eq!(sink.reasons(), ["not_owner"]);
 }
 
+/// A command and a fact reach the endpoint by their own verbs, each through
+/// the gate, with either provenance (decision 14.121: there is no
+/// framework-only entry point, and who may claim `produced` is the
+/// deployment's to enforce).
 #[test]
-fn a_client_caller_reaches_the_endpoint_as_client_and_a_framework_caller_as_framework() {
-    let (coordinator, _sink) = coordinator();
-    let client = open(&coordinator, "tok-both", Arrival::Loopback);
-    let framework = open(&coordinator, "tok-fw", Arrival::Loopback);
-    assert_eq!(client.principal().caller(), Caller::Client);
-    assert_eq!(framework.principal().caller(), Caller::Framework);
-    block_on(client.handle(fact("table", 1, 1))).unwrap();
-    block_on(framework.handle(fact("table", 1, 2))).unwrap();
-    let handled = coordinator.commands().handled.lock().unwrap();
-    assert_eq!(handled[0].1, Caller::Client);
-    assert_eq!(handled[1].1, Caller::Framework);
-}
-
-fn delivery(domain: &str, root: u8, type_url: &str, as_fact: bool) -> ReactionDelivery {
-    let mut any = angzarr_proto::v1::Fact::default();
-    any.payload.get_or_insert_with(Default::default).type_url = type_url.to_string();
-    let any = any.payload.unwrap();
-    ReactionDelivery {
-        cover: Some(cover(domain, root)),
-        body: Some(if as_fact {
-            reaction_delivery::Body::Fact(any)
-        } else {
-            reaction_delivery::Body::Command(any)
-        }),
-        ..ReactionDelivery::default()
-    }
-}
-
-/// A client's `deliver` is PERMISSION_DENIED, shown: not hidden, wherever
-/// it is addressed, and the endpoint is not reached.
-#[test]
-fn deliver_by_a_client_is_permission_denied_not_hidden() {
+fn a_command_is_handled_and_a_fact_recorded_with_either_provenance() {
+    use angzarr_proto::v1::{command_page, fact_page, Produced};
     let (coordinator, sink) = coordinator();
-    let client = open(&coordinator, "tok-both", Arrival::Loopback);
-    for domain in ["table", "nowhere"] {
-        let failure = block_on(client.deliver(delivery(domain, 1, FACT, true))).unwrap_err();
-        let Failure::Coded(coded) = failure else {
-            panic!("a client's deliver is a coded refusal, not a missing domain")
-        };
-        assert_eq!(coded.code, Code::PermissionDenied);
-        assert_eq!(coded.key, "angzarr-coordinator-framework-only");
-        assert_eq!(
-            coded.args.get("operation").map(String::as_str),
-            Some("deliver")
-        );
-    }
-    assert!(coordinator.commands().delivered.lock().unwrap().is_empty());
+    let session = open(&coordinator, "tok-both", Arrival::Loopback);
+    let mut produced = command("table", 1, 1);
+    produced.page.as_mut().unwrap().provenance =
+        Some(command_page::Provenance::Produced(Produced::default()));
+    let mut produced_fact = fact("table", 1, 2);
+    produced_fact.page.as_mut().unwrap().provenance =
+        Some(fact_page::Provenance::Produced(Produced::default()));
+    assert!(block_on(session.handle(command("table", 1, 3)))
+        .unwrap()
+        .accepted()
+        .is_some());
+    assert!(block_on(session.handle(produced))
+        .unwrap()
+        .accepted()
+        .is_some());
+    assert!(!block_on(session.record(fact("table", 1, 4)))
+        .unwrap()
+        .is_duplicate());
+    assert!(!block_on(session.record(produced_fact))
+        .unwrap()
+        .is_duplicate());
+    assert_eq!(coordinator.commands().handled.lock().unwrap().len(), 2);
+    assert_eq!(coordinator.commands().recorded.lock().unwrap().len(), 2);
     assert_eq!(sink.reasons(), Vec::<&str>::new());
 }
 
-/// A framework caller's `deliver` is checked as a book is: the body allowed,
-/// reach, ownership; and then it is the endpoint's.
+/// A refusal is the business's answer, OK (decision 14.124): the typed
+/// refusal passes through the edge as the refused arm, never a status.
 #[test]
-fn a_framework_deliver_is_checked_then_reaches_the_endpoint() {
-    let (coordinator, sink) = coordinator();
-    let framework = open(&coordinator, "tok-fw", Arrival::Loopback);
-    let answered = block_on(framework.deliver(delivery("table", 1, FACT, true))).unwrap();
-    assert!(!answered.is_duplicate());
-    assert_eq!(coordinator.commands().delivered.lock().unwrap().len(), 1);
-    // Not owned, a type outside the allowlist, a body kind not listed (a
-    // framework principal here may send both kinds, so a command URL as a
-    // fact), and a domain not served from where it arrived.
-    for refused in [
-        delivery("table", 2, FACT, true),
-        delivery("table", 1, "x/Y", false),
-        delivery("table", 1, COMMAND, true),
-    ] {
-        assert_eq!(
-            block_on(framework.deliver(refused)).unwrap_err(),
-            missing("table")
-        );
-    }
-    let remote = open(&coordinator, "tok-fw", Arrival::Ip);
+fn a_refusal_is_an_ok_answer_through_the_edge() {
+    let coordinator = Coordinator::new(Endpoint::new(), (), Trusted);
+    let session = block_on(coordinator.open(Arrival::Loopback, None)).unwrap();
+    let answer = block_on(session.handle(command_of("table", 1, REFUSED, 1))).unwrap();
     assert_eq!(
-        block_on(remote.deliver(delivery("table", 1, FACT, true))).unwrap_err(),
-        missing("table")
+        answer.refused().map(|any| any.type_url.as_str()),
+        Some(REFUSED)
     );
-    assert_eq!(coordinator.commands().delivered.lock().unwrap().len(), 1);
+    let synced =
+        block_on(session.handle_sync(command_of("table", 1, REFUSED, 2), vec!["p".into()]))
+            .unwrap();
+    assert!(matches!(synced, Answer::Refused(_)));
+}
+
+/// The sync forms take the projectors to wait for to the endpoint as named;
+/// a fact's answer is accepted alone.
+#[test]
+fn the_sync_forms_pass_the_projectors_on() {
+    let coordinator = Coordinator::new(Endpoint::new(), (), Trusted);
+    let session = block_on(coordinator.open(Arrival::Loopback, None)).unwrap();
+    let synced = block_on(session.handle_sync(command("table", 1, 1), vec!["p".into()])).unwrap();
+    assert!(synced.accepted().is_some());
+    let recorded =
+        block_on(session.record_sync(fact("table", 1, 2), vec!["q".into(), "r".into()])).unwrap();
+    assert!(!recorded.answered.is_duplicate());
     assert_eq!(
-        sink.reasons(),
+        *coordinator.commands().synced.lock().unwrap(),
         [
-            "not_owner",
-            "type_not_allowed",
-            "type_not_allowed",
-            "not_exposed"
+            vec!["p".to_string()],
+            vec!["q".to_string(), "r".to_string()]
         ]
     );
 }
 
+/// C-1069: an input the gate admits whose page sets neither provenance arm
+/// is malformed, INVALID_ARGUMENT, shown (the domain is the caller's to
+/// see), and never reaches the endpoint, on every verb.
 #[test]
-fn deliver_on_an_endpoint_without_it_is_unimplemented_with_its_key() {
-    let coordinator = Coordinator::new(Bare(Endpoint::new()), (), TestGate::new());
-    let framework = open(&coordinator, "tok-fw", Arrival::Loopback);
-    let failure = block_on(framework.deliver(delivery("table", 1, FACT, true))).unwrap_err();
+fn an_input_with_no_provenance_arm_is_invalid_argument_on_every_verb() {
+    let coordinator = Coordinator::new(Endpoint::new(), (), Trusted);
+    let session = block_on(coordinator.open(Arrival::Loopback, None)).unwrap();
+    let bare_command = || {
+        let mut book = command("table", 1, 1);
+        book.page.as_mut().unwrap().provenance = None;
+        book
+    };
+    let bare_fact = || {
+        let mut book = fact("table", 1, 1);
+        book.page.as_mut().unwrap().provenance = None;
+        book
+    };
+    let no_command = Failure::Coded(
+        NoProvenance {
+            input: crate::BodyKind::Command,
+        }
+        .coded(),
+    );
+    let no_fact = Failure::Coded(
+        NoProvenance {
+            input: crate::BodyKind::Fact,
+        }
+        .coded(),
+    );
     assert_eq!(
-        failure,
+        block_on(session.handle(bare_command())).unwrap_err(),
+        no_command
+    );
+    assert_eq!(
+        block_on(session.handle_async(bare_command())).unwrap_err(),
+        no_command
+    );
+    assert_eq!(
+        block_on(session.handle_sync(bare_command(), vec!["p".into()])).unwrap_err(),
+        no_command
+    );
+    assert_eq!(block_on(session.record(bare_fact())).unwrap_err(), no_fact);
+    assert_eq!(
+        block_on(session.record_sync(bare_fact(), vec!["p".into()])).unwrap_err(),
+        no_fact
+    );
+    assert!(coordinator.commands().untouched());
+}
+
+/// The gate comes before the provenance check: a malformed input to a
+/// stream the caller may not reach is answered as a missing domain, so a
+/// malformed probe learns nothing.
+#[test]
+fn a_malformed_input_the_gate_refuses_is_still_a_missing_domain() {
+    let (coordinator, sink) = coordinator();
+    let session = open(&coordinator, "tok-both", Arrival::Loopback);
+    let mut unowned = fact("table", 9, 1);
+    unowned.page.as_mut().unwrap().provenance = None;
+    assert_eq!(
+        block_on(session.record(unowned)).unwrap_err(),
+        missing("table")
+    );
+    assert_eq!(sink.reasons(), ["not_owner"]);
+}
+
+/// `EndEdition` is an administration the allowlist must list. Allowed, it
+/// reaches the endpoint; refused, it is answered exactly as an endpoint
+/// that does not implement it, the real reason audited.
+#[test]
+fn end_edition_is_the_admins_and_refused_as_unimplemented() {
+    let (coordinator, sink) = coordinator();
+    let admin = open(&coordinator, "tok-admin", Arrival::Loopback);
+    assert_eq!(block_on(admin.end_edition("what-if".to_string())), Ok(()));
+    assert_eq!(*coordinator.commands().ended.lock().unwrap(), ["what-if"]);
+    let both = open(&coordinator, "tok-both", Arrival::Loopback);
+    let refused = block_on(both.end_edition("what-if".to_string())).unwrap_err();
+    let lacking = Coordinator::new(Bare(Endpoint::new()), (), TestGate::new());
+    let lacking =
+        block_on(open(&lacking, "tok-admin", Arrival::Loopback).end_edition("what-if".to_string()))
+            .unwrap_err();
+    assert_eq!(refused, lacking);
+    assert_eq!(
+        refused,
         Failure::Coded(
             Unimplemented {
-                operation: "deliver"
+                operation: "end_edition"
             }
             .coded()
         )
+    );
+    assert_eq!(sink.reasons(), ["admin_not_allowed"]);
+    assert_eq!(coordinator.commands().ended.lock().unwrap().len(), 1);
+    // A revoked admin is told so.
+    coordinator.gate().revoke("tok-admin");
+    assert_eq!(
+        block_on(admin.end_edition("what-if".to_string())).unwrap_err(),
+        Failure::Coded(Unauthenticated.coded())
     );
 }
 
@@ -404,21 +475,37 @@ fn the_other_entry_points_pass_the_same_gate_before_the_endpoint() {
     let coordinator = Coordinator::new(Bare(Endpoint::new()), (), TestGate::new());
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
     assert_eq!(
-        block_on(session.handle_async(fact("table", 9, 1))).unwrap_err(),
+        block_on(session.handle_async(command("table", 9, 1))).unwrap_err(),
         missing("table")
     );
     assert_eq!(
-        block_on(session.handle_sync(fact("table", 9, 1), vec!["p".into()])).unwrap_err(),
+        block_on(session.handle_sync(command("table", 9, 1), vec!["p".into()])).unwrap_err(),
+        missing("table")
+    );
+    assert_eq!(
+        block_on(session.record(fact("table", 9, 1))).unwrap_err(),
+        missing("table")
+    );
+    assert_eq!(
+        block_on(session.record_sync(fact("table", 9, 1), vec!["p".into()])).unwrap_err(),
         missing("table")
     );
     let unimplemented = |operation| Failure::Coded(Unimplemented { operation }.coded());
     assert_eq!(
-        block_on(session.handle_async(fact("table", 1, 1))).unwrap_err(),
+        block_on(session.handle_async(command("table", 1, 1))).unwrap_err(),
         unimplemented("handle_async")
     );
     assert_eq!(
-        block_on(session.handle_sync(fact("table", 1, 1), vec!["p".into()])).unwrap_err(),
+        block_on(session.handle_sync(command("table", 1, 1), vec!["p".into()])).unwrap_err(),
         unimplemented("handle_sync")
+    );
+    assert_eq!(
+        block_on(session.record(fact("table", 1, 1))).unwrap_err(),
+        unimplemented("record")
+    );
+    assert_eq!(
+        block_on(session.record_sync(fact("table", 1, 1), vec!["p".into()])).unwrap_err(),
+        unimplemented("record_sync")
     );
 }
 
@@ -429,13 +516,13 @@ fn open_as_on_the_command_path_hits_the_same_checks() {
     let (coordinator, sink) = coordinator();
     let principal = coordinator.gate().principal("tok-fact");
     let session = coordinator.open_as(Arrival::Loopback, principal);
-    assert!(block_on(session.handle(fact("table", 1, 1))).is_ok());
+    assert!(block_on(session.record(fact("table", 1, 1))).is_ok());
     assert_eq!(
         block_on(session.handle(command("table", 1, 2))).unwrap_err(),
         missing("table")
     );
     assert_eq!(
-        block_on(session.handle(fact("table", 2, 3))).unwrap_err(),
+        block_on(session.record(fact("table", 2, 3))).unwrap_err(),
         missing("table")
     );
     assert_eq!(sink.reasons(), ["body_kind_not_allowed", "not_owner"]);
@@ -457,9 +544,9 @@ fn the_order_is_allowlist_then_reach_then_ownership() {
     // not allowed: the body is what is recorded.
     let _ = block_on(session.handle(command("table", 5, 1)));
     // An allowed body, still unreached and unowned: reach is recorded.
-    let _ = block_on(session.handle(fact("table", 5, 1)));
+    let _ = block_on(session.record(fact("table", 5, 1)));
     // Reached (`lobby`), still unowned: ownership.
-    let _ = block_on(session.handle(fact("lobby", 5, 1)));
+    let _ = block_on(session.record(fact("lobby", 5, 1)));
     assert_eq!(
         sink.reasons(),
         ["body_kind_not_allowed", "not_exposed", "not_owner"]
@@ -487,7 +574,7 @@ fn a_book_with_no_cover_is_answered_as_the_empty_domain() {
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
     let mut sent = fact("table", 1, 1);
     sent.cover = None;
-    assert_eq!(block_on(session.handle(sent)).unwrap_err(), missing(""));
+    assert_eq!(block_on(session.record(sent)).unwrap_err(), missing(""));
     assert_eq!(sink.reasons(), ["not_exposed"]);
 }
 
@@ -497,7 +584,7 @@ fn a_book_with_no_cover_is_answered_as_the_empty_domain() {
 fn a_commands_less_coordinator_answers_commands_not_served_with_the_domain() {
     let coordinator = Coordinator::new(NoCommands, (), Trusted);
     let session = block_on(coordinator.open(Arrival::Loopback, None)).unwrap();
-    let coded: Coded = block_on(session.handle(fact("table", 1, 1))).unwrap_err();
+    let coded: Coded = block_on(session.record(fact("table", 1, 1))).unwrap_err();
     assert_eq!(coded.code, Code::Unimplemented);
     assert_eq!(coded.key, "DISTRIBUTED_REASON_COMMANDS_NOT_SERVED");
     assert_eq!(coded.args.get("domain").map(String::as_str), Some("table"));
@@ -511,17 +598,14 @@ fn a_commands_less_coordinator_answers_commands_not_served_with_the_domain() {
 fn a_trusted_gate_admits_what_reach_admits_to_a_client() {
     let coordinator = Coordinator::new(Endpoint::new(), (), Trusted);
     let local = block_on(coordinator.open(Arrival::Loopback, None)).unwrap();
-    assert!(block_on(local.handle(book("table", 4, BodyKind::Command, "any/Type", 1))).is_ok());
+    assert!(block_on(local.handle(command_of("table", 4, "any/Type", 1))).is_ok());
     let remote = block_on(coordinator.open(Arrival::Ip, None)).unwrap();
     assert_eq!(
-        block_on(remote.handle(fact("table", 4, 2))).unwrap_err(),
+        block_on(remote.record(fact("table", 4, 2))).unwrap_err(),
         missing("table")
     );
-    assert!(block_on(remote.handle(fact("lobby", 4, 3))).is_ok());
-    // A client, even here: its deliver is refused.
-    assert!(block_on(local.deliver(delivery("table", 1, FACT, true))).is_err());
-    let handled = coordinator.commands().handled.lock().unwrap();
-    assert!(handled.iter().all(|(_, caller)| *caller == Caller::Client));
+    assert!(block_on(remote.record(fact("lobby", 4, 3))).is_ok());
+    assert_eq!(block_on(local.end_edition("e".to_string())), Ok(()));
 }
 
 /// A coordinator with no audit sink answers the same.
@@ -530,7 +614,7 @@ fn a_denial_with_no_audit_sink_is_answered_the_same() {
     let coordinator = Coordinator::new(Endpoint::new(), (), TestGate::new());
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
     assert_eq!(
-        block_on(session.handle(fact("table", 9, 1))).unwrap_err(),
+        block_on(session.record(fact("table", 9, 1))).unwrap_err(),
         missing("table")
     );
 }

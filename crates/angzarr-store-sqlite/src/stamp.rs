@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use angzarr_ports::angzarr_proto::v1::Cover;
+use angzarr_ports::angzarr_proto::v1::{Cover, Sequence};
 use angzarr_ports::angzarr_proto::wire::{self, Shape};
 use angzarr_ports::{StoreError, WireStamp, WireVersion};
 use prost::Message;
@@ -130,7 +130,7 @@ pub(crate) async fn survey(conn: &mut SqliteConnection) -> Result<Surveyed, Stor
         // that shape, whatever its fields look like.
         if let Some(version) = shape.version() {
             let says = wire::decode_page(version.0, &bytes).map(|p| p.sequence);
-            if says != Ok(sequence.unsigned_abs()) {
+            if says != Ok(Some(Sequence::at(sequence.unsigned_abs()))) {
                 shape = Shape::Unrecognised;
             }
         }

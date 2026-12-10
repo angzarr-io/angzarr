@@ -155,11 +155,6 @@ fn option_changed(w: &mut Generator, message: String, option: String) {
         .fact = option == "fact";
 }
 
-#[when(regex = r#"^the (\w+) handler refuses with "([^"]+)"$"#)]
-fn handler_refuses(w: &mut Generator, _handler: String, refusal: String) {
-    w.last_refusal = Some(full(&refusal));
-}
-
 // ---- C-0612, C-0861: the policy's one refusal callback
 
 /// The policy `name`'s interface, and its refusal callbacks.
@@ -277,73 +272,6 @@ fn returns_events_or_refusal(w: &mut Generator, message: String, refusal: String
     let (_, _, args) = adapter_handler(w, &message);
     assert!(args.contains(&format!("refuses({refusal})")), "{args}");
 }
-
-#[then(
-    regex = r#"^the client library packs the (\w+) returned into the refusal's gRPC status details as an Any$"#
-)]
-fn packed_as_any(w: &mut Generator, refusal: String) {
-    // A typed refusal travels as a `DomainMessage` of its wire message,
-    // which the macro packs when the handler lists it in `refuses(..)`.
-    let source = w.interfaces().domain.clone();
-    let packed = format!("DomainMessage for {refusal} {{\n    type Wire = crate::wire::{refusal};");
-    assert!(source.contains(&packed), "{source}");
-}
-
-/// `INVALID_ARGUMENT` as `InvalidArgument`.
-fn camel(screaming: &str) -> String {
-    screaming
-        .split('_')
-        .map(|w| w[..1].to_string() + &w[1..].to_lowercase())
-        .collect()
-}
-
-#[then(regex = r#"^the command is refused (\w+) with reason ANGZARR_REASON_COMMAND_REFUSED$"#)]
-fn refused_under(w: &mut Generator, status: String) {
-    let refusal = short(&w.last_refusal.clone().expect("a refusal")).to_string();
-    let flat = w.interfaces().domain.split_whitespace().collect::<String>();
-    let declared = format!(
-        "implRefusalfor{refusal}{{constREFUSAL_STATUS:BusinessStatus=BusinessStatus::{};}}",
-        camel(&status)
-    );
-    assert!(flat.contains(&declared), "{declared}");
-    // The adapter refuses under it.
-    let adapters = w
-        .interfaces()
-        .adapters
-        .split_whitespace()
-        .collect::<String>();
-    assert!(
-        adapters.contains(&format!(".map_err({refusal}::with_declared_status)")),
-        "{adapters}"
-    );
-}
-
-#[then(regex = r#"^the refusal's error info carries refusal_type "([^"]+)"$"#)]
-fn carries_refusal_type(w: &mut Generator, refusal: String) {
-    // The typed refusal is the object of the message of that name: the
-    // wire type of its domain type is the message the type URL names.
-    let source = w.interfaces().domain.clone();
-    let name = short(&refusal);
-    assert!(
-        source.contains(&format!("type Wire = crate::wire::{name};")),
-        "{source}"
-    );
-}
-
-#[then(regex = r#"^the status details carry the "([^"]+)" object$"#)]
-fn carries_object(w: &mut Generator, refusal: String) {
-    let flat = w
-        .interfaces()
-        .adapters
-        .split_whitespace()
-        .collect::<String>();
-    assert!(
-        flat.contains(&format!("refuses({})", short(&refusal))),
-        "{flat}"
-    );
-}
-
-// ---- C-0648, C-0864: the attribute and the signature follow the option
 
 /// The handler of the input declared last, its attribute and its signature.
 fn last_handler(w: &mut Generator) -> (syn::ImplItemFn, String) {

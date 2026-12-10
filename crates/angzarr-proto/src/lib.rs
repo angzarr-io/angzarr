@@ -4,32 +4,34 @@
 //! Generated from angzarr-project's `proto/` (the `angzarr-project`
 //! cargo package): every message of `io.angzarr.v1`, from every
 //! file under `io/angzarr/v1/`, the coordinator's records and envelopes. That
-//! is the books and pages (the `CommandPage` body, `Command` with its
-//! `Handling` or `Fact` with its `origin`; decision 14.79), covers,
-//! `EventPage` (its body an `event` or a `meta_event`; decision 14.106) and
-//! `EventMeta` (its causation a `command` or a `fact`; decision 14.102),
-//! `EventRef`, `FactOrigin`, snapshots, `ReactionDelivery` (a policy's output
-//! or refusal fact; decision 14.79), `ExpectedSequenceMismatch` (the
-//! framework's one refusal; decision 14.94), `DeliveryOutcome`,
-//! `Projection`, dead letters (`AngzarrDeadLetter`, with its `why` oneof;
-//! decisions 14.101 and 14.107), `ComponentDescriptor` with its per-kind
-//! oneof (decision 14.78) and `ComponentKind`, the `options.proto` option
-//! messages (prost skips the `extend` declarations, so option values are
-//! read from descriptors), the meta-events (`MetaEvent`, `EditionCreated`)
-//! and `EditionSummary`, and core's reason keys from `reasons.proto`: one
-//! enum, `AngzarrReason` (decision 14.104), a key travelling as its value's
-//! full name, `as_str_name()`, never its number, with its args and its
-//! [`ReasonSurface`] generated from its option. Every message implements
-//! [`prost::Name`] with no type-name domain, so `prost_types::Any::from_msg`
-//! yields type URLs of the form `/io.angzarr.v1.EventPage`.
+//! is the books (`CommandBook` for a command, `ReferenceBook` for a fact;
+//! decision 14.119) and their pages, each with its provenance oneof (a
+//! client's `ClientProvenance` with its `Handling`, an external fact's
+//! `FactOrigin`, or an event handler's `Produced`), covers, `Sequence`
+//! (`(sequence, sub)`, with `sub_count` on the first part of an upcast
+//! split; decision 14.123), `EventPage` (its body an `event` or a
+//! `meta_event`; decision 14.106) and `EventMeta` (its causation a `command`
+//! or a `fact`, each with its input's id and provenance; decisions 14.102
+//! and 14.127), `EventRef`, snapshots, `DeliveryOutcome`, `Projection`,
+//! dead letters (`AngzarrDeadLetter`, with its `why` oneof; decisions 14.101
+//! and 14.107), `ComponentDescriptor` with its per-kind oneof (decision
+//! 14.78) and `ComponentKind`, the `options.proto` option messages and
+//! `ConflictMode` (prost skips the `extend` declarations, so option values
+//! are read from descriptors), the meta-events (`MetaEvent`,
+//! `EditionCreated`, `EditionEnded`) and `EditionSummary`, and core's
+//! reason keys from `reasons.proto`: one enum, `AngzarrReason` (decision
+//! 14.104), a key travelling as its value's full name, `as_str_name()`,
+//! never its number, with its args and its [`ReasonSurface`] generated from
+//! its option. Every message implements [`prost::Name`] with no type-name
+//! domain, so `prost_types::Any::from_msg` yields type URLs of the form
+//! `/io.angzarr.v1.EventPage`.
 //!
 //! [`google::rpc::Code`] is the vendored googleapis status code (decision
 //! 14.104), the type of a key's declared status.
 //!
 //! The rest of the contract is in sibling crates of angzarr-core, on these
-//! messages: the handler layer's messages (`io.angzarr.handler.v1`) in
-//! angzarr-proto-handler; the handler-side services in
-//! angzarr-proto-component; the local-process transport's constants and keys
+//! messages: the component services and their messages
+//! (`io.angzarr.component.v1`; decision 14.78) in angzarr-proto-component; the local-process transport's constants and keys
 //! in angzarr-proto-transport-embedded; the distributed transport's
 //! services, envelopes and keys in angzarr-proto-transport-distributed.
 //!
@@ -40,8 +42,8 @@
 //! [`ids`] adds the boundary helpers for the wire `UUID`: canonical text
 //! through `Display`/`FromStr`, conversions to and from `[u8; 16]` and
 //! [`uuid::Uuid`] (re-exported), and the UUIDv5 derivations
-//! [`ids::compute_root`], [`ids::policy_command_id`],
-//! [`ids::fact_command_id`] and [`ids::fact_correlation`].
+//! [`ids::compute_root`], [`ids::reaction_id`],
+//! [`ids::external_fact_id`] and [`ids::external_fact_correlation`].
 //!
 //! [`protos`] embeds the `.proto` sources themselves, for dependents whose
 //! own protos import angzarr's (the `component`, `command`, `fact` and
@@ -129,6 +131,7 @@ pub fn reason_key_args(key: &str) -> Option<&'static [&'static str]> {
 mod diagnostic;
 pub mod ids;
 pub mod protos;
+mod sequence;
 pub mod wire;
 
 pub use uuid;

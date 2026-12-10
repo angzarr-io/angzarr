@@ -14,7 +14,7 @@
 //!   identity);
 //! - **a policy**, over its one input domain: its answer is outputs, which
 //!   the bus routes (addressed, stamped, checked, their command ids
-//!   derived by `ids::policy_command_id`) and commits with the policy's
+//!   derived by `ids::reaction_id`) and commits with the policy's
 //!   position.
 //!
 //! What every implementation guarantees:
@@ -85,7 +85,6 @@ mod hub;
 mod positions;
 mod pump;
 mod recovery;
-mod remote_projector;
 mod retry;
 mod served;
 mod stop;
@@ -104,7 +103,6 @@ pub use hub::{Admitted, Answer, Dispatch, Hub, Item, MISSING};
 pub use positions::{DurablePositions, MemoryPositions, Positions};
 pub use pump::Pumped;
 pub use recovery::{Pages, Recover, Recovered, Resolve, StorePages, StoreRead};
-pub use remote_projector::RemoteProjector;
 pub use retry::{Delayed, Patience, RetryPolicy};
 pub use served::{Failed, Outcome, Report, Served, Unstarted};
 pub use stop::{stop, Fired, Stop, StopHandle};

@@ -1,17 +1,18 @@
-//! [`Allowlist`]: the closed set of what a principal may send and which
-//! reads it may use, as DATA the platform enforces. An application's code
-//! cannot over-grant: what is not listed is refused, whatever its `owns`
-//! or `identify` does.
+//! [`Allowlist`]: the closed set of what a principal may send, which reads
+//! it may use and which administration it may do, as DATA the platform
+//! enforces. An application's code cannot over-grant: what is not listed is
+//! refused, whatever its `owns` or `identify` does.
 
 use std::collections::BTreeSet;
 
-use angzarr_proto::v1::{command_page, reaction_delivery, CommandBook, ReactionDelivery};
+use angzarr_proto::v1::{CommandBook, ReferenceBook};
 
 use crate::Denied;
 
-/// What a sent body is: a command (asks the aggregate to decide) or a fact
-/// (records what already happened). Distinct kinds: a principal that may
-/// send one may not, by that, send the other.
+/// What a sent body is: a command (a `CommandBook`, asks the aggregate to
+/// decide) or a fact (a `ReferenceBook`, records what already happened).
+/// Distinct kinds: a principal that may send one may not, by that, send the
+/// other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BodyKind {
     Command,
@@ -34,23 +35,41 @@ pub enum ReadOp {
     Events,
     Correlated,
     ListStreams,
-    Follow,
+    Subscribe,
 }
 
 impl ReadOp {
-    /// As an arg: `"events"`, `"correlated"`, `"list_streams"` or `"follow"`.
+    /// As an arg: `"events"`, `"correlated"`, `"list_streams"` or
+    /// `"subscribe"`.
     pub fn as_str(&self) -> &'static str {
         match self {
             ReadOp::Events => "events",
             ReadOp::Correlated => "correlated",
             ReadOp::ListStreams => "list_streams",
-            ReadOp::Follow => "follow",
+            ReadOp::Subscribe => "subscribe",
         }
     }
 }
 
-/// The closed set: (body kind, type URL) pairs a principal may send, and
-/// the read operations it may use. Empty by default (nothing is allowed);
+/// An administration operation a principal may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AdminOp {
+    /// `EndEdition`: end every stream of an edition.
+    EndEdition,
+}
+
+impl AdminOp {
+    /// As an arg: `"end_edition"`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AdminOp::EndEdition => "end_edition",
+        }
+    }
+}
+
+/// The closed set: (body kind, type URL) pairs a principal may send, the
+/// read operations it may use, and the administration it may do. Empty by
+/// default (nothing is allowed);
 /// a type URL is matched exactly, with no pattern, prefix or case folding.
 /// Built by the application's `identify` for the principal it returns, and
 /// read from nowhere else: a credential's metadata cannot widen it.
@@ -60,6 +79,7 @@ pub struct Allowlist {
     unrestricted: bool,
     send: BTreeSet<(BodyKind, String)>,
     reads: BTreeSet<ReadOp>,
+    admin: BTreeSet<AdminOp>,
 }
 
 impl Allowlist {
@@ -89,6 +109,12 @@ impl Allowlist {
         self
     }
 
+    /// Also allow the administration operation `op`.
+    pub fn admin(mut self, op: AdminOp) -> Allowlist {
+        self.admin.insert(op);
+        self
+    }
+
     /// Whether a `kind` body of type `type_url` may be sent, or the
     /// [`Denied`] that says why not: no body of that kind is allowed at all
     /// ([`Denied::BodyKindNotAllowed`]), or that type is not
@@ -111,36 +137,25 @@ impl Allowlist {
         }
     }
 
-    /// Whether `book`'s body may be sent: its kind and its type URL
-    /// ([`permits_body`](Allowlist::permits_body)). A book with no body has
-    /// no kind, and is refused as one.
+    /// Whether `book`'s command may be sent: a command of its payload's
+    /// type URL ([`permits_body`](Allowlist::permits_body)); a book with no
+    /// payload has the empty URL.
     pub fn permits(&self, book: &CommandBook) -> Result<(), Denied> {
-        match book.page.as_ref().and_then(|page| page.body.as_ref()) {
-            Some(command_page::Body::Command(command)) => self.permits_body(
-                BodyKind::Command,
-                url(command.payload.as_ref().map(|any| any.type_url.as_str())),
-            ),
-            Some(command_page::Body::Fact(fact)) => self.permits_body(
-                BodyKind::Fact,
-                url(fact.payload.as_ref().map(|any| any.type_url.as_str())),
-            ),
-            None if self.unrestricted => Ok(()),
-            None => Err(Denied::BodyKindNotAllowed { kind: "none" }),
-        }
+        let payload = book.page.as_ref().and_then(|page| page.payload.as_ref());
+        self.permits_body(
+            BodyKind::Command,
+            url(payload.map(|any| any.type_url.as_str())),
+        )
     }
 
-    /// Whether `delivery`'s body may be sent, as `permits` does a book's.
-    pub fn permits_delivery(&self, delivery: &ReactionDelivery) -> Result<(), Denied> {
-        match delivery.body.as_ref() {
-            Some(reaction_delivery::Body::Command(any)) => {
-                self.permits_body(BodyKind::Command, &any.type_url)
-            }
-            Some(reaction_delivery::Body::Fact(any)) => {
-                self.permits_body(BodyKind::Fact, &any.type_url)
-            }
-            None if self.unrestricted => Ok(()),
-            None => Err(Denied::BodyKindNotAllowed { kind: "none" }),
-        }
+    /// Whether `book`'s fact may be sent, as [`permits`](Allowlist::permits)
+    /// a command's.
+    pub fn permits_fact(&self, book: &ReferenceBook) -> Result<(), Denied> {
+        let payload = book.page.as_ref().and_then(|page| page.payload.as_ref());
+        self.permits_body(
+            BodyKind::Fact,
+            url(payload.map(|any| any.type_url.as_str())),
+        )
     }
 
     /// Whether the read operation `op` may be used.
@@ -149,6 +164,17 @@ impl Allowlist {
             Ok(())
         } else {
             Err(Denied::SelectionNotAllowed {
+                operation: op.as_str(),
+            })
+        }
+    }
+
+    /// Whether the administration operation `op` may be done.
+    pub fn permits_admin(&self, op: AdminOp) -> Result<(), Denied> {
+        if self.unrestricted || self.admin.contains(&op) {
+            Ok(())
+        } else {
+            Err(Denied::AdminNotAllowed {
                 operation: op.as_str(),
             })
         }

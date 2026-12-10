@@ -7,11 +7,11 @@
 //!
 //! - **No expected sequence** (`Command.handling` unset): it is decided
 //!   again on the new head, and succeeds.
-//! - **An expected sequence**: the re-run meets the staleness check
-//!   (decision 14.94), and the head it expected is gone: it is refused
-//!   `ExpectedSequenceMismatch { expected, head }`, FAILED_PRECONDITION
-//!   under `ANGZARR_REASON_COMMAND_REFUSED`, before its handler runs again,
-//!   the same refusal as a command already behind at load.
+//! - **An expected sequence** (STRICT, the default conflict mode): the
+//!   re-run meets the staleness check, and the head it expected is gone: it
+//!   is answered ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH
+//!   { expected, actual }` before its handler runs again, the same answer
+//!   as a command already behind at load (conflict-modes.md).
 //!
 //! Each test forces the race: both commands' handlers wait at a barrier
 //! that only the two of them together can pass, so both have loaded the
@@ -20,8 +20,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Barrier, Mutex};
 
+use angzarr_router::cpb::{
+    handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
+};
 use angzarr_router::error::{CodedError, GrpcCode};
-use angzarr_router::hpb::{HandleRequest, HandleResponse};
 use angzarr_router::router::CommandHandler;
 
 use crate::toys::prelude::*;
@@ -30,25 +32,30 @@ use crate::v1::{
     component_descriptor, AggregateDescriptor, AngzarrReason, CommandBook, ComponentDescriptor,
     StateDescriptor,
 };
-use crate::{Any, Failure, Handled, Kernel, MemoryDeadLetters, Recovery, Registry, Rejected};
+use std::convert::Infallible;
 
-/// `failure` is the coordinator's stale refusal, `expected` against the
-/// head `head`: a typed refusal, `ExpectedSequenceMismatch`, answered
-/// FAILED_PRECONDITION under ANGZARR_REASON_COMMAND_REFUSED, the caller's
-/// business (re-read and re-decide).
-fn assert_stale(failure: &Failure<Rejected>, expected: u64, head: u64) {
-    let Failure::Rejected(rejected) = failure else {
-        panic!("refused: {failure:?}");
+use crate::{Answer, Any, Failure, Handled, Kernel, MemoryDeadLetters, Recovery, Registry};
+
+/// `failure` is the coordinator's stale answer, `expected` against the
+/// head `head`: ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`, never
+/// a refusal (ABORTED is the coordinator's only status, conflict-modes.md),
+/// which its caller retries after re-reading and re-deciding.
+fn assert_stale(failure: &Failure<Infallible>, expected: u64, head: u64) {
+    assert_eq!(mismatch_of(failure), Some((expected, head)), "{failure:?}");
+    let Failure::Kernel(crate::KernelError::Router(coded)) = failure else {
+        panic!("the coordinator's answer: {failure:?}");
     };
-    assert_eq!(mismatch_of(rejected), Some((expected, head)));
-    let coded = rejected.as_coded();
-    assert_eq!(coded.code, AngzarrReason::CommandRefused.as_str_name());
-    assert_eq!(coded.grpc, GrpcCode::FailedPrecondition);
     assert_eq!(
-        coded.extras.get("refusal_type").map(String::as_str),
-        Some("io.angzarr.v1.ExpectedSequenceMismatch")
+        coded.code,
+        AngzarrReason::ExpectedSequenceMismatch.as_str_name()
     );
-    assert_eq!(failure.recovery(), Recovery::Business);
+    assert_eq!(coded.grpc, GrpcCode::Aborted);
+    assert_eq!(failure.recovery(), Recovery::Retry);
+}
+
+/// Whether `result` is an applied command.
+fn applied(result: &Result<Answer, Failure<Infallible>>) -> bool {
+    matches!(result, Ok(Answer::Accepted(Handled::Applied(_))))
 }
 
 /// How many of the first dispatches meet at the barrier: the two racing
@@ -85,17 +92,23 @@ impl CommandHandler for &'static Racing {
         vec!["toy.till.v1.Ring".to_string()]
     }
 
-    async fn dispatch(&self, request: &HandleRequest) -> Result<HandleResponse, CodedError> {
+    async fn handle(&self, request: &HandleRequest) -> Result<HandleResponse, CodedError> {
         if self.dispatched.fetch_add(1, Ordering::SeqCst) < RACERS {
             self.barrier.wait();
         }
         let seen = request.history.as_ref().map_or(0, |e| e.pages.len());
         self.saw.lock().unwrap().push(seen);
         Ok(HandleResponse {
-            events: vec![any("/toy.till.v1.Rung")],
-            state: None,
+            answer: Some(handle_response::Answer::Accepted(Accepted {
+                events: vec![any("/toy.till.v1.Rung")],
+                state: None,
+            })),
             rules_version: "till-1".to_string(),
         })
+    }
+
+    async fn record(&self, _request: &RecordRequest) -> Result<RecordResponse, CodedError> {
+        unreachable!("the till takes no facts")
     }
 }
 
@@ -115,6 +128,7 @@ fn till_descriptor() -> ComponentDescriptor {
             state: Some(StateDescriptor {
                 type_name: "toy.till.v1.State".to_string(),
             }),
+            ..AggregateDescriptor::default()
         })),
     }
 }
@@ -139,7 +153,7 @@ fn race(
     log: &MemoryDeadLetters,
     store: &MemoryStore,
     books: [CommandBook; 2],
-) -> Vec<Result<Handled, Failure<Rejected>>> {
+) -> Vec<Result<Answer, Failure<Infallible>>> {
     let kernel = Kernel::new(registry).log_with(log);
     std::thread::scope(|scope| {
         let racers: Vec<_> = books
@@ -182,7 +196,7 @@ fn a_lost_race_without_an_expected_sequence_is_retried_on_the_new_head() {
 
     for (k, result) in results.iter().enumerate() {
         assert!(
-            matches!(result, Ok(Handled::Applied(_))),
+            applied(result),
             "command {}: {:?}",
             k + 1,
             result.as_ref().err()
@@ -190,7 +204,7 @@ fn a_lost_race_without_an_expected_sequence_is_retried_on_the_new_head() {
     }
     let sequences: Vec<_> = pages(&store, &cover("till", 1))
         .iter()
-        .map(|p| p.sequence)
+        .map(|p| p.plain_sequence())
         .collect();
     assert_eq!(sequences, [0, 1]);
     assert_eq!(
@@ -203,11 +217,11 @@ fn a_lost_race_without_an_expected_sequence_is_retried_on_the_new_head() {
 
 /// Both commands expected the empty stream (sequence 0): both pass the
 /// check, both decide, one write wins. The loser is run again, and its
-/// re-run meets the staleness check: refused ExpectedSequenceMismatch, 0
+/// re-run meets the staleness check: ABORTED EXPECTED_SEQUENCE_MISMATCH, 0
 /// against the head 1, before its handler runs again, and never
 /// dead-lettered. The stream holds the winner's event only.
 #[test]
-fn a_lost_race_with_an_expected_sequence_is_refused_on_its_rerun() {
+fn a_lost_race_with_an_expected_sequence_is_aborted_on_its_rerun() {
     let racing: &'static Racing = Box::leak(Box::new(Racing::new()));
     let registry = registry_of(racing);
     let log = MemoryDeadLetters::new();
@@ -219,27 +233,24 @@ fn a_lost_race_with_an_expected_sequence_is_refused_on_its_rerun() {
         [ring(1, Some(0)), ring(2, Some(0))],
     );
 
-    let applied = results
-        .iter()
-        .filter(|r| matches!(r, Ok(Handled::Applied(_))))
-        .count();
+    let applied = results.iter().filter(|r| applied(r)).count();
     let errors: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
     assert_eq!(applied, 1, "one write wins: {errors:?}");
     assert_stale(errors[0], 0, 1);
     assert_eq!(
         racing.dispatched.load(Ordering::SeqCst),
         RACERS,
-        "the loser's re-run is refused before its handler"
+        "the loser's re-run is answered before its handler"
     );
     assert_eq!(pages(&store, &cover("till", 1)).len(), 1);
     assert!(log.lines().is_empty(), "{:?}", log.lines());
 }
 
 /// The check at load: a command expecting sequence 0 of a stream already
-/// at 1 is refused before its handler runs, with the same refusal as a
-/// lost race's re-run: ExpectedSequenceMismatch, 0 against the head 1.
+/// at 1 is answered before its handler runs, as a lost race's re-run is:
+/// ABORTED EXPECTED_SEQUENCE_MISMATCH, 0 against the head 1.
 #[test]
-fn an_expected_sequence_already_passed_is_refused_before_its_handler() {
+fn an_expected_sequence_already_passed_is_aborted_before_its_handler() {
     let racing: &'static Racing = Box::leak(Box::new(Racing::new()));
     // Past the barrier: no race here, every dispatch passes.
     racing.dispatched.store(RACERS, Ordering::SeqCst);
@@ -251,21 +262,16 @@ fn an_expected_sequence_already_passed_is_refused_before_its_handler() {
         .build()
         .unwrap();
     let first = runtime.block_on(kernel.handle_any(&store, ring(1, None), &at(1)));
-    assert!(
-        matches!(first, Ok(Handled::Applied(_))),
-        "{:?}",
-        first.err()
-    );
+    assert!(applied(&first), "{:?}", first.err());
 
     let late = runtime
         .block_on(kernel.handle_any(&store, ring(2, Some(0)), &at(2)))
-        .err()
-        .expect("refused");
+        .expect_err("aborted");
     assert_stale(&late, 0, 1);
     assert_eq!(
         racing.dispatched.load(Ordering::SeqCst),
         RACERS + 1,
-        "refused before its handler"
+        "answered before its handler"
     );
     assert!(log.lines().is_empty(), "{:?}", log.lines());
 }

@@ -11,18 +11,17 @@
 //! child from its restart), and handles a command by its type URL's last
 //! segment:
 //!
-//! - `...Refuse`: FAILED_PRECONDITION, with an ErrorInfo (reason
-//!   `TABLE_FULL`, metadata `seats = 6`) and the typed refusal
-//!   [`refusal`] in its details;
-//! - `...Taken`: ALREADY_EXISTS, with an ErrorInfo (reason `SEAT_TAKEN`,
-//!   metadata `seat = 3`) and the typed refusal [`refusal`]: a business
-//!   refusal under a status angzarr-router's `GrpcCode` has no variant for;
+//! - `...Refuse`: refused, OK, with the typed refusal [`refusal`]
+//!   (decision 14.124: a refusal is an answer, never a status), its
+//!   descriptor declaring it for each of [`REFUSING`];
 //! - `...Break`: INTERNAL, with an ErrorInfo (reason `PLAYER_BROKE`, a
 //!   code the router does not know, metadata `seat = 3`): a bug;
 //! - `...Die`: the process exits with code 7, mid-call;
 //! - `...Hang`: never answers;
 //! - anything else: one event, [`noted`], on the command's cover, rules
 //!   version `pid-<its pid>`.
+//!
+//! A fact is recorded as any other command is: one event, [`noted`].
 //!
 //! `ANGZARR_FAKE_KIND` makes it another kind (unset: an aggregate):
 //!
@@ -94,7 +93,7 @@ use angzarr_proto_component::v1::upcaster_service_server::{
     UpcasterService, UpcasterServiceServer,
 };
 use angzarr_proto_component::v1::DescribeRequest;
-use angzarr_router::hpb;
+use angzarr_router::cpb;
 use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_server::{Health, HealthServer};
 use tonic_health::pb::{HealthCheckRequest, HealthCheckResponse};
@@ -193,6 +192,23 @@ pub(crate) mod mode {
 /// What the flooding fake writes on stdout before it listens: four times
 /// Linux's default pipe capacity.
 pub(crate) const FLOOD_BYTES: usize = 4 * 65_536;
+
+/// The `...Refuse` commands the fake's tests send, each declaring
+/// [`refusal`]'s type (`(command).refuses`), so the kernel takes its
+/// refusal as declared (decision 14.124).
+pub(crate) const REFUSING: &[&str] = &["test.player.v1.Refuse", "examples.blackjack.Refuse"];
+
+/// [`REFUSING`] as the aggregate's command descriptors.
+fn refusing_commands() -> Vec<pb::CommandDescriptor> {
+    let refused = refusal().type_url.trim_start_matches('/').to_string();
+    (REFUSING.iter())
+        .map(|command| pb::CommandDescriptor {
+            type_name: command.to_string(),
+            refuses: vec![refused.clone()],
+            ..pb::CommandDescriptor::default()
+        })
+        .collect()
+}
 
 /// The typed refusal a `...Refuse` command is answered with.
 pub(crate) fn refusal() -> Any {
@@ -481,15 +497,16 @@ impl Health for FakeHealth {
 impl UpcasterService for Fake {
     async fn upcast(
         &self,
-        request: Request<hpb::UpcastRequest>,
-    ) -> Result<Response<hpb::UpcastResponse>, Status> {
+        request: Request<cpb::UpcastRequest>,
+    ) -> Result<Response<cpb::UpcastResponse>, Status> {
         let pages: Vec<(Option<u64>, Any)> = match request.into_inner().input {
-            Some(hpb::upcast_request::Input::LonePayload(payload)) => vec![(None, payload)],
-            Some(hpb::upcast_request::Input::Pages(pages)) => pages
+            Some(cpb::upcast_request::Input::LonePayload(payload)) => vec![(None, payload)],
+            Some(cpb::upcast_request::Input::Pages(pages)) => pages
                 .events
                 .iter()
                 .filter_map(|page| {
-                    angzarr_router::page_event(page).map(|e| (Some(page.sequence), e.clone()))
+                    angzarr_router::page_event(page)
+                        .map(|e| (Some(page.plain_sequence()), e.clone()))
                 })
                 .collect(),
             None => Vec::new(),
@@ -511,15 +528,15 @@ impl UpcasterService for Fake {
                 _ => {}
             }
             let key = match sequence {
-                Some(sequence) => hpb::upcasted::Key::Sequence(sequence),
-                None => hpb::upcasted::Key::NoSequence(hpb::NoSequence {}),
+                Some(sequence) => cpb::upcasted::Key::Sequence(pb::Sequence::at(sequence)),
+                None => cpb::upcasted::Key::NoSequence(cpb::NoSequence {}),
             };
-            answered.push(hpb::Upcasted {
+            answered.push(cpb::Upcasted {
                 key: Some(key),
                 payload: Some(payload),
             });
         }
-        Ok(Response::new(hpb::UpcastResponse { pages: answered }))
+        Ok(Response::new(cpb::UpcastResponse { pages: answered }))
     }
 }
 
@@ -546,8 +563,12 @@ impl ComponentService for Fake {
         });
         let kind = match env(KIND_ENV).as_str() {
             kind::POLICY => Kind::Policy(pb::PolicyDescriptor {
-                input_domain: env(INPUT_ENV),
+                input_domains: [env(INPUT_ENV)]
+                    .into_iter()
+                    .filter(|d| !d.is_empty())
+                    .collect(),
                 output_domain: env(TARGET_ENV),
+                sends: Vec::new(),
             }),
             kind::PROJECTOR => Kind::Projector(pb::ProjectorDescriptor {
                 input_domains: [env(INPUT_ENV)]
@@ -563,10 +584,13 @@ impl ComponentService for Fake {
                     .filter(|t| !t.is_empty())
                     .map(str::to_string)
                     .collect(),
+                ..pb::ProcessManagerDescriptor::default()
             }),
             _ => Kind::Aggregate(pb::AggregateDescriptor {
                 domain: domain.clone(),
                 state,
+                commands: refusing_commands(),
+                events: Vec::new(),
             }),
         };
         Ok(Response::new(pb::ComponentDescriptor {
@@ -581,25 +605,21 @@ impl ComponentService for Fake {
 impl CommandHandlerService for Fake {
     async fn handle(
         &self,
-        request: Request<hpb::HandleRequest>,
-    ) -> Result<Response<hpb::HandleResponse>, Status> {
+        request: Request<cpb::HandleRequest>,
+    ) -> Result<Response<cpb::HandleResponse>, Status> {
         let request = request.into_inner();
-        let next = request.history.as_ref().map_or(0, |b| b.next_sequence);
-        let command = request.input.unwrap_or_default();
-        let type_url = command
-            .page
-            .as_ref()
-            .and_then(|page| {
-                angzarr_router::command_payload(page).or_else(|| angzarr_router::fact_payload(page))
-            })
+        let next = request.history.as_ref().map_or(0, pb::EventBook::head);
+        let command = request.command.unwrap_or_default();
+        let type_url = (command.page.as_ref())
+            .and_then(|page| page.payload.as_ref())
             .map(|any| any.type_url.clone())
             .unwrap_or_default();
         log(&format!("handle {type_url} {}", rules_version()));
         if type_url.ends_with("Refuse") {
-            return Err(refused());
-        }
-        if type_url.ends_with("Taken") {
-            return Err(taken());
+            return Ok(Response::new(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Refused(refusal())),
+                rules_version: rules_version(),
+            }));
         }
         if type_url.ends_with("Break") {
             return Err(broke());
@@ -614,9 +634,32 @@ impl CommandHandlerService for Fake {
         if type_url.ends_with("Die") {
             std::process::exit(7);
         }
-        Ok(Response::new(hpb::HandleResponse {
-            events: vec![noted(next)],
-            state: None,
+        Ok(Response::new(cpb::HandleResponse {
+            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                events: vec![noted(next)],
+                state: None,
+            })),
+            rules_version: rules_version(),
+        }))
+    }
+
+    async fn record(
+        &self,
+        request: Request<cpb::RecordRequest>,
+    ) -> Result<Response<cpb::RecordResponse>, Status> {
+        let request = request.into_inner();
+        let next = request.history.as_ref().map_or(0, pb::EventBook::head);
+        let type_url = (request.fact.as_ref())
+            .and_then(|fact| fact.page.as_ref())
+            .and_then(|page| page.payload.as_ref())
+            .map(|any| any.type_url.clone())
+            .unwrap_or_default();
+        log(&format!("record {type_url} {}", rules_version()));
+        Ok(Response::new(cpb::RecordResponse {
+            accepted: Some(cpb::Accepted {
+                events: vec![noted(next)],
+                state: None,
+            }),
             rules_version: rules_version(),
         }))
     }
@@ -653,9 +696,9 @@ fn packed(type_url: &str, value: Vec<u8>) -> Any {
 impl PolicyService for Fake {
     async fn react(
         &self,
-        request: Request<hpb::ReactRequest>,
-    ) -> Result<Response<hpb::ReactResponse>, Status> {
-        let book = request.into_inner().trigger.unwrap_or_default();
+        request: Request<cpb::ReactRequest>,
+    ) -> Result<Response<cpb::ReactResponse>, Status> {
+        let book = request.into_inner().events.unwrap_or_default();
         let root = book.cover.as_ref().and_then(|c| c.root.clone());
         let mut outputs = Vec::new();
         for page in &book.pages {
@@ -673,25 +716,20 @@ impl PolicyService for Fake {
                 packed(command, Vec::new()),
             ));
         }
-        Ok(Response::new(hpb::ReactResponse { outputs }))
+        Ok(Response::new(cpb::ReactResponse { outputs }))
     }
 
     async fn translate(
         &self,
-        request: Request<hpb::TranslateRequest>,
-    ) -> Result<Response<hpb::TranslateResponse>, Status> {
+        request: Request<cpb::TranslateRequest>,
+    ) -> Result<Response<cpb::TranslateResponse>, Status> {
         let request = request.into_inner();
-        let typed = (request.refusal.as_ref())
-            .and_then(|r| r.typed.as_ref())
-            .map_or(String::new(), |any| any.type_url.clone());
+        let typed = (request.refusal.as_ref()).map_or(String::new(), |any| any.type_url.clone());
         log(&format!("refused {typed}"));
-        let refused = match request.command.and_then(|c| c.body) {
-            Some(
-                pb::reaction_delivery::Body::Command(any) | pb::reaction_delivery::Body::Fact(any),
-            ) => any.type_url,
-            None => String::new(),
-        };
-        Ok(Response::new(hpb::TranslateResponse {
+        let refused = (request.command.and_then(|c| c.page))
+            .and_then(|page| page.payload)
+            .map_or(String::new(), |any| any.type_url);
+        Ok(Response::new(cpb::TranslateResponse {
             fact: Some(packed(SEAT_RELEASED, refused.into_bytes())),
         }))
     }
@@ -701,8 +739,8 @@ impl PolicyService for Fake {
 impl ProjectorService for Fake {
     async fn project(
         &self,
-        request: Request<hpb::ProjectRequest>,
-    ) -> Result<Response<hpb::ProjectResponse>, Status> {
+        request: Request<cpb::ProjectRequest>,
+    ) -> Result<Response<cpb::ProjectResponse>, Status> {
         let book = request.into_inner().events.unwrap_or_default();
         for page in &book.pages {
             let type_url = angzarr_router::page_event(page).map_or("", |a| a.type_url.as_str());
@@ -727,7 +765,7 @@ impl ProjectorService for Fake {
                 return Err(fail(tonic::Code::Aborted, "VIEW_STALE"));
             }
         }
-        Ok(Response::new(hpb::ProjectResponse { projection: None }))
+        Ok(Response::new(cpb::ProjectResponse { projection: None }))
     }
 }
 
@@ -738,26 +776,6 @@ pub(crate) fn noted(next: u64) -> Any {
         type_url: "/test.player.v1.Noted".to_string(),
         value: next.to_le_bytes().to_vec(),
     }
-}
-
-fn refused() -> Status {
-    status(
-        tonic::Code::FailedPrecondition,
-        "table is full",
-        "TABLE_FULL",
-        ("seats", "6"),
-        Some(refusal()),
-    )
-}
-
-fn taken() -> Status {
-    status(
-        tonic::Code::AlreadyExists,
-        "the seat is taken",
-        "SEAT_TAKEN",
-        ("seat", "3"),
-        Some(refusal()),
-    )
 }
 
 fn broke() -> Status {

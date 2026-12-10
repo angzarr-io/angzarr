@@ -15,7 +15,7 @@ compile_error!("run `just test` (every feature)");
 
 use std::sync::Arc;
 
-use angzarr_ports::angzarr_proto::v1::{Cover, EventBook};
+use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, Sequence};
 use angzarr_ports::contract::{
     self, at, command, correlated, created_page, edition_stream, main_stream, page,
 };
@@ -96,7 +96,7 @@ async fn dyn_read_by_correlation_implements_the_base_trait() {
         [EventBook {
             cover: Some(s.to_cover()),
             pages: vec![correlated(0, 1, 7)],
-            next_sequence: 2,
+            next_sequence: Some(Sequence::at(2)),
             ..EventBook::default()
         }]
     );
@@ -283,11 +283,10 @@ async fn an_unknown_edition_is_reported_unknown_by_the_capability() {
     assert!(known(&store, "what-if").await, "a fork of it exists");
     assert!(!known(&store, "other").await, "another name stays unknown");
     assert!(!known(&store, "").await, "main has no name to be known by");
-    let e = edition_stream("account", 1, "what-if");
-    angzarr_ports::Editions::remove_edition_stream(&store, e)
+    angzarr_ports::Editions::end_edition(&store, "what-if", &contract::ended_meta())
         .await
         .unwrap();
-    assert!(!known(&store, "what-if").await, "no fork remains");
+    assert!(known(&store, "what-if").await, "an ended edition is known");
 }
 
 /// The unknown answer is a read, not a write: nothing is committed by it.
@@ -299,7 +298,7 @@ async fn asking_if_an_edition_is_known_writes_nothing() {
     assert_eq!(token(&store).await, before);
 }
 
-/// A read-only store: knows its editions, holds no `Editions` (no removal).
+/// A read-only store: knows its editions, holds no `Editions` (no ending).
 struct Names(&'static [&'static str]);
 
 impl EditionKnown for Names {

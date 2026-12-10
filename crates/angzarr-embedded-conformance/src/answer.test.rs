@@ -1,30 +1,32 @@
-//! What a caller is answered, in the spec's terms: a status, a reason key
-//! and its args, or an outcome. The kernel answers in process (a
-//! `Result<Handled, Failure<Rejected>>`); its wire form is the router's
-//! `CodedError` where the kernel gives one (`KernelError::as_coded`, the
-//! router's own, a refusal's), and otherwise the status its recovery
-//! stands for: a malformed input INVALID_ARGUMENT, a bug INTERNAL, a
-//! retryable failure UNAVAILABLE.
+//! What a caller is answered, in the spec's terms: an outcome, a typed
+//! refusal (OK, decision 14.124), or a status, a reason key and its args.
+//! The kernel answers in process (a `Result<Answer, Failure<Infallible>>`);
+//! a failure's wire form is the router's `CodedError` where the kernel
+//! gives one (`KernelError::as_coded`, the router's own), and otherwise
+//! the status its recovery stands for: a malformed input INVALID_ARGUMENT,
+//! a bug INTERNAL, a retryable failure UNAVAILABLE.
 
 use std::collections::BTreeMap;
 
 use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic};
 use angzarr_embedded::v1::DeliveryOutcome;
-use angzarr_embedded::{Any, Failure, Handled, KernelError, Recovery, Rejected, StepError};
+use std::convert::Infallible;
+
+use angzarr_embedded::{Answer, Any, Failure, KernelError, Recovery, StepError};
 
 /// One call's answer.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Answered {
-    /// OK, delivered so.
+    /// OK, accepted, delivered so.
     Ok(DeliveryOutcome),
-    /// Refused: a status, its reason key and args, and, for a typed
-    /// refusal, its object in the status details (decision 14.95).
+    /// OK, refused with the command's typed refusal (decision 14.124).
+    Refused(Any),
+    /// Failed: a status, its reason key and args.
     Failed {
         status: GrpcCode,
         reason: String,
         args: BTreeMap<String, String>,
-        refusal: Option<Any>,
     },
 }
 
@@ -53,7 +55,6 @@ fn coded(error: CodedError) -> Answered {
         status: error.grpc,
         reason: error.code,
         args: error.extras,
-        refusal: error.refusal.map(|refusal| *refusal),
     }
 }
 
@@ -78,27 +79,22 @@ fn kernel(error: &KernelError) -> Answered {
         status: by_recovery(error.recovery()),
         reason: error.code().to_string(),
         args: flat(error),
-        refusal: None,
     }
-}
-
-fn rejected(rejected: &Rejected) -> Answered {
-    coded(rejected.as_coded())
 }
 
 impl Answered {
     /// `result`, as its caller is answered.
-    pub(crate) fn of(result: &Result<Handled, Failure<Rejected>>) -> Answered {
+    pub(crate) fn of(result: &Result<Answer, Failure<Infallible>>) -> Answered {
         match result {
-            Ok(handled) => Answered::Ok(handled.delivery()),
-            Err(Failure::Rejected(r)) => rejected(r),
+            Ok(Answer::Accepted(handled)) => Answered::Ok(handled.delivery()),
+            Ok(Answer::Refused(rejected)) => Answered::Refused(rejected.refusal_object().clone()),
+            Err(Failure::Rejected(never)) => match *never {},
             Err(Failure::Kernel(error)) => kernel(error),
             Err(failure @ Failure::Downstream { .. })
             | Err(failure @ Failure::Projection { .. }) => Answered::Failed {
                 status: by_recovery(failure.recovery()),
                 reason: failure.code().to_string(),
                 args: flat(failure),
-                refusal: None,
             },
         }
     }
@@ -111,21 +107,19 @@ impl Answered {
                 status: GrpcCode::FailedPrecondition,
                 reason: report.code().to_string(),
                 args: flat(report),
-                refusal: None,
             },
             StepError::PolicyFailed(report) => Answered::Failed {
                 status: GrpcCode::Internal,
                 reason: report.code().to_string(),
                 args: flat(report),
-                refusal: None,
             },
         }
     }
 
-    /// The status, `None` when OK.
+    /// The status, `None` when OK (accepted or refused).
     pub(crate) fn status(&self) -> Option<GrpcCode> {
         match self {
-            Answered::Ok(_) => None,
+            Answered::Ok(_) | Answered::Refused(_) => None,
             Answered::Failed { status, .. } => Some(*status),
         }
     }
@@ -133,23 +127,15 @@ impl Answered {
     /// The reason key, `None` when OK.
     pub(crate) fn reason(&self) -> Option<&str> {
         match self {
-            Answered::Ok(_) => None,
+            Answered::Ok(_) | Answered::Refused(_) => None,
             Answered::Failed { reason, .. } => Some(reason),
         }
     }
 
-    /// The typed refusal object, if refused with one.
-    pub(crate) fn refusal(&self) -> Option<&Any> {
-        match self {
-            Answered::Ok(_) => None,
-            Answered::Failed { refusal, .. } => refusal.as_ref(),
-        }
-    }
-
-    /// The arg `name`, if refused with one.
+    /// The arg `name`, if failed with one.
     pub(crate) fn arg(&self, name: &str) -> Option<&str> {
         match self {
-            Answered::Ok(_) => None,
+            Answered::Ok(_) | Answered::Refused(_) => None,
             Answered::Failed { args, .. } => args.get(name).map(String::as_str),
         }
     }

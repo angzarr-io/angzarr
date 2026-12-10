@@ -109,6 +109,58 @@ fn warning_starting_types(w: &mut Generator, name: String) {
     );
 }
 
+#[then(
+    regex = r#"^lint reports a warning naming "([^"]+)": never refused, should this be a fact\?$"#
+)]
+fn warning_never_refused(w: &mut Generator, command: String) {
+    let warned = w.warnings.iter().any(
+        |warning| matches!(warning, Warning::NeverRefused { command: c } if *c == full(&command)),
+    );
+    assert!(
+        warned,
+        "no never-refused warning for {command}: {:?}",
+        w.warnings
+    );
+}
+
+/// The cycle as the scenario names it, each node quoted, joined by `->`.
+#[then(regex = r#"^lint reports a warning naming the cycle (.+)$"#)]
+fn warning_cycle(w: &mut Generator, named: String) {
+    let nodes: Vec<String> = named
+        .split("->")
+        .map(|n| {
+            let n = n.trim().trim_matches('"');
+            if w.names.contains_key(n) {
+                crate::world::component_name_of(n)
+            } else {
+                full(n)
+            }
+        })
+        .collect();
+    let cycle = nodes.join(" -> ");
+    let warned = w
+        .warnings
+        .iter()
+        .any(|warning| matches!(warning, Warning::Cycle { cycle: c } if *c == cycle));
+    assert!(warned, "no warning of the cycle {cycle}: {:?}", w.warnings);
+}
+
+/// The one-sided pair's error carries the declaration to add, exactly.
+#[then(regex = r#"^the error gives the declaration to add to "([^"]+)": (option .+;)$"#)]
+fn gives_declaration(w: &mut Generator, other: String, declaration: String) {
+    match w.refused() {
+        CodegenError::Markup(MarkupError::CommutingOneSided {
+            other: o,
+            declaration: d,
+            ..
+        }) => {
+            assert_eq!(*o, full(&other));
+            assert_eq!(*d, declaration);
+        }
+        error => panic!("{error:?} is not a one-sided pair"),
+    }
+}
+
 #[then("lint exits with a non-zero status")]
 fn non_zero(w: &mut Generator) {
     let _ = w.refused();
@@ -128,7 +180,9 @@ fn error_naming(w: &mut Generator, name: String, rest: String) {
     // The error is the one the scenario describes, not another that names
     // the same declaration.
     let why = |is: fn(&MarkupError) -> bool| matches!(error, CodegenError::Markup(m) if is(m));
-    let expected = if rest.contains("its component_name") {
+    let expected = if rest.contains("and the component_name") {
+        Some(why(|m| matches!(m, MarkupError::DuplicateName { .. })))
+    } else if rest.contains("its component_name") {
         Some(why(|m| matches!(m, MarkupError::ComponentName { .. })))
     } else if rest.contains("its missing output_domain") {
         Some(why(|m| matches!(m, MarkupError::NoOutputDomain { .. })))
@@ -140,8 +194,16 @@ fn error_naming(w: &mut Generator, name: String, rest: String) {
         Some(why(|m| matches!(m, MarkupError::NoEvent { .. })))
     } else if rest.contains(": it has no owner") {
         Some(why(|m| matches!(m, MarkupError::EventWithoutSource { .. })))
-    } else if rest.contains("its source domains") {
-        Some(why(|m| matches!(m, MarkupError::PolicySources { .. })))
+    } else if rest.contains("its sends entry") {
+        Some(why(|m| matches!(m, MarkupError::SendsNotInput { .. })))
+    } else if rest.contains("its commuting event") {
+        Some(why(|m| matches!(m, MarkupError::CommutingNotOwn { .. })))
+    } else if rest.contains("declared on one side only") {
+        Some(why(|m| matches!(m, MarkupError::CommutingOneSided { .. })))
+    } else if rest.contains("conflict modes are an aggregate's") {
+        Some(why(|m| {
+            matches!(m, MarkupError::CommutesOnProcessManager { .. })
+        }))
     } else if rest.contains("the override on its entry") {
         Some(why(|m| matches!(m, MarkupError::OverrideOnOwned { .. })))
     } else if rest.contains("its two stateful consumers") {
@@ -149,16 +211,6 @@ fn error_naming(w: &mut Generator, name: String, rest: String) {
     } else if rest.contains("its starting type") {
         Some(why(|m| {
             matches!(m, MarkupError::StartingTypeNotInput { .. })
-        }))
-    } else if rest.contains("its (refusal_status)") {
-        // C-0862 (none declared) and C-0746 (declared where none is
-        // refused) word the same.
-        Some(why(|m| {
-            matches!(
-                m,
-                MarkupError::RefusalStatusMissing { .. }
-                    | MarkupError::RefusalStatusMisplaced { .. }
-            )
         }))
     } else if rest.contains("both its options") {
         Some(why(|m| matches!(m, MarkupError::CommandAndFact { .. })))
@@ -220,16 +272,6 @@ fn aggregate_arm(w: &mut Generator, domain: String, state: String) {
     };
     assert_eq!(aggregate.domain, domain);
     assert_eq!(aggregate.state.map(|s| s.type_name), Some(state));
-}
-
-#[then(
-    regex = r#"^the descriptor's policy arm carries input_domain "([\w-]+)" and output_domain "([\w-]+)"$"#
-)]
-fn policy_arm(w: &mut Generator, input: String, output: String) {
-    let Some(Kind::Policy(policy)) = w.descriptor().kind else {
-        panic!("no policy arm");
-    };
-    assert_eq!((policy.input_domain, policy.output_domain), (input, output));
 }
 
 /// The name of the arm `kind` is.
@@ -314,4 +356,91 @@ fn projector_domains(w: &mut Generator, first: String, second: String) {
         panic!("no projector arm");
     };
     assert_eq!(projector.input_domains, [first, second]);
+}
+
+fn policy_arm(w: &Generator) -> angzarr_proto::v1::PolicyDescriptor {
+    let Some(Kind::Policy(policy)) = w.descriptor().kind else {
+        panic!("no policy arm");
+    };
+    policy
+}
+
+#[then(
+    regex = r#"^the descriptor's policy arm carries input_domains "([\w-]+)" and "([\w-]+)", output_domain "([\w-]+)" and sends "([^"]+)"$"#
+)]
+fn policy_arm_carries(
+    w: &mut Generator,
+    first: String,
+    second: String,
+    output: String,
+    sends: String,
+) {
+    let policy = policy_arm(w);
+    assert_eq!(policy.input_domains, [first, second]);
+    assert_eq!(policy.output_domain, output);
+    assert_eq!(policy.sends, [full(&sends)]);
+}
+
+fn aggregate_arm_of(w: &Generator) -> angzarr_proto::v1::AggregateDescriptor {
+    let Some(Kind::Aggregate(aggregate)) = w.descriptor().kind else {
+        panic!("no aggregate arm");
+    };
+    aggregate
+}
+
+/// `CONFLICT_MODE_COMMUTATIVE` as the scenario names it, `COMMUTATIVE`;
+/// STRICT is the unspecified mode.
+fn conflict_mode(named: &str) -> angzarr_proto::v1::ConflictMode {
+    use angzarr_proto::v1::ConflictMode;
+    match named {
+        "STRICT" => ConflictMode::Unspecified,
+        other => ConflictMode::from_str_name(&format!("CONFLICT_MODE_{other}"))
+            .unwrap_or_else(|| panic!("no conflict mode {other}")),
+    }
+}
+
+#[then(
+    regex = r#"^(?:its aggregate arm lists )?command "([^"]+)" with conflict mode (\w+) and (?:refuses "([^"]+)"|no refuses)$"#
+)]
+fn aggregate_command(w: &mut Generator, command: String, mode: String, refuses: String) {
+    let aggregate = aggregate_arm_of(w);
+    let found = aggregate
+        .commands
+        .iter()
+        .find(|c| c.type_name == full(&command))
+        .unwrap_or_else(|| panic!("no command {command} in {aggregate:?}"));
+    assert_eq!(found.conflict(), conflict_mode(&mode));
+    let wanted: Vec<String> = Some(refuses)
+        .filter(|r| !r.is_empty())
+        .map(|r| full(&r))
+        .into_iter()
+        .collect();
+    assert_eq!(found.refuses, wanted);
+}
+
+#[then(regex = r#"^event "([^"]+)" commuting with "([^"]+)"$"#)]
+fn aggregate_event(w: &mut Generator, event: String, other: String) {
+    let aggregate = aggregate_arm_of(w);
+    let found = aggregate
+        .events
+        .iter()
+        .find(|e| e.type_name == full(&event))
+        .unwrap_or_else(|| panic!("no event {event} in {aggregate:?}"));
+    assert_eq!(found.commutes_with, [full(&other)]);
+}
+
+/// The source domains the descriptor's event-handler arm derives.
+#[then(regex = r#"^its descriptor's input_domains are "([\w-]+)"(?: and "([\w-]+)")?$"#)]
+fn input_domains_are(w: &mut Generator, first: String, second: String) {
+    let wanted: Vec<String> = [first, second]
+        .into_iter()
+        .filter(|d| !d.is_empty())
+        .collect();
+    let domains = match w.descriptor().kind {
+        Some(Kind::Policy(p)) => p.input_domains,
+        Some(Kind::ProcessManager(p)) => p.input_domains,
+        Some(Kind::Projector(p)) => p.input_domains,
+        other => panic!("no event handler arm: {other:?}"),
+    };
+    assert_eq!(domains, wanted);
 }

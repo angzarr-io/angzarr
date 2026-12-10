@@ -1,18 +1,19 @@
 //! Binds angzarr-project's handler-contract tier
 //! (features/handler-contract/handling.feature; the spec is the source, read
 //! from the `angzarr-project` package) to the Rust core: the order aggregate, the
-//! fulfillment process manager (a domain, decision 14.31) and the
-//! order-fulfillment policy, built by hand over the tier's orders.v1
-//! fixture messages, on the handler layer's messages (decision 14.78).
+//! fulfillment process manager (an event handler with its own state,
+//! decision 14.118) and the order-fulfillment policy, built by hand over the
+//! tier's orders.v1 fixture messages, on the component contract's messages
+//! (decision 14.118).
 
 mod common;
 
+use angzarr_router::cpb;
 use angzarr_router::domain::{Emit, FactEmit, NotIdempotent};
 use angzarr_router::error::{CodedError, GrpcCode, HandlerError, RetryableStatus};
-use angzarr_router::hpb;
 use angzarr_router::pb;
 use angzarr_router::policy::{self, PolicyDispatch};
-use angzarr_router::router::{CommandHandler, RouterBuilder};
+use angzarr_router::router::{CommandHandler, ProcessManagerHandler, RouterBuilder};
 use angzarr_router_conformance as conf;
 use cucumber::writer::Stats as _;
 use cucumber::{given, then, when, World};
@@ -36,7 +37,7 @@ enum Callback {
     #[default]
     None,
     /// A StockShort is translated into the "order" fact StockUnavailable;
-    /// every other refusal answers a Bug (C-0691, C-0854).
+    /// every other refusal answers a Bug (C-0971, C-0854).
     StockShortToStockUnavailable,
 }
 
@@ -61,17 +62,18 @@ struct HandlingWorld {
     snapshot: Option<pb::Snapshot>,
     /// The pages of a delivery after its snapshot (C-0688).
     delivery_pages: Vec<pb::EventPage>,
-    result: Option<Result<hpb::HandleResponse, CodedError>>,
-    pm_result: Option<Result<hpb::HandleResponse, CodedError>>,
-    pm_writes: Option<conf::Writes>,
+    /// The answer to a Handle or a Record, as one shape.
+    result: Option<Result<Answer, CodedError>>,
+    pm_result: Option<Result<cpb::ProcessManagerResponse, CodedError>>,
+    pm_sends: Option<conf::Sends>,
     policy: Option<(String, String, String)>,
     /// What the policy's business code answers each OrderPlaced with.
-    policy_outputs: Vec<hpb::Output>,
-    react_result: Option<Result<hpb::ReactResponse, CodedError>>,
+    policy_outputs: Vec<cpb::Output>,
+    react_result: Option<Result<cpb::ReactResponse, CodedError>>,
     callback: Callback,
     /// The refused commands and refusals the callback was called with.
-    translated: Arc<Mutex<Vec<(prost_types::Any, hpb::Refusal)>>>,
-    translate_result: Option<Result<hpb::TranslateResponse, CodedError>>,
+    translated: Arc<Mutex<Vec<(prost_types::Any, prost_types::Any)>>>,
+    translate_result: Option<Result<cpb::TranslateResponse, CodedError>>,
     registered: Option<Registered>,
     second_refusal: Option<CodedError>,
     /// When the delivery says its input was accepted (C-0671).
@@ -87,6 +89,85 @@ struct HandlingWorld {
     step_check: Option<Result<(), NotIdempotent>>,
 }
 
+/// A Handle or a Record answer, as one shape: its accepted arm (events and
+/// state), its refused arm (a Handle's only; decision 14.124) and the rules
+/// version it reports.
+#[derive(Debug, Clone, PartialEq)]
+struct Answer {
+    accepted: Option<cpb::Accepted>,
+    refused: Option<prost_types::Any>,
+    rules_version: String,
+}
+
+impl From<cpb::HandleResponse> for Answer {
+    fn from(answer: cpb::HandleResponse) -> Self {
+        let (accepted, refused) = match answer.answer {
+            Some(cpb::handle_response::Answer::Accepted(accepted)) => (Some(accepted), None),
+            Some(cpb::handle_response::Answer::Refused(refusal)) => (None, Some(refusal)),
+            None => (None, None),
+        };
+        Answer {
+            accepted,
+            refused,
+            rules_version: answer.rules_version,
+        }
+    }
+}
+
+impl From<cpb::RecordResponse> for Answer {
+    fn from(answer: cpb::RecordResponse) -> Self {
+        Answer {
+            accepted: answer.accepted,
+            refused: None,
+            rules_version: answer.rules_version,
+        }
+    }
+}
+
+/// An input to the order aggregate: a command for Handle or a fact for
+/// Record (two verbs, decision 14.121).
+enum Input {
+    Command(cpb::HandleRequest),
+    Fact(cpb::RecordRequest),
+}
+
+impl Input {
+    fn accepted_at(&mut self, at: Option<prost_types::Timestamp>) {
+        match self {
+            Input::Command(req) => req.recorded_at = at,
+            Input::Fact(req) => req.recorded_at = at,
+        }
+    }
+
+    /// The input's payload, to set its type or its bytes.
+    fn payload(&mut self) -> &mut prost_types::Any {
+        let payload = match self {
+            Input::Command(req) => req
+                .command
+                .as_mut()
+                .and_then(|b| b.page.as_mut())
+                .and_then(|p| p.payload.as_mut()),
+            Input::Fact(req) => req
+                .fact
+                .as_mut()
+                .and_then(|b| b.page.as_mut())
+                .and_then(|p| p.payload.as_mut()),
+        };
+        payload.expect("a payload")
+    }
+}
+
+/// `input` answered by `order`, through the verb its kind takes.
+async fn answer_of(
+    order: &angzarr_router::domain::DomainDispatch<conf::orders::v1::OrderState>,
+    input: &Input,
+) -> Result<Answer, CodedError> {
+    match input {
+        Input::Command(req) => CommandHandler::handle(order, req).await.map(Answer::from),
+        Input::Fact(req) => CommandHandler::record(order, req).await.map(Answer::from),
+    }
+}
+
 impl HandlingWorld {
     fn order(&self) -> angzarr_router::domain::DomainDispatch<conf::orders::v1::OrderState> {
         conf::order_aggregate(
@@ -100,14 +181,14 @@ impl HandlingWorld {
 
     /// Dispatches through the kernel-facing [`CommandHandler`], awaiting
     /// its answer.
-    async fn dispatch(&mut self, mut req: hpb::HandleRequest) {
+    async fn dispatch(&mut self, mut input: Input) {
         if self.recorded_at.is_some() {
-            req.recorded_at = self.recorded_at;
+            input.accepted_at(self.recorded_at);
         }
         let order = self.order();
         // A handler's panic is the router's to answer (decision 14.37);
         // one that escapes is recorded, for the Then steps to fail on.
-        let answer = std::panic::AssertUnwindSafe(CommandHandler::dispatch(&order, &req))
+        let answer = std::panic::AssertUnwindSafe(answer_of(&order, &input))
             .catch_unwind()
             .await;
         match answer {
@@ -138,10 +219,20 @@ impl HandlingWorld {
         self.refusal()
     }
 
-    fn accepted(&self) -> &hpb::HandleResponse {
+    fn answer(&self) -> &Answer {
+        if let Some(text) = &self.escaped {
+            panic!("the handler's panic escaped the router: {text:?}");
+        }
         self.result
             .as_ref()
             .expect("an input was handled")
+            .as_ref()
+            .expect("expected an OK answer")
+    }
+
+    fn accepted(&self) -> &cpb::Accepted {
+        self.answer()
+            .accepted
             .as_ref()
             .expect("expected the input accepted")
     }
@@ -238,29 +329,34 @@ async fn fulfillment(w: &mut HandlingWorld, version: String) {
     w.pm_rules_version = version;
 }
 
-async fn pm_handle(w: &mut HandlingWorld, writes: conf::Writes) {
-    w.pm_writes = Some(writes);
-    let pm = conf::fulfillment_pm(&w.pm_rules_version, writes);
-    w.pm_result = Some(CommandHandler::dispatch(&pm, &conf::start_fulfillment()).await);
+async fn pm_react(w: &mut HandlingWorld, sends: conf::Sends, sequences: &[u64]) {
+    w.pm_sends = Some(sends);
+    let pm = conf::fulfillment_pm(&w.pm_rules_version, sends);
+    w.pm_result =
+        Some(ProcessManagerHandler::react(&pm, &conf::order_placed_delivery(sequences)).await);
 }
 
-#[when("the process manager handles a StartFulfillment command")]
+#[when("the process manager handles an OrderPlaced event")]
 async fn pm_handles(w: &mut HandlingWorld) {
-    pm_handle(w, conf::Writes::Nothing).await;
+    pm_react(w, conf::Sends::Nothing, &[0]).await;
+}
+
+#[given(
+    regex = r#"^a "fulfillment" process manager whose business code answers an OrderPlaced event with a FulfillmentStarted event and a ReserveStock command$"#
+)]
+async fn pm_sending(w: &mut HandlingWorld) {
+    w.pm_sends = Some(conf::Sends::ReserveStock);
 }
 
 #[when(
-    regex = r"^the process manager handles a StartFulfillment command (and writes a FulfillmentStarted event|without writing a process event)$"
+    regex = r#"^the process manager is handed a book of order "order-1" holding OrderPlaced at sequence (\d+), over its state with no prior events$"#
 )]
-async fn pm_handles_writing(w: &mut HandlingWorld, writing: String) {
-    let writes = match writing.starts_with("and writes") {
-        true => conf::Writes::FulfillmentStarted,
-        false => conf::Writes::Nothing,
-    };
-    pm_handle(w, writes).await;
+async fn pm_handed(w: &mut HandlingWorld, sequence: u64) {
+    let sends = w.pm_sends.unwrap_or(conf::Sends::Nothing);
+    pm_react(w, sends, &[sequence]).await;
 }
 
-fn pm_answer(w: &HandlingWorld) -> &hpb::HandleResponse {
+fn pm_answer(w: &HandlingWorld) -> &cpb::ProcessManagerResponse {
     w.pm_result
         .as_ref()
         .expect("the PM handled")
@@ -272,33 +368,38 @@ fn pm_answer(w: &HandlingWorld) -> &hpb::HandleResponse {
 async fn reports(w: &mut HandlingWorld, version: String) {
     let reported = match (&w.result, &w.pm_result) {
         (_, Some(_)) => pm_answer(w).rules_version.clone(),
-        (Some(_), None) => w.accepted().rules_version.clone(),
+        (Some(_), None) => w.answer().rules_version.clone(),
         (None, None) => panic!("nothing was handled"),
     };
     assert_eq!(reported, version);
 }
 
-#[then("the answer's state is the process manager's state after the command")]
+#[then("the answer's state has FulfillmentStarted folded in")]
 async fn pm_state(w: &mut HandlingWorld) {
-    let placed = match w.pm_writes.expect("the PM handled") {
-        conf::Writes::FulfillmentStarted => 1,
-        conf::Writes::Nothing => 0,
-    };
-    assert_eq!(pm_answer(w).state, Some(conf::fulfillment_state(placed)));
+    assert_eq!(pm_answer(w).state, Some(conf::fulfillment_state(1)));
 }
 
-#[then(regex = r"^the answer's events are (one FulfillmentStarted payload, nothing else|empty)$")]
-async fn pm_events(w: &mut HandlingWorld, events: String) {
+#[then("the answer's events are one FulfillmentStarted payload")]
+async fn pm_events(w: &mut HandlingWorld) {
     let answered: Vec<String> = pm_answer(w)
         .events
         .iter()
         .map(|e| angzarr_router::type_name_from_url(&e.type_url).to_string())
         .collect();
-    let expected: Vec<String> = match events.as_str() {
-        "empty" => vec![],
-        _ => vec!["orders.v1.FulfillmentStarted".to_string()],
-    };
-    assert_eq!(answered, expected);
+    assert_eq!(answered, vec!["orders.v1.FulfillmentStarted".to_string()]);
+}
+
+#[then(
+    regex = r"^the answer's one output is a ReserveStock in the command arm naming sequence (\d+) as its cause$"
+)]
+async fn pm_output(w: &mut HandlingWorld, cause: u64) {
+    let outputs = &pm_answer(w).outputs;
+    assert_eq!(outputs.len(), 1, "one output");
+    assert!(matches!(
+        &outputs[0].body,
+        Some(cpb::output::Body::Command(any)) if any.type_url == "/orders.v1.ReserveStock"
+    ));
+    assert_eq!(outputs[0].cause, Some(pb::Sequence::at(cause)));
 }
 
 #[given(
@@ -311,8 +412,13 @@ async fn delivered_snapshot(w: &mut HandlingWorld, version: String) {
 #[when(regex = r#"^AddItem "([^"]*)" is handled over that snapshot$"#)]
 async fn over_snapshot(w: &mut HandlingWorld, item: String) {
     let snapshot = w.snapshot.clone();
-    w.dispatch(conf::order_command("AddItem", &item, &[], snapshot))
-        .await;
+    w.dispatch(Input::Command(conf::order_command(
+        "AddItem",
+        &item,
+        &[],
+        snapshot,
+    )))
+    .await;
 }
 
 #[then("business code decides on the snapshot's state")]
@@ -339,6 +445,7 @@ async fn order_registered(w: &mut HandlingWorld) {
                 state: Some(pb::StateDescriptor {
                     type_name: "orders.v1.OrderState".to_string(),
                 }),
+                ..Default::default()
             },
         )),
     };
@@ -366,13 +473,13 @@ async fn second_registered(w: &mut HandlingWorld, kind: String, name: String) {
             angzarr_router::rebuild::Rebuilder::new(|| ()),
         )),
         "policy" => builder.policy(PolicyDispatch::new(name, "order", "inventory")),
-        "process manager" => {
-            builder.process_manager(angzarr_router::domain::DomainDispatch::process_manager(
+        "process manager" => builder.process_manager(
+            angzarr_router::process_manager::ProcessManagerDispatch::new(
                 name.clone(),
                 name,
                 angzarr_router::rebuild::Rebuilder::new(|| ()),
-            ))
-        }
+            ),
+        ),
         _ => builder.projector(angzarr_router::projector::ProjectorDispatch::new(
             name,
             || (),
@@ -418,19 +525,24 @@ async fn describes_only_order(w: &mut HandlingWorld) {
 #[given("business code that never mentions snapshots")]
 async fn never_mentions_snapshots(_w: &mut HandlingWorld) {}
 
-#[when(regex = r#"^(.+) is handled over ItemAdded "([^"]*)"$"#)]
+#[when(regex = r#"^(.+) is (?:handled|recorded) over ItemAdded "([^"]*)"$"#)]
 async fn delivery_over(w: &mut HandlingWorld, delivery: String, prior: String) {
     let history = [("ItemAdded".to_string(), prior)];
-    let req = if delivery == "a command that business code answers with no events" {
-        conf::order_command("Acknowledge", "", &history, None)
+    let input = if delivery == "a command that business code answers with no events" {
+        Input::Command(conf::order_command("Acknowledge", "", &history, None))
     } else if let Some(fact) = delivery.strip_prefix("a fact ") {
         let name = fact.split(' ').next().unwrap();
-        conf::order_fact(name, &quoted(fact)[0], &history)
+        Input::Fact(conf::order_fact(name, &quoted(fact)[0], &history))
     } else {
         let command = delivery.split(' ').next().unwrap().to_string();
-        conf::order_command(&command, &quoted(&delivery)[0], &history, None)
+        Input::Command(conf::order_command(
+            &command,
+            &quoted(&delivery)[0],
+            &history,
+            None,
+        ))
     };
-    w.dispatch(req).await;
+    w.dispatch(input).await;
 }
 
 /// The answer's state, read back.
@@ -473,13 +585,19 @@ async fn answer_carries_state(w: &mut HandlingWorld, described: String) {
 
 #[when(regex = r#"^(\w+) "([^"]*)" is handled over no prior events$"#)]
 async fn handled(w: &mut HandlingWorld, command: String, item: String) {
-    w.dispatch(conf::order_command(&command, &item, &[], None))
-        .await;
+    w.dispatch(Input::Command(conf::order_command(
+        &command,
+        &item,
+        &[],
+        None,
+    )))
+    .await;
 }
 
-#[when(regex = r#"^a fact (\w+) "([^"]*)" is handled over no prior events$"#)]
-async fn fact_handled(w: &mut HandlingWorld, fact: String, item: String) {
-    w.dispatch(conf::order_fact(&fact, &item, &[])).await;
+#[when(regex = r#"^a fact (\w+) "([^"]*)" is recorded over no prior events$"#)]
+async fn fact_recorded(w: &mut HandlingWorld, fact: String, item: String) {
+    w.dispatch(Input::Fact(conf::order_fact(&fact, &item, &[])))
+        .await;
 }
 
 #[then("business code is not invoked")]
@@ -487,7 +605,7 @@ async fn not_invoked(w: &mut HandlingWorld) {
     assert!(w.seen.lock().unwrap().is_empty());
 }
 
-// --- outcomes (decision 14.95) ------------------------------------------------
+// --- answers: a business answer is OK, a status no business answer (14.124) ---
 
 /// A failure as a scenario names it, after "business code for X ".
 fn failure(text: &str) -> conf::AddItemFails {
@@ -513,13 +631,6 @@ fn failure(text: &str) -> conf::AddItemFails {
         return conf::AddItemFails::Refuses {
             item: quoted[0].clone(),
             on_hand,
-        };
-    }
-    if text.starts_with("asks for a re-run") {
-        return conf::AddItemFails::Immediate {
-            code: code(text),
-            args: args(text),
-            logs: String::new(),
         };
     }
     if let Some(rest) = text.strip_prefix("fails with a retryable bug under ") {
@@ -555,9 +666,7 @@ fn failure(text: &str) -> conf::AddItemFails {
     panic!("no failure {text}")
 }
 
-#[given(
-    regex = r#"^business code for AddItem (refuses with .*|asks for a re-run .*|fails with .*|panics with .*)$"#
-)]
+#[given(regex = r#"^business code for AddItem (refuses with .*|fails with .*|panics with .*)$"#)]
 async fn add_item_fails(w: &mut HandlingWorld, fails: String) {
     w.behaviour.fails = Some(failure(&fails));
 }
@@ -567,7 +676,7 @@ async fn fact_fails(w: &mut HandlingWorld, fails: String) {
     w.behaviour.fact = conf::FactReturns::Fails(failure(&fails));
 }
 
-// A fact's handler fails only with a Bug (decision 14.110): a refusal object
+// A fact's handler fails only with a Bug (decision 14.121): a refusal object
 // reaches the answer only through the explicit `Bug::from_error`, which
 // `fail_as_bug` applies to a refusal.
 #[given(
@@ -584,9 +693,50 @@ async fn call_fails(w: &mut HandlingWorld, status: String, reason: String) {
     assert_eq!(grpc_name(err.grpc), status, "the gRPC status");
 }
 
-#[then("no HandleResponse is answered")]
-async fn no_handle_response(w: &mut HandlingWorld) {
+#[then("neither an accepted nor a refused answer is given")]
+async fn no_answer(w: &mut HandlingWorld) {
     assert!(w.result.as_ref().expect("handled").is_err());
+}
+
+#[then("the answer is accepted")]
+async fn answer_accepted(w: &mut HandlingWorld) {
+    w.accepted();
+}
+
+#[then("the call does not fail")]
+async fn call_does_not_fail(w: &mut HandlingWorld) {
+    if let Some(reacted) = &w.react_result {
+        assert!(reacted.is_ok(), "{reacted:?}");
+        return;
+    }
+    w.answer();
+}
+
+#[then(
+    regex = r#"^the answer is refused, carrying (?:the|that) ItemOutOfStock(?: with item "([^"]*)" and on_hand (\d+))?$"#
+)]
+async fn refused_out_of_stock(w: &mut HandlingWorld, item: String, on_hand: String) {
+    // "that ItemOutOfStock" is the one the step refused with: "apple", 0.
+    let (item, on_hand) = match item.is_empty() {
+        true => ("apple".to_string(), 0),
+        false => (item, on_hand.parse().expect("on_hand")),
+    };
+    let refusal = w.answer().refused.as_ref().expect("a refused answer");
+    assert_eq!(refusal.type_url, "/orders.v1.ItemOutOfStock");
+    assert_eq!(
+        conf::orders::v1::ItemOutOfStock::decode(refusal.value.as_slice()).expect("ItemOutOfStock"),
+        conf::orders::v1::ItemOutOfStock { item, on_hand }
+    );
+}
+
+#[then(regex = r#"^the answer is refused, carrying the PriceMoved with item "([^"]*)"$"#)]
+async fn refused_price_moved(w: &mut HandlingWorld, item: String) {
+    let refusal = w.answer().refused.as_ref().expect("a refused answer");
+    assert_eq!(refusal.type_url, "/orders.v1.PriceMoved");
+    assert_eq!(
+        conf::orders::v1::PriceMoved::decode(refusal.value.as_slice()).expect("PriceMoved"),
+        conf::orders::v1::PriceMoved { item }
+    );
 }
 
 #[then(regex = r#"^the answer's events are one ItemAdded "([^"]*)" payload$"#)]
@@ -597,23 +747,24 @@ async fn one_item_added(w: &mut HandlingWorld, item: String) {
 
 #[then("the answer carries no cover, no sequence, no command id and no event metadata")]
 async fn no_coordinator_fields(w: &mut HandlingWorld) {
-    // HandleResponse is the events as payloads, the state and the rules
-    // version, and nothing the coordinator stamps (decision 14.78).
-    let hpb::HandleResponse {
+    // An accepted answer is the events as payloads and the state, beside
+    // the rules version, and nothing the coordinator stamps (decision
+    // 14.78).
+    let cpb::Accepted {
         events: _,
         state: _,
-        rules_version: _,
     } = w.accepted();
 }
 
 #[then("the answer carries no refusal_type and no status details")]
 async fn no_refusal_parts(w: &mut HandlingWorld) {
+    // A status carries its key and args only: no refusal object rides it
+    // (decision 14.124).
     let err = w.the_error();
     assert!(!err.extras.contains_key("refusal_type"), "{err:?}");
-    assert!(err.refusal.is_none(), "{err:?}");
 }
 
-// --- typed refusals (decision 14.95) -------------------------------------------
+// --- typed refusals (decisions 14.82, 14.124) ----------------------------------
 
 #[given(
     regex = r#"^business code refuses AddItem with the refusal object ItemOutOfStock with item "([^"]*)" and on_hand (\d+)$"#
@@ -625,9 +776,8 @@ async fn refuses_out_of_stock(w: &mut HandlingWorld, item: String, on_hand: u32)
 #[given("AddItem declares no refuses types")]
 async fn no_refuses(_w: &mut HandlingWorld) {}
 
-// A command whose refuses names nothing cannot refuse (decision 14.95): the
-// router has no untyped rejection, so business code's own key is a bug's
-// cause.
+// A command whose refuses names nothing cannot refuse: the router has no
+// untyped rejection, so business code's own key is a bug's cause.
 #[given(
     regex = r#"^business code rejects AddItem with code (\w+) and arg (\w+) "([^"]*)", and logs "([^"]*)" for itself$"#
 )]
@@ -645,28 +795,14 @@ async fn rejects_untyped(
     });
 }
 
-#[given(
-    regex = r"^business code refuses the counter's IncreaseBy with the refusal object ValueNotPositive with n (\d+)$"
-)]
-async fn counter_refuses(_w: &mut HandlingWorld, _n: u32) {
-    // The CounterAggregate refuses IncreaseBy 0 so (fixture/counter.proto).
-}
-
-#[when(regex = r"^IncreaseBy (\d+) is handled over no prior events$")]
-async fn increase_handled(w: &mut HandlingWorld, n: u32) {
-    let counter = conf::counter_aggregate(conf::ObservedSink::default());
-    w.result = Some(CommandHandler::dispatch(&counter, &conf::increase_command(n)).await);
-}
+#[given("AddItem declares the refusal PriceMoved")]
+async fn declares_price_moved(_w: &mut HandlingWorld) {}
 
 #[given(
-    regex = r#"^business code rejects AddItem for immediate return with code (\w+) and arg (\w+) "([^"]*)", and logs "([^"]*)" for itself$"#
+    regex = r#"^business code refuses AddItem with the refusal object PriceMoved with item "([^"]*)", and logs "([^"]*)" for itself$"#
 )]
-async fn immediate(w: &mut HandlingWorld, code: String, name: String, value: String, logs: String) {
-    w.behaviour.fails = Some(conf::AddItemFails::Immediate {
-        code,
-        args: vec![(name, value)],
-        logs,
-    });
+async fn refuses_price_moved(w: &mut HandlingWorld, item: String, logs: String) {
+    w.behaviour.fails = Some(conf::AddItemFails::PriceMoved { item, logs });
 }
 
 #[then(
@@ -740,43 +876,20 @@ async fn error_info_carries(w: &mut HandlingWorld, metadata: String) {
     }
 }
 
-#[then(
-    regex = r#"^the refusal's status details carry the ItemOutOfStock with item "([^"]*)" and on_hand (\d+)$"#
-)]
-async fn details_carry_out_of_stock(w: &mut HandlingWorld, item: String, on_hand: u32) {
-    let refusal = w
-        .the_error()
-        .refusal
-        .as_deref()
-        .expect("the typed refusal in the status details");
-    assert_eq!(refusal.type_url, "/orders.v1.ItemOutOfStock");
-    assert_eq!(
-        conf::orders::v1::ItemOutOfStock::decode(refusal.value.as_slice()).expect("ItemOutOfStock"),
-        conf::orders::v1::ItemOutOfStock { item, on_hand }
-    );
-}
-
-#[then(regex = r"^the refusal's status details carry the ValueNotPositive with n (\d+)$")]
-async fn details_carry_value(w: &mut HandlingWorld, n: u32) {
-    let refusal = w
-        .the_error()
-        .refusal
-        .as_deref()
-        .expect("the typed refusal in the status details");
-    assert_eq!(
-        conf::counter::ValueNotPositive::decode(refusal.value.as_slice()).unwrap(),
-        conf::counter::ValueNotPositive { n }
-    );
-}
-
 #[then(regex = r#"^no part of the answer carries the text "([^"]*)"$"#)]
 async fn no_text(w: &mut HandlingWorld, text: String) {
-    let err = w.the_error();
-    for (part, shown) in [
-        ("status message", err.status_message().to_string()),
-        ("display", err.to_string()),
-        ("error", format!("{err:?}")),
-    ] {
+    let shown = match w.result.as_ref() {
+        Some(Ok(answer)) => vec![("answer", format!("{answer:?}"))],
+        _ => {
+            let err = w.the_error();
+            vec![
+                ("status message", err.status_message().to_string()),
+                ("display", err.to_string()),
+                ("error", format!("{err:?}")),
+            ]
+        }
+    };
+    for (part, shown) in shown {
         assert!(
             !shown.contains(&text),
             "the {part} carries {text:?}: {shown}"
@@ -796,15 +909,19 @@ fn items(n: u64) -> Vec<(String, String)> {
         .collect()
 }
 
-async fn order_outcome(w: &HandlingWorld, req: hpb::HandleRequest) -> Result<(), CodedError> {
-    CommandHandler::dispatch(&w.order(), &req).await.map(|_| ())
+async fn order_outcome(w: &HandlingWorld, input: Input) -> Result<(), CodedError> {
+    answer_of(&w.order(), &input).await.map(|_| ())
 }
 
 #[when(regex = r"^the state fold fails on a persisted event at sequence (\d+)$")]
 async fn fold_fails_persisted(w: &mut HandlingWorld, sequence: u64) {
     let mut history = items(sequence);
     history.push(("ItemAdded".to_string(), conf::ROTTEN_ITEM.to_string()));
-    let outcome = order_outcome(w, conf::order_command("AddItem", "apple", &history, None)).await;
+    let outcome = order_outcome(
+        w,
+        Input::Command(conf::order_command("AddItem", "apple", &history, None)),
+    )
+    .await;
     condition(w, outcome);
 }
 
@@ -813,86 +930,81 @@ async fn fold_fails_emitted(w: &mut HandlingWorld, sequence: u64) {
     let history = items(sequence);
     let outcome = order_outcome(
         w,
-        conf::order_command("AddItem", conf::ROTTEN_ITEM, &history, None),
+        Input::Command(conf::order_command(
+            "AddItem",
+            conf::ROTTEN_ITEM,
+            &history,
+            None,
+        )),
     )
     .await;
     condition(w, outcome);
 }
 
-fn with_payload_type(mut req: hpb::HandleRequest, type_url: &str) -> hpb::HandleRequest {
-    let page = req
-        .input
-        .as_mut()
-        .and_then(|b| b.page.as_mut())
-        .expect("a page");
-    let payload = match page.body.as_mut() {
-        Some(pb::command_page::Body::Command(c)) => c.payload.as_mut(),
-        Some(pb::command_page::Body::Fact(f)) => f.payload.as_mut(),
-        None => None,
-    };
-    payload.expect("a payload").type_url = type_url.to_string();
-    req
+fn with_payload_type(mut input: Input, type_url: &str) -> Input {
+    input.payload().type_url = type_url.to_string();
+    input
 }
 
 #[when(regex = r#"^a command of type "([^"]*)" arrives$"#)]
 async fn command_of_type(w: &mut HandlingWorld, type_url: String) {
-    let req = with_payload_type(conf::order_command("AddItem", "x", &[], None), &type_url);
-    let outcome = order_outcome(w, req).await;
+    let input = with_payload_type(
+        Input::Command(conf::order_command("AddItem", "x", &[], None)),
+        &type_url,
+    );
+    let outcome = order_outcome(w, input).await;
     condition(w, outcome);
 }
 
 #[when(regex = r#"^a fact of type "([^"]*)" arrives$"#)]
 async fn fact_of_type(w: &mut HandlingWorld, type_url: String) {
-    let req = with_payload_type(conf::order_fact("ItemDelivered", "x", &[]), &type_url);
-    let outcome = order_outcome(w, req).await;
+    let input = with_payload_type(
+        Input::Fact(conf::order_fact("ItemDelivered", "x", &[])),
+        &type_url,
+    );
+    let outcome = order_outcome(w, input).await;
     condition(w, outcome);
 }
 
 #[when("a fact ItemDelivered arrives whose payload does not decode")]
 async fn undecodable_fact(w: &mut HandlingWorld) {
-    let mut req = conf::order_fact("ItemDelivered", "x", &[]);
-    let page = req
-        .input
-        .as_mut()
-        .and_then(|b| b.page.as_mut())
-        .expect("a page");
-    if let Some(pb::command_page::Body::Fact(fact)) = page.body.as_mut() {
-        fact.payload.as_mut().expect("a payload").value = vec![0xff, 0xff, 0xff];
-    }
-    let outcome = order_outcome(w, req).await;
+    let mut input = Input::Fact(conf::order_fact("ItemDelivered", "x", &[]));
+    input.payload().value = vec![0xff, 0xff, 0xff];
+    let outcome = order_outcome(w, input).await;
     condition(w, outcome);
 }
 
-/// A ReserveStock as the order-fulfillment policy's coordinator delivered
-/// it: to the "inventory" stream of "inv-7", in the command arm.
-fn delivered_reserve_stock() -> pb::ReactionDelivery {
-    pb::ReactionDelivery {
+/// The ReserveStock the order-fulfillment policy sent: to the "inventory"
+/// stream of "inv-7", produced by the OrderPlaced of "order" "order-1" at
+/// sequence 3, as the coordinator stamped it.
+fn sent_reserve_stock() -> pb::CommandBook {
+    pb::CommandBook {
         cover: Some(conf::cover_of("inventory", "inv-7")),
-        body: Some(pb::reaction_delivery::Body::Command(conf::any_of(
-            &conf::orders::v1::ReserveStock {
+        page: Some(pb::CommandPage {
+            payload: Some(conf::any_of(&conf::orders::v1::ReserveStock {
                 item: "apple".to_string(),
-            },
-        ))),
-        command_id: Some(conf::uuid_of("reserve-1")),
-        correlation_id: Some(conf::uuid_of("order-1")),
-        causation: Some(pb::EventRef {
-            stream: Some(conf::cover_of("order", "order-1")),
-            sequence: 3,
+            })),
+            provenance: Some(pb::command_page::Provenance::Produced(pb::Produced {
+                causation: Some(pb::EventRef {
+                    stream: Some(conf::cover_of("order", "order-1")),
+                    sequence: Some(pb::Sequence::at(3)),
+                }),
+                component: "order-fulfillment".to_string(),
+                depth: 1,
+            })),
+            command_id: Some(conf::uuid_of("reserve-1")),
+            correlation_id: Some(conf::uuid_of("order-1")),
         }),
-        component: "order-fulfillment".to_string(),
     }
 }
 
-/// Translate's request: the trigger, the delivered ReserveStock, and the
-/// refusal `typed` under FAILED_PRECONDITION.
-fn translate_request(typed: prost_types::Any) -> hpb::TranslateRequest {
-    hpb::TranslateRequest {
-        trigger: Some(conf::order_placed_trigger(3)),
-        command: Some(delivered_reserve_stock()),
-        refusal: Some(hpb::Refusal {
-            status: pb::RefusalStatus::FailedPrecondition as i32,
-            typed: Some(typed),
-        }),
+/// Translate's request: the trigger book, the ReserveStock as sent, and the
+/// typed refusal `refusal`.
+fn translate_request(refusal: prost_types::Any) -> cpb::TranslateRequest {
+    cpb::TranslateRequest {
+        trigger: Some(conf::order_placed_book(&[3])),
+        command: Some(sent_reserve_stock()),
+        refusal: Some(refusal),
     }
 }
 
@@ -929,8 +1041,8 @@ async fn policy_to_aggregate(w: &mut HandlingWorld) {
         .build()
         .expect("the order aggregate");
     let outcome = router
-        .dispatch_react(&hpb::ReactRequest {
-            trigger: Some(conf::order_placed_trigger(0)),
+        .dispatch_react(&cpb::ReactRequest {
+            events: Some(conf::order_placed_book(&[0])),
         })
         .await
         .map(|_| ());
@@ -1020,10 +1132,15 @@ async fn step_saw(w: &mut HandlingWorld, list: String) {
 
 #[then("no events are answered")]
 async fn no_events_answered(w: &mut HandlingWorld) {
-    assert!(
-        w.result.as_ref().expect("handled").is_err(),
-        "an error answers no events"
-    );
+    // A refused answer has no accepted arm, and a failed call no answer.
+    let accepted = w
+        .result
+        .as_ref()
+        .expect("handled")
+        .as_ref()
+        .ok()
+        .and_then(|answer| answer.accepted.as_ref());
+    assert_eq!(accepted, None, "no events are answered");
 }
 
 #[then(
@@ -1136,7 +1253,7 @@ async fn helper_verdict(w: &mut HandlingWorld, verdict: String) {
 )]
 async fn snapshot_at(w: &mut HandlingWorld, sequence: u64, item: String) {
     let mut snapshot = conf::order_snapshot(&[&item], "1.0.0");
-    snapshot.sequence = sequence;
+    snapshot.sequence = Some(pb::Sequence::at(sequence));
     w.snapshot = Some(snapshot);
 }
 
@@ -1161,8 +1278,12 @@ async fn over_delivery(w: &mut HandlingWorld, item: String) {
     let mut req = conf::order_command("AddItem", &item, &[], w.snapshot.clone());
     let history = req.history.as_mut().expect("a history");
     history.pages = w.delivery_pages.clone();
-    history.next_sequence = w.delivery_pages.last().map_or(0, |p| p.sequence + 1);
-    w.dispatch(req).await;
+    history.next_sequence = conf::head(
+        w.delivery_pages
+            .last()
+            .map_or(0, |p| p.plain_sequence() + 1),
+    );
+    w.dispatch(Input::Command(req)).await;
 }
 
 #[then(regex = r#"^business code saw items (.+) in its state$"#)]
@@ -1172,14 +1293,14 @@ async fn saw_items(w: &mut HandlingWorld, list: String) {
     assert_eq!(w.observed().items, expected);
 }
 
-// --- policies: React and Translate (decisions 46 Q3, 14.69, 14.89) ------------
+// --- policies: React and Translate (decisions 14.69, 14.89, 14.118) -----------
 
 #[given(regex = r#"^an? "([^"]*)" policy translating "([^"]*)" events into "([^"]*)" inputs$"#)]
 async fn policy_translating(w: &mut HandlingWorld, name: String, input: String, output: String) {
     w.policy = Some((name, input, output));
 }
 
-fn reserve_stock(root: Option<pb::Uuid>) -> hpb::Output {
+fn reserve_stock(root: Option<pb::Uuid>) -> cpb::Output {
     policy::command(
         root,
         conf::any_of(&conf::orders::v1::ReserveStock {
@@ -1188,7 +1309,7 @@ fn reserve_stock(root: Option<pb::Uuid>) -> hpb::Output {
     )
 }
 
-fn stock_hold_requested() -> hpb::Output {
+fn stock_hold_requested() -> cpb::Output {
     policy::fact(
         Some(conf::uuid_of("inv-7")),
         conf::any_of(&conf::orders::v1::StockHoldRequested {
@@ -1230,24 +1351,29 @@ async fn react(w: &mut HandlingWorld, trigger: pb::EventBook) {
         .expect("one policy");
     w.react_result = Some(
         router
-            .dispatch_react(&hpb::ReactRequest {
-                trigger: Some(trigger),
+            .dispatch_react(&cpb::ReactRequest {
+                events: Some(trigger),
             })
             .await,
     );
 }
 
-#[when(regex = r"^React is handed a trigger book holding only OrderPlaced at sequence (\d+)$")]
-async fn react_at(w: &mut HandlingWorld, sequence: u64) {
-    react(w, conf::order_placed_trigger(sequence)).await;
+#[when(
+    regex = r#"^React is handed a book of order "order-1" holding OrderPlaced at sequences (\d+) and (\d+)$"#
+)]
+async fn react_at(w: &mut HandlingWorld, first: u64, second: u64) {
+    react(w, conf::order_placed_book(&[first, second])).await;
 }
 
-#[when("React is handed a trigger book holding only that OrderPlaced event")]
+/// The sequence of "that OrderPlaced event": the one book React is handed.
+const THAT_EVENT: u64 = 1;
+
+#[when("React is handed a book holding only that OrderPlaced event")]
 async fn react_that(w: &mut HandlingWorld) {
-    react(w, conf::order_placed_trigger(1)).await;
+    react(w, conf::order_placed_book(&[THAT_EVENT])).await;
 }
 
-fn reacted(w: &HandlingWorld) -> &[hpb::Output] {
+fn reacted(w: &HandlingWorld) -> &[cpb::Output] {
     &w.react_result
         .as_ref()
         .expect("the policy reacted")
@@ -1256,41 +1382,57 @@ fn reacted(w: &HandlingWorld) -> &[hpb::Output] {
         .outputs
 }
 
-#[then("the answer holds one output, a ReserveStock in the command arm")]
-async fn one_reserve_output(w: &mut HandlingWorld) {
+/// `outputs` as the router answers them for the event at `cause`.
+fn caused(outputs: Vec<cpb::Output>, cause: u64) -> Vec<cpb::Output> {
+    outputs
+        .into_iter()
+        .map(|output| cpb::Output {
+            cause: Some(pb::Sequence::at(cause)),
+            ..output
+        })
+        .collect()
+}
+
+#[then("the answer holds two ReserveStock outputs in the command arm")]
+async fn two_reserve_outputs(w: &mut HandlingWorld) {
     let outputs = reacted(w);
-    assert_eq!(outputs.len(), 1);
-    assert!(matches!(
-        &outputs[0].body,
-        Some(hpb::output::Body::Command(any)) if any.type_url == "/orders.v1.ReserveStock"
-    ));
+    assert_eq!(outputs.len(), 2);
+    for output in outputs {
+        assert!(matches!(
+            &output.body,
+            Some(cpb::output::Body::Command(any)) if any.type_url == "/orders.v1.ReserveStock"
+        ));
+    }
 }
 
-#[then("no output names a trigger sequence")]
-async fn no_trigger_sequence(w: &mut HandlingWorld) {
-    // An Output is a root and a payload in its arm (decision 14.78); the
-    // answer has no trigger sequence to group outputs by.
-    let hpb::ReactResponse { outputs: _ } = w
-        .react_result
-        .as_ref()
-        .expect("reacted")
-        .as_ref()
-        .expect("answered");
+#[then(regex = r"^the first names sequence (\d+) as its cause and the second sequence (\d+)$")]
+async fn causes_in_order(w: &mut HandlingWorld, first: u64, second: u64) {
+    let causes: Vec<_> = reacted(w).iter().map(|output| output.cause).collect();
+    assert_eq!(
+        causes,
+        vec![
+            Some(pb::Sequence::at(first)),
+            Some(pb::Sequence::at(second))
+        ]
+    );
 }
 
-#[then("the answer's one output carries that ReserveStock in the command arm, with no root")]
+#[then(
+    "the answer's one output carries that ReserveStock in the command arm, with no root, naming that event as its cause"
+)]
 async fn rootless_output(w: &mut HandlingWorld) {
-    assert_eq!(reacted(w), [reserve_stock(None)]);
+    assert_eq!(reacted(w), caused(vec![reserve_stock(None)], THAT_EVENT));
 }
 
 #[then("the output carries no domain, no edition, no command id and no correlation")]
 async fn output_carries_nothing_else(w: &mut HandlingWorld) {
-    let hpb::Output { root: _, body: _ } = &reacted(w)[0];
-}
-
-#[then("the answer is not refused")]
-async fn react_not_refused(w: &mut HandlingWorld) {
-    reacted(w);
+    // An Output is a root, a payload in its arm and its cause (decision
+    // 14.78): there is no field to carry anything else in.
+    let cpb::Output {
+        root: _,
+        body: _,
+        cause: _,
+    } = &reacted(w)[0];
 }
 
 #[then(
@@ -1299,10 +1441,13 @@ async fn react_not_refused(w: &mut HandlingWorld) {
 async fn command_then_fact(w: &mut HandlingWorld) {
     assert_eq!(
         reacted(w),
-        [
-            reserve_stock(Some(conf::uuid_of("inv-7"))),
-            stock_hold_requested()
-        ]
+        caused(
+            vec![
+                reserve_stock(Some(conf::uuid_of("inv-7"))),
+                stock_hold_requested()
+            ],
+            THAT_EVENT
+        )
     );
 }
 
@@ -1333,15 +1478,11 @@ async fn translate(w: &mut HandlingWorld, typed: prost_types::Any) {
                     .lock()
                     .unwrap()
                     .push((command.clone(), refusal.clone()));
-                let typed = refusal
-                    .typed
-                    .as_ref()
-                    .ok_or_else(|| HandlerError::Coded(CodedError::bug("NO_REFUSAL_OBJECT", [])))?;
-                if angzarr_router::type_name_from_url(&typed.type_url) != "orders.v1.StockShort" {
+                if angzarr_router::type_name_from_url(&refusal.type_url) != "orders.v1.StockShort" {
                     // Every other arm answers a Bug (decision 14.89).
                     return Err(CodedError::bug("UNHANDLED_REFUSAL", []).into());
                 }
-                let short = conf::orders::v1::StockShort::decode(typed.value.as_slice())
+                let short = conf::orders::v1::StockShort::decode(refusal.value.as_slice())
                     .map_err(|e| HandlerError::Other(e.to_string()))?;
                 Ok(conf::any_of(&conf::orders::v1::StockUnavailable {
                     item: short.item,
@@ -1356,7 +1497,7 @@ async fn translate(w: &mut HandlingWorld, typed: prost_types::Any) {
 }
 
 #[when(
-    regex = r#"^Translate is handed the refusal StockShort with item "([^"]*)" and on_hand (\d+), under FAILED_PRECONDITION, of a ReserveStock it sent$"#
+    regex = r#"^Translate is handed the refusal StockShort with item "([^"]*)" and on_hand (\d+) of a ReserveStock it sent$"#
 )]
 async fn translate_stock_short(w: &mut HandlingWorld, item: String, on_hand: u32) {
     translate(w, stock_short(&item, on_hand)).await;
@@ -1379,13 +1520,9 @@ async fn callback_called(w: &mut HandlingWorld) {
     let translated = w.translated.lock().unwrap();
     assert_eq!(translated.len(), 1, "called once");
     let (command, refusal) = &translated[0];
-    let Some(pb::reaction_delivery::Body::Command(delivered)) = delivered_reserve_stock().body
-    else {
-        panic!("the delivery's command arm");
-    };
-    assert_eq!(command, &delivered);
-    assert_eq!(refusal.status(), pb::RefusalStatus::FailedPrecondition);
-    assert_eq!(refusal.typed, Some(stock_short("apple", 0)));
+    let sent = sent_reserve_stock().page.and_then(|page| page.payload);
+    assert_eq!(Some(command), sent.as_ref());
+    assert_eq!(refusal, &stock_short("apple", 0));
 }
 
 #[then("the answer is the fact StockUnavailable as its only content")]
@@ -1404,10 +1541,10 @@ async fn answer_is_stock_unavailable(w: &mut HandlingWorld) {
     );
 }
 
-#[then("the answer sets no cover, no handling and no identity")]
+#[then("the answer sets no cover, no provenance and no identity")]
 async fn answer_sets_nothing_else(w: &mut HandlingWorld) {
     // TranslateResponse is the fact's payload alone (decision 14.78).
-    let hpb::TranslateResponse { fact: _ } = w
+    let cpb::TranslateResponse { fact: _ } = w
         .translate_result
         .as_ref()
         .expect("translated")

@@ -43,9 +43,9 @@ impl angzarr_embedded::ProjectorHandler for Recording {
 
     async fn dispatch(
         &self,
-        request: &angzarr_embedded::angzarr_router::hpb::ProjectRequest,
+        request: &angzarr_embedded::angzarr_router::cpb::ProjectRequest,
     ) -> Result<
-        angzarr_embedded::angzarr_router::hpb::ProjectResponse,
+        angzarr_embedded::angzarr_router::cpb::ProjectResponse,
         angzarr_embedded::angzarr_router::error::CodedError,
     > {
         let book = request.events.clone().unwrap_or_default();
@@ -53,7 +53,7 @@ impl angzarr_embedded::ProjectorHandler for Recording {
         if let Some(error) = self.fails.lock().unwrap().take() {
             return Err(error);
         }
-        Ok(angzarr_embedded::angzarr_router::hpb::ProjectResponse::default())
+        Ok(angzarr_embedded::angzarr_router::cpb::ProjectResponse::default())
     }
 }
 
@@ -121,7 +121,7 @@ fn purged_given(w: &mut Coordinator, order: String) {
 }
 
 #[when(regex = r#"^"(\w+)" catches up$"#)]
-async fn catches_up(w: &mut Coordinator, name: String) {
+pub(crate) async fn catches_up(w: &mut Coordinator, name: String) {
     match w.projectors.get(&name).cloned() {
         Some(projected) => {
             let recording = Recording {
@@ -174,7 +174,7 @@ fn handed_tombstone(w: &mut Coordinator, name: String, order: String, n: u64, no
     let [book] = books.as_slice() else {
         panic!("one book: {books:?}");
     };
-    let sequences: Vec<u64> = book.pages.iter().map(|p| p.sequence).collect();
+    let sequences: Vec<u64> = book.pages.iter().map(|p| p.plain_sequence()).collect();
     assert_eq!(sequences, [n], "the tombstone alone");
     assert!(angzarr_embedded::angzarr_ports::tombstone::is(
         &book.pages[0]
@@ -224,7 +224,7 @@ fn stored(w: &Coordinator, cover: &Cover) -> Vec<angzarr_embedded::v1::EventPage
 fn tombstones(pages: &[angzarr_embedded::v1::EventPage]) -> Vec<u64> {
     (pages.iter())
         .filter(|p| angzarr_embedded::angzarr_ports::tombstone::is(p))
-        .map(|p| p.sequence)
+        .map(|p| p.plain_sequence())
         .collect()
 }
 
@@ -239,13 +239,13 @@ fn destroyed(w: &mut Coordinator, order: String, n: u64) {
         angzarr_embedded::angzarr_ports::tombstone::is(last),
         "{last:?}"
     );
-    assert_eq!(last.sequence, n);
+    assert_eq!(last.plain_sequence(), n);
 }
 
 #[then(regex = r#"^order "([\w-]+)" is still listed$"#)]
 fn still_listed(w: &mut Coordinator, order: String) {
     let cover = w.cover("order", &order);
-    assert!(futures_ready(w.store.list_streams()).contains(&cover));
+    assert!(futures_ready(w.store.list_streams(None)).contains(&cover));
 }
 
 #[when(regex = r#"^an event is appended to order "([\w-]+)"$"#)]
@@ -259,7 +259,7 @@ fn holds_after(w: &mut Coordinator, order: String, n: u64) {
     let cover = w.cover("order", &order);
     let pages = stored(w, &cover);
     let last = pages.last().expect("a stream");
-    assert_eq!(last.sequence, n);
+    assert_eq!(last.plain_sequence(), n);
     assert!(!angzarr_embedded::angzarr_ports::tombstone::is(last));
 }
 
@@ -290,7 +290,7 @@ fn forked(w: &mut Coordinator, order: String, edition: String) {
     let cover = in_edition(w, &order, &edition);
     let head = futures_ready(w.store.head(StreamRef::try_from(&cover).unwrap())).next_sequence;
     let fork = angzarr_embedded::v1::EventPage {
-        sequence: head,
+        sequence: Some(angzarr_embedded::v1::Sequence::at(head)),
         body: Some(angzarr_embedded::v1::event_page::Body::MetaEvent(
             angzarr_embedded::v1::MetaEvent {
                 kind: Some(angzarr_embedded::v1::meta_event::Kind::Created(
@@ -328,7 +328,7 @@ fn edition_ends(w: &mut Coordinator, edition: String, order: String, n: u64) {
         angzarr_embedded::angzarr_ports::tombstone::is(last),
         "{last:?}"
     );
-    assert_eq!(last.sequence, n);
+    assert_eq!(last.plain_sequence(), n);
     assert!(
         pages.iter().any(angzarr_embedded::angzarr_ports::is_fork),
         "its fork is kept"
@@ -338,7 +338,10 @@ fn edition_ends(w: &mut Coordinator, edition: String, order: String, n: u64) {
 #[then(regex = r#"^order "([\w-]+)" in main still holds events at sequences 0 to (\d+)$"#)]
 fn main_still_holds(w: &mut Coordinator, order: String, last: u64) {
     let cover = w.cover("order", &order);
-    let sequences: Vec<u64> = stored(w, &cover).iter().map(|p| p.sequence).collect();
+    let sequences: Vec<u64> = stored(w, &cover)
+        .iter()
+        .map(|p| p.plain_sequence())
+        .collect();
     assert_eq!(sequences, (0..=last).collect::<Vec<_>>());
 }
 
@@ -425,7 +428,7 @@ async fn delivers_run(w: &mut Coordinator, first: String, last: String, name: St
 fn last_run(w: &Coordinator, name: &str) -> Vec<u64> {
     let books = w.projectors[name].books.lock().unwrap().clone();
     let book = books.last().expect("a run delivered");
-    book.pages.iter().map(|p| p.sequence).collect()
+    book.pages.iter().map(|p| p.plain_sequence()).collect()
 }
 
 #[then(regex = r#"^the run of sequences (\d+) to (\d+) is delivered to "(\w+)" again$"#)]
@@ -435,7 +438,13 @@ async fn delivered_again(w: &mut Coordinator, first: u64, last: u64, name: Strin
     let books = w.projectors[&name].books.lock().unwrap().clone();
     let runs = books
         .iter()
-        .filter(|b| b.pages.iter().map(|p| p.sequence).collect::<Vec<_>>() == run)
+        .filter(|b| {
+            b.pages
+                .iter()
+                .map(|p| p.plain_sequence())
+                .collect::<Vec<_>>()
+                == run
+        })
         .count();
     assert_eq!(runs, 2, "{books:?}");
 }
@@ -450,7 +459,7 @@ fn one_stream_each(w: &mut Coordinator) {
     let covers: BTreeSet<String> = books.iter().map(|b| format!("{:?}", b.cover)).collect();
     assert_eq!(covers.len(), 2, "each stream's run: {books:?}");
     for book in &books {
-        let sequences: Vec<u64> = book.pages.iter().map(|p| p.sequence).collect();
+        let sequences: Vec<u64> = book.pages.iter().map(|p| p.plain_sequence()).collect();
         assert!(sequences.windows(2).all(|p| p[0] < p[1]), "{book:?}");
     }
 }

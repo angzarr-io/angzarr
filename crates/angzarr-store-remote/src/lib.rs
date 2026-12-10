@@ -1,24 +1,28 @@
-//! The subscriber's half of a REMOTE PROJECTOR: a projector registered with
-//! the writer's kernel whose fold runs here, in another process.
-//! `docs/design/remote-tail.md`
-//! is the design and `tests/` is the contract it must meet.
+//! The broker-free `Subscribe` client: a remote event handler's reads of a
+//! writer in another process, for a subscriber that does not join the bus
+//! (angzarr-project's `docs/design/cross-process-delivery.md`, section 5).
 //!
-//! The writer pushes each committed book at its projector step, down a
-//! gRPC stream, within this subscriber's credit
-//! (`RemoteProjectorService.Follow`); it never waits for a subscriber. This
-//! crate is what the subscriber runs:
-//!
-//! - `RemoteProjectorTransport`: angzarr-bus's push `Transport` over
-//!   `Follow`, opened at the subscriber's marks (`Opening::marks`, which
-//!   the bus reads from the subscription's tracker, wherever it keeps
-//!   them). The bus (`Hub`) on top of it is unchanged: its gap recovery and
-//!   catch-up read the writer's store through `RemoteStore`'s `EventRead`
-//!   (`GetEvents`, `ListStreams`), and it de-duplicates by stream sequence.
+//! - `SubscribeTransport`: angzarr-bus's push `Transport` over
+//!   `EventStreamService.Subscribe`, one subscription per domain of the
+//!   scope and timeline (`DomainFrom`), opened at the subscriber's marks
+//!   (`Opening::marks`, which the bus reads from the subscription's
+//!   tracker, wherever it keeps them). The writer catches each stream up
+//!   from there, then sends what commits after. The bus (`Hub`) on top of
+//!   it is unchanged: its gap recovery reads the writer's store through
+//!   `RemoteStore`, and it de-duplicates by stream sequence.
 //! - `RemoteStore`: `EventRead` over `EventQueryService.GetEvents` and
-//!   `ListStreams`, behind the writer's bearer gate. It writes nothing.
+//!   `ListStreams` over its `ListStreams` (with the domain filter), behind
+//!   the writer's bearer gate. It writes nothing.
+//!
+//! Events only: no presence, and no credit protocol beyond the transport's
+//! own flow control.
 
 mod remote;
 mod transport;
 
+#[cfg(test)]
+#[path = "writer.test.rs"]
+mod writer;
+
 pub use remote::{Bearer, RemoteStore};
-pub use transport::RemoteProjectorTransport;
+pub use transport::SubscribeTransport;

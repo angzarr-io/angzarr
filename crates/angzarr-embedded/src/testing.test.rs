@@ -6,7 +6,7 @@ use crate::testing::{block_on_ready, Harness, Ready, Samples};
 use crate::toys::{cover, registry, Account, AccountCmd, AccountEvent};
 use crate::v1::event_meta::Causation;
 use crate::v1::CommandBook;
-use crate::{CommandBookExt, Failure, Handled, KernelError, Payload, Timestamp};
+use crate::{Answer, CommandBookExt, Failure, Handled, KernelError, Payload, Timestamp};
 
 fn account() -> Harness<Account> {
     Harness::new(registry(), cover("account", 1))
@@ -56,7 +56,7 @@ fn given_events_are_stored_as_recorded_pages() {
     harness.given([AccountEvent::Deposited(5)]);
     let pages = harness.pages();
     assert_eq!(
-        pages.iter().map(|p| p.sequence).collect::<Vec<_>>(),
+        pages.iter().map(|p| p.plain_sequence()).collect::<Vec<_>>(),
         [0, 1, 2]
     );
     let meta = |n: usize| pages[n].meta.clone().expect("stamped");
@@ -78,7 +78,10 @@ fn given_events_are_stored_as_recorded_pages() {
     assert_eq!(
         meta(1).causation,
         Some(Causation::Command(crate::v1::CommandCause {
-            command_id: Some(Samples::command_id(1))
+            command_id: Some(Samples::command_id(1)),
+            provenance: Some(crate::v1::command_cause::Provenance::Client(
+                crate::v1::ClientCause {},
+            )),
         }))
     );
     assert_eq!(meta(2).correlation_id, Some(Samples::command_id(2)));
@@ -117,9 +120,11 @@ fn a_refusal_is_answered_and_records_nothing() {
         refused.rejection::<crate::toys::Refused>(),
         Some(&crate::toys::Refused::NotOpen)
     );
+    // Keyed by the typed refusal's own type, never a framework reason
+    // (decision 14.124).
     assert_eq!(
         coded_diagnostic::Diagnostic::code(&refused),
-        "ANGZARR_REASON_COMMAND_REFUSED"
+        "toy.v1.ToyRefusal"
     );
     assert!(harness.pages().is_empty());
 }
@@ -155,11 +160,11 @@ fn a_book_is_handled_as_sent() {
         .with_id(Samples::command_id(40));
     assert!(matches!(
         harness.when_book(book.clone()).handled(),
-        Ok(Handled::Applied(_))
+        Ok(Answer::Accepted(Handled::Applied(_)))
     ));
     assert!(matches!(
         harness.when_book(book).handled(),
-        Ok(Handled::Duplicate(..))
+        Ok(Answer::Accepted(Handled::Duplicate(..)))
     ));
     assert_eq!(harness.pages().len(), 1);
 }

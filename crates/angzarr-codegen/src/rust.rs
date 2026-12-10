@@ -348,7 +348,7 @@ fn wire_settings(messages: &[MessageDescriptor], at: &Layer) -> TokenStream {
 
 /// The runtime's types a handler reads and fails with, re-exported under
 /// the domain layer's names: the contexts, `Compensation`, `Failed` with its
-/// statuses, and `Report`.
+/// retryable statuses, and `Report`.
 fn handler_reexports() -> TokenStream {
     let root = root();
     quote! {
@@ -366,9 +366,9 @@ fn handler_reexports() -> TokenStream {
         /// was handed it: what a fact's continuation step reads.
         pub use #root::markup::CommandContext;
 
-        /// The refused answer a policy's refusal callback reads besides
-        /// the refused command and the refusal: the status it travelled as,
-        /// the delivery, the trigger and its metadata.
+        /// The refused answer a policy's refusal callback reads: the
+        /// refused command as delivered, the refusal, the trigger and its
+        /// metadata.
         pub use #root::markup::Refused;
 
         /// What a projector's handler reads besides the event: the stream
@@ -381,12 +381,10 @@ fn handler_reexports() -> TokenStream {
         /// it, and the rollback built from them.
         pub use #root::markup::Compensation;
 
-        /// What a command handler fails with, one of four classes:
-        /// `Failed::Rejected`, one of the command's typed refusals under
-        /// a [`BusinessStatus`] (the one the refusal message declares);
-        /// `Failed::immediate(&bug)`, ABORTED under the
-        /// [`Bug`]'s key, "re-read and re-decide", back to a caller at
-        /// once and re-run as a policy's step; `Failed::Bug`, a [`Bug`],
+        /// What a command handler fails with, one of three:
+        /// `Failed::Rejected`, one of the command's typed refusals, an OK
+        /// answer the caller reads from the response body;
+        /// `Failed::Bug`, a [`Bug`],
         /// dead-lettered at once; or `Failed::retryable_bug(status, &bug)`,
         /// a [`Bug`] under the [`RetryableStatus`] the handler picks,
         /// retried with capped backoff, then dead-lettered.
@@ -399,7 +397,7 @@ fn handler_reexports() -> TokenStream {
         /// since the work may have happened (a command is, by its
         /// `command_id`); `ResourceExhausted` means wait longer before
         /// resending (a quota or a capacity limit was hit).
-        pub use #root::markup::{BusinessStatus, Failed, RetryableStatus, Unrefusable};
+        pub use #root::markup::{Failed, RetryableStatus, Unrefusable};
 
         /// Why an aggregate's or a process manager's `restore` refuses a
         /// snapshot: a diagnostic key and its args, never text.
@@ -409,13 +407,12 @@ fn handler_reexports() -> TokenStream {
 
 /// What the user's handlers read and fail with, under the domain layer's
 /// names, so a user file imports only `crate::domain`: the runtime's
-/// contexts and its `Failed`, `Unrefusable`, `BusinessStatus` and
-/// `RetryableStatus` re-exported ([`handler_reexports`]), `Refusal`, the
-/// status a refusal message declares, and `Bug`, a defect: a diagnostic key
-/// and its args, never text (decision 14.37).
+/// contexts and its `Failed`, `Unrefusable` and `RetryableStatus`
+/// re-exported ([`handler_reexports`]), and `Bug`, a
+/// defect: a diagnostic key and its args, never text (decision 14.37).
 ///
 /// A layer `serving` no handler (a package of types alone, which another
-/// package's component reaches) re-exports only what its own `Refusal` and
+/// package's component reaches) re-exports only what its own refusals and
 /// `Bug` name, so nothing it imports goes unused.
 fn handler_context(serving: bool) -> TokenStream {
     let root = root();
@@ -423,23 +420,12 @@ fn handler_context(serving: bool) -> TokenStream {
         handler_reexports()
     } else {
         quote! {
-            /// What a command handler fails with, and the status a typed
-            /// refusal is refused under.
-            pub use #root::markup::{BusinessStatus, Failed, Unrefusable};
+            /// What a command handler fails with.
+            pub use #root::markup::{Failed, Unrefusable};
         }
     };
     quote! {
         #reexports
-
-        /// A typed refusal message: the status it is refused under, the
-        /// `(refusal_status)` its message declares (there is no default).
-        /// Every refusal message of the domain layer implements it; a
-        /// generated adapter refuses under it, and a hand-written handler
-        /// reads it for the same status.
-        pub trait Refusal {
-            /// The business status the refusal is refused with.
-            const REFUSAL_STATUS: BusinessStatus;
-        }
 
         /// A bug: a defect, never a business answer. The other class a
         /// handler fails with besides a typed refusal. A command handler
@@ -542,31 +528,7 @@ fn refusal_diagnostic(message: &MessageDescriptor) -> TokenStream {
             args
         }
     };
-    let status = business_status(crate::model::message_status(message));
-    let status = quote! {
-        impl Refusal for #name {
-            const REFUSAL_STATUS: BusinessStatus = BusinessStatus::#status;
-        }
-
-        impl #name {
-            /// `failed`, its refusal under the status this message declares
-            /// ([`Refusal::REFUSAL_STATUS`]), whatever status it was given;
-            /// any other failure unchanged. What the generated adapter
-            /// refuses with.
-            pub fn with_declared_status(failed: Failed<#name>) -> Failed<#name> {
-                match failed {
-                    Failed::Rejected { rejection, .. } => Failed::Rejected {
-                        rejection,
-                        status: <#name as Refusal>::REFUSAL_STATUS,
-                    },
-                    other => other,
-                }
-            }
-        }
-    };
     quote! {
-        #status
-
         /// A bug of the handler refusing with this, as it fails:
         /// `Failed::Bug`.
         impl ::core::convert::From<Bug> for Failed<#name> {
@@ -593,32 +555,6 @@ fn refusal_diagnostic(message: &MessageDescriptor) -> TokenStream {
     }
 }
 
-/// A choice's `with_declared_status`: its refusal under the status the
-/// chosen type declares ([`Refusal::REFUSAL_STATUS`]).
-fn choice_status(name: &syn::Ident, input: &crate::model::Input) -> TokenStream {
-    let arms = input.refuses.iter().map(|r| {
-        let ty = ident(r.name());
-        quote!(#name::#ty(_) => <#ty as Refusal>::REFUSAL_STATUS)
-    });
-    quote! {
-        impl #name {
-            /// `failed`, its refusal under the status the chosen type
-            /// declares ([`Refusal::REFUSAL_STATUS`]), whatever status it
-            /// was given; any other failure unchanged. What the generated
-            /// adapter refuses with.
-            pub fn with_declared_status(failed: Failed<#name>) -> Failed<#name> {
-                match failed {
-                    Failed::Rejected { rejection, .. } => {
-                        let status = match &rejection { #(#arms),* };
-                        Failed::Rejected { rejection, status }
-                    }
-                    other => other,
-                }
-            }
-        }
-    }
-}
-
 /// What a command naming several `refuses` types refuses with: one of
 /// them, each `From` its type, its diagnostic the chosen one's, and
 /// `widen`, which hands the adapter's markup its own choice.
@@ -629,10 +565,7 @@ fn refusal_choice(input: &crate::model::Input) -> TokenStream {
         " What {} refuses with: one of its refuses types.",
         input.message.name()
     );
-    let coded = choice_status(&name, input);
     quote! {
-        #coded
-
         #[doc = #doc]
         #[derive(Clone, Debug, PartialEq)]
         pub enum #name { #(#types(#types)),* }
@@ -653,13 +586,9 @@ fn refusal_choice(input: &crate::model::Input) -> TokenStream {
                 #(#types: Into<Y>,)*
             {
                 match failed {
-                    Failed::Rejected { rejection, status } => Failed::Rejected {
-                        rejection: match rejection {
-                            #(#name::#types(refusal) => refusal.into(),)*
-                        },
-                        status,
-                    },
-                    Failed::Immediate(report) => Failed::Immediate(report),
+                    Failed::Rejected(rejection) => Failed::Rejected(match rejection {
+                        #(#name::#types(refusal) => refusal.into(),)*
+                    }),
                     Failed::Bug(report) => Failed::Bug(report),
                     Failed::RetryableBug { status, report } => Failed::RetryableBug { status, report },
                 }
@@ -696,25 +625,6 @@ fn refusal_choice(input: &crate::model::Input) -> TokenStream {
             }
         }
     }
-}
-
-/// The `BusinessStatus` variant of a `refusal_status` number (a
-/// `google.rpc.Code`, decision 14.52): a business-fatal status, or ABORTED
-/// (decision 14.111); unmarked, or a number outside that set,
-/// FAILED_PRECONDITION.
-fn business_status(code: i32) -> syn::Ident {
-    format_ident!(
-        "{}",
-        match code {
-            3 => "InvalidArgument",
-            5 => "NotFound",
-            6 => "AlreadyExists",
-            7 => "PermissionDenied",
-            10 => "Aborted",
-            11 => "OutOfRange",
-            _ => "FailedPrecondition",
-        }
-    )
 }
 
 /// The statement pushing `field` onto a refusal's args when it is set:

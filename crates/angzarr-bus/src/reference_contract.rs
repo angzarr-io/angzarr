@@ -24,11 +24,12 @@ use angzarr_ports::{
     is_fork, Append, BoxFuture, EventStore, Mark, MaybeSend, PositionKey, PositionStore, Processed,
     StoreError, StreamRef, Write,
 };
-use angzarr_proto::ids::policy_command_id;
+use angzarr_proto::ids::reaction_id;
+use angzarr_proto::v1::command_cause::Provenance;
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{
-    event_page, meta_event, CommandCause, Cover, EditionCreated, EventMeta, EventPage, EventRef,
-    MetaEvent,
+    event_page, meta_event, ClientCause, CommandCause, Cover, EditionCreated, EventMeta, EventPage,
+    EventRef, MetaEvent, Produced, Sequence,
 };
 use coded_diagnostic::{Arg, Diagnostic, Report};
 use prost_types::Any;
@@ -162,7 +163,7 @@ where
     async fn react<'a>(&'a self, policy: &'a Policy, name: &'a str, item: Item<'a>) -> Answer {
         let trigger = EventRef {
             stream: Some(item.stream.clone()),
-            sequence: item.sequence,
+            sequence: Some(Sequence::at(item.sequence)),
         };
         let position = [(item.stream, item.recorded, item.sequence + 1)];
         let roots = match policy.react.react(&trigger).await {
@@ -188,12 +189,19 @@ where
                 root: Some(root),
                 edition: item.stream.edition.clone(),
             };
-            let id = policy_command_id(&trigger, name, index as u32).unwrap_or_default();
+            let cause = CommandCause {
+                command_id: Some(reaction_id(&trigger, name, index as u32).unwrap_or_default()),
+                provenance: Some(Provenance::Produced(Produced {
+                    causation: Some(trigger.clone()),
+                    component: name.to_string(),
+                    depth: 1,
+                })),
+            };
             let positions = match index == last {
                 true => &position[..],
                 false => &[],
             };
-            if let Err(error) = self.output(name, positions, Some((&target, id))).await {
+            if let Err(error) = self.output(name, positions, Some((&target, cause))).await {
                 return Answer::Held(Report::of(&error));
             }
         }
@@ -225,7 +233,7 @@ impl<'s, E, S: EventStore> Reference<'s, E, S> {
         &self,
         name: &str,
         positions: &[(&Cover, u64, u64)],
-        target: Option<(&Cover, angzarr_proto::v1::Uuid)>,
+        target: Option<(&Cover, CommandCause)>,
     ) -> Result<(), StoreError> {
         let next = positions.iter().map(|(_, _, next)| *next).max();
         match self.output_once(name, positions, target).await {
@@ -241,7 +249,7 @@ impl<'s, E, S: EventStore> Reference<'s, E, S> {
         &self,
         name: &str,
         positions: &[(&Cover, u64, u64)],
-        target: Option<(&Cover, angzarr_proto::v1::Uuid)>,
+        target: Option<(&Cover, CommandCause)>,
     ) -> Result<(), StoreError> {
         let keyed: Vec<Mark<'_>> = (positions.iter())
             .map(|(stream, expected, next)| {
@@ -252,10 +260,11 @@ impl<'s, E, S: EventStore> Reference<'s, E, S> {
                 })
             })
             .collect::<Result<_, StoreError>>()?;
-        let Some((target, id)) = target else {
+        let Some((target, cause)) = target else {
             return self.store.write(Write::marks(name, &keyed)).await.map(drop);
         };
         let sref = StreamRef::try_from(target)?;
+        let id = cause.command_id.clone().unwrap_or_default();
         let uuid = angzarr_proto::uuid::Uuid::from_bytes(id.to_bytes().unwrap_or_default());
         if !self.store.find_command(sref, uuid).await?.is_empty() {
             if keyed.is_empty() {
@@ -264,7 +273,7 @@ impl<'s, E, S: EventStore> Reference<'s, E, S> {
             return self.store.write(Write::marks(name, &keyed)).await.map(drop);
         }
         let head = self.store.read(sref, 0, None).await?.next_sequence;
-        let page = [page(head, Some(id))];
+        let page = [page(head, Some(cause))];
         let write = Write {
             events: Some(Append {
                 stream: sref,
@@ -278,20 +287,16 @@ impl<'s, E, S: EventStore> Reference<'s, E, S> {
     }
 }
 
-/// An event at `sequence`, caused by command `id` if any.
-pub fn page(sequence: u64, id: Option<angzarr_proto::v1::Uuid>) -> EventPage {
+/// An event at `sequence`, caused by the command `cause` if any.
+pub fn page(sequence: u64, cause: Option<CommandCause>) -> EventPage {
     EventPage {
-        sequence,
+        sequence: Some(Sequence::at(sequence)),
         body: Some(event_page::Body::Event(Any {
             type_url: "type.googleapis.com/angzarr.bus.test.Happened".to_string(),
             value: Vec::new(),
         })),
         meta: Some(EventMeta {
-            causation: id.map(|id| {
-                Causation::Command(CommandCause {
-                    command_id: Some(id),
-                })
-            }),
+            causation: cause.map(Causation::Command),
             ..EventMeta::default()
         }),
     }
@@ -502,7 +507,7 @@ impl<L: Live> ReferenceRun<L> {
     async fn commit(&self, stream: &Cover, page: EventPage) {
         let sref = StreamRef::try_from(stream).unwrap();
         let pages = [page];
-        let head = pages[0].sequence;
+        let head = pages[0].plain_sequence();
         let write = Write::append(sref.domain, sref, head, &pages);
         self.memory().write(write).await.unwrap();
         self.live.committed(stream, &pages).await;
@@ -511,7 +516,7 @@ impl<L: Live> ReferenceRun<L> {
     /// Fork edition stream `stream` at its head (main's, while unforked).
     async fn fork(&self, stream: &Cover) {
         let created = EventPage {
-            sequence: self.head(stream).await,
+            sequence: Some(Sequence::at(self.head(stream).await)),
             body: Some(event_page::Body::MetaEvent(MetaEvent {
                 kind: Some(meta_event::Kind::Created(EditionCreated {})),
             })),
@@ -565,7 +570,11 @@ impl<L: Live> Harness for ReferenceRun<L> {
         let head = self.head(stream).await;
         let n = self.commands.fetch_add(1, Ordering::SeqCst);
         let id = angzarr_proto::v1::Uuid::from_bytes(u128::from(n + 1).to_be_bytes());
-        self.commit(stream, page(head, Some(id))).await;
+        let cause = CommandCause {
+            command_id: Some(id),
+            provenance: Some(Provenance::Client(ClientCause {})),
+        };
+        self.commit(stream, page(head, Some(cause))).await;
     }
 
     #[cfg(feature = "purge")]
@@ -574,7 +583,7 @@ impl<L: Live> Harness for ReferenceRun<L> {
         let sref = StreamRef::try_from(stream).unwrap();
         self.memory().purge(sref, head).await.unwrap();
         let tombstone: Vec<EventPage> = (self.pages(stream).await.into_iter())
-            .filter(|page| page.sequence >= head)
+            .filter(|page| page.plain_sequence() >= head)
             .collect();
         self.live.committed(stream, &tombstone).await;
     }
@@ -673,7 +682,7 @@ impl<L: Live> TransportHarness for ReferenceRun<L> {
     }
 
     async fn stored(&self, stream: &Cover, sequence: u64) -> Option<EventPage> {
-        (self.pages(stream).await.into_iter()).find(|page| page.sequence == sequence)
+        (self.pages(stream).await.into_iter()).find(|page| page.plain_sequence() == sequence)
     }
 
     fn deadline(&self) -> Pin<Box<dyn Future<Output = ()> + '_>> {

@@ -6,6 +6,8 @@
 //! - `unsupported_*`: angzarr-cli has no surface of the kind.
 //! - `unbound*`: angzarr-cli may well satisfy it, but no step binding
 //!   drives it yet.
+//! - `pending_*`: a generated shape the embedded runtime or a client does
+//!   not take yet; the generator emits it with the runtime's rework.
 //!
 //! A tag names a scenario by its ID (`C-0517`) or one row of an outline's
 //! examples, counted from 1 across its tables (`C-0517#2`).
@@ -38,13 +40,53 @@ const UNBOUND_HANDWRITTEN: Tag = Tag {
     why: "a hand-written attribute contradicting the option: no entry point reads a user's markup against the protos",
 };
 
+/// A process manager taking events only (decision 14.118): the embedded
+/// runtime's `#[process_manager]` still decides commands and facts, so the
+/// generator keeps a process manager's inputs until it handles events.
+const PENDING_PM_EVENTS: Tag = Tag {
+    name: "pending_process_manager_events",
+    why: "a process manager handling events only: the embedded runtime's process manager still takes commands and facts",
+};
+
+/// A reaction and refusal callback narrowed to the handler's sends
+/// (decision 14.126): the embedded policy markup's outputs and refusal
+/// choice are per target, not per sender.
+const PENDING_SENDS_SHAPES: Tag = Tag {
+    name: "pending_sends_narrowing",
+    why: "a reaction and refusal callback narrowed to the sends: the embedded policy markup's outputs and refusal choice are per target",
+};
+
+/// A client's answer, accepted or one of a per-command refusal union
+/// (decision 14.124): no generated client surface answers so yet.
+const PENDING_CLIENT_ANSWER: Tag = Tag {
+    name: "pending_client_answer",
+    why: "a generated client answer of accepted or a per-command refusal union: no generated client surface answers so yet",
+};
+
+/// An AGGREGATE_HANDLES command's window and its resolve (decision
+/// 14.122): the embedded runtime has no window to hand a handler yet.
+const PENDING_WINDOW: Tag = Tag {
+    name: "pending_conflict_window",
+    why: "an AGGREGATE_HANDLES handler's window and resolve: the embedded runtime hands no window yet",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_options.feature
+    ("C-1036", PENDING_PM_EVENTS),
+    ("C-0855#3", PENDING_PM_EVENTS),
+    ("C-1040", PENDING_PM_EVENTS),
+    ("C-1041", PENDING_PM_EVENTS),
+    ("C-1042", PENDING_SENDS_SHAPES),
+    ("C-1044", PENDING_SENDS_SHAPES),
+    ("C-1047", PENDING_CLIENT_ANSWER),
+    ("C-1048", PENDING_WINDOW),
     ("C-0876", UNBOUND_BUILT),
     ("C-0877", UNBOUND_HANDWRITTEN),
     // descriptor.feature
     ("C-0565", UNBOUND_BUILT),
+    ("C-0716#2", PENDING_PM_EVENTS),
+    ("C-1034", PENDING_PM_EVENTS),
 ];
 
 /// The scenario's ID, its one `@C-NNNN` tag.
@@ -174,7 +216,7 @@ pub fn check(features: &str) {
             !TAGGED[..n].iter().any(|(k, _)| k == wanted),
             "{wanted} is tagged twice"
         );
-        let kinds = ["divergence_", "unsupported_", "unbound"];
+        let kinds = ["divergence_", "unsupported_", "unbound", "pending_"];
         assert!(
             kinds.iter().any(|kind| tag.name.starts_with(kind)),
             "{wanted}: {}",

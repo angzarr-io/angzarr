@@ -1,16 +1,17 @@
-//! PolicyDispatch's Translate: the one refusal path (decision 46 #5)
-//! through the policy's ONE refusal callback (decision 14.89), handed the
-//! refused command, the target's typed refusal and the full context, and
-//! answering a domestic fact's payload alone, or a bug; a policy written by
-//! hand with no callback answers ANGZARR_REASON_NO_REFUSAL_HANDLER.
+//! PolicyDispatch's Translate: the one refusal path through the policy's
+//! ONE refusal callback (decision 14.89), handed the refused command as it
+//! was sent, the destination's typed refusal, packed, and the full context
+//! (decision 14.126), and answering a domestic fact's payload alone, or a
+//! bug; a policy written by hand with no callback answers
+//! ANGZARR_REASON_NO_REFUSAL_HANDLER.
 
 use std::sync::{Arc, Mutex};
 
 use prost::Message;
 use prost_types::Any;
 
+use crate::cpb;
 use crate::error::{AngzarrReason, CodedError, HandlerError};
-use crate::hpb;
 use crate::pb;
 use crate::policy::PolicyDispatch;
 use crate::router::RouterBuilder;
@@ -27,57 +28,70 @@ fn hold_funds() -> Any {
     any_of(&HoldFunds { amount: 150 })
 }
 
-/// The HoldFunds as the policy's coordinator delivered it, in the arm
-/// `body` picks.
-fn delivered(body: fn(Any) -> pb::reaction_delivery::Body) -> pb::ReactionDelivery {
-    pb::ReactionDelivery {
+/// The HoldFunds as the policy's coordinator sent it: produced by the
+/// buy-in's event at `cause` (part `sub`).
+fn sent(cause: u64, sub: u32) -> pb::CommandBook {
+    pb::CommandBook {
         cover: Some(stream("wallet", Some("what-if"), 2)),
-        body: Some(body(hold_funds())),
-        command_id: Some(uuid_of(9)),
-        correlation_id: Some(uuid_of(7)),
-        causation: Some(pb::EventRef {
-            stream: Some(stream("buyin", Some("what-if"), 7)),
-            sequence: 3,
+        page: Some(pb::CommandPage {
+            payload: Some(hold_funds()),
+            provenance: Some(pb::command_page::Provenance::Produced(pb::Produced {
+                causation: Some(pb::EventRef {
+                    stream: Some(stream("buyin", Some("what-if"), 7)),
+                    sequence: Some(pb::Sequence {
+                        sequence: cause,
+                        sub,
+                        sub_count: None,
+                    }),
+                }),
+                component: "buyin-wallet".to_string(),
+                depth: 1,
+            })),
+            command_id: Some(uuid_of(9)),
+            correlation_id: Some(uuid_of(7)),
         }),
-        component: "buyin-wallet".to_string(),
     }
 }
 
-fn trigger_book() -> pb::EventBook {
-    let mut page = sequenced_event_page(3, any_of(&BuyInStarted { amount: 150 }));
+/// A buy-in page at `sequence` whose correlation's bytes are `correlation`.
+fn buyin_page(sequence: u64, correlation: u8) -> pb::EventPage {
+    let mut page = sequenced_event_page(sequence, any_of(&BuyInStarted { amount: 150 }));
     page.meta = Some(pb::EventMeta {
-        correlation_id: Some(uuid_of(7)),
+        correlation_id: Some(uuid_of(correlation)),
         ..Default::default()
     });
+    page
+}
+
+/// A trigger book of two buy-in events, at 2 and 3, the one at 3 the
+/// HoldFunds' cause.
+fn trigger_book() -> pb::EventBook {
     pb::EventBook {
         cover: Some(stream("buyin", Some("what-if"), 7)),
-        pages: vec![page],
+        pages: vec![buyin_page(2, 6), buyin_page(3, 7)],
         ..Default::default()
     }
 }
 
-fn request() -> hpb::TranslateRequest {
-    hpb::TranslateRequest {
+fn request() -> cpb::TranslateRequest {
+    cpb::TranslateRequest {
         trigger: Some(trigger_book()),
-        command: Some(delivered(pb::reaction_delivery::Body::Command)),
-        refusal: Some(hpb::Refusal {
-            status: pb::RefusalStatus::FailedPrecondition as i32,
-            typed: Some(insufficient()),
-        }),
+        command: Some(sent(3, 0)),
+        refusal: Some(insufficient()),
     }
 }
 
 /// What the callback was handed: the command, the refusal, the trigger's
-/// cover, sequence and correlation, and the delivery.
+/// cover, sequence and correlation, and the command as sent.
 type Seen = Arc<
     Mutex<
         Vec<(
             Any,
-            hpb::Refusal,
+            Any,
             Option<pb::Cover>,
             u64,
             Option<pb::Uuid>,
-            pb::ReactionDelivery,
+            pb::CommandBook,
         )>,
     >,
 >;
@@ -92,15 +106,14 @@ fn buyin_wallet(seen: Seen) -> PolicyDispatch {
                 command.clone(),
                 refusal.clone(),
                 ctx.trigger.cover.cloned(),
-                ctx.trigger.sequence,
+                ctx.trigger.sequence.sequence,
                 ctx.trigger.meta.and_then(|m| m.correlation_id.clone()),
-                ctx.delivery.clone(),
+                ctx.command.clone(),
             ));
-            let typed = refusal.typed.as_ref().expect("typed");
-            if crate::type_name_from_url(&typed.type_url) != fq::<InsufficientFunds>() {
+            if crate::type_name_from_url(&refusal.type_url) != fq::<InsufficientFunds>() {
                 return Err(CodedError::bug("UNHANDLED_REFUSAL", []).into());
             }
-            let funds = InsufficientFunds::decode(typed.value.as_slice()).expect("decodes");
+            let funds = InsufficientFunds::decode(refusal.value.as_slice()).expect("decodes");
             Ok(any_of(&FundsUnavailable {
                 available: funds.available,
             }))
@@ -108,6 +121,7 @@ fn buyin_wallet(seen: Seen) -> PolicyDispatch {
     )
 }
 
+// The callback's answer is the domestic fact's payload alone.
 #[test]
 fn translate_answers_the_callbacks_domestic_fact_alone() {
     let answer = buyin_wallet(Seen::default())
@@ -115,42 +129,58 @@ fn translate_answers_the_callbacks_domestic_fact_alone() {
         .expect("translated");
     assert_eq!(
         answer,
-        hpb::TranslateResponse {
+        cpb::TranslateResponse {
             fact: Some(any_of(&FundsUnavailable { available: 100 })),
         }
     );
 }
 
-// The callback is handed the full context, read-only: the refused command
-// (its target's command choice), the typed refusal with its status, the
-// trigger's cover, sequence and metadata, and the delivery as delivered.
+// The callback is handed the full context, read-only: the refused command's
+// payload, the typed refusal, the trigger event its provenance names (here
+// the book's second page, at 3) and the command as it was sent.
 #[test]
-fn the_callback_reads_the_command_refusal_trigger_and_delivery() {
+fn the_callback_reads_the_command_refusal_trigger_and_command() {
     let seen = Seen::default();
     buyin_wallet(seen.clone())
         .translate(&request())
         .expect("translated");
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
-    let (command, refusal, cover, sequence, correlation, delivery) = &seen[0];
+    let (command, refusal, cover, sequence, correlation, sent_book) = &seen[0];
     assert_eq!(command, &hold_funds());
-    assert_eq!(refusal, request().refusal.as_ref().unwrap());
+    assert_eq!(refusal, &insufficient());
     assert_eq!(cover, &Some(stream("buyin", Some("what-if"), 7)));
-    assert_eq!(*sequence, 3);
+    assert_eq!(*sequence, 3, "the page the provenance names, not the first");
     assert_eq!(correlation, &Some(uuid_of(7)));
-    assert_eq!(delivery, &delivered(pb::reaction_delivery::Body::Command));
+    assert_eq!(sent_book, &sent(3, 0));
 }
 
-// Whichever arm the delivery carried, its payload is the refused input.
+// The trigger is the page the command's produced provenance names, its part
+// included; with none named or none matching, the book's first page.
 #[test]
-fn the_callback_is_handed_the_deliverys_payload_whichever_its_arm() {
-    let seen = Seen::default();
-    let mut req = request();
-    req.command = Some(delivered(pb::reaction_delivery::Body::Fact));
-    buyin_wallet(seen.clone())
-        .translate(&req)
-        .expect("translated");
-    assert_eq!(seen.lock().unwrap()[0].0, hold_funds());
+fn the_trigger_is_the_page_the_provenance_names_else_the_first() {
+    let mut book = trigger_book();
+    book.pages[1].sequence = Some(pb::Sequence {
+        sequence: 2,
+        sub: 1,
+        sub_count: None,
+    });
+    let page = crate::policy::trigger_page(&book, &sent(2, 1)).expect("a page");
+    assert_eq!(page.meta.as_ref().unwrap().correlation_id, Some(uuid_of(7)));
+    let unnamed = pb::CommandBook::default();
+    assert_eq!(
+        crate::policy::trigger_page(&trigger_book(), &unnamed),
+        trigger_book().pages.first()
+    );
+    assert_eq!(
+        crate::policy::trigger_page(&trigger_book(), &sent(9, 0)),
+        trigger_book().pages.first(),
+        "a cause the book does not hold"
+    );
+    assert_eq!(
+        crate::policy::trigger_page(&pb::EventBook::default(), &sent(3, 0)),
+        None
+    );
 }
 
 // A refusal the callback does not handle is a Bug (decision 14.89), never a
@@ -158,7 +188,7 @@ fn the_callback_is_handed_the_deliverys_payload_whichever_its_arm() {
 #[test]
 fn an_unhandled_refusal_or_a_failing_callback_is_a_bug() {
     let mut req = request();
-    req.refusal.as_mut().unwrap().typed = Some(any_of(&ReleaseFunds { amount: 1 }));
+    req.refusal = Some(any_of(&ReleaseFunds { amount: 1 }));
     let err = buyin_wallet(Seen::default())
         .translate(&req)
         .expect_err("a bug");
@@ -182,7 +212,7 @@ fn with_no_callback_translate_is_no_refusal_handler() {
     assert_eq!(err.extras.get("command_type"), Some(&hold_funds().type_url));
     assert_eq!(err.grpc, crate::error::GrpcCode::Internal);
     let err = PolicyDispatch::new("p", "buyin", "wallet")
-        .translate(&hpb::TranslateRequest::default())
+        .translate(&cpb::TranslateRequest::default())
         .expect_err("no callback");
     assert_eq!(err.extras.get("command_type"), Some(&String::new()));
 }
@@ -205,15 +235,21 @@ fn an_empty_request_reaches_the_callback_as_empty_parts() {
             Ok(Any::default())
         });
     assert_eq!(
-        policy.translate(&hpb::TranslateRequest::default()),
-        Ok(hpb::TranslateResponse {
+        policy.translate(&cpb::TranslateRequest::default()),
+        Ok(cpb::TranslateResponse {
             fact: Some(Any::default())
         }),
         "an empty fact is answered like any other (policies.md \u{a7}6)"
     );
     assert_eq!(
         *seen.lock().unwrap(),
-        vec![(Any::default(), hpb::Refusal::default(), None, 0, None)]
+        vec![(
+            Any::default(),
+            Any::default(),
+            None,
+            pb::Sequence::default(),
+            None
+        )]
     );
 }
 

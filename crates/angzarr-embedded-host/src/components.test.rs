@@ -15,12 +15,13 @@
 use std::path::Path;
 use std::time::Duration;
 
+use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
-use angzarr_embedded::angzarr_router::hpb;
 use angzarr_embedded::angzarr_router::router::{CommandHandler, PolicyComponent, ProjectorHandler};
 use angzarr_embedded::v1::{
-    command_page, component_descriptor, AggregateDescriptor, Command, CommandBook, CommandPage,
-    ComponentDescriptor, Cover, Fact, FactOrigin, StateDescriptor, Uuid,
+    command_page, component_descriptor, fact_page, AggregateDescriptor, ClientProvenance,
+    CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover, FactOrigin, FactPage,
+    ReferenceBook, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
     Any, EventStore, Failure, Kernel, MemoryDeadLetters, OnRetryable, Registry, Sampled, StreamRef,
@@ -65,8 +66,8 @@ fn send(domain: &str, n: u8, payload: Any) -> CommandBook {
     CommandBook {
         cover: Some(cover(domain)),
         page: Some(CommandPage {
-            body: Some(command_page::Body::Command(Command {
-                payload: Some(payload),
+            payload: Some(payload),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
             command_id: Some(Uuid::from_bytes([n; 16])),
@@ -76,18 +77,16 @@ fn send(domain: &str, n: u8, payload: Any) -> CommandBook {
 }
 
 /// Fact `n` to `domain`'s stream, from an outside source.
-fn tell(domain: &str, n: u8, payload: Any) -> CommandBook {
-    CommandBook {
+fn tell(domain: &str, n: u8, payload: Any) -> ReferenceBook {
+    ReferenceBook {
         cover: Some(cover(domain)),
-        page: Some(CommandPage {
-            body: Some(command_page::Body::Fact(Fact {
-                payload: Some(payload),
-                origin: Some(FactOrigin {
-                    external_id: format!("outside-{n}"),
-                    description: "a test's fact".to_string(),
-                }),
+        page: Some(FactPage {
+            payload: Some(payload),
+            provenance: Some(fact_page::Provenance::External(FactOrigin {
+                external_id: format!("outside-{n}"),
+                description: "a test's fact".to_string(),
             })),
-            ..CommandPage::default()
+            ..FactPage::default()
         }),
     }
 }
@@ -131,24 +130,33 @@ fn descriptor(name: &str, state_type: &str) -> ComponentDescriptor {
             state: Some(StateDescriptor {
                 type_name: state_type.to_string(),
             }),
+            ..AggregateDescriptor::default()
         })),
     }
 }
 
-/// The payload of a command or a fact.
-fn input(req: &hpb::HandleRequest) -> Any {
-    let page = req.input.as_ref().and_then(|c| c.page.as_ref());
-    match page.and_then(|p| p.body.as_ref()) {
-        Some(command_page::Body::Command(c)) => c.payload.clone().unwrap_or_default(),
-        Some(command_page::Body::Fact(f)) => f.payload.clone().unwrap_or_default(),
-        None => Any::default(),
-    }
+/// The payload of a command.
+fn input(req: &cpb::HandleRequest) -> Any {
+    (req.command.as_ref())
+        .and_then(|c| c.page.as_ref())
+        .and_then(|p| p.payload.clone())
+        .unwrap_or_default()
 }
 
-fn one_event(payload: Any, rules_version: &str) -> hpb::HandleResponse {
-    hpb::HandleResponse {
-        events: vec![payload],
-        state: None,
+/// The payload of a fact.
+fn fact_input(req: &cpb::RecordRequest) -> Any {
+    (req.fact.as_ref())
+        .and_then(|f| f.page.as_ref())
+        .and_then(|p| p.payload.clone())
+        .unwrap_or_default()
+}
+
+fn one_event(payload: Any, rules_version: &str) -> cpb::HandleResponse {
+    cpb::HandleResponse {
+        answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+            events: vec![payload],
+            state: None,
+        })),
         rules_version: rules_version.to_string(),
     }
 }
@@ -166,26 +174,26 @@ impl CommandHandler for Table {
         vec!["test.table.v1.Seat".to_string()]
     }
 
-    async fn dispatch(&self, req: &hpb::HandleRequest) -> Result<hpb::HandleResponse, CodedError> {
+    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
         let sent = input(req);
-        let is_fact = matches!(
-            req.input
-                .as_ref()
-                .and_then(|c| c.page.as_ref())
-                .and_then(|p| p.body.as_ref()),
-            Some(command_page::Body::Fact(_))
-        );
-        let event = match is_fact {
-            true => sent,
-            false => any(&sent.type_url.replacen("Seat", "Seated", 1)),
-        };
+        let event = any(&sent.type_url.replacen("Seat", "Seated", 1));
         Ok(one_event(event, "Table-1"))
+    }
+
+    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        Ok(cpb::RecordResponse {
+            accepted: Some(cpb::Accepted {
+                events: vec![fact_input(req)],
+                state: None,
+            }),
+            rules_version: "Table-1".to_string(),
+        })
     }
 }
 
 /// An in-process `wallet`: `Hold` records `Held`; `HoldTooMuch` is
-/// refused FAILED_PRECONDITION, `INSUFFICIENT_FUNDS`, with the typed
-/// refusal [`INSUFFICIENT`].
+/// refused with the typed refusal [`INSUFFICIENT`], which it declares
+/// ([`wallet_descriptor`]).
 struct Wallet;
 
 const HELD: &str = "/test.wallet.v1.Held";
@@ -200,17 +208,32 @@ impl CommandHandler for Wallet {
         vec![HOLD[1..].to_string(), HOLD_TOO_MUCH[1..].to_string()]
     }
 
-    async fn dispatch(&self, req: &hpb::HandleRequest) -> Result<hpb::HandleResponse, CodedError> {
+    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
         if input(req).type_url == HOLD_TOO_MUCH {
-            return Err(CodedError {
-                code: "INSUFFICIENT_FUNDS".to_string(),
-                extras: Default::default(),
-                grpc: GrpcCode::FailedPrecondition,
-                refusal: Some(Box::new(any(INSUFFICIENT))),
+            return Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Refused(any(INSUFFICIENT))),
+                rules_version: "Wallet-1".to_string(),
             });
         }
         Ok(one_event(any(HELD), "Wallet-1"))
     }
+
+    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        unreachable!("the wallet takes no facts")
+    }
+}
+
+/// [`Wallet`]'s descriptor: `HoldTooMuch` declares [`INSUFFICIENT`].
+fn wallet_descriptor() -> ComponentDescriptor {
+    let mut described = descriptor("Wallet", "test.wallet.v1.State");
+    if let Some(component_descriptor::Kind::Aggregate(aggregate)) = described.kind.as_mut() {
+        aggregate.commands = vec![CommandDescriptor {
+            type_name: HOLD_TOO_MUCH[1..].to_string(),
+            refuses: vec![INSUFFICIENT[1..].to_string()],
+            ..CommandDescriptor::default()
+        }];
+    }
+    described
 }
 
 /// A fresh call log for a fake policy or projector, by test, removed with
@@ -281,11 +304,11 @@ fn a_remote_process_managers_non_starting_command_with_no_instance_is_refused() 
     host.shutdown();
 }
 
-/// A non-starting FACT for a root with no instance is dead-lettered, its
-/// letter keyed ANGZARR_REASON_PM_NO_INSTANCE, and its sender answered
-/// ANGZARR_REASON_FACT_DEAD_LETTERED, no events (C-0593).
+/// A non-starting FACT for a root with no instance is answered
+/// ANGZARR_REASON_PM_NO_INSTANCE, no events, and never dead-lettered: a
+/// fact's sender is answered, and retries (decision 14.120).
 #[test]
-fn a_remote_process_managers_non_starting_fact_with_no_instance_is_dead_lettered() {
+fn a_remote_process_managers_non_starting_fact_with_no_instance_is_answered() {
     let host = process_manager("test.pm.v1.Open");
     let mut registry = Registry::new();
     host.register(&mut registry).unwrap();
@@ -293,7 +316,7 @@ fn a_remote_process_managers_non_starting_fact_with_no_instance_is_dead_lettered
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
 
-    let answered = block_on(kernel.handle_any(
+    let answered = block_on(kernel.record_any(
         &store,
         tell("audit", 1, any("/test.pm.v1.Closed")),
         &sampled(1),
@@ -307,22 +330,12 @@ fn a_remote_process_managers_non_starting_fact_with_no_instance_is_dead_lettered
     assert!(
         matches!(
             &answered,
-            Err(Failure::Kernel(
-                angzarr_embedded::KernelError::FactDeadLettered { .. }
-            ))
+            Err(Failure::Kernel(angzarr_embedded::KernelError::Router(r))) if r.code == PM_NO_INSTANCE
         ),
         "{:?}",
         answered.err()
     );
-    let reasons: Vec<_> = log
-        .letters()
-        .into_iter()
-        .filter_map(|l| match l.why {
-            Some(angzarr_embedded::v1::angzarr_dead_letter::Why::Reason(r)) => Some(r.code),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(reasons, [PM_NO_INSTANCE]);
+    assert!(log.letters().is_empty(), "{:?}", log.letters());
     host.shutdown();
 }
 
@@ -445,11 +458,7 @@ fn a_remote_policy_turns_its_sources_events_into_commands_through_the_kernel() {
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
         .unwrap();
     registry
-        .command_handler(
-            "wallet",
-            Wallet,
-            descriptor("Wallet", "test.wallet.v1.State"),
-        )
+        .command_handler("wallet", Wallet, wallet_descriptor())
         .unwrap();
     host.register(&mut registry)
         .expect("a policy child registers as a policy");
@@ -487,11 +496,7 @@ fn a_refusal_of_a_remote_policys_command_is_answered_by_its_on_refused() {
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
         .unwrap();
     registry
-        .command_handler(
-            "wallet",
-            Wallet,
-            descriptor("Wallet", "test.wallet.v1.State"),
-        )
+        .command_handler("wallet", Wallet, wallet_descriptor())
         .unwrap();
     host.register(&mut registry)
         .expect("a policy child registers as a policy");
@@ -979,8 +984,7 @@ fn a_remote_upcaster_that_is_down_is_retryable() {
         send("table", 1, any("/test.table.v0.Die")),
         &sampled(1),
     ))
-    .err()
-    .expect("not delivered");
+    .expect_err("not delivered");
     assert!(
         matches!(
             &failure,
@@ -1021,8 +1025,7 @@ fn a_remote_upcasters_failing_rule_is_a_bug() {
         send("table", 1, any("/test.table.v0.Bad")),
         &sampled(1),
     ))
-    .err()
-    .expect("not delivered");
+    .expect_err("not delivered");
     let Failure::Kernel(angzarr_embedded::KernelError::Upcast {
         error: angzarr_embedded::UpcastError::Rule { source, error },
         ..
@@ -1180,8 +1183,7 @@ fn a_sidecar_whose_health_is_unknown_is_not_up() {
             send("table", 1, any("/test.table.v0.Sit")),
             &sampled(1),
         ))
-        .err()
-        .expect("not delivered");
+        .expect_err("not delivered");
         assert!(not_serving(&refused), "{status}: {refused:?}");
         assert!(payloads(&store, &cover("table")).is_empty(), "{status}");
     }

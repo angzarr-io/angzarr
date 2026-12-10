@@ -1,26 +1,39 @@
-//! Steps 1 and 2: a client's book checked once and identified; a reaction
-//! the kernel's own chain stamped, checked and identified from its trigger.
+//! Steps 1 and 2: an input (a command's book or a fact's) checked once and
+//! identified, whoever sent it: a client, an outside system, or an event
+//! handler (produced provenance, its id stamped by its sender).
 
 use angzarr_proto::v1::event_meta::Causation;
 
 use super::*;
 use crate::pack;
 use crate::toys::{
-    account, at, command, command_id, correlation, cover, fact, instant, minted, registry, Edit,
+    account, at, command, command_id, correlation, cover, fact, instant, minted, origin, registry,
+    Edit, EditFact,
 };
-use crate::v1::{CommandCause, EventMeta, FactCause};
+use crate::v1::{
+    command_cause, fact_cause, ClientCause, CommandCause, EventMeta, FactCause, Sequence,
+};
 
 /// What the kernel stamps `id`'s events with when its handler is handed it
-/// at `recorded_at`, under `rules_version`: the router's
-/// `CommandContext::event_meta` of the `HandleRequest` holding its book.
+/// at `recorded_at`, under `rules_version`: the router's context of the
+/// request holding its input (`HandleRequest` for a command,
+/// `RecordRequest` for a fact), `event_meta`.
 fn stamped(id: &Identified, recorded_at: Timestamp, rules_version: &str) -> EventMeta {
-    let request = angzarr_router::hpb::HandleRequest {
-        input: Some(id.to_book()),
-        recorded_at: Some(recorded_at),
-        causation: id.causation().cloned(),
-        ..Default::default()
+    use angzarr_router::cpb;
+    use angzarr_router::domain::{command_context, fact_context};
+    let context = match id.to_input() {
+        Input::Command(book) => command_context(&cpb::HandleRequest {
+            command: Some(book),
+            recorded_at: Some(recorded_at),
+            ..Default::default()
+        }),
+        Input::Fact(book) => fact_context(&cpb::RecordRequest {
+            fact: Some(book),
+            recorded_at: Some(recorded_at),
+            ..Default::default()
+        }),
     };
-    angzarr_router::domain::command_context(&request).event_meta(rules_version)
+    context.event_meta(rules_version)
 }
 
 fn deposit(cents: i64) -> Any {
@@ -35,7 +48,7 @@ fn ok() -> CommandBook {
     command(cover("account", 1), deposit(1))
 }
 
-fn ok_fact() -> CommandBook {
+fn ok_fact() -> ReferenceBook {
     fact(cover("account", 1), payment(1), "pi_1")
 }
 
@@ -45,21 +58,21 @@ fn short(n: usize) -> Uuid {
     }
 }
 
-fn edit(mut book: CommandBook, f: &dyn Fn(&mut CommandBook)) -> CommandBook {
+fn edit<B>(mut book: B, f: &dyn Fn(&mut B)) -> B {
     f(&mut book);
     book
 }
 
-/// Each case's book is refused, naming its first malformation.
-fn assert_refused(cases: Vec<(&str, CommandBook, Malformed)>) {
+/// Each case's input is refused, naming its first malformation.
+fn assert_refused(cases: Vec<(&str, Input, Malformed)>) {
     let registry = registry();
-    for (case, book, malformed) in cases {
-        assert_eq!(check(book, registry.catalog()), Err(malformed), "{case}");
+    for (case, input, malformed) in cases {
+        assert_eq!(check(input, registry.catalog()), Err(malformed), "{case}");
     }
 }
 
-fn identified(book: CommandBook, seconds: i64) -> Identified {
-    check(book, registry().catalog())
+fn identified(input: impl Into<Input>, seconds: i64) -> Identified {
+    check(input, registry().catalog())
         .unwrap()
         .identify(&at(seconds))
 }
@@ -71,24 +84,29 @@ fn a_malformed_cover_is_refused() {
     assert_refused(vec![
         (
             "no cover",
-            edit(ok(), &|b| b.cover = None),
+            edit(ok(), &|b| b.cover = None).into(),
+            Malformed::NoCover,
+        ),
+        (
+            "a fact with no cover",
+            edit(ok_fact(), &|b| b.cover = None).into(),
             Malformed::NoCover,
         ),
         (
             "a domain nobody registered",
-            command(cover("nowhere", 1), deposit(1)),
+            command(cover("nowhere", 1), deposit(1)).into(),
             Malformed::UnknownDomain {
                 domain: "nowhere".to_string(),
             },
         ),
         (
             "no root",
-            edit(ok(), &|b| b.cover.as_mut().unwrap().root = None),
+            edit(ok(), &|b| b.cover.as_mut().unwrap().root = None).into(),
             Malformed::NoRoot,
         ),
         (
             "a root of 15 bytes",
-            edit(ok(), &|b| b.cover.as_mut().unwrap().root = Some(short(15))),
+            edit(ok(), &|b| b.cover.as_mut().unwrap().root = Some(short(15))).into(),
             Malformed::BadRoot { len: 15 },
         ),
         (
@@ -99,7 +117,8 @@ fn a_malformed_cover_is_refused() {
                     ..cover("account", 1)
                 },
                 deposit(1),
-            ),
+            )
+            .into(),
             Malformed::EmptyEdition,
         ),
         (
@@ -111,84 +130,90 @@ fn a_malformed_cover_is_refused() {
                     ..cover("account", 1)
                 },
                 deposit(1),
-            ),
+            )
+            .into(),
             Malformed::NoRoot,
         ),
     ]);
 }
 
-/// The page: present, with a body and a payload, its ids 16 bytes.
+/// The page: present, with exactly one provenance arm (a page with none is
+/// INVALID_ARGUMENT, the owner's ruling Q10) and a payload, its ids 16
+/// bytes.
 #[test]
 fn a_malformed_page_is_refused() {
-    let page = |body| {
-        Some(CommandPage {
-            body,
-            ..CommandPage::default()
-        })
-    };
     assert_refused(vec![
-        ("no page", edit(ok(), &|b| b.page = None), Malformed::NoPage),
         (
-            "no body",
-            edit(ok(), &|b| b.page = page(None)),
-            Malformed::NoBody,
+            "no page",
+            edit(ok(), &|b| b.page = None).into(),
+            Malformed::NoPage,
+        ),
+        (
+            "a fact with no page",
+            edit(ok_fact(), &|b| b.page = None).into(),
+            Malformed::NoPage,
+        ),
+        (
+            "a command with no provenance arm",
+            edit(ok(), &|b| b.page_mut().provenance = None).into(),
+            Malformed::NoProvenance,
+        ),
+        (
+            "a fact with no provenance arm",
+            edit(ok_fact(), &|b| b.page_mut().provenance = None).into(),
+            Malformed::NoProvenance,
         ),
         (
             "a command with no payload",
-            edit(ok(), &|b| {
-                b.page = page(Some(command_page::Body::Command(Default::default())))
-            }),
+            edit(ok(), &|b| b.page_mut().payload = None).into(),
             Malformed::NoPayload,
         ),
         (
             "a fact with no payload",
-            edit(ok_fact(), &|b| {
-                if let Some(command_page::Body::Fact(fact)) = b.page_mut().body.as_mut() {
-                    fact.payload = None;
-                }
-            }),
+            edit(ok_fact(), &|b| b.page_mut().payload = None).into(),
             Malformed::NoPayload,
         ),
         (
             "a command id of 3 bytes",
-            edit(ok(), &|b| b.page_mut().command_id = Some(short(3))),
+            edit(ok(), &|b| b.page_mut().command_id = Some(short(3))).into(),
             Malformed::BadCommandId { len: 3 },
         ),
         (
+            "a fact id of 5 bytes",
+            edit(ok_fact(), &|b| b.page_mut().fact_id = Some(short(5))).into(),
+            Malformed::BadCommandId { len: 5 },
+        ),
+        (
             "an empty correlation id",
-            edit(ok(), &|b| b.page_mut().correlation_id = Some(short(0))),
+            edit(ok(), &|b| b.page_mut().correlation_id = Some(short(0))).into(),
+            Malformed::BadCorrelationId { len: 0 },
+        ),
+        (
+            "a fact's empty correlation id",
+            edit(ok_fact(), &|b| b.page_mut().correlation_id = Some(short(0))).into(),
             Malformed::BadCorrelationId { len: 0 },
         ),
     ]);
 }
 
-/// A fact has its origin, a named external id, and no command id but its
-/// derived one.
+/// An external fact is identified by its external id: it is named, and a
+/// sent fact id is its derivation (identity-and-streams.md §6.4).
 #[test]
-fn a_malformed_fact_is_refused() {
+fn a_malformed_external_fact_is_refused() {
     assert_refused(vec![
         (
-            "a fact without its origin",
-            edit(ok_fact(), &|b| {
-                if let Some(command_page::Body::Fact(fact)) = b.page_mut().body.as_mut() {
-                    fact.origin = None;
-                }
-            }),
-            Malformed::FactWithoutOrigin,
-        ),
-        (
             "a fact with an empty external id",
-            fact(cover("account", 1), payment(1), ""),
+            fact(cover("account", 1), payment(1), "").into(),
             Malformed::EmptyExternalId,
         ),
         (
-            "a fact naming a command id not its derived one",
-            ok_fact().id(9),
-            Malformed::FactCommandIdNotDerived,
+            "a fact naming a fact id not its derived one",
+            edit(ok_fact(), &|b| b.page_mut().fact_id = Some(command_id(9))).into(),
+            Malformed::FactIdNotDerived,
         ),
     ]);
     let derived = edit(ok_fact(), &|b| {
-        b.page_mut().command_id = Some(ids::fact_command_id("pi_1"))
+        b.page_mut().fact_id = Some(ids::external_fact_id("pi_1"))
     });
     assert!(check(derived, registry().catalog()).is_ok());
 }
@@ -201,7 +226,7 @@ fn a_checked_command_has_non_optional_accessors() {
     assert_eq!(Some(checked.root()), cover("account", 1).root.as_ref());
     assert_eq!(checked.edition(), None);
     assert_eq!(checked.payload(), &deposit(1));
-    assert_eq!(checked.body().arm(), Arm::Command);
+    assert_eq!(checked.arm(), Arm::Command);
     assert_eq!(checked.body().source(), None);
     assert_eq!(checked.expected_sequence(), Some(4), "as sent");
     assert_eq!(checked.command_id(), None, "assigned at identify");
@@ -211,15 +236,15 @@ fn a_checked_command_has_non_optional_accessors() {
     assert_eq!(unexpecting.expected_sequence(), None);
 }
 
+/// A fact is its own book (decision 14.119): it carries its origin and
+/// never an expected sequence, since it cannot be refused.
 #[test]
 fn a_checked_fact_carries_its_source_in_its_body_and_no_expected_sequence() {
-    let checked = check(ok_fact().expecting(4), registry().catalog()).unwrap();
-    assert_eq!(checked.body().arm(), Arm::Fact);
-    assert_eq!(
-        checked.body().source().map(|s| s.external_id.as_str()),
-        Some("pi_1")
-    );
+    let checked = check(ok_fact(), registry().catalog()).unwrap();
+    assert_eq!(checked.arm(), Arm::Fact);
+    assert_eq!(checked.body().source(), Some(&origin("pi_1")));
     assert_eq!(checked.expected_sequence(), None, "a fact has none");
+    assert!(!checked.is_reaction());
 }
 
 #[test]
@@ -237,8 +262,9 @@ fn a_client_command_without_ids_gets_the_minted_one_as_both() {
     );
     assert_eq!(id.causation(), None);
     assert_eq!(id.component(), None);
+    assert_eq!(id.produced(), None, "a client's input is not produced");
+    assert_eq!(id.depth(), 0, "a client's command starts a chain");
     assert!(!id.is_reaction());
-    assert_eq!(id.to_delivery(), None, "a client's input is no reaction");
 }
 
 #[test]
@@ -258,20 +284,24 @@ fn a_client_command_keeps_the_ids_it_sent() {
     );
 }
 
+/// An external fact's id and absent correlation are derived from its
+/// external id, so a resend deduplicates and lands in one correlation
+/// (identity-and-streams.md §6.4).
 #[test]
-fn a_fact_is_identified_by_its_external_id() {
+fn an_external_fact_is_identified_by_its_external_id() {
     let id = identified(fact(cover("account", 1), payment(70), "pi_1234"), 30);
     let derived = "917f26ae-ea2e-58af-86de-77013a69617e"
         .parse()
         .expect("types.proto's worked example");
     assert_eq!(id.command_id(), &derived, "UUIDv5 of the external id");
-    assert_eq!(id.command_id(), &ids::fact_command_id("pi_1234"));
+    assert_eq!(id.command_id(), &ids::external_fact_id("pi_1234"));
     assert_eq!(
         id.correlation_id(),
-        &ids::fact_correlation("pi_1234"),
+        &ids::external_fact_correlation("pi_1234"),
         "and, unsupplied, its correlation"
     );
     assert_ne!(id.command_id(), &minted(30), "nothing minted for a fact");
+    assert_eq!(id.depth(), 0, "an outside system's fact starts a chain");
 
     let id = identified(
         fact(cover("account", 1), payment(70), "pi_1234").correlated(3),
@@ -281,14 +311,21 @@ fn a_fact_is_identified_by_its_external_id() {
     assert_eq!(id.correlation_id(), &correlation(3), "a sent one is kept");
 }
 
+/// Every event records its input as causation by its arm, with the input's
+/// provenance: a client's command without its Handling (never persisted,
+/// decision 14.127), an external fact with its origin.
 #[test]
 fn every_event_of_an_input_carries_it_as_causation_by_its_arm() {
-    let id = identified(command(cover("account", 1), deposit(5)).id(7), 30);
+    let id = identified(
+        command(cover("account", 1), deposit(5)).id(7).expecting(2),
+        30,
+    );
     assert_eq!(
         stamped(&id, instant(31), "v2"),
         EventMeta {
             causation: Some(Causation::Command(CommandCause {
                 command_id: Some(command_id(7)),
+                provenance: Some(command_cause::Provenance::Client(ClientCause {})),
             })),
             correlation_id: Some(command_id(7)),
             recorded_at: Some(instant(31)),
@@ -300,55 +337,72 @@ fn every_event_of_an_input_carries_it_as_causation_by_its_arm() {
     assert_eq!(
         stamped(&id, instant(31), "v2").causation,
         Some(Causation::Fact(FactCause {
-            command_id: Some(ids::fact_command_id("pi_9")),
-            origin: Some(FactOrigin {
-                external_id: "pi_9".to_string(),
-                description: "toy payments webhook".to_string(),
-            }),
+            fact_id: Some(ids::external_fact_id("pi_9")),
+            provenance: Some(fact_cause::Provenance::External(origin("pi_9"))),
         })),
         "a fact's events carry its id and its origin"
     );
 }
 
 #[test]
-fn an_identified_book_checks_again_and_identifies_the_same() {
+fn an_identified_input_checks_again_and_identifies_the_same() {
     let registry = registry();
-    for book in [
-        command(cover("account", 1), deposit(5)),
-        command(cover("account", 1), deposit(5)).id(2).correlated(3),
-        command(cover("account", 1), deposit(5)).expecting(4),
-        fact(cover("account", 1), payment(1), "pi_2"),
-    ] {
-        let first = check(book, registry.catalog()).unwrap().identify(&at(40));
-        let again = check(first.to_book(), registry.catalog())
+    let inputs: Vec<Input> = vec![
+        command(cover("account", 1), deposit(5)).into(),
+        command(cover("account", 1), deposit(5))
+            .id(2)
+            .correlated(3)
+            .into(),
+        command(cover("account", 1), deposit(5)).expecting(4).into(),
+        fact(cover("account", 1), payment(1), "pi_2").into(),
+        produced_command(ledger(), record()).into(),
+        produced_fact(cover("account", 1), payment(1)).into(),
+    ];
+    for input in inputs {
+        let first = check(input, registry.catalog()).unwrap().identify(&at(40));
+        let again = check(first.to_input(), registry.catalog())
             .expect("its ids are well formed, a fact's the derived one")
             .identify(&at(41));
-        // Its correlation, filled in when unset, is set in the book: so
+        // Its correlation, filled in when unset, is set in the input: so
         // the re-read's is the sender's, which only a remote coordinator's
-        // book tells apart (`to_remote_book`).
+        // input tells apart (`to_remote_input`).
         assert_eq!(
-            again.to_book(),
-            first.to_book(),
+            again.to_input(),
+            first.to_input(),
             "a DLQ entry or an audit line re-reads as sent"
         );
         assert_eq!(again.expected_sequence(), first.expected_sequence());
     }
 }
 
+/// The remote coordinator applies its own default correlation (a process
+/// manager's root), so one the sender left unset stays unset; the id is
+/// fixed here.
 #[test]
-fn a_remote_book_leaves_an_unsent_correlation_unset() {
+fn a_remote_input_leaves_an_unsent_correlation_unset() {
     let id = identified(command(cover("account", 1), deposit(5)).id(2), 40);
-    let page = id.to_remote_book().page.unwrap();
+    let Input::Command(book) = id.to_remote_input() else {
+        panic!("a command stays a command");
+    };
+    let page = book.page.unwrap();
     assert_eq!(page.command_id, Some(command_id(2)), "fixed here");
     assert_eq!(page.correlation_id, None, "the remote's default");
     let sent = identified(
         command(cover("account", 1), deposit(5)).id(2).correlated(3),
         40,
     );
-    assert_eq!(
-        sent.to_remote_book().page.unwrap().correlation_id,
-        Some(correlation(3))
-    );
+    let Input::Command(book) = sent.to_remote_input() else {
+        panic!("a command stays a command");
+    };
+    assert_eq!(book.page.unwrap().correlation_id, Some(correlation(3)));
+
+    let fact = identified(ok_fact(), 40);
+    let Input::Fact(book) = fact.to_remote_input() else {
+        panic!("a fact stays a fact");
+    };
+    let page = book.page.unwrap();
+    assert_eq!(page.fact_id, Some(ids::external_fact_id("pi_1")));
+    assert_eq!(page.correlation_id, None, "the remote's default");
 }
 
 #[test]
@@ -383,26 +437,55 @@ fn recorded_at_is_raised_to_the_streams_last_never_lowered() {
     assert_eq!(not_before(Some(&instant(20)), instant(30)), instant(30));
 }
 
-// ---------------------------------------------------------------- reactions
+// ---------------------------------------------------------------- produced
 
-/// The trigger every reaction here answers: account 1's event 4.
+/// The cause every produced input here answers: account 1's event 4.
 fn trigger() -> EventRef {
     EventRef {
         stream: Some(cover("account", 1)),
-        sequence: 4,
+        sequence: Some(Sequence::at(4)),
     }
 }
 
-/// A reaction of the bookkeeping policy to [`trigger`], to `cover`,
-/// carrying `body`, stamped as the chain stamps it.
-fn reaction(cover: Cover, body: reaction_delivery::Body) -> ReactionDelivery {
-    ReactionDelivery {
-        cover: Some(cover),
-        body: Some(body),
-        command_id: ids::policy_command_id(&trigger(), "bookkeeping", 0).ok(),
-        correlation_id: Some(correlation(8)),
+/// The bookkeeping policy's provenance for its output to [`trigger`],
+/// first in its chain.
+fn provenance() -> Produced {
+    Produced {
         causation: Some(trigger()),
         component: "bookkeeping".to_string(),
+        depth: 1,
+    }
+}
+
+/// The id bookkeeping's coordinator derives for its first output to
+/// [`trigger`].
+fn stamp() -> Uuid {
+    ids::reaction_id(&trigger(), "bookkeeping", 0).unwrap()
+}
+
+/// Bookkeeping's command to `cover`, stamped as its coordinator stamps it.
+fn produced_command(cover: Cover, payload: Any) -> CommandBook {
+    CommandBook {
+        cover: Some(cover),
+        page: Some(CommandPage {
+            payload: Some(payload),
+            provenance: Some(command_page::Provenance::Produced(provenance())),
+            command_id: Some(stamp()),
+            correlation_id: Some(correlation(8)),
+        }),
+    }
+}
+
+/// Bookkeeping's fact to `cover`, stamped as its coordinator stamps it.
+fn produced_fact(cover: Cover, payload: Any) -> ReferenceBook {
+    ReferenceBook {
+        cover: Some(cover),
+        page: Some(FactPage {
+            payload: Some(payload),
+            provenance: Some(fact_page::Provenance::Produced(provenance())),
+            fact_id: Some(stamp()),
+            correlation_id: Some(correlation(8)),
+        }),
     }
 }
 
@@ -421,117 +504,135 @@ fn ledger() -> Cover {
     }
 }
 
+/// A produced command is identified by the id its sender's coordinator
+/// stamped, never minted; it carries its cause, component and depth, names
+/// no expected sequence, and its correlation (its cause's) is always sent
+/// on.
 #[test]
-fn a_reaction_is_identified_by_its_stamp() {
-    let delivery = reaction(ledger(), reaction_delivery::Body::Command(record()));
-    let checked = check_reaction(delivery.clone(), registry().catalog()).unwrap();
+fn a_produced_command_is_identified_by_its_stamp() {
+    let checked = check(produced_command(ledger(), record()), registry().catalog()).unwrap();
     assert!(checked.is_reaction());
-    assert_eq!(checked.expected_sequence(), None, "a reaction names none");
+    assert_eq!(
+        checked.expected_sequence(),
+        None,
+        "a produced one names none"
+    );
     let id = checked.identify(&at(50));
-    assert_eq!(Some(id.command_id()), delivery.command_id.as_ref());
+    assert_eq!(id.command_id(), &stamp(), "its stamp, never the minted one");
     assert_eq!(id.correlation_id(), &correlation(8));
     assert_eq!(id.causation(), Some(&trigger()));
     assert_eq!(id.component(), Some("bookkeeping"));
+    assert_eq!(id.depth(), 1);
     assert_eq!(id.arm(), Arm::Command);
-    assert_eq!(id.to_delivery(), Some(delivery), "delivered as stamped");
     assert_eq!(
-        id.to_remote_book().page.unwrap().correlation_id,
+        id.to_input(),
+        Input::Command(produced_command(ledger(), record())),
+        "delivered as stamped"
+    );
+    let Input::Command(remote) = id.to_remote_input() else {
+        panic!("a command stays a command");
+    };
+    assert_eq!(
+        remote.page.unwrap().correlation_id,
         Some(correlation(8)),
-        "a reaction's correlation is its trigger's, always sent"
+        "a produced input's correlation is its cause's, always sent"
     );
 }
 
+/// A produced fact has no origin of its own: its provenance is its
+/// sender's, recorded in its events' causation (types.proto FactCause).
 #[test]
-fn a_reactions_fact_is_given_an_origin_derived_from_its_stamp() {
-    let delivery = reaction(ledger(), reaction_delivery::Body::Fact(record()));
-    let id = check_reaction(delivery.clone(), registry().catalog())
-        .unwrap()
-        .identify(&at(50));
+fn a_produced_fact_records_its_provenance_as_its_cause() {
+    let id = identified(produced_fact(cover("account", 1), payment(1)), 50);
     assert_eq!(id.arm(), Arm::Fact);
-    let command_id = delivery.command_id.clone().unwrap();
-    assert_eq!(
-        id.body().source(),
-        Some(&FactOrigin {
-            external_id: command_id.to_string(),
-            description: "toy.ledger.cmd.v1.Record from bookkeeping".to_string(),
-        })
-    );
-    assert_eq!(id.command_id(), &command_id, "its stamp, not a derived one");
+    assert_eq!(id.body().source(), None, "no outside origin");
+    assert_eq!(id.produced(), Some(&provenance()));
+    assert_eq!(id.command_id(), &stamp(), "its stamp, not a derived one");
     assert_eq!(
         stamped(&id, instant(51), "v1").causation,
         Some(Causation::Fact(FactCause {
-            command_id: Some(command_id),
-            origin: id.body().source().cloned(),
+            fact_id: Some(stamp()),
+            provenance: Some(fact_cause::Provenance::Produced(provenance())),
         }))
     );
 }
 
+/// A produced input's id is derived by its sender's coordinator from a
+/// cause that can name one; the receiver never mints it
+/// (identity-and-streams.md §6.5).
 #[test]
-fn a_malformed_reaction_is_refused() {
-    let registry = registry();
-    let refused = |delivery: ReactionDelivery| check_reaction(delivery, registry.catalog()).err();
-    let good = || reaction(ledger(), reaction_delivery::Body::Command(record()));
-    assert_eq!(
-        refused(ReactionDelivery {
-            cover: None,
-            ..good()
-        }),
-        Some(Malformed::NoCover)
-    );
-    assert_eq!(
-        refused(ReactionDelivery {
-            cover: Some(Cover {
-                root: None,
-                ..ledger()
-            }),
-            ..good()
-        }),
-        Some(Malformed::NoRoot)
-    );
-    assert_eq!(
-        refused(ReactionDelivery {
-            cover: Some(cover("nowhere", 1)),
-            ..good()
-        }),
-        Some(Malformed::UnknownDomain {
-            domain: "nowhere".to_string()
+fn a_malformed_produced_input_is_refused() {
+    let produced = |f: &dyn Fn(&mut Produced)| {
+        let mut provenance = provenance();
+        f(&mut provenance);
+        edit(produced_command(ledger(), record()), &|b| {
+            b.page_mut().provenance = Some(command_page::Provenance::Produced(provenance.clone()))
         })
-    );
-    assert_eq!(
-        refused(ReactionDelivery {
-            causation: None,
-            ..good()
+    };
+    assert_refused(vec![
+        (
+            "a produced command without its id",
+            edit(produced_command(ledger(), record()), &|b| {
+                b.page_mut().command_id = None
+            })
+            .into(),
+            Malformed::ProducedWithoutId,
+        ),
+        (
+            "a produced fact without its id",
+            edit(produced_fact(cover("account", 1), payment(1)), &|b| {
+                b.page_mut().fact_id = None
+            })
+            .into(),
+            Malformed::ProducedWithoutId,
+        ),
+        (
+            "no cause",
+            produced(&|p| p.causation = None).into(),
+            Malformed::BadCause(ids::UuidError::MissingCause),
+        ),
+        (
+            "a cause with no sequence",
+            produced(&|p| p.causation.as_mut().unwrap().sequence = None).into(),
+            Malformed::BadCause(ids::UuidError::MissingCause),
+        ),
+        (
+            "a cause in an empty edition",
+            produced(&|p| {
+                p.causation.as_mut().unwrap().stream = Some(Cover {
+                    edition: Some(String::new()),
+                    ..cover("account", 1)
+                })
+            })
+            .into(),
+            Malformed::BadCause(ids::UuidError::EmptyEdition),
+        ),
+        (
+            "no sending component",
+            produced(&|p| p.component.clear()).into(),
+            Malformed::BadCause(ids::UuidError::EmptyComponent),
+        ),
+        (
+            "a produced command with a 4-byte id",
+            edit(produced_command(ledger(), record()), &|b| {
+                b.page_mut().command_id = Some(short(4))
+            })
+            .into(),
+            Malformed::BadCommandId { len: 4 },
+        ),
+    ]);
+}
+
+/// A produced input with no correlation is in its own: its id's.
+#[test]
+fn a_produced_input_without_a_correlation_is_its_ids() {
+    let id = identified(
+        edit(produced_command(ledger(), record()), &|b| {
+            b.page_mut().correlation_id = None
         }),
-        Some(Malformed::BadTrigger(ids::UuidError::MissingTrigger))
+        50,
     );
-    assert_eq!(
-        refused(ReactionDelivery {
-            command_id: None,
-            ..good()
-        }),
-        Some(Malformed::BadCommandId { len: 0 })
-    );
-    assert_eq!(
-        refused(ReactionDelivery {
-            command_id: Some(short(4)),
-            ..good()
-        }),
-        Some(Malformed::BadCommandId { len: 4 })
-    );
-    assert_eq!(
-        refused(ReactionDelivery {
-            correlation_id: None,
-            ..good()
-        }),
-        Some(Malformed::BadCorrelationId { len: 0 })
-    );
-    assert_eq!(
-        refused(ReactionDelivery {
-            body: None,
-            ..good()
-        }),
-        Some(Malformed::NoBody)
-    );
+    assert_eq!(id.correlation_id(), &stamp());
 }
 
 #[test]
@@ -542,9 +643,8 @@ fn a_malformations_code_is_its_own_and_names_its_args() {
         concat!(code!("malformed-bad-root"), " len=3")
     );
     assert_eq!(
-        Malformed::BadTrigger(ids::UuidError::MissingTrigger)
-            .args()
-            .len(),
-        1
+        Malformed::BadCause(ids::UuidError::MissingCause).to_string(),
+        concat!(code!("malformed-bad-cause"), " reason=missing-cause")
     );
+    assert_eq!(Malformed::NoProvenance.args().len(), 0);
 }

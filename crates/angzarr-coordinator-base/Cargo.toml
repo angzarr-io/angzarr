@@ -3,7 +3,7 @@ name = "angzarr-coordinator-base"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission"
-description = "The coordinators' shared vocabulary, transport-free: Code, Coded and Refusal, the Upcast port and its drivers, Wait, and Answered"
+description = "The coordinators' shared vocabulary, transport-free: Code, Coded and Refusal, the Upcast port and its drivers, Wait, Answer and Answered, and the all-or-retry EndEdition driver"
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 

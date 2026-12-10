@@ -1,14 +1,15 @@
-//! PolicyDispatch's React (decision 14.78): one trigger event (decision
-//! 46, Q3); a declared event answers its outputs, each a root and a payload
-//! in the arm of its kind (decision 14.91), passed through as business code
-//! returned them; an undeclared one answers nothing.
+//! PolicyDispatch's React (decision 14.118): one stream's book of events;
+//! each declared event answers its outputs, each a root and a payload in
+//! the arm of its kind (decision 14.91), passed through as business code
+//! returned them and naming the event that caused it; an undeclared one
+//! answers nothing.
 
 use std::sync::{Arc, Mutex};
 
 use prost_types::Any;
 
-use crate::error::{AngzarrReason, HandlerError};
-use crate::hpb;
+use crate::cpb;
+use crate::error::{AngzarrReason, HandlerError, Refusal};
 use crate::pb;
 use crate::policy::{self, PolicyDispatch};
 use crate::test_support::*;
@@ -21,23 +22,35 @@ fn typed(fq: &str) -> Any {
     }
 }
 
-/// React's request: a trigger book of `domain` holding `page`.
-fn trigger(domain: &str, page: pb::EventPage) -> hpb::ReactRequest {
-    hpb::ReactRequest {
-        trigger: Some(pb::EventBook {
+/// React's request: a book of `domain` holding `pages`.
+fn book(domain: &str, pages: Vec<pb::EventPage>) -> cpb::ReactRequest {
+    cpb::ReactRequest {
+        events: Some(pb::EventBook {
             cover: Some(stream(domain, None, 1)),
-            pages: vec![page],
+            pages,
             ..Default::default()
         }),
     }
 }
 
-fn reserve(root: u8) -> hpb::Output {
+fn trigger(domain: &str, page: pb::EventPage) -> cpb::ReactRequest {
+    book(domain, vec![page])
+}
+
+fn reserve(root: u8) -> cpb::Output {
     policy::command(Some(uuid_of(root)), typed("test.inventory.ReserveStock"))
 }
 
-fn hold(root: u8) -> hpb::Output {
+fn hold(root: u8) -> cpb::Output {
     policy::fact(Some(uuid_of(root)), typed("test.inventory.HoldRequested"))
+}
+
+/// `output` naming the event at `sequence` (part 0) as its cause.
+fn caused(output: cpb::Output, sequence: u64) -> cpb::Output {
+    cpb::Output {
+        cause: Some(pb::Sequence::at(sequence)),
+        ..output
+    }
 }
 
 fn order_policy() -> PolicyDispatch {
@@ -47,40 +60,102 @@ fn order_policy() -> PolicyDispatch {
         })
 }
 
+// The builders carry a root and a payload in the arm of its kind
+// (decision 14.91) and no cause: the cause is the router's to name.
 #[test]
 fn output_builders_put_the_payload_in_their_arm() {
     let payload = typed("a.B");
     assert_eq!(
         policy::command(Some(uuid_of(1)), payload.clone()),
-        hpb::Output {
+        cpb::Output {
             root: Some(uuid_of(1)),
-            body: Some(hpb::output::Body::Command(payload.clone())),
+            body: Some(cpb::output::Body::Command(payload.clone())),
+            cause: None,
         }
     );
     assert_eq!(
         policy::fact(None, payload.clone()),
-        hpb::Output {
+        cpb::Output {
             root: None,
-            body: Some(hpb::output::Body::Fact(payload)),
+            body: Some(cpb::output::Body::Fact(payload)),
+            cause: None,
         }
     );
 }
 
+// A declared event answers its outputs in the order business
+// code returned them, commands and facts together, each naming that event.
 #[test]
-fn a_declared_event_answers_its_outputs_in_order_unchanged() {
+fn a_declared_event_answers_its_outputs_in_order_naming_their_cause() {
     let answer = order_policy()
         .react(&trigger(
             "order",
             sequenced_event_page(3, typed("test.order.OrderPlaced")),
         ))
         .expect("reacted");
-    assert_eq!(answer.outputs, vec![reserve(7), hold(8)]);
+    assert_eq!(
+        answer.outputs,
+        vec![caused(reserve(7), 3), caused(hold(8), 3)]
+    );
+}
+
+// Decision 14.118: React is handed one stream's book of one or
+// more events; every declared page is handed to its handler in page order,
+// and each output names the page that caused it, its part included, so a
+// batch keeps derived ids and the refusal path working. An undeclared page
+// in the book answers nothing.
+#[test]
+fn a_book_of_events_answers_each_pages_outputs_naming_its_page() {
+    let mut split = sequenced_event_page(5, typed("test.order.OrderPlaced"));
+    split.sequence = Some(pb::Sequence {
+        sequence: 5,
+        sub: 1,
+        sub_count: None,
+    });
+    let answer = order_policy()
+        .react(&book(
+            "order",
+            vec![
+                sequenced_event_page(3, typed("test.order.OrderPlaced")),
+                sequenced_event_page(4, typed("test.order.OrderShipped")),
+                split,
+            ],
+        ))
+        .expect("reacted");
+    let part = pb::Sequence {
+        sequence: 5,
+        sub: 1,
+        sub_count: None,
+    };
+    assert_eq!(
+        answer.outputs,
+        vec![
+            caused(reserve(7), 3),
+            caused(hold(8), 3),
+            cpb::Output {
+                cause: Some(part),
+                ..reserve(7)
+            },
+            cpb::Output {
+                cause: Some(part),
+                ..hold(8)
+            },
+        ]
+    );
+}
+
+// Business code never names a cause: the router names the event it handed
+// the handler, over any cause business code set.
+#[test]
+fn caused_by_names_the_cause_on_every_output() {
+    let outputs = policy::caused_by(vec![caused(reserve(1), 9), hold(2)], pb::Sequence::at(4));
+    assert_eq!(outputs, vec![caused(reserve(1), 4), caused(hold(2), 4)]);
 }
 
 #[test]
-fn an_undeclared_event_a_meta_event_or_no_trigger_answers_nothing() {
+fn an_undeclared_event_a_meta_event_or_no_book_answers_nothing() {
     let policy = order_policy();
-    let empty = hpb::ReactResponse::default();
+    let empty = cpb::ReactResponse::default();
     assert_eq!(
         policy.react(&trigger(
             "order",
@@ -95,43 +170,41 @@ fn an_undeclared_event_a_meta_event_or_no_trigger_answers_nothing() {
     };
     assert_eq!(policy.react(&trigger("order", fork)), Ok(empty.clone()));
     assert_eq!(
-        policy.react(&hpb::ReactRequest::default()),
+        policy.react(&cpb::ReactRequest::default()),
         Ok(empty.clone()),
-        "no trigger book"
+        "no book"
     );
     assert_eq!(
-        policy.react(&hpb::ReactRequest {
-            trigger: Some(pb::EventBook::default()),
+        policy.react(&cpb::ReactRequest {
+            events: Some(pb::EventBook::default()),
         }),
         Ok(empty),
-        "a trigger book with no page"
+        "a book with no page"
     );
 }
 
-// React is handed one trigger: the book's first page is the trigger; the
-// router guards no envelope (decision 14.42).
+// Every page of the book is handed over, in order, each with its own
+// sequence (C-0711).
 #[test]
-fn react_reacts_to_the_books_one_trigger() {
+fn react_hands_every_page_of_the_book_in_order() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let captured = seen.clone();
     let policy = PolicyDispatch::new("p", "order", "inventory").on_event(
         "test.order.OrderPlaced",
         move |_event, ctx| {
-            captured.lock().unwrap().push(ctx.sequence);
+            captured.lock().unwrap().push(ctx.sequence.sequence);
             Ok(vec![])
         },
     );
-    let mut req = trigger(
+    let req = book(
         "order",
-        sequenced_event_page(4, typed("test.order.OrderPlaced")),
+        vec![
+            sequenced_event_page(4, typed("test.order.OrderPlaced")),
+            sequenced_event_page(5, typed("test.order.OrderPlaced")),
+        ],
     );
-    req.trigger
-        .as_mut()
-        .unwrap()
-        .pages
-        .push(sequenced_event_page(5, typed("test.order.OrderPlaced")));
     policy.react(&req).expect("reacted");
-    assert_eq!(*seen.lock().unwrap(), vec![4]);
+    assert_eq!(*seen.lock().unwrap(), vec![4, 5]);
 }
 
 #[test]
@@ -143,7 +216,7 @@ fn a_reaction_sees_its_triggers_cover_sequence_and_metadata() {
         move |_event, ctx| {
             captured.lock().unwrap().push((
                 ctx.cover.cloned(),
-                ctx.sequence,
+                ctx.sequence.sequence,
                 ctx.meta.and_then(|m| m.correlation_id.clone()),
             ));
             Ok(vec![])
@@ -174,6 +247,27 @@ fn a_failing_reaction_is_a_bug() {
         ))
         .expect_err("failed");
     assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+}
+
+// A policy cannot refuse: a refusal from its reaction is a bug whose cause
+// is the refusal's key (C-0875's rule).
+#[test]
+fn a_refusal_from_a_reaction_is_a_bug_caused_by_its_key() {
+    let policy = PolicyDispatch::new("p", "order", "inventory")
+        .on_event("test.order.OrderPlaced", |_event, _ctx| {
+            Err(Refusal::new(typed("test.order.Nope")).into())
+        });
+    let err = policy
+        .react(&trigger(
+            "order",
+            sequenced_event_page(0, typed("test.order.OrderPlaced")),
+        ))
+        .expect_err("a bug");
+    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(
+        err.extras.get("cause").map(String::as_str),
+        Some("test.order.Nope")
+    );
 }
 
 #[test]

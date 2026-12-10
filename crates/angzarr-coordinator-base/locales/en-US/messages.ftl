@@ -8,3 +8,4 @@
 
 upcast-unavailable = the upcaster cannot be reached: { $cause }
 upcast-refused = the upcaster refused: { $reason }
+upcast-rule = the upcaster's answer breaks its contract at { $at }: { $problem }

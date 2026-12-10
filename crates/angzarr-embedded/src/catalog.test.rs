@@ -5,7 +5,7 @@
 use angzarr_router::policy::PolicyDispatch;
 use coded_diagnostic::Diagnostic;
 
-use crate::angzarr_router::hpb::{ProjectRequest, ProjectResponse};
+use crate::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use crate::toys::registry;
 use crate::v1::ComponentKind;
 use crate::{Misconfigured, Registry, Upcaster};
@@ -34,7 +34,7 @@ impl crate::CoordinatorPort for Elsewhere {
         unreachable!("never called")
     }
 
-    fn deliver(&self, _: crate::v1::ReactionDelivery) -> crate::Coordinated<'_> {
+    fn record(&self, _: crate::v1::ReferenceBook) -> crate::Coordinated<'_> {
         unreachable!("never called")
     }
 }

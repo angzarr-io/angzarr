@@ -342,9 +342,9 @@ pub use ::angzarr_embedded::markup::PolicyContext;
 /// The refused command's context, whole, as its target's handler
 /// was handed it: what a fact's continuation step reads.
 pub use ::angzarr_embedded::markup::CommandContext;
-/// The refused answer a policy's refusal callback reads besides
-/// the refused command and the refusal: the status it travelled as,
-/// the delivery, the trigger and its metadata.
+/// The refused answer a policy's refusal callback reads: the
+/// refused command as delivered, the refusal, the trigger and its
+/// metadata.
 pub use ::angzarr_embedded::markup::Refused;
 /// What a projector's handler reads besides the event: the stream
 /// it is from (its source domain and root), its sequence there and
@@ -354,12 +354,10 @@ pub use ::angzarr_embedded::markup::ProjectionContext;
 /// step it completes paired, in code, with the undo that reverses
 /// it, and the rollback built from them.
 pub use ::angzarr_embedded::markup::Compensation;
-/// What a command handler fails with, one of four classes:
-/// `Failed::Rejected`, one of the command's typed refusals under
-/// a [`BusinessStatus`] (the one the refusal message declares);
-/// `Failed::immediate(&bug)`, ABORTED under the
-/// [`Bug`]'s key, "re-read and re-decide", back to a caller at
-/// once and re-run as a policy's step; `Failed::Bug`, a [`Bug`],
+/// What a command handler fails with, one of three:
+/// `Failed::Rejected`, one of the command's typed refusals, an OK
+/// answer the caller reads from the response body;
+/// `Failed::Bug`, a [`Bug`],
 /// dead-lettered at once; or `Failed::retryable_bug(status, &bug)`,
 /// a [`Bug`] under the [`RetryableStatus`] the handler picks,
 /// retried with capped backoff, then dead-lettered.
@@ -372,21 +370,10 @@ pub use ::angzarr_embedded::markup::Compensation;
 /// since the work may have happened (a command is, by its
 /// `command_id`); `ResourceExhausted` means wait longer before
 /// resending (a quota or a capacity limit was hit).
-pub use ::angzarr_embedded::markup::{
-    BusinessStatus, Failed, RetryableStatus, Unrefusable,
-};
+pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
 /// Why an aggregate's or a process manager's `restore` refuses a
 /// snapshot: a diagnostic key and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
-/// A typed refusal message: the status it is refused under, the
-/// `(refusal_status)` its message declares (there is no default).
-/// Every refusal message of the domain layer implements it; a
-/// generated adapter refuses under it, and a hand-written handler
-/// reads it for the same status.
-pub trait Refusal {
-    /// The business status the refusal is refused with.
-    const REFUSAL_STATUS: BusinessStatus;
-}
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
@@ -900,28 +887,6 @@ impl ::angzarr_embedded::Payload for BuyInStateEvent {
             .to_vec()
     }
 }
-impl Refusal for DepositRefused {
-    const REFUSAL_STATUS: BusinessStatus = BusinessStatus::FailedPrecondition;
-}
-impl DepositRefused {
-    /// `failed`, its refusal under the status this message declares
-    /// ([`Refusal::REFUSAL_STATUS`]), whatever status it was given;
-    /// any other failure unchanged. What the generated adapter
-    /// refuses with.
-    pub fn with_declared_status(
-        failed: Failed<DepositRefused>,
-    ) -> Failed<DepositRefused> {
-        match failed {
-            Failed::Rejected { rejection, .. } => {
-                Failed::Rejected {
-                    rejection,
-                    status: <DepositRefused as Refusal>::REFUSAL_STATUS,
-                }
-            }
-            other => other,
-        }
-    }
-}
 /// A bug of the handler refusing with this, as it fails:
 /// `Failed::Bug`.
 impl ::core::convert::From<Bug> for Failed<DepositRefused> {
@@ -948,28 +913,6 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for DepositRefused {
         args
     }
 }
-impl Refusal for InsufficientFunds {
-    const REFUSAL_STATUS: BusinessStatus = BusinessStatus::FailedPrecondition;
-}
-impl InsufficientFunds {
-    /// `failed`, its refusal under the status this message declares
-    /// ([`Refusal::REFUSAL_STATUS`]), whatever status it was given;
-    /// any other failure unchanged. What the generated adapter
-    /// refuses with.
-    pub fn with_declared_status(
-        failed: Failed<InsufficientFunds>,
-    ) -> Failed<InsufficientFunds> {
-        match failed {
-            Failed::Rejected { rejection, .. } => {
-                Failed::Rejected {
-                    rejection,
-                    status: <InsufficientFunds as Refusal>::REFUSAL_STATUS,
-                }
-            }
-            other => other,
-        }
-    }
-}
 /// A bug of the handler refusing with this, as it fails:
 /// `Failed::Bug`.
 impl ::core::convert::From<Bug> for Failed<InsufficientFunds> {
@@ -991,26 +934,6 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for InsufficientFunds {
         let value = &self.short;
         args.push(("short", ::angzarr_embedded::coded_diagnostic::Arg::from(*value)));
         args
-    }
-}
-impl Refusal for BuyInRefused {
-    const REFUSAL_STATUS: BusinessStatus = BusinessStatus::FailedPrecondition;
-}
-impl BuyInRefused {
-    /// `failed`, its refusal under the status this message declares
-    /// ([`Refusal::REFUSAL_STATUS`]), whatever status it was given;
-    /// any other failure unchanged. What the generated adapter
-    /// refuses with.
-    pub fn with_declared_status(failed: Failed<BuyInRefused>) -> Failed<BuyInRefused> {
-        match failed {
-            Failed::Rejected { rejection, .. } => {
-                Failed::Rejected {
-                    rejection,
-                    status: <BuyInRefused as Refusal>::REFUSAL_STATUS,
-                }
-            }
-            other => other,
-        }
     }
 }
 /// A bug of the handler refusing with this, as it fails:

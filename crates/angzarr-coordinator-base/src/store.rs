@@ -1,9 +1,10 @@
 //! A [`StoreError`] as a keyed [`Coded`].
 //!
-//! Two of the store's failures are a spec key, the status its option
+//! Three of the store's failures are a spec key, the status its option
 //! declares: the store failing to answer is `ANGZARR_REASON_STORE_UNAVAILABLE`
 //! (its `cause` the adapter's own code and args), a write to an edition
-//! stream with no fork `ANGZARR_REASON_EDITION_NOT_FORKED`. Every other
+//! stream with no fork `ANGZARR_REASON_EDITION_NOT_FORKED`, and one to a
+//! stream whose edition has ended `ANGZARR_REASON_EDITION_ENDED`. Every other
 //! stays under its own `angzarr-ports-*` code, the args the error gives,
 //! under the status the ports' docs give it: a conflict ABORTED (re-read
 //! and run again), a malformed stream or an edition operation naming no
@@ -61,19 +62,28 @@ impl From<&StoreError> for Coded {
             StoreError::Unavailable(_) => {
                 Coded::spec(AngzarrReason::StoreUnavailable, flat_args(error))
             }
-            StoreError::EditionNotForked { stream } => Coded::spec(
-                AngzarrReason::EditionNotForked,
-                [
-                    (reason_args::STREAM.to_string(), stream_text(stream)),
-                    (
-                        reason_args::EDITION.to_string(),
-                        stream.edition.clone().unwrap_or_default(),
-                    ),
-                ],
-            ),
+            StoreError::EditionNotForked { stream } => {
+                in_edition(AngzarrReason::EditionNotForked, stream)
+            }
+            StoreError::EditionEnded { stream } => in_edition(AngzarrReason::EditionEnded, stream),
             other => Coded::from_diagnostic(status(other), other),
         }
     }
+}
+
+/// The spec key `reason` about `stream`, an edition's: args `stream` and
+/// `edition`.
+fn in_edition(reason: AngzarrReason, stream: &Cover) -> Coded {
+    Coded::spec(
+        reason,
+        [
+            (reason_args::STREAM.to_string(), stream_text(stream)),
+            (
+                reason_args::EDITION.to_string(),
+                stream.edition.clone().unwrap_or_default(),
+            ),
+        ],
+    )
 }
 
 impl From<StoreError> for Coded {

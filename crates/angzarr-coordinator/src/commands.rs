@@ -1,38 +1,35 @@
-//! The command half: what a frontend implements to take commands, who is
-//! calling, and why a request was not served.
+//! The command half: what a frontend implements to take commands and facts
+//! (and to end an edition, the one administration that writes), and why a
+//! request was not served.
 
-use angzarr_coordinator_base::{Answered, Code, Coded, Refusal};
+use angzarr_coordinator_base::{Answer, Answered, Code, Coded, Refusal};
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
-use angzarr_proto::v1::{CommandBook, Cover, Projection, ReactionDelivery};
+use angzarr_proto::v1::{CommandBook, Cover, Projection, ReferenceBook};
 
 use crate::{Arrival, Hidden, Reach, Served, Unimplemented};
 
-/// Who is calling: a client, or a framework component (a policy's or a
-/// process manager's coordinator, by its own identity). A frontend's `check`
-/// refuses a client's `causation_id`; `deliver` is a framework's alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Caller {
-    Client,
-    Framework,
-}
-
-/// What `handle_sync` answers: the command's [`Answered`] and the named
-/// projectors' projections (empty where the endpoint has none).
+/// What a sync form answers when accepted: the input's [`Answered`] and the
+/// named projectors' projections, one per projector named.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Synced {
     pub answered: Answered,
     pub projections: Vec<Projection>,
 }
 
-/// The command half of a coordinator, the server direction of the same
-/// `Handle`: what a frontend (the embedded host's `App`, the distributed
-/// pipeline) implements. `handle` is required; the others answer
-/// UNIMPLEMENTED with a key ([`Unimplemented`](crate::Unimplemented)) until
-/// the frontend takes them. Object-safe: the futures are boxed, `Send` on
-/// every target but wasm32.
+/// The command half of a coordinator, the server direction of its input
+/// RPCs (command-handling.md §1, decision 14.121): what a frontend (the
+/// embedded host's `App`, a distributed pipeline) implements. Commands take
+/// `Handle`, `HandleAsync` and `HandleSync`, each answered accepted or
+/// refused ([`Answer`], both OK); facts take `Record` and `RecordSync`,
+/// answered accepted alone (a fact is never refused). Each takes either
+/// provenance: there is no framework-only entry point. `handle` is
+/// required; the others answer UNIMPLEMENTED with a key
+/// ([`Unimplemented`]) until the frontend takes them. Object-safe: the
+/// futures are boxed, `Send` on every target but wasm32.
 pub trait Commands: MaybeSend + MaybeSync {
-    /// What a refused or failed command is: it answers as a [`Coded`], and a
-    /// refusal of the edge's own (an unimplemented operation) is one.
+    /// What a failed input is: it answers as a [`Coded`] status (never a
+    /// refusal, which is an OK [`Answer`]), and a refusal of the edge's own
+    /// (an unimplemented operation, a malformed input) is one.
     type Failure: Refusal + From<Coded> + MaybeSend;
 
     /// The frontend's own answer for a domain it does not serve: what a
@@ -40,27 +37,14 @@ pub trait Commands: MaybeSend + MaybeSync {
     /// missing.
     fn unknown_domain(&self, domain: &str) -> Self::Failure;
 
-    /// DECISION: the whole pipeline for one command or fact.
-    fn handle<'a>(
-        &'a self,
-        book: CommandBook,
-        caller: Caller,
-    ) -> BoxFuture<'a, Result<Answered, Self::Failure>>;
+    /// DECISION: one command, answered accepted or refused.
+    fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Self::Failure>>;
 
-    /// ASYNC: validate, enqueue and return; no decision comes back.
-    fn handle_async<'a>(
-        &'a self,
-        book: CommandBook,
-        caller: Caller,
-    ) -> BoxFuture<'a, Result<(), Self::Failure>> {
-        let _ = (book, caller);
-        Box::pin(async {
-            Err(Unimplemented {
-                operation: "handle_async",
-            }
-            .coded()
-            .into())
-        })
+    /// ASYNC: validate, assign ids, enqueue and return; no decision comes
+    /// back.
+    fn handle_async<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<(), Self::Failure>> {
+        let _ = book;
+        unimplemented("handle_async")
     }
 
     /// SIMPLE: as `handle`, and waits for the named projectors.
@@ -68,42 +52,50 @@ pub trait Commands: MaybeSend + MaybeSync {
         &'a self,
         book: CommandBook,
         projectors: Vec<String>,
-        caller: Caller,
-    ) -> BoxFuture<'a, Result<Synced, Self::Failure>> {
-        let _ = (book, projectors, caller);
-        Box::pin(async {
-            Err(Unimplemented {
-                operation: "handle_sync",
-            }
-            .coded()
-            .into())
-        })
+    ) -> BoxFuture<'a, Result<Answer<Synced>, Self::Failure>> {
+        let _ = (book, projectors);
+        unimplemented("handle_sync")
     }
 
-    /// A policy's output or refusal fact; the coordinator lets only a
-    /// framework caller reach it.
-    fn deliver<'a>(
+    /// One fact, recorded and answered accepted.
+    fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, Self::Failure>> {
+        let _ = book;
+        unimplemented("record")
+    }
+
+    /// As `record`, and waits for the named projectors.
+    fn record_sync<'a>(
         &'a self,
-        delivery: ReactionDelivery,
-    ) -> BoxFuture<'a, Result<Answered, Self::Failure>> {
-        let _ = delivery;
-        Box::pin(async {
-            Err(Unimplemented {
-                operation: "deliver",
-            }
-            .coded()
-            .into())
-        })
+        book: ReferenceBook,
+        projectors: Vec<String>,
+    ) -> BoxFuture<'a, Result<Synced, Self::Failure>> {
+        let _ = (book, projectors);
+        unimplemented("record_sync")
+    }
+
+    /// `EndEdition`: every stream of edition `name` ended, all or none
+    /// ([`angzarr_coordinator_base::end_edition`] is the store side).
+    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), Self::Failure>> {
+        let _ = name;
+        unimplemented("end_edition")
     }
 }
 
+/// `operation` answered UNIMPLEMENTED, keyed.
+fn unimplemented<'a, T: 'a, F: From<Coded> + 'a>(
+    operation: &'static str,
+) -> BoxFuture<'a, Result<T, F>> {
+    Box::pin(async move { Err(Unimplemented { operation }.coded().into()) })
+}
+
 /// A coordinator with no command half: what the edge is generic over where a
-/// frontend serves reads alone. Every command answers UNIMPLEMENTED,
-/// `DISTRIBUTED_REASON_COMMANDS_NOT_SERVED`, with the domain.
+/// frontend serves reads alone. Every input answers UNIMPLEMENTED,
+/// `DISTRIBUTED_REASON_COMMANDS_NOT_SERVED`, with the domain, and so does
+/// `EndEdition` (with no domain).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NoCommands;
 
-/// A coordinator with no command half serves no domain: every command is
+/// A coordinator with no command half serves no domain: every input is
 /// refused as unserved, and answered `commands-not-served` with its domain.
 impl Served for NoCommands {
     fn reach(&self, domain: &str) -> Reach {
@@ -119,37 +111,46 @@ impl Commands for NoCommands {
         not_served(domain)
     }
 
-    fn handle<'a>(
-        &'a self,
-        book: CommandBook,
-        caller: Caller,
-    ) -> BoxFuture<'a, Result<Answered, Coded>> {
-        let _ = caller;
-        Box::pin(async move { Err(not_served(domain_of(book.cover.as_ref()))) })
+    fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Coded>> {
+        refuse(book.cover.as_ref())
     }
 
-    fn handle_async<'a>(
-        &'a self,
-        book: CommandBook,
-        caller: Caller,
-    ) -> BoxFuture<'a, Result<(), Coded>> {
-        let _ = caller;
-        Box::pin(async move { Err(not_served(domain_of(book.cover.as_ref()))) })
+    fn handle_async<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<(), Coded>> {
+        refuse(book.cover.as_ref())
     }
 
     fn handle_sync<'a>(
         &'a self,
         book: CommandBook,
         projectors: Vec<String>,
-        caller: Caller,
-    ) -> BoxFuture<'a, Result<Synced, Coded>> {
-        let _ = (projectors, caller);
-        Box::pin(async move { Err(not_served(domain_of(book.cover.as_ref()))) })
+    ) -> BoxFuture<'a, Result<Answer<Synced>, Coded>> {
+        let _ = projectors;
+        refuse(book.cover.as_ref())
     }
 
-    fn deliver<'a>(&'a self, delivery: ReactionDelivery) -> BoxFuture<'a, Result<Answered, Coded>> {
-        Box::pin(async move { Err(not_served(domain_of(delivery.cover.as_ref()))) })
+    fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, Coded>> {
+        refuse(book.cover.as_ref())
     }
+
+    fn record_sync<'a>(
+        &'a self,
+        book: ReferenceBook,
+        projectors: Vec<String>,
+    ) -> BoxFuture<'a, Result<Synced, Coded>> {
+        let _ = projectors;
+        refuse(book.cover.as_ref())
+    }
+
+    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), Coded>> {
+        let _ = name;
+        refuse(None)
+    }
+}
+
+/// The input to `cover` refused as not served.
+fn refuse<'a, T: 'a>(cover: Option<&Cover>) -> BoxFuture<'a, Result<T, Coded>> {
+    let refused = not_served(domain_of(cover));
+    Box::pin(async move { Err(refused) })
 }
 
 /// The domain a cover names; none is the empty domain.

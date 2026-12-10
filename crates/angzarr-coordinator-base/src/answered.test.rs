@@ -1,4 +1,6 @@
-use angzarr_proto::v1::{Cover, DeliveryOutcome, EventBook};
+use angzarr_proto::v1::{Cover, DeliveryOutcome, EventBook, Sequence};
+
+use prost_types::Any;
 
 use super::*;
 
@@ -8,7 +10,7 @@ fn book() -> EventBook {
             domain: "player".to_string(),
             ..Cover::default()
         }),
-        next_sequence: 3,
+        next_sequence: Some(Sequence::at(3)),
         ..EventBook::default()
     }
 }
@@ -44,4 +46,35 @@ fn an_unreported_answer_is_unspecified() {
         DeliveryOutcome::Duplicate.as_str_name(),
         "DELIVERY_OUTCOME_DUPLICATE"
     );
+}
+
+fn refusal() -> Any {
+    Any {
+        type_url: "type.googleapis.com/test.v1.InsufficientFunds".to_string(),
+        value: vec![1],
+    }
+}
+
+/// A business answer is accepted or refused, both OK (decision 14.124): a
+/// refusal is the typed refusal, packed, and carries no events, no delivery
+/// and no status; an accepted answer is what the coordinator did.
+#[test]
+fn a_business_answer_is_accepted_or_its_typed_refusal() {
+    let accepted: Answer = Answer::Accepted(Answered::applied(book()));
+    assert_eq!(accepted.accepted(), Some(&Answered::applied(book())));
+    assert_eq!(accepted.refused(), None);
+
+    let refused: Answer = Answer::Refused(refusal());
+    assert_eq!(refused.accepted(), None);
+    assert_eq!(refused.refused(), Some(&refusal()));
+}
+
+/// The sync forms answer the same two arms around what they accepted: the
+/// refusal passes through as it is, the accepted arm is mapped.
+#[test]
+fn map_changes_the_accepted_arm_alone() {
+    let accepted = Answer::Accepted(Answered::applied(book())).map(|answered| answered.delivery);
+    assert_eq!(accepted, Answer::Accepted(DeliveryOutcome::Applied));
+    let refused = Answer::<Answered>::Refused(refusal()).map(|answered| answered.delivery);
+    assert_eq!(refused, Answer::Refused(refusal()));
 }

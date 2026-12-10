@@ -2,16 +2,15 @@
 //! ([`Registry::remote`] over a [`RemoteCoordinator`]), owning none, over
 //! a memory store. It forwards a client's command and fact to the
 //! coordinator that owns the domain ([`crate::served`]) and keeps nothing
-//! of its own, but for the dead letter of a fact it gave up on.
+//! of its own.
 
 use std::time::Duration;
 
 use angzarr_embedded::v1::{
-    command_page, Command, CommandBook, CommandPage, DeliveryOutcome, Fact, FactOrigin, Uuid,
+    command_page, fact_page, ClientProvenance, CommandBook, CommandPage, DeliveryOutcome,
+    FactOrigin, FactPage, ReferenceBook, Uuid,
 };
-use angzarr_embedded::{
-    Failure, Handled, KernelError, OnRetryable, Recovery, Registry, Sampled, Timestamp,
-};
+use angzarr_embedded::{Handled, OnRetryable, Recovery, Registry, Sampled, Timestamp};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::Export;
 use tonic::transport::Channel;
@@ -55,8 +54,8 @@ fn seat(n: u8) -> CommandBook {
     CommandBook {
         cover: Some(cover(n)),
         page: Some(CommandPage {
-            body: Some(command_page::Body::Command(Command {
-                payload: Some(any(SEAT)),
+            payload: Some(any(SEAT)),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
             ..CommandPage::default()
@@ -65,20 +64,23 @@ fn seat(n: u8) -> CommandBook {
 }
 
 /// A client's fact for stream `n`, recorded under `origin`.
-fn arrive(n: u8, origin: &str) -> CommandBook {
-    CommandBook {
+fn arrive(n: u8, origin: &str) -> ReferenceBook {
+    ReferenceBook {
         cover: Some(cover(n)),
-        page: Some(CommandPage {
-            body: Some(command_page::Body::Fact(Fact {
-                payload: Some(any(ARRIVE)),
-                origin: Some(FactOrigin {
-                    external_id: origin.to_string(),
-                    description: "a test".to_string(),
-                }),
+        page: Some(FactPage {
+            payload: Some(any(ARRIVE)),
+            provenance: Some(fact_page::Provenance::External(FactOrigin {
+                external_id: origin.to_string(),
+                description: "a test".to_string(),
             })),
-            ..CommandPage::default()
+            ..FactPage::default()
         }),
     }
+}
+
+/// What an accepted command came to. Panics on a refusal.
+fn accepted(answer: angzarr_embedded::Answer) -> Handled {
+    answer.accepted().expect("accepted, not refused")
 }
 
 /// The rows a store keeps, every kind of them.
@@ -97,9 +99,9 @@ async fn a_runner_whose_every_domain_is_remote_forwards_and_writes_nothing_local
     let served = serve().await;
     let runner = runner(served.channel().await).await;
 
-    let seated = runner.handle(seat(1), &sampled(1)).await.expect("applied");
+    let seated = accepted(runner.handle(seat(1), &sampled(1)).await.expect("applied"));
     let arrived = runner
-        .handle(arrive(2, "arrival-1"), &sampled(2))
+        .record(arrive(2, "arrival-1"), &sampled(2))
         .await
         .expect("recorded");
 
@@ -132,11 +134,11 @@ async fn a_resent_fact_is_a_duplicate_there_and_nothing_is_kept_here() {
     let runner = runner(served.channel().await).await;
 
     runner
-        .handle(arrive(3, "arrival-2"), &sampled(1))
+        .record(arrive(3, "arrival-2"), &sampled(1))
         .await
         .expect("recorded");
     let again = runner
-        .handle(arrive(3, "arrival-2"), &sampled(2))
+        .record(arrive(3, "arrival-2"), &sampled(2))
         .await
         .expect("a duplicate");
 
@@ -145,29 +147,21 @@ async fn a_resent_fact_is_a_duplicate_there_and_nothing_is_kept_here() {
     assert_eq!(rows(runner.store()).await, 0);
 }
 
-/// WHY: a fact states the past and is never refused, so one the owner
-/// could not be reached for is dead-lettered (decision 14.109), and the
-/// letter is the runner's to keep: a write-only runner still needs a store
-/// that keeps dead letters. Its sender is answered that it was
-/// dead-lettered, and the letter is the one row the store holds.
+/// WHY: a fact is never dead-lettered (decision 14.120): one the owner
+/// could not be reached for is answered retryable, so its sender retries,
+/// and nothing is kept here.
 #[tokio::test]
-async fn a_fact_the_owner_could_not_be_reached_for_is_dead_lettered_locally() {
+async fn a_fact_the_owner_could_not_be_reached_for_is_answered_retryable_and_leaves_nothing() {
     let runner = runner(nowhere()).await;
 
     let failed = runner
-        .handle(arrive(4, "arrival-3"), &sampled(1))
+        .record(arrive(4, "arrival-3"), &sampled(1))
         .await
         .err()
         .expect("not reached");
 
-    assert!(
-        matches!(
-            &failed,
-            Failure::Kernel(KernelError::FactDeadLettered { .. })
-        ),
-        "{failed:?}"
-    );
-    assert_eq!(rows(runner.store()).await, 1, "the dead letter, kept here");
+    assert_eq!(failed.recovery(), Recovery::Retry, "{failed:?}");
+    assert_eq!(rows(runner.store()).await, 0, "no dead letter kept");
 }
 
 /// WHY: a command's failure is its caller's (decision 14.109): one the
@@ -180,8 +174,7 @@ async fn a_command_the_owner_could_not_be_reached_for_is_its_callers_and_leaves_
     let failed = runner
         .handle(seat(5), &sampled(1))
         .await
-        .err()
-        .expect("not reached");
+        .expect_err("not reached");
 
     assert_eq!(failed.recovery(), Recovery::Retry, "{failed:?}");
     assert_eq!(rows(runner.store()).await, 0);
@@ -208,16 +201,20 @@ async fn a_command_sent_remotely_and_handled_locally_records_and_refuses_alike()
             .collect()
     };
 
-    let sent = remote.handle(seat(6), &sampled(1)).await.expect("applied");
-    let handled = local.handle(seat(6), &sampled(1)).await.expect("applied");
-    let sent_again = remote
-        .handle(seat(6), &sampled(1))
-        .await
-        .expect("a duplicate");
-    let handled_again = local
-        .handle(seat(6), &sampled(1))
-        .await
-        .expect("a duplicate");
+    let sent = accepted(remote.handle(seat(6), &sampled(1)).await.expect("applied"));
+    let handled = accepted(local.handle(seat(6), &sampled(1)).await.expect("applied"));
+    let sent_again = accepted(
+        remote
+            .handle(seat(6), &sampled(1))
+            .await
+            .expect("a duplicate"),
+    );
+    let handled_again = accepted(
+        local
+            .handle(seat(6), &sampled(1))
+            .await
+            .expect("a duplicate"),
+    );
 
     assert_eq!(sent.delivery(), DeliveryOutcome::Applied);
     assert_eq!(handled.delivery(), sent.delivery());

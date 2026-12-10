@@ -37,9 +37,11 @@
 //!   alone, when the position stays), and
 //!   every call answers the letters it kept ([`Handled::dead_letters`],
 //!   [`Failure::dead_letters`]). The originating command's own failure is
-//!   its caller's: answered, its line logged, never kept; but a fact that
-//!   cannot be recorded is dead-lettered, its letter kept, and its sender
-//!   answered [`KernelError::FactDeadLettered`] (decisions 14.100, 14.109).
+//!   its caller's: answered, its line logged, never kept. A fact is never
+//!   dead-lettered (decision 14.120): its sender is answered and retries,
+//!   and a policy's fact that fails holds the policy's position, whatever
+//!   [`OnPolicyBug`] says, so it is sent again; but a policy's fact refused
+//!   because its edition ended is skipped.
 //! - **A command refused with a typed refusal** reaches its policy's ONE
 //!   Translate callback (decision 14.89): the fact it answers goes to the
 //!   stream of the triggering event as a step of its own, with the refused
@@ -71,16 +73,15 @@ use std::convert::Infallible;
 use std::num::NonZeroU32;
 
 use angzarr_proto::v1::{
-    reaction_delivery, CommandBook, Cover, DeliveryOutcome, EventBook, EventPage, EventRef,
-    ReactionDelivery,
+    fact_page, CommandBook, Cover, DeliveryOutcome, EventBook, EventPage, EventRef, FactPage,
+    Produced, ReferenceBook, Sequence,
 };
-use angzarr_router::error::{AngzarrReason, GrpcCode};
-use angzarr_router::hpb;
+use angzarr_router::cpb;
 
 use angzarr_proto::v1::angzarr_dead_letter::Payload;
 
 use super::book::CommandBookExt;
-use super::check::{check, check_reaction, Arm, Checked, Identified, Sampled};
+use super::check::{check, Arm, Checked, Identified, Input, Sampled};
 use super::coordinator::{
     decide, deduplicate, load, read_history, write_snapshot, Deduplicated, History,
 };
@@ -88,7 +89,7 @@ use super::coordinator::{forward, Forwarded};
 use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, DeadLetterLog};
 use super::domain::Domain;
 use super::error::{class, Class};
-use super::error::{Failure, KernelError, Step, StepError};
+use super::error::{Failure, KernelError, Recovery, Step, StepError};
 use super::policy::{answered, check_outputs, Order};
 use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
@@ -100,13 +101,17 @@ use super::stream::{Envelope, Stream};
 use super::sync::Waited;
 use super::target::Target;
 use super::upcast::upcast_pages;
-use angzarr_ports::tombstone;
+use angzarr_ports::{tombstone, Editions};
 use angzarr_router::router::DynProjectorHandler;
 use coded_diagnostic::Report;
 
 /// How deep a chain may go before it is a [`KernelError::ChainTooDeep`],
 /// unless the kernel says otherwise ([`Kernel::limit`]).
 pub const DEFAULT_DEPTH_LIMIT: usize = 8;
+
+/// The longest window a stale command is judged on, in events, unless the
+/// kernel is told otherwise ([`Kernel::window_cap`]; pipeline.md §5).
+pub const DEFAULT_WINDOW_CAP: u64 = 1000;
 
 /// The race re-run cap by default (decision 14.84): ten runs, the first
 /// included. A re-run happens only when another write lands between a load
@@ -129,6 +134,7 @@ pub struct Kernel<'k> {
     sync_deadline: Option<std::time::Duration>,
     snapshots: &'k SnapshotPolicy,
     publish: Option<&'k dyn crate::Publishes>,
+    window_cap: u64,
 }
 
 /// What the kernel does with a step's retryable failure (decision 14.37:
@@ -136,11 +142,11 @@ pub struct Kernel<'k> {
 /// [`Recovery::Retry`](super::Recovery::Retry): UNAVAILABLE, ABORTED,
 /// UNIMPLEMENTED, DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED and the like): run
 /// the step again after a backoff, up to `max_retries` times, then give it
-/// up: a policy's step (no caller is left) is dead-lettered, visibly,
-/// under its key; a fact is dead-lettered, its sender answered
-/// [`KernelError::FactDeadLettered`]; a command its caller waits for is
-/// handed back as last answered, and not dead-lettered (owner ruling,
-/// 2026-10-31). The `n`th retry (from 0) waits `initial_backoff` times
+/// up: a policy's command (no caller is left) is dead-lettered, visibly,
+/// under its key; a fact is never dead-lettered (decision 14.120): its
+/// sender is answered, or its policy holds it; a command its caller waits
+/// for is handed back as last answered, and not dead-lettered (owner
+/// ruling, 2026-10-31). The `n`th retry (from 0) waits `initial_backoff` times
 /// `multiplier` to the `n`, at most `max_backoff`, less a random part of
 /// it up to `jitter` (0 to 1): `base * (1 - jitter * draw)`, `draw`
 /// uniform in `[0, 1)` ([`Wait::draw`]). On by default; `max_retries = 0`
@@ -151,12 +157,13 @@ pub struct Kernel<'k> {
 /// its stream landed between its load and its append) is run again on the
 /// new head (docs/design/pipeline.md §4), up to `max_race_runs` runs, the
 /// first included, with the same backoff and jitter between runs: the
-/// handler always decides on current state, and a command with an expected
-/// sequence is refused `ExpectedSequenceMismatch` on its re-run. At the cap
-/// it is given up, [`KernelError::RetryCapExhausted`]: a policy's step is
-/// dead-lettered, a fact dead-lettered and its sender answered
-/// [`KernelError::FactDeadLettered`], a command its caller waits for is
-/// not dead-lettered. The cap is at least one run: there is no mode that
+/// handler always decides on current state, and a STRICT command with an
+/// expected sequence is answered ABORTED
+/// `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` on its re-run, before its
+/// handler (AGGREGATE_HANDLES and COMMUTATIVE are judged again on the
+/// widened window). At the cap it is given up,
+/// [`KernelError::RetryCapExhausted`]: a policy's command is
+/// dead-lettered; a fact and a command its caller waits for are not. The cap is at least one run: there is no mode that
 /// hands a lost race back unrun.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OnRetryable {
@@ -367,7 +374,100 @@ pub enum OnPolicyBug {
     Stay,
 }
 
-/// What a handled command came to (angzarr's `DeliveryOutcome`).
+/// What a command's handling answers (decision 14.124): accepted, with
+/// what its acceptance came to (`A`: a [`Handled`], or a SIMPLE call's
+/// [`HandledSync`](super::HandledSync)), or refused with one of its typed
+/// refusals. A status is no answer: it is the call's [`Failure`].
+pub enum Answer<A = Handled> {
+    Accepted(A),
+    Refused(Rejected),
+}
+
+impl<A> std::fmt::Debug for Answer<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Answer::Accepted(_) => f.write_str("Accepted(..)"),
+            Answer::Refused(rejected) => f.debug_tuple("Refused").field(rejected).finish(),
+        }
+    }
+}
+
+impl<A> Answer<A> {
+    /// The acceptance, if the command was accepted.
+    pub fn accepted(self) -> Option<A> {
+        match self {
+            Answer::Accepted(accepted) => Some(accepted),
+            Answer::Refused(_) => None,
+        }
+    }
+
+    /// The refusal, if the command was refused.
+    pub fn refused(&self) -> Option<&Rejected> {
+        match self {
+            Answer::Accepted(_) => None,
+            Answer::Refused(rejected) => Some(rejected),
+        }
+    }
+}
+
+/// The kernel's internal outcome `outcome` of a command, as its caller is
+/// answered: its refusal the answer's refused arm, every other failure the
+/// call's.
+fn answer<A>(outcome: Result<A, Failure<Rejected>>) -> Result<Answer<A>, Failure<Infallible>> {
+    match outcome {
+        Ok(accepted) => Ok(Answer::Accepted(accepted)),
+        Err(Failure::Rejected(rejected)) => Ok(Answer::Refused(rejected)),
+        Err(failure) => Err(unrefused(failure)),
+    }
+}
+
+/// The kernel's internal outcome `outcome` of a fact, as its sender is
+/// answered: accepted, or the call's failure. A fact cannot be refused
+/// (decision 14.121): a refusal reaching one (a remote coordinator's
+/// answer) is a bug, `ANGZARR_REASON_UNDECLARED_REFUSAL`.
+fn recorded<A>(outcome: Result<A, Failure<Rejected>>) -> Result<A, Failure<Infallible>> {
+    match outcome {
+        Ok(accepted) => Ok(accepted),
+        Err(Failure::Rejected(rejected)) => {
+            Err(Failure::Kernel(KernelError::Router(route::spec_coded(
+                angzarr_proto::v1::AngzarrReason::UndeclaredRefusal,
+                [(
+                    angzarr_proto::v1::reason_args::REFUSAL_TYPE.to_string(),
+                    super::payload::type_name(&rejected.refusal_object().type_url).to_string(),
+                )],
+            ))))
+        }
+        Err(failure) => Err(unrefused(failure)),
+    }
+}
+
+/// `failure`, any but a refusal, as the call's.
+fn unrefused<R, Q>(failure: Failure<R>) -> Failure<Q> {
+    match failure {
+        Failure::Rejected(_) => unreachable!("a refusal is an answer, never the call's failure"),
+        Failure::Kernel(error) => Failure::Kernel(error),
+        Failure::Downstream {
+            path,
+            error,
+            dead_letters,
+        } => Failure::Downstream {
+            path,
+            error,
+            dead_letters,
+        },
+        Failure::Projection {
+            committed,
+            failures,
+            dead_letters,
+        } => Failure::Projection {
+            committed,
+            failures,
+            dead_letters,
+        },
+    }
+}
+
+/// What an accepted input came to (angzarr's `DeliveryOutcome`).
 pub enum Handled {
     /// Business code ran, and the chain committed: everything it recorded
     /// (possibly nothing: a decision with no events).
@@ -450,7 +550,16 @@ impl<'k> Kernel<'k> {
             sync_deadline: default_sync_deadline(THREADS),
             snapshots: &EVERY_WRITE,
             publish: None,
+            window_cap: DEFAULT_WINDOW_CAP,
         }
+    }
+
+    /// Judges a stale command's window against `cap` events: a window
+    /// longer is the mismatch in every conflict mode (pipeline.md §5).
+    /// [`DEFAULT_WINDOW_CAP`] unless told otherwise.
+    pub fn window_cap(mut self, cap: u64) -> Kernel<'k> {
+        self.window_cap = cap;
+        self
     }
 
     /// Writes each dead letter's line to `log` as well
@@ -542,22 +651,38 @@ impl<'k> Kernel<'k> {
         self.registry
     }
 
-    /// Handle one book for the `D` stream it names, then every policy step
-    /// it sets off, and wait for the chain to settle (see the module docs).
-    /// Each step is ONE atomic write to `store`: one stream's events, with
-    /// the step's positions. The command's own failure writes nothing: a
-    /// refused write is [`KernelError::Store`]. A race lost at the write
-    /// (another write to the stream landed first) is run again on the new
-    /// head, under the race re-run cap ([`OnRetryable::max_race_runs`]),
-    /// where a command with an expected sequence is refused
-    /// `ExpectedSequenceMismatch`; at the cap a command is given up,
-    /// [`KernelError::RetryCapExhausted`], and a fact dead-lettered,
-    /// [`KernelError::FactDeadLettered`]. A cover of another domain than
-    /// `D` is [`KernelError::WrongDomain`]; a remote domain's command goes
-    /// to its coordinator ([`Registry::remote`]). Business code stays
+    /// Handle one command for the `D` stream it names, then every policy
+    /// step it sets off, and wait for the chain to settle (see the module
+    /// docs). Answered accepted, or refused with one of the command's
+    /// declared refusals (decision 14.124); every other outcome is the
+    /// call's [`Failure`]. Each step is ONE atomic write to `store`: one
+    /// stream's events, with the step's positions. The command's own
+    /// failure writes nothing: a refused write is [`KernelError::Store`].
+    /// A command whose expected sequence is not the head is ABORTED
+    /// `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` under its conflict mode
+    /// (conflict-modes.md); a race lost at the write (another write to the
+    /// stream landed first) is run again on the new head, under the race
+    /// re-run cap ([`OnRetryable::max_race_runs`]), and at the cap given
+    /// up, [`KernelError::RetryCapExhausted`]. A cover of another domain
+    /// than `D` is [`KernelError::WrongDomain`]; a remote domain's command
+    /// goes to its coordinator ([`Registry::remote`]). Business code stays
     /// synchronous and pure, each dispatch awaited; the future is `Send`
     /// whenever the store's are.
     pub async fn handle<D, S>(
+        &self,
+        store: &S,
+        book: CommandBook,
+        sampled: &Sampled,
+    ) -> Result<Answer, Failure<Infallible>>
+    where
+        D: Domain,
+        S: Store,
+    {
+        answer(self.handle_refusable::<D, S>(store, book, sampled).await)
+    }
+
+    /// [`Kernel::handle`], its refusal still the internal failure.
+    async fn handle_refusable<D, S>(
         &self,
         store: &S,
         book: CommandBook,
@@ -567,7 +692,42 @@ impl<'k> Kernel<'k> {
         D: Domain,
         S: Store,
     {
-        let checked = self.check::<D>(book)?;
+        let checked = self.check::<D>(book.into())?;
+        self.handle_checked(store, checked, sampled, None).await
+    }
+
+    /// Record one fact on the `D` stream it names, then every policy step
+    /// it sets off, as [`Kernel::handle`] handles a command: always
+    /// accepted unless the stream's edition has ended, or the kernel, the
+    /// store or the handler fails, which is the call's [`Failure`]. A fact
+    /// is never dead-lettered (decision 14.120): its sender is answered,
+    /// and retries; recorded again under the same fact id, it is a
+    /// DUPLICATE.
+    pub async fn record<D, S>(
+        &self,
+        store: &S,
+        book: ReferenceBook,
+        sampled: &Sampled,
+    ) -> Result<Handled, Failure<Infallible>>
+    where
+        D: Domain,
+        S: Store,
+    {
+        recorded(self.record_refusable::<D, S>(store, book, sampled).await)
+    }
+
+    /// [`Kernel::record`], its failure as the chain answered it.
+    async fn record_refusable<D, S>(
+        &self,
+        store: &S,
+        book: ReferenceBook,
+        sampled: &Sampled,
+    ) -> Result<Handled, Failure<Rejected>>
+    where
+        D: Domain,
+        S: Store,
+    {
+        let checked = self.check::<D>(book.into())?;
         self.handle_checked(store, checked, sampled, None).await
     }
 
@@ -605,11 +765,11 @@ impl<'k> Kernel<'k> {
     /// head it was shaped from: [`Kernel::load`]s the stream, hands
     /// `shape` its state, and sends the payload it makes, if any, as
     /// [`Kernel::handle`] does, its expected sequence the head loaded, so
-    /// a write landing between the load and the send is refused
-    /// `ExpectedSequenceMismatch`, never decided on a state the shape did
-    /// not see. The shape's value comes back beside the outcome (`None`: it
-    /// made no command, and nothing was sent). A refused send is loaded and
-    /// shaped again, so the caller decides on the stream as it now is,
+    /// a write landing between the load and the send is answered ABORTED
+    /// `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` (under STRICT), never
+    /// decided on a state the shape did not see. The shape's value comes
+    /// back beside the answer (`None`: it made no command, and nothing was
+    /// sent). A send so answered is loaded and shaped again, so the caller decides on the stream as it now is,
     /// under the race re-run cap ([`OnRetryable::max_race_runs`], the
     /// backoff between the runs); at the cap the command is given up,
     /// [`KernelError::RetryCapExhausted`], handed back to its waiting caller
@@ -621,8 +781,27 @@ impl<'k> Kernel<'k> {
         store: &S,
         stream: &Cover,
         sampled: &Sampled,
+        shape: impl FnMut(&D::State) -> (Option<P>, T),
+    ) -> Result<(Option<Answer>, T), Failure<Infallible>>
+    where
+        D: Domain,
+        S: Store,
+        P: super::payload::Payload,
+    {
+        (self
+            .shaped::<D, S, P, T>(store, stream, sampled, shape)
+            .await)
+            .map_err(unrefused)
+    }
+
+    /// [`Kernel::handle_shaped`], its refusal still the internal failure.
+    async fn shaped<D, S, P, T>(
+        &self,
+        store: &S,
+        stream: &Cover,
+        sampled: &Sampled,
         mut shape: impl FnMut(&D::State) -> (Option<P>, T),
-    ) -> Result<(Option<Handled>, T), Failure<Rejected>>
+    ) -> Result<(Option<Answer>, T), Failure<Rejected>>
     where
         D: Domain,
         S: Store,
@@ -642,12 +821,55 @@ impl<'k> Kernel<'k> {
                 return Ok((None, value));
             };
             let book = CommandBook::command(stream.clone(), payload.to_any()).at(head);
-            match self.handle::<D, S>(store, book, sampled).await {
-                Err(Failure::Rejected(rejected)) if is_mismatch(&rejected) => {
+            match self.handle_refusable::<D, S>(store, book, sampled).await {
+                Err(failure) if is_mismatch(&failure) => {
                     self.rerun(stream, &mut tries).await?;
                 }
-                handled => return handled.map(|handled| (Some(handled), value)),
+                Ok(handled) => return Ok((Some(Answer::Accepted(handled)), value)),
+                Err(Failure::Rejected(rejected)) => {
+                    return Ok((Some(Answer::Refused(rejected)), value))
+                }
+                Err(failure) => return Err(failure),
             }
+        }
+    }
+
+    /// `EndEdition` (edition-meta-events.md §4; decision 14.129): one
+    /// `EditionEnded`, stamped at `sampled`'s instant under its id as the
+    /// correlation, on every stream forked in edition `name` not yet ended,
+    /// through the store's [`Editions::end_edition`]; how many it ended
+    /// now. Idempotent per stream, all or retry (the owner's ruling Q5): a
+    /// store failure a retry could change is retried within the call after
+    /// the kernel's backoff, up to its retry cap, then answered, the
+    /// caller calling again; one no retry changes (no name, an edition
+    /// never forked) is answered at once. Main is never touched, nothing is
+    /// removed, and no policy is called for the ending.
+    pub async fn end_edition<E: Editions>(
+        &self,
+        store: &E,
+        name: &str,
+        sampled: &Sampled,
+    ) -> Result<u64, KernelError> {
+        let meta = angzarr_proto::v1::EventMeta {
+            causation: None,
+            correlation_id: Some(sampled.command_id.clone()),
+            recorded_at: Some(sampled.now),
+            rules_version: String::new(),
+        };
+        let mut retries = 0;
+        loop {
+            let error = match store.end_edition(name, &meta).await {
+                Ok(ended) => return Ok(ended),
+                Err(error) => error,
+            };
+            if error.recovery() != angzarr_ports::Recovery::Retry
+                || retries >= self.retry.max_retries
+            {
+                return Err(KernelError::Store(error));
+            }
+            let backoff = self.retry.backoff(retries, self.wait.draw());
+            self.wait.wait(backoff).await;
+            retries += 1;
         }
     }
 
@@ -697,8 +919,30 @@ impl<'k> Kernel<'k> {
         store: &S,
         book: CommandBook,
         sampled: &Sampled,
+    ) -> Result<Answer, Failure<Infallible>> {
+        answer(self.any(store, book.into(), sampled).await)
+    }
+
+    /// Record one fact for whatever registered domain's stream it names,
+    /// as [`Kernel::record`] does.
+    pub async fn record_any<S: Store>(
+        &self,
+        store: &S,
+        book: ReferenceBook,
+        sampled: &Sampled,
+    ) -> Result<Handled, Failure<Infallible>> {
+        recorded(self.any(store, book.into(), sampled).await)
+    }
+
+    /// `input`, for whatever registered domain's stream it names, its
+    /// refusal still the internal failure.
+    async fn any<S: Store>(
+        &self,
+        store: &S,
+        input: Input,
+        sampled: &Sampled,
     ) -> Result<Handled, Failure<Rejected>> {
-        let checked = check(book, self.registry.catalog())
+        let checked = check(input, self.registry.catalog())
             .map_err(|m| Failure::Kernel(KernelError::Malformed(m)))?;
         self.handle_checked(store, checked, sampled, None).await
     }
@@ -724,8 +968,32 @@ impl<'k> Kernel<'k> {
         book: CommandBook,
         projectors: &[String],
         sampled: &Sampled,
+    ) -> Result<Answer<super::HandledSync>, Failure<Infallible>> {
+        answer(self.synced(store, book.into(), projectors, sampled).await)
+    }
+
+    /// SIMPLE for a fact (angzarr's `RecordSync`): `book` recorded as
+    /// [`Kernel::record_any`] records it, answered as
+    /// [`Kernel::handle_sync`] answers a command.
+    pub async fn record_sync<S: Store>(
+        &self,
+        store: &S,
+        book: ReferenceBook,
+        projectors: &[String],
+        sampled: &Sampled,
+    ) -> Result<super::HandledSync, Failure<Infallible>> {
+        recorded(self.synced(store, book.into(), projectors, sampled).await)
+    }
+
+    /// A SIMPLE call of `input`, its refusal still the internal failure.
+    async fn synced<S: Store>(
+        &self,
+        store: &S,
+        input: Input,
+        projectors: &[String],
+        sampled: &Sampled,
     ) -> Result<super::HandledSync, Failure<Rejected>> {
-        let checked = check(book, self.registry.catalog())
+        let checked = check(input, self.registry.catalog())
             .map_err(|m| Failure::Kernel(KernelError::Malformed(m)))?;
         let names = super::sync::named(projectors, checked.domain(), self.registry)
             .map_err(Failure::Kernel)?;
@@ -774,7 +1042,6 @@ impl<'k> Kernel<'k> {
         let identified = checked.identify(sampled);
         let cover = identified.cover().clone();
         let mut tries = Tries::default();
-        let raised = letters.count();
         let origin = loop {
             let failure = match run.origin(port, identified.clone()).await {
                 Err(failure) => failure,
@@ -789,24 +1056,10 @@ impl<'k> Kernel<'k> {
                 Err(given_up) => break Err(given_up),
             }
         };
-        let origin = match origin {
-            // A fact that cannot be recorded is dead-lettered, even with its
-            // sender waiting, and its sender answered (decision 14.109).
-            Err(failure) if identified.arm() == Arm::Fact => {
-                match run.fact_dead_lettered(&identified, &failure, raised) {
-                    Some(dead_lettered) => {
-                        port.write_letters(None)
-                            .await
-                            .map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
-                        return Err(Failure::Kernel(dead_lettered));
-                    }
-                    None => return Err(failure),
-                }
-            }
-            // The command's own failure is its caller's: answered, its
-            // line logged, its letter never placed.
-            origin => origin?,
-        };
+        // The input's own failure is its caller's: answered, its line
+        // logged, its letter never placed; a fact's sender retries
+        // (decision 14.120).
+        let origin = origin?;
         match origin {
             Origin::Duplicate(events) => {
                 // A retry settles what its stream still owes, from each
@@ -916,9 +1169,8 @@ impl<'k> Kernel<'k> {
         let book = EventBook {
             cover: Some(stream.to_cover()),
             snapshot: None,
-            next_sequence: expected + 1,
+            next_sequence: Some(Sequence::at(expected + 1)),
             pages: vec![tombstone::page(expected)],
-            notices: Vec::new(),
         };
         let recorded = Recorded {
             books: vec![book.clone()],
@@ -1069,7 +1321,7 @@ impl<'k> Kernel<'k> {
         book: &EventBook,
         letters: &CallLetters<'_>,
     ) -> Result<(), Report> {
-        let request = hpb::ProjectRequest {
+        let request = cpb::ProjectRequest {
             events: Some(book.clone()),
         };
         let mut retries = 0;
@@ -1111,9 +1363,9 @@ impl<'k> Kernel<'k> {
         }
     }
 
-    /// Step 1 for a `D` stream: the book checked, and naming a `D` stream.
-    fn check<D: Domain>(&self, book: CommandBook) -> Result<Checked, Failure<Rejected>> {
-        let checked = check(book, self.registry.catalog())
+    /// Step 1 for a `D` stream: the input checked, and naming a `D` stream.
+    fn check<D: Domain>(&self, input: Input) -> Result<Checked, Failure<Rejected>> {
+        let checked = check(input, self.registry.catalog())
             .map_err(|m| Failure::Kernel(KernelError::Malformed(m)))?;
         if checked.domain() != D::NAME {
             return Err(Failure::Kernel(KernelError::WrongDomain {
@@ -1134,11 +1386,14 @@ struct Committed<'c> {
     again: Option<&'c EventBook>,
 }
 
-/// Whether `rejected` is the coordinator's own refusal of a command whose
-/// expected sequence was not the head (`ExpectedSequenceMismatch`).
-fn is_mismatch(rejected: &Rejected) -> bool {
-    super::payload::type_name(&rejected.refusal_object().type_url)
-        == <angzarr_proto::v1::ExpectedSequenceMismatch as prost::Name>::full_name()
+/// Whether `failure` is the kernel's answer to a command whose expected
+/// sequence was not the head (ABORTED `EXPECTED_SEQUENCE_MISMATCH`).
+fn is_mismatch(failure: &Failure<Rejected>) -> bool {
+    matches!(
+        failure,
+        Failure::Kernel(KernelError::Router(coded))
+            if coded.code == angzarr_proto::v1::AngzarrReason::ExpectedSequenceMismatch.as_str_name()
+    )
 }
 
 /// A step's failure, as the chain carries it: a rejection as its report.
@@ -1226,6 +1481,8 @@ struct Run<'k> {
     wait: &'k dyn Wait,
     /// Which of the snapshots the steps' states offer are written.
     snapshots: &'k SnapshotPolicy,
+    /// The longest window a stale command is judged on.
+    window_cap: u64,
 }
 
 /// What the originating command's step came to.
@@ -1241,13 +1498,11 @@ enum Origin {
 /// The class of a step's `failure` ([`class`]), if it is one the kernel
 /// may run again: an unreachable handler, upcaster sidecar or store, and a
 /// router error under a retryable status, are retryable bugs; a router
-/// error's own class otherwise; a refusal declaring ABORTED is
-/// [`Class::BusinessImmediate`] (decision 14.111: the status alone decides).
-/// `None` for a failure never run again: any other refusal, any other. A
+/// error's own class otherwise. `None` for a failure never run again: a
+/// refusal (the business's final answer, decision 14.124), any other. A
 /// race lost at the write is [`raced`]'s.
 fn failure_class(failure: &Failure<Rejected>) -> Option<Class> {
     match failure {
-        Failure::Rejected(rejected) if aborted(rejected) => Some(Class::BusinessImmediate),
         Failure::Kernel(KernelError::HandlerUnavailable { .. })
         | Failure::Kernel(KernelError::Upcast {
             error: super::UpcastError::Unavailable { .. },
@@ -1262,14 +1517,6 @@ fn failure_class(failure: &Failure<Rejected>) -> Option<Class> {
         Failure::Kernel(KernelError::Router(error)) => Some(class(error.grpc as i32)),
         _ => None,
     }
-}
-
-/// Whether `rejected` declares ABORTED (decision 14.111), its status's
-/// class the immediate return: "re-read and re-decide", returned at once to
-/// an outside caller and run again for a step whose caller is the kernel,
-/// never translated.
-fn aborted(rejected: &Rejected) -> bool {
-    class(GrpcCode::from(rejected.status()) as i32) == Class::BusinessImmediate
 }
 
 /// Whether `failure` is a write lost to another write to the same stream
@@ -1322,6 +1569,7 @@ impl<'k> Run<'k> {
             retry: kernel.retry,
             wait: kernel.wait,
             snapshots: kernel.snapshots,
+            window_cap: kernel.window_cap,
         }
     }
 
@@ -1331,15 +1579,6 @@ impl<'k> Run<'k> {
     /// [`Run::again`] re-runs it to its race cap.
     fn retried(&self, failure: &Failure<Rejected>, caller: Caller) -> bool {
         self.retry.max_retries > 0 && Self::retryable(failure, caller)
-    }
-
-    /// Whether `failure` is its handler's: the handler unreachable, or
-    /// answering a router error.
-    fn handler_failed(failure: &Failure<Rejected>) -> bool {
-        matches!(
-            failure,
-            Failure::Kernel(KernelError::HandlerUnavailable { .. } | KernelError::Router(_))
-        )
     }
 
     /// Whether a step's `failure` is of a class that may be run again,
@@ -1359,12 +1598,11 @@ impl<'k> Run<'k> {
     /// the race re-run cap; at the cap it is given up,
     /// [`KernelError::RetryCapExhausted`] in its place (`Err`).
     ///
-    /// At either cap (a fact's retry cap is 0 when retrying is off), what
-    /// has no caller left is dead-lettered, with its
-    /// retries: a policy's step, and a fact, whose sender is answered
-    /// [`KernelError::FactDeadLettered`]. A command its caller is waiting
-    /// for is not: the caller is answered, and holds it (owner ruling,
-    /// 2026-10-31; decision 14.85).
+    /// At either cap, a policy's command, which has no caller left, is
+    /// dead-lettered with its retries. A command its caller is waiting for
+    /// is not: the caller is answered, and holds it (owner ruling,
+    /// 2026-10-31; decision 14.85). A fact never is (decision 14.120): its
+    /// sender is answered, and retries.
     async fn again(
         &mut self,
         failure: &Failure<Rejected>,
@@ -1395,40 +1633,22 @@ impl<'k> Run<'k> {
             self.wait.wait(backoff).await;
             return Ok(true);
         }
-        let off = self.retry.max_retries == 0;
-        // With retrying off a fact's handler failing retryably is still
-        // given up on here, and dead-lettered with no retries (decisions
-        // 14.100 and 14.109): a fact has no caller to hold it. A store or
-        // upcaster that is down is not the handler's failure, and the
-        // fact's relay holds it pending. A command's is the caller's, a
-        // policy's step is held by its position.
-        let runs_out = if off {
-            command.arm() == Arm::Fact
-                && Self::handler_failed(failure)
-                && Self::retryable(failure, caller)
-        } else {
-            self.retried(failure, caller)
-        };
-        if !runs_out {
+        if !self.retried(failure, caller) {
             return Ok(false);
         }
         if tries.retries >= self.retry.max_retries {
-            // Only a kernel error, or a refusal declaring ABORTED, is retried
-            // ([`failure_class`]); the refusal is dead-lettered as the
-            // router answered it, its typed refusal kept.
-            let refused;
+            // Only a kernel error is retried ([`failure_class`]).
             let error = match failure {
                 Failure::Kernel(error) => Some(error),
-                Failure::Rejected(rejected) => {
-                    refused = KernelError::Router(rejected.as_coded());
-                    Some(&refused)
-                }
                 _ => None,
             };
-            if let (true, Some(error)) = (Self::callerless(caller, command), error) {
+            let payload = dead_letter::rejected(command);
+            if let (true, Some(error), Some(payload)) =
+                (Self::callerless(caller, command), error, payload)
+            {
                 write_at_cap(
                     self.letters,
-                    dead_letter::rejected(command),
+                    payload,
                     Component::domain(self.registry.catalog(), command.domain()),
                     Cause::Kernel(error),
                     tries.retries,
@@ -1443,42 +1663,11 @@ impl<'k> Run<'k> {
     }
 
     /// Whether `command`, given up on at a cap, has no caller left to hold
-    /// it: a policy's step (whose caller is the kernel), or a fact, which is
-    /// dead-lettered even with its sender waiting (decision 14.109). A
-    /// command its caller waits for is the caller's.
+    /// it: a policy's command (whose caller is the kernel). A command its
+    /// caller waits for is the caller's, and a fact is never dead-lettered
+    /// (decision 14.120).
     fn callerless(caller: Caller, command: &Identified) -> bool {
-        caller == Caller::Kernel || command.arm() == Arm::Fact
-    }
-
-    /// Fact `command`'s `failure`, as its sender is answered: dead-lettered
-    /// (decisions 14.100 and 14.109) when a letter was raised for it since
-    /// `raised` letters (its handler's bug, a retryable failure at its
-    /// retries, a race given up at its cap), or when it is the framework's
-    /// refusal of it (a process manager with no instance, C-0593), which is
-    /// dead-lettered now; answered [`KernelError::FactDeadLettered`], its
-    /// `cause` the failure's key and args. `None` for a failure answered as
-    /// it is: a malformed fact, one not forked in its edition, a store that
-    /// could not be read.
-    fn fact_dead_lettered(
-        &self,
-        command: &Identified,
-        failure: &Failure<Rejected>,
-        raised: usize,
-    ) -> Option<KernelError> {
-        let lettered = self.letters.count() > raised;
-        if !lettered {
-            let Failure::Kernel(error @ KernelError::Router(coded)) = failure else {
-                return None;
-            };
-            if coded.code == AngzarrReason::EditionNotForked.as_str_name() {
-                return None;
-            }
-            dead_letter::write_command(self.letters, self.registry.catalog(), command, error);
-        }
-        Some(KernelError::FactDeadLettered {
-            stream: command.cover().clone(),
-            cause: answered_as(failure),
-        })
+        caller == Caller::Kernel && command.arm() == Arm::Command
     }
 
     /// The originating command's step: load then deduplicate, then
@@ -1497,7 +1686,7 @@ impl<'k> Run<'k> {
             Deduplicated::Duplicate { events } => return Ok(Origin::Duplicate(*events)),
             Deduplicated::Novel(novel) => novel,
         };
-        let contextual = load(*novel)?;
+        let contextual = load(port, *novel, self.registry, self.window_cap).await?;
         let head = contextual.head();
         let decided = decide(&contextual, self.sampled, self.registry, self.letters).await?;
         let pages = decided.pages;
@@ -1569,7 +1758,7 @@ impl<'k> Run<'k> {
                 None => page.clone(),
             };
             for (k, policy) in policies.iter().enumerate() {
-                if page.sequence < positions[k] {
+                if page.plain_sequence() < positions[k] {
                     continue;
                 }
                 self.run_policy(port, policy, source, &event, path).await?;
@@ -1592,7 +1781,9 @@ impl<'k> Run<'k> {
         path: &[Step],
     ) -> Result<(), Failed> {
         let ran = self.react(port, policy, source, page, path).await;
-        let kept = port.write_letters(Some((source, page.sequence))).await;
+        let kept = port
+            .write_letters(Some((source, page.plain_sequence())))
+            .await;
         match (ran, kept) {
             (Ok(()), Err(e)) => Err((path.to_vec(), StepError::Kernel(KernelError::Store(e)))),
             (ran, _) => ran,
@@ -1622,7 +1813,7 @@ impl<'k> Run<'k> {
         page: &EventPage,
         path: &[Step],
     ) -> Result<(), Failed> {
-        let next = page.sequence + 1;
+        let next = page.plain_sequence() + 1;
         let position = [(policy.name(), source, next)];
         let trigger = EventRef {
             stream: Some(source.clone()),
@@ -1717,10 +1908,14 @@ impl<'k> Run<'k> {
             return Ok(());
         }
         match failure {
-            // A refusal declaring ABORTED was re-run to its cap and
-            // dead-lettered there, as a handler's ABORTED is: never
-            // translated (decision 14.111).
-            Failure::Rejected(rejected) if !aborted(&rejected) => {
+            // A fact is never dead-lettered (decision 14.120): its policy
+            // holds it, to send it again, unless its destination refuses
+            // it as the policy's bad output.
+            failure if delivered.arm() == Arm::Fact => Err(self
+                .fact_failed(port, (policy, event), positions, failure)
+                .await),
+            // A typed refusal goes to the policy's Translate.
+            Failure::Rejected(rejected) => {
                 let refused = (&rejected, &delivered);
                 let stepped = self
                     .refusal_step(port, policy, event, refused, positions)
@@ -1743,7 +1938,7 @@ impl<'k> Run<'k> {
                     .map_err(|e| (e, false))?;
                 Err((StepError::Kernel(error), true))
             }
-            failure => Err(self.step_failed(port, positions, failure).await),
+            failure => Err(self.step_failed(port, positions, failure, false).await),
         }
     }
 
@@ -1762,8 +1957,8 @@ impl<'k> Run<'k> {
         trigger: &EventRef,
         position: &[(&str, &Cover, u64)],
     ) -> Result<Vec<Order>, StepError> {
-        let request = hpb::ReactRequest {
-            trigger: Some(event.clone()),
+        let request = cpb::ReactRequest {
+            events: Some(event.clone()),
         };
         let mut retries = 0;
         let reacted = loop {
@@ -1809,11 +2004,10 @@ impl<'k> Run<'k> {
         let source = event.cover.clone().unwrap_or_default();
         match check_outputs(&policy.output_domain, &source, outputs) {
             Ok(addressed) => {
-                let correlation = (event.pages.first())
-                    .and_then(|page| page.meta.as_ref())
-                    .and_then(|m| m.correlation_id.clone())
+                let meta = (event.pages.first())
+                    .and_then(|page| page.meta.clone())
                     .unwrap_or_default();
-                Ok(answered(policy.name(), trigger, &correlation, addressed))
+                Ok(answered(policy.name(), trigger, &meta, addressed))
             }
             Err(error) => {
                 let error = KernelError::Router(error);
@@ -1832,26 +2026,22 @@ impl<'k> Run<'k> {
         )
     }
 
-    /// A step's stream, at `path`, queued to settle from what it wrote.
-    /// Whether a reaction step's `failure` is settled by its dead letter,
-    /// so the step is done and the chain goes on: a fact dead-lettered at
-    /// its destination ([`Run::fact_dead_lettered`]), or a reaction the
-    /// framework refused (not forked in its edition, no process manager
-    /// instance), never a typed refusal and so never translated (decision
-    /// 14.107), its letter written here unless its destination wrote one
-    /// (`raised` the letters before the step).
+    /// Whether a reaction step's `failure` settles the step, so the chain
+    /// goes on: a fact refused because its edition ended, skipped (the
+    /// owner's ruling Q4, the one ruled exception to "facts are never
+    /// dropped"); or a command the framework refused (not forked in its
+    /// edition, no process manager instance), never a typed refusal and so
+    /// never translated (decision 14.107), its letter written here unless
+    /// its destination wrote one (`raised` the letters before the step).
+    /// Any other failure of a fact holds its source (decision 14.120).
     fn settled_by_letter(
         &self,
         delivered: &Identified,
         failure: &Failure<Rejected>,
         raised: usize,
     ) -> bool {
-        if delivered.arm() == Arm::Fact
-            && self
-                .fact_dead_lettered(delivered, failure, raised)
-                .is_some()
-        {
-            return true;
+        if delivered.arm() == Arm::Fact {
+            return edition_ended(failure);
         }
         let Failure::Kernel(error @ KernelError::Router(coded)) = failure else {
             return false;
@@ -1887,22 +2077,62 @@ impl<'k> Run<'k> {
     }
 
     /// A policy's step's `failure`, as the chain's, and whether it moves
-    /// the position past the trigger: retried or re-run to its cap and
-    /// dead-lettered, `positions` do what a bug's do ([`Run::past_bug`]);
-    /// any other holds them.
+    /// the position past the trigger: a command retried or re-run to its
+    /// cap and dead-lettered, `positions` do what a bug's do
+    /// ([`Run::past_bug`]); any other holds them, and a `fact` always does:
+    /// it is never dead-lettered, so its policy holds it and retries
+    /// (decision 14.120).
     async fn step_failed<P: Port>(
         &self,
         port: &mut P,
         positions: &[(&str, &Cover, u64)],
         failure: Failure<Rejected>,
+        fact: bool,
     ) -> (StepError, bool) {
-        let moves = self.retried(&failure, Caller::Kernel) || given_up(&failure);
+        let moves = !fact && (self.retried(&failure, Caller::Kernel) || given_up(&failure));
         if moves {
             if let Err(error) = self.past_bug(port, positions).await {
                 return (error, false);
             }
         }
         (step_error(failure), moves)
+    }
+
+    /// A policy's fact's `failure` (an output's, or a refusal fact's), as
+    /// the chain's, and whether it moves the position past the trigger. A
+    /// fact its destination refuses as malformed or as no type it takes
+    /// ([`bad_output`]) is the policy's bad output, not a failure to retry
+    /// (C-1068, C-1076): `event`, its trigger, is dead-lettered as
+    /// rejected_events with the destination's reason, and the position does
+    /// what a bug's does ([`Run::past_bug`]). Any other failure holds the
+    /// position, to send the fact again (decision 14.120). The fact itself
+    /// is never dead-lettered.
+    async fn fact_failed<P: Port>(
+        &self,
+        port: &mut P,
+        (policy, event): (&PolicyEntry, &EventBook),
+        positions: &[(&str, &Cover, u64)],
+        failure: Failure<Rejected>,
+    ) -> (StepError, bool) {
+        let error = match bad_output(failure) {
+            Ok(error) => error,
+            Err(failure) => return self.step_failed(port, positions, failure, true).await,
+        };
+        dead_letter::write(
+            self.letters,
+            Payload::RejectedEvents(event.clone()),
+            Component::policy(policy.name()),
+            Cause::Kernel(&error),
+        );
+        if let Err(error) = self.past_bug(port, positions).await {
+            return (error, false);
+        }
+        // The policy's bug, whatever status its destination answered.
+        let step = match &error {
+            KernelError::Router(coded) => StepError::PolicyFailed(route::report(coded)),
+            _ => StepError::Kernel(error),
+        };
+        (step, true)
     }
 
     /// `delivered`'s refusal fact (decision 46 #5, the one refusal path):
@@ -1927,54 +2157,49 @@ impl<'k> Run<'k> {
         (rejected, delivered): (&Rejected, &Identified),
         positions: &[(&str, &Cover, u64)],
     ) -> Result<Stepped, (StepError, bool)> {
-        let request = hpb::TranslateRequest {
+        let request = cpb::TranslateRequest {
             trigger: Some(event.clone()),
-            command: delivered.to_delivery(),
-            refusal: Some(rejected.as_refusal()),
+            command: delivered.to_command(),
+            refusal: Some(rejected.refusal_object().clone()),
         };
         let fact = match policy.dispatch.translate(&request).await {
             Ok(answer) => answer.fact.unwrap_or_default(),
             Err(error) => {
                 let failure = route::report(&error);
                 let error = KernelError::Router(error);
-                dead_letter::write(
-                    self.letters,
-                    dead_letter::rejected(delivered),
-                    Component::policy(policy.name()),
-                    Cause::Kernel(&error),
-                );
+                if let Some(payload) = dead_letter::rejected(delivered) {
+                    dead_letter::write(
+                        self.letters,
+                        payload,
+                        Component::policy(policy.name()),
+                        Cause::Kernel(&error),
+                    );
+                }
                 self.past_bug(port, positions)
                     .await
                     .map_err(|e| (e, false))?;
                 return Err((StepError::PolicyFailed(failure), true));
             }
         };
-        let trigger = delivered.causation().cloned().unwrap_or_default();
-        let delivery = ReactionDelivery {
-            cover: trigger.stream.clone(),
-            body: Some(reaction_delivery::Body::Fact(fact)),
-            command_id: Some(delivered.command_id().clone()),
-            correlation_id: Some(delivered.correlation_id().clone()),
-            causation: Some(trigger),
-            component: policy.name().to_string(),
-        };
-        let checked = check_reaction(delivery.clone(), self.registry.catalog()).map_err(|m| {
+        let fact = refusal_fact(delivered, policy.name(), fact);
+        let checked = check(fact, self.registry.catalog()).map_err(|m| {
             dead_letter::write(
                 self.letters,
-                Payload::RejectedReaction(delivery),
+                Payload::RejectedEvents(event.clone()),
                 Component::policy(policy.name()),
                 Cause::Malformed(&m),
             );
             (StepError::Kernel(KernelError::Malformed(m)), false)
         })?;
         let fact = checked.identify(self.sampled);
-        let raised = self.letters.count();
         let failure = match self.step(port, fact.clone(), positions).await {
             Ok(stepped) => return Ok(stepped),
             Err(failure) => failure,
         };
-        if self.fact_dead_lettered(&fact, &failure, raised).is_none() {
-            return Err(self.step_failed(port, positions, failure).await);
+        if !edition_ended(&failure) {
+            return Err(self
+                .fact_failed(port, (policy, event), positions, failure)
+                .await);
         }
         port.write_positions(positions)
             .await
@@ -2039,7 +2264,7 @@ impl<'k> Run<'k> {
             }
             Deduplicated::Novel(novel) => novel,
         };
-        let contextual = load(*novel)?;
+        let contextual = load(port, *novel, self.registry, self.window_cap).await?;
         let head = contextual.head();
         let decided = decide(&contextual, self.sampled, self.registry, self.letters).await?;
         let (pages, snapshot) = (decided.pages, decided.snapshot);
@@ -2073,13 +2298,12 @@ impl<'k> Run<'k> {
         if pages.is_empty() {
             return;
         }
-        let next_sequence = head + pages.len() as u64;
+        let next_sequence = Some(Sequence::at(head + pages.len() as u64));
         self.recorded.steps.push(EventBook {
             cover: Some(cover.clone()),
             snapshot: None,
             next_sequence,
             pages: pages.clone(),
-            notices: Vec::new(),
         });
         match self
             .recorded
@@ -2096,23 +2320,62 @@ impl<'k> Run<'k> {
                 snapshot: None,
                 next_sequence,
                 pages,
-                notices: Vec::new(),
             }),
         }
     }
 }
 
-/// A failure as its key and args, as its caller would be answered: a kernel
-/// error's wire key ([`KernelError::as_coded`]), else its own; a refusal's
-/// report.
-fn answered_as(failure: &Failure<Rejected>) -> Report {
+/// The refusal fact `payload` that `policy`'s Translate answered for the
+/// refused command `refused` (policies.md §4): addressed to the trigger's
+/// exact stream, its fact id the refused command's id, its correlation the
+/// refused command's, its provenance produced, naming the refused
+/// command's cause, the policy, and the refused command's depth
+/// (identity-and-streams.md §6.3).
+fn refusal_fact(refused: &Identified, policy: &str, payload: prost_types::Any) -> ReferenceBook {
+    let cause = refused.causation().cloned().unwrap_or_default();
+    ReferenceBook {
+        cover: cause.stream.clone(),
+        page: Some(FactPage {
+            payload: Some(payload),
+            provenance: Some(fact_page::Provenance::Produced(Produced {
+                causation: Some(cause),
+                component: policy.to_string(),
+                depth: refused.depth(),
+            })),
+            fact_id: Some(refused.command_id().clone()),
+            correlation_id: Some(refused.correlation_id().clone()),
+        }),
+    }
+}
+
+/// `failure` as the error refusing a policy's fact as the policy's bad
+/// output: malformed (INVALID_ARGUMENT from its destination, or
+/// [`Recovery::Invalid`] from the kernel), or of a type the destination's
+/// router takes in no fact handler (`ANGZARR_REASON_NO_FACT_HANDLER`,
+/// C-0978). Any other failure, given back.
+fn bad_output(failure: Failure<Rejected>) -> Result<KernelError, Failure<Rejected>> {
+    let no_handler = angzarr_proto::v1::AngzarrReason::NoFactHandler.as_str_name();
+    let refused = |coded: &angzarr_router::error::CodedError| {
+        coded.code == no_handler || coded.grpc == angzarr_router::error::GrpcCode::InvalidArgument
+    };
     match failure {
-        Failure::Kernel(error) => error
-            .as_coded()
-            .map_or_else(|| Report::of(error), |coded| route::report(&coded)),
-        Failure::Rejected(rejected) => rejected.report().clone(),
-        Failure::Downstream { error, .. } => Report::of(error),
-        Failure::Projection { .. } => Report::of(failure),
+        Failure::Kernel(error @ KernelError::Router(_)) if matches!(&error, KernelError::Router(coded) if refused(coded)) => {
+            Ok(error)
+        }
+        Failure::Kernel(error) if error.recovery() == Recovery::Invalid => Ok(error),
+        failure => Err(failure),
+    }
+}
+
+/// Whether `failure` is the refusal of an input to a stream whose edition
+/// has ended (FAILED_PRECONDITION `ANGZARR_REASON_EDITION_ENDED`).
+fn edition_ended(failure: &Failure<Rejected>) -> bool {
+    match failure {
+        Failure::Kernel(KernelError::Store(StoreError::EditionEnded { .. })) => true,
+        Failure::Kernel(KernelError::Router(coded)) => {
+            coded.code == angzarr_proto::v1::AngzarrReason::EditionEnded.as_str_name()
+        }
+        _ => false,
     }
 }
 
@@ -2207,6 +2470,10 @@ impl Recorded {
 // served policy's step through the outbox.
 #[path = "served.rs"]
 mod served;
+
+#[cfg(test)]
+#[path = "end_edition.test.rs"]
+mod end_edition_tests;
 
 #[cfg(test)]
 #[path = "handle.test.rs"]

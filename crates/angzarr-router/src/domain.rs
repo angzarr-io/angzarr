@@ -1,61 +1,54 @@
-//! DomainDispatch — a domain's input → events table: an aggregate's, or a
-//! process manager's, since a process manager is a domain (decision 14.31),
-//! served by the same table ([`DomainDispatch::process_manager`]). There is
-//! no trigger-fed process manager:
+//! DomainDispatch — an aggregate's input → events table. A process manager
+//! is an event handler, not a domain that takes inputs (decision 14.118):
+//! it is [`crate::process_manager::ProcessManagerDispatch`].
 //!
-//! ```compile_fail
-//! use angzarr_router::process_manager::ProcessManagerDispatch;
-//! ```
-//!
-//! One call per input, pure: [`DomainDispatch::dispatch`] runs the handler.
-//! The runtime (the angzarr-embedded kernel, or core's coordinator) owns the
-//! store reads and writes around it, and admits the input first.
+//! One call per input, pure: [`DomainDispatch::handle`] runs a command's
+//! handler and [`DomainDispatch::record`] a fact's. The runtime (the
+//! angzarr-embedded kernel, or core's coordinator) owns the store reads and
+//! writes around it, and admits the input first.
 //!
 //! The router never sees a meta-event and has no edition-lifecycle outcome
-//! (owner ruling, 2026-10-28): forking, refusing an input to an unforked
-//! stream and deleting are the runtime's, decided before it calls the
+//! (owner ruling, 2026-10-28): forking, refusing an input to an unforked or
+//! ended stream, and purging are the runtime's, decided before it calls the
 //! router.
 //!
-//! `CommandHandlerService.Handle` is the one input path, for commands and
-//! facts alike (decision 14.98): the body arm of the input book's page
-//! picks the handler table (Command → a command handler, Fact → a fact
-//! handler) and the payload's type URL picks the handler. The arm and the
-//! type are checked BEFORE state is rebuilt (an unknown command must report
+//! `CommandHandlerService` has two verbs (decision 14.121): `Handle` runs
+//! a command handler and `Record` a fact handler, the payload's type URL
+//! picking the handler in the verb's own table. The type is checked BEFORE
+//! state is rebuilt (an unknown command must report
 //! ANGZARR_REASON_UNKNOWN_COMMAND_TYPE, not whatever the rebuild would
-//! surface). There is no compensation input and no pass-through refusal
-//! fact: a refusal fact is an ordinary fact of the domain (decision 46 #5).
+//! surface).
 //!
 //! A command handler returns an [`Emit`] (decision 14.104): events, and
 //! optionally a continuation run on the state with them folded in, all of
-//! it one decision. There is no step cap. A fact handler returns a
+//! it one decision, or the command's typed [`Refusal`], the business's OK
+//! answer (decision 14.124). There is no step cap. A fact handler returns a
 //! [`FactEmit`], the same but for its failures: its handler and steps fail
-//! only with a [`Bug`] (a classified bug, never a refusal or a re-run),
-//! lowered to the same `Emit` core.
+//! only with a [`Bug`] (a classified bug, never a refusal), lowered to the
+//! same `Emit` core.
 //!
-//! The router admits nothing (decision 14.42): deduplication, a process
-//! manager's start rule and the expected-sequence check are the
-//! coordinator's, done before it calls the router. No admit rules,
+//! The router admits nothing (decision 14.42): deduplication and the
+//! expected-sequence check under the command's conflict mode are the
+//! coordinator's, done before it calls the router (decision 14.122). An
+//! AGGREGATE_HANDLES command's window is handed to its handler as
+//! [`CommandContext::window`]. No admit rules:
 //!
 //! ```compile_fail
 //! use angzarr_router::domain::admit_rules;
-//! ```
-//!
-//! and no conflict resolution (decision 14.92):
-//!
-//! ```compile_fail
-//! use angzarr_router::domain::Conflict;
 //! ```
 
 use std::collections::HashMap;
 
 use prost_types::Any;
 
-use crate::error::{call_handler, AngzarrReason, Bug, CodedError, HandlerError};
-use crate::hpb;
+use crate::cpb;
+use crate::error::{
+    call_command, call_handler, AngzarrReason, Bug, CodedError, HandlerError, Refusal,
+};
 use crate::pb;
 use crate::rebuild::Rebuilder;
 
-pub use crate::context::{command_context, CommandContext, InputArm};
+pub use crate::context::{command_context, fact_context, CommandContext, InputArm};
 
 /// A continuation step: run on the state with every earlier event of the
 /// decision folded in, it answers an [`Emit`] of its own.
@@ -66,9 +59,9 @@ pub type StepFn<S> = Box<dyn FnOnce(&S, &CommandContext) -> Result<Emit<S>, Hand
 /// optionally a continuation run on the state with them folded in, which
 /// returns an `Emit` of its own, and so on.
 ///
-/// All of it is **one decision**: a refusal or a bug from the handler or
-/// any step fails it all, and what is answered is every step's events, in
-/// order, as one list (the wire's `HandleResponse.events`). There is no
+/// All of it is **one decision**: a refusal from the handler or any step
+/// refuses it all, a bug fails it all, and what is accepted is every step's
+/// events, in order, as one list (the wire's `Accepted.events`). There is no
 /// step cap: a step that always continues never terminates, a handler bug
 /// with no framework guard; a step must be idempotent on its own result,
 /// which [`DomainDispatch::check_step_idempotent`] checks.
@@ -147,35 +140,26 @@ impl<S> std::fmt::Debug for Emit<S> {
 
 /// What every fact handler returns: events and optionally a continuation,
 /// as an [`Emit`], one decision all the same, but its steps fail only with a
-/// [`Bug`]: a fact never refuses and never asks for a re-run (decisions
-/// 14.72 and 14.98, amending 14.104 for facts). It lowers to an [`Emit`]
-/// (`From<FactEmit<S>> for Emit<S>`), so a fact runs through the one
-/// step-running core a command's does.
+/// [`Bug`]: a fact never refuses (decision 14.121, amending 14.104 for
+/// facts). It lowers to an [`Emit`] (`From<FactEmit<S>> for Emit<S>`), so a
+/// fact runs through the one step-running core a command's does.
 ///
-/// A fact step cannot fail with a refusal or any [`HandlerError`]:
+/// A fact step cannot refuse, nor fail with any [`HandlerError`]:
 ///
 /// ```compile_fail
 /// use angzarr_router::domain::FactEmit;
-/// use angzarr_router::error::{BusinessStatus, CodedError, HandlerError};
+/// use angzarr_router::error::{HandlerError, Refusal};
 /// let _ = FactEmit::<()>::none().then(|_, _| {
-///     Err(HandlerError::from(CodedError::refused(
-///         BusinessStatus::FailedPrecondition,
-///         prost_types::Any::default(),
-///     )))
+///     Err(HandlerError::from(Refusal::new(prost_types::Any::default())))
 /// });
 /// ```
 ///
-/// nor with a [`CodedError`] (a refusal included):
+/// nor with a [`Refusal`]:
 ///
 /// ```compile_fail
 /// use angzarr_router::domain::FactEmit;
-/// use angzarr_router::error::{BusinessStatus, CodedError};
-/// let _ = FactEmit::<()>::none().then(|_, _| {
-///     Err(CodedError::refused(
-///         BusinessStatus::FailedPrecondition,
-///         prost_types::Any::default(),
-///     ))
-/// });
+/// use angzarr_router::error::Refusal;
+/// let _ = FactEmit::<()>::none().then(|_, _| Err(Refusal::new(prost_types::Any::default())));
 /// ```
 ///
 /// and a step cannot return a command's [`Emit`]:
@@ -264,17 +248,18 @@ pub enum NotIdempotent {
 pub type HandlerFn<S> =
     Box<dyn Fn(&Any, &S, &CommandContext) -> Result<Emit<S>, HandlerError> + Send + Sync>;
 
-/// The input's kind, by its book's body arm, and the handler that runs it.
-enum Dispatched<'a, S> {
-    Command(&'a HandlerFn<S>),
-    Fact(&'a HandlerFn<S>),
-}
+/// A decision's business answer: every step's events, or the typed
+/// refusal that refused it.
+type Decided = Result<Vec<Any>, Refusal>;
 
-/// The dispatch table for one domain: an aggregate or a process manager.
+/// The next step of a decision being run: the handler, then each
+/// continuation, bound to the input and its context.
+type Step<'a, S> = Box<dyn FnOnce(&S) -> Result<Emit<S>, HandlerError> + 'a>;
+
+/// The dispatch table for one aggregate.
 pub struct DomainDispatch<S> {
     name: String,
     domain: String,
-    kind: pb::ComponentKind,
     rebuilder: Rebuilder<S>,
     handlers: HashMap<String, HandlerFn<S>>,
     facts: HashMap<String, HandlerFn<S>>,
@@ -291,7 +276,6 @@ impl<S> DomainDispatch<S> {
         DomainDispatch {
             name: name.into(),
             domain: domain.into(),
-            kind: pb::ComponentKind::Aggregate,
             rebuilder,
             handlers: HashMap::new(),
             facts: HashMap::new(),
@@ -299,39 +283,18 @@ impl<S> DomainDispatch<S> {
         }
     }
 
-    /// An empty process-manager table over a Rebuilder: a domain (decision
-    /// 14.31) whose inputs are commands and facts, whose only output is its
-    /// own events, and whose stream root is the one its input's cover names
-    /// (decision 14.36). Its kind is PROCESS_MANAGER; its starting types are
-    /// its generated descriptor's, which the coordinator's start rule reads
-    /// (decision 14.42).
-    pub fn process_manager(
-        name: impl Into<String>,
-        domain: impl Into<String>,
-        rebuilder: Rebuilder<S>,
-    ) -> Self {
-        DomainDispatch {
-            kind: pb::ComponentKind::ProcessManager,
-            ..Self::new(name, domain, rebuilder)
-        }
-    }
-
-    /// AGGREGATE or PROCESS_MANAGER.
-    pub fn kind(&self) -> pb::ComponentKind {
-        self.kind
-    }
-
-    /// The rules version reported on every answer
-    /// (`HandleResponse.rules_version`; decision 14.56): the business
-    /// binary's full version string, baked in at build. Empty until
-    /// declared.
+    /// The rules version reported on every answer (`rules_version`;
+    /// decision 14.56): the business binary's full version string, baked in
+    /// at build. Empty until declared.
     pub fn with_rules_version(mut self, rules_version: impl Into<String>) -> Self {
         self.rules_version = rules_version.into();
         self
     }
 
     /// Registers the handler for a fully-qualified command type name: a
-    /// page whose Command arm carries it runs this handler.
+    /// command of that type delivered through Handle runs this handler,
+    /// which answers an [`Emit`] or the command's typed [`Refusal`]
+    /// (`Err(refusal.into())`).
     pub fn on_command(
         mut self,
         full_name: &str,
@@ -345,10 +308,10 @@ impl<S> DomainDispatch<S> {
     }
 
     /// Registers the fact handler for a fully-qualified fact type name: a
-    /// page whose Fact arm carries it runs this handler, which records the
-    /// fact (typically as its first event, possibly with events that flag
-    /// it). A fact's handling never refuses: it returns a [`FactEmit`], and
-    /// fails only with a [`Bug`] (decision 14.72), lowered to the one
+    /// fact of that type delivered through Record runs this handler, which
+    /// records the fact (typically as its first event, possibly with events
+    /// that flag it). A fact's handling never refuses: it returns a
+    /// [`FactEmit`], and fails only with a [`Bug`], lowered to the one
     /// step-running core a command's [`Emit`] runs through.
     pub fn on_fact(
         mut self,
@@ -382,101 +345,117 @@ impl<S> DomainDispatch<S> {
         self.facts.keys().cloned().collect()
     }
 
-    /// The handler the input's arm and payload type pick, with the
-    /// payload: a Command runs its command handler (none:
-    /// ANGZARR_REASON_UNKNOWN_COMMAND_TYPE), a Fact its fact handler (none:
-    /// ANGZARR_REASON_NO_FACT_HANDLER, so a fact never reaches a command
-    /// handler or the reverse). A refusal names the type URL it was given:
+    /// The handler `table` registers for `payload`'s type, else `reason`
+    /// (ANGZARR_REASON_UNKNOWN_COMMAND_TYPE for Handle,
+    /// ANGZARR_REASON_NO_FACT_HANDLER for Record, so a fact never reaches a
+    /// command handler or the reverse) naming the type URL it was given:
     /// the coordinator upcast it, and relays the type as sent beside it
-    /// (decision 14.39). A page with no arm or payload is a command of no
-    /// type: the router guards no envelope (decision 14.42).
+    /// (decision 14.39). A page with no payload is an input of no type: the
+    /// router guards no envelope (decision 14.42).
     fn route<'a>(
-        &'a self,
-        page: Option<&'a pb::CommandPage>,
-        untyped: &'a Any,
-    ) -> Result<(Dispatched<'a, S>, &'a Any), CodedError> {
-        if let Some(pb::command_page::Body::Fact(fact)) = page.and_then(|p| p.body.as_ref()) {
-            let any = fact.payload.as_ref().unwrap_or(untyped);
-            return match self.facts.get(crate::type_name_from_url(&any.type_url)) {
-                Some(thunk) => Ok((Dispatched::Fact(thunk), any)),
-                None => Err(CodedError::unknown_type(
-                    AngzarrReason::NoFactHandler,
-                    &any.type_url,
-                )),
-            };
-        }
-        let any = page.and_then(crate::command_payload).unwrap_or(untyped);
-        match self.handlers.get(crate::type_name_from_url(&any.type_url)) {
-            Some(thunk) => Ok((Dispatched::Command(thunk), any)),
-            None => Err(CodedError::unknown_type(
-                AngzarrReason::UnknownCommandType,
-                &any.type_url,
-            )),
-        }
+        table: &'a HashMap<String, HandlerFn<S>>,
+        payload: &Any,
+        reason: AngzarrReason,
+    ) -> Result<&'a HandlerFn<S>, CodedError> {
+        table
+            .get(crate::type_name_from_url(&payload.type_url))
+            .ok_or_else(|| CodedError::unknown_type(reason, &payload.type_url))
     }
 
-    /// `CommandHandlerService.Handle` (decision 14.98): routes the input
+    /// `CommandHandlerService.Handle` (decision 14.121): routes the command
     /// ([`Self::route`]) before rebuild, rebuilds the state from the
     /// history (a corrupt persisted event fails the input), runs the
-    /// handler's [`Emit`] to its end ([`Self::decide`]), and answers success
-    /// only (decision 14.95): the events, payloads only, in order (the
-    /// coordinator wraps and stamps them); the state after them, on every
-    /// answer, when the state has a codec (decision 14.12); and the rules
-    /// version. Every other outcome is the error: a command's typed
-    /// refusal, a re-run (ABORTED) or a bug; for a fact, a bug only.
-    pub fn dispatch(&self, req: &hpb::HandleRequest) -> Result<hpb::HandleResponse, CodedError> {
-        let page = req.input.as_ref().and_then(|b| b.page.as_ref());
-        let untyped = Any::default();
-        let (dispatched, any) = self.route(page, &untyped)?;
-        let (mut state, _) = self.rebuilder.rebuild(req.history.as_ref())?;
-        let ctx = command_context(req);
-        let cover = req
-            .history
+    /// handler's [`Emit`] to its end ([`Self::decide`]), and answers OK
+    /// (decision 14.124): accepted, with the events, payloads only, in
+    /// order (the coordinator wraps and stamps them) and the state after
+    /// them, when the state has a codec (decision 14.12); or refused, with
+    /// the typed refusal. Either carries the rules version. Every outcome
+    /// with no business answer is the error, a bug.
+    pub fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        let unsent = Any::default();
+        let payload = req
+            .command
             .as_ref()
-            .and_then(|b| b.cover.as_ref())
-            .or(ctx.cover.as_ref());
-        let events = match dispatched {
-            Dispatched::Command(thunk) => self.decide(thunk, any, &mut state, &ctx, cover),
-            Dispatched::Fact(thunk) => self
-                .decide(thunk, any, &mut state, &ctx, cover)
-                .map_err(CodedError::as_fact_failure),
-        }?;
-        Ok(hpb::HandleResponse {
-            events,
-            state: self.rebuilder.encode_state(&state),
+            .and_then(|b| b.page.as_ref())
+            .and_then(|p| p.payload.as_ref())
+            .unwrap_or(&unsent);
+        let thunk = Self::route(&self.handlers, payload, AngzarrReason::UnknownCommandType)?;
+        let ctx = command_context(req);
+        let answer = match self.decide(thunk, payload, req.history.as_ref(), &ctx)? {
+            (Ok(events), state) => cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                events,
+                state: self.rebuilder.encode_state(&state),
+            }),
+            (Err(refusal), _) => cpb::handle_response::Answer::Refused(refusal.into_packed()),
+        };
+        Ok(cpb::HandleResponse {
+            answer: Some(answer),
             rules_version: self.rules_version.clone(),
         })
     }
 
-    /// Runs `thunk` on `any` and its [`Emit`] to its end, as one decision:
-    /// each step's events are folded into `state`, seen as they will be
-    /// persisted (at their sequences on from the history's head, with the
-    /// meta the coordinator will stamp), before the next step runs on it.
-    /// Answers every step's events, in order, leaving `state` at the head
-    /// with all of them folded in.
+    /// `CommandHandlerService.Record` (decision 14.121): as [`Self::handle`]
+    /// for a fact, through the fact handlers, answering accepted only: a
+    /// fact's handling fails only with a bug, so a refused fact cannot be
+    /// expressed.
+    pub fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        let unsent = Any::default();
+        let payload = req
+            .fact
+            .as_ref()
+            .and_then(|b| b.page.as_ref())
+            .and_then(|p| p.payload.as_ref())
+            .unwrap_or(&unsent);
+        let thunk = Self::route(&self.facts, payload, AngzarrReason::NoFactHandler)?;
+        let ctx = fact_context(req);
+        let (decided, state) = self.decide(thunk, payload, req.history.as_ref(), &ctx)?;
+        // A fact handler is lowered from a `Bug`, so it never refuses.
+        let events = decided.map_err(|refusal| refusal.as_bug())?;
+        Ok(cpb::RecordResponse {
+            accepted: Some(cpb::Accepted {
+                events,
+                state: self.rebuilder.encode_state(&state),
+            }),
+            rules_version: self.rules_version.clone(),
+        })
+    }
+
+    /// Rebuilds the state from `history`, then runs `thunk` on `any` and
+    /// its [`Emit`] to its end, as one decision: each step's events are
+    /// folded into the state, seen as they will be persisted (at their
+    /// sequences on from the history's head, with the meta the coordinator
+    /// will stamp), before the next step runs on it. Answers every step's
+    /// events, in order, or the refusal of the step that refused, beside
+    /// the state with every accepted event folded in.
     fn decide(
         &self,
         thunk: &HandlerFn<S>,
         any: &Any,
-        state: &mut S,
+        history: Option<&pb::EventBook>,
         ctx: &CommandContext,
-        cover: Option<&pb::Cover>,
-    ) -> Result<Vec<Any>, CodedError> {
+    ) -> Result<(Decided, S), CodedError> {
+        let (mut state, _) = self.rebuilder.rebuild(history)?;
+        let cover = history
+            .and_then(|b| b.cover.as_ref())
+            .or(ctx.cover.as_ref());
         let meta = ctx.event_meta(&self.rules_version);
         let mut answered = Vec::new();
-        let mut emit = call_handler(|| thunk(any, state, ctx))?;
+        let mut step: Step<'_, S> = Box::new(|state| thunk(any, state, ctx));
         loop {
+            let emit = match call_command(|| step(&state))? {
+                Ok(emit) => emit,
+                Err(refusal) => return Ok((Err(refusal), state)),
+            };
             let at = ctx.next_sequence + answered.len() as u64;
             self.rebuilder
-                .apply_emitted(state, &emit.events, cover, at, &meta)?;
+                .apply_emitted(&mut state, &emit.events, cover, at, &meta)?;
             answered.extend(emit.events);
-            let Some(step) = emit.next else {
-                return Ok(answered);
+            let Some(next) = emit.next else {
+                return Ok((Ok(answered), state));
             };
-            emit = call_handler(|| step(state, ctx))?;
+            step = Box::new(move |state| next(state, ctx));
         }
     }
-
     /// [`Self::check_step_idempotent`] for a fact's step.
     pub fn check_fact_step_idempotent(
         &self,

@@ -47,9 +47,23 @@ fn a_keys_args_are_its_options() {
         AngzarrReason::RulesVersionMismatch.args(),
         &["stream", "component", "registered", "reported"]
     );
+    // Decision 14.124: a refusal is an OK answer, so the only refusal key
+    // is the bug of one its command does not declare.
     assert_eq!(
-        AngzarrReason::CommandRefused.args(),
-        &[reason_args::REFUSAL_TYPE]
+        AngzarrReason::UndeclaredRefusal.args(),
+        &[reason_args::COMMAND_TYPE, reason_args::REFUSAL_TYPE]
+    );
+    // Decision 14.122's three ABORTED keys name what was stale.
+    assert_eq!(
+        AngzarrReason::ExpectedSequenceMismatch.args(),
+        &[reason_args::EXPECTED, reason_args::ACTUAL]
+    );
+    assert_eq!(
+        AngzarrReason::ConflictNotCommutative.args(),
+        &[
+            reason_args::WINDOW_EVENT_TYPES,
+            reason_args::COMMAND_EVENT_TYPES
+        ]
     );
 }
 
@@ -89,19 +103,24 @@ fn every_declared_name_has_its_constant() {
         .flat_map(|key| key.args().iter().copied())
         .collect();
     let constants = [
+        reason_args::ACTUAL,
         reason_args::ATTEMPTS,
         reason_args::CAP,
         reason_args::CAUSE,
+        reason_args::COMMAND_EVENT_TYPES,
         reason_args::COMMAND_TYPE,
         reason_args::COMPONENT,
         reason_args::COMPONENT_KIND,
         reason_args::DOMAIN,
         reason_args::EDITION,
+        reason_args::EXPECTED,
         reason_args::EXT_ERR_TXT,
+        reason_args::FIELD,
         reason_args::FIRST_SEQUENCE,
+        reason_args::ID,
         reason_args::LAST_SEQUENCE,
-        reason_args::LIMIT,
         reason_args::MESSAGE_TYPE,
+        reason_args::OUTPUT_TYPE,
         reason_args::PROJECTOR,
         reason_args::REFUSAL_TYPE,
         reason_args::REFUSED,
@@ -111,9 +130,11 @@ fn every_declared_name_has_its_constant() {
         reason_args::STATE_TYPE,
         reason_args::STATE_TYPE_URL,
         reason_args::STREAM,
+        reason_args::SUB_COUNT,
         reason_args::TYPE_URL,
         reason_args::UPCAST_TYPE_URL,
         reason_args::UPCASTER,
+        reason_args::WINDOW_EVENT_TYPES,
     ];
     assert_eq!(names, constants.into_iter().collect::<BTreeSet<_>>());
 }
@@ -168,18 +189,27 @@ fn a_keys_surface_is_its_options() {
             AngzarrReason::NoComponentOfKind,
             status(Code::Unimplemented),
         ),
-        (
-            AngzarrReason::CommandRefused,
-            status(Code::FailedPrecondition),
-        ),
+        (AngzarrReason::UndeclaredRefusal, status(Code::Internal)),
         (AngzarrReason::UnhandledHandlerError, status(Code::Internal)),
         (
             AngzarrReason::NoComponentsRegistered,
             status(Code::Internal),
         ),
         (AngzarrReason::HandlerUnavailable, status(Code::Unavailable)),
-        (AngzarrReason::RetryCapExhausted, status(Code::Internal)),
-        (AngzarrReason::FactDeadLettered, status(Code::Internal)),
+        (AngzarrReason::RetryCapExhausted, status(Code::Aborted)),
+        (
+            AngzarrReason::ExpectedSequenceMismatch,
+            status(Code::Aborted),
+        ),
+        (AngzarrReason::ConflictNotCommutative, status(Code::Aborted)),
+        (
+            AngzarrReason::EditionEnded,
+            status(Code::FailedPrecondition),
+        ),
+        (
+            AngzarrReason::DeadLetterStoreUnavailable,
+            status(Code::Unavailable),
+        ),
         (
             AngzarrReason::EditionNotForked,
             status(Code::FailedPrecondition),
@@ -228,12 +258,12 @@ fn a_key_of_one_stream_names_it_first() {
     for key in [
         AngzarrReason::PmNoInstance,
         AngzarrReason::RetryCapExhausted,
-        AngzarrReason::EditionRemovalFailed,
+        AngzarrReason::EditionEnded,
+        AngzarrReason::SplitIncomplete,
         AngzarrReason::HandlerUnavailable,
         AngzarrReason::RulesVersionMismatch,
         AngzarrReason::EditionNotForked,
         AngzarrReason::PolicyTargetsItsTrigger,
-        AngzarrReason::FactDeadLettered,
         AngzarrReason::StateTypeMismatch,
         AngzarrReason::SyncProjectionFailed,
     ] {

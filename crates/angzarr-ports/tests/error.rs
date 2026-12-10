@@ -157,6 +157,11 @@ fn edition_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             code!("store-edition-already-forked"),
             Invalid,
         ),
+        (
+            StoreError::edition_ended(stream_in("what-if")),
+            code!("store-edition-ended"),
+            Invalid,
+        ),
     ]
 }
 
@@ -419,6 +424,7 @@ fn the_new_refusals_name_their_streams() {
     for refusal in [
         StoreError::edition_not_forked(stream_in("what-if")),
         StoreError::edition_already_forked(stream_in("what-if")),
+        StoreError::edition_ended(stream_in("what-if")),
     ] {
         assert_eq!(refusal.args(), vec![("stream", Arg::Str(e.clone()))]);
         assert!(refusal.to_string().contains(&e), "{refusal}");

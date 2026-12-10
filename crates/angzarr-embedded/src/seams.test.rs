@@ -14,13 +14,13 @@ use angzarr_ports::memory::MemoryStore;
 type Recording = FaultyStore<MemoryStore>;
 use crate::toys::prelude::*;
 use crate::toys::{
-    at, command, cover, ledger_root, no_retries, opened, registry, Account, AccountCmd,
-    Bookkeeping, Edit, Ledger, Refused, LEDGER_LIMIT,
+    accepted, at, command, cover, ledger_root, no_retries, opened, refused, registry, Account,
+    AccountCmd, Bookkeeping, Edit, Ledger, Refused, LEDGER_LIMIT,
 };
 use crate::v1::{CommandBook, Cover};
 use crate::{
-    Domain, Failure, Handled, Kernel, KernelError, MemoryDeadLetters, OnRetryable, Payload,
-    Rejected, Stream,
+    Answer, Domain, Failure, Handled, Kernel, KernelError, MemoryDeadLetters, OnRetryable, Payload,
+    Stream,
 };
 
 fn deposit(n: u128, cents: i64) -> CommandBook {
@@ -95,8 +95,7 @@ fn a_kernel_with_no_log_still_answers_the_dead_letters_its_call_wrote() {
     let failure = kernel
         .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
         .ready()
-        .err()
-        .expect("the ledger refuses the step");
+        .expect_err("the ledger refuses the step");
     assert_eq!(failure.dead_letters().len(), 1, "the refused step's letter");
 }
 
@@ -163,7 +162,7 @@ fn a_stream_loads_from_its_newest_usable_snapshot() {
         .expect("it loads");
     assert_eq!(
         stream.first(),
-        snapshot.sequence + 1,
+        snapshot.plain_sequence() + 1,
         "resumed, not replayed"
     );
     assert_eq!(head, 2);
@@ -226,6 +225,7 @@ fn the_state_a_command_left_is_its_commits_with_no_read_after_it() {
     let handled = kernel
         .handle::<Account, _>(&store, deposit(3, 5), &at(30))
         .ready()
+        .map(accepted)
         .expect("it commits");
     let committed = replayed(&store);
     kernel
@@ -250,6 +250,7 @@ fn a_decision_with_no_events_leaves_the_state_it_was_decided_on() {
     let handled = kernel
         .handle::<Account, _>(&store, sweep, &at(30))
         .ready()
+        .map(accepted)
         .expect("nothing to sweep");
     assert_eq!(handled.books(), Vec::new());
     assert_eq!(
@@ -270,6 +271,7 @@ fn a_policy_steps_target_state_is_its_steps_commit() {
     let handled = kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
         .ready()
+        .map(accepted)
         .expect("the chain commits");
     let ledger =
         Stream::<Ledger>::replay(ledger_cover(), &pages(&store, &ledger_cover()), &registry)
@@ -289,6 +291,7 @@ fn a_stream_the_call_never_loaded_has_no_state_in_it() {
     let handled = kernel
         .handle::<Account, _>(&store, deposit(3, 5), &at(30))
         .ready()
+        .map(accepted)
         .unwrap();
     assert_eq!(
         handled
@@ -312,6 +315,7 @@ fn a_duplicate_has_no_state_of_its_own() {
     let again = kernel
         .handle::<Account, _>(&store, deposit(3, 5), &at(31))
         .ready()
+        .map(accepted)
         .unwrap();
     assert!(matches!(again, Handled::Duplicate(..)));
     assert_eq!(
@@ -332,6 +336,7 @@ fn a_stream_of_another_domain_does_not_fold_as_this_one() {
     let handled = kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
         .ready()
+        .map(accepted)
         .unwrap();
     assert!(handled
         .state::<Account>(&ledger_cover(), &registry)
@@ -340,6 +345,10 @@ fn a_stream_of_another_domain_does_not_fold_as_this_one() {
 
 // ---------------------------------------------------------------- typed rejection
 
+/// A refusal is the command's answer, not the call's failure (decision
+/// 14.124): it comes back in the answer's refused arm, the domain's own
+/// rejection typed, keyed by its refusal object's type name (there is no
+/// reason key for a refusal).
 #[test]
 fn a_domains_refusal_comes_back_typed_as_its_rejection() {
     let registry = registry();
@@ -347,26 +356,19 @@ fn a_domains_refusal_comes_back_typed_as_its_rejection() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 3);
     let withdraw = command(cover("account", 1), AccountCmd::Withdraw(10).to_any()).id(3);
-    let failure = kernel
+    let answer = kernel
         .handle::<Account, _>(&store, withdraw, &at(30))
         .ready()
-        .err()
-        .expect("overdrawn");
+        .expect("answered, not failed");
+    let rejected = refused(answer);
     assert_eq!(
-        failure.rejection::<<Account as Domain>::Rejection>(),
-        Some(&Refused::Overdrawn { short: 8 })
-    );
-    let Failure::Rejected(rejected) = &failure else {
-        panic!("a rejection: {failure:?}");
-    };
-    assert_eq!(
-        rejected.rejection::<Refused>(),
+        rejected.rejection::<<Account as Domain>::Rejection>(),
         Some(&Refused::Overdrawn { short: 8 })
     );
     assert_eq!(
         coded_diagnostic::Diagnostic::code(rejected.report()),
-        "ANGZARR_REASON_COMMAND_REFUSED",
-        "a typed refusal, keyed as the wire keys one"
+        "toy.v1.ToyRefusal",
+        "a typed refusal, keyed by its object's type"
     );
     assert_eq!(
         rejected.refusal_object(),
@@ -374,12 +376,6 @@ fn a_domains_refusal_comes_back_typed_as_its_rejection() {
         "its object, as a remote refusal's is"
     );
     assert_eq!(rejected.rejection::<String>(), None, "nothing else");
-}
-
-#[test]
-fn a_failure_that_is_no_rejection_has_no_typed_one() {
-    let failure: Failure<Rejected> = Failure::Kernel(KernelError::ChainTooDeep { limit: 1 });
-    assert_eq!(failure.rejection::<Refused>(), None);
 }
 
 /// A handler that fails under a business status with its own code and
@@ -400,7 +396,6 @@ fn a_business_status_with_no_typed_refusal_is_no_refusal() {
                         code: "REMOTE_REFUSED".to_string(),
                         extras: [("why".to_string(), "closed".to_string())].into(),
                         grpc: GrpcCode::FailedPrecondition,
-                        refusal: None,
                     }))
                 })
             },
@@ -423,7 +418,6 @@ fn a_business_status_with_no_typed_refusal_is_no_refusal() {
     };
     assert_eq!(coded.code, "REMOTE_REFUSED");
     assert_eq!(coded.grpc, GrpcCode::FailedPrecondition);
-    assert_eq!(failure.rejection::<Refused>(), None);
     assert!(log.lines().is_empty(), "{:?}", log.lines());
 }
 
@@ -445,14 +439,17 @@ fn a_shaped_command_is_decided_from_the_state_and_sent_at_its_head() {
         .expect("it commits");
     assert_eq!(seen, 40);
     let handled = handled.expect("sent");
-    assert!(matches!(handled, Handled::Applied(_)));
+    assert!(matches!(handled, Answer::Accepted(Handled::Applied(_))));
     assert_eq!(replayed(&store).cents, 40 - 20 - crate::toys::FEE);
     let meta = pages(&store, &cover("account", 1))[2].meta.clone().unwrap();
     assert_eq!(
         meta.causation,
         Some(crate::v1::event_meta::Causation::Command(
             crate::v1::CommandCause {
-                command_id: Some(at(30).command_id)
+                command_id: Some(at(30).command_id),
+                provenance: Some(crate::v1::command_cause::Provenance::Client(
+                    crate::v1::ClientCause {}
+                )),
             }
         )),
         "under the sampled command id"
@@ -496,6 +493,7 @@ fn a_shaped_command_that_loses_the_race_is_shaped_again_on_the_new_head() {
                 other
                     .handle::<Account, _>(&store, deposit(9, 100), &at(29))
                     .ready()
+                    .map(accepted)
                     .expect("the interloper lands");
             }
             (Some(AccountCmd::Withdraw(state.cents / 2)), state.cents)
@@ -504,7 +502,7 @@ fn a_shaped_command_that_loses_the_race_is_shaped_again_on_the_new_head() {
         .expect("it commits on the new head");
     assert_eq!(shaped.get(), 2, "shaped again after the lost race");
     assert_eq!(seen, 140, "the value of the shape that was sent");
-    assert!(handled.is_some());
+    assert!(matches!(handled, Some(Answer::Accepted(_))));
     assert_eq!(replayed(&store).cents, 140 - 70 - crate::toys::FEE);
     assert_eq!(pages(&store, &cover("account", 1)).len(), 4, "landed once");
     assert_eq!(waits.waited().len(), 1, "one backoff between the runs");
@@ -530,12 +528,12 @@ fn a_shaped_command_that_keeps_losing_is_given_up_at_the_race_cap() {
             other
                 .handle::<Account, _>(&store, deposit(10 + shaped.get(), 1), &at(29))
                 .ready()
+                .map(accepted)
                 .expect("the interloper lands");
             (Some(AccountCmd::Deposit(5)), ())
         })
         .ready()
-        .err()
-        .expect("given up");
+        .expect_err("given up");
     assert_eq!(shaped.get(), 3);
     assert_eq!(
         failure,
@@ -573,7 +571,7 @@ fn a_shaped_load_that_fails_retryably_is_tried_again() {
         })
         .ready()
         .expect("it lands on the retry");
-    assert!(handled.is_some());
+    assert!(matches!(handled, Some(Answer::Accepted(_))));
     assert_eq!(waits.waited(), [std::time::Duration::from_millis(10)]);
     assert_eq!(replayed(store.inner()).cents, 45);
 }
@@ -595,8 +593,7 @@ fn a_shaped_load_that_keeps_failing_is_handed_back_at_the_retry_cap() {
             (Some(AccountCmd::Deposit(5)), ())
         })
         .ready()
-        .err()
-        .expect("given up");
+        .expect_err("given up");
     assert!(matches!(
         failure,
         Failure::Kernel(KernelError::Store(crate::StoreError::Unavailable(_)))
@@ -604,21 +601,23 @@ fn a_shaped_load_that_keeps_failing_is_handed_back_at_the_retry_cap() {
     assert_eq!(waits.waited().len(), 2, "max_retries retries");
 }
 
+/// A shaped command's refusal is its answer, as an unshaped one's is,
+/// with the shape's value beside it: the caller decided on it.
 #[test]
 fn a_shaped_command_the_domain_refuses_comes_back_typed() {
     let registry = registry();
     let kernel = Kernel::new(&registry).on_retryable(no_retries());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 3);
-    let failure = kernel
+    let (answer, value) = kernel
         .handle_shaped::<Account, _, _, _>(&store, &cover("account", 1), &at(30), |_| {
-            (Some(AccountCmd::Withdraw(10)), ())
+            (Some(AccountCmd::Withdraw(10)), "shaped")
         })
         .ready()
-        .err()
-        .expect("overdrawn");
+        .expect("answered, not failed");
+    assert_eq!(value, "shaped");
     assert_eq!(
-        failure.rejection::<Refused>(),
+        refused(answer.expect("sent")).rejection::<Refused>(),
         Some(&Refused::Overdrawn { short: 8 })
     );
 }
@@ -680,11 +679,12 @@ impl crate::angzarr_router::router::CommandHandler for Suspending {
         vec!["toy.till.v1.Ring".to_string()]
     }
 
-    async fn dispatch(
+    async fn handle(
         &self,
-        request: &crate::angzarr_router::hpb::HandleRequest,
-    ) -> Result<crate::angzarr_router::hpb::HandleResponse, crate::angzarr_router::error::CodedError>
+        request: &crate::angzarr_router::cpb::HandleRequest,
+    ) -> Result<crate::angzarr_router::cpb::HandleResponse, crate::angzarr_router::error::CodedError>
     {
+        use crate::angzarr_router::cpb::{handle_response, HandleResponse};
         YieldOnce(false).await;
         let root = request
             .history
@@ -693,14 +693,21 @@ impl crate::angzarr_router::router::CommandHandler for Suspending {
             .and_then(|c| c.root.as_ref())
             .map_or(0, |r| r.value[15]);
         let refusal = crate::toys::toy_refusal(&Mark(root));
-        match crate::rejection(
-            Mark(root),
-            crate::angzarr_router::error::BusinessStatus::FailedPrecondition,
-            refusal,
-        ) {
-            crate::angzarr_router::error::HandlerError::Coded(coded) => Err(coded),
-            other => panic!("a coded refusal: {other:?}"),
+        match crate::rejection(Mark(root), refusal) {
+            crate::angzarr_router::error::HandlerError::Refused(refusal) => Ok(HandleResponse {
+                answer: Some(handle_response::Answer::Refused(refusal.into_packed())),
+                rules_version: "till-1".to_string(),
+            }),
+            other => panic!("a refusal: {other:?}"),
         }
+    }
+
+    async fn record(
+        &self,
+        _request: &crate::angzarr_router::cpb::RecordRequest,
+    ) -> Result<crate::angzarr_router::cpb::RecordResponse, crate::angzarr_router::error::CodedError>
+    {
+        unreachable!("a till takes no facts")
     }
 }
 
@@ -713,7 +720,8 @@ fn interleaved_dispatches_each_keep_their_own_refusal() {
     use std::task::{Context, Poll, Waker};
     let mut registry = crate::Registry::new();
     use crate::v1::{
-        component_descriptor, AggregateDescriptor, ComponentDescriptor, StateDescriptor,
+        component_descriptor, AggregateDescriptor, CommandDescriptor, ComponentDescriptor,
+        StateDescriptor,
     };
     let descriptor = ComponentDescriptor {
         name: "Till".to_string(),
@@ -723,6 +731,12 @@ fn interleaved_dispatches_each_keep_their_own_refusal() {
             state: Some(StateDescriptor {
                 type_name: "toy.till.v1.State".to_string(),
             }),
+            commands: vec![CommandDescriptor {
+                type_name: "toy.till.v1.Ring".to_string(),
+                refuses: vec!["toy.v1.ToyRefusal".to_string()],
+                ..CommandDescriptor::default()
+            }],
+            ..AggregateDescriptor::default()
         })),
     };
     registry
@@ -751,11 +765,12 @@ fn interleaved_dispatches_each_keep_their_own_refusal() {
     let Poll::Ready(second) = second.as_mut().poll(&mut cx) else {
         panic!("the second resumes to its end");
     };
-    let mark = |handled: &Result<Handled, Failure<Rejected>>| {
-        handled
+    let mark = |answer: &Result<Answer, Failure<std::convert::Infallible>>| {
+        answer
             .as_ref()
-            .err()
-            .and_then(|f| f.rejection::<Mark>())
+            .ok()
+            .and_then(Answer::refused)
+            .and_then(|rejected| rejected.rejection::<Mark>())
             .cloned()
     };
     assert_eq!(mark(&first), Some(Mark(1)));

@@ -4,42 +4,37 @@
 
 use cucumber::then;
 
-use angzarr_embedded::angzarr_router::hpb::HandleRequest;
 use angzarr_embedded::v1::command_page;
 
+use crate::tests::business::Delivered;
 use crate::tests::world::Coordinator;
 
 /// A delivery's head: its history's next sequence.
-pub(crate) fn head(delivered: &HandleRequest) -> u64 {
-    delivered
-        .history
-        .as_ref()
-        .map_or(0, |events| events.next_sequence)
+pub(crate) fn head(delivered: &Delivered) -> u64 {
+    delivered.history().map_or(0, |events| events.head())
 }
 
 /// A delivery's input's expected sequence, as its client sent it
-/// (`Command.handling`; decision 14.79).
-pub(crate) fn expected(delivered: &HandleRequest) -> Option<u64> {
-    match delivered
-        .input
-        .as_ref()
-        .and_then(|book| book.page.as_ref())
-        .and_then(|page| page.body.as_ref())
-    {
-        Some(command_page::Body::Command(command)) => {
-            command.handling.and_then(|h| h.expected_sequence)
-        }
-        _ => None,
+/// (`ClientProvenance.handling`; decision 14.79).
+pub(crate) fn expected(delivered: &Delivered) -> Option<u64> {
+    let page = delivered.command()?.command.as_ref()?.page.as_ref()?;
+    match page.provenance.as_ref()? {
+        command_page::Provenance::Client(client) => client
+            .handling
+            .as_ref()
+            .and_then(|h| h.expected_sequence.as_ref())
+            .map(|at| at.sequence),
+        command_page::Provenance::Produced(_) => None,
     }
 }
 
 /// The order domain's deliveries.
-fn seen(w: &mut Coordinator) -> Vec<HandleRequest> {
+fn seen(w: &mut Coordinator) -> Vec<Delivered> {
     w.business("order").delivered()
 }
 
 /// The last delivery.
-fn last(w: &mut Coordinator) -> HandleRequest {
+fn last(w: &mut Coordinator) -> Delivered {
     seen(w).pop().expect("business code was invoked")
 }
 
@@ -71,13 +66,6 @@ fn invoked_times(w: &mut Coordinator, times: String) {
     assert_eq!(seen(w).len(), count(&times));
 }
 
-#[then(regex = r"^the coordinator (?:does not re-run|re-runs) the command(?: on the new head)?$")]
-fn reruns(w: &mut Coordinator) {
-    // A re-run that the check refuses never reaches business code again:
-    // the one delivery is the first run's.
-    assert_eq!(seen(w).len(), 1, "{:?}", seen(w));
-}
-
 #[then(
     regex = r"^business code is invoked twice, the second time against the head at sequence (\d+)$"
 )]
@@ -105,9 +93,12 @@ fn newer_heads(w: &mut Coordinator, times: usize) {
 fn history_to_head(w: &mut Coordinator, at: u64) {
     let delivered = last(w);
     assert_eq!(head(&delivered), at);
-    let pages = delivered.history.map(|h| h.pages).unwrap_or_default();
+    let pages = delivered
+        .history()
+        .map(|h| h.pages.clone())
+        .unwrap_or_default();
     assert_eq!(
-        pages.iter().map(|p| p.sequence).collect::<Vec<_>>(),
+        pages.iter().map(|p| p.plain_sequence()).collect::<Vec<_>>(),
         (0..at).collect::<Vec<_>>()
     );
 }
@@ -128,5 +119,8 @@ fn expected_at_head(w: &mut Coordinator, sequence: u64) {
 
 #[then("business code receives no snapshot")]
 fn no_snapshot(w: &mut Coordinator) {
-    assert!(last(w).history.and_then(|e| e.snapshot).is_none());
+    assert!(last(w)
+        .history()
+        .and_then(|e| e.snapshot.as_ref())
+        .is_none());
 }

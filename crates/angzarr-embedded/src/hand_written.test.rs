@@ -26,20 +26,20 @@ use std::sync::{Arc, Mutex};
 use ::angzarr_embedded::angzarr_proto::v1::{
     component_descriptor, AggregateDescriptor, ComponentDescriptor,
 };
+use ::angzarr_embedded::angzarr_router::cpb;
 use ::angzarr_embedded::angzarr_router::domain::DomainDispatch;
 use ::angzarr_embedded::angzarr_router::error::CodedError;
-use ::angzarr_embedded::angzarr_router::hpb;
 use ::angzarr_embedded::angzarr_router::router::CommandHandler;
 use ::angzarr_embedded::markup::{
     self, CommandTarget, Commands, Context, Decides, DomainMessage, EventSource, Failed, Ingests,
     Policy, PolicyContext, Refusing, Routed, TypeName, TypedRefusal, Unrefusable,
 };
 use ::angzarr_embedded::v1::{
-    command_page, reaction_delivery, Command, CommandBook, CommandPage, Cover, DeliveryOutcome,
-    EventBook, EventPage, ReactionDelivery, StateDescriptor, Uuid,
+    command_page, ClientProvenance, CommandBook, CommandPage, Cover, DeliveryOutcome, EventBook,
+    EventPage, ReferenceBook, StateDescriptor, Uuid,
 };
 use ::angzarr_embedded::{
-    type_name, Answered, Any, Coordinated, CoordinatorPort, Domain, Failure, Handled, Kernel,
+    type_name, Answer, Answered, Any, Coordinated, CoordinatorPort, Domain, Handled, Kernel,
     MemoryDeadLetters, OnRetryable, Payload, PayloadError, Registry, Sampled, State, Timestamp,
     WireError,
 };
@@ -419,6 +419,14 @@ impl Domain for Counter {
             state.total += bumped.by;
         }
     }
+
+    /// As `#[aggregate]` emits it: Bump declares its refusal, Note none.
+    fn commands() -> Vec<::angzarr_embedded::v1::CommandDescriptor> {
+        vec![
+            markup::refusing::<Counter, Bump>(),
+            markup::unrefusing::<Note>(),
+        ]
+    }
 }
 
 impl Routed for Counter {
@@ -509,18 +517,18 @@ impl Policy for BankBumps {
     }
 }
 
-/// The bank's coordinator, elsewhere: every reaction it is delivered,
-/// each answered with one `Deposited`. A client's book is handled alike.
+/// The bank's coordinator, elsewhere: every command it is handed, a
+/// client's or a policy's, each answered with one `Deposited`.
 #[derive(Clone, Default)]
 struct BankCoordinator {
-    delivered: Arc<Mutex<Vec<ReactionDelivery>>>,
+    delivered: Arc<Mutex<Vec<CommandBook>>>,
 }
 
 impl BankCoordinator {
     /// The bank's answer for `cover`: one `Deposited`, applied.
     fn deposited(cover: Option<Cover>) -> Coordinated<'static> {
         Box::pin(async move {
-            Ok(Answered {
+            Ok(Answered::Accepted {
                 events: Some(EventBook {
                     cover,
                     pages: vec![EventPage {
@@ -540,13 +548,13 @@ impl BankCoordinator {
 
 impl CoordinatorPort for BankCoordinator {
     fn handle(&self, book: CommandBook) -> Coordinated<'_> {
-        BankCoordinator::deposited(book.cover)
+        let cover = book.cover.clone();
+        self.delivered.lock().unwrap().push(book);
+        BankCoordinator::deposited(cover)
     }
 
-    fn deliver(&self, delivery: ReactionDelivery) -> Coordinated<'_> {
-        let cover = delivery.cover.clone();
-        self.delivered.lock().unwrap().push(delivery);
-        BankCoordinator::deposited(cover)
+    fn record(&self, book: ReferenceBook) -> Coordinated<'_> {
+        BankCoordinator::deposited(book.cover)
     }
 }
 
@@ -572,8 +580,8 @@ fn bump(by: i64) -> CommandBook {
             edition: None,
         }),
         page: Some(CommandPage {
-            body: Some(command_page::Body::Command(Command {
-                payload: Some(markup::pack_message(&Bump { by })),
+            payload: Some(markup::pack_message(&Bump { by })),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
             ..CommandPage::default()
@@ -604,7 +612,7 @@ fn settle(registry: &Registry, book: CommandBook) -> Result<Vec<(Uuid, Vec<Strin
         .expect("a runtime");
     let handled = runtime.block_on(kernel.handle::<Counter, _>(&store, book, &sampled));
     match handled {
-        Ok(Handled::Applied(recorded)) => Ok(recorded
+        Ok(Answer::Accepted(Handled::Applied(recorded))) => Ok(recorded
             .steps()
             .iter()
             .map(|book| {
@@ -620,8 +628,8 @@ fn settle(registry: &Registry, book: CommandBook) -> Result<Vec<(Uuid, Vec<Strin
                 (root.unwrap_or_default(), types)
             })
             .collect()),
-        Ok(_) => Err("not applied".to_string()),
-        Err(Failure::Rejected(rejected)) => Err(rejected.code().to_string()),
+        Ok(Answer::Accepted(_)) => Err("not applied".to_string()),
+        Ok(Answer::Refused(rejected)) => Err(rejected.code().to_string()),
         Err(other) => Err(format!("{other:?}")),
     }
 }
@@ -651,13 +659,14 @@ fn a_hand_written_aggregate_and_policy_run_as_marked_up_ones_do() {
     );
 }
 
-/// A hand-written aggregate's typed refusal refuses the command under
-/// `ANGZARR_REASON_COMMAND_REFUSED`, and nothing runs after it.
+/// A hand-written aggregate's typed refusal is the command's answer,
+/// keyed by its refusal object's type (decision 14.124), and nothing runs
+/// after it.
 #[test]
 fn a_hand_written_aggregates_refusal_is_the_callers() {
     assert_eq!(
         settle(&registry(), bump(0)),
-        Err("ANGZARR_REASON_COMMAND_REFUSED".to_string())
+        Err("toy.counter.v1.NotPositive".to_string())
     );
 }
 
@@ -678,21 +687,20 @@ fn a_hand_written_aggregates_refusal_comes_back_typed_as_its_rejection() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let failure = runtime
+    let answer = runtime
         .block_on(Kernel::new(&registry).handle::<Counter, _>(&store, bump(0), &sampled))
-        .err()
-        .expect("refused");
-    let rejection = failure
+        .expect("answered");
+    let rejected = match answer {
+        Answer::Refused(rejected) => rejected,
+        Answer::Accepted(_) => panic!("refused, not accepted"),
+    };
+    let rejection = rejected
         .rejection::<<Counter as Domain>::Rejection>()
         .expect("typed");
     assert_eq!(
         rejection.object::<NotPositive>(),
         Some(NotPositive { by: 0 })
     );
-    let rejected = match failure {
-        Failure::Rejected(rejected) => rejected,
-        other => panic!("{other:?}"),
-    };
     assert_eq!(
         rejected.refusal::<NotPositive>(),
         Some(NotPositive { by: 0 })
@@ -718,8 +726,8 @@ fn hand_written_payloads_round_trip() {
 
 /// A policy whose target is a remote domain's command set: the counter's
 /// event sets off a step the kernel hands the bank's coordinator, its
-/// command for the bank account of the trigger's root, with no aggregate
-/// of the bank's here.
+/// command for the bank account of the trigger's root, produced by the
+/// policy (decision 14.119), with no aggregate of the bank's here.
 #[test]
 fn a_policy_targets_a_remote_domain_by_its_command_set_alone() {
     let bank = BankCoordinator::default();
@@ -737,13 +745,16 @@ fn a_policy_targets_a_remote_domain_by_its_command_set_alone() {
     assert_eq!(delivered.len(), 1, "{delivered:?}");
     let cover = delivered[0].cover.clone().unwrap_or_default();
     assert_eq!((cover.domain.as_str(), cover.root), ("bank", Some(root())));
+    let page = delivered[0].page.clone().unwrap_or_default();
     assert_eq!(
-        delivered[0].body,
-        Some(reaction_delivery::Body::Command(markup::pack_message(
-            &Deposit { cents: 300 }
-        )))
+        page.payload,
+        Some(markup::pack_message(&Deposit { cents: 300 }))
     );
-    assert_eq!(delivered[0].component, "counter-bank");
+    let Some(command_page::Provenance::Produced(produced)) = page.provenance else {
+        panic!("a policy's command is produced: {page:?}");
+    };
+    assert_eq!(produced.component, "counter-bank");
+    assert_eq!(produced.depth, 1);
 }
 
 /// A domain's command set, as a policy's target reads it, is the
@@ -800,15 +811,21 @@ impl CommandHandler for PlayerChild {
         vec!["toy.player.v1.Decide".to_string()]
     }
 
-    async fn dispatch(&self, _: &hpb::HandleRequest) -> Result<hpb::HandleResponse, CodedError> {
-        Ok(hpb::HandleResponse {
-            events: vec![Any {
-                type_url: format!("/{MOVE_DECIDED}"),
-                value: Vec::new(),
-            }],
-            state: None,
+    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        Ok(cpb::HandleResponse {
+            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                events: vec![Any {
+                    type_url: format!("/{MOVE_DECIDED}"),
+                    value: Vec::new(),
+                }],
+                state: None,
+            })),
             rules_version: "player-1".to_string(),
         })
+    }
+
+    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        unreachable!("the player takes no facts here")
     }
 }
 
@@ -822,6 +839,7 @@ fn player_descriptor() -> ComponentDescriptor {
             state: Some(StateDescriptor {
                 type_name: "toy.player.v1.State".to_string(),
             }),
+            ..AggregateDescriptor::default()
         })),
     }
 }
@@ -859,11 +877,11 @@ fn decide() -> CommandBook {
             edition: None,
         }),
         page: Some(CommandPage {
-            body: Some(command_page::Body::Command(Command {
-                payload: Some(Any {
-                    type_url: "/toy.player.v1.Decide".to_string(),
-                    value: Vec::new(),
-                }),
+            payload: Some(Any {
+                type_url: "/toy.player.v1.Decide".to_string(),
+                value: Vec::new(),
+            }),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
             ..CommandPage::default()
@@ -897,7 +915,7 @@ fn a_policy_is_sourced_from_a_child_hosted_domain_by_its_event_set_alone() {
         .expect("a runtime");
     let handled = runtime.block_on(kernel.handle_any(&store, decide(), &sampled));
     let recorded = match handled {
-        Ok(Handled::Applied(recorded)) => recorded,
+        Ok(Answer::Accepted(Handled::Applied(recorded))) => recorded,
         Ok(_) => panic!("not applied"),
         Err(failure) => panic!("{failure:?}"),
     };

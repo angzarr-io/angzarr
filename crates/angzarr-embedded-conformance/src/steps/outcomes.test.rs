@@ -8,7 +8,7 @@ use cucumber::then;
 
 use angzarr_embedded::v1::angzarr_dead_letter::{Payload, Why};
 use angzarr_embedded::v1::{AngzarrDeadLetter, DeliveryOutcome};
-use angzarr_embedded::{type_name, Handled};
+use angzarr_embedded::{type_name, Answer, Handled};
 
 use crate::tests::answer::{status, Answered};
 use crate::tests::world::Coordinator;
@@ -115,33 +115,17 @@ fn assert_refused(
     assert_eq!(answer.reason(), Some(reason), "{answer:?}");
     for (name, value) in args {
         let given = answer.arg(name).unwrap_or_default();
-        // A type is named by its full or its bare name.
-        assert!(
-            given == value || given.ends_with(&format!(".{value}")),
-            "{name} of {answer:?}"
-        );
+        assert!(names(given, value), "{name} of {answer:?}");
     }
 }
 
-/// A reaction refused with a typed refusal: what reaches the policy's
-/// Translate (decision 14.95), the refusal under `status_name` whose typed
-/// object is the `refusal_type` named. The reaction's sender is the
-/// policy's coordinator, not the scenario's caller.
-fn reaction_refused(w: &Coordinator, status_name: &str, args: &BTreeMap<String, String>) {
-    let def = w.policies.last().expect("a policy");
-    let script = crate::tests::policy::locked(&def.script);
-    let [request] = &script.refusals[..] else {
-        panic!("one refusal translated: {:?}", script.refusals);
-    };
-    let refusal = request.refusal.clone().expect("a refusal");
-    let grpc = format!("REFUSAL_STATUS_{status_name}");
-    assert_eq!(refusal.status().as_str_name(), grpc, "{refusal:?}");
-    let typed = refusal.typed.expect("its typed object");
-    let wanted = args.get("refusal_type").expect("a refusal_type");
-    assert!(
-        type_name(&typed.type_url).ends_with(wanted.as_str()),
-        "{typed:?}"
-    );
+/// Whether `given` is `value`: a type named by its full or its bare
+/// name, and a list of types (`ItemAdded, OrderNoteAdded`) item by item.
+fn names(given: &str, value: &str) -> bool {
+    let one = |g: &str, v: &str| g == v || g.ends_with(&format!(".{v}"));
+    let (given, value): (Vec<&str>, Vec<&str>) =
+        (given.split(", ").collect(), value.split(", ").collect());
+    given.len() == value.len() && given.iter().zip(&value).all(|(g, v)| one(g, v))
 }
 
 fn assert_nothing_persisted(w: &Coordinator) {
@@ -162,7 +146,7 @@ fn persisted_types(w: &Coordinator) -> Vec<(u64, String)> {
                 .next()
                 .unwrap_or_default()
                 .to_string();
-            (page.sequence, name)
+            (page.plain_sequence(), name)
         })
         .collect()
 }
@@ -170,18 +154,6 @@ fn persisted_types(w: &Coordinator) -> Vec<(u64, String)> {
 #[then(regex = r"^the (?:command|reaction) succeeds$")]
 fn succeeds(w: &mut Coordinator) {
     assert_eq!(w.answer(), Answered::Ok(DeliveryOutcome::Applied));
-}
-
-#[then("both commands succeed")]
-fn both_succeed(w: &mut Coordinator) {
-    let answers = w.answers();
-    assert_eq!(answers.len(), 2);
-    assert!(
-        answers
-            .iter()
-            .all(|a| *a == Answered::Ok(DeliveryOutcome::Applied)),
-        "{answers:?}"
-    );
 }
 
 #[then("no events are persisted and no snapshot is stored")]
@@ -211,14 +183,6 @@ fn persisted_at(w: &mut Coordinator, name: String, sequence: u64) {
     );
 }
 
-#[then(regex = r"^(\w+) events are persisted at sequences (\d+) and (\d+)$")]
-fn persisted_at_both(w: &mut Coordinator, name: String, first: u64, second: u64) {
-    assert_eq!(
-        persisted_types(w),
-        vec![(first, name.clone()), (second, name)]
-    );
-}
-
 #[then(regex = r"^exactly one (\w+) event is persisted$")]
 fn exactly_one(w: &mut Coordinator, name: String) {
     let types = persisted_types(w);
@@ -229,7 +193,7 @@ fn exactly_one(w: &mut Coordinator, name: String) {
     );
 }
 
-#[then(regex = r"^the command fails with (\w+) status$")]
+/// The answer's status is `status_name`.
 fn fails_with_status(w: &mut Coordinator, status_name: String) {
     assert_eq!(
         w.answer().status(),
@@ -253,12 +217,8 @@ fn fails_with_reason(
     reason: String,
     rest: String,
 ) {
-    match input.as_str() {
-        "reaction" if reason == "ANGZARR_REASON_COMMAND_REFUSED" => {
-            reaction_refused(w, &status_name, &args_of(w, &rest));
-        }
-        _ => assert_refused(w, &status_name, &reason, &args_of(w, &rest)),
-    }
+    let _ = input;
+    assert_refused(w, &status_name, &reason, &args_of(w, &rest));
     if says_nothing_persisted(&rest) {
         assert_nothing_persisted(w);
     }
@@ -272,32 +232,20 @@ fn answered_with_reason(w: &mut Coordinator, status_name: String, reason: String
     }
 }
 
-#[then(regex = r"^the (?:command|caller|client) is never answered (\w+)(?: itself)?$")]
-fn never_answered(w: &mut Coordinator, reason: String) {
-    let answers = w.answers();
-    assert!(
-        answers.iter().all(|a| a.reason() != Some(reason.as_str())),
-        "{answers:?}"
-    );
-}
-
 #[then(
     regex = r"^the caller is answered (?:with delivery )?DUPLICATE (?:with|and) the (\w+) event at sequence (\d+)$"
 )]
 fn duplicate(w: &mut Coordinator, name: String, sequence: u64) {
     let (_, result) = w.handled.last().expect("an input was handled");
-    let Ok(Handled::Duplicate(book, _)) = result else {
-        panic!(
-            "a duplicate, not {:?}",
-            result.as_ref().map(Handled::delivery)
-        );
+    let Ok(Answer::Accepted(Handled::Duplicate(book, _))) = result else {
+        panic!("a duplicate, not {result:?}");
     };
     let pages: Vec<_> = book
         .pages
         .iter()
         .map(|p| {
             (
-                p.sequence,
+                p.plain_sequence(),
                 angzarr_embedded::angzarr_router::page_event(p)
                     .map(|a| a.type_url.clone())
                     .unwrap_or_default(),
@@ -316,8 +264,11 @@ fn second_returns_first(w: &mut Coordinator) {
     let [(_, first), (_, second)] = &w.handled[..] else {
         panic!("two deliveries, not {}", w.handled.len());
     };
-    let first = first.as_ref().expect("the first applied").books();
-    let Ok(Handled::Duplicate(book, _)) = second else {
+    let Ok(Answer::Accepted(first)) = first else {
+        panic!("the first applied, not {first:?}");
+    };
+    let first = first.books();
+    let Ok(Answer::Accepted(Handled::Duplicate(book, _))) = second else {
         panic!("the second a duplicate");
     };
     let first_pages: Vec<_> = first.iter().flat_map(|b| b.pages.clone()).collect();
@@ -356,9 +307,9 @@ fn dead_lettered(w: &mut Coordinator, text: String) {
             .unwrap_or_else(|| panic!("no dead letter of {reason}: {letters:?}")),
         None => letters.last().unwrap_or_else(|| panic!("a dead letter")),
     };
-    if text.contains("as rejected_reaction") {
+    if text.contains("as rejected_events") {
         assert!(
-            matches!(letter.payload, Some(Payload::RejectedReaction(_))),
+            matches!(letter.payload, Some(Payload::RejectedEvents(_))),
             "{letter:?}"
         );
     }
@@ -394,73 +345,10 @@ fn dead_lettered(w: &mut Coordinator, text: String) {
     assert!(!w.alerts().is_empty(), "an alert");
 }
 
-#[then(
-    regex = r#"^"([\w-]+)"'s router answers the fact INTERNAL with reason (\w+), naming its type_url$"#
-)]
-fn router_answers_fact(w: &mut Coordinator, _domain: String, reason: String) {
-    // The router's answer is what the kernel dead-letters the fact with.
-    let letters = letters(w);
-    let letter = letters
-        .iter()
-        .find(|l| reason_of(l).is_some_and(|r| r.code == reason))
-        .unwrap_or_else(|| panic!("no answer of {reason}: {letters:?}"));
-    let why = reason_of(letter).expect("a reason");
-    assert!(
-        why.flat_args()
-            .iter()
-            .any(|(name, t)| name == "type_url" && !t.is_empty()),
-        "{letter:?}"
-    );
-}
-
 /// A dead letter's why, if it is a reason (decision 14.101).
 pub(crate) fn reason_of(letter: &AngzarrDeadLetter) -> Option<&angzarr_embedded::v1::Diagnostic> {
     match &letter.why {
         Some(Why::Reason(reason)) => Some(reason),
         _ => None,
     }
-}
-
-/// The last answer's typed refusal, an `ExpectedSequenceMismatch`.
-fn mismatch(w: &Coordinator) -> angzarr_embedded::v1::ExpectedSequenceMismatch {
-    use prost::Message as _;
-    let answer = w.answer();
-    let refusal = answer.refusal().expect("a typed refusal");
-    assert!(
-        refusal
-            .type_url
-            .ends_with("io.angzarr.v1.ExpectedSequenceMismatch"),
-        "{refusal:?}"
-    );
-    angzarr_embedded::v1::ExpectedSequenceMismatch::decode(&refusal.value[..]).expect("decodes")
-}
-
-#[then(
-    regex = r"^the status details hold an ExpectedSequenceMismatch with expected (\d+) and head (\d+)$"
-)]
-fn status_details_mismatch(w: &mut Coordinator, expected: u64, head: u64) {
-    let refusal = mismatch(w);
-    assert_eq!((refusal.expected, refusal.head), (expected, head));
-}
-
-#[then(regex = r"^the (?:command|reaction) is never refused ExpectedSequenceMismatch$")]
-fn never_mismatched(w: &mut Coordinator) {
-    for answer in w.answers() {
-        let typed = answer
-            .refusal()
-            .map(|r| r.type_url.clone())
-            .unwrap_or_default();
-        assert!(!typed.ends_with("ExpectedSequenceMismatch"), "{answer:?}");
-    }
-}
-
-#[then("the command is never answered under any other key")]
-fn only_this_key(w: &mut Coordinator) {
-    let answers = w.answers();
-    assert!(
-        answers
-            .iter()
-            .all(|a| a.reason() == Some("ANGZARR_REASON_COMMAND_REFUSED")),
-        "{answers:?}"
-    );
 }

@@ -1,5 +1,5 @@
 //! angzarr's declarations on the protos (`(command)`, `(event)`,
-//! `(component)`, `refusal_status` and the rest) breaking a rule of the
+//! `(component)`, `commutes_with` and the rest) breaking a rule of the
 //! generated domain layer, or asking for what this generator does not emit
 //! yet. Each names the declaration to change.
 
@@ -38,13 +38,6 @@ pub enum MarkupError {
     /// A policy or projector naming no event: its sources are derived from
     /// the events it names, so it would react to or fold nothing (C-0855).
     NoEvent { component: String },
-    /// A policy whose events come from more than one domain: one source
-    /// and one destination per policy (C-0856). The first two sources.
-    PolicySources {
-        policy: String,
-        first: String,
-        second: String,
-    },
     /// An `(event)` entry's `domain` override on an event whose owner is in
     /// the set: it is for an owner outside the set only (C-0857).
     OverrideOnOwned {
@@ -69,14 +62,33 @@ pub enum MarkupError {
         component: String,
         starting_type: String,
     },
-    /// A refusal message some command's `refuses` names that declares no
-    /// `(refusal_status)`, or `REFUSAL_STATUS_UNSPECIFIED` (C-0862).
-    RefusalStatusMissing { refusal: String },
-    /// A `(refusal_status)` on a message no command's `refuses` names
-    /// (C-0746; the framework's `ExpectedSequenceMismatch` excepted).
-    RefusalStatusMisplaced { message: String },
     /// A message carrying both `(command)` and `(fact)` (C-0865).
     CommandAndFact { message: String },
+    /// A policy's or process manager's `sends` entry that is no command or
+    /// fact of an aggregate, or, for a policy, none of its output domain's
+    /// (C-1043).
+    SendsNotInput { component: String, sends: String },
+    /// A `(commutes_with)` entry naming no event of the same aggregate
+    /// (C-1049).
+    CommutingNotOwn { event: String, other: String },
+    /// A commuting pair declared on one side only (C-1070, the owner's
+    /// ruling Q8): `other` does not name `event` back; `declaration` is the
+    /// option to add to `other`.
+    CommutingOneSided {
+        event: String,
+        other: String,
+        declaration: String,
+    },
+    /// Two components of the set with one `component_name` (C-1039): the
+    /// name seeds derived ids and routing.
+    DuplicateName {
+        first: String,
+        second: String,
+        name: String,
+    },
+    /// `(commutes_with)` on an event a process manager folds: conflict
+    /// modes are an aggregate's (C-1050).
+    CommutesOnProcessManager { event: String, component: String },
 }
 
 impl fmt::Display for MarkupError {
@@ -98,16 +110,20 @@ impl Diagnostic for MarkupError {
             MarkupError::ComponentName { .. } => code!("component-name"),
             MarkupError::SourceTakesNoFact { .. } => code!("source-takes-no-fact"),
             MarkupError::NoEvent { .. } => code!("no-event"),
-            MarkupError::PolicySources { .. } => code!("policy-sources"),
             MarkupError::OverrideOnOwned { .. } => code!("override-on-owned"),
             MarkupError::EventFoldedTwice { .. } => code!("event-folded-twice"),
             MarkupError::EventWithoutSource { .. } => code!("event-without-source"),
             MarkupError::StartingTypeNotInput { .. } => code!("starting-type-not-input"),
-            MarkupError::RefusalStatusMissing { .. } => code!("refusal-status-missing"),
-            MarkupError::RefusalStatusMisplaced { .. } => code!("refusal-status-misplaced"),
             MarkupError::CommandAndFact { .. } => code!("command-and-fact"),
             MarkupError::NoOutputDomain { .. } => code!("no-output-domain"),
             MarkupError::ForeignRefusal { .. } => code!("foreign-refusal"),
+            MarkupError::SendsNotInput { .. } => code!("sends-not-input"),
+            MarkupError::DuplicateName { .. } => code!("duplicate-name"),
+            MarkupError::CommutingNotOwn { .. } => code!("commuting-not-own"),
+            MarkupError::CommutingOneSided { .. } => code!("commuting-one-sided"),
+            MarkupError::CommutesOnProcessManager { .. } => {
+                code!("commutes-on-process-manager")
+            }
         }
     }
 
@@ -127,11 +143,6 @@ impl Diagnostic for MarkupError {
             E::ComponentName { component, name } => texts![component, name],
             E::SourceTakesNoFact { policy, domain } => texts![policy, domain],
             E::NoEvent { component } => texts![component],
-            E::PolicySources {
-                policy,
-                first,
-                second,
-            } => texts![policy, first, second],
             E::OverrideOnOwned {
                 event,
                 component,
@@ -147,11 +158,22 @@ impl Diagnostic for MarkupError {
                 component,
                 starting_type,
             } => texts![component, starting_type],
-            E::RefusalStatusMissing { refusal } => texts![refusal],
-            E::RefusalStatusMisplaced { message } => texts![message],
             E::CommandAndFact { message } => texts![message],
             E::NoOutputDomain { component } => texts![component],
             E::ForeignRefusal { command, refusal } => texts![command, refusal],
+            E::SendsNotInput { component, sends } => texts![component, sends],
+            E::DuplicateName {
+                first,
+                second,
+                name,
+            } => texts![first, second, name],
+            E::CommutingNotOwn { event, other } => texts![event, other],
+            E::CommutingOneSided {
+                event,
+                other,
+                declaration,
+            } => texts![event, other, declaration],
+            E::CommutesOnProcessManager { event, component } => texts![event, component],
         }
     }
 }
@@ -191,11 +213,6 @@ pub(super) fn samples() -> Vec<MarkupError> {
         E::NoEvent {
             component: text("component"),
         },
-        E::PolicySources {
-            policy: text("policy"),
-            first: text("first"),
-            second: text("second"),
-        },
         E::OverrideOnOwned {
             event: text("event"),
             component: text("component"),
@@ -214,12 +231,6 @@ pub(super) fn samples() -> Vec<MarkupError> {
             component: text("component"),
             starting_type: text("starting_type"),
         },
-        E::RefusalStatusMissing {
-            refusal: text("refusal"),
-        },
-        E::RefusalStatusMisplaced {
-            message: text("message"),
-        },
         E::CommandAndFact {
             message: text("message"),
         },
@@ -229,6 +240,28 @@ pub(super) fn samples() -> Vec<MarkupError> {
         E::ForeignRefusal {
             command: text("command"),
             refusal: text("refusal"),
+        },
+        E::SendsNotInput {
+            component: text("component"),
+            sends: text("sends"),
+        },
+        E::DuplicateName {
+            first: text("first"),
+            second: text("second"),
+            name: text("name"),
+        },
+        E::CommutingNotOwn {
+            event: text("event"),
+            other: text("other"),
+        },
+        E::CommutingOneSided {
+            event: text("event"),
+            other: text("other"),
+            declaration: text("declaration"),
+        },
+        E::CommutesOnProcessManager {
+            event: text("event"),
+            component: text("component"),
         },
     ]
 }

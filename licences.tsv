@@ -18,7 +18,6 @@ angzarr-sealed	C	a Sealed protobuf message and its HPKE seal/open and data-key w
 angzarr-yaml	C	a strict YAML subset	Owner 2026-11-27: relicensed permissive (Apache-2.0 OR BSD-3-Clause) to move into rust-support as the suite's YAML reader. Depends only on coded-diagnostic (C) and serde.
 angzarr-store-transfer	B	a store carried across a proto generation	
 angzarr-proto	C	prost types of the wire contract	
-angzarr-proto-handler	C	the handler layer's prost types	
 angzarr-proto-component	C	the component contract's tonic stubs	
 angzarr-proto-transport-embedded	C	the local-process transport's constants and keys	
 angzarr-proto-transport-distributed	C	the distributed transport's stubs and envelopes	
@@ -28,6 +27,5 @@ angzarr-build	C	build.rs helpers
 angzarr-codegen	C	the generator core	Depends on -embedded-host-config and -proto (B and C), and on rust-support's coded-diagnostic (C): covered by the exception.
 angzarr-embedded-macros	C	proc-macros over aggregates, policies and projectors	A proc-macro by the rule; it generates glue code that links angzarr-embedded (B), covered by the exception.
 archlint	C	module-level architecture rules for a workspace	A development tool, not linked into anything; C by the rule for build tooling. Not named in it.
-angzarr-proto-transport-tail	C	the remote projector's stubs (RemoteProjectorService)	Proposal kept here until angzarr-project carries tail.proto; follows angzarr-proto-transport-distributed.
-angzarr-store-remote	B	a remote projector's subscriber: the bus's push Transport over Follow and EventRead over GetEvents	Shared runtime code that ends up in a follower's process; depends on no A crate outside dev-dependencies.
+angzarr-store-remote	B	the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams	Shared runtime code that ends up in a subscriber's process; depends on no A crate outside dev-dependencies.
 angzarr-bus-nats	B	the NATS JetStream adapter of the bus transport port (native only)	Owner 2026-12-09 (review C4/C7-8): group B, its row before its code.

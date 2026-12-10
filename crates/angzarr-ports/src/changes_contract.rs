@@ -28,13 +28,13 @@
 //! | [`a_refused_write_reports_nothing`] | atomicity |
 //! | [`the_cursor_now_is_consistent_with_changed_since`] | the cursor's order |
 //! | [`the_feed_survives_a_reopen_or_overflows`] | durability, never a silent miss |
-//! | [`a_removed_edition_stream_is_reported_purged_at_the_head_it_reads_as`] | the head a read gives |
+//! | [`an_ended_edition_stream_is_reported_at_its_end`] | an end is a commit |
 
 use std::future::Future;
 
 use angzarr_proto::v1::Cover;
 
-use crate::contract::{edition_stream, fork, main_stream, page};
+use crate::contract::{edition_stream, ended_meta, fork, main_stream, page};
 #[cfg(feature = "purge")]
 use crate::store::Purge;
 use crate::store::{Editions, Mark, Store, Write};
@@ -92,7 +92,7 @@ pub const CHECKS: &[&str] = &[
     "a_refused_write_reports_nothing",
     "the_cursor_now_is_consistent_with_changed_since",
     "the_feed_survives_a_reopen_or_overflows",
-    "a_removed_edition_stream_is_reported_purged_at_the_head_it_reads_as",
+    "an_ended_edition_stream_is_reported_at_its_end",
 ];
 
 /// Room enough for any check's answer in one page.
@@ -480,37 +480,32 @@ pub async fn the_feed_survives_a_reopen_or_overflows<F: ChangesFixture>(fixture:
     }
 }
 
-/// An edition stream removed (`DeleteEdition`'s step) is reported purged,
-/// at the head it now reads as: main's, below which it reads again, not 0.
-/// The rule: the feed's head is what reading the stream returns, so a
-/// follower that reads up to the head it was told finds it there; `purged`
-/// is what tells it the stream's own rows are gone. Main holds events, so
-/// main's head and 0 are told apart.
-pub async fn a_removed_edition_stream_is_reported_purged_at_the_head_it_reads_as<F>(fixture: F)
+/// Ending an edition (decision 14.129) appends to each of its streams, so
+/// each is reported changed, at the head past its `EditionEnded`, and not
+/// purged: nothing of it was removed. Main, untouched, is not reported.
+pub async fn an_ended_edition_stream_is_reported_at_its_end<F>(fixture: F)
 where
     F: ChangesFixture,
     F::Store: Editions,
 {
     let store = fixture.handle().await;
     commit(&store, 1, 2).await;
-    let edition = edition_stream(DOMAIN, 1, "removed");
+    let edition = edition_stream(DOMAIN, 1, "ended");
     fork(&store, edition).await;
     let since = cursor(&store).await;
     store
-        .remove_edition_stream(edition)
+        .end_edition("ended", &ended_meta())
         .await
-        .expect("the removal lands");
-    let reads_as = store.head(edition).await.expect("a head").next_sequence;
-    assert_eq!(reads_as, 2, "it reads as main's again");
+        .expect("the end lands");
     let (changes, _) = changed(&store, &since).await;
     assert_eq!(
         changes,
         [StreamChange {
             stream: edition.to_cover(),
-            head: reads_as,
-            purged: true,
+            head: 4,
+            purged: false,
         }],
-        "purged, at the head it reads as"
+        "its fork at 2, its end at 3"
     );
 }
 
@@ -545,7 +540,7 @@ macro_rules! changes_contract {
     };
     (editions, $(#[$t:meta])+, $f:expr) => {
         $crate::changes_contract!(@each [$(#[$t])+], $f;
-            a_removed_edition_stream_is_reported_purged_at_the_head_it_reads_as,
+            an_ended_edition_stream_is_reported_at_its_end,
         );
     };
     (@each [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {

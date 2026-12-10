@@ -66,7 +66,7 @@ pub async fn seed(store: &MemoryStore, stream: StreamRef<'_>, pages: u64) {
 
 /// The sequences of `book`'s pages.
 pub fn sequences(book: &EventBook) -> Vec<u64> {
-    book.pages.iter().map(|page| page.sequence).collect()
+    book.pages.iter().map(EventPage::plain_sequence).collect()
 }
 
 /// What another process does, once.
@@ -177,9 +177,9 @@ impl ReadByCorrelation for Handle {
 }
 
 impl ListStreams for Handle {
-    async fn list_streams(&self) -> Result<Vec<Cover>, StoreError> {
+    async fn list_streams(&self, domain: Option<&str>) -> Result<Vec<Cover>, StoreError> {
         self.call();
-        ListStreams::list_streams(&self.store).await
+        ListStreams::list_streams(&self.store, domain).await
     }
 }
 
@@ -241,10 +241,10 @@ impl Upcast for Upcaster {
             Ok(pages
                 .iter()
                 .map(|page| Upcasted {
-                    key: Key::Sequence(page.sequence),
+                    key: Key::Sequence(page.sequence.unwrap_or_default()),
                     payload: Any {
                         type_url: format!("/up.{domain}"),
-                        value: vec![page.sequence as u8],
+                        value: vec![page.plain_sequence() as u8],
                     },
                 })
                 .collect())

@@ -4,18 +4,19 @@
 //! 3).
 //!
 //! - **The staleness check** (C-0161, C-0717, C-0727): a command whose
-//!   expected sequence is not the head, behind or ahead, is refused
-//!   `ExpectedSequenceMismatch { expected, head }` before business code.
+//!   expected sequence is not the head, behind or ahead, is answered
+//!   ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH { expected, actual }`
+//!   before business code (STRICT, the default conflict mode).
 //! - **A race lost at the write** (C-0718, C-0719, C-0725, C-0726):
 //!   another write to the same stream lands between a command's load and
 //!   its append. The input is run again on the new head, under the race
 //!   re-run cap (at least one run; decision 14.84), with backoff between
 //!   runs: a command with an expected sequence meets the staleness check
-//!   on its re-run and is refused; one without is decided again. At the
-//!   cap the input is given up, `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`
+//!   on its re-run and is answered ABORTED; one without is decided again.
+//!   At the cap the input is given up, `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`
 //!   (INTERNAL): handed back to a waiting caller, dead-lettered when no
-//!   caller is left (a policy's step), and a fact dead-lettered and its
-//!   sender answered `ANGZARR_REASON_FACT_DEAD_LETTERED`.
+//!   caller is left (a policy's command); a fact is never dead-lettered
+//!   (decision 14.120), its sender answered and left to retry.
 //!
 //! Each race is forced, never timed: the business code itself lands the
 //! other write on the stream, through the store, while it decides, so the
@@ -27,20 +28,24 @@ use std::num::NonZeroU32;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use angzarr_router::cpb::{
+    handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
+};
 use angzarr_router::error::{CodedError, GrpcCode};
-use angzarr_router::hpb::{HandleRequest, HandleResponse};
 use angzarr_router::policy::PolicyDispatch;
 use angzarr_router::router::CommandHandler;
 
 use crate::toys::prelude::*;
+use std::convert::Infallible;
+
 use crate::toys::{at, command, cover, fact, mismatch_of, Edit};
 use crate::v1::{
     command_page, component_descriptor, AggregateDescriptor, AngzarrReason, CommandBook,
-    ComponentDescriptor, Cover, EventPage, StateDescriptor,
+    ComponentDescriptor, Cover, EventPage, Sequence, StateDescriptor,
 };
 use crate::{
-    class, Any, Class, Failure, Handled, Kernel, KernelError, MemoryDeadLetters, OnRetryable,
-    Recovery, Registry, Rejected, StepError, Wait,
+    class, Answer, Any, Class, Failure, Handled, Kernel, KernelError, MemoryDeadLetters,
+    OnRetryable, Recovery, Registry, StepError, Wait,
 };
 
 const ITEM_ADDED: &str = "/toy.order.v1.ItemAdded";
@@ -123,8 +128,28 @@ impl CommandHandler for &'static Orders {
         vec!["toy.order.v1.AddItem".to_string()]
     }
 
-    async fn dispatch(&self, request: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        let head = request.history.as_ref().map_or(0, |e| e.next_sequence);
+    async fn handle(&self, request: &HandleRequest) -> Result<HandleResponse, CodedError> {
+        self.decide(request.history.as_ref()).await;
+        Ok(HandleResponse {
+            answer: Some(handle_response::Answer::Accepted(accepted(ITEM_ADDED))),
+            rules_version: "order-1".to_string(),
+        })
+    }
+
+    async fn record(&self, request: &RecordRequest) -> Result<RecordResponse, CodedError> {
+        self.decide(request.history.as_ref()).await;
+        Ok(RecordResponse {
+            accepted: Some(accepted(SHIPMENT_DISPATCHED)),
+            rules_version: "order-1".to_string(),
+        })
+    }
+}
+
+impl Orders {
+    /// One delivery decided on `history`: its head kept, and, while it
+    /// still loses races, another write landed.
+    async fn decide(&self, history: Option<&crate::v1::EventBook>) {
+        let head = history.map_or(0, |e| e.head());
         let races = {
             let mut seen = self.seen.lock().unwrap();
             seen.push(head);
@@ -133,19 +158,14 @@ impl CommandHandler for &'static Orders {
         if races {
             self.land_another_write().await;
         }
-        let is_fact = request
-            .input
-            .as_ref()
-            .and_then(|book| book.page.as_ref())
-            .is_some_and(|page| matches!(page.body, Some(command_page::Body::Fact(_))));
-        Ok(HandleResponse {
-            events: vec![any(match is_fact {
-                true => SHIPMENT_DISPATCHED,
-                false => ITEM_ADDED,
-            })],
-            state: None,
-            rules_version: "order-1".to_string(),
-        })
+    }
+}
+
+/// An acceptance of one event of `type_url`, with no state.
+fn accepted(type_url: &str) -> Accepted {
+    Accepted {
+        events: vec![any(type_url)],
+        state: None,
     }
 }
 
@@ -161,6 +181,7 @@ fn descriptor(name: &str, domain: &str, rules_version: &str) -> ComponentDescrip
             state: Some(StateDescriptor {
                 type_name: format!("toy.{domain}.v1.State"),
             }),
+            ..AggregateDescriptor::default()
         })),
     }
 }
@@ -177,7 +198,7 @@ fn registry_of(orders: &'static Orders) -> Registry {
 /// test's wrote.
 fn note(sequence: u64) -> EventPage {
     EventPage {
-        sequence,
+        sequence: Some(Sequence::at(sequence)),
         body: Some(crate::v1::event_page::Body::Event(any(NOTE_ADDED))),
         ..EventPage::default()
     }
@@ -266,9 +287,9 @@ fn kernel<'k>(
 
 /// `failure` is the kernel giving up on the order stream at a cap,
 /// `attempts` runs of business code against `cap`: INTERNAL,
-/// `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`, args `attempts` and `cap`, a
-/// fatal bug's class (never retried by its caller).
-fn assert_cap_exhausted(failure: &Failure<Rejected>, attempts: u32, cap: u32) {
+/// ABORTED `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`, args `attempts` and
+/// `cap`: a transient race its caller re-reads and resends (C-1011).
+fn assert_cap_exhausted(failure: &Failure<Infallible>, attempts: u32, cap: u32) {
     assert_eq!(
         failure,
         &Failure::Kernel(KernelError::RetryCapExhausted {
@@ -282,8 +303,8 @@ fn assert_cap_exhausted(failure: &Failure<Rejected>, attempts: u32, cap: u32) {
     };
     let coded = error.as_coded().expect("one of the coordinator's answers");
     assert_eq!(coded.code, AngzarrReason::RetryCapExhausted.as_str_name());
-    assert_eq!(coded.grpc, GrpcCode::Internal);
-    assert_eq!(class(coded.grpc as i32), Class::BugFatal);
+    assert_eq!(coded.grpc, GrpcCode::Aborted);
+    assert_eq!(class(coded.grpc as i32), Class::BusinessImmediate);
     assert_eq!(
         coded.extras,
         BTreeMap::from([
@@ -292,15 +313,15 @@ fn assert_cap_exhausted(failure: &Failure<Rejected>, attempts: u32, cap: u32) {
             ("stream".to_string(), ORDER_1.to_string()),
         ])
     );
-    assert_eq!(failure.recovery(), Recovery::Bug);
+    assert_eq!(failure.recovery(), Recovery::Retry);
 }
 
 /// `log` holds one dead letter, the kernel giving up at a cap: its why the
 /// retry cap's key, ANGZARR_REASON_RETRY_CAP_EXHAUSTED, with `attempts` and
 /// `cap`, and its `retry_count` the retries (the attempts after the
-/// first), of the rejected input: a client's book, or a reaction as it was
-/// delivered.
-fn assert_dead_lettered_at_cap(log: &MemoryDeadLetters, attempts: u32, cap: u32, reaction: bool) {
+/// first), of the rejected command, whole: a client's, or one `produced`
+/// by a policy.
+fn assert_dead_lettered_at_cap(log: &MemoryDeadLetters, attempts: u32, cap: u32, produced: bool) {
     use crate::toys::{assert_letter, one_letter, reason};
     let lines = log.lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -325,33 +346,35 @@ fn assert_dead_lettered_at_cap(log: &MemoryDeadLetters, attempts: u32, cap: u32,
         attempts - 1,
     );
     use crate::v1::angzarr_dead_letter::Payload;
-    assert!(
-        match reaction {
-            true => matches!(letter.payload, Some(Payload::RejectedReaction(_))),
-            false => matches!(letter.payload, Some(Payload::RejectedCommand(_))),
-        },
+    let Some(Payload::RejectedCommand(book)) = &letter.payload else {
+        panic!("the rejected command: {letter:?}");
+    };
+    let provenance = book.page.as_ref().and_then(|page| page.provenance.as_ref());
+    assert_eq!(
+        matches!(provenance, Some(command_page::Provenance::Produced(_))),
+        produced,
         "{letter:?}"
     );
 }
 
-/// `failure` is the staleness check's refusal, `expected` against the head
-/// `head`: ExpectedSequenceMismatch, FAILED_PRECONDITION, the caller's
-/// business.
-fn assert_mismatch(failure: &Failure<Rejected>, expected: u64, head: u64) {
-    let Failure::Rejected(rejected) = failure else {
-        panic!("refused: {failure:?}");
+/// `failure` is the staleness check's answer, `expected` against the head
+/// `head`: ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`, which its
+/// caller retries after re-reading and re-deciding.
+fn assert_mismatch(failure: &Failure<Infallible>, expected: u64, head: u64) {
+    assert_eq!(mismatch_of(failure), Some((expected, head)), "{failure:?}");
+    let Failure::Kernel(KernelError::Router(coded)) = failure else {
+        unreachable!()
     };
-    assert_eq!(mismatch_of(rejected), Some((expected, head)));
-    assert_eq!(rejected.as_coded().grpc, GrpcCode::FailedPrecondition);
-    assert_eq!(failure.recovery(), Recovery::Business);
+    assert_eq!(coded.grpc, GrpcCode::Aborted);
+    assert_eq!(failure.recovery(), Recovery::Retry);
 }
 
 /// C-0717, C-0727: a command whose expected sequence is not the head (1 or
-/// 2 behind, 4 or 7 ahead, the head at 3) is refused before business code
-/// with ExpectedSequenceMismatch, its expected sequence and the head;
+/// 2 behind, 4 or 7 ahead, the head at 3) is answered before business code
+/// ABORTED EXPECTED_SEQUENCE_MISMATCH, its expected sequence and the head;
 /// nothing is persisted or dead-lettered.
 #[test]
-fn a_command_not_at_the_head_is_refused_before_business_code() {
+fn a_command_not_at_the_head_is_aborted_before_business_code() {
     for expected in [1, 2, 4, 7] {
         let orders = Orders::racing(None, 0);
         let registry = registry_of(orders);
@@ -361,8 +384,7 @@ fn a_command_not_at_the_head_is_refused_before_business_code() {
             .log_with(&log)
             .handle_any(&store, add_item(1).expecting(expected), &at(1))
             .ready()
-            .err()
-            .expect("refused");
+            .expect_err("aborted");
         assert_mismatch(&failure, expected, 3);
         assert!(
             orders.seen().is_empty(),
@@ -378,11 +400,11 @@ fn a_command_not_at_the_head_is_refused_before_business_code() {
 }
 
 /// C-0718: a command expecting the head that loses the race at its write
-/// is run again, and its re-run meets the check: refused
-/// ExpectedSequenceMismatch, expected 3 against the head 4, with business
+/// is run again, and its re-run meets the check: ABORTED
+/// EXPECTED_SEQUENCE_MISMATCH, expected 3 against the head 4, with business
 /// code run once.
 #[test]
-fn a_command_with_an_expected_sequence_that_loses_the_race_is_refused_on_its_rerun() {
+fn a_command_with_an_expected_sequence_that_loses_the_race_is_aborted_on_its_rerun() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
     let registry = registry_of(orders);
@@ -391,8 +413,7 @@ fn a_command_with_an_expected_sequence_that_loses_the_race_is_refused_on_its_rer
     let failure = kernel(&registry, &log, &waits, OnRetryable::default())
         .handle_any(&store, add_item(1).expecting(3), &at(1))
         .ready()
-        .err()
-        .expect("refused");
+        .expect_err("aborted");
     assert_mismatch(&failure, 3, 4);
     assert_eq!(orders.seen(), [3], "business code ran once");
     assert_eq!(stored(&store), notes(1), "the command persisted nothing");
@@ -413,7 +434,7 @@ fn a_stamped_command_that_loses_the_race_runs_again_on_the_new_head() {
         .handle_any(&store, add_item(1), &at(1))
         .ready();
     assert!(
-        matches!(handled, Ok(Handled::Applied(_))),
+        matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
         "{:?}",
         handled.err()
     );
@@ -447,7 +468,7 @@ fn a_stamped_command_runs_again_with_retrying_off() {
         .handle_any(&store, add_item(1), &at(1))
         .ready();
     assert!(
-        matches!(handled, Ok(Handled::Applied(_))),
+        matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
         "{:?}",
         handled.err()
     );
@@ -476,8 +497,7 @@ fn a_stamped_command_losing_every_race_stops_at_the_race_rerun_cap() {
     let failure = kernel(&registry, &log, &waits, retry)
         .handle_any(&store, add_item(1), &at(1))
         .ready()
-        .err()
-        .expect("given up at the cap");
+        .expect_err("given up at the cap");
     assert_eq!(orders.seen(), [3, 4, 5], "each run against a newer head");
     assert_cap_exhausted(&failure, 3, 3);
     assert!(log.lines().is_empty(), "{:?}", log.lines());
@@ -497,20 +517,18 @@ fn the_race_rerun_cap_is_ten_runs_by_default() {
     let failure = kernel(&registry, &log, &waits, OnRetryable::default())
         .handle_any(&store, add_item(1), &at(1))
         .ready()
-        .err()
-        .expect("given up at the cap");
+        .expect_err("given up at the cap");
     assert_eq!(orders.seen().len(), 10);
     assert_cap_exhausted(&failure, 10, 10);
     assert_eq!(waits.waited(), backoffs(9));
 }
 
 /// C-0726: a fact that loses the race at every write until the race
-/// re-run cap (3 runs) runs 3 times, each against a newer head, then is
-/// dead-lettered, persisting nothing, even with its sender waiting, and
-/// its sender is answered FACT_DEAD_LETTERED (decision 14.109): never
-/// refused.
+/// re-run cap (3 runs) runs 3 times, each against a newer head, then its
+/// sender is answered RETRY_CAP_EXHAUSTED, persisting nothing; it is never
+/// dead-lettered (decision 14.120): its sender retries.
 #[test]
-fn a_fact_losing_every_race_until_the_cap_is_dead_lettered() {
+fn a_fact_losing_every_race_until_the_cap_is_answered_and_never_dead_lettered() {
     let store = store_at_three();
     let orders = Orders::racing(Some(&store), ALWAYS);
     let registry = registry_of(orders);
@@ -521,7 +539,7 @@ fn a_fact_losing_every_race_until_the_cap_is_dead_lettered() {
         ..OnRetryable::default()
     };
     let failure = kernel(&registry, &log, &waits, retry)
-        .handle_any(
+        .record_any(
             &store,
             fact(order(), any(SHIPMENT_DISPATCHED), "shipment-1"),
             &at(1),
@@ -530,20 +548,12 @@ fn a_fact_losing_every_race_until_the_cap_is_dead_lettered() {
         .err()
         .expect("its sender is answered");
     assert_eq!(orders.seen(), [3, 4, 5], "each run against a newer head");
-    let Failure::Kernel(error @ KernelError::FactDeadLettered { stream, .. }) = &failure else {
-        panic!("dead-lettered: {failure:?}");
-    };
-    assert_eq!(stream, &order());
-    let coded = error.as_coded().expect("one of the coordinator's answers");
-    assert_eq!(coded.code, AngzarrReason::FactDeadLettered.as_str_name());
-    assert_eq!(coded.grpc, GrpcCode::Internal);
-    assert_eq!(
-        coded.extras.get("cause").map(String::as_str),
-        Some(AngzarrReason::RetryCapExhausted.as_str_name()),
-        "{coded:?}"
+    assert_cap_exhausted(&failure, 3, 3);
+    assert!(
+        log.lines().is_empty(),
+        "never dead-lettered: {:?}",
+        log.lines()
     );
-    assert_eq!(failure.recovery(), Recovery::Bug, "not retryable");
-    assert_dead_lettered_at_cap(&log, 3, 3, false);
     assert_eq!(stored(&store), notes(3), "nothing persisted");
 }
 
@@ -561,12 +571,17 @@ impl CommandHandler for Bell {
         vec!["toy.bell.v1.Ring".to_string()]
     }
 
-    async fn dispatch(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
+    async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
         Ok(HandleResponse {
-            events: vec![any(&format!("/{RUNG}"))],
-            state: None,
+            answer: Some(handle_response::Answer::Accepted(accepted(&format!(
+                "/{RUNG}"
+            )))),
             rules_version: "bell-1".to_string(),
         })
+    }
+
+    async fn record(&self, _: &RecordRequest) -> Result<RecordResponse, CodedError> {
+        unreachable!("the bell takes no facts")
     }
 }
 
@@ -606,8 +621,7 @@ fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
             &at(1),
         )
         .ready()
-        .err()
-        .expect("the step was given up");
+        .expect_err("the step was given up");
     assert!(
         matches!(
             &failure,

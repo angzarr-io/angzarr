@@ -43,7 +43,7 @@ use angzarr_bus::Positions;
 use angzarr_ports::{ChangeCursor, Changed, Changes, StreamChange, CHANGES_PAGE};
 
 use angzarr_proto::v1::{event_page, Cover, EventBook, EventPage};
-use angzarr_router::hpb::ProjectRequest;
+use angzarr_router::cpb::ProjectRequest;
 use angzarr_router::router::ProjectorHandler;
 
 use super::catalog::Catalog;
@@ -192,9 +192,8 @@ pub(super) async fn project_request(
     let book = EventBook {
         cover: Some(cover.clone()),
         pages,
-        next_sequence,
+        next_sequence: Some(angzarr_proto::v1::Sequence::at(next_sequence)),
         snapshot: None,
-        notices: Vec::new(),
     };
     Ok(ProjectRequest { events: Some(book) })
 }

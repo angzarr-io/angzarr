@@ -80,13 +80,12 @@ only tests build, aside):
 - **Carry angzarr-proto:** `angzarr-embedded` and `angzarr-embedded-host`,
   which depend on it directly, `angzarr-store-sqlite`, which depends on
   angzarr-ports, and `angzarr-embedded-runner`, which depends on
-  angzarr-embedded. Each also carries angzarr-proto-handler, angzarr
-  core's crate for the handler protocol, through angzarr-router, under the
-  same licence.
-  `angzarr-embedded-host` also carries angzarr-proto-component and
-  angzarr-proto-transport-embedded, angzarr core's crates for the component
-  contract and the local-process transport (decision 14.64), under the
-  same licence.
+  angzarr-embedded. Each also carries angzarr-proto-component, angzarr
+  core's crate for the component contract (decisions 14.64 and 14.78),
+  through angzarr-router, under the same licence.
+  `angzarr-embedded-host` also carries angzarr-proto-transport-embedded,
+  angzarr core's crate for the local-process transport (decision 14.64),
+  under the same licence.
 - **Do not carry angzarr-proto:** `angzarr-embedded-catalog-check`, `angzarr-embedded-conformance`, `angzarr-embedded-host-config` and `angzarr-embedded-macros`.
   `angzarr-embedded-catalog-check`, `angzarr-embedded-conformance` and `angzarr-embedded-macros` reach angzarr-proto only
   through dev-dependencies, so their tests link it but

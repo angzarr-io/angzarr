@@ -441,7 +441,7 @@ async fn every_other_port_is_the_inner_stores() {
         vec![stream().to_cover()]
     );
     assert_eq!(
-        store.list_streams().await.unwrap(),
+        store.list_streams(None).await.unwrap(),
         vec![stream().to_cover()]
     );
     assert_eq!(

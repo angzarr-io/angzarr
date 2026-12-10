@@ -8,8 +8,8 @@ use crate::toys::prelude::*;
 
 use std::convert::Infallible;
 
-use crate::toys::{at, command, cover, fact, handle, payloads, Edit, Toy, ToyCtx};
-use crate::v1::CommandBook;
+use crate::toys::{at, command, cover, fact, handle, payloads, record, Edit, Toy, ToyCtx};
+use crate::v1::ReferenceBook;
 use crate::{pack, Any, Decoder, Domain, Payload, PayloadError, Registry, State, Upcaster};
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -212,7 +212,7 @@ fn registry() -> Registry {
     registry
 }
 
-fn outcome(turn: &str) -> CommandBook {
+fn outcome(turn: &str) -> ReferenceBook {
     fact(
         cover("run", 1),
         Outcome {
@@ -249,7 +249,7 @@ fn a_fact_on_an_ended_stream_is_recorded_when_the_aggregate_accepts_it() {
     say(&store, &registry, RunCmd::Start, 1, 10);
     say(&store, &registry, RunCmd::End, 2, 11);
 
-    let handled = handle::<Run>(&store, &registry, outcome("t1"), &at(12)).unwrap();
+    let handled = record::<Run>(&store, &registry, outcome("t1"), &at(12)).unwrap();
 
     assert_eq!(
         recorded(&handled.books()),
@@ -259,7 +259,11 @@ fn a_fact_on_an_ended_stream_is_recorded_when_the_aggregate_accepts_it() {
         }],
         "the aggregate saw its ended state and decided"
     );
-    assert_eq!(handled.books()[0].pages[0].sequence, 2, "at the head");
+    assert_eq!(
+        handled.books()[0].pages[0].plain_sequence(),
+        2,
+        "at the head"
+    );
 }
 
 #[test]
@@ -267,12 +271,12 @@ fn a_fact_arriving_after_further_events_and_a_stale_clock_is_still_decided_by_th
     let (registry, store) = (registry(), MemoryStore::new());
     say(&store, &registry, RunCmd::Start, 1, 10);
     say(&store, &registry, RunCmd::End, 2, 11);
-    handle::<Run>(&store, &registry, outcome("t1"), &at(40)).unwrap();
+    record::<Run>(&store, &registry, outcome("t1"), &at(40)).unwrap();
 
-    // A fact carries no expected sequence (`expecting` leaves it unchanged),
-    // so no stale one can refuse it; its instant is behind the stream's last.
-    let late = outcome("t2").expecting(0);
-    let handled = handle::<Run>(&store, &registry, late, &at(5)).unwrap();
+    // A fact's book carries no expected sequence (a `ReferenceBook` has no
+    // Handling), so no stale one can refuse it; its instant is behind the
+    // stream's last.
+    let handled = record::<Run>(&store, &registry, outcome("t2"), &at(5)).unwrap();
 
     assert_eq!(
         recorded(&handled.books()),
@@ -282,7 +286,11 @@ fn a_fact_arriving_after_further_events_and_a_stale_clock_is_still_decided_by_th
         }]
     );
     let page = &handled.books()[0].pages[0];
-    assert_eq!(page.sequence, 3, "appended after the earlier late fact");
+    assert_eq!(
+        page.plain_sequence(),
+        3,
+        "appended after the earlier late fact"
+    );
     assert_eq!(
         page.meta
             .as_ref()

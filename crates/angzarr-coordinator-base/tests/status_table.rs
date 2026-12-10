@@ -58,7 +58,7 @@ fn the_codes_are_the_routers() {
 #[test]
 fn the_keys_are_answered_under_the_routers_statuses() {
     let router = rows("key");
-    assert!(router.len() >= 13, "the table has its rows");
+    assert!(router.len() >= 12, "the table has its rows");
     for row in router {
         let reason = AngzarrReason::from_str_name(row[0])
             .unwrap_or_else(|| panic!("{} is no live core key", row[0]));

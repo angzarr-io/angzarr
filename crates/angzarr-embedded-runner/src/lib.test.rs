@@ -271,9 +271,9 @@ fn test_a_rejection_is_answered_not_retried() {
     );
     assert_eq!(
         refusal.report,
-        Report::new(angzarr_embedded::v1::AngzarrReason::CommandRefused.as_str_name())
-            .arg("refusal_type", "toy.note.v1.NoteRefused"),
-        "reported under the spec's key, its refusal_type the object's"
+        Report::new("toy.note.v1.NoteRefused"),
+        "reported under the refusal object's full name, no status key \
+         (decision 14.124: a refusal is an answer)"
     );
     assert_eq!(
         store.attempts(),
@@ -353,7 +353,10 @@ fn test_a_command_is_stamped_with_the_clock_and_the_id_given() {
         meta.causation,
         Some(angzarr_embedded::v1::event_meta::Causation::Command(
             angzarr_embedded::v1::CommandCause {
-                command_id: Some(id)
+                command_id: Some(id),
+                provenance: Some(angzarr_embedded::v1::command_cause::Provenance::Client(
+                    angzarr_embedded::v1::ClientCause {}
+                )),
             }
         ))
     );

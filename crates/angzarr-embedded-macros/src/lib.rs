@@ -216,33 +216,24 @@
 //! domain (a `DomainMessage`, never an event). The handler's `Err` is then
 //! `Refuses<Self, Hold>`, a choice the macro builds of exactly those
 //! types, each `From` its type: `Err(InsufficientFunds { .. }.into())`. An
-//! object not listed does not compile. It goes out as
-//! `ANGZARR_REASON_COMMAND_REFUSED` (its `refusal_type` the object's type,
-//! the object in the status details) under FAILED_PRECONDITION; to refuse
-//! under the business status the refusal message declares, when it is
-//! another, or to fail with a bug, the `Err` is `Failed<Refuses<Self, Hold>>`
-//! instead: `Err(Failed::rejected(InsufficientFunds { .. }).with_status(..))`,
+//! object not listed does not compile. It is the command's answer, the
+//! refused arm of `HandleResponse` (decision 14.124), never a status; to
+//! fail with a bug as well, the `Err` is `Failed<Refuses<Self, Hold>>`
+//! instead: `Err(Failed::rejected(InsufficientFunds { .. }))`,
 //! `Err(Failed::bug(&broke))`, the list still checked. A marked-up domain's
 //! `Domain::Rejection` is `markup::TypedRefusal`: what its caller matches.
 //!
 //! A command that lists no refusal cannot refuse (C-0674): its handler's
-//! `Err` is `Failed<Unrefusable>`, which holds a bug, an immediate return or
-//! a retryable bug only. A domain's own untyped rejection does not
-//! compile.
+//! `Err` is `Failed<Unrefusable>`, which holds a bug or a retryable bug
+//! only. A domain's own untyped rejection does not compile.
 //!
-//! ## Four ways to fail
+//! ## Three ways to fail
 //!
-//! A command handler's or a step's `Failed` is one of decision 14.37's
-//! four classes, and its status says which:
+//! A command handler's or a step's `Failed` is one of three:
 //!
-//! - `Failed::rejected(..)` (business, fatal): a typed refusal under a
-//!   business status (FAILED_PRECONDITION, or another of the six with
-//!   `.with_status(..)`), to the caller or the issuing policy's Translate
-//!   callback; never retried.
-//! - `Failed::immediate(&why)` (business, immediate): ABORTED under
-//!   `why`'s own code, "re-read and re-decide": back to an outside caller
-//!   at once; a policy's step, whose caller is the kernel, is reloaded and
-//!   run again under the capped backoff, then dead-lettered.
+//! - `Failed::rejected(..)` (business): a typed refusal, the command's
+//!   answer, to the caller or the issuing policy's Translate callback;
+//!   never retried.
 //! - `Failed::bug(&broke)` (bug, fatal): INTERNAL
 //!   ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, `broke`'s code as its `cause`;
 //!   dead-lettered at once.
@@ -257,7 +248,7 @@
 //!   means wait longer before resending (a quota or a capacity limit was
 //!   hit).
 //!
-//! Neither an immediate return nor a bug ever reaches a policy's Translate.
+//! A bug never reaches a policy's Translate.
 //!
 //! ## Process managers
 //!
@@ -305,9 +296,10 @@
 //!
 //! Deduplication is by command id and fact id, before the handler runs,
 //! as for any domain, and it has the one handler context every domain has.
-//! Its rollback is `markup::Compensation`'s (decision 14.74): every undo
-//! becomes a fact of its destination, and a step whose undo becomes a
-//! command is refused at registration (decision 14.83).
+//! Its rollback is `markup::Compensation`'s (decision 14.74): the failed
+//! event, and every completed step's undo, a fact of its destination the
+//! process manager sends itself; a step whose undo is a command is refused
+//! at registration (decision 14.83).
 //!
 //! ## Policies
 //!
@@ -354,9 +346,9 @@
 //! records nothing, and the refusal takes ONE path (decision 46 #5): the
 //! policy's Translate callback is handed it, a `markup::Refused`: the
 //! refused command as it was delivered (`refused.command::<Hold>()`,
-//! `refused.delivery()`), the target's typed refusal and the status it
-//! travelled as (`refused.refusal::<InsufficientFunds>()`,
-//! `refused.status()`), and the trigger with its metadata
+//! `refused.command_book()`), the target's typed refusal
+//! (`refused.refusal::<InsufficientFunds>()`), and the trigger with its
+//! metadata
 //! (`refused.trigger()`, `refused.meta()`). It answers `F`, a fact its
 //! source ingests (`markup::Translation`: `Ingests<F>` for the source),
 //! which the kernel delivers to the exact stream of the triggering event
@@ -4247,6 +4239,7 @@ impl<'a> Decorated<'a> {
         } else {
             quote!(match event { #(#apply_arms)* })
         };
+        let commands = self.command_descriptors();
         quote! {
             impl ::angzarr_embedded::Domain for #self_ty {
                 type State = Self;
@@ -4266,8 +4259,36 @@ impl<'a> Decorated<'a> {
                     let _ = page;
                     #apply_body
                 }
+
+                fn commands() -> ::std::vec::Vec<::angzarr_embedded::v1::CommandDescriptor> {
+                    #commands
+                }
             }
         }
+    }
+
+    /// Each handled command as its descriptor lists it: its full name and
+    /// the full names of the refusals its `refuses(..)` declares, in
+    /// marker order. Its conflict mode is left unset (STRICT): the markup
+    /// has no conflict syntax.
+    fn command_descriptors(&self) -> Tokens {
+        let m = markup();
+        let descriptors = self.methods.of(&["handles_cmd"]).map(|x| {
+            let command = &x.args.ty;
+            let refuses = &x.args.refuses;
+            quote! {
+                ::angzarr_embedded::v1::CommandDescriptor {
+                    type_name: #m::TypeName::of::<<#command as #m::DomainMessage>::Wire>()
+                        .full_name(),
+                    refuses: ::std::vec![
+                        #(#m::TypeName::of::<<#refuses as #m::DomainMessage>::Wire>()
+                            .full_name(),)*
+                    ],
+                    ..::core::default::Default::default()
+                }
+            }
+        });
+        quote!(::std::vec![#(#descriptors,)*])
     }
 
     /// The marker traits of what it handles: `Decides` each command,

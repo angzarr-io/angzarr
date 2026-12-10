@@ -1,15 +1,19 @@
 //! The edge's own refusals: a call to an operation the endpoint does not
 //! implement (answered as a `Coded`), a credential that is not (or no
-//! longer) good (UNAUTHENTICATED), and a call to an operation only a framework
-//! component may call (PERMISSION_DENIED).
+//! longer) good (UNAUTHENTICATED), and an input whose page has no
+//! provenance arm (INVALID_ARGUMENT).
 
 use std::fmt;
 
 use angzarr_coordinator_base::{Code, Coded};
+use angzarr_proto::v1::{CommandBook, ReferenceBook};
 use coded_diagnostic::{code, Arg, Diagnostic};
 
+use crate::BodyKind;
+
 /// The endpoint does not implement `operation` (`handle_async`,
-/// `handle_sync`, `deliver`): UNIMPLEMENTED, keyed, with the operation.
+/// `handle_sync`, `record`, `record_sync`, `end_edition`): UNIMPLEMENTED,
+/// keyed, with the operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unimplemented {
     pub operation: &'static str,
@@ -71,39 +75,61 @@ impl Diagnostic for Unauthenticated {
 
 impl std::error::Error for Unauthenticated {}
 
-/// A client called an operation only a framework component may call:
-/// PERMISSION_DENIED, shown to the caller (the operation exists; only who
-/// may call it is refused), never answered as a hidden domain. The spec
-/// declares no key for it, so it has the edge's own.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FrameworkOnly {
-    pub operation: &'static str,
+/// An input whose page sets neither provenance arm, or has no page: a
+/// command's (`client` or `produced`) or a fact's (`external` or
+/// `produced`). Malformed, refused before anything else runs: INVALID_ARGUMENT
+/// (pipeline.md §3; the owner's ruling Q10, C-1069), shown to the caller. The
+/// spec declares no key for it, so it has the edge's own, with `input` the
+/// body kind (`command` or `fact`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoProvenance {
+    pub input: BodyKind,
 }
 
-impl FrameworkOnly {
-    /// This refusal as the coordinator answers it: PERMISSION_DENIED.
+impl NoProvenance {
+    /// This refusal as the coordinator answers it: INVALID_ARGUMENT.
     pub fn coded(&self) -> Coded {
-        Coded::from_diagnostic(Code::PermissionDenied, self)
+        Coded::from_diagnostic(Code::InvalidArgument, self)
+    }
+
+    /// `book` refused when its page has no provenance arm.
+    pub fn check_command(book: &CommandBook) -> Result<(), NoProvenance> {
+        match book.page.as_ref().and_then(|page| page.provenance.as_ref()) {
+            Some(_) => Ok(()),
+            None => Err(NoProvenance {
+                input: BodyKind::Command,
+            }),
+        }
+    }
+
+    /// `book` refused when its page has no provenance arm.
+    pub fn check_fact(book: &ReferenceBook) -> Result<(), NoProvenance> {
+        match book.page.as_ref().and_then(|page| page.provenance.as_ref()) {
+            Some(_) => Ok(()),
+            None => Err(NoProvenance {
+                input: BodyKind::Fact,
+            }),
+        }
     }
 }
 
-impl fmt::Display for FrameworkOnly {
+impl fmt::Display for NoProvenance {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         coded_diagnostic::display(self, f)
     }
 }
 
-impl Diagnostic for FrameworkOnly {
+impl Diagnostic for NoProvenance {
     fn code(&self) -> &str {
-        code!("framework-only")
+        code!("no-provenance")
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
-        vec![("operation", self.operation.into())]
+        vec![("input", self.input.as_str().into())]
     }
 }
 
-impl std::error::Error for FrameworkOnly {}
+impl std::error::Error for NoProvenance {}
 
 /// One value of every error this module defines, for the catalog parity
 /// test.
@@ -113,8 +139,8 @@ pub(crate) fn samples() -> Vec<Box<dyn Diagnostic>> {
             operation: "handle_async",
         }),
         Box::new(Unauthenticated),
-        Box::new(FrameworkOnly {
-            operation: "deliver",
+        Box::new(NoProvenance {
+            input: BodyKind::Fact,
         }),
     ]
 }

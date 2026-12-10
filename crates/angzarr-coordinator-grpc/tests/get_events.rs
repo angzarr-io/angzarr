@@ -8,7 +8,7 @@ mod support;
 use angzarr_coordinator::{Arrival, Reach};
 use angzarr_coordinator_grpc::error_info;
 use angzarr_ports::EventRead;
-use angzarr_proto::v1::EventBook;
+use angzarr_proto::v1::{EventBook, EventPage, Sequence};
 use angzarr_proto_transport_distributed::v1::{
     query, temporal_query, Query, SequenceSet, TemporalQuery,
 };
@@ -26,7 +26,7 @@ async fn seeded(name: &str, facts: usize) -> (TestDir, Harness, Channel) {
     let channel = support::uds(&harness.path).await;
     for n in 0..facts {
         commands(&channel)
-            .handle(bearing(counted(1, &format!("fact-{n}")), WRITER))
+            .record(bearing(counted(1, &format!("fact-{n}")), WRITER))
             .await
             .expect("applied");
     }
@@ -36,7 +36,7 @@ async fn seeded(name: &str, facts: usize) -> (TestDir, Harness, Channel) {
 fn sequences(books: &[EventBook]) -> Vec<u64> {
     books
         .iter()
-        .flat_map(|b| b.pages.iter().map(|p| p.sequence))
+        .flat_map(|b| b.pages.iter().map(EventPage::plain_sequence))
         .collect()
 }
 
@@ -47,14 +47,14 @@ fn sequences(books: &[EventBook]) -> Vec<u64> {
 async fn events_from_a_sequence_return_pages_in_order_from_it() {
     let (_dir, harness, channel) = seeded("events-from", 4).await;
     commands(&channel)
-        .handle(bearing(counted(2, "elsewhere"), WRITER))
+        .record(bearing(counted(2, "elsewhere"), WRITER))
         .await
         .unwrap();
 
     let got = events(&channel, WRITER, from_sequence(1, 2)).await.unwrap();
 
     assert_eq!(sequences(&got), vec![2, 3]);
-    assert!(got.iter().all(|b| b.next_sequence == 4));
+    assert!(got.iter().all(|b| b.next_sequence == Some(Sequence::at(4))));
     drop(harness);
 }
 
@@ -69,7 +69,7 @@ async fn reading_past_the_head_is_one_empty_book_at_the_head() {
 
     assert_eq!(got.len(), 1);
     assert!(got[0].pages.is_empty());
-    assert_eq!(got[0].next_sequence, 3);
+    assert_eq!(got[0].next_sequence, Some(Sequence::at(3)));
 }
 
 /// Why: the other selections of a query reach the engine as the caller
@@ -85,10 +85,10 @@ async fn the_selections_reach_the_engine_as_asked() {
     };
 
     let set = with(Some(query::Selection::Sequences(SequenceSet {
-        values: vec![0, 3],
+        values: vec![Sequence::at(0), Sequence::at(3)],
     })));
     let as_of = with(Some(query::Selection::Temporal(TemporalQuery {
-        point_in_time: Some(temporal_query::PointInTime::AsOfSequence(1)),
+        point_in_time: Some(temporal_query::PointInTime::AsOfSequence(Sequence::at(1))),
     })));
     let all = with(None);
 
@@ -130,14 +130,14 @@ async fn a_domain_beyond_the_arrival_reach_is_hidden_exactly_as_an_absent_one() 
         .unwrap();
     assert_eq!(read.len(), 1);
     assert!(read[0].pages.is_empty());
-    assert_eq!(read[0].next_sequence, 0);
+    assert_eq!(read[0].next_sequence, Some(Sequence::at(0)));
 
     let from_hidden = commands(&hidden_channel)
-        .handle(bearing(counted(1, "a"), WRITER))
+        .record(bearing(counted(1, "a"), WRITER))
         .await
         .unwrap_err();
     let from_missing = commands(&missing_channel)
-        .handle(bearing(counted(1, "a"), WRITER))
+        .record(bearing(counted(1, "a"), WRITER))
         .await
         .unwrap_err();
     assert_eq!(from_hidden.code(), Code::NotFound);

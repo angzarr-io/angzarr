@@ -1,171 +1,230 @@
-//! The feed's ordering: what is offered when, over a state made by hand (no
-//! connection: the channel is lazy and never dialled).
+//! The feed: what it subscribes to and from where, what it offers when, and
+//! how it goes on when a subscription ends; against a scripted writer, or
+//! over a state made by hand (no connection: the channel is lazy and never
+//! dialled).
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use angzarr_bus::{Body, Delivery, OrderingKey};
-use angzarr_ports::contract::page;
-use angzarr_proto::v1::Cover;
+use angzarr_bus::{Body, Credit, Delivery, OrderingKey, Scope};
+use angzarr_ports::contract::{edition_stream, page};
+use angzarr_proto::v1::{Cover, EventBook};
+use angzarr_proto_transport_distributed::v1::DomainFrom;
 use tonic::transport::Endpoint;
 
 use super::*;
+use crate::writer::{Asked, Then, Writer};
 
-fn cover(domain: &str) -> Cover {
+/// How long a test waits for what must not come.
+const QUIET: Duration = Duration::from_millis(300);
+
+fn cover(domain: &str, n: u8) -> Cover {
     Cover {
         domain: domain.to_string(),
-        ..Cover::default()
+        root: Some(angzarr_proto::v1::Uuid::from_bytes([n; 16])),
+        edition: None,
     }
 }
 
-fn pushed(domain: &str, sequence: u64) -> Delivery {
-    delivery(
-        &cover(domain),
-        sequence,
-        Body::Event(Box::new(page(sequence, 1))),
-    )
+fn opening<'a>(scope: &'a Scope, marks: &'a [(Cover, u64)], unmarked: Start) -> Opening<'a> {
+    Opening {
+        name: "remote-test",
+        scope,
+        credit: Credit::new(std::num::NonZeroUsize::new(2).unwrap()),
+        marks,
+        unmarked,
+    }
 }
 
-fn lane(domain: &str, cursor: u64, last: u64) -> (OrderingKey, Lane) {
-    let cover = cover(domain);
-    (
-        OrderingKey::of(&cover),
-        Lane {
-            cover,
-            cursor,
-            last,
-        },
-    )
+fn book(stream: &Cover, sequences: std::ops::Range<u64>) -> EventBook {
+    EventBook {
+        cover: Some(stream.clone()),
+        pages: sequences.map(|s| page(s, 1)).collect(),
+        ..EventBook::default()
+    }
 }
 
-fn feed(store: &RemoteStore) -> Pushes<'static> {
+fn subscribed(domain: &str, seen: &[(&Cover, u64)], edition: Option<&str>) -> Asked {
+    Asked::Subscribe(DomainFrom {
+        domain: domain.to_string(),
+        seen: seen.iter().map(|(c, next)| cursor(c, *next)).collect(),
+        edition: edition.map(str::to_string),
+    })
+}
+
+fn subscriptions(writer: &Writer) -> Vec<Asked> {
+    (writer.asked().into_iter())
+        .filter(|asked| matches!(asked, Asked::Subscribe(_)))
+        .collect()
+}
+
+/// A feed over a store never dialled, with `queue` waiting.
+fn books(queue: Vec<Delivery>) -> Books<'static> {
+    let channel = Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
     // The test owns the store for the feed's whole life, so it is leaked
     // into a static.
-    let store: &'static RemoteStore = Box::leak(Box::new(store.clone()));
-    Pushes {
+    let store: &'static RemoteStore = Box::leak(Box::new(RemoteStore::new(channel, None)));
+    let state = State {
+        queue: queue.into_iter().map(|d| (d, None)).collect(),
+        ..State::default()
+    };
+    Books {
         store,
-        marks: BTreeMap::new(),
-        unmarked: Start::Beginning,
-        name: "view".to_string(),
-        domains: vec!["a".to_string()],
-        books: AsyncMutex::new(None),
-        state: Mutex::default(),
+        timelines: Vec::new(),
+        calls: AsyncMutex::new(StreamMap::new()),
+        state: Mutex::new(state),
         changed: Notify::new(),
     }
 }
 
-async fn pushes() -> Pushes<'static> {
-    let channel = Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
-    feed(&RemoteStore::new(channel, None))
+fn received(domain: &str, sequence: u64) -> Delivery {
+    delivery(&cover(domain, 1), page(sequence, 1))
 }
 
-fn with(feed: &Pushes<'_>, lanes: &[(OrderingKey, Lane)], queue: Vec<Delivery>) {
-    let mut state = feed.state();
-    for (key, l) in lanes {
-        state.lanes.insert(
-            key.clone(),
-            Lane {
-                cover: l.cover.clone(),
-                cursor: l.cursor,
-                last: l.last,
-            },
-        );
+/// Why: a subscription is one domain on one timeline (`DomainFrom`), so a
+/// scope is subscribed domain by domain, on main and on each edition the
+/// writer lists, each stream from its own mark: an edition's sequences are
+/// apart from main's.
+#[tokio::test]
+async fn a_run_subscribes_each_domain_on_each_timeline_from_its_own_marks() {
+    let writer = Writer::default();
+    let (a, ax, b) = (
+        cover("a", 1),
+        edition_stream("a", 1, "x").to_cover(),
+        cover("b", 2),
+    );
+    for stream in [&a, &ax, &b] {
+        writer.holds(stream.clone(), vec![page(0, 1)]);
     }
-    state.queue = queue.into_iter().map(|d| (d, None)).collect();
-}
-
-/// Why: a pushed event past the head its stream is still announced to must
-/// wait for the announcement, or it would overtake the sequences before it.
-#[tokio::test]
-async fn a_pushed_event_past_the_announced_head_waits_for_the_announcement() {
-    let feed = pushes().await;
-    with(&feed, &[lane("a", 0, 2)], vec![pushed("a", 3)]);
-    assert!(waits_for_lane(&feed.state().lanes, &pushed("a", 3)));
-    // Nothing to offer from the queue; the lane announces sequence 0 first.
-    let first = feed.ready().unwrap();
+    let store = writer.serve(None).await;
+    let scope = Scope::of("a", &["b"]);
+    let marks = [(a.clone(), 3), (ax.clone(), 1)];
+    Subscribed { store }
+        .open(opening(&scope, &marks, Start::Beginning))
+        .await
+        .unwrap();
     assert_eq!(
-        (first.sequence, matches!(first.body, Body::Reference)),
-        (0, true)
+        writer.asked(),
+        [
+            Asked::ListStreams(Some("a".to_string())),
+            Asked::ListStreams(Some("b".to_string())),
+            subscribed("a", &[(&a, 3)], None),
+            subscribed("a", &[(&ax, 1)], Some("x")),
+            subscribed("b", &[], None),
+        ]
     );
 }
 
-/// Why: only a sequence beyond the head waits; one the announcement reaches
-/// (equal or below) is offered at once.
+/// Why: a subscriber opened "now" takes only what commits after it is
+/// attached: a stream it holds no mark on is subscribed from the head the
+/// writer holds when listed, a marked one from its mark.
 #[tokio::test]
-async fn an_event_the_announcement_reaches_does_not_wait() {
-    let feed = pushes().await;
-    with(&feed, &[lane("a", 0, 2)], vec![]);
-    let lanes = &feed.state().lanes;
-    assert!(!waits_for_lane(lanes, &pushed("a", 2)));
-    assert!(!waits_for_lane(lanes, &pushed("a", 1)));
-    assert!(waits_for_lane(lanes, &pushed("a", 3)));
-}
-
-/// Why: a reference (an announced sequence) never waits on a lane, nor does
-/// an event once its stream's announcement is finished, nor one of a stream
-/// with no lane.
-#[tokio::test]
-async fn only_an_event_of_a_stream_still_owing_waits() {
-    let feed = pushes().await;
-    with(&feed, &[lane("a", 0, 2), lane("done", 5, 4)], vec![]);
-    let lanes = &feed.state().lanes;
-    let reference = delivery(&cover("a"), 9, Body::Reference);
-    assert!(!waits_for_lane(lanes, &reference));
-    assert!(!waits_for_lane(lanes, &pushed("done", 9)));
-    assert!(!waits_for_lane(lanes, &pushed("other", 9)));
-}
-
-/// Why: a pushed event past the head is offered once the announcement has
-/// reached the head.
-#[tokio::test]
-async fn a_waiting_event_is_offered_once_its_stream_is_announced() {
-    let feed = pushes().await;
-    with(&feed, &[lane("a", 0, 0)], vec![pushed("a", 1)]);
-    let reference = feed.ready().unwrap();
-    assert_eq!(reference.sequence, 0);
-    assert!(
-        feed.ready().is_err(),
-        "the event waits for the reference out"
+async fn opened_now_an_unmarked_stream_is_subscribed_from_its_head() {
+    let writer = Writer::default();
+    let (one, two) = (cover("a", 1), cover("a", 2));
+    writer.holds(one.clone(), vec![page(0, 1), page(1, 1)]);
+    writer.holds(two.clone(), vec![page(0, 1)]);
+    let store = writer.serve(None).await;
+    let scope = Scope::domain("a");
+    let marks = [(one.clone(), 1)];
+    Subscribed { store }
+        .open(opening(&scope, &marks, Start::Now))
+        .await
+        .unwrap();
+    assert_eq!(
+        subscriptions(&writer),
+        [subscribed("a", &[(&one, 1), (&two, 1)], None)]
     );
-    let key = reference.key.clone();
-    feed.state().out.remove(&key);
-    assert_eq!(feed.ready().unwrap().sequence, 1);
+}
+
+/// Why: what the writer sends is delivered event by event in its stream's
+/// order, and what a subscription sends again below what was received (a
+/// resubscription's overlap) is not queued twice.
+#[tokio::test]
+async fn received_events_are_delivered_in_order_and_a_repeat_is_dropped() {
+    let writer = Writer::default();
+    let a = cover("a", 1);
+    writer.answers(vec![book(&a, 0..2)], Then::Hold);
+    let store = writer.serve(None).await;
+    let scope = Scope::domain("a");
+    let transport = Subscribed { store };
+    let feed = transport
+        .open(opening(&scope, &[], Start::Beginning))
+        .await
+        .unwrap();
+    for expected in 0..2 {
+        let (token, delivery) = feed.next().await.unwrap();
+        assert_eq!(delivery.sequence, expected);
+        assert!(matches!(delivery.body, Body::Event(_)));
+        feed.settle(token, Settle::Handled).await.unwrap();
+    }
+    feed.received(book(&a, 0..3));
+    let queued: Vec<u64> = (feed.state().queue.iter())
+        .map(|(d, _)| d.sequence)
+        .collect();
+    assert_eq!(queued, [2], "only what was not received");
+}
+
+/// Why: a writer drops a subscriber that stops reading, and a connection
+/// can end; neither fails the run: it subscribes again from the next
+/// sequence of each stream it has not received, losing nothing.
+#[tokio::test]
+async fn an_ended_subscription_resubscribes_from_what_was_received() {
+    let writer = Writer::default();
+    let a = cover("a", 1);
+    writer.answers(vec![book(&a, 0..2)], Then::End);
+    let store = writer.serve(None).await;
+    let scope = Scope::domain("a");
+    let transport = Subscribed { store };
+    let feed = transport
+        .open(opening(&scope, &[], Start::Beginning))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let (token, _) = feed.next().await.unwrap();
+        feed.settle(token, Settle::Handled).await.unwrap();
+    }
+    let waited = tokio::time::timeout(QUIET, feed.next()).await;
+    assert!(waited.is_err(), "nothing more is sent");
+    assert_eq!(
+        subscriptions(&writer),
+        [
+            subscribed("a", &[], None),
+            subscribed("a", &[(&a, 2)], None)
+        ]
+    );
+}
+
+/// Why: a subscriber the writer will no longer have is told so, not
+/// retried for ever: the run's next delivery is the refusal.
+#[tokio::test]
+async fn a_refused_resubscription_ends_the_run_in_an_error() {
+    let writer = Writer::default();
+    let a = cover("a", 1);
+    writer.answers(vec![book(&a, 0..1)], Then::End);
+    writer.answers(Vec::new(), Then::Refuse);
+    let store = writer.serve(None).await;
+    let scope = Scope::domain("a");
+    let transport = Subscribed { store };
+    let feed = transport
+        .open(opening(&scope, &[], Start::Beginning))
+        .await
+        .unwrap();
+    let (token, _) = feed.next().await.unwrap();
+    feed.settle(token, Settle::Handled).await.unwrap();
+    let refused = tokio::time::timeout(QUIET, feed.next()).await;
+    assert!(matches!(refused, Ok(Err(StoreError::Unavailable(_)))));
 }
 
 /// Why: one delivery of a stream is out at a time: a queued delivery of a
-/// stream with one out is not offered.
+/// stream with one out is not offered; another stream's is.
 #[tokio::test]
 async fn a_stream_with_a_delivery_out_is_offered_no_other() {
-    let feed = pushes().await;
-    let queued = pushed("a", 4);
-    with(&feed, &[], vec![queued.clone()]);
-    feed.state().out = BTreeSet::from([queued.key.clone()]);
-    assert!(feed.ready().is_err());
+    let feed = books(vec![received("a", 4), received("b", 0)]);
+    feed.state().out = BTreeSet::from([OrderingKey::of(&cover("a", 1))]);
+    assert_eq!(feed.ready().unwrap().key, OrderingKey::of(&cover("b", 1)));
+    assert!(feed.ready().is_err(), "b is out now, a still is");
     feed.state().out.clear();
     assert_eq!(feed.ready().unwrap().sequence, 4);
-}
-
-/// Why: a delivery held for later keeps its stream in order: the lane does
-/// not announce past it, and a pushed event waiting on the announcement does
-/// not hold the announcement back.
-#[tokio::test]
-async fn a_held_delivery_blocks_its_lane_but_a_waiting_event_does_not() {
-    let feed = pushes().await;
-    let held = pushed("a", 1);
-    with(&feed, &[lane("a", 2, 4)], vec![]);
-    let when = Instant::now() + Duration::from_secs(60);
-    feed.state().queue.push_back((held, Some(when)));
-    assert_eq!(
-        feed.ready().unwrap_err(),
-        Some(when),
-        "the lane stays behind it"
-    );
-
-    let feed = pushes().await;
-    with(&feed, &[lane("a", 2, 4)], vec![pushed("a", 9)]);
-    let announced = feed.ready().unwrap();
-    assert!(matches!(announced.body, Body::Reference));
-    assert_eq!(announced.sequence, 2);
 }
 
 /// Why: a later event of a stream must not overtake its held predecessor
@@ -174,47 +233,56 @@ async fn a_held_delivery_blocks_its_lane_but_a_waiting_event_does_not() {
 /// held back by it.
 #[tokio::test]
 async fn an_event_behind_a_held_delivery_of_its_stream_waits_for_its_delay() {
-    let feed = pushes().await;
-    let held = pushed("a", 1);
-    let behind = pushed("a", 2);
-    let other = pushed("b", 0);
-    with(&feed, &[], vec![behind]);
+    let feed = books(vec![received("a", 2)]);
     let when = Instant::now() + Duration::from_secs(60);
-    feed.state().queue.push_front((held, Some(when)));
+    feed.state()
+        .queue
+        .push_front((received("a", 1), Some(when)));
     assert_eq!(
         feed.ready().unwrap_err(),
         Some(when),
         "sequence 2 waits behind the held 1"
     );
-
-    feed.state().queue.push_back((other, None));
+    feed.state().queue.push_back((received("b", 0), None));
     assert_eq!(
         feed.ready().unwrap().key,
-        OrderingKey::of(&cover("b")),
+        OrderingKey::of(&cover("b", 1)),
         "another stream goes on"
     );
 }
 
-/// Why: a follower that kept reading while its handler is stuck would queue
-/// pushed books without bound; at its credit's worth unhandled it must stop
-/// reading the call (so its window closes and the writer's bound takes
-/// over), and read again once a delivery has been handed out (C-0939).
+/// Why: a held delivery is offered again once its delay has passed, ahead
+/// of what its stream received after it.
 #[tokio::test]
-async fn a_run_holding_its_credit_of_unhandled_events_reads_no_further() {
-    let feed = pushes().await;
-    let held = CREDIT as usize;
-    with(
-        &feed,
-        &[],
-        (0..held as u64 - 1).map(|n| pushed("a", n)).collect(),
+async fn a_held_delivery_is_offered_again_first_once_due() {
+    let feed = books(vec![received("a", 2)]);
+    let (token, _) = (received("a", 1), ());
+    feed.state().out.insert(token.key.clone());
+    feed.settle(
+        token,
+        Settle::Held {
+            after: Some(Duration::ZERO),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(feed.ready().unwrap().sequence, 1);
+}
+
+/// Why: a subscriber that kept reading while its handler is stuck would
+/// queue received events without bound; at HOLD unhandled it must stop
+/// reading (so the transport's flow control closes and the writer drops it
+/// as too slow), and read again once a delivery has been handed out.
+#[tokio::test]
+async fn a_run_holding_enough_unhandled_events_reads_no_further() {
+    let feed = books((0..HOLD as u64 - 1).map(|n| received("a", n)).collect());
+    feed.state().received.insert(
+        OrderingKey::of(&cover("a", 1)),
+        (cover("a", 1), HOLD as u64 - 1),
     );
-    assert!(!feed.holds_credit(), "one place left");
-    feed.pushed(angzarr_proto::v1::EventBook {
-        cover: Some(cover("a")),
-        pages: vec![page(held as u64, 1)],
-        ..Default::default()
-    });
-    assert!(feed.holds_credit(), "its credit's worth waits");
+    assert!(!feed.holds_enough(), "one place left");
+    feed.received(book(&cover("a", 1), HOLD as u64 - 1..HOLD as u64));
+    assert!(feed.holds_enough(), "enough waits");
     feed.ready().expect("a delivery is handed out");
-    assert!(!feed.holds_credit(), "a place was freed");
+    assert!(!feed.holds_enough(), "a place was freed");
 }

@@ -9,18 +9,19 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use angzarr_coordinator::{
-    Allowlist, Arrival, AuditSink, BodyKind, Caller, Commands, Coordinator, Credential, Denied,
+    AdminOp, Allowlist, Arrival, AuditSink, BodyKind, Commands, Coordinator, Credential, Denied,
     Gate, Principal, Reach, ReadOp, Served, Synced, Trusted, Unauthenticated,
 };
-use angzarr_coordinator_base::{Answered, Code, Coded};
+use angzarr_coordinator_base::{Answer, Answered, Backoff, Code, Coded, Wait};
 use angzarr_coordinator_grpc::{Edge, Listener, Running, ServedReads, Server};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, EventRead, EventStore, StoreError, StreamRef, Write};
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{
-    command_page, event_page, reaction_delivery, Command, CommandBook, CommandPage, Cover,
-    EventBook, EventMeta, EventPage, Fact, FactCause, FactOrigin, Projection, ReactionDelivery,
+    command_page, event_page, fact_cause, fact_page, ClientProvenance, CommandBook, CommandCause,
+    CommandPage, Cover, EventBook, EventMeta, EventPage, FactCause, FactOrigin, FactPage,
+    Projection, ReferenceBook, Sequence,
 };
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
@@ -37,22 +38,28 @@ pub const DOMAIN: &str = "counter";
 pub const COUNTED: &str = "type.invalid/counter.v1.Counted";
 /// A Fact type no principal may send.
 pub const OTHER: &str = "type.invalid/counter.v1.Other";
+/// The Command type the writers may send: accepted, one event.
+pub const COUNT: &str = "type.invalid/counter.v1.Count";
+/// A Command type the counter always refuses, with [`LIMIT_REACHED`].
+pub const OVERFLOW: &str = "type.invalid/counter.v1.Overflow";
+/// The counter's typed refusal.
+pub const LIMIT_REACHED: &str = "type.invalid/counter.v1.LimitReached";
 
-/// The writer's token: may send `Counted` facts, read and follow events,
-/// owns every stream.
+/// The writer's token: may send `Counted` facts and `Count` and `Overflow`
+/// commands, read, list and subscribe; owns every stream.
 pub const WRITER: &str = "writer-secret";
 /// The reader's token: may read events only.
 pub const READER: &str = "reader-secret";
-/// A token that may send `Counted` facts and read and follow events, but
-/// owns only stream 7.
+/// A token with the writer's allowlist that owns only stream 7.
 pub const SEVEN: &str = "seven-secret";
-/// A framework component's token (a policy's coordinator): may send and
-/// deliver `Counted` facts and read events, owns every stream.
-pub const FRAMEWORK: &str = "framework-secret";
+/// The administrator's token: may end an edition, and nothing else.
+pub const ADMIN: &str = "admin-secret";
 
-/// The counter's command half: every fact appends one event to its stream,
-/// unless its origin was recorded already, which is a duplicate and writes
-/// nothing (the endpoint's own rule: the kernel's, in a real runtime).
+/// The counter's command half: every accepted input appends one event to
+/// its stream, unless the stream holds its id already, which is a
+/// duplicate and writes nothing (the endpoint's own rule: the kernel's, in
+/// a real runtime). `Overflow` is refused. Ending an edition is the base's
+/// all-or-retry driver over the store.
 pub struct Counter {
     store: Arc<MemoryStore>,
     served: BTreeMap<String, Reach>,
@@ -62,6 +69,61 @@ impl Counter {
     /// The counter on `store`, serving `served`.
     pub fn new(store: Arc<MemoryStore>, served: BTreeMap<String, Reach>) -> Counter {
         Counter { store, served }
+    }
+
+    /// `payload` appended to `cover`'s stream under `causation`, unless
+    /// `recorded` finds the input among the stream's pages already.
+    async fn append(
+        &self,
+        cover: Cover,
+        payload: Any,
+        causation: Causation,
+        recorded: impl Fn(&Causation) -> bool,
+    ) -> Result<Answered, Coded> {
+        let root = Uuid::try_from(&cover.root.clone().unwrap_or_default())
+            .map_err(|_| Coded::new(Code::InvalidArgument, "counter-bad-root", []))?;
+        let stream = StreamRef::main(&cover.domain, root);
+        let read = EventRead::read(&*self.store, stream, 0, None)
+            .await
+            .map_err(internal)?;
+        let head = read.next_sequence;
+        let seen = read.pages.iter().any(|page| {
+            page.meta
+                .as_ref()
+                .and_then(|meta| meta.causation.as_ref())
+                .is_some_and(&recorded)
+        });
+        if seen {
+            return Ok(Answered::duplicate(EventBook {
+                cover: Some(cover),
+                next_sequence: Some(Sequence::at(head)),
+                ..EventBook::default()
+            }));
+        }
+        let page = EventPage {
+            body: Some(event_page::Body::Event(payload)),
+            meta: Some(EventMeta {
+                causation: Some(causation),
+                correlation_id: None,
+                recorded_at: Some(Timestamp {
+                    seconds: head as i64 + 1,
+                    nanos: 0,
+                }),
+                rules_version: String::new(),
+            }),
+            sequence: Some(Sequence::at(head)),
+        };
+        let pages = [page.clone()];
+        self.store
+            .write(Write::append(stream.domain, stream, head, &pages))
+            .await
+            .map_err(internal)?;
+        Ok(Answered::applied(EventBook {
+            cover: Some(cover),
+            pages: vec![page],
+            next_sequence: Some(Sequence::at(head + 1)),
+            ..EventBook::default()
+        }))
     }
 }
 
@@ -79,6 +141,42 @@ fn internal(e: StoreError) -> Coded {
     )
 }
 
+/// One projection per named projector, each at the stream's head after the
+/// input, its body the projector's name (so a test sees the names reached
+/// the endpoint, in order).
+fn projected(answered: Answered, projectors: Vec<String>) -> Synced {
+    let events = answered.events.clone().unwrap_or_default();
+    let projections = projectors
+        .into_iter()
+        .map(|projector| Projection {
+            cover: events.cover.clone(),
+            next_sequence: events.next_sequence,
+            projection: Some(Any {
+                type_url: PROJECTED.to_string(),
+                value: projector.clone().into_bytes(),
+            }),
+            projector,
+        })
+        .collect();
+    Synced {
+        answered,
+        projections,
+    }
+}
+
+/// A timer on tokio's clock, with no jitter.
+struct Tokio;
+
+impl Wait for Tokio {
+    fn wait(&self, backoff: std::time::Duration) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::time::sleep(backoff))
+    }
+
+    fn draw(&self) -> f64 {
+        0.0
+    }
+}
+
 impl Commands for Counter {
     type Failure = Coded;
 
@@ -90,129 +188,117 @@ impl Commands for Counter {
         )
     }
 
-    fn handle<'a>(
-        &'a self,
-        book: CommandBook,
-        _caller: Caller,
-    ) -> BoxFuture<'a, Result<Answered, Coded>> {
+    /// `Count` appends one event; `Overflow` is refused; another type is
+    /// the counter's bug.
+    fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Coded>> {
         Box::pin(async move {
             let cover = book.cover.clone().unwrap_or_default();
-            let root = Uuid::try_from(&cover.root.clone().unwrap_or_default())
-                .map_err(|_| Coded::new(Code::InvalidArgument, "counter-bad-root", []))?;
-            let stream = StreamRef::main(&cover.domain, root);
-            let Some(command_page::Body::Fact(fact)) = book.page.and_then(|p| p.body) else {
-                return Err(Coded::new(Code::InvalidArgument, "counter-fact-only", []));
-            };
-            let read = EventRead::read(&*self.store, stream, 0, None)
-                .await
-                .map_err(internal)?;
-            let head = read.next_sequence;
-            let origin = fact.origin.as_ref().map(|o| o.external_id.clone());
-            let recorded = read.pages.iter().any(|page| {
-                matches!(
-                    page.meta.as_ref().and_then(|m| m.causation.as_ref()),
-                    Some(Causation::Fact(cause))
-                        if cause.origin.as_ref().map(|o| o.external_id.clone()) == origin
-                )
-            });
-            if recorded {
-                return Ok(Answered::duplicate(EventBook {
-                    cover: Some(cover),
-                    next_sequence: head,
-                    ..EventBook::default()
-                }));
+            let page = book.page.unwrap_or_default();
+            let payload = page.payload.unwrap_or_default();
+            match payload.type_url.as_str() {
+                OVERFLOW => Ok(Answer::Refused(Any {
+                    type_url: LIMIT_REACHED.to_string(),
+                    value: vec![3],
+                })),
+                COUNT => {
+                    let id = page.command_id;
+                    let causation = Causation::Command(CommandCause {
+                        command_id: id.clone(),
+                        ..CommandCause::default()
+                    });
+                    let answered = self
+                        .append(cover, payload, causation, |cause| {
+                            id.is_some()
+                                && matches!(cause, Causation::Command(c) if c.command_id == id)
+                        })
+                        .await?;
+                    Ok(Answer::Accepted(answered))
+                }
+                _ => Err(Coded::new(Code::Internal, "counter-unknown-command", [])),
             }
-            let page = EventPage {
-                body: Some(event_page::Body::Event(fact.payload.unwrap_or_default())),
-                meta: Some(EventMeta {
-                    causation: Some(Causation::Fact(FactCause {
-                        command_id: None,
-                        origin: fact.origin,
-                    })),
-                    correlation_id: None,
-                    recorded_at: Some(Timestamp {
-                        seconds: head as i64 + 1,
-                        nanos: 0,
-                    }),
-                    rules_version: String::new(),
-                }),
-                sequence: head,
-            };
-            let pages = [page.clone()];
-            self.store
-                .write(Write::append(stream.domain, stream, head, &pages))
-                .await
-                .map_err(internal)?;
-            Ok(Answered::applied(EventBook {
-                cover: Some(cover),
-                pages: vec![page],
-                next_sequence: head + 1,
-                ..EventBook::default()
-            }))
         })
     }
 
-    /// A policy's fact, delivered: recorded as a client's fact is, its
-    /// origin the delivery's command id (the destination derives it, so a
-    /// redelivery is a duplicate). A command is refused, as `handle`
-    /// refuses one.
-    fn deliver<'a>(&'a self, delivery: ReactionDelivery) -> BoxFuture<'a, Result<Answered, Coded>> {
-        let origin = delivery
-            .command_id
-            .as_ref()
-            .and_then(|id| Uuid::try_from(id).ok())
-            .map(|id| id.to_string())
-            .unwrap_or_default();
-        let page = match delivery.body {
-            Some(reaction_delivery::Body::Fact(payload)) => Some(CommandPage {
-                body: Some(command_page::Body::Fact(Fact {
-                    payload: Some(payload),
-                    origin: Some(FactOrigin {
-                        external_id: origin,
-                        description: delivery.component,
-                    }),
-                })),
-                ..CommandPage::default()
-            }),
-            _ => None,
-        };
-        self.handle(
-            CommandBook {
-                cover: delivery.cover,
-                page,
-            },
-            Caller::Framework,
-        )
+    fn handle_async<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<(), Coded>> {
+        Box::pin(async move { self.handle(book).await.map(|_| ()) })
     }
 
-    /// As `handle`, then one projection per named projector, each at the
-    /// stream's head after the command, its body the projector's name (so
-    /// a test sees the names reached the endpoint, in order).
     fn handle_sync<'a>(
         &'a self,
         book: CommandBook,
         projectors: Vec<String>,
-        caller: Caller,
+    ) -> BoxFuture<'a, Result<Answer<Synced>, Coded>> {
+        Box::pin(async move {
+            let answer = self.handle(book).await?;
+            Ok(answer.map(|answered| projected(answered, projectors)))
+        })
+    }
+
+    /// A fact is keyed by its origin's external id: recorded once.
+    fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, Coded>> {
+        Box::pin(async move {
+            let cover = book.cover.clone().unwrap_or_default();
+            let page = book.page.unwrap_or_default();
+            let origin = match page.provenance {
+                Some(fact_page::Provenance::External(origin)) => origin,
+                _ => {
+                    return Err(Coded::new(
+                        Code::InvalidArgument,
+                        "counter-external-only",
+                        [],
+                    ))
+                }
+            };
+            let external_id = origin.external_id.clone();
+            let causation = Causation::Fact(FactCause {
+                fact_id: None,
+                provenance: Some(fact_cause::Provenance::External(origin)),
+            });
+            self.append(
+                cover,
+                page.payload.unwrap_or_default(),
+                causation,
+                |cause| {
+                    matches!(
+                        cause,
+                        Causation::Fact(FactCause {
+                            provenance: Some(fact_cause::Provenance::External(seen)),
+                            ..
+                        }) if seen.external_id == external_id
+                    )
+                },
+            )
+            .await
+        })
+    }
+
+    fn record_sync<'a>(
+        &'a self,
+        book: ReferenceBook,
+        projectors: Vec<String>,
     ) -> BoxFuture<'a, Result<Synced, Coded>> {
         Box::pin(async move {
-            let answered = self.handle(book, caller).await?;
-            let events = answered.events.clone().unwrap_or_default();
-            let projections = projectors
-                .into_iter()
-                .map(|projector| Projection {
-                    cover: events.cover.clone(),
-                    next_sequence: events.next_sequence,
-                    projection: Some(Any {
-                        type_url: PROJECTED.to_string(),
-                        value: projector.clone().into_bytes(),
-                    }),
-                    projector,
-                })
-                .collect();
-            Ok(Synced {
-                answered,
-                projections,
-            })
+            let answered = self.record(book).await?;
+            Ok(projected(answered, projectors))
+        })
+    }
+
+    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), Coded>> {
+        Box::pin(async move {
+            let backoff = Backoff {
+                attempts: 3,
+                first: std::time::Duration::from_millis(1),
+                jitter: 0.0,
+            };
+            angzarr_coordinator_base::end_edition(
+                &*self.store,
+                &name,
+                &EventMeta::default(),
+                &Tokio,
+                backoff,
+            )
+            .await
+            .map(|_| ())
         })
     }
 }
@@ -274,8 +360,11 @@ impl Gate for Tokens {
         let principal = credential.and_then(|credential| {
             let sends = Allowlist::none()
                 .send(BodyKind::Fact, COUNTED)
+                .send(BodyKind::Command, COUNT)
+                .send(BodyKind::Command, OVERFLOW)
                 .read(ReadOp::Events)
-                .read(ReadOp::Follow);
+                .read(ReadOp::ListStreams)
+                .read(ReadOp::Subscribe);
             if credential.secret_matches(WRITER.as_bytes()) {
                 Some(Principal::new("writer", sends))
             } else if credential.secret_matches(READER.as_bytes()) {
@@ -285,8 +374,11 @@ impl Gate for Tokens {
                 ))
             } else if credential.secret_matches(SEVEN.as_bytes()) {
                 Some(Principal::new("seven", sends))
-            } else if credential.secret_matches(FRAMEWORK.as_bytes()) {
-                Some(Principal::new("framework", sends).framework())
+            } else if credential.secret_matches(ADMIN.as_bytes()) {
+                Some(Principal::new(
+                    "admin",
+                    Allowlist::none().admin(AdminOp::EndEdition),
+                ))
             } else {
                 None
             }
@@ -389,69 +481,51 @@ pub fn cover(n: u8) -> Cover {
     }
 }
 
-/// A Fact for stream `n`: `type_url`, `payload`, recorded under `origin`.
-pub fn fact_of(n: u8, type_url: &str, payload: &[u8], origin: &str) -> CommandBook {
-    CommandBook {
+/// An external Fact for stream `n`: `type_url`, `payload`, recorded under
+/// `origin`.
+pub fn fact_of(n: u8, type_url: &str, payload: &[u8], origin: &str) -> ReferenceBook {
+    ReferenceBook {
         cover: Some(cover(n)),
-        page: Some(CommandPage {
-            body: Some(command_page::Body::Fact(Fact {
-                payload: Some(Any {
-                    type_url: type_url.to_string(),
-                    value: payload.to_vec(),
-                }),
-                origin: Some(FactOrigin {
-                    external_id: origin.to_string(),
-                    description: "a test".to_string(),
-                }),
+        page: Some(FactPage {
+            payload: Some(Any {
+                type_url: type_url.to_string(),
+                value: payload.to_vec(),
+            }),
+            provenance: Some(fact_page::Provenance::External(FactOrigin {
+                external_id: origin.to_string(),
+                description: "a test".to_string(),
             })),
-            ..CommandPage::default()
+            ..FactPage::default()
         }),
     }
 }
 
 /// A `Counted` fact for stream `n`.
-pub fn counted(n: u8, origin: &str) -> CommandBook {
+pub fn counted(n: u8, origin: &str) -> ReferenceBook {
     fact_of(n, COUNTED, origin.as_bytes(), origin)
 }
 
-/// A policy's `Counted` fact for stream `n`, as the framework delivers it:
-/// its command id `id`, its trigger an event of stream 9.
-pub fn delivered(n: u8, id: u8) -> ReactionDelivery {
-    ReactionDelivery {
-        cover: Some(cover(n)),
-        body: Some(reaction_delivery::Body::Fact(Any {
-            type_url: COUNTED.to_string(),
-            value: vec![id],
-        })),
-        command_id: Some(angzarr_proto::v1::Uuid {
-            value: vec![id; 16].into(),
-        }),
-        correlation_id: Some(angzarr_proto::v1::Uuid {
-            value: vec![0x17; 16].into(),
-        }),
-        causation: Some(angzarr_proto::v1::EventRef {
-            stream: Some(cover(9)),
-            sequence: 0,
-        }),
-        component: "saga-test-counter".to_string(),
-    }
-}
-
-/// A Command (not a Fact) for stream `n`.
-pub fn command(n: u8) -> CommandBook {
+/// A client's command of `type_url` for stream `n`, command id `id`.
+pub fn command_of(n: u8, type_url: &str, id: u8) -> CommandBook {
     CommandBook {
         cover: Some(cover(n)),
         page: Some(CommandPage {
-            body: Some(command_page::Body::Command(Command {
-                payload: Some(Any {
-                    type_url: COUNTED.to_string(),
-                    value: Vec::new(),
-                }),
-                ..Command::default()
-            })),
-            ..CommandPage::default()
+            payload: Some(Any {
+                type_url: type_url.to_string(),
+                value: vec![id],
+            }),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance::default())),
+            command_id: Some(angzarr_proto::v1::Uuid {
+                value: vec![id; 16].into(),
+            }),
+            correlation_id: None,
         }),
     }
+}
+
+/// A `Count` command for stream `n`, command id `id`.
+pub fn command(n: u8, id: u8) -> CommandBook {
+    command_of(n, COUNT, id)
 }
 
 /// `message` as a request carrying `authorization: Bearer <token>`.
@@ -479,7 +553,7 @@ pub fn from_sequence(n: u8, from: u64) -> Query {
     Query {
         cover: Some(cover(n)),
         selection: Some(query::Selection::Range(SequenceRange {
-            lower: from,
+            lower: Some(Sequence::at(from)),
             upper: None,
         })),
         correlation_id: None,

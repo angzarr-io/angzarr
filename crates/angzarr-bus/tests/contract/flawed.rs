@@ -421,7 +421,7 @@ impl Dispatch for Flawed<'_> {
                 // A policy's bug leaves its position where it was.
                 let trigger = EventRef {
                     stream: Some(item.stream.clone()),
-                    sequence: item.sequence,
+                    sequence: Some(angzarr_proto::v1::Sequence::at(item.sequence)),
                 };
                 match policy.react.react(&trigger).await {
                     Err(cause) => Answer::Held(cause),
@@ -602,7 +602,7 @@ impl Pages for Invented<'_> {
                 let sequence = self.at;
                 self.at += 1;
                 let page = EventPage {
-                    sequence,
+                    sequence: Some(angzarr_proto::v1::Sequence::at(sequence)),
                     ..EventPage::default()
                 };
                 Some(Ok(Recovered {

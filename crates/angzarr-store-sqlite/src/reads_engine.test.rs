@@ -3,9 +3,10 @@
 //! `ReadByCorrelation` and `ListStreams`, so each of its edition rules is
 //! run on the real store, not on the in-memory one alone.
 
-use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, Uuid};
+use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence, Uuid};
 use angzarr_ports::contract::{
-    append, correlated, created_page, edition_stream, fork, main_stream, page,
+    append, correlated, created_page, edition_stream, ended_meta, ended_page, fork, main_stream,
+    page,
 };
 use angzarr_reads::angzarr_coordinator_base::{Code, Refusal};
 use angzarr_reads::{Query, Reads, Select};
@@ -31,7 +32,7 @@ fn all(cover: Cover) -> Query {
 }
 
 fn sequences(book: &EventBook) -> Vec<u64> {
-    book.pages.iter().map(|page| page.sequence).collect()
+    book.pages.iter().map(EventPage::plain_sequence).collect()
 }
 
 /// A store with `player` 1 holding two events on main.
@@ -101,30 +102,28 @@ async fn a_known_edition_reads_main_below_its_fork_then_its_own() {
         [0, 1, 2, 3],
         "main's two, the fork, its own"
     );
-    assert_eq!(books[0].next_sequence, 4);
+    assert_eq!(books[0].next_sequence, Some(Sequence::at(4)));
     let main = reads.events(&all(cover("player", 1, None))).await.unwrap();
     assert_eq!(sequences(&main[0]), [0, 1, 2], "main has its own third");
 }
 
 /// Why: deleting the last stream of an edition makes it unknown again, so
-/// the engine's answer follows the store's: NOT_FOUND once nothing of the
-/// edition remains.
+/// the engine's answer follows the store's: an ended edition still exists
+/// (decision 14.129: editions end, never deleted), and its stream reads
+/// through to its end.
 #[tokio::test]
-async fn a_removed_edition_is_not_found_again() {
+async fn an_ended_edition_reads_to_its_end() {
     use angzarr_ports::Editions;
     let reads = player().await;
     let e = edition_stream("player", 1, "x");
     fork(reads.store(), e).await;
-    reads
+    reads.store().end_edition("x", &ended_meta()).await.unwrap();
+    let books = reads
         .events(&all(cover("player", 1, Some("x"))))
         .await
         .unwrap();
-    reads.store().remove_edition_stream(e).await.unwrap();
-    let error = reads
-        .events(&all(cover("player", 1, Some("x"))))
-        .await
-        .unwrap_err();
-    assert_eq!(error.coded().code, Code::NotFound);
+    assert_eq!(sequences(&books[0]), [0, 1, 2, 3]);
+    assert_eq!(books[0].pages[3], ended_page(3), "its end, last");
 }
 
 /// Why: a correlated read on an edition's timeline holds main's streams and
@@ -176,7 +175,26 @@ async fn list_streams_names_each_edition_stream_beside_main() {
     let reads = player().await;
     fork(reads.store(), edition_stream("player", 1, "x")).await;
     assert_eq!(
-        reads.list_streams().await.unwrap(),
+        reads.list_streams(None).await.unwrap(),
         [cover("player", 1, None), cover("player", 1, Some("x"))]
+    );
+}
+
+/// Why: ListStreams' domain filter (decision 14.128) answers that domain's
+/// streams alone, every timeline's.
+#[tokio::test]
+async fn list_streams_for_a_domain_names_only_its_streams() {
+    let reads = player().await;
+    append(reads.store(), main_stream("order", 1), 0, &[page(0, 1)])
+        .await
+        .unwrap();
+    fork(reads.store(), edition_stream("player", 1, "x")).await;
+    assert_eq!(
+        reads.list_streams(Some("player")).await.unwrap(),
+        [cover("player", 1, None), cover("player", 1, Some("x"))]
+    );
+    assert_eq!(
+        reads.list_streams(Some("order")).await.unwrap(),
+        [cover("order", 1, None)]
     );
 }

@@ -4,11 +4,11 @@
 //! examples documented in the proto.
 
 use angzarr_proto::ids::{
-    compute_root, fact_command_id, fact_correlation, policy_command_id, UuidError,
+    compute_root, external_fact_correlation, external_fact_id, reaction_id, UuidError,
     COMMAND_NAMESPACE, FACT_CORRELATION_NAMESPACE, ROOT_NAMESPACE,
 };
 use angzarr_proto::uuid::Uuid as RustUuid;
-use angzarr_proto::v1::{Cover, EventRef, Uuid};
+use angzarr_proto::v1::{Cover, EventRef, Sequence, Uuid};
 
 const TEXT: &str = "01920c8e-7b3a-7cc2-9f4e-5a1b2c3d4e5f";
 const BYTES: [u8; 16] = [
@@ -112,13 +112,13 @@ fn compute_root_is_uuidv5_of_domain_colon_key() {
 }
 
 #[test]
-fn fact_correlation_is_uuidv5_of_external_id_in_its_own_namespace() {
-    let corr = fact_correlation("pi_1234");
+fn an_external_fact_correlation_is_uuidv5_of_external_id_in_its_own_namespace() {
+    let corr = external_fact_correlation("pi_1234");
     assert_eq!(corr.to_string(), "917f26ae-ea2e-58af-86de-77013a69617e");
     assert_eq!(corr.value[6] >> 4, 5);
 
     // The same name never yields a root: the namespaces differ.
-    let name_also_a_root = fact_correlation("player:alice@example.com");
+    let name_also_a_root = external_fact_correlation("player:alice@example.com");
     assert_eq!(
         name_also_a_root.to_string(),
         "2ec2813e-ec7f-5921-8931-a86b44493ffc"
@@ -130,11 +130,11 @@ fn fact_correlation_is_uuidv5_of_external_id_in_its_own_namespace() {
 }
 
 #[test]
-fn a_fact_command_id_is_its_default_correlation() {
-    let id = fact_command_id("pi_1234");
+fn a_external_fact_id_is_its_default_correlation() {
+    let id = external_fact_id("pi_1234");
     assert_eq!(id.to_string(), "917f26ae-ea2e-58af-86de-77013a69617e");
-    assert_eq!(id, fact_correlation("pi_1234"));
-    assert_ne!(id, fact_command_id("pi_1235"));
+    assert_eq!(id, external_fact_correlation("pi_1234"));
+    assert_ne!(id, external_fact_id("pi_1235"));
 }
 
 /// The worked example's trigger: list stream on main, sequence 7.
@@ -145,15 +145,15 @@ fn trigger(edition: Option<&str>) -> EventRef {
             root: Some(TEXT.parse().unwrap()),
             edition: edition.map(Into::into),
         }),
-        sequence: 7,
+        sequence: Some(Sequence::at(7)),
     }
 }
 
 #[test]
-fn policy_command_id_matches_the_documented_worked_examples() {
+fn reaction_id_matches_the_documented_worked_examples() {
     // Expected values computed independently with Python's uuid.uuid5 over
     // the netstring names (types.proto, derived_ids region).
-    let id = policy_command_id(&trigger(None), "reminders", 0).unwrap();
+    let id = reaction_id(&trigger(None), "reminders", 0).unwrap();
     assert_eq!(id.to_string(), "45764676-e6e4-56fe-8c80-d782423577ee");
     assert_eq!(id.value[6] >> 4, 5);
     assert_eq!(id.value[8] >> 6, 0b10);
@@ -178,7 +178,7 @@ fn policy_command_id_matches_the_documented_worked_examples() {
         (None, "a,b:c", 0, "27ccb6bf-e37e-54bd-b0f0-9eac56ff5f93"),
     ] {
         assert_eq!(
-            policy_command_id(&trigger(edition), component, index)
+            reaction_id(&trigger(edition), component, index)
                 .unwrap()
                 .to_string(),
             expected,
@@ -188,9 +188,9 @@ fn policy_command_id_matches_the_documented_worked_examples() {
 
     // Widest values: u64::MAX sequence, u32::MAX index.
     let mut wide = trigger(None);
-    wide.sequence = u64::MAX;
+    wide.sequence = Some(Sequence::at(u64::MAX));
     assert_eq!(
-        policy_command_id(&wide, "reminders", u32::MAX)
+        reaction_id(&wide, "reminders", u32::MAX)
             .unwrap()
             .to_string(),
         "2803d9f5-d632-58a2-9c28-539bff683295"
@@ -198,55 +198,87 @@ fn policy_command_id_matches_the_documented_worked_examples() {
 }
 
 #[test]
-fn policy_command_id_separates_every_input() {
-    let base = policy_command_id(&trigger(None), "reminders", 0).unwrap();
+fn reaction_id_separates_every_input() {
+    let base = reaction_id(&trigger(None), "reminders", 0).unwrap();
     let mut later = trigger(None);
-    later.sequence = 8;
+    later.sequence = Some(Sequence::at(8));
     let mut other_domain = trigger(None);
     other_domain.stream.as_mut().unwrap().domain = "lists".into();
     for other in [
-        policy_command_id(&later, "reminders", 0),
-        policy_command_id(&other_domain, "reminders", 0),
-        policy_command_id(&trigger(Some("x")), "reminders", 0),
-        policy_command_id(&trigger(None), "reminder", 0),
-        policy_command_id(&trigger(None), "reminders", 1),
+        reaction_id(&later, "reminders", 0),
+        reaction_id(&other_domain, "reminders", 0),
+        reaction_id(&trigger(Some("x")), "reminders", 0),
+        reaction_id(&trigger(None), "reminder", 0),
+        reaction_id(&trigger(None), "reminders", 1),
     ] {
         assert_ne!(other.unwrap(), base);
     }
     // Deterministic, and never the fact id or root of the same text.
-    assert_eq!(
-        policy_command_id(&trigger(None), "reminders", 0).unwrap(),
-        base
-    );
-    assert_ne!(base, fact_command_id("reminders"));
+    assert_eq!(reaction_id(&trigger(None), "reminders", 0).unwrap(), base);
+    assert_ne!(base, external_fact_id("reminders"));
 }
 
 #[test]
-fn policy_command_id_refuses_malformed_triggers() {
+fn reaction_id_refuses_malformed_triggers() {
     assert_eq!(
-        policy_command_id(&EventRef::default(), "reminders", 0),
-        Err(UuidError::MissingTrigger)
+        reaction_id(&EventRef::default(), "reminders", 0),
+        Err(UuidError::MissingCause)
+    );
+    let mut unplaced = trigger(None);
+    unplaced.sequence = None;
+    assert_eq!(
+        reaction_id(&unplaced, "reminders", 0),
+        Err(UuidError::MissingCause)
     );
     let mut rootless = trigger(None);
     rootless.stream.as_mut().unwrap().root = None;
     assert_eq!(
-        policy_command_id(&rootless, "reminders", 0),
-        Err(UuidError::MissingTrigger)
+        reaction_id(&rootless, "reminders", 0),
+        Err(UuidError::MissingCause)
     );
     let mut short = trigger(None);
     short.stream.as_mut().unwrap().root = Some(Uuid {
         value: vec![1; 15].into(),
     });
     assert_eq!(
-        policy_command_id(&short, "reminders", 0),
+        reaction_id(&short, "reminders", 0),
         Err(UuidError::Length(15))
     );
     assert_eq!(
-        policy_command_id(&trigger(Some("")), "reminders", 0),
+        reaction_id(&trigger(Some("")), "reminders", 0),
         Err(UuidError::EmptyEdition)
     );
     assert_eq!(
-        policy_command_id(&trigger(None), "", 0),
+        reaction_id(&trigger(None), "", 0),
         Err(UuidError::EmptyComponent)
     );
+}
+
+/// Decision 14.123: the two parts of a split event each cause their own
+/// outputs, so a part other than 0 is in the name (else one part's outputs
+/// would be deduplicated away as the other's); part 0 is left out, so an
+/// unsplit event and part 0 of a split one keep the ids they always had.
+#[test]
+fn a_reaction_id_names_the_part_of_a_split_cause_other_than_part_0() {
+    let unsplit = reaction_id(&trigger(None), "reminders", 0).unwrap();
+    let mut first = trigger(None);
+    first.sequence = Some(Sequence {
+        sequence: 7,
+        sub: 0,
+        sub_count: Some(2),
+    });
+    assert_eq!(reaction_id(&first, "reminders", 0).unwrap(), unsplit);
+
+    let mut second = trigger(None);
+    second.sequence = Some(Sequence {
+        sequence: 7,
+        sub: 1,
+        sub_count: None,
+    });
+    let name = "4:list,0:,36:01920c8e-7b3a-7cc2-9f4e-5a1b2c3d4e5f,1:7,1:1,9:reminders,1:0,";
+    assert_eq!(
+        reaction_id(&second, "reminders", 0).unwrap(),
+        Uuid::from(RustUuid::new_v5(&COMMAND_NAMESPACE, name.as_bytes()))
+    );
+    assert_ne!(reaction_id(&second, "reminders", 0).unwrap(), unsplit);
 }

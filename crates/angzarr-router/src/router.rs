@@ -8,15 +8,13 @@
 //! build time: no component is ANGZARR_REASON_NO_HANDLERS_REGISTERED (C-0060); a second
 //! component, of any kind, is ANGZARR_REASON_DUPLICATE_COMPONENT, naming the
 //! one registered and the one refused (C-0580).
-//! The built [`Router`] dispatches to that component, on the handler
-//! layer's messages (decision 14.78):
+//! The built [`Router`] dispatches to that component, on the component
+//! contract's messages (decision 14.118):
 //!
-//! - `Handle`, a command or a fact (decision 14.98), to the domain: an
-//!   aggregate, or a process manager, which is a domain (decision 14.31)
-//!   served the same way, once the coordinator has admitted it (decision
-//!   14.42);
-//! - `React`, one trigger event, and `Translate`, one refusal of a command
-//!   it sent, to the policy;
+//! - `Handle`, a command, and `Record`, a fact (decision 14.121), to the
+//!   aggregate, once the coordinator has admitted it (decision 14.42);
+//! - `React`, one stream's book of events, and `Translate`, one refusal of
+//!   a command it sent, to the policy or the process manager;
 //! - `Project`, one stream's run, to the projector.
 //!
 //! The component may be registered boxed (`Box<dyn DynCommandHandler>` and so
@@ -24,74 +22,81 @@
 
 use std::future::Future;
 
+use crate::cpb;
 use crate::domain::DomainDispatch;
 use crate::error::{AngzarrReason, CodedError};
-use crate::hpb;
 use crate::pb;
 use crate::policy::PolicyDispatch;
+use crate::process_manager::ProcessManagerDispatch;
 use crate::projector::ProjectorDispatch;
 use crate::send::{BoxFuture, MaybeSend, MaybeSync};
 use angzarr_proto::v1::reason_args;
 
-/// A domain (an aggregate or a process manager; decision 14.31) as the
-/// router sees it, whatever its state type.
+/// An aggregate as the router sees it, whatever its state type.
 ///
 /// Kernel-facing (owner ruling 2026-10-30): the coordinator awaits
-/// [`dispatch`](Self::dispatch). [`DomainDispatch`] implements it by
-/// running the business code's synchronous functions and answering at
-/// once (a ready future); a hand-written domain (one in another process,
-/// say) awaits its I/O. Business code is never async. Hold one boxed as
-/// `Box<dyn DynCommandHandler>`, its object-safe twin.
+/// [`handle`](Self::handle) and [`record`](Self::record). [`DomainDispatch`]
+/// implements it by running the business code's synchronous functions and
+/// answering at once (a ready future); a hand-written aggregate (one in
+/// another process, say) awaits its I/O. Business code is never async. Hold
+/// one boxed as `Box<dyn DynCommandHandler>`, its object-safe twin.
 pub trait CommandHandler: MaybeSend + MaybeSync {
     /// The component's name.
     fn name(&self) -> &str;
-    /// AGGREGATE or PROCESS_MANAGER.
-    fn kind(&self) -> pb::ComponentKind {
-        pb::ComponentKind::Aggregate
-    }
     /// The fully-qualified command types it handles.
     fn command_types(&self) -> Vec<String>;
-    /// `CommandHandlerService.Handle`: a command or a fact (decision
-    /// 14.98), answered success only (decision 14.95).
-    fn dispatch(
+    /// `CommandHandlerService.Handle`: a command, answered accepted or
+    /// refused (decisions 14.121 and 14.124).
+    fn handle(
         &self,
-        req: &hpb::HandleRequest,
-    ) -> impl Future<Output = Result<hpb::HandleResponse, CodedError>> + MaybeSend;
+        req: &cpb::HandleRequest,
+    ) -> impl Future<Output = Result<cpb::HandleResponse, CodedError>> + MaybeSend;
+    /// `CommandHandlerService.Record`: a fact, answered accepted only.
+    fn record(
+        &self,
+        req: &cpb::RecordRequest,
+    ) -> impl Future<Output = Result<cpb::RecordResponse, CodedError>> + MaybeSend;
 }
 
-/// [`CommandHandler`], object-safe: its future boxed. Every
+/// [`CommandHandler`], object-safe: its futures boxed. Every
 /// `CommandHandler` is one, and `dyn DynCommandHandler` (boxed, too) is a
-/// `CommandHandler` again, so a router or a coordinator holds any domain
+/// `CommandHandler` again, so a router or a coordinator holds any aggregate
 /// as `Box<dyn DynCommandHandler>`.
 pub trait DynCommandHandler: MaybeSend + MaybeSync {
     /// [`CommandHandler::name`].
     fn name(&self) -> &str;
-    /// [`CommandHandler::kind`].
-    fn kind(&self) -> pb::ComponentKind;
     /// [`CommandHandler::command_types`].
     fn command_types(&self) -> Vec<String>;
-    /// [`CommandHandler::dispatch`], boxed.
-    fn dispatch<'a>(
+    /// [`CommandHandler::handle`], boxed.
+    fn handle<'a>(
         &'a self,
-        req: &'a hpb::HandleRequest,
-    ) -> BoxFuture<'a, Result<hpb::HandleResponse, CodedError>>;
+        req: &'a cpb::HandleRequest,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>>;
+    /// [`CommandHandler::record`], boxed.
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>>;
 }
 
 impl<T: CommandHandler> DynCommandHandler for T {
     fn name(&self) -> &str {
         CommandHandler::name(self)
     }
-    fn kind(&self) -> pb::ComponentKind {
-        CommandHandler::kind(self)
-    }
     fn command_types(&self) -> Vec<String> {
         CommandHandler::command_types(self)
     }
-    fn dispatch<'a>(
+    fn handle<'a>(
         &'a self,
-        req: &'a hpb::HandleRequest,
-    ) -> BoxFuture<'a, Result<hpb::HandleResponse, CodedError>> {
-        Box::pin(CommandHandler::dispatch(self, req))
+        req: &'a cpb::HandleRequest,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(CommandHandler::handle(self, req))
+    }
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(CommandHandler::record(self, req))
     }
 }
 
@@ -99,14 +104,14 @@ impl CommandHandler for dyn DynCommandHandler + '_ {
     fn name(&self) -> &str {
         DynCommandHandler::name(self)
     }
-    fn kind(&self) -> pb::ComponentKind {
-        DynCommandHandler::kind(self)
-    }
     fn command_types(&self) -> Vec<String> {
         DynCommandHandler::command_types(self)
     }
-    async fn dispatch(&self, req: &hpb::HandleRequest) -> Result<hpb::HandleResponse, CodedError> {
-        DynCommandHandler::dispatch(self, req).await
+    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        DynCommandHandler::handle(self, req).await
+    }
+    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        DynCommandHandler::record(self, req).await
     }
 }
 
@@ -114,17 +119,20 @@ impl<T: CommandHandler + ?Sized> CommandHandler for Box<T> {
     fn name(&self) -> &str {
         (**self).name()
     }
-    fn kind(&self) -> pb::ComponentKind {
-        (**self).kind()
-    }
     fn command_types(&self) -> Vec<String> {
         (**self).command_types()
     }
-    fn dispatch(
+    fn handle(
         &self,
-        req: &hpb::HandleRequest,
-    ) -> impl Future<Output = Result<hpb::HandleResponse, CodedError>> + MaybeSend {
-        (**self).dispatch(req)
+        req: &cpb::HandleRequest,
+    ) -> impl Future<Output = Result<cpb::HandleResponse, CodedError>> + MaybeSend {
+        (**self).handle(req)
+    }
+    fn record(
+        &self,
+        req: &cpb::RecordRequest,
+    ) -> impl Future<Output = Result<cpb::RecordResponse, CodedError>> + MaybeSend {
+        (**self).record(req)
     }
 }
 
@@ -132,18 +140,136 @@ impl<S> CommandHandler for DomainDispatch<S> {
     fn name(&self) -> &str {
         DomainDispatch::name(self)
     }
-    fn kind(&self) -> pb::ComponentKind {
-        DomainDispatch::kind(self)
-    }
     fn command_types(&self) -> Vec<String> {
         DomainDispatch::command_types(self)
     }
-    /// [`DomainDispatch::dispatch`]'s answer, ready.
-    fn dispatch(
+    /// [`DomainDispatch::handle`]'s answer, ready.
+    fn handle(
         &self,
-        req: &hpb::HandleRequest,
-    ) -> impl Future<Output = Result<hpb::HandleResponse, CodedError>> + MaybeSend {
-        std::future::ready(DomainDispatch::dispatch(self, req))
+        req: &cpb::HandleRequest,
+    ) -> impl Future<Output = Result<cpb::HandleResponse, CodedError>> + MaybeSend {
+        std::future::ready(DomainDispatch::handle(self, req))
+    }
+    /// [`DomainDispatch::record`]'s answer, ready.
+    fn record(
+        &self,
+        req: &cpb::RecordRequest,
+    ) -> impl Future<Output = Result<cpb::RecordResponse, CodedError>> + MaybeSend {
+        std::future::ready(DomainDispatch::record(self, req))
+    }
+}
+
+/// A process manager as the router sees it, whatever its state type
+/// (decision 14.118): an event handler with its own state, answering its
+/// events, its state and its outputs.
+///
+/// Kernel-facing, as [`CommandHandler`] is: its calls are awaited, a
+/// [`ProcessManagerDispatch`] answering at once. Held boxed as
+/// `Box<dyn DynProcessManagerHandler>`.
+pub trait ProcessManagerHandler: MaybeSend + MaybeSync {
+    /// The component's name.
+    fn name(&self) -> &str;
+    /// `ProcessManagerService.React`: one source stream's book of events.
+    fn react(
+        &self,
+        req: &cpb::ProcessManagerRequest,
+    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend;
+    /// `ProcessManagerService.Translate`: one refusal of a command it sent.
+    fn translate(
+        &self,
+        req: &cpb::ProcessManagerTranslateRequest,
+    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend;
+}
+
+/// [`ProcessManagerHandler`], object-safe: its futures boxed. Every
+/// `ProcessManagerHandler` is one, and `dyn DynProcessManagerHandler` is a
+/// `ProcessManagerHandler` again.
+pub trait DynProcessManagerHandler: MaybeSend + MaybeSync {
+    /// [`ProcessManagerHandler::name`].
+    fn name(&self) -> &str;
+    /// [`ProcessManagerHandler::react`], boxed.
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ProcessManagerRequest,
+    ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>>;
+    /// [`ProcessManagerHandler::translate`], boxed.
+    fn translate<'a>(
+        &'a self,
+        req: &'a cpb::ProcessManagerTranslateRequest,
+    ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>>;
+}
+
+impl<T: ProcessManagerHandler> DynProcessManagerHandler for T {
+    fn name(&self) -> &str {
+        ProcessManagerHandler::name(self)
+    }
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ProcessManagerRequest,
+    ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>> {
+        Box::pin(ProcessManagerHandler::react(self, req))
+    }
+    fn translate<'a>(
+        &'a self,
+        req: &'a cpb::ProcessManagerTranslateRequest,
+    ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>> {
+        Box::pin(ProcessManagerHandler::translate(self, req))
+    }
+}
+
+impl ProcessManagerHandler for dyn DynProcessManagerHandler + '_ {
+    fn name(&self) -> &str {
+        DynProcessManagerHandler::name(self)
+    }
+    async fn react(
+        &self,
+        req: &cpb::ProcessManagerRequest,
+    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        DynProcessManagerHandler::react(self, req).await
+    }
+    async fn translate(
+        &self,
+        req: &cpb::ProcessManagerTranslateRequest,
+    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        DynProcessManagerHandler::translate(self, req).await
+    }
+}
+
+impl<T: ProcessManagerHandler + ?Sized> ProcessManagerHandler for Box<T> {
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+    fn react(
+        &self,
+        req: &cpb::ProcessManagerRequest,
+    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
+        (**self).react(req)
+    }
+    fn translate(
+        &self,
+        req: &cpb::ProcessManagerTranslateRequest,
+    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
+        (**self).translate(req)
+    }
+}
+
+impl<S> ProcessManagerHandler for ProcessManagerDispatch<S> {
+    fn name(&self) -> &str {
+        ProcessManagerDispatch::name(self)
+    }
+    /// [`ProcessManagerDispatch::react`]'s answer, ready.
+    fn react(
+        &self,
+        req: &cpb::ProcessManagerRequest,
+    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
+        std::future::ready(ProcessManagerDispatch::react(self, req))
+    }
+    /// [`ProcessManagerDispatch::translate`]'s answer, ready.
+    fn translate(
+        &self,
+        req: &cpb::ProcessManagerTranslateRequest,
+    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
+        std::future::ready(ProcessManagerDispatch::translate(self, req))
     }
 }
 
@@ -163,17 +289,17 @@ pub trait PolicyComponent: MaybeSend + MaybeSync {
     /// The one domain whose events it reacts to, and to which its refusal
     /// facts go.
     fn input_domain(&self) -> &str;
-    /// `PolicyService.React`: the outputs for one trigger event.
+    /// `PolicyService.React`: the outputs for one stream's book of events.
     fn react(
         &self,
-        req: &hpb::ReactRequest,
-    ) -> impl Future<Output = Result<hpb::ReactResponse, CodedError>> + MaybeSend;
+        req: &cpb::ReactRequest,
+    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend;
     /// `PolicyService.Translate`: one refusal of a command it sent, as a
     /// fact of its own source.
     fn translate(
         &self,
-        req: &hpb::TranslateRequest,
-    ) -> impl Future<Output = Result<hpb::TranslateResponse, CodedError>> + MaybeSend;
+        req: &cpb::TranslateRequest,
+    ) -> impl Future<Output = Result<cpb::TranslateResponse, CodedError>> + MaybeSend;
 }
 
 /// [`PolicyComponent`], object-safe: its futures boxed. Every
@@ -187,13 +313,13 @@ pub trait DynPolicyComponent: MaybeSend + MaybeSync {
     /// [`PolicyComponent::react`], boxed.
     fn react<'a>(
         &'a self,
-        req: &'a hpb::ReactRequest,
-    ) -> BoxFuture<'a, Result<hpb::ReactResponse, CodedError>>;
+        req: &'a cpb::ReactRequest,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>>;
     /// [`PolicyComponent::translate`], boxed.
     fn translate<'a>(
         &'a self,
-        req: &'a hpb::TranslateRequest,
-    ) -> BoxFuture<'a, Result<hpb::TranslateResponse, CodedError>>;
+        req: &'a cpb::TranslateRequest,
+    ) -> BoxFuture<'a, Result<cpb::TranslateResponse, CodedError>>;
 }
 
 impl<T: PolicyComponent> DynPolicyComponent for T {
@@ -205,14 +331,14 @@ impl<T: PolicyComponent> DynPolicyComponent for T {
     }
     fn react<'a>(
         &'a self,
-        req: &'a hpb::ReactRequest,
-    ) -> BoxFuture<'a, Result<hpb::ReactResponse, CodedError>> {
+        req: &'a cpb::ReactRequest,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(PolicyComponent::react(self, req))
     }
     fn translate<'a>(
         &'a self,
-        req: &'a hpb::TranslateRequest,
-    ) -> BoxFuture<'a, Result<hpb::TranslateResponse, CodedError>> {
+        req: &'a cpb::TranslateRequest,
+    ) -> BoxFuture<'a, Result<cpb::TranslateResponse, CodedError>> {
         Box::pin(PolicyComponent::translate(self, req))
     }
 }
@@ -224,13 +350,13 @@ impl PolicyComponent for dyn DynPolicyComponent + '_ {
     fn input_domain(&self) -> &str {
         DynPolicyComponent::input_domain(self)
     }
-    async fn react(&self, req: &hpb::ReactRequest) -> Result<hpb::ReactResponse, CodedError> {
+    async fn react(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         DynPolicyComponent::react(self, req).await
     }
     async fn translate(
         &self,
-        req: &hpb::TranslateRequest,
-    ) -> Result<hpb::TranslateResponse, CodedError> {
+        req: &cpb::TranslateRequest,
+    ) -> Result<cpb::TranslateResponse, CodedError> {
         DynPolicyComponent::translate(self, req).await
     }
 }
@@ -244,14 +370,14 @@ impl<T: PolicyComponent + ?Sized> PolicyComponent for Box<T> {
     }
     fn react(
         &self,
-        req: &hpb::ReactRequest,
-    ) -> impl Future<Output = Result<hpb::ReactResponse, CodedError>> + MaybeSend {
+        req: &cpb::ReactRequest,
+    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
         (**self).react(req)
     }
     fn translate(
         &self,
-        req: &hpb::TranslateRequest,
-    ) -> impl Future<Output = Result<hpb::TranslateResponse, CodedError>> + MaybeSend {
+        req: &cpb::TranslateRequest,
+    ) -> impl Future<Output = Result<cpb::TranslateResponse, CodedError>> + MaybeSend {
         (**self).translate(req)
     }
 }
@@ -266,15 +392,15 @@ impl PolicyComponent for PolicyDispatch {
     /// [`PolicyDispatch::react`]'s answer, ready.
     fn react(
         &self,
-        req: &hpb::ReactRequest,
-    ) -> impl Future<Output = Result<hpb::ReactResponse, CodedError>> + MaybeSend {
+        req: &cpb::ReactRequest,
+    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
         std::future::ready(PolicyDispatch::react(self, req))
     }
     /// [`PolicyDispatch::translate`]'s answer, ready.
     fn translate(
         &self,
-        req: &hpb::TranslateRequest,
-    ) -> impl Future<Output = Result<hpb::TranslateResponse, CodedError>> + MaybeSend {
+        req: &cpb::TranslateRequest,
+    ) -> impl Future<Output = Result<cpb::TranslateResponse, CodedError>> + MaybeSend {
         std::future::ready(PolicyDispatch::translate(self, req))
     }
 }
@@ -290,8 +416,8 @@ pub trait ProjectorHandler: MaybeSend + MaybeSync {
     /// `ProjectorService.Project`: one stream's run (decision 14.78).
     fn dispatch(
         &self,
-        req: &hpb::ProjectRequest,
-    ) -> impl Future<Output = Result<hpb::ProjectResponse, CodedError>> + MaybeSend;
+        req: &cpb::ProjectRequest,
+    ) -> impl Future<Output = Result<cpb::ProjectResponse, CodedError>> + MaybeSend;
 }
 
 /// [`ProjectorHandler`], object-safe: its future boxed. Every
@@ -303,8 +429,8 @@ pub trait DynProjectorHandler: MaybeSend + MaybeSync {
     /// [`ProjectorHandler::dispatch`], boxed.
     fn dispatch<'a>(
         &'a self,
-        req: &'a hpb::ProjectRequest,
-    ) -> BoxFuture<'a, Result<hpb::ProjectResponse, CodedError>>;
+        req: &'a cpb::ProjectRequest,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>>;
 }
 
 impl<T: ProjectorHandler> DynProjectorHandler for T {
@@ -313,8 +439,8 @@ impl<T: ProjectorHandler> DynProjectorHandler for T {
     }
     fn dispatch<'a>(
         &'a self,
-        req: &'a hpb::ProjectRequest,
-    ) -> BoxFuture<'a, Result<hpb::ProjectResponse, CodedError>> {
+        req: &'a cpb::ProjectRequest,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(ProjectorHandler::dispatch(self, req))
     }
 }
@@ -325,8 +451,8 @@ impl ProjectorHandler for dyn DynProjectorHandler + '_ {
     }
     async fn dispatch(
         &self,
-        req: &hpb::ProjectRequest,
-    ) -> Result<hpb::ProjectResponse, CodedError> {
+        req: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
         DynProjectorHandler::dispatch(self, req).await
     }
 }
@@ -337,8 +463,8 @@ impl<T: ProjectorHandler + ?Sized> ProjectorHandler for Box<T> {
     }
     fn dispatch(
         &self,
-        req: &hpb::ProjectRequest,
-    ) -> impl Future<Output = Result<hpb::ProjectResponse, CodedError>> + MaybeSend {
+        req: &cpb::ProjectRequest,
+    ) -> impl Future<Output = Result<cpb::ProjectResponse, CodedError>> + MaybeSend {
         (**self).dispatch(req)
     }
 }
@@ -350,8 +476,8 @@ impl<P> ProjectorHandler for ProjectorDispatch<P> {
     /// [`ProjectorDispatch::dispatch`]'s answer, ready.
     fn dispatch(
         &self,
-        req: &hpb::ProjectRequest,
-    ) -> impl Future<Output = Result<hpb::ProjectResponse, CodedError>> + MaybeSend {
+        req: &cpb::ProjectRequest,
+    ) -> impl Future<Output = Result<cpb::ProjectResponse, CodedError>> + MaybeSend {
         std::future::ready(ProjectorDispatch::dispatch(self, req))
     }
 }
@@ -360,6 +486,7 @@ impl<P> ProjectorHandler for ProjectorDispatch<P> {
 enum Component {
     Aggregate(Box<dyn DynCommandHandler>),
     Policy(PolicyDispatch),
+    ProcessManager(Box<dyn DynProcessManagerHandler>),
     Projector(Box<dyn DynProjectorHandler>),
 }
 
@@ -368,6 +495,7 @@ impl Component {
         match self {
             Component::Aggregate(c) => DynCommandHandler::name(&**c),
             Component::Policy(c) => c.name(),
+            Component::ProcessManager(c) => DynProcessManagerHandler::name(&**c),
             Component::Projector(c) => DynProjectorHandler::name(&**c),
         }
     }
@@ -415,10 +543,12 @@ impl RouterBuilder {
         self
     }
 
-    /// Hosts a process manager: a domain (decision 14.31), hosted as an
-    /// aggregate is ([`DomainDispatch::process_manager`]).
-    pub fn process_manager(self, pm: impl CommandHandler + 'static) -> Self {
-        self.aggregate(pm)
+    /// Hosts a process manager: an event handler with its own state
+    /// (decision 14.118).
+    pub fn process_manager(mut self, pm: impl ProcessManagerHandler + 'static) -> Self {
+        self.components
+            .push(Component::ProcessManager(Box::new(pm)));
+        self
     }
 
     /// Hosts a projector.
@@ -480,39 +610,73 @@ impl Router {
         self.descriptor.as_ref()
     }
 
-    /// `Handle`: a command or a fact, with the domain (an aggregate or a
-    /// process manager; decision 14.98).
-    pub async fn dispatch_command(
+    /// `Handle`: a command, with the aggregate (decision 14.121).
+    pub async fn dispatch_handle(
         &self,
-        req: &hpb::HandleRequest,
-    ) -> Result<hpb::HandleResponse, CodedError> {
+        req: &cpb::HandleRequest,
+    ) -> Result<cpb::HandleResponse, CodedError> {
         match &self.component {
-            Component::Aggregate(aggregate) => DynCommandHandler::dispatch(&**aggregate, req).await,
+            Component::Aggregate(aggregate) => DynCommandHandler::handle(&**aggregate, req).await,
             _ => Err(wrong_kind()),
         }
     }
 
-    /// `React`: the policy's outputs for one trigger event. The coordinator
-    /// delivers only its input domain's events; the router guards no
-    /// envelope (decision 14.42).
+    /// `Record`: a fact, with the aggregate (decision 14.121).
+    pub async fn dispatch_record(
+        &self,
+        req: &cpb::RecordRequest,
+    ) -> Result<cpb::RecordResponse, CodedError> {
+        match &self.component {
+            Component::Aggregate(aggregate) => DynCommandHandler::record(&**aggregate, req).await,
+            _ => Err(wrong_kind()),
+        }
+    }
+
+    /// `PolicyService.React`: the policy's outputs for one stream's book
+    /// of events. The coordinator delivers only the events it names; the
+    /// router guards no envelope (decision 14.42).
     pub async fn dispatch_react(
         &self,
-        req: &hpb::ReactRequest,
-    ) -> Result<hpb::ReactResponse, CodedError> {
+        req: &cpb::ReactRequest,
+    ) -> Result<cpb::ReactResponse, CodedError> {
         match &self.component {
             Component::Policy(policy) => PolicyComponent::react(policy, req).await,
             _ => Err(wrong_kind()),
         }
     }
 
-    /// `Translate`: the policy's one refusal callback on a refusal of a
-    /// command it sent (decision 14.89).
+    /// `PolicyService.Translate`: the policy's one refusal callback on a
+    /// refusal of a command it sent (decision 14.89).
     pub async fn dispatch_translate(
         &self,
-        req: &hpb::TranslateRequest,
-    ) -> Result<hpb::TranslateResponse, CodedError> {
+        req: &cpb::TranslateRequest,
+    ) -> Result<cpb::TranslateResponse, CodedError> {
         match &self.component {
             Component::Policy(policy) => PolicyComponent::translate(policy, req).await,
+            _ => Err(wrong_kind()),
+        }
+    }
+
+    /// `ProcessManagerService.React`: the process manager's answer to one
+    /// stream's book of events (decision 14.118).
+    pub async fn dispatch_pm_react(
+        &self,
+        req: &cpb::ProcessManagerRequest,
+    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        match &self.component {
+            Component::ProcessManager(pm) => DynProcessManagerHandler::react(&**pm, req).await,
+            _ => Err(wrong_kind()),
+        }
+    }
+
+    /// `ProcessManagerService.Translate`: the process manager's one refusal
+    /// callback, answered as React is (the owner's ruling Q3, 2026-12-09).
+    pub async fn dispatch_pm_translate(
+        &self,
+        req: &cpb::ProcessManagerTranslateRequest,
+    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        match &self.component {
+            Component::ProcessManager(pm) => DynProcessManagerHandler::translate(&**pm, req).await,
             _ => Err(wrong_kind()),
         }
     }
@@ -520,8 +684,8 @@ impl Router {
     /// `Project`: the projector over one stream's run.
     pub async fn dispatch_project(
         &self,
-        req: &hpb::ProjectRequest,
-    ) -> Result<hpb::ProjectResponse, CodedError> {
+        req: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
         match &self.component {
             Component::Projector(projector) => {
                 DynProjectorHandler::dispatch(&**projector, req).await

@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
 use angzarr_proto::v1::event_page::Body;
-use angzarr_proto::v1::{EventMeta, EventPage, MetaEvent};
+use angzarr_proto::v1::{EventMeta, EventPage, MetaEvent, Sequence};
 use coded_diagnostic::Diagnostic;
 
 use super::*;
@@ -17,16 +17,31 @@ fn any(name: &str, value: u8) -> Any {
 
 fn page(sequence: u64, name: &str) -> EventPage {
     EventPage {
-        meta: Some(EventMeta::default()),
-        sequence,
+        meta: Some(EventMeta {
+            rules_version: format!("v{sequence}"),
+            ..EventMeta::default()
+        }),
+        sequence: Some(Sequence::at(sequence)),
         body: Some(Body::Event(any(name, sequence as u8))),
     }
 }
 
 fn upcasted(sequence: u64, name: &str) -> Upcasted {
     Upcasted {
-        key: Key::Sequence(sequence),
+        key: Key::Sequence(Sequence::at(sequence)),
         payload: any(name, 100 + sequence as u8),
+    }
+}
+
+/// Part `sub` of the split of `sequence`, carrying `count` (part 0's).
+fn part(sequence: u64, sub: u32, count: Option<u32>, name: &str) -> Upcasted {
+    Upcasted {
+        key: Key::Sequence(Sequence {
+            sequence,
+            sub,
+            sub_count: count,
+        }),
+        payload: any(name, 100 + sub as u8),
     }
 }
 
@@ -111,34 +126,171 @@ fn upcast_pages_round_trips_keyed_pages() {
     );
 }
 
-/// A page nothing answered stays as it was; an answer for a sequence that
-/// was not sent is ignored; the first answer for a sequence wins.
+/// C-1003: an upcaster may split one stored event into parts. They come
+/// back in the stored event's place, consecutive and in part order whatever
+/// order they were answered in, each (sequence, part) its own identity, part
+/// 0 carrying the part count, every part keeping the stored event's meta.
 #[test]
-fn a_page_nothing_answered_is_unchanged_and_a_stray_answer_is_ignored() {
-    let pages = vec![page(5, "A1"), page(6, "B1")];
+fn a_split_is_its_parts_in_place_part_zero_carrying_the_count() {
+    let pages = vec![page(0, "A1"), page(1, "Placed1"), page(2, "C1")];
     let port = Scripted::answering(Ok(vec![
-        upcasted(9, "Z2"),
-        upcasted(6, "B2"),
-        upcasted(6, "B3"),
+        upcasted(2, "C2"),
+        part(1, 1, None, "PaymentRequested"),
+        upcasted(0, "A2"),
+        part(1, 0, Some(2), "OrderPlaced"),
     ]));
-    let upcast = block_on(upcast_pages(&port, "player", &pages)).expect("upcast");
-    assert_eq!(upcast.len(), 2);
-    assert_eq!(upcast[0], pages[0]);
-    assert_eq!(upcast[1].body, Some(Body::Event(any("B2", 106))));
+    let upcast = block_on(upcast_pages(&port, "order", &pages)).expect("upcast");
+    let identities: Vec<_> = upcast.iter().map(|page| page.sequence).collect();
+    assert_eq!(
+        identities,
+        [
+            Some(Sequence::at(0)),
+            Some(Sequence {
+                sequence: 1,
+                sub: 0,
+                sub_count: Some(2),
+            }),
+            Some(Sequence {
+                sequence: 1,
+                sub: 1,
+                sub_count: None,
+            }),
+            Some(Sequence::at(2)),
+        ]
+    );
+    assert_eq!(upcast[1].body, Some(Body::Event(any("OrderPlaced", 100))));
+    assert_eq!(
+        upcast[2].body,
+        Some(Body::Event(any("PaymentRequested", 101)))
+    );
+    assert_eq!(
+        upcast[1].meta, pages[1].meta,
+        "part 0 keeps the stored meta"
+    );
+    assert_eq!(
+        upcast[2].meta, pages[1].meta,
+        "part 1 keeps the stored meta"
+    );
+}
+
+/// C-1004: an event no rule splits is part 0 with no part count, so it costs
+/// nothing on the wire.
+#[test]
+fn an_unsplit_event_is_part_zero_with_no_count() {
+    let pages = vec![page(1, "Noted1")];
+    let port = Scripted::answering(Ok(vec![upcasted(1, "Noted1")]));
+    let upcast = block_on(upcast_pages(&port, "order", &pages)).expect("upcast");
+    assert_eq!(upcast.len(), 1);
+    assert_eq!(upcast[0].sequence, Some(Sequence::at(1)));
+    assert_eq!(upcast[0].meta, pages[0].meta);
+}
+
+/// An answer that is not exactly the requested events, one each (whole or
+/// split into parts 0..count), is the upcaster's rule bug (upcasting.md §5,
+/// §6): INTERNAL, never a page silently left in its old shape or a stray
+/// payload taken. Each case names the stream position it is about.
+#[test]
+fn an_answer_that_is_not_exactly_the_requested_events_is_a_rule_bug() {
+    let pages = vec![page(5, "A1"), page(6, "B1")];
+    let cases: Vec<(Vec<Upcasted>, &str, &str)> = vec![
+        (vec![upcasted(6, "B2")], "5", "unanswered"),
+        (
+            vec![upcasted(5, "A2"), upcasted(6, "B2"), upcasted(9, "Z2")],
+            "9",
+            "unrequested",
+        ),
+        (
+            vec![upcasted(5, "A2"), upcasted(6, "B2"), upcasted(6, "B3")],
+            "6",
+            "repeated",
+        ),
+        (
+            vec![
+                upcasted(5, "A2"),
+                part(6, 0, Some(2), "B2"),
+                part(6, 2, None, "B3"),
+            ],
+            "6",
+            "parts-not-contiguous",
+        ),
+        (
+            vec![
+                upcasted(5, "A2"),
+                part(6, 0, Some(3), "B2"),
+                part(6, 1, None, "B3"),
+            ],
+            "6",
+            "count-mismatch",
+        ),
+        (
+            vec![
+                upcasted(5, "A2"),
+                part(6, 0, None, "B2"),
+                part(6, 1, None, "B3"),
+            ],
+            "6",
+            "count-mismatch",
+        ),
+        (
+            vec![upcasted(5, "A2"), part(6, 0, Some(1), "B2")],
+            "6",
+            "count-mismatch",
+        ),
+        (
+            vec![
+                upcasted(5, "A2"),
+                part(6, 0, Some(2), "B2"),
+                part(6, 1, Some(2), "B3"),
+            ],
+            "6",
+            "count-mismatch",
+        ),
+        (
+            vec![
+                upcasted(5, "A2"),
+                upcasted(6, "B2"),
+                Upcasted {
+                    key: Key::NoSequence,
+                    payload: any("Lone", 1),
+                },
+            ],
+            "no_sequence",
+            "unrequested",
+        ),
+    ];
+    for (answer, at, problem) in cases {
+        let port = Scripted::answering(Ok(answer.clone()));
+        let error = block_on(upcast_pages(&port, "order", &pages)).unwrap_err();
+        assert_eq!(error.code, Code::Internal, "{answer:?}");
+        assert_eq!(
+            error.key, "angzarr-coordinator-base-upcast-rule",
+            "{answer:?}"
+        );
+        assert_eq!(
+            error.args.into_iter().collect::<Vec<_>>(),
+            [
+                ("at".to_string(), at.to_string()),
+                ("domain".to_string(), "order".to_string()),
+                ("problem".to_string(), problem.to_string()),
+            ],
+            "{answer:?}"
+        );
+    }
 }
 
 /// Upcasting is of events: a framework meta-event, or a page with no body,
-/// is never replaced, even by an answer under its sequence.
+/// is never replaced, and an answer under its sequence is passed over, so
+/// an upcaster that echoes every page it was sent is not a rule bug.
 #[test]
 fn a_meta_event_and_an_empty_page_are_never_replaced() {
     let meta = EventPage {
         meta: None,
-        sequence: 0,
+        sequence: Some(Sequence::at(0)),
         body: Some(Body::MetaEvent(MetaEvent::default())),
     };
     let empty = EventPage {
         meta: None,
-        sequence: 1,
+        sequence: Some(Sequence::at(1)),
         body: None,
     };
     let pages = vec![meta, empty];
@@ -157,7 +309,7 @@ fn no_pages_is_no_request() {
 }
 
 /// A lone payload goes as a lone payload, and the answer with no sequence
-/// is taken; one keyed by a sequence is not the lone payload's.
+/// is taken.
 #[test]
 fn upcast_input_takes_the_answer_with_no_sequence() {
     let sent = any("Cmd1", 1);
@@ -165,22 +317,32 @@ fn upcast_input_takes_the_answer_with_no_sequence() {
         key: Key::NoSequence,
         payload: any("Cmd2", 2),
     };
-    let port = Scripted::answering(Ok(vec![upcasted(0, "Z2"), answer.clone()]));
+    let port = Scripted::answering(Ok(vec![answer.clone()]));
     let got = block_on(upcast_input(&port, "player", &sent)).expect("upcast");
     assert_eq!(got, answer.payload);
     assert_eq!(port.asked(), [("player".to_string(), Asked::Lone(sent))]);
 }
 
-/// A port that answers none for the lone payload leaves it as sent.
+/// A lone payload's answer is exactly one entry keyed `no_sequence`
+/// (upcasting.md §5): none, two, or one keyed by a sequence is the
+/// upcaster's rule bug, INTERNAL, never the payload passed on as sent.
 #[test]
-fn upcast_input_with_no_answer_is_as_sent() {
-    let sent = any("Cmd1", 1);
-    for answer in [Vec::new(), vec![upcasted(0, "Z2")]] {
-        let port = Scripted::answering(Ok(answer));
-        assert_eq!(
-            block_on(upcast_input(&port, "player", &sent)),
-            Ok(sent.clone())
-        );
+fn a_lone_answer_that_is_not_one_no_sequence_entry_is_a_rule_bug() {
+    let lone = || Upcasted {
+        key: Key::NoSequence,
+        payload: any("Cmd2", 2),
+    };
+    let cases: Vec<(Vec<Upcasted>, &str)> = vec![
+        (Vec::new(), "unanswered"),
+        (vec![lone(), upcasted(0, "Z2")], "unrequested"),
+        (vec![lone(), lone()], "repeated"),
+    ];
+    for (answer, problem) in cases {
+        let port = Scripted::answering(Ok(answer.clone()));
+        let error = block_on(upcast_input(&port, "player", &any("Cmd1", 1))).unwrap_err();
+        assert_eq!(error.code, Code::Internal, "{answer:?}");
+        assert_eq!(error.key, "angzarr-coordinator-base-upcast-rule");
+        assert_eq!(error.args.get("problem").map(String::as_str), Some(problem));
     }
 }
 
@@ -251,13 +413,25 @@ fn an_upcast_error_has_its_code_and_args() {
         refused.to_string(),
         "angzarr-coordinator-base-upcast-refused reason=player-bad"
     );
-    assert_eq!(samples().len(), 2);
+    let rule = UpcastError::Rule {
+        at: Key::Sequence(Sequence::at(6)),
+        problem: RuleProblem::CountMismatch,
+    };
+    assert_eq!(rule.code(), "angzarr-coordinator-base-upcast-rule");
+    assert_eq!(
+        rule.to_string(),
+        "angzarr-coordinator-base-upcast-rule at=6 problem=count-mismatch"
+    );
+    assert_eq!(samples().len(), 3);
 }
 
 /// The port is object-safe, as a coordinator holds it.
 #[test]
 fn the_port_is_object_safe() {
-    let port = Scripted::answering(Ok(Vec::new()));
+    let port = Scripted::answering(Ok(vec![Upcasted {
+        key: Key::NoSequence,
+        payload: any("X", 1),
+    }]));
     let dynamic: &dyn Upcast = &port;
     let got = block_on(upcast_input(dynamic, "d", &any("X", 1))).expect("upcast");
     assert_eq!(got, any("X", 1));

@@ -1,7 +1,7 @@
 //! The Python scaffold of every component kind (decision 14.50): a
 //! projector over several source domains with an async logic, a policy with
 //! its one refusal callback, a process manager with a fact, typed refusals
-//! (several to a command, each under the status its message declares, the
+//! (several to a command, each an OK answer whose body is the refusal, the
 //! domain's rejection codes as a Reason enum) and each emits cardinality,
 //! the component's name from the proto (`component_name`, no default). Each generated file sits behind
 //! angzarr-client-python's public API, so a hand-written one replaces it:
@@ -24,7 +24,6 @@ const TABLE: &str = "io/angzarr/examples/v1/table.proto";
 const TILL: &[&str] = &["pyshop/v1/till.proto"];
 const KINDS: &str = "kinds/v1/kinds.proto";
 const BARE: &[&str] = &["bare/v1/bare.proto"];
-const STATUSES: &[&str] = &["statuses/v1/statuses.proto"];
 
 fn app(domain: &str) -> PythonApp {
     PythonApp {
@@ -416,7 +415,8 @@ fn test_a_decision_returns_a_list_or_one_of_its_refusals() {
 }
 
 /// The dispatch answers a returned refusal as the client's `Refused`, the
-/// refusal on the wire, under its code's status (decision 14.52).
+/// refusal on the wire and nothing else: a refusal is an OK answer whose
+/// body is the refusal (decision 14.95), with no status.
 #[test]
 fn test_the_dispatch_refuses_with_a_returned_typed_refusal() {
     let files = till();
@@ -426,7 +426,7 @@ fn test_the_dispatch_refuses_with_a_returned_typed_refusal() {
         &[
             "_REFUSALS = {_d.TillRefused: _from_till_refused, _d.CardDeclined: _from_card_declined, _d.Unbalanced: _from_unbalanced,}",
             "to_wire = _REFUSALS.get(type(result))",
-            "raise _az.Refused(to_wire(result), result.status())",
+            "raise _az.Refused(to_wire(result))\n",
             "return _decided(logic.charge(cmd, _to_till_state(state), cctx))",
             // A command refusing nothing answers its events as before.
             "return _book(logic.settle(cmd, _to_till_state(state), cctx))",
@@ -438,16 +438,15 @@ fn test_the_dispatch_refuses_with_a_returned_typed_refusal() {
         !dispatch.contains(".payload.CopyFrom(_az.pack(wire))"),
         "{dispatch}"
     );
-    // The client's Refused takes the status: nothing sets it afterwards.
+    // No status travels with a refusal, and nothing sets one afterwards.
+    assert!(!dispatch.contains("status"), "{dispatch}");
     assert!(!dispatch.contains(".grpc"), "{dispatch}");
 }
 
 /// A refusal's codes are its Reason enum, each value by its name without
 /// the enum's prefix (the ErrorInfo.reason on the wire); its diagnostic
-/// key is the refusal's full name and its reason, its args its set fields,
-/// and its status is its message's `(refusal_status)`, whatever its reason:
-/// the till's refusal is OUT_OF_RANGE (11) for every code, the card's
-/// FAILED_PRECONDITION (9).
+/// key is the refusal's full name and its reason, its args its set fields;
+/// it has no status (a refusal is an OK answer, decision 14.95).
 #[test]
 fn test_a_refusals_reason_enum_is_its_rejection_code() {
     let files = till();
@@ -463,16 +462,12 @@ fn test_a_refusals_reason_enum_is_its_rejection_code() {
              TillRefusedReason.OVER_LIMIT: \"pyshop-v1-tillrefused-over-limit\",}\
              .get(self.reason, \"pyshop-v1-tillrefused\")",
             "def args(self) -> dict[str, object]:",
-            "def status(self) -> int:",
         ],
     );
+    assert!(!domain.contains("def status(self)"), "{domain}");
     let out = run_domain(
         domain,
         "r = TillRefused(reason=TillRefusedReason.OVER_LIMIT, limit=5)\n\
-         assert r.status() == 11, r.status()\n\
-         assert TillRefused(reason=TillRefusedReason.TILL_CLOSED).status() == 11\n\
-         assert TillRefused().status() == 11\n\
-         assert CardDeclined().status() == 9\n\
          assert r.key() == 'pyshop-v1-tillrefused-over-limit', r.key()\n\
          assert r.args() == {'reason': 'OVER_LIMIT', 'limit': 5}, r.args()\n\
          assert TillRefused(reason=TillRefusedReason.TILL_CLOSED).args() == {'reason': 'TILL_CLOSED'}\n\
@@ -1048,38 +1043,6 @@ fn test_a_callback_returns_a_choice_of_the_sources_facts() {
     );
     assert!(implementation.selected.is_empty());
     assert!(implementation.optional.is_empty());
-}
-
-/// A refusal is refused under the status its message declares
-/// (`(refusal_status)`, decision 14.95; there is no default), one number
-/// each of the six business-fatal statuses and ABORTED (decision 14.111;
-/// `google.rpc.Code`).
-#[test]
-fn test_a_refusal_is_refused_under_the_status_its_message_declares() {
-    let files = scaffold_python(&descriptors(STATUSES), STATUSES, &app("gate")).unwrap();
-    let domain = source(&files, "/domain.py");
-    let out = run_domain(
-        domain,
-        "assert NotInRange().status() == 11\n\
-         assert BadInput().status() == 3\n\
-         assert Missing().status() == 5\n\
-         assert Taken().status() == 6\n\
-         assert Forbidden().status() == 7\n\
-         assert NotReady().status() == 9\n\
-         assert Stale().status() == 10\n\
-         print('ok')\n",
-    );
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\n");
-    // Read from the option: no default number stands in the source.
-    assert!(
-        !domain.contains("FAILED_PRECONDITION (9) where unmarked"),
-        "{domain}"
-    );
 }
 
 /// `--missing` keys a policy's one refusal callback by its name, not by the

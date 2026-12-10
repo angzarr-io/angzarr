@@ -137,22 +137,6 @@ async fn answers_add_item(w: &mut Coordinator, how: String, answered: String, ve
 }
 
 #[when(
-    regex = r#"^a policy's (\w+) command is answered by the process manager with a (\w+) event, reporting rules version "([^"]*)"$"#
-)]
-async fn policy_command_answered(
-    w: &mut Coordinator,
-    command: String,
-    event: String,
-    version: String,
-) {
-    answering(w, "fulfillment", &format!("a {event} event"), &version);
-    crate::tests::policies::reactor(w, "fulfillment", &command, Root::TriggerCorrelation);
-    w.begin();
-    let book = crate::tests::policies::payment_received(w);
-    w.handle(book).await;
-}
-
-#[when(
     regex = r#"^business code answers an AddItem command for order "([\w-]+)" with an ItemAdded event at sequence (\d+), reporting rules version "([^"]*)"$"#
 )]
 async fn answers_at(w: &mut Coordinator, order: String, sequence: u64, version: String) {
@@ -171,29 +155,13 @@ async fn answers_three(w: &mut Coordinator, order: String) {
     }
 }
 
-#[when(
-    regex = r#"^the process manager handles a (\w+) command with a (\w+) event, reporting rules version "([^"]*)"$"#
-)]
-async fn process_manager_handles(
-    w: &mut Coordinator,
-    command: String,
-    event: String,
-    version: String,
-) {
-    answering(w, "fulfillment", &format!("a {event} event"), &version);
-    w.begin();
-    let cover = w.cover("fulfillment", "0192a6b0-0000-7000-8000-000000000001");
-    let book = w.command(&cover, &command);
-    w.handle(book).await;
-}
-
 /// The `nth` (from 1) persisted event named `name`, on any stream an input
 /// went to, with its meta.
 fn nth_event(w: &Coordinator, name: &str, nth: usize) -> angzarr_embedded::v1::EventPage {
     let mut covers: Vec<_> = w
         .handled
         .iter()
-        .filter_map(|(book, _)| book.cover.clone())
+        .filter_map(|(book, _)| book.cover().cloned())
         .collect();
     covers.dedup();
     covers
@@ -230,26 +198,25 @@ fn snapshot_records(w: &mut Coordinator, what: String, value: String) {
 #[then(regex = r"^business code receives the snapshot at sequence (\d+)$")]
 fn receives_snapshot(w: &mut Coordinator, sequence: u64) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
-    let snapshot = delivered
-        .history
-        .and_then(|e| e.snapshot)
+    let snapshot = (delivered.history())
+        .and_then(|e| e.snapshot.clone())
         .expect("a snapshot");
-    assert_eq!(snapshot.sequence, sequence);
+    assert_eq!(snapshot.plain_sequence(), sequence);
 }
 
 #[then(regex = r"^business code receives the events at sequences (\d+) (?:and|to) (\d+)$")]
 fn receives_events(w: &mut Coordinator, first: u64, last: u64) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
-    let sequences: Vec<u64> = delivered
-        .history
-        .map_or(Vec::new(), |e| e.pages.iter().map(|p| p.sequence).collect());
+    let sequences: Vec<u64> = (delivered.history()).map_or(Vec::new(), |e| {
+        e.pages.iter().map(|p| p.plain_sequence()).collect()
+    });
     assert_eq!(sequences, (first..=last).collect::<Vec<_>>());
 }
 
 #[then(regex = r"^the snapshot is (offered|not offered)$")]
 fn snapshot_offered(w: &mut Coordinator, offered: String) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
-    let snapshot = delivered.history.and_then(|e| e.snapshot);
+    let snapshot = delivered.history().and_then(|e| e.snapshot.clone());
     assert_eq!(snapshot.is_some(), offered == "offered", "{snapshot:?}");
 }
 
@@ -274,7 +241,7 @@ fn no_event_of(w: &mut Coordinator, name: String) {
     let mut covers: Vec<_> = w
         .handled
         .iter()
-        .filter_map(|(book, _)| book.cover.clone())
+        .filter_map(|(book, _)| book.cover().cloned())
         .collect();
     covers.dedup();
     let suffix = format!(".{name}");
@@ -294,7 +261,7 @@ fn snapshot_stored(w: &mut Coordinator, order: String, sequence: u64, version: S
     let cover = order_named(w, &order);
     let snapshot = w.stored_snapshot(&cover).expect("a snapshot stored");
     assert_eq!(
-        (snapshot.sequence, snapshot.rules_version.as_str()),
+        (snapshot.plain_sequence(), snapshot.rules_version.as_str()),
         (sequence, version.as_str())
     );
 }
@@ -305,9 +272,8 @@ fn snapshot_stored(w: &mut Coordinator, order: String, sequence: u64, version: S
 fn snapshot_bytes(w: &mut Coordinator) {
     let business = w.business("order");
     let delivered = business.delivered().pop().expect("delivered");
-    let offered = delivered
-        .history
-        .and_then(|e| e.snapshot)
+    let offered = (delivered.history())
+        .and_then(|e| e.snapshot.clone())
         .expect("a snapshot");
     let returned = business.returned();
     assert_eq!(returned.len(), 2);

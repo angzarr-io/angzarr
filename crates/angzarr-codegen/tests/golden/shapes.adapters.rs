@@ -44,7 +44,6 @@ pub mod adapters {
                         ctx,
                     )
                     .map(Self::emitted::<Failed<Refuses<Self, ListItem>>>)
-                    .map_err(ItemRefused::with_declared_status)
                     .map_err(Failed::widen)
             }
             #[applies(ItemListed)]
@@ -124,7 +123,6 @@ pub mod adapters {
                         ctx,
                     )
                     .map(Self::emitted::<Failed<Refuses<Self, PlaceOrder>>>)
-                    .map_err(OrderRefused::with_declared_status)
                     .map_err(Failed::widen)
             }
             #[applies(OrderPlaced)]

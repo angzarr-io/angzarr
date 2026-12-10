@@ -7,9 +7,7 @@
 
 mod common;
 
-use angzarr_codegen::{
-    CodegenError, MarkupError, ProtoError, adapters, markup_domain, refusal_key, scaffold,
-};
+use angzarr_codegen::{CodegenError, ProtoError, adapters, markup_domain, refusal_key, scaffold};
 use common::*;
 
 const KINDS: &str = "kinds/v1/kinds.proto";
@@ -115,139 +113,26 @@ fn test_a_command_refusing_one_type_has_no_choice_to_collide_with() {
     assert!(generated[0].source.contains("pub struct BookRefuses"));
 }
 
-/// A refusal is refused under the status its message declares
-/// (`(refusal_status)`, decision 14.95: no default): every refusal message
-/// of the domain layer implements `Refusal`, whose `REFUSAL_STATUS` says
-/// which, for a hand-written handler too, and the adapter refuses under
-/// it, for one refusal type and for a choice of several, whether the
-/// message has a `Reason` or none.
+/// A refusal is an OK answer, its body the refusal (decision 14.95, the
+/// owner's ruling A13): the domain layer gives a refusal message no status
+/// and the adapter refuses with what the handler returned, only widening
+/// it to the command's choice, for one refusal type and for several.
 #[test]
-fn test_a_refusals_status_is_its_messages_refusal_status() {
+fn test_a_refusal_carries_no_status() {
     let domain = kinds_domain();
-    let file = syn::parse_file(&domain).unwrap();
-    let statuses: Vec<(String, String)> = file
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            syn::Item::Impl(imp)
-                if imp
-                    .trait_
-                    .as_ref()
-                    .is_some_and(|(path, _)| text(path) == "Refusal") =>
-            {
-                Some((text(&imp.self_ty), text(imp.items.first()?)))
-            }
-            _ => None,
-        })
-        .collect();
-    let status = |refusal: &str| -> &str {
-        &statuses
-            .iter()
-            .find(|(ty, _)| ty == refusal)
-            .unwrap_or_else(|| panic!("no Refusal for {refusal}:\n{domain}"))
-            .1
-    };
-    // PostRefused declares OUT_OF_RANGE as its message's option, whatever
-    // its reasons; the others declare FAILED_PRECONDITION.
-    assert_eq!(
-        status("PostRefused"),
-        "constREFUSAL_STATUS:BusinessStatus=BusinessStatus::OutOfRange;"
-    );
-    for other in ["Unreasoned", "Listed", "Elsewhere", "Mislabeled"] {
-        assert_eq!(
-            status(other),
-            "constREFUSAL_STATUS:BusinessStatus=BusinessStatus::FailedPrecondition;",
-            "{other}"
-        );
-    }
-    // No status is read from a reason: the old per-reason `status`.
-    assert!(!domain.contains("pub fn status(&self)"), "{domain}");
-    assert!(!domain.contains("with_code_status"), "{domain}");
-    // A choice refuses under the status of the type it holds.
     let flat = domain.split_whitespace().collect::<String>();
-    assert!(
-        flat.contains("PostRefuses::Unreasoned(_)=><UnreasonedasRefusal>::REFUSAL_STATUS"),
-        "{domain}"
-    );
+    for absent in ["REFUSAL_STATUS", "with_declared_status", "pubtraitRefusal"] {
+        assert!(!flat.contains(absent), "{absent}:\n{domain}");
+    }
     let adapters = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
+    let flat = adapters.split_whitespace().collect::<String>();
     for refused in [
-        ".map_err(PostRefuses::with_declared_status).map_err(PostRefuses::widen)",
-        ".map_err(PostRefused::with_declared_status).map_err(Failed::widen)",
+        ".map(Self::emitted::<Failed<Refuses<Self,Post>>>).map_err(PostRefuses::widen)",
+        ".map(Self::emitted::<Failed<Refuses<Self,Batch>>>).map_err(Failed::widen)",
     ] {
-        assert!(
-            adapters
-                .split_whitespace()
-                .collect::<String>()
-                .contains(refused),
-            "{refused}:\n{adapters}"
-        );
+        assert!(flat.contains(refused), "{refused}:\n{adapters}");
     }
-}
-
-/// Each status a refusal may declare maps to the business status of the
-/// same name, and each refusal type and the choice read them alike.
-#[test]
-fn test_each_declared_status_is_the_business_status_of_its_name() {
-    const FILE: &str = "statuses/v1/statuses.proto";
-    let generated = markup_domain(
-        &descriptors(&[FILE]),
-        &[FILE],
-        &[("statuses.v1", "crate::wire")],
-    )
-    .unwrap();
-    let flat = generated[0].source.split_whitespace().collect::<String>();
-    for (refusal, status) in [
-        ("NotInRange", "OutOfRange"),
-        ("BadInput", "InvalidArgument"),
-        ("Missing", "NotFound"),
-        ("Taken", "AlreadyExists"),
-        ("Forbidden", "PermissionDenied"),
-        ("NotReady", "FailedPrecondition"),
-        ("Stale", "Aborted"),
-    ] {
-        let expected = format!(
-            "implRefusalfor{refusal}{{constREFUSAL_STATUS:BusinessStatus=BusinessStatus::{status};}}"
-        );
-        assert!(
-            flat.contains(&expected),
-            "{refusal}: {}",
-            generated[0].source
-        );
-    }
-}
-
-/// Every refusal declares its status, and the option marks a refusal
-/// message alone (C-0862, C-0746): a message some command refuses with
-/// that declares none, or `REFUSAL_STATUS_UNSPECIFIED`, and a status on a
-/// message no command refuses with, generation fails naming the message.
-#[test]
-fn test_a_refusal_status_anywhere_but_a_refusals_message_is_refused() {
-    let missing = |refusal: &str| MarkupError::RefusalStatusMissing {
-        refusal: refusal.to_string(),
-    };
-    for (file, error) in [
-        (
-            "bad/v1/refusal_status_missing.proto",
-            missing("bad.v1.PokeRefused"),
-        ),
-        (
-            "bad/v1/refusal_status_unspecified.proto",
-            missing("bad.v1.PokeRefused"),
-        ),
-        (
-            "bad/v1/refusal_status_unrefused.proto",
-            MarkupError::RefusalStatusMisplaced {
-                message: "bad.v1.Poked".to_string(),
-            },
-        ),
-    ] {
-        assert_eq!(
-            markup_domain(&descriptors(&[file]), &[file], &[("bad.v1", "crate::wire")])
-                .expect_err(file),
-            CodegenError::Markup(error),
-            "{file}"
-        );
-    }
+    assert!(!flat.contains("with_declared_status"), "{adapters}");
 }
 
 /// A domain type taking the name the domain layer gives a component's

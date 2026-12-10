@@ -127,7 +127,6 @@ impl ProjectorPanicked {
             .into_iter()
             .collect(),
             grpc: GrpcCode::Internal,
-            refusal: None,
         }
     }
 }
@@ -147,8 +146,8 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 pub(crate) async fn guarded_dispatch(
     name: &str,
     handler: &dyn DynProjectorHandler,
-    request: &angzarr_router::hpb::ProjectRequest,
-) -> Result<angzarr_router::hpb::ProjectResponse, CodedError> {
+    request: &angzarr_router::cpb::ProjectRequest,
+) -> Result<angzarr_router::cpb::ProjectResponse, CodedError> {
     let panicked = |payload: Box<dyn std::any::Any + Send>| {
         ProjectorPanicked {
             name: name.to_string(),
@@ -244,7 +243,7 @@ impl<'w> Waited<'w> {
         if self.failed.is_some() {
             return;
         }
-        let request = angzarr_router::hpb::ProjectRequest {
+        let request = angzarr_router::cpb::ProjectRequest {
             events: Some(book.clone()),
         };
         let cover = book.cover.clone().unwrap_or_default();
@@ -258,7 +257,11 @@ impl<'w> Waited<'w> {
             .await
         {
             Some(Ok(response)) => {
-                let next_sequence = book.pages.last().map_or(0, |page| page.sequence + 1);
+                let next_sequence = Some(angzarr_proto::v1::Sequence::at(
+                    book.pages
+                        .last()
+                        .map_or(0, |page| page.plain_sequence() + 1),
+                ));
                 self.answered
                     .entry(name.to_string())
                     .or_insert_with(|| Projection {
@@ -314,7 +317,7 @@ impl<'w> Waited<'w> {
                 self.answered.remove(name).unwrap_or_else(|| Projection {
                     cover: Some(stream.clone()),
                     projector: name.clone(),
-                    next_sequence: 0,
+                    next_sequence: Some(angzarr_proto::v1::Sequence::at(0)),
                     projection: None,
                 })
             })

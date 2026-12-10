@@ -63,7 +63,6 @@ the `LICENSE-*` files, `deny.toml` and this table to it.
 | `angzarr-yaml` | C | `Apache-2.0 OR BSD-3-Clause` | a strict YAML subset |
 | `angzarr-store-transfer` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | a store carried across a proto generation |
 | `angzarr-proto` | C | `Apache-2.0 OR BSD-3-Clause` | prost types of the wire contract |
-| `angzarr-proto-handler` | C | `Apache-2.0 OR BSD-3-Clause` | the handler layer's prost types |
 | `angzarr-proto-component` | C | `Apache-2.0 OR BSD-3-Clause` | the component contract's tonic stubs |
 | `angzarr-proto-transport-embedded` | C | `Apache-2.0 OR BSD-3-Clause` | the local-process transport's constants and keys |
 | `angzarr-proto-transport-distributed` | C | `Apache-2.0 OR BSD-3-Clause` | the distributed transport's stubs and envelopes |
@@ -73,10 +72,11 @@ the `LICENSE-*` files, `deny.toml` and this table to it.
 | `angzarr-codegen` | C | `Apache-2.0 OR BSD-3-Clause` | the generator core |
 | `angzarr-embedded-macros` | C | `Apache-2.0 OR BSD-3-Clause` | proc-macros over aggregates, policies and projectors |
 | `archlint` | C | `Apache-2.0 OR BSD-3-Clause` | module-level architecture rules for a workspace |
-| `angzarr-proto-transport-tail` | C | `Apache-2.0 OR BSD-3-Clause` | the remote projector's stubs (RemoteProjectorService) |
-| `angzarr-store-remote` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | a remote projector's subscriber: the bus's push Transport over Follow and EventRead over GetEvents |
+| `angzarr-store-remote` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams |
 | `angzarr-bus-nats` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the NATS JetStream adapter of the bus transport port (native only) |
 <!-- END licences.sh -->
+
+
 
 
 

@@ -20,7 +20,6 @@ message Book {
 }
 
 message BookRefuses {
-  option (io.angzarr.v1.refusal_status) = REFUSAL_STATUS_FAILED_PRECONDITION;
 }
 
 // Folded by the slot, and projected by the view.

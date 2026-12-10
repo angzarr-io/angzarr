@@ -9,9 +9,10 @@ compile_error!("run `just test` (every feature)");
 
 use std::sync::Arc;
 
-use angzarr_ports::angzarr_proto::v1::EventBook;
+use angzarr_ports::angzarr_proto::v1::{EventBook, Sequence};
 use angzarr_ports::contract::{
-    at, command, correlated, created_page, edition_stream, entry, event_ref, main_stream, page,
+    at, command, correlated, created_page, edition_stream, ended_meta, ended_page, entry,
+    event_ref, main_stream, page,
 };
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
@@ -96,8 +97,7 @@ async fn one_dyn_store_upcasts_to_each_port() {
 }
 
 /// Core's edition admin through `Arc<dyn DynEditions>`: a fork (a write,
-/// through the dyn store), `ListEditions` and the
-/// removal.
+/// through the dyn store), `ListEditions` and `EndEdition`.
 #[tokio::test]
 async fn editions_are_served_through_dyn() {
     let store = MemoryStore::new();
@@ -117,8 +117,14 @@ async fn editions_are_served_through_dyn() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "what-if");
     assert_eq!(listed[0].forks, [event_ref(e, 1)]);
-    assert_eq!(editions.remove_edition_stream(e).await, Ok(1));
-    assert_eq!(editions.list_editions().await, Ok(vec![]));
+    assert_eq!(editions.end_edition("what-if", &ended_meta()).await, Ok(1));
+    assert_eq!(
+        DynEventStore::read(&*events, e, 2, None)
+            .await
+            .unwrap()
+            .pages,
+        [ended_page(2)]
+    );
 }
 
 /// Core's queries through their dyn twins.
@@ -141,12 +147,12 @@ async fn core_reads_are_served_through_dyn() {
         Ok(vec![EventBook {
             cover: Some(s.to_cover()),
             pages: vec![correlated(0, 1, 7)],
-            next_sequence: 2,
+            next_sequence: Some(Sequence::at(2)),
             ..EventBook::default()
         }])
     );
     let all: Arc<dyn DynListStreams> = Arc::new(store);
-    assert_eq!(all.list_streams().await, Ok(vec![s.to_cover()]));
+    assert_eq!(all.list_streams(None).await, Ok(vec![s.to_cover()]));
 }
 
 /// Core's policy coordinator writes its step's outbox entries through the

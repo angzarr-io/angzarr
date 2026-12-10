@@ -36,12 +36,15 @@ macro_rules! services {
 fn every_component_service_has_a_generated_client_and_server() {
     let rows = services! {
         CommandHandlerService, command_handler_service_server::CommandHandlerServiceServer, command_handler_service_client::CommandHandlerServiceClient {
-            handle => "Handle",
+            handle => "Handle", record => "Record",
         }
         ComponentService, component_service_server::ComponentServiceServer, component_service_client::ComponentServiceClient {
             describe => "Describe",
         }
         PolicyService, policy_service_server::PolicyServiceServer, policy_service_client::PolicyServiceClient {
+            react => "React", translate => "Translate",
+        }
+        ProcessManagerService, process_manager_service_server::ProcessManagerServiceServer, process_manager_service_client::ProcessManagerServiceClient {
             react => "React", translate => "Translate",
         }
         ProjectorService, projector_service_server::ProjectorServiceServer, projector_service_client::ProjectorServiceClient {
@@ -91,9 +94,9 @@ fn describe_takes_the_packages_empty_request_and_core_answers() {
 }
 
 #[test]
-fn the_rpcs_take_and_answer_the_handler_layers_messages() {
-    // Decision 14.78: the services are retyped onto the handler layer;
-    // Describe alone answers core's descriptor.
+fn the_rpcs_take_and_answer_the_packages_own_messages() {
+    // Decision 14.78: the handler layer's messages live beside the services
+    // that carry them; Describe alone answers core's descriptor.
     let set = prost_types::FileDescriptorSet::decode(angzarr_proto_component::FILE_DESCRIPTOR_SET)
         .unwrap();
     let mut found = BTreeMap::new();
@@ -111,11 +114,26 @@ fn the_rpcs_take_and_answer_the_handler_layers_messages() {
             }
         }
     }
-    let h = |m: &str| format!(".io.angzarr.handler.v1.{m}");
+    let h = |m: &str| format!(".io.angzarr.component.v1.{m}");
     let expected = BTreeMap::from([
         (
             "CommandHandlerService.Handle".to_string(),
             (h("HandleRequest"), h("HandleResponse")),
+        ),
+        (
+            "CommandHandlerService.Record".to_string(),
+            (h("RecordRequest"), h("RecordResponse")),
+        ),
+        (
+            "ProcessManagerService.React".to_string(),
+            (h("ProcessManagerRequest"), h("ProcessManagerResponse")),
+        ),
+        (
+            "ProcessManagerService.Translate".to_string(),
+            (
+                h("ProcessManagerTranslateRequest"),
+                h("ProcessManagerResponse"),
+            ),
         ),
         (
             "ComponentService.Describe".to_string(),
@@ -145,7 +163,7 @@ fn the_rpcs_take_and_answer_the_handler_layers_messages() {
 }
 
 #[test]
-fn the_contract_imports_only_the_handler_layer_and_core() {
+fn the_contract_imports_only_itself_and_core() {
     let set = prost_types::FileDescriptorSet::decode(angzarr_proto_component::FILE_DESCRIPTOR_SET)
         .unwrap();
     let ours: Vec<_> = set
@@ -153,11 +171,11 @@ fn the_contract_imports_only_the_handler_layer_and_core() {
         .iter()
         .filter(|f| f.package() == "io.angzarr.component.v1")
         .collect();
-    assert_eq!(ours.len(), 5, "the five services' files");
+    assert_eq!(ours.len(), 6, "the six services' files");
     for file in ours {
         for import in &file.dependency {
             assert!(
-                import.starts_with("io/angzarr/handler/v1/")
+                import.starts_with("io/angzarr/component/v1/")
                     || import.starts_with("io/angzarr/v1/")
                     || import.starts_with("google/protobuf/"),
                 "{} imports {import}",

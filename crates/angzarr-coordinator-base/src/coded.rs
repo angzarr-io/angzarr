@@ -7,7 +7,6 @@ use std::fmt;
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::ReasonSurface;
 use coded_diagnostic::{Arg, Diagnostic};
-use prost_types::Any;
 
 use crate::Code;
 
@@ -18,16 +17,13 @@ use crate::Code;
 /// `ErrorInfo` reason and the status message alike. `args` are the
 /// `ErrorInfo` metadata, a wrapped cause flattened into them as `cause` and
 /// `cause.<arg>`. `code` is the status it travels with. This is the
-/// router's `CodedError` without tonic. `refusal` is a command's typed
-/// refusal object, packed (one of its `refuses` types): the key and args
-/// say THAT it was refused, the object carries the fields a reader needs, so
-/// a frontend that maps this to a transport status carries it beside them.
+/// router's `CodedError` without tonic. It is never a business refusal: a
+/// refusal is an OK answer ([`Answer::Refused`](crate::Answer::Refused)).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Coded {
     pub code: Code,
     pub key: String,
     pub args: BTreeMap<String, String>,
-    pub refusal: Option<Any>,
 }
 
 impl Coded {
@@ -41,15 +37,6 @@ impl Coded {
             code,
             key: key.into(),
             args: args.into_iter().collect(),
-            refusal: None,
-        }
-    }
-
-    /// This refusal carrying its typed refusal object, packed.
-    pub fn with_refusal(self, refusal: Any) -> Coded {
-        Coded {
-            refusal: Some(refusal),
-            ..self
         }
     }
 

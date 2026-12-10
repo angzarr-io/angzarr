@@ -21,15 +21,15 @@
 //! the base section holds every store to the fork rule (an unforked stream
 //! reads as main's, any other input to it is refused, a forked stream reads
 //! main below its fork, main is never written); `editions` adds the
-//! administration (listing, deletion by enumeration) and the what-if
-//! scenario.
+//! administration (listing, ending by enumeration: decision 14.129) and the
+//! what-if scenario.
 //!
 //! | Section | Needs | Takes |
 //! |---|---|---|
 //! | `base` (the form with no section name) | [`Store`] | a store |
 //! | `purge` | [`Purge`] | a store |
 //! | `editions` | [`Editions`] | a store |
-//! | `editions_outbox` | [`Editions`], [`Outbox`] | a store |
+//! | `editions_purge` | [`Editions`], [`Purge`] | a store |
 //! | `shared_handles` (was `pair`) | [`Store`] | two handles |
 //! | `shared_handles_read` (was `read`) | [`ReadStore`] | two handles |
 //! | `shared_handles_read_purge` (was `read_purge`) | [`ReadStore`], [`Purge`] | two handles |
@@ -49,7 +49,6 @@
 //! | `dead_letters` | [`DeadLetterStore`] | a store |
 //! | `dead_letters_watch` | [`DeadLetterStore`], [`Watch`] | a store |
 //! | `dead_letters_purge` | [`DeadLetterStore`], [`Purge`] | a store |
-//! | `dead_letters_editions` | [`DeadLetterStore`], [`Editions`] | a store |
 //! | `export` | [`Export`] | a store |
 //! | `shared_handles_export` (was `export_pair`) | [`Export`] | two handles |
 //! | `export_dead_letters` | [`Export`], [`DeadLetterStore`] | a store |
@@ -108,12 +107,14 @@
 
 use std::future::Future;
 
-use angzarr_proto::ids::fact_command_id;
+use angzarr_proto::ids::external_fact_id;
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
+use angzarr_proto::v1::{command_cause, fact_cause};
 use angzarr_proto::v1::{
-    event_page, meta_event, AngzarrDeadLetter, CommandCause, Cover, EditionCreated, EditionSummary,
-    EventBook, EventMeta, EventPage, EventRef, FactCause, FactOrigin, MetaEvent, Snapshot,
+    event_page, meta_event, AngzarrDeadLetter, ClientCause, CommandCause, Cover, EditionCreated,
+    EditionSummary, EventBook, EventMeta, EventPage, EventRef, FactCause, FactOrigin, MetaEvent,
+    Sequence, Snapshot,
 };
 use prost::Message;
 use prost_types::{Any, Timestamp};
@@ -164,17 +165,18 @@ pub fn edition_stream(domain: &'static str, n: u8, edition: &'static str) -> Str
 fn by_command(id: Uuid) -> Causation {
     Causation::Command(CommandCause {
         command_id: Some(id.into()),
+        provenance: Some(command_cause::Provenance::Client(ClientCause {})),
     })
 }
 
 /// An event's cause when the fact `id` from `external_id` produced it.
 fn by_fact(id: Uuid, external_id: &str, description: &str) -> Causation {
     Causation::Fact(FactCause {
-        command_id: Some(id.into()),
-        origin: Some(FactOrigin {
+        fact_id: Some(id.into()),
+        provenance: Some(fact_cause::Provenance::External(FactOrigin {
             external_id: external_id.to_string(),
             description: description.to_string(),
-        }),
+        })),
     })
 }
 
@@ -191,7 +193,7 @@ pub fn correlated(sequence: u64, n: u8, c: u8) -> EventPage {
 /// A snapshot after event `sequence`, under `rules`.
 pub fn snapshot(sequence: u64, rules: &str) -> Snapshot {
     Snapshot {
-        sequence,
+        sequence: Some(Sequence::at(sequence)),
         state: Some(Any {
             type_url: "/angzarr.contract.v1.State".to_string(),
             value: sequence.to_be_bytes().to_vec(),
@@ -201,9 +203,9 @@ pub fn snapshot(sequence: u64, rules: &str) -> Snapshot {
 }
 
 /// The id a fact with `external_id` deduplicates under: its derived
-/// command id (`angzarr_proto::ids::fact_command_id`).
+/// fact id (`angzarr_proto::ids::external_fact_id`).
 pub fn fact_id(external_id: &str) -> Uuid {
-    Uuid::try_from(&fact_command_id(external_id)).expect("a derived id is 16 bytes")
+    Uuid::try_from(&external_fact_id(external_id)).expect("a derived id is 16 bytes")
 }
 
 /// The event at `sequence` produced by the fact `external_id`: caused by
@@ -280,7 +282,7 @@ fn stamped(sequence: u64, causation: Causation, correlation: u8) -> EventPage {
             recorded_at: Some(at(sequence)),
             rules_version: "v1".to_string(),
         }),
-        sequence,
+        sequence: Some(Sequence::at(sequence)),
     }
 }
 
@@ -305,6 +307,19 @@ pub fn created_page(sequence: u64) -> EventPage {
         kind: Some(meta_event::Kind::Created(EditionCreated {})),
     }));
     page
+}
+
+/// What `EndEdition` stamps each stream's `EditionEnded` with: the meta of
+/// one administrative write (decision 14.129).
+pub fn ended_meta() -> EventMeta {
+    let mut page = stamped(0xE0, by_command(command(0xE0)), 0xE0);
+    page.meta.take().expect("stamped pages carry meta")
+}
+
+/// A stream's end in its edition at `sequence`: the meta-event
+/// `EditionEnded`, stamped [`ended_meta`], as `EndEdition` appends it.
+pub fn ended_page(sequence: u64) -> EventPage {
+    crate::store::edition_ended(sequence, &ended_meta())
 }
 
 /// Write `pages` to `stream` at `expected`, and nothing else: the stream's
@@ -343,7 +358,7 @@ pub fn mark(key: PositionKey<'_>, expected: u64, next: u64) -> Mark<'_> {
 pub fn event_ref(stream: StreamRef<'_>, sequence: u64) -> EventRef {
     EventRef {
         stream: Some(stream.to_cover()),
-        sequence,
+        sequence: Some(Sequence::at(sequence)),
     }
 }
 
@@ -389,11 +404,14 @@ pub async fn append_refuses_a_stale_first_sequence<S: Store>(store: S) {
     let stale = [page(0, 2), page(1, 2)];
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     assert_eq!(
-        append(&store, s, stale[0].sequence, &stale).await,
+        append(&store, s, stale[0].plain_sequence(), &stale).await,
         Err(conflict(s, 0, 1))
     );
     let fresh = [page(1, 2), page(2, 2)];
-    assert_eq!(append(&store, s, fresh[0].sequence, &fresh).await, Ok(3));
+    assert_eq!(
+        append(&store, s, fresh[0].plain_sequence(), &fresh).await,
+        Ok(3)
+    );
 }
 
 pub async fn an_empty_append_checks_and_creates_nothing<S: Store>(store: S) {
@@ -1553,7 +1571,11 @@ where
     assert_eq!(store.purge(e, 6).await, Ok(1), "the events after it");
     let twice = store.read(e, 0, None).await.unwrap();
     assert_eq!(
-        twice.pages.iter().map(|p| p.sequence).collect::<Vec<_>>(),
+        twice
+            .pages
+            .iter()
+            .map(EventPage::plain_sequence)
+            .collect::<Vec<_>>(),
         [0, 1, 2, 4, 6],
         "both tombstones, the fork, main's below it"
     );
@@ -1579,6 +1601,24 @@ where
         "still main's"
     );
     assert_eq!(store.read(main, 0, None).await.unwrap().pages, [page(0, 1)]);
+}
+
+/// An ended stream takes no tombstone, as it takes no event (decision
+/// 14.129): its purge is refused `EditionEnded`, removing nothing.
+#[cfg(feature = "purge")]
+pub async fn an_ended_stream_is_not_purged<S>(store: S)
+where
+    S: Store + Editions + Purge,
+{
+    let e = edition_stream("account", 1, "what-if");
+    let own = forked_with_rows(&store, e).await;
+    store.end_edition("what-if", &ended_meta()).await.unwrap();
+    let before = rows(&store, e, key("h", e)).await;
+    assert_eq!(
+        store.purge(e, own + 2).await,
+        Err(StoreError::edition_ended(e))
+    );
+    assert_rows(&store, e, key("h", e), &before, "nothing removed").await;
 }
 
 // --------------------------------------------------------- editions (opt-in)
@@ -1657,119 +1697,169 @@ async fn forked_with_rows<S: Store>(store: &S, s: StreamRef<'_>) -> u64 {
     at
 }
 
-/// `DeleteEdition` as a runtime runs it on the store (decision 14.107):
-/// enumerate `edition`'s forked streams by `ListEditions`, and remove each.
-async fn delete_edition<S: Store + Editions>(store: &S, edition: &str) {
-    let listed = store.list_editions().await.unwrap();
-    for fork in listed
-        .iter()
-        .filter(|e| e.name == edition)
-        .flat_map(|e| &e.forks)
-    {
-        let cover = fork.stream.as_ref().expect("a fork names its stream");
-        let s = StreamRef::try_from(cover).expect("a listed stream is one");
-        store.remove_edition_stream(s).await.unwrap();
-    }
-}
-
 /// The names of the editions the store lists.
 async fn edition_names<S: Editions>(store: &S) -> Vec<String> {
     let listed = store.list_editions().await.unwrap();
     listed.into_iter().map(|s| s.name).collect()
 }
 
-/// Decision 14.107, deletion by enumeration: removing an edition stream
-/// removes every row of it directly (its events, the fork included, its
-/// snapshot, the positions on it), with nothing appended. It reads as
-/// main's again, and a later input to it is refused `EditionNotForked`;
-/// main and other editions are untouched. Main is never removed; a stream
-/// with no row left answers 0.
-pub async fn a_removed_edition_stream_loses_every_row_of_it<S>(store: S)
+/// Decision 14.129, ending by enumeration: `EndEdition` appends one
+/// `EditionEnded`, stamped as asked, at the head of every stream forked in
+/// the edition, and removes nothing: each stream keeps its rows (events,
+/// snapshot, positions) and reads its history then its end; the edition
+/// stays listed; main and other editions are untouched.
+pub async fn ending_an_edition_appends_an_edition_ended_to_each_forked_stream<S>(store: S)
 where
     S: Store + Editions,
 {
     let main = main_stream("account", 1);
-    let (e, kept) = (
+    let (e, other, kept) = (
         edition_stream("account", 1, "what-if"),
+        edition_stream("ledger", 1, "what-if"),
         edition_stream("account", 1, "keep"),
     );
     rows_at(&store, main, 0, 1, "v1").await;
-    for s in [e, kept] {
-        forked_with_rows(&store, s).await;
-    }
+    let own = forked_with_rows(&store, e).await;
+    fork(&store, other).await;
+    forked_with_rows(&store, kept).await;
     let mains = rows(&store, main, key("h", main)).await;
     let kepts = rows(&store, kept, key("h", kept)).await;
+    let before = rows(&store, e, key("h", e)).await;
     assert_eq!(
-        store.remove_edition_stream(main).await,
-        Err(StoreError::EditionNameRequired),
-        "main is never removed"
-    );
-    assert_rows(&store, main, key("h", main), &mains, "nothing removed").await;
-    assert_eq!(
-        store.remove_edition_stream(e).await,
+        store.end_edition("what-if", &ended_meta()).await,
         Ok(2),
-        "its two events: the fork and its own"
+        "both of its streams ended"
     );
-    assert_rows(
-        &store,
-        e,
-        key("h", e),
-        &(mains.0.clone(), None, 0),
-        "main's again: its events, no snapshot of its own, no position",
-    )
-    .await;
+    let (ended, snapshotted, position) = rows(&store, e, key("h", e)).await;
+    let mut history = before.0.pages.clone();
+    history.push(ended_page(own + 1));
+    assert_eq!(ended.pages, history, "its history, then its end");
+    assert_eq!(ended.next_sequence, own + 2);
     assert_eq!(
-        append(&store, e, 1, &[page(1, 3)]).await,
-        Err(StoreError::edition_not_forked(e)),
-        "unforked again"
+        (snapshotted, position),
+        (before.1, before.2),
+        "nothing of it removed"
     );
     assert_eq!(
-        store.remove_edition_stream(e).await,
-        Ok(0),
-        "removed already: nothing left"
+        store.read(other, 0, None).await.unwrap().pages,
+        [created_page(0), ended_page(1)],
+        "a stream with no event of its own past its fork ends too"
     );
-    assert_eq!(edition_names(&store).await, ["keep"]);
-    assert_eq!(store.covers("account").await, Ok(covers(&[main, kept])));
+    assert_eq!(edition_names(&store).await, ["keep", "what-if"]);
     assert_rows(&store, main, key("h", main), &mains, "main untouched").await;
     assert_rows(&store, kept, key("h", kept), &kepts, "another untouched").await;
 }
 
-/// Decision 14.107: an edition is deleted stream by stream, by
-/// enumeration of its forks. Removing one stream leaves the others with
-/// their rows and the edition listed; once every forked stream is removed,
-/// the edition is gone.
-pub async fn an_edition_is_deleted_by_removing_each_forked_stream<S>(store: S)
+/// Decision 14.129 and ruling Q5 (2026-12-09): ending is idempotent per
+/// stream. A stream already ended is left as it is, so ending again writes
+/// nothing; a stream forked into the edition after it ended is ended by
+/// the next call, alone.
+pub async fn ending_an_edition_again_ends_only_what_has_not_ended<S>(store: S)
 where
     S: Store + Editions,
 {
-    let (first, second) = (
+    let (first, late) = (
         edition_stream("player", 1, "what-if"),
         edition_stream("table", 1, "what-if"),
     );
     fork(&store, first).await;
-    forked_with_rows(&store, second).await;
-    assert_eq!(store.remove_edition_stream(first).await, Ok(1));
-    assert_eq!(store.head(first).await.unwrap().next_sequence, 0);
+    assert_eq!(store.end_edition("what-if", &ended_meta()).await, Ok(1));
+    let ended = store.read(first, 0, None).await.unwrap();
     assert_eq!(
-        store.head(second).await.unwrap().next_sequence,
-        2,
-        "a stream not yet removed keeps its rows"
+        store.end_edition("what-if", &ended_meta()).await,
+        Ok(0),
+        "every stream ended already"
     );
-    let listed = store.list_editions().await.unwrap();
-    assert_eq!(listed.len(), 1, "and the edition stays listed");
-    assert_eq!(listed[0].forks, [event_ref(second, 0)]);
-    delete_edition(&store, "what-if").await;
-    assert_eq!(store.list_editions().await, Ok(vec![]), "nothing remains");
-    assert_eq!(store.head(second).await.unwrap().next_sequence, 0);
+    assert_eq!(
+        store.read(first, 0, None).await.unwrap(),
+        ended,
+        "nothing written again"
+    );
+    fork(&store, late).await;
+    assert_eq!(store.end_edition("what-if", &ended_meta()).await, Ok(1));
+    assert_eq!(
+        store.read(late, 0, None).await.unwrap().pages,
+        [created_page(0), ended_page(1)]
+    );
+    assert_eq!(store.read(first, 0, None).await.unwrap(), ended);
 }
 
-/// Decision 14.107: once an edition is deleted, work in flight in it is
-/// refused: a step's position on a removed stream of it is refused
-/// `EditionNotFound` (it would leave a row of the edition behind), and an
-/// input to the stream `EditionNotForked`. While the edition exists, a
-/// position on any stream of it lands, forked or not. Only a fork brings
-/// the name back, and its write may carry a position on its stream.
-pub async fn after_deletion_only_a_fork_brings_the_edition_back<S>(store: S)
+/// Edition-meta-events.md §5: main is unnamed and can never be ended, and
+/// an edition no stream is forked in is unknown. Both are refused, writing
+/// nothing.
+pub async fn ending_needs_an_edition_that_exists<S>(store: S)
+where
+    S: Store + Editions,
+{
+    let main = main_stream("account", 1);
+    append(&store, main, 0, &[page(0, 1)]).await.unwrap();
+    assert_eq!(
+        store.end_edition("", &ended_meta()).await,
+        Err(StoreError::EditionNameRequired)
+    );
+    assert_eq!(
+        store.end_edition("what-if", &ended_meta()).await,
+        Err(StoreError::EditionNotFound {
+            name: "what-if".to_string(),
+        })
+    );
+    assert_eq!(store.list_editions().await, Ok(vec![]), "nothing created");
+    assert_eq!(
+        store.read(main, 0, None).await.unwrap().pages,
+        [page(0, 1)],
+        "main untouched"
+    );
+}
+
+/// Decision 14.129: an ended stream's last event is its `EditionEnded`.
+/// A later write of events to it is refused `EditionEnded`, landing
+/// nothing of the write; a write of marks on it lands (a handler moves
+/// past the `EditionEnded` it was handed). Another edition's version of
+/// the stream, and main's, are written as before.
+pub async fn an_ended_stream_takes_no_more_events<S>(store: S)
+where
+    S: Store + Editions,
+{
+    let main = main_stream("account", 1);
+    let (e, other) = (
+        edition_stream("account", 1, "what-if"),
+        edition_stream("account", 1, "other"),
+    );
+    fork(&store, e).await;
+    fork(&store, other).await;
+    store.end_edition("what-if", &ended_meta()).await.unwrap();
+    let ended = store.read(e, 0, None).await.unwrap();
+    let positions = [mark(key("projector", e), 0, 2)];
+    let pages = [page(2, 2)];
+    assert_eq!(
+        store
+            .write(Write {
+                marks: &positions,
+                ..Write::append("account", e, 2, &pages)
+            })
+            .await,
+        Err(StoreError::edition_ended(e)),
+        "an event after its end"
+    );
+    assert_eq!(store.read(e, 0, None).await.unwrap(), ended);
+    assert_eq!(store.position(key("projector", e)).await, Ok(0));
+    assert_eq!(
+        store.write(Write::marks("projector", &positions)).await,
+        Ok(Written::default()),
+        "a handler moves past the end"
+    );
+    assert_eq!(store.position(key("projector", e)).await, Ok(2));
+    assert_eq!(append(&store, other, 1, &[page(1, 3)]).await, Ok(2));
+    assert_eq!(append(&store, main, 0, &[page(0, 4)]).await, Ok(1));
+}
+
+/// Decision 14.107: only a fork makes an edition. A step's position on a
+/// stream of an edition no stream is forked in is refused `EditionNotFound`
+/// (it would leave a row of an edition that does not exist), and lands
+/// nothing; once any stream of the edition is forked, a position on any
+/// stream of it lands, forked or not, and a fork's write may carry a
+/// position on its own stream.
+pub async fn only_a_fork_makes_an_edition<S>(store: S)
 where
     S: Store + Editions,
 {
@@ -1777,35 +1867,19 @@ where
         edition_stream("player", 1, "what-if"),
         edition_stream("table", 1, "what-if"),
     );
-    fork(&store, origin).await;
-    fork(&store, other).await;
-    let unforked = edition_stream("ledger", 1, "what-if");
-    put(&store, key("ledger-view", unforked), 1).await.unwrap();
-    assert_eq!(
-        store.position(key("ledger-view", unforked)).await,
-        Ok(1),
-        "a position on an unforked stream of a live edition lands"
-    );
-    delete_edition(&store, "what-if").await;
     let positions = [mark(key("table-player", origin), 0, 2)];
     assert_eq!(
         store.write(Write::marks("table-player", &positions)).await,
         Err(StoreError::EditionNotFound {
             name: "what-if".to_string(),
         }),
-        "a step's position on a removed stream re-creates nothing"
+        "a position on a stream of no edition"
     );
     assert_eq!(
         store.position(key("table-player", origin)).await,
         Ok(0),
         "nothing landed"
     );
-    assert_eq!(
-        append(&store, origin, 0, &[page(0, 3)]).await,
-        Err(StoreError::edition_not_forked(origin)),
-        "an input to a removed stream"
-    );
-    assert_eq!(store.list_editions().await, Ok(vec![]), "not listed");
     let fork_page = [created_page(0)];
     assert_eq!(
         store
@@ -1817,9 +1891,15 @@ where
         Ok(Written {
             next_sequence: Some(1)
         }),
-        "a fork brings the name back, with a position on its stream"
+        "a fork makes the edition, with a position on its stream"
     );
     assert_eq!(store.position(key("table-player", origin)).await, Ok(2));
+    put(&store, key("ledger-view", other), 1).await.unwrap();
+    assert_eq!(
+        store.position(key("ledger-view", other)).await,
+        Ok(1),
+        "a position on an unforked stream of an edition that exists lands"
+    );
 }
 
 /// One step on `s`, as a command handler and a projector take it: event
@@ -1841,8 +1921,8 @@ async fn step_at_head<S: Store>(store: &S, s: StreamRef<'_>, k: PositionKey<'_>,
 
 /// The reference what-if (the owner's use: games and AI experimentation):
 /// fork a stream into an edition, run several steps there, read both
-/// timelines, delete the edition (by enumeration), and main is
-/// byte-for-byte as main alone made it.
+/// timelines, end the edition (by enumeration), and main is byte-for-byte
+/// as main alone made it.
 pub async fn a_what_if_edition_runs_beside_main_and_leaves_main_untouched<S>(store: S)
 where
     S: Store + Editions,
@@ -1890,91 +1970,20 @@ where
     assert_eq!(position, 7);
     let main_alone = rows(&store, main, projector(main)).await;
     assert_eq!(main_alone.0.pages.len(), 4, "main's timeline: its own four");
-    delete_edition(&store, "what-if").await;
+    store.end_edition("what-if", &ended_meta()).await.unwrap();
     assert_rows(
         &store,
         main,
         projector(main),
         &main_alone,
-        "the delete never touches main",
+        "the end never touches main",
     )
     .await;
-    assert_eq!(store.list_editions().await, Ok(vec![]));
-    assert_eq!(
-        store.read(e, 0, None).await.unwrap(),
-        main_alone.0,
-        "gone: main's version"
-    );
-}
-
-/// Decision 14.107: an edition's outbox entries are its rows. Removing an
-/// edition stream removes the entries of its edition written with it (its
-/// events, or a position on it), undelivered; another stream's entries,
-/// and main's, stay pending.
-pub async fn a_removed_edition_stream_takes_the_outbox_entries_written_with_it<S>(store: S)
-where
-    S: Store + Editions + Outbox,
-{
-    let (e, other) = (
-        edition_stream("player", 1, "what-if"),
-        edition_stream("table", 1, "what-if"),
-    );
-    fork(&store, e).await;
-    fork(&store, other).await;
-    // A policy's step on e: its position past e's fork and its command to
-    // the next domain, in the edition; and one with e's own events.
-    let carried = [entry_in(1, "player-table", 1, "what-if")];
-    let positions = [mark(key("player-table", e), 0, 1)];
-    store
-        .write(Write {
-            marks: &positions,
-            outbox: &carried,
-            ..Write::by("player-table")
-        })
-        .await
-        .unwrap();
-    let with_events = [entry_in(2, "player", 2, "what-if")];
-    let pages = [page(1, 5)];
-    store
-        .write(Write {
-            outbox: &with_events,
-            ..Write::append("player", e, 1, &pages)
-        })
-        .await
-        .unwrap();
-    let others = [entry_in(3, "table-player", 3, "what-if")];
-    let positions = [mark(key("table-player", other), 0, 1)];
-    store
-        .write(Write {
-            marks: &positions,
-            outbox: &others,
-            ..Write::by("table-player")
-        })
-        .await
-        .unwrap();
-    let mains = [entry(4, "player-table", 4)];
-    put_outbox(&store, &mains).await;
-    assert_eq!(
-        store.pending(10).await.map(|p| p.len()),
-        Ok(4),
-        "every entry pending before"
-    );
-    assert_eq!(store.remove_edition_stream(e).await, Ok(2));
-    let left = store.pending(10).await.unwrap();
-    assert!(
-        same_entries(&left, &[&others[0], &mains[0]]),
-        "its entries gone, undelivered; another stream's and main's kept, in no order across streams: {left:?}"
-    );
-    assert_eq!(
-        store.position(key("player-table", e)).await,
-        Ok(0),
-        "its positions too"
-    );
-    assert_eq!(
-        store.position(key("table-player", other)).await,
-        Ok(1),
-        "another stream's kept"
-    );
+    assert_eq!(edition_names(&store).await, ["what-if"]);
+    let ended = store.read(e, 0, None).await.unwrap().pages;
+    assert_eq!(ended.len(), 8, "its timeline, then its end");
+    assert_eq!(ended[..7], timeline.pages[..]);
+    assert_eq!(ended[7], ended_page(7));
 }
 
 // --------------------------------------------------- read units (opt-in)
@@ -2446,7 +2455,7 @@ where
     let book = |s: StreamRef<'_>, pages: Vec<EventPage>, next| EventBook {
         cover: Some(s.to_cover()),
         pages,
-        next_sequence: next,
+        next_sequence: Some(Sequence::at(next)),
         ..EventBook::default()
     };
     assert_eq!(
@@ -2506,7 +2515,7 @@ where
         .unwrap();
     let mut every = store.covers("account").await.unwrap();
     every.extend(store.covers("ledger").await.unwrap());
-    assert_eq!(store.list_streams().await, Ok(every.clone()));
+    assert_eq!(store.list_streams(None).await, Ok(every.clone()));
     assert_eq!(
         every,
         covers(&[
@@ -2516,6 +2525,35 @@ where
             main_stream("ledger", 1),
         ])
     );
+}
+
+/// Decision 14.128, `ListStreams`' domain filter: with a domain, exactly
+/// that domain's covers (every edition's, in `covers`' order), never
+/// another's; a domain holding no stream lists none.
+pub async fn list_streams_for_a_domain_is_that_domains_covers<S>(store: S)
+where
+    S: Store + ListStreams,
+{
+    append(&store, main_stream("ledger", 1), 0, &[page(0, 1)])
+        .await
+        .unwrap();
+    fork(&store, edition_stream("account", 1, "a")).await;
+    for s in [main_stream("account", 2), main_stream("accounts", 1)] {
+        append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    }
+    assert_eq!(
+        store.list_streams(Some("account")).await,
+        Ok(covers(&[
+            main_stream("account", 2),
+            edition_stream("account", 1, "a"),
+        ])),
+        "its own streams, of every edition, and not a domain it prefixes"
+    );
+    assert_eq!(
+        store.list_streams(Some("ledger")).await,
+        Ok(covers(&[main_stream("ledger", 1)]))
+    );
+    assert_eq!(store.list_streams(Some("order")).await, Ok(vec![]));
 }
 
 /// A handler's record, every stream it holds a position on above 0, in
@@ -2572,7 +2610,7 @@ where
     store.purge(s, 2).await.unwrap();
     assert_eq!(store.processed("h").await, Ok(vec![(s.to_cover(), 2)]));
     assert_eq!(
-        store.list_streams().await,
+        store.list_streams(None).await,
         Ok(vec![s.to_cover()]),
         "the store lists it still: a purged stream is destroyed, not gone"
     );
@@ -3294,28 +3332,6 @@ where
     );
 }
 
-/// The removal of a deleted edition stream removes the letters about it,
-/// never main's.
-pub async fn a_removed_edition_stream_takes_its_dead_letters<S>(store: S)
-where
-    S: Store + Editions + DeadLetterStore,
-{
-    let main = main_stream("order", 1);
-    let e = edition_stream("order", 1, "what-if");
-    append(&store, main, 0, &[page(0, 1)]).await.unwrap();
-    fork(&store, e).await;
-    let in_edition = dead_letter(e, DeadLetterAt::Sequence(1), "wallet", 1);
-    let on_main = dead_letter(main, DeadLetterAt::Sequence(0), "wallet", 2);
-    put_dead_letters(&store, &[in_edition, on_main.clone()]).await;
-    store.remove_edition_stream(e).await.unwrap();
-    assert_eq!(store.dead_letters(e).await, Ok(vec![]), "removed with it");
-    assert_eq!(
-        store.dead_letters(main).await,
-        Ok(vec![on_main]),
-        "main's kept"
-    );
-}
-
 /// Every change to the letters kept is a commit: a write of letters
 /// alone, a drain and a removal each change the change token, to a token
 /// not seen before.
@@ -3949,7 +3965,7 @@ async fn futures_join<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output
 /// at, and a letter's component its letter's `source_component`.
 #[derive(Clone, PartialEq, Debug)]
 enum Exported {
-    Page(Cover, EventPage),
+    Page(Cover, Box<EventPage>),
     Snapshot(Cover, Snapshot),
     Position(Cover, String, u64),
     DeadLetter(Box<DeadLetter>),
@@ -3969,10 +3985,11 @@ fn exported(rows: Vec<ExportRow>) -> Vec<Exported> {
                 let page = EventPage::decode(stored.as_slice())
                     .unwrap_or_else(|e| panic!("an exported page does not decode: {e}"));
                 assert_eq!(
-                    page.sequence, sequence,
+                    page.plain_sequence(),
+                    sequence,
                     "a page is exported at the sequence it holds"
                 );
-                Exported::Page(stream, page)
+                Exported::Page(stream, Box::new(page))
             }
             ExportRow::Snapshot { stream, stored } => Exported::Snapshot(
                 stream,
@@ -4015,7 +4032,7 @@ async fn export_of<S: Export>(store: &S, what: &str) -> Vec<Exported> {
 fn pages_of(stream: StreamRef<'_>, pages: &[EventPage]) -> Vec<Exported> {
     pages
         .iter()
-        .map(|p| Exported::Page(stream.to_cover(), p.clone()))
+        .map(|p| Exported::Page(stream.to_cover(), Box::new(p.clone())))
         .collect()
 }
 
@@ -4282,15 +4299,17 @@ macro_rules! store_contract {
     (editions, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             list_editions_derives_each_edition_from_its_fork_events,
-            a_removed_edition_stream_loses_every_row_of_it,
-            an_edition_is_deleted_by_removing_each_forked_stream,
-            after_deletion_only_a_fork_brings_the_edition_back,
+            ending_an_edition_appends_an_edition_ended_to_each_forked_stream,
+            ending_an_edition_again_ends_only_what_has_not_ended,
+            ending_needs_an_edition_that_exists,
+            an_ended_stream_takes_no_more_events,
+            only_a_fork_makes_an_edition,
             a_what_if_edition_runs_beside_main_and_leaves_main_untouched,
         );
     };
-    (editions_outbox, $(#[$t:meta])+, $f:expr) => {
+    (editions_purge, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_removed_edition_stream_takes_the_outbox_entries_written_with_it,
+            an_ended_stream_is_not_purged,
         );
     };
     (read, $(#[$t:meta])+, $f:expr) => {
@@ -4343,6 +4362,7 @@ macro_rules! store_contract {
     (list_streams, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             list_streams_is_every_domains_covers_in_order,
+            list_streams_for_a_domain_is_that_domains_covers,
         );
     };
     (processed, $(#[$t:meta])+, $f:expr) => {
@@ -4395,11 +4415,6 @@ macro_rules! store_contract {
     (dead_letters_purge, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             a_purge_removes_the_dead_letters_about_its_stream,
-        );
-    };
-    (dead_letters_editions, $(#[$t:meta])+, $f:expr) => {
-        $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_removed_edition_stream_takes_its_dead_letters,
         );
     };
     (export, $(#[$t:meta])+, $f:expr) => {

@@ -29,18 +29,18 @@
 //!   one of its declared typed refusal objects (decision 14.95: typed
 //!   refusals only), and [`Unrefusable`], what a command that declares
 //!   none fails with.
-//! - [`Failed`], [`BusinessStatus`], [`RetryableStatus`] and [`Fails`]:
-//!   what a command handler or a continuation step fails with, a business
-//!   refusal (under a status of the business set), an immediate return
-//!   (ABORTED), a fatal bug, or a retryable bug (under the status it
-//!   picks).
+//! - [`Failed`], [`RetryableStatus`] and [`Fails`]: what a command
+//!   handler or a continuation step fails with, a business refusal (an OK
+//!   answer, never a status), a fatal bug, or a retryable bug (under the
+//!   status it picks).
 //! - [`Refused`]: a refusal of a command a policy sent, as its ONE
 //!   Translate callback reads it (decision 14.89).
 //! - [`ProcessManager`]: what sets a process manager, a domain, apart: its
 //!   starting inputs. [`Compensation`] its rollback (angzarr decision
 //!   14.74): each step paired in code with its undo, the failed event and
-//!   the completed steps' undos, newest first, a late reply undone at once,
-//!   and an undo that becomes a command refused at registration
+//!   the completed steps' undos to send, newest first ([`Compensated`]), a
+//!   step completed late undone at once, and an undo that is a command
+//!   refused at registration
 //!   ([`UndoTargetsCommand`]; decision 14.83).
 //! - [`Routed`]: a marked-up domain's handlers, registered on
 //!   angzarr-router's table.
@@ -76,8 +76,8 @@ use std::fmt;
 
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventRef, FactOrigin, Uuid};
+use angzarr_router::cpb;
 use angzarr_router::error::HandlerError;
-use angzarr_router::hpb;
 use coded_diagnostic::code;
 use prost_types::{Any, Timestamp};
 
@@ -98,11 +98,6 @@ pub use coded_diagnostic::Report;
 /// [`Context`]'s `command`, and the input's arm with what it alone
 /// carries.
 pub use angzarr_router::domain::{CommandContext, InputArm};
-
-/// The statuses a business refusal may go out under, angzarr-router's
-/// business set: a [`Failed::Rejected`]'s status. Any other status is a
-/// fault.
-pub use angzarr_router::error::BusinessStatus;
 
 /// The statuses a handler's retryable bug may go out under,
 /// angzarr-router's: a [`Failed::RetryableBug`]'s status. They are not
@@ -442,10 +437,10 @@ impl<A: Domain, T: DomainMessage + Into<A::Event>> Emits<A> for Vec<T> {
 ///   may start an instance. Any other input for a stream with no instance is
 ///   not delivered, decided before the handler by the type after
 ///   upcasting, FAILED_PRECONDITION `ANGZARR_REASON_PM_NO_INSTANCE`,
-///   recording nothing: a COMMAND is answered so, and a FACT is
-///   dead-lettered, its sender answered `ANGZARR_REASON_FACT_DEAD_LETTERED`
-///   (C-0593). It is the framework's key, never a typed refusal, so a
-///   policy's command so refused is dead-lettered, never translated.
+///   recording nothing: a COMMAND or a FACT is answered so (a fact is
+///   never dead-lettered, decision 14.120). It is the framework's key,
+///   never a typed refusal, so a policy's command so refused is
+///   dead-lettered, never translated.
 ///
 /// A process manager whose `STARTS` is empty can never start an instance;
 /// angzarr-embedded does not refuse one (no compile error, no check): the warning is
@@ -489,15 +484,38 @@ pub trait Refusing<C: DomainMessage>: Domain {
     const REFUSES: &'static [TypeName];
 }
 
+/// Command `C` of `A` as `A`'s descriptor lists it
+/// ([`Domain::commands`]): its full name and the refusals it declares
+/// ([`Refusing::REFUSES`]), its conflict mode STRICT. What `#[aggregate]`
+/// emits for a command marked `refuses(..)`.
+pub fn refusing<A: Refusing<C>, C: DomainMessage>() -> angzarr_proto::v1::CommandDescriptor {
+    angzarr_proto::v1::CommandDescriptor {
+        type_name: TypeName::of::<C::Wire>().full_name(),
+        conflict: angzarr_proto::v1::ConflictMode::Unspecified as i32,
+        refuses: A::REFUSES.iter().map(TypeName::full_name).collect(),
+    }
+}
+
+/// Command `C` as its domain's descriptor lists it when it declares no
+/// refusal: its full name, STRICT, refusing nothing. What `#[aggregate]`
+/// emits for a command marked without `refuses(..)`.
+pub fn unrefusing<C: DomainMessage>() -> angzarr_proto::v1::CommandDescriptor {
+    angzarr_proto::v1::CommandDescriptor {
+        type_name: TypeName::of::<C::Wire>().full_name(),
+        conflict: angzarr_proto::v1::ConflictMode::Unspecified as i32,
+        refuses: Vec::new(),
+    }
+}
+
 /// What a handler with `refuses(..)` returns as its `Err`:
 /// `Result<Held, Refuses<Self, Hold>>`.
 pub type Refuses<A, C> = <A as Refusing<C>>::Refuses;
 
 /// A typed refusal object, packed: one of a command's `refuses` types (a
-/// [`DomainMessage`] of the command's own domain). Keyed, as on the wire,
-/// `ANGZARR_REASON_COMMAND_REFUSED` with the object's full type name as
-/// `refusal_type` (decision 14.37): the object is the refusal's data. A
-/// marked-up domain's `Domain::Rejection`: what its caller matches
+/// [`DomainMessage`] of the command's own domain), the refused arm of the
+/// command's answer (decision 14.124), keyed by the object's full type
+/// name: the object is the refusal's data. A marked-up domain's
+/// `Domain::Rejection`: what its caller matches
 /// ([`Rejected::rejection`](super::Rejected::rejection)).
 #[derive(Clone, PartialEq, Debug)]
 pub struct TypedRefusal {
@@ -534,16 +552,15 @@ impl fmt::Display for TypedRefusal {
     }
 }
 
+/// A typed refusal's key is its type's full name, with no args (decision
+/// 14.124: the refusal object is the business's answer, not a reason).
 impl coded_diagnostic::Diagnostic for TypedRefusal {
     fn code(&self) -> &str {
-        angzarr_proto::v1::AngzarrReason::CommandRefused.as_str_name()
+        self.refusal_type()
     }
 
     fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
-        vec![(
-            angzarr_proto::v1::reason_args::REFUSAL_TYPE,
-            self.refusal_type().into(),
-        )]
+        Vec::new()
     }
 }
 
@@ -576,35 +593,27 @@ impl coded_diagnostic::Diagnostic for Unrefusable {
     }
 }
 
-/// What a command handler, or a continuation step, fails with: one of
-/// decision 14.37's four classes. `X` is what it refuses with: for a
-/// handler with `refuses(..)`, its [`Refuses`] choice; for one without,
+/// What a command handler or a continuation step fails with, one of
+/// three classes. `X` is what it refuses with: for a handler with
+/// `refuses(..)`, its [`Refuses`] choice; for one without,
 /// [`Unrefusable`].
 ///
-/// - [`Failed::Rejected`] (business, fatal): the domain said no, with one
-///   of its command's typed refusals. It goes out under `status`
-///   (FAILED_PRECONDITION unless the handler says otherwise,
-///   [`Failed::with_status`]: the status the refusal message declares),
-///   `ANGZARR_REASON_COMMAND_REFUSED` and the object, and reaches the
-///   issuing policy's Translate.
-/// - [`Failed::Immediate`] (business, immediate): "re-read and
-///   re-decide". It goes out as ABORTED under the report's own code and
-///   args (angzarr-router's `CodedError::immediate`): back to an outside
-///   caller at once, never retried or dead-lettered; a policy's step,
-///   whose caller is the kernel, is reloaded and run again under the
-///   capped backoff, then dead-lettered. Never a policy's refusal path.
-/// - [`Failed::Bug`] (bug, fatal): a defect, never a business answer: the
-///   report of the bug value (a policy's `Err` is the same), its code and
-///   args. It goes out as INTERNAL ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the code as its
-///   `cause` and each arg as `cause.<arg>`, and the input is dead-lettered
-///   at once.
-/// - [`Failed::RetryableBug`] (bug, retryable): a defect outside the
-///   handler that may clear (a dependency that is down), under the
-///   [`RetryableStatus`] the handler picks. It goes out under that status
-///   as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its cause as a fatal bug's
-///   (angzarr-router's `CodedError::retryable_bug`); the kernel retries
-///   it with capped backoff, then dead-letters it with its `retry_count`.
-///   Never a policy's refusal path.
+/// - [`Failed::Rejected`]: the domain said no, with one of its command's
+///   typed refusals. It is the business's answer, an OK answer in the
+///   response's refused arm, never a status (decision 14.124), and it
+///   reaches the issuing policy's or process manager's Translate.
+/// - [`Failed::Bug`]: a defect, never a business answer: the report of
+///   the bug value (a policy's `Err` is the same), its code and args. It
+///   goes out as INTERNAL ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the code
+///   as its `cause` and each arg as `cause.<arg>`, and the input is
+///   dead-lettered at once.
+/// - [`Failed::RetryableBug`]: a defect outside the handler that may
+///   clear (a dependency that is down), under the [`RetryableStatus`] the
+///   handler picks. It goes out under that status as
+///   ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its cause as a fatal bug's
+///   (angzarr-router's `Bug::retryable_bug`); the kernel retries it with
+///   capped backoff, then dead-letters it with its `retry_count`. Never a
+///   policy's refusal path.
 ///
 /// A handler or step that only refuses keeps returning `X` as is: it
 /// converts into a `Failed` by `From`, so `?` on a `Result<_, X>` works
@@ -614,7 +623,6 @@ impl coded_diagnostic::Diagnostic for Unrefusable {
 /// fn gauge(&self, cmd: Gauge, ctx: &Context) -> Result<Gauged, Failed<Unrefusable>> {
 ///     if broken { return Err(Failed::bug(&MeterBroke { seat })); }
 ///     if offline { return Err(Failed::retryable_bug(RetryableStatus::Unavailable, &MeterOffline { seat })); }
-///     if moved { return Err(Failed::immediate(&SeatMoved { seat })); }
 ///     ..
 /// }
 ///
@@ -625,11 +633,7 @@ impl coded_diagnostic::Diagnostic for Unrefusable {
 /// ```
 #[derive(Clone, PartialEq, Debug)]
 pub enum Failed<X> {
-    Rejected {
-        rejection: X,
-        status: BusinessStatus,
-    },
-    Immediate(Report),
+    Rejected(X),
     Bug(Report),
     RetryableBug {
         status: RetryableStatus,
@@ -638,12 +642,9 @@ pub enum Failed<X> {
 }
 
 impl<X> Failed<X> {
-    /// A refusal with `rejection`, FAILED_PRECONDITION.
+    /// A refusal with `rejection`.
     pub fn rejected(rejection: impl Into<X>) -> Failed<X> {
-        Failed::Rejected {
-            rejection: rejection.into(),
-            status: BusinessStatus::FailedPrecondition,
-        }
+        Failed::Rejected(rejection.into())
     }
 
     /// A bug, keyed by `bug`'s code, with its args.
@@ -663,19 +664,6 @@ impl<X> Failed<X> {
         }
     }
 
-    /// An immediate return (ABORTED), keyed by `why`'s code, with its args.
-    pub fn immediate(why: &dyn coded_diagnostic::Diagnostic) -> Failed<X> {
-        Failed::Immediate(Report::of(why))
-    }
-
-    /// This refusal under `status`; any other failure is unchanged.
-    pub fn with_status(self, status: BusinessStatus) -> Failed<X> {
-        match self {
-            Failed::Rejected { rejection, .. } => Failed::Rejected { rejection, status },
-            other => other,
-        }
-    }
-
     /// This failure, its refusal converted into `Y`: a typed refusal
     /// object's into its command's [`Refuses`] choice, say.
     pub fn widen<Y>(self) -> Failed<Y>
@@ -683,19 +671,14 @@ impl<X> Failed<X> {
         X: Into<Y>,
     {
         match self {
-            Failed::Rejected { rejection, status } => Failed::Rejected {
-                rejection: rejection.into(),
-                status,
-            },
-            Failed::Immediate(report) => Failed::Immediate(report),
+            Failed::Rejected(rejection) => Failed::Rejected(rejection.into()),
             Failed::Bug(report) => Failed::Bug(report),
             Failed::RetryableBug { status, report } => Failed::RetryableBug { status, report },
         }
     }
 }
 
-/// A refusal, FAILED_PRECONDITION: a handler's `Err` (or `?`) of what it
-/// refuses with.
+/// A refusal: a handler's `Err` (or `?`) of what it refuses with.
 impl<X> From<X> for Failed<X> {
     fn from(rejection: X) -> Self {
         Failed::rejected(rejection)
@@ -707,10 +690,10 @@ impl<X> From<X> for Failed<X> {
 impl<X: coded_diagnostic::Diagnostic> fmt::Display for Failed<X> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Failed::Rejected { rejection, .. } => coded_diagnostic::display(rejection, f),
-            Failed::Immediate(report)
-            | Failed::Bug(report)
-            | Failed::RetryableBug { report, .. } => coded_diagnostic::display(report, f),
+            Failed::Rejected(rejection) => coded_diagnostic::display(rejection, f),
+            Failed::Bug(report) | Failed::RetryableBug { report, .. } => {
+                coded_diagnostic::display(report, f)
+            }
         }
     }
 }
@@ -742,7 +725,7 @@ pub use super::policy::{no_refusal_handler, CommandTarget, EventSource, Policy, 
 
 /// A process manager's compensation (angzarr decision 14.74): its steps,
 /// each paired in code with its undo, and the rollback built from them.
-pub use super::compensation::{Compensation, UndoTargetsCommand};
+pub use super::compensation::{Compensated, Compensation, UndoTargetsCommand};
 
 /// What a policy's `#[on_event(E)]` handler returns as its `Ok` (its `Err`
 /// is any [`Diagnostic`](coded_diagnostic::Diagnostic): a bug,
@@ -816,7 +799,7 @@ impl<T: CommandTarget> Commands<T> {
 
     /// Each output as the router's `Output` (decision 14.78): its stream's
     /// root and its payload in the arm of its kind, in order.
-    pub(crate) fn into_outputs(self) -> Vec<hpb::Output> {
+    pub(crate) fn into_outputs(self) -> Vec<cpb::Output> {
         self.orders
             .into_iter()
             .zip(self.facts)
@@ -929,7 +912,7 @@ impl PolicyContext {
 fn command_id_of(meta: &EventMeta) -> Option<&Uuid> {
     match &meta.causation {
         Some(Causation::Command(cause)) => cause.command_id.as_ref(),
-        Some(Causation::Fact(cause)) => cause.command_id.as_ref(),
+        Some(Causation::Fact(cause)) => cause.fact_id.as_ref(),
         None => None,
     }
 }
@@ -938,7 +921,10 @@ fn command_id_of(meta: &EventMeta) -> Option<&Uuid> {
 /// command's event.
 fn fact_origin_of(meta: &EventMeta) -> Option<&FactOrigin> {
     match &meta.causation {
-        Some(Causation::Fact(cause)) => cause.origin.as_ref(),
+        Some(Causation::Fact(cause)) => match &cause.provenance {
+            Some(angzarr_proto::v1::fact_cause::Provenance::External(origin)) => Some(origin),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -1014,8 +1000,8 @@ impl<P: AsyncProjector> angzarr_router::router::ProjectorHandler for Projected<P
 
     async fn dispatch(
         &self,
-        request: &hpb::ProjectRequest,
-    ) -> Result<hpb::ProjectResponse, angzarr_router::error::CodedError> {
+        request: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, angzarr_router::error::CodedError> {
         let unsent = EventBook::default();
         let events = request.events.as_ref().unwrap_or(&unsent);
         let mut taken = self.take().await;
@@ -1027,7 +1013,7 @@ impl<P: AsyncProjector> angzarr_router::router::ProjectorHandler for Projected<P
                 super::route::flat_args(&report),
             )
         })?;
-        Ok(hpb::ProjectResponse { projection: None })
+        Ok(cpb::ProjectResponse { projection: None })
     }
 }
 
@@ -1101,7 +1087,7 @@ async fn project_book<P: AsyncProjector>(
     let cover = book.cover.clone().unwrap_or_default();
     for page in &book.pages {
         let meta = page.meta.clone().unwrap_or_default();
-        let ctx = ProjectionContext::of(cover.clone(), page.sequence, meta);
+        let ctx = ProjectionContext::of(cover.clone(), page.plain_sequence(), meta);
         let Some(payload) = angzarr_router::page_event(page) else {
             continue;
         };
@@ -1255,7 +1241,7 @@ where
     S: Fn(&A, &CommandContext) -> Result<FactEmit<A>, Bug>,
 {
     let seed = instance.clone();
-    let table = super::route::table::<A>(std::sync::Arc::new(move || seed.clone()), false);
+    let table = super::route::table::<A>(std::sync::Arc::new(move || seed.clone()));
     if let Err(why) = table.check_fact_step_idempotent(instance, ctx, step) {
         panic!("the fact step is not idempotent: {why:?}");
     }
@@ -1269,7 +1255,7 @@ fn decided<A: Domain>(working: &mut A::State, event: &A::Event, ctx: &Context, i
     let meta = ctx.command.event_meta(A::RULES_VERSION);
     let page = PageContext {
         cover: ctx.command.cover.as_ref(),
-        sequence: ctx.command.next_sequence + index as u64,
+        sequence: angzarr_proto::v1::Sequence::at(ctx.command.next_sequence + index as u64),
         meta: Some(&meta),
     };
     A::apply(working, event, &page);
@@ -1385,23 +1371,17 @@ where
 }
 
 /// A marked-up handler's failure, as the router carries it (decision
-/// 14.95): a typed refusal under its status (`ANGZARR_REASON_COMMAND_REFUSED`,
-/// its object in the details, and the refusal kept for an in-process
-/// caller), an immediate return (ABORTED under its own code,
-/// angzarr-router's `CodedError::immediate`), a fatal bug
+/// 14.124): a typed refusal (the business's answer, its object packed,
+/// and the refusal kept for an in-process caller), a fatal bug
 /// (`ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, its code the cause), or a
 /// retryable bug under the status it picked.
 fn handler_error(failed: Failed<TypedRefusal>) -> HandlerError {
     use angzarr_router::error::CodedError;
     match failed {
-        Failed::Rejected { rejection, status } => {
+        Failed::Rejected(rejection) => {
             let object = rejection.object.clone();
-            super::route::rejection(rejection, status, object)
+            super::route::rejection(rejection, object)
         }
-        Failed::Immediate(report) => HandlerError::Coded(CodedError::immediate(
-            coded_diagnostic::Diagnostic::code(&report),
-            super::route::flat_args(&report),
-        )),
         Failed::Bug(report) => super::route::bug(&report),
         Failed::RetryableBug { status, report } => HandlerError::Coded(CodedError::retryable_bug(
             status,

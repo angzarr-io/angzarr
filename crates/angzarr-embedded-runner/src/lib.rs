@@ -19,7 +19,7 @@
 //! **The kernel shapes again what was shaped.** A command that depends on
 //! the stream as it is is shaped from the stream as the kernel loads it
 //! and sent at that head ([`Runner::shaped`], [`Kernel::handle_shaped`]):
-//! a write landing between is refused `ExpectedSequenceMismatch`, and the
+//! a write landing between is ABORTED `EXPECTED_SEQUENCE_MISMATCH`, and the
 //! kernel loads and shapes it again, under its race re-run cap. What the
 //! kernel never runs (a purge at the head read) the use case retries
 //! itself, waiting as the kernel waits ([`Runner::again`]).
@@ -34,6 +34,7 @@
 //!
 //! A command is stamped by the application's [`Clock`] port.
 
+use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
@@ -42,7 +43,7 @@ use std::time::Duration;
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
 use angzarr_embedded::{
-    DeadLetter, Domain, Failure, Handled, Kernel, OnRetryable, Payload, Recovery, Registry,
+    Answer, DeadLetter, Domain, Failure, Handled, Kernel, OnRetryable, Payload, Recovery, Registry,
     Rejected, Sampled, Store, Wait,
 };
 use coded_diagnostic::Report;
@@ -187,11 +188,16 @@ impl<C: Clock, D: Delay + Jitter + Send> Runner<'_, C, D> {
     {
         let sampled = self.sampled(command_id);
         let waits = Ported::new(&mut *self.delay);
-        let handled = kernel(self.registry, self.retry, &waits)
+        let answer = kernel(self.registry, self.retry, &waits)
             .handle::<A, _>(store, book, &sampled)
             .await;
+        let handled = answer.map(|answer| match answer {
+            Answer::Accepted(handled) => Ok(handled),
+            Answer::Refused(rejected) => Err(rejected),
+        });
         let answered = match &handled {
-            Ok(handled) => handled.dead_letters(),
+            Ok(Ok(handled)) => handled.dead_letters(),
+            Ok(Err(_)) => &[],
             Err(failure) => failure.dead_letters(),
         };
         self.dead_letters.extend_from_slice(answered);
@@ -221,9 +227,14 @@ impl<C: Clock, D: Delay + Jitter + Send> Runner<'_, C, D> {
         let shaped = kernel(self.registry, self.retry, &waits)
             .handle_shaped::<A, _, _, _>(store, stream, &sampled, shape)
             .await;
+        let shaped = shaped.map(|(answer, value)| match answer {
+            Some(Answer::Accepted(handled)) => Ok((Some(handled), value)),
+            Some(Answer::Refused(rejected)) => Err(rejected),
+            None => Ok((None, value)),
+        });
         let answered = match &shaped {
-            Ok((Some(handled), _)) => handled.dead_letters(),
-            Ok((None, _)) => &[],
+            Ok(Ok((Some(handled), _))) => handled.dead_letters(),
+            Ok(Ok((None, _)) | Err(_)) => &[],
             Err(failure) => failure.dead_letters(),
         };
         self.dead_letters.extend_from_slice(answered);
@@ -272,11 +283,11 @@ impl<C: Clock, D: Delay + Jitter + Send> Runner<'_, C, D> {
     /// other failure, [`Unrun::Failed`].
     fn settled<H, R: DomainMessage>(
         &self,
-        handled: Result<H, Failure<Rejected>>,
+        handled: Result<Result<H, Rejected>, Failure<Infallible>>,
     ) -> Result<Result<H, Refusal<R>>, Unrun> {
         match handled {
-            Ok(handled) => Ok(Ok(handled)),
-            Err(Failure::Rejected(rejected)) => Ok(Err(Refusal {
+            Ok(Ok(handled)) => Ok(Ok(handled)),
+            Ok(Err(rejected)) => Ok(Err(Refusal {
                 rejection: rejected.refusal::<R>(),
                 report: rejected.report().clone(),
             })),

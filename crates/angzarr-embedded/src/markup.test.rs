@@ -64,12 +64,12 @@ fn gated() -> (Projected<Gated>, Arc<AtomicBool>, Arc<AtomicUsize>) {
 }
 
 /// One account event, as a dispatch hands it.
-fn request() -> crate::angzarr_router::hpb::ProjectRequest {
-    crate::angzarr_router::hpb::ProjectRequest {
+fn request() -> crate::angzarr_router::cpb::ProjectRequest {
+    crate::angzarr_router::cpb::ProjectRequest {
         events: Some(EventBook {
             cover: Some(crate::toys::cover("account", 1)),
             pages: vec![EventPage {
-                sequence: 0,
+                sequence: Some(crate::v1::Sequence::at(0)),
                 body: Some(event_page::Body::Event(AccountEvent::Opened.to_any())),
                 meta: None,
             }],

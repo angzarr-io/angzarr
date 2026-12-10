@@ -4,13 +4,13 @@
 //! and sends a command to each domain: the generated projector projects
 //! both, the hand-written one the ledger's.
 
+use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic};
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
 use angzarr_embedded::{CommandBookExt, Sampled, Timestamp, pack};
-use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic};
 use angzarr_embedded_host::App;
-use kinds_app::domain::*;
 use kinds_app::domain::LedgerState;
+use kinds_app::domain::*;
 use kinds_app::ledger_state_impl::LedgerStateImpl;
 
 fn line(diagnostic: &dyn Diagnostic) -> String {
@@ -100,10 +100,11 @@ async fn main() {
     // MANY: Noted, then Posted, as the handler ordered them.
     send(&app, 2, "ledger", Batch {}).await;
     send(&app, 3, "audit", Audit {}).await;
-    // Post refuses OVER_LIMIT, marked OUT_OF_RANGE: refused under it.
+    // Post refuses OVER_LIMIT: the answer is the refusal, its body the
+    // typed refusal object (decision 14.95), no status of its own.
     match handle(&app, 4, "ledger", Post {}).await {
         Err(angzarr_embedded::Failure::Rejected(rejected)) => {
-            println!("post refused: {:?}", rejected.status())
+            println!("post refused: {}", rejected.refusal_object().type_url)
         }
         other => panic!("post refuses: {other:?}"),
     }
@@ -129,10 +130,12 @@ async fn audit_command(app: &App, n: u8) -> String {
     };
     let pages = app.events(&cover).await.expect("the stream reads");
     let meta = pages[0].meta.as_ref().expect("an event records its meta");
-    let Some(angzarr_embedded::v1::event_meta::Causation::Command(cause)) = &meta.causation
-    else {
+    let Some(angzarr_embedded::v1::event_meta::Causation::Command(cause)) = &meta.causation else {
         panic!("the event records its command id");
     };
-    let id = cause.command_id.as_ref().expect("a command cause names its command");
+    let id = cause
+        .command_id
+        .as_ref()
+        .expect("a command cause names its command");
     id.value.iter().map(|b| format!("{b:02x}")).collect()
 }

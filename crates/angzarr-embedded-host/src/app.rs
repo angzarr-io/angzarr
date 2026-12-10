@@ -52,11 +52,11 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
-use angzarr_embedded::v1::{CommandBook, Cover, EventBook, EventPage};
-use angzarr_embedded::{Answered, Catalog, Misconfigured};
+use angzarr_embedded::v1::{CommandBook, Cover, EventBook, EventPage, ReferenceBook};
+use angzarr_embedded::{Answer, Answered, Catalog, HandledSync, Misconfigured};
 use angzarr_embedded::{
     DeadLetterLog, EventStore, Failure, Handled, Kernel, KernelError, Malformed, OnPolicyBug,
-    OnRetryable, Recorded, Registry, Rejected, Sampled, SnapshotPolicy, StreamRef, Wait,
+    OnRetryable, Recorded, Registry, Sampled, SnapshotPolicy, StreamRef, Wait,
 };
 use angzarr_proto::v1::ComponentKind;
 use angzarr_store_sqlite::SqliteStore;
@@ -547,17 +547,46 @@ impl<R: Stores> App<R> {
 
     /// Handles one command book in the store of `key`, for any domain,
     /// and every policy step it sets off ([`Kernel::handle_any`]), then the
-    /// registry's projectors over what it recorded. Calls run concurrently; two on one stream race
+    /// registry's projectors over what it recorded: answered accepted or
+    /// refused. Calls run concurrently; two on one stream race
     /// optimistically, as the kernel's do.
     pub async fn handle_in(
         &self,
         key: &R::Key,
         book: CommandBook,
         sampled: &Sampled,
-    ) -> Result<Handled, Failure<Rejected>> {
+    ) -> Result<Answer, Failure<Infallible>> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel();
         off_worker(kernel.handle_any(&store, book, sampled)).await
+    }
+
+    /// Records one fact in the store of `key`, for any domain, and every
+    /// policy step it sets off ([`Kernel::record_any`]), as
+    /// [`App::handle_in`] handles a command.
+    pub async fn record_in(
+        &self,
+        key: &R::Key,
+        book: ReferenceBook,
+        sampled: &Sampled,
+    ) -> Result<Handled, Failure<Infallible>> {
+        let store = self.store_of(key).await.map_err(Failure::Kernel)?;
+        let kernel = self.kernel();
+        off_worker(kernel.record_any(&store, book, sampled)).await
+    }
+
+    /// [`App::record_in`], answered once each projector `projectors` names
+    /// has projected the events ([`Kernel::record_sync`]).
+    pub async fn record_sync_in(
+        &self,
+        key: &R::Key,
+        book: ReferenceBook,
+        projectors: &[String],
+        sampled: &Sampled,
+    ) -> Result<HandledSync, Failure<Infallible>> {
+        let store = self.store_of(key).await.map_err(Failure::Kernel)?;
+        let kernel = self.kernel();
+        off_worker(kernel.record_sync(&store, book, projectors, sampled)).await
     }
 
     /// Purges the stream `cover` names in the store of `key` of the events
@@ -641,10 +670,16 @@ impl<R: Stores> App<R> {
                 });
             }
         }
-        let handled = self
+        let answer = self
             .handle_in(key, book, sampled)
             .await
             .map_err(Unserved::Failed)?;
+        let handled = match answer {
+            Answer::Accepted(handled) => handled,
+            Answer::Refused(rejected) => {
+                return Ok(Answered::Refused(rejected.refusal_object().clone()));
+            }
+        };
         let events = handled
             .books()
             .into_iter()
@@ -653,7 +688,7 @@ impl<R: Stores> App<R> {
                 cover,
                 ..EventBook::default()
             });
-        Ok(Answered {
+        Ok(Answered::Accepted {
             events: Some(events),
             delivery: handled.delivery(),
         })
@@ -676,8 +711,27 @@ impl<R: Stores<Key = ()>> App<R> {
         &self,
         book: CommandBook,
         sampled: &Sampled,
-    ) -> Result<Handled, Failure<Rejected>> {
+    ) -> Result<Answer, Failure<Infallible>> {
         self.handle_in(&(), book, sampled).await
+    }
+
+    /// [`App::record_in`] the one store.
+    pub async fn record(
+        &self,
+        book: ReferenceBook,
+        sampled: &Sampled,
+    ) -> Result<Handled, Failure<Infallible>> {
+        self.record_in(&(), book, sampled).await
+    }
+
+    /// [`App::record_sync_in`] the one store.
+    pub async fn record_sync(
+        &self,
+        book: ReferenceBook,
+        projectors: &[String],
+        sampled: &Sampled,
+    ) -> Result<HandledSync, Failure<Infallible>> {
+        self.record_sync_in(&(), book, projectors, sampled).await
     }
 
     /// [`App::purge_in`] the one store.

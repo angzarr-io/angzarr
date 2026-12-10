@@ -29,8 +29,8 @@ use std::collections::{HashMap, HashSet};
 use angzarr_ports::tombstone;
 use prost_types::Any;
 
+use crate::cpb;
 use crate::error::{call_handler, map_handler_error, AngzarrReason, CodedError, HandlerError};
-use crate::hpb;
 use crate::pb;
 use crate::rebuild::{fold_error, page_fold_error, FoldFailure, PageOrigin};
 
@@ -150,7 +150,7 @@ impl<P> ProjectorDispatch<P> {
     /// skipped. It guards no envelope (decision 14.42): a request with no
     /// run is an empty one, and a run with no cover is read as one with an
     /// empty cover.
-    pub fn dispatch(&self, req: &hpb::ProjectRequest) -> Result<hpb::ProjectResponse, CodedError> {
+    pub fn dispatch(&self, req: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
         let unsent = pb::EventBook::default();
         let events = req.events.as_ref().unwrap_or(&unsent);
         let uncovered = pb::Cover::default();
@@ -202,11 +202,7 @@ impl<P> ProjectorDispatch<P> {
                     );
                     continue;
                 };
-                let ctx = PageContext {
-                    cover: Some(cover),
-                    sequence: page.sequence,
-                    meta: page.meta.as_ref(),
-                };
+                let ctx = PageContext::of(Some(cover), page);
                 fold_handler(|| thunk(&mut projection, event_any, &ctx)).map_err(|cause| {
                     page_fold_error(
                         PageOrigin::Persisted,
@@ -222,20 +218,24 @@ impl<P> ProjectorDispatch<P> {
             Some(finish) => Some(call_handler(|| finish(&mut projection, events))?),
             None => None,
         };
-        Ok(hpb::ProjectResponse { projection })
+        Ok(cpb::ProjectResponse { projection })
     }
 }
 
 /// Runs a projector's fold handler: its failure is the fold's cause, a key
-/// and args (decision 14.37): a coded error's own, a panic's
-/// ANGZARR_REASON_HANDLER_PANICKED, and none for an unclassified error, whose text stays in
-/// its own log.
+/// and args (decision 14.37): a coded error's own, a refusal's key (a
+/// projector cannot refuse), a panic's ANGZARR_REASON_HANDLER_PANICKED, and
+/// none for an unclassified error, whose text stays in its own log.
 fn fold_handler(
     handler: impl FnOnce() -> Result<(), HandlerError>,
 ) -> Result<(), Option<pb::Diagnostic>> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(handler)) {
         Ok(Ok(())) => Ok(()),
         Ok(Err(HandlerError::Coded(coded))) => Err(Some(coded.diagnostic())),
+        Ok(Err(HandlerError::Refused(refusal))) => Err(Some(pb::Diagnostic {
+            code: refusal.key().to_string(),
+            ..Default::default()
+        })),
         Ok(Err(other)) => {
             map_handler_error(other);
             Err(None)

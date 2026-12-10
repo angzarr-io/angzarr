@@ -36,7 +36,8 @@ macro_rules! services {
 fn every_distributed_service_has_a_generated_client_and_server() {
     let rows = services! {
         CommandHandlerCoordinatorService, command_handler_coordinator_service_server::CommandHandlerCoordinatorServiceServer, command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient {
-            handle => "Handle", handle_async => "HandleAsync", handle_sync => "HandleSync", deliver => "Deliver",
+            handle => "Handle", handle_async => "HandleAsync", handle_sync => "HandleSync",
+            record => "Record", record_sync => "RecordSync",
         }
         PolicyCoordinatorService, policy_coordinator_service_server::PolicyCoordinatorServiceServer, policy_coordinator_service_client::PolicyCoordinatorServiceClient {
             execute => "Execute",
@@ -52,14 +53,11 @@ fn every_distributed_service_has_a_generated_client_and_server() {
             subscribe => "Subscribe",
         }
         EditionAdminService, edition_admin_service_server::EditionAdminServiceServer, edition_admin_service_client::EditionAdminServiceClient {
-            fork_stream => "ForkStream", list_editions => "ListEditions", delete_edition => "DeleteEdition",
+            fork_stream => "ForkStream", list_editions => "ListEditions", end_edition => "EndEdition",
         }
         DlqAdminService, dlq_admin_service_server::DlqAdminServiceServer, dlq_admin_service_client::DlqAdminServiceClient {
             list_dead_letters => "ListDeadLetters", get_dead_letter => "GetDeadLetter",
             delete_dead_letter => "DeleteDeadLetter", replay_dead_letter => "ReplayDeadLetter",
-        }
-        RemoteProjectorService, remote_projector_service_server::RemoteProjectorServiceServer, remote_projector_service_client::RemoteProjectorServiceClient {
-            follow => "Follow", list_streams => "ListStreams",
         }
     };
 

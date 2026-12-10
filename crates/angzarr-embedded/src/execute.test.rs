@@ -4,7 +4,7 @@
 //! loop, with a store and a chain.
 
 use crate::check::{check, Sampled};
-use crate::coordinator::{admit, decide, unknown_domain, upcast, Admitted, Contextual};
+use crate::coordinator::{admit, decide, mismatch, unknown_domain, upcast, Admitted, Contextual};
 use crate::dead_letter::DeadLetterLog;
 use crate::domain::{Domain, State};
 use crate::error::{Failure, KernelError};
@@ -12,7 +12,7 @@ use crate::payload::pack;
 use crate::registry::Registry;
 use crate::route::Rejected;
 use crate::stream::{Envelope, Stream};
-use crate::v1::{CommandBook, EventPage, Snapshot};
+use crate::v1::{EventPage, Snapshot};
 
 /// What [`Stream::execute`] did.
 #[derive(Debug, PartialEq)]
@@ -25,15 +25,15 @@ pub enum Executed<'a, E> {
 }
 
 impl<D: Domain> Stream<D> {
-    /// [`check`], identify, admit `book` against this stream's own events
-    /// (deduplication, a process manager's start rule), check its expected
-    /// sequence, dispatch it through the router (awaited), and fold what it
-    /// decided on. A book for another domain is
+    /// [`check`], identify, admit `book` (a command's or a fact's) against
+    /// this stream's own events (deduplication, a process manager's start
+    /// rule), check its expected sequence, dispatch it through the router
+    /// (awaited), and fold what it decided on. A book for another domain is
     /// [`KernelError::WrongDomain`]; one for another stream of it, or at
-    /// another head, is refused `ExpectedSequenceMismatch`.
+    /// another head, is ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`.
     pub async fn execute(
         &mut self,
-        book: CommandBook,
+        book: impl Into<crate::check::Input>,
         registry: &Registry,
         sampled: &Sampled,
         dead_letters: &dyn DeadLetterLog,
@@ -51,7 +51,7 @@ impl<D: Domain> Stream<D> {
         let head = self.len();
         if command.cover() != &self.cover {
             let expected = command.expected_sequence().unwrap_or(head);
-            return Err(Failure::Rejected(Rejected::mismatch(expected, head)));
+            return Err(kernel(mismatch(expected, head)));
         }
         registry
             .handler(D::NAME)
@@ -68,12 +68,12 @@ impl<D: Domain> Stream<D> {
         }
         if let Some(expected) = command.expected_sequence() {
             if expected != head {
-                return Err(Failure::Rejected(Rejected::mismatch(expected, head)));
+                return Err(kernel(mismatch(expected, head)));
             }
         }
         let offered = (self.first > 0).then(|| self.base.snapshot()).flatten();
         let snapshot = offered.map(|anchor| Snapshot {
-            sequence: self.first - 1,
+            sequence: Some(crate::v1::Sequence::at(self.first - 1)),
             state: Some(pack(&anchor)),
             rules_version: registry
                 .catalog()
@@ -93,6 +93,8 @@ impl<D: Domain> Stream<D> {
             pages: self.events.iter().map(Envelope::page).collect(),
             head,
             last_recorded_at: self.last_recorded_at,
+            conflict: crate::v1::ConflictMode::Unspecified,
+            window: Vec::new(),
         };
         let pages = decide(&contextual, sampled, registry, dead_letters)
             .await?

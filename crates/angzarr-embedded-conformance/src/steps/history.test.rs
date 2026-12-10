@@ -17,20 +17,7 @@ fn events_table(w: &mut Coordinator, step: &Step) {
     }
 }
 
-#[given(regex = r#"^the "order" aggregate has a snapshot at sequence (\d+)$"#)]
-fn snapshot_at(w: &mut Coordinator, sequence: u64) {
-    let cover = w.order();
-    let (state_type, version) = {
-        let order = w.domain("order");
-        (
-            format!("/{}", order.state_type),
-            order.rules_version.clone(),
-        )
-    };
-    w.snapshot(&cover, sequence, &state_type, &version);
-}
-
-#[given(regex = r#"^an "(\w+)" aggregate$"#)]
+#[given(regex = r#"^an? "([\w-]+)" aggregate$"#)]
 fn aggregate(w: &mut Coordinator, domain: String) {
     w.domain(&domain);
 }

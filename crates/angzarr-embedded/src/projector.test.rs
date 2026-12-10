@@ -10,7 +10,7 @@ use angzarr_ports::faulty::{At, FaultyStore};
 use angzarr_router::error::CodedError;
 use angzarr_router::router::ProjectorHandler;
 
-use crate::angzarr_router::hpb::{ProjectRequest, ProjectResponse};
+use crate::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use crate::toys::prelude::*;
 use crate::toys::{at, command, cover, cover_in, opened, registry, Account, AccountCmd, Edit};
 use crate::v1::Cover;
@@ -61,11 +61,11 @@ impl ProjectorHandler for Recorder {
         if self.failing.lock().unwrap().as_ref() == Some(&cover) {
             return Err(CodedError::bug("toy-recorder-failed", []));
         }
-        let sequences = events.pages.iter().map(|p| p.sequence).collect();
+        let sequences = events.pages.iter().map(|p| p.plain_sequence()).collect();
         self.books
             .lock()
             .unwrap()
-            .push((cover, sequences, events.next_sequence));
+            .push((cover, sequences, events.head()));
         Ok(ProjectResponse::default())
     }
 }
@@ -501,7 +501,7 @@ fn a_second_purge_hands_a_second_tombstone_and_keeps_the_first() {
     assert_eq!(
         kept.pages
             .iter()
-            .map(|page| page.sequence)
+            .map(|page| page.plain_sequence())
             .collect::<Vec<_>>(),
         [2, 5],
         "both tombstones, nothing between"
@@ -696,7 +696,7 @@ fn folding(seen: Arc<Mutex<Vec<Vec<u64>>>>) -> ProjectorDispatch<()> {
     ProjectorDispatch::new("folder", || ()).with_fold(move |_, pages, _| {
         seen.lock()
             .unwrap()
-            .push(pages.iter().map(|page| page.sequence).collect());
+            .push(pages.iter().map(|page| page.plain_sequence()).collect());
         Ok(())
     })
 }

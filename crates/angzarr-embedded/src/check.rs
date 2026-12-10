@@ -1,44 +1,98 @@
-//! Steps 1 and 2 of the pipeline: **validate** a [`CommandBook`] once, then
+//! Steps 1 and 2 of the pipeline: **validate** an input once, then
 //! **identify** it.
 //!
-//! [`check`] is the one place a client's book is checked. It is
-//! domain-blind: it knows no domain's types, only the [`Catalog`]'s entry
-//! for `cover.domain` (is it registered here or remote, is it a process
+//! An input is one of two books (decision 14.119): a [`CommandBook`]
+//! (Handle: a command its aggregate decides and may refuse) or a
+//! [`ReferenceBook`] (Record: a fact its aggregate records and cannot
+//! refuse), together an [`Input`]. Each page carries exactly one
+//! provenance arm: a command a client's (with its Handling) or a produced
+//! one; a fact an external one (its `FactOrigin`) or a produced one.
+//!
+//! [`check`] is the one place an input is checked. It is domain-blind: it
+//! knows no domain's types, only the [`Catalog`]'s entry for
+//! `cover.domain` (is it registered here or remote, is it a process
 //! manager). Everything it refuses is [`Malformed`], before any id is
 //! minted, anything is looked up or any business code runs
 //! (docs/design/pipeline.md §3). What it accepts is a [`Checked`]: the same
-//! book, its required parts taken out of their prost `Option`s, so nothing
+//! input, its required parts taken out of their prost `Option`s, so nothing
 //! downstream unwraps one.
 //!
 //! [`Checked::identify`] then assigns the ids, as angzarr's
 //! `command_identity` region says, and yields an [`Identified`], whose
-//! command and correlation ids are never absent. The order is in the
-//! types: only a `Checked` can be identified, and only an `Identified`
+//! input and correlation ids are never absent. The order is in the types:
+//! only a `Checked` can be identified, and only an `Identified`
 //! deduplicated.
 //!
-//! **A reaction is the kernel's own.** A client's book carries no
-//! causation (a `CommandPage` has none to carry): only the kernel's own
-//! chain builds a policy's output or a refusal fact, as angzarr's
-//! `ReactionDelivery` (decision 14.79), stamped with the identity derived
-//! from its trigger, and checks it through [`check_reaction`].
+//! **Produced inputs.** An input an event handler sent carries `Produced`
+//! provenance (its cause, the sending component, its causation depth) and
+//! its derived id, stamped by the handler's coordinator. The kernel's own
+//! chain builds them for its policies' outputs and refusal facts, and so
+//! may any caller of Handle or Record: who may claim `produced` is the
+//! deployment's to enforce, not the kernel's (decision 14.119).
 
 use std::fmt;
 
 use angzarr_proto::ids::{self, UuidError};
 use angzarr_proto::v1::{
-    command_page, reaction_delivery, CommandBook, CommandPage, Cover, EventRef, FactOrigin,
-    Handling, ReactionDelivery, Uuid,
+    command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventRef,
+    FactOrigin, FactPage, Handling, Produced, ReferenceBook, Sequence, Uuid,
 };
 use coded_diagnostic::{code, Arg, Diagnostic};
 use prost_types::{Any, Timestamp};
 
 use super::catalog::Catalog;
 
-/// Why a book was refused before anything was minted, looked up or decided:
-/// angzarr's INVALID_ARGUMENT for a client's book. For a reaction, built by
-/// the kernel, it is a bug: the chain fails and the dead-letter log says so
-/// ([`DeadLetterLog`](super::DeadLetterLog)). Listed in the order [`check`]
-/// tries them; the first that applies is the answer.
+/// One input to the kernel: a command (Handle) or a fact (Record).
+#[derive(Clone, PartialEq, Debug)]
+pub enum Input {
+    Command(CommandBook),
+    Fact(ReferenceBook),
+}
+
+impl From<CommandBook> for Input {
+    fn from(book: CommandBook) -> Input {
+        Input::Command(book)
+    }
+}
+
+impl From<ReferenceBook> for Input {
+    fn from(book: ReferenceBook) -> Input {
+        Input::Fact(book)
+    }
+}
+
+impl Input {
+    /// The addressed stream, as sent.
+    pub fn cover(&self) -> Option<&Cover> {
+        match self {
+            Input::Command(book) => book.cover.as_ref(),
+            Input::Fact(book) => book.cover.as_ref(),
+        }
+    }
+
+    /// The payload, as sent.
+    pub fn payload(&self) -> Option<&Any> {
+        match self {
+            Input::Command(book) => book.page.as_ref()?.payload.as_ref(),
+            Input::Fact(book) => book.page.as_ref()?.payload.as_ref(),
+        }
+    }
+
+    /// The input's arm.
+    pub fn arm(&self) -> Arm {
+        match self {
+            Input::Command(_) => Arm::Command,
+            Input::Fact(_) => Arm::Fact,
+        }
+    }
+}
+
+/// Why an input was refused before anything was minted, looked up or
+/// decided: angzarr's INVALID_ARGUMENT for a caller's input. For one the
+/// kernel's own chain built, it is a bug: the chain fails and the
+/// dead-letter log says so ([`DeadLetterLog`](super::DeadLetterLog)).
+/// Listed in the order [`check`] tries them; the first that applies is the
+/// answer.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Malformed {
     /// The book has no cover.
@@ -55,26 +109,27 @@ pub enum Malformed {
     EmptyEdition,
     /// The book has no page.
     NoPage,
-    /// The page has neither a command nor a fact.
-    NoBody,
+    /// The page has no provenance arm (the owner's ruling Q10).
+    NoProvenance,
     /// The command or fact has no payload.
     NoPayload,
-    /// A set `command_id` that is not 16 bytes.
+    /// A set command or fact id that is not 16 bytes.
     BadCommandId { len: usize },
     /// A set `correlation_id` that is not 16 bytes.
     BadCorrelationId { len: usize },
-    /// The reaction's trigger cannot name a command id
-    /// ([`ids::policy_command_id`]): no stream or root, a bad root, an
+    /// A produced input's cause cannot name an id
+    /// ([`ids::reaction_id`]): no stream, root or sequence, a bad root, an
     /// empty edition or component.
-    BadTrigger(UuidError),
-    /// A client's fact without its origin.
-    FactWithoutOrigin,
-    /// A fact origin whose `external_id` is empty: it is the fact's
+    BadCause(UuidError),
+    /// A produced input without its id: derived by the sending handler's
+    /// coordinator, never minted by the receiver.
+    ProducedWithoutId,
+    /// An external fact whose `external_id` is empty: it is the fact's
     /// identity.
     EmptyExternalId,
-    /// A client's fact whose `command_id` is set to anything but its
-    /// derivation, [`ids::fact_command_id`] of its external id.
-    FactCommandIdNotDerived,
+    /// An external fact whose `fact_id` is set to anything but its
+    /// derivation, [`ids::external_fact_id`] of its external id.
+    FactIdNotDerived,
 }
 
 impl fmt::Display for Malformed {
@@ -92,16 +147,14 @@ impl Diagnostic for Malformed {
             Malformed::BadRoot { .. } => code!("malformed-bad-root"),
             Malformed::EmptyEdition => code!("malformed-empty-edition"),
             Malformed::NoPage => code!("malformed-no-page"),
-            Malformed::NoBody => code!("malformed-no-body"),
+            Malformed::NoProvenance => code!("malformed-no-provenance"),
             Malformed::NoPayload => code!("malformed-no-payload"),
             Malformed::BadCommandId { .. } => code!("malformed-bad-command-id"),
             Malformed::BadCorrelationId { .. } => code!("malformed-bad-correlation-id"),
-            Malformed::BadTrigger(_) => code!("malformed-bad-trigger"),
-            Malformed::FactWithoutOrigin => code!("malformed-fact-without-origin"),
+            Malformed::BadCause(_) => code!("malformed-bad-cause"),
+            Malformed::ProducedWithoutId => code!("malformed-produced-without-id"),
             Malformed::EmptyExternalId => code!("malformed-empty-external-id"),
-            Malformed::FactCommandIdNotDerived => {
-                code!("malformed-fact-command-id-not-derived")
-            }
+            Malformed::FactIdNotDerived => code!("malformed-fact-id-not-derived"),
         }
     }
 
@@ -111,12 +164,12 @@ impl Diagnostic for Malformed {
             Malformed::BadRoot { len }
             | Malformed::BadCommandId { len }
             | Malformed::BadCorrelationId { len } => vec![("len", (*len).into())],
-            Malformed::BadTrigger(error) => {
+            Malformed::BadCause(error) => {
                 let reason = match error {
                     UuidError::Length(_) => "bad-root",
                     UuidError::Text => "text",
                     UuidError::DomainContainsColon => "domain-contains-colon",
-                    UuidError::MissingTrigger => "missing-trigger",
+                    UuidError::MissingCause => "missing-cause",
                     UuidError::EmptyEdition => "empty-edition",
                     UuidError::EmptyComponent => "empty-component",
                 };
@@ -127,7 +180,7 @@ impl Diagnostic for Malformed {
     }
 }
 
-/// What the application supplies for one command and its whole chain: the
+/// What the application supplies for one input and its whole chain: the
 /// kernel has no clock and no randomness, so it stays deterministic.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Sampled {
@@ -135,25 +188,39 @@ pub struct Sampled {
     /// stream's previous `recorded_at` if that is later.
     pub now: Timestamp,
     /// A fresh UUIDv7 (RFC 9562), minted by the application for this
-    /// command: its command id if a client's command arrives without one
+    /// input: its command id if a client's command arrives without one
     /// (and so its correlation, if it supplies none). Unused otherwise.
     pub command_id: Uuid,
 }
 
-/// What a command's page carries, checked: a command with its expected
-/// sequence as sent, or a fact with its origin (decision 14.79: each arm
-/// carries what is its alone), so a fact's origin is never optional and a
-/// fact has no expected sequence.
+/// A command's provenance, checked: a client's, with the expected
+/// sequence it decided against (its Handling), or an event handler's.
+#[derive(Clone, PartialEq, Debug)]
+pub enum CommandFrom {
+    /// A client's command, and the stream's next sequence it decided
+    /// against, when it states one.
+    Client { expected_sequence: Option<u64> },
+    /// An event handler's.
+    Produced(Produced),
+}
+
+/// A fact's provenance, checked: an outside system's, or an event
+/// handler's.
+#[derive(Clone, PartialEq, Debug)]
+pub enum FactFrom {
+    External(FactOrigin),
+    Produced(Produced),
+}
+
+/// What an input's page carries, checked: a command with its provenance,
+/// or a fact with its own (decision 14.119), so a fact never has an
+/// expected sequence and a produced input never a Handling.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Body {
-    /// Asks the aggregate to decide; may be refused. `expected_sequence` is
-    /// the client's `Handling.expected_sequence` (unset for a reaction).
-    Command {
-        payload: Any,
-        expected_sequence: Option<u64>,
-    },
+    /// Asks the aggregate to decide; may be refused.
+    Command { payload: Any, from: CommandFrom },
     /// Records something that already happened; never refused.
-    Fact { payload: Any, source: FactOrigin },
+    Fact { payload: Any, from: FactFrom },
 }
 
 impl Body {
@@ -164,11 +231,30 @@ impl Body {
         }
     }
 
-    /// A fact's origin; `None` for a command.
+    /// An external fact's origin; `None` otherwise.
     pub fn source(&self) -> Option<&FactOrigin> {
         match self {
-            Body::Fact { source, .. } => Some(source),
-            Body::Command { .. } => None,
+            Body::Fact {
+                from: FactFrom::External(origin),
+                ..
+            } => Some(origin),
+            _ => None,
+        }
+    }
+
+    /// A produced input's provenance; `None` for a client's command and an
+    /// external fact.
+    pub fn produced(&self) -> Option<&Produced> {
+        match self {
+            Body::Command {
+                from: CommandFrom::Produced(produced),
+                ..
+            }
+            | Body::Fact {
+                from: FactFrom::Produced(produced),
+                ..
+            } => Some(produced),
+            _ => None,
         }
     }
 
@@ -180,48 +266,45 @@ impl Body {
         }
     }
 
-    /// This body carrying `payload` in its own's place, its arm kept.
-    pub(crate) fn with_payload(&self, payload: Any) -> Body {
+    /// A client's expected sequence; `None` for one that states none, a
+    /// produced command and a fact.
+    pub fn expected_sequence(&self) -> Option<u64> {
         match self {
             Body::Command {
-                expected_sequence, ..
-            } => Body::Command {
+                from: CommandFrom::Client { expected_sequence },
+                ..
+            } => *expected_sequence,
+            _ => None,
+        }
+    }
+
+    /// This body carrying `payload` in its own's place, its arm and
+    /// provenance kept.
+    pub(crate) fn with_payload(&self, payload: Any) -> Body {
+        match self {
+            Body::Command { from, .. } => Body::Command {
                 payload,
-                expected_sequence: *expected_sequence,
+                from: from.clone(),
             },
-            Body::Fact { source, .. } => Body::Fact {
+            Body::Fact { from, .. } => Body::Fact {
                 payload,
-                source: source.clone(),
+                from: from.clone(),
             },
         }
     }
 }
 
-/// An input's kind, by its body's arm: a command (refusable) or a fact
-/// (never refused).
+/// An input's kind, by its book: a command (refusable) or a fact (never
+/// refused).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Arm {
     Command,
     Fact,
 }
 
-/// Who handed the kernel a book.
-#[derive(Clone, PartialEq, Debug)]
-pub(crate) enum Entry {
-    /// The application, on a caller's behalf.
-    Client,
-    /// The kernel's own chain: a policy's output or a refusal fact, as
-    /// angzarr's `ReactionDelivery` carries it: `trigger` is its causation,
-    /// the event the policy reacted to, and `component` the policy.
-    Reaction {
-        trigger: EventRef,
-        component: String,
-    },
-}
-
-/// A book that passed [`check`] (or a reaction [`check_reaction`]). Every
-/// accessor that the book had to provide is non-optional; the ones that
-/// stay `Option` are the sender's genuine choices (an id to be assigned).
+/// An input that passed [`check`]. Every accessor that the input had to
+/// provide is non-optional; the ones that stay `Option` are the sender's
+/// genuine choices (an id to be assigned).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Checked {
     cover: Cover,
@@ -229,49 +312,31 @@ pub struct Checked {
     body: Body,
     command_id: Option<Uuid>,
     correlation_id: Option<Uuid>,
-    entry: Entry,
     /// Whether the cover is a process manager's: an absent correlation is
     /// its root.
     process_manager: bool,
 }
 
-/// Validate a client's `book`: step 1. Domain-blind; the catalog answers
-/// only whether `cover.domain` is registered (here or remote) and whether
-/// it is a process manager. Refuses, in [`Malformed`]'s order, every case
+/// Validate `input`: step 1. Domain-blind; the catalog answers only
+/// whether `cover.domain` is registered (here or remote) and whether it is
+/// a process manager. Refuses, in [`Malformed`]'s order, every case
 /// docs/design/pipeline.md §3 lists as malformed.
-pub fn check(book: CommandBook, catalog: &Catalog) -> Result<Checked, Malformed> {
-    let CommandBook { cover, page } = book;
-    let (cover, root) = checked_cover(cover, catalog)?;
-    let CommandPage {
-        body,
-        command_id,
-        correlation_id,
-    } = page.ok_or(Malformed::NoPage)?;
-    let body = match body.ok_or(Malformed::NoBody)? {
-        command_page::Body::Command(command) => Body::Command {
-            payload: command.payload.ok_or(Malformed::NoPayload)?,
-            expected_sequence: command.handling.and_then(|h| h.expected_sequence),
-        },
-        command_page::Body::Fact(fact) => {
-            let payload = fact.payload.ok_or(Malformed::NoPayload)?;
-            let source = fact.origin.ok_or(Malformed::FactWithoutOrigin)?;
-            Body::Fact { payload, source }
-        }
+pub fn check(input: impl Into<Input>, catalog: &Catalog) -> Result<Checked, Malformed> {
+    let ((cover, root), (body, command_id, correlation_id)) = match input.into() {
+        Input::Command(CommandBook { cover, page }) => (
+            checked_cover(cover, catalog)?,
+            command_body(page.ok_or(Malformed::NoPage)?)?,
+        ),
+        Input::Fact(ReferenceBook { cover, page }) => (
+            checked_cover(cover, catalog)?,
+            fact_body(page.ok_or(Malformed::NoPage)?)?,
+        ),
     };
     well_formed(command_id.as_ref(), |len| Malformed::BadCommandId { len })?;
     well_formed(correlation_id.as_ref(), |len| Malformed::BadCorrelationId {
         len,
     })?;
-    if let Body::Fact { source, .. } = &body {
-        if source.external_id.is_empty() {
-            return Err(Malformed::EmptyExternalId);
-        }
-        if let Some(id) = &command_id {
-            if *id != ids::fact_command_id(&source.external_id) {
-                return Err(Malformed::FactCommandIdNotDerived);
-            }
-        }
-    }
+    identity_checked(&body, command_id.as_ref())?;
     // An input to a process manager whose correlation is unset is given
     // its cover's root (decision 14.31); a set one is kept, whatever it is
     // (decision 14.36).
@@ -282,64 +347,68 @@ pub fn check(book: CommandBook, catalog: &Catalog) -> Result<Checked, Malformed>
         body,
         command_id,
         correlation_id,
-        entry: Entry::Client,
         process_manager,
     })
 }
 
-/// Validate a reaction the kernel's own chain built (`delivery`, angzarr's
-/// `ReactionDelivery`: a policy's output, or a refusal fact), its identity
-/// stamped already: its cover, a body of either arm with a payload, its
-/// ids well formed, and its causation able to name a command id. A fact's
-/// origin is the destination's to derive (docs/design/identity-and-streams.md
-/// §6.1): its external id the command id's canonical text, its
-/// description naming the type and the component. Malformed only by a bug.
-pub(crate) fn check_reaction(
-    delivery: ReactionDelivery,
-    catalog: &Catalog,
-) -> Result<Checked, Malformed> {
-    let ReactionDelivery {
-        cover,
-        body,
+/// A command page's body and its ids, as sent.
+fn command_body(page: CommandPage) -> Result<(Body, Option<Uuid>, Option<Uuid>), Malformed> {
+    let CommandPage {
+        payload,
+        provenance,
         command_id,
         correlation_id,
-        causation,
-        component,
-    } = delivery;
-    let (cover, root) = checked_cover(cover, catalog)?;
-    let trigger = causation.ok_or(Malformed::BadTrigger(UuidError::MissingTrigger))?;
-    let command_id = command_id.ok_or(Malformed::BadCommandId { len: 0 })?;
-    well_formed(Some(&command_id), |len| Malformed::BadCommandId { len })?;
-    let correlation_id = correlation_id.ok_or(Malformed::BadCorrelationId { len: 0 })?;
-    well_formed(Some(&correlation_id), |len| Malformed::BadCorrelationId {
-        len,
-    })?;
-    let body = match body.ok_or(Malformed::NoBody)? {
-        reaction_delivery::Body::Command(payload) => Body::Command {
-            payload,
-            expected_sequence: None,
+    } = page;
+    let from = match provenance.ok_or(Malformed::NoProvenance)? {
+        command_page::Provenance::Client(client) => CommandFrom::Client {
+            expected_sequence: client
+                .handling
+                .and_then(|h| h.expected_sequence)
+                .map(|at| at.sequence),
         },
-        reaction_delivery::Body::Fact(payload) => Body::Fact {
-            source: FactOrigin {
-                external_id: command_id.to_string(),
-                description: format!(
-                    "{} from {component}",
-                    crate::payload::type_name(&payload.type_url)
-                ),
-            },
-            payload,
-        },
+        command_page::Provenance::Produced(produced) => CommandFrom::Produced(produced),
     };
-    let process_manager = catalog.is_process_manager(&cover.domain);
-    Ok(Checked {
-        cover,
-        root,
-        body,
-        command_id: Some(command_id),
-        correlation_id: Some(correlation_id),
-        entry: Entry::Reaction { trigger, component },
-        process_manager,
-    })
+    let payload = payload.ok_or(Malformed::NoPayload)?;
+    Ok((Body::Command { payload, from }, command_id, correlation_id))
+}
+
+/// A fact page's body and its ids, as sent.
+fn fact_body(page: FactPage) -> Result<(Body, Option<Uuid>, Option<Uuid>), Malformed> {
+    let FactPage {
+        payload,
+        provenance,
+        fact_id,
+        correlation_id,
+    } = page;
+    let from = match provenance.ok_or(Malformed::NoProvenance)? {
+        fact_page::Provenance::External(origin) => FactFrom::External(origin),
+        fact_page::Provenance::Produced(produced) => FactFrom::Produced(produced),
+    };
+    let payload = payload.ok_or(Malformed::NoPayload)?;
+    Ok((Body::Fact { payload, from }, fact_id, correlation_id))
+}
+
+/// The identity rules of docs/design/identity-and-streams.md §6.5: an
+/// external fact's external id is set and its id, when sent, its
+/// derivation; a produced input names a cause that can derive an id, and
+/// carries the id its sender's coordinator derived.
+fn identity_checked(body: &Body, id: Option<&Uuid>) -> Result<(), Malformed> {
+    if let Some(origin) = body.source() {
+        if origin.external_id.is_empty() {
+            return Err(Malformed::EmptyExternalId);
+        }
+        if id.is_some_and(|id| *id != ids::external_fact_id(&origin.external_id)) {
+            return Err(Malformed::FactIdNotDerived);
+        }
+    }
+    if let Some(produced) = body.produced() {
+        let cause = produced.causation.clone().unwrap_or_default();
+        ids::reaction_id(&cause, &produced.component, 0).map_err(Malformed::BadCause)?;
+        if id.is_none() {
+            return Err(Malformed::ProducedWithoutId);
+        }
+    }
+    Ok(())
 }
 
 /// The book's cover, and its root: a domain here or a remote one's, a
@@ -398,8 +467,13 @@ impl Checked {
         self.body.payload()
     }
 
-    /// The sender's command id, 16 bytes when set. `None`: one is assigned
-    /// at [`Checked::identify`].
+    /// The input's arm.
+    pub fn arm(&self) -> Arm {
+        self.body.arm()
+    }
+
+    /// The sender's id, 16 bytes when set. `None`: one is assigned at
+    /// [`Checked::identify`].
     pub fn command_id(&self) -> Option<&Uuid> {
         self.command_id.as_ref()
     }
@@ -410,20 +484,15 @@ impl Checked {
         self.correlation_id.as_ref()
     }
 
-    /// A command's expected sequence as its client sent it; `None` for a
-    /// command that states none, a reaction and a fact.
+    /// A client's expected sequence; `None` for a command that states
+    /// none, a produced command and a fact.
     pub fn expected_sequence(&self) -> Option<u64> {
-        match &self.body {
-            Body::Command {
-                expected_sequence, ..
-            } => *expected_sequence,
-            Body::Fact { .. } => None,
-        }
+        self.body.expected_sequence()
     }
 
-    /// Whether the kernel's own chain issued it.
+    /// Whether an event handler sent it.
     pub fn is_reaction(&self) -> bool {
-        matches!(self.entry, Entry::Reaction { .. })
+        self.body.produced().is_some()
     }
 
     /// Step 2: assign the ids (angzarr's `command_identity` region).
@@ -431,10 +500,11 @@ impl Checked {
     /// - A client's command: `command_id` as sent, else `sampled.command_id`
     ///   (the application's UUIDv7); correlation as sent, else the command
     ///   id (a process manager's root).
-    /// - A client's fact: `command_id` = [`ids::fact_command_id`] of its
-    ///   external id (a sent one was checked equal); correlation as sent,
-    ///   else [`ids::fact_correlation`] (a process manager's root).
-    /// - A reaction: its stamped command id, correlation and causation.
+    /// - An external fact: its id [`ids::external_fact_id`] of its external
+    ///   id (a sent one was checked equal); correlation as sent, else
+    ///   [`ids::external_fact_correlation`] (a process manager's root).
+    /// - A produced input: its id as its sender's coordinator derived it;
+    ///   correlation as sent (its cause's), else its id.
     ///
     /// Infallible: everything that could make it fail was refused by the
     /// check.
@@ -445,44 +515,43 @@ impl Checked {
             body,
             command_id,
             correlation_id,
-            entry,
             process_manager,
         } = self;
         let correlation_sent = correlation_id.is_some();
-        let (command_id, correlation_id) = match (&entry, &body) {
-            (Entry::Reaction { .. }, _) => (
-                command_id.unwrap_or_default(),
-                correlation_id.unwrap_or_default(),
-            ),
-            (Entry::Client, Body::Fact { source, .. }) => (
-                ids::fact_command_id(&source.external_id),
-                correlation_id.unwrap_or_else(|| match process_manager {
-                    true => root.clone(),
-                    false => ids::fact_correlation(&source.external_id),
-                }),
-            ),
-            (Entry::Client, Body::Command { .. }) => {
-                let id = command_id.unwrap_or_else(|| sampled.command_id.clone());
-                let correlation = correlation_id.unwrap_or_else(|| match process_manager {
-                    true => root.clone(),
-                    false => id.clone(),
-                });
-                (id, correlation)
+        let default_correlation = |id: &Uuid| match process_manager {
+            true => root.clone(),
+            false => id.clone(),
+        };
+        let id = match (&body, command_id) {
+            (
+                Body::Fact {
+                    from: FactFrom::External(origin),
+                    ..
+                },
+                _,
+            ) => ids::external_fact_id(&origin.external_id),
+            (_, Some(id)) => id,
+            (_, None) => sampled.command_id.clone(),
+        };
+        let correlation_id = match (correlation_id, body.source()) {
+            (Some(correlation), _) => correlation,
+            (None, Some(origin)) if !process_manager => {
+                ids::external_fact_correlation(&origin.external_id)
             }
+            (None, _) => default_correlation(&id),
         };
         Identified {
             cover,
             root,
             body,
-            command_id,
+            command_id: id,
             correlation_id,
             correlation_sent,
-            entry,
         }
     }
 }
 
-/// A [`Checked`] book with its ids assigned: what deduplication looks up
+/// A [`Checked`] input with its ids assigned: what deduplication looks up
 /// and what every event it produces is stamped with
 /// ([`CommandContext::event_meta`](angzarr_router::domain::CommandContext::event_meta)
 /// of its request's context).
@@ -493,10 +562,9 @@ pub struct Identified {
     body: Body,
     command_id: Uuid,
     correlation_id: Uuid,
-    /// Whether the correlation was the sender's (or a reaction's
-    /// trigger's), not a default filled in here.
+    /// Whether the correlation was the sender's, not a default filled in
+    /// here.
     correlation_sent: bool,
-    entry: Entry,
 }
 
 impl Identified {
@@ -529,7 +597,8 @@ impl Identified {
         self.body.arm()
     }
 
-    /// Always assigned: the deduplication key on the addressed stream.
+    /// Always assigned: the deduplication key on the addressed stream (a
+    /// command's `command_id`, a fact's `fact_id`).
     pub fn command_id(&self) -> &Uuid {
         &self.command_id
     }
@@ -539,45 +608,42 @@ impl Identified {
         &self.correlation_id
     }
 
-    /// A reaction's causation (`ReactionDelivery.causation`): the event the
-    /// policy reacted to; `None` for a client's input. Handed to business
-    /// code as `HandleRequest.causation`, and **not** stamped on the
-    /// input's events, whose causation is the input itself (angzarr decision
-    /// 13.3).
+    /// A produced input's provenance; `None` for a client's command and an
+    /// external fact.
+    pub fn produced(&self) -> Option<&Produced> {
+        self.body.produced()
+    }
+
+    /// A produced input's cause, the event its handler reacted to; `None`
+    /// otherwise. Recorded in its events' causation, as its provenance.
     pub fn causation(&self) -> Option<&EventRef> {
-        match &self.entry {
-            Entry::Reaction { trigger, .. } => Some(trigger),
-            Entry::Client => None,
-        }
+        self.produced()?.causation.as_ref()
     }
 
-    /// A reaction's policy (`ReactionDelivery.component`); `None` for a
-    /// client's input.
+    /// A produced input's sending component; `None` otherwise.
     pub fn component(&self) -> Option<&str> {
-        match &self.entry {
-            Entry::Reaction { component, .. } => Some(component),
-            Entry::Client => None,
-        }
+        self.produced().map(|produced| produced.component.as_str())
     }
 
-    /// Whether the kernel's own chain issued it.
+    /// The input's causation depth: a produced one's, else 0 (a client's
+    /// command and an external fact; decision 14.126).
+    pub fn depth(&self) -> u32 {
+        self.produced().map_or(0, |produced| produced.depth)
+    }
+
+    /// Whether an event handler sent it.
     pub fn is_reaction(&self) -> bool {
-        matches!(self.entry, Entry::Reaction { .. })
+        self.produced().is_some()
     }
 
-    /// A command's expected sequence as its client sent it; `None` for a
-    /// command that states none, a reaction and a fact.
+    /// A client's expected sequence; `None` for a command that states
+    /// none, a produced command and a fact.
     pub fn expected_sequence(&self) -> Option<u64> {
-        match &self.body {
-            Body::Command {
-                expected_sequence, ..
-            } => *expected_sequence,
-            Body::Fact { .. } => None,
-        }
+        self.body.expected_sequence()
     }
 
     /// This input carrying `payload` in its own's place (its upcast), its
-    /// arm, identity and handling kept.
+    /// arm, identity and provenance kept.
     pub(crate) fn with_payload(&self, payload: Any) -> Identified {
         Identified {
             body: self.body.with_payload(payload),
@@ -585,70 +651,85 @@ impl Identified {
         }
     }
 
-    /// The book with its ids filled in, handling as sent: what business
-    /// code is handed (`HandleRequest.input`), a client's dead letter
-    /// carries and an audit line names.
-    pub fn to_book(&self) -> CommandBook {
-        let body = match &self.body {
-            Body::Command {
-                payload,
-                expected_sequence,
-            } => command_page::Body::Command(angzarr_proto::v1::Command {
-                payload: Some(payload.clone()),
-                handling: expected_sequence.map(|expected| Handling {
-                    expected_sequence: Some(expected),
+    /// The input with its ids filled in, provenance as sent: what business
+    /// code is handed (`HandleRequest.command`, `RecordRequest.fact`), a
+    /// dead letter carries and an audit line names.
+    pub fn to_input(&self) -> Input {
+        let cover = Some(self.cover.clone());
+        let command_id = Some(self.command_id.clone());
+        let correlation_id = Some(self.correlation_id.clone());
+        let payload = Some(self.body.payload().clone());
+        match &self.body {
+            Body::Command { from, .. } => Input::Command(CommandBook {
+                cover,
+                page: Some(CommandPage {
+                    payload,
+                    provenance: Some(match from {
+                        CommandFrom::Client { expected_sequence } => {
+                            command_page::Provenance::Client(ClientProvenance {
+                                handling: expected_sequence.map(|at| Handling {
+                                    expected_sequence: Some(Sequence::at(at)),
+                                }),
+                            })
+                        }
+                        CommandFrom::Produced(produced) => {
+                            command_page::Provenance::Produced(produced.clone())
+                        }
+                    }),
+                    command_id,
+                    correlation_id,
                 }),
             }),
-            Body::Fact { payload, source } => command_page::Body::Fact(angzarr_proto::v1::Fact {
-                payload: Some(payload.clone()),
-                origin: Some(source.clone()),
-            }),
-        };
-        CommandBook {
-            cover: Some(self.cover.clone()),
-            page: Some(CommandPage {
-                body: Some(body),
-                command_id: Some(self.command_id.clone()),
-                correlation_id: Some(self.correlation_id.clone()),
+            Body::Fact { from, .. } => Input::Fact(ReferenceBook {
+                cover,
+                page: Some(FactPage {
+                    payload,
+                    provenance: Some(match from {
+                        FactFrom::External(origin) => {
+                            fact_page::Provenance::External(origin.clone())
+                        }
+                        FactFrom::Produced(produced) => {
+                            fact_page::Provenance::Produced(produced.clone())
+                        }
+                    }),
+                    fact_id: command_id,
+                    correlation_id,
+                }),
             }),
         }
     }
 
-    /// A reaction as angzarr's `ReactionDelivery` (decision 14.79): what a
-    /// reaction's dead letter carries (`rejected_reaction`) and a refused
-    /// policy's Translate is handed. `None` for a client's input.
-    pub fn to_delivery(&self) -> Option<ReactionDelivery> {
-        let Entry::Reaction { trigger, component } = &self.entry else {
-            return None;
-        };
-        let body = match &self.body {
-            Body::Command { payload, .. } => reaction_delivery::Body::Command(payload.clone()),
-            Body::Fact { payload, .. } => reaction_delivery::Body::Fact(payload.clone()),
-        };
-        Some(ReactionDelivery {
-            cover: Some(self.cover.clone()),
-            body: Some(body),
-            command_id: Some(self.command_id.clone()),
-            correlation_id: Some(self.correlation_id.clone()),
-            causation: Some(trigger.clone()),
-            component: component.clone(),
-        })
+    /// The command book, when the input is a command (`None` for a fact).
+    pub fn to_command(&self) -> Option<CommandBook> {
+        match self.to_input() {
+            Input::Command(book) => Some(book),
+            Input::Fact(_) => None,
+        }
     }
 
-    /// The book handed to a remote domain's coordinator: as
-    /// [`Identified::to_book`], its command id fixed here, but a
+    /// The input handed to a remote domain's coordinator: as
+    /// [`Identified::to_input`], its id fixed here, but a client's
     /// correlation the sender left unset is unset still, so the remote
     /// coordinator applies its own default (a process manager's root,
     /// decision 14.31; owner ruling, 2026-10-30): remote defaults are the
     /// remote's.
-    pub fn to_remote_book(&self) -> CommandBook {
-        let mut book = self.to_book();
+    pub fn to_remote_input(&self) -> Input {
+        let mut input = self.to_input();
         if !self.correlation_sent && !self.is_reaction() {
-            if let Some(page) = book.page.as_mut() {
-                page.correlation_id = None;
+            match &mut input {
+                Input::Command(book) => {
+                    if let Some(page) = book.page.as_mut() {
+                        page.correlation_id = None;
+                    }
+                }
+                Input::Fact(book) => {
+                    if let Some(page) = book.page.as_mut() {
+                        page.correlation_id = None;
+                    }
+                }
             }
         }
-        book
+        input
     }
 }
 

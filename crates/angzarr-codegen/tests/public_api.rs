@@ -31,7 +31,6 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::v1::Uuid",
     "angzarr_embedded::v1::Uuid::from",
     "angzarr_embedded::ids::UuidError",
-    "angzarr_embedded::markup::BusinessStatus",
     "angzarr_embedded::markup::Bug",
     "angzarr_embedded::markup::Bug::coded",
     "angzarr_embedded::markup::Bug::from",

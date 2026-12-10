@@ -2,31 +2,30 @@
 //! server (angzarr-coordinator-grpc), its edge behind a bearer gate, in
 //! front of an [`App`] whose one domain, `table`, is a hand-written
 //! aggregate. Its command half is the App's exposure seam ([`App::serve`]),
-//! the path a host's listener takes, a kernel failure answered as its
-//! router error's key, args, status and typed refusal. The kernel takes no
-//! reaction from outside, so `Deliver` reaches an endpoint that records
-//! the reaction and answers it APPLIED: what is tested through it is the
-//! transport, not a kernel's handling of a reaction.
+//! the path a host's listener takes, a refusal answered as the refused
+//! answer and a kernel failure as its router error's key, args and status.
+//! Its fact half is [`App::record`].
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use angzarr_coordinator::angzarr_coordinator_base::{Answered, Code, Coded};
+use angzarr_coordinator::angzarr_coordinator_base::{Answer, Answered, Code, Coded};
 use angzarr_coordinator::{
-    Allowlist, Arrival as GateArrival, BodyKind, Caller, Commands, Coordinator, Credential, Gate,
+    Allowlist, Arrival as GateArrival, BodyKind, Commands, Coordinator, Credential, Gate,
     Principal, Reach, Served as ServedDomains, Unauthenticated,
 };
 use angzarr_coordinator_grpc::{BoundEndpoint, Edge, Listener, Running, ServedReads, Server};
-use angzarr_embedded::angzarr_router::error::{BusinessStatus, CodedError};
-use angzarr_embedded::angzarr_router::hpb;
+use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::router::CommandHandler;
 use angzarr_embedded::v1::{
-    command_page, component_descriptor, AggregateDescriptor, CommandBook, ComponentDescriptor,
-    Cover, DeliveryOutcome, EventBook, EventPage, ReactionDelivery, StateDescriptor, Uuid,
+    component_descriptor, AggregateDescriptor, CommandBook, CommandDescriptor, ComponentDescriptor,
+    Cover, EventBook, EventPage, ReferenceBook, StateDescriptor, Uuid,
 };
-use angzarr_embedded::{Any, Failure, Registry, Rejected, Sampled, Timestamp};
+use angzarr_embedded::{Any, Failure, Registry, Sampled, Timestamp};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::BoxFuture;
 use angzarr_reads::Reads;
@@ -78,28 +77,31 @@ impl CommandHandler for Table {
         vec![SEAT.to_string(), OVERFILL.to_string(), ARRIVE.to_string()]
     }
 
-    async fn dispatch(&self, req: &hpb::HandleRequest) -> Result<hpb::HandleResponse, CodedError> {
-        let page = req.input.as_ref().and_then(|book| book.page.as_ref());
-        let payload = page.and_then(|page| match page.body.as_ref() {
-            Some(command_page::Body::Command(command)) => command.payload.as_ref(),
-            Some(command_page::Body::Fact(fact)) => fact.payload.as_ref(),
-            None => None,
-        });
+    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        let payload = (req.command.as_ref())
+            .and_then(|book| book.page.as_ref())
+            .and_then(|page| page.payload.as_ref());
         let input =
             payload.map(|any| angzarr_embedded::angzarr_router::type_name_from_url(&any.type_url));
-        let event = match input {
-            Some(SEAT) => SEATED,
-            Some(ARRIVE) => ARRIVED,
-            _ => {
-                return Err(CodedError::refused(
-                    BusinessStatus::FailedPrecondition,
-                    table_full(),
-                ))
-            }
+        let answer = match input {
+            Some(SEAT) => cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                events: vec![any(SEATED)],
+                state: None,
+            }),
+            _ => cpb::handle_response::Answer::Refused(table_full()),
         };
-        Ok(hpb::HandleResponse {
-            events: vec![any(event)],
-            state: None,
+        Ok(cpb::HandleResponse {
+            answer: Some(answer),
+            rules_version: "table-1".to_string(),
+        })
+    }
+
+    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        Ok(cpb::RecordResponse {
+            accepted: Some(cpb::Accepted {
+                events: vec![any(ARRIVED)],
+                state: None,
+            }),
             rules_version: "table-1".to_string(),
         })
     }
@@ -114,6 +116,12 @@ fn table_descriptor() -> ComponentDescriptor {
             state: Some(StateDescriptor {
                 type_name: "test.table.v1.State".to_string(),
             }),
+            commands: vec![CommandDescriptor {
+                type_name: OVERFILL.to_string(),
+                refuses: vec![TABLE_FULL.to_string()],
+                ..CommandDescriptor::default()
+            }],
+            events: Vec::new(),
         })),
     }
 }
@@ -125,7 +133,6 @@ pub type TableApp = App<OneStore<MemoryStore>>;
 /// it in front of the edge.
 struct Served {
     app: Arc<TableApp>,
-    delivered: Arc<Mutex<Vec<ReactionDelivery>>>,
     minted: AtomicU64,
 }
 
@@ -155,11 +162,10 @@ impl ServedDomains for Served {
 }
 
 /// The kernel's failure as the coordinator answers it: the router's error
-/// (a refusal's, or a kernel failure's spec key) as its key, args, status
-/// and typed refusal; anything else INTERNAL under the fixture's own key.
-fn coded_of(failure: &Failure<Rejected>) -> Coded {
+/// (a kernel failure's spec key) as its key, args and status; anything
+/// else INTERNAL under the fixture's own key.
+fn coded_of(failure: &Failure<Infallible>) -> Coded {
     let router = match failure {
-        Failure::Rejected(rejected) => Some(rejected.as_coded()),
         Failure::Kernel(kernel) => kernel.as_coded(),
         _ => None,
     };
@@ -170,15 +176,11 @@ fn coded_of(failure: &Failure<Rejected>) -> Coded {
             [("cause".to_string(), failure.to_string())],
         );
     };
-    let coded = Coded::new(
+    Coded::new(
         Code::from_number(router.grpc as i32).unwrap_or(Code::Internal),
         router.code,
         router.extras,
-    );
-    match router.refusal {
-        Some(refusal) => coded.with_refusal(*refusal),
-        None => coded,
-    }
+    )
 }
 
 impl Commands for Served {
@@ -192,11 +194,7 @@ impl Commands for Served {
         )
     }
 
-    fn handle<'a>(
-        &'a self,
-        book: CommandBook,
-        _caller: Caller,
-    ) -> BoxFuture<'a, Result<Answered, Coded>> {
+    fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Coded>> {
         Box::pin(async move {
             let sampled = self.sampled();
             let answered = self
@@ -204,31 +202,38 @@ impl Commands for Served {
                 .serve(book, Arrival::Loopback, &sampled)
                 .await
                 .map_err(|unserved| coded_of(unserved.answer()))?;
-            Ok(Answered {
-                events: answered.events,
-                delivery: answered.delivery,
+            Ok(match answered {
+                angzarr_embedded::Answered::Accepted { events, delivery } => {
+                    Answer::Accepted(Answered { events, delivery })
+                }
+                angzarr_embedded::Answered::Refused(refusal) => Answer::Refused(refusal),
             })
         })
     }
 
-    fn deliver<'a>(&'a self, delivery: ReactionDelivery) -> BoxFuture<'a, Result<Answered, Coded>> {
+    fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, Coded>> {
         Box::pin(async move {
-            let cover = delivery.cover.clone();
-            self.delivered.lock().unwrap().push(delivery);
-            Ok(Answered {
-                events: Some(EventBook {
+            let sampled = self.sampled();
+            let cover = book.cover.clone();
+            let handled =
+                (self.app.record(book, &sampled).await).map_err(|failure| coded_of(&failure))?;
+            let events = (handled.books().into_iter())
+                .find(|book| book.cover == cover)
+                .unwrap_or(EventBook {
                     cover,
                     ..EventBook::default()
-                }),
-                delivery: DeliveryOutcome::Applied,
+                });
+            Ok(Answered {
+                events: Some(events),
+                delivery: handled.delivery(),
             })
         })
     }
 }
 
-/// A gate of one bearer token: [`TOKEN`] is a framework principal that
-/// may send the table's commands and fact, owning every stream; anything
-/// else is unauthenticated.
+/// A gate of one bearer token: [`TOKEN`] is a principal that may send the
+/// table's commands and fact, owning every stream; anything else is
+/// unauthenticated.
 struct Runner;
 
 impl Gate for Runner {
@@ -246,7 +251,7 @@ impl Gate for Runner {
             .send(BodyKind::Fact, any(ARRIVE).type_url);
         Box::pin(async move {
             match known {
-                true => Ok(Principal::new("runner", sends).framework()),
+                true => Ok(Principal::new("runner", sends)),
                 false => Err(Unauthenticated),
             }
         })
@@ -257,12 +262,10 @@ impl Gate for Runner {
     }
 }
 
-/// The served coordinator: its App (the store the events land in), the
-/// reactions `Deliver` was handed, and where to connect. Dropping it stops
-/// the server.
+/// The served coordinator: its App (the store the events land in) and
+/// where to connect. Dropping it stops the server.
 pub struct Coordinated {
     pub app: Arc<TableApp>,
-    pub delivered: Arc<Mutex<Vec<ReactionDelivery>>>,
     pub addr: SocketAddr,
     _running: Running,
 }
@@ -280,11 +283,6 @@ impl Coordinated {
     /// The events the coordinator's store holds for `cover`.
     pub async fn events(&self, cover: &Cover) -> Vec<EventPage> {
         self.app.events(cover).await.expect("reads")
-    }
-
-    /// The reactions `Deliver` was handed, in order.
-    pub fn delivered(&self) -> Vec<ReactionDelivery> {
-        self.delivered.lock().unwrap().clone()
     }
 }
 
@@ -305,10 +303,8 @@ pub async fn serve() -> Coordinated {
         .start()
         .await;
     let app = Arc::new(app);
-    let delivered = Arc::new(Mutex::new(Vec::new()));
     let commands = Served {
         app: Arc::clone(&app),
-        delivered: Arc::clone(&delivered),
         minted: AtomicU64::new(0),
     };
     let reads = ServedReads::new(Reads::new(Arc::new(MemoryStore::new())), BTreeMap::new());
@@ -325,7 +321,6 @@ pub async fn serve() -> Coordinated {
     };
     Coordinated {
         app,
-        delivered,
         addr,
         _running: running,
     }

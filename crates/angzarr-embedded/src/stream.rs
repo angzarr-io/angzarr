@@ -66,7 +66,10 @@ impl<E> Envelope<E> {
     /// The source, for a fact's event: its causation's origin.
     pub fn fact(&self) -> Option<&FactOrigin> {
         match &self.causation {
-            Causation::Fact(cause) => cause.origin.as_ref(),
+            Causation::Fact(cause) => match &cause.provenance {
+                Some(angzarr_proto::v1::fact_cause::Provenance::External(origin)) => Some(origin),
+                _ => None,
+            },
             Causation::Command(_) => None,
         }
     }
@@ -107,7 +110,7 @@ impl<E> Envelope<E> {
                 self.event.to_any(),
             )),
             meta: Some(self.meta()),
-            sequence: self.sequence,
+            sequence: Some(angzarr_proto::v1::Sequence::at(self.sequence)),
         }
     }
 
@@ -123,7 +126,7 @@ impl<E> Envelope<E> {
     where
         E: Payload,
     {
-        let sequence = page.sequence;
+        let sequence = page.plain_sequence();
         let meta = Envelope::stamped(sequence, page.meta.clone().unwrap_or_default(), ())
             .map_err(KernelError::Replay)?;
         let unreadable = |reason: Report| unreadable(stream, sequence, reason);
@@ -147,7 +150,7 @@ impl<E> Envelope<E> {
         let causation = meta.causation.ok_or_else(|| incomplete("causation"))?;
         let command_id = match &causation {
             Causation::Command(cause) => cause.command_id.clone(),
-            Causation::Fact(cause) => cause.command_id.clone(),
+            Causation::Fact(cause) => cause.fact_id.clone(),
         }
         .filter(Uuid::is_well_formed)
         .ok_or_else(|| incomplete("causation"))?;
@@ -275,7 +278,7 @@ impl<D: Domain> Stream<D> {
             // before the next event; business code never sees it. It may
             // stand above the sequence folded so far (the events it
             // closed over are deleted): the stream runs on from it.
-            if tombstone::is(page) && page.sequence >= self.len() {
+            if tombstone::is(page) && page.plain_sequence() >= self.len() {
                 self.state = registry.fresh::<D>();
                 #[cfg(any(test, feature = "test-support"))]
                 {
@@ -283,14 +286,14 @@ impl<D: Domain> Stream<D> {
                 }
                 self.events.clear();
                 self.meta_events = 0;
-                self.first = page.sequence + 1;
+                self.first = page.plain_sequence() + 1;
                 self.last_recorded_at = None;
                 continue;
             }
-            if page.sequence != self.len() {
+            if page.plain_sequence() != self.len() {
                 return Err(KernelError::Replay(ReplayError::OutOfSequence {
                     index,
-                    found: page.sequence,
+                    found: page.plain_sequence(),
                 }));
             }
             if angzarr_router::page_event(page).is_none() {
@@ -317,7 +320,7 @@ impl<D: Domain> Stream<D> {
         let meta = envelope.meta();
         let page = PageContext {
             cover: Some(&self.cover),
-            sequence: envelope.sequence,
+            sequence: angzarr_proto::v1::Sequence::at(envelope.sequence),
             meta: Some(&meta),
         };
         D::apply(&mut self.state, &envelope.event, &page);
@@ -397,10 +400,10 @@ impl<D: Domain> Stream<D> {
                 type_url: any.type_url.clone(),
             })
         }
-        .map_err(|e| unreadable(&cover, snapshot.sequence, Report::of(&e)))?;
+        .map_err(|e| unreadable(&cover, snapshot.plain_sequence(), Report::of(&e)))?;
         let mut stream = Stream {
             cover,
-            first: snapshot.sequence + 1,
+            first: snapshot.plain_sequence() + 1,
             #[cfg(any(test, feature = "test-support"))]
             base: state.clone(),
             events: Vec::new(),
@@ -419,7 +422,7 @@ impl<D: Domain> Stream<D> {
     pub fn snapshot(&self, registry: &Registry) -> Option<Snapshot> {
         let sequence = self.len().checked_sub(1)?;
         Some(Snapshot {
-            sequence,
+            sequence: Some(angzarr_proto::v1::Sequence::at(sequence)),
             state: Some(pack(&self.state.snapshot()?)),
             rules_version: registry.catalog().rules_version(D::NAME)?,
         })

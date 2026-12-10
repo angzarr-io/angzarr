@@ -7,18 +7,22 @@
 //!   domain) and [`Hidden`] (why a domain was answered as an unknown one:
 //!   the log's, never the caller's).
 //! - With the `commands` feature: [`Commands`] (what a frontend implements
-//!   to take commands), [`Caller`], [`Unserved`], [`NoCommands`].
+//!   to take commands through `Handle`, `HandleAsync` and `HandleSync`,
+//!   facts through `Record` and `RecordSync`, and `EndEdition`), [`Synced`],
+//!   [`Unserved`], [`NoCommands`].
 //! - With the `reads` feature: [`NoReads`], the typed absent read half, and
 //!   the reads engine (`angzarr_reads`).
 //! - The gate, in every build: [`Gate`] (what the application implements:
 //!   `identify`, `owns`, an optional `stamp`, a defaulted `still_valid`),
-//!   [`Credential`], [`Principal`] with its closed [`Allowlist`], [`Denied`],
-//!   [`AuditSink`] and [`Trusted`]; and [`Coordinator`], the commands, the
-//!   reads and the gate composed, whose [`Session`] runs every request in
-//!   one order: identify, operation allowed, reach, owns every stream named,
-//!   stamp, handle. A refusal after identify is answered as the endpoint
-//!   answers a domain it does not serve, its real reason going to the
-//!   [`AuditSink`]; only a bad credential and a client's `deliver` are shown.
+//!   [`Credential`], [`Principal`] with its closed [`Allowlist`] (bodies,
+//!   [`ReadOp`]s, [`AdminOp`]s), [`Denied`], [`AuditSink`] and [`Trusted`];
+//!   and [`Coordinator`], the commands, the reads and the gate composed,
+//!   whose [`Session`] runs every request in one order: identify, operation
+//!   allowed, reach, owns every stream named, stamp, a provenance arm,
+//!   handle. A refusal after identify is answered as the endpoint answers a
+//!   domain it does not serve, its real reason going to the [`AuditSink`];
+//!   only a bad credential and a malformed input ([`NoProvenance`]) are
+//!   shown.
 //!
 //! A read-only container builds with `default-features = false, features =
 //! ["reads"]` and links no command code.
@@ -40,18 +44,16 @@ mod commands;
 #[cfg(feature = "reads")]
 mod reads;
 
-pub use allowlist::{Allowlist, BodyKind, ReadOp};
+pub use allowlist::{AdminOp, Allowlist, BodyKind, ReadOp};
 pub use coordinator::{Coordinator, Session};
 pub use credential::{constant_time_eq, Credential, Scheme};
 pub use denied::Denied;
 pub use gate::{AuditSink, Gate, Principal, Trusted};
-pub use refusal::{FrameworkOnly, Unauthenticated, Unimplemented};
+pub use refusal::{NoProvenance, Unauthenticated, Unimplemented};
 pub use routing::{Arrival, Hidden, Reach, Served};
 
 #[cfg(feature = "commands")]
-pub use commands::{
-    route_command, Caller, Commands, NoCommands, Synced, Unserved, COMMANDS_NOT_SERVED,
-};
+pub use commands::{route_command, Commands, NoCommands, Synced, Unserved, COMMANDS_NOT_SERVED};
 #[cfg(feature = "reads")]
 pub use reads::NoReads;
 
@@ -80,7 +82,8 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples
 }
 
-/// The base vocabulary, as this crate uses it (`Coded`, `Refusal`, `Answered`).
+/// The base vocabulary, as this crate uses it (`Coded`, `Refusal`, `Answer`,
+/// `Answered`).
 pub use angzarr_coordinator_base;
 /// The ports, as this crate uses them (`BoxFuture`).
 pub use angzarr_ports;

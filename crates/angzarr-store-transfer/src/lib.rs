@@ -18,7 +18,7 @@
 //!
 //! | Record | Shape | One per |
 //! |---|---|---|
-//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "formatVersion": 1, "generation": "20261019", "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
+//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "formatVersion": 1, "generation": "20261209", "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
 //! | `page` | `{"page": {"cover": Cover, "page": EventPage}}` | a stream's own page |
 //! | `snapshot` | `{"snapshot": {"cover": Cover, "snapshot": Snapshot}}` | stream with a snapshot |
 //! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N"}}` | position above 0 |
@@ -81,9 +81,10 @@ pub const FORMAT: &str = "angzarr-store-jsonl";
 pub const FORMAT_VERSION: u32 = 1;
 
 /// The proto generation this build's stored messages are shaped by: the
-/// date of the spec draft its protos were cut from (`spec/20261019-draft`,
-/// before the renumbering rewrite). A constant of the build, not a switch.
-pub const GENERATION: &str = "20261019";
+/// date of the spec draft its protos were cut from (the 2026-12-09 draft,
+/// whose events are identified by a `Sequence`). A constant of the build,
+/// not a switch.
+pub const GENERATION: &str = "20261209";
 
 /// This crate's en-US Fluent catalog, its name first (its ids under the
 /// crate's package name: `coded_diagnostic::build`).

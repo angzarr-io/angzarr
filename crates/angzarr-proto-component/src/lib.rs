@@ -1,18 +1,28 @@
-//! angzarr's component contract, `io.angzarr.component.v1` (decision
-//! 14.64): the services a business process serves for its one component,
-//! as tonic client and server stubs, and nothing tied to how they are
-//! reached.
+//! angzarr's component contract, `io.angzarr.component.v1` (decisions
+//! 14.64 and 14.78): what each kind of business logic takes and answers
+//! (docs/design/handler-contract.md), and the services a business process
+//! serves for its one component, as tonic client and server stubs, and
+//! nothing tied to how they are reached.
+//!
+//! - **Command handler** (an aggregate's): `Handle` takes a command
+//!   (`HandleRequest`, with the `window` of an AGGREGATE_HANDLES command)
+//!   and answers `HandleResponse`, accepted with its events or refused with
+//!   a typed refusal (decision 14.124); `Record` takes a fact and answers
+//!   accepted only (decision 14.121).
+//! - **Policy**: `React` on one stream's events answers `Output`s (a root,
+//!   a command or fact arm, and the event that caused it); `Translate`, the
+//!   one refusal callback, answers a fact.
+//! - **Process manager**: `React` and `Translate`, each answering the PM's
+//!   own events, state and outputs (`ProcessManagerResponse`).
+//! - **Projector**: `Project`. **Upcaster**: `Upcast`. **Component**:
+//!   `Describe`, answering core's `ComponentDescriptor`.
 //!
 //! `v1::command_handler_service_server::{CommandHandlerService,
-//! CommandHandlerServiceServer}` and its client, and so on for
-//! `PolicyService`, `ProjectorService`, `UpcasterService` and
-//! `ComponentService` (with its `DescribeRequest`). Every request and
-//! response is the handler layer's message (decision 14.78), from
-//! angzarr-proto-handler (`angzarr_proto_handler::v1`, re-exported as
-//! [`angzarr_proto_handler`]), on core's (`angzarr_proto::v1`, re-exported
-//! as [`angzarr_proto`]); `Describe` answers core's `ComponentDescriptor`.
-//! So one set of types serves the kernel in process and a child or a
-//! coordinator over gRPC. angzarr-embedded's host
+//! CommandHandlerServiceServer}` and its client, and so on for every
+//! service. Every message carries core's books read-only
+//! (`angzarr_proto::v1`, re-exported as [`angzarr_proto`]). So one set of
+//! types serves the kernel in process and a child or a coordinator over
+//! gRPC. angzarr-embedded's host
 //! uses it to reach its non-Rust children; the distributed transport uses it
 //! to call remote handlers. No `connect` is generated: hand a client the
 //! channel your transport made (`XClient::new(channel)`).
@@ -21,15 +31,14 @@
 //! `/io.angzarr.component.v1.CommandHandlerService/Handle`.
 
 pub use angzarr_proto;
-pub use angzarr_proto_handler;
 
 // The spec's proto comments are prose, not rustdoc lists; and
 // tonic-prost-build's code, not ours, whose routers' long, deeply nested
 // `call` arms trip the shared crates' complexity lints (the root
 // Cargo.toml's [workspace.lints]). The one stated exemption, at its include
 // site, as angzarr-proto's `grpc` feature had it before decision 14.64 moved
-// the stubs here. The handler layer's and core's messages are extern-pathed,
-// so the module needs no nesting by package.
+// the stubs here. Core's messages are extern-pathed, so the module needs no
+// nesting by package.
 #[allow(
     clippy::doc_overindented_list_items,
     clippy::doc_lazy_continuation,

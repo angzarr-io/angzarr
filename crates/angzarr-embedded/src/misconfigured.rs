@@ -152,7 +152,7 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
         Some(Kind::Aggregate(a)) => (&a.domain, a.state.as_ref()),
         Some(Kind::ProcessManager(pm)) => (&pm.domain, pm.state.as_ref()),
         Some(Kind::Policy(policy)) => {
-            if policy.input_domain.is_empty() {
+            if policy.input_domains.is_empty() {
                 return Err(Misconfigured::NoInputDomain {
                     component: component(),
                     kind: kind_name(),

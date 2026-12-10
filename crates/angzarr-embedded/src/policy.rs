@@ -15,18 +15,16 @@
 //!   events.
 //!
 //! A policy's output is a root and a payload in the arm of its kind
-//! (`io.angzarr.handler.v1.Output`; decision 14.78). The kernel addresses
-//! it (the policy's one output domain, at the root, in the trigger's
-//! edition), stamps its identity from its trigger, either arm alike
-//! (command id [`ids::policy_command_id`](super::ids::policy_command_id)(trigger,
-//! [`Policy::NAME`], index), commands and facts counted in one index space,
-//! the trigger's correlation, the trigger as its causation, the policy as
-//! its component), as angzarr's `ReactionDelivery` (decision 14.79), and
-//! checks it like any input; a fact's origin is the destination's to
-//! derive, its external id that command id's canonical text. Nothing
-//! outside the kernel can build one. Its events name it as their causation
-//! (`EventMeta.causation`'s command id), never the trigger: the trigger
-//! edge is the reaction's, for tracing.
+//! (`io.angzarr.component.v1.Output`; decision 14.78). The kernel
+//! addresses it (the policy's one output domain, at the root, in the
+//! trigger's edition) and stamps it with produced provenance (decision
+//! 14.119), either arm alike: its id [`ids::reaction_id`](super::ids::reaction_id)(trigger,
+//! [`Policy::NAME`], index), commands and facts counted in one index
+//! space, the trigger's correlation, the trigger as its cause, the policy
+//! as its component and the trigger's depth + 1; a command goes in a
+//! `CommandBook`, a fact in a `ReferenceBook`, each checked like any
+//! input. Its events name it as their causation (`EventMeta.causation`'s
+//! id), with its provenance, so the trigger edge is in the store.
 //!
 //! A target's cover is the target domain's, in **the source's edition**: a
 //! policy never crosses timelines.
@@ -41,16 +39,17 @@ use std::sync::Arc;
 
 use angzarr_proto::v1::angzarr_dead_letter::Payload as Letter;
 use angzarr_proto::v1::{
-    reaction_delivery, Cover, EventBook, EventMeta, EventRef, ReactionDelivery, Uuid,
+    command_page, event_meta, fact_page, CommandBook, CommandPage, Cover, EventBook, EventMeta,
+    EventRef, FactPage, Produced, ReferenceBook, Uuid,
 };
-use angzarr_router::error::{AngzarrReason, BusinessStatus, CodedError};
-use angzarr_router::hpb;
+use angzarr_router::cpb;
+use angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_router::policy::{PolicyDispatch, RefusalContext};
 use coded_diagnostic::Report;
 use prost_types::Any;
 
 use super::catalog::Catalog;
-use super::check::{check_reaction, Arm, Checked, Malformed};
+use super::check::{check, Arm, Checked, Input, Malformed};
 use super::dead_letter::{self, Cause, Component, DeadLetterLog};
 use super::domain::Domain;
 use super::markup::{Commands, DomainMessage, PolicyContext, TypeName};
@@ -106,21 +105,17 @@ fn output_no_body() -> CodedError {
 pub(crate) fn check_outputs(
     output_domain: &str,
     trigger: &Cover,
-    outputs: Vec<hpb::Output>,
-) -> Result<Vec<(Cover, reaction_delivery::Body)>, CodedError> {
+    outputs: Vec<cpb::Output>,
+) -> Result<Vec<(Cover, OutputBody)>, CodedError> {
     use angzarr_proto::v1::reason_args as args;
     let mut addressed = Vec::with_capacity(outputs.len());
     for output in outputs {
         let body = match output.body {
-            Some(hpb::output::Body::Command(any)) => reaction_delivery::Body::Command(any),
-            Some(hpb::output::Body::Fact(any)) => reaction_delivery::Body::Fact(any),
+            Some(cpb::output::Body::Command(any)) => OutputBody::Command(any),
+            Some(cpb::output::Body::Fact(any)) => OutputBody::Fact(any),
             None => return Err(output_no_body()),
         };
-        let command_type = match &body {
-            reaction_delivery::Body::Command(any) | reaction_delivery::Body::Fact(any) => {
-                type_name(&any.type_url).to_string()
-            }
-        };
+        let command_type = type_name(&body.payload().type_url).to_string();
         let root = output
             .root
             .filter(|root| root.is_well_formed())
@@ -146,6 +141,23 @@ pub(crate) fn check_outputs(
         addressed.push((cover, body));
     }
     Ok(addressed)
+}
+
+/// One output's payload, in the arm of its kind: a command for its
+/// destination's Handle, a fact for its Record.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum OutputBody {
+    Command(prost_types::Any),
+    Fact(prost_types::Any),
+}
+
+impl OutputBody {
+    /// The payload, either arm.
+    pub(crate) fn payload(&self) -> &prost_types::Any {
+        match self {
+            OutputBody::Command(any) | OutputBody::Fact(any) => any,
+        }
+    }
 }
 
 /// What a policy sends commands to ([`Policy::Target`]): a domain known by
@@ -246,64 +258,50 @@ impl<D: Domain> EventSource for D {
 
 /// A refusal of a command a policy sent, as its ONE Translate callback
 /// reads it ([`Policy::on_refused`]; decision 14.89): the refused command
-/// as it was delivered (`ReactionDelivery`, decision 14.79), the target's
-/// typed refusal with the business status it travelled as, and the
-/// trigger the command was the policy's reaction to, with its metadata
-/// (`io.angzarr.handler.v1.TranslateRequest`).
+/// as it was sent (its cover, its produced provenance and the id the
+/// kernel derived), the target's typed refusal, and the trigger the
+/// command was the policy's reaction to, with its metadata
+/// (`io.angzarr.component.v1.TranslateRequest`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Refused {
-    delivery: ReactionDelivery,
-    refusal: hpb::Refusal,
+    command: CommandBook,
+    refusal: Any,
     trigger: EventRef,
     meta: EventMeta,
 }
 
 impl Refused {
-    /// A refusal for a callback's own unit tests: `delivery`, refused with
-    /// `refusal` under `status`, the reaction to `trigger`, recorded with
-    /// `meta`. The kernel builds the real one from the Translate request.
-    pub fn new(
-        delivery: ReactionDelivery,
-        status: BusinessStatus,
-        refusal: Any,
-        trigger: EventRef,
-        meta: EventMeta,
-    ) -> Refused {
+    /// A refusal for a callback's own unit tests: `command`, refused with
+    /// `refusal`, the reaction to `trigger`, recorded with `meta`. The
+    /// kernel builds the real one from the Translate request.
+    pub fn new(command: CommandBook, refusal: Any, trigger: EventRef, meta: EventMeta) -> Refused {
         Refused {
-            delivery,
-            refusal: hpb::Refusal {
-                status: angzarr_proto::v1::RefusalStatus::from(status) as i32,
-                typed: Some(refusal),
-            },
+            command,
+            refusal,
             trigger,
             meta,
         }
     }
 
     /// What the router hands a Translate callback, as a [`Refused`].
-    pub(crate) fn of(command: &Any, refusal: &hpb::Refusal, ctx: &RefusalContext<'_>) -> Refused {
-        let mut delivery = ctx.delivery.clone();
-        if delivery.body.is_none() {
-            delivery.body = Some(reaction_delivery::Body::Command(command.clone()));
-        }
+    pub(crate) fn of(refusal: &Any, ctx: &RefusalContext<'_>) -> Refused {
         Refused {
-            delivery,
+            command: ctx.command.clone(),
             refusal: refusal.clone(),
             trigger: EventRef {
                 stream: ctx.trigger.cover.cloned(),
-                sequence: ctx.trigger.sequence,
+                sequence: Some(ctx.trigger.sequence),
             },
             meta: ctx.trigger.meta.cloned().unwrap_or_default(),
         }
     }
 
-    /// The refused command, packed, as delivered.
+    /// The refused command, packed, as sent.
     pub fn command_payload(&self) -> &Any {
         static NONE: std::sync::OnceLock<Any> = std::sync::OnceLock::new();
-        match &self.delivery.body {
-            Some(reaction_delivery::Body::Command(any) | reaction_delivery::Body::Fact(any)) => any,
-            None => NONE.get_or_init(Any::default),
-        }
+        (self.command.page.as_ref())
+            .and_then(|page| page.payload.as_ref())
+            .unwrap_or_else(|| NONE.get_or_init(Any::default))
     }
 
     /// The refused command, as `C`, if it is one.
@@ -313,29 +311,22 @@ impl Refused {
             .flatten()
     }
 
-    /// The refused command as it was delivered: its destination stream and
-    /// the identity the kernel stamped.
-    pub fn delivery(&self) -> &ReactionDelivery {
-        &self.delivery
+    /// The refused command as it was sent: its destination stream, its
+    /// provenance and the id the kernel derived.
+    pub fn command_book(&self) -> &CommandBook {
+        &self.command
     }
 
     /// The target's typed refusal object, packed.
-    pub fn refusal_object(&self) -> Option<&Any> {
-        self.refusal.typed.as_ref()
+    pub fn refusal_object(&self) -> &Any {
+        &self.refusal
     }
 
     /// The target's typed refusal, as `T`, if it is one.
     pub fn refusal<T: DomainMessage>(&self) -> Option<T> {
-        super::markup::decode_message(self.refusal_object()?)
+        super::markup::decode_message(self.refusal_object())
             .ok()
             .flatten()
-    }
-
-    /// The business status the refusal travelled as.
-    pub fn status(&self) -> Option<BusinessStatus> {
-        angzarr_proto::v1::RefusalStatus::try_from(self.refusal.status)
-            .ok()
-            .and_then(|status| BusinessStatus::try_from(status).ok())
     }
 
     /// The event the policy reacted to: the refused command's causation, a
@@ -437,41 +428,86 @@ pub trait Policy: Send + Sync + 'static {
 // ---------------------------------------------------------------- dispatch
 
 /// One command or fact a policy owes one target, addressed and stamped by
-/// the kernel: angzarr's `ReactionDelivery` before its check. Built only by
+/// the kernel: a book with produced provenance (its cause, the policy, its
+/// causation depth) and its derived id, before its check. Built only by
 /// the kernel, from a committed event.
 pub struct Order {
-    pub(crate) delivery: ReactionDelivery,
+    pub(crate) input: Input,
     pub(crate) trigger: EventRef,
+    pub(crate) component: String,
 }
 
 impl Order {
     /// The target's stream.
     pub fn cover(&self) -> &Cover {
         static NONE: std::sync::OnceLock<Cover> = std::sync::OnceLock::new();
-        self.delivery
-            .cover
-            .as_ref()
+        self.input
+            .cover()
             .unwrap_or_else(|| NONE.get_or_init(Cover::default))
     }
 
     /// Its arm: a command, which its target may refuse, or a fact, which it
     /// records and never refuses.
     pub fn arm(&self) -> Arm {
-        match self.delivery.body {
-            Some(reaction_delivery::Body::Fact(_)) => Arm::Fact,
-            _ => Arm::Command,
-        }
+        self.input.arm()
     }
 
-    /// The source event: the reaction's causation (not its events').
+    /// The source event: the reaction's causation.
     pub fn trigger(&self) -> &EventRef {
         &self.trigger
     }
 
-    /// The order as the kernel's reaction entry checks it. Malformed only by
-    /// a bug (a policy or kernel one).
+    /// The order as an outbox entry carries it: its book, packed, a
+    /// `CommandBook` or a `ReferenceBook` by its type URL.
+    pub(crate) fn packed(&self) -> Any {
+        match &self.input {
+            Input::Command(book) => super::payload::pack(book),
+            Input::Fact(book) => super::payload::pack(book),
+        }
+    }
+
+    /// The order an outbox entry carries (`packed`), its trigger and
+    /// component its produced provenance's. `None` for a message that is
+    /// neither book, or a book without produced provenance.
+    pub(crate) fn unpacked(packed: &Any) -> Option<Order> {
+        use prost::{Message as _, Name as _};
+        let name = type_name(&packed.type_url);
+        let input = if name == CommandBook::full_name() {
+            Input::Command(CommandBook::decode(&packed.value[..]).ok()?)
+        } else if name == ReferenceBook::full_name() {
+            Input::Fact(ReferenceBook::decode(&packed.value[..]).ok()?)
+        } else {
+            return None;
+        };
+        let produced = match &input {
+            Input::Command(book) => match book.page.as_ref()?.provenance.as_ref()? {
+                command_page::Provenance::Produced(produced) => produced.clone(),
+                command_page::Provenance::Client(_) => return None,
+            },
+            Input::Fact(book) => match book.page.as_ref()?.provenance.as_ref()? {
+                fact_page::Provenance::Produced(produced) => produced.clone(),
+                fact_page::Provenance::External(_) => return None,
+            },
+        };
+        Some(Order {
+            input,
+            trigger: produced.causation.unwrap_or_default(),
+            component: produced.component,
+        })
+    }
+
+    /// Its id, the receiver's deduplication key: the derived one stamped.
+    pub(crate) fn id(&self) -> Option<&Uuid> {
+        match &self.input {
+            Input::Command(book) => book.page.as_ref()?.command_id.as_ref(),
+            Input::Fact(book) => book.page.as_ref()?.fact_id.as_ref(),
+        }
+    }
+
+    /// The order as the kernel checks any input. Malformed only by a bug
+    /// (a policy or kernel one).
     pub(crate) fn check(&self, catalog: &Catalog) -> Result<Checked, Malformed> {
-        check_reaction(self.delivery.clone(), catalog)
+        check(self.input.clone(), catalog)
     }
 
     /// [`Order::check`], a malformed reaction being the policy's answer
@@ -486,16 +522,14 @@ impl Order {
         trigger: &EventBook,
     ) -> Result<Checked, Malformed> {
         self.check(catalog).inspect_err(|malformed| {
-            let command_type = match &self.delivery.body {
-                Some(
-                    reaction_delivery::Body::Command(any) | reaction_delivery::Body::Fact(any),
-                ) => type_name(&any.type_url),
-                None => "",
-            };
+            let command_type = self
+                .input
+                .payload()
+                .map_or("", |any| type_name(&any.type_url));
             dead_letter::write(
                 dead_letters,
                 Letter::RejectedEvents(trigger.clone()),
-                Component::policy(&self.delivery.component),
+                Component::policy(&self.component),
                 Cause::MalformedReaction {
                     malformed,
                     named: (self.cover().domain.as_str(), command_type),
@@ -520,29 +554,74 @@ pub(crate) fn cover_in(domain: &str, source: &Cover, root: &Uuid) -> Cover {
     }
 }
 
-/// The orders policy `policy` owes for `trigger` (in `correlation_id`):
-/// each addressed output, in order, stamped as angzarr's `ReactionDelivery`
-/// (decision 14.79): its command id derived from (trigger, policy, index),
-/// commands and facts in one index space (decision 14.69), the trigger's
-/// correlation, the trigger as its causation, the policy as its component.
+/// The causation depth of the input that recorded the event `meta`
+/// describes: a produced input's, else 0 (a client's command, an external
+/// fact; decision 14.126).
+pub(crate) fn depth_of(meta: &EventMeta) -> u32 {
+    let produced = match &meta.causation {
+        Some(event_meta::Causation::Command(cause)) => match &cause.provenance {
+            Some(angzarr_proto::v1::command_cause::Provenance::Produced(produced)) => {
+                Some(produced)
+            }
+            _ => None,
+        },
+        Some(event_meta::Causation::Fact(cause)) => match &cause.provenance {
+            Some(angzarr_proto::v1::fact_cause::Provenance::Produced(produced)) => Some(produced),
+            _ => None,
+        },
+        None => None,
+    };
+    produced.map_or(0, |produced| produced.depth)
+}
+
+/// The orders policy `policy` owes for `trigger` (recorded with
+/// `trigger_meta`): each addressed output, in order, stamped with produced
+/// provenance (decision 14.119): its id derived from (trigger, policy,
+/// index), commands and facts in one index space (decision 14.69), the
+/// trigger's correlation, the trigger as its cause, the policy as its
+/// component, and the trigger's depth + 1.
 pub(crate) fn answered(
     policy: &str,
     trigger: &EventRef,
-    correlation_id: &Uuid,
-    outputs: Vec<(Cover, reaction_delivery::Body)>,
+    trigger_meta: &EventMeta,
+    outputs: Vec<(Cover, OutputBody)>,
 ) -> Vec<Order> {
+    let correlation_id = trigger_meta.correlation_id.clone().unwrap_or_default();
+    let produced = Produced {
+        causation: Some(trigger.clone()),
+        component: policy.to_string(),
+        depth: depth_of(trigger_meta) + 1,
+    };
     (0..)
         .zip(outputs)
-        .map(|(index, (cover, body))| Order {
-            delivery: ReactionDelivery {
-                cover: Some(cover),
-                body: Some(body),
-                command_id: super::ids::policy_command_id(trigger, policy, index).ok(),
-                correlation_id: Some(correlation_id.clone()),
-                causation: Some(trigger.clone()),
+        .map(|(index, (cover, body))| {
+            let id = super::ids::reaction_id(trigger, policy, index).ok();
+            let correlation_id = Some(correlation_id.clone());
+            let input = match body {
+                OutputBody::Command(payload) => Input::Command(CommandBook {
+                    cover: Some(cover),
+                    page: Some(CommandPage {
+                        payload: Some(payload),
+                        provenance: Some(command_page::Provenance::Produced(produced.clone())),
+                        command_id: id,
+                        correlation_id,
+                    }),
+                }),
+                OutputBody::Fact(payload) => Input::Fact(ReferenceBook {
+                    cover: Some(cover),
+                    page: Some(FactPage {
+                        payload: Some(payload),
+                        provenance: Some(fact_page::Provenance::Produced(produced.clone())),
+                        fact_id: id,
+                        correlation_id,
+                    }),
+                }),
+            };
+            Order {
+                input,
+                trigger: trigger.clone(),
                 component: policy.to_string(),
-            },
-            trigger: trigger.clone(),
+            }
         })
         .collect()
 }
@@ -570,7 +649,7 @@ pub(crate) fn dispatch<P: Policy>(policy: P) -> PolicyDispatch {
         table = table.on_event(&event_type, move |event, page| {
             let trigger = EventRef {
                 stream: page.cover.cloned(),
-                sequence: page.sequence,
+                sequence: Some(page.sequence),
             };
             let ctx = PolicyContext::of(trigger, page.meta.cloned().unwrap_or_default());
             let outputs = policy
@@ -581,8 +660,8 @@ pub(crate) fn dispatch<P: Policy>(policy: P) -> PolicyDispatch {
         });
     }
     let translating = Arc::clone(&policy);
-    table.on_refused(move |command, refusal, ctx| {
-        let refused = Refused::of(command, refusal, ctx);
+    table.on_refused(move |_command, refusal, ctx| {
+        let refused = Refused::of(refusal, ctx);
         translating.on_refused(&refused).map_err(|failure| {
             use coded_diagnostic::Diagnostic;
             match failure.code() == AngzarrReason::NoRefusalHandler.as_str_name() {

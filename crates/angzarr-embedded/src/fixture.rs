@@ -56,7 +56,7 @@ where
                 let meta = envelope.meta();
                 let page = PageContext {
                     cover: Some(&fixture.stream),
-                    sequence: envelope.sequence(),
+                    sequence: angzarr_proto::v1::Sequence::at(envelope.sequence()),
                     meta: Some(&meta),
                 };
                 D::apply(&mut state, envelope.event(), &page);

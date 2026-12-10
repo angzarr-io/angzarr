@@ -5,8 +5,7 @@
 // a string itself, an enum its value's name without the enum's prefix,
 // bytes their hex, a bool or a float its text), a message, list or map
 // field is not, and only a nested Reason enum held as `reason` keys the
-// diagnostic by its value; a refusal is refused under the status its
-// message declares ((refusal_status), a message option).
+// diagnostic by its value.
 syntax = "proto3";
 package kinds.v1;
 import "io/angzarr/v1/options.proto";
@@ -120,7 +119,6 @@ message Note {
 }
 
 message PostRefused {
-  option (io.angzarr.v1.refusal_status) = REFUSAL_STATUS_OUT_OF_RANGE;
   enum Reason {
     REASON_UNSPECIFIED = 0;
     REASON_CLOSED = 1;
@@ -146,13 +144,11 @@ message PostRefused {
 
 // A `reason` of an enum not nested in it: an arg, not the key's.
 message Unreasoned {
-  option (io.angzarr.v1.refusal_status) = REFUSAL_STATUS_FAILED_PRECONDITION;
   Tone reason = 1;
 }
 
 // A repeated Reason: neither the key's nor an arg.
 message Listed {
-  option (io.angzarr.v1.refusal_status) = REFUSAL_STATUS_FAILED_PRECONDITION;
   enum Reason {
     REASON_UNSPECIFIED = 0;
     REASON_FULL = 1;
@@ -162,7 +158,6 @@ message Listed {
 
 // A nested Reason held under another name: an arg, not the key's.
 message Elsewhere {
-  option (io.angzarr.v1.refusal_status) = REFUSAL_STATUS_FAILED_PRECONDITION;
   enum Reason {
     REASON_UNSPECIFIED = 0;
     REASON_AWAY = 1;
@@ -172,7 +167,6 @@ message Elsewhere {
 
 // A nested enum of another name held as `reason`: an arg, not the key's.
 message Mislabeled {
-  option (io.angzarr.v1.refusal_status) = REFUSAL_STATUS_FAILED_PRECONDITION;
   enum Cause {
     CAUSE_UNSPECIFIED = 0;
     CAUSE_LATE = 1;

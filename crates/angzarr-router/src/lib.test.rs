@@ -20,10 +20,15 @@ fn next_sequence_absent_book_is_zero() {
     assert_eq!(next_sequence(None), 0);
     assert_eq!(
         next_sequence(Some(&pb::EventBook {
-            next_sequence: 9,
+            next_sequence: Some(pb::Sequence::at(9)),
             ..Default::default()
         })),
         9
+    );
+    assert_eq!(
+        next_sequence(Some(&pb::EventBook::default())),
+        0,
+        "a book with no head"
     );
 }
 
@@ -32,7 +37,7 @@ fn next_sequence_absent_book_is_zero() {
 #[test]
 fn decode_message_decodes_or_names_the_message_type() {
     use prost::Message;
-    let sent = hpb::HandleRequest {
+    let sent = cpb::HandleRequest {
         recorded_at: Some(prost_types::Timestamp {
             seconds: 7,
             nanos: 7,
@@ -40,17 +45,17 @@ fn decode_message_decodes_or_names_the_message_type() {
         ..Default::default()
     };
     assert_eq!(
-        decode_message::<hpb::HandleRequest>(&sent.encode_to_vec()),
+        decode_message::<cpb::HandleRequest>(&sent.encode_to_vec()),
         Ok(sent)
     );
-    let err = decode_message::<hpb::HandleRequest>(&[0xff, 0xff, 0xff]).expect_err("undecodable");
+    let err = decode_message::<cpb::HandleRequest>(&[0xff, 0xff, 0xff]).expect_err("undecodable");
     assert_eq!(
         err.code,
         error::AngzarrReason::AnyDecodeFailed.as_str_name()
     );
     assert_eq!(
         err.extras.get("message_type").map(String::as_str),
-        Some("io.angzarr.handler.v1.HandleRequest")
+        Some("io.angzarr.component.v1.HandleRequest")
     );
 }
 
@@ -75,32 +80,36 @@ fn a_pages_event_is_its_event_arm_only() {
     assert_eq!(page_event(&pb::EventPage::default()), None);
 }
 
-// A command page's payload is its arm's: the command arm's for a command,
-// the fact arm's for a fact, and neither for the other arm.
+// A page's context is its book's cover, its whole Sequence (part
+// included, so a split event's parts stay apart) and its meta, as delivered.
 #[test]
-fn a_command_pages_payload_is_its_arms() {
-    let payload = prost_types::Any {
-        type_url: "/a.C".to_string(),
-        value: vec![2],
-    };
-    let command = pb::CommandPage {
-        body: Some(pb::command_page::Body::Command(pb::Command {
-            payload: Some(payload.clone()),
-            handling: None,
-        })),
+fn a_pages_context_is_its_cover_sequence_and_meta() {
+    let cover = pb::Cover {
+        domain: "d".to_string(),
         ..Default::default()
     };
-    let fact = pb::CommandPage {
-        body: Some(pb::command_page::Body::Fact(pb::Fact {
-            payload: Some(payload.clone()),
-            origin: None,
-        })),
+    let at = pb::Sequence {
+        sequence: 4,
+        sub: 1,
+        sub_count: None,
+    };
+    let page = pb::EventPage {
+        sequence: Some(at),
+        meta: Some(pb::EventMeta {
+            rules_version: "1".to_string(),
+            ..Default::default()
+        }),
         ..Default::default()
     };
-    assert_eq!(command_payload(&command), Some(&payload));
-    assert_eq!(fact_payload(&command), None);
-    assert_eq!(fact_payload(&fact), Some(&payload));
-    assert_eq!(command_payload(&fact), None);
+    let ctx = PageContext::of(Some(&cover), &page);
+    assert_eq!(ctx.cover, Some(&cover));
+    assert_eq!(ctx.sequence, at);
+    assert_eq!(ctx.meta, page.meta.as_ref());
+    assert_eq!(
+        PageContext::of(None, &pb::EventPage::default()).sequence,
+        pb::Sequence::default(),
+        "an unset sequence reads as sequence 0"
+    );
 }
 
 #[test]
@@ -114,10 +123,10 @@ fn a_type_url_is_the_bare_prefix_and_the_name() {
 #[test]
 fn undecodable_bytes_carry_the_decoders_own_text() {
     let garbage = [0xff, 0xff, 0xff];
-    let prost_text = <hpb::HandleRequest as prost::Message>::decode(&garbage[..])
+    let prost_text = <cpb::HandleRequest as prost::Message>::decode(&garbage[..])
         .expect_err("undecodable")
         .to_string();
-    let err = decode_message::<hpb::HandleRequest>(&garbage).expect_err("undecodable");
+    let err = decode_message::<cpb::HandleRequest>(&garbage).expect_err("undecodable");
     assert_eq!(
         err.extras.get(angzarr_proto::v1::reason_args::EXT_ERR_TXT),
         Some(&prost_text),

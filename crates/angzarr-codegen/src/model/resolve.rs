@@ -5,15 +5,9 @@
 //! spec fixes no order between rules, so a declaration breaking two is
 //! refused for the earlier.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use super::{
-    ComponentKind, Declared, Input, Markup, MarkupError, MessageDescriptor, strings_field, values,
-};
-
-/// The framework's own refusal, raised by the coordinator and listed in no
-/// command's `refuses` (decision 14.94).
-const FRAMEWORK_REFUSAL: &str = "io.angzarr.v1.ExpectedSequenceMismatch";
+use super::{ComponentKind, Declared, Input, Markup, MarkupError, MessageDescriptor, values};
 
 /// A message carrying both `(command)` and `(fact)`, refused: a message is
 /// one or the other (decision 14.91).
@@ -34,23 +28,24 @@ pub(super) fn one_option(
 }
 
 /// Every rule over the declared components, `declaring` the messages of the
-/// whole set and `files` those of the files generated.
+/// whole set.
 pub(super) fn check(
     markup: &Markup<'_>,
     declaring: &[MessageDescriptor],
-    files: &[MessageDescriptor],
     declared: &[Declared],
 ) -> Result<(), MarkupError> {
     folding(markup, declaring)?;
+    one_name_each(declared)?;
     let owners = markup.owners(declaring);
     for d in declared {
         names_an_event(d)?;
-        one_source(d)?;
         starts_from_its_inputs(d)?;
         has_a_source(&owners, d)?;
+        sends_inputs(markup, d)?;
         source_takes_a_fact(declared, d)?;
+        commuting(d)?;
     }
-    refusal_statuses(markup, declaring, files, declared)
+    Ok(())
 }
 
 /// An event folded by two stateful components, and a domain override on an
@@ -94,6 +89,21 @@ fn folding(markup: &Markup<'_>, declaring: &[MessageDescriptor]) -> Result<(), M
     Ok(())
 }
 
+/// Two components of the set never share a `component_name`.
+fn one_name_each(declared: &[Declared]) -> Result<(), MarkupError> {
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    for c in declared.iter().map(|d| &d.component) {
+        if let Some(first) = seen.insert(&c.component_name, c.anchor.full_name()) {
+            return Err(MarkupError::DuplicateName {
+                first: first.to_string(),
+                second: c.anchor.full_name().to_string(),
+                name: c.component_name.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// A policy or projector reacts to or folds the events it names: with none
 /// it would do nothing.
 fn names_an_event(d: &Declared) -> Result<(), MarkupError> {
@@ -101,21 +111,6 @@ fn names_an_event(d: &Declared) -> Result<(), MarkupError> {
     if matches!(c.kind, ComponentKind::Policy | ComponentKind::Projector) && c.events.is_empty() {
         return Err(MarkupError::NoEvent {
             component: c.anchor.full_name().to_string(),
-        });
-    }
-    Ok(())
-}
-
-/// A policy translates one source domain.
-fn one_source(d: &Declared) -> Result<(), MarkupError> {
-    let c = &d.component;
-    if c.kind == ComponentKind::Policy
-        && let [first, second, ..] = &c.sources[..]
-    {
-        return Err(MarkupError::PolicySources {
-            policy: c.anchor.full_name().to_string(),
-            first: first.clone(),
-            second: second.clone(),
         });
     }
     Ok(())
@@ -153,8 +148,29 @@ fn has_a_source(owners: &BTreeMap<String, String>, d: &Declared) -> Result<(), M
     Ok(())
 }
 
-/// A policy whose target has a command that can refuse needs a source with
-/// a fact to translate the refusal into (when both are in the set).
+/// Each `sends` entry of a policy or process manager is a command or fact
+/// of an aggregate, and a policy's of its output domain's (component-options.md
+/// section 10).
+fn sends_inputs(markup: &Markup<'_>, d: &Declared) -> Result<(), MarkupError> {
+    let c = &d.component;
+    for sends in &c.sends {
+        let domain = markup.aggregate_input_domain(sends);
+        let fits = match (&domain, c.kind) {
+            (Some(domain), ComponentKind::Policy) => *domain == c.output_domain,
+            (found, _) => found.is_some(),
+        };
+        if !fits {
+            return Err(MarkupError::SendsNotInput {
+                component: c.anchor.full_name().to_string(),
+                sends: sends.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A policy sending a command that can refuse needs each of its sources
+/// (when in the set) to take a fact, which its refusal callback answers.
 fn source_takes_a_fact(declared: &[Declared], d: &Declared) -> Result<(), MarkupError> {
     let c = &d.component;
     if c.kind != ComponentKind::Policy {
@@ -166,53 +182,58 @@ fn source_takes_a_fact(declared: &[Declared], d: &Declared) -> Result<(), Markup
             .map(|d| &d.component)
             .find(|o| o.kind.is_domain() && o.domain == domain)
     };
-    let (Some(target), Some(source)) = (owner(&c.output_domain), owner(&c.input_domain)) else {
+    let Some(target) = owner(&c.output_domain) else {
         return Ok(());
     };
-    let can_refuse = |i: &Input| !i.fact && !i.refuses.is_empty();
-    if target.inputs.iter().any(can_refuse) && !source.inputs.iter().any(|i| i.fact) {
-        return Err(MarkupError::SourceTakesNoFact {
-            policy: c.anchor.full_name().to_string(),
-            domain: c.input_domain.clone(),
-        });
+    let refusing = |i: &Input| {
+        !i.fact && !i.refuses.is_empty() && c.sends.iter().any(|s| s == i.message.full_name())
+    };
+    if !target.inputs.iter().any(refusing) {
+        return Ok(());
+    }
+    for source in &c.sources {
+        if let Some(found) = owner(source)
+            && !found.inputs.iter().any(|i| i.fact)
+        {
+            return Err(MarkupError::SourceTakesNoFact {
+                policy: c.anchor.full_name().to_string(),
+                domain: source.clone(),
+            });
+        }
     }
     Ok(())
 }
 
-/// Every refusal the generated commands name declares its status, and only
-/// a refusal does.
-fn refusal_statuses(
-    markup: &Markup<'_>,
-    declaring: &[MessageDescriptor],
-    files: &[MessageDescriptor],
-    declared: &[Declared],
-) -> Result<(), MarkupError> {
-    if markup.refusal_status.is_none() {
-        return Ok(());
-    }
-    for refusal in declared
-        .iter()
-        .flat_map(|d| &d.component.inputs)
-        .flat_map(|i| &i.refuses)
-    {
-        if markup.status(refusal).is_none_or(|status| status == 0) {
-            return Err(MarkupError::RefusalStatusMissing {
-                refusal: refusal.full_name().to_string(),
+/// The commuting events an aggregate's events declare are its own events,
+/// each pair declared on both sides; a process manager declares none
+/// (component-options.md section 13).
+fn commuting(d: &Declared) -> Result<(), MarkupError> {
+    let c = &d.component;
+    for (event, others) in &c.commutes {
+        if c.kind != ComponentKind::Aggregate {
+            return Err(MarkupError::CommutesOnProcessManager {
+                event: event.clone(),
+                component: c.anchor.full_name().to_string(),
             });
         }
-    }
-    let refused: BTreeSet<String> = declaring
-        .iter()
-        .flat_map(|m| values(m, markup.command.as_ref()))
-        .flat_map(|command| strings_field(&command, "refuses"))
-        .collect();
-    for message in files {
-        let name = message.full_name();
-        if markup.status(message).is_some() && name != FRAMEWORK_REFUSAL && !refused.contains(name)
-        {
-            return Err(MarkupError::RefusalStatusMisplaced {
-                message: name.to_string(),
-            });
+        for other in others {
+            if !c.events.iter().any(|e| e.full_name() == other) {
+                return Err(MarkupError::CommutingNotOwn {
+                    event: event.clone(),
+                    other: other.clone(),
+                });
+            }
+            if !c
+                .commutes
+                .get(other)
+                .is_some_and(|back| back.contains(event))
+            {
+                return Err(MarkupError::CommutingOneSided {
+                    event: event.clone(),
+                    other: other.clone(),
+                    declaration: format!("option (io.angzarr.v1.commutes_with) = \"{event}\";"),
+                });
+            }
         }
     }
     Ok(())

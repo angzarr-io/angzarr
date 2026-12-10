@@ -75,11 +75,11 @@ const WIRE_EVENTS: &str = "\n\ndef _wire(result) -> list:\n    \
     return book\n";
 
 /// A decision's result refused, when it is a typed refusal: the client's
-/// `Refused` under its code's status (decision 14.52).
+/// `Refused`, an OK answer whose body is the refusal (decision 14.95).
 const DECIDED: &str = "\n\ndef _decided(result) -> _t.EventBook:\n    \
     to_wire = _REFUSALS.get(type(result))\n    \
     if to_wire is not None:\n        \
-    raise _az.Refused(to_wire(result), result.status())\n    \
+    raise _az.Refused(to_wire(result))\n    \
     return _book(result)\n";
 
 /// The refusal callback's fact on the wire.

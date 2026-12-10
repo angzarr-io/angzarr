@@ -86,15 +86,13 @@ pub struct StreamChange {
     /// The stream.
     pub stream: Cover,
     /// Its head now, as reading the stream returns it: the next sequence,
-    /// 0 if it reads as no events. An edition stream removed (and not
-    /// written again) reads as main's, so its head is main's, with
-    /// `purged` telling a follower its own rows are gone. A purged stream
-    /// keeps its tombstone, so its head is the one past it.
+    /// 0 if it reads as no events. A purged stream keeps its tombstone, so
+    /// its head is the one past it; an ended edition stream keeps its
+    /// `EditionEnded`, so its head is the one past that.
     pub head: u64,
-    /// Whether it was purged (or removed) at some point since the cursor:
+    /// Whether it was purged at some point since the cursor:
     /// a main stream's purge is a tombstone among the events a follower
-    /// reads like any other, so this only says one landed; an edition
-    /// stream removed has lost its own rows.
+    /// reads like any other, so this only says one landed.
     pub purged: bool,
 }
 

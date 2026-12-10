@@ -4,27 +4,31 @@ Status: **implemented** in `crates/angzarr-embedded/src/`, pinned by the tests
 beside it (`*.test.rs`). It is angzarr-embedded's one kernel.
 
 The wire contract is angzarr's protos on angzarr-project's spec line
-(`spec/20261102-draft`, vendored at **c4b87ed**; the core crates pinned at
-**35b29dea**): a `CommandBook` is a cover and ONE `CommandPage`, whose body
-is a `Command` (its payload and its optional `Handling`) or a `Fact` (its
-payload and its `FactOrigin`); `EventMeta.causation` is the event's direct
-cause, a command (`CommandCause`) or a fact (`FactCause`, which carries the
-fact's origin), so no event is caused by another event; one `command_id`
-per input, deduplication on the events, no actor; a state is described by
-its message's full name (`StateDescriptor.type_name`); a policy's output
-reaches its destination as a `ReactionDelivery`; and the record in angzarr's
-`docs/design/audit-meta/` (`decision-log.md`, `idempotency.md`). Where the
+(the `angzarr-project` package the root `Cargo.toml` pins): a command is a
+`CommandBook`, a cover and ONE `CommandPage` (its payload, its id, its
+correlation and its provenance: a client's, with an optional `Handling`, or
+`Produced` by an event handler); a fact is a `ReferenceBook`, a cover and
+ONE `FactPage` (its payload, its derived `fact_id`, its correlation and its
+provenance: an outside system's `FactOrigin`, or `Produced`);
+`EventMeta.causation` is the event's direct cause, a command
+(`CommandCause`) or a fact (`FactCause`), each with its input's id and
+provenance, so no event is caused by another event; one id per input,
+deduplication on the events, no actor; a state is described by its
+message's full name (`StateDescriptor.type_name`); a policy's output reaches
+its destination as an ordinary input with produced provenance (decision
+14.119); and the record in angzarr's `docs/design/audit-meta/`
+(`decision-log.md`, `idempotency.md`). Where the
 kernel and the coordinator contract part is recorded as tags, not here: see
 [Where angzarr-embedded and angzarr part](#where-angzarr-embedded-and-angzarr-part).
 
 **Causation is the direct cause** (angzarr decisions 13.1 and 13.3). An
 event's `EventMeta.causation` names what produced it: its command
-(`CommandCause.command_id`, a policy's included) or its fact
-(`FactCause`: the fact's derived command id and its origin). A policy's
-output still names its trigger in `ReactionDelivery.causation` (transport
-and trace metadata, and the input its derived id hashes), but that is never
-copied onto its events: the trigger-to-command edge belongs in tracing and
-logs. There is no re-run switch: a policy command's id never names a rules
+(`CommandCause`, a policy's included) or its fact (`FactCause`), each
+with the input's id and its provenance as sent (without `Handling`, which
+is never persisted). A policy's output names its trigger in its produced
+provenance (`Produced.causation`, with the sending component and the
+causation depth), which its events' cause copies: the store holds the
+whole causation chain (decision 14.127). There is no re-run switch: a policy command's id never names a rules
 version, so a re-run deduplicates, and repairs are new commands (decision
 13.4; see [Re-runs](#re-runs)).
 
@@ -55,7 +59,7 @@ places:
 ```mermaid
 flowchart TB
   subgraph angzarr-project
-    P["io.angzarr.v1 protos<br/>(Cover, CommandBook, Handling, EventPage,<br/>EventMeta, EventRef, Snapshot, StateDescriptor, ReactionDelivery)"]
+    P["io.angzarr.v1 protos<br/>(Cover, CommandBook, Handling, EventPage,<br/>EventMeta, EventRef, Snapshot, StateDescriptor, ReferenceBook)"]
     AP["angzarr-proto<br/>(prost types, prost::Name, ids)"]
     P --> AP
   end
@@ -75,9 +79,9 @@ flowchart TB
 - **angzarr owns the wire contract.** angzarr-embedded defines no wire schema of its
   own for the kernel's events: its types are angzarr-proto's.
 - **angzarr-embedded operates on the proto types directly.** The kernel depends on
-  angzarr-proto and handles `v1::Cover`, `CommandBook`, `EventPage`,
-  `EventMeta`, `EventRef`, `Snapshot`, `Uuid`, `StateDescriptor`,
-  `ReactionDelivery` and `AngzarrDeadLetter` as generated. There is no
+  angzarr-proto and handles `v1::Cover`, `CommandBook`, `ReferenceBook`,
+  `EventPage`, `EventMeta`, `EventRef`, `Snapshot`, `Uuid`,
+  `StateDescriptor` and `AngzarrDeadLetter` as generated. There is no
   parallel stream key, event id, book, metadata, provenance, origin or UUID
   type, and so no mapping layer. Dependency-freeness was given up for this,
   deliberately: a mapping layer is a second home for every value, and every
@@ -93,7 +97,8 @@ flowchart TB
   step of a chain is one atomic write: one stream's events with the step's
   policy positions.
   hatpick calls angzarr-embedded directly, in process: there is no HTTP or gRPC layer
-  into angzarr-embedded, so no caller outside the process can deliver a reaction.
+  into angzarr-embedded, so no caller outside the process can claim produced
+  provenance.
 - **angzarr-embedded is not angzarr.** They share the protos, some code and their
   intents. Where the execution models differ, angzarr-embedded's choice is deliberate,
   and tagged on the contract scenario that shows it
@@ -130,64 +135,71 @@ One input, end to end, in angzarr's normative order
 input, so the order cannot be skipped or reordered:
 
 ```text
-CommandBook ─check──▶ Checked ─identify──▶ Identified ─load, deduplicate (admit)──▶ Deduplicated
+Input ─check──▶ Checked ─identify──▶ Identified ─load, deduplicate (admit)──▶ Deduplicated
                                                          ├─ Duplicate { events }            (answer: DUPLICATE)
-                                                         └─ Novel ─check the expected sequence──▶ Contextual
+                                                         └─ Novel ─judge the expected sequence──▶ Contextual
                                                                      ─decide (router)──▶ stamped pages
 ```
 
 1. **Validate** (`check`): domain-blind, everything at once.
-2. **Identify** (`Checked::identify`): command id, correlation, causation.
+2. **Identify** (`Checked::identify`): the input's id, correlation,
+   causation.
 3. **Load, then admit** (`deduplicate`): the snapshot and events are
    loaded **first**, and an input to an edition stream not forked there is
    refused (`ANGZARR_REASON_EDITION_NOT_FORKED`); then the command id is
    looked up (`find_command`) and the kernel admits the input (decision
    14.42; the router admits nothing): deduplication by the events found
    (they are the answer), a process manager's start rule (below).
-4. **Check the expected sequence** (`load`): a command's expected
-   sequence, when it names one, against the head step 3 loaded: behind or
-   ahead, it is refused `ExpectedSequenceMismatch` before business code.
+4. **Judge the expected sequence** (`load`): a client command's expected
+   sequence, when it names one, by its conflict mode (decision 14.122):
+   STRICT answers anything but the head ABORTED
+   `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` before business code;
+   AGGREGATE_HANDLES and COMMUTATIVE read the window.
 5. **Decide** (`decide`): a `HandleRequest` through the domain's router
-   (its `CommandHandler`), whose handler decides a command or records a
-   fact; the kernel stamps the events it answers.
+   (its `CommandHandler`, `Handle`), whose handler decides a command, or a
+   `RecordRequest` (`Record`), whose handler records a fact; the kernel
+   checks the answer (a declared refusal, commuting pairs) and stamps the
+   events it answers.
 
 Steps 3 to 5 are the kernel's own (`pub(crate)`): the chain runs them, and
-`Kernel::handle` is the one entry.
+`Kernel::handle` (a command) and `Kernel::record` (a fact) are the entries.
 
 **The load comes before the lookup**, so a concurrent commit of the same
 command cannot slip between them (see *Races* below). **Deduplication
 comes before the sequence check**, so a retry of an applied command whose
 expected sequence is no longer the head is answered DUPLICATE, never
-refused. **Validation comes before deduplication**, so a malformed retry of
+aborted. **Validation comes before deduplication**, so a malformed retry of
 an applied command is still malformed. **Decoding comes after both**, so an
 unknown command type is refused only for a command that is new and current.
 
 ## Step 1: one check
 
 ```rust
-pub fn check(book: CommandBook, catalog: &Catalog) -> Result<Checked, Malformed>;
+pub enum Input { Command(CommandBook), Fact(ReferenceBook) }
+pub fn check(input: impl Into<Input>, catalog: &Catalog) -> Result<Checked, Malformed>;
 
 impl Checked {
     pub fn cover(&self) -> &Cover;            pub fn domain(&self) -> &str;
     pub fn root(&self) -> &Uuid;              // present, 16 bytes
     pub fn edition(&self) -> Option<&str>;    // None: main; never Some("")
-    pub fn body(&self) -> &Body;              // Command { payload, expected_sequence } | Fact { payload, source }
+    pub fn body(&self) -> &Body;              // Command { payload, from: Client | Produced } | Fact { payload, from: External | Produced }
     pub fn payload(&self) -> &Any;
-    pub fn command_id(&self) -> Option<&Uuid>;       // the sender's, 16 bytes if set
+    pub fn command_id(&self) -> Option<&Uuid>;       // the input's id as sent, 16 bytes if set
     pub fn correlation_id(&self) -> Option<&Uuid>;
-    pub fn expected_sequence(&self) -> Option<u64>;  // a command's Handling; a fact has none
-    pub fn is_reaction(&self) -> bool;
+    pub fn expected_sequence(&self) -> Option<u64>;  // a client command's Handling; nothing else has one
+    pub fn is_reaction(&self) -> bool;               // produced provenance
     pub fn identify(self, sampled: &Sampled) -> Identified;
 }
 ```
 
-`check` is **the one place a `CommandBook` is checked**. It takes the book
-apart once; what it returns holds the required parts outside their prost
-`Option`s, so nothing downstream unwraps one. The accessors that stay
-`Option` are the sender's genuine choices. `Body` carries the fact's origin
-in the fact arm, so a fact's source is never optional, and the expected
-sequence in the command arm, so a fact can never name one: the proto has
-no place for it.
+`check` is **the one place an input is checked**, a command or a fact. It
+takes the book apart once; what it returns holds the required parts
+outside their prost `Option`s, so nothing downstream unwraps one. The
+accessors that stay `Option` are the sender's genuine choices. `Body`
+carries each arm's provenance: a fact's origin or producer is never
+optional, and the expected sequence lives in a client command's arm, so
+neither a fact nor a produced command can name one: the proto has no
+place for it.
 
 **Domain-blind.** `check` knows no domain's types. It asks the `Catalog`
 only whether `cover.domain` is registered (here or remote) and whether it
@@ -195,19 +207,20 @@ is a process manager.
 
 **Malformed**, in the order tried (the first that applies is the answer):
 no cover; an unregistered domain; no root; a root that is not 16 bytes; a
-set empty edition; no page; no body; no payload; a set command or
-correlation id that is not 16 bytes; a fact without its origin; an empty
-`external_id`; a fact whose `command_id` is set to anything but its
-derivation. **An empty `Handling` is unset**: the same as none.
+set empty edition; no page; no provenance (a page with no provenance arm
+is INVALID_ARGUMENT); no payload; a set id or correlation that is not 16
+bytes; a produced input whose cause cannot derive an id (`BadCause`: no
+cause, no stream or sequence, an empty edition or component); a produced
+input without its id (`ProducedWithoutId`); an empty `external_id`; an
+external fact whose `fact_id` is set to anything but its derivation
+(`FactIdNotDerived`). **An empty `Handling` is unset**: the same as none.
 
-**A reaction is the kernel's own.** `check` is the client entry, and a
-`CommandPage` has no causation to carry. The kernel's chain builds its
-policies' outputs and refusal facts as `ReactionDelivery`s itself and
-checks them through a crate-private entry (`check_reaction`): the same
-cover and id checks, a trigger able to name a command id (`BadTrigger`),
-and, for a fact, the origin the destination derives (its external id the
-command id's text). angzarr-embedded needs no authentication for this: no one
-outside the process can call it.
+**A reaction is an ordinary input.** The kernel's chain builds its
+policies' outputs and refusal facts as `CommandBook`s and `ReferenceBook`s
+with produced provenance (the trigger, the policy, the depth) and checks
+them through the same `check` as a client's input. Who may claim
+`produced` is the deployment's to enforce; angzarr-embedded needs no
+authentication for it, since no one outside the process can send one.
 
 ## Step 2: identification
 
@@ -215,27 +228,29 @@ outside the process can call it.
 pub struct Sampled { pub now: Timestamp, pub command_id: Uuid }   // the application's v7
 
 impl Identified {
-    pub fn command_id(&self) -> &Uuid;            // never absent
+    pub fn command_id(&self) -> &Uuid;            // the input's id: never absent
     pub fn correlation_id(&self) -> &Uuid;        // never absent
-    pub fn causation(&self) -> Option<&EventRef>; // a reaction's trigger, never its events'
+    pub fn produced(&self) -> Option<&Produced>;  // a reaction's provenance
+    pub fn causation(&self) -> Option<&EventRef>; // a reaction's trigger
     pub fn component(&self) -> Option<&str>;      // a reaction's policy
+    pub fn depth(&self) -> u32;                   // a reaction's causation depth
     pub fn arm(&self) -> Arm;                     // Command | Fact
-    pub fn to_book(&self) -> CommandBook;         // ids filled: for a dead letter or an audit line
-    pub fn to_delivery(&self) -> Option<ReactionDelivery>;   // a reaction's, for its dead letter
+    pub fn to_input(&self) -> Input;              // ids filled: the input as handled
+    pub fn to_command(&self) -> Option<CommandBook>;  // a command's, for its dead letter
     // and the Checked accessors
 }
 ```
 
-| Kind | `command_id` | `correlation_id` | causation |
+| Kind | id | `correlation_id` | provenance |
 |---|---|---|---|
-| a client's command | as sent, else `Sampled::command_id` (a UUIDv7 the application minted) | as sent, else the command id (a process manager's root) | none |
-| a client's fact | `ids::fact_command_id(external_id)` (UUIDv5; a sent one must equal it) | as sent, else `ids::fact_correlation` (a process manager's root) | none |
-| a reaction | `ids::policy_command_id(trigger, component, index)` (UUIDv5) | the trigger's | the trigger's `EventRef` |
+| a client's command | as sent, else `Sampled::command_id` (a UUIDv7 the application minted) | as sent, else the command id (a process manager's root) | client, its `Handling` |
+| an outside system's fact | `ids::external_fact_id(external_id)` (UUIDv5; a sent one must equal it) | as sent, else `ids::external_fact_correlation` (a process manager's root) | external, its `FactOrigin` |
+| a reaction (command or fact) | `ids::reaction_id(trigger, component, index)` (UUIDv5), stamped by the chain | the trigger's | produced: the trigger's `EventRef`, the component, the trigger's depth + 1 |
 
 `component` is `Policy::NAME`; `index` is the output's place among those
-the trigger set off for that policy. The causation column is the
-reaction's own (`ReactionDelivery.causation`); its events are stamped with
-their command (or fact) only. Identification is infallible: the check
+the trigger set off for that policy. A refusal fact's id is the refused
+command's. Its events' causation copies the input's id and provenance.
+Identification is infallible: the check
 refused everything that could make it fail. Text forms of ids exist only
 at display and input (`Display`/`FromStr` on `v1::Uuid`).
 
@@ -304,19 +319,24 @@ unrun.
 
 - **No expected sequence** (or a fact, or a reaction): the re-run decides
   on the current state, and commits if it wins.
-- **An expected sequence**: the re-run's step 4 finds the head moved past
-  it and refuses it `ExpectedSequenceMismatch`, the head the new one
-  (decision 14.94): the caller decided against a version that is gone.
+- **A STRICT expected sequence**: the re-run's step 4 finds the head moved
+  past it, and the command goes back to its caller ABORTED
+  `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`, `actual` the new head; its
+  handler is not run again: the caller decided against a version that is
+  gone.
+- **AGGREGATE_HANDLES**: the re-run hands the handler the widened window.
+- **COMMUTATIVE**: the re-run decides at the new head and checks its pairs
+  against the widened window again.
 
 At the cap the kernel gives up, `KernelError::RetryCapExhausted` (args
-`attempts`, how many times business code ran, and `cap`), and nothing is
-persisted: a command its caller waits for is answered INTERNAL
-`ANGZARR_REASON_RETRY_CAP_EXHAUSTED` and is not dead-lettered (the caller
-holds it); a policy's step is dead-lettered, and its position moves as
-`on_policy_bug` says; a fact is dead-lettered and its sender answered
-`KernelError::FactDeadLettered` (INTERNAL
-`ANGZARR_REASON_FACT_DEAD_LETTERED`, never retryable), as is a fact whose
-handler fails.
+`stream`, `attempts`, how many times business code ran, and `cap`), and
+nothing is persisted: a caller waiting is answered ABORTED
+`ANGZARR_REASON_RETRY_CAP_EXHAUSTED`, a transient race it re-reads and
+resends, and its input is not dead-lettered (the caller holds it); a
+policy's command is dead-lettered, and its position moves as
+`on_policy_bug` says; a policy's fact is never dead-lettered (decision
+14.120): the step fails and the policy's position holds its trigger, so
+the fact is sent again.
 
 Pinned by `src/concurrency.test.rs`, which forces the race with a barrier
 only the two first dispatches pass; by `src/races.test.rs`, whose
@@ -333,6 +353,8 @@ pub(crate) struct Contextual {          // what the HandleRequest is built from
     pages: Vec<EventPage>,              // after the snapshot, to the head
     head: u64,
     last_recorded_at: Option<Timestamp>,
+    conflict: ConflictMode,             // the command's, as its descriptor declares it
+    window: Vec<EventPage>,             // from the expected sequence to the head, upcast
 }
 ```
 
@@ -345,16 +367,36 @@ registered state's and its rules version compatible with the registered
 one, [Snapshots](#snapshots); otherwise it is not offered and the stream
 is replayed from 0, never migrated), then the events after it to the head.
 
-**The staleness check** (decisions 14.93 and 14.94). A command with no
-expected sequence, a fact and a reaction are decided on the current state.
-A command whose `Handling.expected_sequence` is set and is not the head,
-behind it or ahead of it alike, is refused before anything is decoded and
-before business code: `ExpectedSequenceMismatch { expected, head }`, the
-framework's one typed refusal, FAILED_PRECONDITION under
-`ANGZARR_REASON_COMMAND_REFUSED`, the object in the status details
-(`Rejected::mismatch`). It is the coordinator's, listed in no command's
-refusals, and never reaches business code. There is no conflict concept:
-no resolution, no window, no nonce (decision 14.92).
+**The conflict modes** (decision 14.122; angzarr's `pipeline.md` §5). A
+command with no expected sequence, a fact and a reaction are decided on
+the current state. A client command whose `Handling.expected_sequence` is
+set is judged by its conflict mode, the one its aggregate's descriptor
+declares for its type (`CommandDescriptor.conflict`, from
+`Domain::commands`; a command not listed is STRICT). Every answer here is
+a status, never a refusal: ABORTED, the caller re-reads and decides
+again.
+
+- **STRICT** (unset): anything but the head is
+  `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` (args `expected`, `actual`),
+  before anything is decoded and before business code.
+- **AGGREGATE_HANDLES**: decided once at the head, on the head's state,
+  the handler handed the window (`HandleRequest.window`: the stream's
+  events from the expected sequence to the head, their event arm only,
+  upcast; empty at the head), which it resolves.
+- **COMMUTATIVE**: decided once at the head, handed no window; accepted
+  only when every pair of a window event's type and an answered event's
+  type is declared commuting (`EventDescriptor.commutes_with`, a
+  declaration on either event of the pair counting for both, from
+  `Domain::events`); otherwise
+  `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE` (args `window_event_types`,
+  `command_event_types`, each type once, in order) and nothing is
+  written.
+
+In every mode an expected sequence ahead of the head, or a window longer
+than the kernel's window cap (`Kernel::window_cap`, `DEFAULT_WINDOW_CAP`
+1000 events), is the mismatch. Nothing is folded to the expected
+sequence. The window is taken from the loaded history when it holds it,
+and read from the store when a snapshot starts past it.
 
 **The `State` trait** is what angzarr's generator and the markup emit for
 an aggregate's or a process manager's state, over its anchor, the
@@ -446,8 +488,8 @@ is awaited.
 to a `Target`: `Local`, the pipeline above over the kernel's store,
 through its handler (in this process or a child's); or `Remote`, a
 `CoordinatorPort`, a coordinator elsewhere that owns the domain's streams:
-a client's book goes to its `handle`, a reaction to its `deliver` (as a
-`ReactionDelivery`). A domain is one or the other, never both
+a command goes to its `handle` and a fact to its `record`, a client's or
+a reaction's alike, each with its provenance. A domain is one or the other, never both
 (`Misconfigured::AlreadyRegistered`). An input for a remote domain, the
 application's or a policy's step, is checked and identified here, its
 command id fixed before it leaves so a retry is deduplicated there, then
@@ -457,17 +499,18 @@ sender left unset is forwarded unset, so the remote coordinator applies its
 own defaults (a process manager's root, decision 14.31); and a policy or
 projector here whose source is a remote domain is refused at registration,
 in either order (`Misconfigured::RemoteSource`), since that domain's events
-are never here. Its answer (`Answered`: its events and its
-`DeliveryOutcome`) comes back as a local domain's: its events (in the
-chain's books, not among the steps written here), DUPLICATE, or a failure
-by its status's class. A policy's position is written here as ever. Only
+are never here. Its answer (`Answered`: accepted, with its events and
+its `DeliveryOutcome`, or refused, with the typed refusal) comes back as a
+local domain's: its events (in the chain's books, not among the steps
+written here), DUPLICATE, a refusal, or a failure by its status's class.
+A policy's position is written here as ever. Only
 the seam is the kernel's: a transport behind the port is the composition
 root's.
 
 **Business dispatch is angzarr-router's**, implemented once for every
 runtime: handlers, the fold and typed refusals. The kernel keeps the check,
-identification, upcasting, admission, the staleness check, snapshots, a
-policy's output checks, the store reads and writes, positions, resume and
+identification, upcasting, admission, the conflict modes, the declared
+refusal check, snapshots, a policy's output checks, the store reads and writes, positions, resume and
 the edition-not-forked refusal.
 
 **A domain is a router table.** `Registry::register` builds angzarr-router's
@@ -535,42 +578,42 @@ dead-lettered.
 **Four classes of error, by gRPC status** (decision 14.37 and the owner's
 rulings of 2026-10-29), decided by the kernel itself in one place
 (`angzarr_embedded::class`, decision 14.42; the router answers a status and a key and
-never classifies). Every failure is a status (AIP-193): there is no
-in-band refusal.
+never classifies). A status means there is no business answer (decision
+14.124): a refusal is never a status, but the refused arm of the answer.
 
 | Class | Statuses | What the kernel does |
 |---|---|---|
-| business, fatal | FAILED_PRECONDITION, INVALID_ARGUMENT, NOT_FOUND, ALREADY_EXISTS, OUT_OF_RANGE, PERMISSION_DENIED | a typed refusal, `Failure::Rejected(Rejected)`, `Recovery::Business`: to the caller, or the issuing policy's Translate; never retried |
-| business, immediate | ABORTED (a handler's own choice) | back to an outside caller at once, to reload (`Recovery::Retry`), never dead-lettered; a policy's step, whose caller is the kernel, is reloaded and run again under the capped backoff, then dead-lettered. A race lost at the write is run again for any caller, under its cap (*Same-stream concurrency*) |
+| fatal, the caller's | FAILED_PRECONDITION, INVALID_ARGUMENT, NOT_FOUND, ALREADY_EXISTS, OUT_OF_RANGE, PERMISSION_DENIED | `KernelError::Router`, `Recovery::Business`: to the caller; with no caller left (a policy's command), dead-lettered; never retried |
+| immediate return | ABORTED: the coordinator's `EXPECTED_SEQUENCE_MISMATCH`, `CONFLICT_NOT_COMMUTATIVE` and `RETRY_CAP_EXHAUSTED` | back to an outside caller at once, to re-read and decide again (`Recovery::Retry`), never dead-lettered. A handler never answers ABORTED; one that does is classed by its status alike (a policy's step re-run under the capped backoff, then dead-lettered). A race lost at the write is run again for any caller, under its cap (*Same-stream concurrency*) |
 | bug, fatal | INTERNAL, UNKNOWN, DATA_LOSS (a remote child's UNAUTHENTICATED arrives INTERNAL) | `KernelError::Router`, `Recovery::Bug`, dead-lettered at once |
 | bug, retryable | every other status (UNAVAILABLE, DEADLINE_EXCEEDED and RESOURCE_EXHAUSTED, a handler's in process or a remote child's as it picked them; UNIMPLEMENTED; a remote child's CANCELLED, and a call that failed on the way, arrive UNAVAILABLE) | retried under the capped backoff, then dead-lettered; `Recovery::Retry` |
 
-**A refusal is typed** (decision 14.95). A command refuses only with a
-typed refusal object its `(command).refuses` lists, keyed
-ANGZARR_REASON_COMMAND_REFUSED, its object's type as `refusal_type`, the
-object in the status details. A caller reads it from `Rejected`: its
-business status (`status`), the object (`refusal_object`, or decoded,
-`refusal::<T>()`), its report (`report`); and, from a handler the kernel
-dispatched in this process, the refusal as its handler made it
-(`rejection::<R>()`), matched as a value, never by its code. The kernel
-keeps that for the dispatch being polled alone, so concurrent dispatches
-never see each other's. A failure under a business status with no typed
-object is not a refusal: it is `KernelError::Router`, keeping its code,
-status and args.
+**A refusal is typed, and an answer** (decisions 14.95 and 14.124). A
+command refuses only with a typed refusal object its `(command).refuses`
+lists, the refused arm of its answer: `Kernel::handle` answers
+`Answer::Accepted(Handled)` or `Answer::Refused(Rejected)`, and the call's
+`Failure` is for everything that is not a business answer. A refusal
+carries no status, is keyed by its object's full type name, and is never
+retried. The kernel checks it against the command's declared refusals
+(`CommandDescriptor.refuses`, from `Domain::commands`; the markup's
+`markup::refusing` and `markup::unrefusing` build the entries): a refusal
+not declared, a command not listed included, is the handler's bug,
+INTERNAL `ANGZARR_REASON_UNDECLARED_REFUSAL` (args `command_type`,
+`refusal_type`), dead-lettered as a bug. A caller reads a refusal from
+`Rejected`: the object (`refusal_object`, or decoded, `refusal::<T>()`),
+its report (`report`); and, from a handler the kernel dispatched in this
+process, the refusal as its handler made it (`rejection::<R>()`), matched
+as a value, never by its code. The kernel keeps that for the dispatch
+being polled alone, so concurrent dispatches never see each other's. A
+failure under a status is not a refusal: it is `KernelError::Router`,
+keeping its code, status and args.
 
 A marked-up command handler or continuation step fails with
 `markup::Failed`, one variant per class:
 
-- `Failed::Rejected` (business, fatal): a typed refusal under its business
-  status (FAILED_PRECONDITION by default; any of the six with
-  `Failed::with_status`, still keyed ANGZARR_REASON_COMMAND_REFUSED, and
-  `Rejected::status` reads it back). A command that lists no refusal
-  cannot refuse: its `Err` is `Failed<Unrefusable>`.
-- `Failed::Immediate` (business, immediate; `Failed::immediate(&why)`):
-  ABORTED under `why`'s own code and args, angzarr-router's
-  `CodedError::immediate`: back to an outside caller at once, nothing
-  written; a policy's step reloaded and run again under the cap, then
-  dead-lettered.
+- `Failed::Rejected`: a typed refusal, the answer's refused arm. A
+  command that lists no refusal cannot refuse: its `Err` is
+  `Failed<Unrefusable>`.
 - `Failed::Bug` (bug, fatal; `Failed::bug(&broke)`): angzarr-router's
   `CodedError::bug`, INTERNAL ANGZARR_REASON_UNHANDLED_HANDLER_ERROR,
   dead-lettered at once.
@@ -601,25 +644,38 @@ handler's own code is forwarded the same way, its English the
 application's. A remote handler that cannot be reached
 (`ANGZARR_REASON_HANDLER_UNAVAILABLE`, UNAVAILABLE) is
 `KernelError::HandlerUnavailable`, a retryable bug. The kernel's limits
-travel under the spec's keys too (decision 14.49): a chain deeper than its
-limit is `ANGZARR_REASON_CHAIN_TOO_DEEP`, INTERNAL with its `limit`. A
+travel under the spec's keys where the spec has one (decision 14.49); a
+chain deeper than its limit is embedded's own bound, the spec having
+none: `KernelError::ChainTooDeep`, under its own code
+`angzarr-embedded-chain-too-deep` with its `limit`, INTERNAL. A
 decision with continuation steps runs as many steps as it takes: there is
 no step limit.
 
 **What a handler reads.** The router's `CommandContext`: the stream, the
-input's arm (a command's expected sequence, or a fact's origin), its
-command id and correlation, a reaction's causation, and the instant the
+input's arm and its provenance (a client command's `Handling`, a fact's
+origin, or a reaction's `Produced`), its id and correlation, an
+AGGREGATE_HANDLES command's window, and the instant the
 input was accepted at, its `recorded_at` (`max(Sampled::now, the stream's
 last)`): the kernel stamps it on the `HandleRequest`, the events are
 recorded at it, and a marked-up handler's `Context` reads it there.
 
-**Facts** are recorded, never refused: a fact handler returns its events.
-A fact's failure is never a refusal: whatever its handler answers is its
-business process's bug (decision 14.72). A fact the kernel cannot record
-(its handler's bug, a retryable failure at its retries, a race at its cap)
-is dead-lettered, and its sender is answered
-`KernelError::FactDeadLettered` (INTERNAL
-`ANGZARR_REASON_FACT_DEAD_LETTERED`, never retryable).
+**Facts** are recorded, never refused (`Kernel::record`, a
+`RecordRequest` through the handler's `Record`): a fact handler returns
+its events, and its failure is a status, never a refusal (decision 14.72;
+a refusal reaching a fact is INTERNAL
+`ANGZARR_REASON_UNDECLARED_REFUSAL`). A fact is never dead-lettered
+(decision 14.120): a client's sender is answered the failure (its
+handler's bug, a retryable failure at its retries, a race at its cap,
+ABORTED `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`) and retries; a policy's
+fact that fails holds the policy's position at its trigger, whatever
+`on_policy_bug` says, so it is sent again. Two exceptions: a policy's
+fact its destination refuses as the policy's bad output (INVALID_ARGUMENT
+as malformed, or `ANGZARR_REASON_NO_FACT_HANDLER`, no type it takes) is
+the policy's bug, its trigger dead-lettered as rejected_events with the
+destination's reason and its position moved as `on_policy_bug` says, the
+fact itself in no letter (C-1068, C-1076); and a policy's fact refused
+because its stream's edition ended (`ANGZARR_REASON_EDITION_ENDED`) is
+skipped and the policy moves on.
 
 **Business output is payloads only.** The kernel builds the pages: their
 sequences and their `EventMeta` (angzarr-router's `CommandContext::event_meta`,
@@ -634,16 +690,15 @@ Every event carries angzarr's `EventMeta`, the same in both runtimes:
 
 | Field | angzarr-embedded stamps |
 |---|---|
-| `causation` | the event's direct cause, its deduplication key: `command { command_id }`, the producing command's (a client's or a reaction's), or `fact { command_id, origin }`, the producing fact's derived id and its `FactOrigin` |
+| `causation` | the event's direct cause, its deduplication key: `command { command_id, provenance }`, the producing command's id and its provenance (client, or produced), or `fact { fact_id, provenance }`, the producing fact's derived id and its provenance (its `FactOrigin`, or produced) |
 | `correlation_id` | the producing input's; never unset |
 | `recorded_at` | `max(Sampled::now, the stream's last recorded_at)`: non-decreasing per stream, one instant per chain, so as-of-time reads are prefixes |
 | `rules_version` | the version the answer reports, in full, which must be the registered one (an answer reporting another is refused, `KernelError::RulesVersionMismatch`, with nothing kept) |
 
-**No trigger on a reaction's events**: a reaction names its trigger
-(`ReactionDelivery.causation`), its events name the command or fact. The
-edge from trigger to reaction is the reaction's own causation, for tracing.
-Readers find a reaction's events by correlation and group them by
-`command_id`.
+**A reaction's trigger is in its provenance**: a reaction names its
+trigger in `Produced.causation`, and its events' cause copies that
+provenance, so the store holds the whole chain (decision 14.127). Readers
+find a reaction's events by correlation and group them by the input's id.
 
 **No actor**, anywhere: who did it belongs in the deployment's separate
 security log, written by the application with the command id, so erasing
@@ -712,7 +767,7 @@ pub trait Policy: Send + Sync + 'static {
 }
 registry.policy(ListToDrawSystems);                          // ONE list, in registration order
 let kernel = Kernel::new(&registry);                          // .limit(n), default 8; .log_with(&log)
-kernel.handle::<List, _>(&store, book, &sampled).await?;     // -> Handled
+kernel.handle::<List, _>(&store, book, &sampled).await?;     // -> Answer: Accepted(Handled) | Refused(Rejected)
 kernel.resume(&store, &sampled).await?;                      // -> Recorded
 ```
 
@@ -734,9 +789,11 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   an output for a domain the kernel cannot route is
   `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN`. The kernel addresses each
   to the policy's output domain at its root, in the trigger's edition (an
-  output names none, decision 14.78), and builds its `ReactionDelivery`:
-  its body, its derived command id, the trigger's correlation, the trigger
-  as its causation and the policy as its component. One failure refuses the
+  output names none, decision 14.78), and builds its input, a
+  `CommandBook` or a `ReferenceBook` with produced provenance (decision
+  14.119): its payload, its derived id (`ids::reaction_id`), the
+  trigger's correlation, and the trigger, the policy and the trigger's
+  depth + 1 as its provenance. One failure refuses the
   whole answer as the policy's bug: nothing is delivered, the trigger is
   dead-lettered (`rejected_events`) and the position stays.
 - **Every step is committed on its own.** Atomicity covers ONE handling
@@ -751,20 +808,26 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
 - **A failing step keeps every write before it.** Nothing is rolled back.
   The call fails with the path to the step (`Failure::Downstream { path,
   error }`, the path a list of `Step { stream, cause }`). A policy's own
-  error and a handler's bug in the step are dead-lettered and move its
+  error and a handler's bug on its command are dead-lettered and move its
   position past it, unless the kernel says to stay
-  ([below](#a-policys-bug-and-its-position)). Any other bug (a malformed
+  ([below](#a-policys-bug-and-its-position)). A policy's fact is never
+  dead-lettered: whatever else fails it, its position holds the trigger
+  and the call fails, so `resume` sends it again (decision 14.120); a fact
+  its destination refuses as the policy's bad output is the policy's bug,
+  its trigger dead-lettered and its position moved as `on_policy_bug`
+  says, and a fact refused because its edition ended is skipped. Any other bug (a malformed
   reaction, the depth limit) or a store failure writes nothing more: the
   position stays where the last committed step put it, and `resume` runs
   the step again.
 - **A refusal is Translated into a fact** (decision 14.89). A command its
   target refuses with a typed refusal reaches its policy's ONE Translate
   callback (`Policy::on_refused`, the router's `TranslateRequest`: the
-  trigger, the refused `ReactionDelivery` and the refusal, its status and
-  typed object; `Refused` in Rust). The fact it answers
-  (`TranslateResponse.fact`, a payload) goes to the stream of the
-  triggering event as a step of its own, whose id is the refused command's
-  and whose cause the trigger. A policy that does not translate answers a
+  trigger, the refused `CommandBook` as sent and the typed refusal;
+  `Refused` in Rust). The fact it answers (`TranslateResponse.fact`, a
+  payload) goes to the stream of the triggering event as a step of its
+  own, a `ReferenceBook` whose `fact_id` and correlation are the refused
+  command's and whose produced provenance names the trigger and the
+  policy. A policy that does not translate answers a
   bug (`ANGZARR_REASON_NO_REFUSAL_HANDLER`), and the refused command is
   dead-lettered with its refusal. The target recorded nothing. A reaction
   the framework refuses (its edition stream not forked, a process manager
@@ -798,8 +861,12 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   callback's) fail the step as `StepError::PolicyFailed`, a defect
   (`Recovery::Bug`), never a business `Rejected`: the step is dead-lettered
   as a handler's bug, the error's code and args its `cause`, never English.
-  A translated fact its source fails to record is dead-lettered at the
-  source, and the step completes.
+  A translated fact its source fails to record is never dead-lettered:
+  the step fails and the policy's position holds the trigger, so it is
+  translated and sent again (decision 14.120), but for one its source
+  refuses as the policy's bad output (an empty payload, no type it takes:
+  the policy's bug, its trigger dead-lettered, C-1076) and one refused
+  because its stream's edition ended, which is skipped.
 - <a id="a-policys-bug-and-its-position"></a>**A policy's bug and its
   position** are a setting: `Kernel::on_policy_bug(OnPolicyBug)`, one for
   every policy. A policy step that hits a bug (the policy's own error,
@@ -1059,11 +1126,25 @@ has no concept of forks); an edition stream never forked reads as main's.
 The kernel reads the fork off the stream step 3 loads, and refuses every
 input to an unforked edition stream, a client's or a reaction's, before
 business code (`ANGZARR_REASON_EDITION_NOT_FORKED`, FAILED_PRECONDITION):
-a client is answered, a reaction is dead-lettered and never translated.
-The kernel never forks. An edition is deleted by enumeration: each of its
-streams removed through the store's `Editions::remove_edition_stream`
-(nothing appended, nothing propagated), after which it reads as main's
-again.
+a client is answered, a policy's command is dead-lettered and never
+translated, a policy's fact holds its position. The kernel never forks.
+An edition is ended, never removed (decision 14.129):
+`Kernel::end_edition(store, name, sampled)` appends one `EditionEnded`
+to every stream forked in it not yet ended, through the store's
+`Editions::end_edition`, stamped at the call's instant with its id as
+the correlation; it is idempotent per stream, answers how many streams
+it ended, retries a retryable store failure within the call under the
+kernel's backoff up to its retry cap (then answers it), and answers a
+missing name or an edition never forked at once. Main is never touched
+and no policy is called for the ending. A later input to an ended
+stream, a client's or a reaction's, is refused before business code
+(FAILED_PRECONDITION `ANGZARR_REASON_EDITION_ENDED`, naming the stream
+and the edition; C-1066), read off the `EditionEnded` step 3 loads, as
+the not-forked rule is: a client is answered, a policy's command is
+dead-lettered and never translated, and a policy's fact so refused is
+skipped and its position moves on. The store refuses a write to an ended
+stream too (`StoreError::EditionEnded`), for one that ends between the
+load and the write.
 
 On SQLite (angzarr-store-sqlite) a write is one `BEGIN IMMEDIATE`, begun
 and committed inside the call; the file is kept in WAL, so a reader waits
@@ -1124,7 +1205,7 @@ time; decision 14.66):
 
 - to the application's `DeadLetterLog`, at once, as one line;
 - into the store, durably, when the step that raised it has no caller
-  left (a policy's step, a projector's, a dead-lettered fact's): in the
+  left (a policy's command, a policy's or a projector's step): in the
   SAME atomic write as the position the step moves past, or in a write of
   its own when the position stays. A store keeps them when it is an
   angzarr-ports `DeadLetterStore` (SQLite's is, migration 0006), keyed by
@@ -1136,9 +1217,9 @@ time; decision 14.66):
   (`Handled::dead_letters`, `Failure::dead_letters`).
 
 A command its caller waits for is the caller's: its own failure is
-answered and its line logged, never kept. A fact is the exception: one the
-kernel cannot record is dead-lettered and kept, and its sender is answered
-INTERNAL `ANGZARR_REASON_FACT_DEAD_LETTERED`, never retryable. The line:
+answered and its line logged, never kept. A fact is never dead-lettered
+(decision 14.120): its sender, a client or a policy, is answered and sends
+it again. The line:
 
 ```rust
 pub const DEAD_LETTER_PREFIX: &str = "DEAD_LETTER";
@@ -1146,32 +1227,35 @@ pub trait DeadLetterLog: Send + Sync {
     fn write(&self, line: &str);
     fn letter(&self, letter: &AngzarrDeadLetter) { self.write(&dead_letter_line(letter)) }
 }
-pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String;   // prefix, component, why, retry_count, its payload
+pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String;   // prefix, component, why (a refusal by its type name), retry_count, its payload
 ```
 
-A letter's payload is what could not be taken: a client's
-`rejected_command`, a reaction's `rejected_reaction` (its
-`ReactionDelivery`), or the `rejected_events` that set off a failed policy
-step or projector. Its why (`AngzarrDeadLetter.why`, decision 14.101) is
+A letter's payload is what could not be taken, exactly one of: a
+command, `rejected_command` (a client's or a policy's, as sent), or the
+`rejected_events` that set off a failed policy step or projector. A fact
+is never a payload. Its why (`AngzarrDeadLetter.why`, decision 14.101) is
 exactly one of:
 
-- `refusal`: a reaction its destination refused with a typed refusal that
-  did not reach a Translate answer, the refusal object whole (its key
-  implied, `ANGZARR_REASON_COMMAND_REFUSED`);
+- `refusal`: a policy's command its destination refused with a typed
+  refusal that did not reach a Translate answer, the refusal object
+  whole, keyed by its type;
 - `reason`: every other failure, the key the spec spells and its args as
   they were answered (decisions 14.37 and 14.48), never angzarr-embedded's
-  own code where the spec has one and never English: a step or fact given
+  own code where the spec has one and never English: a step given
   up at the race re-run cap, `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`
   (`retry_count` its retries, the runs after the first); a fatal bug (a
   handler's, `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR` with its code and
-  args the `cause`, a panic included; whatever key a remote handler
-  answered; the router's own error on malformed input; a policy's own
+  args the `cause`, a panic included; a refusal the command does not
+  declare, `ANGZARR_REASON_UNDECLARED_REFUSAL`; whatever key a remote
+  handler answered; the router's own error on malformed input; a policy's own
   error, keyed as a handler's bug; the kernel's refusal of a policy's
   outputs, `ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`,
   `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN` or
   `ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`; a chain past its depth; a
-  projector's failure); the framework's own refusals of a reaction
-  (`ANGZARR_REASON_EDITION_NOT_FORKED`, `ANGZARR_REASON_PM_NO_INSTANCE`);
+  projector's failure, the chain's depth under embedded's own
+  `angzarr-embedded-chain-too-deep`); the framework's own refusals of a
+  policy's command (`ANGZARR_REASON_EDITION_NOT_FORKED`,
+  `ANGZARR_REASON_PM_NO_INSTANCE`);
   and a step whose retryable failure outlasted its retries, under its own
   key as last answered (`retry_count` its retries);
 - `transport`: a transport's own why, which the kernel never sets.
@@ -1190,16 +1274,15 @@ DLQ entry would.
 ## Retrying, capped, then dead-lettered
 
 A step's retryable failure (a retryable bug, a handler's
-`Failed::retryable_bug` included; as a policy's step, ABORTED too, a
-handler's `Failed::immediate` included) is run again by the kernel, from
-its load and deduplication, after a backoff, up to a cap; then it is given
-up. Only work with no caller left is dead-lettered (owner ruling,
-2026-10-31): a policy's step, with its retry count, its position doing what
-`OnPolicyBug` says; and a fact, its sender answered
-`ANGZARR_REASON_FACT_DEAD_LETTERED`. A command its caller waits for is
-handed back (as last answered; at a race cap,
-`ANGZARR_REASON_RETRY_CAP_EXHAUSTED`) and is not dead-lettered: the caller
-holds it. A policy's own call failing retryably (its dispatch answering a
+`Failed::retryable_bug` included; as a policy's step, ABORTED too) is run
+again by the kernel, from its load and deduplication, after a backoff, up
+to a cap; then it is given up. Only work with no caller left is
+dead-lettered (owner ruling, 2026-10-31): a policy's command, with its
+retry count, its position doing what `OnPolicyBug` says. A policy's fact
+holds its position instead and is sent again (decision 14.120). An input
+its caller waits for is handed back (as last answered; at a race cap,
+ABORTED `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`) and is not dead-lettered:
+the caller holds it. A policy's own call failing retryably (its dispatch answering a
 retryable status, or ABORTED) is run again the same way, and at its
 retries its trigger is dead-lettered with them. `Kernel::on_retryable(OnRetryable
 { max_retries, max_race_runs, initial_backoff, multiplier, max_backoff,
@@ -1216,26 +1299,25 @@ injects its own. The host reads `angzarr.yaml`'s `retry` (`max_retries`,
 `jitter`).
 
 **Trigger edges are tracing.** No event records the edge from a trigger
-to the reaction it set off (angzarr decision 13.3; angzarr sends it to
-OpenTelemetry, its backlog PS-6). In angzarr-embedded the edge is the
-reaction's own causation (`Identified::causation`), and its derived id
-names the trigger; angzarr-embedded has no tracing dependency and reports
-it nowhere.
+to the reaction it set off as an event of its own (angzarr decision 13.3;
+angzarr sends it to OpenTelemetry, its backlog PS-6). The edge is the
+reaction's produced provenance (`Identified::causation`), copied onto its
+events' cause, and its derived id names the trigger; angzarr-embedded has
+no tracing dependency and reports it nowhere.
 
 ## Errors and recovery
 
 | Error | Meaning | `Recovery` |
 |---|---|---|
-| `Failure::Rejected(R)` | a typed refusal: the domain's, or the coordinator's `ExpectedSequenceMismatch` | `Business` |
+| `Answer::Refused(Rejected)` | not an error: a command's declared typed refusal, the refused arm of the answer, never retried | `Business` |
 | `Failure::Downstream { path, error }` | a step down the chain failed; what was committed before it stands | by `StepError`: a rejection `Business`, a malformed reaction `Bug`, else by `KernelError` |
 | `Failure::Projection` | the command committed, then an inline projector failed | `Retry` |
 | `KernelError::Malformed` | step 1 refused the book | `Invalid` |
 | `KernelError::UnknownType` | a command or fact type the domain does not decode, after upcasting | `Invalid` |
 | `KernelError::InvalidPayload` | a command or fact that decodes but is not a valid domain value (`WireError`: a required field absent, an undefined enum value) | `Invalid` |
-| `KernelError::Router` | the router's error, or a handler's failure that is no typed refusal | by its status's class: a fatal bug `Bug` (dead-lettered), ABORTED and a retryable bug `Retry` |
+| `KernelError::Router` | a status: the router's error, a handler's failure, the coordinator's ABORTED (`EXPECTED_SEQUENCE_MISMATCH`, `CONFLICT_NOT_COMMUTATIVE`), an undeclared refusal (`UNDECLARED_REFUSAL`, INTERNAL) | by its status's class: a fatal bug `Bug` (dead-lettered), ABORTED and a retryable bug `Retry`, the caller's statuses `Business` |
 | `KernelError::HandlerUnavailable` | a remote handler that could not be reached | `Retry` |
-| `KernelError::RetryCapExhausted` | a command that lost its race at every run the cap allows | `Bug` |
-| `KernelError::FactDeadLettered` | a fact that could not be recorded: dead-lettered, never retried | `Bug` |
+| `KernelError::RetryCapExhausted` | an input that lost its race at every run the cap allows; ABORTED on the wire | `Retry` |
 | `KernelError::RulesVersionMismatch`, `StateTypeMismatch` | an answer of another rules version or another state type than the registered one | `Bug` |
 | `StoreError::Conflict`, `Unavailable` | run again with the same command id (step 3 makes it safe) | `Retry` |
 | `Upcast`, `WrongDomain`, `ChainTooDeep`, `BeforeSnapshot`, `UnregisteredDomain` (a stored stream of a domain the application did not register; an incoming book for one is `Malformed`), `Replay(..)`, `StoreError::Discontinuous`, `Unreadable` | a bug or a misconfiguration | `Bug` |
@@ -1255,9 +1337,8 @@ name (`angzarr-embedded-host-*`); the catalog check holds both.
 The other: **a condition the spec keys has its key as its code**, verbatim (decision
 14.60): the forwarded router and coordinator keys
 (`ANGZARR_REASON_PM_NO_INSTANCE`, `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`,
-`ANGZARR_REASON_CHAIN_TOO_DEEP`, `ANGZARR_REASON_HANDLER_UNAVAILABLE`,
-`ANGZARR_REASON_RULES_VERSION_MISMATCH`, `ANGZARR_REASON_STATE_TYPE_MISMATCH`,
-`ANGZARR_REASON_FACT_DEAD_LETTERED` and the rest), and the host's
+`ANGZARR_REASON_HANDLER_UNAVAILABLE`, `ANGZARR_REASON_RULES_VERSION_MISMATCH`,
+`ANGZARR_REASON_STATE_TYPE_MISMATCH` and the rest), and the host's
 (`EMBEDDED_REASON_*`, the descriptor refusals their readiness keys). Each
 carries exactly its key's args; its English is the spec's. These are the
 only exceptions to "codes are stable and never reused".
@@ -1271,18 +1352,19 @@ type itself:
 |---|---|
 | stream identity | `v1::Cover { domain, root: Uuid, optional edition }`; main is the unset edition |
 | an event's identity; a reaction's causation | `v1::EventRef { stream: Cover, sequence }` |
-| a client's command or fact | `v1::CommandBook { cover, page: CommandPage { body: Command { payload, handling } \| Fact { payload, origin }, command_id, correlation_id } }` |
-| a reaction (a policy's output, a refusal fact) | `v1::ReactionDelivery { cover, body: command \| fact, command_id, correlation_id, causation: EventRef, component }` |
+| a command | `v1::CommandBook { cover, page: CommandPage { payload: Any, provenance: client: ClientProvenance { handling } \| produced: Produced, command_id, correlation_id } }` |
+| a fact | `v1::ReferenceBook { cover, page: FactPage { payload: Any, provenance: external: FactOrigin \| produced: Produced, fact_id, correlation_id } }` |
+| a reaction's provenance (a policy's output, a refusal fact) | `v1::Produced { causation: EventRef, component, depth }` |
 | how to handle a command | `v1::Handling { optional expected_sequence }` |
-| a stale command's refusal | `v1::ExpectedSequenceMismatch { expected, head }` |
+| what a command declares | `v1::CommandDescriptor { type_name, refuses, conflict: ConflictMode }`; an event's commuting types, `v1::EventDescriptor.commutes_with` |
 | a state's type | `v1::StateDescriptor { type_name }` |
 | an event, stored | `v1::EventPage { sequence, meta: EventMeta, body: event: Any \| meta_event: MetaEvent }` |
 | an edition's fork | `v1::MetaEvent { created: EditionCreated {} }`, the fork's first page |
 | an event's metadata | `v1::EventMeta { oneof causation { command: CommandCause, fact: FactCause }, correlation_id, recorded_at, rules_version }` |
 | every id | `v1::Uuid` (16 bytes); text through `ids` at the boundary |
-| derived ids | `ids::{compute_root, policy_command_id, fact_command_id, fact_correlation}` |
+| derived ids | `ids::{compute_root, reaction_id, external_fact_id, external_fact_correlation}` |
 | a snapshot | `v1::Snapshot { sequence, state: Any, rules_version }` |
-| the answer | `Handled::delivery() -> v1::DeliveryOutcome { APPLIED \| DUPLICATE }`; `Handled::books() -> Vec<EventBook>` |
+| the answer | `Answer::Accepted(Handled)` or `Answer::Refused(Rejected)`; `Handled::delivery() -> v1::DeliveryOutcome { APPLIED \| DUPLICATE }`; `Handled::books() -> Vec<EventBook>` |
 | a dead letter | `v1::AngzarrDeadLetter`, as a log line |
 | a payload's version | its type URL (`pkg.v1.Foo` then `pkg.v2.Foo`) |
 
@@ -1295,18 +1377,23 @@ are execution, not wire: `Checked`, `Identified`, `Contextual`,
 
 ```rust
 // step 1-2
-pub fn check(book: CommandBook, catalog: &Catalog) -> Result<Checked, Malformed>;
+pub fn check(input: impl Into<Input>, catalog: &Catalog) -> Result<Checked, Malformed>;
 impl Checked { pub fn identify(self, sampled: &Sampled) -> Identified; }
 // step 3-5: the chain's own, pub(crate)
-async fn deduplicate<P: Port>(port: &mut P, registry: &Registry, command: Identified) -> Result<Deduplicated, Failure<Rejected>>;
-fn load(novel: Novel) -> Result<Contextual, Failure<Rejected>>;   // the staleness check
-async fn decide(command: &Contextual, sampled, registry, dead_letters) -> Result<Decided, Failure<Rejected>>;
+async fn deduplicate<P: Port>(..) -> Result<Deduplicated, Failure<Rejected>>;
+async fn load<P: Port>(..) -> Result<Contextual, Failure<Rejected>>;   // the conflict modes, the window read
+async fn decide(..) -> Result<Decided, Failure<Rejected>>;             // the declared refusal, commuting pairs
 // the whole loop: one write per step, the chain settled before it returns
+pub enum Answer<A = Handled> { Accepted(A), Refused(Rejected) }
+pub const DEFAULT_WINDOW_CAP: u64 = 1000;
 impl Kernel<'_> {
     pub fn new(registry: &Registry) -> Kernel<'_>;   // no log: the store keeps each dead letter
     pub fn log_with(self, log: &dyn DeadLetterLog) -> Kernel<'_>;  // each letter's line, too
+    pub fn window_cap(self, cap: u64) -> Kernel<'_>;               // the longest window decided on
     pub async fn handle<D: Domain, S: Store>(&self, store: &S, book: CommandBook,
-        sampled: &Sampled) -> Result<Handled, Failure<Rejected>>;
+        sampled: &Sampled) -> Result<Answer, Failure<Infallible>>;
+    pub async fn record<D: Domain, S: Store>(&self, store: &S, book: ReferenceBook,
+        sampled: &Sampled) -> Result<Handled, Failure<Infallible>>;  // a fact: never refused
     // a stream as step 3 loads it: the newest usable snapshot, the events after it
     pub async fn load<D: Domain, S: Store>(&self, store: &S, stream: &Cover)
         -> Result<(Stream<D>, u64), KernelError>;
@@ -1314,9 +1401,14 @@ impl Kernel<'_> {
     // past is loaded and shaped again, under the race re-run cap
     pub async fn handle_shaped<D: Domain, S: Store, P: Payload, T>(&self, store: &S,
         stream: &Cover, sampled: &Sampled, shape: impl FnMut(&D::State) -> (Option<P>, T))
-        -> Result<(Option<Handled>, T), Failure<Rejected>>;
+        -> Result<(Option<Answer>, T), Failure<Infallible>>;
     pub async fn handle_any<S: Store>(&self, store: &S, book: CommandBook,
-        sampled: &Sampled) -> Result<Handled, Failure<Rejected>>;
+        sampled: &Sampled) -> Result<Answer, Failure<Infallible>>;
+    pub async fn record_any<S: Store>(&self, store: &S, book: ReferenceBook,
+        sampled: &Sampled) -> Result<Handled, Failure<Infallible>>;
+    // end an edition through the store's Editions port, its retryable failures retried
+    pub async fn end_edition<E: Editions>(&self, store: &E, name: &str,
+        sampled: &Sampled) -> Result<u64, KernelError>;
     pub async fn resume<S: Store + Processed + ListStreams>(&self, store: &S, sampled: &Sampled)
         -> Result<Recorded, Failure<Infallible>>;
 }
@@ -1328,9 +1420,9 @@ impl Recorded {
     pub fn state<D: Domain>(&self, stream: &Cover, registry: &Registry)
         -> Result<Option<D::State>, KernelError>;   // Handled::state: none for a duplicate
 }
-// a refusal, as its caller reads it
+// a refusal, as its caller reads it: the answer's refused arm, no status
 impl Rejected {
-    pub fn status(&self) -> BusinessStatus;
+    pub fn report(&self) -> &Report;
     pub fn refusal_object(&self) -> &Any;
     pub fn refusal<T: DomainMessage>(&self) -> Option<T>;          // the typed object, decoded
     pub fn rejection<R: Any>(&self) -> Option<&R>;                 // the handler's own, in process
@@ -1421,7 +1513,8 @@ re-runs deduplicate in both, with no switch.
   stand-in. Every map field is a `btree_map`, so encoding is
   deterministic. A content edit is decided on the current state; a client
   that must not overwrite a newer version sends its expected sequence and
-  is refused `ExpectedSequenceMismatch` when the list moved.
+  is answered ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` when the
+  list moved (STRICT).
 - `policy.rs`'s `ListToDrawSystems` becomes a **`Policy`**; `Instantiate` and
   `Inject` become the commands `Instantiate { source_seq, list }` and
   `ApplyListChange { source_seq, change }`, recorded by the draw system as
@@ -1449,8 +1542,9 @@ re-runs deduplicate in both, with no switch.
   `Handled::Duplicate` is answered as the original response. A client
   sending several commands gives each its own command id and one shared
   correlation.
-- `Malformed` and `UnknownType` (`Recovery::Invalid`) are 400s; an
-  `ExpectedSequenceMismatch` refusal is 412; any other `Rejected` 422;
+- `Malformed` and `UnknownType` (`Recovery::Invalid`) are 400s; ABORTED
+  `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` is 412; a refusal
+  (`Answer::Refused`) 422;
   `Retry` store failures are retried once with the same book; `Bug` is a
   500 and is already in the dead-letter log, which the server routes to
   `tracing` at error level and alerts on by its prefix.
@@ -1502,7 +1596,7 @@ is the reaction's own causation, for tracing.
 | Hash chaining | Not asked for. Kept possible: immutable pages, upcast on read, deterministic meta, no personal data. | A tamper-evidence requirement. |
 | Generated `State` impls | The generator is angzarr's backlog CR-1; until then a hand-written fixture stands in. | CR-1 landing. |
 | Snapshot frequency and retention configuration | The newest only, written after every step with events; the load and discard rules are specified. | Replay latency or write cost that matters. |
-| Edition administration RPCs (ForkStream, ListEditions, DeleteEdition) | They are the distributed transport's; an application forks and deletes through its store. | An embedded transport that serves them. |
+| Edition administration RPCs (ForkStream, ListEditions) | They are the distributed transport's; an application forks and ends editions through its store. | An embedded transport that serves them. |
 | A `!Send` async store port | No browser store exists. | A wasm adapter over IndexedDB. |
 | Reading angzarr `EventBook`s into angzarr-embedded | angzarr-embedded writes books; nothing feeds it angzarr's. | An angzarr runtime delivering to angzarr-embedded. |
 
@@ -1515,16 +1609,16 @@ angzarr-ports' conformance suite, run by each adapter (angzarr-store-sqlite
 runs it in full); angzarr-embedded tests the kernel over it, not the store.
 
 - **check.test.rs**: a checked input's accessors are non-optional where
-  the book had to say something; a fact carries its source in its body; the
+  the book had to say something; every page carries its provenance; the
   sender's ids and expected sequence are kept; an empty handling is unset;
-  a fact may name its derived id and nothing else; **every malformed case
-  is refused, the first malformation the answer**. Identification: a
+  an external fact may name its derived id and nothing else; **every
+  malformed case is refused, the first malformation the answer**. Identification: a
   client's command without ids gets the minted v7 as both; sent ids are
-  kept; a fact's ids are the UUIDv5 of its external id; every event carries
-  its command or fact as causation and no actor; an identified book checks
-  again the same; `recorded_at` is raised, never lowered. A reaction is
-  checked through the reaction entry and identified from its trigger, and
-  its events carry their command or fact and nothing of the trigger.
+  kept; an external fact's ids are the UUIDv5 of its external id; every
+  event carries its command or fact as causation, with its provenance,
+  and no actor; an identified book checks again the same; `recorded_at` is
+  raised, never lowered. A reaction is checked through the same entry,
+  its provenance produced, and identified from its trigger.
 - **registry.test.rs**: registration fills the state descriptor;
   misconfiguration is refused at registration; a snapshot is usable only
   under the current rules and state type.
@@ -1537,9 +1631,9 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   a redelivered fact is found by its derived id, a rejection leaves
   nothing, a retry racing its original is never applied twice, **an
   applied retry is DUPLICATE whatever its expected sequence**); the
-  coordinator's order (dedup, load, the staleness check, decode); a command
-  whose expected sequence is not the head is refused
-  `ExpectedSequenceMismatch` before business code; the rules version and
+  coordinator's order (dedup, load, the conflict check, decode); a STRICT
+  command whose expected sequence is not the head is answered ABORTED
+  `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` before business code; the rules version and
   state type an answer reports (stamped in full, refused when not the
   registered one); snapshots (one under an incompatible rules version or
   another state type is not offered, one at or past the head is not used).
@@ -1556,11 +1650,23 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   fixtures replay through the upcaster; every failure says how to recover;
   a store error keeps its angzarr-ports code and args.
 - **concurrency.test.rs, races.test.rs**: a race lost at the write is run
-  again on the new head, under the race re-run cap; one with an expected
-  sequence is refused `ExpectedSequenceMismatch` on its re-run; at the cap
-  a command is answered, a policy's step and a fact dead-lettered.
+  again on the new head, under the race re-run cap; a STRICT one with an
+  expected sequence is answered the mismatch on its re-run, its handler
+  not run again; at the cap a caller is answered ABORTED
+  `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`, a policy's command dead-lettered
+  and a policy's fact held at its position.
+- **conflict.test.rs**: the conflict modes, each race forced: AGGREGATE_HANDLES
+  hands the handler the window, COMMUTATIVE accepts only declared commuting
+  pairs and answers `CONFLICT_NOT_COMMUTATIVE`
+  otherwise, an expected sequence ahead of the head or a window past the
+  cap is the mismatch; an undeclared refusal is INTERNAL
+  `UNDECLARED_REFUSAL`.
+- **end_edition.test.rs**: `Kernel::end_edition` ends an edition through
+  the store and nothing else, ends an ended edition again writing
+  nothing, retries a retryable failure under the kernel's backoff, and
+  answers an empty or unknown edition at once.
 - **handle.test.rs**: the chain as committed steps. A reaction's events
-  carry its derived command id as causation and no trigger; **a refused
+  carry its derived id and its produced provenance as causation; **a refused
   reaction keeps the command's commit and is Translated, or dead-lettered**;
   **a policy's error is dead-lettered as `PolicyFailed`, by its code and
   args, and its position moves past the trigger, or under
@@ -1573,18 +1679,17 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   resumed by position; a retry after a crash settles what its stream still
   owes; `resume` runs a new policy over its source's history; a resumed
   step that already landed is a duplicate; a fact that cannot be recorded
-  is dead-lettered and its sender answered `FactDeadLettered`; projections
+  is never dead-lettered, its sender answered and a policy's position held; projections
   run after commit and a duplicate runs none; `handle` is a `Send` future.
 - **decorated.test.rs**: the markup (`#[aggregate]`, `#[process_manager]`,
   `#[policy]`, `#[projector]`) end to end: dispatch by type URL, returned
   events applied in order, continuations of as many steps as they take,
   typed refusals, the refusal flow (a refusal Translated into a fact to the
   source, a refusal with no Translate dead-lettered), a failing step
-  keeping the commits before it, and **a typed refusal under each status
-  of the business set; a failure under a business status with no typed
-  object, or under any other status, is no refusal: a bug, dead-lettered,
-  and as a policy's step its position moves past the trigger, or under
-  `OnPolicyBug::Stay` stays at it**.
+  keeping the commits before it, and **a typed refusal is the command's
+  answer, with its object; a failure under any status is no refusal: a
+  bug, dead-lettered, and as a policy's step its position moves past the
+  trigger, or under `OnPolicyBug::Stay` stays at it**.
 - **sqlite.test.rs**: the kernel over angzarr-store-sqlite on a file: a
   command and its policy step each commit and survive reopening; resume
   after reopening runs what a crash left owed; **a command's round trips

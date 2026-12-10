@@ -3,6 +3,7 @@
 //! generators alike, and each rule refuses only what it names.
 
 use angzarr_codegen::{CodegenError, MarkupError, Warning, descriptors, warnings};
+use prost::Message as _;
 
 // The tier's own builder of protos; the scenarios' naming helpers it holds
 // are not used here.
@@ -10,7 +11,7 @@ use angzarr_codegen::{CodegenError, MarkupError, Warning, descriptors, warnings}
 #[allow(dead_code)]
 mod protos;
 
-use protos::{Component, Input, Protos, Status, compile};
+use protos::{Component, Input, Protos, compile};
 
 const VERSION: &str = "1.0.0";
 
@@ -175,8 +176,10 @@ fn a_policy_of_two_events_of_one_domain_has_one_source() {
     assert_eq!(describe(&p), Ok(2));
 }
 
+/// A policy's events may come from several domains, each a source
+/// (decision 14.118): three domains are three sources, in order.
 #[test]
-fn a_policy_of_three_domains_names_the_first_two() {
+fn a_policy_of_three_domains_has_each_as_a_source() {
     let mut p = orders();
     for (domain, event) in [("pay", "pay.Paid"), ("stock", "stock.Held")] {
         p.message(&format!("{domain}.State")).component = Some(aggregate(domain));
@@ -190,14 +193,18 @@ fn a_policy_of_three_domains_names_the_first_two() {
             .events
             .push(("policies.Ship".to_string(), None));
     }
-    assert_eq!(
-        describe(&p),
-        Err(CodegenError::Markup(MarkupError::PolicySources {
-            policy: "policies.Ship".to_string(),
-            first: "order".to_string(),
-            second: "pay".to_string(),
-        }))
-    );
+    let (set, names) = set(&p);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let made = descriptors(&set, &names, VERSION).unwrap();
+    let ship = made
+        .iter()
+        .find(|d| d.component == "policies.Ship")
+        .unwrap();
+    let decoded = angzarr_proto::v1::ComponentDescriptor::decode(ship.encoded.as_slice()).unwrap();
+    let Some(angzarr_proto::v1::component_descriptor::Kind::Policy(policy)) = decoded.kind else {
+        panic!("{decoded:?}");
+    };
+    assert_eq!(policy.input_domains, ["order", "pay", "stock"]);
 }
 
 /// A process manager listing `starting` among its inputs `commands` and
@@ -241,8 +248,8 @@ fn the_first_starting_type_that_is_no_input_is_refused() {
     );
 }
 
-/// An order policy sending to the wallet domain, whose `Hold` command
-/// refuses with `Insufficient`; the order aggregate takes `facts`.
+/// An order policy sending `Hold` to the wallet domain, which refuses with
+/// `Insufficient` when `refuses`; the order aggregate takes `facts`.
 fn translating(facts: &[&str], refuses: bool) -> Protos {
     let mut p = orders();
     p.message("wallet.WalletState").component = Some(aggregate("wallet"));
@@ -261,7 +268,10 @@ fn translating(facts: &[&str], refuses: bool) -> Protos {
             ..input("order.OrderState")
         });
     }
-    p.message("policies.ToWallet").component = Some(policy("to-wallet", "wallet"));
+    p.message("policies.ToWallet").component = Some(Component {
+        sends: vec!["wallet.Hold".to_string()],
+        ..policy("to-wallet", "wallet")
+    });
     p.message("order.OrderPlaced")
         .events
         .push(("policies.ToWallet".to_string(), None));
@@ -300,6 +310,40 @@ fn a_target_fact_alone_is_no_refusal_to_translate() {
     assert_eq!(describe(&p), Ok(3));
 }
 
+/// The refusals a policy can meet are those of the commands it sends
+/// (decision 14.126): a refusing command of its target it does not send
+/// asks nothing of its source.
+#[test]
+fn a_refusing_command_the_policy_does_not_send_needs_no_fact() {
+    let mut p = translating(&[], true);
+    p.message("policies.ToWallet")
+        .component
+        .as_mut()
+        .unwrap()
+        .sends
+        .clear();
+    assert_eq!(describe(&p), Ok(3));
+}
+
+/// A sends entry naming no aggregate's input is refused, naming it.
+#[test]
+fn a_sends_entry_naming_no_input_is_refused() {
+    let mut p = translating(&["order.StockGone"], true);
+    p.message("policies.ToWallet")
+        .component
+        .as_mut()
+        .unwrap()
+        .sends
+        .push("wallet.Held".to_string());
+    assert_eq!(
+        describe(&p),
+        Err(CodegenError::Markup(MarkupError::SendsNotInput {
+            component: "policies.ToWallet".to_string(),
+            sends: "wallet.Held".to_string(),
+        }))
+    );
+}
+
 #[test]
 fn a_policy_whose_target_is_outside_the_set_asks_nothing_of_its_source() {
     let mut p = orders();
@@ -310,55 +354,20 @@ fn a_policy_whose_target_is_outside_the_set_asks_nothing_of_its_source() {
     assert_eq!(describe(&p), Ok(2));
 }
 
-/// A command refusing with `Closed`, its status as `status` says.
-fn refusing(status: Status) -> Protos {
+/// A command refusing with a message of its own domain is accepted: a
+/// refusal message declares nothing of its own (decision 14.95).
+#[test]
+fn a_command_refusing_with_its_own_domains_message_is_accepted() {
     let mut p = orders();
     let mut add = input("order.OrderState");
     add.refuses = vec!["order.Closed".to_string()];
     p.message("order.Add").input = Some(add);
-    p.message("order.Closed").status = status;
-    p
+    p.message("order.Closed");
+    assert_eq!(describe(&p), Ok(1));
 }
 
 #[test]
-fn a_refusal_declaring_a_status_is_accepted() {
-    assert_eq!(
-        describe(&refusing(Status::Marked(
-            "REFUSAL_STATUS_NOT_FOUND".to_string()
-        ))),
-        Ok(1)
-    );
-}
-
-#[test]
-fn a_refusal_without_a_status_or_with_the_unspecified_one_is_refused() {
-    for status in [
-        Status::Absent,
-        Status::Marked("REFUSAL_STATUS_UNSPECIFIED".to_string()),
-    ] {
-        assert_eq!(
-            describe(&refusing(status)),
-            Err(CodegenError::Markup(MarkupError::RefusalStatusMissing {
-                refusal: "order.Closed".to_string(),
-            }))
-        );
-    }
-}
-
-#[test]
-fn a_status_on_a_message_no_command_refuses_with_is_refused() {
-    let mut p = orders();
-    p.message("order.Summary").status = Status::Marked("REFUSAL_STATUS_NOT_FOUND".to_string());
-    assert_eq!(
-        describe(&p),
-        Err(CodegenError::Markup(MarkupError::RefusalStatusMisplaced {
-            message: "order.Summary".to_string(),
-        }))
-    );
-}
-
-#[test]
-fn a_message_with_no_status_that_no_command_refuses_with_is_ordinary() {
+fn a_message_no_command_refuses_with_is_ordinary() {
     let mut p = orders();
     p.message("order.Summary");
     assert_eq!(describe(&p), Ok(1));

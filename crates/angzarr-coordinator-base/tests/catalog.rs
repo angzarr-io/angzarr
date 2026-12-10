@@ -24,6 +24,7 @@ fn base_errors_have_catalog_messages() {
     let expected: BTreeSet<String> = [
         "angzarr-coordinator-base-upcast-unavailable",
         "angzarr-coordinator-base-upcast-refused",
+        "angzarr-coordinator-base-upcast-rule",
     ]
     .into_iter()
     .map(str::to_string)

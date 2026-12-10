@@ -1,37 +1,145 @@
 //! The business process behind a domain, as the coordinator sees it: a
 //! scripted angzarr-router `CommandHandler`, registered with
 //! `Registry::command_handler` as a child's would be. It keeps every
-//! `HandleRequest` it is delivered and answers each as its script says: by
-//! default as a well-behaved client library would, one event per input,
-//! the state returned with it.
+//! `HandleRequest` and `RecordRequest` it is delivered and answers each as
+//! its script says: by default as a well-behaved client library would, one
+//! event per input, the state returned with it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use angzarr_embedded::angzarr_router::error::{BusinessStatus, CodedError, GrpcCode};
-use angzarr_embedded::angzarr_router::hpb::{HandleRequest, HandleResponse};
+use angzarr_embedded::angzarr_router::cpb::{
+    handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
+};
+use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_embedded::angzarr_router::router::CommandHandler;
 use angzarr_embedded::testing::MemoryStore;
-use angzarr_embedded::v1::{command_page, event_page, ComponentKind, Cover, EventPage};
-use angzarr_embedded::{Any, EventStore, StreamRef, Write};
+use angzarr_embedded::v1::{
+    command_page, event_page, fact_page, CommandDescriptor, ConflictMode, Cover, EventBook,
+    EventDescriptor, EventPage, EventRef, Produced, Sequence, Uuid,
+};
+use angzarr_embedded::{Any, EventStore, Input, StreamRef, Timestamp, Write};
 
 use crate::tests::policy::bare;
 
 /// Another write that lands while a delivery is decided: after the
 /// stream was loaded, before the command is written.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Race {
     /// On the delivery's own stream, at its head.
     SameStream,
+    /// On the delivery's own stream, at its head, an event of this type
+    /// (a bare name).
+    SameStreamEvent(String),
     /// On another root of the same domain.
     OtherRoot,
+}
+
+/// How business code turns an input down: a command's typed refusal, an OK
+/// answer (decision 14.124), or an error, which a fact's is too.
+#[derive(Clone, Debug)]
+pub(crate) enum Refusal {
+    /// The command's typed refusal object.
+    Typed(Any),
+    /// A failed call, with this error.
+    Error(CodedError),
+}
+
+impl From<CodedError> for Refusal {
+    fn from(error: CodedError) -> Refusal {
+        Refusal::Error(error)
+    }
+}
+
+/// What business code was handed: a command to handle or a fact to
+/// record.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Delivered {
+    Handle(HandleRequest),
+    Record(RecordRequest),
+}
+
+impl Delivered {
+    /// The stream's history handed with it.
+    pub(crate) fn history(&self) -> Option<&EventBook> {
+        match self {
+            Delivered::Handle(request) => request.history.as_ref(),
+            Delivered::Record(request) => request.history.as_ref(),
+        }
+    }
+
+    /// When the coordinator accepted it.
+    pub(crate) fn recorded_at(&self) -> Option<&Timestamp> {
+        match self {
+            Delivered::Handle(request) => request.recorded_at.as_ref(),
+            Delivered::Record(request) => request.recorded_at.as_ref(),
+        }
+    }
+
+    /// The input, as the coordinator holds it.
+    pub(crate) fn input(&self) -> Option<Input> {
+        match self {
+            Delivered::Handle(request) => request.command.clone().map(Input::Command),
+            Delivered::Record(request) => request.fact.clone().map(Input::Fact),
+        }
+    }
+
+    /// The input's payload.
+    pub(crate) fn payload(&self) -> Option<Any> {
+        self.input()?.payload().cloned()
+    }
+
+    /// The input's cover.
+    pub(crate) fn cover(&self) -> Option<Cover> {
+        self.input()?.cover().cloned()
+    }
+
+    /// Whether it is a fact.
+    pub(crate) fn is_fact(&self) -> bool {
+        matches!(self, Delivered::Record(_))
+    }
+
+    /// What produced the input, when a component did: its provenance.
+    pub(crate) fn produced(&self) -> Option<Produced> {
+        match self.input()? {
+            Input::Command(book) => match book.page?.provenance? {
+                command_page::Provenance::Produced(produced) => Some(produced),
+                command_page::Provenance::Client(_) => None,
+            },
+            Input::Fact(book) => match book.page?.provenance? {
+                fact_page::Provenance::Produced(produced) => Some(produced),
+                fact_page::Provenance::External(_) => None,
+            },
+        }
+    }
+
+    /// The event that caused the input, when a component produced it.
+    pub(crate) fn causation(&self) -> Option<EventRef> {
+        self.produced()?.causation
+    }
+
+    /// The input's id: a command's command id, a fact's fact id.
+    pub(crate) fn id(&self) -> Option<Uuid> {
+        match self.input()? {
+            Input::Command(book) => book.page?.command_id,
+            Input::Fact(book) => book.page?.fact_id,
+        }
+    }
+
+    /// The command handed, for a command.
+    pub(crate) fn command(&self) -> Option<&HandleRequest> {
+        match self {
+            Delivered::Handle(request) => Some(request),
+            Delivered::Record(_) => None,
+        }
+    }
 }
 
 /// How one delivery is answered.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Answer {
-    /// Refused, with this error, instead of answered.
-    pub(crate) refuse: Option<CodedError>,
+    /// Turned down, so, instead of answered.
+    pub(crate) refuse: Option<Refusal>,
     pub(crate) race: Option<Race>,
     /// The rules version reported, if not the registered one.
     pub(crate) rules_version: Option<String>,
@@ -42,18 +150,6 @@ pub(crate) struct Answer {
     pub(crate) events: Option<Vec<String>>,
 }
 
-/// A typed refusal (decision 14.95): the refusal message `name` of
-/// `package` (`/orders.v1.`), refused under `status`.
-pub(crate) fn typed_refusal(package: &str, name: &str, status: BusinessStatus) -> CodedError {
-    CodedError::refused(
-        status,
-        Any {
-            type_url: format!("/{package}{name}"),
-            value: Vec::new(),
-        },
-    )
-}
-
 /// The router's refusal of a command of a type no handler takes:
 /// `ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`, INTERNAL, naming `type_url`.
 pub(crate) fn unknown_command_type(type_url: &str) -> CodedError {
@@ -61,13 +157,15 @@ pub(crate) fn unknown_command_type(type_url: &str) -> CodedError {
         code: "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE".to_string(),
         extras: BTreeMap::from([("type_url".to_string(), type_url.to_string())]),
         grpc: GrpcCode::Internal,
-        refusal: None,
     }
 }
 
-/// A typed refusal `name` of `package`, FAILED_PRECONDITION.
-pub(crate) fn rejection(package: &str, name: &str) -> CodedError {
-    typed_refusal(package, name, BusinessStatus::FailedPrecondition)
+/// The typed refusal `name` of `package` (`/orders.v1.`), decision 14.124.
+pub(crate) fn rejection(package: &str, name: &str) -> Refusal {
+    Refusal::Typed(Any {
+        type_url: format!("/{package}{name}"),
+        value: Vec::new(),
+    })
 }
 
 /// A refusal of every input of a type, or only once the stream holds an
@@ -78,7 +176,7 @@ pub(crate) struct Rule {
     pub(crate) input: String,
     /// The event the stream must hold for the rule to apply.
     pub(crate) once: Option<String>,
-    pub(crate) error: CodedError,
+    pub(crate) refusal: Refusal,
 }
 
 /// The script: an answer for every delivery, and for some by number.
@@ -103,7 +201,22 @@ pub(crate) struct Business {
     /// does.
     every_fact: Mutex<bool>,
     script: Mutex<Script>,
-    seen: Mutex<Vec<HandleRequest>>,
+    /// The command types sent to it, by bare name: what its descriptor
+    /// lists.
+    commands: Mutex<BTreeSet<String>>,
+    /// Each command's conflict mode its descriptor names, by bare name;
+    /// unnamed is STRICT.
+    conflicts: Mutex<BTreeMap<String, ConflictMode>>,
+    /// Each event type its descriptor declares commuting with others, by
+    /// bare names.
+    commutes: Mutex<BTreeMap<String, Vec<String>>>,
+    /// Typed refusals it answers that no command's descriptor lists, by
+    /// bare name.
+    undeclared: Mutex<BTreeSet<String>>,
+    /// The typed refusals each command's descriptor lists beyond those its
+    /// rules and script answer, by bare names.
+    refuses: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    seen: Mutex<Vec<Delivered>>,
     /// The deliveries made before the scenario's first when.
     before: Mutex<usize>,
     /// The state returned with each answer, in order.
@@ -130,6 +243,11 @@ impl Business {
             facts: Mutex::default(),
             every_fact: Mutex::default(),
             script: Mutex::default(),
+            commands: Mutex::default(),
+            conflicts: Mutex::default(),
+            commutes: Mutex::default(),
+            undeclared: Mutex::default(),
+            refuses: Mutex::default(),
             seen: Mutex::default(),
             before: Mutex::default(),
             returned: Mutex::default(),
@@ -150,9 +268,95 @@ impl Business {
         rules.push(rule);
     }
 
-    /// The error a rule refuses `delivered`'s input of type `name` with.
-    fn ruled(&self, name: &str, delivered: &HandleRequest) -> Option<CodedError> {
-        let held: Vec<String> = delivered.history.as_ref().map_or(Vec::new(), |e| {
+    /// A command of the type `name` (a bare name) sent to it.
+    pub(crate) fn sent(&self, name: &str) {
+        locked(&self.commands).insert(name.to_string());
+    }
+
+    /// Its command `name`'s descriptor names conflict mode `mode`.
+    pub(crate) fn conflict(&self, name: &str, mode: ConflictMode) {
+        locked(&self.commands).insert(name.to_string());
+        locked(&self.conflicts).insert(name.to_string(), mode);
+    }
+
+    /// Its event `event`'s descriptor declares it commutes with `others`
+    /// (bare names).
+    pub(crate) fn commutes(&self, event: &str, others: &[&str]) {
+        locked(&self.commutes).insert(
+            event.to_string(),
+            others.iter().map(|o| o.to_string()).collect(),
+        );
+    }
+
+    /// Its command `command`'s descriptor lists the typed refusal
+    /// `refusal` (bare names).
+    pub(crate) fn declare_refusal(&self, command: &str, refusal: &str) {
+        locked(&self.commands).insert(command.to_string());
+        (locked(&self.refuses)
+            .entry(command.to_string())
+            .or_default())
+        .insert(format!("{}{refusal}", self.package));
+    }
+
+    /// The typed refusal `name` (a bare name) is answered but listed by no
+    /// command's descriptor.
+    pub(crate) fn undeclared(&self, name: &str) {
+        locked(&self.undeclared).insert(name.to_string());
+    }
+
+    /// Its commands as its descriptor lists them: each command sent to it
+    /// or a rule speaks of, under the conflict mode named for it, refusing
+    /// every typed refusal a rule for it or its script answers but those
+    /// left undeclared (decision 14.124).
+    pub(crate) fn command_descriptors(&self) -> Vec<CommandDescriptor> {
+        let rules = locked(&self.rules).clone();
+        let script = locked(&self.script);
+        let scripted: Vec<String> = std::iter::once(&script.every)
+            .chain(script.nth.values())
+            .filter_map(|answer| typed_name(answer.refuse.as_ref()?))
+            .collect();
+        let undeclared: BTreeSet<String> = (locked(&self.undeclared).iter())
+            .map(|name| format!("{}{name}", self.package))
+            .collect();
+        let conflicts = locked(&self.conflicts).clone();
+        let listed = locked(&self.refuses).clone();
+        let mut names = locked(&self.commands).clone();
+        names.extend(rules.iter().map(|rule| rule.input.clone()));
+        names
+            .into_iter()
+            .map(|name| {
+                let mut refuses: BTreeSet<String> = scripted.iter().cloned().collect();
+                refuses.extend(
+                    (rules.iter().filter(|rule| rule.input == name))
+                        .filter_map(|rule| typed_name(&rule.refusal)),
+                );
+                refuses.extend(listed.get(&name).into_iter().flatten().cloned());
+                let conflict = conflicts.get(&name).copied().unwrap_or_default();
+                CommandDescriptor {
+                    type_name: format!("{}{name}", self.package),
+                    conflict: conflict.into(),
+                    refuses: refuses.difference(&undeclared).cloned().collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// Its events as its descriptor lists them: each declared commuting
+    /// with others.
+    pub(crate) fn event_descriptors(&self) -> Vec<EventDescriptor> {
+        (locked(&self.commutes).iter())
+            .map(|(event, others)| EventDescriptor {
+                type_name: format!("{}{event}", self.package),
+                commutes_with: (others.iter())
+                    .map(|other| format!("{}{other}", self.package))
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// How a rule turns down `delivered`'s input of type `name`.
+    fn ruled(&self, name: &str, delivered: &Delivered) -> Option<Refusal> {
+        let held: Vec<String> = delivered.history().map_or(Vec::new(), |e| {
             e.pages
                 .iter()
                 .filter_map(angzarr_embedded::angzarr_router::page_event)
@@ -162,7 +366,7 @@ impl Business {
         locked(&self.rules)
             .iter()
             .find(|r| r.input == name && r.once.as_ref().is_none_or(|e| held.contains(e)))
-            .map(|r| r.error.clone())
+            .map(|r| r.refusal.clone())
     }
 
     /// It is built at `version` from now on: what it reports.
@@ -205,7 +409,7 @@ impl Business {
     }
 
     /// Every delivery since the first when, in order.
-    pub(crate) fn delivered(&self) -> Vec<HandleRequest> {
+    pub(crate) fn delivered(&self) -> Vec<Delivered> {
         let before = *locked(&self.before);
         locked(&self.seen)[before..].to_vec()
     }
@@ -238,8 +442,12 @@ impl Business {
 
     /// Another write on `stream`'s domain while a delivery is decided.
     async fn land(&self, stream: &Cover, race: Race) {
+        let event = match &race {
+            Race::SameStreamEvent(event) => event.clone(),
+            Race::SameStream | Race::OtherRoot => "OrderNoteAdded".to_string(),
+        };
         let stream = match race {
-            Race::SameStream => stream.clone(),
+            Race::SameStream | Race::SameStreamEvent(_) => stream.clone(),
             Race::OtherRoot => Cover {
                 root: Some(angzarr_embedded::v1::Uuid::from_bytes([0xee; 16])),
                 ..stream.clone()
@@ -253,9 +461,9 @@ impl Business {
             .expect("read")
             .next_sequence;
         let page = EventPage {
-            sequence: head,
+            sequence: Some(Sequence::at(head)),
             body: Some(event_page::Body::Event(Any {
-                type_url: self.type_url("OrderNoteAdded"),
+                type_url: self.type_url(&event),
                 value: Vec::new(),
             })),
             meta: None,
@@ -268,38 +476,30 @@ impl Business {
 
     /// What `delivered`'s handler records: the events `answer` names, else
     /// one named for its input.
-    fn events(&self, delivered: &HandleRequest, answer: &Answer) -> Result<Vec<Any>, CodedError> {
-        let page = delivered.input.as_ref().and_then(|book| book.page.as_ref());
-        let (is_fact, payload) = match page.and_then(|page| page.body.as_ref()) {
-            Some(command_page::Body::Fact(fact)) => (true, fact.payload.clone()),
-            Some(command_page::Body::Command(command)) => (false, command.payload.clone()),
-            None => (false, None),
-        };
-        let input = payload.unwrap_or_default();
+    fn events(&self, delivered: &Delivered, answer: &Answer) -> Result<Vec<Any>, Refusal> {
+        let is_fact = delivered.is_fact();
+        let input = delivered.payload().unwrap_or_default();
         let name = bare(&input);
-        if let Some(error) = self.ruled(&name, delivered) {
-            return Err(error);
+        if let Some(refusal) = self
+            .ruled(&name, delivered)
+            .filter(|r| applies(r, delivered))
+        {
+            return Err(refusal);
         }
         let declared = locked(&self.facts).contains(&name);
         if !is_fact && declared {
             // Its handler for the type is a fact handler: the router finds
             // no command handler for it.
-            return Err(CodedError {
-                code: "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE".to_string(),
-                extras: BTreeMap::from([("type_url".to_string(), input.type_url.clone())]),
-                grpc: GrpcCode::Internal,
-                refusal: None,
-            });
+            return Err(unknown_command_type(&input.type_url).into());
         }
         // A payload with no type URL is of no type a handler is for.
         let handled = !input.type_url.is_empty() && (*locked(&self.every_fact) || declared);
         if is_fact && !handled {
-            return Err(CodedError {
+            return Err(Refusal::Error(CodedError {
                 code: "ANGZARR_REASON_NO_FACT_HANDLER".to_string(),
                 extras: BTreeMap::from([("type_url".to_string(), input.type_url.clone())]),
                 grpc: GrpcCode::Internal,
-                refusal: None,
-            });
+            }));
         }
         let names = match &answer.events {
             Some(names) => names.clone(),
@@ -329,27 +529,39 @@ pub(crate) fn recorded(name: &str) -> &str {
     }
 }
 
-/// A [`Business`] as the router's `CommandHandler`, of its kind.
+/// Whether `refusal` turns `delivered` down: an error turns down any
+/// input, a typed refusal only a command, as a fact is never refused
+/// (decision 14.120).
+fn applies(refusal: &Refusal, delivered: &Delivered) -> bool {
+    matches!(refusal, Refusal::Error(_)) || !delivered.is_fact()
+}
+
+/// A typed refusal's full name, for a typed refusal.
+fn typed_name(refusal: &Refusal) -> Option<String> {
+    match refusal {
+        Refusal::Typed(object) => Some(object.type_url.trim_start_matches('/').to_string()),
+        Refusal::Error(_) => None,
+    }
+}
+
+/// What a delivery came to: its events and the state returned with them,
+/// at a rules version.
+struct Decided {
+    events: Vec<Any>,
+    state: Any,
+    rules_version: String,
+}
+
+/// A [`Business`] as the router's `CommandHandler`; its kind is its
+/// descriptor's.
 #[derive(Clone)]
 pub(crate) struct Process {
     pub(crate) business: Arc<Business>,
-    pub(crate) kind: ComponentKind,
 }
 
-impl CommandHandler for Process {
-    fn name(&self) -> &str {
-        "business"
-    }
-
-    fn kind(&self) -> ComponentKind {
-        self.kind
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    async fn dispatch(&self, delivered: &HandleRequest) -> Result<HandleResponse, CodedError> {
+impl Process {
+    /// `delivered`, kept and answered as the script says.
+    async fn decide(&self, delivered: Delivered) -> Result<Decided, Refusal> {
         let business = &self.business;
         let n = {
             let mut seen = locked(&business.seen);
@@ -357,18 +569,16 @@ impl CommandHandler for Process {
             seen.len()
         };
         let answer = business.answer(n);
-        let stream = delivered
-            .history
-            .as_ref()
+        let stream = (delivered.history())
             .and_then(|events| events.cover.clone())
             .unwrap_or_default();
-        if let Some(race) = answer.race {
+        if let Some(race) = answer.race.clone() {
             business.land(&stream, race).await;
         }
-        if let Some(refusal) = answer.refuse {
+        if let Some(refusal) = (answer.refuse.clone()).filter(|r| applies(r, &delivered)) {
             return Err(refusal);
         }
-        let events = business.events(delivered, &answer)?;
+        let events = business.events(&delivered, &answer)?;
         let state = Any {
             type_url: answer
                 .state_type
@@ -377,12 +587,56 @@ impl CommandHandler for Process {
             value: n.to_be_bytes().to_vec(),
         };
         locked(&business.returned).push((n, state.clone()));
-        Ok(HandleResponse {
+        Ok(Decided {
             events,
-            state: Some(state),
+            state,
             rules_version: answer
                 .rules_version
                 .unwrap_or_else(|| locked(&business.rules_version).clone()),
         })
+    }
+}
+
+impl CommandHandler for Process {
+    fn name(&self) -> &str {
+        "business"
+    }
+
+    fn command_types(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    async fn handle(&self, delivered: &HandleRequest) -> Result<HandleResponse, CodedError> {
+        let rules_version = || locked(&self.business.rules_version).clone();
+        match self.decide(Delivered::Handle(delivered.clone())).await {
+            Ok(decided) => Ok(HandleResponse {
+                answer: Some(handle_response::Answer::Accepted(Accepted {
+                    events: decided.events,
+                    state: Some(decided.state),
+                })),
+                rules_version: decided.rules_version,
+            }),
+            Err(Refusal::Typed(object)) => Ok(HandleResponse {
+                answer: Some(handle_response::Answer::Refused(object)),
+                rules_version: rules_version(),
+            }),
+            Err(Refusal::Error(error)) => Err(error),
+        }
+    }
+
+    /// A fact is never refused ([`applies`]): it is recorded, or the call
+    /// fails.
+    async fn record(&self, delivered: &RecordRequest) -> Result<RecordResponse, CodedError> {
+        match self.decide(Delivered::Record(delivered.clone())).await {
+            Ok(decided) => Ok(RecordResponse {
+                accepted: Some(Accepted {
+                    events: decided.events,
+                    state: Some(decided.state),
+                }),
+                rules_version: decided.rules_version,
+            }),
+            Err(Refusal::Typed(object)) => unreachable!("a fact refused with {object:?}"),
+            Err(Refusal::Error(error)) => Err(error),
+        }
     }
 }

@@ -6,8 +6,9 @@
 //! every domain named; the gate owns every stream named; stamp; handle. Any
 //! failure after identify is [`Denied`]: the audit sink gets the real reason
 //! and the caller is answered exactly as the endpoint answers a domain it
-//! does not serve. Only a bad credential ([`Unauthenticated`]) and a call a
-//! client may not make (`deliver`) are shown.
+//! does not serve. Only a bad credential ([`Unauthenticated`]) is shown,
+//! and, once the gate has admitted it, a malformed input
+//! ([`NoProvenance`](crate::NoProvenance)).
 
 use std::sync::Arc;
 
@@ -188,30 +189,24 @@ impl<C, R: Served, G: Gate> Session<'_, C, R, G> {
 
 #[cfg(feature = "commands")]
 mod commands {
-    use angzarr_coordinator_base::Answered;
-    use angzarr_proto::v1::{CommandBook, ReactionDelivery};
+    use angzarr_coordinator_base::{Answer, Answered};
+    use angzarr_proto::v1::{CommandBook, Cover, ReferenceBook};
 
     use super::Session;
-    use crate::{Caller, Commands, Denied, FrameworkOnly, Gate, Served, Synced};
+    use crate::{AdminOp, Commands, Denied, Gate, NoProvenance, Served, Synced, Unimplemented};
 
     impl<C: Commands + Served, R, G: Gate> Session<'_, C, R, G> {
-        /// DECISION: the command or fact, through the gate, to the
-        /// endpoint's `handle`.
-        pub async fn handle(&self, book: CommandBook) -> Result<Answered, C::Failure> {
+        /// DECISION: the command, through the gate, to the endpoint's
+        /// `handle`.
+        pub async fn handle(&self, book: CommandBook) -> Result<Answer, C::Failure> {
             let book = self.admit(book).await?;
-            self.coordinator
-                .commands
-                .handle(book, self.principal.caller())
-                .await
+            self.coordinator.commands.handle(book).await
         }
 
         /// ASYNC: as `handle`, to the endpoint's `handle_async`.
         pub async fn handle_async(&self, book: CommandBook) -> Result<(), C::Failure> {
             let book = self.admit(book).await?;
-            self.coordinator
-                .commands
-                .handle_async(book, self.principal.caller())
-                .await
+            self.coordinator.commands.handle_async(book).await
         }
 
         /// SIMPLE: as `handle`, to the endpoint's `handle_sync`.
@@ -219,31 +214,48 @@ mod commands {
             &self,
             book: CommandBook,
             projectors: Vec<String>,
-        ) -> Result<Synced, C::Failure> {
+        ) -> Result<Answer<Synced>, C::Failure> {
             let book = self.admit(book).await?;
             self.coordinator
                 .commands
-                .handle_sync(book, projectors, self.principal.caller())
+                .handle_sync(book, projectors)
                 .await
         }
 
-        /// A policy's output or refusal fact: a framework caller's alone (a
-        /// client is PERMISSION_DENIED, shown), then checked as a book is.
-        pub async fn deliver(&self, delivery: ReactionDelivery) -> Result<Answered, C::Failure> {
+        /// The fact, through the gate, to the endpoint's `record`.
+        pub async fn record(&self, book: ReferenceBook) -> Result<Answered, C::Failure> {
+            let book = self.admit_fact(book).await?;
+            self.coordinator.commands.record(book).await
+        }
+
+        /// As `record`, to the endpoint's `record_sync`.
+        pub async fn record_sync(
+            &self,
+            book: ReferenceBook,
+            projectors: Vec<String>,
+        ) -> Result<Synced, C::Failure> {
+            let book = self.admit_fact(book).await?;
+            self.coordinator
+                .commands
+                .record_sync(book, projectors)
+                .await
+        }
+
+        /// `EndEdition`: an administration the principal's allowlist must
+        /// list. Refused, it is answered exactly as an endpoint that does
+        /// not implement it (the real reason audited), so nothing about the
+        /// endpoint can be learned by a caller who may not use it.
+        pub async fn end_edition(&self, name: String) -> Result<(), C::Failure> {
             self.ensure_valid().await?;
-            if self.principal.caller() != Caller::Framework {
-                return Err(FrameworkOnly {
-                    operation: "deliver",
+            if let Err(denied) = self.allowlist().permits_admin(AdminOp::EndEdition) {
+                self.refuse(denied);
+                return Err(Unimplemented {
+                    operation: AdminOp::EndEdition.as_str(),
                 }
                 .coded()
                 .into());
             }
-            let domain = domain_of(delivery.cover.as_ref());
-            self.allowlist()
-                .permits_delivery(&delivery)
-                .and_then(|()| self.check_cover(delivery.cover.as_ref()))
-                .map_err(|denied| self.unserved(&domain, denied))?;
-            self.coordinator.commands.deliver(delivery).await
+            self.coordinator.commands.end_edition(name).await
         }
 
         /// The request's own failure as the caller is answered: a revoked
@@ -256,26 +268,48 @@ mod commands {
             }
         }
 
-        /// The gate's order for a book: still valid; the body allowed;
-        /// reach; ownership; stamp; and the stamped book checked again.
+        /// The gate's order for a command: still valid; the body allowed;
+        /// reach; ownership; stamp; the stamped book checked again; then
+        /// its provenance (malformed, shown: the gate admitted the domain).
         async fn admit(&self, book: CommandBook) -> Result<CommandBook, C::Failure> {
             self.ensure_valid().await?;
             let domain = domain_of(book.cover.as_ref());
-            self.check_book(&book)
-                .map_err(|denied| self.unserved(&domain, denied))?;
+            let check = |book: &CommandBook| {
+                self.allowlist()
+                    .permits(book)
+                    .and_then(|()| self.check_cover(book.cover.as_ref()))
+                    .map_err(|denied| self.unserved(&domain, denied))
+            };
+            check(&book)?;
             let stamped = self.coordinator.gate.stamp(self.principal.identity(), book);
-            self.check_book(&stamped)
-                .map_err(|denied| self.unserved(&domain, denied))?;
+            check(&stamped)?;
+            NoProvenance::check_command(&stamped).map_err(|malformed| malformed.coded())?;
             Ok(stamped)
         }
 
-        fn check_book(&self, book: &CommandBook) -> Result<(), Denied> {
-            self.allowlist().permits(book)?;
-            self.check_cover(book.cover.as_ref())
+        /// The gate's order for a fact, as [`admit`](Session::admit) a
+        /// command's.
+        async fn admit_fact(&self, book: ReferenceBook) -> Result<ReferenceBook, C::Failure> {
+            self.ensure_valid().await?;
+            let domain = domain_of(book.cover.as_ref());
+            let check = |book: &ReferenceBook| {
+                self.allowlist()
+                    .permits_fact(book)
+                    .and_then(|()| self.check_cover(book.cover.as_ref()))
+                    .map_err(|denied| self.unserved(&domain, denied))
+            };
+            check(&book)?;
+            let stamped = self
+                .coordinator
+                .gate
+                .stamp_fact(self.principal.identity(), book);
+            check(&stamped)?;
+            NoProvenance::check_fact(&stamped).map_err(|malformed| malformed.coded())?;
+            Ok(stamped)
         }
 
         /// Reach admits the cover's domain, and the gate owns its stream.
-        fn check_cover(&self, cover: Option<&angzarr_proto::v1::Cover>) -> Result<(), Denied> {
+        fn check_cover(&self, cover: Option<&Cover>) -> Result<(), Denied> {
             let cover = cover.cloned().unwrap_or_default();
             self.coordinator
                 .commands
@@ -299,7 +333,7 @@ mod commands {
     }
 
     /// The domain a cover names; none is the empty domain.
-    fn domain_of(cover: Option<&angzarr_proto::v1::Cover>) -> String {
+    fn domain_of(cover: Option<&Cover>) -> String {
         cover.map(|cover| cover.domain.clone()).unwrap_or_default()
     }
 }

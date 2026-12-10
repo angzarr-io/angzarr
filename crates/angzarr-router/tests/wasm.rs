@@ -1,7 +1,8 @@
 //! On wasm32 the kernel-facing dispatch traits ask no `Send` (owner rulings
 //! 2026-10-27 and 2026-10-30): a browser coordinator's components, whose
 //! handles are not `Send`, implement the same one trait set, and the
-//! router hosts them. `RcDomain`, `RcPolicy` and `RcProjector` stand for
+//! router hosts them. `RcDomain`, `RcPolicy`, `RcProcessManager` and
+//! `RcProjector` stand for
 //! such components: each holds an `Rc`, so neither it nor its dispatch
 //! future (which holds the `Rc` across an await) is `Send`.
 //!
@@ -16,11 +17,11 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
-use angzarr_router::hpb;
 use angzarr_router::router::{
-    CommandHandler, DynCommandHandler, DynPolicyComponent, DynProjectorHandler, PolicyComponent,
-    ProjectorHandler, RouterBuilder,
+    CommandHandler, DynCommandHandler, DynPolicyComponent, DynProcessManagerHandler,
+    DynProjectorHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler, RouterBuilder,
 };
 use wasm_bindgen_test::wasm_bindgen_test;
 
@@ -39,8 +40,40 @@ impl CommandHandler for RcDomain {
     fn command_types(&self) -> Vec<String> {
         Vec::new()
     }
-    async fn dispatch(&self, _req: &hpb::HandleRequest) -> Result<hpb::HandleResponse, CodedError> {
-        Ok(hpb::HandleResponse {
+    async fn handle(&self, _req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        Ok(cpb::HandleResponse {
+            rules_version: across_an_await(Rc::clone(&self.0)).await,
+            ..Default::default()
+        })
+    }
+    async fn record(&self, _req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        Ok(cpb::RecordResponse {
+            rules_version: across_an_await(Rc::clone(&self.0)).await,
+            ..Default::default()
+        })
+    }
+}
+
+struct RcProcessManager(Rc<str>);
+
+impl ProcessManagerHandler for RcProcessManager {
+    fn name(&self) -> &str {
+        &self.0
+    }
+    async fn react(
+        &self,
+        _req: &cpb::ProcessManagerRequest,
+    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        Ok(cpb::ProcessManagerResponse {
+            rules_version: across_an_await(Rc::clone(&self.0)).await,
+            ..Default::default()
+        })
+    }
+    async fn translate(
+        &self,
+        _req: &cpb::ProcessManagerTranslateRequest,
+    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        Ok(cpb::ProcessManagerResponse {
             rules_version: across_an_await(Rc::clone(&self.0)).await,
             ..Default::default()
         })
@@ -56,16 +89,16 @@ impl PolicyComponent for RcPolicy {
     fn input_domain(&self) -> &str {
         &self.0
     }
-    async fn react(&self, _req: &hpb::ReactRequest) -> Result<hpb::ReactResponse, CodedError> {
+    async fn react(&self, _req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         across_an_await(Rc::clone(&self.0)).await;
-        Ok(hpb::ReactResponse::default())
+        Ok(cpb::ReactResponse::default())
     }
     async fn translate(
         &self,
-        _req: &hpb::TranslateRequest,
-    ) -> Result<hpb::TranslateResponse, CodedError> {
+        _req: &cpb::TranslateRequest,
+    ) -> Result<cpb::TranslateResponse, CodedError> {
         across_an_await(Rc::clone(&self.0)).await;
-        Ok(hpb::TranslateResponse::default())
+        Ok(cpb::TranslateResponse::default())
     }
 }
 
@@ -77,9 +110,9 @@ impl ProjectorHandler for RcProjector {
     }
     async fn dispatch(
         &self,
-        _req: &hpb::ProjectRequest,
-    ) -> Result<hpb::ProjectResponse, CodedError> {
-        Ok(hpb::ProjectResponse {
+        _req: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
+        Ok(cpb::ProjectResponse {
             projection: Some(prost_types::Any {
                 type_url: across_an_await(Rc::clone(&self.0)).await,
                 value: Vec::new(),
@@ -101,14 +134,23 @@ fn a_router_hosts_components_that_are_not_send() {
         .aggregate(RcDomain(Rc::from("rc")))
         .build()
         .expect("one domain");
-    let answer = now(router.dispatch_command(&hpb::HandleRequest::default()));
+    let answer = now(router.dispatch_handle(&cpb::HandleRequest::default()));
+    assert_eq!(answer.expect("answered").rules_version, "rc");
+    let answer = now(router.dispatch_record(&cpb::RecordRequest::default()));
+    assert_eq!(answer.expect("answered").rules_version, "rc");
+
+    let router = RouterBuilder::new()
+        .process_manager(RcProcessManager(Rc::from("rc")))
+        .build()
+        .expect("one process manager");
+    let answer = now(router.dispatch_pm_react(&cpb::ProcessManagerRequest::default()));
     assert_eq!(answer.expect("answered").rules_version, "rc");
 
     let router = RouterBuilder::new()
         .projector(RcProjector(Rc::from("rc")))
         .build()
         .expect("one projector");
-    let answer = now(router.dispatch_project(&hpb::ProjectRequest::default()));
+    let answer = now(router.dispatch_project(&cpb::ProjectRequest::default()));
     assert_eq!(
         answer.expect("answered").projection.map(|p| p.type_url),
         Some("rc".to_string())
@@ -119,8 +161,12 @@ fn a_router_hosts_components_that_are_not_send() {
 fn components_that_are_not_send_box_through_their_twins() {
     let domain: Box<dyn DynCommandHandler> = Box::new(RcDomain(Rc::from("rc")));
     let policy: Box<dyn DynPolicyComponent> = Box::new(RcPolicy(Rc::from("rc")));
+    let pm: Box<dyn DynProcessManagerHandler> = Box::new(RcProcessManager(Rc::from("rc")));
     let projector: Box<dyn DynProjectorHandler> = Box::new(RcProjector(Rc::from("rc")));
-    assert!(now(CommandHandler::dispatch(&domain, &Default::default())).is_ok());
+    assert!(now(CommandHandler::handle(&domain, &Default::default())).is_ok());
+    assert!(now(CommandHandler::record(&domain, &Default::default())).is_ok());
+    assert!(now(ProcessManagerHandler::react(&pm, &Default::default())).is_ok());
+    assert!(now(ProcessManagerHandler::translate(&pm, &Default::default())).is_ok());
     assert!(now(PolicyComponent::react(&policy, &Default::default())).is_ok());
     assert!(now(PolicyComponent::translate(&policy, &Default::default())).is_ok());
     assert!(now(ProjectorHandler::dispatch(&projector, &Default::default())).is_ok());

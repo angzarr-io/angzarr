@@ -25,12 +25,13 @@ fn coordinator_errors_have_catalog_messages() {
         "angzarr-coordinator-hidden",
         "angzarr-coordinator-unimplemented",
         "angzarr-coordinator-unauthenticated",
-        "angzarr-coordinator-framework-only",
+        "angzarr-coordinator-no-provenance",
         "angzarr-coordinator-denied-not-exposed",
         "angzarr-coordinator-denied-type-not-allowed",
         "angzarr-coordinator-denied-body-kind-not-allowed",
         "angzarr-coordinator-denied-not-owner",
         "angzarr-coordinator-denied-selection-not-allowed",
+        "angzarr-coordinator-denied-admin-not-allowed",
     ]
     .into_iter()
     .map(str::to_string)

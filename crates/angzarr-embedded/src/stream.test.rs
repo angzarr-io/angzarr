@@ -10,7 +10,7 @@ use crate::{
 };
 use angzarr_ports::Cause;
 use angzarr_proto::v1::AngzarrReason;
-use angzarr_router::error::{BusinessStatus, CodedError, GrpcCode};
+use angzarr_router::error::{CodedError, GrpcCode};
 use coded_diagnostic::{code, Report};
 
 use crate::toys::{
@@ -23,6 +23,9 @@ fn meta(sequence: u64, rules: &str) -> EventMeta {
     EventMeta {
         causation: Some(Causation::Command(crate::v1::CommandCause {
             command_id: Some(command_id(sequence as u128)),
+            provenance: Some(crate::v1::command_cause::Provenance::Client(
+                crate::v1::ClientCause {},
+            )),
         })),
         correlation_id: Some(command_id(sequence as u128)),
         recorded_at: Some(instant(sequence as i64)),
@@ -34,7 +37,7 @@ fn page(sequence: u64, payload: crate::Any) -> EventPage {
     EventPage {
         body: Some(crate::v1::event_page::Body::Event(payload)),
         meta: Some(meta(sequence, "v2")),
-        sequence,
+        sequence: Some(crate::v1::Sequence::at(sequence)),
     }
 }
 
@@ -119,7 +122,7 @@ fn replay_folds_a_tombstone_into_the_default_state() {
 #[test]
 fn replay_refuses_a_log_that_does_not_hold_together() {
     let mut pages = log();
-    pages[1].sequence = 5;
+    pages[1].sequence = Some(crate::v1::Sequence::at(5));
     assert_eq!(
         replay(&pages).err(),
         Some(KernelError::Replay(ReplayError::OutOfSequence {
@@ -156,11 +159,17 @@ fn replay_refuses_a_log_that_does_not_hold_together() {
                 command_id: Some(crate::v1::Uuid {
                     value: vec![1; 15].into(),
                 }),
+                provenance: Some(crate::v1::command_cause::Provenance::Client(
+                    crate::v1::ClientCause {},
+                )),
             }))
         }),
         ("causation", |m| {
             m.causation = Some(Causation::Command(crate::v1::CommandCause {
                 command_id: None,
+                provenance: Some(crate::v1::command_cause::Provenance::Client(
+                    crate::v1::ClientCause {},
+                )),
             }))
         }),
         ("correlation_id", |m| m.correlation_id = None),
@@ -197,7 +206,7 @@ fn a_stream_resumes_from_a_snapshot_and_holds_only_what_follows_it() {
     let full = replay(&log()).unwrap();
     let pages = log();
     let snapshot = Snapshot {
-        sequence: 1,
+        sequence: Some(crate::v1::Sequence::at(1)),
         state: Some(pack(&account::AccountState {
             open: true,
             cents: 100,
@@ -450,13 +459,10 @@ fn unavailable() -> KernelError {
     KernelError::Store(StoreError::Unavailable(Cause::new("x-down", [])))
 }
 
-/// A refusal's expected sequence and head, if `failure` is the stale
-/// refusal.
+/// The expected sequence and head, if `failure` is the kernel's ABORTED
+/// `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`.
 fn mismatch(failure: Option<Failure<crate::Rejected>>) -> Option<(u64, u64)> {
-    let Some(Failure::Rejected(rejected)) = failure else {
-        return None;
-    };
-    crate::toys::mismatch_of(&rejected)
+    crate::toys::mismatch_of(&failure?)
 }
 
 /// The kernel's own errors say how to recover.
@@ -476,19 +482,13 @@ fn the_kernels_errors_say_how_to_recover() {
             },
         ),
         (Recovery::Retry, unavailable()),
+        // ABORTED: the caller re-reads and resends (C-1011).
         (
-            Recovery::Bug,
+            Recovery::Retry,
             KernelError::RetryCapExhausted {
                 stream: stream.clone(),
                 attempts: 3,
                 cap: 3,
-            },
-        ),
-        (
-            Recovery::Bug,
-            KernelError::FactDeadLettered {
-                stream: stream.clone(),
-                cause: Report::new("x-bad"),
             },
         ),
         (
@@ -573,39 +573,27 @@ fn the_stores_errors_say_how_to_recover() {
     ]);
 }
 
-/// A handler's code says how to recover by its status.
+/// A handler's code says how to recover by its status. A typed refusal is
+/// no error at all (it is the answer's refused arm, decision 14.124), so
+/// only the status of a coded error decides.
 #[test]
 fn a_handlers_code_says_how_to_recover_by_its_status() {
     assert_recovers([
         (
-            Recovery::Business,
-            KernelError::Router(CodedError::refused(
-                BusinessStatus::FailedPrecondition,
-                pack(&crate::toys::ToyRefusal {
-                    code: "PLAYER_BROKE".to_string(),
-                }),
-            )),
-        ),
-        (
             Recovery::Bug,
             KernelError::Router(CodedError::bug("PLAYER_BROKE", [])),
         ),
-        (
-            Recovery::Retry,
-            KernelError::Router(CodedError::immediate("PLAYER_BROKE", [])),
-        ),
-        // A handler's own code: under a business status a refusal, under a
-        // bug's status a bug (the owner's ruling, 2026-10-29). Every status
-        // of the business set arrives as itself (angzarr-router's GrpcCode
-        // has each), so each is a refusal.
+        // A handler's own code: under a business status the caller's to
+        // fix, under a bug's status a bug (the owner's ruling, 2026-10-29).
+        // Every status of the business set arrives as itself
+        // (angzarr-router's GrpcCode has each).
         (
             Recovery::Business,
-            KernelError::Router(CodedError::refused(
-                BusinessStatus::InvalidArgument,
-                pack(&crate::toys::ToyRefusal {
-                    code: "PLAYER_BROKE".to_string(),
-                }),
-            )),
+            KernelError::Router(own(GrpcCode::InvalidArgument)),
+        ),
+        (
+            Recovery::Business,
+            KernelError::Router(own(GrpcCode::FailedPrecondition)),
         ),
         (
             Recovery::Business,
@@ -727,9 +715,20 @@ fn errors_display_their_code_and_args_and_wrappers_their_cause_flattened() {
     assert_eq!(failure.code(), code!("before-snapshot"));
     assert_eq!(failure.args().len(), 2);
     // A condition the spec keys shows its key and the key's args alone
-    // (decision 14.60).
-    let keyed = KernelError::ChainTooDeep { limit: 2 };
-    assert_eq!(keyed.to_string(), "ANGZARR_REASON_CHAIN_TOO_DEEP limit=2");
+    // (decision 14.60); one it does not, embedded's own code.
+    let keyed = KernelError::RetryCapExhausted {
+        stream: crate::toys::cover("account", 1),
+        attempts: 3,
+        cap: 3,
+    };
+    assert!(
+        keyed
+            .to_string()
+            .starts_with("ANGZARR_REASON_RETRY_CAP_EXHAUSTED "),
+        "{keyed}"
+    );
+    let own = KernelError::ChainTooDeep { limit: 2 };
+    assert_eq!(own.to_string(), "angzarr-embedded-chain-too-deep limit=2");
     let rejected = Failure::Rejected(crate::toys::Refused::Overdrawn { short: 3 });
     assert_eq!(rejected.code(), "toy-account-overdrawn");
     assert_eq!(rejected.to_string(), "toy-account-overdrawn short=3");
@@ -942,7 +941,7 @@ fn a_domain_the_registry_lacks_cannot_be_replayed_or_snapshotted() {
 fn a_facts_events_read_back_with_its_origin() {
     let registry = registry();
     let store = MemoryStore::new();
-    crate::toys::handle::<Account>(
+    crate::toys::record::<Account>(
         &store,
         &registry,
         crate::toys::fact(
@@ -969,7 +968,7 @@ fn a_resumed_stream_decides_against_its_snapshot_and_the_events_after_it() {
     let registry = registry();
     let log = crate::MemoryDeadLetters::new();
     let snapshot = Snapshot {
-        sequence: 1,
+        sequence: Some(crate::v1::Sequence::at(1)),
         state: Some(pack(&account::AccountState {
             open: true,
             cents: 100,
@@ -998,7 +997,6 @@ fn own(grpc: GrpcCode) -> CodedError {
         code: "PLAYER_BROKE".to_string(),
         extras: Default::default(),
         grpc,
-        refusal: None,
     }
 }
 
@@ -1009,6 +1007,5 @@ fn router_own(code: &str) -> CodedError {
         code: code.to_string(),
         extras: Default::default(),
         grpc: GrpcCode::Internal,
-        refusal: None,
     }
 }

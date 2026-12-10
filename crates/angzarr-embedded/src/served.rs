@@ -6,15 +6,10 @@
 //! with the policy's position past the trigger in one write, then relayed
 //! (each a step in its target), each cleared once its step is done.
 
-use prost::Message as _;
-
 use angzarr_ports::{tombstone, Mark, Outbox, OutboxEntry};
 
 use super::*;
 use crate::policy::Order;
-
-/// An outbox entry's message type: the stamped reaction.
-const REACTION: &str = "type.googleapis.com/io.angzarr.v1.ReactionDelivery";
 
 impl<'k> Kernel<'k> {
     /// One policy a bus serves (`policy`, never one of the registry's) on
@@ -46,7 +41,9 @@ impl<'k> Kernel<'k> {
         // What the step raised and did not keep yet (its policy's bug with
         // the position held, its answer refused) has no caller left: kept
         // in the store, placed at the trigger, as an inline step's is.
-        let kept = port.write_letters(Some((source, page.sequence))).await;
+        let kept = port
+            .write_letters(Some((source, page.plain_sequence())))
+            .await;
         let reacted = match (reacted, kept) {
             (Ok(_), Err(e)) => Err(Failure::Kernel(KernelError::Store(e))),
             (reacted, _) => reacted,
@@ -66,13 +63,13 @@ impl<'k> Kernel<'k> {
         policy: &PolicyEntry,
         (source, recorded, page): (&Cover, u64, &EventPage),
     ) -> Result<Recorded, Failure<Infallible>> {
-        let position = [(policy.name(), source, page.sequence + 1)];
+        let position = [(policy.name(), source, page.plain_sequence() + 1)];
         let store_failed = |e| Failure::Kernel(KernelError::Store(e));
         let stream = StreamRef::try_from(source).map_err(store_failed)?;
         let marks = [Mark {
             stream,
             expected: recorded,
-            next: page.sequence + 1,
+            next: page.plain_sequence() + 1,
         }];
         if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
             let write = Write::marks(policy.name(), &marks);
@@ -131,17 +128,12 @@ impl<'k> Kernel<'k> {
         let mut run = Run::new(self, &sampled, &letters);
         let mut relayed = Ok(());
         for entry in &ours {
-            let Ok(delivery) = ReactionDelivery::decode(&entry.message.value[..]) else {
+            let Some(order) = Order::unpacked(&entry.message) else {
                 continue;
             };
-            let trigger = delivery.causation.clone().unwrap_or_default();
-            let source = trigger.stream.clone().unwrap_or_default();
-            let page = port
-                .read_from(&source, trigger.sequence)
-                .await?
-                .pages
-                .into_iter()
-                .next();
+            let source = order.trigger().stream.clone().unwrap_or_default();
+            let at = order.trigger().sequence.unwrap_or_default().sequence;
+            let page = port.read_from(&source, at).await?.pages.into_iter().next();
             let Some(page) = page else {
                 continue;
             };
@@ -154,7 +146,6 @@ impl<'k> Kernel<'k> {
                 pages: vec![event],
                 ..EventBook::default()
             };
-            let order = Order { delivery, trigger };
             let relay = run.relay(store, &mut port, policy, &book, order, entry);
             if let Err(failed) = relay.await {
                 relayed = relayed.and(Err(failed));
@@ -228,7 +219,7 @@ impl<'k> Kernel<'k> {
         (at, attempt, last): (Option<(&Cover, u64)>, u32, bool),
         now: prost_types::Timestamp,
     ) -> Result<(), (Report, bool)> {
-        let request = hpb::ProjectRequest {
+        let request = cpb::ProjectRequest {
             events: Some(book.clone()),
         };
         let error = match handler.dispatch(&request).await {
@@ -349,7 +340,10 @@ impl Run<'_> {
             return (true, None);
         }
         match failure {
-            Failure::Rejected(rejected) if !aborted(&rejected) => {
+            // A fact is never dead-lettered, whatever its failure
+            // (decision 14.120): its entry stays pending, relayed again.
+            failure if delivered.arm() == Arm::Fact => (false, Some(step_error(failure))),
+            Failure::Rejected(rejected) => {
                 let refused = (&rejected, &delivered);
                 let failed = Box::pin(self.translated(store, port, policy, event, entry, refused));
                 (false, failed.await)
@@ -390,7 +384,8 @@ impl Run<'_> {
         entry: &OutboxEntry,
         trigger: &EventRef,
     ) -> Result<(), StoreError> {
-        let at = (trigger.stream.as_ref()).map(|stream| (stream, trigger.sequence));
+        let at = (trigger.stream.as_ref())
+            .map(|stream| (stream, trigger.sequence.unwrap_or_default().sequence));
         let letters = self.letters.place(at);
         let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) = (letters.into_iter())
             .partition(|letter| letter.letter.source_component == entry.origin);
@@ -424,10 +419,10 @@ impl Run<'_> {
         entry: &OutboxEntry,
         (rejected, delivered): (&Rejected, &Identified),
     ) -> Option<StepError> {
-        let request = hpb::TranslateRequest {
+        let request = cpb::TranslateRequest {
             trigger: Some(event.clone()),
-            command: delivered.to_delivery(),
-            refusal: Some(rejected.as_refusal()),
+            command: delivered.to_command(),
+            refusal: Some(rejected.refusal_object().clone()),
         };
         let fact = match policy.dispatch.translate(&request).await {
             Ok(answer) => answer.fact.unwrap_or_default(),
@@ -435,8 +430,9 @@ impl Run<'_> {
                 let failure = route::report(&error);
                 let error = KernelError::Router(error);
                 let component = Component::policy(policy.name());
-                let payload = dead_letter::rejected(delivered);
-                dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));
+                if let Some(payload) = dead_letter::rejected(delivered) {
+                    dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));
+                }
                 let cleared = self
                     .clear_lettered(store, entry, &trigger_of(delivered))
                     .await;
@@ -446,16 +442,11 @@ impl Run<'_> {
                 };
             }
         };
-        let trigger = delivered.causation().cloned().unwrap_or_default();
-        let delivery = ReactionDelivery {
-            cover: trigger.stream.clone(),
-            body: Some(reaction_delivery::Body::Fact(fact)),
-            command_id: Some(delivered.command_id().clone()),
-            correlation_id: Some(delivered.correlation_id().clone()),
-            causation: Some(trigger.clone()),
+        let order = Order {
+            input: Input::Fact(refusal_fact(delivered, policy.name(), fact)),
+            trigger: trigger_of(delivered),
             component: policy.name().to_string(),
         };
-        let order = Order { delivery, trigger };
         let replacing = self::entry(policy, &order);
         let swap = Write {
             outbox: std::slice::from_ref(&replacing),
@@ -484,19 +475,16 @@ fn sampled(now: prost_types::Timestamp) -> Sampled {
     }
 }
 
-/// `order` as `policy`'s outbox entry: its command id the receiver's dedup
-/// key, the stamped reaction its message, in its trigger's edition.
+/// `order` as `policy`'s outbox entry: its id the receiver's dedup key,
+/// its stamped book its message, in its trigger's edition.
 fn entry(policy: &PolicyEntry, order: &Order) -> OutboxEntry {
-    let id = (order.delivery.command_id.as_ref())
+    let id = (order.id())
         .and_then(|id| id.to_bytes().ok())
         .unwrap_or_default();
     OutboxEntry {
         id: angzarr_ports::Uuid::from_bytes(id),
         origin: policy.name().to_string(),
-        message: prost_types::Any {
-            type_url: REACTION.to_string(),
-            value: order.delivery.encode_to_vec(),
-        },
+        message: order.packed(),
         edition: order.cover().edition.clone(),
     }
 }

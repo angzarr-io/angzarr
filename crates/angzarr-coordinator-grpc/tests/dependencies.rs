@@ -40,17 +40,12 @@ fn tree(depth: Option<u32>) -> BTreeSet<String> {
         .collect()
 }
 
-const ALLOWED: [&str; 10] = [
-    // The remote projector's `tail` feature (and its tests): the writer's
-    // `RemoteProjector` trait and the push's stubs.
-    "angzarr-bus",
-    "angzarr-proto-transport-tail",
+const ALLOWED: [&str; 7] = [
     "angzarr-coordinator",
     "angzarr-coordinator-base",
     "angzarr-ports",
     "angzarr-proto",
     "angzarr-proto-component",
-    "angzarr-proto-handler",
     "angzarr-proto-transport-distributed",
     "angzarr-reads",
 ];
@@ -103,9 +98,6 @@ fn the_listener_links_no_third_party_crate_outside_the_tonic_stack() {
         .filter(|name| name != env!("CARGO_PKG_NAME"))
         .collect();
     let allowed: BTreeSet<_> = [
-        // The `tail` feature's: the writer's trait and the push's stubs.
-        "angzarr-bus",
-        "angzarr-proto-transport-tail",
         "angzarr-coordinator",
         "angzarr-coordinator-base",
         "coded-diagnostic",

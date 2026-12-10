@@ -15,7 +15,7 @@
 //! an `Any` of [`StreamClosed`] under [`StreamClosed::type_url`]. It carries
 //! no `meta`: a purge has no cause, clock or rules of its own.
 
-use angzarr_proto::v1::{event_page, EventPage};
+use angzarr_proto::v1::{event_page, EventPage, Sequence};
 use prost::Name;
 use prost_types::Any;
 
@@ -42,7 +42,7 @@ pub fn page(sequence: u64) -> EventPage {
     };
     EventPage {
         meta: None,
-        sequence,
+        sequence: Some(Sequence::at(sequence)),
         body: Some(event_page::Body::Event(
             Any::from_msg(&closed).unwrap_or_default(),
         )),

@@ -42,7 +42,6 @@ pub mod adapters {
         ) -> Result<Emit<Self>, Failed<Refuses<Self, Deposit>>> {
             crate::domain::WalletStateInterface::deposit(&self.0, &cmd, ctx)
                 .map(Self::emitted::<Failed<Refuses<Self, Deposit>>>)
-                .map_err(DepositRefused::with_declared_status)
                 .map_err(Failed::widen)
         }
         #[handles_cmd(Hold, refuses(InsufficientFunds))]
@@ -53,7 +52,6 @@ pub mod adapters {
         ) -> Result<Emit<Self>, Failed<Refuses<Self, Hold>>> {
             crate::domain::WalletStateInterface::hold(&self.0, &cmd, ctx)
                 .map(Self::emitted::<Failed<Refuses<Self, Hold>>>)
-                .map_err(InsufficientFunds::with_declared_status)
                 .map_err(Failed::widen)
         }
         #[handles_fact(RecordBuyInRefused)]
@@ -153,7 +151,6 @@ pub mod adapters {
         ) -> Result<Emit<Self>, Failed<Refuses<Self, StartBuyIn>>> {
             crate::domain::BuyInStateInterface::start_buy_in(&self.0, &cmd, ctx)
                 .map(Self::emitted::<Failed<Refuses<Self, StartBuyIn>>>)
-                .map_err(BuyInRefused::with_declared_status)
                 .map_err(Failed::widen)
         }
         #[handles_cmd(RecordHeld, refuses(BuyInRefused))]
@@ -164,7 +161,6 @@ pub mod adapters {
         ) -> Result<Emit<Self>, Failed<Refuses<Self, RecordHeld>>> {
             crate::domain::BuyInStateInterface::record_held(&self.0, &cmd, ctx)
                 .map(Self::emitted::<Failed<Refuses<Self, RecordHeld>>>)
-                .map_err(BuyInRefused::with_declared_status)
                 .map_err(Failed::widen)
         }
         #[handles_fact(HoldLost)]

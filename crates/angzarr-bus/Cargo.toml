@@ -28,7 +28,7 @@ coded-diagnostic = { workspace = true }
 # `MaybeSend`/`MaybeSync`, the ports' one bound that differs by target.
 angzarr-ports = { path = "../angzarr-ports" }
 # The wire types a delivery names (Cover, EventPage, EventRef, UUID) and
-# `ids::policy_command_id`, which the suite checks routed outputs against.
+# `ids::reaction_id`, which the suite checks routed outputs against.
 angzarr-proto = { path = "../angzarr-proto" }
 
 # The suite's reference run (`contract::reference`), under `contract` only:

@@ -15,8 +15,8 @@
 
 use angzarr_proto::v1::component_descriptor::Kind;
 use angzarr_proto::v1::{
-    AggregateDescriptor, ComponentDescriptor, PolicyDescriptor, ProcessManagerDescriptor,
-    ProjectorDescriptor, StateDescriptor,
+    AggregateDescriptor, CommandDescriptor, ComponentDescriptor, EventDescriptor, PolicyDescriptor,
+    ProcessManagerDescriptor, ProjectorDescriptor, StateDescriptor,
 };
 use prost_reflect::prost::Message;
 use quote::quote;
@@ -81,15 +81,20 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
         ComponentKind::Aggregate => Kind::Aggregate(AggregateDescriptor {
             domain: component.domain.clone(),
             state: state(),
+            commands: commands(component),
+            events: events(component),
         }),
         ComponentKind::ProcessManager => Kind::ProcessManager(ProcessManagerDescriptor {
             domain: component.domain.clone(),
             state: state(),
+            input_domains: component.sources.clone(),
             starting_types: component.starting_types.clone(),
+            sends: component.sends.clone(),
         }),
         ComponentKind::Policy => Kind::Policy(PolicyDescriptor {
-            input_domain: component.input_domain.clone(),
+            input_domains: component.sources.clone(),
             output_domain: component.output_domain.clone(),
+            sends: component.sends.clone(),
         }),
         ComponentKind::Projector => Kind::Projector(ProjectorDescriptor {
             input_domains: component.sources.clone(),
@@ -101,6 +106,42 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
         kind: Some(kind),
     }
     .encode_to_vec()
+}
+
+/// An aggregate's commands, each with its conflict mode and the names of
+/// its refusals (decisions 14.122, 14.124): what the coordinator judges a
+/// stale command and checks a refusal by. Its facts are not commands.
+fn commands(component: &Component) -> Vec<CommandDescriptor> {
+    component
+        .inputs
+        .iter()
+        .filter(|input| !input.fact)
+        .map(|input| CommandDescriptor {
+            type_name: input.message.full_name().to_string(),
+            conflict: input.conflict.into(),
+            refuses: input
+                .refuses
+                .iter()
+                .map(|r| r.full_name().to_string())
+                .collect(),
+        })
+        .collect()
+}
+
+/// An aggregate's events, each with the events it commutes with.
+fn events(component: &Component) -> Vec<EventDescriptor> {
+    component
+        .events
+        .iter()
+        .map(|event| EventDescriptor {
+            type_name: event.full_name().to_string(),
+            commutes_with: component
+                .commutes
+                .get(event.full_name())
+                .cloned()
+                .unwrap_or_default(),
+        })
+        .collect()
 }
 
 /// The Rust build layer's descriptors (`angzarr-descriptors.rs`): every
