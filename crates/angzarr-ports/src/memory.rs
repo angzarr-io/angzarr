@@ -1235,7 +1235,7 @@ impl ReadByCorrelation for MemoryStore {
                 .is_some_and(|c| Uuid::try_from(c).ok() == Some(correlation_id))
         };
         // The timeline's streams: main's, or in an edition every stream as
-        // it reads there (its own rows, or main's version).
+        // it reads there (its own rows over its ancestors', or main's version).
         let streams: BTreeSet<Key> = data
             .streams
             .iter()

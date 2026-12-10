@@ -2322,7 +2322,6 @@ impl ReadByCorrelation for SqliteStore {
                         statements::CORRELATED_STREAMS,
                         [
                             correlation(),
-                            Value::Text(edition.unwrap_or_default().to_string()),
                             Value::MaybeText(aggregate.map(str::to_string)),
                         ],
                     )

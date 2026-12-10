@@ -243,6 +243,10 @@ enum Bug {
     CorrelationIgnoresAggregate,
     /// `read_by_correlation` ignores its edition.
     CorrelationIgnoresEdition,
+    /// `read_by_correlation` in an edition finds a stream only by a
+    /// correlated event in main's rows or its own, missing one whose
+    /// correlated events lie in a parent edition's rows.
+    CorrelationMissesAncestors,
     /// `list_streams` orders by root first.
     ListStreamsByRoot,
     /// `list_streams` lists every aggregate's streams, whatever aggregate it is
@@ -1520,9 +1524,50 @@ impl ReadByCorrelation for Broken {
         } else {
             edition
         };
-        self.inner
+        let books = self
+            .inner
             .read_by_correlation(aggregate, edition, correlation_id)
-            .await
+            .await?;
+        if !self.is(Bug::CorrelationMissesAncestors) {
+            return Ok(books);
+        }
+        let mut found = Vec::new();
+        for book in books {
+            if self.in_main_or_own(&book).await? {
+                found.push(book);
+            }
+        }
+        Ok(found)
+    }
+}
+
+impl Broken {
+    /// Whether one of `book`'s pages is in its stream's main rows or its
+    /// own (at or above its own fork): what a store that looks for a
+    /// correlation there alone would find.
+    async fn in_main_or_own(&self, book: &EventBook) -> Result<bool, StoreError> {
+        let cover = book.cover.clone().expect("a cover");
+        let root = angzarr_proto::uuid::Uuid::try_from(cover.root.as_ref().expect("a root"))
+            .expect("a root of 16 bytes");
+        let stream = StreamRef {
+            aggregate: &cover.aggregate,
+            root,
+            edition: cover.edition.as_deref(),
+        };
+        let main = StreamRef {
+            edition: None,
+            ..stream
+        };
+        let mains = self.inner.read(main, 0, None).await?.pages;
+        let timeline = self.inner.read(stream, 0, None).await?.pages;
+        let own_from = timeline
+            .iter()
+            .rposition(angzarr_ports::is_fork)
+            .map_or(0, |at| timeline[at].plain_sequence());
+        Ok(book
+            .pages
+            .iter()
+            .any(|page| mains.contains(page) || page.plain_sequence() >= own_from))
     }
 }
 
@@ -3729,4 +3774,18 @@ fn every_change_feed_check_has_a_broken_feed_that_fails_it() {
             "{check} has no broken feed"
         );
     }
+}
+
+/// Why: a correlation read in an edition forked from an edition is
+/// checked to find a correlated event in the parent's rows, which a store
+/// looking in main's rows and the edition's own alone misses.
+#[test]
+fn the_correlation_ancestor_check_catches_a_store_that_looks_in_main_and_its_own_rows() {
+    catches!(
+        read_by_correlation_walks_an_editions_ancestors,
+        broken,
+        CorrelationMissesAncestors,
+        CorrelationIgnoresEdition,
+    );
+    passes!(broken; read_by_correlation_walks_an_editions_ancestors);
 }

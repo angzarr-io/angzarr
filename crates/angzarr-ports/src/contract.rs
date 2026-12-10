@@ -2655,6 +2655,51 @@ where
     );
 }
 
+/// Decision 14.142: a correlation read in an edition forked from an
+/// edition reads each stream as the edition reads it, so a correlated event
+/// that lies in the parent edition's rows, below the stream's own fork,
+/// is the edition's too; the parent's correlated event above the fork is
+/// not, nor is anything in an edition the stream was never forked from.
+pub async fn read_by_correlation_walks_an_editions_ancestors<S>(store: S)
+where
+    S: Store + ReadByCorrelation,
+{
+    let main = main_stream("account", 1);
+    let what_if = edition_stream("account", 1, "what-if");
+    let deeper = edition_stream("account", 1, "deeper");
+    let other = edition_stream("account", 1, "other");
+    append(&store, main, 0, &[correlated(0, 1, 8)])
+        .await
+        .unwrap();
+    assert_eq!(fork(&store, what_if).await, 1);
+    append(&store, what_if, 2, &[correlated(2, 2, 7)])
+        .await
+        .unwrap();
+    append(&store, deeper, 3, &[created_from(3, "what-if")])
+        .await
+        .unwrap();
+    append(&store, what_if, 3, &[correlated(3, 3, 7)])
+        .await
+        .unwrap();
+    assert_eq!(fork(&store, other).await, 1);
+    append(&store, other, 2, &[correlated(2, 4, 7)])
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .read_by_correlation(None, Some("deeper"), command(7))
+            .await,
+        Ok(vec![EventBook {
+            cover: Some(deeper.to_cover()),
+            pages: vec![correlated(2, 2, 7)],
+            next_sequence: Some(Sequence::at(4)),
+            ..EventBook::default()
+        }]),
+        "the parent's correlated event below the fork, never its later one \
+         nor another edition's"
+    );
+}
+
 pub async fn list_streams_is_every_aggregates_covers_in_order<S>(store: S)
 where
     S: Store + ListStreams,
@@ -4513,6 +4558,7 @@ macro_rules! store_contract {
     (correlation, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             read_by_correlation_gives_one_book_per_stream,
+            read_by_correlation_walks_an_editions_ancestors,
         );
     };
     (list_streams, $(#[$t:meta])+, $f:expr) => {

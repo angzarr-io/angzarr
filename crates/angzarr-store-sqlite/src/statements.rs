@@ -160,12 +160,15 @@ pub(crate) const COVERS: &str =
 pub(crate) const ALL_STREAMS: &str =
     "SELECT DISTINCT domain, edition, root FROM events ORDER BY domain, edition, root";
 
-/// Rows `(domain, root)` with a row of correlation `?1` in main or in
-/// edition `?2`, of domain `?3` when it is not NULL.
+/// Rows `(domain, root)` with a row of correlation `?1` in any edition, of
+/// domain `?2` when it is not NULL: the candidates a correlation read
+/// reads each through its timeline ([`OF_CORRELATION`]). Any edition,
+/// since a stream read in an edition reads its ancestors' rows below its
+/// fork (decision 14.142): a correlated row in a parent edition is the
+/// edition's too, and the timeline's read drops what is not.
 pub(crate) const CORRELATED_STREAMS: &str =
     "SELECT DISTINCT domain, root FROM events WHERE correlation_id = ?1 \
-     AND (edition = '' OR edition = ?2) AND (?3 IS NULL OR domain = ?3) \
-     ORDER BY domain, root";
+     AND (?2 IS NULL OR domain = ?2) ORDER BY domain, root";
 
 /// Row `(next)`: a handler's position (`?4`) on a stream.
 pub(crate) const POSITION: &str = "SELECT next FROM positions \
