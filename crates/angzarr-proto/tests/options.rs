@@ -83,6 +83,15 @@ fn the_extensions_are_numbered_from_50100() {
             ".io.angzarr.v1.EventConsumer",
         ),
         ("commutes_with", 50104, message, Type::String, ""),
+        // The (root) field option (decision 14.150), declared after the
+        // message options and numbered after the codegen's five.
+        (
+            "root",
+            50112,
+            ".google.protobuf.FieldOptions",
+            Type::Bool,
+            "",
+        ),
         (
             "reason",
             50105,
