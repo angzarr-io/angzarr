@@ -1705,15 +1705,20 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   step that already landed is a duplicate; a fact that cannot be recorded
   is never dead-lettered, its sender answered and a policy's position held; projections
   run after commit and a duplicate runs none; `handle` is a `Send` future.
-- **decorated.test.rs**: the markup (`#[aggregate]`, `#[process_manager]`,
-  `#[policy]`, `#[projector]`) end to end: dispatch by type URL, returned
-  events applied in order, continuations of as many steps as they take,
-  typed refusals, the refusal flow (a refusal Translated into a fact to the
-  source, a refusal with no ReactToRefusal dead-lettered), a failing step
-  keeping the commits before it, and **a typed refusal is the command's
-  answer, with its object; a failure under any status is no refusal: a
-  bug, dead-lettered, and as a policy's step its position moves past the
-  trigger, or under `OnPolicyBug::Stay` stays at it**.
+- **handler_failures.test.rs**: a handler's failures through the kernel,
+  on a CommandHandler it knows only by angzarr-router's trait and a
+  hand-written table: **a typed refusal is the command's answer, with its
+  object; a failure under any status is no refusal: a bug, dead-lettered,
+  and as a policy's step its position moves past the trigger, or under
+  `OnPolicyBug::Stay` stays at it**; retries under the backoff and jitter,
+  handed back to a waiting caller.
+- **process_manager.test.rs**, **projectors.test.rs**: a process manager's
+  admission and correlations, and the policy chains through it; projectors'
+  failures and sources.
+- angzarr-build's **surface-app**: generated components end to end:
+  emits in order, continuations, typed refusals, snapshots, conflict modes,
+  a policy's refusal callback, projectors, and a hand-written component
+  registered by its proto name beside them.
 - **sqlite.test.rs**: the kernel over angzarr-store-sqlite on a file: a
   command and its policy step each commit and survive reopening; resume
   after reopening runs what a crash left owed; **a command's round trips

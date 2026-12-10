@@ -71,7 +71,9 @@
 //! marked-up aggregate, process manager, policy or projector runs in
 //! angzarr-embedded's process or as its own service, with no change to its code.
 //!
-//! angzarr-embedded's `src/decorated.test.rs` runs all of it.
+//! Its types are tested on their own (`markup.test.rs`) and under
+//! components written by hand (`hand_written.test.rs`); generated
+//! components on them, in angzarr-build's local test apps.
 
 use std::fmt;
 

@@ -2582,6 +2582,18 @@ mod retries_tests;
 #[path = "handler_failures.test.rs"]
 mod handler_failures_tests;
 
+// A process manager: its start rule, its correlation, and the policies
+// that name its instance.
+#[cfg(test)]
+#[path = "process_manager.test.rs"]
+mod process_manager_tests;
+
+// Projectors run after the commit: their failures, and the aggregates
+// each is handed the books of.
+#[cfg(test)]
+#[path = "projectors.test.rs"]
+mod projectors_tests;
+
 // Same-stream concurrency, optimistic: forced races on one stream.
 #[cfg(test)]
 #[path = "concurrency.test.rs"]

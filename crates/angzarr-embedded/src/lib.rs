@@ -138,13 +138,6 @@ mod wire;
 #[path = "toys.test.rs"]
 pub(crate) mod toys;
 
-// Aggregates, a process manager, policies and a projector written in
-// angzarr-embedded-macros' markup (`markup` is its runtime), on angzarr-embedded as a dependent
-// sees it (`::angzarr-embedded`), beside a hand-written aggregate.
-#[cfg(test)]
-#[path = "decorated.test.rs"]
-mod decorated;
-
 // An aggregate and a policy written by hand, with no macro, through
 // markup's public functions alone, on angzarr-embedded as a dependent sees it.
 #[cfg(test)]

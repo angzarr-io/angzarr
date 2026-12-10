@@ -151,7 +151,6 @@ version = "0.1.0"
 dependencies = [
  "angzarr-bus",
  "angzarr-embedded",
- "angzarr-embedded-macros",
  "angzarr-ports",
  "angzarr-proto",
  "angzarr-router",

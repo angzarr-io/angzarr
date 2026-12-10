@@ -98,7 +98,11 @@ mod tx {
         Registry, State, Upcaster,
     };
 
-    use crate::toys::{at, command, cover, opened, Account, AccountCmd, Edit};
+    use crate::toys::{
+        accepted, at, command, command_id, correlation, cover, handle, opened, Account, AccountCmd,
+        Edit,
+    };
+    use crate::v1::CommandBook;
 
     #[derive(Clone, PartialEq, prost::Message)]
     pub struct ProbeState {
@@ -136,8 +140,14 @@ mod tx {
         pub bumps_seen: u32,
         #[prost(uint32, tag = "11")]
         pub bumps_committed: u32,
+        #[prost(bytes = "vec", tag = "12")]
+        pub root: Vec<u8>,
         #[prost(uint64, tag = "13")]
         pub emitted_before: u64,
+        #[prost(bool, tag = "14")]
+        pub had_prior_events: bool,
+        #[prost(uint64, optional, tag = "15")]
+        pub expected_sequence: Option<u64>,
     }
 
     impl prost::Name for Probed {
@@ -178,21 +188,21 @@ mod tx {
     #[derive(Clone, PartialEq, Debug)]
     pub enum ProbeEvent {
         Bumped,
-        Probed(Probed),
+        Probed(Box<Probed>),
     }
 
     impl Payload for ProbeEvent {
         fn to_any(&self) -> crate::Any {
             match self {
                 ProbeEvent::Bumped => pack(&Bumped {}),
-                ProbeEvent::Probed(p) => pack(p),
+                ProbeEvent::Probed(p) => pack(p.as_ref()),
             }
         }
 
         fn from_any(any: &crate::Any) -> Result<Self, PayloadError> {
             Decoder::new()
                 .on::<Bumped>(|_| ProbeEvent::Bumped)
-                .on::<Probed>(ProbeEvent::Probed)
+                .on::<Probed>(|p| ProbeEvent::Probed(Box::new(p)))
                 .decode(any)
         }
 
@@ -250,6 +260,7 @@ mod tx {
             let probed = Probed {
                 rules_version: ctx.rules_version.to_string(),
                 aggregate: ctx.stream.aggregate.clone(),
+                root: (ctx.stream.root.as_ref()).map_or_else(Vec::new, |root| root.value.to_vec()),
                 recorded_seconds: ctx.recorded_at.seconds,
                 command_id: ctx.command_id.value.to_vec(),
                 correlation_id: ctx.correlation_id.value.to_vec(),
@@ -260,8 +271,13 @@ mod tx {
                 bumps_seen: state.bumps + 1,
                 bumps_committed: state.bumps,
                 emitted_before: 0,
+                had_prior_events: ctx.had_prior_events,
+                expected_sequence: ctx.expected_sequence,
             };
-            Ok(vec![ProbeEvent::Bumped, ProbeEvent::Probed(probed)])
+            Ok(vec![
+                ProbeEvent::Bumped,
+                ProbeEvent::Probed(Box::new(probed)),
+            ])
         }
     }
 
@@ -318,7 +334,7 @@ mod tx {
         crate::toys::payloads::<ProbeEvent>(&probe)
             .into_iter()
             .filter_map(|e| match e {
-                ProbeEvent::Probed(p) => Some(p),
+                ProbeEvent::Probed(p) => Some(*p),
                 ProbeEvent::Bumped => None,
             })
             .collect()
@@ -352,6 +368,7 @@ mod tx {
             [Probed {
                 rules_version: "p7".to_string(),
                 aggregate: "probe".to_string(),
+                root: probe_root().value.to_vec(),
                 recorded_seconds: 50,
                 command_id: ids::reaction_id(&trigger, "probing", 0)
                     .unwrap()
@@ -365,6 +382,8 @@ mod tx {
                 bumps_seen: 1,
                 bumps_committed: 0,
                 emitted_before: 0,
+                had_prior_events: false,
+                expected_sequence: None,
             }]
         );
 
@@ -382,6 +401,66 @@ mod tx {
         assert_eq!(
             probed.correlation_id,
             crate::toys::command_id(4).value.to_vec()
+        );
+    }
+
+    /// The probe's one stream.
+    fn probe_cover() -> crate::v1::Cover {
+        crate::v1::Cover {
+            aggregate: "probe".to_string(),
+            root: Some(probe_root()),
+            edition: None,
+        }
+    }
+
+    /// What the probe saw deciding `book`, a client's command, at
+    /// `seconds`.
+    fn probed(store: &MemoryStore, registry: &Registry, book: CommandBook, seconds: i64) -> Probed {
+        let answer = handle::<ProbeAggregate>(store, registry, book, &at(seconds)).unwrap();
+        probes(&accepted(answer).books()).remove(0)
+    }
+
+    /// The stream (its aggregate and root), the command's id and its
+    /// correlation, as a client sent them, reach the handler.
+    #[test]
+    fn the_stream_command_id_and_correlation_reach_the_handler() {
+        let registry = registry();
+        let store = MemoryStore::new();
+        let book = command(probe_cover(), Probe {}.to_any())
+            .id(2)
+            .correlated(12);
+        let seen = probed(&store, &registry, book, 5);
+        assert_eq!(
+            (seen.aggregate.as_str(), seen.root),
+            ("probe", probe_root().value.to_vec())
+        );
+        assert_eq!(seen.command_id, command_id(2).value.to_vec());
+        assert_eq!(seen.correlation_id, correlation(12).value.to_vec());
+    }
+
+    /// A handler reads the router's context: the next sequence, whether
+    /// the stream has history, and the expected sequence its client sent
+    /// the command with.
+    #[test]
+    fn a_handler_receives_the_context() {
+        let registry = registry();
+        let store = MemoryStore::new();
+        let probe = |id: u128| command(probe_cover(), Probe {}.to_any()).id(id);
+        let context = |seen: Probed| (seen.first, seen.had_prior_events, seen.expected_sequence);
+        assert_eq!(
+            context(probed(&store, &registry, probe(1), 1)),
+            (0, false, None),
+            "a new stream"
+        );
+        assert_eq!(
+            context(probed(&store, &registry, probe(2), 2)),
+            (2, true, None),
+            "a stream with history: the first probe's two events"
+        );
+        assert_eq!(
+            context(probed(&store, &registry, probe(3).expecting(4), 3)),
+            (4, true, Some(4)),
+            "sent at the head it read"
         );
     }
 
@@ -496,5 +575,174 @@ mod tx {
             "the account's and the probe's commits stand; the ledger refused"
         );
         assert_eq!(refusing.registry().catalog().aggregates().count(), 3);
+    }
+}
+
+mod applier {
+    //! An applier reads where each event sits (its `PageContext`): a
+    //! decision's own events are folded, at decide time, with the metadata
+    //! the kernel stores them with, so the state decided is the state
+    //! replayed.
+    use std::cell::RefCell;
+    use std::convert::Infallible;
+
+    use crate::angzarr_router::aggregate::Emit;
+    use crate::toys::prelude::*;
+    use crate::toys::{accepted, at, command, cover, handle, Edit};
+    use crate::v1::EventMeta;
+    use crate::{
+        pack, Aggregate, Decoder, Payload, PayloadError, Registry, State, Stream, Upcaster,
+    };
+
+    /// The badge's anchor: it takes no snapshots.
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct BadgeAnchor {}
+
+    impl prost::Name for BadgeAnchor {
+        const NAME: &'static str = "BadgeAnchor";
+        const PACKAGE: &'static str = "toy.badge.v1";
+    }
+
+    /// The badge's one command.
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct Issue {}
+
+    impl prost::Name for Issue {
+        const NAME: &'static str = "Issue";
+        const PACKAGE: &'static str = "toy.badge.cmd.v1";
+    }
+
+    /// The badge's one event.
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct Issued {}
+
+    impl prost::Name for Issued {
+        const NAME: &'static str = "Issued";
+        const PACKAGE: &'static str = "toy.badge.v1";
+    }
+
+    impl Payload for Issue {
+        fn to_any(&self) -> crate::Any {
+            pack(self)
+        }
+
+        fn from_any(any: &crate::Any) -> Result<Self, PayloadError> {
+            Decoder::new().on::<Issue>(|i| i).decode(any)
+        }
+
+        fn type_urls() -> Vec<String> {
+            vec!["/toy.badge.cmd.v1.Issue".to_string()]
+        }
+    }
+
+    impl Payload for Issued {
+        fn to_any(&self) -> crate::Any {
+            pack(self)
+        }
+
+        fn from_any(any: &crate::Any) -> Result<Self, PayloadError> {
+            Decoder::new().on::<Issued>(|i| i).decode(any)
+        }
+
+        fn type_urls() -> Vec<String> {
+            vec!["/toy.badge.v1.Issued".to_string()]
+        }
+    }
+
+    /// Each folded event's sequence and metadata, the decision's own
+    /// events' included.
+    #[derive(Clone, Default, PartialEq, Debug)]
+    pub struct Seen(Vec<(u64, Option<EventMeta>)>);
+
+    impl State for Seen {
+        type Anchor = BadgeAnchor;
+    }
+
+    /// An aggregate whose applier keeps where each event sits.
+    pub struct Badge;
+
+    impl Aggregate for Badge {
+        type State = Seen;
+        type Command = Issue;
+        type Fact = Infallible;
+        type Event = Issued;
+        type Rejection = Infallible;
+
+        const NAME: &'static str = "badge";
+        const RULES_VERSION: &'static str = "b1";
+
+        fn apply(seen: &mut Seen, _: &Issued, page: &crate::PageContext<'_>) {
+            seen.0.push((page.sequence.sequence, page.meta.cloned()));
+        }
+
+        fn commands() -> Vec<crate::v1::CommandDescriptor> {
+            crate::toys::toy_commands::<Self>()
+        }
+    }
+
+    thread_local! {
+        /// Each badge state a continuation step ran on: the working state
+        /// of the decision being made, its own event folded.
+        static DECIDED: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// The badge, its `Issue` handler on the router's table: one event,
+    /// then a continuation step keeping the state it runs on
+    /// ([`DECIDED`]).
+    fn registry() -> Registry {
+        let mut registry = Registry::new();
+        registry
+            .register::<Badge>(
+                crate::toys::generated::<Badge>(),
+                Upcaster::new("u", "badge"),
+                |table| {
+                    table.on_command("toy.badge.cmd.v1.Issue", |_, _, _| {
+                        Ok(Emit::of([Issued {}.to_any()]).then(|seen: &Seen, _| {
+                            DECIDED.with(|decided| decided.borrow_mut().push(seen.clone()));
+                            Ok(Emit::none())
+                        }))
+                    })
+                },
+            )
+            .unwrap();
+        registry
+    }
+
+    /// An applier reads each event's sequence and metadata as stored, the
+    /// decision's own event's included: at decide time it reads the
+    /// metadata the kernel stamps it with, so the state a continuation
+    /// step decides on is the state replayed.
+    #[test]
+    fn an_applier_reads_where_each_event_sits() {
+        let registry = registry();
+        let store = MemoryStore::new();
+        let badge = cover("badge", 1);
+        let issue = |id: u128| command(badge.clone(), Issue {}.to_any()).id(id);
+        for id in 1..=2 {
+            accepted(handle::<Badge>(&store, &registry, issue(id), &at(id as i64)).unwrap());
+        }
+        DECIDED.with(|decided| decided.borrow_mut().clear());
+        accepted(handle::<Badge>(&store, &registry, issue(3), &at(3)).unwrap());
+        let stored = pages(&store, &badge);
+        let decided = DECIDED.with(|decided| decided.take());
+        assert_eq!(decided.len(), 1, "one continuation ran");
+        let (sequence, meta) = decided[0].0.last().cloned().unwrap();
+        assert_eq!(sequence, 2);
+        assert_eq!(
+            meta.as_ref().and_then(|meta| meta.recorded_at),
+            stored[2].meta.as_ref().and_then(|meta| meta.recorded_at),
+            "the applier reads, at decide time, the recorded_at stored"
+        );
+        assert_eq!(meta, stored[2].meta, "and the whole metadata stored");
+        let replayed = Stream::<Badge>::replay(badge.clone(), &stored, &registry).unwrap();
+        let wheres: Vec<_> = (stored.iter())
+            .map(|page| (page.plain_sequence(), page.meta.clone()))
+            .collect();
+        assert_eq!(replayed.state().0, wheres, "replay reads them as stored");
+        assert_eq!(
+            &decided[0],
+            replayed.state(),
+            "the state decided is the state replayed"
+        );
     }
 }
