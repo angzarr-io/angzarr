@@ -604,6 +604,10 @@ fn upcast_samples() -> Vec<UpcastError> {
             error: sample_report(),
         },
         UpcastError::AnswerKeys,
+        UpcastError::LoneSplit {
+            source: "toy.account.v0.Credited".to_string(),
+            parts: 2,
+        },
     ]
 }
 

@@ -91,7 +91,7 @@ use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, Dead
 use super::domain::Domain;
 use super::error::{class, Class};
 use super::error::{Failure, KernelError, Recovery, Step, StepError};
-use super::policy::{answered, check_outputs, Order};
+use super::policy::{answered, by_cause, check_outputs, Order};
 use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
 use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
@@ -1731,10 +1731,9 @@ impl<'k> Run<'k> {
             if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
                 continue;
             }
-            let event = match sidecar {
+            let parts = match sidecar {
                 Some(sidecar) => upcast_pages(sidecar, &source.domain, std::slice::from_ref(page))
                     .await
-                    .map(|mut upcast| upcast.pop().unwrap_or_else(|| page.clone()))
                     .map_err(|error| {
                         let error = KernelError::Upcast {
                             stream: source.clone(),
@@ -1742,35 +1741,36 @@ impl<'k> Run<'k> {
                         };
                         (path.to_vec(), StepError::Kernel(error))
                     })?,
-                None => page.clone(),
+                None => vec![page.clone()],
             };
             for (k, policy) in policies.iter().enumerate() {
                 if page.plain_sequence() < positions[k] {
                     continue;
                 }
-                self.run_policy(port, policy, source, &event, path).await?;
+                self.run_policy(port, policy, source, &parts, path).await?;
             }
         }
         Ok(())
     }
 
-    /// One policy on one event of `source` (`page`, upcast), through its
-    /// angzarr-router `PolicyComponent`, called once for the one trigger
-    /// (decision 46, Q3): each command or fact it answers a step of its
-    /// own, its position written after the last (or alone, when no step
-    /// writes it), then the dead letters the step raised kept.
+    /// One policy on one stored event of `source` (`parts`, upcast: the
+    /// event, or its split's parts), through its angzarr-router
+    /// `PolicyComponent`, called once for the one stored event (decision
+    /// 46, Q3; a split's parts in one book, decision 14.123): each command
+    /// or fact it answers a step of its own, its position written after
+    /// the last (or alone, when no step writes it), then the dead letters
+    /// the step raised kept.
     async fn run_policy<P: Port>(
         &mut self,
         port: &mut P,
         policy: &PolicyEntry,
         source: &Cover,
-        page: &EventPage,
+        parts: &[EventPage],
         path: &[Step],
     ) -> Result<(), Failed> {
-        let ran = self.react(port, policy, source, page, path).await;
-        let kept = port
-            .write_letters(Some((source, page.plain_sequence())))
-            .await;
+        let ran = self.react(port, policy, source, parts, path).await;
+        let at = parts.first().map_or(0, EventPage::plain_sequence);
+        let kept = port.write_letters(Some((source, at))).await;
         match (ran, kept) {
             (Ok(()), Err(e)) => Err((path.to_vec(), StepError::Kernel(KernelError::Store(e)))),
             (ran, _) => ran,
@@ -1797,22 +1797,18 @@ impl<'k> Run<'k> {
         port: &mut P,
         policy: &PolicyEntry,
         source: &Cover,
-        page: &EventPage,
+        parts: &[EventPage],
         path: &[Step],
     ) -> Result<(), Failed> {
-        let next = page.plain_sequence() + 1;
+        let next = parts.first().map_or(0, EventPage::plain_sequence) + 1;
         let position = [(policy.name(), source, next)];
-        let trigger = EventRef {
-            stream: Some(source.clone()),
-            sequence: page.sequence,
-        };
         let event = EventBook {
             cover: Some(source.clone()),
-            pages: vec![page.clone()],
+            pages: parts.to_vec(),
             ..EventBook::default()
         };
         let orders = self
-            .orders(port, policy, &event, &trigger, &position)
+            .orders(port, policy, &event, &position)
             .await
             .map_err(|error| (path.to_vec(), error))?;
         if orders.is_empty() {
@@ -1925,9 +1921,10 @@ impl<'k> Run<'k> {
         }
     }
 
-    /// `policy`'s answer to `event` (its one page, `trigger`): its outputs,
-    /// addressed and checked ([`check_outputs`]) and stamped under the
-    /// event's correlation. Its own failure is dead-lettered, `position`
+    /// `policy`'s answer to `event` (one stored event: its one page, or a
+    /// split's parts): its outputs, addressed and checked
+    /// ([`check_outputs`]) and each stamped under the page its cause names
+    /// ([`by_cause`]), its trigger. Its own failure is dead-lettered, `position`
     /// written past it ([`Run::past_bug`]); a retryable failure is run again
     /// under the retry policy ([`Run::retried`], C-0444) and at its retries
     /// dead-lettered with them, `position` doing what a bug's does; a
@@ -1937,7 +1934,6 @@ impl<'k> Run<'k> {
         port: &mut P,
         policy: &PolicyEntry,
         event: &EventBook,
-        trigger: &EventRef,
         position: &[(&str, &Cover, u64)],
     ) -> Result<Vec<Order>, StepError> {
         let request = cpb::ReactRequest {
@@ -1985,13 +1981,21 @@ impl<'k> Run<'k> {
             }
         };
         let source = event.cover.clone().unwrap_or_default();
-        match check_outputs(&policy.output_domain, &source, outputs) {
-            Ok(addressed) => {
-                let meta = (event.pages.first())
-                    .and_then(|page| page.meta.clone())
-                    .unwrap_or_default();
-                Ok(answered(policy.name(), trigger, &meta, addressed))
-            }
+        let checked: Result<Vec<_>, _> = by_cause(event, outputs)
+            .into_iter()
+            .map(|(page, outputs)| {
+                check_outputs(&policy.output_domain, &source, outputs).map(|addressed| {
+                    let trigger = EventRef {
+                        stream: Some(source.clone()),
+                        sequence: page.sequence,
+                    };
+                    let meta = page.meta.clone().unwrap_or_default();
+                    answered(policy.name(), &trigger, &meta, addressed)
+                })
+            })
+            .collect();
+        match checked {
+            Ok(orders) => Ok(orders.into_iter().flatten().collect()),
             Err(error) => {
                 let error = KernelError::Router(error);
                 dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));

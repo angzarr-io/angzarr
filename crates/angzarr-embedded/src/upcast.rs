@@ -6,7 +6,17 @@
 //! **The chain.** Rules are kept in registration order. Every rule whose
 //! source type matches the payload's *current* type applies, and its output
 //! is the next rule's input, so V1 → V2 → V3 composes; the chain stops when
-//! no later rule matches. Other types pass through unchanged. A rule's
+//! no later rule matches. Other types pass through unchanged.
+//!
+//! **Splits** (decision 14.123, upcasting.md §7). A split rule
+//! ([`Upcaster::split`]) answers a stored event's parts; each part goes on
+//! through the rules after it, so a part may be split again. The parts take
+//! the stored event's place, (n, 0) carrying the count, consecutive and in
+//! part order, in one book, each with the stored meta: whatever the port,
+//! the kernel splices its answer through angzarr-proto's
+//! [`splice`](angzarr_proto::split::splice). A policy is handed a split's
+//! parts in one book, each output's trigger the part it names; every
+//! position passes the stored event once, after all its parts. A rule's
 //! source is a fully-qualified type name (`pkg.v1.Foo`), compared with the
 //! type URL's name ([`type_name`](super::type_name)).
 //!
@@ -30,7 +40,7 @@
 //! order, a dead end) before anything is read.
 
 use angzarr_ports::tombstone;
-use angzarr_proto::v1::{event_page, EventPage};
+use angzarr_proto::v1::EventPage;
 use angzarr_router::cpb::{self, upcast_request, upcasted, UpcastRequest, UpcastResponse};
 use angzarr_router::send::BoxFuture;
 use coded_diagnostic::Report;
@@ -96,58 +106,77 @@ pub(crate) async fn upcast_input(
 
 /// `pages` of a `domain` stream, read from the store, upcast through
 /// `port` (decision 14.39): sent as one request, the answer keyed by
-/// sequence, never by position (C-0819; decision 14.96). Each page keeps
-/// its sequence and its `EventMeta`, its event replaced by the payload its
-/// sequence is answered with; an answer whose keys are not exactly the
-/// pages' sequences, each once, is the rule's bug (C-0821,
-/// [`UpcastError::AnswerKeys`]). A page holding no event (a meta-event) is
-/// not sent, and kept. No pages to send, no request.
+/// sequence, never by position (C-0819; decision 14.96), and spliced
+/// ([`spliced`]). No pages to send, no request.
 pub(crate) async fn upcast_pages(
     port: &dyn UpcastPort,
     domain: &str,
     pages: &[EventPage],
 ) -> Result<Vec<EventPage>, UpcastError> {
-    let sent: Vec<EventPage> = pages
-        .iter()
-        .filter(|page| angzarr_router::page_event(page).is_some() && !tombstone::is(page))
-        .cloned()
-        .collect();
-    if sent.is_empty() {
-        return Ok(pages.to_vec());
+    match pages_request(domain, pages) {
+        None => Ok(pages.to_vec()),
+        Some(request) => spliced(pages, port.upcast(&request).await?),
     }
-    let request = UpcastRequest {
+}
+
+/// Whether `page` is sent to be upcast: an event, never a meta-event or a
+/// purge's tombstone.
+fn sent(page: &EventPage) -> bool {
+    angzarr_router::page_event(page).is_some() && !tombstone::is(page)
+}
+
+/// The request upcasting the event pages of `pages`; `None` when there
+/// are none.
+fn pages_request(domain: &str, pages: &[EventPage]) -> Option<UpcastRequest> {
+    let events: Vec<EventPage> = pages.iter().filter(|page| sent(page)).cloned().collect();
+    (!events.is_empty()).then(|| UpcastRequest {
         domain: domain.to_string(),
-        input: Some(upcast_request::Input::Pages(cpb::UpcastPages {
-            events: sent.clone(),
-        })),
-    };
-    let mut by_sequence = std::collections::BTreeMap::new();
-    for answer in port.upcast(&request).await?.pages {
-        let (Some(upcasted::Key::Sequence(sequence)), Some(payload)) = (answer.key, answer.payload)
-        else {
-            return Err(UpcastError::AnswerKeys);
-        };
-        if by_sequence.insert(sequence.sequence, payload).is_some() {
-            return Err(UpcastError::AnswerKeys);
+        input: Some(upcast_request::Input::Pages(cpb::UpcastPages { events })),
+    })
+}
+
+/// `answer` put in the place of the event pages of `pages`, through
+/// angzarr-proto's [`splice`](angzarr_proto::split::splice): each page
+/// keeps its sequence and its `EventMeta`, its event replaced by the
+/// payload its sequence is answered with, or by its split's parts, (n, 0)
+/// carrying the count, consecutive and in part order (decision 14.123). A
+/// page not sent is kept. An answer whose keys are not exactly the sent
+/// pages' (each once, a split whole) is the rule's bug (C-0821,
+/// [`UpcastError::AnswerKeys`]).
+fn spliced(pages: &[EventPage], answer: UpcastResponse) -> Result<Vec<EventPage>, UpcastError> {
+    let keyed = (answer.pages.into_iter())
+        .map(|answer| match (answer.key, answer.payload) {
+            (Some(upcasted::Key::Sequence(at)), Some(payload)) => Ok((at, payload)),
+            _ => Err(UpcastError::AnswerKeys),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let events: Vec<EventPage> = pages.iter().filter(|page| sent(page)).cloned().collect();
+    let parts =
+        angzarr_proto::split::splice(&events, keyed).map_err(|_| UpcastError::AnswerKeys)?;
+    let mut parts = parts.into_iter().peekable();
+    let mut out = Vec::with_capacity(pages.len());
+    for page in pages {
+        if !sent(page) {
+            out.push(page.clone());
+            continue;
+        }
+        let at = page.plain_sequence();
+        while let Some(part) = parts.next_if(|part| part.plain_sequence() == at) {
+            out.push(part);
         }
     }
-    if by_sequence.len() != sent.len()
-        || !sent
-            .iter()
-            .all(|page| by_sequence.contains_key(&page.plain_sequence()))
-    {
-        return Err(UpcastError::AnswerKeys);
-    }
-    Ok(pages
-        .iter()
-        .map(|page| match by_sequence.remove(&page.plain_sequence()) {
-            Some(event) if angzarr_router::page_event(page).is_some() => EventPage {
-                body: Some(event_page::Body::Event(event)),
-                ..page.clone()
-            },
-            _ => page.clone(),
-        })
-        .collect())
+    Ok(out)
+}
+
+/// One split: a stored event's payload to its parts, in order (decision
+/// 14.123).
+pub type SplitFn = Box<dyn Fn(&Any) -> Result<Vec<Any>, UpcastError> + Send + Sync>;
+
+/// What a rule does with a payload of its source type: brings it to one
+/// newer shape, or splits it into parts.
+enum Transform {
+    One(UpcastFn),
+    Split(SplitFn),
 }
 
 /// One rule: its source type's full name, its target's when known (typed
@@ -155,7 +184,7 @@ pub(crate) async fn upcast_pages(
 struct Rule {
     source: String,
     target: Option<String>,
-    transform: UpcastFn,
+    transform: Transform,
 }
 
 /// The rule table for one domain.
@@ -187,7 +216,7 @@ impl Upcaster {
         self.rules.push(Rule {
             source: source_type.to_string(),
             target: None,
-            transform: Box::new(thunk),
+            transform: Transform::One(Box::new(thunk)),
         });
         self
     }
@@ -204,12 +233,7 @@ impl Upcaster {
         let transform = {
             let source = source.clone();
             move |any: &Any| {
-                let from = From::decode(&any.value[..]).map_err(|error| {
-                    UpcastError::Payload(PayloadError::Decode {
-                        type_url: any.type_url.clone(),
-                        error,
-                    })
-                })?;
+                let from = decoded::<From>(any)?;
                 let to = step(from).map_err(|error| UpcastError::Rule {
                     source: source.clone(),
                     error,
@@ -221,9 +245,40 @@ impl Upcaster {
         upcaster.rules.push(Rule {
             source,
             target: Some(To::full_name()),
-            transform: Box::new(transform),
+            transform: Transform::One(Box::new(transform)),
         });
         upcaster
+    }
+
+    /// Registers a split rule from `From` (decision 14.123): unpack
+    /// `From`, run `step`, and answer its parts, in order, each in a newer
+    /// shape. Each part goes on through the rules registered after this
+    /// one, so a part may be split again. A stored event is answered as its
+    /// parts, keyed (n, 0), (n, 1), ...; a lone command or fact payload
+    /// cannot split ([`UpcastError::LoneSplit`]). Its target is not one
+    /// type, so [`Registry::check`](super::Registry::check) does not follow
+    /// it.
+    pub fn split<From>(mut self, step: fn(From) -> Result<Vec<Any>, Report>) -> Self
+    where
+        From: Message + Name + Default + 'static,
+    {
+        let source = From::full_name();
+        let transform = {
+            let source = source.clone();
+            move |any: &Any| {
+                let from = decoded::<From>(any)?;
+                step(from).map_err(|error| UpcastError::Rule {
+                    source: source.clone(),
+                    error,
+                })
+            }
+        };
+        self.rules.push(Rule {
+            source,
+            target: None,
+            transform: Transform::Split(Box::new(transform)),
+        });
+        self
     }
 
     /// The component name.
@@ -241,61 +296,88 @@ impl Upcaster {
         self.rules.iter().map(|r| r.source.as_str()).collect()
     }
 
-    /// Runs one payload (a stored event's, or a command's or fact's) through
-    /// the rule chain.
+    /// Runs one payload (a command's or fact's, or an unsplit stored
+    /// event's) through the rule chain. A split is [`UpcastError::LoneSplit`]:
+    /// a lone payload has no sequence to split under (decision 14.97).
     pub fn upcast_event(&self, event: &Any) -> Result<Any, UpcastError> {
-        let mut current = event.clone();
-        for rule in &self.rules {
-            if type_name(&current.type_url) == rule.source {
-                current = (rule.transform)(&current)?;
-            }
+        let mut parts = self.upcast_parts(event)?;
+        match parts.len() {
+            1 => Ok(parts.remove(0)),
+            parts => Err(UpcastError::LoneSplit {
+                source: type_name(&event.type_url).to_string(),
+                parts,
+            }),
         }
-        Ok(current)
     }
 
-    /// One page with its event (if any) run through the rule chain; its
-    /// `sequence` and `meta` kept.
-    pub fn upcast_page(&self, page: &EventPage) -> Result<EventPage, UpcastError> {
-        let body = match &page.body {
-            Some(event_page::Body::Event(event)) => {
-                Some(event_page::Body::Event(self.upcast_event(event)?))
+    /// One stored event's payload through the rule chain: its parts in
+    /// order, one unless a split rule applies.
+    pub fn upcast_parts(&self, event: &Any) -> Result<Vec<Any>, UpcastError> {
+        self.bring_on(event.clone(), 0)
+    }
+
+    /// `current` through the rules from the `from`-th on, in registration
+    /// order: each rule whose source is its type then applies. A split's
+    /// parts each go on from the rule after it.
+    fn bring_on(&self, mut current: Any, from: usize) -> Result<Vec<Any>, UpcastError> {
+        for (index, rule) in self.rules.iter().enumerate().skip(from) {
+            if type_name(&current.type_url) != rule.source {
+                continue;
             }
-            other => other.clone(),
-        };
-        Ok(EventPage {
-            body,
-            ..page.clone()
-        })
+            match &rule.transform {
+                Transform::One(transform) => current = transform(&current)?,
+                Transform::Split(split) => {
+                    let mut parts = Vec::new();
+                    for part in split(&current)? {
+                        parts.extend(self.bring_on(part, index + 1)?);
+                    }
+                    return Ok(parts);
+                }
+            }
+        }
+        Ok(vec![current])
+    }
+
+    /// `pages` of a stream of its domain through the rule chain, as
+    /// [`upcast_pages`] has a port's answer: each page's event replaced by
+    /// its payload, or by its split's parts in its place.
+    pub(crate) fn upcast_stored(&self, pages: &[EventPage]) -> Result<Vec<EventPage>, UpcastError> {
+        match pages_request(&self.domain, pages) {
+            None => Ok(pages.to_vec()),
+            Some(request) => spliced(pages, self.dispatch(&request)?),
+        }
     }
 
     /// `UpcasterService.Upcast`'s body: each page's event through the rule
-    /// chain, answered keyed by its sequence, or a lone payload keyed
-    /// `NoSequence` (decisions 14.96 and 14.97); a request for another
-    /// domain unchanged.
+    /// chain, answered keyed by its sequence, a split's parts keyed (n, 0),
+    /// (n, 1), ... with the count on (n, 0) (decision 14.123), or a lone
+    /// payload keyed `NoSequence` (decisions 14.96 and 14.97); a request
+    /// for another domain unchanged.
     pub fn dispatch(&self, request: &UpcastRequest) -> Result<UpcastResponse, UpcastError> {
         let mine = request.domain == self.domain;
-        let upcast = |payload: &Any| match mine {
-            true => self.upcast_event(payload),
-            false => Ok(payload.clone()),
-        };
         let pages = match &request.input {
             None => Vec::new(),
             Some(upcast_request::Input::LonePayload(payload)) => vec![cpb::Upcasted {
                 key: Some(upcasted::Key::NoSequence(cpb::NoSequence {})),
-                payload: Some(upcast(payload)?),
+                payload: Some(match mine {
+                    true => self.upcast_event(payload)?,
+                    false => payload.clone(),
+                }),
             }],
-            Some(upcast_request::Input::Pages(pages)) => pages
-                .events
-                .iter()
-                .filter_map(|page| {
-                    angzarr_router::page_event(page).map(|event| {
-                        Ok(cpb::Upcasted {
-                            key: Some(upcasted::Key::Sequence(page.sequence.unwrap_or_default())),
-                            payload: Some(upcast(event)?),
-                        })
-                    })
-                })
-                .collect::<Result<_, UpcastError>>()?,
+            Some(upcast_request::Input::Pages(pages)) => {
+                let mut answered = Vec::with_capacity(pages.events.len());
+                for page in &pages.events {
+                    let Some(event) = angzarr_router::page_event(page) else {
+                        continue;
+                    };
+                    let parts = match mine {
+                        true => self.upcast_parts(event)?,
+                        false => vec![event.clone()],
+                    };
+                    answered.extend(keyed_parts(page.plain_sequence(), parts));
+                }
+                answered
+            }
         };
         Ok(UpcastResponse { pages })
     }
@@ -364,6 +446,36 @@ impl Upcaster {
             Err(problems)
         }
     }
+}
+
+/// `parts` of the stored event at `sequence`, keyed: the plain sequence
+/// for one, else (n, 0), (n, 1), ... with the count on (n, 0).
+fn keyed_parts(sequence: u64, parts: Vec<Any>) -> Vec<cpb::Upcasted> {
+    let count = match parts.len() {
+        1 => None,
+        n => u32::try_from(n).ok(),
+    };
+    (0u32..)
+        .zip(parts)
+        .map(|(sub, payload)| cpb::Upcasted {
+            key: Some(upcasted::Key::Sequence(angzarr_proto::v1::Sequence {
+                sequence,
+                sub,
+                sub_count: (sub == 0).then_some(count).flatten(),
+            })),
+            payload: Some(payload),
+        })
+        .collect()
+}
+
+/// `any` decoded as `From`, a rule's input.
+fn decoded<From: Message + Default>(any: &Any) -> Result<From, UpcastError> {
+    From::decode(&any.value[..]).map_err(|error| {
+        UpcastError::Payload(PayloadError::Decode {
+            type_url: any.type_url.clone(),
+            error,
+        })
+    })
 }
 
 #[cfg(test)]

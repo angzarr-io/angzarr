@@ -23,7 +23,9 @@ use angzarr_router::PageContext;
 /// [`Envelope::decode`].
 #[derive(Clone, PartialEq, Debug)]
 pub struct Envelope<E> {
-    pub(crate) sequence: u64,
+    /// Its identity: the stored event's sequence, and its part when an
+    /// upcast split it (decision 14.123).
+    pub(crate) at: angzarr_proto::v1::Sequence,
     pub(crate) causation: Causation,
     /// The causation's command id, either arm: always well formed.
     pub(crate) command_id: Uuid,
@@ -34,9 +36,15 @@ pub struct Envelope<E> {
 }
 
 impl<E> Envelope<E> {
-    /// `EventPage.sequence`: always definite.
+    /// The plain sequence of the stored event it is, or is a part of.
     pub fn sequence(&self) -> u64 {
-        self.sequence
+        self.at.sequence
+    }
+
+    /// `EventPage.sequence`: the stored event's sequence, with its part
+    /// and, on part 0 of a split, the part count.
+    pub fn at(&self) -> angzarr_proto::v1::Sequence {
+        self.at
     }
 
     /// Its direct cause (angzarr's `EventMeta.causation`): the producing
@@ -110,19 +118,21 @@ impl<E> Envelope<E> {
                 self.event.to_any(),
             )),
             meta: Some(self.meta()),
-            sequence: Some(angzarr_proto::v1::Sequence::at(self.sequence)),
+            sequence: Some(self.at),
         }
     }
 
     /// A stored page of `stream`, read back: its meta checked complete
     /// ([`ReplayError::IncompleteMeta`](super::ReplayError::IncompleteMeta) otherwise), its payload run through
-    /// `upcaster` and decoded as `E`. A type nothing upcasts or decodes is
-    /// [`KernelError::Unreadable`] naming its type URL: replay is strict.
+    /// `upcaster` and decoded as `E`: one envelope, or one per part when
+    /// the upcaster splits it (decision 14.123), each with the stored meta.
+    /// A type nothing upcasts or decodes is [`KernelError::Unreadable`]
+    /// naming its type URL: replay is strict.
     pub fn decode(
         stream: &Cover,
         page: &EventPage,
         upcaster: &Upcaster,
-    ) -> Result<Envelope<E>, KernelError>
+    ) -> Result<Vec<Envelope<E>>, KernelError>
     where
         E: Payload,
     {
@@ -130,11 +140,20 @@ impl<E> Envelope<E> {
         let meta = Envelope::stamped(sequence, page.meta.clone().unwrap_or_default(), ())
             .map_err(KernelError::Replay)?;
         let unreadable = |reason: Report| unreadable(stream, sequence, reason);
-        let payload = upcaster
-            .upcast_event(angzarr_router::page_event(page).unwrap_or(&Default::default()))
+        let parts = upcaster
+            .upcast_stored(std::slice::from_ref(page))
             .map_err(|e| unreadable(Report::of(&e)))?;
-        let event = E::from_any(&payload).map_err(|e| unreadable(Report::of(&e)))?;
-        Ok(meta.with(event))
+        parts
+            .iter()
+            .map(|part| {
+                let payload = angzarr_router::page_event(part)
+                    .cloned()
+                    .unwrap_or_default();
+                let event = E::from_any(&payload).map_err(|e| unreadable(Report::of(&e)))?;
+                let at = part.sequence.unwrap_or(meta.at);
+                Ok(Envelope { at, ..meta.clone() }.with(event))
+            })
+            .collect()
     }
 
     /// Event `sequence` of `event` with `meta`, its required fields checked
@@ -160,7 +179,7 @@ impl<E> Envelope<E> {
             .ok_or_else(|| incomplete("correlation_id"))?;
         let recorded_at = meta.recorded_at.ok_or_else(|| incomplete("recorded_at"))?;
         Ok(Envelope {
-            sequence,
+            at: angzarr_proto::v1::Sequence::at(sequence),
             causation,
             command_id,
             correlation_id,
@@ -173,7 +192,7 @@ impl<E> Envelope<E> {
     /// The same metadata, holding `event`.
     fn with<F>(self, event: F) -> Envelope<F> {
         Envelope {
-            sequence: self.sequence,
+            at: self.at,
             causation: self.causation,
             command_id: self.command_id,
             correlation_id: self.correlation_id,
@@ -200,9 +219,11 @@ pub struct Stream<D: Domain> {
     #[cfg(any(test, feature = "test-support"))]
     base: D::State,
     events: Vec<Envelope<D::Event>>,
-    /// How many of the held pages are framework meta-events (an edition
-    /// stream's fork): they hold a sequence, and are no event.
-    meta_events: u64,
+    /// The next event's sequence (the head): one past the last stored
+    /// event folded, a framework meta-event (an edition stream's fork)
+    /// included, which holds a sequence and is no event. A split event's
+    /// parts share its one sequence.
+    next: u64,
     state: D::State,
     /// The last event's `recorded_at`: the floor for the next.
     last_recorded_at: Option<Timestamp>,
@@ -240,7 +261,7 @@ impl<D: Domain> Stream<D> {
             #[cfg(any(test, feature = "test-support"))]
             base: state.clone(),
             events: Vec::new(),
-            meta_events: 0,
+            next: 0,
             state,
             last_recorded_at: None,
         }
@@ -285,8 +306,8 @@ impl<D: Domain> Stream<D> {
                     self.base = self.state.clone();
                 }
                 self.events.clear();
-                self.meta_events = 0;
                 self.first = page.plain_sequence() + 1;
+                self.next = self.first;
                 self.last_recorded_at = None;
                 continue;
             }
@@ -296,22 +317,29 @@ impl<D: Domain> Stream<D> {
                     found: page.plain_sequence(),
                 }));
             }
+            self.next = page.plain_sequence() + 1;
             if angzarr_router::page_event(page).is_none() {
-                self.meta_events += 1;
                 continue;
             }
-            let envelope = Envelope::decode(&self.cover, page, upcaster)?;
-            let sequence = envelope.sequence;
-            if let Some(last) = self.last_recorded_at {
-                let at = envelope.recorded_at;
-                if (at.seconds, at.nanos) < (last.seconds, last.nanos) {
-                    return Err(KernelError::Replay(ReplayError::RecordedBackwards {
-                        sequence,
-                    }));
-                }
+            for envelope in Envelope::decode(&self.cover, page, upcaster)? {
+                self.fold_one(envelope)?;
             }
-            self.push(envelope);
         }
+        Ok(())
+    }
+
+    /// Fold one decoded event, or part, in, its `recorded_at` checked no
+    /// earlier than the event's before it.
+    fn fold_one(&mut self, envelope: Envelope<D::Event>) -> Result<(), KernelError> {
+        if let Some(last) = self.last_recorded_at {
+            let at = envelope.recorded_at;
+            if (at.seconds, at.nanos) < (last.seconds, last.nanos) {
+                return Err(KernelError::Replay(ReplayError::RecordedBackwards {
+                    sequence: envelope.sequence(),
+                }));
+            }
+        }
+        self.push(envelope);
         Ok(())
     }
 
@@ -320,7 +348,7 @@ impl<D: Domain> Stream<D> {
         let meta = envelope.meta();
         let page = PageContext {
             cover: Some(&self.cover),
-            sequence: angzarr_proto::v1::Sequence::at(envelope.sequence),
+            sequence: envelope.at,
             meta: Some(&meta),
         };
         D::apply(&mut self.state, &envelope.event, &page);
@@ -357,11 +385,13 @@ impl<D: Domain> Stream<D> {
         let cover = book.cover.clone().unwrap_or_default();
         Self::check_domain(&cover)?;
         let upcaster = Self::typed(registry)?;
-        book.pages
-            .iter()
-            .filter(|page| angzarr_router::page_event(page).is_some() && !tombstone::is(page))
-            .map(|page| Envelope::decode(&cover, page, upcaster))
-            .collect()
+        let mut envelopes = Vec::with_capacity(book.pages.len());
+        for page in &book.pages {
+            if angzarr_router::page_event(page).is_some() && !tombstone::is(page) {
+                envelopes.extend(Envelope::decode(&cover, page, upcaster)?);
+            }
+        }
+        Ok(envelopes)
     }
 
     /// Rebuild a stream from a snapshot and the pages after it, checked as
@@ -407,7 +437,7 @@ impl<D: Domain> Stream<D> {
             #[cfg(any(test, feature = "test-support"))]
             base: state.clone(),
             events: Vec::new(),
-            meta_events: 0,
+            next: snapshot.plain_sequence() + 1,
             state,
             last_recorded_at,
         };
@@ -468,10 +498,11 @@ impl<D: Domain> Stream<D> {
         &self.state
     }
 
-    /// The number of pages, which is also the next event's sequence (the
-    /// head): the events, and an edition stream's fork.
+    /// The number of stored pages, which is also the next event's sequence
+    /// (the head): the events (a split event's parts counting once), and an
+    /// edition stream's fork.
     pub fn len(&self) -> u64 {
-        self.first + self.events.len() as u64 + self.meta_events
+        self.next
     }
 
     pub fn is_empty(&self) -> bool {

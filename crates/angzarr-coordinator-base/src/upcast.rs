@@ -12,11 +12,9 @@
 //! `0..count` with the count on part 0 alone, and nothing else answered.
 //! Anything else is the upcaster's rule bug ([`UpcastError::Rule`]).
 
-use std::collections::BTreeMap;
 use std::fmt;
 
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
-use angzarr_proto::v1::event_page::Body;
 use angzarr_proto::v1::{reason_args, AngzarrReason, EventPage, Sequence};
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 use prost_types::Any;
@@ -51,34 +49,9 @@ impl Key {
     }
 }
 
-/// How an upcaster's answer breaks the contract (upcasting.md §5, §6).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RuleProblem {
-    /// A requested event (or the lone payload) has no answer.
-    Unanswered,
-    /// An answer for something not requested.
-    Unrequested,
-    /// The same part answered twice.
-    Repeated,
-    /// A split's parts are not 0, 1, ... with none missing.
-    PartsNotContiguous,
-    /// The part count is not on part 0 alone, or not the number of parts
-    /// (an unsplit event carries none).
-    CountMismatch,
-}
-
-impl RuleProblem {
-    /// As an arg.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            RuleProblem::Unanswered => "unanswered",
-            RuleProblem::Unrequested => "unrequested",
-            RuleProblem::Repeated => "repeated",
-            RuleProblem::PartsNotContiguous => "parts-not-contiguous",
-            RuleProblem::CountMismatch => "count-mismatch",
-        }
-    }
-}
+/// How an upcaster's answer breaks the contract (upcasting.md §5, §6):
+/// angzarr-proto's, which splices for every runtime.
+pub use angzarr_proto::split::RuleProblem;
 
 /// One upcast payload and its key.
 #[derive(Clone, Debug, PartialEq)]
@@ -233,92 +206,18 @@ fn rule(at: Key, problem: RuleProblem) -> UpcastError {
     UpcastError::Rule { at, problem }
 }
 
-/// One stored event's answer: its parts by part number, the count part 0
-/// carries, and whether a part other than 0 carries one.
-#[derive(Default)]
-struct Parts {
-    by_sub: BTreeMap<u32, Any>,
-    count: Option<u32>,
-    stray_count: bool,
-}
-
 /// `answers` put in the place of the event pages of `pages`, held to the
-/// contract.
+/// contract (angzarr-proto's [`splice`](angzarr_proto::split::splice)).
 fn splice(pages: &[EventPage], answers: Vec<Upcasted>) -> Result<Vec<EventPage>, UpcastError> {
-    let events: BTreeMap<u64, &EventPage> = pages
-        .iter()
-        .filter(|page| matches!(page.body, Some(Body::Event(_))))
-        .map(|page| (page.plain_sequence(), page))
-        .collect();
-    let mut answered: BTreeMap<u64, Parts> = BTreeMap::new();
-    for answer in answers {
-        let Key::Sequence(at) = answer.key else {
-            return Err(rule(Key::NoSequence, RuleProblem::Unrequested));
-        };
-        if !events.contains_key(&at.sequence) {
-            if pages
-                .iter()
-                .any(|page| page.plain_sequence() == at.sequence)
-            {
-                continue;
-            }
-            return Err(rule(answer.key, RuleProblem::Unrequested));
-        }
-        add_part(answered.entry(at.sequence).or_default(), at, answer.payload)?;
-    }
-    let mut out = Vec::with_capacity(pages.len());
-    for page in pages {
-        match events.get(&page.plain_sequence()) {
-            Some(_) => out.extend(parts_of(page, answered.remove(&page.plain_sequence()))?),
-            None => out.push(page.clone()),
-        }
-    }
-    Ok(out)
-}
-
-/// `payload`, part `at` of its stored event, added to `parts`.
-fn add_part(parts: &mut Parts, at: Sequence, payload: Any) -> Result<(), UpcastError> {
-    if parts.by_sub.insert(at.sub, payload).is_some() {
-        return Err(rule(Key::Sequence(at), RuleProblem::Repeated));
-    }
-    match (at.sub, at.sub_count) {
-        (0, count) => parts.count = count,
-        (_, Some(_)) => parts.stray_count = true,
-        (_, None) => {}
-    }
-    Ok(())
-}
-
-/// `page` as its answered parts: one page per part, in part order, each
-/// with the page's meta.
-fn parts_of(page: &EventPage, parts: Option<Parts>) -> Result<Vec<EventPage>, UpcastError> {
-    let sequence = page.plain_sequence();
-    let at = Key::Sequence(Sequence::at(sequence));
-    let parts = parts.ok_or(rule(at, RuleProblem::Unanswered))?;
-    let len = parts.by_sub.len() as u32;
-    if parts.by_sub.keys().copied().ne(0..len) {
-        return Err(rule(at, RuleProblem::PartsNotContiguous));
-    }
-    let count_agrees = match parts.count {
-        None => len == 1,
-        Some(count) => count == len && len > 1,
-    };
-    if !count_agrees || parts.stray_count {
-        return Err(rule(at, RuleProblem::CountMismatch));
-    }
-    Ok(parts
-        .by_sub
+    let keyed = answers
         .into_iter()
-        .map(|(sub, payload)| EventPage {
-            sequence: Some(Sequence {
-                sequence,
-                sub,
-                sub_count: (sub == 0).then_some(parts.count).flatten(),
-            }),
-            body: Some(Body::Event(payload)),
-            ..page.clone()
+        .map(|answer| match answer.key {
+            Key::Sequence(at) => Ok((at, answer.payload)),
+            Key::NoSequence => Err(rule(Key::NoSequence, RuleProblem::Unrequested)),
         })
-        .collect())
+        .collect::<Result<Vec<_>, _>>()?;
+    angzarr_proto::split::splice(pages, keyed)
+        .map_err(|unspliced| rule(Key::Sequence(unspliced.at), unspliced.problem))
 }
 
 #[cfg(test)]

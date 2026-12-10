@@ -553,8 +553,14 @@ or the port `Registry::upcast_with` gives a domain registered as a bare
 `CommandHandler` (its upcaster sidecar). A lone payload goes as one
 `UpcastRequest` and comes back as one answer with no sequence; a stream's
 pages go as one request and come back keyed by sequence, each page's
-exactly once (a meta-event page is kept as it is and never sent): any other
-keys are the rule's bug (`UpcastError::AnswerKeys`). The router is handed
+exactly once, or split into parts (n, 0), (n, 1), ... with the count on
+(n, 0) (decision 14.123; `Upcaster::split`), the parts taking the stored
+event's place in one book with its meta (a meta-event page is kept as it
+is and never sent): any other keys are the rule's bug
+(`UpcastError::AnswerKeys`), and a split of a lone payload too
+(`UpcastError::LoneSplit`). A policy is handed a split's parts in one
+book, each output's trigger the part it names, and a position passes the
+stored event once, after all its parts. The router is handed
 the current type only. A payload whose upcast fails is
 `KernelError::Upcast`, reported after the sequence check. The stored
 events it hands on go through the same port: a load's for the router, as

@@ -40,7 +40,7 @@ use std::sync::Arc;
 use angzarr_proto::v1::angzarr_dead_letter::Payload as Letter;
 use angzarr_proto::v1::{
     command_page, event_meta, fact_page, CommandBook, CommandPage, Cover, EventBook, EventMeta,
-    EventRef, FactPage, Produced, ReferenceBook, Uuid,
+    EventPage, EventRef, FactPage, Produced, ReferenceBook, Uuid,
 };
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
@@ -572,6 +572,28 @@ pub(crate) fn depth_of(meta: &EventMeta) -> u32 {
         None => None,
     };
     produced.map_or(0, |produced| produced.depth)
+}
+
+/// `outputs` of a policy's answer to `event` (one stored event: its page,
+/// or a split's parts), grouped by the page each names as its cause
+/// (`Output.cause`; decision 14.118), in page order: each output's trigger
+/// is that page, so a split's parts' outputs derive distinct ids (decision
+/// 14.123). An output naming no page of the book is the first page's.
+pub(crate) fn by_cause(
+    event: &EventBook,
+    outputs: Vec<cpb::Output>,
+) -> Vec<(&EventPage, Vec<cpb::Output>)> {
+    let mut grouped: Vec<(&EventPage, Vec<cpb::Output>)> =
+        event.pages.iter().map(|page| (page, Vec::new())).collect();
+    for output in outputs {
+        let named = (grouped.iter())
+            .position(|(page, _)| output.cause.is_some() && page.sequence == output.cause);
+        if let Some((_, outputs)) = grouped.get_mut(named.unwrap_or(0)) {
+            outputs.push(output);
+        }
+    }
+    grouped.retain(|(_, outputs)| !outputs.is_empty());
+    grouped
 }
 
 /// The orders policy `policy` owes for `trigger` (recorded with

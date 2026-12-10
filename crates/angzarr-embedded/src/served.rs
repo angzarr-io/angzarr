@@ -76,17 +76,8 @@ impl<'k> Kernel<'k> {
             store.write(write).await.map_err(store_failed)?;
             return Ok(Recorded::default());
         }
-        let event = self.upcast_trigger(source, page).await?;
-        let trigger = EventRef {
-            stream: Some(source.clone()),
-            sequence: page.sequence,
-        };
-        let book = EventBook {
-            cover: Some(source.clone()),
-            pages: vec![event],
-            ..EventBook::default()
-        };
-        let orders = (run.orders(port, policy, &book, &trigger, &position).await)
+        let book = self.upcast_trigger(source, page).await?;
+        let orders = (run.orders(port, policy, &book, &position).await)
             .map_err(|error| downstream((Vec::new(), error)))?;
         let entries: Vec<OutboxEntry> = orders.iter().map(|order| entry(policy, order)).collect();
         let write = Write {
@@ -137,14 +128,9 @@ impl<'k> Kernel<'k> {
             let Some(page) = page else {
                 continue;
             };
-            let event = match self.upcast_trigger(&source, &page).await {
-                Ok(event) => event,
+            let book = match self.upcast_trigger(&source, &page).await {
+                Ok(book) => book,
                 Err(_) => continue,
-            };
-            let book = EventBook {
-                cover: Some(source),
-                pages: vec![event],
-                ..EventBook::default()
             };
             let relay = run.relay(store, &mut port, policy, &book, order, entry);
             if let Err(failed) = relay.await {
@@ -160,18 +146,25 @@ impl<'k> Kernel<'k> {
         }
     }
 
-    /// `page` of `source` as its domain's upcaster has it now.
+    /// `page` of `source` as its domain's upcaster has it now, as the book
+    /// a policy is handed: the event, or its split's parts (decision
+    /// 14.123).
     async fn upcast_trigger(
         &self,
         source: &Cover,
         page: &EventPage,
-    ) -> Result<EventPage, Failure<Infallible>> {
+    ) -> Result<EventBook, Failure<Infallible>> {
+        let book = |pages| EventBook {
+            cover: Some(source.clone()),
+            pages,
+            ..EventBook::default()
+        };
         let Some(sidecar) = self.registry.catalog().upcast_port(&source.domain) else {
-            return Ok(page.clone());
+            return Ok(book(vec![page.clone()]));
         };
         upcast_pages(sidecar, &source.domain, std::slice::from_ref(page))
             .await
-            .map(|mut upcast| upcast.pop().unwrap_or_else(|| page.clone()))
+            .map(book)
             .map_err(|error| {
                 Failure::Kernel(KernelError::Upcast {
                     stream: source.clone(),

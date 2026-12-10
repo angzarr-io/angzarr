@@ -300,8 +300,13 @@ pub enum UpcastError {
     /// The upcaster answered keys that are not exactly the payloads asked:
     /// for a stream's pages, each page's sequence once; for a lone payload,
     /// one payload keyed `NoSequence` (docs/design/upcasting.md §5 and §6:
-    /// a rule bug, with no spec key of its own).
+    /// a rule bug, with no spec key of its own). A split is answered whole:
+    /// parts 0, 1, ... with the count on part 0 alone (decision 14.123).
     AnswerKeys,
+    /// The rules split a lone payload of `source`, a command's or a fact's,
+    /// into `parts`: a lone payload has no sequence to split under
+    /// (decision 14.97), so this is a rule bug.
+    LoneSplit { source: String, parts: usize },
 }
 
 /// An upcaster whose rules cannot all run, found by
@@ -878,6 +883,7 @@ impl Diagnostic for UpcastError {
             UpcastError::Rule { .. } => code!("upcast-rule"),
             UpcastError::Unavailable { .. } => code!("upcast-unavailable"),
             UpcastError::AnswerKeys => code!("upcast-answer-keys"),
+            UpcastError::LoneSplit { .. } => code!("upcast-lone-split"),
         }
     }
 
@@ -890,6 +896,10 @@ impl Diagnostic for UpcastError {
             ],
             UpcastError::Unavailable { cause } => vec![("cause", Arg::nested(cause))],
             UpcastError::AnswerKeys => Vec::new(),
+            UpcastError::LoneSplit { source, parts } => vec![
+                ("source", source.as_str().into()),
+                ("parts", (*parts).into()),
+            ],
         }
     }
 }

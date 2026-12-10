@@ -27,6 +27,8 @@ pub(crate) struct Projected {
     pub(crate) books: Arc<Mutex<Vec<EventBook>>>,
     /// What it answers its next run with instead of a projection.
     pub(crate) fails: Arc<Mutex<Option<CodedError>>>,
+    /// The event type every run holding one fails on, if any.
+    pub(crate) fails_on: Option<String>,
 }
 
 /// The projector handler that records what it is handed.
@@ -34,6 +36,7 @@ struct Recording {
     name: String,
     books: Arc<Mutex<Vec<EventBook>>>,
     fails: Arc<Mutex<Option<CodedError>>>,
+    fails_on: Option<String>,
 }
 
 impl angzarr_embedded::ProjectorHandler for Recording {
@@ -49,9 +52,20 @@ impl angzarr_embedded::ProjectorHandler for Recording {
         angzarr_embedded::angzarr_router::error::CodedError,
     > {
         let book = request.events.clone().unwrap_or_default();
-        self.books.lock().unwrap().push(book);
+        self.books.lock().unwrap().push(book.clone());
         if let Some(error) = self.fails.lock().unwrap().take() {
             return Err(error);
+        }
+        let holds = |name: &String| {
+            (book.pages.iter())
+                .filter_map(angzarr_embedded::angzarr_router::page_event)
+                .any(|event| crate::tests::policy::bare(event) == *name)
+        };
+        if let Some(name) = self.fails_on.as_ref().filter(|name| holds(name)) {
+            return Err(CodedError::bug(
+                "VIEW_CANNOT_PROJECT",
+                [("type".to_string(), name.clone())],
+            ));
         }
         Ok(angzarr_embedded::angzarr_router::cpb::ProjectResponse::default())
     }
@@ -128,6 +142,7 @@ pub(crate) async fn catches_up(w: &mut Coordinator, name: String) {
                 name: name.clone(),
                 books: Arc::clone(&projected.books),
                 fails: Arc::clone(&projected.fails),
+                fails_on: projected.fails_on.clone(),
             };
             let registry = w.registry();
             let sources: Vec<&str> = projected.domains.iter().map(String::as_str).collect();
@@ -202,7 +217,9 @@ fn handed_nothing(w: &mut Coordinator, name: String, order: String) {
 fn still_holds(w: &mut Coordinator, name: String, order: String, n: u64) {
     let cover = w.cover("order", &order);
     let record = futures_ready(w.store.processed(&name));
-    assert!(record.contains(&(cover, n)), "{record:?}");
+    // A record with no mark for the stream holds it at its start, 0.
+    let unmarked = n == 0 && !record.iter().any(|(marked, _)| *marked == cover);
+    assert!(unmarked || record.contains(&(cover, n)), "{record:?}");
 }
 
 /// The coordinator builds no `Projection` value in process: the run's

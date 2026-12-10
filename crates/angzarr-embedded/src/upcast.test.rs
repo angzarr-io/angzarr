@@ -59,7 +59,10 @@ fn upcasting_by_type_url_runs_the_chain_in_registration_order() {
         u64::from(u32::MAX) + 1,
         pack(&account::v0::Credited { euros: 2 }),
     );
-    let upcast = upcaster.upcast_page(&old).unwrap();
+    let upcast = upcaster
+        .upcast_stored(std::slice::from_ref(&old))
+        .unwrap()
+        .remove(0);
     assert_eq!(upcast.sequence, old.sequence, "sequence kept");
     assert_eq!(upcast.meta, old.meta, "meta kept");
     assert_eq!(upcast.body, Some(event_page::Body::Event(current)));
@@ -525,4 +528,283 @@ fn an_upcaster_names_itself_and_each_problem_once() {
         ],
         "one chain, one dead end"
     );
+}
+
+/// Part `sub` of the stored event at `sequence`, `count` on part 0 alone.
+fn part(sequence: u64, sub: u32, count: Option<u32>, payload: crate::Any) -> Upcasted {
+    Upcasted {
+        key: Some(upcasted::Key::Sequence(crate::v1::Sequence {
+            sequence,
+            sub,
+            sub_count: count,
+        })),
+        payload: Some(payload),
+    }
+}
+
+/// `page` as part `sub` of its stored event, `count` on part 0 alone,
+/// holding `payload`: the stored page's meta kept.
+fn part_page(page: &EventPage, sub: u32, count: Option<u32>, payload: crate::Any) -> EventPage {
+    EventPage {
+        sequence: Some(crate::v1::Sequence {
+            sequence: page.plain_sequence(),
+            sub,
+            sub_count: count,
+        }),
+        body: Some(event_page::Body::Event(payload)),
+        ..page.clone()
+    }
+}
+
+/// A split (decision 14.123, upcasting.md §7) answers several payloads for
+/// one stored event, (n, 0) carrying the part count: each part takes the
+/// stored event's place, consecutive and in part order, each keeping its
+/// EventMeta (C-1003). The unsplit event beside it keeps its plain key.
+#[test]
+fn a_split_answer_puts_its_parts_in_the_stored_events_place() {
+    let pages = [
+        page(3, pack(&account::v0::Credited { euros: 1 })),
+        page(4, pack(&account::v0::Credited { euros: 2 })),
+    ];
+    let deposited = |cents| pack(&account::Deposited { cents });
+    let answer = vec![
+        keyed(4, deposited(200)),
+        part(3, 1, None, deposited(2)),
+        part(3, 0, Some(2), deposited(1)),
+    ];
+    let upcast = ready(crate::upcast::upcast_pages(
+        &Answering(answer),
+        "account",
+        &pages,
+    ))
+    .unwrap();
+    assert_eq!(
+        upcast,
+        [
+            part_page(&pages[0], 0, Some(2), deposited(1)),
+            part_page(&pages[0], 1, None, deposited(2)),
+            page(4, deposited(200)),
+        ]
+    );
+}
+
+/// A split is answered whole or it is the upcaster's rule bug (upcasting.md
+/// §6): a part missing, a count on the wrong part or not the number of
+/// parts.
+#[test]
+fn a_split_not_answered_whole_is_the_rules_bug() {
+    let pages = [page(3, pack(&account::v0::Credited { euros: 1 }))];
+    let deposited = || pack(&account::Deposited { cents: 1 });
+    for answer in [
+        vec![part(3, 0, Some(2), deposited())],
+        vec![
+            part(3, 0, Some(2), deposited()),
+            part(3, 2, None, deposited()),
+        ],
+        vec![part(3, 0, None, deposited()), part(3, 1, None, deposited())],
+        vec![
+            part(3, 0, Some(3), deposited()),
+            part(3, 1, None, deposited()),
+        ],
+        vec![
+            part(3, 0, Some(2), deposited()),
+            part(3, 1, Some(2), deposited()),
+        ],
+    ] {
+        assert_eq!(
+            ready(crate::upcast::upcast_pages(
+                &Answering(answer.clone()),
+                "account",
+                &pages
+            )),
+            Err(crate::UpcastError::AnswerKeys),
+            "{answer:?}"
+        );
+    }
+}
+
+/// An in-process upcaster splits too: a split rule answers the stored
+/// event's parts, and each part goes on through the rules registered after
+/// it, so a part split off may be split again (decision 14.123). A lone
+/// command or fact payload has no sequence to split under: its split is
+/// the rule's bug.
+#[test]
+fn an_upcasters_split_rule_answers_parts_a_later_rule_may_split_again() {
+    let upcaster = Upcaster::new("u", "account")
+        .split::<account::v0::Credited>(|c| {
+            Ok(vec![
+                pack(&account::Deposited {
+                    cents: c.euros * 100,
+                }),
+                pack(&account::v9::Bonus { cents: c.euros }),
+            ])
+        })
+        .split::<account::v9::Bonus>(|b| {
+            Ok(vec![
+                pack(&account::Deposited { cents: b.cents }),
+                pack(&account::Deposited { cents: b.cents }),
+            ])
+        });
+    let pages = vec![
+        page(0, pack(&account::v0::Credited { euros: 2 })),
+        page(1, pack(&account::Deposited { cents: 7 })),
+    ];
+    let answer = upcaster
+        .dispatch(&UpcastRequest {
+            domain: "account".to_string(),
+            input: Some(pages_of(pages.clone())),
+        })
+        .unwrap();
+    let deposited = |cents| pack(&account::Deposited { cents });
+    assert_eq!(
+        answer.pages,
+        [
+            part(0, 0, Some(3), deposited(200)),
+            part(0, 1, None, deposited(2)),
+            part(0, 2, None, deposited(2)),
+            keyed(1, deposited(7)),
+        ]
+    );
+    let upcast = ready(crate::upcast::upcast_pages(&upcaster, "account", &pages)).unwrap();
+    assert_eq!(upcast.len(), 4, "three parts, then the unsplit event");
+    assert!(upcaster
+        .dispatch(&UpcastRequest {
+            domain: "account".to_string(),
+            input: Some(upcast_request::Input::LonePayload(pack(
+                &account::v0::Credited { euros: 2 }
+            ))),
+        })
+        .is_err());
+}
+
+/// The account's upcaster splitting an old Credited into the deposit in
+/// cents and a one-cent bonus deposit.
+fn splitting_account_upcaster() -> Upcaster {
+    Upcaster::new("account-upcaster", "account").split::<account::v0::Credited>(|c| {
+        Ok(vec![
+            pack(&account::Deposited {
+                cents: c.euros * 100,
+            }),
+            pack(&account::Deposited { cents: 1 }),
+        ])
+    })
+}
+
+/// A stored event's page at `sequence`, recorded at `seconds`.
+fn stored_at(sequence: u64, seconds: i64, payload: crate::Any) -> EventPage {
+    let mut page = page(sequence, payload);
+    if let Some(meta) = page.meta.as_mut() {
+        meta.recorded_at = Some(instant(seconds));
+    }
+    page
+}
+
+/// A typed stream folds a split event's parts in part order, each with
+/// its part's identity, and counts the stored event once in its length
+/// (decision 14.123).
+#[test]
+fn a_typed_stream_folds_each_part_of_a_split_event() {
+    let mut registry = Registry::new();
+    crate::toys::register::<Account>(&mut registry, splitting_account_upcaster()).unwrap();
+    let log = [
+        stored_at(0, 1, pack(&account::Opened {})),
+        stored_at(1, 2, pack(&account::v0::Credited { euros: 3 })),
+        stored_at(2, 3, pack(&account::Deposited { cents: 5 })),
+    ];
+    let stream = Stream::<Account>::replay(cover("account", 1), &log, &registry).unwrap();
+    assert_eq!(stream.state().cents, 306);
+    assert_eq!(stream.len(), 3, "three stored events, one of them split");
+    let at: Vec<_> = stream.events().iter().map(|e| e.at()).collect();
+    let part = |sub, sub_count| crate::v1::Sequence {
+        sequence: 1,
+        sub,
+        sub_count,
+    };
+    assert_eq!(
+        at,
+        [
+            crate::v1::Sequence::at(0),
+            part(0, Some(2)),
+            part(1, None),
+            crate::v1::Sequence::at(2)
+        ]
+    );
+}
+
+/// A policy is handed every part of a split event, and each part's output
+/// names its own part as its cause, so the two outputs' derived ids differ
+/// and neither is deduplicated away as the other's (C-1005); its position
+/// passes the stored event once, after every part (C-1006).
+#[test]
+fn a_policy_reacts_to_each_part_of_a_split_event_and_passes_it_once() {
+    use crate::toys::{caught_up, ledger, Bookkeeping, Ledger};
+    let plain = registry_with_upcasters();
+    let mut registry = Registry::new();
+    crate::toys::register::<Account>(&mut registry, splitting_account_upcaster()).unwrap();
+    crate::toys::register::<Ledger>(&mut registry, Upcaster::new("l", "ledger")).unwrap();
+    registry.policy(Bookkeeping).unwrap();
+    let store = MemoryStore::new();
+    let account = cover("account", 1);
+    opened(&store, &plain, 1, 0);
+    caught_up(&store, &registry, &account);
+    let credited = [stored_at(2, 20, pack(&account::v0::Credited { euros: 3 }))];
+    store
+        .write(Write::append("account", sref(&account), 2, &credited))
+        .ready()
+        .unwrap();
+
+    let log = crate::MemoryDeadLetters::new();
+    let kernel = crate::Kernel::new(&registry).log_with(&log);
+    kernel.resume(&store, &at(30)).ready().unwrap();
+
+    let ledger_cover = crate::v1::Cover {
+        domain: "ledger".to_string(),
+        root: Some(crate::toys::ledger_root()),
+        edition: None,
+    };
+    let recorded = pages(&store, &ledger_cover);
+    assert_eq!(
+        payloads::<ledger::Recorded>(&[crate::v1::EventBook {
+            pages: recorded.clone(),
+            ..Default::default()
+        }]),
+        [
+            ledger::Recorded {
+                source_sequence: 2,
+                cents: 300
+            },
+            ledger::Recorded {
+                source_sequence: 2,
+                cents: 1
+            }
+        ],
+        "one command per part, in part order"
+    );
+    let causes: Vec<_> = recorded
+        .iter()
+        .map(
+            |page| match page.meta.as_ref().and_then(|m| m.causation.clone()) {
+                Some(crate::v1::event_meta::Causation::Command(cause)) => cause,
+                other => panic!("a command's events: {other:?}"),
+            },
+        )
+        .collect();
+    assert_ne!(
+        causes[0].command_id, causes[1].command_id,
+        "never deduplicated"
+    );
+    let triggers: Vec<_> = causes
+        .iter()
+        .map(|cause| match &cause.provenance {
+            Some(crate::v1::command_cause::Provenance::Produced(produced)) => produced
+                .causation
+                .as_ref()
+                .and_then(|trigger| trigger.sequence)
+                .map(|at| (at.sequence, at.sub)),
+            other => panic!("produced: {other:?}"),
+        })
+        .collect();
+    assert_eq!(triggers, [Some((2, 0)), Some((2, 1))]);
+    assert_eq!(position(&store, "bookkeeping", &account), 3, "past it once");
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
 }

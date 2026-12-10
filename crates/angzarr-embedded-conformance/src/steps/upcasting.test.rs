@@ -13,12 +13,14 @@ use angzarr_embedded::angzarr_router::cpb::{
 };
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::coded_diagnostic::Report;
-use angzarr_embedded::v1::Sequence;
+use angzarr_embedded::v1::{command_page, CommandPage, EventBook, Sequence};
 use angzarr_embedded::{Answer, Any, Input, UpcastError, UpcastPort};
 
 use crate::tests::business::{Delivered, Rule};
-use crate::tests::policy::{bare, internal, locked};
-use crate::tests::world::Coordinator;
+use crate::tests::policies::{reaction, reacts, Header};
+use crate::tests::policy::{bare, internal, locked, Root};
+use crate::tests::processed::{catches_up, Projected};
+use crate::tests::world::{root as root_of, Coordinator};
 
 /// How a sidecar keys its answer to a stream's pages (decisions 14.96 and
 /// 14.97): by each page's sequence, in an order of its own; or with one of
@@ -41,12 +43,13 @@ pub(crate) enum Keying {
     Gapped(u64),
 }
 
-/// One domain's sidecar: its rules, old type name to current, whether it
-/// can be reached, how it keys a stream's pages, and every request it was
-/// sent.
+/// One domain's sidecar: its rules, old type name to current, its splits,
+/// old type name to its parts' (decision 14.123), whether it can be
+/// reached, how it keys a stream's pages, and every request it was sent.
 #[derive(Default)]
 pub(crate) struct Sidecar {
     pub(crate) rules: BTreeMap<String, String>,
+    pub(crate) splits: BTreeMap<String, Vec<String>>,
     pub(crate) down: bool,
     pub(crate) keying: Keying,
     pub(crate) requests: Vec<UpcastRequest>,
@@ -67,6 +70,32 @@ impl Sidecar {
             },
             None => any.clone(),
         }
+    }
+
+    /// A stored event's answer: its parts when a split applies, (n, 0)
+    /// carrying the count, else the event upcast, keyed by its sequence.
+    fn answer_event(&self, sequence: u64, any: &Any) -> Vec<cpb::Upcasted> {
+        let Some(parts) = self.splits.get(&bare(any)) else {
+            return vec![cpb::Upcasted {
+                key: Some(upcasted::Key::Sequence(Sequence::at(sequence))),
+                payload: Some(self.upcast_one(any)),
+            }];
+        };
+        let count = u32::try_from(parts.len()).ok();
+        (0u32..)
+            .zip(parts)
+            .map(|(sub, part)| cpb::Upcasted {
+                key: Some(upcasted::Key::Sequence(Sequence {
+                    sequence,
+                    sub,
+                    sub_count: (sub == 0).then_some(count).flatten(),
+                })),
+                payload: Some(Any {
+                    type_url: any.type_url.replace(&bare(any), part),
+                    value: any.value.clone(),
+                }),
+            })
+            .collect()
     }
 
     /// The answer to `request`, keyed as the script says.
@@ -97,7 +126,9 @@ impl Sidecar {
                         .filter_map(|s| by(*s))
                         .map(|(s, e)| keyed(s, &e))
                         .collect(),
-                    _ => events.iter().map(|(s, e)| keyed(*s, e)).collect(),
+                    _ => (events.iter())
+                        .flat_map(|(s, e)| self.answer_event(*s, e))
+                        .collect(),
                 };
                 match &self.keying {
                     Keying::Missing(sequence) => {
@@ -454,4 +485,199 @@ fn reports_not_serving(w: &mut Coordinator, domain: String) {
     // The kernel answers what needs the sidecar UNAVAILABLE while it is
     // down: its readiness is the host's to report (C-0681, the host's).
     assert!(w.sidecar(&domain).down);
+}
+
+#[given(regex = r#"^the "(\w+)" upcaster sidecar splits (\w+) into (\w+) and (\w+)$"#)]
+fn sidecar_splits(w: &mut Coordinator, domain: String, old: String, first: String, second: String) {
+    w.sidecar(&domain).splits.insert(old, vec![first, second]);
+}
+
+/// The projector a scenario names, else the one it speaks of as "a
+/// projector": over `order`, created when first named.
+fn projector_named(w: &mut Coordinator, name: &str) -> String {
+    w.projectors
+        .entry(name.to_string())
+        .or_insert_with(|| Projected {
+            domains: vec!["order".to_string()],
+            ..Projected::default()
+        });
+    name.to_string()
+}
+
+#[given(regex = r#"^a projector "(\w+)" that answers success for (\w+) and fails for (\w+)$"#)]
+fn projector_failing_on(w: &mut Coordinator, name: String, _succeeds: String, fails: String) {
+    projector_named(w, &name);
+    if let Some(projected) = w.projectors.get_mut(&name) {
+        projected.fails_on = Some(fails);
+    }
+}
+
+#[when(
+    regex = r#"^the coordinator delivers the stream of order "([\w-]+)" to (?:a projector|"(\w+)")$"#
+)]
+async fn delivers_stream(w: &mut Coordinator, order: String, name: String) {
+    w.speak_of(&order);
+    let name = match name.is_empty() {
+        true => "projector".to_string(),
+        false => name,
+    };
+    projector_named(w, &name);
+    catches_up(w, name).await;
+}
+
+/// Every book the projector a scenario speaks of was handed.
+fn handed_books(w: &Coordinator) -> Vec<EventBook> {
+    let projected = w.projectors.values().next().expect("a projector");
+    locked(&projected.books).clone()
+}
+
+/// The pages of the first book handed: the type and sequence of each.
+fn handed_parts(w: &Coordinator) -> Vec<(String, Sequence)> {
+    let book = handed_books(w).into_iter().next().expect("a book handed");
+    (book.pages.iter())
+        .map(|page| {
+            let event = angzarr_embedded::angzarr_router::page_event(page).map(bare);
+            (event.unwrap_or_default(), page.sequence.unwrap_or_default())
+        })
+        .collect()
+}
+
+#[then(
+    regex = r"^the projector receives (\w+) as part 0 of sequence (\d+), carrying a part count of (\d+), then (\w+) as part 1 of sequence (\d+)$"
+)]
+fn receives_parts(
+    w: &mut Coordinator,
+    first: String,
+    sequence: u64,
+    count: u32,
+    second: String,
+    again: u64,
+) {
+    let part = |sub, sub_count| Sequence {
+        sequence,
+        sub,
+        sub_count,
+    };
+    assert_eq!(sequence, again);
+    assert_eq!(
+        handed_parts(w),
+        [(first, part(0, Some(count))), (second, part(1, None))]
+    );
+}
+
+#[then("both parts are in the same book, consecutive and in part order")]
+fn parts_in_one_book(w: &mut Coordinator) {
+    let books = handed_books(w);
+    assert_eq!(books.len(), 1, "one book: {books:?}");
+    let subs: Vec<u32> = handed_parts(w).iter().map(|(_, at)| at.sub).collect();
+    assert_eq!(subs, [0, 1]);
+}
+
+#[then("each part keeps the EventMeta of the stored event")]
+fn parts_keep_meta(w: &mut Coordinator) {
+    let stored = w.pages(&w.order());
+    let book = handed_books(w).remove(0);
+    for part in &book.pages {
+        let at = stored
+            .iter()
+            .find(|page| page.plain_sequence() == part.plain_sequence())
+            .expect("its stored event");
+        assert_eq!(part.meta, at.meta);
+    }
+}
+
+#[given(
+    regex = r#"^a policy "(\w+)" that sends one (\w+) to "([\w-]+)" "([^"]+)" for each of (\w+) and (\w+)$"#
+)]
+fn sends_one_for_each(
+    w: &mut Coordinator,
+    name: String,
+    command: String,
+    domain: String,
+    root: String,
+    first: String,
+    second: String,
+) {
+    let header = Header {
+        name,
+        input: "order".to_string(),
+        output: domain.clone(),
+    };
+    for on in [first, second] {
+        let reaction = reaction(&on, &domain, &command, Root::Named(root.clone()));
+        reacts(w, &header, reaction);
+    }
+}
+
+#[when(regex = r#"^the policy reacts to the stream of order "([\w-]+)"$"#)]
+async fn policy_reacts_to_stream(w: &mut Coordinator, order: String) {
+    w.speak_of(&order);
+    w.begin();
+    w.resume().await.expect("the policy reacts");
+}
+
+/// The produced provenance of each `command` `domain`'s `root` handled.
+fn produced_handled(
+    w: &mut Coordinator,
+    domain: &str,
+    root: &str,
+    command: &str,
+) -> Vec<CommandPage> {
+    (w.business(domain).delivered().into_iter())
+        .filter(|delivered| delivered.payload().is_some_and(|p| bare(&p) == command))
+        .filter(|delivered| delivered.cover().and_then(|c| c.root) == Some(root_of(root)))
+        .filter_map(|delivered| match delivered.input()? {
+            Input::Command(book) => book.page,
+            Input::Fact(_) => None,
+        })
+        .collect()
+}
+
+#[then(regex = r#"^"([\w-]+)" "([^"]+)" handles two (\w+) commands with different command ids$"#)]
+fn handles_two_distinct(w: &mut Coordinator, domain: String, root: String, command: String) {
+    let pages = produced_handled(w, &domain, &root, &command);
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    assert_ne!(pages[0].command_id, pages[1].command_id);
+}
+
+#[then(
+    regex = r#"^one names part 0 of sequence (\d+) of order "([\w-]+)" as its causation and the other part 1$"#
+)]
+fn causes_name_parts(w: &mut Coordinator, sequence: u64, order: String) {
+    let cover = w.cover("order", &order);
+    let mut causes: Vec<(u64, u32)> = Vec::new();
+    let domains: Vec<String> = w.domains.keys().cloned().collect();
+    for domain in domains {
+        for delivered in w.business(&domain).delivered() {
+            let Some(Input::Command(book)) = delivered.input() else {
+                continue;
+            };
+            let Some(command_page::Provenance::Produced(produced)) =
+                book.page.and_then(|page| page.provenance)
+            else {
+                continue;
+            };
+            let trigger = produced.causation.unwrap_or_default();
+            if trigger.stream.as_ref() == Some(&cover) {
+                let at = trigger.sequence.unwrap_or_default();
+                causes.push((at.sequence, at.sub));
+            }
+        }
+    }
+    causes.sort_unstable();
+    assert_eq!(causes, [(sequence, 0), (sequence, 1)]);
+}
+
+#[then("both parts are delivered again")]
+async fn parts_delivered_again(w: &mut Coordinator) {
+    let name = w.projectors.keys().next().cloned().expect("a projector");
+    catches_up(w, name).await;
+    let books = handed_books(w);
+    assert_eq!(books.len(), 2, "{books:?}");
+    for book in books {
+        let subs: Vec<u32> = (book.pages.iter())
+            .map(|page| page.sequence.unwrap_or_default().sub)
+            .collect();
+        assert_eq!(subs, [0, 1]);
+    }
 }

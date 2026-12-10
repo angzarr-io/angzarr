@@ -167,12 +167,14 @@ const UNBOUND_COMMUTATIVE_LOG: Tag = Tag {
     why: "no log seam: a stale COMMUTATIVE command is accepted at the head, but the mode, expected sequence, head and pairs matched are recorded in no trace or log",
 };
 
-/// Split upcasts (decision 14.123) are not built: the kernel keys an
-/// upcaster's answer by plain sequence, so a split is answered as a keying
-/// error, and no part, part count or split check exists.
-const UNBOUND_UPCAST_SPLIT: Tag = Tag {
-    name: "unbound_upcast_split",
-    why: "the kernel keys an upcaster's answer by plain sequence: a split event is a keying error, so no part, part count or ANGZARR_REASON_SPLIT_INCOMPLETE check exists yet",
+/// angzarr-embedded takes no event book from outside: every book it hands
+/// a handler it builds itself, from the store, splicing its upcaster's
+/// answer (angzarr-proto's `split::splice`), which refuses a split not
+/// answered whole as the upcaster's rule bug (C-0821#3). No surface
+/// receives a book it could refuse ANGZARR_REASON_SPLIT_INCOMPLETE.
+const NO_BOOK_INPUT: Tag = Tag {
+    name: "unsupported_book_input",
+    why: "no surface takes an event book from outside: every book is built by the kernel's own upcast splice, which refuses a split not answered whole as the upcaster's rule bug",
 };
 
 /// A catch-up projector reads its sources past its positions, so it is
@@ -376,11 +378,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0586", UNBOUND),
     ("C-0680", UNBOUND_PM_EVENTS),
     ("C-0681", UNBOUND_HOST),
-    ("C-1003", UNBOUND_UPCAST_SPLIT),
     ("C-1004", NO_QUERY),
-    ("C-1005", UNBOUND_UPCAST_SPLIT),
-    ("C-1006", UNBOUND_UPCAST_SPLIT),
-    ("C-1007", UNBOUND_UPCAST_SPLIT),
+    ("C-1007", NO_BOOK_INPUT),
     // wire_versioning.feature
     ("C-0883", UNBOUND_WIRE_VERSIONING),
     ("C-0884", UNBOUND_WIRE_VERSIONING),

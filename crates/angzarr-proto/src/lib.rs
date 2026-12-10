@@ -45,6 +45,10 @@
 //! [`ids::compute_root`], [`ids::reaction_id`],
 //! [`ids::external_fact_id`] and [`ids::external_fact_correlation`].
 //!
+//! [`split`] splices an upcaster's answer into a stream's pages, a split
+//! event's parts in its place (decision 14.123), for every runtime that
+//! upcasts.
+//!
 //! [`protos`] embeds the `.proto` sources themselves, for dependents whose
 //! own protos import angzarr's (the `component`, `command`, `fact` and
 //! `event` options), and [`FILE_DESCRIPTOR_SET`] their compiled descriptors,
@@ -132,6 +136,7 @@ mod diagnostic;
 pub mod ids;
 pub mod protos;
 mod sequence;
+pub mod split;
 pub mod wire;
 
 pub use uuid;
