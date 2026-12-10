@@ -176,6 +176,9 @@ pub(crate) struct Conn {
     pool: Pooled,
     watch: Pooled,
     sent: AtomicU64,
+    /// Whether the one connection is the database itself (see
+    /// [`settling`](Conn::settling)).
+    in_memory: bool,
 }
 
 impl Conn {
@@ -185,6 +188,7 @@ impl Conn {
             pool: Pooled::many(CONNECTIONS, options.clone()),
             watch: Pooled::one(options),
             sent: AtomicU64::new(0),
+            in_memory: false,
         }
     }
 
@@ -195,6 +199,7 @@ impl Conn {
             pool: only.clone(),
             watch: only,
             sent: AtomicU64::new(0),
+            in_memory: true,
         }
     }
 
@@ -233,6 +238,23 @@ impl Conn {
     pub(crate) async fn settled(&self) {
         settle(&self.watch.pool).await;
         settle(&self.pool.pool).await;
+    }
+
+    /// `call`, and for a store in memory its connection back in the pool
+    /// before this returns. A connection a call lets go of goes back on a
+    /// task of the caller's runtime (see [`settle`]), and a caller whose
+    /// runtime ends with its call would drop that task, and with it the
+    /// store's one connection, which is the database: every later call
+    /// would be refused (`connection-lost`). `call` is a future that owns
+    /// its connection, so it has let go of it when it completes. A store on
+    /// a file loses nothing by it (its next call connects again, and its
+    /// data is in the file), so it does not wait.
+    pub(crate) async fn settling<T>(&self, call: impl std::future::Future<Output = T>) -> T {
+        let done = call.await;
+        if self.in_memory {
+            settle(&self.pool.pool).await;
+        }
+        done
     }
 
     /// Close every connection, the watch's first, waiting until each is
@@ -554,24 +576,32 @@ impl SqliteStore {
 
     /// This store's wire stamp.
     pub async fn wire_stamp(&self) -> Result<WireStamp, StoreError> {
-        crate::stamp::read(&mut *self.connection().await?)
-            .await?
-            .ok_or_else(|| StoreError::WireUnknownVersion {
-                wire: WireVersion::UNSTAMPED,
+        self.conn
+            .settling(async {
+                crate::stamp::read(&mut *self.connection().await?)
+                    .await?
+                    .ok_or_else(|| StoreError::WireUnknownVersion {
+                        wire: WireVersion::UNSTAMPED,
+                    })
             })
+            .await
     }
 
     /// Every snapshot removed: snapshots are a cache, so the next load of each
     /// stream replays it whole and its next write stores a fresh one. How many
     /// were removed.
     pub async fn purge_snapshots(&self) -> Result<u64, StoreError> {
-        let removed = self
-            .conn
-            .exec()
-            .await?
-            .built_execute(statements::delete_snapshots())
-            .await;
-        self.pushed(removed)
+        self.conn
+            .settling(async {
+                let removed = self
+                    .conn
+                    .exec()
+                    .await?
+                    .built_execute(statements::delete_snapshots())
+                    .await;
+                self.pushed(removed)
+            })
+            .await
     }
 
     /// Re-encode every page and snapshot an older wire package wrote as the
@@ -579,7 +609,9 @@ impl SqliteStore {
     /// the current version. Reading never needs it: an old row is decoded as
     /// its own version; it is for the day a decoder is retired.
     pub async fn rewrite_to_current(&self) -> Result<crate::WireRewritten, StoreError> {
-        crate::stamp::rewrite(&mut *self.connection().await?).await
+        self.conn
+            .settling(async { crate::stamp::rewrite(&mut *self.connection().await?).await })
+            .await
     }
 
     /// Whether the database file is sound: SQLite's `PRAGMA
@@ -599,22 +631,26 @@ impl SqliteStore {
     /// failure to run the check is the store's error
     /// (`angzarr-store-sqlite-unavailable`), not damage found.
     pub async fn integrity_check(&mut self) -> Result<Integrity, StoreError> {
-        let mut conn = self.conn.acquire().await?;
-        let reported: Vec<String> = match sqlx::query_scalar("PRAGMA integrity_check")
-            .fetch_all(&mut *conn)
+        self.conn
+            .settling(async {
+                let mut conn = self.conn.acquire().await?;
+                let reported: Vec<String> = match sqlx::query_scalar("PRAGMA integrity_check")
+                    .fetch_all(&mut *conn)
+                    .await
+                {
+                    Ok(reported) => reported,
+                    Err(error) if primary_code(&error) == Some(SQLITE_CORRUPT) => {
+                        let message = error.as_database_error().map(|e| e.message().to_string());
+                        message.into_iter().collect()
+                    }
+                    Err(error) => return Err(unavailable(error)),
+                };
+                Ok(match reported.as_slice() {
+                    [only] if only == "ok" => Integrity::Intact,
+                    _ => Integrity::Damaged(Damage { problems: reported }),
+                })
+            })
             .await
-        {
-            Ok(reported) => reported,
-            Err(error) if primary_code(&error) == Some(SQLITE_CORRUPT) => {
-                let message = error.as_database_error().map(|e| e.message().to_string());
-                message.into_iter().collect()
-            }
-            Err(error) => return Err(unavailable(error)),
-        };
-        Ok(match reported.as_slice() {
-            [only] if only == "ok" => Integrity::Intact,
-            _ => Integrity::Damaged(Damage { problems: reported }),
-        })
     }
 
     /// The build's migration set, in version order: what an open applies,
@@ -1488,52 +1524,56 @@ impl EventStore for SqliteStore {
     /// own and its dead letters kept. Nothing is held open
     /// after it returns; a failure lands nothing.
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
-        let Exec { mut conn, sent } = self.conn.exec().await?;
-        sent.fetch_add(1, Ordering::Relaxed);
-        // Committed below or rolled back: an error returned with `?`, a
-        // panic, or this future dropped anywhere before the commit drops
-        // `tx` uncommitted, which rolls it back before its connection goes
-        // back to the pool (sqlx-core 0.8.6's `Transaction` drop and pool
-        // return; the invariant is [`pool`]'s).
-        let tx = conn
-            .begin_with("BEGIN IMMEDIATE")
+        self.conn
+            .settling(async {
+                let Exec { mut conn, sent } = self.conn.exec().await?;
+                sent.fetch_add(1, Ordering::Relaxed);
+                // Committed below or rolled back: an error returned with `?`, a
+                // panic, or this future dropped anywhere before the commit drops
+                // `tx` uncommitted, which rolls it back before its connection goes
+                // back to the pool (sqlx-core 0.8.6's `Transaction` drop and pool
+                // return; the invariant is [`pool`]'s).
+                let tx = conn
+                    .begin_with("BEGIN IMMEDIATE")
+                    .await
+                    .map_err(unavailable)?;
+                let mut ex = Exec { conn: tx, sent };
+                let landed = ex.land(&write).await?;
+                for (key, next) in write.positions {
+                    ex.put_position(*key, *next).await?;
+                }
+                // The stream the entries order on: the one the write appends to, at
+                // its first sequence; for a write appending none (a policy's step),
+                // its trigger's, at the triggering event's sequence, the position it
+                // moves to less one (owner ruling 2026-10-31, angzarr-ports' O7).
+                let at = match write.events {
+                    Some(append) => Some((append.stream, append.expected)),
+                    None => write
+                        .positions
+                        .first()
+                        .map(|(key, next)| (key.stream, next.saturating_sub(1))),
+                };
+                for id in write.cleared {
+                    ex.execute(statements::CLEAR, [Value::Blob(id.as_bytes().to_vec())])
+                        .await?;
+                }
+                for (place, entry) in write.outbox.iter().enumerate() {
+                    ex.put_outbox(entry, at, place, &landed.edition_streams)
+                        .await?;
+                }
+                for letter in write.dead_letters {
+                    ex.put_dead_letter(letter).await?;
+                }
+                #[cfg(test)]
+                self.stall.at(stall::Point::Write).await;
+                ex.count();
+                ex.conn.commit().await.map_err(unavailable)?;
+                self.signal.notify();
+                Ok(Written {
+                    next_sequence: landed.next_sequence,
+                })
+            })
             .await
-            .map_err(unavailable)?;
-        let mut ex = Exec { conn: tx, sent };
-        let landed = ex.land(&write).await?;
-        for (key, next) in write.positions {
-            ex.put_position(*key, *next).await?;
-        }
-        // The stream the entries order on: the one the write appends to, at
-        // its first sequence; for a write appending none (a policy's step),
-        // its trigger's, at the triggering event's sequence, the position it
-        // moves to less one (owner ruling 2026-10-31, angzarr-ports' O7).
-        let at = match write.events {
-            Some(append) => Some((append.stream, append.expected)),
-            None => write
-                .positions
-                .first()
-                .map(|(key, next)| (key.stream, next.saturating_sub(1))),
-        };
-        for id in write.cleared {
-            ex.execute(statements::CLEAR, [Value::Blob(id.as_bytes().to_vec())])
-                .await?;
-        }
-        for (place, entry) in write.outbox.iter().enumerate() {
-            ex.put_outbox(entry, at, place, &landed.edition_streams)
-                .await?;
-        }
-        for letter in write.dead_letters {
-            ex.put_dead_letter(letter).await?;
-        }
-        #[cfg(test)]
-        self.stall.at(stall::Point::Write).await;
-        ex.count();
-        ex.conn.commit().await.map_err(unavailable)?;
-        self.signal.notify();
-        Ok(Written {
-            next_sequence: landed.next_sequence,
-        })
     }
 
     /// One statement when the read runs to the end ([`Exec::read_to_end`]),
@@ -1545,26 +1585,32 @@ impl EventStore for SqliteStore {
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        if to.is_none() {
-            return ex.read_to_end(stream, from).await;
-        }
-        ex.count();
-        let tx = ex.conn.begin().await.map_err(unavailable)?;
-        let mut moment = Exec {
-            conn: tx,
-            sent: ex.sent,
-        };
-        let slice = moment.read(stream, from, to).await?;
-        #[cfg(test)]
-        self.stall.at(stall::Point::Read).await;
-        moment.count();
-        moment.conn.commit().await.map_err(unavailable)?;
-        Ok(slice)
+        self.conn
+            .settling(async {
+                let mut ex = self.conn.exec().await?;
+                if to.is_none() {
+                    return ex.read_to_end(stream, from).await;
+                }
+                ex.count();
+                let tx = ex.conn.begin().await.map_err(unavailable)?;
+                let mut moment = Exec {
+                    conn: tx,
+                    sent: ex.sent,
+                };
+                let slice = moment.read(stream, from, to).await?;
+                #[cfg(test)]
+                self.stall.at(stall::Point::Read).await;
+                moment.count();
+                moment.conn.commit().await.map_err(unavailable)?;
+                Ok(slice)
+            })
+            .await
     }
 
     async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
-        self.conn.exec().await?.head(stream).await
+        self.conn
+            .settling(async { self.conn.exec().await?.head(stream).await })
+            .await
     }
 
     async fn find_command(
@@ -1573,20 +1619,28 @@ impl EventStore for SqliteStore {
         command_id: Uuid,
     ) -> Result<Vec<EventPage>, StoreError> {
         self.conn
-            .exec()
-            .await?
-            .find_command(stream, command_id)
+            .settling(async {
+                self.conn
+                    .exec()
+                    .await?
+                    .find_command(stream, command_id)
+                    .await
+            })
             .await
     }
 
     async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        self.conn.exec().await?.covers(domain).await
+        self.conn
+            .settling(async { self.conn.exec().await?.covers(domain).await })
+            .await
     }
 }
 
 impl SnapshotStore for SqliteStore {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
-        self.conn.exec().await?.read_snapshot(stream).await
+        self.conn
+            .settling(async { self.conn.exec().await?.read_snapshot(stream).await })
+            .await
     }
 
     async fn write_snapshot(
@@ -1594,23 +1648,29 @@ impl SnapshotStore for SqliteStore {
         stream: StreamRef<'_>,
         snapshot: &Snapshot,
     ) -> Result<(), StoreError> {
-        let cover = stream.to_cover();
-        let written = self
-            .conn
-            .exec()
-            .await?
-            .built_execute(statements::upsert_snapshot::<SqliteDialect>(
-                &cover, snapshot,
-            )?)
+        self.conn
+            .settling(async {
+                let cover = stream.to_cover();
+                let written = self
+                    .conn
+                    .exec()
+                    .await?
+                    .built_execute(statements::upsert_snapshot::<SqliteDialect>(
+                        &cover, snapshot,
+                    )?)
+                    .await
+                    .map(drop);
+                self.pushed(written)
+            })
             .await
-            .map(drop);
-        self.pushed(written)
     }
 }
 
 impl PositionStore for SqliteStore {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
-        self.conn.exec().await?.position(key).await
+        self.conn
+            .settling(async { self.conn.exec().await?.position(key).await })
+            .await
     }
 }
 
@@ -1622,77 +1682,83 @@ impl angzarr_ports::Purge for SqliteStore {
     /// (14.43), so a write landing between the caller's read and the purge
     /// is caught; a refusal rolls back, deleting nothing.
     async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
-        let Exec { mut conn, sent } = self.conn.exec().await?;
-        sent.fetch_add(1, Ordering::Relaxed);
-        let tx = conn
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(unavailable)?;
-        let mut ex = Exec { conn: tx, sent };
-        let actual = ex.head(stream).await?.next_sequence;
-        if actual != expected {
-            return Err(StoreError::conflict(stream, expected, actual));
-        }
-        let cover = stream.to_cover();
-        // The stream is kept, main's or an edition's: the events after its
-        // last tombstone are deleted (an edition's fork stays, it is what
-        // makes the edition) and a tombstone follows them, if there were
-        // any, at the head as the stream reads. The tombstone is inserted
-        // first, where the stream runs on (migration 0010's trigger takes a
-        // row nowhere else), then the events below it are deleted: a stream
-        // is dense from 0 or from its latest tombstone, so it holds events
-        // after `from` exactly when its head is past `from`.
-        let own = match stream.edition {
-            None => Some(-1),
-            Some(_) => ex.own_first(stream).await?,
-        };
-        let deleted = match own {
-            None => 0,
-            Some(fork) => {
-                let mut from = u64::try_from(fork + 1).unwrap_or(0);
-                let [domain, root, edition] = view_of(stream);
-                let candidates = ex
-                    .pages(
-                        stream,
-                        statements::TOMBSTONE_CANDIDATES,
-                        [
-                            domain,
-                            root,
-                            edition,
-                            Value::Blob(tombstone::StreamClosed::type_url().into_bytes()),
-                        ],
-                    )
+        self.conn
+            .settling(async {
+                let Exec { mut conn, sent } = self.conn.exec().await?;
+                sent.fetch_add(1, Ordering::Relaxed);
+                let tx = conn
+                    .begin_with("BEGIN IMMEDIATE")
+                    .await
+                    .map_err(unavailable)?;
+                let mut ex = Exec { conn: tx, sent };
+                let actual = ex.head(stream).await?.next_sequence;
+                if actual != expected {
+                    return Err(StoreError::conflict(stream, expected, actual));
+                }
+                let cover = stream.to_cover();
+                // The stream is kept, main's or an edition's: the events after its
+                // last tombstone are deleted (an edition's fork stays, it is what
+                // makes the edition) and a tombstone follows them, if there were
+                // any, at the head as the stream reads. The tombstone is inserted
+                // first, where the stream runs on (migration 0010's trigger takes a
+                // row nowhere else), then the events below it are deleted: a stream
+                // is dense from 0 or from its latest tombstone, so it holds events
+                // after `from` exactly when its head is past `from`.
+                let own = match stream.edition {
+                    None => Some(-1),
+                    Some(_) => ex.own_first(stream).await?,
+                };
+                let deleted = match own {
+                    None => 0,
+                    Some(fork) => {
+                        let mut from = u64::try_from(fork + 1).unwrap_or(0);
+                        let [domain, root, edition] = view_of(stream);
+                        let candidates = ex
+                            .pages(
+                                stream,
+                                statements::TOMBSTONE_CANDIDATES,
+                                [
+                                    domain,
+                                    root,
+                                    edition,
+                                    Value::Blob(tombstone::StreamClosed::type_url().into_bytes()),
+                                ],
+                            )
+                            .await?;
+                        if let Some(last) = candidates.iter().find(|page| tombstone::is(page)) {
+                            from = from.max(last.sequence + 1);
+                        }
+                        if actual <= from {
+                            0
+                        } else {
+                            let closed = [tombstone::page(actual)];
+                            ex.built_execute(statements::insert_pages::<SqliteDialect>(
+                                &cover, &closed,
+                            )?)
+                            .await?;
+                            ex.built_execute(statements::delete_events_between::<SqliteDialect>(
+                                &cover, from, actual,
+                            ))
+                            .await?
+                        }
+                    }
+                };
+                ex.built_execute(statements::delete_snapshot::<SqliteDialect>(&cover))
                     .await?;
-                if let Some(last) = candidates.iter().find(|page| tombstone::is(page)) {
-                    from = from.max(last.sequence + 1);
+                // The positions on it stay: they are its drivers' record of what
+                // their handlers processed, which a purge never touches (14.68).
+                ex.delete_letters(stream).await?;
+                if deleted > 0 {
+                    ex.touch(stream, true).await?;
                 }
-                if actual <= from {
-                    0
-                } else {
-                    let closed = [tombstone::page(actual)];
-                    ex.built_execute(statements::insert_pages::<SqliteDialect>(&cover, &closed)?)
-                        .await?;
-                    ex.built_execute(statements::delete_events_between::<SqliteDialect>(
-                        &cover, from, actual,
-                    ))
-                    .await?
-                }
-            }
-        };
-        ex.built_execute(statements::delete_snapshot::<SqliteDialect>(&cover))
-            .await?;
-        // The positions on it stay: they are its drivers' record of what
-        // their handlers processed, which a purge never touches (14.68).
-        ex.delete_letters(stream).await?;
-        if deleted > 0 {
-            ex.touch(stream, true).await?;
-        }
-        #[cfg(test)]
-        self.stall.at(stall::Point::Purge).await;
-        ex.count();
-        ex.conn.commit().await.map_err(unavailable)?;
-        self.signal.notify();
-        Ok(deleted)
+                #[cfg(test)]
+                self.stall.at(stall::Point::Purge).await;
+                ex.count();
+                ex.conn.commit().await.map_err(unavailable)?;
+                self.signal.notify();
+                Ok(deleted)
+            })
+            .await
     }
 }
 
@@ -1700,62 +1766,80 @@ impl angzarr_ports::Purge for SqliteStore {
 /// transaction, as a write's, so what it answers is what it removed.
 impl DeadLetterStore for SqliteStore {
     async fn dead_letters(&self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
-        self.conn.exec().await?.letters_of(stream).await
+        self.conn
+            .settling(async { self.conn.exec().await?.letters_of(stream).await })
+            .await
     }
 
     async fn dead_letter(&self, key: DeadLetterKey<'_>) -> Result<Option<DeadLetter>, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let found = ex
-            .dead_letters(key.stream, statements::DEAD_LETTER, letter_key(key))
-            .await?;
-        Ok(found.into_iter().next())
+        self.conn
+            .settling(async {
+                let mut ex = self.conn.exec().await?;
+                let found = ex
+                    .dead_letters(key.stream, statements::DEAD_LETTER, letter_key(key))
+                    .await?;
+                Ok(found.into_iter().next())
+            })
+            .await
     }
 
     async fn dead_lettered(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        let mut covers = Vec::new();
-        for row in self
-            .conn
-            .exec()
-            .await?
-            .rows(statements::DEAD_LETTERED, [Value::Text(domain.to_string())])
-            .await?
-        {
-            let edition: String = row.try_get(0).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
-            covers.push(rows::cover::<SqliteDialect>(domain, edition, &root)?);
-        }
-        Ok(covers)
+        self.conn
+            .settling(async {
+                let mut covers = Vec::new();
+                for row in self
+                    .conn
+                    .exec()
+                    .await?
+                    .rows(statements::DEAD_LETTERED, [Value::Text(domain.to_string())])
+                    .await?
+                {
+                    let edition: String = row.try_get(0).map_err(unavailable)?;
+                    let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
+                    covers.push(rows::cover::<SqliteDialect>(domain, edition, &root)?);
+                }
+                Ok(covers)
+            })
+            .await
     }
 
     async fn drain_dead_letters(
         &self,
         stream: StreamRef<'_>,
     ) -> Result<Vec<DeadLetter>, StoreError> {
-        let Exec { mut conn, sent } = self.conn.exec().await?;
-        sent.fetch_add(1, Ordering::Relaxed);
-        let tx = conn
-            .begin_with("BEGIN IMMEDIATE")
+        self.conn
+            .settling(async {
+                let Exec { mut conn, sent } = self.conn.exec().await?;
+                sent.fetch_add(1, Ordering::Relaxed);
+                let tx = conn
+                    .begin_with("BEGIN IMMEDIATE")
+                    .await
+                    .map_err(unavailable)?;
+                let mut ex = Exec { conn: tx, sent };
+                let drained = ex.letters_of(stream).await?;
+                ex.delete_letters(stream).await?;
+                ex.count();
+                ex.conn.commit().await.map_err(unavailable)?;
+                self.signal.notify();
+                Ok(drained)
+            })
             .await
-            .map_err(unavailable)?;
-        let mut ex = Exec { conn: tx, sent };
-        let drained = ex.letters_of(stream).await?;
-        ex.delete_letters(stream).await?;
-        ex.count();
-        ex.conn.commit().await.map_err(unavailable)?;
-        self.signal.notify();
-        Ok(drained)
     }
 
     async fn remove_dead_letters(&self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let mut removed = 0;
-        for key in keys {
-            removed += ex
-                .execute(statements::REMOVE_DEAD_LETTER, letter_key(*key))
-                .await?;
-        }
-        drop(ex);
-        self.pushed(Ok(removed))
+        self.conn
+            .settling(async {
+                let mut ex = self.conn.exec().await?;
+                let mut removed = 0;
+                for key in keys {
+                    removed += ex
+                        .execute(statements::REMOVE_DEAD_LETTER, letter_key(*key))
+                        .await?;
+                }
+                drop(ex);
+                self.pushed(Ok(removed))
+            })
+            .await
     }
 }
 
@@ -1763,31 +1847,35 @@ impl Editions for SqliteStore {
     /// One read: every edition stream's first row, its fork, grouped by
     /// edition (`events_of_editions` holds just those rows).
     async fn list_editions(&self) -> Result<Vec<EditionSummary>, StoreError> {
-        let rows = self
-            .conn
-            .exec()
-            .await?
-            .rows(statements::LIST_EDITIONS, [])
-            .await?;
-        let mut editions: Vec<EditionSummary> = Vec::new();
-        for row in rows {
-            let name: String = row.try_get(0).map_err(unavailable)?;
-            let domain: String = row.try_get(1).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-            let fork: i64 = row.try_get(3).map_err(unavailable)?;
-            let fork = EventRef {
-                stream: Some(rows::cover::<SqliteDialect>(&domain, name.clone(), &root)?),
-                sequence: fork.unsigned_abs(),
-            };
-            match editions.last_mut() {
-                Some(last) if last.name == name => last.forks.push(fork),
-                _ => editions.push(EditionSummary {
-                    name,
-                    forks: vec![fork],
-                }),
-            }
-        }
-        Ok(editions)
+        self.conn
+            .settling(async {
+                let rows = self
+                    .conn
+                    .exec()
+                    .await?
+                    .rows(statements::LIST_EDITIONS, [])
+                    .await?;
+                let mut editions: Vec<EditionSummary> = Vec::new();
+                for row in rows {
+                    let name: String = row.try_get(0).map_err(unavailable)?;
+                    let domain: String = row.try_get(1).map_err(unavailable)?;
+                    let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
+                    let fork: i64 = row.try_get(3).map_err(unavailable)?;
+                    let fork = EventRef {
+                        stream: Some(rows::cover::<SqliteDialect>(&domain, name.clone(), &root)?),
+                        sequence: fork.unsigned_abs(),
+                    };
+                    match editions.last_mut() {
+                        Some(last) if last.name == name => last.forks.push(fork),
+                        _ => editions.push(EditionSummary {
+                            name,
+                            forks: vec![fork],
+                        }),
+                    }
+                }
+                Ok(editions)
+            })
+            .await
     }
 
     /// One `BEGIN IMMEDIATE` transaction, as a purge's: the stream's events
@@ -1795,21 +1883,25 @@ impl Editions for SqliteStore {
     /// entries of its edition written with it go together, and the stream
     /// reads as main's again. Nothing is appended and main is not touched.
     async fn remove_edition_stream(&self, stream: StreamRef<'_>) -> Result<u64, StoreError> {
-        if stream.edition.is_none() {
-            return Err(StoreError::EditionNameRequired);
-        }
-        let Exec { mut conn, sent } = self.conn.exec().await?;
-        sent.fetch_add(1, Ordering::Relaxed);
-        let tx = conn
-            .begin_with("BEGIN IMMEDIATE")
+        self.conn
+            .settling(async {
+                if stream.edition.is_none() {
+                    return Err(StoreError::EditionNameRequired);
+                }
+                let Exec { mut conn, sent } = self.conn.exec().await?;
+                sent.fetch_add(1, Ordering::Relaxed);
+                let tx = conn
+                    .begin_with("BEGIN IMMEDIATE")
+                    .await
+                    .map_err(unavailable)?;
+                let mut ex = Exec { conn: tx, sent };
+                let removed = ex.remove_rows(stream).await?;
+                ex.count();
+                ex.conn.commit().await.map_err(unavailable)?;
+                self.signal.notify();
+                Ok(removed)
+            })
             .await
-            .map_err(unavailable)?;
-        let mut ex = Exec { conn: tx, sent };
-        let removed = ex.remove_rows(stream).await?;
-        ex.count();
-        ex.conn.commit().await.map_err(unavailable)?;
-        self.signal.notify();
-        Ok(removed)
     }
 }
 
@@ -1832,26 +1924,34 @@ fn outbox_entries(rows: Vec<SqliteRow>) -> Result<Vec<OutboxEntry>, StoreError> 
 
 impl Outbox for SqliteStore {
     async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let rows = self
-            .conn
-            .exec()
-            .await?
-            .rows(statements::PENDING, [Value::Int(limit)])
-            .await?;
-        outbox_entries(rows)
+        self.conn
+            .settling(async {
+                let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+                let rows = self
+                    .conn
+                    .exec()
+                    .await?
+                    .rows(statements::PENDING, [Value::Int(limit)])
+                    .await?;
+                outbox_entries(rows)
+            })
+            .await
     }
 
     async fn clear(&self, ids: &[Uuid]) -> Result<u64, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let mut cleared = 0;
-        for id in ids {
-            cleared += ex
-                .execute(statements::CLEAR, [Value::Blob(id.as_bytes().to_vec())])
-                .await?;
-        }
-        drop(ex);
-        self.pushed(Ok(cleared))
+        self.conn
+            .settling(async {
+                let mut ex = self.conn.exec().await?;
+                let mut cleared = 0;
+                for id in ids {
+                    cleared += ex
+                        .execute(statements::CLEAR, [Value::Blob(id.as_bytes().to_vec())])
+                        .await?;
+                }
+                drop(ex);
+                self.pushed(Ok(cleared))
+            })
+            .await
     }
 }
 
@@ -2003,8 +2103,12 @@ impl Changes for SqliteStore {
     /// The feed kept in the database, in the transactions of the commits it
     /// tells of: it survives a reopen and is the same to every process.
     async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
-        let (identity, head) = self.conn.exec().await?.feed().await?;
-        Ok(ChangeCursor::at(identity, head))
+        self.conn
+            .settling(async {
+                let (identity, head) = self.conn.exec().await?.feed().await?;
+                Ok(ChangeCursor::at(identity, head))
+            })
+            .await
     }
 
     async fn changed_since(
@@ -2012,57 +2116,63 @@ impl Changes for SqliteStore {
         since: &ChangeCursor,
         limit: usize,
     ) -> Result<Changed, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let (identity, head) = ex.feed().await?;
-        let floor = head.saturating_sub(statements::CHANGES_KEPT as u64);
-        let at = match since.parts() {
-            Some((same, position)) if same == identity && (floor..=head).contains(&position) => {
-                position
-            }
-            _ => {
-                return Ok(Changed::Overflow {
-                    next: ChangeCursor::at(identity, head),
+        self.conn
+            .settling(async {
+                let mut ex = self.conn.exec().await?;
+                let (identity, head) = ex.feed().await?;
+                let floor = head.saturating_sub(statements::CHANGES_KEPT as u64);
+                let at = match since.parts() {
+                    Some((same, position))
+                        if same == identity && (floor..=head).contains(&position) =>
+                    {
+                        position
+                    }
+                    _ => {
+                        return Ok(Changed::Overflow {
+                            next: ChangeCursor::at(identity, head),
+                        })
+                    }
+                };
+                let taken = ex
+                    .rows(
+                        statements::CHANGES_AFTER,
+                        [
+                            Value::Int(at as i64),
+                            Value::Int(i64::try_from(limit.max(1)).unwrap_or(i64::MAX)),
+                        ],
+                    )
+                    .await?;
+                let mut next = at;
+                let mut changes: Vec<StreamChange> = Vec::new();
+                for row in taken {
+                    let seq: i64 = row.try_get(0).map_err(unavailable)?;
+                    let domain: String = row.try_get(1).map_err(unavailable)?;
+                    let edition: String = row.try_get(2).map_err(unavailable)?;
+                    let root: Vec<u8> = row.try_get(3).map_err(unavailable)?;
+                    let purged: i64 = row.try_get(4).map_err(unavailable)?;
+                    next = seq as u64;
+                    let stream = rows::cover::<SqliteDialect>(&domain, edition, &root)?;
+                    match changes.iter_mut().find(|change| change.stream == stream) {
+                        Some(seen) => seen.purged |= purged != 0,
+                        None => changes.push(StreamChange {
+                            stream,
+                            head: 0,
+                            purged: purged != 0,
+                        }),
+                    }
+                }
+                for change in &mut changes {
+                    change.head = ex
+                        .head(StreamRef::try_from(&change.stream)?)
+                        .await?
+                        .next_sequence;
+                }
+                Ok(Changed::Streams {
+                    changes,
+                    next: ChangeCursor::at(identity, next),
                 })
-            }
-        };
-        let taken = ex
-            .rows(
-                statements::CHANGES_AFTER,
-                [
-                    Value::Int(at as i64),
-                    Value::Int(i64::try_from(limit.max(1)).unwrap_or(i64::MAX)),
-                ],
-            )
-            .await?;
-        let mut next = at;
-        let mut changes: Vec<StreamChange> = Vec::new();
-        for row in taken {
-            let seq: i64 = row.try_get(0).map_err(unavailable)?;
-            let domain: String = row.try_get(1).map_err(unavailable)?;
-            let edition: String = row.try_get(2).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(3).map_err(unavailable)?;
-            let purged: i64 = row.try_get(4).map_err(unavailable)?;
-            next = seq as u64;
-            let stream = rows::cover::<SqliteDialect>(&domain, edition, &root)?;
-            match changes.iter_mut().find(|change| change.stream == stream) {
-                Some(seen) => seen.purged |= purged != 0,
-                None => changes.push(StreamChange {
-                    stream,
-                    head: 0,
-                    purged: purged != 0,
-                }),
-            }
-        }
-        for change in &mut changes {
-            change.head = ex
-                .head(StreamRef::try_from(&change.stream)?)
-                .await?
-                .next_sequence;
-        }
-        Ok(Changed::Streams {
-            changes,
-            next: ChangeCursor::at(identity, next),
-        })
+            })
+            .await
     }
 }
 
@@ -2081,16 +2191,20 @@ impl Watch for SqliteStore {
     /// write lock, and runs on a store opened by
     /// [`open_existing`](SqliteStore::open_existing).
     async fn change_token(&self) -> Result<ChangeToken, StoreError> {
-        let mut watch = Exec {
-            conn: self.conn.watching().await?,
-            sent: &self.conn.sent,
-        };
-        let rows = watch.rows(statements::CHANGE_TOKEN, []).await?;
-        let row = rows.first().ok_or_else(no_data_version)?;
-        let version: i64 = row.try_get(0).map_err(unavailable)?;
-        let changes: i64 = row.try_get(1).map_err(unavailable)?;
-        // Their bits as they are: a token is only compared for equality.
-        Ok(ChangeToken::new([version as u64, changes as u64]))
+        self.conn
+            .settling(async {
+                let mut watch = Exec {
+                    conn: self.conn.watching().await?,
+                    sent: &self.conn.sent,
+                };
+                let rows = watch.rows(statements::CHANGE_TOKEN, []).await?;
+                let row = rows.first().ok_or_else(no_data_version)?;
+                let version: i64 = row.try_get(0).map_err(unavailable)?;
+                let changes: i64 = row.try_get(1).map_err(unavailable)?;
+                // Their bits as they are: a token is only compared for equality.
+                Ok(ChangeToken::new([version as u64, changes as u64]))
+            })
+            .await
     }
 }
 
@@ -2102,26 +2216,30 @@ impl ReadUntilTime for SqliteStore {
         stream: StreamRef<'_>,
         until: &Timestamp,
     ) -> Result<Slice, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        ex.count();
-        let tx = ex.conn.begin().await.map_err(unavailable)?;
-        let mut moment = Exec {
-            conn: tx,
-            sent: ex.sent,
-        };
-        let [domain, root, edition] = view_of(stream);
-        let by = Value::Int(statements::instant_column(until));
-        let pages = moment
-            .pages(stream, statements::UNTIL, [domain, root, edition, by])
-            .await?;
-        let head = moment.head(stream).await?;
-        moment.count();
-        moment.conn.commit().await.map_err(unavailable)?;
-        Ok(Slice {
-            next_sequence: head.next_sequence,
-            last_recorded_at: head.last_recorded_at,
-            pages,
-        })
+        self.conn
+            .settling(async {
+                let mut ex = self.conn.exec().await?;
+                ex.count();
+                let tx = ex.conn.begin().await.map_err(unavailable)?;
+                let mut moment = Exec {
+                    conn: tx,
+                    sent: ex.sent,
+                };
+                let [domain, root, edition] = view_of(stream);
+                let by = Value::Int(statements::instant_column(until));
+                let pages = moment
+                    .pages(stream, statements::UNTIL, [domain, root, edition, by])
+                    .await?;
+                let head = moment.head(stream).await?;
+                moment.count();
+                moment.conn.commit().await.map_err(unavailable)?;
+                Ok(Slice {
+                    next_sequence: head.next_sequence,
+                    last_recorded_at: head.last_recorded_at,
+                    pages,
+                })
+            })
+            .await
     }
 }
 
@@ -2135,95 +2253,107 @@ impl ReadByCorrelation for SqliteStore {
         edition: Option<&str>,
         correlation_id: Uuid,
     ) -> Result<Vec<EventBook>, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        ex.count();
-        let tx = ex.conn.begin().await.map_err(unavailable)?;
-        let mut moment = Exec {
-            conn: tx,
-            sent: ex.sent,
-        };
-        let correlation = || Value::Blob(correlation_id.as_bytes().to_vec());
-        let candidates = moment
-            .rows(
-                statements::CORRELATED_STREAMS,
-                [
-                    correlation(),
-                    Value::Text(edition.unwrap_or_default().to_string()),
-                    Value::MaybeText(domain.map(str::to_string)),
-                ],
-            )
-            .await?;
-        let mut books = Vec::new();
-        for row in candidates {
-            let stream_domain: String = row.try_get(0).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
-            let stream = StreamRef {
-                domain: &stream_domain,
-                edition,
-                root: rows::stream_root(&root)?,
-            };
-            let [d, r, e] = view_of(stream);
-            let pages = moment
-                .pages(stream, statements::OF_CORRELATION, [d, r, e, correlation()])
-                .await?;
-            if pages.is_empty() {
-                continue;
-            }
-            let head = moment.head(stream).await?;
-            books.push(EventBook {
-                cover: Some(stream.to_cover()),
-                pages,
-                snapshot: None,
-                next_sequence: head.next_sequence,
-                notices: Vec::new(),
-            });
-        }
-        moment.count();
-        moment.conn.commit().await.map_err(unavailable)?;
-        Ok(books)
+        self.conn
+            .settling(async {
+                let mut ex = self.conn.exec().await?;
+                ex.count();
+                let tx = ex.conn.begin().await.map_err(unavailable)?;
+                let mut moment = Exec {
+                    conn: tx,
+                    sent: ex.sent,
+                };
+                let correlation = || Value::Blob(correlation_id.as_bytes().to_vec());
+                let candidates = moment
+                    .rows(
+                        statements::CORRELATED_STREAMS,
+                        [
+                            correlation(),
+                            Value::Text(edition.unwrap_or_default().to_string()),
+                            Value::MaybeText(domain.map(str::to_string)),
+                        ],
+                    )
+                    .await?;
+                let mut books = Vec::new();
+                for row in candidates {
+                    let stream_domain: String = row.try_get(0).map_err(unavailable)?;
+                    let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
+                    let stream = StreamRef {
+                        domain: &stream_domain,
+                        edition,
+                        root: rows::stream_root(&root)?,
+                    };
+                    let [d, r, e] = view_of(stream);
+                    let pages = moment
+                        .pages(stream, statements::OF_CORRELATION, [d, r, e, correlation()])
+                        .await?;
+                    if pages.is_empty() {
+                        continue;
+                    }
+                    let head = moment.head(stream).await?;
+                    books.push(EventBook {
+                        cover: Some(stream.to_cover()),
+                        pages,
+                        snapshot: None,
+                        next_sequence: head.next_sequence,
+                        notices: Vec::new(),
+                    });
+                }
+                moment.count();
+                moment.conn.commit().await.map_err(unavailable)?;
+                Ok(books)
+            })
+            .await
     }
 }
 
 impl ListStreams for SqliteStore {
     async fn list_streams(&self) -> Result<Vec<Cover>, StoreError> {
-        let rows = self
-            .conn
-            .exec()
-            .await?
-            .rows(statements::ALL_STREAMS, [])
-            .await?;
-        let mut covers = Vec::new();
-        for row in rows {
-            let domain: String = row.try_get(0).map_err(unavailable)?;
-            let edition: String = row.try_get(1).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-            covers.push(rows::cover::<SqliteDialect>(&domain, edition, &root)?);
-        }
-        Ok(covers)
+        self.conn
+            .settling(async {
+                let rows = self
+                    .conn
+                    .exec()
+                    .await?
+                    .rows(statements::ALL_STREAMS, [])
+                    .await?;
+                let mut covers = Vec::new();
+                for row in rows {
+                    let domain: String = row.try_get(0).map_err(unavailable)?;
+                    let edition: String = row.try_get(1).map_err(unavailable)?;
+                    let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
+                    covers.push(rows::cover::<SqliteDialect>(&domain, edition, &root)?);
+                }
+                Ok(covers)
+            })
+            .await
     }
 }
 
 impl Processed for SqliteStore {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
-        let rows = self
-            .conn
-            .exec()
-            .await?
-            .rows(
-                statements::HANDLER_POSITIONS,
-                [Value::Text(handler.to_string())],
-            )
-            .await?;
-        let mut positions = Vec::new();
-        for row in rows {
-            let domain: String = row.try_get(0).map_err(unavailable)?;
-            let edition: String = row.try_get(1).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-            let next: i64 = row.try_get(3).map_err(unavailable)?;
-            let cover = rows::cover::<SqliteDialect>(&domain, edition, &root)?;
-            positions.push((cover, next.unsigned_abs()));
-        }
-        Ok(positions)
+        self.conn
+            .settling(async {
+                let rows = self
+                    .conn
+                    .exec()
+                    .await?
+                    .rows(
+                        statements::HANDLER_POSITIONS,
+                        [Value::Text(handler.to_string())],
+                    )
+                    .await?;
+                let mut positions = Vec::new();
+                for row in rows {
+                    let domain: String = row.try_get(0).map_err(unavailable)?;
+                    let edition: String = row.try_get(1).map_err(unavailable)?;
+                    let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
+                    let next: i64 = row.try_get(3).map_err(unavailable)?;
+                    let cover = rows::cover::<SqliteDialect>(&domain, edition, &root)?;
+                    positions.push((cover, next.unsigned_abs()));
+                }
+                Ok(positions)
+            })
+            .await
     }
 }
 
@@ -2276,63 +2406,67 @@ impl Export for SqliteStore {
     /// stream in the key's order, then the pending outbox. Pages,
     /// snapshots and letters are given as their columns hold them.
     async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        ex.count();
-        let tx = ex.conn.begin().await.map_err(unavailable)?;
-        let mut moment = Exec {
-            conn: tx,
-            sent: ex.sent,
-        };
-        let mut gathered = Gathered::default();
-        let pages = moment.rows(statements::EXPORT_PAGES, []).await?;
-        gathered.add(pages, |stream, row| {
-            let sequence: i64 = row.try_get(3).map_err(unavailable)?;
-            let wire: i64 = row.try_get(5).map_err(unavailable)?;
-            let stored: Vec<u8> = row.try_get(4).map_err(unavailable)?;
-            Ok(ExportRow::Page {
-                stored: rows::current_page(&stream, sequence, wire, stored)?,
-                stream,
-                sequence: sequence.unsigned_abs(),
+        self.conn
+            .settling(async {
+                let mut ex = self.conn.exec().await?;
+                ex.count();
+                let tx = ex.conn.begin().await.map_err(unavailable)?;
+                let mut moment = Exec {
+                    conn: tx,
+                    sent: ex.sent,
+                };
+                let mut gathered = Gathered::default();
+                let pages = moment.rows(statements::EXPORT_PAGES, []).await?;
+                gathered.add(pages, |stream, row| {
+                    let sequence: i64 = row.try_get(3).map_err(unavailable)?;
+                    let wire: i64 = row.try_get(5).map_err(unavailable)?;
+                    let stored: Vec<u8> = row.try_get(4).map_err(unavailable)?;
+                    Ok(ExportRow::Page {
+                        stored: rows::current_page(&stream, sequence, wire, stored)?,
+                        stream,
+                        sequence: sequence.unsigned_abs(),
+                    })
+                })?;
+                let snapshots = moment.rows(statements::EXPORT_SNAPSHOTS, []).await?;
+                gathered.add(snapshots, |stream, row| {
+                    let wire: i64 = row.try_get(4).map_err(unavailable)?;
+                    let stored: Vec<u8> = row.try_get(3).map_err(unavailable)?;
+                    Ok(ExportRow::Snapshot {
+                        stored: rows::current_snapshot(&stream, wire, stored)?,
+                        stream,
+                    })
+                })?;
+                let positions = moment.rows(statements::EXPORT_POSITIONS, []).await?;
+                gathered.add(positions, |stream, row| {
+                    let next: i64 = row.try_get(4).map_err(unavailable)?;
+                    Ok(ExportRow::Position {
+                        stream,
+                        handler: row.try_get(3).map_err(unavailable)?,
+                        next: next.unsigned_abs(),
+                    })
+                })?;
+                let letters = moment.rows(statements::EXPORT_DEAD_LETTERS, []).await?;
+                gathered.add(letters, |stream, row| {
+                    let kind: i64 = row.try_get(3).map_err(unavailable)?;
+                    let at: Vec<u8> = row.try_get(4).map_err(unavailable)?;
+                    Ok(ExportRow::DeadLetter {
+                        at: rows::letter_place(&stream, kind, &at)?,
+                        stream,
+                        component: row.try_get(5).map_err(unavailable)?,
+                        stored: row.try_get(6).map_err(unavailable)?,
+                    })
+                })?;
+                let pending = moment
+                    .rows(statements::PENDING, [Value::Int(i64::MAX)])
+                    .await?;
+                let outbox = outbox_entries(pending)?;
+                moment.count();
+                moment.conn.commit().await.map_err(unavailable)?;
+                let mut rows: Vec<ExportRow> = gathered.0.into_values().flatten().collect();
+                rows.extend(outbox.into_iter().map(ExportRow::Outbox));
+                Ok(rows)
             })
-        })?;
-        let snapshots = moment.rows(statements::EXPORT_SNAPSHOTS, []).await?;
-        gathered.add(snapshots, |stream, row| {
-            let wire: i64 = row.try_get(4).map_err(unavailable)?;
-            let stored: Vec<u8> = row.try_get(3).map_err(unavailable)?;
-            Ok(ExportRow::Snapshot {
-                stored: rows::current_snapshot(&stream, wire, stored)?,
-                stream,
-            })
-        })?;
-        let positions = moment.rows(statements::EXPORT_POSITIONS, []).await?;
-        gathered.add(positions, |stream, row| {
-            let next: i64 = row.try_get(4).map_err(unavailable)?;
-            Ok(ExportRow::Position {
-                stream,
-                handler: row.try_get(3).map_err(unavailable)?,
-                next: next.unsigned_abs(),
-            })
-        })?;
-        let letters = moment.rows(statements::EXPORT_DEAD_LETTERS, []).await?;
-        gathered.add(letters, |stream, row| {
-            let kind: i64 = row.try_get(3).map_err(unavailable)?;
-            let at: Vec<u8> = row.try_get(4).map_err(unavailable)?;
-            Ok(ExportRow::DeadLetter {
-                at: rows::letter_place(&stream, kind, &at)?,
-                stream,
-                component: row.try_get(5).map_err(unavailable)?,
-                stored: row.try_get(6).map_err(unavailable)?,
-            })
-        })?;
-        let pending = moment
-            .rows(statements::PENDING, [Value::Int(i64::MAX)])
-            .await?;
-        let outbox = outbox_entries(pending)?;
-        moment.count();
-        moment.conn.commit().await.map_err(unavailable)?;
-        let mut rows: Vec<ExportRow> = gathered.0.into_values().flatten().collect();
-        rows.extend(outbox.into_iter().map(ExportRow::Outbox));
-        Ok(rows)
+            .await
     }
 }
 
