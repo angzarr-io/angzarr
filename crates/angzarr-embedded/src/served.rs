@@ -425,12 +425,13 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// `delivered`, refused with `rejected`: its policy's ReactToRefusal answers
-    /// the refusal fact, which replaces the refused command's outbox
-    /// `entry` in one write (the fact carrying the refused command's id),
-    /// and is relayed in turn. ReactToRefusal's failure is the policy's bug, the
-    /// refused command dead-lettered and its entry cleared. The failure, if
-    /// any; the entry is done either way.
+    /// `delivered`, refused with `rejected`: its policy's ReactToRefusal
+    /// answers as React does (decision 14.140), its outputs checked and
+    /// stamped ([`Run::react_to_refusal`]), which replace the refused
+    /// command's outbox `entry` in one write, and are relayed in turn.
+    /// ReactToRefusal's failure is the policy's bug, the refused command
+    /// dead-lettered and its entry cleared. The first failure, if any; the
+    /// entry is done either way.
     async fn translated<S: Store + Outbox, P: Port>(
         &mut self,
         store: &S,
@@ -440,11 +441,11 @@ impl Run<'_> {
         entry: &OutboxEntry,
         (rejected, delivered): (&Rejected, &Identified),
     ) -> Option<StepError> {
-        let fact = match self
+        let orders = match self
             .react_to_refusal(policy, event, (rejected, delivered))
             .await
         {
-            Ok(fact) => fact,
+            Ok(orders) => orders,
             Err(failed) => {
                 let cleared = self
                     .clear_lettered(store, entry, &trigger_of(delivered))
@@ -455,22 +456,26 @@ impl Run<'_> {
                 };
             }
         };
-        let order = Order {
-            input: Input::Fact(refusal_fact(delivered, policy.name(), fact)),
-            trigger: trigger_of(delivered),
-            component: policy.name().to_string(),
-        };
-        let replacing = self::entry(policy, &order);
+        let replacing: Vec<OutboxEntry> = orders
+            .iter()
+            .map(|order| self::entry(policy, order))
+            .collect();
         let swap = Write {
-            outbox: std::slice::from_ref(&replacing),
+            outbox: &replacing,
             cleared: std::slice::from_ref(&entry.id),
             ..Write::by(policy.name())
         };
         if let Err(e) = store.write(swap).await {
             return Some(StepError::Kernel(KernelError::Store(e)));
         }
-        let relayed = Box::pin(self.relay(store, port, policy, event, order, &replacing)).await;
-        relayed.err().map(|(_, error)| error)
+        let mut failed = None;
+        for (order, replacing) in orders.into_iter().zip(&replacing) {
+            let relayed = Box::pin(self.relay(store, port, policy, event, order, replacing)).await;
+            if let Err((_, error)) = relayed {
+                failed.get_or_insert(error);
+            }
+        }
+        failed
     }
 }
 

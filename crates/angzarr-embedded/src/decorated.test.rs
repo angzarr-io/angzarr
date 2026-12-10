@@ -5162,12 +5162,14 @@ mod refusal_flow {
         );
     }
 
-    /// The refusal fact's id is the refused command's id, and its
-    /// provenance produced by the policy from the refused command's cause:
-    /// its events record both as their fact cause (decision 14.102,
+    /// The refusal fact's id is derived from the refused command's id, the
+    /// policy and its index (decision 14.145), never the trigger's, so it
+    /// cannot share an id with the trigger's own reaction; its provenance
+    /// is produced by the policy from the refused command's cause: its
+    /// events record both as their fact cause (decision 14.102,
     /// identity-and-streams.md §6.3).
     #[test]
-    fn the_refusal_facts_id_is_the_refused_commands() {
+    fn the_refusal_facts_id_derives_from_the_refused_commands() {
         let (registry, store) = funded(true, 10);
         let log = MemoryDeadLetters::new();
         settle_in::<BuyIn>(&store, &registry, &log, 2, start(&correlation(3), 2, 30)).unwrap();
@@ -5179,7 +5181,8 @@ mod refusal_flow {
         let Some(Causation::Fact(cause)) = meta.causation else {
             panic!("a fact's cause: {meta:?}");
         };
-        assert_eq!(cause.fact_id, Some(hold_id));
+        let fact_id = ::angzarr_embedded::ids::refusal_output_id(&hold_id, "buyin-wallet", 0);
+        assert_eq!(cause.fact_id, Some(fact_id.unwrap()));
         let Some(::angzarr_embedded::v1::fact_cause::Provenance::Produced(produced)) =
             cause.provenance
         else {
@@ -7197,7 +7200,7 @@ mod router {
         registry
             .policy_dispatch(
                 PolicyDispatch::new("picky-wallet", "wallet")
-                    .sending(sent::<Hold>())
+                    .sending(sent::<Hold>().into_iter().chain(sent::<Noted>()))
                     .on_event("picky", "toy.wallet.v1.Noted", |_, _| {
                         Ok(vec![::angzarr_embedded::angzarr_router::policy::command(
                             wallet_cover("wallet").root,
@@ -7206,12 +7209,16 @@ mod router {
                     })
                     // Its ReactToRefusal answers every refusal with a fact of
                     // picky's, which picky fails on.
-                    .on_refused(|_, _, _| {
-                        Ok(any(Noted {
+                    .on_refused(|_, _, ctx| {
+                        let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
+                        let noted = any(Noted {
                             root: Vec::new(),
                             command_id: Vec::new(),
                             correlation_id: Vec::new(),
-                        }))
+                        });
+                        Ok(vec![::angzarr_embedded::angzarr_router::policy::fact(
+                            root, noted,
+                        )])
                     }),
             )
             .unwrap();

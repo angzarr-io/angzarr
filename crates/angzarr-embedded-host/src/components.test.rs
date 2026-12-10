@@ -439,7 +439,11 @@ fn a_policy_child_comes_up_as_a_policy_not_an_aggregate() {
     assert_eq!(policy.input_aggregates(), ["table"]);
     assert_eq!(
         policy.sends(),
-        ["test.wallet.v1.Hold", "test.wallet.v1.HoldTooMuch"],
+        [
+            "test.wallet.v1.Hold",
+            "test.wallet.v1.HoldTooMuch",
+            "test.table.v1.SeatReleased"
+        ],
         "its descriptor's sends, which the kernel holds its outputs to"
     );
     assert_eq!(policy.configured(), "table-wallet");

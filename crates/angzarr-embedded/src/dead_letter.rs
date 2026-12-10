@@ -205,10 +205,6 @@ impl<'a> Component<'a> {
 pub(crate) enum Cause<'a> {
     /// A kernel error: a bug, a conflict, a cap.
     Kernel(&'a KernelError),
-    /// A reaction the kernel stamped (a policy's output, a refusal fact)
-    /// that its own check refused: a bug. Its letter's payload is the
-    /// reaction.
-    Malformed(&'a Malformed),
     /// A policy's output its check refused, the answer refused with it: a
     /// bug, whose letter's payload is the event it answered
     /// (`rejected_events`), the output never delivered (C-0736): `named`,
@@ -319,7 +315,6 @@ pub(crate) fn why(cause: &Cause, payload: &Payload) -> Why {
         Cause::Kernel(KernelError::Malformed(malformed)) => {
             malformed_reason(malformed, named(payload))
         }
-        Cause::Malformed(malformed) => malformed_reason(malformed, named(payload)),
         Cause::MalformedReaction { malformed, named } => malformed_reason(malformed, *named),
         Cause::Kernel(KernelError::Router(error)) => coded(error),
         Cause::Kernel(error) => error

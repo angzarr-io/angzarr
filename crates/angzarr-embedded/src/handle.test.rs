@@ -1745,9 +1745,9 @@ fn a_policys_translate_reads_the_refused_command_and_its_refusal() {
 }
 
 /// The fact a ReactToRefusal callback answers goes to the trigger's exact stream
-/// as a step of its own (decision 14.89), identified by the refused
-/// command's id, its provenance produced by the policy for the trigger;
-/// the step is done and the call succeeds.
+/// as a step of its own (decision 14.89), its id derived from the refused
+/// command's (decision 14.145), its provenance produced by the policy for
+/// the trigger; the step is done and the call succeeds.
 #[test]
 fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
     let plain = registry();
@@ -1779,8 +1779,8 @@ fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
     };
     assert_eq!(
         cause.fact_id,
-        Some(refused_id.clone()),
-        "the refused command's id"
+        Some(ids::refusal_output_id(&refused_id, "answering-bookkeeping", 0).unwrap()),
+        "derived from the refused command's id"
     );
     let Some(crate::v1::fact_cause::Provenance::Produced(produced)) = cause.provenance else {
         panic!("produced: {:?}", stored[3]);
@@ -2864,6 +2864,76 @@ impl crate::angzarr_router::router::CommandHandler for RejectsFacts {
     }
 }
 
+/// A refusal callback answers as React does (decision 14.140), so its
+/// outputs are held to the policy's sends as React's are: an output of a
+/// type the sends do not list is the policy's bug, INTERNAL
+/// ANGZARR_REASON_UNDECLARED_OUTPUT, nothing of the answer delivered, the
+/// refused command dead-lettered.
+#[test]
+fn a_refusal_callbacks_undeclared_output_is_the_policys_bug() {
+    let mut registry = registry();
+    registry
+        .policy_component(
+            Unchecked {
+                answer: |_| {
+                    vec![crate::angzarr_router::policy::command(
+                        Some(ledger_root()),
+                        crate::pack(&ledger::Record {
+                            source_sequence: 0,
+                            cents: LEDGER_LIMIT + 1,
+                        }),
+                    )]
+                },
+                translated: |_| {
+                    // A ledger event: no command or fact the policy sends.
+                    let undeclared = crate::pack(&ledger::Recorded {
+                        source_sequence: 0,
+                        cents: 1,
+                    });
+                    Ok(cpb::ReactResponse {
+                        outputs: vec![crate::angzarr_router::policy::fact(
+                            cover("account", 1).root,
+                            undeclared,
+                        )],
+                    })
+                },
+            },
+            "ledger",
+        )
+        .unwrap();
+    let log = MemoryDeadLetters::new();
+    let store = MemoryStore::new();
+    Kernel::new(&registry)
+        .log_with(&log)
+        .handle::<Account, _>(
+            &store,
+            command(cover("account", 1), AccountCmd::Open.to_any()),
+            &at(30),
+        )
+        .ready()
+        .expect_err("the policy's bug fails its step");
+    let letter = crate::toys::one_letter(log.letters());
+    let Some(crate::v1::angzarr_dead_letter::Why::Reason(reason)) = &letter.why else {
+        panic!("a reason: {letter:?}");
+    };
+    assert_eq!(
+        reason.code,
+        crate::v1::AngzarrReason::UndeclaredOutput.as_str_name()
+    );
+    assert!(
+        matches!(
+            &letter.payload,
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedCommand(_))
+        ),
+        "the refused command: {letter:?}"
+    );
+    assert_eq!(
+        pages(&store, &cover("account", 1)).len(),
+        1,
+        "the opening alone"
+    );
+}
+
 /// A refusal fact its source's business process answers with a business
 /// status (decision 14.72): a bug of that process, as a failing handler
 /// is; the refusal fact is the policy's fact, never dead-lettered
@@ -2899,7 +2969,7 @@ fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
                 translated: |_| {
                     Ok(cpb::ReactResponse {
                         outputs: vec![crate::angzarr_router::policy::fact(
-                            None,
+                            cover("account", 1).root,
                             crate::toys::AccountFact::PaymentReceived(0).to_any(),
                         )],
                     })

@@ -457,8 +457,6 @@ fn a_malformed_kernel_books_letter_is_keyed_where_the_spec_has_a_key() {
             reason(code!("malformed-no-provenance"), &[]),
         ),
     ] {
-        let letter = letter_for(Cause::Malformed(&malformed));
-        assert_eq!(letter.why, Some(why.clone()), "{malformed:?}");
         let wrapped = KernelError::Malformed(malformed.clone());
         assert_eq!(
             letter_for(Cause::Kernel(&wrapped)).why,
@@ -493,7 +491,7 @@ fn a_malformed_books_letter_names_its_payloads_type() {
     let letter = super::letter(
         angzarr_dead_letter::Payload::RejectedCommand(produced),
         Component::policy("bookkeeping"),
-        Cause::Malformed(&Malformed::NoRoot),
+        Cause::Kernel(&crate::KernelError::Malformed(Malformed::NoRoot)),
     );
     assert_eq!(
         letter.why,
@@ -511,7 +509,11 @@ fn a_malformed_books_letter_names_its_payloads_type() {
             ..crate::v1::EventBook::default()
         })
     };
-    let letter = super::letter(events(), ACCOUNT, Cause::Malformed(&Malformed::NoRoot));
+    let letter = super::letter(
+        events(),
+        ACCOUNT,
+        Cause::Kernel(&crate::KernelError::Malformed(Malformed::NoRoot)),
+    );
     assert_eq!(
         letter.why,
         Some(reason(

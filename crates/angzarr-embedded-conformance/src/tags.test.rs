@@ -166,14 +166,6 @@ const UNBOUND_CAUSE_NOT_IN_BOOK: Tag = Tag {
     why: "slice 7b: CAUSE_NOT_IN_BOOK enforcement; the kernel does not check an answer's cause against its book",
 };
 
-/// A policy's refusal callback answering outputs over its sends (decision
-/// 14.140), stamped as React's: the kernel records the callback's first
-/// fact on the trigger's stream, its id the refused command's.
-const UNBOUND_REFUSAL_OUTPUTS: Tag = Tag {
-    name: "unbound_refusal_outputs",
-    why: "slice 7b: a policy's ReactToRefusal outputs stamped as React's; the kernel records one fact, its id the refused command's",
-};
-
 /// Every answer checked against its component's declarations (decision
 /// 14.146, ANGZARR_REASON_UNDECLARED_EVENT): the kernel checks no answered
 /// event against an input's `emits`.
@@ -188,13 +180,6 @@ const SLICE_7D_DECLARATIONS: Tag = Tag {
 const SLICE_7D_FACT_STALL: Tag = Tag {
     name: "unbound_fact_stall",
     why: "slice 7d: a fact's bounded retries and its dead letter (rejected_fact); the kernel retries a policy's fact with no bound and dead-letters none",
-};
-
-/// A refusal callback's outputs taking their ids from the refused command
-/// (decision 14.145): the kernel records the callback's one fact.
-const SLICE_7D_REFUSAL_IDS: Tag = Tag {
-    name: "unbound_refusal_output_ids",
-    why: "slice 7d: a refusal callback's outputs, their ids derived from the refused command; the kernel records the callback's one fact",
 };
 
 /// angzarr-embedded takes no event book from outside: every book it hands
@@ -270,8 +255,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1099", SLICE_7D_FACT_STALL),
     ("C-1080", UNBOUND_CAUSE_NOT_IN_BOOK),
     // policy_refusal.feature
-    ("C-0980", UNBOUND_REFUSAL_OUTPUTS),
-    ("C-1088", SLICE_7D_REFUSAL_IDS),
     ("C-0616", NO_OUTBOX),
     ("C-0983", UNBOUND_PM_EVENTS),
     ("C-1062", UNBOUND_PM_EVENTS),

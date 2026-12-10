@@ -43,10 +43,12 @@
 //!   [`OnPolicyBug`] says, so it is sent again; but a policy's fact refused
 //!   because its edition ended is skipped.
 //! - **A command refused with a typed refusal** reaches its policy's ONE
-//!   ReactToRefusal callback (decision 14.89): the fact it answers goes to the
-//!   stream of the triggering event as a step of its own, with the refused
-//!   command's id. A policy that does not translate answers a bug, and the
-//!   refused command is dead-lettered. A reaction the framework refuses
+//!   ReactToRefusal callback (decision 14.89), which answers as React does
+//!   (decision 14.140): its outputs, to any aggregate its sends lists,
+//!   checked, addressed and stamped as React's but with ids derived from
+//!   the refused command's (decision 14.145), each a step of its own. A
+//!   policy that does not answer one answers a bug, and the refused command
+//!   is dead-lettered. A reaction the framework refuses
 //!   (not forked in its edition, no process manager instance) is
 //!   dead-lettered and never translated: its letter is its record, the
 //!   step is done and the chain goes on, as for a fact dead-lettered at its
@@ -74,8 +76,7 @@ use std::convert::Infallible;
 use std::num::NonZeroU32;
 
 use angzarr_proto::v1::{
-    fact_page, CommandBook, Cover, DeliveryOutcome, EventBook, EventPage, EventRef, FactPage,
-    Produced, ReferenceBook, Sequence,
+    CommandBook, Cover, DeliveryOutcome, EventBook, EventPage, EventRef, ReferenceBook, Sequence,
 };
 use angzarr_router::cpb;
 
@@ -92,7 +93,9 @@ use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, Dead
 use super::error::{class, Class};
 use super::error::{Failure, KernelError, Recovery, Step, StepError};
 use super::log;
-use super::policy::{answered, by_cause, check_outputs, Order};
+use super::policy::{
+    answered, by_cause, check_outputs, check_refusal_outputs, refusal_answered, Order,
+};
 use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
 use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
@@ -1861,11 +1864,35 @@ impl<'k> Run<'k> {
             .orders(port, policy, &event, &position)
             .await
             .map_err(|error| (path.to_vec(), error))?;
+        self.deliver(port, (policy, &event), orders, &position, path)
+            .await
+            .map_err(|(failed, _)| failed)
+    }
+
+    /// `orders`, `policy`'s outputs for `event` (React's, or its refusal
+    /// callback's), each a step of its own ([`Run::output`]), dispatched
+    /// whatever came of those before it (policies.md §5); `position`
+    /// written with the last, or alone when there is none. The first
+    /// failure, and whether every failure moves the position past the
+    /// trigger; the position moves past it when every output's failure
+    /// moves it.
+    async fn deliver<P: Port>(
+        &mut self,
+        port: &mut P,
+        (policy, event): (&PolicyEntry, &EventBook),
+        orders: Vec<Order>,
+        position: &[Advance<'_>],
+        path: &[Step],
+    ) -> Result<(), (Failed, bool)> {
         if orders.is_empty() {
-            return port
-                .write_positions(&position)
-                .await
-                .map_err(|e| (path.to_vec(), StepError::Kernel(KernelError::Store(e))));
+            let written = port.write_positions(position).await;
+            let store = |e| {
+                (
+                    (path.to_vec(), StepError::Kernel(KernelError::Store(e))),
+                    false,
+                )
+            };
+            return written.map_err(store);
         }
         let last = orders.len() - 1;
         // The first failure, at which output, and whether every failure so
@@ -1882,11 +1909,12 @@ impl<'k> Run<'k> {
             // output before it failed: then it is decided once every
             // output is dispatched.
             let positions: &[Advance<'_>] = match index == last && failed.is_none() {
-                true => &position,
+                true => position,
                 false => &[],
             };
-            let output = (policy, &event, order);
-            if let Err((error, moved)) = self.output(port, output, positions, &path).await {
+            let output = (policy, event, order);
+            let stepped = Box::pin(self.output(port, output, positions, &path)).await;
+            if let Err((error, moved)) = stepped {
                 moves &= moved;
                 failed.get_or_insert((index, (path, error)));
             }
@@ -1895,11 +1923,11 @@ impl<'k> Run<'k> {
             return Ok(());
         };
         if first < last && moves {
-            self.past_bug(port, &position)
+            self.past_bug(port, position)
                 .await
-                .map_err(|e| (path.clone(), e))?;
+                .map_err(|e| ((path.clone(), e), false))?;
         }
-        Err((path, error))
+        Err(((path, error), moves))
     }
 
     /// One output of a reaction (`order`, of `policy`'s answer to `event`)
@@ -1946,11 +1974,8 @@ impl<'k> Run<'k> {
             // A typed refusal goes to the policy's ReactToRefusal.
             Failure::Rejected(rejected) => {
                 let refused = (&rejected, &delivered);
-                let stepped = self
-                    .refusal_step(port, policy, event, refused, positions)
-                    .await?;
-                self.enqueue(stepped, path.to_vec());
-                Ok(())
+                self.refusal_step(port, (policy, event), refused, positions, path)
+                    .await
             }
             Failure::Kernel(KernelError::Router(error)) if route::is_handler_fault(&error) => {
                 let error = KernelError::Router(error);
@@ -2190,33 +2215,31 @@ impl<'k> Run<'k> {
         })
     }
 
-    /// `delivered`'s refusal fact (decision 46 #5, the one refusal path):
-    /// the policy's ReactToRefusal, handed the trigger, the refused command as
+    /// `delivered`'s refusal (decision 46 #5, the one refusal path): the
+    /// policy's ReactToRefusal, handed the trigger, the refused command as
     /// it was delivered and its target's typed refusal (`rejected`),
-    /// answers a fact of the policy's source as a payload, which the kernel
-    /// addresses to the trigger's exact stream with the refused command's
-    /// id and correlation (decision 14.42) and delivers as a step of its
-    /// own. ReactToRefusal's failure, a policy with no callback's
-    /// `ANGZARR_REASON_NO_REFUSAL_HANDLER` included, is the policy's bug:
-    /// the refused command dead-lettered, and only `positions` written
-    /// (unless the kernel says to stay: [`OnPolicyBug::Stay`]). A refusal
-    /// fact its source cannot record (an empty payload is no type its
-    /// router handles, C-0834) is dead-lettered there, and only
-    /// `positions` written. A failure comes with whether it moves the
+    /// answers as React does (decision 14.140), its outputs checked,
+    /// addressed and stamped ([`Run::react_to_refusal`]) and delivered as
+    /// React's are ([`Run::deliver`]), `positions` written with the last.
+    /// ReactToRefusal's failure, a policy with no callback's
+    /// `ANGZARR_REASON_NO_REFUSAL_HANDLER` and an answer failing its checks
+    /// included, is the policy's bug: the refused command dead-lettered,
+    /// and only `positions` written (unless the kernel says to stay:
+    /// [`OnPolicyBug::Stay`]). A failure comes with whether it moves the
     /// position past the trigger, as [`Run::output`]'s.
     async fn refusal_step<P: Port>(
         &mut self,
         port: &mut P,
-        policy: &PolicyEntry,
-        event: &EventBook,
+        (policy, event): (&PolicyEntry, &EventBook),
         (rejected, delivered): (&Rejected, &Identified),
         positions: &[Advance<'_>],
-    ) -> Result<Stepped, (StepError, bool)> {
-        let fact = match self
+        path: &[Step],
+    ) -> Result<(), (StepError, bool)> {
+        let orders = match self
             .react_to_refusal(policy, event, (rejected, delivered))
             .await
         {
-            Ok(fact) => fact,
+            Ok(orders) => orders,
             Err(failed) => {
                 self.past_bug(port, positions)
                     .await
@@ -2224,52 +2247,37 @@ impl<'k> Run<'k> {
                 return Err((failed, true));
             }
         };
-        let fact = refusal_fact(delivered, policy.name(), fact);
-        let checked = check(fact, self.registry.catalog()).map_err(|m| {
-            dead_letter::write(
-                self.letters,
-                Payload::RejectedEvents(event.clone()),
-                Component::policy(policy.name()),
-                Cause::Malformed(&m),
-            );
-            (StepError::Kernel(KernelError::Malformed(m)), false)
-        })?;
-        let fact = checked.identify(self.sampled);
-        let failure = match self.step(port, fact.clone(), positions).await {
-            Ok(stepped) => return Ok(stepped),
-            Err(failure) => failure,
-        };
-        if !edition_ended(&failure) {
-            return Err(self
-                .fact_failed(port, (policy, event), positions, failure)
-                .await);
-        }
-        port.write_positions(positions)
+        let delivered = self.deliver(port, (policy, event), orders, positions, path);
+        Box::pin(delivered)
             .await
-            .map_err(|e| (StepError::Kernel(KernelError::Store(e)), false))?;
-        Ok(Stepped::Nothing)
+            .map_err(|((_, error), moves)| (error, moves))
     }
 
     /// `policy`'s ReactToRefusal of `delivered`, refused with `rejected` for
-    /// `event`: the refusal fact's payload (its answer's first fact output;
-    /// none is an empty payload), or the policy's bug (its own
-    /// ABORTED included, [`route::from_handler`]), the refused command
-    /// dead-lettered. Inline ([`Run::refusal_step`]) and relayed from the
-    /// outbox alike.
+    /// `event`: its outputs, checked and addressed
+    /// ([`check_refusal_outputs`]) and stamped as React's, their ids the
+    /// refused command's (decision 14.145; [`refusal_answered`]); or the
+    /// policy's bug (its own ABORTED included, [`route::from_handler`]; an
+    /// answer its checks refuse), the refused command dead-lettered. Inline
+    /// ([`Run::refusal_step`]) and relayed from the outbox alike.
     pub(super) async fn react_to_refusal(
         &self,
         policy: &PolicyEntry,
         event: &EventBook,
         (rejected, delivered): (&Rejected, &Identified),
-    ) -> Result<prost_types::Any, StepError> {
+    ) -> Result<Vec<Order>, StepError> {
         let request = cpb::ReactToRefusalRequest {
             trigger: Some(event.clone()),
             command: delivered.to_command(),
             refusal: Some(rejected.refusal_object().clone()),
         };
-        let error = match policy.dispatch.react_to_refusal(&request).await {
-            Ok(answer) => return Ok(first_fact(answer)),
-            Err(error) => route::from_handler(error),
+        let answered = policy.dispatch.react_to_refusal(&request).await;
+        let error = match answered.map_err(route::from_handler) {
+            Ok(answer) => match self.refusal_orders(policy, event, delivered, answer) {
+                Ok(orders) => return Ok(orders),
+                Err(error) => error,
+            },
+            Err(error) => error,
         };
         let failure = route::report(&error);
         let error = KernelError::Router(error);
@@ -2278,6 +2286,36 @@ impl<'k> Run<'k> {
             dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));
         }
         Err(StepError::PolicyFailed(failure))
+    }
+
+    /// `answer`, `policy`'s ReactToRefusal of `delivered` for `event`, as
+    /// orders: each output checked and addressed
+    /// ([`check_refusal_outputs`]), its trigger the page of `event` that
+    /// caused the refused command, stamped with ids from the refused
+    /// command ([`refusal_answered`]).
+    fn refusal_orders(
+        &self,
+        policy: &PolicyEntry,
+        event: &EventBook,
+        delivered: &Identified,
+        answer: cpb::ReactResponse,
+    ) -> Result<Vec<Order>, angzarr_router::error::CodedError> {
+        let trigger = delivered.causation().cloned().unwrap_or_default();
+        let source = trigger.stream.clone().unwrap_or_default();
+        let catalog = self.registry.catalog();
+        let addressed = check_refusal_outputs(policy.declared(), catalog, &source, answer.outputs)?;
+        let meta = (event.pages.iter())
+            .find(|page| page.sequence == trigger.sequence)
+            .or_else(|| event.pages.first())
+            .and_then(|page| page.meta.clone())
+            .unwrap_or_default();
+        let refused = delivered.command_id();
+        Ok(refusal_answered(
+            policy.name(),
+            refused,
+            (&trigger, &meta),
+            addressed,
+        ))
     }
 
     /// `command` as a step of its own, as [`Run::attempt`] runs it, run
@@ -2404,29 +2442,6 @@ impl<'k> Run<'k> {
     }
 }
 
-/// The refusal fact `payload` that `policy`'s ReactToRefusal answered for the
-/// refused command `refused` (policies.md §4): addressed to the trigger's
-/// exact stream, its fact id the refused command's id, its correlation the
-/// refused command's, its provenance produced, naming the refused
-/// command's cause, the policy, and the refused command's depth
-/// (identity-and-streams.md §6.3).
-fn refusal_fact(refused: &Identified, policy: &str, payload: prost_types::Any) -> ReferenceBook {
-    let cause = refused.causation().cloned().unwrap_or_default();
-    ReferenceBook {
-        cover: cause.stream.clone(),
-        page: Some(FactPage {
-            payload: Some(payload),
-            provenance: Some(fact_page::Provenance::Produced(Produced {
-                causation: Some(cause),
-                component: policy.to_string(),
-                depth: refused.depth(),
-            })),
-            fact_id: Some(refused.command_id().clone()),
-            correlation_id: Some(refused.correlation_id().clone()),
-        }),
-    }
-}
-
 /// `failure` as the error refusing a policy's fact as the policy's bad
 /// output: malformed (INVALID_ARGUMENT from its destination, or
 /// [`Recovery::Invalid`] from the kernel), or of a type the destination's
@@ -2549,20 +2564,6 @@ impl Recorded {
 // served policy's step through the outbox.
 #[path = "served.rs"]
 mod served;
-
-/// The fact a policy's ReactToRefusal answered: its first output in the
-/// fact arm, else an empty payload, which the trigger's aggregate refuses as
-/// it would any fact it does not take.
-fn first_fact(answer: cpb::ReactResponse) -> prost_types::Any {
-    answer
-        .outputs
-        .into_iter()
-        .find_map(|output| match output.body {
-            Some(cpb::output::Body::Fact(fact)) => Some(fact),
-            _ => None,
-        })
-        .unwrap_or_default()
-}
 
 #[cfg(test)]
 #[path = "end_edition.test.rs"]

@@ -19,8 +19,10 @@
 //!
 //! Refusals take ONE path through ONE callback per policy (decision 14.89,
 //! [`PolicyDispatch::on_refused`]): it takes the refused command's payload
-//! and the destination's typed refusal, and answers a domestic fact's
-//! payload, or a bug for a refusal it does not handle. There is no
+//! and the destination's typed refusal, and answers as React does
+//! (decision 14.140): outputs, commands or facts, to any aggregate its sends
+//! lists (a compensation back to the source among them), or a bug for a
+//! refusal it does not handle. There is no
 //! pass-through and no policy that declines; a policy written by hand with
 //! no callback answers ANGZARR_REASON_NO_REFUSAL_HANDLER.
 
@@ -152,10 +154,15 @@ pub(crate) fn no_refusal_handler(command: &Any) -> CodedError {
 
 /// The policy's ONE refusal callback (decision 14.89): the refused
 /// command's payload (one of the commands it sends), the destination's
-/// typed refusal, packed, and the context; answers a fact of the policy's
-/// own source aggregate, packed, or a bug for a refusal it does not handle.
-pub type RefusalFn =
-    Box<dyn for<'a> Fn(&Any, &Any, &RefusalContext<'a>) -> Result<Any, HandlerError> + Send + Sync>;
+/// typed refusal, packed, and the context; answers as React does (decision
+/// 14.140), its outputs built with [`command`] and [`fact`], each for any
+/// aggregate the policy's sends lists, or a bug for a refusal it does not
+/// handle. The router names their cause.
+pub type RefusalFn = Box<
+    dyn for<'a> Fn(&Any, &Any, &RefusalContext<'a>) -> Result<Vec<cpb::Output>, HandlerError>
+        + Send
+        + Sync,
+>;
 
 /// The dispatch table for one policy component.
 pub struct PolicyDispatch {
@@ -218,7 +225,7 @@ impl PolicyDispatch {
     /// sent reaches it.
     pub fn on_refused(
         mut self,
-        thunk: impl for<'a> Fn(&Any, &Any, &RefusalContext<'a>) -> Result<Any, HandlerError>
+        thunk: impl for<'a> Fn(&Any, &Any, &RefusalContext<'a>) -> Result<Vec<cpb::Output>, HandlerError>
             + Send
             + Sync
             + 'static,
@@ -287,9 +294,9 @@ impl PolicyDispatch {
 
     /// `PolicyService.ReactToRefusal`: the policy's one refusal callback run on
     /// the refused command's payload and the destination's refusal, its
-    /// answer in React's shape: one output, the domestic fact for the
-    /// trigger's stream, caused by the trigger event (C-0971): the
-    /// coordinator addresses, identifies and delivers it. A failing callback, or one
+    /// answer React's (decision 14.140): its outputs, as business code
+    /// returned them, in order, each caused by the trigger event: the
+    /// coordinator checks, addresses, identifies and delivers them. A failing callback, or one
     /// answering a bug for a refusal it does not handle, is a policy bug
     /// (dead-lettered and alerted; C-0854). With no callback (a policy
     /// written by hand), ANGZARR_REASON_NO_REFUSAL_HANDLER naming the
@@ -311,10 +318,9 @@ impl PolicyDispatch {
         };
         let refusal = req.refusal.as_ref().unwrap_or(&untyped);
         let context = refusal_context(req.trigger.as_ref(), sent);
-        let payload = call_handler(|| refused(command, refusal, &context))?;
-        let root = context.trigger.cover.and_then(|cover| cover.root.clone());
+        let outputs = call_handler(|| refused(command, refusal, &context))?;
         Ok(cpb::ReactResponse {
-            outputs: caused_by(vec![fact(root, payload)], context.trigger.sequence),
+            outputs: caused_by(outputs, context.trigger.sequence),
         })
     }
 }

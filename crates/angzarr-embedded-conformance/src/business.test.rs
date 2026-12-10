@@ -16,7 +16,7 @@ use angzarr_embedded::angzarr_router::router::CommandHandler;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{
     command_page, event_page, fact_page, CommandDescriptor, ConflictMode, Cover, EventBook,
-    EventDescriptor, EventPage, EventRef, Produced, Sequence, Uuid,
+    EventDescriptor, EventPage, EventRef, FactDescriptor, Produced, Sequence, Uuid,
 };
 use angzarr_embedded::{Any, EventStore, Input, StreamRef, Timestamp, Write};
 
@@ -351,6 +351,16 @@ impl Business {
                 commutes_with: (others.iter())
                     .map(|other| format!("{}{other}", self.package))
                     .collect(),
+            })
+            .collect()
+    }
+
+    /// Its facts as its descriptor lists them: each it has a handler for.
+    pub(crate) fn fact_descriptors(&self) -> Vec<FactDescriptor> {
+        (locked(&self.facts).iter())
+            .map(|name| FactDescriptor {
+                type_name: format!("{}{name}", self.package),
+                emits: Vec::new(),
             })
             .collect()
     }

@@ -104,8 +104,10 @@ fn pm_forked(w: &mut Coordinator, edition: String) {
 #[given(
     regex = r"^the policy answers a refusal of (\w+) with an? (\w+) fact (\w+) for the trigger's root$"
 )]
-fn translates_into(w: &mut Coordinator, command: String, _aggregate: String, fact: String) {
+fn translates_into(w: &mut Coordinator, command: String, aggregate: String, fact: String) {
     let header = last_policy(w);
+    // A compensation is an output its sends lists (decision 14.140).
+    crate::tests::policies::also_sends(w, &header.name, &aggregate, &fact);
     let script = w.policy(&header.name, &header.input, &header.output);
     let mut script = locked(&script);
     if !script.reactions.iter().any(|r| r.command == command) {
