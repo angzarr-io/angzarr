@@ -849,35 +849,56 @@ fn a_reader_child_with_no_input_is_refused_under_its_key() {
     }
 }
 
-/// A projector's retryable bug (UNAVAILABLE) and its immediate-return
-/// status (ABORTED, re-read and re-decide, the runtime being the caller)
-/// are both retried under the kernel's backoff: the second call succeeds,
-/// and the call is answered.
+/// A projector's retryable bug (UNAVAILABLE) is retried under the
+/// kernel's backoff: the second call succeeds, and the call is answered.
 #[test]
-fn a_remote_projectors_retryable_and_aborted_statuses_are_retried() {
-    for (n, event) in [(1, "Flaky"), (2, "Stale")] {
-        let log_path = log_file(&format!("projector-retry-{event}"));
-        let (host, registry) = projected(&log_path);
-        let store = MemoryStore::new();
-        let log = MemoryDeadLetters::new();
-        let kernel = Kernel::new(&registry).log_with(&log).on_retryable(quick());
+fn a_remote_projectors_retryable_status_is_retried() {
+    let log_path = log_file("projector-retry-Flaky");
+    let (host, registry) = projected(&log_path);
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log).on_retryable(quick());
 
-        let handled = block_on(kernel.handle_any(
-            &store,
-            send("table", n, any(&format!("/test.table.v1.Seat{event}"))),
-            &sampled(n),
-        ));
+    let handled = block_on(kernel.handle_any(
+        &store,
+        send("table", 1, any("/test.table.v1.SeatFlaky")),
+        &sampled(1),
+    ));
 
-        let line = format!("handle /test.table.v1.Seated{event}");
-        assert_eq!(
-            log_lines(&log_path),
-            [line.clone(), line],
-            "{event}: retried once"
-        );
-        assert!(handled.is_ok(), "{event}: {:?}", handled.err());
-        assert!(log.lines().is_empty(), "{event}: {:?}", log.lines());
-        host.shutdown();
-    }
+    let line = "handle /test.table.v1.SeatedFlaky".to_string();
+    assert_eq!(log_lines(&log_path), [line.clone(), line], "retried once");
+    assert!(handled.is_ok(), "{:?}", handled.err());
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    host.shutdown();
+}
+
+/// ABORTED is the coordinator's alone (the owner's ruling Q1): a remote
+/// projector answering it has a bug, dead-lettered at once as its
+/// handler's, never retried as a race would be.
+#[test]
+fn a_remote_projectors_own_aborted_is_its_bug_never_retried() {
+    let log_path = log_file("projector-retry-Stale");
+    let (host, registry) = projected(&log_path);
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log).on_retryable(quick());
+
+    let handled = block_on(kernel.handle_any(
+        &store,
+        send("table", 2, any("/test.table.v1.SeatStale")),
+        &sampled(2),
+    ));
+
+    let line = "handle /test.table.v1.SeatedStale".to_string();
+    assert_eq!(log_lines(&log_path), [line], "never run again");
+    assert!(handled.is_err(), "the projection failed");
+    let lines = log.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"),
+        "{lines:?}"
+    );
+    host.shutdown();
 }
 
 /// The host validates a child's descriptor at start (decision 14.42,
