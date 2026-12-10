@@ -9,12 +9,7 @@ use crate::domain::*;
 pub struct LedgerAuditPolicyImpl;
 
 impl LedgerAuditPolicyInterface for LedgerAuditPolicyImpl {
-    fn noted(
-        &self,
-        _source: &[u8],
-        _event: &Noted,
-        _ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, LedgerAuditPolicyOutput)>, Bug> {
+    fn noted(&self, _event: &Noted, _ctx: &PolicyContext) -> Result<Outputs<Self>, Bug> {
         todo!()
     }
 

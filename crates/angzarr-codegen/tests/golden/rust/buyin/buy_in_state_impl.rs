@@ -16,7 +16,7 @@ impl BuyInStateInterface for BuyInStateImpl {
         &self,
         _cmd: &StartBuyIn,
         _ctx: &Context,
-    ) -> Result<Vec<BuyInStateEvent>, Failed<BuyInRefused>> {
+    ) -> Result<StartBuyInEmits<Self>, Failed<BuyInRefused>> {
         todo!()
     }
 
@@ -24,23 +24,23 @@ impl BuyInStateInterface for BuyInStateImpl {
         &self,
         _cmd: &RecordHeld,
         _ctx: &Context,
-    ) -> Result<Vec<BuyInStateEvent>, Failed<BuyInRefused>> {
+    ) -> Result<RecordHeldEmits<Self>, Failed<BuyInRefused>> {
         todo!()
     }
 
-    fn hold_lost(&self, _fact: &HoldLost, _ctx: &Context) -> Result<Vec<BuyInStateEvent>, Bug> {
+    fn hold_lost(&self, _fact: &HoldLost, _ctx: &Context) -> Result<HoldLostEmits, Bug> {
         todo!()
     }
 
-    fn apply_buy_in_started(&mut self, _event: &BuyInStarted) {
+    fn apply_buy_in_started(_state: &mut Self, _event: &BuyInStarted) {
         todo!()
     }
 
-    fn apply_buy_in_held(&mut self, _event: &BuyInHeld) {
+    fn apply_buy_in_held(_state: &mut Self, _event: &BuyInHeld) {
         todo!()
     }
 
-    fn apply_buy_in_failed(&mut self, _event: &BuyInFailed) {
+    fn apply_buy_in_failed(_state: &mut Self, _event: &BuyInFailed) {
         todo!()
     }
 }

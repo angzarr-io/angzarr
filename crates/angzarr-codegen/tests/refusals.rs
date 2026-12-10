@@ -86,7 +86,7 @@ fn test_a_command_refusing_several_types_refuses_with_their_choice() {
     let interface = kinds_domain();
     assert!(
         interface.contains(
-            "fn post(&self, cmd: &Post, ctx: &Context) -> Result<Vec<LedgerStateEvent>, Failed<PostRefuses>>;"
+            "fn post(&self, cmd: &Post, ctx: &Context) -> Result<PostEmits<Self>, Failed<PostRefuses>>;"
         ),
         "{interface}"
     );
@@ -137,8 +137,8 @@ fn test_a_refusal_carries_no_status() {
     let adapters = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
     let flat = adapters.split_whitespace().collect::<String>();
     for refused in [
-        ".map(Self::emitted::<Failed<Refuses<Self,Post>>>).map_err(PostRefuses::widen)",
-        ".map(Self::emitted::<Failed<Refuses<Self,Batch>>>).map_err(Failed::widen)",
+        ".map(Self::post_emits).map_err(PostRefuses::widen)",
+        ".map(Self::batch_emits).map_err(Failed::widen)",
     ] {
         assert!(flat.contains(refused), "{refused}:\n{adapters}");
     }

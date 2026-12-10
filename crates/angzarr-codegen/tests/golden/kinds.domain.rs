@@ -577,6 +577,12 @@ pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
 /// Why an aggregate's or a process manager's `restore` refuses a
 /// snapshot: a diagnostic key and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
+/// What a policy's reaction returns, built by value: `send` for an
+/// input naming its own stream by its `(root)` field, `send_to` with
+/// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
+/// `natural` from a key) for one naming none. Each compiles only for
+/// what the policy's `sends` lists.
+pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
@@ -815,6 +821,514 @@ impl From<Swept> for LedgerStateOutput {
         LedgerStateOutput::Swept(value)
     }
 }
+/// A root of a `ledger` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerRoot(::angzarr_embedded::v1::Uuid);
+impl ::angzarr_embedded::markup::AggregateRoot for LedgerRoot {
+    const AGGREGATE: &'static str = "ledger";
+    fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
+        LedgerRoot(uuid)
+    }
+    fn uuid(&self) -> &::angzarr_embedded::v1::Uuid {
+        &self.0
+    }
+}
+/// What `Post`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Post` does. All of it is one decision, committed in one write.
+pub enum PostEmits<S> {
+    Posted(Posted),
+    Each(Vec<PostEmits<S>>),
+    Then(
+        ::std::boxed::Box<PostEmits<S>>,
+        ::std::boxed::Box<
+            dyn FnOnce(&S, &Context) -> Result<PostEmits<S>, Failed<PostRefuses>>,
+        >,
+    ),
+}
+impl<S> From<Posted> for PostEmits<S> {
+    fn from(value: Posted) -> Self {
+        PostEmits::Posted(value)
+    }
+}
+impl<S> PostEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        PostEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<PostEmits<S>>) -> Self {
+        PostEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<PostEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<PostRefuses>> + 'static,
+    {
+        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
+        PostEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
+    }
+}
+impl<S> ::std::fmt::Debug for PostEmits<S> {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            PostEmits::Posted(event) => {
+                f.debug_tuple(stringify!(Posted)).field(event).finish()
+            }
+            PostEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
+            PostEmits::Then(first, _) => {
+                f.debug_tuple("Then").field(first).finish_non_exhaustive()
+            }
+        }
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Post {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Post {
+    type Root = LedgerRoot;
+}
+/// What `Open`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Open` does. All of it is one decision, committed in one write.
+pub enum OpenEmits<S> {
+    Posted(Posted),
+    Noted(Noted),
+    Each(Vec<OpenEmits<S>>),
+    Then(
+        ::std::boxed::Box<OpenEmits<S>>,
+        ::std::boxed::Box<
+            dyn FnOnce(&S, &Context) -> Result<OpenEmits<S>, Failed<Unrefusable>>,
+        >,
+    ),
+}
+impl<S> From<Posted> for OpenEmits<S> {
+    fn from(value: Posted) -> Self {
+        OpenEmits::Posted(value)
+    }
+}
+impl<S> From<Noted> for OpenEmits<S> {
+    fn from(value: Noted) -> Self {
+        OpenEmits::Noted(value)
+    }
+}
+impl<S> OpenEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        OpenEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<OpenEmits<S>>) -> Self {
+        OpenEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<OpenEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
+    {
+        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
+        OpenEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
+    }
+}
+impl<S> ::std::fmt::Debug for OpenEmits<S> {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            OpenEmits::Posted(event) => {
+                f.debug_tuple(stringify!(Posted)).field(event).finish()
+            }
+            OpenEmits::Noted(event) => {
+                f.debug_tuple(stringify!(Noted)).field(event).finish()
+            }
+            OpenEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
+            OpenEmits::Then(first, _) => {
+                f.debug_tuple("Then").field(first).finish_non_exhaustive()
+            }
+        }
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Open {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Open {
+    type Root = LedgerRoot;
+}
+/// What `Four`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Four` does. All of it is one decision, committed in one write.
+pub enum FourEmits<S> {
+    Posted(Posted),
+    Noted(Noted),
+    Cleared(Cleared),
+    Closed(Closed),
+    Each(Vec<FourEmits<S>>),
+    Then(
+        ::std::boxed::Box<FourEmits<S>>,
+        ::std::boxed::Box<
+            dyn FnOnce(&S, &Context) -> Result<FourEmits<S>, Failed<Unrefusable>>,
+        >,
+    ),
+}
+impl<S> From<Posted> for FourEmits<S> {
+    fn from(value: Posted) -> Self {
+        FourEmits::Posted(value)
+    }
+}
+impl<S> From<Noted> for FourEmits<S> {
+    fn from(value: Noted) -> Self {
+        FourEmits::Noted(value)
+    }
+}
+impl<S> From<Cleared> for FourEmits<S> {
+    fn from(value: Cleared) -> Self {
+        FourEmits::Cleared(value)
+    }
+}
+impl<S> From<Closed> for FourEmits<S> {
+    fn from(value: Closed) -> Self {
+        FourEmits::Closed(value)
+    }
+}
+impl<S> FourEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        FourEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<FourEmits<S>>) -> Self {
+        FourEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<FourEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
+    {
+        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
+        FourEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
+    }
+}
+impl<S> ::std::fmt::Debug for FourEmits<S> {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            FourEmits::Posted(event) => {
+                f.debug_tuple(stringify!(Posted)).field(event).finish()
+            }
+            FourEmits::Noted(event) => {
+                f.debug_tuple(stringify!(Noted)).field(event).finish()
+            }
+            FourEmits::Cleared(event) => {
+                f.debug_tuple(stringify!(Cleared)).field(event).finish()
+            }
+            FourEmits::Closed(event) => {
+                f.debug_tuple(stringify!(Closed)).field(event).finish()
+            }
+            FourEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
+            FourEmits::Then(first, _) => {
+                f.debug_tuple("Then").field(first).finish_non_exhaustive()
+            }
+        }
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Four {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Four {
+    type Root = LedgerRoot;
+}
+/// What `Maybe`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Maybe` does. All of it is one decision, committed in one write.
+pub enum MaybeEmits<S> {
+    Posted(Posted),
+    Each(Vec<MaybeEmits<S>>),
+    Then(
+        ::std::boxed::Box<MaybeEmits<S>>,
+        ::std::boxed::Box<
+            dyn FnOnce(&S, &Context) -> Result<MaybeEmits<S>, Failed<Unrefusable>>,
+        >,
+    ),
+}
+impl<S> From<Posted> for MaybeEmits<S> {
+    fn from(value: Posted) -> Self {
+        MaybeEmits::Posted(value)
+    }
+}
+impl<S> MaybeEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        MaybeEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<MaybeEmits<S>>) -> Self {
+        MaybeEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<MaybeEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
+    {
+        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
+        MaybeEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
+    }
+}
+impl<S> ::std::fmt::Debug for MaybeEmits<S> {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            MaybeEmits::Posted(event) => {
+                f.debug_tuple(stringify!(Posted)).field(event).finish()
+            }
+            MaybeEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
+            MaybeEmits::Then(first, _) => {
+                f.debug_tuple("Then").field(first).finish_non_exhaustive()
+            }
+        }
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Maybe {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Maybe {
+    type Root = LedgerRoot;
+}
+/// What `MaybeBoth`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `MaybeBoth` does. All of it is one decision, committed in one write.
+pub enum MaybeBothEmits<S> {
+    Posted(Posted),
+    Noted(Noted),
+    Each(Vec<MaybeBothEmits<S>>),
+    Then(
+        ::std::boxed::Box<MaybeBothEmits<S>>,
+        ::std::boxed::Box<
+            dyn FnOnce(&S, &Context) -> Result<MaybeBothEmits<S>, Failed<Unrefusable>>,
+        >,
+    ),
+}
+impl<S> From<Posted> for MaybeBothEmits<S> {
+    fn from(value: Posted) -> Self {
+        MaybeBothEmits::Posted(value)
+    }
+}
+impl<S> From<Noted> for MaybeBothEmits<S> {
+    fn from(value: Noted) -> Self {
+        MaybeBothEmits::Noted(value)
+    }
+}
+impl<S> MaybeBothEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        MaybeBothEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<MaybeBothEmits<S>>) -> Self {
+        MaybeBothEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<MaybeBothEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
+    {
+        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
+        MaybeBothEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
+    }
+}
+impl<S> ::std::fmt::Debug for MaybeBothEmits<S> {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            MaybeBothEmits::Posted(event) => {
+                f.debug_tuple(stringify!(Posted)).field(event).finish()
+            }
+            MaybeBothEmits::Noted(event) => {
+                f.debug_tuple(stringify!(Noted)).field(event).finish()
+            }
+            MaybeBothEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
+            MaybeBothEmits::Then(first, _) => {
+                f.debug_tuple("Then").field(first).finish_non_exhaustive()
+            }
+        }
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for MaybeBoth {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for MaybeBoth {
+    type Root = LedgerRoot;
+}
+/// What `Batch`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Batch` does. All of it is one decision, committed in one write.
+pub enum BatchEmits<S> {
+    Posted(Posted),
+    Noted(Noted),
+    Each(Vec<BatchEmits<S>>),
+    Then(
+        ::std::boxed::Box<BatchEmits<S>>,
+        ::std::boxed::Box<
+            dyn FnOnce(&S, &Context) -> Result<BatchEmits<S>, Failed<PostRefused>>,
+        >,
+    ),
+}
+impl<S> From<Posted> for BatchEmits<S> {
+    fn from(value: Posted) -> Self {
+        BatchEmits::Posted(value)
+    }
+}
+impl<S> From<Noted> for BatchEmits<S> {
+    fn from(value: Noted) -> Self {
+        BatchEmits::Noted(value)
+    }
+}
+impl<S> BatchEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        BatchEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<BatchEmits<S>>) -> Self {
+        BatchEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<BatchEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<PostRefused>> + 'static,
+    {
+        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
+        BatchEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
+    }
+}
+impl<S> ::std::fmt::Debug for BatchEmits<S> {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            BatchEmits::Posted(event) => {
+                f.debug_tuple(stringify!(Posted)).field(event).finish()
+            }
+            BatchEmits::Noted(event) => {
+                f.debug_tuple(stringify!(Noted)).field(event).finish()
+            }
+            BatchEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
+            BatchEmits::Then(first, _) => {
+                f.debug_tuple("Then").field(first).finish_non_exhaustive()
+            }
+        }
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Batch {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Batch {
+    type Root = LedgerRoot;
+}
+/// What `Raw`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Raw` does. All of it is one decision, committed in one write.
+pub enum RawEmits<S> {
+    Each(Vec<RawEmits<S>>),
+    Then(
+        ::std::boxed::Box<RawEmits<S>>,
+        ::std::boxed::Box<
+            dyn FnOnce(&S, &Context) -> Result<RawEmits<S>, Failed<Unrefusable>>,
+        >,
+    ),
+}
+impl<S> RawEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        RawEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<RawEmits<S>>) -> Self {
+        RawEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<RawEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
+    {
+        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
+        RawEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
+    }
+}
+impl<S> ::std::fmt::Debug for RawEmits<S> {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            RawEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
+            RawEmits::Then(first, _) => {
+                f.debug_tuple("Then").field(first).finish_non_exhaustive()
+            }
+        }
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Raw {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Raw {
+    type Root = LedgerRoot;
+}
+/// What `Arrived` records: exactly the events its `emits` lists, `Each` for several, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ArrivedEmits {
+    Posted(Posted),
+    Noted(Noted),
+    Each(Vec<ArrivedEmits>),
+}
+impl From<Posted> for ArrivedEmits {
+    fn from(value: Posted) -> Self {
+        ArrivedEmits::Posted(value)
+    }
+}
+impl From<Noted> for ArrivedEmits {
+    fn from(value: Noted) -> Self {
+        ArrivedEmits::Noted(value)
+    }
+}
+impl ArrivedEmits {
+    /// No event.
+    pub fn none() -> Self {
+        ArrivedEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<ArrivedEmits>) -> Self {
+        ArrivedEmits::Each(vec![self, next.into()])
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Arrived {
+    const FACT: bool = true;
+}
+impl ::angzarr_embedded::markup::Unrooted for Arrived {
+    type Root = LedgerRoot;
+}
+/// What `Swept` records: exactly the events its `emits` lists, `Each` for several, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SweptEmits {
+    Posted(Posted),
+    Noted(Noted),
+    Each(Vec<SweptEmits>),
+}
+impl From<Posted> for SweptEmits {
+    fn from(value: Posted) -> Self {
+        SweptEmits::Posted(value)
+    }
+}
+impl From<Noted> for SweptEmits {
+    fn from(value: Noted) -> Self {
+        SweptEmits::Noted(value)
+    }
+}
+impl SweptEmits {
+    /// No event.
+    pub fn none() -> Self {
+        SweptEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<SweptEmits>) -> Self {
+        SweptEmits::Each(vec![self, next.into()])
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Swept {
+    const FACT: bool = true;
+}
+impl ::angzarr_embedded::markup::Unrooted for Swept {
+    type Root = LedgerRoot;
+}
 /// A fact of LedgerState: what a policy sourced from it translates a refusal into.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerStateFact {
@@ -970,6 +1484,73 @@ impl From<Audit> for AuditStateOutput {
     fn from(value: Audit) -> Self {
         AuditStateOutput::Audit(value)
     }
+}
+/// A root of a `audit` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditRoot(::angzarr_embedded::v1::Uuid);
+impl ::angzarr_embedded::markup::AggregateRoot for AuditRoot {
+    const AGGREGATE: &'static str = "audit";
+    fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
+        AuditRoot(uuid)
+    }
+    fn uuid(&self) -> &::angzarr_embedded::v1::Uuid {
+        &self.0
+    }
+}
+/// What `Audit`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Audit` does. All of it is one decision, committed in one write.
+pub enum AuditEmits<S> {
+    Audited(Audited),
+    Each(Vec<AuditEmits<S>>),
+    Then(
+        ::std::boxed::Box<AuditEmits<S>>,
+        ::std::boxed::Box<
+            dyn FnOnce(&S, &Context) -> Result<AuditEmits<S>, Failed<AuditRefuses>>,
+        >,
+    ),
+}
+impl<S> From<Audited> for AuditEmits<S> {
+    fn from(value: Audited) -> Self {
+        AuditEmits::Audited(value)
+    }
+}
+impl<S> AuditEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        AuditEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<AuditEmits<S>>) -> Self {
+        AuditEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<AuditEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<AuditRefuses>> + 'static,
+    {
+        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
+        AuditEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
+    }
+}
+impl<S> ::std::fmt::Debug for AuditEmits<S> {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            AuditEmits::Audited(event) => {
+                f.debug_tuple(stringify!(Audited)).field(event).finish()
+            }
+            AuditEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
+            AuditEmits::Then(first, _) => {
+                f.debug_tuple("Then").field(first).finish_non_exhaustive()
+            }
+        }
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Audit {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Audit {
+    type Root = AuditRoot;
 }
 /// An event of AuditState, for a decision recording any number of them.
 #[derive(Clone, Debug, PartialEq)]
@@ -1684,52 +2265,47 @@ impl ::angzarr_embedded::markup::DomainMessage for Audited {
 /// scaffold rust` writes it once), and the generated adapter
 /// (`adapters::LedgerState`) carries the markup and calls it.
 ///
-/// Each handler takes its input and its `Context`; each `apply_` folds an
-/// event.
+/// The implementation is its state. Each handler is pure: it reads the state as
+/// folded so far (`&self`), its input and its `Context`, and returns its
+/// input's emits enum, exactly the events its `emits` lists (`Each` for
+/// several, `then` a step deciding more once they are applied). Each `apply_`
+/// folds an event into the state, and only assigns it.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
 /// type, which angzarr-embedded stores as the anchor's wire type and resumes a
 /// fresh implementation from (`markup::Snapshots`). Their defaults take none;
 /// overriding both opts in.
 #[allow(clippy::result_large_err)]
-pub trait LedgerStateInterface {
-    fn post(&self, cmd: &Post, ctx: &Context) -> Result<Vec<LedgerStateEvent>, Failed<PostRefuses>>;
+pub trait LedgerStateInterface: Sized {
+    fn post(&self, cmd: &Post, ctx: &Context) -> Result<PostEmits<Self>, Failed<PostRefuses>>;
 
-    fn open(&self, cmd: &Open, ctx: &Context) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>>;
+    fn open(&self, cmd: &Open, ctx: &Context) -> Result<OpenEmits<Self>, Failed<Unrefusable>>;
 
-    fn four(&self, cmd: &Four, ctx: &Context) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>>;
+    fn four(&self, cmd: &Four, ctx: &Context) -> Result<FourEmits<Self>, Failed<Unrefusable>>;
 
-    fn maybe(
-        &self,
-        cmd: &Maybe,
-        ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>>;
+    fn maybe(&self, cmd: &Maybe, ctx: &Context) -> Result<MaybeEmits<Self>, Failed<Unrefusable>>;
 
     fn maybe_both(
         &self,
         cmd: &MaybeBoth,
         ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>>;
+    ) -> Result<MaybeBothEmits<Self>, Failed<Unrefusable>>;
 
-    fn batch(
-        &self,
-        cmd: &Batch,
-        ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<PostRefused>>;
+    fn batch(&self, cmd: &Batch, ctx: &Context) -> Result<BatchEmits<Self>, Failed<PostRefused>>;
 
-    fn raw(&self, cmd: &Raw, ctx: &Context) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>>;
+    fn raw(&self, cmd: &Raw, ctx: &Context) -> Result<RawEmits<Self>, Failed<Unrefusable>>;
 
-    fn arrived(&self, fact: &Arrived, ctx: &Context) -> Result<Vec<LedgerStateEvent>, Bug>;
+    fn arrived(&self, fact: &Arrived, ctx: &Context) -> Result<ArrivedEmits, Bug>;
 
-    fn swept(&self, fact: &Swept, ctx: &Context) -> Result<Vec<LedgerStateEvent>, Bug>;
+    fn swept(&self, fact: &Swept, ctx: &Context) -> Result<SweptEmits, Bug>;
 
-    fn apply_posted(&mut self, event: &Posted);
+    fn apply_posted(state: &mut Self, event: &Posted);
 
-    fn apply_noted(&mut self, event: &Noted);
+    fn apply_noted(state: &mut Self, event: &Noted);
 
-    fn apply_cleared(&mut self, event: &Cleared);
+    fn apply_cleared(state: &mut Self, event: &Cleared);
 
-    fn apply_closed(&mut self, event: &Closed);
+    fn apply_closed(state: &mut Self, event: &Closed);
 
     fn snapshot(&self) -> Option<LedgerState> {
         None
@@ -1748,22 +2324,21 @@ pub trait LedgerStateInterface {
 /// scaffold rust` writes it once), and the generated adapter
 /// (`adapters::AuditState`) carries the markup and calls it.
 ///
-/// Each handler takes its input and its `Context`; each `apply_` folds an
-/// event.
+/// The implementation is its state. Each handler is pure: it reads the state as
+/// folded so far (`&self`), its input and its `Context`, and returns its
+/// input's emits enum, exactly the events its `emits` lists (`Each` for
+/// several, `then` a step deciding more once they are applied). Each `apply_`
+/// folds an event into the state, and only assigns it.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
 /// type, which angzarr-embedded stores as the anchor's wire type and resumes a
 /// fresh implementation from (`markup::Snapshots`). Their defaults take none;
 /// overriding both opts in.
 #[allow(clippy::result_large_err)]
-pub trait AuditStateInterface {
-    fn audit(
-        &self,
-        cmd: &Audit,
-        ctx: &Context,
-    ) -> Result<Vec<AuditStateEvent>, Failed<AuditRefuses>>;
+pub trait AuditStateInterface: Sized {
+    fn audit(&self, cmd: &Audit, ctx: &Context) -> Result<AuditEmits<Self>, Failed<AuditRefuses>>;
 
-    fn apply_audited(&mut self, event: &Audited);
+    fn apply_audited(state: &mut Self, event: &Audited);
 
     fn snapshot(&self) -> Option<AuditState> {
         None
@@ -1799,16 +2374,6 @@ pub trait LedgerViewInterface {
     ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;
 }
 
-/// What LedgerAuditPolicy sends AuditState: exactly its sends, commands and facts, each sent in its arm.
-#[derive(Clone, Debug, PartialEq)]
-pub enum LedgerAuditPolicyOutput {
-    Audit(Audit),
-}
-impl From<Audit> for LedgerAuditPolicyOutput {
-    fn from(value: Audit) -> Self {
-        LedgerAuditPolicyOutput::Audit(value)
-    }
-}
 /// A command LedgerAuditPolicy sends that can refuse: what its refusal callback is handed refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerAuditPolicyCommand {
@@ -1917,23 +2482,21 @@ impl LedgerAuditPolicyRefusal {
 /// yours (`angzarr scaffold rust` writes it once), and the generated adapter
 /// (`adapters::LedgerAuditPolicy`) carries the markup and calls it.
 ///
-/// Each reaction takes the source stream's root, the event and its context, and
-/// returns what it sends its target, each with its target root: a command, or a
-/// fact the target declares, sent in the arm the target declares. Or its `Bug`:
-/// a defect, since a policy reacts to events the application's own aggregates
-/// recorded. It returns only what its `sends` lists. Its one `refused`
-/// callback, required when a command it sends can refuse, takes the command
-/// refused, a choice of exactly those commands, and the refusal, a choice of
-/// exactly their refusal messages (a missing arm does not compile), and answers
-/// one of the source's facts, or its `Bug`: it cannot decline.
+/// Each reaction takes the event and its context and returns, as a value, its
+/// `Outputs`: what it sends its target, a command or a fact the target
+/// declares, each sent in the arm the target declares and to the root its type
+/// allows: `send` for a type naming its stream by its `(root)` field, `send_to`
+/// with a root of the target's aggregate for one naming none. `Outputs` take
+/// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
+/// defect, since a policy reacts to events the application's own aggregates
+/// recorded. Its one `refused` callback, required when a command it sends can
+/// refuse, takes the command refused, a choice of exactly those commands, and
+/// the refusal, a choice of exactly their refusal messages (a missing arm does
+/// not compile), and answers one of the source's facts, or its `Bug`: it cannot
+/// decline.
 #[allow(clippy::result_large_err)]
-pub trait LedgerAuditPolicyInterface {
-    fn noted(
-        &self,
-        source: &[u8],
-        event: &Noted,
-        ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, LedgerAuditPolicyOutput)>, Bug>;
+pub trait LedgerAuditPolicyInterface: Sized {
+    fn noted(&self, event: &Noted, ctx: &PolicyContext) -> Result<Outputs<Self>, Bug>;
 
     fn refused(
         &self,

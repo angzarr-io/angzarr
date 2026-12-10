@@ -34,7 +34,7 @@ fn kind_of(words: &str) -> &'static str {
     regex = r#"^(an aggregate component|a process manager) "([\w-]+)" owning aggregate "([\w-]+)"(?: with (?:the )?(?:(command|fact|message|input)s? )?"([^"]+)"(?: and "([^"]+)")?(?: whose emits lists "([^"]+)")?| that folds "([^"]+)"(?: and takes no fact)?| that takes no fact| that no \(command\), \(fact\) or \(event\) entry names)?$"#
 )]
 #[allow(clippy::too_many_arguments)]
-fn stateful(
+pub(crate) fn stateful(
     w: &mut Generator,
     words: String,
     name: String,

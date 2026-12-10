@@ -4,7 +4,7 @@
 
 use crate::domain::*;
 
-/// The state the `apply_` methods fold.
+/// The state: what every handler reads and the `apply_` functions fold.
 #[derive(Clone, Debug, Default)]
 pub struct AuditStateImpl {
     pub state: crate::wire::AuditState,
@@ -13,11 +13,7 @@ pub struct AuditStateImpl {
 impl AuditStateInterface for AuditStateImpl {
     /// Audits every root but 2, which it refuses with one of its two
     /// refusal types: the policy that sent it translates the refusal.
-    fn audit(
-        &self,
-        _cmd: &Audit,
-        ctx: &Context,
-    ) -> Result<Vec<AuditStateEvent>, Failed<AuditRefuses>> {
+    fn audit(&self, _cmd: &Audit, ctx: &Context) -> Result<AuditEmits<Self>, Failed<AuditRefuses>> {
         let root = ctx
             .command
             .cover
@@ -29,8 +25,8 @@ impl AuditStateInterface for AuditStateImpl {
                 reason: Tone::Loud,
             })));
         }
-        Ok(vec![Audited {}.into()])
+        Ok(Audited {}.into())
     }
 
-    fn apply_audited(&mut self, _event: &Audited) {}
+    fn apply_audited(_state: &mut Self, _event: &Audited) {}
 }

@@ -16,7 +16,7 @@ impl WalletStateInterface for WalletStateImpl {
         &self,
         _cmd: &Deposit,
         _ctx: &Context,
-    ) -> Result<Vec<WalletStateEvent>, Failed<DepositRefused>> {
+    ) -> Result<DepositEmits<Self>, Failed<DepositRefused>> {
         todo!()
     }
 
@@ -24,7 +24,7 @@ impl WalletStateInterface for WalletStateImpl {
         &self,
         _cmd: &Hold,
         _ctx: &Context,
-    ) -> Result<Vec<WalletStateEvent>, Failed<InsufficientFunds>> {
+    ) -> Result<HoldEmits<Self>, Failed<InsufficientFunds>> {
         todo!()
     }
 
@@ -32,19 +32,19 @@ impl WalletStateInterface for WalletStateImpl {
         &self,
         _fact: &RecordBuyInRefused,
         _ctx: &Context,
-    ) -> Result<Vec<WalletStateEvent>, Bug> {
+    ) -> Result<RecordBuyInRefusedEmits, Bug> {
         todo!()
     }
 
-    fn apply_buy_in_refusal_recorded(&mut self, _event: &BuyInRefusalRecorded) {
+    fn apply_buy_in_refusal_recorded(_state: &mut Self, _event: &BuyInRefusalRecorded) {
         todo!()
     }
 
-    fn apply_deposited(&mut self, _event: &Deposited) {
+    fn apply_deposited(_state: &mut Self, _event: &Deposited) {
         todo!()
     }
 
-    fn apply_held(&mut self, _event: &Held) {
+    fn apply_held(_state: &mut Self, _event: &Held) {
         todo!()
     }
 }

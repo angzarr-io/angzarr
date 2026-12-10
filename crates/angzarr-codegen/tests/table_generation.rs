@@ -198,7 +198,9 @@ fn test_a_refusals_reason_enum_is_its_rejection_code() {
 // ------------------------------------------------------------- policies
 
 /// The trigger's root is the context's (`PolicyContext::source_root`),
-/// which a hand-written policy calls too, so nothing is generated for it.
+/// which a reaction reads there as a hand-written policy does: the
+/// adapter hands on only the event and its context, and generates nothing
+/// for it.
 #[test]
 fn test_policy_adapters_read_the_trigger_root_from_the_context() {
     let files = &[
@@ -207,8 +209,9 @@ fn test_policy_adapters_read_the_trigger_root_from_the_context() {
         "io/angzarr/examples/v1/policies.proto",
     ];
     let source = adapters(&descriptors(BLACKJACK), files, &["player"]).unwrap();
-    assert!(!source.contains("fn source_root"), "{source}");
-    assert!(source.contains("ctx.source_root()"), "{source}");
+    assert!(!source.contains("source_root"), "{source}");
+    let flat = source.replace([' ', '\n'], "");
+    assert!(flat.contains("(&self.0,event,ctx)"), "{source}");
 }
 
 /// A policy is named for its spec name, policy-<source>-<target>,

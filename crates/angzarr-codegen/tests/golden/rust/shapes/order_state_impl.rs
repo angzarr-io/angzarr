@@ -16,11 +16,11 @@ impl OrderStateInterface for OrderStateImpl {
         &self,
         _cmd: &PlaceOrder,
         _ctx: &Context,
-    ) -> Result<Vec<OrderStateEvent>, Failed<OrderRefused>> {
+    ) -> Result<PlaceOrderEmits<Self>, Failed<OrderRefused>> {
         todo!()
     }
 
-    fn apply_order_placed(&mut self, _event: &OrderPlaced) {
+    fn apply_order_placed(_state: &mut Self, _event: &OrderPlaced) {
         todo!()
     }
 }

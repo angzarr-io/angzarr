@@ -9,13 +9,9 @@ pub struct LedgerAuditPolicyImpl;
 
 impl LedgerAuditPolicyInterface for LedgerAuditPolicyImpl {
     /// Audits the ledger's root.
-    fn noted(
-        &self,
-        source: &[u8],
-        _event: &Noted,
-        _ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, LedgerAuditPolicyOutput)>, Bug> {
-        Ok(vec![(source.to_vec(), Audit {}.into())])
+    fn noted(&self, _event: &Noted, ctx: &PolicyContext) -> Result<Outputs<Self>, Bug> {
+        let audit = AuditRoot::of(ctx.source_root().clone());
+        Ok(Outputs::new().send_to(audit, Audit {}))
     }
 
     /// A refused Audit is the ledger's Arrived; the refusal, the choice of

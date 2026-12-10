@@ -8,6 +8,7 @@
 
 mod app;
 mod common;
+mod decided;
 mod descriptor;
 mod error;
 mod json;

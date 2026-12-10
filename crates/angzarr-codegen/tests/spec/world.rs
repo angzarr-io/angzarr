@@ -32,6 +32,8 @@ pub struct Generator {
     pub layers: Option<Result<Layers, CodegenError>>,
     /// The message and field a scenario marked `(root)` last.
     pub marked: Option<(String, String)>,
+    /// The input whose handler a scenario checked last, by short name.
+    pub handler: Option<String>,
 }
 
 /// The Rust layers a scenario's protos generate: the domain layer of every

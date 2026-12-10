@@ -12,35 +12,19 @@ pub struct LedgerStateImpl {
 }
 
 impl LedgerStateInterface for LedgerStateImpl {
-    fn post(
-        &self,
-        _cmd: &Post,
-        _ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<PostRefuses>> {
+    fn post(&self, _cmd: &Post, _ctx: &Context) -> Result<PostEmits<Self>, Failed<PostRefuses>> {
         todo!()
     }
 
-    fn open(
-        &self,
-        _cmd: &Open,
-        _ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>> {
+    fn open(&self, _cmd: &Open, _ctx: &Context) -> Result<OpenEmits<Self>, Failed<Unrefusable>> {
         todo!()
     }
 
-    fn four(
-        &self,
-        _cmd: &Four,
-        _ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>> {
+    fn four(&self, _cmd: &Four, _ctx: &Context) -> Result<FourEmits<Self>, Failed<Unrefusable>> {
         todo!()
     }
 
-    fn maybe(
-        &self,
-        _cmd: &Maybe,
-        _ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>> {
+    fn maybe(&self, _cmd: &Maybe, _ctx: &Context) -> Result<MaybeEmits<Self>, Failed<Unrefusable>> {
         todo!()
     }
 
@@ -48,47 +32,39 @@ impl LedgerStateInterface for LedgerStateImpl {
         &self,
         _cmd: &MaybeBoth,
         _ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>> {
+    ) -> Result<MaybeBothEmits<Self>, Failed<Unrefusable>> {
         todo!()
     }
 
-    fn batch(
-        &self,
-        _cmd: &Batch,
-        _ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<PostRefused>> {
+    fn batch(&self, _cmd: &Batch, _ctx: &Context) -> Result<BatchEmits<Self>, Failed<PostRefused>> {
         todo!()
     }
 
-    fn raw(
-        &self,
-        _cmd: &Raw,
-        _ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>> {
+    fn raw(&self, _cmd: &Raw, _ctx: &Context) -> Result<RawEmits<Self>, Failed<Unrefusable>> {
         todo!()
     }
 
-    fn arrived(&self, _fact: &Arrived, _ctx: &Context) -> Result<Vec<LedgerStateEvent>, Bug> {
+    fn arrived(&self, _fact: &Arrived, _ctx: &Context) -> Result<ArrivedEmits, Bug> {
         todo!()
     }
 
-    fn swept(&self, _fact: &Swept, _ctx: &Context) -> Result<Vec<LedgerStateEvent>, Bug> {
+    fn swept(&self, _fact: &Swept, _ctx: &Context) -> Result<SweptEmits, Bug> {
         todo!()
     }
 
-    fn apply_posted(&mut self, _event: &Posted) {
+    fn apply_posted(_state: &mut Self, _event: &Posted) {
         todo!()
     }
 
-    fn apply_noted(&mut self, _event: &Noted) {
+    fn apply_noted(_state: &mut Self, _event: &Noted) {
         todo!()
     }
 
-    fn apply_cleared(&mut self, _event: &Cleared) {
+    fn apply_cleared(_state: &mut Self, _event: &Cleared) {
         todo!()
     }
 
-    fn apply_closed(&mut self, _event: &Closed) {
+    fn apply_closed(_state: &mut Self, _event: &Closed) {
         todo!()
     }
 }

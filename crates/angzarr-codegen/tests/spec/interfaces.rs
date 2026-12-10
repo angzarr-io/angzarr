@@ -319,6 +319,34 @@ fn signature_returns(w: &mut Generator, returns: String) {
 
 // ---- C-0794: a policy sends each output in the arm its destination declares
 
+/// What the policy anchored on `name` may send: each `C` of the adapters'
+/// `impl Sends<C> for <its implementation>`, by short name, but
+/// `Unsendable`, which every policy sends so that one output is held by
+/// the bound.
+pub(crate) fn sends(w: &mut Generator, name: &str) -> Vec<String> {
+    let implementation = format!("{name}Impl");
+    let mut sent: Vec<String> = adapter_items(w)
+        .into_iter()
+        .filter_map(|item| match item {
+            syn::Item::Impl(i) if text(&i.self_ty).ends_with(&format!("::{implementation}")) => {
+                let (path, _) = i.trait_?;
+                let last = path.segments.last()?;
+                (last.ident == "Sends").then(|| {
+                    let ty = text(&last.arguments);
+                    let ty = ty.trim_start_matches('<').trim_end_matches('>');
+                    short(ty).to_string()
+                })
+            }
+            _ => None,
+        })
+        .filter(|ty| !ty.ends_with("::Unsendable"))
+        .collect();
+    sent.sort();
+    sent
+}
+
+/// The reaction answers its `Outputs` (the owner's ruling "R9 generated
+/// API"), which take `output` only where the policy sends it.
 #[then(regex = r#"^the reaction of "([\w-]+)" to "([^"]+)" may return "([^"]+)"$"#)]
 fn reaction_may_return(w: &mut Generator, policy: String, event: String, output: String) {
     let anchor = w.named(&policy);
@@ -329,106 +357,99 @@ fn reaction_may_return(w: &mut Generator, policy: String, event: String, output:
         .find(|f| f.sig.ident == snake(short(&event)))
         .expect("the reaction")
         .clone();
-    let returns = text(&reaction.sig.output);
-    assert!(returns.starts_with("->Result<Vec<(Vec<u8>,"), "{returns}");
-    let target = returns
-        .trim_start_matches("->Result<Vec<(Vec<u8>,")
-        .trim_end_matches(")>,Bug>")
-        .to_string();
-    assert!(
-        variants(&file, &target).contains(&short(&output).to_string()),
-        "{target} does not hold {output}"
-    );
+    assert_eq!(text(&reaction.sig.output), "->Result<Outputs<Self>,Bug>");
+    let sent = sends(w, short(&anchor));
+    assert!(sent.contains(&short(&output).to_string()), "{sent:?}");
 }
 
 // ---- C-1044: a reaction returns only what its policy sends
 
-/// The choice the reactions of `policy` return a list of, as `(root,
-/// output)` pairs: every reaction's, which must be one.
-fn reaction_choice(w: &mut Generator, policy: &str) -> String {
-    let anchor = w.named(policy);
-    let file = domain(w);
-    let t = interface(&file, short(&anchor));
-    let mut choices: Vec<String> = trait_methods(&t)
-        .into_iter()
-        .filter(|f| f.sig.ident != "refused")
-        .map(|f| {
-            let returns = text(&f.sig.output);
-            assert!(returns.starts_with("->Result<Vec<(Vec<u8>,"), "{returns}");
-            (returns.trim_start_matches("->Result<Vec<(Vec<u8>,"))
-                .trim_end_matches(")>,Bug>")
-                .to_string()
-        })
-        .collect();
-    choices.dedup();
-    let [choice] = choices.as_slice() else {
-        panic!("one choice for every reaction: {choices:?}");
-    };
-    choice.clone()
-}
-
-/// Whether the domain layer converts `from` into `into` (`impl From<from>
-/// for into`).
-fn converts(file: &syn::File, from: &str, into: &str) -> bool {
-    file.items.iter().any(|item| match item {
-        syn::Item::Impl(i) => {
-            let from_trait = i.trait_.as_ref().map(|(path, _)| text(path));
-            let wanted = format!("From<{from}>");
-            text(&i.self_ty) == into && from_trait.as_deref() == Some(wanted.as_str())
-        }
-        _ => false,
-    })
-}
-
 #[then(regex = r#"^the reaction of "([\w-]+)" returns a list of a choice of exactly "([^"]+)"$"#)]
 fn reaction_returns_exactly(w: &mut Generator, policy: String, output: String) {
-    let choice = reaction_choice(w, &policy);
-    assert_eq!(variants(&domain(w), &choice), [short(&output)], "{choice}");
+    let anchor = w.named(&policy);
+    assert_eq!(sends(w, short(&anchor)), [short(&output)]);
 }
 
-/// A reaction's outputs are built only as the choice's variants or by its
-/// `From` conversions: with neither for `output`, a reaction returning it
-/// does not compile.
+/// `Outputs::send` and `send_to` take only a type the policy `Sends`:
+/// with no `Sends<output>`, a reaction sending it does not compile.
 #[then(regex = r#"^a reaction returning "([^"]+)" does not compile$"#)]
 fn reaction_returning_does_not_compile(w: &mut Generator, output: String) {
     let policy = w.last_component.clone().expect("a policy");
-    let choice = reaction_choice(w, &policy);
-    let file = domain(w);
-    let name = short(&output);
-    assert!(
-        !variants(&file, &choice).contains(&name.to_string()),
-        "{choice}"
-    );
-    assert!(!converts(&file, name, &choice), "From<{name}> for {choice}");
+    let anchor = w.named(&policy);
+    let sent = sends(w, short(&anchor));
+    assert!(!sent.contains(&short(&output).to_string()), "{sent:?}");
 }
 
+/// The arm an output travels in is its type's: its generated `Sendable`
+/// says whether it is a fact, which `Outputs` reads for every output.
 #[then(
     regex = r#"^the generated code of "([\w-]+)" sends "([^"]+)" in the Output's (command|fact) arm$"#
 )]
 fn sends_in_arm(w: &mut Generator, policy: String, output: String, arm: String) {
-    let imp = adapter(w, short(&w.named(&policy)));
-    let code = text(&imp).replace(['{', '}'], "");
-    let call = if arm == "fact" { "fact" } else { "to" };
-    let wanted = format!("::{}(output)=>commands.{call}(root,output)", short(&output));
-    assert!(code.contains(&wanted), "{wanted}:\n{code}");
+    let anchor = w.named(&policy);
+    assert!(sends(w, short(&anchor)).contains(&short(&output).to_string()));
+    let file = domain(w);
+    let fact = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Impl(i)
+                if text(&i.self_ty) == short(&output)
+                    && i.trait_
+                        .as_ref()
+                        .is_some_and(|(p, _)| text(p).ends_with("Sendable")) =>
+            {
+                Some(text(&i.items[0]))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no Sendable for {output}"));
+    assert_eq!(fact, format!("constFACT:bool={};", arm == "fact"));
 }
 
 // ---- C-0797: a handler returns a list of its component's events
 
+/// The emits enum `name` of the domain layer.
+fn emits_enum<'a>(file: &'a syn::File, name: &str) -> &'a syn::ItemEnum {
+    file.items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Enum(e) if e.ident == name => Some(e),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no enum {name}"))
+}
+
+/// The handler returns its input's emits enum (the owner's ruling "R9
+/// generated API"): a list (`Each`) of the component's events, each a
+/// variant, of no fixed cardinality.
 #[then(regex = r#"^the (\w+) handler returns a list of the component's events$"#)]
 fn returns_a_list(w: &mut Generator, message: String) {
     let file = domain(w);
     let f = handler(&file, &snake(&message));
     let returns = text(&f.sig.output);
+    let emits = format!("{message}Emits");
     assert!(
-        returns.contains("Vec<") && returns.contains("Event>"),
+        returns.starts_with(&format!("->Result<{emits}")),
         "{returns}"
     );
+    let e = emits_enum(&file, &emits);
+    let each = e.variants.iter().find(|v| v.ident == "Each").expect("Each");
+    assert!(
+        text(&each.fields).starts_with(&format!("(Vec<{emits}")),
+        "{}",
+        text(&each.fields)
+    );
+    w.handler = Some(message);
 }
 
+/// Its emits enum's `none()` is the empty list.
 #[then("it may return an empty list")]
-fn may_be_empty(_w: &mut Generator) {
-    // The list is a `Vec`, which holds none as well as one or many.
+fn may_be_empty(w: &mut Generator) {
+    let message = w.handler.clone().expect("the handler's input");
+    let source = w.interfaces().domain.replace([' ', '\n'], "");
+    let wanted = format!("pubfnnone()->Self{{{message}Emits::Each(Vec::new())}}");
+    assert!(source.contains(&wanted), "{wanted}");
 }
 
 // ---- C-1048: an AGGREGATE_HANDLES handler is handed the window

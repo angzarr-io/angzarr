@@ -11,7 +11,6 @@ pub mod adapters {
     use ::angzarr_embedded::markup::{
         Commands, Context, Emit, FactEmit, Fails, PolicyContext, Refused, Refuses, Report,
     };
-    use ::angzarr_embedded::v1::Uuid;
     #[allow(unused_imports)]
     use ::angzarr_embedded_macros::{
         aggregate, applies, handles_cmd, handles_fact, on_event, on_refused, policy,
@@ -44,7 +43,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Refuses<Self, Post>>> {
             crate::domain::LedgerStateInterface::post(&self.0, &cmd, ctx)
-                .map(Self::emitted::<Failed<Refuses<Self, Post>>>)
+                .map(Self::post_emits)
                 .map_err(PostRefuses::widen)
         }
         #[handles_cmd(Open)]
@@ -54,7 +53,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
             crate::domain::LedgerStateInterface::open(&self.0, &cmd, ctx)
-                .map(Self::emitted::<Failed<Unrefusable>>)
+                .map(Self::open_emits)
         }
         #[handles_cmd(Four)]
         fn four(
@@ -63,7 +62,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
             crate::domain::LedgerStateInterface::four(&self.0, &cmd, ctx)
-                .map(Self::emitted::<Failed<Unrefusable>>)
+                .map(Self::four_emits)
         }
         #[handles_cmd(Maybe)]
         fn maybe(
@@ -72,7 +71,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
             crate::domain::LedgerStateInterface::maybe(&self.0, &cmd, ctx)
-                .map(Self::emitted::<Failed<Unrefusable>>)
+                .map(Self::maybe_emits)
         }
         #[handles_cmd(MaybeBoth)]
         fn maybe_both(
@@ -81,7 +80,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
             crate::domain::LedgerStateInterface::maybe_both(&self.0, &cmd, ctx)
-                .map(Self::emitted::<Failed<Unrefusable>>)
+                .map(Self::maybe_both_emits)
         }
         #[handles_cmd(Batch, refuses(PostRefused))]
         fn batch(
@@ -90,7 +89,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Refuses<Self, Batch>>> {
             crate::domain::LedgerStateInterface::batch(&self.0, &cmd, ctx)
-                .map(Self::emitted::<Failed<Refuses<Self, Batch>>>)
+                .map(Self::batch_emits)
                 .map_err(Failed::widen)
         }
         #[handles_cmd(Raw)]
@@ -100,7 +99,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
             crate::domain::LedgerStateInterface::raw(&self.0, &cmd, ctx)
-                .map(Self::emitted::<Failed<Unrefusable>>)
+                .map(Self::raw_emits)
         }
         #[handles_fact(Arrived)]
         fn arrived(
@@ -109,7 +108,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<FactEmit<Self>, ::angzarr_embedded::markup::Bug> {
             crate::domain::LedgerStateInterface::arrived(&self.0, &fact, ctx)
-                .map(Self::recorded)
+                .map(|emits| FactEmit::of(Self::arrived_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
         #[handles_fact(Swept)]
@@ -119,7 +118,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<FactEmit<Self>, ::angzarr_embedded::markup::Bug> {
             crate::domain::LedgerStateInterface::swept(&self.0, &fact, ctx)
-                .map(Self::recorded)
+                .map(|emits| FactEmit::of(Self::swept_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
         #[applies(Posted)]
@@ -140,35 +139,215 @@ pub mod adapters {
         }
     }
     impl LedgerState {
-        /// A decision's events, each a step of the markup's `Emit`,
-        /// failing as its handler does (`E`).
-        fn emitted<E: Fails<Self> + 'static>(
-            events: Vec<LedgerStateEvent>,
+        /// A decision's events, in order, and its continuation.
+        fn post_emits(
+            emits: PostEmits<crate::ledger_state_impl::LedgerStateImpl>,
         ) -> Emit<Self> {
-            events
-                .into_iter()
-                .fold(
-                    Emit::of(None::<Posted>),
-                    |emit, event| match event {
-                        LedgerStateEvent::Posted(event) => {
-                            emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                        }
-                        LedgerStateEvent::Noted(event) => {
-                            emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                        }
-                        LedgerStateEvent::Cleared(event) => {
-                            emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                        }
-                        LedgerStateEvent::Closed(event) => {
-                            emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                        }
-                    },
-                )
+            match emits {
+                PostEmits::Posted(event) => Emit::of(event),
+                PostEmits::Each(all) => {
+                    all.into_iter()
+                        .fold(
+                            Emit::none(),
+                            |emit, next| emit.and(Self::post_emits(next)),
+                        )
+                }
+                PostEmits::Then(first, step) => {
+                    Self::post_emits(*first)
+                        .then(move |
+                            this: &Self,
+                            ctx: &Context,
+                        | -> ::core::result::Result<
+                            Emit<Self>,
+                            Failed<Refuses<Self, Post>>,
+                        > {
+                            step(&this.0, ctx)
+                                .map(Self::post_emits)
+                                .map_err(PostRefuses::widen)
+                        })
+                }
+            }
         }
-        /// A fact's events, as the router's `FactEmit`.
-        fn recorded(events: Vec<LedgerStateEvent>) -> FactEmit<Self> {
-            use ::angzarr_embedded::Payload as _;
-            FactEmit::of(events.iter().map(|event| event.to_any()))
+        /// A decision's events, in order, and its continuation.
+        fn open_emits(
+            emits: OpenEmits<crate::ledger_state_impl::LedgerStateImpl>,
+        ) -> Emit<Self> {
+            match emits {
+                OpenEmits::Posted(event) => Emit::of(event),
+                OpenEmits::Noted(event) => Emit::of(event),
+                OpenEmits::Each(all) => {
+                    all.into_iter()
+                        .fold(
+                            Emit::none(),
+                            |emit, next| emit.and(Self::open_emits(next)),
+                        )
+                }
+                OpenEmits::Then(first, step) => {
+                    Self::open_emits(*first)
+                        .then(move |
+                            this: &Self,
+                            ctx: &Context,
+                        | -> ::core::result::Result<Emit<Self>, Failed<Unrefusable>> {
+                            step(&this.0, ctx).map(Self::open_emits)
+                        })
+                }
+            }
+        }
+        /// A decision's events, in order, and its continuation.
+        fn four_emits(
+            emits: FourEmits<crate::ledger_state_impl::LedgerStateImpl>,
+        ) -> Emit<Self> {
+            match emits {
+                FourEmits::Posted(event) => Emit::of(event),
+                FourEmits::Noted(event) => Emit::of(event),
+                FourEmits::Cleared(event) => Emit::of(event),
+                FourEmits::Closed(event) => Emit::of(event),
+                FourEmits::Each(all) => {
+                    all.into_iter()
+                        .fold(
+                            Emit::none(),
+                            |emit, next| emit.and(Self::four_emits(next)),
+                        )
+                }
+                FourEmits::Then(first, step) => {
+                    Self::four_emits(*first)
+                        .then(move |
+                            this: &Self,
+                            ctx: &Context,
+                        | -> ::core::result::Result<Emit<Self>, Failed<Unrefusable>> {
+                            step(&this.0, ctx).map(Self::four_emits)
+                        })
+                }
+            }
+        }
+        /// A decision's events, in order, and its continuation.
+        fn maybe_emits(
+            emits: MaybeEmits<crate::ledger_state_impl::LedgerStateImpl>,
+        ) -> Emit<Self> {
+            match emits {
+                MaybeEmits::Posted(event) => Emit::of(event),
+                MaybeEmits::Each(all) => {
+                    all.into_iter()
+                        .fold(
+                            Emit::none(),
+                            |emit, next| emit.and(Self::maybe_emits(next)),
+                        )
+                }
+                MaybeEmits::Then(first, step) => {
+                    Self::maybe_emits(*first)
+                        .then(move |
+                            this: &Self,
+                            ctx: &Context,
+                        | -> ::core::result::Result<Emit<Self>, Failed<Unrefusable>> {
+                            step(&this.0, ctx).map(Self::maybe_emits)
+                        })
+                }
+            }
+        }
+        /// A decision's events, in order, and its continuation.
+        fn maybe_both_emits(
+            emits: MaybeBothEmits<crate::ledger_state_impl::LedgerStateImpl>,
+        ) -> Emit<Self> {
+            match emits {
+                MaybeBothEmits::Posted(event) => Emit::of(event),
+                MaybeBothEmits::Noted(event) => Emit::of(event),
+                MaybeBothEmits::Each(all) => {
+                    all.into_iter()
+                        .fold(
+                            Emit::none(),
+                            |emit, next| emit.and(Self::maybe_both_emits(next)),
+                        )
+                }
+                MaybeBothEmits::Then(first, step) => {
+                    Self::maybe_both_emits(*first)
+                        .then(move |
+                            this: &Self,
+                            ctx: &Context,
+                        | -> ::core::result::Result<Emit<Self>, Failed<Unrefusable>> {
+                            step(&this.0, ctx).map(Self::maybe_both_emits)
+                        })
+                }
+            }
+        }
+        /// A decision's events, in order, and its continuation.
+        fn batch_emits(
+            emits: BatchEmits<crate::ledger_state_impl::LedgerStateImpl>,
+        ) -> Emit<Self> {
+            match emits {
+                BatchEmits::Posted(event) => Emit::of(event),
+                BatchEmits::Noted(event) => Emit::of(event),
+                BatchEmits::Each(all) => {
+                    all.into_iter()
+                        .fold(
+                            Emit::none(),
+                            |emit, next| emit.and(Self::batch_emits(next)),
+                        )
+                }
+                BatchEmits::Then(first, step) => {
+                    Self::batch_emits(*first)
+                        .then(move |
+                            this: &Self,
+                            ctx: &Context,
+                        | -> ::core::result::Result<
+                            Emit<Self>,
+                            Failed<Refuses<Self, Batch>>,
+                        > {
+                            step(&this.0, ctx)
+                                .map(Self::batch_emits)
+                                .map_err(Failed::widen)
+                        })
+                }
+            }
+        }
+        /// A decision's events, in order, and its continuation.
+        fn raw_emits(
+            emits: RawEmits<crate::ledger_state_impl::LedgerStateImpl>,
+        ) -> Emit<Self> {
+            match emits {
+                RawEmits::Each(all) => {
+                    all.into_iter()
+                        .fold(Emit::none(), |emit, next| emit.and(Self::raw_emits(next)))
+                }
+                RawEmits::Then(first, step) => {
+                    Self::raw_emits(*first)
+                        .then(move |
+                            this: &Self,
+                            ctx: &Context,
+                        | -> ::core::result::Result<Emit<Self>, Failed<Unrefusable>> {
+                            step(&this.0, ctx).map(Self::raw_emits)
+                        })
+                }
+            }
+        }
+        /// A fact's events, packed, in order.
+        fn arrived_emits(
+            emits: ArrivedEmits,
+        ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
+            match emits {
+                ArrivedEmits::Posted(event) => {
+                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                }
+                ArrivedEmits::Noted(event) => {
+                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                }
+                ArrivedEmits::Each(all) => {
+                    all.into_iter().flat_map(Self::arrived_emits).collect()
+                }
+            }
+        }
+        /// A fact's events, packed, in order.
+        fn swept_emits(emits: SweptEmits) -> ::std::vec::Vec<::angzarr_embedded::Any> {
+            match emits {
+                SweptEmits::Posted(event) => {
+                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                }
+                SweptEmits::Noted(event) => {
+                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                }
+                SweptEmits::Each(all) => {
+                    all.into_iter().flat_map(Self::swept_emits).collect()
+                }
+            }
         }
     }
     /// Its snapshots: the implementation's, as its interface takes them.
@@ -207,7 +386,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Refuses<Self, Audit>>> {
             crate::domain::AuditStateInterface::audit(&self.0, &cmd, ctx)
-                .map(Self::emitted::<Failed<Refuses<Self, Audit>>>)
+                .map(Self::audit_emits)
                 .map_err(AuditRefuses::widen)
         }
         #[applies(Audited)]
@@ -216,21 +395,34 @@ pub mod adapters {
         }
     }
     impl AuditState {
-        /// A decision's events, each a step of the markup's `Emit`,
-        /// failing as its handler does (`E`).
-        fn emitted<E: Fails<Self> + 'static>(
-            events: Vec<AuditStateEvent>,
+        /// A decision's events, in order, and its continuation.
+        fn audit_emits(
+            emits: AuditEmits<crate::audit_state_impl::AuditStateImpl>,
         ) -> Emit<Self> {
-            events
-                .into_iter()
-                .fold(
-                    Emit::of(None::<Audited>),
-                    |emit, event| match event {
-                        AuditStateEvent::Audited(event) => {
-                            emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                        }
-                    },
-                )
+            match emits {
+                AuditEmits::Audited(event) => Emit::of(event),
+                AuditEmits::Each(all) => {
+                    all.into_iter()
+                        .fold(
+                            Emit::none(),
+                            |emit, next| emit.and(Self::audit_emits(next)),
+                        )
+                }
+                AuditEmits::Then(first, step) => {
+                    Self::audit_emits(*first)
+                        .then(move |
+                            this: &Self,
+                            ctx: &Context,
+                        | -> ::core::result::Result<
+                            Emit<Self>,
+                            Failed<Refuses<Self, Audit>>,
+                        > {
+                            step(&this.0, ctx)
+                                .map(Self::audit_emits)
+                                .map_err(AuditRefuses::widen)
+                        })
+                }
+            }
         }
     }
     /// Its snapshots: the implementation's, as its interface takes them.
@@ -277,6 +469,10 @@ pub mod adapters {
     pub struct LedgerAuditPolicy(
         pub crate::ledger_audit_policy_impl::LedgerAuditPolicyImpl,
     );
+    impl ::angzarr_embedded::markup::Sends<Audit>
+    for crate::ledger_audit_policy_impl::LedgerAuditPolicyImpl {}
+    impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
+    for crate::ledger_audit_policy_impl::LedgerAuditPolicyImpl {}
     #[policy(
         name = "policy-ledger-audit",
         sources = [LedgerState],
@@ -289,28 +485,11 @@ pub mod adapters {
             &self,
             event: &Noted,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<Commands<AuditState>, Bug> {
-            let orders = crate::domain::LedgerAuditPolicyInterface::noted(
-                &self.0,
-                &ctx.source_root().value,
-                event,
-                ctx,
-            )?;
-            ::core::result::Result::Ok(
-                orders
-                    .into_iter()
-                    .fold(
-                        Commands::none(),
-                        |commands, (root, output)| {
-                            let root = Uuid { value: root.into() };
-                            match output {
-                                LedgerAuditPolicyOutput::Audit(output) => {
-                                    commands.to(root, output)
-                                }
-                            }
-                        },
-                    ),
-            )
+        ) -> ::core::result::Result<Commands<AuditState>, Report> {
+            crate::domain::LedgerAuditPolicyInterface::noted(&self.0, event, ctx)
+                .map_err(|bug| Report::of(&bug))?
+                .into_commands()
+                .map_err(|underived| Report::of(&underived))
         }
         #[on_refused]
         fn refused(

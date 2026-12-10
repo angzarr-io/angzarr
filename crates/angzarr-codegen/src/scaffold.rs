@@ -29,7 +29,7 @@ use proc_macro2::TokenStream;
 use prost_reflect::MessageDescriptor;
 use quote::{format_ident, quote};
 
-use crate::common::{Arm, output_name, refusal_choice_name, sent, sent_refusals, snake};
+use crate::common::{refusal_choice_name, sent, sent_refusals, snake};
 use crate::error::{CodegenError, UseError};
 use crate::model::{self, ALL_KINDS, Component, ComponentKind, Input, owner};
 use crate::rust::{RUNTIME, ident, root, runtime_macros};
@@ -265,7 +265,13 @@ impl Method {
             (Some(r), false) => format!(" -> {r}"),
             (None, _) => String::new(),
         };
-        let params: Vec<String> = std::iter::once(self.receiver.to_string())
+        // A receiver naming its parameter (`state: &mut Self`) takes the
+        // prefix too.
+        let receiver = match self.receiver.contains(':') {
+            true => format!("{prefix}{}", self.receiver),
+            false => self.receiver.to_string(),
+        };
+        let params: Vec<String> = std::iter::once(receiver)
             .chain(self.params.iter().map(|(p, t)| format!("{prefix}{p}: {t}")))
             .collect();
         let line = format!(
@@ -292,15 +298,21 @@ fn method(message: &str) -> String {
     ident(&snake(message)).to_string()
 }
 
-/// What a decision returns (decision 14.75): a list of any number of the
-/// component's events, as its event enum.
-fn decided(component: &Component) -> String {
-    format!("Vec<{}Event>", component.name)
+/// What `input`'s decision returns (the owner's ruling "R9 generated
+/// API"): its emits enum, exactly the events its `emits` lists, a
+/// command's over the implementation's state (`Self`), whose `then` steps
+/// read it.
+fn decided(input: &Input) -> String {
+    let name = crate::common::emits_name(input);
+    match input.fact {
+        true => name,
+        false => format!("{name}<Self>"),
+    }
 }
 
 /// The typed refusal `input` refuses with, as the domain layer names it:
 /// its one type, or the choice of several; `None` when it names none.
-fn refusal_type(input: &Input) -> Option<String> {
+pub(crate) fn refusal_type(input: &Input) -> Option<String> {
     match input.refuses.as_slice() {
         [] => None,
         [one] => Some(one.name().to_string()),
@@ -345,8 +357,9 @@ fn projector_methods(component: &Component) -> Vec<Method> {
     projections.collect()
 }
 
-/// A policy's interface: a reaction per event, each returning only what it
-/// sends ([`output_name`] of the policy), and, when a command it sends can
+/// A policy's interface: a reaction per event, each a pure function of the
+/// event returning its `Outputs` (the owner's ruling "R9 generated API"),
+/// which hold only what its `sends` lists, and, when a command it sends can
 /// refuse and its one source takes facts, its one required `refused`
 /// callback: the command refused (a choice of exactly the sent commands
 /// that can refuse), the refusal (a choice of exactly their refusal
@@ -360,14 +373,10 @@ fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Metho
         name: method(event.name()),
         receiver: "&self",
         params: vec![
-            param("source", "&[u8]"),
             param("event", format!("&{}", event.name())),
             param("ctx", "&PolicyContext"),
         ],
-        returns: Some(format!(
-            "Result<Vec<(Vec<u8>, {})>, Bug>",
-            output_name(component)
-        )),
+        returns: Some("Result<Outputs<Self>, Bug>".to_string()),
         asynchronous: false,
         refused: false,
         body: None,
@@ -419,13 +428,15 @@ pub(crate) fn sent_command_name(policy: &Component) -> String {
     format!("{}Command", policy.name)
 }
 
-/// An aggregate's or a process manager's interface: a decision per command,
-/// a record per fact, and a fold per event; then its snapshots
-/// ([`snapshot_methods`]).
+/// An aggregate's or a process manager's interface (the owner's ruling "R9
+/// generated API", the Decider pattern): a pure decision per command and a
+/// record per fact, each over the state as folded so far (`&self`) and
+/// returning its emits enum; a pure fold per event of the state
+/// (`apply_*(state, event)`); then its snapshots ([`snapshot_methods`]).
 fn aggregate_methods(component: &Component) -> Vec<Method> {
     let decisions = component.inputs.iter().map(|input| {
         let ty = input.message.name();
-        let out = decided(component);
+        let out = decided(input);
         let mut params = vec![param("ctx", "&Context")];
         let returns = if input.fact {
             params.insert(0, param("fact", format!("&{ty}")));
@@ -459,14 +470,14 @@ fn aggregate_methods(component: &Component) -> Vec<Method> {
     // fold is the interface's, and does nothing.
     let folds = component.events.iter().map(|event| Method {
         name: format!("apply_{}", snake(event.name())),
-        receiver: "&mut self",
+        receiver: "state: &mut Self",
         params: vec![param("event", format!("&{}", event.name()))],
         returns: None,
         asynchronous: false,
         refused: false,
         body: None,
         default: (component.unfolded.contains(event.full_name()))
-            .then(|| "let _ = event;".to_string()),
+            .then(|| "let _ = (state, event);".to_string()),
     });
     decisions
         .chain(folds)
@@ -527,18 +538,25 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
              (`ctx.stream()` says which), returning its `Bug` when the projection fails."
         }
         ComponentKind::Policy => {
-            "Each reaction takes the source stream's root, the event and its context, \
-             and returns what it sends its target, each with its target root: a command, \
-             or a fact the target declares, sent in the arm the target declares. Or its \
-             `Bug`: a defect, since a policy reacts to events the application's own \
-             aggregates recorded. It returns only what its `sends` lists. Its one `refused` \
+            "Each reaction takes the event and its context and returns, as a value, its \
+             `Outputs`: what it sends its target, a command or a fact the target declares, \
+             each sent in the arm the target declares and to the root its type allows: \
+             `send` for a type naming its stream by its `(root)` field, `send_to` with a \
+             root of the target's aggregate for one naming none. `Outputs` take only what \
+             its `sends` lists: anything else does not compile. Or its `Bug`: a defect, \
+             since a policy reacts to events the application's own aggregates recorded. \
+             Its one `refused` \
              callback, required when a command it sends can refuse, takes the command \
              refused, a choice of exactly those commands, and the refusal, a choice of \
              exactly their refusal messages (a missing arm does not compile), and answers \
              one of the source's facts, or its `Bug`: it cannot decline."
         }
         ComponentKind::Aggregate | ComponentKind::ProcessManager => {
-            "Each handler takes its input and its `Context`; each `apply_` folds an event."
+            "The implementation is its state. Each handler is pure: it reads the state as \
+             folded so far (`&self`), its input and its `Context`, and returns its input's \
+             emits enum, exactly the events its `emits` lists (`Each` for several, \
+             `then` a step deciding more once they are applied). Each `apply_` folds an \
+             event into the state, and only assigns it."
         }
     };
     let head = format!(
@@ -566,8 +584,14 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
     }
     // An aggregate's handlers fail with the generated layer's `Failed`, whose
     // size is not the application's to choose.
+    // A decision's emits and a reaction's outputs are over the
+    // implementation itself.
+    let sized = match component.kind {
+        ComponentKind::Projector => "",
+        _ => ": Sized",
+    };
     out.push_str(&format!(
-        "#[allow(clippy::result_large_err)]\npub trait {interface} {{\n"
+        "#[allow(clippy::result_large_err)]\npub trait {interface}{sized} {{\n"
     ));
     let body: Vec<String> = methods
         .iter()
@@ -1004,8 +1028,9 @@ fn first_message(sig: &syn::Signature) -> Option<(String, String)> {
         };
         let last = path.path.segments.last()?;
         let name = last.ident.to_string();
-        // `Option<Refusal>` and the like are not what a method takes first.
-        if !matches!(last.arguments, syn::PathArguments::None) {
+        // `Option<Refusal>` and the like are not what a method takes first,
+        // nor is a fold's state (`state: &mut Self`).
+        if !matches!(last.arguments, syn::PathArguments::None) || name == "Self" {
             return None;
         }
         Some((
@@ -1070,7 +1095,6 @@ pub fn adapters_with(
     let mut packages: Vec<(String, TokenStream)> = Vec::new();
     let mut markup = vec!["Context", "Emit"];
     let mut macros = vec![];
-    let mut has_policy = false;
     for component in application(&components) {
         if !component.kind.is_aggregate() && remote.contains(&component.component_name.as_str()) {
             continue;
@@ -1083,8 +1107,7 @@ pub fn adapters_with(
                 projector_adapter(component, domain)
             }
             ComponentKind::Policy => {
-                has_policy = true;
-                markup.extend(["Commands", "PolicyContext"]);
+                markup.extend(["Commands", "PolicyContext", "Report"]);
                 macros.extend(["on_event", "policy"]);
                 let methods = policy_methods(component, &components)?;
                 let refused = methods.iter().any(|m| m.refused);
@@ -1131,11 +1154,6 @@ pub fn adapters_with(
             use ::#macros_crate::{#(#macros),*};
         }
     };
-    let uuid = if has_policy {
-        quote!(use #root::v1::Uuid;)
-    } else {
-        quote!()
-    };
     let layers = adapter_layers(packages, domain);
     let doc = " The adapter layer: each component's angzarr-embedded markup, every \
                handler delegating to the component's interface (the domain layer's \
@@ -1148,7 +1166,6 @@ pub fn adapters_with(
         pub mod adapters {
             #[allow(unused_imports)]
             use #root::markup::{#(#markup),*};
-            #uuid
             #macros
             #layers
         }
@@ -1267,56 +1284,49 @@ impl Adapter {
     }
 }
 
-/// An aggregate adapter's helpers turning a handling's list of the aggregate's
-/// events (decision 14.75) into what the markup takes: `emitted`, a
-/// command's `Emit`, generic over the handler's failure `E`, and
-/// `recorded`, a fact's `FactEmit` of the events packed, each command event one
-/// continuation step (the markup takes no event enum as is). One of each per aggregate, generated
-/// only where an input takes it, so no handler repeats the fold.
-fn steps(component: &Component) -> TokenStream {
-    let enum_name = format_ident!("{}Event", component.name);
-    // The empty decision starts from an event type: the aggregate's first, or
-    // with none its own event type, which the domain layer makes a
-    // `DomainMessage` for the purpose.
-    let first = component
-        .events
-        .first()
-        .map(|e| ident(e.name()))
-        .unwrap_or_else(|| enum_name.clone());
-    let arms = |component: &Component| -> Vec<TokenStream> {
-        component
-            .events
-            .iter()
-            .map(|e| {
-                let v = ident(e.name());
-                quote!(#enum_name::#v(event) => emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event)))
-            })
-            .collect()
-    };
-    let mut out = TokenStream::new();
-    if component.inputs.iter().any(|i| !i.fact) {
-        let arms = arms(component);
-        out.extend(quote! {
-            /// A decision's events, each a step of the markup's `Emit`,
-            /// failing as its handler does (`E`).
-            fn emitted<E: Fails<Self> + 'static>(events: Vec<#enum_name>) -> Emit<Self> {
-                events.into_iter().fold(Emit::of(None::<#first>), |emit, event| match event {
-                    #(#arms,)*
-                })
+/// An aggregate adapter's conversion of each input's emits enum into what
+/// the markup takes, one per input, named `<input>_emits`: a command's
+/// `Emit`, each `Then` its continuation, its step's failure widened as
+/// the handler's is; a fact's events packed, for its `FactEmit`.
+fn steps(component: &Component, implementation: &TokenStream) -> TokenStream {
+    component
+        .inputs
+        .iter()
+        .map(|input| {
+            let emits = format_ident!("{}", crate::common::emits_name(input));
+            let convert = format_ident!("{}_emits", method(input.message.name()));
+            let events: Vec<syn::Ident> = input.emits.iter().map(|e| ident(e.name())).collect();
+            if input.fact {
+                let root = root();
+                return quote! {
+                    /// A fact's events, packed, in order.
+                    fn #convert(emits: #emits) -> ::std::vec::Vec<#root::Any> {
+                        match emits {
+                            #(#emits::#events(event) => ::std::vec![#root::markup::pack_message(&event)],)*
+                            #emits::Each(all) => all.into_iter().flat_map(Self::#convert).collect(),
+                        }
+                    }
+                };
             }
-        });
-    }
-    if component.inputs.iter().any(|i| i.fact) {
-        let enum_name = &enum_name;
-        out.extend(quote! {
-            /// A fact's events, as the router's `FactEmit`.
-            fn recorded(events: Vec<#enum_name>) -> FactEmit<Self> {
-                use ::angzarr_embedded::Payload as _;
-                FactEmit::of(events.iter().map(|event| event.to_any()))
+            let (_, failed, widen) = failure(input);
+            quote! {
+                /// A decision's events, in order, and its continuation.
+                fn #convert(emits: #emits<#implementation>) -> Emit<Self> {
+                    match emits {
+                        #(#emits::#events(event) => Emit::of(event),)*
+                        #emits::Each(all) => all
+                            .into_iter()
+                            .fold(Emit::none(), |emit, next| emit.and(Self::#convert(next))),
+                        #emits::Then(first, step) => Self::#convert(*first).then(
+                            move |this: &Self, ctx: &Context| -> ::core::result::Result<Emit<Self>, #failed> {
+                                step(&this.0, ctx).map(Self::#convert)#widen
+                            },
+                        ),
+                    }
+                }
             }
-        });
-    }
-    out
+        })
+        .collect()
 }
 
 /// The markup macro of an aggregate of `kind`: `process_manager` or
@@ -1388,7 +1398,7 @@ fn aggregate_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
         .iter()
         .map(|event| fold_method(event, component, interface));
     let methods: Vec<TokenStream> = handlers.chain(folds).collect();
-    let steps = steps(component);
+    let steps = steps(component, implementation);
     quote! {
         #declaration
 
@@ -1497,6 +1507,7 @@ fn fact_method(input: &Input, interface: &TokenStream) -> TokenStream {
     let ty = ident(input.message.name());
     let starts = starts(input);
     let m = format_ident!("{}", method(input.message.name()));
+    let convert = format_ident!("{m}_emits");
     let root = root();
     quote! {
         #[handles_fact(#ty #starts)]
@@ -1506,7 +1517,7 @@ fn fact_method(input: &Input, interface: &TokenStream) -> TokenStream {
             ctx: &Context,
         ) -> Result<FactEmit<Self>, #root::markup::Bug> {
             #interface::#m(&self.0, &fact, ctx)
-                .map(Self::recorded)
+                .map(|emits| FactEmit::of(Self::#convert(emits)))
                 .map_err(#root::markup::Bug::from)
         }
     }
@@ -1521,25 +1532,9 @@ fn command_method(input: &Input, interface: &TokenStream) -> TokenStream {
     let m = format_ident!("{}", method(input.message.name()));
     let starts = starts(input);
     let conflict = conflict(input);
-    let (refuses, failed, widen) = match input.refuses.as_slice() {
-        [] => (quote!(), quote!(Failed<Unrefusable>), quote!()),
-        refusals => {
-            // One type widens by its own `Into`; several, by their
-            // domain-layer choice's `widen`.
-            let refusal = ident(&refusal_type(input).expect("it refuses with types"));
-            let widen = match refusals {
-                [_] => quote!(.map_err(Failed::widen)),
-                _ => quote!(.map_err(#refusal::widen)),
-            };
-            let refusals: Vec<syn::Ident> = refusals.iter().map(|r| ident(r.name())).collect();
-            (
-                quote!(, refuses(#(#refusals),*)),
-                quote!(Failed<Refuses<Self, #ty>>),
-                widen,
-            )
-        }
-    };
-    let emit = quote!(Self::emitted::<#failed>);
+    let (refuses, failed, widen) = failure(input);
+    let emit = format_ident!("{m}_emits");
+    let emit = quote!(Self::#emit);
     match input.conflict {
         ConflictMode::AggregateHandles => quote! {
             #[handles_cmd(#ty #starts #conflict #refuses)]
@@ -1560,6 +1555,31 @@ fn command_method(input: &Input, interface: &TokenStream) -> TokenStream {
                 #interface::#m(&self.0, &cmd, ctx).map(#emit)#widen
             }
         },
+    }
+}
+
+/// A command handler's `refuses(..)` marker, its failure and how the
+/// interface's failure widens to it: one type by its own `Into`, several
+/// by their domain-layer choice's `widen`.
+fn failure(input: &Input) -> (TokenStream, TokenStream, TokenStream) {
+    let ty = ident(input.message.name());
+    match input.refuses.as_slice() {
+        [] => (quote!(), quote!(Failed<Unrefusable>), quote!()),
+        refusals => {
+            // One type widens by its own `Into`; several, by their
+            // domain-layer choice's `widen`.
+            let refusal = ident(&refusal_type(input).expect("it refuses with types"));
+            let widen = match refusals {
+                [_] => quote!(.map_err(Failed::widen)),
+                _ => quote!(.map_err(#refusal::widen)),
+            };
+            let refusals: Vec<syn::Ident> = refusals.iter().map(|r| ident(r.name())).collect();
+            (
+                quote!(, refuses(#(#refusals),*)),
+                quote!(Failed<Refuses<Self, #ty>>),
+                widen,
+            )
+        }
     }
 }
 
@@ -1693,30 +1713,7 @@ fn policy_adapter(
         .sends
         .iter()
         .map(|full| ident(full.rsplit('.').next().unwrap_or(full)));
-    // Each output it sends in the arm its target declares (decisions 14.69,
-    // 14.126).
-    let output_enum = format_ident!("{}", output_name(component));
-    let arms: Vec<TokenStream> = sent(component, target)
-        .map(|i| {
-            let v = ident(i.message.name());
-            match Arm::of(i) {
-                Arm::Command => quote!(#output_enum::#v(output) => commands.to(root, output)),
-                Arm::Fact => quote!(#output_enum::#v(output) => commands.fact(root, output)),
-            }
-        })
-        .collect();
-    // A policy sending nothing has an empty choice: no output to fold.
-    let fold = match arms.is_empty() {
-        true => quote!(|_, (_, output)| match output {}),
-        false => quote! {
-            |commands, (root, output)| {
-                let root = Uuid { value: root.into() };
-                match output {
-                    #(#arms,)*
-                }
-            }
-        },
-    };
+    let sends_impls = sends_impls(component, target, &adapter);
     let methods = component.events.iter().map(|event| {
         let ty = ident(event.name());
         let m = format_ident!("{}", method(event.name()));
@@ -1726,11 +1723,11 @@ fn policy_adapter(
                 &self,
                 event: &#ty,
                 ctx: &PolicyContext,
-            ) -> ::core::result::Result<Commands<#target_ty>, Bug> {
-                let orders = #interface::#m(&self.0, &ctx.source_root().value, event, ctx)?;
-                ::core::result::Result::Ok(orders
-                    .into_iter()
-                    .fold(Commands::none(), #fold))
+            ) -> ::core::result::Result<Commands<#target_ty>, Report> {
+                #interface::#m(&self.0, event, ctx)
+                    .map_err(|bug| Report::of(&bug))?
+                    .into_commands()
+                    .map_err(|underived| Report::of(&underived))
             }
         }
     });
@@ -1756,6 +1753,8 @@ fn policy_adapter(
     quote! {
         #declaration
 
+        #sends_impls
+
         #[policy(
             name = #policy_name,
             sources = [#(#source_tys),*],
@@ -1766,6 +1765,19 @@ fn policy_adapter(
             #(#methods)*
             #callback
         }
+    }
+}
+
+/// What a policy's implementation sends (`markup::Sends`), for its
+/// reactions' `Outputs`: each input of `target` its `sends` lists, and
+/// `Unsendable`, so even one output is held by the bound.
+fn sends_impls(component: &Component, target: &Component, adapter: &Adapter) -> TokenStream {
+    let implementation = &adapter.implementation;
+    let root = root();
+    let sent = sent(component, target).map(|i| ident(i.message.name()));
+    quote! {
+        #(impl #root::markup::Sends<#sent> for #implementation {})*
+        impl #root::markup::Sends<#root::markup::Unsendable> for #implementation {}
     }
 }
 
@@ -1925,7 +1937,6 @@ pub fn markup_domain_with(
         names.extend(fact_choice(component));
         let choices = match component.kind {
             ComponentKind::Policy => {
-                names.push(output_name(component));
                 names.push(sent_command_name(component));
                 names.extend(refusal_choice(component, home));
                 Some(crate::rust::policy_choices(component, home))

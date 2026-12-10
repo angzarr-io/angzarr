@@ -222,7 +222,7 @@ const UNBOUND_PM_EVENT_DECLARATIONS: Tag = Tag {
 /// from its field by the generated sender.
 const UNBOUND_ROOT_FIELDS: Tag = Tag {
     name: "unbound_root_fields",
-    why: "R9: generated senders do not yet derive an output's root from its (root) field; the kernel checks every rooted input's stream",
+    why: "R9: a generated policy derives a rooted output's root from its field (markup::Outputs::send over the generated Rooted, bound in angzarr-codegen as C-1100); this business-blind tier scripts its policies' outputs on the wire, so no generated sender runs here",
 };
 
 /// A fact its destination cannot record: bounded retries, then parked as a

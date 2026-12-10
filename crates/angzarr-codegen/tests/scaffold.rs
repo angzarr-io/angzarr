@@ -116,8 +116,9 @@ fn test_the_interfaces_are_the_domain_layers() {
         "BuyInWalletPolicyInterface",
         "WalletBuyInPolicyInterface",
     ] {
+        // Over the implementation itself: its emits and its outputs.
         assert!(
-            layer.contains(&format!("pub trait {name} {{")),
+            layer.contains(&format!("pub trait {name}: Sized {{")),
             "{name}:\n{layer}"
         );
     }
@@ -181,7 +182,7 @@ fn flat(text: &str) -> String {
 /// The interface of the policy `name`, from its trait to the next.
 fn policy_trait<'a>(source: &'a str, name: &str) -> &'a str {
     let start = source
-        .find(&format!("pub trait {name}Interface {{"))
+        .find(&format!("pub trait {name}Interface: Sized {{"))
         .unwrap_or_else(|| panic!("no trait {name}:\n{source}"));
     let rest = &source[start..];
     &rest[..rest.find("\n}\n").map_or(rest.len(), |end| end + 3)]
@@ -215,13 +216,13 @@ fn test_an_interface_takes_a_fact_as_fact_and_a_command_as_cmd() {
     let source = buyin_layer();
     assert!(
         flat(&source).contains(&flat(
-            "fn hold_lost(&self, fact: &HoldLost, ctx: &Context) -> Result<Vec<BuyInStateEvent>, Bug>;"
+            "fn hold_lost(&self, fact: &HoldLost, ctx: &Context) -> Result<HoldLostEmits, Bug>;"
         )),
         "a fact fails only with a Bug:\n{source}"
     );
     assert!(
         flat(&source).contains(&flat(
-            "fn record_held(&self, cmd: &RecordHeld, ctx: &Context) -> Result<Vec<BuyInStateEvent>, Failed<BuyInRefused>>;"
+            "fn record_held(&self, cmd: &RecordHeld, ctx: &Context) -> Result<RecordHeldEmits<Self>, Failed<BuyInRefused>>;"
         )),
         "{source}"
     );
@@ -338,7 +339,7 @@ fn test_a_target_that_cannot_refuse_has_no_refusal_choice_or_callback() {
     const UNREFUSED: &[&str] = &["unrefused/v1/unrefused.proto"];
     let source = layer(UNREFUSED, "unrefused.v1");
     assert!(
-        source.contains("pub trait OrderToInventoryPolicyInterface {"),
+        source.contains("pub trait OrderToInventoryPolicyInterface: Sized {"),
         "{source}"
     );
     assert!(!source.contains("Refusal {"), "{source}");
@@ -372,30 +373,31 @@ fn test_an_interface_of_one_file_finds_its_policies_owners_and_events_elsewhere(
     let source = layer(BLACKJACK, "io.angzarr.examples.v1");
     let player_table = &source[source.find("pub trait PlayerTablePolicyInterface").unwrap()..];
     assert!(player_table.contains("fn move_decided("), "{player_table}");
-    // What it sends the table: its own choice of its sends, commands and
-    // facts alike (decisions 14.69, 14.126).
+    // What it sends the table: its `Outputs`, held to its sends, commands
+    // and facts alike (decisions 14.69, 14.126).
     assert!(
-        player_table.contains("PlayerTablePolicyOutput"),
+        player_table.contains("Result<Outputs<Self>, Bug>"),
         "{player_table}"
     );
 }
 
 #[test]
-fn test_a_decision_returns_a_list_of_its_events() {
+fn test_a_decision_returns_its_commands_emits() {
     const TABLE: &str = "io/angzarr/examples/v1/table.proto";
     let source = layer(BLACKJACK, "io.angzarr.examples.v1");
     let table = &source[source.find("pub trait TableStateInterface").unwrap()..];
-    // Decision 14.75: every handling returns a list of the table's events
-    // (C-0797), and the table refuses with the choice of its command's refusal types.
+    // Every handling returns its input's emits enum (the owner's ruling "R9
+    // generated API"), and the table refuses with the choice of its
+    // command's refusal types.
     for expected in [
-        "        cmd: &PlaceBet,\n        ctx: &Context,\n    ) -> Result<Vec<TableStateEvent>, Failed<PlaceBetRefuses>>;",
-        "        cmd: &Hit,\n        ctx: &Context,\n    ) -> Result<Vec<TableStateEvent>, Failed<HitRefuses>>;",
-        "        cmd: &CreateTable,\n        ctx: &Context,\n    ) -> Result<Vec<TableStateEvent>, Failed<CreateTableRefuses>>;",
-        "        cmd: &DealRound,\n        ctx: &Context,\n    ) -> Result<Vec<TableStateEvent>, Failed<DealRoundRefuses>>;",
-        "        cmd: &ConfirmSeat,\n        ctx: &Context,\n    ) -> Result<Vec<TableStateEvent>, Failed<SeatNotConfirmable>>;",
+        "        cmd: &PlaceBet,\n        ctx: &Context,\n    ) -> Result<PlaceBetEmits<Self>, Failed<PlaceBetRefuses>>;",
+        "        cmd: &Hit,\n        ctx: &Context,\n    ) -> Result<HitEmits<Self>, Failed<HitRefuses>>;",
+        "        cmd: &CreateTable,\n        ctx: &Context,\n    ) -> Result<CreateTableEmits<Self>, Failed<CreateTableRefuses>>;",
+        "        cmd: &DealRound,\n        ctx: &Context,\n    ) -> Result<DealRoundEmits<Self>, Failed<DealRoundRefuses>>;",
+        "        cmd: &ConfirmSeat,\n        ctx: &Context,\n    ) -> Result<ConfirmSeatEmits<Self>, Failed<SeatNotConfirmable>>;",
         // ReleaseSeat is a fact (ruling 9, decision 14.69): recorded, never
         // refused.
-        "fn release_seat(&self, fact: &ReleaseSeat, ctx: &Context) -> Result<Vec<TableStateEvent>, Bug>;",
+        "fn release_seat(&self, fact: &ReleaseSeat, ctx: &Context) -> Result<ReleaseSeatEmits, Bug>;",
     ] {
         assert!(
             flat(table).contains(&flat(expected)),
@@ -441,8 +443,8 @@ fn test_only_an_aggregate_handles_handler_takes_the_window() {
     let domain = flat(layer(WINDOW, "window.v1"));
     for wanted in [
         "pubuse::angzarr_embedded::markup::{Resolved,Window};",
-        "fnadd_item(&self,cmd:&AddItem,window:Window<OrderStateEvent>,ctx:&Context,)->Result<Resolved<Vec<OrderStateEvent>>,Failed<OrderClosed>>;",
-        "fnadd_note(&self,cmd:&AddNote,ctx:&Context,)->Result<Vec<OrderStateEvent>,Failed<Unrefusable>>;",
+        "fnadd_item(&self,cmd:&AddItem,window:Window<OrderStateEvent>,ctx:&Context,)->Result<Resolved<AddItemEmits<Self>>,Failed<OrderClosed>>;",
+        "fnadd_note(&self,cmd:&AddNote,ctx:&Context,)->Result<AddNoteEmits<Self>,Failed<Unrefusable>>;",
     ] {
         assert!(domain.contains(wanted), "{wanted}:\n{domain}");
     }
@@ -451,7 +453,7 @@ fn test_only_an_aggregate_handles_handler_takes_the_window() {
         "Resolved,WindowOf",
         "#[handles_cmd(AddItem,conflict=AGGREGATE_HANDLES,refuses(OrderClosed))]",
         "window:WindowOf<Self>,ctx:&Context,)->Result<Resolved<Emit<Self>>,Failed<Refuses<Self,AddItem>>>",
-        "crate::domain::OrderStateInterface::add_item(&self.0,&cmd,window,ctx).map(|resolved|{resolved.map(Self::emitted::<Failed<Refuses<Self,AddItem>>>)}).map_err(Failed::widen)",
+        "crate::domain::OrderStateInterface::add_item(&self.0,&cmd,window,ctx).map(|resolved|resolved.map(Self::add_item_emits)).map_err(Failed::widen)",
         "fnadd_note(&self,cmd:AddNote,ctx:&Context,)->Result<Emit<Self>,Failed<Unrefusable>>",
     ] {
         assert!(adapters.contains(wanted), "{wanted}:\n{adapters}");
@@ -568,7 +570,7 @@ fn test_adapters_forward_a_fact_handlers_context() {
         .expect("the HoldLost handler");
     assert_eq!(
         text(&fact.block),
-        "{crate::domain::BuyInStateInterface::hold_lost(&self.0,&fact,ctx).map(Self::recorded).map_err(::angzarr_embedded::markup::Bug::from)}"
+        "{crate::domain::BuyInStateInterface::hold_lost(&self.0,&fact,ctx).map(|emits|FactEmit::of(Self::hold_lost_emits(emits))).map_err(::angzarr_embedded::markup::Bug::from)}"
     );
     assert_eq!(
         text(&fact.sig.output),
@@ -634,32 +636,31 @@ fn test_adapters_forward_each_handlers_context() {
     let wallet = inherent_impl(&file, "WalletState");
     assert_eq!(
         text(&methods(wallet)[0].block),
-        "{crate::domain::WalletStateInterface::deposit(&self.0,&cmd,ctx).map(Self::emitted::<Failed<Refuses<Self,Deposit>>>).map_err(Failed::widen)}"
+        "{crate::domain::WalletStateInterface::deposit(&self.0,&cmd,ctx).map(Self::deposit_emits).map_err(Failed::widen)}"
     );
     let policy = inherent_impl(&file, "BuyInWalletPolicy");
     let reaction = methods(policy)[0];
     assert_eq!(
         text(&reaction.sig.output),
-        "->::core::result::Result<Commands<WalletState>,Bug>"
+        "->::core::result::Result<Commands<WalletState>,Report>"
     );
-    assert!(
-        text(&reaction.block).starts_with(
-            "{letorders=crate::domain::BuyInWalletPolicyInterface::buy_in_started(&self.0,&ctx.source_root().value,event,ctx,)?;"
-        ),
-        "{}",
-        text(&reaction.block)
+    // Its outputs become the kernel's commands; a bug, or a root its
+    // outputs could not derive, its report.
+    assert_eq!(
+        text(&reaction.block),
+        "{crate::domain::BuyInWalletPolicyInterface::buy_in_started(&self.0,event,ctx,).map_err(|bug|Report::of(&bug))?.into_commands().map_err(|underived|Report::of(&underived))}"
     );
 }
 
-/// A policy reaction takes the source root, the event and its context, and
-/// answers its outputs (its own choice of what it sends, decision 14.126)
-/// or its error, a bug.
+/// A policy reaction is a pure function of the event and its context (the
+/// owner's ruling "R9 generated API"), answering its `Outputs`, held to
+/// what it sends (decision 14.126), or its error, a bug.
 #[test]
 fn test_an_interface_gives_a_policy_reaction_its_context_and_a_result() {
     let source = buyin_layer();
     assert!(
         source.contains(
-            "    fn buy_in_started(\n        &self,\n        source: &[u8],\n        event: &BuyInStarted,\n        ctx: &PolicyContext,\n    ) -> Result<Vec<(Vec<u8>, BuyInWalletPolicyOutput)>, Bug>;"
+            "    fn buy_in_started(\n        &self,\n        event: &BuyInStarted,\n        ctx: &PolicyContext,\n    ) -> Result<Outputs<Self>, Bug>;"
         ),
         "{source}"
     );
@@ -850,8 +851,8 @@ fn test_complete_adds_only_the_absent_required_methods_to_the_implementation() {
     let expected = USER_WALLET_IMPL.replace(
         "        self.state.balance += event.cents;\n    }\n}",
         "        self.state.balance += event.cents;\n    }\n\n    \
-         fn hold(\n        &self,\n        _cmd: &Hold,\n        _ctx: &Context,\n    ) -> Result<Vec<WalletStateEvent>, Failed<InsufficientFunds>> {\n        todo!()\n    }\n\n    \
-         fn apply_held(&mut self, _event: &Held) {\n        todo!()\n    }\n}",
+         fn hold(\n        &self,\n        _cmd: &Hold,\n        _ctx: &Context,\n    ) -> Result<HoldEmits<Self>, Failed<InsufficientFunds>> {\n        todo!()\n    }\n\n    \
+         fn apply_held(_state: &mut Self, _event: &Held) {\n        todo!()\n    }\n}",
     );
     assert_eq!(completion.completed, Some(expected));
     assert_eq!(
@@ -962,8 +963,8 @@ fn test_complete_inserts_before_a_closing_brace_that_ends_a_line() {
     .expect("hold and apply_held are absent");
     assert!(
         completed.ends_with(
-            "    } \n\n    fn hold(\n        &self,\n        _cmd: &Hold,\n        _ctx: &Context,\n    ) -> Result<Vec<WalletStateEvent>, Failed<InsufficientFunds>> {\n        todo!()\n    }\n\n    \
-             fn apply_held(&mut self, _event: &Held) {\n        todo!()\n    }\n}\n"
+            "    } \n\n    fn hold(\n        &self,\n        _cmd: &Hold,\n        _ctx: &Context,\n    ) -> Result<HoldEmits<Self>, Failed<InsufficientFunds>> {\n        todo!()\n    }\n\n    \
+             fn apply_held(_state: &mut Self, _event: &Held) {\n        todo!()\n    }\n}\n"
         ),
         "{completed}"
     );

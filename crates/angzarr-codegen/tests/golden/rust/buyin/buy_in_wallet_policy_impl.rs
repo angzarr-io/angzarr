@@ -11,10 +11,9 @@ pub struct BuyInWalletPolicyImpl;
 impl BuyInWalletPolicyInterface for BuyInWalletPolicyImpl {
     fn buy_in_started(
         &self,
-        _source: &[u8],
         _event: &BuyInStarted,
         _ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, BuyInWalletPolicyOutput)>, Bug> {
+    ) -> Result<Outputs<Self>, Bug> {
         todo!()
     }
 

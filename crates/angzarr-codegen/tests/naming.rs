@@ -91,8 +91,8 @@ fn test_adapters_fold_a_decision_and_a_fact_of_several_events() {
     let source = adapters(&descriptors(BOTH), BOTH, &[]).unwrap();
     let flat = source.replace([' ', '\n'], "");
     for expected in [
-        "Emit::of(None::<TrackingIDAssigned>)",
-        "FactEmit::of(events.iter().map(|event|event.to_any()))",
+        ".fold(Emit::none(),",
+        "::std::vec![::angzarr_embedded::markup::pack_message(&event)]",
     ] {
         assert!(flat.contains(expected), "{expected}:\n{source}");
     }

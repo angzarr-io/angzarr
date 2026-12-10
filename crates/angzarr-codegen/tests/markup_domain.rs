@@ -261,10 +261,12 @@ fn items(file: &syn::File) -> Vec<String> {
         .collect()
 }
 
-/// Each aggregate has its command and event choices; each policy its own
-/// choices of what it sends (decision 14.126): its outputs, and, when a
-/// command it sends can refuse, that command and its refusal. An aggregate has
-/// no refusal choice of its own: no policy is handed one.
+/// Each aggregate has its command and event choices, each input's emits
+/// enum and its root type; each policy, when a command it sends can
+/// refuse, its choices of that command and its refusal (decision 14.126).
+/// What a policy sends is no choice: its `Outputs` hold it (the owner's
+/// ruling "R9 generated API"). An aggregate has no refusal choice of its
+/// own: no policy is handed one.
 #[test]
 fn test_markup_domain_has_each_components_command_event_and_refusal_enums() {
     let names = items(&buyin());
@@ -273,15 +275,23 @@ fn test_markup_domain_has_each_components_command_event_and_refusal_enums() {
         "WalletStateEvent",
         "BuyInStateCommand",
         "BuyInStateEvent",
-        "BuyInWalletPolicyOutput",
+        "DepositEmits",
+        "RecordBuyInRefusedEmits",
+        "StartBuyInEmits",
+        "WalletRoot",
+        "BuyinRoot",
         "BuyInWalletPolicyCommand",
         "BuyInWalletPolicyRefusal",
-        "WalletBuyInPolicyOutput",
         "WalletBuyInPolicyRefusal",
     ] {
         assert!(names.contains(&name.to_string()), "{name}: {names:?}");
     }
-    for name in ["WalletStateRefusal", "BuyInStateRefusal"] {
+    for name in [
+        "WalletStateRefusal",
+        "BuyInStateRefusal",
+        "BuyInWalletPolicyOutput",
+        "WalletBuyInPolicyOutput",
+    ] {
         assert!(!names.contains(&name.to_string()), "{name}: {names:?}");
     }
 }
@@ -673,7 +683,7 @@ fn test_a_policys_interface_is_its_targets_layers() {
     assert!(
         layers[0]
             .source
-            .contains("pub trait RoutePolicyInterface {"),
+            .contains("pub trait RoutePolicyInterface: Sized {"),
         "{}",
         layers[0].source
     );

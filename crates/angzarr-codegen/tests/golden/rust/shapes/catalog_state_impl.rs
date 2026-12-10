@@ -16,11 +16,11 @@ impl CatalogStateInterface for CatalogStateImpl {
         &self,
         _cmd: &ListItem,
         _ctx: &Context,
-    ) -> Result<Vec<CatalogStateEvent>, Failed<ItemRefused>> {
+    ) -> Result<ListItemEmits<Self>, Failed<ItemRefused>> {
         todo!()
     }
 
-    fn apply_item_listed(&mut self, _event: &ItemListed) {
+    fn apply_item_listed(_state: &mut Self, _event: &ItemListed) {
         todo!()
     }
 }

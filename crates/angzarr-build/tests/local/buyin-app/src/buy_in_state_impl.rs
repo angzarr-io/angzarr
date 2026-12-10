@@ -2,7 +2,7 @@
 
 use crate::domain::*;
 
-/// The state the `apply_` methods fold.
+/// The state: what every handler reads and the `apply_` functions fold.
 #[derive(Clone, Debug, Default)]
 pub struct BuyInStateImpl {
     pub state: crate::wire::BuyInState,
@@ -13,38 +13,36 @@ impl BuyInStateInterface for BuyInStateImpl {
         &self,
         cmd: &StartBuyIn,
         _ctx: &Context,
-    ) -> Result<Vec<BuyInStateEvent>, Failed<BuyInRefused>> {
-        Ok(vec![
-            BuyInStarted {
-                wallet: cmd.wallet.clone(),
-                cents: cmd.cents,
-            }
-            .into(),
-        ])
+    ) -> Result<StartBuyInEmits<Self>, Failed<BuyInRefused>> {
+        Ok(BuyInStarted {
+            wallet: cmd.wallet.clone(),
+            cents: cmd.cents,
+        }
+        .into())
     }
 
     fn record_held(
         &self,
         cmd: &RecordHeld,
         _ctx: &Context,
-    ) -> Result<Vec<BuyInStateEvent>, Failed<BuyInRefused>> {
-        Ok(vec![BuyInHeld { cents: cmd.cents }.into()])
+    ) -> Result<RecordHeldEmits<Self>, Failed<BuyInRefused>> {
+        Ok(BuyInHeld { cents: cmd.cents }.into())
     }
 
-    fn hold_lost(&self, fact: &HoldLost, _ctx: &Context) -> Result<Vec<BuyInStateEvent>, Bug> {
-        Ok(vec![BuyInFailed { short: fact.short }.into()])
+    fn hold_lost(&self, fact: &HoldLost, _ctx: &Context) -> Result<HoldLostEmits, Bug> {
+        Ok(BuyInFailed { short: fact.short }.into())
     }
 
-    fn apply_buy_in_started(&mut self, _event: &BuyInStarted) {
-        self.state.started = true;
+    fn apply_buy_in_started(state: &mut Self, _event: &BuyInStarted) {
+        state.state.started = true;
     }
 
-    fn apply_buy_in_held(&mut self, event: &BuyInHeld) {
-        self.state.held += event.cents;
+    fn apply_buy_in_held(state: &mut Self, event: &BuyInHeld) {
+        state.state.held += event.cents;
     }
 
-    fn apply_buy_in_failed(&mut self, _event: &BuyInFailed) {
-        self.state.failed = true;
+    fn apply_buy_in_failed(state: &mut Self, _event: &BuyInFailed) {
+        state.state.failed = true;
     }
 }
 

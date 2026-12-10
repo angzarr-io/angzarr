@@ -4,7 +4,7 @@
 
 use crate::domain::*;
 
-/// The state the `apply_` methods fold.
+/// The state: what every handler reads and the `apply_` functions fold.
 #[derive(Clone, Debug, Default)]
 pub struct LedgerStateImpl {
     pub state: crate::wire::LedgerState,
@@ -12,11 +12,7 @@ pub struct LedgerStateImpl {
 
 impl LedgerStateInterface for LedgerStateImpl {
     /// Always refused: over the limit, with every kind of arg set.
-    fn post(
-        &self,
-        _cmd: &Post,
-        _ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<PostRefuses>> {
+    fn post(&self, _cmd: &Post, _ctx: &Context) -> Result<PostEmits<Self>, Failed<PostRefuses>> {
         Err(Failed::rejected(PostRefused {
             reason: PostRefusedReason::OverLimit,
             small: -1,
@@ -39,76 +35,52 @@ impl LedgerStateInterface for LedgerStateImpl {
         }))
     }
 
-    fn open(
-        &self,
-        _cmd: &Open,
-        _ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>> {
-        Ok(vec![Posted {}.into(), Noted {}.into()])
+    fn open(&self, _cmd: &Open, _ctx: &Context) -> Result<OpenEmits<Self>, Failed<Unrefusable>> {
+        Ok(OpenEmits::from(Posted {}).and(Noted {}))
     }
 
-    fn four(
-        &self,
-        _cmd: &Four,
-        _ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>> {
-        Ok(vec![
+    fn four(&self, _cmd: &Four, _ctx: &Context) -> Result<FourEmits<Self>, Failed<Unrefusable>> {
+        Ok(FourEmits::Each(vec![
             Posted {}.into(),
             Noted {}.into(),
             Cleared {}.into(),
             Closed {}.into(),
-        ])
+        ]))
     }
 
-    fn maybe(
-        &self,
-        _cmd: &Maybe,
-        _ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>> {
-        Ok(Vec::new())
+    fn maybe(&self, _cmd: &Maybe, _ctx: &Context) -> Result<MaybeEmits<Self>, Failed<Unrefusable>> {
+        Ok(MaybeEmits::none())
     }
 
     fn maybe_both(
         &self,
         _cmd: &MaybeBoth,
         _ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>> {
-        Ok(vec![Posted {}.into(), Noted {}.into()])
+    ) -> Result<MaybeBothEmits<Self>, Failed<Unrefusable>> {
+        Ok(MaybeBothEmits::from(Posted {}).and(Noted {}))
     }
 
-    fn batch(
-        &self,
-        _cmd: &Batch,
-        _ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<PostRefused>> {
-        Ok(vec![Noted {}.into(), Posted {}.into()])
+    fn batch(&self, _cmd: &Batch, _ctx: &Context) -> Result<BatchEmits<Self>, Failed<PostRefused>> {
+        Ok(BatchEmits::from(Noted {}).and(Posted {}))
     }
 
-    fn raw(
-        &self,
-        _cmd: &Raw,
-        _ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>> {
-        Ok(Vec::new())
+    fn raw(&self, _cmd: &Raw, _ctx: &Context) -> Result<RawEmits<Self>, Failed<Unrefusable>> {
+        Ok(RawEmits::none())
     }
 
-    fn arrived(&self, _fact: &Arrived, _ctx: &Context) -> Result<Vec<LedgerStateEvent>, Bug> {
-        Ok(Vec::new())
+    fn arrived(&self, _fact: &Arrived, _ctx: &Context) -> Result<ArrivedEmits, Bug> {
+        Ok(ArrivedEmits::none())
     }
 
-    fn swept(&self, _fact: &Swept, _ctx: &Context) -> Result<Vec<LedgerStateEvent>, Bug> {
-        Ok(vec![Closed {}.into()])
+    fn swept(&self, _fact: &Swept, _ctx: &Context) -> Result<SweptEmits, Bug> {
+        Ok(SweptEmits::from(Posted {}).and(Noted {}))
     }
 
-    fn apply_posted(&mut self, _event: &Posted) {
-    }
+    fn apply_posted(_state: &mut Self, _event: &Posted) {}
 
-    fn apply_noted(&mut self, _event: &Noted) {
-    }
+    fn apply_noted(_state: &mut Self, _event: &Noted) {}
 
-    fn apply_cleared(&mut self, _event: &Cleared) {
-    }
+    fn apply_cleared(_state: &mut Self, _event: &Cleared) {}
 
-    fn apply_closed(&mut self, _event: &Closed) {
-    }
+    fn apply_closed(_state: &mut Self, _event: &Closed) {}
 }

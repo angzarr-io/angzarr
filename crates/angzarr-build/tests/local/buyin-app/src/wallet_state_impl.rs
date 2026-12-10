@@ -2,7 +2,7 @@
 
 use crate::domain::*;
 
-/// The state the `apply_` methods fold.
+/// The state: what every handler reads and the `apply_` functions fold.
 #[derive(Clone, Debug, Default)]
 pub struct WalletStateImpl {
     pub state: crate::wire::WalletState,
@@ -13,15 +13,15 @@ impl WalletStateInterface for WalletStateImpl {
         &self,
         cmd: &Deposit,
         _ctx: &Context,
-    ) -> Result<Vec<WalletStateEvent>, Failed<DepositRefused>> {
-        Ok(vec![Deposited { cents: cmd.cents }.into()])
+    ) -> Result<DepositEmits<Self>, Failed<DepositRefused>> {
+        Ok(Deposited { cents: cmd.cents }.into())
     }
 
     fn hold(
         &self,
         cmd: &Hold,
         _ctx: &Context,
-    ) -> Result<Vec<WalletStateEvent>, Failed<InsufficientFunds>> {
+    ) -> Result<HoldEmits<Self>, Failed<InsufficientFunds>> {
         let available = self.state.balance - self.state.held;
         if cmd.cents > available {
             return Err(InsufficientFunds {
@@ -29,36 +29,32 @@ impl WalletStateInterface for WalletStateImpl {
             }
             .into());
         }
-        Ok(vec![
-            Held {
-                cents: cmd.cents,
-                buy_in: cmd.buy_in.clone(),
-            }
-            .into(),
-        ])
+        Ok(Held {
+            cents: cmd.cents,
+            buy_in: cmd.buy_in.clone(),
+        }
+        .into())
     }
 
     fn record_buy_in_refused(
         &self,
         fact: &RecordBuyInRefused,
         _ctx: &Context,
-    ) -> Result<Vec<WalletStateEvent>, Bug> {
-        Ok(vec![
-            BuyInRefusalRecorded {
-                reason: fact.reason.clone(),
-            }
-            .into(),
-        ])
+    ) -> Result<RecordBuyInRefusedEmits, Bug> {
+        Ok(BuyInRefusalRecorded {
+            reason: fact.reason.clone(),
+        }
+        .into())
     }
 
-    fn apply_buy_in_refusal_recorded(&mut self, _event: &BuyInRefusalRecorded) {}
+    fn apply_buy_in_refusal_recorded(_state: &mut Self, _event: &BuyInRefusalRecorded) {}
 
-    fn apply_deposited(&mut self, event: &Deposited) {
-        self.state.balance += event.cents;
+    fn apply_deposited(state: &mut Self, event: &Deposited) {
+        state.state.balance += event.cents;
     }
 
-    fn apply_held(&mut self, event: &Held) {
-        self.state.held += event.cents;
+    fn apply_held(state: &mut Self, event: &Held) {
+        state.state.held += event.cents;
     }
 }
 

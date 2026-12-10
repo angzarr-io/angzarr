@@ -2,22 +2,19 @@
 //! bodies written. The buy-in's root is the one the Hold carried; a refused
 //! RecordHeld is answered with RecordBuyInRefused.
 
+use angzarr_embedded::v1::Uuid;
+
 use crate::domain::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct WalletBuyInPolicyImpl;
 
 impl WalletBuyInPolicyInterface for WalletBuyInPolicyImpl {
-    fn held(
-        &self,
-        _source: &[u8],
-        event: &Held,
-        _ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, WalletBuyInPolicyOutput)>, Bug> {
-        Ok(vec![(
-            event.buy_in.clone(),
-            RecordHeld { cents: event.cents }.into(),
-        )])
+    fn held(&self, event: &Held, _ctx: &PolicyContext) -> Result<Outputs<Self>, Bug> {
+        let buy_in = BuyinRoot::of(Uuid {
+            value: event.buy_in.clone().into(),
+        });
+        Ok(Outputs::new().send_to(buy_in, RecordHeld { cents: event.cents }))
     }
 
     fn refused(

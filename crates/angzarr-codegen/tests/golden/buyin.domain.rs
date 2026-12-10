@@ -375,6 +375,12 @@ pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
 /// Why an aggregate's or a process manager's `restore` refuses a
 /// snapshot: a diagnostic key and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
+/// What a policy's reaction returns, built by value: `send` for an
+/// input naming its own stream by its `(root)` field, `send_to` with
+/// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
+/// `natural` from a key) for one naming none. Each compiles only for
+/// what the policy's `sends` lists.
+pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
@@ -507,6 +513,155 @@ impl From<RecordBuyInRefused> for WalletStateOutput {
     fn from(value: RecordBuyInRefused) -> Self {
         WalletStateOutput::RecordBuyInRefused(value)
     }
+}
+/// A root of a `wallet` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WalletRoot(::angzarr_embedded::v1::Uuid);
+impl ::angzarr_embedded::markup::AggregateRoot for WalletRoot {
+    const AGGREGATE: &'static str = "wallet";
+    fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
+        WalletRoot(uuid)
+    }
+    fn uuid(&self) -> &::angzarr_embedded::v1::Uuid {
+        &self.0
+    }
+}
+/// What `Deposit`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Deposit` does. All of it is one decision, committed in one write.
+pub enum DepositEmits<S> {
+    Deposited(Deposited),
+    Each(Vec<DepositEmits<S>>),
+    Then(
+        ::std::boxed::Box<DepositEmits<S>>,
+        ::std::boxed::Box<
+            dyn FnOnce(&S, &Context) -> Result<DepositEmits<S>, Failed<DepositRefused>>,
+        >,
+    ),
+}
+impl<S> From<Deposited> for DepositEmits<S> {
+    fn from(value: Deposited) -> Self {
+        DepositEmits::Deposited(value)
+    }
+}
+impl<S> DepositEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        DepositEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<DepositEmits<S>>) -> Self {
+        DepositEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<DepositEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<DepositRefused>> + 'static,
+    {
+        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
+        DepositEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
+    }
+}
+impl<S> ::std::fmt::Debug for DepositEmits<S> {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            DepositEmits::Deposited(event) => {
+                f.debug_tuple(stringify!(Deposited)).field(event).finish()
+            }
+            DepositEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
+            DepositEmits::Then(first, _) => {
+                f.debug_tuple("Then").field(first).finish_non_exhaustive()
+            }
+        }
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Deposit {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Deposit {
+    type Root = WalletRoot;
+}
+/// What `Hold`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Hold` does. All of it is one decision, committed in one write.
+pub enum HoldEmits<S> {
+    Held(Held),
+    Each(Vec<HoldEmits<S>>),
+    Then(
+        ::std::boxed::Box<HoldEmits<S>>,
+        ::std::boxed::Box<
+            dyn FnOnce(&S, &Context) -> Result<HoldEmits<S>, Failed<InsufficientFunds>>,
+        >,
+    ),
+}
+impl<S> From<Held> for HoldEmits<S> {
+    fn from(value: Held) -> Self {
+        HoldEmits::Held(value)
+    }
+}
+impl<S> HoldEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        HoldEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<HoldEmits<S>>) -> Self {
+        HoldEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<HoldEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<InsufficientFunds>> + 'static,
+    {
+        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
+        HoldEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
+    }
+}
+impl<S> ::std::fmt::Debug for HoldEmits<S> {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            HoldEmits::Held(event) => {
+                f.debug_tuple(stringify!(Held)).field(event).finish()
+            }
+            HoldEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
+            HoldEmits::Then(first, _) => {
+                f.debug_tuple("Then").field(first).finish_non_exhaustive()
+            }
+        }
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Hold {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Hold {
+    type Root = WalletRoot;
+}
+/// What `RecordBuyInRefused` records: exactly the events its `emits` lists, `Each` for several, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RecordBuyInRefusedEmits {
+    BuyInRefusalRecorded(BuyInRefusalRecorded),
+    Each(Vec<RecordBuyInRefusedEmits>),
+}
+impl From<BuyInRefusalRecorded> for RecordBuyInRefusedEmits {
+    fn from(value: BuyInRefusalRecorded) -> Self {
+        RecordBuyInRefusedEmits::BuyInRefusalRecorded(value)
+    }
+}
+impl RecordBuyInRefusedEmits {
+    /// No event.
+    pub fn none() -> Self {
+        RecordBuyInRefusedEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<RecordBuyInRefusedEmits>) -> Self {
+        RecordBuyInRefusedEmits::Each(vec![self, next.into()])
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for RecordBuyInRefused {
+    const FACT: bool = true;
+}
+impl ::angzarr_embedded::markup::Unrooted for RecordBuyInRefused {
+    type Root = WalletRoot;
 }
 /// A fact of WalletState: what a policy sourced from it translates a refusal into.
 #[derive(Clone, Debug, PartialEq)]
@@ -674,6 +829,155 @@ impl From<HoldLost> for BuyInStateOutput {
     fn from(value: HoldLost) -> Self {
         BuyInStateOutput::HoldLost(value)
     }
+}
+/// A root of a `buyin` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuyinRoot(::angzarr_embedded::v1::Uuid);
+impl ::angzarr_embedded::markup::AggregateRoot for BuyinRoot {
+    const AGGREGATE: &'static str = "buyin";
+    fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
+        BuyinRoot(uuid)
+    }
+    fn uuid(&self) -> &::angzarr_embedded::v1::Uuid {
+        &self.0
+    }
+}
+/// What `StartBuyIn`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `StartBuyIn` does. All of it is one decision, committed in one write.
+pub enum StartBuyInEmits<S> {
+    BuyInStarted(BuyInStarted),
+    Each(Vec<StartBuyInEmits<S>>),
+    Then(
+        ::std::boxed::Box<StartBuyInEmits<S>>,
+        ::std::boxed::Box<
+            dyn FnOnce(&S, &Context) -> Result<StartBuyInEmits<S>, Failed<BuyInRefused>>,
+        >,
+    ),
+}
+impl<S> From<BuyInStarted> for StartBuyInEmits<S> {
+    fn from(value: BuyInStarted) -> Self {
+        StartBuyInEmits::BuyInStarted(value)
+    }
+}
+impl<S> StartBuyInEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        StartBuyInEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<StartBuyInEmits<S>>) -> Self {
+        StartBuyInEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<StartBuyInEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<BuyInRefused>> + 'static,
+    {
+        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
+        StartBuyInEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
+    }
+}
+impl<S> ::std::fmt::Debug for StartBuyInEmits<S> {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            StartBuyInEmits::BuyInStarted(event) => {
+                f.debug_tuple(stringify!(BuyInStarted)).field(event).finish()
+            }
+            StartBuyInEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
+            StartBuyInEmits::Then(first, _) => {
+                f.debug_tuple("Then").field(first).finish_non_exhaustive()
+            }
+        }
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for StartBuyIn {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for StartBuyIn {
+    type Root = BuyinRoot;
+}
+/// What `RecordHeld`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `RecordHeld` does. All of it is one decision, committed in one write.
+pub enum RecordHeldEmits<S> {
+    BuyInHeld(BuyInHeld),
+    Each(Vec<RecordHeldEmits<S>>),
+    Then(
+        ::std::boxed::Box<RecordHeldEmits<S>>,
+        ::std::boxed::Box<
+            dyn FnOnce(&S, &Context) -> Result<RecordHeldEmits<S>, Failed<BuyInRefused>>,
+        >,
+    ),
+}
+impl<S> From<BuyInHeld> for RecordHeldEmits<S> {
+    fn from(value: BuyInHeld) -> Self {
+        RecordHeldEmits::BuyInHeld(value)
+    }
+}
+impl<S> RecordHeldEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        RecordHeldEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<RecordHeldEmits<S>>) -> Self {
+        RecordHeldEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<RecordHeldEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<BuyInRefused>> + 'static,
+    {
+        let step = move |state: &S, ctx: &Context| step(state, ctx).map(Into::into);
+        RecordHeldEmits::Then(::std::boxed::Box::new(self), ::std::boxed::Box::new(step))
+    }
+}
+impl<S> ::std::fmt::Debug for RecordHeldEmits<S> {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            RecordHeldEmits::BuyInHeld(event) => {
+                f.debug_tuple(stringify!(BuyInHeld)).field(event).finish()
+            }
+            RecordHeldEmits::Each(all) => f.debug_tuple("Each").field(all).finish(),
+            RecordHeldEmits::Then(first, _) => {
+                f.debug_tuple("Then").field(first).finish_non_exhaustive()
+            }
+        }
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for RecordHeld {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for RecordHeld {
+    type Root = BuyinRoot;
+}
+/// What `HoldLost` records: exactly the events its `emits` lists, `Each` for several, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HoldLostEmits {
+    BuyInFailed(BuyInFailed),
+    Each(Vec<HoldLostEmits>),
+}
+impl From<BuyInFailed> for HoldLostEmits {
+    fn from(value: BuyInFailed) -> Self {
+        HoldLostEmits::BuyInFailed(value)
+    }
+}
+impl HoldLostEmits {
+    /// No event.
+    pub fn none() -> Self {
+        HoldLostEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<HoldLostEmits>) -> Self {
+        HoldLostEmits::Each(vec![self, next.into()])
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for HoldLost {
+    const FACT: bool = true;
+}
+impl ::angzarr_embedded::markup::Unrooted for HoldLost {
+    type Root = BuyinRoot;
 }
 /// A fact of BuyInState: what a policy sourced from it translates a refusal into.
 #[derive(Clone, Debug, PartialEq)]
@@ -1056,38 +1360,37 @@ impl ::angzarr_embedded::markup::DomainMessage for BuyInFailed {
 /// scaffold rust` writes it once), and the generated adapter
 /// (`adapters::WalletState`) carries the markup and calls it.
 ///
-/// Each handler takes its input and its `Context`; each `apply_` folds an
-/// event.
+/// The implementation is its state. Each handler is pure: it reads the state as
+/// folded so far (`&self`), its input and its `Context`, and returns its
+/// input's emits enum, exactly the events its `emits` lists (`Each` for
+/// several, `then` a step deciding more once they are applied). Each `apply_`
+/// folds an event into the state, and only assigns it.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
 /// type, which angzarr-embedded stores as the anchor's wire type and resumes a
 /// fresh implementation from (`markup::Snapshots`). Their defaults take none;
 /// overriding both opts in.
 #[allow(clippy::result_large_err)]
-pub trait WalletStateInterface {
+pub trait WalletStateInterface: Sized {
     fn deposit(
         &self,
         cmd: &Deposit,
         ctx: &Context,
-    ) -> Result<Vec<WalletStateEvent>, Failed<DepositRefused>>;
+    ) -> Result<DepositEmits<Self>, Failed<DepositRefused>>;
 
-    fn hold(
-        &self,
-        cmd: &Hold,
-        ctx: &Context,
-    ) -> Result<Vec<WalletStateEvent>, Failed<InsufficientFunds>>;
+    fn hold(&self, cmd: &Hold, ctx: &Context) -> Result<HoldEmits<Self>, Failed<InsufficientFunds>>;
 
     fn record_buy_in_refused(
         &self,
         fact: &RecordBuyInRefused,
         ctx: &Context,
-    ) -> Result<Vec<WalletStateEvent>, Bug>;
+    ) -> Result<RecordBuyInRefusedEmits, Bug>;
 
-    fn apply_buy_in_refusal_recorded(&mut self, event: &BuyInRefusalRecorded);
+    fn apply_buy_in_refusal_recorded(state: &mut Self, event: &BuyInRefusalRecorded);
 
-    fn apply_deposited(&mut self, event: &Deposited);
+    fn apply_deposited(state: &mut Self, event: &Deposited);
 
-    fn apply_held(&mut self, event: &Held);
+    fn apply_held(state: &mut Self, event: &Held);
 
     fn snapshot(&self) -> Option<WalletState> {
         None
@@ -1106,34 +1409,37 @@ pub trait WalletStateInterface {
 /// scaffold rust` writes it once), and the generated adapter
 /// (`adapters::BuyInState`) carries the markup and calls it.
 ///
-/// Each handler takes its input and its `Context`; each `apply_` folds an
-/// event.
+/// The implementation is its state. Each handler is pure: it reads the state as
+/// folded so far (`&self`), its input and its `Context`, and returns its
+/// input's emits enum, exactly the events its `emits` lists (`Each` for
+/// several, `then` a step deciding more once they are applied). Each `apply_`
+/// folds an event into the state, and only assigns it.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
 /// type, which angzarr-embedded stores as the anchor's wire type and resumes a
 /// fresh implementation from (`markup::Snapshots`). Their defaults take none;
 /// overriding both opts in.
 #[allow(clippy::result_large_err)]
-pub trait BuyInStateInterface {
+pub trait BuyInStateInterface: Sized {
     fn start_buy_in(
         &self,
         cmd: &StartBuyIn,
         ctx: &Context,
-    ) -> Result<Vec<BuyInStateEvent>, Failed<BuyInRefused>>;
+    ) -> Result<StartBuyInEmits<Self>, Failed<BuyInRefused>>;
 
     fn record_held(
         &self,
         cmd: &RecordHeld,
         ctx: &Context,
-    ) -> Result<Vec<BuyInStateEvent>, Failed<BuyInRefused>>;
+    ) -> Result<RecordHeldEmits<Self>, Failed<BuyInRefused>>;
 
-    fn hold_lost(&self, fact: &HoldLost, ctx: &Context) -> Result<Vec<BuyInStateEvent>, Bug>;
+    fn hold_lost(&self, fact: &HoldLost, ctx: &Context) -> Result<HoldLostEmits, Bug>;
 
-    fn apply_buy_in_started(&mut self, event: &BuyInStarted);
+    fn apply_buy_in_started(state: &mut Self, event: &BuyInStarted);
 
-    fn apply_buy_in_held(&mut self, event: &BuyInHeld);
+    fn apply_buy_in_held(state: &mut Self, event: &BuyInHeld);
 
-    fn apply_buy_in_failed(&mut self, event: &BuyInFailed);
+    fn apply_buy_in_failed(state: &mut Self, event: &BuyInFailed);
 
     fn snapshot(&self) -> Option<BuyInState> {
         None
@@ -1147,22 +1453,6 @@ pub trait BuyInStateInterface {
     }
 }
 
-/// What BuyInWalletPolicy sends WalletState: exactly its sends, commands and facts, each sent in its arm.
-#[derive(Clone, Debug, PartialEq)]
-pub enum BuyInWalletPolicyOutput {
-    Hold(Hold),
-    RecordBuyInRefused(RecordBuyInRefused),
-}
-impl From<Hold> for BuyInWalletPolicyOutput {
-    fn from(value: Hold) -> Self {
-        BuyInWalletPolicyOutput::Hold(value)
-    }
-}
-impl From<RecordBuyInRefused> for BuyInWalletPolicyOutput {
-    fn from(value: RecordBuyInRefused) -> Self {
-        BuyInWalletPolicyOutput::RecordBuyInRefused(value)
-    }
-}
 /// A command BuyInWalletPolicy sends that can refuse: what its refusal callback is handed refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuyInWalletPolicyCommand {
@@ -1253,23 +1543,25 @@ impl BuyInWalletPolicyRefusal {
 /// yours (`angzarr scaffold rust` writes it once), and the generated adapter
 /// (`adapters::BuyInWalletPolicy`) carries the markup and calls it.
 ///
-/// Each reaction takes the source stream's root, the event and its context, and
-/// returns what it sends its target, each with its target root: a command, or a
-/// fact the target declares, sent in the arm the target declares. Or its `Bug`:
-/// a defect, since a policy reacts to events the application's own aggregates
-/// recorded. It returns only what its `sends` lists. Its one `refused`
-/// callback, required when a command it sends can refuse, takes the command
-/// refused, a choice of exactly those commands, and the refusal, a choice of
-/// exactly their refusal messages (a missing arm does not compile), and answers
-/// one of the source's facts, or its `Bug`: it cannot decline.
+/// Each reaction takes the event and its context and returns, as a value, its
+/// `Outputs`: what it sends its target, a command or a fact the target
+/// declares, each sent in the arm the target declares and to the root its type
+/// allows: `send` for a type naming its stream by its `(root)` field, `send_to`
+/// with a root of the target's aggregate for one naming none. `Outputs` take
+/// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
+/// defect, since a policy reacts to events the application's own aggregates
+/// recorded. Its one `refused` callback, required when a command it sends can
+/// refuse, takes the command refused, a choice of exactly those commands, and
+/// the refusal, a choice of exactly their refusal messages (a missing arm does
+/// not compile), and answers one of the source's facts, or its `Bug`: it cannot
+/// decline.
 #[allow(clippy::result_large_err)]
-pub trait BuyInWalletPolicyInterface {
+pub trait BuyInWalletPolicyInterface: Sized {
     fn buy_in_started(
         &self,
-        source: &[u8],
         event: &BuyInStarted,
         ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, BuyInWalletPolicyOutput)>, Bug>;
+    ) -> Result<Outputs<Self>, Bug>;
 
     fn refused(
         &self,
@@ -1279,16 +1571,6 @@ pub trait BuyInWalletPolicyInterface {
     ) -> Result<BuyInStateFact, Bug>;
 }
 
-/// What WalletBuyInPolicy sends BuyInState: exactly its sends, commands and facts, each sent in its arm.
-#[derive(Clone, Debug, PartialEq)]
-pub enum WalletBuyInPolicyOutput {
-    RecordHeld(RecordHeld),
-}
-impl From<RecordHeld> for WalletBuyInPolicyOutput {
-    fn from(value: RecordHeld) -> Self {
-        WalletBuyInPolicyOutput::RecordHeld(value)
-    }
-}
 /// A command WalletBuyInPolicy sends that can refuse: what its refusal callback is handed refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WalletBuyInPolicyCommand {
@@ -1381,23 +1663,21 @@ impl WalletBuyInPolicyRefusal {
 /// yours (`angzarr scaffold rust` writes it once), and the generated adapter
 /// (`adapters::WalletBuyInPolicy`) carries the markup and calls it.
 ///
-/// Each reaction takes the source stream's root, the event and its context, and
-/// returns what it sends its target, each with its target root: a command, or a
-/// fact the target declares, sent in the arm the target declares. Or its `Bug`:
-/// a defect, since a policy reacts to events the application's own aggregates
-/// recorded. It returns only what its `sends` lists. Its one `refused`
-/// callback, required when a command it sends can refuse, takes the command
-/// refused, a choice of exactly those commands, and the refusal, a choice of
-/// exactly their refusal messages (a missing arm does not compile), and answers
-/// one of the source's facts, or its `Bug`: it cannot decline.
+/// Each reaction takes the event and its context and returns, as a value, its
+/// `Outputs`: what it sends its target, a command or a fact the target
+/// declares, each sent in the arm the target declares and to the root its type
+/// allows: `send` for a type naming its stream by its `(root)` field, `send_to`
+/// with a root of the target's aggregate for one naming none. `Outputs` take
+/// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
+/// defect, since a policy reacts to events the application's own aggregates
+/// recorded. Its one `refused` callback, required when a command it sends can
+/// refuse, takes the command refused, a choice of exactly those commands, and
+/// the refusal, a choice of exactly their refusal messages (a missing arm does
+/// not compile), and answers one of the source's facts, or its `Bug`: it cannot
+/// decline.
 #[allow(clippy::result_large_err)]
-pub trait WalletBuyInPolicyInterface {
-    fn held(
-        &self,
-        source: &[u8],
-        event: &Held,
-        ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, WalletBuyInPolicyOutput)>, Bug>;
+pub trait WalletBuyInPolicyInterface: Sized {
+    fn held(&self, event: &Held, ctx: &PolicyContext) -> Result<Outputs<Self>, Bug>;
 
     fn refused(
         &self,

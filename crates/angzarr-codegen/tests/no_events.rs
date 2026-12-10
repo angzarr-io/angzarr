@@ -1,8 +1,7 @@
-//! An aggregate with no events (`bare/v1/bare.proto`): its decisions return a
-//! list of an event type with no value, and the adapter still builds each
-//! decision's `Emit` of no events. The markup makes an `Emit` only of
-//! values that are a `DomainMessage` convertible into the aggregate's event, so
-//! the empty event type is one itself, and the helper starts from it.
+//! An aggregate with no events (`bare/v1/bare.proto`): each decision's
+//! emits enum has only its structural arms, and the adapter still builds
+//! each decision's `Emit` of no events, `Emit::none()`. Its event type is
+//! an aggregate message nothing decodes to.
 //! `angzarr-build`'s `tests/local` bare-app type-checks the result against
 //! angzarr-embedded.
 
@@ -22,13 +21,13 @@ fn aggregate() -> String {
 }
 
 #[test]
-fn an_aggregate_without_events_starts_its_empty_decision_from_its_own_event_type() {
+fn an_aggregate_without_events_decides_an_emit_of_none() {
     let source = adapters(&descriptors(BARE), BARE, &[]).unwrap();
     // Nothing the layer does not define.
     assert!(!source.contains("Rejection"), "{source}");
     let flat = source.replace([' ', '\n'], "");
     assert!(
-        flat.contains("Emit::of(None::<BareStateEvent>)"),
+        flat.contains(".fold(Emit::none(),") && !flat.contains("Emit::of("),
         "{source}"
     );
 }

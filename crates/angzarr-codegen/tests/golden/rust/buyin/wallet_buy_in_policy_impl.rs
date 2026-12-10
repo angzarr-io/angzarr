@@ -9,12 +9,7 @@ use crate::domain::*;
 pub struct WalletBuyInPolicyImpl;
 
 impl WalletBuyInPolicyInterface for WalletBuyInPolicyImpl {
-    fn held(
-        &self,
-        _source: &[u8],
-        _event: &Held,
-        _ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, WalletBuyInPolicyOutput)>, Bug> {
+    fn held(&self, _event: &Held, _ctx: &PolicyContext) -> Result<Outputs<Self>, Bug> {
         todo!()
     }
 

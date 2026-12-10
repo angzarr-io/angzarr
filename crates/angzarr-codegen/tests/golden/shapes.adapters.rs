@@ -43,7 +43,7 @@ pub mod adapters {
                         &cmd,
                         ctx,
                     )
-                    .map(Self::emitted::<Failed<Refuses<Self, ListItem>>>)
+                    .map(Self::list_item_emits)
                     .map_err(Failed::widen)
             }
             #[applies(ItemListed)]
@@ -55,21 +55,34 @@ pub mod adapters {
             }
         }
         impl CatalogState {
-            /// A decision's events, each a step of the markup's `Emit`,
-            /// failing as its handler does (`E`).
-            fn emitted<E: Fails<Self> + 'static>(
-                events: Vec<CatalogStateEvent>,
+            /// A decision's events, in order, and its continuation.
+            fn list_item_emits(
+                emits: ListItemEmits<crate::catalog_state_impl::CatalogStateImpl>,
             ) -> Emit<Self> {
-                events
-                    .into_iter()
-                    .fold(
-                        Emit::of(None::<ItemListed>),
-                        |emit, event| match event {
-                            CatalogStateEvent::ItemListed(event) => {
-                                emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                            }
-                        },
-                    )
+                match emits {
+                    ListItemEmits::ItemListed(event) => Emit::of(event),
+                    ListItemEmits::Each(all) => {
+                        all.into_iter()
+                            .fold(
+                                Emit::none(),
+                                |emit, next| emit.and(Self::list_item_emits(next)),
+                            )
+                    }
+                    ListItemEmits::Then(first, step) => {
+                        Self::list_item_emits(*first)
+                            .then(move |
+                                this: &Self,
+                                ctx: &Context,
+                            | -> ::core::result::Result<
+                                Emit<Self>,
+                                Failed<Refuses<Self, ListItem>>,
+                            > {
+                                step(&this.0, ctx)
+                                    .map(Self::list_item_emits)
+                                    .map_err(Failed::widen)
+                            })
+                    }
+                }
             }
         }
         /// Its snapshots: the implementation's, as its interface takes them.
@@ -122,7 +135,7 @@ pub mod adapters {
                         &cmd,
                         ctx,
                     )
-                    .map(Self::emitted::<Failed<Refuses<Self, PlaceOrder>>>)
+                    .map(Self::place_order_emits)
                     .map_err(Failed::widen)
             }
             #[applies(OrderPlaced)]
@@ -134,21 +147,34 @@ pub mod adapters {
             }
         }
         impl OrderState {
-            /// A decision's events, each a step of the markup's `Emit`,
-            /// failing as its handler does (`E`).
-            fn emitted<E: Fails<Self> + 'static>(
-                events: Vec<OrderStateEvent>,
+            /// A decision's events, in order, and its continuation.
+            fn place_order_emits(
+                emits: PlaceOrderEmits<crate::order_state_impl::OrderStateImpl>,
             ) -> Emit<Self> {
-                events
-                    .into_iter()
-                    .fold(
-                        Emit::of(None::<OrderPlaced>),
-                        |emit, event| match event {
-                            OrderStateEvent::OrderPlaced(event) => {
-                                emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                            }
-                        },
-                    )
+                match emits {
+                    PlaceOrderEmits::OrderPlaced(event) => Emit::of(event),
+                    PlaceOrderEmits::Each(all) => {
+                        all.into_iter()
+                            .fold(
+                                Emit::none(),
+                                |emit, next| emit.and(Self::place_order_emits(next)),
+                            )
+                    }
+                    PlaceOrderEmits::Then(first, step) => {
+                        Self::place_order_emits(*first)
+                            .then(move |
+                                this: &Self,
+                                ctx: &Context,
+                            | -> ::core::result::Result<
+                                Emit<Self>,
+                                Failed<Refuses<Self, PlaceOrder>>,
+                            > {
+                                step(&this.0, ctx)
+                                    .map(Self::place_order_emits)
+                                    .map_err(Failed::widen)
+                            })
+                    }
+                }
             }
         }
         /// Its snapshots: the implementation's, as its interface takes them.

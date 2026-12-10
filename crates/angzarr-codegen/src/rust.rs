@@ -143,6 +143,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
             &format!(" A command of {}.", component.name),
         ));
         items.extend(output_enum(component));
+        items.extend(crate::decided::items(component));
         items.extend(fact_enum(component));
         items.extend(plain_enum(
             &format_ident!("{}Event", component.name),
@@ -403,6 +404,13 @@ fn handler_reexports() -> TokenStream {
         /// Why an aggregate's or a process manager's `restore` refuses a
         /// snapshot: a diagnostic key and its args, never text.
         pub use #root::markup::Report;
+
+        /// What a policy's reaction returns, built by value: `send` for an
+        /// input naming its own stream by its `(root)` field, `send_to` with
+        /// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
+        /// `natural` from a key) for one naming none. Each compiles only for
+        /// what the policy's `sends` lists.
+        pub use #root::markup::{AggregateRoot, Outputs};
     }
 }
 
@@ -820,40 +828,21 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
     }
 }
 
-/// The choices of what `policy` sends `target` (decision 14.126), as
-/// source for the target's layer: `<Policy>Output`, exactly what it
-/// sends, each `From` its type, the one thing its reactions return; and,
-/// when a command it sends can refuse, what its one refusal callback is
-/// handed: `<Policy>Command`, exactly the sent commands that can refuse,
-/// and `<Policy>Refusal`, exactly their refusal messages, each once, with
-/// `read`, which reads both from the refused answer. Matching either is
-/// exhaustive, so an arm missing from the callback does not compile.
+/// The choices `policy`'s one refusal callback is handed, when a command
+/// it sends `target` can refuse (decision 14.126), as source for the
+/// target's layer: `<Policy>Command`, exactly the sent commands that can
+/// refuse, and `<Policy>Refusal`, exactly their refusal messages, each
+/// once, with `read`, which reads both from the refused answer. Matching
+/// either is exhaustive, so an arm missing from the callback does not
+/// compile. What its reactions send is held by `markup::Sends`.
 pub(crate) fn policy_choices(
     policy: &crate::model::Component,
     target: &crate::model::Component,
 ) -> String {
-    let output = format_ident!("{}", output_name(policy));
-    let sends: Vec<syn::Ident> = crate::common::sent(policy, target)
-        .map(|i| ident(i.message.name()))
-        .collect();
-    let doc = format!(
-        " What {} sends {}: exactly its sends, commands and facts, each sent in its arm.",
-        policy.name, target.name
-    );
-    let mut items = quote! {
-        #[doc = #doc]
-        #[derive(Clone, Debug, PartialEq)]
-        pub enum #output { #(#sends(#sends)),* }
-
-        #(
-            impl From<#sends> for #output {
-                fn from(value: #sends) -> Self {
-                    #output::#sends(value)
-                }
-            }
-        )*
-    };
-    items.extend(sent_refusal_choices(policy, target));
+    let items = sent_refusal_choices(policy, target);
+    if items.is_empty() {
+        return String::new();
+    }
     let file: syn::File = syn::parse2(items).expect("the emitter writes valid Rust");
     prettyplease::unparse(&file)
 }

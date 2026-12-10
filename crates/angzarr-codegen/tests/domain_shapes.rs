@@ -605,12 +605,12 @@ fn test_an_interface_offers_snapshots_over_the_anchors_domain_type() {
         methods,
         [
             (
-                "fnplace_order(&self,cmd:&PlaceOrder,ctx:&Context,)->Result<Vec<OrderStateEvent>,Failed<OrderRefused>>"
+                "fnplace_order(&self,cmd:&PlaceOrder,ctx:&Context,)->Result<PlaceOrderEmits<Self>,Failed<OrderRefused>>"
                     .to_string(),
                 None
             ),
             (
-                "fnapply_order_placed(&mutself,event:&OrderPlaced)".to_string(),
+                "fnapply_order_placed(state:&mutSelf,event:&OrderPlaced)".to_string(),
                 None
             ),
             (

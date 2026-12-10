@@ -16,11 +16,11 @@ impl AuditStateInterface for AuditStateImpl {
         &self,
         _cmd: &Audit,
         _ctx: &Context,
-    ) -> Result<Vec<AuditStateEvent>, Failed<AuditRefuses>> {
+    ) -> Result<AuditEmits<Self>, Failed<AuditRefuses>> {
         todo!()
     }
 
-    fn apply_audited(&mut self, _event: &Audited) {
+    fn apply_audited(_state: &mut Self, _event: &Audited) {
         todo!()
     }
 }

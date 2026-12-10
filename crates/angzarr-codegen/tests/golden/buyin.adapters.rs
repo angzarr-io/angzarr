@@ -9,9 +9,8 @@
 pub mod adapters {
     #[allow(unused_imports)]
     use ::angzarr_embedded::markup::{
-        Commands, Context, Emit, FactEmit, Fails, PolicyContext, Refused, Refuses,
+        Commands, Context, Emit, FactEmit, Fails, PolicyContext, Refused, Refuses, Report,
     };
-    use ::angzarr_embedded::v1::Uuid;
     #[allow(unused_imports)]
     use ::angzarr_embedded_macros::{
         aggregate, applies, handles_cmd, handles_fact, on_event, on_refused, policy,
@@ -41,7 +40,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Refuses<Self, Deposit>>> {
             crate::domain::WalletStateInterface::deposit(&self.0, &cmd, ctx)
-                .map(Self::emitted::<Failed<Refuses<Self, Deposit>>>)
+                .map(Self::deposit_emits)
                 .map_err(Failed::widen)
         }
         #[handles_cmd(Hold, refuses(InsufficientFunds))]
@@ -51,7 +50,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Refuses<Self, Hold>>> {
             crate::domain::WalletStateInterface::hold(&self.0, &cmd, ctx)
-                .map(Self::emitted::<Failed<Refuses<Self, Hold>>>)
+                .map(Self::hold_emits)
                 .map_err(Failed::widen)
         }
         #[handles_fact(RecordBuyInRefused)]
@@ -65,7 +64,7 @@ pub mod adapters {
                     &fact,
                     ctx,
                 )
-                .map(Self::recorded)
+                .map(|emits| FactEmit::of(Self::record_buy_in_refused_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
         #[applies(BuyInRefusalRecorded)]
@@ -85,32 +84,76 @@ pub mod adapters {
         }
     }
     impl WalletState {
-        /// A decision's events, each a step of the markup's `Emit`,
-        /// failing as its handler does (`E`).
-        fn emitted<E: Fails<Self> + 'static>(
-            events: Vec<WalletStateEvent>,
+        /// A decision's events, in order, and its continuation.
+        fn deposit_emits(
+            emits: DepositEmits<crate::wallet_state_impl::WalletStateImpl>,
         ) -> Emit<Self> {
-            events
-                .into_iter()
-                .fold(
-                    Emit::of(None::<BuyInRefusalRecorded>),
-                    |emit, event| match event {
-                        WalletStateEvent::BuyInRefusalRecorded(event) => {
-                            emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                        }
-                        WalletStateEvent::Deposited(event) => {
-                            emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                        }
-                        WalletStateEvent::Held(event) => {
-                            emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                        }
-                    },
-                )
+            match emits {
+                DepositEmits::Deposited(event) => Emit::of(event),
+                DepositEmits::Each(all) => {
+                    all.into_iter()
+                        .fold(
+                            Emit::none(),
+                            |emit, next| emit.and(Self::deposit_emits(next)),
+                        )
+                }
+                DepositEmits::Then(first, step) => {
+                    Self::deposit_emits(*first)
+                        .then(move |
+                            this: &Self,
+                            ctx: &Context,
+                        | -> ::core::result::Result<
+                            Emit<Self>,
+                            Failed<Refuses<Self, Deposit>>,
+                        > {
+                            step(&this.0, ctx)
+                                .map(Self::deposit_emits)
+                                .map_err(Failed::widen)
+                        })
+                }
+            }
         }
-        /// A fact's events, as the router's `FactEmit`.
-        fn recorded(events: Vec<WalletStateEvent>) -> FactEmit<Self> {
-            use ::angzarr_embedded::Payload as _;
-            FactEmit::of(events.iter().map(|event| event.to_any()))
+        /// A decision's events, in order, and its continuation.
+        fn hold_emits(
+            emits: HoldEmits<crate::wallet_state_impl::WalletStateImpl>,
+        ) -> Emit<Self> {
+            match emits {
+                HoldEmits::Held(event) => Emit::of(event),
+                HoldEmits::Each(all) => {
+                    all.into_iter()
+                        .fold(
+                            Emit::none(),
+                            |emit, next| emit.and(Self::hold_emits(next)),
+                        )
+                }
+                HoldEmits::Then(first, step) => {
+                    Self::hold_emits(*first)
+                        .then(move |
+                            this: &Self,
+                            ctx: &Context,
+                        | -> ::core::result::Result<
+                            Emit<Self>,
+                            Failed<Refuses<Self, Hold>>,
+                        > {
+                            step(&this.0, ctx)
+                                .map(Self::hold_emits)
+                                .map_err(Failed::widen)
+                        })
+                }
+            }
+        }
+        /// A fact's events, packed, in order.
+        fn record_buy_in_refused_emits(
+            emits: RecordBuyInRefusedEmits,
+        ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
+            match emits {
+                RecordBuyInRefusedEmits::BuyInRefusalRecorded(event) => {
+                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                }
+                RecordBuyInRefusedEmits::Each(all) => {
+                    all.into_iter().flat_map(Self::record_buy_in_refused_emits).collect()
+                }
+            }
         }
     }
     /// Its snapshots: the implementation's, as its interface takes them.
@@ -150,7 +193,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Refuses<Self, StartBuyIn>>> {
             crate::domain::BuyInStateInterface::start_buy_in(&self.0, &cmd, ctx)
-                .map(Self::emitted::<Failed<Refuses<Self, StartBuyIn>>>)
+                .map(Self::start_buy_in_emits)
                 .map_err(Failed::widen)
         }
         #[handles_cmd(RecordHeld, refuses(BuyInRefused))]
@@ -160,7 +203,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Refuses<Self, RecordHeld>>> {
             crate::domain::BuyInStateInterface::record_held(&self.0, &cmd, ctx)
-                .map(Self::emitted::<Failed<Refuses<Self, RecordHeld>>>)
+                .map(Self::record_held_emits)
                 .map_err(Failed::widen)
         }
         #[handles_fact(HoldLost)]
@@ -170,7 +213,7 @@ pub mod adapters {
             ctx: &Context,
         ) -> Result<FactEmit<Self>, ::angzarr_embedded::markup::Bug> {
             crate::domain::BuyInStateInterface::hold_lost(&self.0, &fact, ctx)
-                .map(Self::recorded)
+                .map(|emits| FactEmit::of(Self::hold_lost_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
         #[applies(BuyInStarted)]
@@ -190,32 +233,76 @@ pub mod adapters {
         }
     }
     impl BuyInState {
-        /// A decision's events, each a step of the markup's `Emit`,
-        /// failing as its handler does (`E`).
-        fn emitted<E: Fails<Self> + 'static>(
-            events: Vec<BuyInStateEvent>,
+        /// A decision's events, in order, and its continuation.
+        fn start_buy_in_emits(
+            emits: StartBuyInEmits<crate::buy_in_state_impl::BuyInStateImpl>,
         ) -> Emit<Self> {
-            events
-                .into_iter()
-                .fold(
-                    Emit::of(None::<BuyInStarted>),
-                    |emit, event| match event {
-                        BuyInStateEvent::BuyInStarted(event) => {
-                            emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                        }
-                        BuyInStateEvent::BuyInHeld(event) => {
-                            emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                        }
-                        BuyInStateEvent::BuyInFailed(event) => {
-                            emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                        }
-                    },
-                )
+            match emits {
+                StartBuyInEmits::BuyInStarted(event) => Emit::of(event),
+                StartBuyInEmits::Each(all) => {
+                    all.into_iter()
+                        .fold(
+                            Emit::none(),
+                            |emit, next| emit.and(Self::start_buy_in_emits(next)),
+                        )
+                }
+                StartBuyInEmits::Then(first, step) => {
+                    Self::start_buy_in_emits(*first)
+                        .then(move |
+                            this: &Self,
+                            ctx: &Context,
+                        | -> ::core::result::Result<
+                            Emit<Self>,
+                            Failed<Refuses<Self, StartBuyIn>>,
+                        > {
+                            step(&this.0, ctx)
+                                .map(Self::start_buy_in_emits)
+                                .map_err(Failed::widen)
+                        })
+                }
+            }
         }
-        /// A fact's events, as the router's `FactEmit`.
-        fn recorded(events: Vec<BuyInStateEvent>) -> FactEmit<Self> {
-            use ::angzarr_embedded::Payload as _;
-            FactEmit::of(events.iter().map(|event| event.to_any()))
+        /// A decision's events, in order, and its continuation.
+        fn record_held_emits(
+            emits: RecordHeldEmits<crate::buy_in_state_impl::BuyInStateImpl>,
+        ) -> Emit<Self> {
+            match emits {
+                RecordHeldEmits::BuyInHeld(event) => Emit::of(event),
+                RecordHeldEmits::Each(all) => {
+                    all.into_iter()
+                        .fold(
+                            Emit::none(),
+                            |emit, next| emit.and(Self::record_held_emits(next)),
+                        )
+                }
+                RecordHeldEmits::Then(first, step) => {
+                    Self::record_held_emits(*first)
+                        .then(move |
+                            this: &Self,
+                            ctx: &Context,
+                        | -> ::core::result::Result<
+                            Emit<Self>,
+                            Failed<Refuses<Self, RecordHeld>>,
+                        > {
+                            step(&this.0, ctx)
+                                .map(Self::record_held_emits)
+                                .map_err(Failed::widen)
+                        })
+                }
+            }
+        }
+        /// A fact's events, packed, in order.
+        fn hold_lost_emits(
+            emits: HoldLostEmits,
+        ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
+            match emits {
+                HoldLostEmits::BuyInFailed(event) => {
+                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                }
+                HoldLostEmits::Each(all) => {
+                    all.into_iter().flat_map(Self::hold_lost_emits).collect()
+                }
+            }
         }
     }
     /// Its snapshots: the implementation's, as its interface takes them.
@@ -236,6 +323,12 @@ pub mod adapters {
     pub struct BuyInWalletPolicy(
         pub crate::buy_in_wallet_policy_impl::BuyInWalletPolicyImpl,
     );
+    impl ::angzarr_embedded::markup::Sends<Hold>
+    for crate::buy_in_wallet_policy_impl::BuyInWalletPolicyImpl {}
+    impl ::angzarr_embedded::markup::Sends<RecordBuyInRefused>
+    for crate::buy_in_wallet_policy_impl::BuyInWalletPolicyImpl {}
+    impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
+    for crate::buy_in_wallet_policy_impl::BuyInWalletPolicyImpl {}
     #[policy(
         name = "policy-buyin-wallet",
         sources = [BuyInState],
@@ -249,31 +342,15 @@ pub mod adapters {
             &self,
             event: &BuyInStarted,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<Commands<WalletState>, Bug> {
-            let orders = crate::domain::BuyInWalletPolicyInterface::buy_in_started(
-                &self.0,
-                &ctx.source_root().value,
-                event,
-                ctx,
-            )?;
-            ::core::result::Result::Ok(
-                orders
-                    .into_iter()
-                    .fold(
-                        Commands::none(),
-                        |commands, (root, output)| {
-                            let root = Uuid { value: root.into() };
-                            match output {
-                                BuyInWalletPolicyOutput::Hold(output) => {
-                                    commands.to(root, output)
-                                }
-                                BuyInWalletPolicyOutput::RecordBuyInRefused(output) => {
-                                    commands.fact(root, output)
-                                }
-                            }
-                        },
-                    ),
-            )
+        ) -> ::core::result::Result<Commands<WalletState>, Report> {
+            crate::domain::BuyInWalletPolicyInterface::buy_in_started(
+                    &self.0,
+                    event,
+                    ctx,
+                )
+                .map_err(|bug| Report::of(&bug))?
+                .into_commands()
+                .map_err(|underived| Report::of(&underived))
         }
         #[on_refused]
         fn refused(
@@ -294,6 +371,10 @@ pub mod adapters {
     pub struct WalletBuyInPolicy(
         pub crate::wallet_buy_in_policy_impl::WalletBuyInPolicyImpl,
     );
+    impl ::angzarr_embedded::markup::Sends<RecordHeld>
+    for crate::wallet_buy_in_policy_impl::WalletBuyInPolicyImpl {}
+    impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
+    for crate::wallet_buy_in_policy_impl::WalletBuyInPolicyImpl {}
     #[policy(
         name = "policy-wallet-buyin",
         sources = [WalletState],
@@ -306,28 +387,11 @@ pub mod adapters {
             &self,
             event: &Held,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<Commands<BuyInState>, Bug> {
-            let orders = crate::domain::WalletBuyInPolicyInterface::held(
-                &self.0,
-                &ctx.source_root().value,
-                event,
-                ctx,
-            )?;
-            ::core::result::Result::Ok(
-                orders
-                    .into_iter()
-                    .fold(
-                        Commands::none(),
-                        |commands, (root, output)| {
-                            let root = Uuid { value: root.into() };
-                            match output {
-                                WalletBuyInPolicyOutput::RecordHeld(output) => {
-                                    commands.to(root, output)
-                                }
-                            }
-                        },
-                    ),
-            )
+        ) -> ::core::result::Result<Commands<BuyInState>, Report> {
+            crate::domain::WalletBuyInPolicyInterface::held(&self.0, event, ctx)
+                .map_err(|bug| Report::of(&bug))?
+                .into_commands()
+                .map_err(|underived| Report::of(&underived))
         }
         #[on_refused]
         fn refused(
