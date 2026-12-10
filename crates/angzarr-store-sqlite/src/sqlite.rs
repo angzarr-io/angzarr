@@ -1375,6 +1375,14 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     }
 
     /// Clear `owner`'s pending entries of `ids`: how many were.
+    async fn remove_letters(&mut self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
+        let mut removed = 0;
+        for key in keys {
+            removed += (self.execute(statements::REMOVE_DEAD_LETTER, letter_key(*key))).await?;
+        }
+        Ok(removed)
+    }
+
     async fn clear_owned(&mut self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
         let mut cleared = 0;
         for id in ids {
@@ -1850,12 +1858,7 @@ impl DeadLetterStore for SqliteStore {
         self.conn
             .settling(async {
                 let mut ex = self.conn.exec().await?;
-                let mut removed = 0;
-                for key in keys {
-                    removed += ex
-                        .execute(statements::REMOVE_DEAD_LETTER, letter_key(*key))
-                        .await?;
-                }
+                let removed = ex.remove_letters(keys).await?;
                 drop(ex);
                 self.pushed(Ok(removed))
             })
