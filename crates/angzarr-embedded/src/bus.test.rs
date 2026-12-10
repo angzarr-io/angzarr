@@ -1459,13 +1459,15 @@ async fn relayed_against(how: fn() -> angzarr_router::error::HandlerError) -> (u
     (received, pending)
 }
 
-/// A relayed command the target answers ABORTED is no refusal, so is
-/// not translated: it is the kernel's to run again, left pending.
+/// A relayed command its target's handler answers ABORTED of its own is
+/// that handler's bug (ABORTED is the coordinator's alone, the owner's
+/// ruling Q1): no refusal, so not translated, and given up as a fault is,
+/// its entries cleared, never run again as a race would be.
 #[tokio::test]
-async fn a_relayed_command_answered_aborted_is_not_translated() {
+async fn a_relayed_command_its_handler_answers_aborted_is_its_bug_and_cleared() {
     let (received, pending) = relayed_against(aborted).await;
     assert_eq!(received, 0, "no refusal fact");
-    assert_eq!(pending, 2, "both outputs left pending");
+    assert_eq!(pending, 0, "given up, not left pending");
 }
 
 /// A relayed command whose handler faults is given up, not run again: its

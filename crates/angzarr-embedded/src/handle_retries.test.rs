@@ -532,19 +532,34 @@ fn a_destinations_retryable_failure_run_to_its_cap_is_dead_lettered_once() {
     assert_eq!(position, 3, "past the deposit, the account's third event");
 }
 
-/// A destination's ABORTED answer is a status, never a refusal (a refusal
-/// carries none, decision 14.124): re-run for the policy, its caller, and
-/// never translated into a refusal fact.
+/// ABORTED is the coordinator's alone (the owner's ruling Q1): a handler
+/// answering it has a bug, never a race to run again. The destination's
+/// ABORTED is dead-lettered at once as its handler's bug, its own code the
+/// cause, with no retry under any retry setting, never translated, and the
+/// policy's position moves past its trigger.
 #[test]
-fn a_destinations_aborted_answer_is_never_translated() {
+fn a_destinations_own_aborted_is_its_bug_dead_lettered_at_once() {
+    use crate::v1::angzarr_dead_letter::Why;
     for retry in [two_retries(), crate::toys::no_retries()] {
         let answer = CodedError {
             code: "toy-moved".to_string(),
             extras: Default::default(),
             grpc: GrpcCode::Aborted,
         };
-        let (answered, translates, _, _) = against_ledger_answering(answer, retry);
+        let (answered, translates, letters, position) = against_ledger_answering(answer, retry);
         assert!(answered.is_err());
         assert_eq!(translates, 0, "an ABORTED answer reaches no Translate");
+        let letter = crate::toys::one_letter(letters);
+        let Some(Why::Reason(reason)) = &letter.why else {
+            panic!("a reason: {letter:?}");
+        };
+        assert_eq!(reason.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+        let args = reason.flat_args();
+        assert!(
+            args.contains(&("cause".to_string(), "toy-moved".to_string())),
+            "{args:?}"
+        );
+        assert_eq!(letter.retry_count, 0, "never run again");
+        assert_eq!(position, 3, "past the deposit, the account's third event");
     }
 }

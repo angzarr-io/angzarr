@@ -210,7 +210,8 @@ pub enum KernelError {
     /// forked, `ANGZARR_REASON_EDITION_NOT_FORKED`). A typed refusal is
     /// never this ([`Failure::Rejected`]); under a business status it is
     /// the framework's refusal, answered to a client and never a policy's
-    /// Translate; under INTERNAL a bug; ABORTED a handler's re-run.
+    /// Translate; under INTERNAL a bug; under ABORTED the coordinator's
+    /// own (a handler's own ABORTED is taken as its bug).
     Router(angzarr_router::error::CodedError),
     /// The domain's handler could not be reached (a remote handler whose
     /// process is not running, or whose transport failed: its

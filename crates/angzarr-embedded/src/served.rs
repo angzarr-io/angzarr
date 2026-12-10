@@ -427,7 +427,12 @@ impl Run<'_> {
             command: delivered.to_command(),
             refusal: Some(rejected.refusal_object().clone()),
         };
-        let fact = match policy.dispatch.translate(&request).await {
+        let fact = match policy
+            .dispatch
+            .translate(&request)
+            .await
+            .map_err(route::from_handler)
+        {
             Ok(answer) => answer.fact.unwrap_or_default(),
             Err(error) => {
                 let failure = route::report(&error);

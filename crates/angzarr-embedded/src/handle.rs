@@ -1298,10 +1298,10 @@ impl<'k> Kernel<'k> {
 
     /// One committed `book` through the projector `handler`, named `name`,
     /// its failure by its class (decisions 14.37 and 14.41): a retryable
-    /// bug, and an ABORTED (the kernel being the caller), are run again
-    /// under [`OnRetryable`], then dead-lettered with their retry count;
-    /// any other (a bug, or a business status, which a projector never has
-    /// a right to) is dead-lettered at once. With retrying off, a retryable
+    /// bug is run again under [`OnRetryable`], then dead-lettered with its
+    /// retry count; any other (a bug, its own ABORTED among them, or a
+    /// business status, which a projector never has a right to) is
+    /// dead-lettered at once. With retrying off, a retryable
     /// failure is returned and not dead-lettered, as a step's is.
     async fn project_book(
         &self,
@@ -1561,7 +1561,9 @@ impl<'k> Run<'k> {
     }
 
     /// Whether a step's `failure` is retried: retrying is on, and it is a
-    /// retryable bug, or, for a step whose caller is the kernel, ABORTED. A
+    /// retryable bug, or, for a step whose caller is the kernel, the
+    /// coordinator's ABORTED (a handler's own is its bug,
+    /// [`route::from_handler`]). A
     /// race lost at the write (the store's conflict) is never retried here:
     /// [`Run::again`] re-runs it to its race cap.
     fn retried(&self, failure: &Failure<Rejected>, caller: Caller) -> bool {
@@ -1785,10 +1787,9 @@ impl<'k> Run<'k> {
     /// position moves past the event (or stays, under
     /// [`OnPolicyBug::Stay`]); a fact its destination dead-lettered is its
     /// step done; a command refused with a typed refusal goes to the
-    /// policy's Translate ([`Run::refusal_step`]), unless it declares
-    /// ABORTED, which is re-run to its cap and dead-lettered as a
-    /// handler's ABORTED is (decision 14.111); one the framework refuses is
-    /// dead-lettered, never translated. Every output is dispatched,
+    /// policy's Translate ([`Run::refusal_step`]); one the framework
+    /// refuses is dead-lettered, never translated, and a destination's own
+    /// ABORTED is its bug ([`route::from_handler`]). Every output is dispatched,
     /// whatever came of those before it (policies.md §5): the step answers
     /// the first failure, and its position moves past the trigger only when
     /// every output's failure moves it ([`Run::output`]).
@@ -1941,7 +1942,11 @@ impl<'k> Run<'k> {
         };
         let mut retries = 0;
         let reacted = loop {
-            let reacted = policy.dispatch.react(&request).await;
+            let reacted = policy
+                .dispatch
+                .react(&request)
+                .await
+                .map_err(route::from_handler);
             match &reacted {
                 Err(error) if self.policy_retried(error) && retries < self.retry.max_retries => {
                     let backoff = self.retry.backoff(retries, self.wait.draw());
@@ -2163,7 +2168,12 @@ impl<'k> Run<'k> {
             command: delivered.to_command(),
             refusal: Some(rejected.refusal_object().clone()),
         };
-        let fact = match policy.dispatch.translate(&request).await {
+        let fact = match policy
+            .dispatch
+            .translate(&request)
+            .await
+            .map_err(route::from_handler)
+        {
             Ok(answer) => answer.fact.unwrap_or_default(),
             Err(error) => {
                 let failure = route::report(&error);

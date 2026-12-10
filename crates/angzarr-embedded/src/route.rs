@@ -144,6 +144,19 @@ pub(crate) fn is_handler_fault(error: &CodedError) -> bool {
     super::error::class(error.grpc as i32) == super::error::Class::BugFatal
 }
 
+/// A handler's failure as the kernel takes it: ABORTED is the
+/// coordinator's alone (its three keys; the owner's ruling Q1), so a
+/// handler answering it has a bug, INTERNAL
+/// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with its own code and args as the
+/// cause, dead-lettered at once and never run again as a race would be.
+/// Every other failure is taken as answered.
+pub(crate) fn from_handler(error: CodedError) -> CodedError {
+    match error.grpc {
+        GrpcCode::Aborted => CodedError::bug(&error.code, error.extras),
+        _ => error,
+    }
+}
+
 /// A hand-written handler's typed refusal (decision 14.124): `refusal`,
 /// one of the command's `refuses` types, packed, as the router carries it
 /// (the refused arm of its answer).

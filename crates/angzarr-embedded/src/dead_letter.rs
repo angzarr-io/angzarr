@@ -57,8 +57,8 @@
 //!     ([`OnRetryable`](super::OnRetryable)): the failure's own key as last
 //!     answered (`ANGZARR_REASON_HANDLER_UNAVAILABLE`,
 //!     `ANGZARR_REASON_STORE_UNAVAILABLE`,
-//!     `ANGZARR_REASON_UPCASTER_UNAVAILABLE`, a handler's retryable bug, a
-//!     policy step's ABORTED; every retryable failure carries a key,
+//!     `ANGZARR_REASON_UPCASTER_UNAVAILABLE`, a handler's retryable bug;
+//!     every retryable failure carries a key,
 //!     decision 14.51), `retry_count` its retries.
 //!
 //! Every letter names the component that could not take its payload and

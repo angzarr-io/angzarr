@@ -6324,12 +6324,12 @@ mod router {
         (registry, calls)
     }
 
-    /// ABORTED (a stale or overlapping command, or a handler's own choice)
-    /// is a business answer to return at once to an outside caller, to
-    /// reload: never retried, never dead-lettered (the owner's ruling,
-    /// 2026-10-29).
+    /// ABORTED is the coordinator's alone (the owner's ruling Q1): a
+    /// handler answering it has a bug. Its outside caller is answered the
+    /// bug at once, never retried, and the command is dead-lettered as its
+    /// handler's bug, its own code the cause.
     #[test]
-    fn an_aborted_answer_goes_back_to_an_outside_caller_at_once() {
+    fn a_handlers_own_aborted_is_its_bug_to_an_outside_caller() {
         use ::angzarr_embedded::angzarr_router::error::GrpcCode;
         use std::sync::atomic::Ordering::SeqCst;
         let (registry, calls) = counted("SEAT_MOVED", GrpcCode::Aborted);
@@ -6345,17 +6345,31 @@ mod router {
             send("remote", 3, any(Note {}), None),
             &sampled_at(9),
         ));
-        assert!(failed.is_err());
+        let Err(::angzarr_embedded::Failure::Kernel(::angzarr_embedded::KernelError::Router(
+            coded,
+        ))) = failed
+        else {
+            panic!("the handler's bug: {failed:?}");
+        };
+        assert_eq!(coded.grpc, GrpcCode::Internal, "never ABORTED");
         assert_eq!(calls.load(SeqCst), 1, "not retried");
         assert!(waits.micros().is_empty());
-        assert!(log.lines().is_empty(), "{:?}", log.lines());
+        crate::toys::assert_letter(
+            &crate::toys::one_letter(log.letters()),
+            ::angzarr_embedded::v1::ComponentKind::Aggregate,
+            &crate::toys::reason(
+                "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
+                &[("cause", "SEAT_MOVED")],
+            ),
+            0,
+        );
     }
 
-    /// As a policy's step, ABORTED has the kernel for its caller: it
-    /// reloads and runs the step again under the capped backoff, then
-    /// dead-letters it.
+    /// As a policy's step, a destination's own ABORTED is its bug too:
+    /// dead-lettered at once, never run again under the backoff as a race
+    /// would be.
     #[test]
-    fn a_policy_steps_aborted_answer_is_retried_then_dead_lettered() {
+    fn a_policy_steps_own_aborted_answer_is_dead_lettered_at_once() {
         use ::angzarr_embedded::angzarr_router::error::GrpcCode;
         use std::sync::atomic::Ordering::SeqCst;
         let (registry, calls) = counted("SEAT_MOVED", GrpcCode::Aborted);
@@ -6378,18 +6392,16 @@ mod router {
             &sampled_at(2),
         ));
         assert!(held.is_err());
-        assert_eq!(calls.load(SeqCst), 4, "the first attempt and 3 retries");
-        assert_eq!(waits.micros(), [10_000, 30_000, 50_000]);
-        let lines = log.lines();
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].contains("retry_count=3"), "{lines:?}");
-        // A policy step's ABORTED re-run at its cap records the handler's
-        // own key as last answered, with its retries (decision 14.48).
+        assert_eq!(calls.load(SeqCst), 1, "never run again");
+        assert!(waits.micros().is_empty());
         crate::toys::assert_letter(
             &crate::toys::one_letter(log.letters()),
             ::angzarr_embedded::v1::ComponentKind::Aggregate,
-            &crate::toys::reason("SEAT_MOVED", &[]),
-            3,
+            &crate::toys::reason(
+                "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
+                &[("cause", "SEAT_MOVED")],
+            ),
+            0,
         );
     }
 

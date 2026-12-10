@@ -166,6 +166,7 @@ pub(crate) async fn guarded_dispatch(
         },
     )
     .await
+    .map_err(super::route::from_handler)
 }
 
 /// The projectors `projectors` names, each once, in the order first named,

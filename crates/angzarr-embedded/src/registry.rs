@@ -421,9 +421,9 @@ impl Registry {
     /// projectors, and is the caller's error
     /// ([`Failure::Projection`](super::Failure::Projection); the events
     /// stay committed), each by its class (decision 14.37, 14.41): a
-    /// retryable one and an ABORTED one are run again under the kernel's
+    /// retryable one is run again under the kernel's
     /// [`OnRetryable`](super::OnRetryable), then dead-lettered, and any
-    /// other (a bug) is dead-lettered at once. To run one caught up from
+    /// other (a bug, its own ABORTED among them) is dead-lettered at once. To run one caught up from
     /// the store instead, see [`CatchUp`](super::CatchUp). Refused for no
     /// source ([`Misconfigured::NoInputDomain`]), a name
     /// registered already and a remote source.

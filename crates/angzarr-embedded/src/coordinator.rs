@@ -574,7 +574,9 @@ pub(crate) async fn decide(
     // The handler's own refusal, as it made it, when it is in process:
     // kept beside the refusal's object for the caller to match.
     let (answered, kept) = route::catching(|| request.dispatch(handler)).await;
-    let answered = answered.map_err(|error| failed(command, error, registry, dead_letters))?;
+    let answered = answered
+        .map_err(route::from_handler)
+        .map_err(|error| failed(command, error, registry, dead_letters))?;
     let (accepted, rules_version) = match answered {
         Answer::Accepted(accepted, rules_version) => (accepted, rules_version),
         Answer::Refused(refusal) => {

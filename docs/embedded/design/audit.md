@@ -590,7 +590,7 @@ never classifies). A status means there is no business answer (decision
 | Class | Statuses | What the kernel does |
 |---|---|---|
 | fatal, the caller's | FAILED_PRECONDITION, INVALID_ARGUMENT, NOT_FOUND, ALREADY_EXISTS, OUT_OF_RANGE, PERMISSION_DENIED | `KernelError::Router`, `Recovery::Business`: to the caller; with no caller left (a policy's command), dead-lettered; never retried |
-| immediate return | ABORTED: the coordinator's `EXPECTED_SEQUENCE_MISMATCH`, `CONFLICT_NOT_COMMUTATIVE` and `RETRY_CAP_EXHAUSTED` | back to an outside caller at once, to re-read and decide again (`Recovery::Retry`), never dead-lettered. A handler never answers ABORTED; one that does is classed by its status alike (a policy's step re-run under the capped backoff, then dead-lettered). A race lost at the write is run again for any caller, under its cap (*Same-stream concurrency*) |
+| immediate return | ABORTED: the coordinator's `EXPECTED_SEQUENCE_MISMATCH`, `CONFLICT_NOT_COMMUTATIVE` and `RETRY_CAP_EXHAUSTED` | back to an outside caller at once, to re-read and decide again (`Recovery::Retry`), never dead-lettered. A handler never answers ABORTED (the owner's ruling Q1): one that does has a bug, taken as INTERNAL `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR` with its own code as the cause, and dead-lettered at once. A race lost at the write is run again for any caller, under its cap (*Same-stream concurrency*) |
 | bug, fatal | INTERNAL, UNKNOWN, DATA_LOSS (a remote child's UNAUTHENTICATED arrives INTERNAL) | `KernelError::Router`, `Recovery::Bug`, dead-lettered at once |
 | bug, retryable | every other status (UNAVAILABLE, DEADLINE_EXCEEDED and RESOURCE_EXHAUSTED, a handler's in process or a remote child's as it picked them; UNIMPLEMENTED; a remote child's CANCELLED, and a call that failed on the way, arrive UNAVAILABLE) | retried under the capped backoff, then dead-lettered; `Recovery::Retry` |
 
@@ -903,7 +903,8 @@ book of one stream's events (`ProjectRequest`), it answers a
 `markup::Projected`, its one instance handed each page it marks) and a
 remote one (a child's `ProjectorService`) are the same port, with one rule
 for failures (decision 14.41: a bug dead-lettered at once; a retryable
-failure or an ABORTED retried under `OnRetryable`, then dead-lettered). It
+failure retried under `OnRetryable`, then dead-lettered; its own ABORTED
+is its bug). It
 runs two ways, and a third on [the bus](#the-bus):
 
 - **Inline**, registered (`Registry::projector_handler`, or
@@ -1281,7 +1282,8 @@ DLQ entry would.
 ## Retrying, capped, then dead-lettered
 
 A step's retryable failure (a retryable bug, a handler's
-`Failed::retryable_bug` included; as a policy's step, ABORTED too) is run
+`Failed::retryable_bug` included; as a policy's step, the coordinator's
+ABORTED too, never a handler's own, which is its bug) is run
 again by the kernel, from its load and deduplication, after a backoff, up
 to a cap; then it is given up. Only work with no caller left is
 dead-lettered (owner ruling, 2026-10-31): a policy's command, with its
@@ -1290,7 +1292,7 @@ holds its position instead and is sent again (decision 14.120). An input
 its caller waits for is handed back (as last answered; at a race cap,
 ABORTED `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`) and is not dead-lettered:
 the caller holds it. A policy's own call failing retryably (its dispatch answering a
-retryable status, or ABORTED) is run again the same way, and at its
+retryable status) is run again the same way, and at its
 retries its trigger is dead-lettered with them. `Kernel::on_retryable(OnRetryable
 { max_retries, max_race_runs, initial_backoff, multiplier, max_backoff,
 jitter })`: retry `n` (from 0) waits `initial_backoff * multiplier^n`, at
