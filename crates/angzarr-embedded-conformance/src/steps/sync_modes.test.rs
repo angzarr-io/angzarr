@@ -3,7 +3,11 @@
 //! HandleSync and RecordSync (`Kernel::handle_sync`, `Kernel::record_sync`),
 //! the scenario's projectors run inline for the call. The
 //! background declares the components the other scenarios of the feature
-//! drive; a refusal is the business code's typed one.
+//! drive; a refusal is the business code's typed one. A synchronous call's
+//! refusals before anything runs (no projector named, one not subscribed),
+//! a named projector failing after the commit, and the retry that
+//! deduplicates and waits again are the kernel's answers, as the caller
+//! is given them.
 
 use cucumber::{given, then, when};
 
@@ -239,4 +243,245 @@ fn one_projection_covering(w: &mut Coordinator, projector: String) {
     let head = w.pages(input.cover().expect("a cover")).len() as u64;
     let next = projection.next_sequence.map(|at| at.sequence);
     assert_eq!(next, Some(head), "past the recorded event");
+}
+
+// ------------------------------------------------- HandleSync's projectors
+
+/// The projector names a step lists: each quoted name, in order.
+fn quoted(names: &str) -> Vec<String> {
+    names
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
+}
+
+/// `name` of the order package as a command with command id `id` (the
+/// world's own when `None`), sent through HandleSync naming `projectors`.
+async fn command_through_handle_sync(
+    w: &mut Coordinator,
+    name: &str,
+    id: Option<&str>,
+    projectors: &[String],
+) {
+    let cover = w.order();
+    let mut book = w.command(&cover, name);
+    if let (Some(id), Some(page)) = (id, book.page.as_mut()) {
+        page.command_id = Some(id.parse().expect("a UUID"));
+    }
+    w.handle_sync(book, projectors).await;
+}
+
+#[when(
+    regex = r#"^a (\w+) command(?: with command_id "([^"]+)")? is sent through HandleSync naming (no projectors|the projectors? .+)$"#
+)]
+async fn command_naming(w: &mut Coordinator, name: String, id: String, named: String) {
+    w.begin();
+    let id = (!id.is_empty()).then_some(id.as_str());
+    command_through_handle_sync(w, &name, id, &quoted(&named)).await;
+}
+
+/// The projectors the last synchronous call answered, by name.
+fn answered_projectors(w: &Coordinator) -> Vec<String> {
+    let mut names: Vec<String> = (w.projections.iter())
+        .map(|projection| projection.projector.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+#[then(regex = r#"^its projections hold exactly one Projection for "(\w+)" and one for "(\w+)"$"#)]
+fn one_projection_each(w: &mut Coordinator, first: String, second: String) {
+    let mut expected = vec![first, second];
+    expected.sort();
+    assert_eq!(answered_projectors(w), expected);
+}
+
+/// The type names of the events of `pages`.
+fn event_names(pages: &[angzarr_embedded::v1::EventPage]) -> Vec<String> {
+    pages
+        .iter()
+        .filter_map(|page| angzarr_embedded::angzarr_router::page_event(page).cloned())
+        .map(|event| {
+            let name = type_name(&event.type_url);
+            name.rsplit('.').next().unwrap_or_default().to_string()
+        })
+        .collect()
+}
+
+#[then(regex = r"^the (\w+) projector projects the (\w+) event once$")]
+fn projects_once(w: &mut Coordinator, projector: String, event: String) {
+    let books = w.projectors[&projector].books.lock().unwrap().clone();
+    let pages: Vec<_> = books.into_iter().flat_map(|book| book.pages).collect();
+    let seen = event_names(&pages);
+    assert_eq!(
+        seen.iter().filter(|name| **name == event).count(),
+        1,
+        "{seen:?}"
+    );
+}
+
+/// The last call's failure: its status and reason as the step names them.
+fn failed_with(w: &Coordinator, status: &str, reason: &str) -> Answered {
+    let answer = w.answer();
+    assert_eq!(
+        answer.status(),
+        Some(crate::tests::answer::status(status)),
+        "{answer:?}"
+    );
+    assert_eq!(answer.reason(), Some(reason), "{answer:?}");
+    answer
+}
+
+#[then(regex = r"^the call fails (\w+) with reason (\w+) and no args$")]
+fn fails_with_no_args(w: &mut Coordinator, status: String, reason: String) {
+    let Answered::Failed { args, .. } = failed_with(w, &status, &reason) else {
+        unreachable!("failed");
+    };
+    assert!(args.is_empty(), "{args:?}");
+}
+
+#[then(
+    regex = r#"^the call fails (\w+) with reason (\w+), arg aggregate "([\w-]+)" and arg projector "([\w-]+)"$"#
+)]
+fn fails_naming_projector(
+    w: &mut Coordinator,
+    status: String,
+    reason: String,
+    aggregate: String,
+    projector: String,
+) {
+    let answer = failed_with(w, &status, &reason);
+    assert_eq!(answer.arg("aggregate"), Some(aggregate.as_str()));
+    assert_eq!(answer.arg("projector"), Some(projector.as_str()));
+}
+
+/// `projector`'s next run fails `status` with `reason`, its cause `cause`.
+fn projector_fails(w: &mut Coordinator, projector: &str, status: &str, reason: &str, cause: &str) {
+    let mut error = crate::tests::policy::internal(reason);
+    error.grpc = crate::tests::answer::status(status);
+    error.extras = [("cause".to_string(), cause.to_string())].into();
+    *w.projectors[projector].fails.lock().unwrap() = Some(error);
+}
+
+#[given(regex = r#"^the projector "(\w+)" fails (\w+) with reason (\w+), its cause (\w+)$"#)]
+fn projector_fails_with(
+    w: &mut Coordinator,
+    projector: String,
+    status: String,
+    reason: String,
+    cause: String,
+) {
+    projector_fails(w, &projector, &status, &reason, &cause);
+}
+
+#[then(
+    regex = r#"^the call fails (\w+) with reason (\w+), arg stream naming the order stream, arg projector "(\w+)" and arg cause (\w+)$"#
+)]
+fn fails_naming_stream(
+    w: &mut Coordinator,
+    status: String,
+    reason: String,
+    projector: String,
+    cause: String,
+) {
+    let answer = failed_with(w, &status, &reason);
+    let order = w.order();
+    let root = order.root.as_ref().expect("a root");
+    let stream = format!("{}/{root}", order.aggregate);
+    assert_eq!(answer.arg("stream"), Some(stream.as_str()), "{answer:?}");
+    assert_eq!(answer.arg("projector"), Some(projector.as_str()));
+    assert_eq!(answer.arg("cause"), Some(cause.as_str()), "{answer:?}");
+}
+
+/// No text: the failure is its key and args, each arg a key or a name,
+/// never a sentence.
+#[then("the failure carries no text")]
+fn failure_carries_no_text(w: &mut Coordinator) {
+    let Answered::Failed { args, .. } = w.answer() else {
+        panic!("failed, not {:?}", w.answer());
+    };
+    for (name, value) in &args {
+        assert!(!value.contains(' '), "{name}: {value:?}");
+    }
+}
+
+#[then(regex = r"^the (\w+) event stays persisted$")]
+fn stays_persisted(w: &mut Coordinator, event: String) {
+    let persisted = w.persisted(&w.order());
+    assert_eq!(event_names(&persisted), [event]);
+}
+
+#[given(
+    regex = r#"^a (\w+) command with command_id "([^"]+)" was sent through HandleSync naming the projector "(\w+)", committed, and failed (\w+)$"#
+)]
+async fn sent_committed_and_failed(
+    w: &mut Coordinator,
+    name: String,
+    id: String,
+    projector: String,
+    reason: String,
+) {
+    projector_fails(
+        w,
+        &projector,
+        "UNAVAILABLE",
+        "VIEW_STORE_UNAVAILABLE",
+        "VIEW_STORE_UNAVAILABLE",
+    );
+    command_through_handle_sync(w, &name, Some(&id), &[projector]).await;
+    assert_eq!(
+        w.answer().reason(),
+        Some(reason.as_str()),
+        "{:?}",
+        w.answer()
+    );
+    let order = w.order();
+    assert!(!w.pages(&order).is_empty(), "committed");
+}
+
+#[given(regex = r#"^the projector "(\w+)" now projects successfully$"#)]
+fn now_projects(w: &mut Coordinator, projector: String) {
+    *w.projectors[&projector].fails.lock().unwrap() = None;
+}
+
+#[when(
+    regex = r#"^the caller resends the command with the same command_id through HandleSync naming the projector "(\w+)"$"#
+)]
+async fn resends_through_handle_sync(w: &mut Coordinator, projector: String) {
+    w.begin();
+    let book = w.last_command();
+    w.handle_sync(book, &[projector]).await;
+}
+
+#[then(regex = r"^the answer is accepted, holding the same (\w+) event with delivery (\w+)$")]
+fn accepted_holding_the_same(w: &mut Coordinator, event: String, delivery: String) {
+    let (_, result) = w.handled.last().expect("an input was handled");
+    let Ok(Answer::Accepted(handled)) = result else {
+        panic!("accepted, not {result:?}");
+    };
+    let outcome = handled.delivery().as_str_name();
+    assert_eq!(outcome.trim_start_matches("DELIVERY_OUTCOME_"), delivery);
+    let order = w.order();
+    let answered: Vec<_> = (handled.books().into_iter())
+        .filter(|book| book.cover.as_ref() == Some(&order))
+        .flat_map(|book| book.pages)
+        .collect();
+    assert_eq!(event_names(&answered), [event]);
+    assert_eq!(answered, w.pages(&order), "the stream's own, re-read");
+}
+
+#[then(regex = r#"^its projections hold the "(\w+)" Projection covering the (\w+) event$"#)]
+fn projection_covering(w: &mut Coordinator, projector: String, event: String) {
+    let [projection] = w.projections.as_slice() else {
+        panic!("one projection: {:?}", w.projections);
+    };
+    assert_eq!(projection.projector, projector);
+    let order = w.order();
+    assert_eq!(projection.cover.as_ref(), Some(&order));
+    let pages = w.pages(&order);
+    assert_eq!(event_names(&pages), [event]);
+    let next = projection.next_sequence.map(|at| at.sequence);
+    assert_eq!(next, Some(pages.len() as u64), "past the event");
 }

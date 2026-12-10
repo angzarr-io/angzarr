@@ -127,15 +127,6 @@ const UNBOUND_FOLD: Tag = Tag {
     why: "the fold is business code's (angzarr-router's); no typed aggregate binds it here",
 };
 
-/// HandleSync is the kernel's `Kernel::handle_sync`, held to these
-/// scenarios by its own tests (angzarr-embedded's `sync.test.rs`). The
-/// world drives it (`Coordinator::handle_sync`), but these scenarios'
-/// steps are not bound yet.
-const UNBOUND_SYNC: Tag = Tag {
-    name: "unbound_sync",
-    why: "Kernel::handle_sync serves it, tested in the kernel's sync.test.rs; the world drives HandleSync, but these scenarios' steps are not bound yet",
-};
-
 const UNBOUND: Tag = Tag {
     name: "unbound",
     why: "no step binding drives it yet",
@@ -346,11 +337,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0425", IN_PROCESS_CHAIN),
     ("C-0427", IN_PROCESS_CHAIN),
     ("C-0429", IN_PROCESS_CHAIN),
-    ("C-0808", UNBOUND_SYNC),
-    ("C-0809", UNBOUND_SYNC),
-    ("C-0810", UNBOUND_SYNC),
-    ("C-0677", UNBOUND_SYNC),
-    ("C-0811", UNBOUND_SYNC),
     // temporal_query.feature
     ("C-0402", NO_QUERY),
     ("C-0403", NO_QUERY),
