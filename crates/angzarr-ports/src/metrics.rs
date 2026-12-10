@@ -14,8 +14,10 @@
 //!   read back.
 //! - With the `opentelemetry` feature, [`OpenTelemetry`] records through
 //!   the `opentelemetry` crate's metrics API on a meter the application
-//!   hands it, and [`GlobalOpenTelemetry`] on the global meter provider's
-//!   meter `angzarr`. angzarr ships no exporter and no SDK: the
+//!   hands it ([`OpenTelemetry::new`]) or on the meter `angzarr` of a
+//!   provider it hands ([`OpenTelemetry::of`]), and
+//!   [`GlobalOpenTelemetry`] on the meter `angzarr` of the global meter
+//!   provider installed when it measures. angzarr ships no exporter and no SDK: the
 //!   application installs its meter provider (OTLP, Prometheus, ...), and
 //!   with none installed every measure is a no-op.
 
@@ -129,9 +131,9 @@ pub use otel::{GlobalOpenTelemetry, OpenTelemetry, METER};
 
 #[cfg(feature = "opentelemetry")]
 mod otel {
-    use std::sync::OnceLock;
+    use std::sync::{Arc, PoisonError, RwLock};
 
-    use opentelemetry::metrics::{Counter, Histogram, Meter};
+    use opentelemetry::metrics::{Counter, Histogram, Meter, MeterProvider};
     use opentelemetry::KeyValue;
 
     use super::{Metrics, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, REFUSALS, REFUSAL_TYPE};
@@ -162,6 +164,12 @@ mod otel {
                     .build(),
             }
         }
+
+        /// The instruments on `provider`'s meter [`METER`]: a provider the
+        /// application holds, not the global one.
+        pub fn of(provider: &(impl MeterProvider + ?Sized)) -> OpenTelemetry {
+            OpenTelemetry::new(&provider.meter(METER))
+        }
     }
 
     impl Metrics for OpenTelemetry {
@@ -179,27 +187,51 @@ mod otel {
         }
     }
 
-    /// [`OpenTelemetry`] on the global meter provider's meter [`METER`],
-    /// its instruments made at the first measure: an application installs
-    /// its provider before its first command, or its measures go to the
-    /// provider installed then (none: a no-op).
+    /// [`OpenTelemetry`] on the global meter provider's meter [`METER`], the
+    /// provider installed when it measures: its instruments are made once
+    /// per provider, and made again on the provider an application installs
+    /// later (opentelemetry's global meter does not follow a later provider
+    /// itself). With none installed every measure is a no-op.
     #[derive(Clone, Copy, Debug, Default)]
     pub struct GlobalOpenTelemetry;
 
+    /// The global provider the instruments were last made on, and them.
+    struct Bound {
+        provider: Arc<dyn MeterProvider + Send + Sync>,
+        instruments: OpenTelemetry,
+    }
+
+    static BOUND: RwLock<Option<Bound>> = RwLock::new(None);
+
     impl GlobalOpenTelemetry {
-        fn instruments() -> &'static OpenTelemetry {
-            static INSTRUMENTS: OnceLock<OpenTelemetry> = OnceLock::new();
-            INSTRUMENTS.get_or_init(|| OpenTelemetry::new(&opentelemetry::global::meter(METER)))
+        /// `measure` on the instruments of the global provider installed
+        /// now, made on it the first time it is seen.
+        fn measure(measure: impl FnOnce(&OpenTelemetry)) {
+            let provider = opentelemetry::global::meter_provider();
+            {
+                let bound = BOUND.read().unwrap_or_else(PoisonError::into_inner);
+                if let Some(bound) = bound.as_ref() {
+                    if std::ptr::addr_eq(Arc::as_ptr(&bound.provider), Arc::as_ptr(&provider)) {
+                        return measure(&bound.instruments);
+                    }
+                }
+            }
+            let instruments = OpenTelemetry::of(&*provider);
+            measure(&instruments);
+            *BOUND.write().unwrap_or_else(PoisonError::into_inner) = Some(Bound {
+                provider,
+                instruments,
+            });
         }
     }
 
     impl Metrics for GlobalOpenTelemetry {
         fn refused(&self, command_type: &str, refusal_type: &str) {
-            GlobalOpenTelemetry::instruments().refused(command_type, refusal_type);
+            GlobalOpenTelemetry::measure(|on| on.refused(command_type, refusal_type));
         }
 
         fn causation_depth(&self, aggregate: &str, depth: u32) {
-            GlobalOpenTelemetry::instruments().causation_depth(aggregate, depth);
+            GlobalOpenTelemetry::measure(|on| on.causation_depth(aggregate, depth));
         }
     }
 }
