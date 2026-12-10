@@ -108,6 +108,8 @@ jobs:
           sudo apt-get install -y -q gdb
           cargo install --git "$CHERENKOV_GIT" --rev "$CHERENKOV_REV" --locked cherenkov
           cherenkov --version
+      # The pinned nats-server the NATS adapter's tests spawn (into target/).
+      - run: just nats-server
       - run: just mutants-all
         env:
           MUTANTS_ONLY: ${{ matrix.crates }}

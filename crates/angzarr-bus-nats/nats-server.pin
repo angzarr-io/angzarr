@@ -1,0 +1,9 @@
+# The nats-server the adapter's tests spawn, fetched into target/ by
+# `just nats-server` (scripts/nats-server.sh); CI installs the same pin.
+# The SHA-256s are the release's SHA256SUMS. Move it on purpose, in a commit
+# of its own.
+version=v2.14.10
+sha256-linux-amd64=464f118a8aecf293e405514c1ab2c197a5d9209e58e36a5d05ad9577e5ee9b99
+sha256-linux-arm64=d86b596f7fb232e3ba297b5fb9d342d72af1e51feb37d9f777e54f3e02906451
+sha256-darwin-amd64=6f8112b3f739b351798eda9e21d242b59598bca1292685d1c8bcc5f75f2389c9
+sha256-darwin-arm64=b0d66c4461596cc4f09fb2a289eed19ecab6374130a108b586f46ea1a61615e8

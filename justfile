@@ -116,6 +116,13 @@ bench *filter:
     mkdir -p target/logs
     cargo bench -p angzarr-embedded-host --bench embedded -- {{filter}} 2>&1 | tee target/logs/bench.log
 
+# Fetch the pinned nats-server (crates/angzarr-bus-nats/nats-server.pin) into
+# target/nats-server/<version>/, checked against its pinned SHA-256: the NATS
+# adapter's tests spawn it. Repo-local, never a system install; CI runs the same
+# recipe. Once per clone (and after the pin moves), like hooks-install.
+nats-server:
+    @scripts/nats-server.sh
+
 # Build the crates that must run in a browser for wasm32-unknown-unknown.
 #   rustup target add wasm32-unknown-unknown
 wasm:

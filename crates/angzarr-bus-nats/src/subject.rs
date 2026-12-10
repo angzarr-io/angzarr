@@ -1,0 +1,112 @@
+//! A stream's JetStream subject: `<prefix>.<domain>.<edition>.<root>`, one
+//! subject per stream (its [`OrderingKey`](angzarr_bus::OrderingKey)'s
+//! place), so a domain's subjects are `<prefix>.<domain>.>` and JetStream
+//! keeps a stream's messages in its order.
+//!
+//! Each token is reversible, so a delivery names its stream from its subject
+//! alone:
+//!
+//! - a present value is `~` then its text, `A-Z`, `a-z`, `0-9` and `-` as
+//!   they are and every other byte of its UTF-8 as `_` and two lowercase hex
+//!   digits (a subject token may not hold `.`, `*`, `>` or whitespace);
+//! - an absent edition or root is `_`, which no present value encodes to;
+//! - a root is `~` then its bytes in lowercase hex.
+
+use angzarr_proto::v1::{Cover, Uuid};
+
+/// `stream`'s subject under `prefix`.
+pub(crate) fn of(prefix: &str, stream: &Cover) -> String {
+    let edition = stream.edition.as_deref().map_or(ABSENT.to_string(), text);
+    let root = stream.root.as_ref().map_or(ABSENT.to_string(), |root| {
+        let hex: String = root
+            .value
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("{PRESENT}{hex}")
+    });
+    format!("{prefix}.{}.{edition}.{root}", text(&stream.domain))
+}
+
+/// Every subject of `domain`'s streams under `prefix`.
+pub(crate) fn of_domain(prefix: &str, domain: &str) -> String {
+    format!("{prefix}.{}.>", text(domain))
+}
+
+/// The stream `subject` names under `prefix`; `None` for a subject this
+/// adapter does not write.
+pub(crate) fn stream(prefix: &str, subject: &str) -> Option<Cover> {
+    let rest = subject.strip_prefix(prefix)?.strip_prefix('.')?;
+    let mut tokens = rest.split('.');
+    let (domain, edition, root) = (tokens.next()?, tokens.next()?, tokens.next()?);
+    if tokens.next().is_some() {
+        return None;
+    }
+    let domain = untext(domain)??;
+    let edition = untext(edition)?;
+    let root = match root {
+        ABSENT => None,
+        _ => Some(Uuid {
+            value: unhex(root.strip_prefix(PRESENT)?)?.into(),
+        }),
+    };
+    Some(Cover {
+        domain,
+        root,
+        edition,
+    })
+}
+
+const ABSENT: &str = "_";
+const PRESENT: &str = "~";
+
+/// A present value's token.
+fn text(value: &str) -> String {
+    let mut token = String::from(PRESENT);
+    for byte in value.bytes() {
+        match byte.is_ascii_alphanumeric() || byte == b'-' {
+            true => token.push(char::from(byte)),
+            false => token.push_str(&format!("_{byte:02x}")),
+        }
+    }
+    token
+}
+
+/// A token's value: `Some(None)` for absent, `None` for no token of ours.
+fn untext(token: &str) -> Option<Option<String>> {
+    if token == ABSENT {
+        return Some(None);
+    }
+    let body = token.strip_prefix(PRESENT)?.as_bytes();
+    let mut bytes = Vec::with_capacity(body.len());
+    let mut at = 0;
+    while at < body.len() {
+        match body[at] {
+            b'_' => {
+                let pair = std::str::from_utf8(body.get(at + 1..at + 3)?).ok()?;
+                bytes.push(u8::from_str_radix(pair, 16).ok()?);
+                at += 3;
+            }
+            byte => {
+                bytes.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8(bytes).ok().map(Some)
+}
+
+/// Lowercase hex as bytes.
+fn unhex(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "subject.test.rs"]
+mod tests;
