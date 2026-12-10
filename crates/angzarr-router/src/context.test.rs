@@ -12,7 +12,7 @@ fn uuid(byte: u8) -> pb::Uuid {
 
 fn cover() -> pb::Cover {
     pb::Cover {
-        domain: "order".to_string(),
+        aggregate: "order".to_string(),
         root: Some(uuid(9)),
         edition: Some("what-if".to_string()),
     }

@@ -117,11 +117,11 @@ const UNBOUND_HOST: Tag = Tag {
 };
 
 /// The fold is business code's: angzarr-router's, which runs the
-/// handler-contract tier for it. A binding here needs a typed domain of
+/// handler-contract tier for it. A binding here needs a typed aggregate of
 /// its own; the kernel's part, the history it delivers, is C-0287's.
 const UNBOUND_FOLD: Tag = Tag {
     name: "unbound_router_fold",
-    why: "the fold is business code's (angzarr-router's); no typed domain binds it here",
+    why: "the fold is business code's (angzarr-router's); no typed aggregate binds it here",
 };
 
 /// HandleSync is the kernel's `Kernel::handle_sync`, held to these
@@ -147,12 +147,57 @@ const UNBOUND_WIRE_VERSIONING: Tag = Tag {
 };
 
 /// Process managers taking events: the kernel hands a process manager
-/// commands and facts and starts one on them, and an event-caused process
-/// manager event has no causation arm (`EventMeta.causation` is a command
-/// or a fact), a public contract the owner has yet to settle.
+/// commands and facts and starts one on them, and records no event-caused
+/// process manager event (`EventMeta.causation`'s `event` arm, decision
+/// 14.136).
 const UNBOUND_PM_EVENTS: Tag = Tag {
     name: "unbound_pm_events",
-    why: "process managers taking events is escalated: EventMeta.causation has no arm for an event-caused process manager event, and the kernel hands a process manager commands and facts",
+    why: "slice 7b: process managers taking events: the kernel hands a process manager commands and facts, and writes no EventCause",
+};
+
+/// A stream forked from an edition (`ForkStreamRequest.parent`,
+/// `EditionCreated.parent`): the kernel forks from main only, and reads an
+/// edition over main.
+const UNBOUND_FORK_FROM_EDITION: Tag = Tag {
+    name: "unbound_fork_from_edition",
+    why: "slice 7b: forking from an edition and reading through its ancestors; the kernel forks from main only",
+};
+
+/// The caller's permission to end editions or list streams: no caller
+/// identity reaches EndEdition or ListStreams.
+const UNBOUND_PERMISSION: Tag = Tag {
+    name: "unbound_permission_denied",
+    why: "slice 7b: PERMISSION_DENIED for EndEdition and ListStreams; no caller identity reaches either",
+};
+
+/// An output or a process manager event naming a cause outside the book it
+/// answered (ANGZARR_REASON_CAUSE_NOT_IN_BOOK): the kernel does not check
+/// the cause against the book.
+const UNBOUND_CAUSE_NOT_IN_BOOK: Tag = Tag {
+    name: "unbound_cause_not_in_book",
+    why: "slice 7b: CAUSE_NOT_IN_BOOK enforcement; the kernel does not check an answer's cause against its book",
+};
+
+/// A policy's refusal callback answering outputs over its sends (decision
+/// 14.140), stamped as React's: the kernel records the callback's first
+/// fact on the trigger's stream, its id the refused command's.
+const UNBOUND_REFUSAL_OUTPUTS: Tag = Tag {
+    name: "unbound_refusal_outputs",
+    why: "slice 7b: a policy's ReactToRefusal outputs stamped as React's; the kernel records one fact, its id the refused command's",
+};
+
+/// The purge of an ended edition's stream.
+const UNBOUND_ENDED_PURGE: Tag = Tag {
+    name: "unbound_ended_edition_purge",
+    why: "slice 7b: purging an ended edition's stream; no binding ends an edition before its purge",
+};
+
+/// An aggregate subscription across every edition, or to one edition
+/// through its ancestors (`AggregateFrom.edition`, `OneEdition`): a
+/// subscription with no edition is taken as main.
+const UNBOUND_EDITION_SUBSCRIPTIONS: Tag = Tag {
+    name: "unbound_edition_subscriptions",
+    why: "slice 7b: an aggregate subscription to every edition, and one edition's through its ancestors; a subscription with no edition is taken as main",
 };
 
 /// angzarr-embedded takes no event book from outside: every book it hands
@@ -198,6 +243,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1032", NO_DLQ_ADMIN),
     // edition_forks.feature
     ("C-0628", NO_EDITION_ADMIN),
+    ("C-1083", UNBOUND_FORK_FROM_EDITION),
+    ("C-1084", UNBOUND_FORK_FROM_EDITION),
     ("C-0631", NO_EDITION_ADMIN),
     ("C-0812", NO_EDITION_ADMIN),
     ("C-0634", NO_QUERY),
@@ -207,13 +254,16 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0661", NO_EDITION_ADMIN),
     ("C-0662", NO_EDITION_ADMIN),
     ("C-0639", UNBOUND_PM_EVENTS),
+    ("C-1085", UNBOUND_PERMISSION),
     ("C-1057", NO_EDITION_ADMIN),
     // edition_propagation.feature
     ("C-0144", UNBOUND_PM_EVENTS),
     // fact_flow.feature
     // policy_addressing.feature
     // policy_facts.feature
+    ("C-1080", UNBOUND_CAUSE_NOT_IN_BOOK),
     // policy_refusal.feature
+    ("C-0980", UNBOUND_REFUSAL_OUTPUTS),
     ("C-0616", NO_OUTBOX),
     ("C-0983", UNBOUND_PM_EVENTS),
     ("C-1062", UNBOUND_PM_EVENTS),
@@ -223,11 +273,15 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1061", UNBOUND_PM_EVENTS),
     ("C-0578", UNBOUND_PM_EVENTS),
     ("C-0999", UNBOUND_PM_EVENTS),
+    ("C-1077", UNBOUND_PM_EVENTS),
+    ("C-1079", UNBOUND_CAUSE_NOT_IN_BOOK),
     ("C-1000", UNBOUND_PM_EVENTS),
     ("C-1001", UNBOUND_PM_EVENTS),
     ("C-1002", UNBOUND_PM_EVENTS),
     ("C-0599", UNBOUND_PM_EVENTS),
     ("C-0603", UNBOUND_PM_EVENTS),
+    // processed_state.feature
+    ("C-1087", UNBOUND_ENDED_PURGE),
     // projector_delivery.feature
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
@@ -277,9 +331,12 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0830", NO_QUERY),
     ("C-0831", NO_QUERY),
     ("C-0832", NO_QUERY),
+    ("C-1086", UNBOUND_PERMISSION),
     ("C-0953", NO_QUERY),
     ("C-0954", NO_QUERY),
     ("C-0955", NO_QUERY),
+    ("C-1081", UNBOUND_EDITION_SUBSCRIPTIONS),
+    ("C-1082", UNBOUND_EDITION_SUBSCRIPTIONS),
     ("C-0957", NO_QUERY),
     // sync_modes.feature
     ("C-0425", IN_PROCESS_CHAIN),

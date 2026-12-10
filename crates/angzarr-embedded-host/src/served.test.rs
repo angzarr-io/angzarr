@@ -1,6 +1,6 @@
 //! A coordinator served over gRPC, as a remote writer reaches one: core's
 //! server (angzarr-coordinator-grpc), its edge behind a bearer gate, in
-//! front of an [`App`] whose one domain, `table`, is a hand-written
+//! front of an [`App`] whose one aggregate, `table`, is a hand-written
 //! aggregate. Its command half is the App's exposure seam ([`App::serve`]),
 //! the path a host's listener takes, a refusal answered as the refused
 //! answer and a kernel failure as its router error's key, args and status.
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use angzarr_coordinator::angzarr_coordinator_base::{Answer, Answered, Code, Coded};
 use angzarr_coordinator::{
     Allowlist, Arrival as GateArrival, BodyKind, Commands, Coordinator, Credential, Gate,
-    Principal, Reach, Served as ServedDomains, Unauthenticated,
+    Principal, Reach, Served as ServedAggregates, Unauthenticated,
 };
 use angzarr_coordinator_grpc::{BoundEndpoint, Edge, Listener, Running, ServedReads, Server};
 use angzarr_embedded::angzarr_router::cpb;
@@ -33,8 +33,8 @@ use tonic::transport::{Channel, Endpoint};
 
 use crate::{App, Arrival, Expose, OneStore};
 
-/// The one domain served.
-pub const DOMAIN: &str = "table";
+/// The one aggregate served.
+pub const AGGREGATE: &str = "table";
 /// The command that seats a guest: one `Seated` event.
 pub const SEAT: &str = "test.table.v1.Seat";
 pub const SEATED: &str = "test.table.v1.Seated";
@@ -112,7 +112,7 @@ fn table_descriptor() -> ComponentDescriptor {
         name: "Table".to_string(),
         rules_version: "table-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
-            domain: DOMAIN.to_string(),
+            aggregate: AGGREGATE.to_string(),
             state: Some(StateDescriptor {
                 type_name: "test.table.v1.State".to_string(),
             }),
@@ -152,9 +152,9 @@ impl Served {
     }
 }
 
-impl ServedDomains for Served {
-    fn reach(&self, domain: &str) -> Reach {
-        match domain == DOMAIN {
+impl ServedAggregates for Served {
+    fn reach(&self, aggregate: &str) -> Reach {
+        match aggregate == AGGREGATE {
             true => Reach::Loopback,
             false => Reach::None,
         }
@@ -186,11 +186,11 @@ fn coded_of(failure: &Failure<Infallible>) -> Coded {
 impl Commands for Served {
     type Failure = Coded;
 
-    fn unknown_domain(&self, domain: &str) -> Coded {
+    fn unknown_aggregate(&self, aggregate: &str) -> Coded {
         Coded::new(
             Code::NotFound,
-            "served-unknown-domain",
-            [("domain".to_string(), domain.to_string())],
+            "served-unknown-aggregate",
+            [("aggregate".to_string(), aggregate.to_string())],
         )
     }
 
@@ -286,12 +286,12 @@ impl Coordinated {
     }
 }
 
-/// The table as a local domain: the registry a daemon handles its
+/// The table as a local aggregate: the registry a daemon handles its
 /// commands with.
 pub fn table_registry() -> Registry {
     let mut registry = Registry::new();
     registry
-        .command_handler(DOMAIN, Table, table_descriptor())
+        .command_handler(AGGREGATE, Table, table_descriptor())
         .expect("registers");
     registry
 }
@@ -299,7 +299,7 @@ pub fn table_registry() -> Registry {
 /// The table, served on a loopback TCP port behind the bearer gate.
 pub async fn serve() -> Coordinated {
     let app = App::builder(OneStore::new(MemoryStore::new()), table_registry())
-        .exposed([(DOMAIN.to_string(), Expose::Loopback)].into())
+        .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())
         .start()
         .await;
     let app = Arc::new(app);
@@ -340,7 +340,7 @@ pub fn nowhere() -> Channel {
 /// Stream `n` of the table.
 pub fn cover(n: u8) -> Cover {
     Cover {
-        domain: DOMAIN.to_string(),
+        aggregate: AGGREGATE.to_string(),
         root: Some(Uuid::from_bytes([n; 16])),
         edition: None,
     }

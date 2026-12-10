@@ -1,5 +1,5 @@
-//! `Subscribe` over a real Unix socket: one stream, or every stream of a
-//! domain, caught up from the subscriber's resume point and then followed
+//! `Subscribe` over a real Unix socket: one stream, or every stream of an
+//! aggregate, caught up from the subscriber's resume point and then followed
 //! live, as a subscriber that has only a socket path and a token sees it. Live is pushed by the
 //! store's commit signal; a commit the push cannot see (another process's)
 //! is found by the change token's poll. Each test names its follow policy,
@@ -28,10 +28,13 @@ use angzarr_ports::{
 use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence, Uuid};
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
-    subscribe_request, CorrelationFrom, DomainFrom, StreamCursor, StreamFrom, SubscribeRequest,
+    subscribe_request, AggregateFrom, CorrelationFrom, OneEdition, StreamCursor, StreamFrom,
+    SubscribeRequest,
 };
 use angzarr_reads::{Query, ReadError, Reads};
-use counter::{bearing, commands, counted, cover, Counter, Tokens, DOMAIN, READER, SEVEN, WRITER};
+use counter::{
+    bearing, commands, counted, cover, Counter, Tokens, AGGREGATE, READER, SEVEN, WRITER,
+};
 use test_dir::TestDir;
 use tonic::transport::Channel;
 use tonic::{Code, Status, Streaming};
@@ -64,17 +67,17 @@ fn pushed() -> Follow {
 struct Unpushed<R>(R);
 
 impl<R: Served> Served for Unpushed<R> {
-    fn reach(&self, domain: &str) -> Reach {
-        self.0.reach(domain)
+    fn reach(&self, aggregate: &str) -> Reach {
+        self.0.reach(aggregate)
     }
 }
 
 impl<R: Queries> Queries for Unpushed<R> {
     fn streams<'a>(
         &'a self,
-        domain: Option<&'a str>,
+        aggregate: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
-        self.0.streams(domain)
+        self.0.streams(aggregate)
     }
 
     fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
@@ -103,17 +106,17 @@ struct Failing<R> {
 }
 
 impl<R: Served> Served for Failing<R> {
-    fn reach(&self, domain: &str) -> Reach {
-        self.reads.reach(domain)
+    fn reach(&self, aggregate: &str) -> Reach {
+        self.reads.reach(aggregate)
     }
 }
 
 impl<R: Queries> Queries for Failing<R> {
     fn streams<'a>(
         &'a self,
-        domain: Option<&'a str>,
+        aggregate: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
-        self.reads.streams(domain)
+        self.reads.streams(aggregate)
     }
 
     fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
@@ -146,17 +149,17 @@ struct Counting<R> {
 }
 
 impl<R: Served> Served for Counting<R> {
-    fn reach(&self, domain: &str) -> Reach {
-        self.reads.reach(domain)
+    fn reach(&self, aggregate: &str) -> Reach {
+        self.reads.reach(aggregate)
     }
 }
 
 impl<R: Queries> Queries for Counting<R> {
     fn streams<'a>(
         &'a self,
-        domain: Option<&'a str>,
+        aggregate: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
-        self.reads.streams(domain)
+        self.reads.streams(aggregate)
     }
 
     fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
@@ -189,17 +192,17 @@ struct Signalled<R> {
 }
 
 impl<R: Served> Served for Signalled<R> {
-    fn reach(&self, domain: &str) -> Reach {
-        self.reads.reach(domain)
+    fn reach(&self, aggregate: &str) -> Reach {
+        self.reads.reach(aggregate)
     }
 }
 
 impl<R: Queries> Queries for Signalled<R> {
     fn streams<'a>(
         &'a self,
-        domain: Option<&'a str>,
+        aggregate: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
-        self.reads.streams(domain)
+        self.reads.streams(aggregate)
     }
 
     fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
@@ -244,7 +247,7 @@ where
     W: FnOnce(ServedReads<Arc<MemoryStore>>) -> R,
 {
     let store = Arc::new(MemoryStore::new());
-    let served: BTreeMap<String, Reach> = [(DOMAIN.to_string(), Reach::Loopback)].into();
+    let served: BTreeMap<String, Reach> = [(AGGREGATE.to_string(), Reach::Loopback)].into();
     let commands = Counter::new(Arc::clone(&store), served.clone());
     let reads = wrap(ServedReads::new(Reads::new(Arc::clone(&store)), served));
     let tokens = Tokens::default();
@@ -338,7 +341,10 @@ async fn sequences(books: &mut Streaming<EventBook>, count: usize) -> Vec<u64> {
             .unwrap_or_else(|_| panic!("only {got:?} came in time"))
             .expect("no error")
             .expect("the stream is still open");
-        assert_eq!(book.cover.as_ref().map(|c| c.domain.as_str()), Some(DOMAIN));
+        assert_eq!(
+            book.cover.as_ref().map(|c| c.aggregate.as_str()),
+            Some(AGGREGATE)
+        );
         assert!(!book.pages.is_empty(), "no empty book is sent");
         got.extend(book.pages.iter().map(EventPage::plain_sequence));
     }
@@ -427,11 +433,11 @@ async fn writes_racing_the_catch_up_are_delivered_once_each_in_order() {
     quiet(&mut books, "a repeat").await;
 }
 
-// --------------------------------------------------- a domain's streams
+// --------------------------------------------------- an aggregate's streams
 
-/// A subscription to every stream of the counter's domain on `edition`,
+/// A subscription to every stream of the counter's aggregate on `edition`,
 /// each listed stream from its cursor.
-fn domain(seen: &[(u8, u64)], edition: Option<&str>) -> SubscribeRequest {
+fn aggregate(seen: &[(u8, u64)], edition: Option<&str>) -> SubscribeRequest {
     let seen = seen
         .iter()
         .map(|&(stream, next)| StreamCursor {
@@ -443,10 +449,12 @@ fn domain(seen: &[(u8, u64)], edition: Option<&str>) -> SubscribeRequest {
         })
         .collect();
     SubscribeRequest {
-        target: Some(subscribe_request::Target::Domain(DomainFrom {
-            domain: DOMAIN.to_string(),
+        target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
+            aggregate: AGGREGATE.to_string(),
             seen,
-            edition: edition.map(str::to_string),
+            edition: Some(OneEdition {
+                name: edition.map(str::to_string),
+            }),
         })),
     }
 }
@@ -474,15 +482,18 @@ async fn by_stream(books: &mut Streaming<EventBook>, count: usize) -> BTreeMap<u
     got
 }
 
-/// C-0953: a domain subscription catches up every stream of the domain,
+/// C-0953: an aggregate subscription catches up every stream of the aggregate,
 /// each in sequence order, then goes live, a stream that starts after it
-/// opened included; another domain's commits never reach it.
+/// opened included; another aggregate's commits never reach it.
 #[tokio::test]
-async fn a_domain_subscription_catches_up_every_stream_then_goes_live() {
-    let served = serve("sub-domain", pushed()).await;
+async fn an_aggregate_subscription_catches_up_every_stream_then_goes_live() {
+    let served = serve("sub-aggregate", pushed()).await;
     served.write(1, 3, "one").await;
     served.write(2, 2, "two").await;
-    let mut books = served.subscribe(WRITER, domain(&[], None)).await.unwrap();
+    let mut books = served
+        .subscribe(WRITER, aggregate(&[], None))
+        .await
+        .unwrap();
     assert_eq!(
         by_stream(&mut books, 5).await,
         BTreeMap::from([(1, vec![0, 1, 2]), (2, vec![0, 1])])
@@ -498,12 +509,12 @@ async fn a_domain_subscription_catches_up_every_stream_then_goes_live() {
 /// C-0954: each listed stream resumes from its cursor, inclusive; a stream
 /// not listed is read from its start.
 #[tokio::test]
-async fn a_domain_subscription_resumes_each_stream_from_its_cursor() {
-    let served = serve("sub-domain-cursor", pushed()).await;
+async fn an_aggregate_subscription_resumes_each_stream_from_its_cursor() {
+    let served = serve("sub-aggregate-cursor", pushed()).await;
     served.write(1, 4, "one").await;
     served.write(2, 2, "two").await;
     let mut books = served
-        .subscribe(WRITER, domain(&[(1, 3)], None))
+        .subscribe(WRITER, aggregate(&[(1, 3)], None))
         .await
         .unwrap();
     assert_eq!(
@@ -513,16 +524,16 @@ async fn a_domain_subscription_resumes_each_stream_from_its_cursor() {
     quiet(&mut books, "a page below the cursor").await;
 }
 
-/// C-0955: a domain subscription in an edition reads only the streams
+/// C-0955: an aggregate subscription in an edition reads only the streams
 /// forked into it, as the edition reads them.
 #[tokio::test]
-async fn a_domain_subscription_in_an_edition_reads_only_its_forked_streams() {
-    let served = serve("sub-domain-edition", pushed()).await;
+async fn an_aggregate_subscription_in_an_edition_reads_only_its_forked_streams() {
+    let served = serve("sub-aggregate-edition", pushed()).await;
     served.write(1, 2, "one").await;
     served.write(2, 2, "two").await;
     let root = angzarr_proto::uuid::Uuid::try_from(&cover(1).root.unwrap()).unwrap();
     let forked = angzarr_ports::StreamRef {
-        domain: DOMAIN,
+        aggregate: AGGREGATE,
         root,
         edition: Some("what-if"),
     };
@@ -547,7 +558,7 @@ async fn a_domain_subscription_in_an_edition_reads_only_its_forked_streams() {
         .collect();
 
     let mut books = served
-        .subscribe(WRITER, domain(&[], Some("what-if")))
+        .subscribe(WRITER, aggregate(&[], Some("what-if")))
         .await
         .unwrap();
     assert_eq!(
@@ -557,22 +568,22 @@ async fn a_domain_subscription_in_an_edition_reads_only_its_forked_streams() {
     quiet(&mut books, "a stream not forked into the edition").await;
 }
 
-/// C-0831, C-0830: a domain subscription naming an edition nothing is
-/// forked into is NOT_FOUND; one whose cursor is of another domain is
+/// C-0831, C-0830: an aggregate subscription naming an edition nothing is
+/// forked into is NOT_FOUND; one whose cursor is of another aggregate is
 /// INVALID_ARGUMENT; neither delivers anything.
 #[tokio::test]
-async fn a_domain_subscription_to_an_unknown_edition_or_with_a_foreign_cursor_is_refused() {
-    let served = serve("sub-domain-refused", pushed()).await;
+async fn an_aggregate_subscription_to_an_unknown_edition_or_with_a_foreign_cursor_is_refused() {
+    let served = serve("sub-aggregate-refused", pushed()).await;
     served.write(1, 1, "one").await;
     let status = served
-        .subscribe(WRITER, domain(&[], Some("what-if")))
+        .subscribe(WRITER, aggregate(&[], Some("what-if")))
         .await
         .unwrap_err();
     assert_eq!(status.code(), Code::NotFound);
 
-    let mut foreign = domain(&[(1, 0)], None);
-    if let Some(subscribe_request::Target::Domain(from)) = foreign.target.as_mut() {
-        from.seen[0].cover.as_mut().unwrap().domain = "payment".to_string();
+    let mut foreign = aggregate(&[(1, 0)], None);
+    if let Some(subscribe_request::Target::Aggregate(from)) = foreign.target.as_mut() {
+        from.seen[0].cover.as_mut().unwrap().aggregate = "payment".to_string();
     }
     let status = served.subscribe(WRITER, foreign).await.unwrap_err();
     assert_eq!(status.code(), Code::InvalidArgument);
@@ -744,7 +755,7 @@ async fn an_unfollowable_subscription_is_still_cut_when_revoked() {
 // ------------------------------------------------------------ refusals
 
 /// Why: what the spec refuses is refused at the call, keyed as the reads
-/// engine keys it: no target, a cover with no domain, no root or a root
+/// engine keys it: no target, a cover with no aggregate, no root or a root
 /// that is not 16 bytes, an empty edition name; an unknown edition is
 /// NOT_FOUND; a correlation subscription is not served.
 #[tokio::test]
@@ -759,15 +770,17 @@ async fn malformed_subscriptions_are_refused_at_the_call() {
     assert_eq!(reason(&none), "angzarr-reads-no-target");
 
     let no_cover = refused(from_cover(None, 0)).await.unwrap_err();
-    assert_eq!(reason(&no_cover), "angzarr-reads-no-domain");
+    assert_eq!(reason(&no_cover), "angzarr-reads-no-aggregate");
 
-    let no_domain = Cover {
-        domain: String::new(),
+    let no_aggregate = Cover {
+        aggregate: String::new(),
         ..cover(1)
     };
-    let status = refused(from_cover(Some(no_domain), 0)).await.unwrap_err();
+    let status = refused(from_cover(Some(no_aggregate), 0))
+        .await
+        .unwrap_err();
     assert_eq!(status.code(), Code::InvalidArgument);
-    assert_eq!(reason(&status), "angzarr-reads-no-domain");
+    assert_eq!(reason(&status), "angzarr-reads-no-aggregate");
 
     let no_root = Cover {
         root: None,

@@ -149,7 +149,7 @@ pub async fn run_with(
         .find(|name| process_manager(registry.catalog(), name))
     {
         let error = HostError::NotExposable {
-            domain: name.clone(),
+            aggregate: name.clone(),
             kind: PROCESS_MANAGER.to_string(),
         };
         return Err(stopped(host, error).await);
@@ -200,26 +200,26 @@ fn started_at() -> Sampled {
 }
 
 /// The `kind` a process manager is refused exposure under: not a
-/// `component` entry kind (a domain is an aggregate or a process manager),
+/// `component` entry kind (an aggregate is an aggregate or a process manager),
 /// its descriptor's kind.
 const PROCESS_MANAGER: &str = "process_manager";
 
 /// Whether the component `name` is registered here as a process manager:
-/// a domain whose component name it is (decision 14.50), or a remote
-/// domain the host registered under its `component` entry name.
+/// an aggregate whose component name it is (decision 14.50), or a remote
+/// aggregate the host registered under its `component` entry name.
 fn process_manager(catalog: &Catalog, name: &str) -> bool {
-    let is = |domain: &str| catalog.kind(domain) == ComponentKind::ProcessManager;
+    let is = |aggregate: &str| catalog.kind(aggregate) == ComponentKind::ProcessManager;
     is(name)
-        || catalog
-            .domains()
-            .any(|domain| catalog.component_name(domain).as_deref() == Some(name) && is(domain))
+        || catalog.aggregates().any(|aggregate| {
+            catalog.component_name(aggregate).as_deref() == Some(name) && is(aggregate)
+        })
 }
 
-/// What a registry holds by name: its domains (by component name,
+/// What a registry holds by name: its aggregates (by component name,
 /// decision 14.50), policies and projectors.
 #[derive(Default)]
 struct Registered {
-    domains: BTreeSet<String>,
+    aggregates: BTreeSet<String>,
     policies: BTreeSet<String>,
     projectors: BTreeSet<String>,
 }
@@ -229,9 +229,9 @@ impl Registered {
     fn of(catalog: &Catalog) -> Registered {
         let names = |names: &mut dyn Iterator<Item = &str>| names.map(str::to_string).collect();
         Registered {
-            domains: catalog
-                .domains()
-                .filter_map(|domain| catalog.component_name(domain))
+            aggregates: catalog
+                .aggregates()
+                .filter_map(|aggregate| catalog.component_name(aggregate))
                 .collect(),
             policies: names(&mut catalog.policy_names()),
             projectors: names(&mut catalog.projector_names()),
@@ -246,7 +246,7 @@ impl Registered {
                 .collect()
         };
         Registered {
-            domains: new(self.domains, &before.domains),
+            aggregates: new(self.aggregates, &before.aggregates),
             policies: new(self.policies, &before.policies),
             projectors: new(self.projectors, &before.projectors),
         }
@@ -254,14 +254,14 @@ impl Registered {
 }
 
 /// The config's in-process components held to what `register`
-/// registered in process, `local` (the registry's domains, policies and
-/// projectors the host did not register), each by name and kind, a
-/// domain by its component name (an aggregate's domain, a process
-/// manager's `pmg-` and its domain: decision 14.50): a listed
+/// registered in process, `local` (the registry's aggregates, policies and
+/// projectors the host did not register), each by name and kind, an
+/// aggregate by its component name (an aggregate's own name, a process
+/// manager's `pmg-` and its aggregate: decision 14.50): a listed
 /// one registered of no such kind and name is [`HostError::NotRegistered`]
-/// (an upcaster's `upcasts` no domain registered at all), in the config's
+/// (an upcaster's `upcasts` no aggregate registered at all), in the config's
 /// order; then one registered that no in-process `component` entry of its
-/// kind lists is [`HostError::NotListed`], domains first, then policies,
+/// kind lists is [`HostError::NotListed`], aggregates first, then policies,
 /// then projectors.
 fn listed(
     config: &HostConfig,
@@ -281,17 +281,17 @@ fn listed(
         .collect();
     for component in &in_process {
         let registered = match component.kind {
-            Kind::Domain => local.domains.contains(&component.name),
+            Kind::Aggregate => local.aggregates.contains(&component.name),
             Kind::Policy => local.policies.contains(&component.name),
             Kind::Projector => local.projectors.contains(&component.name),
             Kind::Upcaster => component
                 .upcasts
                 .as_deref()
-                .is_some_and(|domain| catalog.domains().any(|d| d == domain)),
+                .is_some_and(|aggregate| catalog.aggregates().any(|d| d == aggregate)),
         };
         if !registered {
             return Err(HostError::NotRegistered {
-                domain: component.name.clone(),
+                aggregate: component.name.clone(),
                 kind: component.kind.as_str().to_string(),
             });
         }
@@ -305,11 +305,11 @@ fn listed(
                     .any(|c| c.kind == kind && &c.name == *name)
             })
             .map(|name| HostError::NotListed {
-                domain: name.clone(),
+                aggregate: name.clone(),
                 kind: kind.as_str().to_string(),
             })
     };
-    match unlisted(&local.domains, Kind::Domain)
+    match unlisted(&local.aggregates, Kind::Aggregate)
         .or_else(|| unlisted(&local.policies, Kind::Policy))
         .or_else(|| unlisted(&local.projectors, Kind::Projector))
     {
@@ -329,8 +329,8 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 
 /// `work` awaited, each poll of it on a multi-threaded runtime's worker
 /// made with the worker's other tasks handed on
-/// (`tokio::task::block_in_place`). The kernel runs business code (a
-/// domain's decide, a policy) synchronously as it is polled, and business
+/// (`tokio::task::block_in_place`). The kernel runs business code (an
+/// aggregate's decide, a policy) synchronously as it is polled, and business
 /// code may block; a task the worker held next (in its slot that no other
 /// worker takes) would wait out the block, so commands for other streams,
 /// which share nothing, would not run at once. On a current-thread
@@ -401,14 +401,14 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// Which of the snapshots each domain's state offers are stored, per
-    /// domain ([`Kernel::snapshot_policy`]): one at every write until given.
+    /// Which of the snapshots each aggregate's state offers are stored, per
+    /// aggregate ([`Kernel::snapshot_policy`]): one at every write until given.
     pub fn snapshot_policy(mut self, snapshots: SnapshotPolicy) -> AppBuilder<R> {
         self.snapshots = snapshots;
         self
     }
 
-    /// The domains served to the host's listener, by `component` name,
+    /// The aggregates served to the host's listener, by `component` name,
     /// each as exposed ([`App::serve_in`]); one not here is exposed
     /// `"none"`.
     pub fn exposed(mut self, exposed: BTreeMap<String, Expose>) -> AppBuilder<R> {
@@ -545,7 +545,7 @@ impl<R: Stores> App<R> {
         &self.host
     }
 
-    /// Handles one command book in the store of `key`, for any domain,
+    /// Handles one command book in the store of `key`, for any aggregate,
     /// and every policy step it sets off ([`Kernel::handle_any`]), then the
     /// registry's projectors over what it recorded: answered accepted or
     /// refused. Calls run concurrently; two on one stream race
@@ -561,7 +561,7 @@ impl<R: Stores> App<R> {
         off_worker(kernel.handle_any(&store, book, sampled)).await
     }
 
-    /// Records one fact in the store of `key`, for any domain, and every
+    /// Records one fact in the store of `key`, for any aggregate, and every
     /// policy step it sets off ([`Kernel::record_any`]), as
     /// [`App::handle_in`] handles a command.
     pub async fn record_in(
@@ -634,7 +634,7 @@ impl<R: Stores> App<R> {
     }
 
     /// Every event of the stream `cover` names in the store of `key`, in
-    /// sequence order, upcast through its domain's rules as the kernel's every
+    /// sequence order, upcast through its aggregate's rules as the kernel's every
     /// other reader's are (decision 14.39): the store holds the shapes it was
     /// written in, and no reader is handed one. A rule that fails is
     /// [`KernelError::Upcast`], the stream named.
@@ -648,7 +648,7 @@ impl<R: Stores> App<R> {
         let pages = store.read(stream, 0, None).await?.pages;
         self.registry
             .catalog()
-            .upcast_pages(&cover.domain, pages)
+            .upcast_pages(&cover.aggregate, pages)
             .await
             .map_err(|error| KernelError::Upcast {
                 stream: cover.clone(),
@@ -658,14 +658,14 @@ impl<R: Stores> App<R> {
 
     /// The exposure seam ([`crate::exposure`]): one request to the host's
     /// listener, which arrived from `arrived`, for the store of `key`.
-    /// Handled as [`App::handle_in`] handles a book when its domain's
+    /// Handled as [`App::handle_in`] handles a book when its aggregate's
     /// `component` entry is exposed to the arrival, and answered as
     /// `CommandHandlerCoordinatorService.Handle` answers, in core's messages
     /// ([`Answered`]; its listener builds the distributed transport's
     /// `CommandResponse` from it): the addressed stream's events and the
-    /// delivery outcome. A domain not exposed to
-    /// the arrival is refused as an unknown domain is
-    /// (`Malformed::UnknownDomain`), the real reason beside it for the
+    /// delivery outcome. An aggregate not exposed to
+    /// the arrival is refused as an unknown aggregate is
+    /// (`Malformed::UnknownAggregate`), the real reason beside it for the
     /// listener's own log ([`Unserved::Hidden`]).
     pub async fn serve_in(
         &self,
@@ -676,14 +676,18 @@ impl<R: Stores> App<R> {
     ) -> Result<Answered, Unserved> {
         let cover = book.cover.clone();
         if let Some(cover) = &cover {
-            let expose = self.exposed.get(&cover.domain).copied().unwrap_or_default();
+            let expose = self
+                .exposed
+                .get(&cover.aggregate)
+                .copied()
+                .unwrap_or_default();
             if !arrived.admitted_by(expose) {
                 return Err(Unserved::Hidden {
-                    answer: Failure::Kernel(KernelError::Malformed(Malformed::UnknownDomain {
-                        domain: cover.domain.clone(),
+                    answer: Failure::Kernel(KernelError::Malformed(Malformed::UnknownAggregate {
+                        aggregate: cover.aggregate.clone(),
                     })),
                     hidden: NotExposed {
-                        domain: cover.domain.clone(),
+                        aggregate: cover.aggregate.clone(),
                         arrival: arrived,
                         expose,
                     },

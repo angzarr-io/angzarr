@@ -62,7 +62,7 @@ fn deposit() -> crate::v1::CommandBook {
 
 fn ledger() -> Cover {
     Cover {
-        domain: "ledger".to_string(),
+        aggregate: "ledger".to_string(),
         root: Some(crate::toys::ledger_root()),
         edition: None,
     }

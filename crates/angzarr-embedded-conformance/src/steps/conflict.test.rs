@@ -97,7 +97,7 @@ async fn policy_sends(w: &mut Coordinator) {
     w.record(&cover, &on, None).await;
 }
 
-/// The order domain's deliveries since the first when.
+/// The order aggregate's deliveries since the first when.
 fn seen(w: &mut Coordinator) -> Vec<Delivered> {
     w.business("order").delivered()
 }

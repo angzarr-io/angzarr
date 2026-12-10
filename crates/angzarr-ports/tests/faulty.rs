@@ -40,7 +40,7 @@ async fn append<S: EventStore>(
 ) -> Result<(), StoreError> {
     let pages = [page(expected, 1)];
     store
-        .write(Write::append(stream.domain, stream, expected, &pages))
+        .write(Write::append(stream.aggregate, stream, expected, &pages))
         .await
         .map(drop)
 }
@@ -176,7 +176,7 @@ fn appending(runs: &Arc<AtomicU32>) -> impl FnOnce(&MemoryStore) + Send + 'stati
     move |inner: &MemoryStore| {
         let n = u64::from(runs.fetch_add(1, Ordering::SeqCst));
         let pages = [page(n, 9)];
-        ready(inner.write(Write::append(other().domain, other(), n, &pages))).unwrap();
+        ready(inner.write(Write::append(other().aggregate, other(), n, &pages))).unwrap();
     }
 }
 

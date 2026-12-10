@@ -170,13 +170,13 @@ pub(crate) async fn guarded_dispatch(
 }
 
 /// The projectors `projectors` names, each once, in the order first named,
-/// for a command to `domain`: refused, before anything runs, when it names
+/// for a command to `aggregate`: refused, before anything runs, when it names
 /// none ([`KernelError::SyncNoProjectors`]) or names one `registry` does
-/// not run for `domain`'s events, an unknown name included
+/// not run for `aggregate`'s events, an unknown name included
 /// ([`KernelError::SyncProjectorNotSubscribed`]).
 pub(crate) fn named(
     projectors: &[String],
-    domain: &str,
+    aggregate: &str,
     registry: &Registry,
 ) -> Result<Vec<String>, KernelError> {
     if projectors.is_empty() {
@@ -187,10 +187,10 @@ pub(crate) fn named(
         let subscribed = registry
             .projectors()
             .iter()
-            .any(|entry| &entry.name == name && entry.sources.iter().any(|s| s == domain));
+            .any(|entry| &entry.name == name && entry.sources.iter().any(|s| s == aggregate));
         if !subscribed {
             return Err(KernelError::SyncProjectorNotSubscribed {
-                domain: domain.to_string(),
+                aggregate: aggregate.to_string(),
                 projector: name.clone(),
             });
         }

@@ -8,8 +8,8 @@
 
 mod common;
 
+use angzarr_router::aggregate::{Emit, FactEmit, NotIdempotent};
 use angzarr_router::cpb;
-use angzarr_router::domain::{Emit, FactEmit, NotIdempotent};
 use angzarr_router::error::{CodedError, GrpcCode, HandlerError, RetryableStatus};
 use angzarr_router::pb;
 use angzarr_router::policy::{self, PolicyDispatch};
@@ -73,7 +73,7 @@ struct HandlingWorld {
     callback: Callback,
     /// The refused commands and refusals the callback was called with.
     translated: Arc<Mutex<Vec<(prost_types::Any, prost_types::Any)>>>,
-    translate_result: Option<Result<cpb::TranslateResponse, CodedError>>,
+    translate_result: Option<Result<cpb::ReactResponse, CodedError>>,
     registered: Option<Registered>,
     second_refusal: Option<CodedError>,
     /// When the delivery says its input was accepted (C-0671).
@@ -159,7 +159,7 @@ impl Input {
 
 /// `input` answered by `order`, through the verb its kind takes.
 async fn answer_of(
-    order: &angzarr_router::domain::DomainDispatch<conf::orders::v1::OrderState>,
+    order: &angzarr_router::aggregate::AggregateDispatch<conf::orders::v1::OrderState>,
     input: &Input,
 ) -> Result<Answer, CodedError> {
     match input {
@@ -169,7 +169,7 @@ async fn answer_of(
 }
 
 impl HandlingWorld {
-    fn order(&self) -> angzarr_router::domain::DomainDispatch<conf::orders::v1::OrderState> {
+    fn order(&self) -> angzarr_router::aggregate::AggregateDispatch<conf::orders::v1::OrderState> {
         conf::order_aggregate(
             conf::OrderBehaviour {
                 rules_version: self.rules_version.clone(),
@@ -206,7 +206,7 @@ impl HandlingWorld {
     }
 
     /// The error the scenario's call failed with: one of C-0670's
-    /// conditions, a Translate's, or the handled input's.
+    /// conditions, a ReactToRefusal's, or the handled input's.
     fn the_error(&self) -> &CodedError {
         if let Some(outcome) = &self.outcome {
             return outcome
@@ -214,7 +214,9 @@ impl HandlingWorld {
                 .expect_err("expected the condition refused, it was not");
         }
         if let Some(translated) = &self.translate_result {
-            return translated.as_ref().expect_err("expected Translate to fail");
+            return translated
+                .as_ref()
+                .expect_err("expected ReactToRefusal to fail");
         }
         self.refusal()
     }
@@ -379,14 +381,26 @@ async fn pm_state(w: &mut HandlingWorld) {
     assert_eq!(pm_answer(w).state, Some(conf::fulfillment_state(1)));
 }
 
-#[then("the answer's events are one FulfillmentStarted payload")]
-async fn pm_events(w: &mut HandlingWorld) {
-    let answered: Vec<String> = pm_answer(w)
+#[then(
+    regex = r"^the answer's events are one FulfillmentStarted payload, paired with sequence (\d+) as its cause$"
+)]
+async fn pm_events(w: &mut HandlingWorld, cause: u64) {
+    let answered: Vec<(String, Option<pb::Sequence>)> = pm_answer(w)
         .events
         .iter()
-        .map(|e| angzarr_router::type_name_from_url(&e.type_url).to_string())
+        .map(|e| {
+            let event = e.event.as_ref().expect("an event payload");
+            let name = angzarr_router::type_name_from_url(&event.type_url).to_string();
+            (name, e.cause)
+        })
         .collect();
-    assert_eq!(answered, vec!["orders.v1.FulfillmentStarted".to_string()]);
+    assert_eq!(
+        answered,
+        vec![(
+            "orders.v1.FulfillmentStarted".to_string(),
+            Some(pb::Sequence::at(cause))
+        )]
+    );
 }
 
 #[then(
@@ -441,7 +455,7 @@ async fn order_registered(w: &mut HandlingWorld) {
         rules_version: w.rules_version.clone(),
         kind: Some(pb::component_descriptor::Kind::Aggregate(
             pb::AggregateDescriptor {
-                domain: "order".to_string(),
+                aggregate: "order".to_string(),
                 state: Some(pb::StateDescriptor {
                     type_name: "orders.v1.OrderState".to_string(),
                 }),
@@ -467,7 +481,7 @@ async fn order_registered(w: &mut HandlingWorld) {
 async fn second_registered(w: &mut HandlingWorld, kind: String, name: String) {
     let builder = RouterBuilder::new().aggregate(w.order());
     let builder = match kind.as_str() {
-        "aggregate" => builder.aggregate(angzarr_router::domain::DomainDispatch::new(
+        "aggregate" => builder.aggregate(angzarr_router::aggregate::AggregateDispatch::new(
             name.clone(),
             name,
             angzarr_router::rebuild::Rebuilder::new(|| ()),
@@ -998,10 +1012,10 @@ fn sent_reserve_stock() -> pb::CommandBook {
     }
 }
 
-/// Translate's request: the trigger book, the ReserveStock as sent, and the
+/// ReactToRefusal's request: the trigger book, the ReserveStock as sent, and the
 /// typed refusal `refusal`.
-fn translate_request(refusal: prost_types::Any) -> cpb::TranslateRequest {
-    cpb::TranslateRequest {
+fn react_to_refusal_request(refusal: prost_types::Any) -> cpb::ReactToRefusalRequest {
+    cpb::ReactToRefusalRequest {
         trigger: Some(conf::order_placed_book(&[3])),
         command: Some(sent_reserve_stock()),
         refusal: Some(refusal),
@@ -1024,7 +1038,7 @@ async fn no_refusal_callback(w: &mut HandlingWorld) {
         .build()
         .expect("one policy");
     let outcome = router
-        .dispatch_translate(&translate_request(stock_short("apple", 0)))
+        .dispatch_react_to_refusal(&react_to_refusal_request(stock_short("apple", 0)))
         .await
         .map(|_| ());
     condition(w, outcome);
@@ -1049,7 +1063,7 @@ async fn policy_to_aggregate(w: &mut HandlingWorld) {
 async fn two_components(w: &mut HandlingWorld) {
     let outcome = RouterBuilder::new()
         .aggregate(w.order())
-        .aggregate(angzarr_router::domain::DomainDispatch::new(
+        .aggregate(angzarr_router::aggregate::AggregateDispatch::new(
             "payment",
             "payment",
             angzarr_router::rebuild::Rebuilder::new(|| ()),
@@ -1289,7 +1303,7 @@ async fn saw_items(w: &mut HandlingWorld, list: String) {
     assert_eq!(w.observed().items, expected);
 }
 
-// --- policies: React and Translate (decisions 14.69, 14.89, 14.118) -----------
+// --- policies: React and ReactToRefusal (decisions 14.69, 14.89, 14.118) -----------
 
 #[given(regex = r#"^an? "([^"]*)" policy translating "([^"]*)" events into "([^"]*)" inputs$"#)]
 async fn policy_translating(w: &mut HandlingWorld, name: String, input: String, output: String) {
@@ -1423,7 +1437,7 @@ async fn rootless_output(w: &mut HandlingWorld) {
     assert_eq!(reacted(w), caused(vec![reserve_stock(None)], THAT_EVENT));
 }
 
-#[then("the output carries no domain, no edition, no command id and no correlation")]
+#[then("the output carries no aggregate, no edition, no command id and no correlation")]
 async fn output_carries_nothing_else(w: &mut HandlingWorld) {
     // An Output is a root, a payload in its arm and its cause (decision
     // 14.78): there is no field to carry anything else in.
@@ -1451,7 +1465,7 @@ async fn command_then_fact(w: &mut HandlingWorld) {
 }
 
 #[given(
-    regex = r#"^an "([^"]*)" policy whose refusal callback translates a ReserveStock refused StockShort into the "order" fact StockUnavailable$"#
+    regex = r#"^an "([^"]*)" policy whose sends lists the "order" fact StockUnavailable, and whose refusal callback answers a ReserveStock refused StockShort with that fact for the trigger's root$"#
 )]
 async fn callback_translates(w: &mut HandlingWorld, name: String) {
     w.policy = Some((name, "order".to_string(), "inventory".to_string()));
@@ -1466,7 +1480,7 @@ async fn callback_bugs(w: &mut HandlingWorld, name: String) {
     w.callback = Callback::StockShortToStockUnavailable;
 }
 
-async fn translate(w: &mut HandlingWorld, typed: prost_types::Any) {
+async fn react_to_refusal(w: &mut HandlingWorld, typed: prost_types::Any) {
     let (name, _, output) = w.policy.clone().expect("a policy");
     let translated = w.translated.clone();
     let policy = match w.callback {
@@ -1493,19 +1507,23 @@ async fn translate(w: &mut HandlingWorld, typed: prost_types::Any) {
         .policy(policy)
         .build()
         .expect("one policy");
-    w.translate_result = Some(router.dispatch_translate(&translate_request(typed)).await);
+    w.translate_result = Some(
+        router
+            .dispatch_react_to_refusal(&react_to_refusal_request(typed))
+            .await,
+    );
 }
 
 #[when(
-    regex = r#"^Translate is handed the refusal StockShort with item "([^"]*)" and on_hand (\d+) of a ReserveStock it sent$"#
+    regex = r#"^ReactToRefusal is handed the refusal StockShort with item "([^"]*)" and on_hand (\d+) of a ReserveStock it sent$"#
 )]
 async fn translate_stock_short(w: &mut HandlingWorld, item: String, on_hand: u32) {
-    translate(w, stock_short(&item, on_hand)).await;
+    react_to_refusal(w, stock_short(&item, on_hand)).await;
 }
 
-#[when("Translate is handed a refusal of another type of a ReserveStock it sent")]
+#[when("ReactToRefusal is handed a refusal of another type of a ReserveStock it sent")]
 async fn translate_other(w: &mut HandlingWorld) {
-    translate(
+    react_to_refusal(
         w,
         conf::any_of(&conf::orders::v1::ItemOutOfStock {
             item: "apple".to_string(),
@@ -1525,7 +1543,9 @@ async fn callback_called(w: &mut HandlingWorld) {
     assert_eq!(refusal, &stock_short("apple", 0));
 }
 
-#[then("the answer is the fact StockUnavailable as its only content")]
+#[then(
+    "the answer's outputs are the StockUnavailable in the fact arm, with the trigger's root and the trigger as its cause"
+)]
 async fn answer_is_stock_unavailable(w: &mut HandlingWorld) {
     let answer = w
         .translate_result
@@ -1533,18 +1553,22 @@ async fn answer_is_stock_unavailable(w: &mut HandlingWorld) {
         .expect("translated")
         .as_ref()
         .expect("answered");
+    let trigger = conf::order_placed_book(&[3]);
+    let root = trigger.cover.and_then(|cover| cover.root);
+    let unavailable = conf::any_of(&conf::orders::v1::StockUnavailable {
+        item: "apple".to_string(),
+    });
     assert_eq!(
-        answer.fact,
-        Some(conf::any_of(&conf::orders::v1::StockUnavailable {
-            item: "apple".to_string()
-        }))
+        answer.outputs,
+        caused(vec![policy::fact(root, unavailable)], 3)
     );
 }
 
 #[then("the answer sets no cover, no provenance and no identity")]
 async fn answer_sets_nothing_else(w: &mut HandlingWorld) {
-    // TranslateResponse is the fact's payload alone (decision 14.78).
-    let cpb::TranslateResponse { fact: _ } = w
+    // ReactResponse is outputs alone: a root, a payload and a cause
+    // (decision 14.140), no cover, provenance or identity.
+    let cpb::ReactResponse { outputs: _ } = w
         .translate_result
         .as_ref()
         .expect("translated")
@@ -1552,7 +1576,7 @@ async fn answer_sets_nothing_else(w: &mut HandlingWorld) {
         .expect("answered");
 }
 
-#[then("no fact is answered")]
+#[then("no output is answered")]
 async fn no_fact(w: &mut HandlingWorld) {
     assert!(w.translate_result.as_ref().expect("translated").is_err());
 }

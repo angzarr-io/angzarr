@@ -17,11 +17,14 @@ fn coded_has_key_args_and_code_without_tonic() {
     let coded = Coded::new(
         Code::Unavailable,
         "ANGZARR_REASON_UPCASTER_UNAVAILABLE",
-        args([("domain", "player"), ("cause", "annals-io")]),
+        args([("aggregate", "player"), ("cause", "annals-io")]),
     );
     assert_eq!(coded.code, Code::Unavailable);
     assert_eq!(coded.key, "ANGZARR_REASON_UPCASTER_UNAVAILABLE");
-    assert_eq!(coded.args.get("domain").map(String::as_str), Some("player"));
+    assert_eq!(
+        coded.args.get("aggregate").map(String::as_str),
+        Some("player")
+    );
     assert_eq!(
         coded.args.get("cause").map(String::as_str),
         Some("annals-io")

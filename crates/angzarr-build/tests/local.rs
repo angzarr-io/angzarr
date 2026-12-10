@@ -7,7 +7,7 @@
 //!   type-checked, then run: one command, a policy step each way, and a
 //!   refusal answered by a policy.
 //! - `kinds-app`: the kinds fixture (a typed refusal of each field kind, a
-//!   command refusing several, several emits, a projector of two domains),
+//!   command refusing several, several emits, a projector of two aggregates),
 //!   built and run, a policy swapped for one written by hand.
 //! - `shapes-app`: the shapes fixtures, three packages each referencing
 //!   another's types (one of types alone), angzarr's UUID and id newtypes,
@@ -25,7 +25,7 @@
 //!   wire type and resume from it, and the catalog takes none.
 //! - `blackjack-app`: the blackjack example's protos (the spec's): the
 //!   generated layer and the scaffold of the day, `todo!()` bodies and all,
-//!   type-checked. `bare-app` is the same for a domain with no events. Nothing
+//!   type-checked. `bare-app` is the same for an aggregate with no events. Nothing
 //!   of either is run, and the scaffold is written there by the test, not
 //!   committed.
 //!
@@ -233,7 +233,7 @@ fn test_the_generated_register_runs_a_command_a_policy_step_and_a_refusal() {
 
 /// `tests/local/kinds-app`: the generated domain layer of a typed refusal
 /// of each field kind and a command refusing several, inputs of several
-/// emits, each returning a list, and a projector of two domains, with their adapters, built
+/// emits, each returning a list, and a projector of two aggregates, with their adapters, built
 /// against angzarr-embedded and run: each refusal's code and args, then
 /// commands whose events the generated projector and one written by hand
 /// (registered through angzarr-embedded's public API beside the generated
@@ -292,7 +292,7 @@ fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
 }
 
 /// `tests/local/shapes-app`: every domain type of the shapes fixtures
-/// round-trips through its wire type, and what the domain cannot hold is
+/// round-trips through its wire type, and what the aggregate cannot hold is
 /// refused, naming the field.
 #[test]
 #[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
@@ -339,7 +339,7 @@ fn assert_scaffold_type_checks(
 type Paths<'a> = &'a [(&'a str, &'a str)];
 
 /// The scaffold of today's protos, written fresh into `app`'s `src` with
-/// the packages' wire and domain paths, as `app`'s host config configures it:
+/// the packages' wire and aggregate paths, as `app`'s host config configures it:
 /// the modules the app declares.
 fn write_scaffold(
     app: &Path,
@@ -410,11 +410,11 @@ fn test_the_blackjack_examples_generated_layer_and_scaffold_type_check() {
     );
 }
 
-/// A domain with no events: its decisions return nothing (or a refusal),
+/// An aggregate with no events: its decisions return nothing (or a refusal),
 /// and the adapter still builds each decision's `Emit` of no events.
 #[test]
 #[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
-fn test_a_domain_with_no_events_generated_layer_and_scaffold_type_check() {
+fn test_an_aggregate_with_no_events_generated_layer_and_scaffold_type_check() {
     assert_scaffold_type_checks(
         &app("bare-app"),
         &["bare/v1/bare.proto"],

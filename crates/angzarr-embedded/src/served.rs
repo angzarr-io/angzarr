@@ -164,7 +164,7 @@ impl<'k> Kernel<'k> {
         }
     }
 
-    /// `page` of `source` as its domain's upcaster has it now, as the book
+    /// `page` of `source` as its aggregate's upcaster has it now, as the book
     /// a policy is handed: the event, or its split's parts (decision
     /// 14.123).
     async fn upcast_trigger(
@@ -177,10 +177,10 @@ impl<'k> Kernel<'k> {
             pages,
             ..EventBook::default()
         };
-        let Some(sidecar) = self.registry.catalog().upcast_port(&source.domain) else {
+        let Some(sidecar) = self.registry.catalog().upcast_port(&source.aggregate) else {
             return Ok(book(vec![page.clone()]));
         };
-        upcast_pages(sidecar, &source.domain, std::slice::from_ref(page))
+        upcast_pages(sidecar, &source.aggregate, std::slice::from_ref(page))
             .await
             .map(book)
             .map_err(|error| {
@@ -294,7 +294,7 @@ impl<'k> Kernel<'k> {
 impl Run<'_> {
     /// Deliver `order` (outbox `entry`) as a step of its own in its target,
     /// then clear the entry once the step is done: landed, settled by its
-    /// dead letter, a refusal translated (or its Translate's bug
+    /// dead letter, a refusal translated (or its ReactToRefusal's bug
     /// dead-lettered), a handler's bug dead-lettered, a policy's fact its
     /// destination refuses as bad output (its trigger dead-lettered; done
     /// unless the kernel stays at a policy's bug, [`OnPolicyBug::Stay`]),
@@ -425,10 +425,10 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// `delivered`, refused with `rejected`: its policy's Translate answers
+    /// `delivered`, refused with `rejected`: its policy's ReactToRefusal answers
     /// the refusal fact, which replaces the refused command's outbox
     /// `entry` in one write (the fact carrying the refused command's id),
-    /// and is relayed in turn. Translate's failure is the policy's bug, the
+    /// and is relayed in turn. ReactToRefusal's failure is the policy's bug, the
     /// refused command dead-lettered and its entry cleared. The failure, if
     /// any; the entry is done either way.
     async fn translated<S: Store + Outbox, P: Port>(
@@ -440,7 +440,10 @@ impl Run<'_> {
         entry: &OutboxEntry,
         (rejected, delivered): (&Rejected, &Identified),
     ) -> Option<StepError> {
-        let fact = match self.translate(policy, event, (rejected, delivered)).await {
+        let fact = match self
+            .react_to_refusal(policy, event, (rejected, delivered))
+            .await
+        {
             Ok(fact) => fact,
             Err(failed) => {
                 let cleared = self

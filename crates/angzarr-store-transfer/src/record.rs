@@ -110,7 +110,7 @@ pub struct StreamCount {
 }
 
 /// One line of a re-fold digest: a stream folded, its head, and its
-/// state (an `Any`, expanded), absent for a domain with no form of its
+/// state (an `Any`, expanded), absent for an aggregate with no form of its
 /// state to show. Not a record of the export's file: a digest is a file
 /// of its own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

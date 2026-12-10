@@ -6,7 +6,7 @@
 
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid, event_page};
-use angzarr_embedded::{CommandBookExt, Domain, Payload, Sampled, Timestamp, pack};
+use angzarr_embedded::{Aggregate, CommandBookExt, Payload, Sampled, Timestamp, pack};
 use angzarr_embedded_host::App;
 use buyin_app::domain::{Deposit, StartBuyIn};
 use buyin_app::{adapters, register};
@@ -17,9 +17,9 @@ fn root(n: u8) -> Uuid {
     }
 }
 
-fn cover<D: Domain>(root: Uuid) -> Cover {
+fn cover<D: Aggregate>(root: Uuid) -> Cover {
     Cover {
-        domain: D::NAME.to_string(),
+        aggregate: D::NAME.to_string(),
         root: Some(root),
         edition: None,
     }
@@ -27,7 +27,7 @@ fn cover<D: Domain>(root: Uuid) -> Cover {
 
 /// `command` to the `D` stream at `root`, the `n`th command of the run;
 /// panics if the command, or a policy step it sets off, fails.
-async fn send<D: Domain, C: DomainMessage>(app: &App, n: u8, root: Uuid, command: C) {
+async fn send<D: Aggregate, C: DomainMessage>(app: &App, n: u8, root: Uuid, command: C) {
     let book = CommandBook::command(cover::<D>(root), pack(&command.to_wire()))
         .with_id(Uuid::from_bytes([0xc0 | n; 16]));
     let sampled = Sampled {
@@ -43,7 +43,7 @@ async fn send<D: Domain, C: DomainMessage>(app: &App, n: u8, root: Uuid, command
 }
 
 /// The state of the `D` stream at `root`: its events, folded.
-async fn state<D: Domain<State = D> + Default>(app: &App, root: Uuid) -> D {
+async fn state<D: Aggregate<State = D> + Default>(app: &App, root: Uuid) -> D {
     let mut state = D::default();
     let stream = cover::<D>(root);
     for page in app.events(&stream).await.expect("the stream reads") {

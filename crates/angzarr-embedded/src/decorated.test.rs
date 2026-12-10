@@ -27,8 +27,8 @@
 //! committing nothing, a message only or a typed refusal object; a fact
 //! recording its outcome where a command would be refused; snapshots
 //! taken and not (overriding `markup::Snapshots`, or keeping its defaults); the generated `WalletHandler` trait and
-//! constants; the hand-written domain working beside the generated ones;
-//! the process manager as a domain (its root the correlation, its start
+//! constants; the hand-written aggregate working beside the generated ones;
+//! the process manager as an aggregate (its root the correlation, its start
 //! rule, its one context); what the policies answer (their commands, the
 //! refusal pass-through and translate) and the source's `#[on_refused]`;
 //! and the projectors. What does not
@@ -37,7 +37,7 @@
 use std::convert::Infallible;
 use std::fmt;
 
-use ::angzarr_embedded::angzarr_router::domain::Emit as RouterEmit;
+use ::angzarr_embedded::angzarr_router::aggregate::Emit as RouterEmit;
 use ::angzarr_embedded::markup::{
     self, assert_step_idempotent, Bug, BugExt, CommandContext, Commands, Context, DomainMessage,
     Emit, FactEmit, Failed, PageContext, Policy, PolicyContext, ProcessManager, ProjectionContext,
@@ -50,7 +50,7 @@ use ::angzarr_embedded::v1::{
     EventPage, EventRef, FactOrigin, FactPage, ReferenceBook, Sequence, StateDescriptor, Uuid,
 };
 use ::angzarr_embedded::{
-    pack, type_name, Answer, Any, Decoder, Domain, Envelope, Executed, Failure, Handled,
+    pack, type_name, Aggregate, Answer, Any, Decoder, Envelope, Executed, Failure, Handled,
     KernelError, MemoryDeadLetters, NotSnapshotted, Payload, PayloadError, Recovery, Registry,
     Rejected, Sampled, State, StepError, Stream, Timestamp, Upcaster, WireError,
 };
@@ -424,7 +424,7 @@ mod wire {
             #[prost(bytes = "vec", tag = "1")]
             root: Vec<u8>,
             #[prost(string, tag = "2")]
-            domain: String,
+            aggregate: String,
         }
     );
     message!(
@@ -546,7 +546,7 @@ domain_type!(Staked {
 });
 domain_type!(Marked {
     root: Vec<u8>,
-    domain: String
+    aggregate: String
 });
 domain_type!(Peeked {
     next_sequence: u64,
@@ -695,7 +695,7 @@ impl From<Refused> for TypedRefusal {
 
 /// A refusal as is, from a continuation step or `?`: the typed refusal it
 /// travels as.
-impl<A: Domain> markup::Fails<A> for Refused {
+impl<A: Aggregate> markup::Fails<A> for Refused {
     fn into_failed(self) -> Failed<TypedRefusal> {
         Failed::rejected(self)
     }
@@ -842,7 +842,7 @@ impl markup::Snapshots for Wallet {
     }
 }
 
-#[aggregate(domain = "wallet")]
+#[aggregate(aggregate = "wallet")]
 impl Wallet {
     /// Two events, a tuple: the router applies them in order.
     #[handles_cmd(Open, refuses(Refused))]
@@ -1066,7 +1066,7 @@ impl markup::Snapshots for Lamp {
     type Anchor = LampState;
 }
 
-#[aggregate(domain = "lamp")]
+#[aggregate(aggregate = "lamp")]
 impl Lamp {
     #[handles_cmd(SwitchOn)]
     fn switch_on(
@@ -1193,7 +1193,7 @@ impl markup::Snapshots for Toggle {
     type Anchor = ToggleState;
 }
 
-#[aggregate(domain = "toggle", command = ToggleCommand, event = ToggleEvent)]
+#[aggregate(aggregate = "toggle", command = ToggleCommand, event = ToggleEvent)]
 impl Toggle {
     #[handles_cmd(SwitchOn)]
     fn switch_on(
@@ -1267,7 +1267,7 @@ impl markup::Snapshots for Badge {
     type Anchor = BadgeState;
 }
 
-#[aggregate(domain = "badge")]
+#[aggregate(aggregate = "badge")]
 impl Badge {
     /// Issue the badge its key names; the decision's own event is folded,
     /// before the continuation runs, at the stream's next sequence, and the
@@ -1408,7 +1408,7 @@ impl markup::Snapshots for Meter {
     type Anchor = MeterState;
 }
 
-#[aggregate(domain = "meter")]
+#[aggregate(aggregate = "meter")]
 impl Meter {
     /// A negative reading refuses; one over the limit refuses by `?`; a
     /// zero reading is the meter's bug.
@@ -1549,7 +1549,7 @@ impl markup::Snapshots for Ladder {
     type Anchor = LadderState;
 }
 
-#[aggregate(domain = "ladder")]
+#[aggregate(aggregate = "ladder")]
 impl Ladder {
     #[handles_cmd(Climb)]
     fn climb(&self, cmd: Climb, _ctx: &Context) -> Result<Emit<Self>, Failed<Unrefusable>> {
@@ -1625,7 +1625,7 @@ impl markup::Snapshots for Pot {
     type Anchor = PotState;
 }
 
-#[aggregate(domain = "pot")]
+#[aggregate(aggregate = "pot")]
 impl Pot {
     /// A stake: its amount, whatever its window would have been (there is
     /// no conflict concept, decision 14.92).
@@ -1637,13 +1637,13 @@ impl Pot {
         })
     }
 
-    /// The stream's root and domain, from the router's cover.
+    /// The stream's root and aggregate, from the router's cover.
     #[handles_cmd(Mark)]
     fn mark(&self, _cmd: Mark, ctx: &Context) -> Result<Marked, Failed<Unrefusable>> {
         let cover = ctx.command.cover.clone().unwrap_or_default();
         Ok(Marked {
             root: cover.root.unwrap_or_default().value.to_vec(),
-            domain: cover.domain,
+            aggregate: cover.aggregate,
         })
     }
 
@@ -1751,11 +1751,11 @@ impl Payload for Counted {
     }
 }
 
-/// A domain whose `Domain` impl is written by hand, as any domain's may
+/// An aggregate whose `Aggregate` impl is written by hand, as any aggregate's may
 /// be.
 pub struct Tally;
 
-impl Domain for Tally {
+impl Aggregate for Tally {
     type State = TallyState;
     type Command = Count;
     type Fact = Infallible;
@@ -1773,8 +1773,8 @@ impl Domain for Tally {
 /// The tally's handler, written by hand as angzarr-router's table: every
 /// count counts.
 fn tally_handlers(
-    table: ::angzarr_embedded::angzarr_router::domain::DomainDispatch<TallyState>,
-) -> ::angzarr_embedded::angzarr_router::domain::DomainDispatch<TallyState> {
+    table: ::angzarr_embedded::angzarr_router::aggregate::AggregateDispatch<TallyState>,
+) -> ::angzarr_embedded::angzarr_router::aggregate::AggregateDispatch<TallyState> {
     table.on_command("toy.tally.cmd.v1.Count", |_, _, _| {
         Ok(RouterEmit::of([Counted {}.to_any()]))
     })
@@ -1817,7 +1817,7 @@ fn sent<M: DomainMessage>() -> [String; 1] {
     [TypeName::of::<M::Wire>().full_name()]
 }
 
-/// A domain value as the `Any` it travels as.
+/// An aggregate value as the `Any` it travels as.
 fn any<M: DomainMessage>(message: M) -> Any {
     pack(&message.to_wire())
 }
@@ -1826,12 +1826,12 @@ fn at(seconds: i64) -> Timestamp {
     Timestamp { seconds, nanos: 0 }
 }
 
-/// Command `n` to `domain`'s stream, as a client sends it, with
+/// Command `n` to `aggregate`'s stream, as a client sends it, with
 /// `correlation` if given.
-fn send(domain: &str, n: u8, payload: Any, correlation: Option<Uuid>) -> CommandBook {
+fn send(aggregate: &str, n: u8, payload: Any, correlation: Option<Uuid>) -> CommandBook {
     CommandBook {
         cover: Some(Cover {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
             root: Some(root()),
             edition: None,
         }),
@@ -1847,7 +1847,7 @@ fn send(domain: &str, n: u8, payload: Any, correlation: Option<Uuid>) -> Command
 /// Execute `book` (command `n`, sampled at `n` seconds) on `stream`: the
 /// events it committed, as the `Any`s they are stored as, or why it was
 /// refused.
-fn execute<D: Domain>(
+fn execute<D: Aggregate>(
     stream: &mut Stream<D>,
     registry: &Registry,
     n: u8,
@@ -1869,12 +1869,12 @@ fn client() -> command_page::Provenance {
     command_page::Provenance::Client(ClientProvenance { handling: None })
 }
 
-/// A fact to `domain`'s stream from `external_id`, with no ids: the kernel
+/// A fact to `aggregate`'s stream from `external_id`, with no ids: the kernel
 /// derives them.
-fn fact(domain: &str, payload: Any, external_id: &str) -> ReferenceBook {
+fn fact(aggregate: &str, payload: Any, external_id: &str) -> ReferenceBook {
     ReferenceBook {
         cover: Some(Cover {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
             root: Some(root()),
             edition: None,
         }),
@@ -1890,7 +1890,7 @@ fn fact(domain: &str, payload: Any, external_id: &str) -> ReferenceBook {
 }
 
 /// Run command `n` on `stream`, as [`execute`], with no correlation given.
-fn run<D: Domain>(
+fn run<D: Aggregate>(
     stream: &mut Stream<D>,
     registry: &Registry,
     n: u8,
@@ -1919,7 +1919,7 @@ fn rejection(failure: Failure<Rejected>) -> (String, Vec<(String, String)>) {
             Some(refused) => said(&refused),
             None => said(&rejected),
         },
-        other => panic!("refused by the domain, not {other:?}"),
+        other => panic!("refused by the aggregate, not {other:?}"),
     }
 }
 
@@ -1995,7 +1995,7 @@ mod route {
     use super::*;
 
     /// Each command, sent as the `Any` a client sends, reaches the handler
-    /// its type URL names, as a domain value.
+    /// its type URL names, as an aggregate value.
     #[test]
     fn each_type_url_goes_to_its_handler() {
         let registry = registry();
@@ -2026,7 +2026,7 @@ mod route {
     }
 
     /// A type URL no handler is marked for (a command the proto declares
-    /// and the markup does not handle, or another domain's) is the router's
+    /// and the markup does not handle, or another aggregate's) is the router's
     /// ANGZARR_REASON_UNKNOWN_COMMAND_TYPE, not a rejection, and reaches no handler.
     #[test]
     fn an_unmarked_type_url_is_the_routers_unknown_command_type() {
@@ -2052,9 +2052,9 @@ mod route {
     /// type URLs: what an upcast chain must end at.
     #[test]
     fn the_payload_sets_are_the_marked_types() {
-        let mut commands = <<Wallet as Domain>::Command as Payload>::type_urls();
-        let mut facts = <<Wallet as Domain>::Fact as Payload>::type_urls();
-        let mut events = <<Wallet as Domain>::Event as Payload>::type_urls();
+        let mut commands = <<Wallet as Aggregate>::Command as Payload>::type_urls();
+        let mut facts = <<Wallet as Aggregate>::Fact as Payload>::type_urls();
+        let mut events = <<Wallet as Aggregate>::Event as Payload>::type_urls();
         commands.sort();
         facts.sort();
         events.sort();
@@ -2699,7 +2699,7 @@ mod registration {
     }
 
     /// Registering one aggregate twice is refused, as registering any
-    /// domain twice is.
+    /// aggregate twice is.
     #[test]
     fn registering_an_aggregate_twice_is_refused() {
         let mut registry = Registry::new();
@@ -2707,7 +2707,7 @@ mod registration {
         assert_eq!(
             registry.aggregate::<Wallet>(Wallet::default).err(),
             Some(::angzarr_embedded::Misconfigured::AlreadyRegistered {
-                domain: "wallet".to_string()
+                aggregate: "wallet".to_string()
             })
         );
     }
@@ -2930,7 +2930,7 @@ mod failed {
 
     fn meter_cover() -> Cover {
         Cover {
-            domain: "meter".to_string(),
+            aggregate: "meter".to_string(),
             root: Some(root()),
             edition: None,
         }
@@ -3143,11 +3143,11 @@ mod failed {
         );
     }
 
-    /// `?` on the domain's own rejection inside a handler returning
+    /// `?` on the aggregate's own rejection inside a handler returning
     /// `Failed` refuses with it; and a handler still returning its
     /// rejection as is refuses as before.
     #[test]
-    fn the_domains_own_rejection_refuses_by_question_mark() {
+    fn the_aggregates_own_rejection_refuses_by_question_mark() {
         let registry = registry();
         let mut meter = Stream::<Meter>::new(root(), None).unwrap();
 
@@ -3284,20 +3284,20 @@ mod named_payloads {
         Harness::new(
             registry,
             Cover {
-                domain: "toggle".to_string(),
+                aggregate: "toggle".to_string(),
                 root: Some(root()),
                 edition: None,
             },
         )
     }
 
-    /// The domain's payloads are the enums it names, not the macro's.
+    /// The aggregate's payloads are the enums it names, not the macro's.
     #[test]
-    fn the_named_enums_are_the_domains_payloads() {
-        let command: <Toggle as Domain>::Command = ToggleCommand::SwitchOn(SwitchOn {});
-        let event: <Toggle as Domain>::Event = ToggleEvent::SwitchedOff(SwitchedOff {});
+    fn the_named_enums_are_the_aggregates_payloads() {
+        let command: <Toggle as Aggregate>::Command = ToggleCommand::SwitchOn(SwitchOn {});
+        let event: <Toggle as Aggregate>::Event = ToggleEvent::SwitchedOff(SwitchedOff {});
         assert_eq!(
-            <Toggle as Domain>::Command::type_urls(),
+            <Toggle as Aggregate>::Command::type_urls(),
             ToggleCommand::type_urls()
         );
         assert_eq!(command.to_any().type_url, "/toy.lamp.cmd.v1.SwitchOn");
@@ -3307,7 +3307,7 @@ mod named_payloads {
     /// Given, when, then, through the named enums: each command decided by
     /// its handler, each event folded by its applier.
     #[test]
-    fn a_domain_on_named_enums_decides_and_folds() {
+    fn an_aggregate_on_named_enums_decides_and_folds() {
         let mut toggle = toggle();
         toggle.given([ToggleEvent::SwitchedOn(SwitchedOn {})]);
         assert!(toggle.state().on);
@@ -3400,7 +3400,7 @@ mod full_context {
         );
         assert_eq!(
             (
-                error.extras.get("domain").map(String::as_str),
+                error.extras.get("aggregate").map(String::as_str),
                 error.extras.get("key").map(String::as_str)
             ),
             (Some("badge"), Some("silver"))
@@ -3422,13 +3422,13 @@ mod full_context {
         assert_eq!(
             ctx.rooted_by("badge", "silver"),
             Err(markup::NotItsStream {
-                domain: "badge".to_string(),
+                aggregate: "badge".to_string(),
                 key: "silver".to_string(),
             })
         );
         assert!(
             ctx.rooted_by("ba:dge", "gold").is_err(),
-            "a domain that derives no root"
+            "an aggregate that derives no root"
         );
         let rootless = Context::new(at(1));
         assert_eq!(rootless.root(), None);
@@ -3538,10 +3538,10 @@ mod full_context {
 mod beside {
     use super::*;
 
-    /// One registry holds generated domains and a hand-written one, and
+    /// One registry holds generated aggregates and a hand-written one, and
     /// each decides and folds as its own impl says.
     #[test]
-    fn a_hand_written_domain_works_beside_a_generated_one() {
+    fn a_hand_written_aggregate_works_beside_a_generated_one() {
         let registry = registry();
         let mut tally = Stream::<Tally>::new(root(), None).unwrap();
         let mut wallet = wallet();
@@ -3569,7 +3569,7 @@ mod beside {
 
 // --------------------------------------------- the process manager and policies
 //
-// A PROCESS MANAGER IS A DOMAIN. The buy-in takes commands (which policies
+// A PROCESS MANAGER IS AN AGGREGATE. The buy-in takes commands (which policies
 // send it, and which it may refuse) and facts (a timeout; a refusal's
 // translation), and records only its own events; it subscribes to nothing.
 // Its root is the correlation, and only its declared starting inputs may
@@ -3577,7 +3577,7 @@ mod beside {
 // holds on the wallet (BuyInWallet), and the wallet's holds back into the
 // buy-in (WalletBuyIn). When the wallet refuses a hold (with a typed
 // InsufficientFunds, recording nothing), the refusal takes ONE path
-// (decision 14.89): the policy's one Translate callback, `#[on_refused]`,
+// (decision 14.89): the policy's one ReactToRefusal callback, `#[on_refused]`,
 // answers the buy-in's own fact, `HoldLost`; a policy with none answers a
 // bug, and the refused hold is dead-lettered.
 //
@@ -3617,7 +3617,7 @@ impl markup::Snapshots for BuyIn {
     type Anchor = BuyInState;
 }
 
-#[process_manager(domain = "buyin")]
+#[process_manager(aggregate = "buyin")]
 impl BuyIn {
     /// The starting input: a new correlation's buy-in begins here.
     #[handles_cmd(StartBuyIn, starts, refuses(AlreadyStarted))]
@@ -3686,7 +3686,7 @@ impl BuyIn {
 }
 
 /// The policy for (buy-in, wallet): a started buy-in holds its stake on the
-/// wallet it names. With no Translate callback, a refused hold is the
+/// wallet it names. With no ReactToRefusal callback, a refused hold is the
 /// policy's bug (`ANGZARR_REASON_NO_REFUSAL_HANDLER`), dead-lettered.
 pub struct BuyInWallet;
 
@@ -3702,7 +3702,7 @@ impl BuyInWallet {
     }
 }
 
-/// As [`BuyInWallet`], with its one Translate callback: it reads the
+/// As [`BuyInWallet`], with its one ReactToRefusal callback: it reads the
 /// wallet's refusal object and hands the buy-in its own fact.
 pub struct TranslatingBuyInWallet;
 
@@ -3740,7 +3740,7 @@ impl TranslatingBuyInWallet {
 }
 
 /// The buy-in's facts as one choice, as angzarr-cli's domain layer
-/// generates it (`<Domain>Fact`): a translation for any source ingesting
+/// generates it (`<Aggregate>Fact`): a translation for any source ingesting
 /// each of them.
 #[derive(Clone, Debug)]
 pub enum BuyInFact {
@@ -3755,7 +3755,7 @@ impl<S: markup::Ingests<HoldLost>> markup::Translation<S> for BuyInFact {
     }
 }
 
-/// The unhandled refusal of a policy's Translate callback: a refusal it
+/// The unhandled refusal of a policy's ReactToRefusal callback: a refusal it
 /// has no fact for, a bug.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Untranslated;
@@ -3821,12 +3821,12 @@ impl WalletBuyIn {
     }
 }
 
-/// `event` as a page's body: a domain event.
+/// `event` as a page's body: an aggregate event.
 fn ev(event: Any) -> Option<::angzarr_embedded::v1::event_page::Body> {
     Some(::angzarr_embedded::v1::event_page::Body::Event(event))
 }
 
-/// `page`'s domain event.
+/// `page`'s aggregate event.
 fn event_of(page: &EventPage) -> &Any {
     ::angzarr_embedded::angzarr_router::page_event(page).expect("a page holds an event")
 }
@@ -3846,7 +3846,7 @@ fn correlation(n: u8) -> Uuid {
 /// The buy-in's stream for correlation `c`.
 fn buy_in_cover(c: &Uuid) -> Cover {
     Cover {
-        domain: "buyin".to_string(),
+        aggregate: "buyin".to_string(),
         root: Some(c.clone()),
         edition: None,
     }
@@ -3906,7 +3906,7 @@ fn sampled_n(n: u8) -> Sampled {
 /// Handle `book` (sampled at `n` seconds) through the kernel and `store`
 /// on the async path, as an application does; `log` gets the dead
 /// letters.
-fn handle_in<D: Domain>(
+fn handle_in<D: Aggregate>(
     store: &Mem,
     registry: &Registry,
     log: &MemoryDeadLetters,
@@ -3934,7 +3934,7 @@ fn a_marked_up_commutative_command_is_accepted_at_the_head_when_stale() {
     let stale = send("wallet", 3, any(Note {}), None).at(opened);
     let answer = handle_in::<Wallet>(&store, &registry, &log, 3, stale);
     assert!(matches!(answer, Ok(Answer::Accepted(_))), "{answer:?}");
-    let declared = <Wallet as Domain>::events();
+    let declared = <Wallet as Aggregate>::events();
     let noted = declared
         .iter()
         .find(|event| event.type_name.ends_with(".Noted"))
@@ -3981,7 +3981,7 @@ fn a_marked_up_aggregate_handles_command_is_handed_its_window() {
 
 /// Record fact `book` (sampled at `n` seconds) as [`handle_in`] handles a
 /// command.
-fn record_in<D: Domain>(
+fn record_in<D: Aggregate>(
     store: &Mem,
     registry: &Registry,
     log: &MemoryDeadLetters,
@@ -4009,7 +4009,7 @@ fn pages(store: &Mem, cover: &Cover) -> Option<Vec<EventPage>> {
     (slice.next_sequence > 0).then_some(slice.pages)
 }
 
-/// The store the decorated domains run on: angzarr-ports' in memory.
+/// The store the decorated aggregates run on: angzarr-ports' in memory.
 type Mem = ::angzarr_embedded::angzarr_ports::memory::MemoryStore;
 
 /// The type names of the events the buy-in of correlation `c` recorded;
@@ -4251,7 +4251,7 @@ mod process_manager {
         );
     }
 
-    /// A command sent again with its id is a duplicate, as on any domain:
+    /// A command sent again with its id is a duplicate, as on any aggregate:
     /// nothing runs or is recorded twice.
     #[test]
     fn a_command_sent_again_is_a_duplicate() {
@@ -4297,7 +4297,7 @@ mod process_manager {
         assert_eq!(
             registry.process_manager::<BuyIn>(BuyIn::default).err(),
             Some(::angzarr_embedded::Misconfigured::AlreadyRegistered {
-                domain: "buyin".to_string()
+                aggregate: "buyin".to_string()
             })
         );
     }
@@ -4383,7 +4383,7 @@ mod policy_events {
         let source = Uuid::from_bytes([0x5a; 16]);
         let trigger = EventRef {
             stream: Some(Cover {
-                domain: "wallet".to_string(),
+                aggregate: "wallet".to_string(),
                 root: Some(source.clone()),
                 edition: None,
             }),
@@ -4561,7 +4561,7 @@ mod handler_context {
         assert_eq!(pot.len(), 1, "nothing recorded past the first stake");
     }
 
-    /// A handler reads its stream's domain and root from the router's
+    /// A handler reads its stream's aggregate and root from the router's
     /// cover.
     #[test]
     fn a_handler_reads_its_stream_root_from_the_context() {
@@ -4571,7 +4571,7 @@ mod handler_context {
             run(&mut pot, &registry, 1, any(Mark {})),
             Ok(vec![any(Marked {
                 root: root().value.to_vec(),
-                domain: "pot".to_string(),
+                aggregate: "pot".to_string(),
             })])
         );
     }
@@ -4711,8 +4711,8 @@ mod typed_refusals {
         assert_eq!(typed.packed(), &any(WalletClosed {}));
     }
 
-    /// A refusal as a refused policy's Translate is handed it
-    /// (`TranslateRequest.refusal`): its typed object alone, packed, with
+    /// A refusal as a refused policy's ReactToRefusal is handed it
+    /// (`ReactToRefusalRequest.refusal`): its typed object alone, packed, with
     /// no status (decision 14.124), never English.
     #[test]
     fn a_refusal_reaches_translate_as_its_object() {
@@ -4768,7 +4768,7 @@ mod typed_refusals {
     /// `toy.wallet.v1.Refused` (decision 14.95: there is no message-only
     /// refusal), matched as a value, never by its English.
     #[test]
-    fn a_domains_own_refusal_is_its_typed_object() {
+    fn an_aggregates_own_refusal_is_its_typed_object() {
         let registry = registry();
         let mut wallet = opened(&registry, 10);
         let Err(Failure::Rejected(rejection)) =
@@ -4807,12 +4807,12 @@ fn trigger(c: &Uuid) -> EventRef {
 }
 
 /// The refusal of a hold for `cents`, sent by the buy-in policy for the
-/// buy-in at correlation `c`, refused with `refusal`, as its Translate
+/// buy-in at correlation `c`, refused with `refusal`, as its ReactToRefusal
 /// callback is handed it.
 fn hold_refusal(c: &Uuid, cents: i64, refusal: Any) -> Translating {
     let command = CommandBook {
         cover: Some(Cover {
-            domain: "wallet".to_string(),
+            aggregate: "wallet".to_string(),
             root: Some(root()),
             edition: None,
         }),
@@ -4844,7 +4844,7 @@ fn insufficient(short: i64) -> Any {
 mod policy_refusals {
     use super::*;
 
-    /// The one Translate callback reads the typed object and answers the
+    /// The one ReactToRefusal callback reads the typed object and answers the
     /// source's own fact, packed.
     #[test]
     fn translate_answers_the_callbacks_domestic_fact() {
@@ -4865,7 +4865,7 @@ mod policy_refusals {
         let refusal = hold_refusal(&correlation(1), 30, insufficient(20));
         let error = BuyInWallet
             .on_refused(&refusal)
-            .expect_err("no Translate callback");
+            .expect_err("no ReactToRefusal callback");
         assert_eq!(error.code(), "ANGZARR_REASON_NO_REFUSAL_HANDLER");
         assert!(
             matches!(&error.args()[..], [("command_type", Arg::Str(t))] if t == "/toy.wallet.cmd.v1.Hold"),
@@ -4891,7 +4891,7 @@ mod policy_refusals {
         assert_eq!(error.code(), "toy-buyin-wallet-untranslated");
     }
 
-    /// A Translate callback's error is its answer, a bug: its code and
+    /// A ReactToRefusal callback's error is its answer, a bug: its code and
     /// args, the refused command named from the book it was handed.
     #[test]
     fn a_translating_callbacks_error_is_its_answer() {
@@ -4926,10 +4926,10 @@ mod policy_refusals {
     }
 
     /// The buy-in's fact set is its own facts alone: a refusal reaches a
-    /// policy's Translate, never a domain, so it reads no `CommandRefused`.
+    /// policy's ReactToRefusal, never an aggregate, so it reads no `CommandRefused`.
     #[test]
     fn a_fact_set_is_its_own_facts() {
-        let mut facts = <<BuyIn as Domain>::Fact as Payload>::type_urls();
+        let mut facts = <<BuyIn as Aggregate>::Fact as Payload>::type_urls();
         facts.sort();
         assert_eq!(
             facts,
@@ -4944,7 +4944,7 @@ mod policy_refusals {
 /// Handle `book` (sampled at `n` seconds): its own step, then every policy
 /// step it sets off, each committed on its own, waiting for the chain to
 /// settle, as an application does; `log` gets the dead letters.
-fn settle_in<D: Domain>(
+fn settle_in<D: Aggregate>(
     store: &Mem,
     registry: &Registry,
     log: &MemoryDeadLetters,
@@ -4977,7 +4977,7 @@ fn steps(settled: &::angzarr_embedded::Recorded) -> Vec<(String, Vec<String>)> {
         .iter()
         .map(|book| {
             (
-                book.cover.as_ref().unwrap().domain.clone(),
+                book.cover.as_ref().unwrap().aggregate.clone(),
                 book.pages
                     .iter()
                     .map(|p| type_name(&event_of(p).type_url).to_string())
@@ -5008,7 +5008,7 @@ mod refusal_flow {
                 ("wallet", "toy.wallet.v1.Held"),
                 ("buyin", "toy.buyin.v1.BuyInHeld"),
             ]
-            .map(|(domain, event)| (domain.to_string(), vec![event.to_string()]))
+            .map(|(aggregate, event)| (aggregate.to_string(), vec![event.to_string()]))
         );
         assert_eq!(
             buy_in_events(&store, &correlation(1)),
@@ -5018,7 +5018,7 @@ mod refusal_flow {
 
     /// A refusal its policy does not translate: the buy-in's start is
     /// committed first; the wallet refuses the hold and records nothing;
-    /// the policy has no Translate callback, so the refusal is its bug
+    /// the policy has no ReactToRefusal callback, so the refusal is its bug
     /// (decision 14.89: no pass-through), ANGZARR_REASON_NO_REFUSAL_HANDLER,
     /// the refused hold dead-lettered, and the step fails as the policy's
     /// failure.
@@ -5054,7 +5054,7 @@ mod refusal_flow {
         );
     }
 
-    /// The Translate callback's error is the policy's failure, a bug: the
+    /// The ReactToRefusal callback's error is the policy's failure, a bug: the
     /// step fails as `PolicyFailed`, a defect, is dead-lettered with the
     /// error's code and args as its cause (no English), records nothing,
     /// and the policy's position moves past the trigger, so a resume does
@@ -5189,7 +5189,7 @@ mod refusal_flow {
         assert_eq!(produced.causation, Some(trigger(&correlation(3))));
     }
 
-    /// Translate: the policy's callback hands the buy-in its own fact,
+    /// ReactToRefusal: the policy's callback hands the buy-in its own fact,
     /// which its `#[handles_fact(HoldLost)]` records, as its own step.
     #[test]
     fn translate_delivers_the_callbacks_domestic_fact() {
@@ -5214,7 +5214,7 @@ mod refusal_flow {
     /// buy-in is committed, and the wallet's policy sends `RecordHeld` to a
     /// correlation with no buy-in, refused by the start rule,
     /// ANGZARR_REASON_PM_NO_INSTANCE. It is the framework's key, never a
-    /// typed refusal, so it never reaches a Translate: the reaction is
+    /// typed refusal, so it never reaches a ReactToRefusal: the reaction is
     /// dead-lettered by the buy-in, under that key, never English; its
     /// letter is its record, so the step is done and the chain settles, and
     /// the hold stays committed.
@@ -5265,13 +5265,13 @@ mod refusal_flow {
         );
         let lines = log.lines();
         assert_eq!(lines.len(), 1, "{lines:?}");
-        // A policy's command for a domain the kernel cannot route is the
-        // spec's key (decision 14.49), naming the domain.
+        // A policy's command for an aggregate the kernel cannot route is the
+        // spec's key (decision 14.49), naming the aggregate.
         assert!(
-            lines[0].contains("ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN"),
+            lines[0].contains("ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE"),
             "{lines:?}"
         );
-        assert!(lines[0].contains("domain=buyin"), "{lines:?}");
+        assert!(lines[0].contains("aggregate=buyin"), "{lines:?}");
         assert!(!lines[0].contains("is registered"), "{lines:?}");
     }
 
@@ -5402,9 +5402,9 @@ mod router {
     }
 
     /// The wallet's stream, as the router's wire types name it.
-    fn wallet_cover(domain: &str) -> pb::Cover {
+    fn wallet_cover(aggregate: &str) -> pb::Cover {
         pb::Cover {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
             root: Some(pb::Uuid {
                 value: root().value.to_vec().into(),
             }),
@@ -5594,7 +5594,7 @@ mod router {
                 ("buyin", "toy.buyin.v1.BuyInStarted"),
                 ("wallet", "toy.wallet.v1.Held"),
             ]
-            .map(|(domain, event)| (domain.to_string(), vec![event.to_string()]))
+            .map(|(aggregate, event)| (aggregate.to_string(), vec![event.to_string()]))
         );
     }
 
@@ -5724,14 +5724,14 @@ mod router {
         descriptor_for("remote")
     }
 
-    /// [`remote_descriptor`], of the aggregate of `domain`.
-    fn descriptor_for(domain: &str) -> pb::ComponentDescriptor {
+    /// [`remote_descriptor`], of the aggregate of `aggregate`.
+    fn descriptor_for(aggregate: &str) -> pb::ComponentDescriptor {
         pb::ComponentDescriptor {
-            name: domain.to_string(),
+            name: aggregate.to_string(),
             rules_version: "remote-1".to_string(),
             kind: Some(pb::component_descriptor::Kind::Aggregate(
                 pb::AggregateDescriptor {
-                    domain: domain.to_string(),
+                    aggregate: aggregate.to_string(),
                     state: Some(StateDescriptor {
                         type_name: "toy.remote.v1.State".to_string(),
                     }),
@@ -5741,11 +5741,11 @@ mod router {
         }
     }
 
-    /// A hand-written `CommandHandler`, boxed as `dyn`, registers as a
-    /// domain: the kernel dispatches its commands through it, stamps and
+    /// A hand-written `CommandHandler`, boxed as `dyn`, registers as an
+    /// aggregate: the kernel dispatches its commands through it, stamps and
     /// writes what it answers, and deduplicates a retry.
     #[test]
-    fn a_boxed_command_handler_registers_as_a_domain() {
+    fn a_boxed_command_handler_registers_as_an_aggregate() {
         use ::angzarr_embedded::angzarr_router::router::DynCommandHandler;
         let mut registry = Registry::new();
         let remote: Box<dyn DynCommandHandler> = Box::new(Remote);
@@ -5763,7 +5763,7 @@ mod router {
         let handled = ready(kernel.handle_any(&store, note(), &sampled)).unwrap();
         assert!(matches!(handled, Answer::Accepted(Handled::Applied(_))));
         let remote_cover = Cover {
-            domain: "remote".to_string(),
+            aggregate: "remote".to_string(),
             root: Some(root()),
             edition: None,
         };
@@ -5799,7 +5799,7 @@ mod router {
                 .command_handler("remote", Remote, remote_descriptor())
                 .err(),
             Some(::angzarr_embedded::Misconfigured::AlreadyRegistered {
-                domain: "remote".to_string()
+                aggregate: "remote".to_string()
             })
         );
     }
@@ -5866,7 +5866,7 @@ mod router {
             "stamped on the input, held to the stream's last"
         );
         let remote_cover = Cover {
-            domain: "remote".to_string(),
+            aggregate: "remote".to_string(),
             root: Some(root()),
             edition: None,
         };
@@ -5906,7 +5906,7 @@ mod router {
             Err(CodedError {
                 code: "ANGZARR_REASON_HANDLER_UNAVAILABLE".to_string(),
                 extras: [
-                    ("domain".to_string(), "remote".to_string()),
+                    ("aggregate".to_string(), "remote".to_string()),
                     ("cause".to_string(), "not-running".to_string()),
                 ]
                 .into(),
@@ -5988,7 +5988,7 @@ mod router {
         assert_eq!(held.recovery(), Recovery::Retry);
         assert!(log.lines().is_empty(), "retryable: nothing dead-lettered");
         let remote_cover = Cover {
-            domain: "remote".to_string(),
+            aggregate: "remote".to_string(),
             root: Some(root()),
             edition: None,
         };
@@ -6096,7 +6096,7 @@ mod router {
         }
     }
 
-    /// The wallets' registry, with `remote` as the remote domain, and a
+    /// The wallets' registry, with `remote` as the remote aggregate, and a
     /// policy sending it a `Note` on each wallet's `Held`.
     fn remote_registry(
         remote: Box<dyn ::angzarr_embedded::angzarr_router::router::DynCommandHandler>,
@@ -6307,7 +6307,7 @@ mod router {
             let lines = log.lines();
             assert_eq!(lines.len(), 1, "{policy_bug:?}: {lines:?}");
             assert!(
-                lines[0].contains("remote: ANGZARR_REASON_HANDLER_UNAVAILABLE cause=not-running domain=remote stream=remote/0a0a0a0a-0a0a-0a0a-0a0a-0a0a0a0a0a0a retry_count=3"),
+                lines[0].contains("remote: ANGZARR_REASON_HANDLER_UNAVAILABLE aggregate=remote cause=not-running stream=remote/0a0a0a0a-0a0a-0a0a-0a0a-0a0a0a0a0a0a retry_count=3"),
                 "{lines:?}"
             );
             let _ = ready(kernel.resume(&store, &sampled_at(3)));
@@ -6343,7 +6343,7 @@ mod router {
         assert_eq!(waits.micros(), [10_000, 30_000]);
         assert!(log.lines().is_empty(), "{:?}", log.lines());
         let remote_cover = Cover {
-            domain: "remote".to_string(),
+            aggregate: "remote".to_string(),
             root: Some(root()),
             edition: None,
         };
@@ -6527,7 +6527,7 @@ mod router {
 
         fn meter_cover() -> Cover {
             Cover {
-                domain: "meter".to_string(),
+                aggregate: "meter".to_string(),
                 root: Some(root()),
                 edition: None,
             }
@@ -6822,7 +6822,7 @@ mod router {
     }
 
     /// A registry with [`Faulty`] answering `grpc` under a code of its own,
-    /// one the router does not know (`PLAYER_BROKE`), as the remote domain,
+    /// one the router does not know (`PLAYER_BROKE`), as the remote aggregate,
     /// and a policy sending it a `Note` on each wallet's `Held`.
     fn faulty(grpc: ::angzarr_embedded::angzarr_router::error::GrpcCode) -> Registry {
         faulty_under("PLAYER_BROKE", grpc)
@@ -7204,7 +7204,7 @@ mod router {
                             any(Hold { cents: 1000 }),
                         )])
                     })
-                    // Its Translate answers every refusal with a fact of
+                    // Its ReactToRefusal answers every refusal with a fact of
                     // picky's, which picky fails on.
                     .on_refused(|_, _, _| {
                         Ok(any(Noted {
@@ -7362,10 +7362,10 @@ mod router {
         assert!(log.lines().is_empty(), "{:?}", log.lines());
     }
 
-    /// A domain's input goes through the router too: a command type the
+    /// An aggregate's input goes through the router too: a command type the
     /// wallet has no handler for is the router's `ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`.
     #[test]
-    fn a_domains_unknown_command_is_the_routers_unknown_command_type() {
+    fn an_aggregates_unknown_command_is_the_routers_unknown_command_type() {
         let registry = registry();
         let store = Mem::new();
         let log = MemoryDeadLetters::new();
@@ -7407,7 +7407,7 @@ mod router {
 // ONE projector instance per process, registered with its ports, run
 // AFTER COMMIT and awaited on the caller's runtime before the call
 // returns, so a failure reaches the caller as an error; the events stay
-// committed. Several projectors on one domain each receive its events,
+// committed. Several projectors on one aggregate each receive its events,
 // and one's failure does not stop the others.
 
 /// The projector's port: the balances it wrote, and whether to fail.
@@ -7507,8 +7507,8 @@ impl Trail {
     }
 }
 
-/// ONE projector of TWO source domains: the wallet, named by its type, and
-/// the lamp, by its name, as a domain with no Rust type here (a child's)
+/// ONE projector of TWO source aggregates: the wallet, named by its type, and
+/// the lamp, by its name, as an aggregate with no Rust type here (a child's)
 /// is named.
 pub struct Lights {
     port: TrailPort,
@@ -7518,7 +7518,7 @@ pub struct Lights {
 impl Lights {
     #[projects(Opened)]
     async fn opened(&mut self, _event: &Opened, ctx: &ProjectionContext) -> Result<(), Report> {
-        assert_eq!(ctx.stream().domain, "wallet");
+        assert_eq!(ctx.stream().aggregate, "wallet");
         self.port.see("Opened")
     }
 
@@ -7528,7 +7528,7 @@ impl Lights {
         _event: &SwitchedOn,
         ctx: &ProjectionContext,
     ) -> Result<(), Report> {
-        assert_eq!(ctx.stream().domain, "lamp");
+        assert_eq!(ctx.stream().aggregate, "lamp");
         self.port.see("SwitchedOn")
     }
 }
@@ -7655,10 +7655,10 @@ mod projector {
         );
     }
 
-    /// Fan-out: every projector registered on one domain receives every
-    /// committed event of that domain it marks, each in its own instance.
+    /// Fan-out: every projector registered on one aggregate receives every
+    /// committed event of that aggregate it marks, each in its own instance.
     #[test]
-    fn every_projector_on_a_domain_receives_its_events() {
+    fn every_projector_on_an_aggregate_receives_its_events() {
         let port = BalancePort::default();
         let (audit, trail) = (TrailPort::default(), TrailPort::default());
         let mut registry = projected(&port);
@@ -7712,11 +7712,11 @@ mod projector {
         assert_eq!(*trail.seen.lock().unwrap(), ["Opened", "Deposited"]);
     }
 
-    /// One projector of several source domains: its sources, in marker
+    /// One projector of several source aggregates: its sources, in marker
     /// order, by a domain type's name or a name as written; every
     /// committed event of each it marks reaches its one instance.
     #[test]
-    fn one_projector_projects_several_source_domains() {
+    fn one_projector_projects_several_source_aggregates() {
         assert_eq!(
             <Lights as ::angzarr_embedded::markup::AsyncProjector>::SOURCES,
             ["wallet", "lamp"]
@@ -7745,7 +7745,7 @@ mod projector {
     }
 
     /// A projector written by hand as the router's `ProjectorHandler`:
-    /// the books of each stream it is registered for, by domain.
+    /// the books of each stream it is registered for, by aggregate.
     struct Books(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
 
     impl ::angzarr_embedded::angzarr_router::router::ProjectorHandler for Books {
@@ -7761,17 +7761,17 @@ mod projector {
             ::angzarr_embedded::angzarr_router::error::CodedError,
         > {
             let events = request.events.clone().unwrap_or_default();
-            let domain = events.cover.unwrap_or_default().domain;
-            self.0.lock().unwrap().push(domain);
+            let aggregate = events.cover.unwrap_or_default().aggregate;
+            self.0.lock().unwrap().push(aggregate);
             Ok(::angzarr_embedded::angzarr_router::cpb::ProjectResponse::default())
         }
     }
 
-    /// A hand-written projector registered for several source domains
+    /// A hand-written projector registered for several source aggregates
     /// (`Registry::projector_handler`) is handed each committed book of
     /// every one of them, and of no other.
     #[test]
-    fn a_hand_written_projector_projects_the_domains_it_is_registered_for() {
+    fn a_hand_written_projector_projects_the_aggregates_it_is_registered_for() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut registry = registry();
         registry

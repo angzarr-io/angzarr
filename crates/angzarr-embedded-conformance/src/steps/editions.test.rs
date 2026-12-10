@@ -51,7 +51,7 @@ fn edition_of(delivered: &Delivered) -> Option<String> {
     delivered.cover().and_then(|c| c.edition)
 }
 
-/// Whether `page` is a domain event (not a meta-event).
+/// Whether `page` is an aggregate event (not a meta-event).
 fn is_event(page: &angzarr_embedded::v1::EventPage) -> bool {
     matches!(page.body, Some(event_page::Body::Event(_)))
 }
@@ -78,14 +78,14 @@ fn source_main(w: &mut Coordinator) {
 }
 
 #[given(regex = r#"^the destination "([\w-]+)" stream is forked in edition "([\w-]+)"$"#)]
-fn destination_forked(w: &mut Coordinator, domain: String, edition: String) {
+fn destination_forked(w: &mut Coordinator, aggregate: String, edition: String) {
     let reached: Vec<Cover> = w
         .policies
         .iter()
         .flat_map(|p| locked(&p.script).reactions.clone())
-        .filter(|r| r.domain == domain)
+        .filter(|r| r.aggregate == aggregate)
         .filter_map(|r| match &r.root {
-            Root::Named(name) => Some(w.cover(&domain, name)),
+            Root::Named(name) => Some(w.cover(&aggregate, name)),
             _ => None,
         })
         .collect();
@@ -100,8 +100,10 @@ fn pm_forked(w: &mut Coordinator, edition: String) {
     w.fork(&in_edition(&main, Some(&edition)));
 }
 
-#[given(regex = r"^the policy translates a refusal of (\w+) into an? (\w+) fact (\w+)$")]
-fn translates_into(w: &mut Coordinator, command: String, _domain: String, fact: String) {
+#[given(
+    regex = r"^the policy answers a refusal of (\w+) with an? (\w+) fact (\w+) for the trigger's root$"
+)]
+fn translates_into(w: &mut Coordinator, command: String, _aggregate: String, fact: String) {
     let header = last_policy(w);
     let script = w.policy(&header.name, &header.input, &header.output);
     let mut script = locked(&script);
@@ -117,9 +119,9 @@ fn translates_into(w: &mut Coordinator, command: String, _domain: String, fact: 
 }
 
 #[given(regex = r"^the (\w+) aggregate refuses (\w+) with a typed refusal$")]
-fn aggregate_refuses(w: &mut Coordinator, domain: String, command: String) {
-    let package = crate::tests::world::package(&domain);
-    w.business(&domain).rule(crate::tests::business::Rule {
+fn aggregate_refuses(w: &mut Coordinator, aggregate: String, command: String) {
+    let package = crate::tests::world::package(&aggregate);
+    w.business(&aggregate).rule(crate::tests::business::Rule {
         input: command,
         once: None,
         refusal: crate::tests::business::rejection(&package, "OutOfStock"),
@@ -208,8 +210,8 @@ fn refusal_fact_in_edition(w: &mut Coordinator, fact: String, edition: String) {
 }
 
 #[given(regex = r#"^an? "([\w-]+)" aggregate "([\w-]+)" with (\d+) events on the main timeline$"#)]
-fn with_events_on_main(w: &mut Coordinator, domain: String, name: String, count: usize) {
-    let cover = w.cover(&domain, &name);
+fn with_events_on_main(w: &mut Coordinator, aggregate: String, name: String, count: usize) {
+    let cover = w.cover(&aggregate, &name);
     let names = vec!["Happened"; count];
     w.write(&cover, &names);
 }
@@ -217,9 +219,9 @@ fn with_events_on_main(w: &mut Coordinator, domain: String, name: String, count:
 #[given(
     regex = r#"^"([\w-]+)" "([\w-]+)" is forked into edition "([\w-]+)"(?: at sequence (\d+))?$"#
 )]
-fn forked_into(w: &mut Coordinator, domain: String, name: String, edition: String, at: String) {
-    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
-    let head = w.pages(&w.cover(&domain, &name)).len() as u64;
+fn forked_into(w: &mut Coordinator, aggregate: String, name: String, edition: String, at: String) {
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
+    let head = w.pages(&w.cover(&aggregate, &name)).len() as u64;
     if let Ok(at) = at.parse::<u64>() {
         assert_eq!(at, head, "a fork at main's head");
     }
@@ -229,13 +231,13 @@ fn forked_into(w: &mut Coordinator, domain: String, name: String, edition: Strin
 #[given(
     regex = r#"^"([\w-]+)" "([\w-]+)" with (\d+) events on the main timeline (?:has no fork in|is not forked in) (?:edition )?"[\w-]+"$"#
 )]
-fn unforked(w: &mut Coordinator, domain: String, name: String, count: usize) {
-    with_events_on_main(w, domain, name, count);
+fn unforked(w: &mut Coordinator, aggregate: String, name: String, count: usize) {
+    with_events_on_main(w, aggregate, name, count);
 }
 
 #[given(regex = r#"^"([\w-]+)" "([\w-]+)" has no fork in edition "([\w-]+)"$"#)]
-fn has_no_fork(w: &mut Coordinator, domain: String, name: String, edition: String) {
-    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+fn has_no_fork(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     assert!(own_pages(w, &cover).is_empty(), "no fork");
 }
 
@@ -246,12 +248,12 @@ fn sends_fact_instead(
     w: &mut Coordinator,
     policy: String,
     fact: String,
-    domain: String,
+    aggregate: String,
     to: Address,
     on: String,
     instead: String,
 ) {
-    w.business(&domain).declare_fact(&fact);
+    w.business(&aggregate).declare_fact(&fact);
     let def = w
         .policies
         .iter()
@@ -259,7 +261,7 @@ fn sends_fact_instead(
         .expect("the policy");
     let mut script = locked(&def.script);
     script.reactions.retain(|r| r.command != instead);
-    let mut reaction = reaction(&on, &to.domain, &fact, Root::Named(to.root));
+    let mut reaction = reaction(&on, &to.aggregate, &fact, Root::Named(to.root));
     reaction.arm = Arm::Fact;
     script.reactions.push(reaction);
 }
@@ -270,12 +272,12 @@ fn sends_fact_instead(
 async fn was_refused(
     w: &mut Coordinator,
     command: String,
-    domain: String,
+    aggregate: String,
     name: String,
     edition: String,
     reason: String,
 ) {
-    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     let book = w.command(&cover, &command);
     w.handle(book).await;
     assert_eq!(
@@ -289,13 +291,13 @@ async fn was_refused(
 #[when(
     regex = r#"^ForkStream forks "([\w-]+)" "([\w-]+)" into edition "([\w-]+)"(?: at fork_sequence (\d+))?$"#
 )]
-fn fork_stream(w: &mut Coordinator, domain: String, name: String, edition: String, at: String) {
-    forked_into(w, domain, name, edition, at);
+fn fork_stream(w: &mut Coordinator, aggregate: String, name: String, edition: String, at: String) {
+    forked_into(w, aggregate, name, edition, at);
 }
 
 #[given(regex = r#"^ForkStream has forked "([\w-]+)" "([^"]+)" into edition "([\w-]+)"$"#)]
-fn fork_stream_given(w: &mut Coordinator, domain: String, name: String, edition: String) {
-    forked_into(w, domain, name, edition, String::new());
+fn fork_stream_given(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
+    forked_into(w, aggregate, name, edition, String::new());
 }
 
 #[when("the client resends the SeatPlayer command with the same command_id")]
@@ -321,30 +323,30 @@ fn handled_in_edition(w: &mut Coordinator, _command: String, edition: String, fr
 }
 
 #[then(regex = r#"^the main timeline of "([\w-]+)" "([\w-]+)" is unchanged$"#)]
-fn main_unchanged(w: &mut Coordinator, domain: String, name: String) {
-    let main = w.cover(&domain, &name);
+fn main_unchanged(w: &mut Coordinator, aggregate: String, name: String) {
+    let main = w.cover(&aggregate, &name);
     assert!(w.persisted(&main).is_empty(), "{:?}", w.persisted(&main));
 }
 
 #[when(regex = r#"^"([\w-]+)" "([\w-]+)" records (\w+) in edition "([\w-]+)"$"#)]
 async fn records_in_edition(
     w: &mut Coordinator,
-    domain: String,
+    aggregate: String,
     name: String,
     event: String,
     edition: String,
 ) {
     w.begin();
-    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     w.record(&cover, &event, None).await;
 }
 
 /// The stream text a scenario's `stream "D" "R"` in `edition` names.
-fn stream_text(w: &Coordinator, domain: &str, name: &str, edition: &str) -> String {
-    let cover = in_edition(&w.cover(domain, name), Some(edition));
+fn stream_text(w: &Coordinator, aggregate: &str, name: &str, edition: &str) -> String {
+    let cover = in_edition(&w.cover(aggregate, name), Some(edition));
     format!(
         "{}/{}@{}",
-        cover.domain,
+        cover.aggregate,
         cover.root.expect("a root"),
         edition
     )
@@ -356,7 +358,7 @@ fn stream_text(w: &Coordinator, domain: &str, name: &str, edition: &str) -> Stri
 fn reaction_refused(
     w: &mut Coordinator,
     _command: String,
-    domain: String,
+    aggregate: String,
     name: String,
     reason: String,
     edition: String,
@@ -370,16 +372,16 @@ fn reaction_refused(
     assert_eq!(answer.reason(), Some(reason.as_str()));
     assert_eq!(
         answer.arg("stream"),
-        Some(stream_text(w, &domain, &name, &edition).as_str())
+        Some(stream_text(w, &aggregate, &name, &edition).as_str())
     );
     assert_eq!(answer.arg("edition"), Some(edition.as_str()));
     assert!(
-        w.business(&domain).delivered().is_empty(),
+        w.business(&aggregate).delivered().is_empty(),
         "before business code"
     );
 }
 
-#[then("the policy's Translate is never called")]
+#[then("the policy's ReactToRefusal is never called")]
 fn translate_never_called(w: &mut Coordinator) {
     for def in &w.policies {
         assert!(locked(&def.script).refusals.is_empty(), "{}", def.name);
@@ -388,24 +390,24 @@ fn translate_never_called(w: &mut Coordinator) {
 
 #[then("the router is never called")]
 fn router_never_called(w: &mut Coordinator) {
-    for domain in w.domains.keys().cloned().collect::<Vec<_>>() {
-        let delivered = w.business(&domain).delivered();
-        assert!(delivered.is_empty(), "{domain}: {delivered:?}");
+    for aggregate in w.aggregates.keys().cloned().collect::<Vec<_>>() {
+        let delivered = w.business(&aggregate).delivered();
+        assert!(delivered.is_empty(), "{aggregate}: {delivered:?}");
     }
 }
 
 #[then(regex = r#"^"([\w-]+)" "([\w-]+)" holds no event in edition "([\w-]+)"$"#)]
-fn holds_no_event_in(w: &mut Coordinator, domain: String, name: String, edition: String) {
-    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
-    let main = w.cover(&domain, &name);
+fn holds_no_event_in(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
+    let main = w.cover(&aggregate, &name);
     assert_eq!(w.pages(&cover), w.pages(&main), "it reads as main's");
 }
 
 #[then(
     regex = r#"^"([\w-]+)" "([^"]+)" in edition "([\w-]+)" holds exactly one EditionCreated event, the one ForkStream wrote$"#
 )]
-fn one_fork(w: &mut Coordinator, domain: String, name: String, edition: String) {
-    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+fn one_fork(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     let forks = w
         .pages(&cover)
         .iter()
@@ -420,12 +422,12 @@ fn one_fork(w: &mut Coordinator, domain: String, name: String, edition: String) 
 async fn sends_in_edition(
     w: &mut Coordinator,
     kind: String,
-    domain: String,
+    aggregate: String,
     name: String,
     edition: String,
 ) {
     w.begin();
-    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     let book: angzarr_embedded::Input = match kind.as_str() {
         "fact" => w.fact(&cover, "SeatReserved", "seat-1").into(),
         _ => w.command(&cover, "SeatPlayer").into(),
@@ -436,28 +438,28 @@ async fn sends_in_edition(
 #[when(regex = r#"^a command is sent to "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"$"#)]
 async fn command_sent_in_edition(
     w: &mut Coordinator,
-    domain: String,
+    aggregate: String,
     name: String,
     edition: String,
 ) {
     w.begin();
-    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     let book = w.command(&cover, "RecordPlayerReady");
     w.handle(book).await;
 }
 
-/// A policy's reaction to `domain` `name` in `edition`, its trigger
+/// A policy's reaction to `aggregate` `name` in `edition`, its trigger
 /// written on a forked source stream and its owed step run, as a catch-up
 /// runs it: no business code runs but the destination's.
-async fn reaction_arrives(w: &mut Coordinator, domain: &str, name: &str, edition: &str) {
+async fn reaction_arrives(w: &mut Coordinator, aggregate: &str, name: &str, edition: &str) {
     let header = Header {
         name: "Arrival".to_string(),
         input: "payment".to_string(),
-        output: domain.to_string(),
+        output: aggregate.to_string(),
     };
     let reaction = reaction(
         "PaymentReceived",
-        domain,
+        aggregate,
         "SeatPlayer",
         Root::Named(name.to_string()),
     );
@@ -519,7 +521,7 @@ fn refused_not_forked(
     w: &mut Coordinator,
     grpc: String,
     reason: String,
-    domain: String,
+    aggregate: String,
     name: String,
     edition: String,
 ) {
@@ -528,7 +530,7 @@ fn refused_not_forked(
         assert_eq!(answer.status(), Some(status(&grpc)), "{answer:?}");
     }
     assert_eq!(answer.reason(), Some(reason.as_str()), "{answer:?}");
-    match domain.is_empty() {
+    match aggregate.is_empty() {
         true => {
             assert!(answer.arg("stream").is_some(), "{answer:?}");
             assert!(answer.arg("edition").is_some(), "{answer:?}");
@@ -536,7 +538,7 @@ fn refused_not_forked(
         false => {
             assert_eq!(
                 answer.arg("stream"),
-                Some(stream_text(w, &domain, &name, &edition).as_str())
+                Some(stream_text(w, &aggregate, &name, &edition).as_str())
             );
             assert_eq!(answer.arg("edition"), Some(edition.as_str()));
         }
@@ -545,8 +547,8 @@ fn refused_not_forked(
 
 #[then(regex = r#"^nothing is written(?: in edition "([\w-]+)")?$"#)]
 fn nothing_written(w: &mut Coordinator, _edition: String) {
-    for domain in w.domains.keys().cloned().collect::<Vec<_>>() {
-        for cover in w.store_covers(&domain) {
+    for aggregate in w.aggregates.keys().cloned().collect::<Vec<_>>() {
+        for cover in w.store_covers(&aggregate) {
             let own: Vec<_> = w.persisted(&cover).into_iter().filter(is_event).collect();
             assert!(own.is_empty(), "{cover:?}: {own:?}");
         }
@@ -560,14 +562,14 @@ fn no_fork_anywhere(w: &mut Coordinator, edition: String) {
 }
 
 #[given(regex = r#"^a (?:policy "\w+"|projector) with a handler for every "([\w-]+)" event$"#)]
-fn handler_for_every(w: &mut Coordinator, domain: String) {
-    w.domain(&domain);
+fn handler_for_every(w: &mut Coordinator, aggregate: String) {
+    w.aggregate(&aggregate);
 }
 
 #[when(regex = r#"^"([\w-]+)" "([\w-]+)" is loaded in edition "([\w-]+)" for a command$"#)]
-async fn loaded_for_command(w: &mut Coordinator, domain: String, name: String, edition: String) {
+async fn loaded_for_command(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     w.begin();
-    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     let book = w.command(&cover, "RecordPlayerChecked");
     w.handle(book).await;
 }
@@ -582,29 +584,31 @@ fn no_handler_given_fork(w: &mut Coordinator) {
     }
 }
 
-/// Every page of the histories each domain's business code was handed,
-/// by domain.
+/// Every page of the histories each aggregate's business code was handed,
+/// by aggregate.
 pub(crate) fn handed_pages(w: &mut Coordinator) -> Vec<(String, Vec<EventPage>)> {
-    let domains: Vec<String> = w.domains.keys().cloned().collect();
-    domains
+    let aggregates: Vec<String> = w.aggregates.keys().cloned().collect();
+    aggregates
         .into_iter()
-        .flat_map(|domain| {
-            let handed: Vec<Vec<EventPage>> = (w.business(&domain).delivered().iter())
+        .flat_map(|aggregate| {
+            let handed: Vec<Vec<EventPage>> = (w.business(&aggregate).delivered().iter())
                 .map(|delivered| {
                     (delivered.history())
                         .map(|h| h.pages.clone())
                         .unwrap_or_default()
                 })
                 .collect();
-            handed.into_iter().map(move |pages| (domain.clone(), pages))
+            handed
+                .into_iter()
+                .map(move |pages| (aggregate.clone(), pages))
         })
         .collect()
 }
 
 #[then("business code is handed only pages of the event arm")]
 fn only_event_pages(w: &mut Coordinator) {
-    for (domain, pages) in handed_pages(w) {
-        assert!(pages.iter().all(is_event), "{domain}: {pages:?}");
+    for (aggregate, pages) in handed_pages(w) {
+        assert!(pages.iter().all(is_event), "{aggregate}: {pages:?}");
     }
 }
 
@@ -616,16 +620,16 @@ fn router_never_given(w: &mut Coordinator) {
 #[when(
     regex = r#"^a client sends a command whose payload is an io\.angzarr\.v1\.EditionCreated to "([\w-]+)" "([\w-]+)"$"#
 )]
-async fn sends_edition_created(w: &mut Coordinator, domain: String, name: String) {
+async fn sends_edition_created(w: &mut Coordinator, aggregate: String, name: String) {
     w.begin();
-    let cover = w.cover(&domain, &name);
+    let cover = w.cover(&aggregate, &name);
     let mut book = w.command(&cover, "Placeholder");
     if let Some(page) = book.page.as_mut() {
         page.payload = Some(angzarr_embedded::pack(
-            &angzarr_embedded::v1::EditionCreated {},
+            &angzarr_embedded::v1::EditionCreated { parent: None },
         ));
     }
-    w.business(&domain).rule(crate::tests::business::Rule {
+    w.business(&aggregate).rule(crate::tests::business::Rule {
         input: "EditionCreated".to_string(),
         once: None,
         refusal: crate::tests::business::unknown_command_type("/io.angzarr.v1.EditionCreated")
@@ -638,7 +642,7 @@ async fn sends_edition_created(w: &mut Coordinator, domain: String, name: String
 fn no_fork_written(w: &mut Coordinator) {
     let editions = w.store.list_editions().ready().expect("the editions list");
     let main_forks: usize = w
-        .domains
+        .aggregates
         .keys()
         .cloned()
         .collect::<Vec<_>>()
@@ -666,9 +670,9 @@ fn refused_type_url(w: &mut Coordinator, grpc: String, reason: String, type_url:
 #[given(
     regex = r#"^"([\w-]+)" "([\w-]+)" (?:on the main timeline|in edition "([\w-]+)") gains (\d+) (?:more events|events?(?: of its own)?)$"#
 )]
-fn gains(w: &mut Coordinator, domain: String, name: String, edition: String, count: usize) {
+fn gains(w: &mut Coordinator, aggregate: String, name: String, edition: String, count: usize) {
     let edition = (!edition.is_empty()).then_some(edition);
-    let cover = in_edition(&w.cover(&domain, &name), edition.as_deref());
+    let cover = in_edition(&w.cover(&aggregate, &name), edition.as_deref());
     // An edition's own event is told apart from main's by its type.
     let event = match edition {
         Some(_) => "HappenedInEdition",
@@ -678,10 +682,10 @@ fn gains(w: &mut Coordinator, domain: String, name: String, edition: String, cou
 }
 
 #[when(regex = r#"^"([\w-]+)" "([\w-]+)" is loaded in edition "([\w-]+)"$"#)]
-fn loaded_in(w: &mut Coordinator, domain: String, name: String, edition: String) {
+fn loaded_in(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     // The load is the store's read of the edition's stream, the one the
     // kernel loads a stream through: a then reads it again.
-    w.speak_of_stream(in_edition(&w.cover(&domain, &name), Some(&edition)));
+    w.speak_of_stream(in_edition(&w.cover(&aggregate, &name), Some(&edition)));
 }
 
 #[then(
@@ -780,7 +784,7 @@ impl EditionStore {
         let head = slice.next_sequence;
         let page = angzarr_embedded::angzarr_ports::edition_ended(head, meta);
         let write =
-            angzarr_embedded::Write::append(at.domain, at, head, std::slice::from_ref(&page));
+            angzarr_embedded::Write::append(at.aggregate, at, head, std::slice::from_ref(&page));
         self.inner.write(write).await?;
         Ok(true)
     }
@@ -818,7 +822,7 @@ async fn end(w: &mut Coordinator, name: &str) {
 }
 
 /// The quoted streams of `text`, `"player" "p-1" and "table" "t-1"`, as
-/// (domain, root) pairs.
+/// (aggregate, root) pairs.
 fn streams_named(text: &str) -> Vec<(String, String)> {
     let quoted: Vec<String> = text
         .split('"')
@@ -836,28 +840,34 @@ fn streams_named(text: &str) -> Vec<(String, String)> {
     regex = r#"^("[\w-]+" "[\w-]+" and "[\w-]+" "[\w-]+") are forked into edition "([\w-]+)"$"#
 )]
 fn both_forked(w: &mut Coordinator, streams: String, edition: String) {
-    for (domain, name) in streams_named(&streams) {
-        forked_into(w, domain, name, edition.clone(), String::new());
+    for (aggregate, name) in streams_named(&streams) {
+        forked_into(w, aggregate, name, edition.clone(), String::new());
     }
 }
 
 #[given(regex = r#"^"([\w-]+)" "([\w-]+)" is also forked into edition "([\w-]+)"$"#)]
-fn also_forked(w: &mut Coordinator, domain: String, name: String, edition: String) {
-    forked_into(w, domain, name, edition, String::new());
+fn also_forked(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
+    forked_into(w, aggregate, name, edition, String::new());
 }
 
 #[given(
     regex = r#"^"([\w-]+)" "([\w-]+)" was forked into edition "([\w-]+)" with ForkStream, and no policy flow leads to it from "[\w-]+"$"#
 )]
-fn forked_apart(w: &mut Coordinator, domain: String, name: String, edition: String) {
-    forked_into(w, domain, name, edition, String::new());
+fn forked_apart(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
+    forked_into(w, aggregate, name, edition, String::new());
 }
 
 #[given(
     regex = r#"^the edition store (fails the first|keeps failing every) append to "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"(?:, then takes it)?$"#
 )]
-fn fails_appends(w: &mut Coordinator, how: String, domain: String, name: String, edition: String) {
-    let stream = in_edition(&w.cover(&domain, &name), Some(&edition));
+fn fails_appends(
+    w: &mut Coordinator,
+    how: String,
+    aggregate: String,
+    name: String,
+    edition: String,
+) {
+    let stream = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     let times = (how == "fails the first").then_some(1);
     w.end_fault = Some(EndFault { stream, times });
 }
@@ -875,8 +885,14 @@ fn end_answers(w: &mut Coordinator, grpc: String, reason: String) {
 #[then(
     regex = r#"^"([\w-]+)" "([\w-]+)" in edition "([\w-]+)" holds (one|none)(?: EditionEnded)?$"#
 )]
-fn holds_ended(w: &mut Coordinator, domain: String, name: String, edition: String, count: String) {
-    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+fn holds_ended(
+    w: &mut Coordinator,
+    aggregate: String,
+    name: String,
+    edition: String,
+    count: String,
+) {
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     let expected = usize::from(count == "one");
     assert_eq!(ended_pages(w, &cover), expected, "{cover:?}");
 }
@@ -884,8 +900,8 @@ fn holds_ended(w: &mut Coordinator, domain: String, name: String, edition: Strin
 #[given(
     regex = r#"^"([\w-]+)" "([\w-]+)" is forked into edition "([\w-]+)" and its EditionEnded is written$"#
 )]
-async fn forked_and_ended(w: &mut Coordinator, domain: String, name: String, edition: String) {
-    forked_into(w, domain, name, edition.clone(), String::new());
+async fn forked_and_ended(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
+    forked_into(w, aggregate, name, edition.clone(), String::new());
     end(w, &edition).await;
     assert!(matches!(w.ended.last(), Some(Ok(1))), "{:?}", w.ended);
 }
@@ -905,7 +921,7 @@ fn write_ended(w: &mut Coordinator, cover: &Cover) {
     let at = crate::tests::world::sref(cover);
     w.store
         .write(angzarr_embedded::Write::append(
-            at.domain,
+            at.aggregate,
             at,
             head,
             &[page],
@@ -916,8 +932,8 @@ fn write_ended(w: &mut Coordinator, cover: &Cover) {
 
 #[given(regex = r#"^(.+) in edition "([\w-]+)" already holds? their EditionEnded$"#)]
 fn already_ended(w: &mut Coordinator, streams: String, edition: String) {
-    for (domain, name) in streams_named(&streams) {
-        let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+    for (aggregate, name) in streams_named(&streams) {
+        let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
         write_ended(w, &cover);
     }
 }
@@ -944,15 +960,15 @@ fn is_ended(page: &angzarr_embedded::v1::EventPage) -> bool {
     )
 }
 
-/// Every stream forked in `edition`, in the scenario's domains.
+/// Every stream forked in `edition`, in the scenario's aggregates.
 fn forked_in(w: &Coordinator, edition: &str) -> Vec<Cover> {
-    let domains: Vec<String> = w.domains.keys().cloned().collect();
-    let mut covers: Vec<Cover> = domains
+    let aggregates: Vec<String> = w.aggregates.keys().cloned().collect();
+    let mut covers: Vec<Cover> = aggregates
         .iter()
         .flat_map(|d| w.store_covers(d))
         .filter(|c| c.edition.as_deref() == Some(edition))
         .collect();
-    covers.sort_by_key(|c| (c.domain.clone(), c.root.clone().map(|r| r.value)));
+    covers.sort_by_key(|c| (c.aggregate.clone(), c.root.clone().map(|r| r.value)));
     covers.dedup();
     covers
 }
@@ -972,8 +988,8 @@ fn finds_both(w: &mut Coordinator, streams: String, edition: String) {
         "{:?}",
         w.ended
     );
-    for (domain, name) in streams_named(&streams) {
-        let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+    for (aggregate, name) in streams_named(&streams) {
+        let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
         assert_eq!(ended_pages(w, &cover), 1, "{cover:?}");
     }
 }
@@ -1014,8 +1030,8 @@ fn no_policy_called(w: &mut Coordinator) {
     for def in &w.policies {
         assert!(locked(&def.script).sources.is_empty(), "{}", def.name);
     }
-    for domain in w.domains.keys().cloned().collect::<Vec<_>>() {
-        assert!(w.business(&domain).delivered().is_empty(), "{domain}");
+    for aggregate in w.aggregates.keys().cloned().collect::<Vec<_>>() {
+        assert!(w.business(&aggregate).delivered().is_empty(), "{aggregate}");
     }
 }
 
@@ -1056,8 +1072,8 @@ fn end_answers_ok(w: &mut Coordinator) {
 }
 
 #[then(regex = r#"^"([\w-]+)" "([\w-]+)" in edition "([\w-]+)" gains nothing$"#)]
-fn gains_nothing(w: &mut Coordinator, domain: String, name: String, edition: String) {
-    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+fn gains_nothing(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     assert!(w.persisted(&cover).is_empty(), "{:?}", w.persisted(&cover));
 }
 
@@ -1087,11 +1103,11 @@ fn command_dead_lettered(w: &mut Coordinator) {
 async fn input_arrives(
     w: &mut Coordinator,
     input: String,
-    domain: String,
+    aggregate: String,
     name: String,
     edition: String,
 ) {
-    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     match input.as_str() {
         "a client's command" => {
             w.begin();
@@ -1099,12 +1115,12 @@ async fn input_arrives(
             w.handle(book).await;
         }
         "a client's fact" => {
-            w.business(&domain).declare_fact("PlayerArrived");
+            w.business(&aggregate).declare_fact("PlayerArrived");
             w.begin();
             let book = w.fact(&cover, "PlayerArrived", "arrival-1");
             w.handle(book).await;
         }
-        _ => reaction_arrives(w, &domain, &name, &edition).await,
+        _ => reaction_arrives(w, &aggregate, &name, &edition).await,
     }
 }
 
@@ -1116,20 +1132,20 @@ fn client_answered_it(w: &mut Coordinator) {
 
 #[then("business code is not invoked and nothing is written")]
 fn not_invoked_nothing_written(w: &mut Coordinator) {
-    for domain in w.domains.keys().cloned().collect::<Vec<_>>() {
+    for aggregate in w.aggregates.keys().cloned().collect::<Vec<_>>() {
         assert!(
-            w.business(&domain).delivered().is_empty(),
-            "{domain} invoked"
+            w.business(&aggregate).delivered().is_empty(),
+            "{aggregate} invoked"
         );
     }
     nothing_written(w, String::new());
 }
 
 #[given(regex = r#"^"([\w-]+)" "([\w-]+)"'s EditionEnded is written$"#)]
-fn its_edition_ended(w: &mut Coordinator, domain: String, name: String) {
+fn its_edition_ended(w: &mut Coordinator, aggregate: String, name: String) {
     let root = crate::tests::world::root(&name);
     let forks: Vec<Cover> = w
-        .store_covers(&domain)
+        .store_covers(&aggregate)
         .into_iter()
         .filter(|cover| cover.edition.is_some() && cover.root.as_ref() == Some(&root))
         .collect();
@@ -1155,12 +1171,12 @@ fn last_of(w: &Coordinator, cover: &Cover, name: &str) -> Option<u64> {
 fn position_held(
     w: &mut Coordinator,
     policy: String,
-    domain: String,
+    aggregate: String,
     name: String,
     edition: String,
     event: String,
 ) {
-    let cover = in_edition(&w.cover(&domain, &name), Some(&edition));
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     let trigger = last_of(w, &cover, &event).expect("the trigger is recorded");
     assert!(w.position(&policy, &cover) <= trigger, "held at {trigger}");
 }

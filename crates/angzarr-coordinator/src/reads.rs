@@ -8,10 +8,10 @@ use crate::{Reach, Served};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NoReads;
 
-/// A coordinator with no read half serves no domain.
+/// A coordinator with no read half serves no aggregate.
 impl Served for NoReads {
-    fn reach(&self, domain: &str) -> Reach {
-        let _ = domain;
+    fn reach(&self, aggregate: &str) -> Reach {
+        let _ = aggregate;
         Reach::None
     }
 }

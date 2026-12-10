@@ -5,7 +5,7 @@
 //! [`Kernel::handle`] runs the book through the five steps (validate,
 //! identify, load then deduplicate, check the expected sequence, decide or
 //! ingest) and writes its events: ONE atomic write to the store, at the
-//! head the step loaded. Then every policy of its domain runs on every
+//! head the step loaded. Then every policy of its aggregate runs on every
 //! event of that stream from its own position on, in stream order
 //! (angzarr-project's policies.md §1): those events, and any it still owes
 //! before them (a step held by a store failure or [`OnPolicyBug::Stay`]),
@@ -43,7 +43,7 @@
 //!   [`OnPolicyBug`] says, so it is sent again; but a policy's fact refused
 //!   because its edition ended is skipped.
 //! - **A command refused with a typed refusal** reaches its policy's ONE
-//!   Translate callback (decision 14.89): the fact it answers goes to the
+//!   ReactToRefusal callback (decision 14.89): the fact it answers goes to the
 //!   stream of the triggering event as a step of its own, with the refused
 //!   command's id. A policy that does not translate answers a bug, and the
 //!   refused command is dead-lettered. A reaction the framework refuses
@@ -81,6 +81,7 @@ use angzarr_router::cpb;
 
 use angzarr_proto::v1::angzarr_dead_letter::Payload;
 
+use super::aggregate::Aggregate;
 use super::book::CommandBookExt;
 use super::check::{check, Arm, Checked, Identified, Input, Sampled};
 use super::coordinator::{
@@ -88,7 +89,6 @@ use super::coordinator::{
 };
 use super::coordinator::{forward, Contextual, Decided, Forwarded};
 use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, DeadLetterLog};
-use super::domain::Domain;
 use super::error::{class, Class};
 use super::error::{Failure, KernelError, Recovery, Step, StepError};
 use super::log;
@@ -502,7 +502,7 @@ impl Handled {
     /// ([`Recorded::state`]): from the commit itself, never read after it.
     /// `None` for a duplicate, which recorded nothing (a duplicate's stream
     /// is the caller's to [`Kernel::load`]).
-    pub fn state<D: Domain>(
+    pub fn state<D: Aggregate>(
         &self,
         stream: &Cover,
         registry: &Registry,
@@ -554,7 +554,7 @@ impl<'k> Kernel<'k> {
     }
 
     /// Measures through `metrics` (angzarr-ports' metrics port): each
-    /// input's causation depth for the domain that takes it, and each
+    /// input's causation depth for the aggregate that takes it, and each
     /// refusal per command and refusal type. By default the global
     /// OpenTelemetry meter provider's ([`GlobalOpenTelemetry`]): an
     /// application installs its provider (and so its exporter), or every
@@ -596,16 +596,16 @@ impl<'k> Kernel<'k> {
         self
     }
 
-    /// Stores the snapshots each domain's state offers as `policy` says
+    /// Stores the snapshots each aggregate's state offers as `policy` says
     /// (docs/design/snapshots.md §1): how many events a stream gains
-    /// between them, per domain ([`SnapshotPolicy::every_write`] unless
+    /// between them, per aggregate ([`SnapshotPolicy::every_write`] unless
     /// told otherwise).
     pub fn snapshot_policy(mut self, policy: &'k SnapshotPolicy) -> Kernel<'k> {
         self.snapshots = policy;
         self
     }
 
-    /// Which of the snapshots each domain's state offers this kernel stores.
+    /// Which of the snapshots each aggregate's state offers this kernel stores.
     pub fn snapshots(&self) -> &SnapshotPolicy {
         self.snapshots
     }
@@ -667,8 +667,8 @@ impl<'k> Kernel<'k> {
     /// (conflict-modes.md); a race lost at the write (another write to the
     /// stream landed first) is run again on the new head, under the race
     /// re-run cap ([`OnRetryable::max_race_runs`]), and at the cap given
-    /// up, [`KernelError::RetryCapExhausted`]. A cover of another domain
-    /// than `D` is [`KernelError::WrongDomain`]; a remote domain's command
+    /// up, [`KernelError::RetryCapExhausted`]. A cover of another aggregate
+    /// than `D` is [`KernelError::WrongAggregate`]; a remote aggregate's command
     /// goes to its coordinator ([`Registry::remote`]). Business code stays
     /// synchronous and pure, each dispatch awaited; the future is `Send`
     /// whenever the store's are.
@@ -679,7 +679,7 @@ impl<'k> Kernel<'k> {
         sampled: &Sampled,
     ) -> Result<Answer, Failure<Infallible>>
     where
-        D: Domain,
+        D: Aggregate,
         S: Store,
     {
         answer(self.handle_refusable::<D, S>(store, book, sampled).await)
@@ -693,7 +693,7 @@ impl<'k> Kernel<'k> {
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Rejected>>
     where
-        D: Domain,
+        D: Aggregate,
         S: Store,
     {
         let checked = self.check::<D>(book.into())?;
@@ -714,7 +714,7 @@ impl<'k> Kernel<'k> {
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Infallible>>
     where
-        D: Domain,
+        D: Aggregate,
         S: Store,
     {
         recorded(self.record_refusable::<D, S>(store, book, sampled).await)
@@ -728,7 +728,7 @@ impl<'k> Kernel<'k> {
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Rejected>>
     where
-        D: Domain,
+        D: Aggregate,
         S: Store,
     {
         let checked = self.check::<D>(book.into())?;
@@ -738,8 +738,8 @@ impl<'k> Kernel<'k> {
     /// The `D` stream `stream` as the kernel's step 3 loads it, and its
     /// head: the newest snapshot the registry takes, then the events after
     /// it, each checked and upcast as replay checks it; a stream with no
-    /// events is `D`'s fresh state at head 0. A cover of another domain is
-    /// [`KernelError::WrongDomain`]. What a caller decides from before it
+    /// events is `D`'s fresh state at head 0. A cover of another aggregate is
+    /// [`KernelError::WrongAggregate`]. What a caller decides from before it
     /// sends, as [`Kernel::handle_shaped`] does.
     pub async fn load<D, S>(
         &self,
@@ -747,11 +747,11 @@ impl<'k> Kernel<'k> {
         stream: &Cover,
     ) -> Result<(Stream<D>, u64), KernelError>
     where
-        D: Domain,
+        D: Aggregate,
         S: Store,
     {
-        if stream.domain != D::NAME {
-            return Err(KernelError::WrongDomain {
+        if stream.aggregate != D::NAME {
+            return Err(KernelError::WrongAggregate {
                 stream: stream.clone(),
                 expected: D::NAME,
             });
@@ -788,7 +788,7 @@ impl<'k> Kernel<'k> {
         shape: impl FnMut(&D::State) -> (Option<P>, T),
     ) -> Result<(Option<Answer>, T), Failure<Infallible>>
     where
-        D: Domain,
+        D: Aggregate,
         S: Store,
         P: super::payload::Payload,
     {
@@ -807,7 +807,7 @@ impl<'k> Kernel<'k> {
         mut shape: impl FnMut(&D::State) -> (Option<P>, T),
     ) -> Result<(Option<Answer>, T), Failure<Rejected>>
     where
-        D: Domain,
+        D: Aggregate,
         S: Store,
         P: super::payload::Payload,
     {
@@ -914,10 +914,10 @@ impl<'k> Kernel<'k> {
         Ok(())
     }
 
-    /// Handle one book for whatever registered domain's stream it names, as
-    /// [`Kernel::handle`] does: for a domain registered as a bare
+    /// Handle one book for whatever registered aggregate's stream it names, as
+    /// [`Kernel::handle`] does: for an aggregate registered as a bare
     /// `CommandHandler` ([`Registry::command_handler`]), which has no
-    /// typed [`Domain`].
+    /// typed [`Aggregate`].
     pub async fn handle_any<S: Store>(
         &self,
         store: &S,
@@ -927,7 +927,7 @@ impl<'k> Kernel<'k> {
         answer(self.any(store, book.into(), sampled).await)
     }
 
-    /// Record one fact for whatever registered domain's stream it names,
+    /// Record one fact for whatever registered aggregate's stream it names,
     /// as [`Kernel::record`] does.
     pub async fn record_any<S: Store>(
         &self,
@@ -938,7 +938,7 @@ impl<'k> Kernel<'k> {
         recorded(self.any(store, book.into(), sampled).await)
     }
 
-    /// `input`, for whatever registered domain's stream it names, its
+    /// `input`, for whatever registered aggregate's stream it names, its
     /// refusal still the internal failure.
     async fn any<S: Store>(
         &self,
@@ -952,14 +952,14 @@ impl<'k> Kernel<'k> {
     }
 
     /// SIMPLE (angzarr's `HandleSync`, docs/design/command-handling.md
-    /// §10): `book`, for whatever registered domain's stream it names, as
+    /// §10): `book`, for whatever registered aggregate's stream it names, as
     /// [`Kernel::handle_any`] handles it, answered once each projector
     /// `projectors` names has projected the events, with each one's
     /// [`Projection`](crate::v1::Projection) ([`HandledSync`](super::HandledSync);
     /// see [`super::sync`]). A name listed twice is waited for once.
     /// Refused before anything runs: naming none
     /// ([`KernelError::SyncNoProjectors`]), or one not registered for the
-    /// events of the book's domain, an unknown name included
+    /// events of the book's aggregate, an unknown name included
     /// ([`KernelError::SyncProjectorNotSubscribed`]); a malformed book is
     /// refused as [`Kernel::handle_any`] refuses it. A named projector that
     /// fails, or outlasts the deadline ([`Kernel::sync_within`]), fails the
@@ -999,7 +999,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<super::HandledSync, Failure<Rejected>> {
         let checked = check(input, self.registry.catalog())
             .map_err(|m| Failure::Kernel(KernelError::Malformed(m)))?;
-        let names = super::sync::named(projectors, checked.domain(), self.registry)
+        let names = super::sync::named(projectors, checked.aggregate(), self.registry)
             .map_err(Failure::Kernel)?;
         let stream = checked.cover().clone();
         let mut waited = Waited::new(names, self.sync_deadline, self.wait);
@@ -1118,12 +1118,12 @@ impl<'k> Kernel<'k> {
     }
 
     /// Run every policy step still owed, by position: for each stream of
-    /// each policy's source domain, the events from the lowest of its
+    /// each policy's source aggregate, the events from the lowest of its
     /// policies' positions on, each policy for each event it has yet to
     /// handle, each step as [`Kernel::handle`] runs them (deduplicated, so
     /// a step that landed before a crash is not repeated; one write each,
     /// its policy's position in the policy's write after it). What an application runs at start,
-    /// after a crash, or after adding a policy to a domain with history.
+    /// after a crash, or after adding a policy to an aggregate with history.
     /// A purged stream is resumed like any: its tombstone is no event a
     /// policy is called for, and its position moves past it with the next.
     /// Returns what the steps recorded, and the dead letters they wrote.
@@ -1144,7 +1144,7 @@ impl<'k> Kernel<'k> {
     /// Purge `stream` of the events after its last tombstone, guarded by
     /// the head the caller read (`expected`, as [`Purge::purge`] takes it),
     /// and ANNOUNCE it: the tombstone the purge appended is handed, as a
-    /// committed book, to every registered projector of the stream's domain
+    /// committed book, to every registered projector of the stream's aggregate
     /// before this returns, as a commit's events are, so an inline read
     /// model forgets what was purged with no catch-up. Answers how many
     /// events were removed. A purge that removed none appended no
@@ -1292,7 +1292,7 @@ impl<'k> Kernel<'k> {
                     && book
                         .cover
                         .as_ref()
-                        .is_some_and(|c| entry.sources.contains(&c.domain))
+                        .is_some_and(|c| entry.sources.contains(&c.aggregate))
             };
             if let Some(waited) = waited.as_deref_mut().filter(|w| w.waits_for(&entry.name)) {
                 let books = committed.again.into_iter().chain(committed.steps);
@@ -1371,11 +1371,11 @@ impl<'k> Kernel<'k> {
     }
 
     /// Step 1 for a `D` stream: the input checked, and naming a `D` stream.
-    fn check<D: Domain>(&self, input: Input) -> Result<Checked, Failure<Rejected>> {
+    fn check<D: Aggregate>(&self, input: Input) -> Result<Checked, Failure<Rejected>> {
         let checked = check(input, self.registry.catalog())
             .map_err(|m| Failure::Kernel(KernelError::Malformed(m)))?;
-        if checked.domain() != D::NAME {
-            return Err(Failure::Kernel(KernelError::WrongDomain {
+        if checked.aggregate() != D::NAME {
+            return Err(Failure::Kernel(KernelError::WrongAggregate {
                 stream: checked.cover().clone(),
                 expected: D::NAME,
             }));
@@ -1499,7 +1499,7 @@ enum Origin {
     Duplicate(EventBook),
     /// It was decided, and wrote its events (perhaps none).
     Wrote,
-    /// Its domain is remote: its coordinator's answer.
+    /// Its aggregate is remote: its coordinator's answer.
     Forwarded(Forwarded),
 }
 
@@ -1581,14 +1581,15 @@ impl<'k> Run<'k> {
         }
     }
 
-    /// [`decide`], measured: the input's causation depth for the domain
+    /// [`decide`], measured: the input's causation depth for the aggregate
     /// taking it (rule A21: no chain is capped, a runaway shows here), and
     /// its refusal per command and refusal type (rule A13: a refusal is an
     /// OK answer, so no status metric shows it). Only a decision this
     /// kernel makes is measured; a forwarded input is its coordinator's.
     async fn decided(&self, contextual: &Contextual) -> Result<Decided, Failure<Rejected>> {
         let input = &contextual.command;
-        self.metrics.causation_depth(input.domain(), input.depth());
+        self.metrics
+            .causation_depth(input.aggregate(), input.depth());
         let decided = decide(contextual, self.sampled, self.registry, self.letters).await;
         if let Err(Failure::Rejected(rejected)) = &decided {
             let command_type = super::payload::type_name(&contextual.current.type_url);
@@ -1676,7 +1677,7 @@ impl<'k> Run<'k> {
                 write_at_cap(
                     self.letters,
                     payload,
-                    Component::domain(self.registry.catalog(), command.domain()),
+                    Component::aggregate(self.registry.catalog(), command.aggregate()),
                     Cause::Kernel(error),
                     tries.retries,
                 );
@@ -1704,7 +1705,7 @@ impl<'k> Run<'k> {
         port: &mut P,
         identified: Identified,
     ) -> Result<Origin, Failure<Rejected>> {
-        if let Some(Target::Remote(remote)) = self.registry.target(identified.domain()) {
+        if let Some(Target::Remote(remote)) = self.registry.target(identified.aggregate()) {
             let forwarded = forward(remote, &identified, self.letters).await?;
             return Ok(Origin::Forwarded(forwarded));
         }
@@ -1745,7 +1746,7 @@ impl<'k> Run<'k> {
     /// never moves past an event its policy has not settled, whichever
     /// step's write set the stream off. A policy whose position is past an
     /// event has handled it. Every stream is settled, an edition's as main's: the
-    /// policies of its source domain react in the edition (decision
+    /// policies of its source aggregate react in the edition (decision
     /// 14.107). A framework meta-event (an edition's fork) is never a
     /// trigger: no policy is called for it (decision 14.106).
     async fn settle_stream<P: Port>(
@@ -1755,7 +1756,7 @@ impl<'k> Run<'k> {
         path: &[Step],
     ) -> Result<(), Failed> {
         let registry = self.registry;
-        let policies: Vec<_> = registry.policies(&source.domain).collect();
+        let policies: Vec<_> = registry.policies(&source.aggregate).collect();
         if policies.is_empty() {
             return Ok(());
         }
@@ -1766,21 +1767,23 @@ impl<'k> Run<'k> {
         }
         let owed = positions.iter().copied().min().unwrap_or_default();
         let slice = port.read_from(source, owed).await.map_err(store)?;
-        let sidecar = registry.catalog().upcast_port(&source.domain);
+        let sidecar = registry.catalog().upcast_port(&source.aggregate);
         for page in &slice.pages {
             if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
                 continue;
             }
             let parts = match sidecar {
-                Some(sidecar) => upcast_pages(sidecar, &source.domain, std::slice::from_ref(page))
-                    .await
-                    .map_err(|error| {
-                        let error = KernelError::Upcast {
-                            stream: source.clone(),
-                            error,
-                        };
-                        (path.to_vec(), StepError::Kernel(error))
-                    })?,
+                Some(sidecar) => {
+                    upcast_pages(sidecar, &source.aggregate, std::slice::from_ref(page))
+                        .await
+                        .map_err(|error| {
+                            let error = KernelError::Upcast {
+                                stream: source.clone(),
+                                error,
+                            };
+                            (path.to_vec(), StepError::Kernel(error))
+                        })?
+                }
                 None => vec![page.clone()],
             };
             for (k, policy) in policies.iter().enumerate() {
@@ -1829,7 +1832,7 @@ impl<'k> Run<'k> {
     /// position moves past the event (or stays, under
     /// [`OnPolicyBug::Stay`]); a fact its destination dead-lettered is its
     /// step done; a command refused with a typed refusal goes to the
-    /// policy's Translate ([`Run::refusal_step`]); one the framework
+    /// policy's ReactToRefusal ([`Run::refusal_step`]); one the framework
     /// refuses is dead-lettered, never translated, and a destination's own
     /// ABORTED is its bug ([`route::from_handler`]). Every output is dispatched,
     /// whatever came of those before it (policies.md §5): the step answers
@@ -1940,7 +1943,7 @@ impl<'k> Run<'k> {
             failure if delivered.arm() == Arm::Fact => Err(self
                 .fact_failed(port, (policy, event), positions, failure)
                 .await),
-            // A typed refusal goes to the policy's Translate.
+            // A typed refusal goes to the policy's ReactToRefusal.
             Failure::Rejected(rejected) => {
                 let refused = (&rejected, &delivered);
                 let stepped = self
@@ -2188,12 +2191,12 @@ impl<'k> Run<'k> {
     }
 
     /// `delivered`'s refusal fact (decision 46 #5, the one refusal path):
-    /// the policy's Translate, handed the trigger, the refused command as
+    /// the policy's ReactToRefusal, handed the trigger, the refused command as
     /// it was delivered and its target's typed refusal (`rejected`),
     /// answers a fact of the policy's source as a payload, which the kernel
     /// addresses to the trigger's exact stream with the refused command's
     /// id and correlation (decision 14.42) and delivers as a step of its
-    /// own. Translate's failure, a policy with no callback's
+    /// own. ReactToRefusal's failure, a policy with no callback's
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER` included, is the policy's bug:
     /// the refused command dead-lettered, and only `positions` written
     /// (unless the kernel says to stay: [`OnPolicyBug::Stay`]). A refusal
@@ -2209,7 +2212,10 @@ impl<'k> Run<'k> {
         (rejected, delivered): (&Rejected, &Identified),
         positions: &[Advance<'_>],
     ) -> Result<Stepped, (StepError, bool)> {
-        let fact = match self.translate(policy, event, (rejected, delivered)).await {
+        let fact = match self
+            .react_to_refusal(policy, event, (rejected, delivered))
+            .await
+        {
             Ok(fact) => fact,
             Err(failed) => {
                 self.past_bug(port, positions)
@@ -2244,24 +2250,25 @@ impl<'k> Run<'k> {
         Ok(Stepped::Nothing)
     }
 
-    /// `policy`'s Translate of `delivered`, refused with `rejected` for
-    /// `event`: the refusal fact's payload, or the policy's bug (its own
+    /// `policy`'s ReactToRefusal of `delivered`, refused with `rejected` for
+    /// `event`: the refusal fact's payload (its answer's first fact output;
+    /// none is an empty payload), or the policy's bug (its own
     /// ABORTED included, [`route::from_handler`]), the refused command
     /// dead-lettered. Inline ([`Run::refusal_step`]) and relayed from the
     /// outbox alike.
-    pub(super) async fn translate(
+    pub(super) async fn react_to_refusal(
         &self,
         policy: &PolicyEntry,
         event: &EventBook,
         (rejected, delivered): (&Rejected, &Identified),
     ) -> Result<prost_types::Any, StepError> {
-        let request = cpb::TranslateRequest {
+        let request = cpb::ReactToRefusalRequest {
             trigger: Some(event.clone()),
             command: delivered.to_command(),
             refusal: Some(rejected.refusal_object().clone()),
         };
-        let error = match policy.dispatch.translate(&request).await {
-            Ok(answer) => return Ok(answer.fact.unwrap_or_default()),
+        let error = match policy.dispatch.react_to_refusal(&request).await {
+            Ok(answer) => return Ok(first_fact(answer)),
             Err(error) => route::from_handler(error),
         };
         let failure = route::report(&error);
@@ -2316,7 +2323,7 @@ impl<'k> Run<'k> {
     ) -> Result<Stepped, Failure<Rejected>> {
         let kernel = Failure::Kernel;
         let store = |e| kernel(KernelError::Store(e));
-        if let Some(Target::Remote(remote)) = self.registry.target(command.domain()) {
+        if let Some(Target::Remote(remote)) = self.registry.target(command.aggregate()) {
             let forwarded = forward(remote, &command, self.letters).await?;
             if !positions.is_empty() {
                 port.write_positions(positions).await.map_err(store)?;
@@ -2397,7 +2404,7 @@ impl<'k> Run<'k> {
     }
 }
 
-/// The refusal fact `payload` that `policy`'s Translate answered for the
+/// The refusal fact `payload` that `policy`'s ReactToRefusal answered for the
 /// refused command `refused` (policies.md §4): addressed to the trigger's
 /// exact stream, its fact id the refused command's id, its correlation the
 /// refused command's, its provenance produced, naming the refused
@@ -2489,7 +2496,7 @@ impl Recorded {
     /// ([`Stream::decode_book`]), when asked: none for a stream the chain
     /// did not touch; [`KernelError::Replay`] for one that is not a `D`
     /// stream.
-    pub fn events<D: Domain>(
+    pub fn events<D: Aggregate>(
         &self,
         stream: &Cover,
         registry: &Registry,
@@ -2511,11 +2518,11 @@ impl Recorded {
     /// step wrote, folded as replay folds it ([`Stream::resume`],
     /// [`Stream::replay`]). From the commit itself: never read after it, so
     /// a write landing after the commit is not in it. `None` for a stream
-    /// no step of the chain decided on (one of a domain in another
+    /// no step of the chain decided on (one of an aggregate in another
     /// process included); [`KernelError::Replay`] for a stream that is not
     /// a `D` stream. The originating command's stream has a state even
     /// when its decision recorded no event.
-    pub fn state<D: Domain>(
+    pub fn state<D: Aggregate>(
         &self,
         stream: &Cover,
         registry: &Registry,
@@ -2542,6 +2549,20 @@ impl Recorded {
 // served policy's step through the outbox.
 #[path = "served.rs"]
 mod served;
+
+/// The fact a policy's ReactToRefusal answered: its first output in the
+/// fact arm, else an empty payload, which the trigger's aggregate refuses as
+/// it would any fact it does not take.
+fn first_fact(answer: cpb::ReactResponse) -> prost_types::Any {
+    answer
+        .outputs
+        .into_iter()
+        .find_map(|output| match output.body {
+            Some(cpb::output::Body::Fact(fact)) => Some(fact),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
 
 #[cfg(test)]
 #[path = "end_edition.test.rs"]

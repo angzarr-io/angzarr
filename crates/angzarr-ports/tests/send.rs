@@ -75,7 +75,7 @@ async fn a_shared_store_answers_its_record_and_its_listing() {
     let store = Arc::new(MemoryStore::new());
     let stream = main_stream("account", 1);
     store
-        .write(Write::append(stream.domain, stream, 0, &[page(0, 1)]))
+        .write(Write::append(stream.aggregate, stream, 0, &[page(0, 1)]))
         .await
         .unwrap();
     let marks = [Mark {

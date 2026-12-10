@@ -1,6 +1,6 @@
 //! Upcasting by type URL (decision 14.39): the kernel's own, the router
 //! has none. Every payload the kernel hands on is upcast first, through
-//! the domain's [`UpcastPort`]: its upcaster sidecar, or an in-process
+//! the aggregate's [`UpcastPort`]: its upcaster sidecar, or an in-process
 //! [`Upcaster`], called directly under the same contract.
 //!
 //! **The chain.** Rules are kept in registration order. Every rule whose
@@ -25,13 +25,13 @@
 //! before it is decoded. Upcasting commands is **discouraged**: it hides
 //! stale clients, which keep working so nobody upgrades them, and it is
 //! machinery for data that is never stored. Prefer evolving a command
-//! compatibly (add fields), or decoding both versions in the domain for a
+//! compatibly (add fields), or decoding both versions in the aggregate for a
 //! transition; upcast a command only as a migration aid with a planned
 //! removal. Event upcasters are permanent; stored events never go away.
 //!
 //! **Strict.** The chain passes an unknown type through and leaves the
 //! consequence to whoever decodes, and the decode is strict: after
-//! upcasting, a type the domain does not decode is refused naming its type
+//! upcasting, a type the aggregate does not decode is refused naming its type
 //! URL ([`KernelError::UnknownType`](super::KernelError::UnknownType) for a
 //! command, [`KernelError::Unreadable`](super::KernelError::Unreadable) for
 //! an event), never skipped. Typed rules ([`Upcaster::rule`]) record their
@@ -61,7 +61,7 @@ pub type UpcastFn = Box<dyn Fn(&Any) -> Result<Any, UpcastError> + Send + Sync>;
 /// Object-safe: the future is boxed ([`BoxFuture`]), `Send` on every target
 /// but `wasm32`, as the router's dispatch twins' are.
 pub trait UpcastPort: Send + Sync {
-    /// Every page of `request` through the chain, for `request.domain`.
+    /// Every page of `request` through the chain, for `request.aggregate`.
     fn upcast<'a>(
         &'a self,
         request: &'a UpcastRequest,
@@ -78,17 +78,17 @@ impl UpcastPort for Upcaster {
 }
 
 /// `payload`, an incoming command's or fact's, upcast through `port` for
-/// `domain` (decision 14.39): sent alone, as a lone payload with no page
+/// `aggregate` (decision 14.39): sent alone, as a lone payload with no page
 /// and no sequence, and answered as one payload keyed `NoSequence`
 /// (C-0820; decision 14.97). Any other answer is the rule's bug
 /// ([`UpcastError::AnswerKeys`]).
 pub(crate) async fn upcast_input(
     port: &dyn UpcastPort,
-    domain: &str,
+    aggregate: &str,
     payload: &Any,
 ) -> Result<Any, UpcastError> {
     let request = UpcastRequest {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         input: Some(upcast_request::Input::LonePayload(payload.clone())),
     };
     let mut answered = port.upcast(&request).await?.pages.into_iter();
@@ -104,16 +104,16 @@ pub(crate) async fn upcast_input(
     }
 }
 
-/// `pages` of a `domain` stream, read from the store, upcast through
+/// `pages` of an `aggregate` stream, read from the store, upcast through
 /// `port` (decision 14.39): sent as one request, the answer keyed by
 /// sequence, never by position (C-0819; decision 14.96), and spliced
 /// ([`spliced`]). No pages to send, no request.
 pub(crate) async fn upcast_pages(
     port: &dyn UpcastPort,
-    domain: &str,
+    aggregate: &str,
     pages: &[EventPage],
 ) -> Result<Vec<EventPage>, UpcastError> {
-    match pages_request(domain, pages) {
+    match pages_request(aggregate, pages) {
         None => Ok(pages.to_vec()),
         Some(request) => spliced(pages, port.upcast(&request).await?),
     }
@@ -127,10 +127,10 @@ fn sent(page: &EventPage) -> bool {
 
 /// The request upcasting the event pages of `pages`; `None` when there
 /// are none.
-fn pages_request(domain: &str, pages: &[EventPage]) -> Option<UpcastRequest> {
+fn pages_request(aggregate: &str, pages: &[EventPage]) -> Option<UpcastRequest> {
     let events: Vec<EventPage> = pages.iter().filter(|page| sent(page)).cloned().collect();
     (!events.is_empty()).then(|| UpcastRequest {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         input: Some(upcast_request::Input::Pages(cpb::UpcastPages { events })),
     })
 }
@@ -187,20 +187,20 @@ struct Rule {
     transform: Transform,
 }
 
-/// The rule table for one domain.
+/// The rule table for one aggregate.
 pub struct Upcaster {
     name: String,
-    domain: String,
+    aggregate: String,
     rules: Vec<Rule>,
 }
 
 impl Upcaster {
-    /// An empty upcaster named `name`, for `domain`: what a domain with
+    /// An empty upcaster named `name`, for `aggregate`: what an aggregate with
     /// nothing to upcast registers.
-    pub fn new(name: impl Into<String>, domain: impl Into<String>) -> Self {
+    pub fn new(name: impl Into<String>, aggregate: impl Into<String>) -> Self {
         Upcaster {
             name: name.into(),
-            domain: domain.into(),
+            aggregate: aggregate.into(),
             rules: Vec::new(),
         }
     }
@@ -223,7 +223,7 @@ impl Upcaster {
 
     /// Registers a typed rule from `From` to `To`: unpack `From`, run
     /// `step`, pack `To` ([`pack`](super::pack)). A step that cannot convert
-    /// returns the domain's own error as a report.
+    /// returns the aggregate's own error as a report.
     pub fn rule<From, To>(self, step: fn(From) -> Result<To, Report>) -> Self
     where
         From: Message + Name + Default + 'static,
@@ -286,9 +286,9 @@ impl Upcaster {
         &self.name
     }
 
-    /// The domain whose payloads this upcaster transforms.
-    pub fn domain(&self) -> &str {
-        &self.domain
+    /// The aggregate whose payloads this upcaster transforms.
+    pub fn aggregate(&self) -> &str {
+        &self.aggregate
     }
 
     /// The registered source types, in registration order.
@@ -338,11 +338,11 @@ impl Upcaster {
         Ok(vec![current])
     }
 
-    /// `pages` of a stream of its domain through the rule chain, as
+    /// `pages` of a stream of its aggregate through the rule chain, as
     /// [`upcast_pages`] has a port's answer: each page's event replaced by
     /// its payload, or by its split's parts in its place.
     pub(crate) fn upcast_stored(&self, pages: &[EventPage]) -> Result<Vec<EventPage>, UpcastError> {
-        match pages_request(&self.domain, pages) {
+        match pages_request(&self.aggregate, pages) {
             None => Ok(pages.to_vec()),
             Some(request) => spliced(pages, self.dispatch(&request)?),
         }
@@ -352,9 +352,9 @@ impl Upcaster {
     /// chain, answered keyed by its sequence, a split's parts keyed (n, 0),
     /// (n, 1), ... with the count on (n, 0) (decision 14.123), or a lone
     /// payload keyed `NoSequence` (decisions 14.96 and 14.97); a request
-    /// for another domain unchanged.
+    /// for another aggregate unchanged.
     pub fn dispatch(&self, request: &UpcastRequest) -> Result<UpcastResponse, UpcastError> {
-        let mine = request.domain == self.domain;
+        let mine = request.aggregate == self.aggregate;
         let pages = match &request.input {
             None => Vec::new(),
             Some(upcast_request::Input::LonePayload(payload)) => vec![cpb::Upcasted {
@@ -382,14 +382,14 @@ impl Upcaster {
         Ok(UpcastResponse { pages })
     }
 
-    /// Check the typed rules can all run, given the type URLs the domain
+    /// Check the typed rules can all run, given the type URLs the aggregate
     /// decodes: no two from one source, none registered before the rule
     /// producing its source, and every chain ending at a decodable type.
     /// Untyped rules ([`Upcaster::on_event`]) are not followed. Every
     /// problem is listed.
     pub fn check(&self, current: &[String]) -> Result<(), Vec<UpcastChainError>> {
         let problem = |problem| UpcastChainError {
-            domain: self.domain.clone(),
+            aggregate: self.aggregate.clone(),
             problem,
         };
         let typed: Vec<(usize, &str, &str)> = (self.rules.iter().enumerate())

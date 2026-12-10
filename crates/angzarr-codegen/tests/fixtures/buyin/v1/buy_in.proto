@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-// The buy-in: a process manager (a domain), started by StartBuyIn only.
+// The buy-in: a process manager (an aggregate), started by StartBuyIn only.
 package buyin.v1;
 
 import "io/angzarr/v1/options.proto";
@@ -8,7 +8,7 @@ import "io/angzarr/v1/options.proto";
 message BuyInState {
   option (io.angzarr.v1.component) = {
     component_name: "pmg-buyin"
-    process_manager: {domain: "buyin", starting_types: ["buyin.v1.StartBuyIn"]}
+    process_manager: {aggregate: "buyin", starting_types: ["buyin.v1.StartBuyIn"]}
   };
 
   bool started = 1;

@@ -5,11 +5,11 @@ import "io/angzarr/v1/options.proto";
 message ThingState {
   option (io.angzarr.v1.component) = {
     component_name: "things"
-    aggregate: {domain: "things"}
+    aggregate: {aggregate: "things"}
   };
 }
 
-// A projector of one input_domain, its entries leaving the domain unset or
+// A projector of one input_aggregate, its entries leaving the aggregate unset or
 // naming it: the one-entry list.
 message ThingView {
   option (io.angzarr.v1.component) = {

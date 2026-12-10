@@ -124,14 +124,14 @@ fn write_lines<W: Write, R: serde::Serialize>(
     out.flush().map_err(failed)
 }
 
-/// `domain:edition:root`, the edition empty for main: how a refusal names
+/// `aggregate:edition:root`, the edition empty for main: how a refusal names
 /// a stream.
 fn stream_text(cover: &Cover) -> String {
     match StreamRef::try_from(cover) {
-        Ok(s) => format!("{}:{}:{}", s.domain, s.edition.unwrap_or(""), s.root),
+        Ok(s) => format!("{}:{}:{}", s.aggregate, s.edition.unwrap_or(""), s.root),
         Err(_) => format!(
             "{}:{}:",
-            cover.domain,
+            cover.aggregate,
             cover.edition.as_deref().unwrap_or("")
         ),
     }
@@ -440,7 +440,7 @@ impl Counts {
 
 /// One stream folded by an app's build: its cover, its head and its state
 /// (its snapshot form, packed), what a re-fold digest writes (the store
-/// export/import plan, section 5.3). `None`: the domain takes no snapshot,
+/// export/import plan, section 5.3). `None`: the aggregate takes no snapshot,
 /// so its runtime has no form of the state to show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Digested {

@@ -1,7 +1,7 @@
 syntax = "proto3";
 
 // One aggregate whose commands refuse with typed refusals, several to a
-// command, one of them its domain's rejection codes as a Reason enum
+// command, one of them its aggregate's rejection codes as a Reason enum
 // (decision 14.50), and whose inputs return lists of events (decision 14.75).
 package pyshop.v1;
 
@@ -11,7 +11,7 @@ import "io/angzarr/v1/options.proto";
 message TillState {
   option (io.angzarr.v1.component) = {
     component_name: "till"
-    aggregate: {domain: "till"}
+    aggregate: {aggregate: "till"}
   };
 
   int64 balance = 1;

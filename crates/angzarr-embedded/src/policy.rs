@@ -16,7 +16,7 @@
 //!
 //! A policy's output is a root and a payload in the arm of its kind
 //! (`io.angzarr.component.v1.Output`; decision 14.78). The kernel
-//! addresses it (the policy's one output domain, at the root, in the
+//! addresses it (the policy's one output aggregate, at the root, in the
 //! trigger's edition) and stamps it with produced provenance (decision
 //! 14.119), either arm alike: its id [`ids::reaction_id`](super::ids::reaction_id)(trigger,
 //! [`Policy::NAME`], index), commands and facts counted in one index
@@ -26,7 +26,7 @@
 //! input. Its events name it as their causation (`EventMeta.causation`'s
 //! id), with its provenance, so the trigger edge is in the store.
 //!
-//! A target's cover is the target domain's, in **the source's edition**: a
+//! A target's cover is the target aggregate's, in **the source's edition**: a
 //! policy never crosses timelines.
 //!
 //! **Targeting from the event.** [`Policy::on_event`] receives the event
@@ -48,10 +48,10 @@ use angzarr_router::policy::{PolicyDispatch, RefusalContext};
 use coded_diagnostic::Report;
 use prost_types::Any;
 
+use super::aggregate::Aggregate;
 use super::catalog::Catalog;
 use super::check::{check, Arm, Checked, Input, Malformed};
 use super::dead_letter::{self, Cause, Component, DeadLetterLog};
-use super::domain::Domain;
 use super::markup::{Commands, DomainMessage, PolicyContext, TypeName};
 use super::misconfigured::Misconfigured;
 use super::payload::{type_name, Payload};
@@ -86,12 +86,12 @@ fn output_no_body() -> CodedError {
 }
 
 /// What a policy declares its outputs are held to: its name, its one
-/// output domain and its `sends` (decision 14.126), the full names of the
+/// output aggregate and its `sends` (decision 14.126), the full names of the
 /// commands and facts it may send.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Declared<'a> {
     pub(crate) name: &'a str,
-    pub(crate) output_domain: &'a str,
+    pub(crate) output_aggregate: &'a str,
     pub(crate) sends: &'a [String],
 }
 
@@ -100,7 +100,7 @@ pub(crate) struct Declared<'a> {
 /// against these rules; one failure refuses the whole answer as the
 /// policy's bug, INTERNAL:
 /// - **root**: named, 16 bytes (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`,
-///   naming the destination domain and the output's type; decision 14.36,
+///   naming the destination aggregate and the output's type; decision 14.36,
 ///   as amended);
 /// - **body**: a command or a fact, with its payload (a body-less output is
 ///   the same bug, `ANGZARR_REASON_POLICY_COMMAND_NO_ROOT` cannot name its
@@ -108,12 +108,12 @@ pub(crate) struct Declared<'a> {
 /// - **declared**: its type one the policy lists in its `sends`
 ///   (`ANGZARR_REASON_UNDECLARED_OUTPUT`, naming the policy and the
 ///   output's type; decision 14.126);
-/// - **not the trigger's own stream**: its own domain at another root is
+/// - **not the trigger's own stream**: its own aggregate at another root is
 ///   allowed, the trigger's root never, its edition being the trigger's
 ///   (`ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`, naming the stream and its
 ///   type; decision 14.71).
 ///
-/// Each passes as the stream it is for: the declared output domain at its
+/// Each passes as the stream it is for: the declared output aggregate at its
 /// root, in the `trigger` stream's edition (an Output names none, decision
 /// 14.78), with its body.
 pub(crate) fn check_outputs(
@@ -122,7 +122,7 @@ pub(crate) fn check_outputs(
     outputs: Vec<cpb::Output>,
 ) -> Result<Vec<(Cover, OutputBody)>, CodedError> {
     use angzarr_proto::v1::reason_args as args;
-    let output_domain = declared.output_domain;
+    let output_aggregate = declared.output_aggregate;
     let mut addressed = Vec::with_capacity(outputs.len());
     for output in outputs {
         let body = match output.body {
@@ -138,7 +138,7 @@ pub(crate) fn check_outputs(
                 super::route::spec_coded(
                     AngzarrReason::PolicyCommandNoRoot,
                     [
-                        (args::DOMAIN.to_string(), output_domain.to_string()),
+                        (args::AGGREGATE.to_string(), output_aggregate.to_string()),
                         (args::COMMAND_TYPE.to_string(), command_type.clone()),
                     ],
                 )
@@ -152,8 +152,8 @@ pub(crate) fn check_outputs(
                 ],
             ));
         }
-        let cover = cover_in(output_domain, trigger, &root);
-        if cover.domain == trigger.domain && cover.root == trigger.root {
+        let cover = cover_in(output_aggregate, trigger, &root);
+        if cover.aggregate == trigger.aggregate && cover.root == trigger.root {
             return Err(super::route::spec_coded(
                 AngzarrReason::PolicyTargetsItsTrigger,
                 [
@@ -184,9 +184,9 @@ impl OutputBody {
     }
 }
 
-/// What a policy sends commands to ([`Policy::Target`]): a domain known by
-/// its name and the commands it decides, wherever it is decided. Every [`Domain`] is one, so a policy
-/// targets a domain registered here by its own type; a domain a coordinator
+/// What a policy sends commands to ([`Policy::Target`]): an aggregate known by
+/// its name and the commands it decides, wherever it is decided. Every [`Aggregate`] is one, so a policy
+/// targets an aggregate registered here by its own type; an aggregate a coordinator
 /// elsewhere owns ([`Registry::remote`](super::Registry::remote)), or one
 /// served by a child process, is targeted by a command set written for it,
 /// with no stand-in aggregate:
@@ -195,7 +195,7 @@ impl OutputBody {
 /// pub struct Bank;
 ///
 /// impl CommandTarget for Bank {
-///     const DOMAIN: &'static str = "bank";
+///     const AGGREGATE: &'static str = "bank";
 ///     fn command_types() -> Vec<String> {
 ///         vec![TypeName::of::<wire::Deposit>().full_name()]
 ///     }
@@ -204,10 +204,10 @@ impl OutputBody {
 /// impl Decides<Deposit> for Bank {} // what `Commands<Bank>::to` takes
 /// ```
 pub trait CommandTarget: 'static {
-    /// The domain's name: the `Cover.domain` of the streams its commands
-    /// go to. Not `NAME`, so a domain's own [`Domain::NAME`] is never
+    /// The aggregate's name: the `Cover.aggregate` of the streams its commands
+    /// go to. Not `NAME`, so an aggregate's own [`Aggregate::NAME`] is never
     /// ambiguous where both traits are in scope.
-    const DOMAIN: &'static str;
+    const AGGREGATE: &'static str;
 
     /// The full names (`"pkg.v1.Deposit"`) of the commands it decides:
     /// what a compensation's undo is held to, never one of them (decision
@@ -215,10 +215,10 @@ pub trait CommandTarget: 'static {
     fn command_types() -> Vec<String>;
 }
 
-/// A domain is the target of its own commands: its name, and its
-/// [`Domain::Command`]'s types.
-impl<D: Domain> CommandTarget for D {
-    const DOMAIN: &'static str = D::NAME;
+/// An aggregate is the target of its own commands: its name, and its
+/// [`Aggregate::Command`]'s types.
+impl<D: Aggregate> CommandTarget for D {
+    const AGGREGATE: &'static str = D::NAME;
 
     fn command_types() -> Vec<String> {
         <D::Command as Payload>::type_urls()
@@ -228,10 +228,10 @@ impl<D: Domain> CommandTarget for D {
     }
 }
 
-/// What a policy reads events of ([`Policy::Source`]): a domain known by
+/// What a policy reads events of ([`Policy::Source`]): an aggregate known by
 /// its name and the events it records, wherever it is decided. Every
-/// [`Domain`] is one, so a policy is sourced from a domain registered here
-/// by its own type; a domain served by a child process (registered by
+/// [`Aggregate`] is one, so a policy is sourced from an aggregate registered here
+/// by its own type; an aggregate served by a child process (registered by
 /// [`Registry::command_handler`](super::Registry::command_handler), not
 /// written in Rust) is named by an event set written for it, with no
 /// stand-in aggregate:
@@ -240,7 +240,7 @@ impl<D: Domain> CommandTarget for D {
 /// pub struct Player;
 ///
 /// impl EventSource for Player {
-///     const DOMAIN: &'static str = "player";
+///     const AGGREGATE: &'static str = "player";
 ///     fn event_types() -> Vec<String> {
 ///         vec![TypeName::of::<wire::MoveDecided>().full_name()]
 ///     }
@@ -249,35 +249,35 @@ impl<D: Domain> CommandTarget for D {
 /// impl Ingests<Seated> for Player {} // what a policy's refusal fact may be
 /// ```
 ///
-/// A remote domain ([`Registry::remote`](super::Registry::remote)) is
+/// A remote aggregate ([`Registry::remote`](super::Registry::remote)) is
 /// never a policy's source here: its events are its coordinator's, and
 /// registering such a policy is refused
 /// ([`Misconfigured::RemoteSource`](super::Misconfigured::RemoteSource)).
 ///
-/// Its `DOMAIN` is [`CommandTarget::DOMAIN`]'s twin: for a type that is
-/// both (every [`Domain`]), name the one meant,
-/// `<Counter as EventSource>::DOMAIN`.
+/// Its `AGGREGATE` is [`CommandTarget::AGGREGATE`]'s twin: for a type that is
+/// both (every [`Aggregate`]), name the one meant,
+/// `<Counter as EventSource>::AGGREGATE`.
 pub trait EventSource: 'static {
-    /// The domain's name: the `Cover.domain` of the streams whose events
+    /// The aggregate's name: the `Cover.aggregate` of the streams whose events
     /// the policy reads, and to which its refusal facts go.
-    const DOMAIN: &'static str;
+    const AGGREGATE: &'static str;
 
     /// The full names (`"pkg.v1.MoveDecided"`) of the events it records:
     /// the events a policy that names no [`Policy::EVENTS`] reads.
     fn event_types() -> Vec<String>;
 }
 
-/// The domains a policy reads events of ([`Policy::Sources`]): one
+/// The aggregates a policy reads events of ([`Policy::Sources`]): one
 /// [`EventSource`], or two to four of them as a tuple, `(Order, Returns)`.
 pub trait EventSources: 'static {
-    /// Each source's domain and the full names of the events it records,
+    /// Each source's aggregate and the full names of the events it records,
     /// in order.
     fn sources() -> Vec<(&'static str, Vec<String>)>;
 }
 
 impl<S: EventSource> EventSources for S {
     fn sources() -> Vec<(&'static str, Vec<String>)> {
-        vec![(S::DOMAIN, S::event_types())]
+        vec![(S::AGGREGATE, S::event_types())]
     }
 }
 
@@ -286,7 +286,7 @@ macro_rules! sources {
     ($($source:ident),+) => {
         impl<$($source: EventSource),+> EventSources for ($($source,)+) {
             fn sources() -> Vec<(&'static str, Vec<String>)> {
-                vec![$(($source::DOMAIN, $source::event_types())),+]
+                vec![$(($source::AGGREGATE, $source::event_types())),+]
             }
         }
     };
@@ -296,10 +296,10 @@ sources!(A, B);
 sources!(A, B, C);
 sources!(A, B, C, D);
 
-/// A domain is the source of its own events: its name, and its
-/// [`Domain::Event`]'s types.
-impl<D: Domain> EventSource for D {
-    const DOMAIN: &'static str = D::NAME;
+/// An aggregate is the source of its own events: its name, and its
+/// [`Aggregate::Event`]'s types.
+impl<D: Aggregate> EventSource for D {
+    const AGGREGATE: &'static str = D::NAME;
 
     fn event_types() -> Vec<String> {
         <D::Event as Payload>::type_urls()
@@ -309,12 +309,12 @@ impl<D: Domain> EventSource for D {
     }
 }
 
-/// A refusal of a command a policy sent, as its ONE Translate callback
+/// A refusal of a command a policy sent, as its ONE ReactToRefusal callback
 /// reads it ([`Policy::on_refused`]; decision 14.89): the refused command
 /// as it was sent (its cover, its produced provenance and the id the
 /// kernel derived), the target's typed refusal, and the trigger the
 /// command was the policy's reaction to, with its metadata
-/// (`io.angzarr.component.v1.TranslateRequest`).
+/// (`io.angzarr.component.v1.ReactToRefusalRequest`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Refused {
     command: CommandBook,
@@ -326,7 +326,7 @@ pub struct Refused {
 impl Refused {
     /// A refusal for a callback's own unit tests: `command`, refused with
     /// `refusal`, the reaction to `trigger`, recorded with `meta`. The
-    /// kernel builds the real one from the Translate request.
+    /// kernel builds the real one from the ReactToRefusal request.
     pub fn new(command: CommandBook, refusal: Any, trigger: EventRef, meta: EventMeta) -> Refused {
         Refused {
             command,
@@ -336,7 +336,7 @@ impl Refused {
         }
     }
 
-    /// What the router hands a Translate callback, as a [`Refused`].
+    /// What the router hands a ReactToRefusal callback, as a [`Refused`].
     pub(crate) fn of(refusal: &Any, ctx: &RefusalContext<'_>) -> Refused {
         Refused {
             command: ctx.command.clone(),
@@ -394,7 +394,7 @@ impl Refused {
     }
 }
 
-/// The refusal a policy without a Translate callback answers (decision
+/// The refusal a policy without a ReactToRefusal callback answers (decision
 /// 14.89: a bug by default): `ANGZARR_REASON_NO_REFUSAL_HANDLER`, naming the
 /// refused command's type. What [`Policy::on_refused`] answers unless a
 /// policy translates.
@@ -405,13 +405,13 @@ pub fn no_refusal_handler(refused: &Refused) -> Report {
     )
 }
 
-/// Event → commands and facts: its source domains (the domains of the
-/// events it names, decision 14.118), one target domain, and what each
+/// Event → commands and facts: its source aggregates (the aggregates of the
+/// events it names, decision 14.118), one target aggregate, and what each
 /// source event is owed, each with the root of the target stream it is
 /// for. Stateless: what it owes is a function of the event.
 ///
 /// **Policies should not fail for business reasons**: they react to events
-/// the application's own domains created, so an `Err` from
+/// the application's own aggregates created, so an `Err` from
 /// [`Policy::on_event`] is a bug. It fails the step as
 /// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), a defect,
 /// dead-lettered by its code and args, its position moved past the
@@ -420,7 +420,7 @@ pub fn no_refusal_handler(refused: &Refused) -> Report {
 /// recorded by its target and never refused: one whose handler fails is
 /// dead-lettered there, and its step is done. Each command is decided by
 /// its target and may be refused with a typed refusal: the policy's ONE
-/// Translate callback ([`Policy::on_refused`]) turns it into a fact of its
+/// ReactToRefusal callback ([`Policy::on_refused`]) turns it into a fact of its
 /// source, which the kernel delivers to the trigger's stream; a policy that
 /// does not translate answers a bug, and the refused command is
 /// dead-lettered.
@@ -436,15 +436,15 @@ pub trait Policy: Send + Sync + 'static {
     /// ids, appended after what the old code wrote; history is never
     /// rewritten (angzarr decision 13.4).
     const NAME: &'static str;
-    /// The domains whose events it handles ([`EventSources`]): one
-    /// [`EventSource`] (a domain here, by its own type, or a child-hosted
-    /// one's event set) or several, as a tuple. Its input domains are those
+    /// The aggregates whose events it handles ([`EventSources`]): one
+    /// [`EventSource`] (an aggregate here, by its own type, or a child-hosted
+    /// one's event set) or several, as a tuple. Its input aggregates are those
     /// of the events it names ([`Policy::EVENTS`]), each found among them
     /// (decision 14.118); a refusal's fact goes to the stream of the event
     /// that caused the refused command.
     type Sources: EventSources;
-    /// The one domain it sends commands and facts to, known by its name
-    /// ([`CommandTarget`]): a domain here, by its own type, or a remote
+    /// The one aggregate it sends commands and facts to, known by its name
+    /// ([`CommandTarget`]): an aggregate here, by its own type, or a remote
     /// one's command set.
     type Target: CommandTarget;
     /// The events it handles, in marker order (a marked-up policy's); empty
@@ -472,8 +472,8 @@ pub trait Policy: Send + Sync + 'static {
         ctx: &PolicyContext,
     ) -> Result<Option<Commands<Self::Target>>, Report>;
 
-    /// angzarr's `PolicyService.Translate`, the policy's ONE refusal
-    /// callback (decision 14.89): a fact of the policy's source domain,
+    /// angzarr's `PolicyService.ReactToRefusal`, the policy's ONE refusal
+    /// callback (decision 14.89): a fact of the policy's source aggregate,
     /// packed, for the refusal of a command it sent, which the kernel
     /// addresses to the trigger's exact stream and identifies with the
     /// refused command's id. There is no pass-through: by default a policy
@@ -574,8 +574,8 @@ impl Order {
     /// [`Order::check`], a malformed reaction being the policy's answer
     /// refused: only a bug makes one, and the event it answered, `trigger`,
     /// is dead-lettered with it (`rejected_events`), never the reaction,
-    /// which was never delivered. One for a domain the kernel cannot route
-    /// is one (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN`, C-0736).
+    /// which was never delivered. One for an aggregate the kernel cannot route
+    /// is one (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`, C-0736).
     pub(crate) fn check_logged(
         &self,
         catalog: &Catalog,
@@ -593,7 +593,7 @@ impl Order {
                 Component::policy(&self.component),
                 Cause::MalformedReaction {
                     malformed,
-                    named: (self.cover().domain.as_str(), command_type),
+                    named: (self.cover().aggregate.as_str(), command_type),
                 },
             )
         })
@@ -601,23 +601,24 @@ impl Order {
 }
 
 /// The stream a policy's command for `root` goes to, for a source event in
-/// `source`: the target domain's, in the source's edition.
+/// `source`: the target aggregate's, in the source's edition.
 pub fn target_cover<P: Policy>(source: &Cover, root: &Uuid) -> Cover {
-    cover_in(<P::Target as CommandTarget>::DOMAIN, source, root)
+    cover_in(<P::Target as CommandTarget>::AGGREGATE, source, root)
 }
 
-/// `domain`'s stream at `root`, in `source`'s edition.
-pub(crate) fn cover_in(domain: &str, source: &Cover, root: &Uuid) -> Cover {
+/// `aggregate`'s stream at `root`, in `source`'s edition.
+pub(crate) fn cover_in(aggregate: &str, source: &Cover, root: &Uuid) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(root.clone()),
         edition: source.edition.clone(),
     }
 }
 
 /// The causation depth of the input that recorded the event `meta`
-/// describes: a produced input's, else 0 (a client's command, an external
-/// fact; decision 14.126).
+/// describes: a produced input's or a process manager's causing event's,
+/// else 0 (a client's command, an external fact; decisions 14.126 and
+/// 14.136).
 pub(crate) fn depth_of(meta: &EventMeta) -> u32 {
     let produced = match &meta.causation {
         Some(event_meta::Causation::Command(cause)) => match &cause.provenance {
@@ -630,6 +631,7 @@ pub(crate) fn depth_of(meta: &EventMeta) -> u32 {
             Some(angzarr_proto::v1::fact_cause::Provenance::Produced(produced)) => Some(produced),
             _ => None,
         },
+        Some(event_meta::Causation::Event(cause)) => cause.produced.as_ref(),
         None => None,
     };
     produced.map_or(0, |produced| produced.depth)
@@ -709,7 +711,7 @@ pub(crate) fn answered(
         .collect()
 }
 
-/// The domain and full name of each event `P` handles: each of its
+/// The aggregate and full name of each event `P` handles: each of its
 /// `EVENTS` with the first of its sources that records it, or, for a
 /// hand-written policy naming none, every event of every source. An event
 /// none of its sources records is refused
@@ -717,21 +719,21 @@ pub(crate) fn answered(
 fn sourced_events<P: Policy>() -> Result<Vec<(&'static str, String)>, Misconfigured> {
     let sources = <P::Sources as EventSources>::sources();
     if P::EVENTS.is_empty() {
-        let every = sources
-            .into_iter()
-            .flat_map(|(domain, events)| events.into_iter().map(move |event| (domain, event)));
+        let every = sources.into_iter().flat_map(|(aggregate, events)| {
+            events.into_iter().map(move |event| (aggregate, event))
+        });
         return Ok(every.collect());
     }
     P::EVENTS
         .iter()
         .map(|named| {
             let event = named.full_name();
-            let domain = sources
+            let aggregate = sources
                 .iter()
                 .find(|(_, events)| events.contains(&event))
-                .map(|(domain, _)| *domain);
-            match domain {
-                Some(domain) => Ok((domain, event)),
+                .map(|(aggregate, _)| *aggregate);
+            match aggregate {
+                Some(aggregate) => Ok((aggregate, event)),
                 None => Err(Misconfigured::UnsourcedEvent {
                     component: P::NAME.to_string(),
                     event_type: event,
@@ -743,10 +745,10 @@ fn sourced_events<P: Policy>() -> Result<Vec<(&'static str, String)>, Misconfigu
 
 /// `policy` as angzarr-router's table: each event type it handles (its
 /// `EVENTS`, or every event of its sources for a hand-written one), with
-/// the domain recording it ([`sourced_events`]), runs
+/// the aggregate recording it ([`sourced_events`]), runs
 /// [`Policy::on_event`] with the trigger's place and its whole metadata,
 /// each output for the target's stream at the root it names; and its one
-/// Translate callback runs [`Policy::on_refused`]. Either's error is
+/// ReactToRefusal callback runs [`Policy::on_refused`]. Either's error is
 /// carried as a handler's bug (`ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`,
 /// its code and args the cause), but for the default translation, which is
 /// answered as the router answers a policy with no callback,
@@ -754,12 +756,12 @@ fn sourced_events<P: Policy>() -> Result<Vec<(&'static str, String)>, Misconfigu
 /// outputs ([`check_outputs`]).
 pub(crate) fn dispatch<P: Policy>(policy: P) -> Result<PolicyDispatch, Misconfigured> {
     let policy = Arc::new(policy);
-    let target = <P::Target as CommandTarget>::DOMAIN;
+    let target = <P::Target as CommandTarget>::AGGREGATE;
     let mut table =
         PolicyDispatch::new(P::NAME, target).sending(P::SENDS.iter().map(TypeName::full_name));
-    for (domain, event_type) in sourced_events::<P>()? {
+    for (aggregate, event_type) in sourced_events::<P>()? {
         let policy = Arc::clone(&policy);
-        table = table.on_event(domain, &event_type, move |event, page| {
+        table = table.on_event(aggregate, &event_type, move |event, page| {
             let trigger = EventRef {
                 stream: page.cover.cloned(),
                 sequence: Some(page.sequence),

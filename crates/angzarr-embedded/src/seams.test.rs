@@ -1,7 +1,7 @@
 //! What every caller of the kernel used to write around it, now the
 //! kernel's: a kernel with no log, a stream loaded as step 3 loads it, the
 //! state a commit left (from the commit itself, with no read after it),
-//! the domain's own refusal typed, and a command shaped from the state
+//! the aggregate's own refusal typed, and a command shaped from the state
 //! and sent at the head it was shaped from, shaped again when it loses
 //! the race.
 
@@ -19,8 +19,8 @@ use crate::toys::{
 };
 use crate::v1::{CommandBook, Cover};
 use crate::{
-    Answer, Domain, Failure, Handled, Kernel, KernelError, MemoryDeadLetters, OnRetryable, Payload,
-    Stream,
+    Aggregate, Answer, Failure, Handled, Kernel, KernelError, MemoryDeadLetters, OnRetryable,
+    Payload, Stream,
 };
 
 fn deposit(n: u128, cents: i64) -> CommandBook {
@@ -29,7 +29,7 @@ fn deposit(n: u128, cents: i64) -> CommandBook {
 
 fn ledger_cover() -> Cover {
     Cover {
-        domain: "ledger".to_string(),
+        aggregate: "ledger".to_string(),
         root: Some(ledger_root()),
         edition: None,
     }
@@ -195,7 +195,7 @@ fn a_snapshot_the_registry_does_not_take_is_skipped() {
 }
 
 #[test]
-fn a_cover_of_another_domain_is_refused_as_the_wrong_domain() {
+fn a_cover_of_another_aggregate_is_refused_as_the_wrong_aggregate() {
     let registry = registry();
     let store = MemoryStore::new();
     let refused = Kernel::new(&registry)
@@ -204,7 +204,7 @@ fn a_cover_of_another_domain_is_refused_as_the_wrong_domain() {
         .err();
     assert_eq!(
         refused,
-        Some(KernelError::WrongDomain {
+        Some(KernelError::WrongAggregate {
             stream: cover("ledger", 1),
             expected: "account",
         })
@@ -327,7 +327,7 @@ fn a_duplicate_has_no_state_of_its_own() {
 }
 
 #[test]
-fn a_stream_of_another_domain_does_not_fold_as_this_one() {
+fn a_stream_of_another_aggregate_does_not_fold_as_this_one() {
     let mut registry = registry();
     registry.policy(Bookkeeping).unwrap();
     let kernel = Kernel::new(&registry).on_retryable(no_retries());
@@ -346,11 +346,11 @@ fn a_stream_of_another_domain_does_not_fold_as_this_one() {
 // ---------------------------------------------------------------- typed rejection
 
 /// A refusal is the command's answer, not the call's failure (decision
-/// 14.124): it comes back in the answer's refused arm, the domain's own
+/// 14.124): it comes back in the answer's refused arm, the aggregate's own
 /// rejection typed, keyed by its refusal object's type name (there is no
 /// reason key for a refusal).
 #[test]
-fn a_domains_refusal_comes_back_typed_as_its_rejection() {
+fn an_aggregates_refusal_comes_back_typed_as_its_rejection() {
     let registry = registry();
     let kernel = Kernel::new(&registry).on_retryable(no_retries());
     let store = MemoryStore::new();
@@ -362,7 +362,7 @@ fn a_domains_refusal_comes_back_typed_as_its_rejection() {
         .expect("answered, not failed");
     let rejected = refused(answer);
     assert_eq!(
-        rejected.rejection::<<Account as Domain>::Rejection>(),
+        rejected.rejection::<<Account as Aggregate>::Rejection>(),
         Some(&Refused::Overdrawn { short: 8 })
     );
     assert_eq!(
@@ -379,7 +379,7 @@ fn a_domains_refusal_comes_back_typed_as_its_rejection() {
 }
 
 /// A handler that fails under a business status with its own code and
-/// args alone, as a domain in another process may, has not refused
+/// args alone, as an aggregate in another process may, has not refused
 /// (decision 14.95: only a typed refusal is one): its failure is the
 /// router's error, its key and status kept, with no typed rejection, and
 /// nothing is dead-lettered.
@@ -604,7 +604,7 @@ fn a_shaped_load_that_keeps_failing_is_handed_back_at_the_retry_cap() {
 /// A shaped command's refusal is its answer, as an unshaped one's is,
 /// with the shape's value beside it: the caller decided on it.
 #[test]
-fn a_shaped_command_the_domain_refuses_comes_back_typed() {
+fn a_shaped_command_the_aggregate_refuses_comes_back_typed() {
     let registry = registry();
     let kernel = Kernel::new(&registry).on_retryable(no_retries());
     let store = MemoryStore::new();
@@ -727,7 +727,7 @@ fn interleaved_dispatches_each_keep_their_own_refusal() {
         name: "Till".to_string(),
         rules_version: "till-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
-            domain: "till".to_string(),
+            aggregate: "till".to_string(),
             state: Some(StateDescriptor {
                 type_name: "toy.till.v1.State".to_string(),
             }),

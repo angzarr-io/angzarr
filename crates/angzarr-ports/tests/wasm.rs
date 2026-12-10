@@ -41,8 +41,8 @@ impl EventStore for RcStore {
     ) -> Result<Vec<EventPage>, StoreError> {
         self.0.find_command(stream, command_id).await
     }
-    async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        self.0.covers(domain).await
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.0.covers(aggregate).await
     }
 }
 

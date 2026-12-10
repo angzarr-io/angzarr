@@ -22,7 +22,7 @@ use crate::tests::world::Coordinator;
 /// The policy an edition's life runs through: `player`'s PlayerReady
 /// seats the player at table "t-1".
 const SEATING: &str = "Seating";
-/// The projector following both domains through an edition's life.
+/// The projector following both aggregates through an edition's life.
 const BOARD: &str = "Board";
 
 /// Main's parts, each as its bytes: what "byte-for-byte" compares.
@@ -105,10 +105,10 @@ fn players_table(w: &Coordinator) -> Vec<Cover> {
 }
 
 #[given(regex = r#"^a projector "(\w+)" following "([\w-]+)" events$"#)]
-fn following(w: &mut Coordinator, name: String, domain: String) {
-    w.domain(&domain);
+fn following(w: &mut Coordinator, name: String, aggregate: String) {
+    w.aggregate(&aggregate);
     let projected = Projected {
-        domains: vec![domain],
+        aggregates: vec![aggregate],
         ..Projected::default()
     };
     w.projectors.insert(name, projected);
@@ -120,12 +120,12 @@ fn following(w: &mut Coordinator, name: String, domain: String) {
 async fn handed_ended(
     w: &mut Coordinator,
     name: String,
-    domain: String,
+    aggregate: String,
     root: String,
     edition: String,
 ) {
     catches_up(w, name.clone()).await;
-    let cover = in_edition(&w.cover(&domain, &root), Some(&edition));
+    let cover = in_edition(&w.cover(&aggregate, &root), Some(&edition));
     let books = w.projectors[&name].books.lock().unwrap().clone();
     let ended: Vec<&EventPage> = (books.iter())
         .filter(|book| book.cover.as_ref() == Some(&cover))
@@ -137,14 +137,14 @@ async fn handed_ended(
 
 #[then("no aggregate is handed it")]
 fn no_aggregate_handed(w: &mut Coordinator) {
-    for (domain, pages) in super::editions::handed_pages(w) {
-        assert!(!pages.iter().any(is_ended), "{domain}: {pages:?}");
+    for (aggregate, pages) in super::editions::handed_pages(w) {
+        assert!(!pages.iter().any(is_ended), "{aggregate}: {pages:?}");
     }
 }
 
 /// The life's actors and main's history, as a running system has them:
 /// the policy seating a ready player, the projector following both
-/// domains, and the player made ready, then seated, on main.
+/// aggregates, and the player made ready, then seated, on main.
 async fn main_lived(w: &mut Coordinator) {
     let header = Header {
         name: SEATING.to_string(),
@@ -159,7 +159,7 @@ async fn main_lived(w: &mut Coordinator) {
     );
     reacts(w, &header, seat);
     let projected = Projected {
-        domains: vec!["player".to_string(), "table".to_string()],
+        aggregates: vec!["player".to_string(), "table".to_string()],
         ..Projected::default()
     };
     w.projectors.insert(BOARD.to_string(), projected);
@@ -192,8 +192,8 @@ fn forks_both(
     edition: String,
 ) {
     w.begin();
-    for (domain, root) in [(d1, r1), (d2, r2)] {
-        let cover = in_edition(&w.cover(&domain, &root), Some(&edition));
+    for (aggregate, root) in [(d1, r1), (d2, r2)] {
+        let cover = in_edition(&w.cover(&aggregate, &root), Some(&edition));
         w.fork(&cover);
     }
 }

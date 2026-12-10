@@ -8,38 +8,38 @@ use angzarr_proto::v1::Cover;
 
 use super::positions::{MemoryPositions, Positions};
 
-/// Every stream of a set of domains, at least one, every edition's streams
+/// Every stream of a set of aggregates, at least one, every edition's streams
 /// as main's. A stream that appears later is in it from its start.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Scope {
-    domains: Vec<String>,
+    aggregates: Vec<String>,
 }
 
 impl Scope {
     /// `first` and `rest`, in order, each once.
     pub fn of(first: &str, rest: &[&str]) -> Scope {
-        let mut domains = vec![first.to_string()];
-        for domain in rest {
-            if !domains.iter().any(|held| held == domain) {
-                domains.push(domain.to_string());
+        let mut aggregates = vec![first.to_string()];
+        for aggregate in rest {
+            if !aggregates.iter().any(|held| held == aggregate) {
+                aggregates.push(aggregate.to_string());
             }
         }
-        Scope { domains }
+        Scope { aggregates }
     }
 
-    /// `domain` alone.
-    pub fn domain(domain: &str) -> Scope {
-        Scope::of(domain, &[])
+    /// `aggregate` alone.
+    pub fn aggregate(aggregate: &str) -> Scope {
+        Scope::of(aggregate, &[])
     }
 
-    /// Its domains, in order.
-    pub fn domains(&self) -> &[String] {
-        &self.domains
+    /// Its aggregates, in order.
+    pub fn aggregates(&self) -> &[String] {
+        &self.aggregates
     }
 
-    /// Whether `stream` is one of its domains'.
+    /// Whether `stream` is one of its aggregates'.
     pub fn holds(&self, stream: &Cover) -> bool {
-        self.domains.contains(&stream.domain)
+        self.aggregates.contains(&stream.aggregate)
     }
 }
 
@@ -63,7 +63,7 @@ impl Credit {
 }
 
 /// A subscription's handler: a projector over its scope, or a policy over
-/// its one input domain. Its name is the handler's own: what keys its
+/// its one input aggregate. Its name is the handler's own: what keys its
 /// positions and, for a policy, derives its outputs' ids.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Handler<P, Q> {
@@ -75,7 +75,7 @@ pub enum Handler<P, Q> {
         /// The sink.
         projector: P,
     },
-    /// A policy, served its input domain's streams: its answer is outputs,
+    /// A policy, served its input aggregate's streams: its answer is outputs,
     /// which the bus routes and commits with its position.
     Policy(Q),
 }
@@ -118,7 +118,7 @@ impl<P, Q> Subscription<P, Q> {
         }
     }
 
-    /// `policy` over its input domain's streams, as `instances` at once.
+    /// `policy` over its input aggregate's streams, as `instances` at once.
     pub fn policy(instances: NonZeroUsize, policy: Q) -> Subscription<P, Q> {
         Subscription {
             handler: Handler::Policy(policy),

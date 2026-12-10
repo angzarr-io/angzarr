@@ -204,8 +204,8 @@ fn main_is_written_once_with_the_in_process_implementations() {
         "{main}"
     );
     let config = read(&root, "angzarr.yaml").replace(
-        "  - name: pmg-buyin\n    kind: domain\n    language: rust\n",
-        "  - name: pmg-buyin\n    kind: domain\n    language: python\n    \
+        "  - name: pmg-buyin\n    kind: aggregate\n    language: rust\n",
+        "  - name: pmg-buyin\n    kind: aggregate\n    language: python\n    \
          entry: [angzarr-buyin]\n",
     );
     assert_ne!(config, read(&root, "angzarr.yaml"));
@@ -267,7 +267,7 @@ fn a_config_with_lints_is_refused_and_nothing_is_written() {
 }
 
 #[test]
-fn app_into_writes_the_whole_layer_the_configs_remote_domains_as_command_and_event_sets() {
+fn app_into_writes_the_whole_layer_the_configs_remote_aggregates_as_command_and_event_sets() {
     let out = empty_dir();
     let config = out.join("angzarr.yaml");
     std::fs::write(
@@ -275,10 +275,10 @@ fn app_into_writes_the_whole_layer_the_configs_remote_domains_as_command_and_eve
         "schema_version: 1\
          \ncomponent:\
          \n  - name: wallet\
-         \n    kind: domain\
+         \n    kind: aggregate\
          \n    language: rust\
          \n  - name: pmg-buyin\
-         \n    kind: domain\
+         \n    kind: aggregate\
          \n    language: python\
          \n",
     )
@@ -309,7 +309,7 @@ fn app_into_writes_the_whole_layer_the_configs_remote_domains_as_command_and_eve
     let register = std::fs::read_to_string(out.join("angzarr-register.rs")).unwrap();
     assert!(register.contains("adapters::Wallet"), "{register}");
     // The Python child's process manager, listed by its name, is its
-    // domain's command and event sets.
+    // aggregate's command and event sets.
     let adapters = std::fs::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
     assert!(
         adapters.contains("`buyin.v1.BuyInState`, served by a child process"),
@@ -334,10 +334,10 @@ fn app_without_domain_into_writes_the_layer_but_the_wire_types_and_domain_layer(
         "schema_version: 1\
          \ncomponent:\
          \n  - name: wallet\
-         \n    kind: domain\
+         \n    kind: aggregate\
          \n    language: rust\
          \n  - name: pmg-buyin\
-         \n    kind: domain\
+         \n    kind: aggregate\
          \n    language: python\
          \n",
     )
@@ -433,7 +433,7 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
     let config = root.join("angzarr.yaml");
     std::fs::write(
         &config,
-        "schema_version: 1\ncomponent:\n  - name: ghost\n    kind: domain\n    language: rust\n",
+        "schema_version: 1\ncomponent:\n  - name: ghost\n    kind: aggregate\n    language: rust\n",
     )
     .unwrap();
     let linted = lint_app(
@@ -448,10 +448,10 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
         [
             AppLint::UnknownComponent {
                 name: "ghost".to_string(),
-                kind: "domain".to_string()
+                kind: "aggregate".to_string()
             },
-            AppLint::UnlistedDomain {
-                domain: "carts".to_string()
+            AppLint::UnlistedAggregate {
+                aggregate: "carts".to_string()
             },
         ]
     );

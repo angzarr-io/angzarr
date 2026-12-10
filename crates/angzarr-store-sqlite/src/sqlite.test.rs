@@ -968,8 +968,8 @@ async fn plan_of(path: &Path, sql: &str, args: usize) -> Vec<String> {
 }
 
 /// A read of one stream finds the stream's rows by its key, whatever its
-/// edition: the whole key (domain, edition, root) or an index on what it
-/// asks for, never a search of the whole domain, whose cost grows with
+/// edition: the whole key (aggregate, edition, root) or an index on what it
+/// asks for, never a search of the whole aggregate, whose cost grows with
 /// every other stream of it (a resume, which reads each stream, would
 /// then grow with the square of their number).
 #[tokio::test]
@@ -2749,7 +2749,7 @@ async fn a_policy_steps_entries_order_on_its_triggers_stream() {
     store
         .write(Write {
             outbox: &e0,
-            ..Write::append(a.domain, a, at0, &pages)
+            ..Write::append(a.aggregate, a, at0, &pages)
         })
         .await
         .unwrap();
@@ -2774,7 +2774,7 @@ async fn a_policy_steps_entries_order_on_its_triggers_stream() {
     store
         .write(Write {
             outbox: &e1,
-            ..Write::append(a.domain, a, at1, &pages)
+            ..Write::append(a.aggregate, a, at1, &pages)
         })
         .await
         .unwrap();
@@ -3087,7 +3087,7 @@ impl angzarr_ports::contract::OpenFixture for Opens {
                 "INSERT INTO events (domain, edition, root, sequence, command_id, page, position) \
                  VALUES (?, '', ?, ?, ?, ?, 1)",
             )
-            .bind(stream.domain)
+            .bind(stream.aggregate)
             .bind(stream.root.as_bytes().to_vec())
             .bind(i64::try_from(page.plain_sequence()).unwrap())
             .bind(command(n).as_bytes().to_vec())

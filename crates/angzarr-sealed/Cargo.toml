@@ -10,7 +10,7 @@ publish = false
 
 # A member of angzarr's workspace, with every package field set here.
 # Crates know no application: nothing here names angzarr's other crates
-# or any domain; the message is this crate's own proto (proto/), so it can
+# or any aggregate; the message is this crate's own proto (proto/), so it can
 # be exported and reused alone.
 
 [dependencies]

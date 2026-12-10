@@ -1,4 +1,4 @@
-//! Projectors (decision 14.50): one projector of many source domains, its
+//! Projectors (decision 14.50): one projector of many source aggregates, its
 //! sources derived from the events it names (decision 14.78; the
 //! descriptor's are `tests/descriptor.rs`'s); an async user interface; one
 //! `#[projector]` over every source; registered with the rest. The kinds fixture's LedgerView is
@@ -29,7 +29,7 @@ fn test_the_projector_adapter_projects_every_source_under_its_name() {
 }
 
 #[test]
-fn test_one_input_domain_is_the_one_entry_list() {
+fn test_one_input_aggregate_is_the_one_entry_list() {
     const ONE: &str = "kinds/v1/one_source.proto";
     let source = adapters(&common::descriptors(&[ONE]), &[ONE], &[]).unwrap();
     assert!(

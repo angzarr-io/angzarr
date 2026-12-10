@@ -28,7 +28,7 @@ pub const CONFLICT: &str = "angzarr_embedded::conflict";
 /// The target of a fact not recorded.
 pub const FACT: &str = "angzarr_embedded::fact";
 
-/// The field naming a stream: `domain/root`, `@edition` after it in an
+/// The field naming a stream: `aggregate/root`, `@edition` after it in an
 /// edition.
 pub const STREAM: &str = "stream";
 /// The field naming a command's conflict mode.

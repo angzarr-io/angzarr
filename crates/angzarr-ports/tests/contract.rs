@@ -6,7 +6,7 @@
 //!
 //! # Rulings (the human, 2026-10-28)
 //!
-//! - **RULED(1) The stream key** is `StreamRef { domain, edition, root }`.
+//! - **RULED(1) The stream key** is `StreamRef { aggregate, edition, root }`.
 //! - **RULED(2) Append** takes an explicit `expected`; core passes
 //!   `pages[0].sequence` (`append_refuses_a_stale_first_sequence`).
 //! - **RULED(3) A missing stream** reads as an empty slice at 0; `head` is
@@ -18,7 +18,7 @@
 //!   fact (14.31) takes the REFUSED command's `command_id` as its id and
 //!   lands on the exact stream of the policy's trigger
 //!   (`find_command_finds_a_refusal_fact_on_the_trigger_stream_by_the_refused_id`).
-//!   A process manager is a domain: it keeps no reactor position.
+//!   A process manager is an aggregate: it keeps no reactor position.
 //! - **RULED(5) Snapshots** are a separate `SnapshotStore`, last written
 //!   kept, the caller judging; written by their own call, never in a write
 //!   (re-affirmed 2026-10-28: U2 rejected).

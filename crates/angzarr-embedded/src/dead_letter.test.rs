@@ -293,18 +293,18 @@ const ACCOUNT: Component<'static> = Component {
 
 /// A letter names the component that could not take its payload, and its
 /// kind (`source_component`, `source_component_kind`), retried or not: a
-/// policy, a projector, or a domain of the kind the registry holds it as.
+/// policy, a projector, or an aggregate of the kind the registry holds it as.
 #[test]
 fn a_letter_names_its_component_and_its_kind() {
-    let error = KernelError::UnregisteredDomain {
-        domain: "ledger".to_string(),
+    let error = KernelError::UnregisteredAggregate {
+        aggregate: "ledger".to_string(),
     };
     let payload = || angzarr_dead_letter::Payload::RejectedCommand(deposit_book());
     for component in [
         ACCOUNT,
         Component::policy("bookkeeping"),
         Component::projector("balances"),
-        Component::domain(registry().catalog(), "account"),
+        Component::aggregate(registry().catalog(), "account"),
     ] {
         for letter in [
             super::letter(payload(), component, Cause::Kernel(&error)),
@@ -320,11 +320,11 @@ fn a_letter_names_its_component_and_its_kind() {
         ComponentKind::Projector
     );
     assert_eq!(
-        Component::domain(registry().catalog(), "account").kind,
+        Component::aggregate(registry().catalog(), "account").kind,
         ComponentKind::Aggregate
     );
     assert_eq!(
-        Component::domain(registry().catalog(), "nowhere").kind,
+        Component::aggregate(registry().catalog(), "nowhere").kind,
         ComponentKind::Unspecified,
         "not registered here: no kind known"
     );
@@ -356,16 +356,16 @@ fn letter_for(cause: Cause) -> AngzarrDeadLetter {
 }
 
 /// A kernel error the spec has no key for keeps angzarr-embedded's code:
-/// an unregistered domain, and the chain's own depth bound, which the
+/// an unregistered aggregate, and the chain's own depth bound, which the
 /// spec does not have (embedded's own limit).
 #[test]
 fn a_kernel_error_with_no_spec_key_keeps_its_own_code() {
-    let error = KernelError::UnregisteredDomain {
-        domain: "account".to_string(),
+    let error = KernelError::UnregisteredAggregate {
+        aggregate: "account".to_string(),
     };
     let letter = letter_for(Cause::Kernel(&error));
     let diagnostic = error.to_wire();
-    assert_eq!(diagnostic.code, code!("unregistered-domain"));
+    assert_eq!(diagnostic.code, code!("unregistered-aggregate"));
     assert_eq!(letter.why, Some(Why::Reason(diagnostic)));
     assert_eq!(letter.retry_count, 0);
 }
@@ -393,7 +393,7 @@ fn a_spec_keyed_errors_letter_carries_its_key_and_args() {
                 "ANGZARR_REASON_HANDLER_UNAVAILABLE",
                 &[
                     ("cause", "not-running"),
-                    ("domain", "account"),
+                    ("aggregate", "account"),
                     ("stream", ACCOUNT_1),
                 ],
             ),
@@ -417,7 +417,7 @@ fn a_spec_keyed_errors_letter_carries_its_key_and_args() {
             },
             reason(
                 "ANGZARR_REASON_UPCASTER_UNAVAILABLE",
-                &[("cause", "x-sidecar-down"), ("domain", "account")],
+                &[("cause", "x-sidecar-down"), ("aggregate", "account")],
             ),
         ),
     ] {
@@ -427,7 +427,7 @@ fn a_spec_keyed_errors_letter_carries_its_key_and_args() {
 }
 
 /// A reaction the kernel built that its check refused is keyed by the
-/// coordinator's key where the spec has one, naming the reaction's domain
+/// coordinator's key where the spec has one, naming the reaction's aggregate
 /// and its payload's type; otherwise by angzarr-embedded's code. Wrapped
 /// as a kernel error, the same.
 #[test]
@@ -435,7 +435,7 @@ fn a_malformed_kernel_books_letter_is_keyed_where_the_spec_has_a_key() {
     use crate::Malformed;
     let naming = [
         ("command_type", "toy.account.cmd.v1.Deposit"),
-        ("domain", "account"),
+        ("aggregate", "account"),
     ];
     for (malformed, why) in [
         (
@@ -447,10 +447,10 @@ fn a_malformed_kernel_books_letter_is_keyed_where_the_spec_has_a_key() {
             reason("ANGZARR_REASON_POLICY_COMMAND_NO_ROOT", &naming),
         ),
         (
-            Malformed::UnknownDomain {
-                domain: "account".to_string(),
+            Malformed::UnknownAggregate {
+                aggregate: "account".to_string(),
             },
-            reason("ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN", &naming),
+            reason("ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE", &naming),
         ),
         (
             Malformed::NoProvenance,
@@ -469,7 +469,7 @@ fn a_malformed_kernel_books_letter_is_keyed_where_the_spec_has_a_key() {
 }
 
 /// A malformed command's letter names its payload's type and its
-/// domain, a produced one's too; events name no command, and leave it
+/// aggregate, a produced one's too; events name no command, and leave it
 /// empty, unless the answer refused names the output.
 #[test]
 fn a_malformed_books_letter_names_its_payloads_type() {
@@ -501,7 +501,7 @@ fn a_malformed_books_letter_names_its_payloads_type() {
             "ANGZARR_REASON_POLICY_COMMAND_NO_ROOT",
             &[
                 ("command_type", "toy.ledger.cmd.v1.Record"),
-                ("domain", "ledger")
+                ("aggregate", "ledger")
             ]
         ))
     );
@@ -516,7 +516,7 @@ fn a_malformed_books_letter_names_its_payloads_type() {
         letter.why,
         Some(reason(
             "ANGZARR_REASON_POLICY_COMMAND_NO_ROOT",
-            &[("command_type", ""), ("domain", "")]
+            &[("command_type", ""), ("aggregate", "")]
         ))
     );
     let answered = super::letter(
@@ -533,7 +533,7 @@ fn a_malformed_books_letter_names_its_payloads_type() {
             "ANGZARR_REASON_POLICY_COMMAND_NO_ROOT",
             &[
                 ("command_type", "toy.ledger.cmd.v1.Record"),
-                ("domain", "ledger")
+                ("aggregate", "ledger")
             ]
         ))
     );
@@ -542,8 +542,8 @@ fn a_malformed_books_letter_names_its_payloads_type() {
 /// A line shows a letter's retry count only where it was retried.
 #[test]
 fn a_line_shows_no_retry_count_for_a_letter_never_retried() {
-    let error = KernelError::UnregisteredDomain {
-        domain: "ledger".to_string(),
+    let error = KernelError::UnregisteredAggregate {
+        aggregate: "ledger".to_string(),
     };
     let line = dead_letter_line(&letter_for(Cause::Kernel(&error)));
     assert!(!line.contains("retry_count"), "{line}");

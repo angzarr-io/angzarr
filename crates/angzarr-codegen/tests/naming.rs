@@ -1,6 +1,6 @@
 //! The naming fixture (`tests/fixtures/naming`): an aggregate whose names
 //! exercise the case conversions, whose command and fact each emit either
-//! of two events, and a policy to a domain nothing owns.
+//! of two events, and a policy to an aggregate nothing owns.
 
 mod common;
 
@@ -52,7 +52,7 @@ fn test_enum_values_lose_the_enums_screaming_cased_prefix() {
 }
 
 #[test]
-fn test_a_policy_to_a_domain_nothing_owns_is_not_scaffolded() {
+fn test_a_policy_to_an_aggregate_nothing_owns_is_not_scaffolded() {
     let paths: Vec<String> = files().into_iter().map(|f| f.path).collect();
     assert!(
         !paths.iter().any(|p| p.starts_with("books_nowhere")),

@@ -1,5 +1,5 @@
 //! Thens about where a chain's commands went and what each stream holds:
-//! a domain handling a command on a stream, the ids it carried, the events
+//! an aggregate handling a command on a stream, the ids it carried, the events
 //! it recorded, and a trigger dead-lettered for a policy's bug.
 
 use cucumber::then;
@@ -22,23 +22,23 @@ fn stream(delivered: &Delivered) -> Cover {
     delivered.cover().unwrap_or_default()
 }
 
-/// The deliveries to `domain` of `command`.
-fn deliveries(w: &mut Coordinator, domain: &str, command: &str) -> Vec<Delivered> {
-    w.business(domain)
+/// The deliveries to `aggregate` of `command`.
+fn deliveries(w: &mut Coordinator, aggregate: &str, command: &str) -> Vec<Delivered> {
+    w.business(aggregate)
         .delivered()
         .into_iter()
         .filter(|d| input(d) == command)
         .collect()
 }
 
-/// The one delivery to `domain` of `command` on root `name`.
-fn delivery_on(w: &mut Coordinator, domain: &str, command: &str, name: &str) -> Delivered {
-    let on = deliveries(w, domain, command);
+/// The one delivery to `aggregate` of `command` on root `name`.
+fn delivery_on(w: &mut Coordinator, aggregate: &str, command: &str, name: &str) -> Delivered {
+    let on = deliveries(w, aggregate, command);
     let at: Vec<_> = on
         .iter()
         .filter(|d| stream(d).root == Some(root(name)))
         .collect();
-    assert_eq!(at.len(), 1, "{command} on {domain} {name}: {on:?}");
+    assert_eq!(at.len(), 1, "{command} on {aggregate} {name}: {on:?}");
     at[0].clone()
 }
 
@@ -53,12 +53,12 @@ fn correlation(delivered: &Delivered) -> Option<angzarr_embedded::v1::Uuid> {
 #[then(regex = r#"^"([\w-]+)" "([^"]+)" handles (\w+)(?: with correlation_id "([^"]+)")?$"#)]
 fn aggregate_handles(
     w: &mut Coordinator,
-    domain: String,
+    aggregate: String,
     name: String,
     command: String,
     correlated: String,
 ) {
-    let delivered = delivery_on(w, &domain, &command, &name);
+    let delivered = delivery_on(w, &aggregate, &command, &name);
     if !correlated.is_empty() {
         assert_eq!(correlation(&delivered), Some(root(&correlated)));
     }
@@ -66,8 +66,8 @@ fn aggregate_handles(
 
 #[then(regex = r#"^the (\w+) command carries correlation_id "([^"]+)"$"#)]
 fn command_carries(w: &mut Coordinator, command: String, correlated: String) {
-    let domains: Vec<String> = w.domains.keys().cloned().collect();
-    let all: Vec<_> = domains
+    let aggregates: Vec<String> = w.aggregates.keys().cloned().collect();
+    let all: Vec<_> = aggregates
         .iter()
         .flat_map(|d| deliveries(w, d, &command))
         .collect();
@@ -79,9 +79,9 @@ fn command_carries(w: &mut Coordinator, command: String, correlated: String) {
     );
 }
 
-/// Every event persisted on any stream of `domain` since the first when.
-fn persisted_in(w: &Coordinator, domain: &str) -> Vec<EventPage> {
-    let covers = w.store_covers(domain);
+/// Every event persisted on any stream of `aggregate` since the first when.
+fn persisted_in(w: &Coordinator, aggregate: &str) -> Vec<EventPage> {
+    let covers = w.store_covers(aggregate);
     covers.iter().flat_map(|cover| w.persisted(cover)).collect()
 }
 
@@ -95,18 +95,18 @@ fn assert_correlated(pages: &[EventPage], correlated: &str) {
 
 #[then(regex = r#"^the events (?:it records|"(\w+)" records) carry correlation_id "([^"]+)"$"#)]
 fn events_carry(w: &mut Coordinator, component: String, correlated: String) {
-    let domain = match component.is_empty() {
+    let aggregate = match component.is_empty() {
         true => w.policies.last().expect("a policy").output.clone(),
-        false => w.domain_of(&component),
+        false => w.aggregate_of(&component),
     };
-    assert_correlated(&persisted_in(w, &domain), &correlated);
+    assert_correlated(&persisted_in(w, &aggregate), &correlated);
 }
 
 #[then(regex = r#"^the (\w+) events carry correlation_id "([^"]+)"$"#)]
 fn input_events_carry(w: &mut Coordinator, input: String, correlated: String) {
     let event = recorded(&input).to_string();
-    let domains: Vec<String> = w.domains.keys().cloned().collect();
-    let pages: Vec<EventPage> = domains
+    let aggregates: Vec<String> = w.aggregates.keys().cloned().collect();
+    let pages: Vec<EventPage> = aggregates
         .iter()
         .flat_map(|d| persisted_in(w, d))
         .filter(|p| {
@@ -117,8 +117,8 @@ fn input_events_carry(w: &mut Coordinator, input: String, correlated: String) {
 }
 
 #[then(regex = r#"^nothing is appended to stream "([\w-]+)" root "([^"]+)"$"#)]
-fn nothing_appended(w: &mut Coordinator, domain: String, name: String) {
-    let cover = w.cover(&domain, &name);
+fn nothing_appended(w: &mut Coordinator, aggregate: String, name: String) {
+    let cover = w.cover(&aggregate, &name);
     assert!(w.persisted(&cover).is_empty(), "{:?}", w.persisted(&cover));
 }
 
@@ -143,7 +143,7 @@ pub(crate) fn chain_reason(w: &Coordinator) -> String {
 }
 
 /// A stream as a reason's `stream` arg names it (decision 14.65):
-/// `domain/root`, then `@edition` outside the main timeline.
+/// `aggregate/root`, then `@edition` outside the main timeline.
 pub(crate) fn text(cover: &Cover) -> String {
     let root = cover
         .root
@@ -151,8 +151,8 @@ pub(crate) fn text(cover: &Cover) -> String {
         .map(ToString::to_string)
         .unwrap_or_default();
     match &cover.edition {
-        Some(edition) => format!("{}/{root}@{edition}", cover.domain),
-        None => format!("{}/{root}", cover.domain),
+        Some(edition) => format!("{}/{root}@{edition}", cover.aggregate),
+        None => format!("{}/{root}", cover.aggregate),
     }
 }
 
@@ -234,8 +234,8 @@ fn trigger_dead_lettered(w: &mut Coordinator, reason: String, that: String, afte
     }
 }
 
-/// No domain but the source was delivered anything, and the source none
-/// of the outputs a same-domain policy addresses to it, nor recorded one.
+/// No aggregate but the source was delivered anything, and the source none
+/// of the outputs a same-aggregate policy addresses to it, nor recorded one.
 #[then(
     regex = r"^(?:nothing is delivered|nothing is sent|neither command is delivered)(?: and nothing is appended to stream .*)?$"
 )]
@@ -245,7 +245,7 @@ fn nothing_delivered(w: &mut Coordinator) {
     let outputs: Vec<String> = crate::tests::policy::locked(&def.script)
         .reactions
         .iter()
-        .filter(|r| r.domain == source)
+        .filter(|r| r.aggregate == source)
         .map(|r| r.command.clone())
         .collect();
     for output in &outputs {
@@ -263,32 +263,35 @@ fn nothing_delivered(w: &mut Coordinator) {
         );
     }
     let others: Vec<String> = w
-        .domains
+        .aggregates
         .keys()
         .filter(|d| **d != source)
         .cloned()
         .collect();
-    for domain in others {
+    for aggregate in others {
         assert!(
-            w.business(&domain).delivered().is_empty(),
-            "{domain} was delivered to"
+            w.business(&aggregate).delivered().is_empty(),
+            "{aggregate} was delivered to"
         );
-        assert!(persisted_in(w, &domain).is_empty(), "{domain} recorded");
+        assert!(
+            persisted_in(w, &aggregate).is_empty(),
+            "{aggregate} recorded"
+        );
     }
 }
 
 #[then(
     regex = r#"^(nothing is (?:delivered|sent), )?no root is filled in(?: for it)?, and nothing is appended to any "([\w-]+)" stream$"#
 )]
-fn no_root_filled(w: &mut Coordinator, delivered: String, domain: String) {
+fn no_root_filled(w: &mut Coordinator, delivered: String, aggregate: String) {
     if !delivered.is_empty() {
         nothing_delivered(w);
     }
-    assert!(w.business(&domain).delivered().is_empty());
-    assert!(persisted_in(w, &domain).is_empty());
+    assert!(w.business(&aggregate).delivered().is_empty());
+    assert!(persisted_in(w, &aggregate).is_empty());
 }
 
-#[then(regex = r"^nothing is (?:delivered|sent) to any other domain$")]
+#[then(regex = r"^nothing is (?:delivered|sent) to any other aggregate$")]
 fn nothing_elsewhere(w: &mut Coordinator) {
     let source = w.policies.last().expect("a policy").inputs[0].clone();
     let output = w.policies.last().expect("a policy").output.clone();
@@ -298,14 +301,14 @@ fn nothing_elsewhere(w: &mut Coordinator) {
         }
     }
     let locals: Vec<String> = w
-        .domains
+        .aggregates
         .keys()
         .filter(|d| **d != source)
         .cloned()
         .collect();
-    for domain in locals {
-        if !w.remotes.contains_key(&domain) {
-            assert!(w.business(&domain).delivered().is_empty(), "{domain}");
+    for aggregate in locals {
+        if !w.remotes.contains_key(&aggregate) {
+            assert!(w.business(&aggregate).delivered().is_empty(), "{aggregate}");
         }
     }
 }
@@ -321,8 +324,8 @@ fn follows_on_policy_bug(w: &mut Coordinator) {
 }
 
 #[then(regex = r#"^"([\w-]+)" handles two (\w+) commands$"#)]
-fn handles_two(w: &mut Coordinator, domain: String, command: String) {
-    let handled = deliveries(w, &domain, &command);
+fn handles_two(w: &mut Coordinator, aggregate: String, command: String) {
+    let handled = deliveries(w, &aggregate, &command);
     assert_eq!(handled.len(), 2, "{handled:?}");
 }
 
@@ -335,10 +338,10 @@ fn handles_two(w: &mut Coordinator, domain: String, command: String) {
 fn caused_one_each(
     w: &mut Coordinator,
     first: String,
-    first_domain: String,
+    first_aggregate: String,
     first_root: String,
     second: String,
-    second_domain: String,
+    second_aggregate: String,
     second_root: String,
 ) {
     let def = w.policies.last().expect("a policy");
@@ -347,11 +350,11 @@ fn caused_one_each(
         .filter_map(Delivered::causation)
         .filter_map(|cause| cause.stream)
         .collect();
-    causes.sort_by_key(|cover| cover.domain.clone());
+    causes.sort_by_key(|cover| cover.aggregate.clone());
     let mut wanted = [
-        w.cover(&first_domain, &first_root),
-        w.cover(&second_domain, &second_root),
+        w.cover(&first_aggregate, &first_root),
+        w.cover(&second_aggregate, &second_root),
     ];
-    wanted.sort_by_key(|cover| cover.domain.clone());
+    wanted.sort_by_key(|cover| cover.aggregate.clone());
     assert_eq!(causes, wanted, "caused by {first} and {second}");
 }

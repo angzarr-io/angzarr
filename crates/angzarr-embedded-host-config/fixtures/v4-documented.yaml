@@ -3,7 +3,7 @@ schema_version: 4
 
 component:
   - name: table
-    kind: domain              # required: domain, policy, projector or upcaster
+    kind: aggregate              # required: aggregate, policy, projector or upcaster
     language: rust            # in-process: registered by main.rs, not launched
     expose: loopback          # reachable through the host's listener from
                               # this machine; ip from the network; none (the
@@ -15,10 +15,10 @@ component:
     kind: policy              # in-process too: main.rs registers it
     language: rust
   - name: player
-    kind: domain
+    kind: aggregate
     language: python          # launched as `uv run --locked -m player.serve`
     entry: [-m, player.serve]
-    dir: domains/player
+    dir: aggregates/player
     env:
       PLAYER_SEATS: "6"
   - name: table-player
@@ -31,7 +31,7 @@ component:
     language: python
     entry: [-m, table_upcaster.serve]
   - name: dealer
-    kind: domain
+    kind: aggregate
     language: go              # loaded by the application, with no default:
     launch: [./bin/dealer]    # the launch command is given
 
@@ -58,9 +58,9 @@ store:
     every: 1                  # the events a stream gains between the
                               # snapshots stored of it: 1, every write, by
                               # default; the newest only is kept
-    domain:
+    aggregate:
       table:
-        every: 10             # a domain's own, in place of `every`
+        every: 10             # an aggregate's own, in place of `every`
 
 policy:
   on_bug: move_past           # a policy step's bug, dead-lettered, moves its

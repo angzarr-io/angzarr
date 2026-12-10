@@ -1,6 +1,6 @@
 //! ProcessManagerDispatch (decision 14.118): React rebuilds the instance's
 //! state from its own stream and runs each declared page of the handed book
-//! on the state with the earlier pages' events folded in; Translate runs
+//! on the state with the earlier pages' events folded in; ReactToRefusal runs
 //! the one refusal callback the same way. Both answer the PM's events, its
 //! state with them folded in, and its outputs, each naming its cause.
 
@@ -17,10 +17,10 @@ use crate::process_manager::{ProcessManagerDispatch, Reaction};
 use crate::rebuild::Rebuilder;
 use crate::test_support::*;
 
-fn domain_of(any: &Any) -> String {
+fn aggregate_of(any: &Any) -> String {
     pb::Cover::decode(any.value.as_slice())
         .expect("a cover")
-        .domain
+        .aggregate
 }
 
 /// The instance's state: every event folded so far, its codec answering
@@ -48,9 +48,9 @@ fn buyin() -> ProcessManagerDispatch<TestState> {
     ProcessManagerDispatch::new("buyin", "buyin", folding())
         .with_rules_version("7")
         .on_event(&cover_full_name(), |event, state, _ctx| {
-            Ok(seen(&domain_of(event), state))
+            Ok(seen(&aggregate_of(event), state))
         })
-        .on_refused(|command, _refusal, state, _ctx| Ok(seen(&domain_of(command), state)))
+        .on_refused(|command, _refusal, state, _ctx| Ok(seen(&aggregate_of(command), state)))
 }
 
 /// The instance's own stream: one event, "h", at 0.
@@ -73,6 +73,15 @@ fn source() -> pb::EventBook {
             sequenced_event_page(5, cover_any("b")),
         ],
         ..Default::default()
+    }
+}
+
+/// The process manager's event `label`, naming the page at `sequence` as
+/// its cause (decision 14.141).
+fn event(label: &str, sequence: u64) -> cpb::ProcessManagerEvent {
+    cpb::ProcessManagerEvent {
+        event: Some(cover_any(label)),
+        cause: Some(pb::Sequence::at(sequence)),
     }
 }
 
@@ -100,7 +109,7 @@ fn react_runs_each_page_on_the_state_with_earlier_events_folded_in() {
     assert_eq!(
         answer,
         cpb::ProcessManagerResponse {
-            events: vec![cover_any("a/h"), cover_any("b/h+a/h")],
+            events: vec![event("a/h", 3), event("b/h+a/h", 5)],
             state: Some(cover_any("h,a/h,b/h+a/h")),
             outputs: vec![caused("a/h", 3), caused("b/h+a/h", 5)],
             rules_version: "7".to_string(),
@@ -177,9 +186,9 @@ fn react_with_no_book_answers_the_rebuilt_state_alone() {
 }
 
 /// A refusal of the command produced by the event at `cause` of `source()`.
-fn refused(cause: u64) -> cpb::ProcessManagerTranslateRequest {
-    cpb::ProcessManagerTranslateRequest {
-        refused: Some(cpb::TranslateRequest {
+fn refused(cause: u64) -> cpb::ProcessManagerReactToRefusalRequest {
+    cpb::ProcessManagerReactToRefusalRequest {
+        refused: Some(cpb::ReactToRefusalRequest {
             trigger: Some(source()),
             command: Some(pb::CommandBook {
                 cover: Some(stream("wallet", None, 1)),
@@ -206,16 +215,16 @@ fn refused(cause: u64) -> cpb::ProcessManagerTranslateRequest {
     }
 }
 
-// The owner's ruling Q3, 2026-12-09: Translate answers as React
+// The owner's ruling Q3, 2026-12-09: ReactToRefusal answers as React
 // does, on the instance's rebuilt state, its outputs naming the trigger
 // event the refused command's provenance names.
 #[test]
 fn translate_answers_as_react_does_caused_by_the_trigger_event() {
-    let answer = buyin().translate(&refused(5)).expect("translated");
+    let answer = buyin().react_to_refusal(&refused(5)).expect("translated");
     assert_eq!(
         answer,
         cpb::ProcessManagerResponse {
-            events: vec![cover_any("hold/h")],
+            events: vec![event("hold/h", 5)],
             state: Some(cover_any("h,hold/h")),
             outputs: vec![caused("hold/h", 5)],
             rules_version: "7".to_string(),
@@ -239,7 +248,7 @@ fn translate_hands_the_callback_the_command_refusal_and_trigger() {
             Ok(Reaction::default())
         },
     );
-    pm.translate(&refused(3)).expect("translated");
+    pm.react_to_refusal(&refused(3)).expect("translated");
     assert_eq!(
         *handed.lock().unwrap(),
         vec![(
@@ -258,7 +267,7 @@ fn translate_hands_the_callback_the_command_refusal_and_trigger() {
 #[test]
 fn with_no_callback_translate_is_no_refusal_handler() {
     let err = ProcessManagerDispatch::new("buyin", "buyin", folding())
-        .translate(&refused(3))
+        .react_to_refusal(&refused(3))
         .expect_err("no callback");
     assert_eq!(err.code, AngzarrReason::NoRefusalHandler.as_str_name());
     assert_eq!(
@@ -290,7 +299,7 @@ fn a_handler_error_or_refusal_is_a_bug() {
         })
         .expect_err("a bug");
     assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
-    let err = failing.translate(&refused(3)).expect_err("a bug");
+    let err = failing.react_to_refusal(&refused(3)).expect_err("a bug");
     assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert_eq!(
         err.extras.get("cause").map(String::as_str),
@@ -299,9 +308,9 @@ fn a_handler_error_or_refusal_is_a_bug() {
 }
 
 #[test]
-fn accessors_report_name_domain_and_types() {
+fn accessors_report_name_aggregate_and_types() {
     let pm = buyin();
     assert_eq!(pm.name(), "buyin");
-    assert_eq!(pm.domain(), "buyin");
+    assert_eq!(pm.aggregate(), "buyin");
     assert_eq!(pm.event_types(), vec![cover_full_name()]);
 }

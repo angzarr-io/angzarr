@@ -2,11 +2,11 @@
 //! the kernel does: angzarr's wire types, built in one place.
 //!
 //! - [`CoverExt::natural`]: the stream of the entity a natural key names,
-//!   its root the key's UUIDv5 under its domain ([`ids::compute_root`]),
+//!   its root the key's UUIDv5 under its aggregate ([`ids::compute_root`]),
 //!   in the main edition.
 //! - [`CommandBookExt::command`]: a client's command to a stream, with no
 //!   ids and no expected sequence, its payload packed (or
-//!   [`CommandBookExt::command_of`] a domain's payload, packing it);
+//!   [`CommandBookExt::command_of`] an aggregate's payload, packing it);
 //!   [`CommandBookExt::at`] sends it at the head its sender read,
 //!   [`CommandBookExt::with_id`] under the sender's command id.
 //! - [`ReferenceBookExt::fact`]: an external fact to a stream, from its
@@ -27,18 +27,18 @@ use super::payload::Payload;
 
 /// A [`Cover`] addressed by a natural key.
 pub trait CoverExt: Sized {
-    /// The main-edition stream of `domain` whose root is `key`'s
+    /// The main-edition stream of `aggregate` whose root is `key`'s
     /// ([`ids::compute_root`]): the stream of the one entity `key` names.
-    /// A domain holding `':'` derives no root, so its cover has none, and
+    /// An aggregate holding `':'` derives no root, so its cover has none, and
     /// the kernel's check refuses it ([`Malformed::NoRoot`](super::Malformed::NoRoot)).
-    fn natural(domain: &str, key: &str) -> Self;
+    fn natural(aggregate: &str, key: &str) -> Self;
 }
 
 impl CoverExt for Cover {
-    fn natural(domain: &str, key: &str) -> Cover {
+    fn natural(aggregate: &str, key: &str) -> Cover {
         Cover {
-            domain: domain.to_string(),
-            root: ids::compute_root(domain, key).ok(),
+            aggregate: aggregate.to_string(),
+            root: ids::compute_root(aggregate, key).ok(),
             edition: None,
         }
     }
@@ -46,14 +46,14 @@ impl CoverExt for Cover {
 
 /// A [`CommandBook`] built for one client's command.
 pub trait CommandBookExt: Sized {
-    /// A client's command carrying `payload` (packed: a domain's
+    /// A client's command carrying `payload` (packed: an aggregate's
     /// [`Payload::to_any`](super::Payload::to_any), or [`pack`](super::pack)
     /// of a message) to `cover`: no command id (the kernel takes the
     /// [`Sampled`](super::Sampled) one), no correlation, no expected
     /// sequence (it is decided on the stream as it is when it is loaded).
     fn command(cover: Cover, payload: Any) -> Self;
 
-    /// [`CommandBookExt::command`] of a domain's command payload, packed
+    /// [`CommandBookExt::command`] of an aggregate's command payload, packed
     /// by its [`Payload::to_any`](super::Payload::to_any): the generated
     /// command enum's value, or one of its variants'.
     fn command_of(cover: Cover, payload: &impl Payload) -> Self;
@@ -113,7 +113,7 @@ pub trait ReferenceBookExt: Sized {
     /// external id) and no correlation.
     fn fact(cover: Cover, payload: Any, origin: FactOrigin) -> Self;
 
-    /// [`ReferenceBookExt::fact`] of a domain's fact payload, packed by
+    /// [`ReferenceBookExt::fact`] of an aggregate's fact payload, packed by
     /// its [`Payload::to_any`](super::Payload::to_any).
     fn fact_of(cover: Cover, payload: &impl Payload, origin: FactOrigin) -> Self;
 }

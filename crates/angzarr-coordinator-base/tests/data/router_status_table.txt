@@ -2,7 +2,7 @@
 # and `Coded::spec` must agree with. The router is not a dependency of this
 # crate (nothing above angzarr-ports is), so the table is a COPY, taken by
 # hand from angzarr-router, branch c2/spec-keys (83d09ac),
-# crates/router/src/error.rs and its callers (domain.rs, router.rs,
+# crates/router/src/error.rs and its callers (aggregate.rs, router.rs,
 # rebuild.rs). Re-copy it when the router's table changes; a row here that
 # the router no longer has is the stale one.
 #
@@ -32,10 +32,10 @@ code DATA_LOSS 15
 # `code`.
 addition UNAUTHENTICATED 16
 
-# CodedError::unknown_type (domain.rs): INTERNAL, a bug
+# CodedError::unknown_type (aggregate.rs): INTERNAL, a bug
 key ANGZARR_REASON_UNKNOWN_COMMAND_TYPE INTERNAL
 key ANGZARR_REASON_NO_FACT_HANDLER INTERNAL
-# CodedError::internal(NoRefusalHandler) (domain.rs)
+# CodedError::internal(NoRefusalHandler) (aggregate.rs)
 key ANGZARR_REASON_NO_REFUSAL_HANDLER INTERNAL
 # CodedError::undecodable: INTERNAL
 key ANGZARR_REASON_ANY_DECODE_FAILED INTERNAL

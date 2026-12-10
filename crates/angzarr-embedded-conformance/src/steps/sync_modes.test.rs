@@ -37,12 +37,12 @@ fn order_aggregate(w: &mut Coordinator) {
 }
 
 #[given(regex = r#"^a projector "(\w+)" subscribed to "([\w-]+)"( only)?$"#)]
-fn projector_subscribed(w: &mut Coordinator, name: String, domain: String, _only: String) {
-    w.domain(&domain);
+fn projector_subscribed(w: &mut Coordinator, name: String, aggregate: String, _only: String) {
+    w.aggregate(&aggregate);
     w.projectors.insert(
         name,
         crate::tests::processed::Projected {
-            domains: vec![domain],
+            aggregates: vec![aggregate],
             ..Default::default()
         },
     );

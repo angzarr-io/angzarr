@@ -225,7 +225,7 @@ async fn delivers_again(w: &mut Coordinator, sequence: u64, order: String) {
     );
     let mut bus = angzarr_embedded::Bus::over(Pumped::new(again.clone()), host);
     let credit = Credit::new(NonZeroUsize::MIN);
-    let subscription = Subscription::projector(Scope::domain("order"), credit, projector);
+    let subscription = Subscription::projector(Scope::aggregate("order"), credit, projector);
     bus.subscribe(subscription)
         .expect("the projector subscribes");
     served_until_settled(&mut bus, &again).await;

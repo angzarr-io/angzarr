@@ -15,7 +15,7 @@ use angzarr_proto_transport_distributed::v1::event_stream_service_server::{
     EventStreamService, EventStreamServiceServer,
 };
 use angzarr_proto_transport_distributed::v1::{
-    query, subscribe_request, CorrelationQuery, DomainFrom, ListStreamsRequest, Query,
+    query, subscribe_request, AggregateFrom, CorrelationQuery, ListStreamsRequest, Query,
     SequenceRange, SubscribeRequest,
 };
 use tonic::codegen::tokio_stream::{self, Stream, StreamExt};
@@ -48,7 +48,7 @@ pub enum Then {
 pub enum Asked {
     ListStreams(Option<String>),
     GetEvents(Option<Cover>, Option<SequenceRange>),
-    Subscribe(DomainFrom),
+    Subscribe(AggregateFrom),
     /// The bearer presented on a call, if any.
     Bearer(Option<String>),
 }
@@ -193,11 +193,11 @@ impl EventQueryService for Writer {
         &self,
         request: Request<ListStreamsRequest>,
     ) -> Result<Response<Self::ListStreamsStream>, Status> {
-        let domain = request.get_ref().domain.clone();
-        self.record(&request, Asked::ListStreams(domain.clone()));
+        let aggregate = request.get_ref().aggregate.clone();
+        self.record(&request, Asked::ListStreams(aggregate.clone()));
         let covers = (self.held.lock().unwrap().streams.iter())
             .map(|(cover, _)| cover.clone())
-            .filter(|cover| domain.as_ref().is_none_or(|d| *d == cover.domain))
+            .filter(|cover| aggregate.as_ref().is_none_or(|d| *d == cover.aggregate))
             .collect();
         Ok(Response::new(answering(covers, Then::End)))
     }
@@ -211,8 +211,9 @@ impl EventStreamService for Writer {
         &self,
         request: Request<SubscribeRequest>,
     ) -> Result<Response<Self::SubscribeStream>, Status> {
-        let Some(subscribe_request::Target::Domain(from)) = request.get_ref().target.clone() else {
-            return Err(Status::invalid_argument("a domain target only, here"));
+        let Some(subscribe_request::Target::Aggregate(from)) = request.get_ref().target.clone()
+        else {
+            return Err(Status::invalid_argument("an aggregate target only, here"));
         };
         self.record(&request, Asked::Subscribe(from));
         let next = self.held.lock().unwrap().script.pop_front();

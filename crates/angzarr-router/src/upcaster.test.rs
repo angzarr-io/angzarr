@@ -30,7 +30,7 @@ fn order_upcaster() -> UpcasterDispatch {
 
 fn pages(events: Vec<pb::EventPage>) -> cpb::UpcastRequest {
     cpb::UpcastRequest {
-        domain: "order".to_string(),
+        aggregate: "order".to_string(),
         input: Some(cpb::upcast_request::Input::Pages(cpb::UpcastPages {
             events,
         })),
@@ -98,7 +98,7 @@ fn a_streams_pages_are_answered_keyed_by_sequence() {
     );
 }
 
-// A page that is no domain event (a meta-event, never upcast) is answered
+// A page that is no aggregate event (a meta-event, never upcast) is answered
 // keyed by its sequence with no payload: every requested sequence has its
 // entry.
 #[test]
@@ -120,7 +120,7 @@ fn a_meta_event_page_is_answered_with_no_payload() {
 fn a_lone_payload_is_answered_keyed_no_sequence() {
     let answer = order_upcaster()
         .dispatch(&cpb::UpcastRequest {
-            domain: "order".to_string(),
+            aggregate: "order".to_string(),
             input: Some(cpb::upcast_request::Input::LonePayload(typed(
                 "orders.v1.ItemAdded",
                 9,
@@ -160,7 +160,7 @@ fn a_failing_rule_fails_the_request_as_a_bug() {
     assert_bug(&err);
     let err = failing
         .dispatch(&cpb::UpcastRequest {
-            domain: "order".to_string(),
+            aggregate: "order".to_string(),
             input: Some(cpb::upcast_request::Input::LonePayload(typed(
                 "orders.v1.ItemAdded",
                 1,
@@ -171,10 +171,10 @@ fn a_failing_rule_fails_the_request_as_a_bug() {
 }
 
 #[test]
-fn accessors_report_name_and_domain() {
+fn accessors_report_name_and_aggregate() {
     let u = order_upcaster();
     assert_eq!(u.name(), "order-upcaster");
-    assert_eq!(u.domain(), "order");
+    assert_eq!(u.aggregate(), "order");
 }
 
 /// orders.v1.Batch splits into one v2 ItemAdded per byte of its value; v2
@@ -248,7 +248,7 @@ fn a_split_into_no_parts_or_of_a_lone_payload_is_a_rule_bug() {
     assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
     let err = splitting_upcaster()
         .dispatch(&cpb::UpcastRequest {
-            domain: "order".to_string(),
+            aggregate: "order".to_string(),
             input: Some(cpb::upcast_request::Input::LonePayload(Any {
                 type_url: type_url("orders.v1.Batch"),
                 value: vec![1, 2],

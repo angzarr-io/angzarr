@@ -16,7 +16,7 @@ use angzarr_proto_transport_distributed::v1::{
 };
 use counter::{
     bearing, command, command_of, commands, counted, cover, events, from_sequence, presenting,
-    serve, DOMAIN, LIMIT_REACHED, OVERFLOW, PROJECTED, READER, WRITER,
+    serve, AGGREGATE, LIMIT_REACHED, OVERFLOW, PROJECTED, READER, WRITER,
 };
 use test_dir::TestDir;
 use tonic::Code;
@@ -167,7 +167,7 @@ async fn handle_sync_without_a_valid_credential_is_unauthenticated_and_writes_no
 
 /// Why: the allowlist is closed for HandleSync as for Handle: a body kind or
 /// a command type the principal may not send is answered as the endpoint
-/// answers a domain it does not serve, the real reason audited, and nothing
+/// answers an aggregate it does not serve, the real reason audited, and nothing
 /// is written.
 #[tokio::test]
 async fn handle_sync_of_a_body_the_allowlist_forbids_is_refused_and_writes_nothing() {
@@ -185,11 +185,11 @@ async fn handle_sync_of_a_body_the_allowlist_forbids_is_refused_and_writes_nothi
             .await
             .expect_err("refused");
         assert_eq!(status.code(), Code::NotFound);
-        assert_eq!(status.message(), "counter-unknown-domain");
+        assert_eq!(status.message(), "counter-unknown-aggregate");
         let info = error_info(&status).expect("keyed");
         assert_eq!(
-            info.metadata.get("domain").map(String::as_str),
-            Some(DOMAIN)
+            info.metadata.get("aggregate").map(String::as_str),
+            Some(AGGREGATE)
         );
     }
 

@@ -33,20 +33,20 @@ use prost_types::{Any, Timestamp};
 
 use crate::Reads;
 
-/// Stream `n` of `domain`'s cover on the main timeline.
-pub fn cover(domain: &str, n: u8) -> Cover {
+/// Stream `n` of `aggregate`'s cover on the main timeline.
+pub fn cover(aggregate: &str, n: u8) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(uuid(n)),
         edition: None,
     }
 }
 
-/// Stream `n` of `domain`'s cover in `edition`.
-pub fn cover_in(domain: &str, n: u8, edition: &str) -> Cover {
+/// Stream `n` of `aggregate`'s cover in `edition`.
+pub fn cover_in(aggregate: &str, n: u8, edition: &str) -> Cover {
     Cover {
         edition: Some(edition.to_string()),
-        ..cover(domain, n)
+        ..cover(aggregate, n)
     }
 }
 
@@ -158,28 +158,29 @@ impl EventRead for Handle {
         Ok(slice)
     }
 
-    async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.call();
-        EventStore::covers(&self.store, domain).await
+        EventStore::covers(&self.store, aggregate).await
     }
 }
 
 impl ReadByCorrelation for Handle {
     async fn read_by_correlation(
         &self,
-        domain: Option<&str>,
+        aggregate: Option<&str>,
         edition: Option<&str>,
         correlation_id: angzarr_proto::uuid::Uuid,
     ) -> Result<Vec<EventBook>, StoreError> {
         self.call();
-        ReadByCorrelation::read_by_correlation(&self.store, domain, edition, correlation_id).await
+        ReadByCorrelation::read_by_correlation(&self.store, aggregate, edition, correlation_id)
+            .await
     }
 }
 
 impl ListStreams for Handle {
-    async fn list_streams(&self, domain: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
         self.call();
-        ListStreams::list_streams(&self.store, domain).await
+        ListStreams::list_streams(&self.store, aggregate).await
     }
 }
 
@@ -207,8 +208,8 @@ impl ReadUntilTime for Clock {
     }
 }
 
-/// An upcaster that rewrites every event's payload to `/up.<domain>`, or is
-/// down; it remembers each domain it was asked for.
+/// An upcaster that rewrites every event's payload to `/up.<aggregate>`, or is
+/// down; it remembers each aggregate it was asked for.
 pub struct Upcaster {
     pub down: bool,
     pub asked: Mutex<Vec<String>>,
@@ -226,10 +227,10 @@ impl Upcaster {
 impl Upcast for Upcaster {
     fn upcast<'a>(
         &'a self,
-        domain: &'a str,
+        aggregate: &'a str,
         input: Input<'a>,
     ) -> BoxFuture<'a, Result<Vec<Upcasted>, UpcastError>> {
-        self.asked.lock().unwrap().push(domain.to_string());
+        self.asked.lock().unwrap().push(aggregate.to_string());
         let answer = if self.down {
             Err(UpcastError::Unavailable {
                 cause: Report::new("annals-upcaster-io").arg("errno", 111u64),
@@ -243,7 +244,7 @@ impl Upcast for Upcaster {
                 .map(|page| Upcasted {
                     key: Key::Sequence(page.sequence.unwrap_or_default()),
                     payload: Any {
-                        type_url: format!("/up.{domain}"),
+                        type_url: format!("/up.{aggregate}"),
                         value: vec![page.plain_sequence() as u8],
                     },
                 })

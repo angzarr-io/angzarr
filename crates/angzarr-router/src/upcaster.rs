@@ -67,19 +67,19 @@ fn split_bug(source: &str, parts: usize) -> CodedError {
     CodedError::bug(source, [("parts".to_string(), parts.to_string())])
 }
 
-/// The rules of one domain's upcaster.
+/// The rules of one aggregate's upcaster.
 pub struct UpcasterDispatch {
     name: String,
-    domain: String,
+    aggregate: String,
     rules: HashMap<String, Rule>,
 }
 
 impl UpcasterDispatch {
-    /// An upcaster with no rules for `domain`'s streams, commands and facts.
-    pub fn new(name: impl Into<String>, domain: impl Into<String>) -> Self {
+    /// An upcaster with no rules for `aggregate`'s streams, commands and facts.
+    pub fn new(name: impl Into<String>, aggregate: impl Into<String>) -> Self {
         UpcasterDispatch {
             name: name.into(),
-            domain: domain.into(),
+            aggregate: aggregate.into(),
             rules: HashMap::new(),
         }
     }
@@ -114,9 +114,9 @@ impl UpcasterDispatch {
         &self.name
     }
 
-    /// The domain it upcasts.
-    pub fn domain(&self) -> &str {
-        &self.domain
+    /// The aggregate it upcasts.
+    pub fn aggregate(&self) -> &str {
+        &self.aggregate
     }
 
     /// `payload` brought through every rule its type reaches, in turn,
@@ -161,7 +161,7 @@ impl UpcasterDispatch {
 
     /// One stream page answered: its parts keyed (n, 0..k), part (n, 0)
     /// carrying the count, or the page's own key when it does not split. A
-    /// page whose body is no domain event (a framework meta-event, never
+    /// page whose body is no aggregate event (a framework meta-event, never
     /// upcast) is answered keyed by its sequence with no payload.
     fn page_answer(&self, page: &pb::EventPage) -> Result<Vec<cpb::Upcasted>, CodedError> {
         let at = page.sequence.unwrap_or_default();

@@ -13,7 +13,7 @@ fn a_natural_cover_is_the_main_stream_rooted_at_its_keys_uuidv5() {
     assert_eq!(
         Cover::natural("tasks", "swift-amber-falcon"),
         Cover {
-            domain: "tasks".to_string(),
+            aggregate: "tasks".to_string(),
             root: Some(ids::compute_root("tasks", "swift-amber-falcon").unwrap()),
             edition: None,
         }
@@ -21,14 +21,14 @@ fn a_natural_cover_is_the_main_stream_rooted_at_its_keys_uuidv5() {
     assert_ne!(
         Cover::natural("tasks", "swift-amber-falcon").root,
         Cover::natural("plans", "swift-amber-falcon").root,
-        "the domain is part of the key"
+        "the aggregate is part of the key"
     );
 }
 
 #[test]
-fn a_natural_cover_of_a_domain_that_derives_no_root_has_none() {
+fn a_natural_cover_of_an_aggregate_that_derives_no_root_has_none() {
     let cover = Cover::natural("ta:sks", "swift-amber-falcon");
-    assert_eq!(cover.domain, "ta:sks");
+    assert_eq!(cover.aggregate, "ta:sks");
     assert_eq!(
         cover.root, None,
         "the kernel's check refuses a cover with no root"
@@ -58,7 +58,7 @@ fn a_command_book_carries_the_payload_to_the_cover_with_no_ids_and_no_handling()
         registry().catalog(),
     )
     .expect("well formed");
-    assert_eq!(checked.domain(), <Account as crate::Domain>::NAME);
+    assert_eq!(checked.aggregate(), <Account as crate::Aggregate>::NAME);
 }
 
 /// The command's Handling, if its page holds a client's command.

@@ -12,7 +12,7 @@ use super::{text, texts};
 pub enum ProtoError {
     /// The bytes are not a descriptor set protoc could have written.
     Descriptors { detail: String },
-    /// Two of a package's domain items taking one name: types (a nested
+    /// Two of a package's aggregate items taking one name: types (a nested
     /// one named after its enclosing messages), a oneof's choice
     /// (`<Message><Oneof>`, `second` the oneof's full name) or an id
     /// newtype (`second` the field declaring it). Nothing is renamed
@@ -33,7 +33,7 @@ pub enum ProtoError {
         type_name: String,
     },
     /// An enum whose zero value is not `*_UNSPECIFIED`: zero is the wire's
-    /// absence, never a domain value, so it must say so.
+    /// absence, never an aggregate value, so it must say so.
     EnumZero { enum_name: String, value: String },
     /// A message or enum named as one of the names the generated domain
     /// layer gives the runtime's types (`Context`, `PolicyContext`,

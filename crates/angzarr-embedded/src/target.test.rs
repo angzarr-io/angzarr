@@ -1,7 +1,7 @@
-//! The routing seam, red (design-by-test, 2026-10-30): a domain the
+//! The routing seam, red (design-by-test, 2026-10-30): an aggregate the
 //! registry routes to a coordinator elsewhere ([`Registry::remote`]) is
 //! handled there, for the application's own command and for a policy's
-//! step alike, and its answer comes back as a local domain's would.
+//! step alike, and its answer comes back as a local aggregate's would.
 //!
 //! The coordinator here is a fake [`CoordinatorPort`]: it records every
 //! command (`Handle`) and fact (`Record`) it is handed and answers with
@@ -49,7 +49,7 @@ enum Reply {
     Failed(CodedError),
 }
 
-/// A coordinator elsewhere, owning the `bank` domain: every command and
+/// A coordinator elsewhere, owning the `bank` aggregate: every command and
 /// fact it is handed, in order, and one answer for all of them.
 #[derive(Clone)]
 struct FakeCoordinator {
@@ -119,12 +119,12 @@ impl CoordinatorPort for FakeCoordinator {
     }
 }
 
-/// The remote domain's events, as its coordinator persisted them.
+/// The remote aggregate's events, as its coordinator persisted them.
 fn deposited() -> Vec<Any> {
     vec![any("/toy.bank.v1.Deposited")]
 }
 
-/// An in-process domain, `till`, hand-written as the router's
+/// An in-process aggregate, `till`, hand-written as the router's
 /// `CommandHandler`: every command is answered with one `Rung` event.
 struct Till;
 
@@ -158,13 +158,13 @@ fn till_descriptor() -> ComponentDescriptor {
     descriptor_of("till")
 }
 
-/// The till's descriptor, as a domain named `domain`.
-fn descriptor_of(domain: &str) -> ComponentDescriptor {
+/// The till's descriptor, as an aggregate named `aggregate`.
+fn descriptor_of(aggregate: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: "Till".to_string(),
         rules_version: "till-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
             state: Some(StateDescriptor {
                 type_name: "toy.till.v1.State".to_string(),
             }),
@@ -194,7 +194,7 @@ fn deposit(n: u128) -> CommandBook {
 /// The registry resolves each name to where it is handled: a local
 /// handler, a remote coordinator, or nothing.
 #[test]
-fn a_domain_resolves_to_a_local_handler_or_a_remote_coordinator() {
+fn an_aggregate_resolves_to_a_local_handler_or_a_remote_coordinator() {
     let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let registry = registry_with(&coordinator);
     assert!(
@@ -210,15 +210,15 @@ fn a_domain_resolves_to_a_local_handler_or_a_remote_coordinator() {
     assert!(registry.target("nowhere").is_none());
 }
 
-/// One domain is handled in one place: routing a domain registered here
+/// One aggregate is handled in one place: routing an aggregate registered here
 /// to a coordinator elsewhere, or routing it twice, is refused.
 #[test]
-fn a_domain_is_either_local_or_remote_never_both() {
+fn an_aggregate_is_either_local_or_remote_never_both() {
     let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let mut registry = registry_with(&coordinator);
-    let taken = |domain: &str| {
+    let taken = |aggregate: &str| {
         Some(Misconfigured::AlreadyRegistered {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
         })
     };
     assert_eq!(
@@ -237,12 +237,12 @@ fn a_domain_is_either_local_or_remote_never_both() {
     );
 }
 
-/// The application's command for a remote domain reaches its coordinator,
+/// The application's command for a remote aggregate reaches its coordinator,
 /// untouched but for the ids the kernel fixed, and the coordinator's
-/// events come back as a local domain's would: applied, one book, the
+/// events come back as a local aggregate's would: applied, one book, the
 /// stream's. Nothing of it is written here.
 #[test]
-fn a_command_for_a_remote_domain_reaches_its_coordinator_and_answers_as_if_local() {
+fn a_command_for_a_remote_aggregate_reaches_its_coordinator_and_answers_as_if_local() {
     let coordinator =
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let registry = registry_with(&coordinator);
@@ -272,7 +272,7 @@ fn a_command_for_a_remote_domain_reaches_its_coordinator_and_answers_as_if_local
     );
 
     let Answer::Accepted(Handled::Applied(recorded)) = &handled else {
-        panic!("applied, as a local domain's command is");
+        panic!("applied, as a local aggregate's command is");
     };
     let books = recorded.books();
     assert_eq!(books.len(), 1, "{books:?}");
@@ -288,7 +288,7 @@ fn a_command_for_a_remote_domain_reaches_its_coordinator_and_answers_as_if_local
     );
     assert!(
         pages(&store, &cover("bank", 1)).is_empty(),
-        "a remote domain's stream is its coordinator's, not written here"
+        "a remote aggregate's stream is its coordinator's, not written here"
     );
 }
 
@@ -385,10 +385,10 @@ fn a_remote_framework_key_under_a_business_status_is_no_refusal() {
 }
 
 /// The coordinator's bug is dead-lettered here, as a local handler's is,
-/// from the remote domain; of no kind known here, its descriptor being
+/// from the remote aggregate; of no kind known here, its descriptor being
 /// its coordinator's: `source_component_kind` UNSPECIFIED.
 #[test]
-fn a_remote_bug_is_dead_lettered_from_its_domain_of_no_known_kind() {
+fn a_remote_bug_is_dead_lettered_from_its_aggregate_of_no_known_kind() {
     let bug = CodedError::bug("BANK_BROKE", [("seat".to_string(), "3".to_string())]);
     let coordinator = FakeCoordinator::answering(Reply::Failed(bug));
     let registry = registry_with(&coordinator);
@@ -411,10 +411,10 @@ fn a_remote_bug_is_dead_lettered_from_its_domain_of_no_known_kind() {
     );
 }
 
-/// A domain neither here nor remote is refused as before: the unknown
-/// domain, and no coordinator is asked.
+/// An aggregate neither here nor remote is refused as before: the unknown
+/// aggregate, and no coordinator is asked.
 #[test]
-fn a_domain_neither_here_nor_remote_is_unknown() {
+fn an_aggregate_neither_here_nor_remote_is_unknown() {
     let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let registry = registry_with(&coordinator);
     let log = MemoryDeadLetters::new();
@@ -430,8 +430,8 @@ fn a_domain_neither_here_nor_remote_is_unknown() {
     assert!(
         matches!(
             &failed,
-            Failure::Kernel(KernelError::Malformed(Malformed::UnknownDomain { domain }))
-                if domain == "nowhere"
+            Failure::Kernel(KernelError::Malformed(Malformed::UnknownAggregate { aggregate }))
+                if aggregate == "nowhere"
         ),
         "{failed:?}"
     );
@@ -459,7 +459,7 @@ fn till_to_bank() -> PolicyDispatch {
 /// streams' events, and the policy's position on the till moves past its
 /// trigger.
 #[test]
-fn a_policy_step_into_a_remote_domain_goes_to_its_coordinator() {
+fn a_policy_step_into_a_remote_aggregate_goes_to_its_coordinator() {
     let coordinator =
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let mut registry = registry_with(&coordinator);
@@ -525,12 +525,12 @@ impl angzarr_router::router::ProjectorHandler for Quiet {
     }
 }
 
-/// Remote stays remote (owner ruling): a remote domain's events are its
+/// Remote stays remote (owner ruling): a remote aggregate's events are its
 /// coordinator's, never written here, so a policy here of them would
-/// never run. Registering one after the domain is routed remote is
+/// never run. Registering one after the aggregate is routed remote is
 /// refused, naming both.
 #[test]
-fn a_policy_of_a_remote_domains_events_is_refused() {
+fn a_policy_of_a_remote_aggregates_events_is_refused() {
     let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let mut registry = registry_with(&coordinator);
     let refused = registry
@@ -539,13 +539,13 @@ fn a_policy_of_a_remote_domains_events_is_refused() {
         .map(|e| e.to_string());
     assert_eq!(
         refused.as_deref(),
-        Some("ANGZARR_REASON_REMOTE_SOURCE component=bank-till domain=bank")
+        Some("ANGZARR_REASON_REMOTE_SOURCE component=bank-till aggregate=bank")
     );
 }
 
-/// The same, a projector of a remote domain's events, among its sources.
+/// The same, a projector of a remote aggregate's events, among its sources.
 #[test]
-fn a_projector_of_a_remote_domains_events_is_refused() {
+fn a_projector_of_a_remote_aggregates_events_is_refused() {
     let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let mut registry = registry_with(&coordinator);
     let refused = registry
@@ -554,15 +554,15 @@ fn a_projector_of_a_remote_domains_events_is_refused() {
         .map(|e| e.to_string());
     assert_eq!(
         refused.as_deref(),
-        Some("ANGZARR_REASON_REMOTE_SOURCE component=quiet domain=bank")
+        Some("ANGZARR_REASON_REMOTE_SOURCE component=quiet aggregate=bank")
     );
 }
 
-/// In either order: routing a domain remote once a policy or projector
-/// here handles its events is refused, naming the domain and the
-/// component; a policy of a local domain is not.
+/// In either order: routing an aggregate remote once a policy or projector
+/// here handles its events is refused, naming the aggregate and the
+/// component; a policy of a local aggregate is not.
 #[test]
-fn routing_remote_a_domain_whose_events_a_component_here_handles_is_refused() {
+fn routing_remote_an_aggregate_whose_events_a_component_here_handles_is_refused() {
     let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let mut registry = Registry::new();
     registry
@@ -577,14 +577,14 @@ fn routing_remote_a_domain_whose_events_a_component_here_handles_is_refused() {
     assert_eq!(
         registry.remote("bank", coordinator.clone()).err(),
         Some(Misconfigured::RemoteSource {
-            domain: "bank".to_string(),
+            aggregate: "bank".to_string(),
             component: "bank-till".to_string(),
         })
     );
     assert_eq!(
         registry.remote("ledger", coordinator.clone()).err(),
         Some(Misconfigured::RemoteSource {
-            domain: "ledger".to_string(),
+            aggregate: "ledger".to_string(),
             component: "quiet".to_string(),
         })
     );
@@ -629,7 +629,7 @@ fn a_remote_command_keeps_the_correlation_its_caller_set() {
     assert_eq!(page.correlation_id, Some(crate::toys::correlation(5)));
 }
 
-/// A policy's step into a remote domain carries its trigger's
+/// A policy's step into a remote aggregate carries its trigger's
 /// correlation, as every reaction does: the kernel's, set.
 #[test]
 fn a_remote_policy_step_carries_its_triggers_correlation() {
@@ -649,12 +649,12 @@ fn a_remote_policy_step_carries_its_triggers_correlation() {
     assert_eq!(page.correlation_id, Some(crate::toys::correlation(6)));
 }
 
-/// A fact for a remote domain reaches its coordinator by `Record`, never
+/// A fact for a remote aggregate reaches its coordinator by `Record`, never
 /// `Handle`, its id the one derived from its origin (fixed here, so a
 /// resend is deduplicated there), and the coordinator's events come back
-/// as a local domain's would.
+/// as a local aggregate's would.
 #[test]
-fn a_fact_for_a_remote_domain_is_recorded_by_its_coordinator() {
+fn a_fact_for_a_remote_aggregate_is_recorded_by_its_coordinator() {
     let coordinator =
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let registry = registry_with(&coordinator);

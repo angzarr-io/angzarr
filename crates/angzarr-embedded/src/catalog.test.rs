@@ -83,7 +83,7 @@ fn a_policy_or_projector_registered_twice_is_refused() {
     assert_eq!(twice().code(), "ANGZARR_REASON_DUPLICATE_COMPONENT");
 }
 
-/// A projector naming no domain it reads is refused under the spec's key
+/// A projector naming no aggregate it reads is refused under the spec's key
 /// (decision 14.55), its name the arg `component`; nothing is kept.
 #[test]
 fn a_projector_with_no_source_is_refused_under_the_spec_key() {
@@ -91,32 +91,32 @@ fn a_projector_with_no_source_is_refused_under_the_spec_key() {
     let refused = registry.projector_handler(&[], Named("no-view")).err();
     assert_eq!(
         refused,
-        Some(Misconfigured::NoInputDomain {
+        Some(Misconfigured::NoInputAggregate {
             component: "no-view".to_string(),
             kind: "COMPONENT_KIND_PROJECTOR".to_string(),
         })
     );
     let refused = refused.unwrap();
-    assert_eq!(refused.code(), "ANGZARR_REASON_NO_INPUT_DOMAIN");
+    assert_eq!(refused.code(), "ANGZARR_REASON_NO_INPUT_AGGREGATE");
     assert_eq!(
         refused.to_string(),
-        "ANGZARR_REASON_NO_INPUT_DOMAIN component=no-view component_kind=COMPONENT_KIND_PROJECTOR"
+        "ANGZARR_REASON_NO_INPUT_AGGREGATE component=no-view component_kind=COMPONENT_KIND_PROJECTOR"
     );
     assert_eq!(registry.catalog().projector_names().count(), 0);
     assert!(registry.projectors().is_empty());
 }
 
-/// An upcaster given for a domain not registered is refused, the domain
-/// named; one for a registered domain is its port.
+/// An upcaster given for an aggregate not registered is refused, the aggregate
+/// named; one for a registered aggregate is its port.
 #[test]
-fn an_upcaster_for_a_domain_not_registered_is_refused() {
+fn an_upcaster_for_an_aggregate_not_registered_is_refused() {
     let mut registry = registry();
     assert_eq!(
         registry
             .upcast_with("nowhere", Upcaster::new("u", "nowhere"))
             .err(),
-        Some(Misconfigured::UpcasterUnknownDomain {
-            domain: "nowhere".to_string()
+        Some(Misconfigured::UpcasterUnknownAggregate {
+            aggregate: "nowhere".to_string()
         })
     );
     assert!(registry.catalog().upcast_port("nowhere").is_none());
@@ -126,23 +126,23 @@ fn an_upcaster_for_a_domain_not_registered_is_refused() {
     assert!(registry.catalog().upcast_port("account").is_some());
 }
 
-/// A remote domain is listed apart from the domains handled here, and is
+/// A remote aggregate is listed apart from the aggregates handled here, and is
 /// no kind here; a policy or projector of its events, refused, keeps
-/// nothing, and a domain of its name is refused as taken.
+/// nothing, and an aggregate of its name is refused as taken.
 #[test]
-fn a_remote_domain_is_listed_apart_and_keeps_its_readers_out() {
+fn a_remote_aggregate_is_listed_apart_and_keeps_its_readers_out() {
     let mut registry = registry();
     registry.remote("bank", Elsewhere).unwrap();
     let catalog = registry.catalog();
     assert_eq!(catalog.remotes().collect::<Vec<_>>(), ["bank"]);
-    assert!(!catalog.domains().any(|d| d == "bank"));
+    assert!(!catalog.aggregates().any(|d| d == "bank"));
     assert_eq!(catalog.kind("bank"), ComponentKind::Unspecified);
     assert_eq!(catalog.component_name("bank"), None);
     assert!(catalog.is_remote("bank") && !catalog.is_here("bank"));
     assert!(catalog.is_here("account") && !catalog.is_remote("account"));
 
     let remote_source = Some(Misconfigured::RemoteSource {
-        domain: "bank".to_string(),
+        aggregate: "bank".to_string(),
         component: "till".to_string(),
     });
     assert_eq!(
@@ -168,13 +168,13 @@ fn a_remote_domain_is_listed_apart_and_keeps_its_readers_out() {
     assert_eq!(
         registry.remote("account", Elsewhere).err(),
         Some(Misconfigured::AlreadyRegistered {
-            domain: "account".to_string()
+            aggregate: "account".to_string()
         })
     );
     assert_eq!(
         registry.remote("bank", Elsewhere).err(),
         Some(Misconfigured::AlreadyRegistered {
-            domain: "bank".to_string()
+            aggregate: "bank".to_string()
         })
     );
 }
@@ -192,16 +192,16 @@ fn every_misconfiguration_is_a_spec_key_with_its_declared_args() {
     assert_eq!(
         keys,
         [
-            "ANGZARR_REASON_DESCRIPTOR_NO_DOMAIN",
+            "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE",
             "ANGZARR_REASON_DESCRIPTOR_NO_KIND",
             "ANGZARR_REASON_DUPLICATE_COMPONENT",
             "ANGZARR_REASON_MISSING_RULES_VERSION",
             "ANGZARR_REASON_MISSING_STATE_TYPE",
-            "ANGZARR_REASON_NO_INPUT_DOMAIN",
-            "ANGZARR_REASON_POLICY_NO_OUTPUT_DOMAIN",
+            "ANGZARR_REASON_NO_INPUT_AGGREGATE",
+            "ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE",
             "ANGZARR_REASON_REMOTE_SOURCE",
-            "ANGZARR_REASON_UPCASTER_OTHER_DOMAIN",
-            "ANGZARR_REASON_UPCASTER_UNKNOWN_DOMAIN",
+            "ANGZARR_REASON_UPCASTER_OTHER_AGGREGATE",
+            "ANGZARR_REASON_UPCASTER_UNKNOWN_AGGREGATE",
         ]
     );
     for misconfigured in &samples {
@@ -215,10 +215,10 @@ fn every_misconfiguration_is_a_spec_key_with_its_declared_args() {
 }
 
 /// A policy is listed by its descriptor (decision 14.126): its sources, its
-/// one output domain and what it sends, so what the catalog says of it is
+/// one output aggregate and what it sends, so what the catalog says of it is
 /// what the kernel holds its outputs to.
 #[test]
-fn a_policy_is_listed_with_its_output_domain_and_sends() {
+fn a_policy_is_listed_with_its_output_aggregate_and_sends() {
     let mut registry = Registry::new();
     registry
         .policy_dispatch(
@@ -233,22 +233,22 @@ fn a_policy_is_listed_with_its_output_domain_and_sends() {
     let Some(crate::v1::component_descriptor::Kind::Policy(policy)) = &listed[0].kind else {
         panic!("a policy: {listed:?}");
     };
-    assert_eq!(policy.input_domains, ["x", "w"]);
-    assert_eq!(policy.output_domain, "y");
+    assert_eq!(policy.input_aggregates, ["x", "w"]);
+    assert_eq!(policy.output_aggregate, "y");
     assert_eq!(policy.sends, ["y.v1.Note"]);
 }
 
-/// A policy naming no event reads no domain: there is no wildcard
-/// (decision 14.53), so it is refused, ANGZARR_REASON_NO_INPUT_DOMAIN, and
+/// A policy naming no event reads no aggregate: there is no wildcard
+/// (decision 14.53), so it is refused, ANGZARR_REASON_NO_INPUT_AGGREGATE, and
 /// nothing is listed.
 #[test]
-fn a_policy_naming_no_event_has_no_input_domain_and_is_refused() {
+fn a_policy_naming_no_event_has_no_input_aggregate_and_is_refused() {
     let mut registry = Registry::new();
     assert_eq!(
         registry
             .policy_dispatch(PolicyDispatch::new("idle", "y"))
             .err(),
-        Some(Misconfigured::NoInputDomain {
+        Some(Misconfigured::NoInputAggregate {
             component: "idle".to_string(),
             kind: ComponentKind::Policy.as_str_name().to_string(),
         })

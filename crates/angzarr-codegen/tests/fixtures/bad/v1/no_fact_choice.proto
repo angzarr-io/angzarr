@@ -5,7 +5,7 @@ import "io/angzarr/v1/options.proto";
 message CrateState {
   option (io.angzarr.v1.component) = {
     component_name: "crates"
-    aggregate: {domain: "crates"}
+    aggregate: {aggregate: "crates"}
   };
 }
 

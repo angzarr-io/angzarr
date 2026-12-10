@@ -36,7 +36,7 @@ fn any(type_url: &str, value: &[u8]) -> prost_types::Any {
 fn trigger() -> EventRef {
     EventRef {
         stream: Some(Cover {
-            domain: "lists".into(),
+            aggregate: "lists".into(),
             root: Some(uuid(0xab)),
             edition: Some("what-if".into()),
         }),
@@ -130,7 +130,7 @@ fn produced_fact() -> FactPage {
 
 fn cover() -> Cover {
     Cover {
-        domain: "draws".into(),
+        aggregate: "draws".into(),
         root: Some(uuid(0xcd)),
         edition: None, // main timeline (unset)
     }
@@ -309,7 +309,7 @@ fn event_meta_causation_is_a_oneof_of_command_and_fact() {
     );
 }
 
-// Decision 14.106: a page's body is a domain's event or a framework
+// Decision 14.106: a page's body is an aggregate's event or a framework
 // meta-event, by type, never by type URL.
 #[test]
 fn an_event_page_body_is_an_event_or_a_meta_event() {
@@ -321,7 +321,7 @@ fn an_event_page_body_is_an_event_or_a_meta_event() {
     };
     let fork = EventPage {
         body: Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(EditionCreated {})),
+            kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
         })),
         ..event.clone()
     };
@@ -372,7 +372,7 @@ fn an_event_page_body_is_an_event_or_a_meta_event() {
     );
     // EditionCreated and EditionEnded are empty (decisions 14.107 and
     // 14.129): the page's sequence and cover say where and which edition.
-    assert!(EditionCreated {}.encode_to_vec().is_empty());
+    assert!(EditionCreated { parent: None }.encode_to_vec().is_empty());
     assert!(EditionEnded {}.encode_to_vec().is_empty());
 }
 
@@ -430,7 +430,7 @@ fn a_component_descriptor_names_its_kind_by_arm() {
     };
     let kinds = [
         component_descriptor::Kind::Aggregate(AggregateDescriptor {
-            domain: "lists".into(),
+            aggregate: "lists".into(),
             state: Some(state.clone()),
             commands: vec![CommandDescriptor {
                 type_name: "hatpick.v1.AddItem".into(),
@@ -443,19 +443,19 @@ fn a_component_descriptor_names_its_kind_by_arm() {
             }],
         }),
         component_descriptor::Kind::ProcessManager(ProcessManagerDescriptor {
-            domain: "buy-in".into(),
+            aggregate: "buy-in".into(),
             state: Some(state),
-            input_domains: vec!["table".into()],
+            input_aggregates: vec!["table".into()],
             starting_types: vec!["io.angzarr.examples.v1.SeatReserved".into()],
             sends: vec!["io.angzarr.examples.v1.HoldFunds".into()],
         }),
         component_descriptor::Kind::Policy(PolicyDescriptor {
-            input_domains: vec!["order".into()],
-            output_domain: "inventory".into(),
+            input_aggregates: vec!["order".into()],
+            output_aggregate: "inventory".into(),
             sends: vec!["inventory.v1.ReserveStock".into()],
         }),
         component_descriptor::Kind::Projector(ProjectorDescriptor {
-            input_domains: vec!["wallet".into()],
+            input_aggregates: vec!["wallet".into()],
         }),
     ];
     for (kind, tag) in kinds.into_iter().zip([ld(3), ld(4), ld(5), ld(6)]) {
@@ -475,11 +475,11 @@ fn a_component_descriptor_names_its_kind_by_arm() {
         .encode_to_vec(),
         [ld(1), 1, b'a']
     );
-    // AggregateDescriptor: domain 1, state 2, commands 3, events 4;
+    // AggregateDescriptor: aggregate 1, state 2, commands 3, events 4;
     // CommandDescriptor: type_name 1, conflict 2 (a varint), refuses 3.
     assert_eq!(
         tags(&AggregateDescriptor {
-            domain: "d".into(),
+            aggregate: "d".into(),
             state: Some(StateDescriptor::default()),
             commands: vec![CommandDescriptor::default()],
             events: vec![EventDescriptor::default()],
@@ -512,7 +512,7 @@ fn a_component_descriptor_names_its_kind_by_arm() {
 fn a_dead_letter_has_one_payload_and_one_why() {
     let reason = Diagnostic::with_text_args(
         "ANGZARR_REASON_HANDLER_UNAVAILABLE",
-        [("domain".to_string(), "draws".to_string())],
+        [("aggregate".to_string(), "draws".to_string())],
     );
     let whys = [
         angzarr_dead_letter::Why::Refusal(any("/draws.v1.DrawClosed", &[8, 3])),
@@ -567,7 +567,7 @@ fn a_dead_letter_has_one_payload_and_one_why() {
 #[test]
 fn edition_unset_is_main_and_a_set_empty_string_is_distinguishable() {
     let cover = |edition: Option<&str>| Cover {
-        domain: "draws".into(),
+        aggregate: "draws".into(),
         root: Some(uuid(0xcd)),
         edition: edition.map(Into::into),
     };
@@ -612,7 +612,7 @@ fn type_names_are_io_angzarr_v1() {
     assert_eq!(CommandPage::full_name(), "io.angzarr.v1.CommandPage");
     assert_eq!(ReferenceBook::full_name(), "io.angzarr.v1.ReferenceBook");
     // angzarr's type URL prefix is "/" (identity-and-streams.md §1), which
-    // is prost's default when no type-name domain is configured.
+    // is prost's default when no type-name aggregate is configured.
     assert_eq!(EventPage::type_url(), "/io.angzarr.v1.EventPage");
     let b = book(produced_command());
     let packed = prost_types::Any::from_msg(&b).expect("pack");

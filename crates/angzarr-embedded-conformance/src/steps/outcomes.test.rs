@@ -61,7 +61,8 @@ pub(crate) fn args_of(w: &Coordinator, text: &str) -> BTreeMap<String, String> {
     };
     let quoted: Vec<&str> = after.split('"').collect();
     // After the stream phrase: what follows its last quoted word.
-    let (domain, root, rest) = if let Some(order) = after.strip_prefix("the stream of order \"") {
+    let (aggregate, root, rest) = if let Some(order) = after.strip_prefix("the stream of order \"")
+    {
         let (root, rest) = order.split_once('"').expect("a closing quote");
         ("order".to_string(), root.to_string(), rest)
     } else if after.starts_with('"') && quoted.get(2).is_some_and(|gap| *gap == " ") {
@@ -70,19 +71,19 @@ pub(crate) fn args_of(w: &Coordinator, text: &str) -> BTreeMap<String, String> {
     } else if after.starts_with('"') {
         let rest = after.splitn(3, '"').nth(2).unwrap_or_default();
         ("order".to_string(), quoted[1].to_string(), rest)
-    } else if let Some((domain, quote)) = after.split_once(" \"") {
-        if domain.contains(' ') {
+    } else if let Some((aggregate, quote)) = after.split_once(" \"") {
+        if aggregate.contains(' ') {
             return named(text);
         }
         let (root, rest) = quote.split_once('"').expect("a closing quote");
-        (domain.to_string(), root.to_string(), rest)
+        (aggregate.to_string(), root.to_string(), rest)
     } else {
         return named(text);
     };
     let edition = edition_named(rest).or_else(|| w.edition.clone());
     let cover = angzarr_embedded::v1::Cover {
         edition,
-        ..w.cover(&domain, &root)
+        ..w.cover(&aggregate, &root)
     };
     let mut args = named(&format!("{before}{rest}"));
     args.insert("stream".to_string(), crate::tests::streams::text(&cover));

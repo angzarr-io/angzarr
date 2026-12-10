@@ -5,9 +5,9 @@
 
 use angzarr_proto::v1::{EventPage, Snapshot};
 
+use crate::aggregate::Aggregate;
 use crate::check::{Identified, Sampled};
 use crate::dead_letter::DeadLetterLog;
-use crate::domain::Domain;
 use crate::error::{Failure, KernelError};
 use crate::registry::Registry;
 use crate::route::Rejected;
@@ -74,7 +74,7 @@ impl Contextual {
     }
 
     /// The stream as step 3 loaded it, typed, beside the command.
-    pub fn decode<D: Domain>(self, registry: &Registry) -> Result<Prepared<D>, KernelError> {
+    pub fn decode<D: Aggregate>(self, registry: &Registry) -> Result<Prepared<D>, KernelError> {
         let stream = match &self.snapshot {
             Some(snapshot) => {
                 let floor = self.last_recorded_at.filter(|_| self.pages.is_empty());
@@ -96,12 +96,12 @@ impl Contextual {
 }
 
 /// A loaded command and its typed stream.
-pub struct Prepared<D: Domain> {
+pub struct Prepared<D: Aggregate> {
     contextual: Contextual,
     stream: Stream<D>,
 }
 
-impl<D: Domain> Prepared<D> {
+impl<D: Aggregate> Prepared<D> {
     pub fn command(&self) -> &Identified {
         &self.contextual.command
     }

@@ -1,8 +1,8 @@
 //! The Python scaffold of every component kind (decision 14.50): a
-//! projector over several source domains with an async logic, a policy with
+//! projector over several source aggregates with an async logic, a policy with
 //! its one refusal callback, a process manager with a fact, typed refusals
 //! (several to a command, each an OK answer whose body is the refusal, the
-//! domain's rejection codes as a Reason enum) and each emits cardinality,
+//! aggregate's rejection codes as a Reason enum) and each emits cardinality,
 //! the component's name from the proto (`component_name`, no default). Each generated file sits behind
 //! angzarr-client-python's public API, so a hand-written one replaces it:
 //! the generated code imports nothing else of the client.
@@ -25,17 +25,17 @@ const TILL: &[&str] = &["pyshop/v1/till.proto"];
 const KINDS: &str = "kinds/v1/kinds.proto";
 const BARE: &[&str] = &["bare/v1/bare.proto"];
 
-fn app(domain: &str) -> PythonApp {
+fn app(aggregate: &str) -> PythonApp {
     PythonApp {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         protos: ProtoInput::Directory("proto".to_string()),
         rules_version: "0.1.0".to_string(),
     }
 }
 
-fn blackjack(file: &str, domain: &str) -> Vec<ScaffoldFile> {
-    scaffold_python(&descriptors(BLACKJACK), &[file], &app(domain))
-        .unwrap_or_else(|e| panic!("{file} as {domain}: {e:?}"))
+fn blackjack(file: &str, aggregate: &str) -> Vec<ScaffoldFile> {
+    scaffold_python(&descriptors(BLACKJACK), &[file], &app(aggregate))
+        .unwrap_or_else(|e| panic!("{file} as {aggregate}: {e:?}"))
 }
 
 /// The source of the file of `files` the scaffold writes whose path ends
@@ -83,7 +83,7 @@ fn ledger() -> Vec<ScaffoldFile> {
     blackjack(LEDGER, "projector-wallet-ledger")
 }
 
-/// The kinds' ledger view: one projector of two source domains, its sources
+/// The kinds' ledger view: one projector of two source aggregates, its sources
 /// derived from the owners of the events it names.
 fn view() -> Vec<ScaffoldFile> {
     scaffold_python(
@@ -194,10 +194,10 @@ fn test_a_map_field_is_a_dict_of_its_plain_type() {
 }
 
 /// A command declaring no emits returns raw payloads of any of its
-/// domain's events (unset is MANY): a list of any of them, typed, as Rust's
+/// aggregate's events (unset is MANY): a list of any of them, typed, as Rust's
 /// `Vec<LedgerStateEvent>`, not nothing.
 #[test]
-fn test_a_command_with_no_emits_returns_a_list_of_any_of_its_domains_events() {
+fn test_a_command_with_no_emits_returns_a_list_of_any_of_its_aggregates_events() {
     let files = scaffold_python(
         &descriptors(&["kinds/v1/kinds.proto"]),
         &["kinds/v1/kinds.proto"],
@@ -214,7 +214,7 @@ fn test_a_command_with_no_emits_returns_a_list_of_any_of_its_domains_events() {
 }
 
 #[test]
-fn test_a_command_with_no_emits_of_a_domain_with_no_events_returns_none() {
+fn test_a_command_with_no_emits_of_an_aggregate_with_no_events_returns_none() {
     let files = scaffold_python(&descriptors(BARE), BARE, &app("bare")).unwrap();
     assert_has(
         source(&files, "/logic.py"),
@@ -303,7 +303,7 @@ fn test_a_policys_dispatch_addresses_each_output_to_its_target() {
         dispatch,
         &[
             "dispatch = _az.PolicyDispatch(\"policy-buyin-wallet\", \"buyin\", \"wallet\")",
-            "book = _t.CommandBook(cover=_t.Cover(domain=\"wallet\"))",
+            "book = _t.CommandBook(cover=_t.Cover(aggregate=\"wallet\"))",
             "book.cover.root.value = root",
             "return _outputs(logic.buy_in_started(event, source, ctx))",
             "_COMMANDS = {_d.Hold: _from_hold,}",
@@ -328,7 +328,7 @@ fn buy_in() -> Vec<ScaffoldFile> {
     blackjack(BUY_IN, "buy-in")
 }
 
-/// The process manager is a domain: decisions and folds as an
+/// The process manager is an aggregate: decisions and folds as an
 /// aggregate's, its fact recorded as received and flagged by what it
 /// emits, served as the client's `ProcessManagerDispatch`.
 #[test]
@@ -362,7 +362,7 @@ fn test_a_process_manager_is_scaffolded_with_its_fact() {
     );
     let domain = source(&files, "/domain.py");
     assert_has(domain, &["class BuyInStatePhase(enum.IntEnum):"]);
-    // Its starting types are in its descriptor, beside its domain.
+    // Its starting types are in its descriptor, beside its aggregate.
     let descriptor = source(&files, "/_descriptor.py");
     let hex: String = descriptor
         .lines()
@@ -608,10 +608,10 @@ fn test_a_component_declaring_no_name_is_refused_with_no_default() {
     );
 }
 
-/// A projector's sources are its events' domains, in order, and its name its
+/// A projector's sources are its events' aggregates, in order, and its name its
 /// `component_name`.
 #[test]
-fn test_a_projectors_sources_are_its_events_domains() {
+fn test_a_projectors_sources_are_its_events_aggregates() {
     const FILE: &str = "pyshop/v1/views.proto";
     let files = scaffold_python(
         &descriptors(&[FILE]),
@@ -648,7 +648,7 @@ const PUBLIC_IMPORTS: &[&str] = &[
 ];
 /// `angzarr_client.router.__all__` at the pinned client.
 const ROUTER_ALL: &[&str] = &[
-    "WILDCARD_DOMAIN",
+    "WILDCARD_AGGREGATE",
     "AggregateDispatch",
     "Bug",
     "CodedError",
@@ -775,9 +775,9 @@ fn test_buf_generates_every_import_of_a_reached_proto() {
     assert!(!buf.contains("io/angzarr/v1/"), "{buf}");
 }
 
-/// A projector naming its one source as `input_domain` reads that domain.
+/// A projector naming its one source as `input_aggregate` reads that aggregate.
 #[test]
-fn test_a_projectors_input_domain_is_its_one_source() {
+fn test_a_projectors_input_aggregate_is_its_one_source() {
     const FILE: &str = "pyshop/v1/views.proto";
     let files = scaffold_python(
         &descriptors(&[FILE]),
@@ -793,7 +793,7 @@ fn test_a_projectors_input_domain_is_its_one_source() {
 }
 
 /// A map of an enum converts each value through the enum, a map of a
-/// scalar as it is; a well-known type is never a plain type of the domain.
+/// scalar as it is; a well-known type is never a plain type of the aggregate.
 #[test]
 fn test_a_map_converts_each_value_by_its_kind() {
     let files = till();
@@ -840,7 +840,7 @@ fn test_a_policy_whose_target_takes_facts_only_sends_its_facts() {
 }
 
 /// A projector's descriptor names its sources in its dispatch's order
-/// (`input_domains`'), so the client's `describe` of the dispatch is the
+/// (`input_aggregates`'), so the client's `describe` of the dispatch is the
 /// same descriptor.
 #[test]
 fn test_a_projectors_descriptor_lists_its_sources_in_order() {
@@ -850,10 +850,10 @@ fn test_a_projectors_descriptor_lists_its_sources_in_order() {
         .lines()
         .filter_map(|l| l.strip_prefix("        \"")?.strip_suffix('"'))
         .collect();
-    // The projector's arm of the descriptor: its input domains, each a
+    // The projector's arm of the descriptor: its input aggregates, each a
     // string, in the order of its dispatch's.
-    let sources = |domains: &[&str]| {
-        let inner: String = domains
+    let sources = |aggregates: &[&str]| {
+        let inner: String = aggregates
             .iter()
             .map(|d| format!("0a{:02x}{}", d.len(), hex_of(d)))
             .collect();
@@ -867,9 +867,9 @@ fn test_a_projectors_descriptor_lists_its_sources_in_order() {
 /// The toy buy-in (`tests/fixtures/buyin`): the buy-in process manager is
 /// the source of the BuyInWallet policy, whose target, the wallet, takes
 /// Deposit and Hold, Hold refusing with InsufficientFunds.
-fn buyin_python(domain: &str) -> Vec<ScaffoldFile> {
-    scaffold_python(&descriptors(BUYIN), BUYIN, &app(domain))
-        .unwrap_or_else(|e| panic!("{domain}: {e:?}"))
+fn buyin_python(aggregate: &str) -> Vec<ScaffoldFile> {
+    scaffold_python(&descriptors(BUYIN), BUYIN, &app(aggregate))
+        .unwrap_or_else(|e| panic!("{aggregate}: {e:?}"))
 }
 
 /// `source` parses as Python (python3's `ast`).
@@ -896,11 +896,11 @@ fn assert_parses(path: &str, source: &str) {
 }
 
 #[test]
-fn test_a_domain_is_handed_no_pass_through_refusal() {
+fn test_an_aggregate_is_handed_no_pass_through_refusal() {
     let files = buyin_python("buyin");
     let logic = source(&files, "/logic.py");
     // Retired (C-0613): the refusal of a command a policy sends goes to
-    // that policy's one callback, never to the source domain: no
+    // that policy's one callback, never to the source aggregate: no
     // `on_refused_<command>`, no reference protocol, no optional method,
     // and none of the target's types in the source's plain types.
     for gone in ["on_refused", "Protocol", "BuyInRefusals", "refused("] {

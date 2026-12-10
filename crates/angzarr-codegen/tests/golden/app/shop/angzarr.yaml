@@ -9,7 +9,7 @@
 schema_version: 4
 component:
   - name: carts
-    kind: domain
+    kind: aggregate
     language: rust
 store:
   path: angzarr.db

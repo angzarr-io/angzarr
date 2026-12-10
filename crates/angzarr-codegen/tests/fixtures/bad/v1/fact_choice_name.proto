@@ -5,7 +5,7 @@ import "io/angzarr/v1/options.proto";
 message BinState {
   option (io.angzarr.v1.component) = {
     component_name: "bins"
-    aggregate: {domain: "bins"}
+    aggregate: {aggregate: "bins"}
   };
 }
 

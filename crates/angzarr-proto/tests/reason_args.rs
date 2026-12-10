@@ -111,7 +111,7 @@ fn every_declared_name_has_its_constant() {
         reason_args::COMMAND_TYPE,
         reason_args::COMPONENT,
         reason_args::COMPONENT_KIND,
-        reason_args::DOMAIN,
+        reason_args::AGGREGATE,
         reason_args::EDITION,
         reason_args::EXPECTED,
         reason_args::EXT_ERR_TXT,

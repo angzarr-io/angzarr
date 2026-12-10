@@ -19,11 +19,11 @@ use cucumber::{given, then, when};
 use crate::tests::policy::locked;
 use crate::tests::world::Coordinator;
 
-/// A catch-up projector a scenario declares: its source domain, and every
+/// A catch-up projector a scenario declares: its source aggregate, and every
 /// book it was handed.
 #[derive(Clone, Default)]
 pub(crate) struct Projected {
-    pub(crate) domains: Vec<String>,
+    pub(crate) aggregates: Vec<String>,
     pub(crate) books: Arc<Mutex<Vec<EventBook>>>,
     /// What it answers its next run with instead of a projection.
     pub(crate) fails: Arc<Mutex<Option<CodedError>>>,
@@ -103,13 +103,19 @@ fn futures_ready<T>(
 }
 
 #[given(
-    regex = r#"^a projector "(\w+)" of domain "([\w-]+)" that has processed order "([\w-]+)" to sequence (\d+)$"#
+    regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that has processed order "([\w-]+)" to sequence (\d+)$"#
 )]
-fn projector_processed(w: &mut Coordinator, name: String, domain: String, order: String, n: usize) {
+fn projector_processed(
+    w: &mut Coordinator,
+    name: String,
+    aggregate: String,
+    order: String,
+    n: usize,
+) {
     w.projectors.insert(
         name.clone(),
         Projected {
-            domains: vec![domain],
+            aggregates: vec![aggregate],
             ..Projected::default()
         },
     );
@@ -152,7 +158,7 @@ pub(crate) async fn catches_up(w: &mut Coordinator, name: String) {
         Some(projected) => {
             let recording = projected.recording(&name);
             let registry = w.registry();
-            let sources: Vec<&str> = projected.domains.iter().map(String::as_str).collect();
+            let sources: Vec<&str> = projected.aggregates.iter().map(String::as_str).collect();
             let store = w.store.clone();
             let tracker = Arc::new(DurablePositions::owning(Arc::new(store.clone())));
             let mut catch_up = CatchUp::tracked(&sources, recording, tracker).unwrap();
@@ -202,12 +208,12 @@ fn handed_tombstone(w: &mut Coordinator, name: String, order: String, n: u64, no
         &book.pages[0]
     ));
     if !nothing.is_empty() {
-        let others: Vec<String> = (w.domains.keys())
+        let others: Vec<String> = (w.aggregates.keys())
             .filter(|d| d.as_str() != "order")
             .cloned()
             .collect();
-        for domain in others {
-            assert!(w.business(&domain).delivered().is_empty(), "{domain}");
+        for aggregate in others {
+            assert!(w.business(&aggregate).delivered().is_empty(), "{aggregate}");
         }
     }
 }
@@ -318,7 +324,7 @@ fn forked(w: &mut Coordinator, order: String, edition: String) {
         body: Some(angzarr_embedded::v1::event_page::Body::MetaEvent(
             angzarr_embedded::v1::MetaEvent {
                 kind: Some(angzarr_embedded::v1::meta_event::Kind::Created(
-                    angzarr_embedded::v1::EditionCreated {},
+                    angzarr_embedded::v1::EditionCreated { parent: None },
                 )),
             },
         )),
@@ -327,7 +333,7 @@ fn forked(w: &mut Coordinator, order: String, edition: String) {
     let stream = StreamRef::try_from(&cover).unwrap();
     futures_ready(
         w.store
-            .write(Write::append(stream.domain, stream, head, &[fork])),
+            .write(Write::append(stream.aggregate, stream, head, &[fork])),
     );
     w.write(&cover, &["Happened"]);
 }
@@ -385,17 +391,17 @@ fn react_not_called(w: &mut Coordinator, name: String, order: String) {
 }
 
 #[given(
-    regex = r#"^a projector "(\w+)" of (?:domain "([\w-]+)"|domains "([\w-]+)" and "([\w-]+)")$"#
+    regex = r#"^a projector "(\w+)" of (?:aggregate "([\w-]+)"|aggregates "([\w-]+)" and "([\w-]+)")$"#
 )]
 fn projector_of(w: &mut Coordinator, name: String, one: String, first: String, second: String) {
-    let domains = match one.is_empty() {
+    let aggregates = match one.is_empty() {
         true => vec![first, second],
         false => vec![one],
     };
     w.projectors.insert(
         name,
         Projected {
-            domains,
+            aggregates,
             ..Projected::default()
         },
     );

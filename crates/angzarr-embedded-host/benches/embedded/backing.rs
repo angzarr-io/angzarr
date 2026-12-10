@@ -20,7 +20,7 @@ use angzarr_embedded_host::{App, OneStore};
 use angzarr_store_sqlite::SqliteStore;
 use test_dir::{OnPanic, TestDir};
 
-use crate::domain::{self, Tally};
+use crate::aggregate::{self, Tally};
 
 /// The directory benchmark databases are made under on disk: the build's
 /// `target/`, on the repository's own filesystem. `ANGZARR_BENCH_DIR`
@@ -141,14 +141,14 @@ impl Entry {
         let store = SqliteStore::open(path).await.expect("the store opens");
         match via {
             Via::App => Entry::App(
-                App::builder(OneStore::new(store), domain::registry())
+                App::builder(OneStore::new(store), aggregate::registry())
                     .snapshot_policy(snapshots)
                     .start()
                     .await,
             ),
             Via::Kernel => Entry::Kernel {
                 store,
-                registry: domain::registry(),
+                registry: aggregate::registry(),
                 snapshots,
             },
         }
@@ -162,8 +162,8 @@ impl Entry {
     }
 
     pub async fn send(&self, root: u128, times: u32) -> Result<Answer, Failure<Infallible>> {
-        let book = domain::add(root, next_id(), times);
-        let sampled = domain::sampled();
+        let book = aggregate::add(root, next_id(), times);
+        let sampled = aggregate::sampled();
         match self {
             Entry::App(app) => app.handle(book, &sampled).await,
             Entry::Kernel {

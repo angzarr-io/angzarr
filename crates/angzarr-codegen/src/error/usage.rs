@@ -1,5 +1,5 @@
 //! A use of the protos they cannot serve: what a caller asks of them (a
-//! file, the wire path of a package's prost types, the Python domain), or a
+//! file, the wire path of a package's prost types, the Python aggregate), or a
 //! user's file read back to complete that does not match them. Each names
 //! what was asked for, or the user's file.
 
@@ -19,9 +19,9 @@ pub enum UseError {
     /// Rust path for its domain layer: its types are referenced there,
     /// never duplicated.
     NoDomainPath { package: String, message: String },
-    /// The protos declare no component of the domain, or of the name,
+    /// The protos declare no component of the aggregate, or of the name,
     /// asked for.
-    PythonNoDomain { domain: String },
+    PythonNoAggregate { aggregate: String },
     /// The user's file for a component holds no decorated impl of it, so
     /// `--missing` has nowhere to add stubs; the file is left as it is.
     ScaffoldImplNotFound { path: String, component: String },
@@ -53,7 +53,7 @@ impl Diagnostic for UseError {
             UseError::FileNotInSet { .. } => code!("file-not-in-set"),
             UseError::NoWirePath { .. } => code!("no-wire-path"),
             UseError::NoDomainPath { .. } => code!("no-domain-path"),
-            UseError::PythonNoDomain { .. } => code!("python-no-domain"),
+            UseError::PythonNoAggregate { .. } => code!("python-no-aggregate"),
             UseError::ScaffoldImplNotFound { .. } => code!("scaffold-impl-not-found"),
             UseError::InputMismatch { .. } => code!("input-mismatch"),
             UseError::ScaffoldNoComponent { .. } => code!("scaffold-no-component"),
@@ -66,7 +66,7 @@ impl Diagnostic for UseError {
             E::FileNotInSet { file } => texts![file],
             E::NoWirePath { package } => texts![package],
             E::NoDomainPath { package, message } => texts![package, message],
-            E::PythonNoDomain { domain } => texts![domain],
+            E::PythonNoAggregate { aggregate } => texts![aggregate],
             E::ScaffoldImplNotFound { path, component } => texts![path, component],
             E::InputMismatch {
                 path,
@@ -91,8 +91,8 @@ pub(super) fn samples() -> Vec<UseError> {
             package: text("package"),
             message: text("message"),
         },
-        E::PythonNoDomain {
-            domain: text("domain"),
+        E::PythonNoAggregate {
+            aggregate: text("aggregate"),
         },
         E::ScaffoldImplNotFound {
             path: text("path"),

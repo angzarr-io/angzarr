@@ -18,9 +18,9 @@ pub enum MarkupError {
     UnknownEmit { command: String, event: String },
     /// A command's `refuses` names a message the descriptor set lacks.
     UnknownRefusal { command: String, refusal: String },
-    /// A policy's `input_domain` or `output_domain` names a domain no
+    /// A policy's `input_aggregate` or `output_aggregate` names an aggregate no
     /// aggregate or process manager owns.
-    UnownedDomain { policy: String, domain: String },
+    UnownedAggregate { policy: String, aggregate: String },
     /// A component kind this generator does not emit yet.
     UnsupportedKind { component: String, kind: i32 },
     /// A component's `component_name` that is not lower-case ASCII letters,
@@ -29,31 +29,31 @@ pub enum MarkupError {
     /// A policy that may send a command that can refuse, whose source
     /// takes no fact: its one refusal callback answers a fact of its
     /// source (decisions 14.89, 14.99; C-0799).
-    SourceTakesNoFact { policy: String, domain: String },
-    /// A policy declaring no `output_domain`: its one destination (C-0582).
-    NoOutputDomain { component: String },
+    SourceTakesNoFact { policy: String, aggregate: String },
+    /// A policy declaring no `output_aggregate`: its one destination (C-0582).
+    NoOutputAggregate { component: String },
     /// A command's `refuses` naming a message of another package, another
-    /// domain's: a command refuses with its own domain's types (C-0626).
+    /// aggregate's: a command refuses with its own aggregate's types (C-0626).
     ForeignRefusal { command: String, refusal: String },
     /// A policy or projector naming no event: its sources are derived from
     /// the events it names, so it would react to or fold nothing (C-0855).
     NoEvent { component: String },
-    /// An `(event)` entry's `domain` override on an event whose owner is in
+    /// An `(event)` entry's `aggregate` override on an event whose owner is in
     /// the set: it is for an owner outside the set only (C-0857).
     OverrideOnOwned {
         event: String,
         component: String,
-        domain: String,
+        aggregate: String,
     },
     /// An event folded by two stateful components: a process manager
-    /// subscribing to another domain's event, for one (C-0604).
+    /// subscribing to another aggregate's event, for one (C-0604).
     EventFoldedTwice {
         event: String,
         first: String,
         second: String,
     },
     /// A policy's or projector's event with no owner in the set and no
-    /// `domain` override on its entry: its source is unknown (the failure
+    /// `aggregate` override on its entry: its source is unknown (the failure
     /// list of component-options.md section 4).
     EventWithoutSource { component: String, event: String },
     /// A process manager's `starting_types` naming a type that is none of
@@ -65,7 +65,7 @@ pub enum MarkupError {
     /// A message carrying both `(command)` and `(fact)` (C-0865).
     CommandAndFact { message: String },
     /// A policy's or process manager's `sends` entry that is no command or
-    /// fact of an aggregate, or, for a policy, none of its output domain's
+    /// fact of an aggregate, or, for a policy, none of its output aggregate's
     /// (C-1043).
     SendsNotInput { component: String, sends: String },
     /// A `(commutes_with)` entry naming no event of the same aggregate
@@ -105,7 +105,7 @@ impl Diagnostic for MarkupError {
             MarkupError::UnknownComponent { .. } => code!("unknown-component"),
             MarkupError::UnknownEmit { .. } => code!("unknown-emit"),
             MarkupError::UnknownRefusal { .. } => code!("unknown-refusal"),
-            MarkupError::UnownedDomain { .. } => code!("unowned-domain"),
+            MarkupError::UnownedAggregate { .. } => code!("unowned-aggregate"),
             MarkupError::UnsupportedKind { .. } => code!("unsupported-kind"),
             MarkupError::ComponentName { .. } => code!("component-name"),
             MarkupError::SourceTakesNoFact { .. } => code!("source-takes-no-fact"),
@@ -115,7 +115,7 @@ impl Diagnostic for MarkupError {
             MarkupError::EventWithoutSource { .. } => code!("event-without-source"),
             MarkupError::StartingTypeNotInput { .. } => code!("starting-type-not-input"),
             MarkupError::CommandAndFact { .. } => code!("command-and-fact"),
-            MarkupError::NoOutputDomain { .. } => code!("no-output-domain"),
+            MarkupError::NoOutputAggregate { .. } => code!("no-output-aggregate"),
             MarkupError::ForeignRefusal { .. } => code!("foreign-refusal"),
             MarkupError::SendsNotInput { .. } => code!("sends-not-input"),
             MarkupError::DuplicateName { .. } => code!("duplicate-name"),
@@ -133,7 +133,7 @@ impl Diagnostic for MarkupError {
             E::UnknownComponent { message, component } => texts![message, component],
             E::UnknownEmit { command, event } => texts![command, event],
             E::UnknownRefusal { command, refusal } => texts![command, refusal],
-            E::UnownedDomain { policy, domain } => texts![policy, domain],
+            E::UnownedAggregate { policy, aggregate } => texts![policy, aggregate],
             E::UnsupportedKind { component, kind } => {
                 vec![
                     ("component", component.as_str().into()),
@@ -141,13 +141,13 @@ impl Diagnostic for MarkupError {
                 ]
             }
             E::ComponentName { component, name } => texts![component, name],
-            E::SourceTakesNoFact { policy, domain } => texts![policy, domain],
+            E::SourceTakesNoFact { policy, aggregate } => texts![policy, aggregate],
             E::NoEvent { component } => texts![component],
             E::OverrideOnOwned {
                 event,
                 component,
-                domain,
-            } => texts![event, component, domain],
+                aggregate,
+            } => texts![event, component, aggregate],
             E::EventFoldedTwice {
                 event,
                 first,
@@ -159,7 +159,7 @@ impl Diagnostic for MarkupError {
                 starting_type,
             } => texts![component, starting_type],
             E::CommandAndFact { message } => texts![message],
-            E::NoOutputDomain { component } => texts![component],
+            E::NoOutputAggregate { component } => texts![component],
             E::ForeignRefusal { command, refusal } => texts![command, refusal],
             E::SendsNotInput { component, sends } => texts![component, sends],
             E::DuplicateName {
@@ -194,9 +194,9 @@ pub(super) fn samples() -> Vec<MarkupError> {
             command: text("command"),
             refusal: text("refusal"),
         },
-        E::UnownedDomain {
+        E::UnownedAggregate {
             policy: text("policy"),
-            domain: text("domain"),
+            aggregate: text("aggregate"),
         },
         E::UnsupportedKind {
             component: text("component"),
@@ -208,7 +208,7 @@ pub(super) fn samples() -> Vec<MarkupError> {
         },
         E::SourceTakesNoFact {
             policy: text("policy"),
-            domain: text("domain"),
+            aggregate: text("aggregate"),
         },
         E::NoEvent {
             component: text("component"),
@@ -216,7 +216,7 @@ pub(super) fn samples() -> Vec<MarkupError> {
         E::OverrideOnOwned {
             event: text("event"),
             component: text("component"),
-            domain: text("domain"),
+            aggregate: text("aggregate"),
         },
         E::EventFoldedTwice {
             event: text("event"),
@@ -234,7 +234,7 @@ pub(super) fn samples() -> Vec<MarkupError> {
         E::CommandAndFact {
             message: text("message"),
         },
-        E::NoOutputDomain {
+        E::NoOutputAggregate {
             component: text("component"),
         },
         E::ForeignRefusal {

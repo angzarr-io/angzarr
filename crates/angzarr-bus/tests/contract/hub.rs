@@ -20,7 +20,7 @@ use angzarr_ports::{BoxFuture, Cause};
 
 use super::*;
 
-const DOMAIN: &str = "first";
+const AGGREGATE: &str = "first";
 
 fn one() -> NonZeroUsize {
     NonZeroUsize::MIN
@@ -32,7 +32,7 @@ fn credit(instances: usize) -> Credit {
 
 fn stream() -> Cover {
     Cover {
-        domain: DOMAIN.to_string(),
+        aggregate: AGGREGATE.to_string(),
         root: Some(angzarr_proto::v1::Uuid::from_bytes([1; 16])),
         edition: None,
     }
@@ -179,7 +179,7 @@ impl Dispatch for SpyDispatch {
             },
             Handler::Policy(name) => Admitted {
                 name: name.clone(),
-                scope: Scope::domain(DOMAIN),
+                scope: Scope::aggregate(AGGREGATE),
             },
         })
     }
@@ -395,7 +395,7 @@ impl Rig {
     where
         B: Bus<Projector = String, Policy = String>,
     {
-        let scope = Scope::domain(DOMAIN);
+        let scope = Scope::aggregate(AGGREGATE);
         let subscription = Subscription::projector(scope, credit(instances), name.to_string());
         assert!(bus.subscribe(subscription).is_ok(), "{name} is taken");
     }
@@ -441,10 +441,10 @@ async fn serve_stopped<B: Bus>(
     }
 }
 
-/// Serve `bus` what the store holds for subscription `name` over `DOMAIN`
+/// Serve `bus` what the store holds for subscription `name` over `AGGREGATE`
 /// now, then stop it.
 async fn serve_to_heads<B: Bus>(bus: &mut B, run: &Run, name: &str) -> Served {
-    let scope = Scope::domain(DOMAIN);
+    let scope = Scope::aggregate(AGGREGATE);
     let (stopped, mut watching) = drain_to_heads(run.memory(), &[(name, &scope)])
         .await
         .unwrap();
@@ -542,10 +542,17 @@ async fn a_hub_hands_back_its_dispatch_and_its_transport() {
 async fn a_hub_names_its_subscriptions_and_scopes_and_its_store() {
     let rig = Rig::with(0).await;
     let mut hub = rig.hub(transport_of(&rig.run, &Soon));
-    let two = Subscription::projector(Scope::of(DOMAIN, &["second"]), credit(1), "two".to_string());
+    let two = Subscription::projector(
+        Scope::of(AGGREGATE, &["second"]),
+        credit(1),
+        "two".to_string(),
+    );
     rig.project(&mut hub, "one", 1);
     assert!(hub.subscribe(two).is_ok());
-    let (one, both) = (Scope::domain(DOMAIN), Scope::of(DOMAIN, &["second"]));
+    let (one, both) = (
+        Scope::aggregate(AGGREGATE),
+        Scope::of(AGGREGATE, &["second"]),
+    );
     assert_eq!(hub.subscriptions(), [("one", &one), ("two", &both)]);
     assert!(
         std::ptr::eq(hub.store(), rig.run.store()),
@@ -1052,7 +1059,7 @@ async fn a_subscription_with_its_own_tracker_reads_its_marks_once_and_records_ea
     let rig = Rig::with(3).await;
     let tracker = Arc::new(Counting::default());
     let mut hub = rig.hub(transport_of(&rig.run, &Soon));
-    let scope = Scope::domain(DOMAIN);
+    let scope = Scope::aggregate(AGGREGATE);
     let own = Subscription::projector(scope, credit(1), "projector".to_string())
         .positions(tracker.clone());
     assert!(hub.subscribe(own).is_ok());
@@ -1082,8 +1089,9 @@ async fn a_policy_on_a_tracker_that_cannot_commit_with_outputs_is_refused_and_a_
         hub.subscribe(policy).unwrap_err().code(),
         "angzarr-bus-test-not-atomic"
     );
-    let projector = Subscription::projector(Scope::domain(DOMAIN), credit(1), "p".to_string())
-        .positions(tracker);
+    let projector =
+        Subscription::projector(Scope::aggregate(AGGREGATE), credit(1), "p".to_string())
+            .positions(tracker);
     assert!(hub.subscribe(projector).is_ok());
 }
 
@@ -1200,7 +1208,7 @@ async fn a_tracker_that_keeps_its_own_marks_restarted_is_delivered_from_its_mark
         delivered: delivered.clone(),
     };
     let mut hub = rig.hub(watched);
-    let scope = Scope::domain(DOMAIN);
+    let scope = Scope::aggregate(AGGREGATE);
     let own = Subscription::projector(scope, credit(1), "projector".to_string())
         .positions(tracker.clone());
     assert!(hub.subscribe(own).is_ok());
@@ -1220,7 +1228,7 @@ async fn a_tracker_that_keeps_its_own_marks_restarted_is_delivered_from_its_mark
 /// A projector on `tracker`, over `script`.
 fn tracked<'r>(rig: &'r Rig, script: Scripted, tracker: &Arc<Counting>) -> impl Bus + 'r {
     let mut hub = rig.hub(script);
-    let scope = Scope::domain(DOMAIN);
+    let scope = Scope::aggregate(AGGREGATE);
     let own = Subscription::projector(scope, credit(1), "projector".to_string())
         .positions(tracker.clone());
     assert!(hub.subscribe(own).is_ok());
@@ -1241,7 +1249,7 @@ fn brief() -> angzarr_bus::Patience {
 /// A projector on `tracker`, over `script`, its hub's patience [`brief`].
 fn tracked_briefly<'r>(rig: &'r Rig, script: Scripted, tracker: &Arc<Counting>) -> impl Bus + 'r {
     let mut hub = rig.hub(script).patient(brief());
-    let scope = Scope::domain(DOMAIN);
+    let scope = Scope::aggregate(AGGREGATE);
     let own = Subscription::projector(scope, credit(1), "projector".to_string())
         .positions(tracker.clone());
     assert!(hub.subscribe(own).is_ok());

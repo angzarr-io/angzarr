@@ -1,4 +1,4 @@
-//! DomainDispatch: Handle for commands and Record for facts (decision
+//! AggregateDispatch: Handle for commands and Record for facts (decision
 //! 14.121), each routed by type through its own table before rebuild; every
 //! handler's Emit run to its end as one decision (decision 14.104), with no
 //! step cap; a command's refusal an OK answer in the refused arm and every
@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use prost::Message;
 use prost_types::Any;
 
+use crate::aggregate::{AggregateDispatch, Continues, Emit, FactEmit, InputArm, NotIdempotent};
 use crate::cpb;
-use crate::domain::{Continues, DomainDispatch, Emit, FactEmit, InputArm, NotIdempotent};
 use crate::error::{AngzarrReason, Bug, BugExt, GrpcCode, HandlerError, Refusal, RetryableStatus};
 use crate::pb;
 use crate::test_support::*;
@@ -23,32 +23,32 @@ fn typed(fq: &str, key: &str) -> Any {
     any
 }
 
-/// Each applied Cover event's domain and sequence, in order.
+/// Each applied Cover event's aggregate and sequence, in order.
 type Applied = Arc<Mutex<Vec<(String, u64)>>>;
 
 fn recording(applied: Applied) -> crate::rebuild::Rebuilder<TestState> {
     fresh_rebuilder().apply_with_context(&cover_full_name(), move |s: &mut TestState, any, ctx| {
-        let domain = pb::Cover::decode(any.value.as_slice())?.domain;
+        let aggregate = pb::Cover::decode(any.value.as_slice())?.aggregate;
         applied
             .lock()
             .unwrap()
-            .push((domain.clone(), ctx.sequence.sequence));
-        s.applied.push(domain);
+            .push((aggregate.clone(), ctx.sequence.sequence));
+        s.applied.push(aggregate);
         Ok(())
     })
 }
 
-/// A domain whose `test.Bump(key)` emits a bump of `key`, and whose fact
+/// An aggregate whose `test.Bump(key)` emits a bump of `key`, and whose fact
 /// `test.Seen(key)` records a bump of `key`.
-fn bumps(applied: Applied) -> DomainDispatch<TestState> {
-    DomainDispatch::new("bumps", "bumps", recording(applied))
+fn bumps(applied: Applied) -> AggregateDispatch<TestState> {
+    AggregateDispatch::new("bumps", "bumps", recording(applied))
         .with_rules_version("1.4.2")
         .on_command("test.Bump", |cmd, _state, _ctx| {
-            let key = pb::Cover::decode(cmd.value.as_slice()).unwrap().domain;
+            let key = pb::Cover::decode(cmd.value.as_slice()).unwrap().aggregate;
             Ok(Emit::of([cover_any(&key)]))
         })
         .on_fact("test.Seen", |fact, _state, _ctx| {
-            let key = pb::Cover::decode(fact.value.as_slice()).unwrap().domain;
+            let key = pb::Cover::decode(fact.value.as_slice()).unwrap().aggregate;
             Ok(FactEmit::of([cover_any(&key)]))
         })
 }
@@ -75,7 +75,7 @@ fn over(mut req: cpb::HandleRequest, history: &[&str]) -> cpb::HandleRequest {
 fn keys(events: &[Any]) -> Vec<String> {
     events
         .iter()
-        .map(|e| pb::Cover::decode(e.value.as_slice()).unwrap().domain)
+        .map(|e| pb::Cover::decode(e.value.as_slice()).unwrap().aggregate)
         .collect()
 }
 
@@ -172,12 +172,12 @@ fn an_unknown_input_is_refused_before_the_history_is_folded() {
 
 // --- Emit: one decision, no step cap (decision 14.104) ----------------------------
 
-/// A domain whose `test.Bump` emits `a`, then runs `steps` in order.
+/// An aggregate whose `test.Bump` emits `a`, then runs `steps` in order.
 fn chained(
     applied: Applied,
     first: impl Fn() -> Emit<TestState> + Send + Sync + 'static,
-) -> DomainDispatch<TestState> {
-    DomainDispatch::new("chained", "chained", recording(applied))
+) -> AggregateDispatch<TestState> {
+    AggregateDispatch::new("chained", "chained", recording(applied))
         .on_command("test.Bump", move |_cmd, _state, _ctx| Ok(first()))
 }
 
@@ -318,13 +318,13 @@ fn an_emit_shows_its_own_events_and_whether_it_continues() {
 
 // --- a fact's handling never refuses (decision 14.121) ------------------------------
 
-fn fact_failing(fail: fn() -> Bug) -> DomainDispatch<TestState> {
-    DomainDispatch::new("facts", "facts", fresh_rebuilder())
+fn fact_failing(fail: fn() -> Bug) -> AggregateDispatch<TestState> {
+    AggregateDispatch::new("facts", "facts", fresh_rebuilder())
         .on_fact("test.Seen", move |_fact, _state, _ctx| Err(fail()))
 }
 
-fn command_refusing() -> DomainDispatch<TestState> {
-    DomainDispatch::new("cmds", "cmds", fresh_rebuilder())
+fn command_refusing() -> AggregateDispatch<TestState> {
+    AggregateDispatch::new("cmds", "cmds", fresh_rebuilder())
         .with_rules_version("3")
         .on_command("test.Bump", |_cmd, _state, _ctx| {
             Err(Refusal::new(cover_any("no")).into())
@@ -412,8 +412,8 @@ fn a_commands_refusal_is_an_ok_answer_in_the_refused_arm() {
 
 // --- a fact's steps: one decision, bugs only --------------------------------------
 
-fn fact_with_steps(build: fn() -> FactEmit<TestState>) -> DomainDispatch<TestState> {
-    DomainDispatch::new("facts", "facts", recording(Applied::default()))
+fn fact_with_steps(build: fn() -> FactEmit<TestState>) -> AggregateDispatch<TestState> {
+    AggregateDispatch::new("facts", "facts", recording(Applied::default()))
         .on_fact("test.Seen", move |_fact, _state, _ctx| Ok(build()))
 }
 
@@ -523,7 +523,7 @@ fn a_handler_and_its_appliers_see_the_input_and_the_streams_cover() {
             Ok(())
         },
     );
-    let d = DomainDispatch::new("ctx", "ctx", rebuilder).on_fact(
+    let d = AggregateDispatch::new("ctx", "ctx", rebuilder).on_fact(
         "test.Seen",
         move |_fact, _state, ctx| {
             captured.lock().unwrap().push(ctx.arm.clone());
@@ -555,10 +555,10 @@ fn a_handler_and_its_appliers_see_the_input_and_the_streams_cover() {
 }
 
 #[test]
-fn accessors_report_name_domain_and_types() {
+fn accessors_report_name_aggregate_and_types() {
     let d = bumps(Applied::default());
     assert_eq!(d.name(), "bumps");
-    assert_eq!(d.domain(), "bumps");
+    assert_eq!(d.aggregate(), "bumps");
     assert_eq!(d.command_types(), ["test.Bump"]);
     assert_eq!(d.fact_types(), ["test.Seen"]);
 }
@@ -567,7 +567,7 @@ fn accessors_report_name_domain_and_types() {
 // after them, with the rules version; a refused fact cannot be expressed.
 #[test]
 fn record_answers_accepted_with_the_state_and_rules_version() {
-    let d = DomainDispatch::new(
+    let d = AggregateDispatch::new(
         "ledger",
         "ledger",
         crate::rebuild::Rebuilder::<LedgerState>::of_message().apply(
@@ -595,7 +595,7 @@ fn record_answers_accepted_with_the_state_and_rules_version() {
 
 #[test]
 fn an_undeclared_rules_version_reports_empty() {
-    let resp = DomainDispatch::new("t", "t", fresh_rebuilder())
+    let resp = AggregateDispatch::new("t", "t", fresh_rebuilder())
         .on_command("test.Bump", |_, _, _| Ok(Emit::none()))
         .handle(&command_for(typed("test.Bump", "")))
         .expect("handled");
@@ -605,22 +605,22 @@ fn an_undeclared_rules_version_reports_empty() {
 
 // --- the step-idempotence test helper (decision 14.104) ---------------------------
 
-/// A state the helper can copy, folding Cover events by domain.
+/// A state the helper can copy, folding Cover events by aggregate.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Notes {
     notes: Vec<String>,
 }
 
-fn notes() -> DomainDispatch<Notes> {
+fn notes() -> AggregateDispatch<Notes> {
     let rebuilder = crate::rebuild::Rebuilder::new(Notes::default).apply(
         &cover_full_name(),
         |s: &mut Notes, any| {
             s.notes
-                .push(pb::Cover::decode(any.value.as_slice())?.domain);
+                .push(pb::Cover::decode(any.value.as_slice())?.aggregate);
             Ok(())
         },
     );
-    DomainDispatch::new("notes", "notes", rebuilder)
+    AggregateDispatch::new("notes", "notes", rebuilder)
 }
 
 #[test]
@@ -702,7 +702,7 @@ fn the_helper_folds_the_first_runs_events_at_the_contexts_head() {
         move |s: &mut Notes, any, ctx| {
             captured.lock().unwrap().push(ctx.sequence.sequence);
             s.notes
-                .push(pb::Cover::decode(any.value.as_slice())?.domain);
+                .push(pb::Cover::decode(any.value.as_slice())?.aggregate);
             Ok(())
         },
     );
@@ -714,7 +714,7 @@ fn the_helper_folds_the_first_runs_events_at_the_contexts_head() {
         true => Ok(Emit::of([cover_any("a"), cover_any("b")])),
         false => Ok(Emit::none()),
     };
-    DomainDispatch::new("n", "n", rebuilder)
+    AggregateDispatch::new("n", "n", rebuilder)
         .check_step_idempotent(&Notes::default(), &ctx, once)
         .expect("idempotent");
     assert_eq!(*seen.lock().unwrap(), vec![7, 8]);

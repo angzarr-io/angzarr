@@ -19,12 +19,12 @@
 //! modes) is the coordinator's. angzarr-project's handler-contract tier is
 //! its complete contract, and every router in every language is held to it.
 //!
-//! [`Emit`]: domain::Emit
+//! [`Emit`]: aggregate::Emit
 
 #![forbid(unsafe_code)]
 
+pub mod aggregate;
 pub mod context;
-pub mod domain;
 pub mod error;
 pub mod policy;
 pub mod process_manager;
@@ -83,7 +83,7 @@ pub fn next_sequence(book: Option<&pb::EventBook>) -> u64 {
         .map_or(0, |at| at.sequence)
 }
 
-/// The domain event of a page: its body's `event` arm. A framework
+/// The aggregate event of a page: its body's `event` arm. A framework
 /// meta-event (the `meta_event` arm, decision 14.106) is never business
 /// code's, so it has none.
 pub fn page_event(page: &pb::EventPage) -> Option<&Any> {
@@ -103,7 +103,7 @@ pub fn decode_message<M: prost::Message + prost::Name + Default>(
     M::decode(bytes).map_err(|e| error::CodedError::undecodable(&M::full_name(), &e))
 }
 
-/// Where a folded or handled event sits: its book's cover (domain, root)
+/// Where a folded or handled event sits: its book's cover (aggregate, root)
 /// and the page's sequence, with its part when an upcast split it
 /// (docs/design/upcasting.md §7). Projector folds, state appliers and event
 /// handlers receive it, e.g. for idempotent per-page handling.

@@ -1,6 +1,6 @@
 // Typed refusals of every field kind, a command refusing several of them,
-// inputs of several emits, a projector of two source domains, and
-// a policy between the two domains (decision 14.50). Each field set is
+// inputs of several emits, a projector of two source aggregates, and
+// a policy between the two aggregates (decision 14.50). Each field set is
 // an arg (an integer its number,
 // a string itself, an enum its value's name without the enum's prefix,
 // bytes their hex, a bool or a float its text), a message, list or map
@@ -13,7 +13,7 @@ import "io/angzarr/v1/options.proto";
 message LedgerState {
   option (io.angzarr.v1.component) = {
     component_name: "ledger"
-    aggregate: {domain: "ledger"}
+    aggregate: {aggregate: "ledger"}
   };
 }
 
@@ -174,11 +174,11 @@ message Mislabeled {
   Cause reason = 1;
 }
 
-// A second domain, a source of the projector.
+// A second aggregate, a source of the projector.
 message AuditState {
   option (io.angzarr.v1.component) = {
     component_name: "audit"
-    aggregate: {domain: "audit"}
+    aggregate: {aggregate: "audit"}
   };
 }
 
@@ -197,7 +197,7 @@ message Audited {
   option (io.angzarr.v1.event) = {component: "kinds.v1.LedgerView"};
 }
 
-// One projector of both domains.
+// One projector of both aggregates.
 message LedgerView {
   option (io.angzarr.v1.component) = {
     component_name: "projector-ledger-view"
@@ -210,6 +210,6 @@ message LedgerView {
 message LedgerAuditPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-ledger-audit"
-    policy: {output_domain: "audit" sends: "kinds.v1.Audit"}
+    policy: {output_aggregate: "audit" sends: "kinds.v1.Audit"}
   };
 }

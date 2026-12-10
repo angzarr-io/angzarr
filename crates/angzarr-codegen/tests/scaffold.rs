@@ -364,7 +364,7 @@ fn adapters_of_buyin() -> String {
 #[test]
 fn test_an_interface_of_one_file_finds_its_policies_owners_and_events_elsewhere() {
     // policies.proto alone is scaffolded: the table and the player owning
-    // the policies' domains, and the events they react to, are declared in
+    // the policies' aggregates, and the events they react to, are declared in
     // other files, as the domain layer's interfaces are.
     const POLICIES: &str = "io/angzarr/examples/v1/policies.proto";
     let files = scaffold(&descriptors(BLACKJACK), &[POLICIES]).unwrap();
@@ -419,7 +419,7 @@ fn test_adapters_match_the_golden_file() {
 }
 
 #[test]
-fn test_adapters_name_each_policy_by_its_domains() {
+fn test_adapters_name_each_policy_by_its_aggregates() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
     let flat: String = source.split_whitespace().collect();
     for name in [
@@ -459,7 +459,7 @@ fn test_only_an_aggregate_handles_handler_takes_the_window() {
 }
 
 /// A policy of several sources (decision 14.118) reads the events of each:
-/// its adapter names every source domain its events come from, in the
+/// its adapter names every source aggregate its events come from, in the
 /// order first named.
 #[test]
 fn test_a_policys_adapter_names_each_of_its_sources() {
@@ -523,7 +523,7 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
 
 const KINDS: &[&str] = &["kinds/v1/kinds.proto"];
 
-/// The one command the ledger's policy sends the audit domain, Audit,
+/// The one command the ledger's policy sends the audit aggregate, Audit,
 /// refuses two types (PostRefused and Unreasoned): the policy's refusal is
 /// the choice of exactly those, in declaration order.
 #[test]
@@ -665,11 +665,11 @@ fn test_an_interface_gives_a_policy_reaction_its_context_and_a_result() {
     );
 }
 
-/// A domain's handlers fail with the generated layer's `Failed`, larger
+/// An aggregate's handlers fail with the generated layer's `Failed`, larger
 /// than clippy's `result_large_err` allows; the generated module allows it,
 /// so no application's include site need (item S).
 #[test]
-fn test_adapters_allow_a_domains_large_failure() {
+fn test_adapters_allow_an_aggregates_large_failure() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
     let file = syn::parse_file(&source).unwrap();
     let module = file
@@ -690,7 +690,7 @@ fn test_adapters_allow_a_domains_large_failure() {
 }
 
 /// A policy a child process serves has no adapter here, named by its name
-/// in the application; the domains it joins keep theirs.
+/// in the application; the aggregates it joins keep theirs.
 #[test]
 fn test_adapters_leave_a_child_policy_to_its_process() {
     let all = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
@@ -700,12 +700,12 @@ fn test_adapters_leave_a_child_policy_to_its_process() {
     assert!(source.contains("policy-wallet-buyin"), "{source}");
 }
 
-/// A domain served by a child process is no aggregate here: a policy
+/// An aggregate served by a child process is no aggregate here: a policy
 /// names it by its command set (`CommandTarget`, with `Decides` of each
 /// command) and its event set (`EventSource`, with `Ingests` of each
 /// fact), and no stand-in markup is generated for it.
 #[test]
-fn test_adapters_name_a_remote_domain_by_its_commands_and_events() {
+fn test_adapters_name_a_remote_aggregate_by_its_commands_and_events() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &["buyin"]).unwrap();
     let file = parse_adapters(&source);
     let impls: Vec<&syn::ItemImpl> = file
@@ -743,7 +743,7 @@ fn test_adapters_name_a_remote_domain_by_its_commands_and_events() {
     };
     let target = body("CommandTarget");
     assert!(
-        target.contains("constDOMAIN:&'staticstr=\"buyin\";"),
+        target.contains("constAGGREGATE:&'staticstr=\"buyin\";"),
         "{target}"
     );
     assert!(
@@ -754,7 +754,7 @@ fn test_adapters_name_a_remote_domain_by_its_commands_and_events() {
     );
     let events = body("EventSource");
     assert!(
-        events.contains("constDOMAIN:&'staticstr=\"buyin\";"),
+        events.contains("constAGGREGATE:&'staticstr=\"buyin\";"),
         "{events}"
     );
     assert!(
@@ -786,12 +786,12 @@ fn markup_imports(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// A remote domain's import takes `Decides` only when a command of its own
+/// A remote aggregate's import takes `Decides` only when a command of its own
 /// reaches it, `Ingests` only when a fact does: the kinds audit, commands
 /// alone, imports `Decides` and no `Ingests`; the buy-in, a fact as well,
 /// both.
 #[test]
-fn test_adapters_import_a_remote_domains_markup_by_its_inputs() {
+fn test_adapters_import_a_remote_aggregates_markup_by_its_inputs() {
     let audit = adapters(&descriptors(KINDS), KINDS, &["audit"]).unwrap();
     let imports = markup_imports(&audit);
     assert!(imports.iter().any(|m| m == "Decides"), "{imports:?}");

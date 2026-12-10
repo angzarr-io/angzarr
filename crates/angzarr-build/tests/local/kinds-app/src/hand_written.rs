@@ -23,11 +23,11 @@ impl ProjectorHandler for Tally {
         req: &cpb::ProjectRequest,
     ) -> Result<cpb::ProjectResponse, CodedError> {
         let events = req.events.clone().unwrap_or_default();
-        let domain = events
+        let aggregate = events
             .cover
             .as_ref()
-            .map_or("", |cover| cover.domain.as_str());
-        println!("tally: {} events from {domain}", events.pages.len());
+            .map_or("", |cover| cover.aggregate.as_str());
+        println!("tally: {} events from {aggregate}", events.pages.len());
         Ok(cpb::ProjectResponse::default())
     }
 }

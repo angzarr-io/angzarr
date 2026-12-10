@@ -45,7 +45,7 @@ impl Diagnostic for Unimplemented {
 impl std::error::Error for Unimplemented {}
 
 /// The credential is missing, stale or revoked: shown to the caller as it
-/// is, never answered as a hidden domain. It names nothing (no domain, no
+/// is, never answered as a hidden aggregate. It names nothing (no aggregate, no
 /// arrival, no reach), so it gives a caller nothing to probe with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unauthenticated;

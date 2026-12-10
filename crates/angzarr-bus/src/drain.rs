@@ -85,8 +85,8 @@ where
     };
     for (name, scope) in subscriptions {
         let marks = store.processed(name).await?;
-        for domain in scope.domains() {
-            for cover in store.covers(domain).await? {
+        for aggregate in scope.aggregates() {
+            for cover in store.covers(aggregate).await? {
                 let head = store.head(StreamRef::try_from(&cover)?).await?;
                 let key = OrderingKey::of(&cover);
                 let mark = marks

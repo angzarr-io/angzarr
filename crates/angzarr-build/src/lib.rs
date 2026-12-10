@@ -207,7 +207,7 @@ pub fn register(
     register_into(&host_fs()?, &out_dir()?, protos, includes, remote)
 }
 
-/// [`register`], into `out`, the `remote` domains (served by a child
+/// [`register`], into `out`, the `remote` aggregates (served by a child
 /// process) left to the host.
 pub fn register_into(
     fs: &dyn Fs,
@@ -222,7 +222,7 @@ pub fn register_into(
     write(fs, &path, source)
 }
 
-/// The stand-in of every domain in `protos` served by a child process
+/// The stand-in of every aggregate in `protos` served by a child process
 /// (`angzarr-stand-ins.rs` in `OUT_DIR`, see `angzarr_codegen::stand_ins`):
 /// its command set and its event set as a hand-written Rust policy names
 /// them, generated from its proto, for the crate root to `include!`.
@@ -307,7 +307,7 @@ impl fmt::Display for English<'_> {
 /// Each component's generated `ComponentDescriptor` in `protos`
 /// (`angzarr-descriptors.rs` in `OUT_DIR`, see
 /// `angzarr_codegen::descriptors_rs`), the crate's version
-/// (`CARGO_PKG_VERSION`) its rules version, the `remote` domains (served
+/// (`CARGO_PKG_VERSION`) its rules version, the `remote` aggregates (served
 /// by a child process) left to their process. Unversioned, the descriptors'
 /// rules version is empty, which the coordinator refuses.
 pub fn descriptors(
@@ -363,7 +363,7 @@ pub fn component_names(
 /// (`config`, relative to the crate) and its protos, the wire types, the
 /// markup domain layer (each package's prost types at `crate::wire`), the
 /// adapters, the components' descriptors and `register()`, which registers
-/// the in-process components the config lists; a domain the config serves
+/// the in-process components the config lists; an aggregate the config serves
 /// from a child process is its command and event sets
 /// (`CommandTarget`, `EventSource`). Cargo reruns it when the config
 /// changes.
@@ -440,17 +440,17 @@ fn app_layer_into(
     let text = read_text(fs, config)?;
     let bytes = build_descriptors(fs, out, protos, includes)?;
     let names = angzarr_codegen::component_names(&bytes, protos).map_err(BuildError::Codegen)?;
-    // The config names components; a remote domain's command and event
-    // sets are by its stream domain, and a policy or projector a child
+    // The config names components; a remote aggregate's command and event
+    // sets are by its stream aggregate, and a policy or projector a child
     // serves is left to it by its name.
-    let mut remote: Vec<String> = angzarr_codegen::remote_domains(&text)
+    let mut remote: Vec<String> = angzarr_codegen::remote_aggregates(&text)
         .map_err(BuildError::Codegen)?
         .into_iter()
         .map(|name| {
             names
                 .iter()
-                .find(|c| c.name == name && !c.domain.is_empty())
-                .map_or(name, |c| c.domain.clone())
+                .find(|c| c.name == name && !c.aggregate.is_empty())
+                .map_or(name, |c| c.aggregate.clone())
         })
         .collect();
     remote.extend(angzarr_codegen::child_components(&text).map_err(BuildError::Codegen)?);
@@ -636,7 +636,7 @@ pub fn host_scaffold(fs: &dyn Fs, config: &Path) -> Result<ScaffoldConfig, Build
     angzarr_codegen::host_scaffold(&text).map_err(BuildError::Codegen)
 }
 
-/// The uv project of one Python domain (see
+/// The uv project of one Python aggregate (see
 /// `angzarr_codegen::scaffold_python`) under `root`, as [`scaffold_into`]
 /// writes a Rust scaffold: a user's file once, a generated file every time.
 pub fn scaffold_python_into(
@@ -847,7 +847,7 @@ pub fn proto_gen_python(fs: &dyn Fs, root: &Path, app: &PythonApp) -> Result<(),
     })?;
     let gen_dir = root
         .join("src")
-        .join(format!("angzarr_{}", app.domain.replace('-', "_")))
+        .join(format!("angzarr_{}", app.aggregate.replace('-', "_")))
         .join("_gen");
     let mut modules = Vec::new();
     collect_python(fs, &gen_dir, &mut modules)?;

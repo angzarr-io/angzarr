@@ -1,7 +1,7 @@
 //! What generating the blackjack table (the spec's table.proto and the
 //! LedgerProjection beside it) needs, decision 14.50 and the owner's
 //! generator rulings: table.proto generating alone, the projector of two
-//! domains, typed refusals' args and Reason codes, the trigger root from the
+//! aggregates, typed refusals' args and Reason codes, the trigger root from the
 //! policy context, the spec's policy names, and the generated register
 //! composing with a hand-written component. The plan is
 //! `rust-table-generation.plan.md` (session inept-sixth-stick). Every
@@ -92,7 +92,7 @@ fn test_markup_domain_generates_the_ledger_projectors_events_and_context() {
 /// A projector's interface, as every other kind's, is the domain layer's:
 /// one async method per projected event (decision 14.50's ruling: an async
 /// user interface); its implementation, the user's, holds the projection.
-/// The ledger is two projectors, each of one source domain (decision 14.96).
+/// The ledger is two projectors, each of one source aggregate (decision 14.96).
 #[test]
 fn test_scaffold_writes_the_ledger_projectors_interface_and_implementation() {
     let files = scaffold(&descriptors(BLACKJACK), &[LEDGER]).unwrap();
@@ -128,10 +128,10 @@ fn test_scaffold_writes_the_ledger_projectors_interface_and_implementation() {
 }
 
 /// The adapter marks each ledger projector up for angzarr-embedded: one
-/// `#[projector]` each, over its one source domain, named by its
+/// `#[projector]` each, over its one source aggregate, named by its
 /// component_name, delegating to the user's implementation.
 #[test]
-fn test_adapters_mark_up_the_ledger_projectors_each_for_its_source_domain() {
+fn test_adapters_mark_up_the_ledger_projectors_each_for_its_source_aggregate() {
     let source = adapters(&descriptors(BLACKJACK), &[LEDGER], &[]).unwrap();
     assert_eq!(source.matches("#[projector(").count(), 2, "{source}");
     for projector in [
@@ -232,7 +232,7 @@ fn test_policy_adapters_carry_the_spec_names() {
 /// The escape hatch: the generated `register` is a plain
 /// public function the application composes with components it writes by
 /// hand, registered through angzarr-embedded's own public API
-/// (`Registry::projector_handler`, which takes its source domains),
+/// (`Registry::projector_handler`, which takes its source aggregates),
 /// nothing of the generator's. Compiled with warnings denied against a stub
 /// of that API; angzarr-build's kinds-app does the same on the real
 /// angzarr-embedded.

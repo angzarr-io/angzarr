@@ -147,7 +147,7 @@ async fn dyn_edition_known_implements_the_base_trait() {
 async fn read_all<R: EventRead + ?Sized>(r: &R, s: StreamRef<'_>) -> (Slice, Head, Vec<Cover>) {
     let slice = r.read(s, 0, None).await.unwrap();
     let head = r.head(s).await.unwrap();
-    let covers = r.covers(s.domain).await.unwrap();
+    let covers = r.covers(s.aggregate).await.unwrap();
     (slice, head, covers)
 }
 
@@ -211,9 +211,9 @@ async fn an_event_read_head_is_the_stores_own_head() {
         }
         async fn covers(
             &self,
-            domain: &str,
+            aggregate: &str,
         ) -> Result<Vec<angzarr_ports::angzarr_proto::v1::Cover>, StoreError> {
-            EventStore::covers(&self.0, domain).await
+            EventStore::covers(&self.0, aggregate).await
         }
     }
     let marked = Marked(MemoryStore::new());
@@ -238,9 +238,9 @@ impl EventRead for Window {
     }
     async fn covers(
         &self,
-        domain: &str,
+        aggregate: &str,
     ) -> Result<Vec<angzarr_ports::angzarr_proto::v1::Cover>, StoreError> {
-        EventStore::covers(&self.0, domain).await
+        EventStore::covers(&self.0, aggregate).await
     }
 }
 
@@ -330,7 +330,7 @@ async fn a_dyn_store_still_writes_beside_the_readers() {
     let store: Arc<dyn DynStore> = Arc::new(MemoryStore::new());
     let s = main_stream("account", 1);
     let pages = [page(0, 1)];
-    EventStore::write(&*store, Write::append(s.domain, s, 0, &pages))
+    EventStore::write(&*store, Write::append(s.aggregate, s, 0, &pages))
         .await
         .unwrap();
     assert_eq!(read_all(&*store, s).await.0.pages, pages);

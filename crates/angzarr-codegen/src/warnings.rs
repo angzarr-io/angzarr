@@ -18,12 +18,12 @@ pub enum Warning {
     /// ANZ100: a command's `emits` lists an event no `(event)` entry for
     /// its component names: nothing folds it (C-0514).
     UnappliedEmit { command: String, event: String },
-    /// ANZ101: a policy's output domain no aggregate or process manager of
+    /// ANZ101: a policy's output aggregate no aggregate or process manager of
     /// the protos owns (C-0515).
-    UnownedTarget { policy: String, domain: String },
-    /// ANZ102: a policy's input domain no aggregate or process manager of
+    UnownedTarget { policy: String, aggregate: String },
+    /// ANZ102: a policy's input aggregate no aggregate or process manager of
     /// the protos produces (C-0516).
-    UnproducedSource { policy: String, domain: String },
+    UnproducedSource { policy: String, aggregate: String },
     /// ANZ103: a component no `(command)` or `(event)` entry names: it
     /// handles nothing (C-0517).
     Idle { component: String },
@@ -66,8 +66,8 @@ impl Diagnostic for Warning {
     fn args(&self) -> Vec<(&'static str, Arg)> {
         match self {
             Warning::UnappliedEmit { command, event } => texts![command, event],
-            Warning::UnownedTarget { policy, domain }
-            | Warning::UnproducedSource { policy, domain } => texts![policy, domain],
+            Warning::UnownedTarget { policy, aggregate }
+            | Warning::UnproducedSource { policy, aggregate } => texts![policy, aggregate],
             Warning::Idle { component } | Warning::NoStartingInput { component } => {
                 texts![component]
             }
@@ -95,24 +95,24 @@ pub(crate) fn of_all(components: &[Component]) -> Vec<Warning> {
     found
 }
 
-/// `component`'s warnings among `components`: a policy whose domains none
+/// `component`'s warnings among `components`: a policy whose aggregates none
 /// of them owns, a component naming nothing it handles, a process manager
 /// nothing starts.
 fn of(component: &Component, components: &[Component]) -> Vec<Warning> {
     let name = || component.anchor.full_name().to_string();
     let mut found = Vec::new();
     if component.kind == ComponentKind::Policy {
-        if model::owner(components, &component.output_domain).is_none() {
+        if model::owner(components, &component.output_aggregate).is_none() {
             found.push(Warning::UnownedTarget {
                 policy: name(),
-                domain: component.output_domain.clone(),
+                aggregate: component.output_aggregate.clone(),
             });
         }
         for source in &component.sources {
             if model::owner(components, source).is_none() {
                 found.push(Warning::UnproducedSource {
                     policy: name(),
-                    domain: source.clone(),
+                    aggregate: source.clone(),
                 });
             }
         }
@@ -179,7 +179,7 @@ fn graph(components: &[Component]) -> BTreeMap<Node, BTreeSet<Node>> {
                     .insert(Node::Input(sent.clone()));
             }
         }
-        if c.kind.is_domain() {
+        if c.kind.is_aggregate() {
             for input in &c.inputs {
                 let decided = input
                     .decided(c)
@@ -240,11 +240,11 @@ pub(crate) fn samples() -> Vec<Warning> {
         },
         Warning::UnownedTarget {
             policy: text("policy"),
-            domain: text("domain"),
+            aggregate: text("aggregate"),
         },
         Warning::UnproducedSource {
             policy: text("policy"),
-            domain: text("domain"),
+            aggregate: text("aggregate"),
         },
         Warning::Idle {
             component: text("component"),

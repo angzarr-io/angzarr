@@ -1,4 +1,4 @@
-//! A store's re-fold digest: every stream of a domain loaded as the
+//! A store's re-fold digest: every stream of an aggregate loaded as the
 //! kernel loads it, its head and its state, what two builds compare after
 //! a store has crossed a proto generation (the store export/import plan,
 //! section 5.3.2). The lines are written elsewhere, in proto3 JSON
@@ -7,7 +7,7 @@
 use angzarr_ports::Store;
 use prost_types::Any;
 
-use crate::domain::{Domain, State};
+use crate::aggregate::{Aggregate, State};
 use crate::error::KernelError;
 use crate::handle::Kernel;
 use crate::payload::pack;
@@ -31,7 +31,7 @@ impl Kernel<'_> {
     /// packed as the snapshot it offers, none where it offers none.
     pub async fn fold_digest<D, S>(&self, store: &S) -> Result<Vec<Folded>, KernelError>
     where
-        D: Domain,
+        D: Aggregate,
         S: Store,
     {
         let covers = store.covers(D::NAME).await.map_err(KernelError::Store)?;

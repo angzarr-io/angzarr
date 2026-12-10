@@ -165,14 +165,14 @@ async fn export_writes_header_records_then_end() {
     assert_eq!(header["formatVersion"], 1);
     assert_eq!(header["generation"], GENERATION);
     assert_eq!(
-        GENERATION, "20261209",
-        "this build's protos: the draft of the Sequence identity"
+        GENERATION, "20261210",
+        "this build's protos: the draft whose covers name their aggregate"
     );
     assert_eq!(header["store"], "angzarr-ports", "MemoryStore's package");
     assert_eq!(header["ledger"], serde_json::json!([]));
 
     let first = &records[1]["page"];
-    assert_eq!(first["cover"]["domain"], "tasks");
+    assert_eq!(first["cover"]["aggregate"], "tasks");
     assert_eq!(
         first["page"]["event"]["@type"], "/io.angzarr.v1.FactOrigin",
         "the event expanded"
@@ -337,7 +337,7 @@ async fn export_refuses_a_payload_type_the_pool_cannot_resolve() {
     };
     store
         .write(Write::append(
-            stream().domain,
+            stream().aggregate,
             stream(),
             0,
             &[page_of(0, unknown)],
@@ -703,7 +703,7 @@ async fn an_unknown_field_in_a_maps_or_lists_item_is_refused() {
         let store = MemoryStore::new();
         store
             .write(Write::append(
-                stream().domain,
+                stream().aggregate,
                 stream(),
                 0,
                 &[page_of(0, holder(in_map))],

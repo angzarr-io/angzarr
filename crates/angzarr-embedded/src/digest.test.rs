@@ -1,9 +1,9 @@
-//! The fold of a domain's every stream (the store export/import plan,
+//! The fold of an aggregate's every stream (the store export/import plan,
 //! D1t: one entry per stream, and the same twice).
 
 use angzarr_ports::memory::MemoryStore;
 
-use crate::domain::State;
+use crate::aggregate::State;
 use crate::payload::pack;
 use crate::toys::prelude::*;
 use crate::toys::{opened, registry, Account};

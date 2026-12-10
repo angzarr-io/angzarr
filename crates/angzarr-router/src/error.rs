@@ -16,7 +16,7 @@
 //!
 //! The router answers a status and a key, and never classifies (decision
 //! 14.42): which of decision 14.37's four classes a status is, and what
-//! reaches a policy's Translate, are the coordinator's. No class,
+//! reaches a policy's ReactToRefusal, are the coordinator's. No class,
 //!
 //! ```compile_fail
 //! use angzarr_router::error::ErrorClass;
@@ -171,7 +171,7 @@ pub struct CodedError {
 /// `CommandOptions.refuses` types (options.proto; decision 14.82). It is
 /// the business's answer, never an error status (decision 14.124): the
 /// router answers it OK, in `HandleResponse`'s refused arm, and the
-/// refusing domain records nothing. Only a command may refuse; a fact's
+/// refusing aggregate records nothing. Only a command may refuse; a fact's
 /// handling, a policy, a process manager and a projector cannot, and a
 /// refusal reaching one of them is a bug whose cause is the refusal's key,
 /// its fully-qualified type ([`Bug::from_error`]).
@@ -503,12 +503,12 @@ impl CodedError {
         Self::bug(AngzarrReason::HandlerPanicked.as_str_name(), [])
     }
 
-    /// A bug: a defect, never a business answer, a domain's own key
+    /// A bug: a defect, never a business answer, an aggregate's own key
     /// included (a rejection that is not a typed refusal is a bug). It
     /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR (INTERNAL), with `code` and `details` as its cause, flattened as
     /// `cause=<code>` and `cause.<arg>=<value>` (decision 14.37); the
     /// runtime alerts it and dead-letters the input, and it never reaches
-    /// a policy's Translate.
+    /// a policy's ReactToRefusal.
     pub fn bug(code: &str, details: impl IntoIterator<Item = (String, String)>) -> Self {
         Self::keyed(
             AngzarrReason::UnhandledHandlerError,
@@ -521,7 +521,7 @@ impl CodedError {
     /// 2026-10-29, latest): that status, ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, `code`
     /// and `details` as its cause, flattened as [`Self::bug`]'s are. The
     /// runtime retries it with capped backoff, then dead-letters it; it
-    /// never reaches a policy's Translate.
+    /// never reaches a policy's ReactToRefusal.
     pub fn retryable_bug(
         status: RetryableStatus,
         code: &str,

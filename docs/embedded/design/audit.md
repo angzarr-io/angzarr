@@ -68,7 +68,7 @@ flowchart TB
   end
   AP --> K
   subgraph hatpick
-    E["hatpick-events<br/>(domains; prost payloads, versioned packages)"]
+    E["hatpick-events<br/>(aggregates; prost payloads, versioned packages)"]
     S["hatpick-server<br/>(a Store over Postgres, Kernel::handle)"]
     E --> S
   end
@@ -141,7 +141,7 @@ Input ─check──▶ Checked ─identify──▶ Identified ─load, dedupli
                                                                      ─decide (router)──▶ stamped pages
 ```
 
-1. **Validate** (`check`): domain-blind, everything at once.
+1. **Validate** (`check`): business-blind, everything at once.
 2. **Identify** (`Checked::identify`): the input's id, correlation,
    causation.
 3. **Load, then admit** (`deduplicate`): the snapshot and events are
@@ -155,7 +155,7 @@ Input ─check──▶ Checked ─identify──▶ Identified ─load, dedupli
    STRICT answers anything but the head ABORTED
    `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` before business code;
    AGGREGATE_HANDLES and COMMUTATIVE read the window.
-5. **Decide** (`decide`): a `HandleRequest` through the domain's router
+5. **Decide** (`decide`): a `HandleRequest` through the aggregate's router
    (its `CommandHandler`, `Handle`), whose handler decides a command, or a
    `RecordRequest` (`Record`), whose handler records a fact; the kernel
    checks the answer (a declared refusal, commuting pairs) and stamps the
@@ -179,7 +179,7 @@ pub enum Input { Command(CommandBook), Fact(ReferenceBook) }
 pub fn check(input: impl Into<Input>, catalog: &Catalog) -> Result<Checked, Malformed>;
 
 impl Checked {
-    pub fn cover(&self) -> &Cover;            pub fn domain(&self) -> &str;
+    pub fn cover(&self) -> &Cover;            pub fn aggregate(&self) -> &str;
     pub fn root(&self) -> &Uuid;              // present, 16 bytes
     pub fn edition(&self) -> Option<&str>;    // None: main; never Some("")
     pub fn body(&self) -> &Body;              // Command { payload, from: Client | Produced } | Fact { payload, from: External | Produced }
@@ -201,12 +201,12 @@ optional, and the expected sequence lives in a client command's arm, so
 neither a fact nor a produced command can name one: the proto has no
 place for it.
 
-**Domain-blind.** `check` knows no domain's types. It asks the `Catalog`
-only whether `cover.domain` is registered (here or remote) and whether it
+**Aggregate-blind.** `check` knows no aggregate's types. It asks the `Catalog`
+only whether `cover.aggregate` is registered (here or remote) and whether it
 is a process manager.
 
 **Malformed**, in the order tried (the first that applies is the answer):
-no cover; an unregistered domain; no root; a root that is not 16 bytes; a
+no cover; an unregistered aggregate; no root; a root that is not 16 bytes; a
 set empty edition; no page; no provenance (a page with no provenance arm
 is INVALID_ARGUMENT); no payload; a set id or correlation that is not 16
 bytes; a produced input whose cause cannot derive an id (`BadCause`: no
@@ -359,7 +359,7 @@ pub(crate) struct Contextual {          // what the HandleRequest is built from
 ```
 
 The **in-process coordinator** is the chain's steps 3 and 4, over the
-store, domain-blind like angzarr's: they see covers, pages and the
+store, business-blind like angzarr's: they see covers, pages and the
 registry. There is no service and nothing is sent.
 
 **The load.** The newest snapshot, if usable (its state's type is the
@@ -372,7 +372,7 @@ command with no expected sequence, a fact and a reaction are decided on
 the current state. A client command whose `Handling.expected_sequence` is
 set is judged by its conflict mode, the one its aggregate's descriptor
 declares for its type (`CommandDescriptor.conflict`, from
-`Domain::commands`; a command not listed is STRICT). Every answer here is
+`Aggregate::commands`; a command not listed is STRICT). Every answer here is
 a status, never a refusal: ABORTED, the caller re-reads and decides
 again.
 
@@ -387,7 +387,7 @@ again.
   only when every pair of a window event's type and an answered event's
   type is declared commuting (`EventDescriptor.commutes_with`, a
   declaration on either event of the pair counting for both, from
-  `Domain::events`); otherwise
+  `Aggregate::events`); otherwise
   `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE` (args `window_event_types`,
   `command_event_types`, each type once, in order) and nothing is
   written.
@@ -423,7 +423,7 @@ ignored. The state is a domain type and the anchor the prost message: a
 snapshot that decodes but is not a valid state (`restore` refuses it) is
 not offered, and the stream is replayed (`Stream::resume`, handed one
 directly, reports it unreadable, `PayloadError::Invalid`). A state that is itself
-a prost message is its own anchor. A marked-up domain implements
+a prost message is its own anchor. A marked-up aggregate implements
 `markup::Snapshots` (the same two methods over the anchor's domain type),
 and the markup writes its `State`; the test fixtures write it by hand
 (`src/toys.test.rs`).
@@ -431,13 +431,13 @@ and the markup writes its `State`; the test fixtures write it by hand
 ## Step 5: dispatch through angzarr-router
 
 ```rust
-pub trait Domain: Sized + 'static {
+pub trait Aggregate: Sized + 'static {
     type State: State;
     type Command: Payload + Send + 'static;
     type Fact: Payload + Send + 'static;           // Infallible: none
     type Event: Payload + Clone + Send + Sync + 'static;
     type Rejection: Diagnostic + Send + Sync + 'static;  // what its handlers refuse with
-    const NAME: &'static str;                      // the Cover.domain; the registry key
+    const NAME: &'static str;                      // the Cover.aggregate; the registry key
     const RULES_VERSION: &'static str;             // the build's version: env!("CARGO_PKG_VERSION")
     // The event, and where it sits: its cover, sequence and whole EventMeta
     // (for the decision's own event, the event_meta it will be stamped with).
@@ -445,14 +445,14 @@ pub trait Domain: Sized + 'static {
 }
 
 impl Registry {
-    pub fn register<D: Domain>(&mut self, upcaster: Upcaster,
-        handlers: impl FnOnce(DomainDispatch<D::State>) -> DomainDispatch<D::State>)
+    pub fn register<D: Aggregate>(&mut self, upcaster: Upcaster,
+        handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>)
         -> Result<&mut Self, Misconfigured>;
-    pub fn command_handler(&mut self, domain: &str, handler: impl CommandHandler + 'static,
+    pub fn command_handler(&mut self, aggregate: &str, handler: impl CommandHandler + 'static,
         descriptor: ComponentDescriptor) -> Result<&mut Self, Misconfigured>;
-    pub fn remote(&mut self, domain: &str, coordinator: impl CoordinatorPort + 'static)
+    pub fn remote(&mut self, aggregate: &str, coordinator: impl CoordinatorPort + 'static)
         -> Result<&mut Self, Misconfigured>;
-    pub fn target(&self, domain: &str) -> Option<Target<'_>>;  // Local(&dyn DynCommandHandler) | Remote(&dyn CoordinatorPort)
+    pub fn target(&self, aggregate: &str) -> Option<Target<'_>>;  // Local(&dyn DynCommandHandler) | Remote(&dyn CoordinatorPort)
     pub fn catalog(&self) -> &Catalog;                         // what is registered, read-only
 }
 ```
@@ -460,21 +460,21 @@ impl Registry {
 **The registry is two things.** Its `Catalog` is what is registered: every
 component listed by its `ComponentDescriptor` (generated for a Rust
 component, answered to `Describe` by a child, held to the same rules
-either way: its kind, a domain's state and rules version, a process
-manager's starting types, a policy's input and output domains, a
-projector's input domains), with what its payloads are upcast through; the
-domain-blind steps (`check`, the coordinator's snapshot choice and start
+either way: its kind, an aggregate's state and rules version, a process
+manager's starting types, a policy's input and output aggregates, a
+projector's input aggregates), with what its payloads are upcast through; the
+business-blind steps (`check`, the coordinator's snapshot choice and start
 rule) and a `CatchUp` read only it. The `Registry` holds the catalog and
-the handler behind each entry: a domain's `CommandHandler` (and a typed
-domain's factory and upcaster), a policy's `PolicyComponent`, a projector's
-`ProjectorHandler`, a remote domain's `CoordinatorPort`. Every registration
+the handler behind each entry: an aggregate's `CommandHandler` (and a typed
+aggregate's factory and upcaster), a policy's `PolicyComponent`, a projector's
+`ProjectorHandler`, a remote aggregate's `CoordinatorPort`. Every registration
 answers `Result<_, Misconfigured>`, the same way for every kind; a refused
 one lists and keeps nothing, and none panics. One validator decides it
 (decision 14.65): `validate_descriptor` holds every descriptor, a Rust
 registration's and a child's alike (the host calls it on every Describe),
-to 14.42's rules (a rules version, a state type, an input domain, a
-policy's output domain), and the catalog adds its own (a name registered
-twice, an upcaster for another domain or none, a remote source). Each
+to 14.42's rules (a rules version, a state type, an input aggregate, a
+policy's output aggregate), and the catalog adds its own (a name registered
+twice, an upcaster for another aggregate or none, a remote source). Each
 refusal is a spec key, verbatim (the descriptor rules' `ANGZARR_REASON_*`
 readiness keys, `ANGZARR_REASON_DUPLICATE_COMPONENT`).
 
@@ -484,24 +484,24 @@ their boxed twins, `DynCommandHandler` and the rest). Business code stays
 synchronous: an in-process handler answers at once, a remote child's call
 is awaited.
 
-**The routing seam** (the `target` module). The registry resolves a domain name
+**The routing seam** (the `target` module). The registry resolves an aggregate name
 to a `Target`: `Local`, the pipeline above over the kernel's store,
 through its handler (in this process or a child's); or `Remote`, a
-`CoordinatorPort`, a coordinator elsewhere that owns the domain's streams:
+`CoordinatorPort`, a coordinator elsewhere that owns the aggregate's streams:
 a command goes to its `handle` and a fact to its `record`, a client's or
-a reaction's alike, each with its provenance. A domain is one or the other, never both
-(`Misconfigured::AlreadyRegistered`). An input for a remote domain, the
+a reaction's alike, each with its provenance. An aggregate is one or the other, never both
+(`Misconfigured::AlreadyRegistered`). An input for a remote aggregate, the
 application's or a policy's step, is checked and identified here, its
 command id fixed before it leaves so a retry is deduplicated there, then
 handed to the port; nothing of its stream is loaded or written here.
 **Remote stays remote** (owner rulings, 2026-10-30): a correlation its
 sender left unset is forwarded unset, so the remote coordinator applies its
 own defaults (a process manager's root, decision 14.31); and a policy or
-projector here whose source is a remote domain is refused at registration,
-in either order (`Misconfigured::RemoteSource`), since that domain's events
+projector here whose source is a remote aggregate is refused at registration,
+in either order (`Misconfigured::RemoteSource`), since that aggregate's events
 are never here. Its answer (`Answered`: accepted, with its events and
 its `DeliveryOutcome`, or refused, with the typed refusal) comes back as a
-local domain's: its events (in the chain's books, not among the steps
+local aggregate's: its events (in the chain's books, not among the steps
 written here), DUPLICATE, a refusal, or a failure by its status's class.
 A policy's position is written here as ever. Only
 the seam is the kernel's: a transport behind the port is the composition
@@ -513,32 +513,32 @@ identification, upcasting, admission, the conflict modes, the declared
 refusal check, snapshots, a policy's output checks, the store reads and writes, positions, resume and
 the edition-not-forked refusal.
 
-**A domain is a router table.** `Registry::register` builds angzarr-router's
-`DomainDispatch` over `D::State`: it folds each event, upcast by the kernel
+**An aggregate is a router table.** `Registry::register` builds angzarr-router's
+`AggregateDispatch` over `D::State`: it folds each event, upcast by the kernel
 before it is handed over, through `D::apply`, and answers
 `D::RULES_VERSION` with every decision, with the state's codec
 (`with_state_codec`: a delivered starting state restored onto a fresh
 state, and the state every answer carries, as `State::snapshot` offers it:
-an answer whose state offers none carries none). The domain's
+an answer whose state offers none carries none). The aggregate's
 handlers are registered on it: `#[aggregate]` and `#[process_manager]`
-generate them (`markup::Routed`); a hand-written domain registers its own
+generate them (`markup::Routed`); a hand-written aggregate registers its own
 (`on_command`, whose handler answers an `Emit` or a refusal, and
 `on_fact`, whose handler answers the router's `Result<FactEmit, Bug>`: a
 fact is never refused, its one failure a classified bug).
 `Registry::command_handler` registers any
-`CommandHandler` (a `DomainDispatch` built by hand, or a handler in another
+`CommandHandler` (an `AggregateDispatch` built by hand, or a handler in another
 process behind one) with its `ComponentDescriptor`. `Kernel::handle_any`
-handles books for such a domain.
+handles books for such an aggregate.
 
 **Where a descriptor comes from** (decision 14.42: no component carries
 one; they are generated). A marked-up process manager's starting types are
 its markup's: the macro generates `markup::ProcessManager::STARTS` from the
 inputs marked `starts`, the same list angzarr-build writes into its
-descriptor, and `Registry::process_manager` reads it. A typed domain's
+descriptor, and `Registry::process_manager` reads it. A typed aggregate's
 state descriptor is its anchor's (`State::Anchor`) and its rules version
 `D::RULES_VERSION`, which the markup gives as its crate's
 `CARGO_PKG_VERSION`: the version angzarr-build writes into its
-descriptor. A domain registered by `Registry::command_handler` is given
+descriptor. An aggregate registered by `Registry::command_handler` is given
 its descriptor: an application's, decoded from the `angzarr-descriptors.rs`
 angzarr-build generates, or, for a child, the one it answers `Describe`
 with (angzarr-embedded-host). The kernel does not read
@@ -548,8 +548,8 @@ every fact the descriptor has.
 
 **The kernel upcasts every incoming payload** (decision 14.39) before it
 decides anything by its type (a process manager's start rule) and before
-dispatch, through the domain's `UpcastPort`: a typed domain's `Upcaster`,
-or the port `Registry::upcast_with` gives a domain registered as a bare
+dispatch, through the aggregate's `UpcastPort`: a typed aggregate's `Upcaster`,
+or the port `Registry::upcast_with` gives an aggregate registered as a bare
 `CommandHandler` (its upcaster sidecar). A lone payload goes as one
 `UpcastRequest` and comes back as one answer with no sequence; a stream's
 pages go as one request and come back keyed by sequence, each page's
@@ -601,7 +601,7 @@ lists, the refused arm of its answer: `Kernel::handle` answers
 `Failure` is for everything that is not a business answer. A refusal
 carries no status, is keyed by its object's full type name, and is never
 retried. The kernel checks it against the command's declared refusals
-(`CommandDescriptor.refuses`, from `Domain::commands`; the markup's
+(`CommandDescriptor.refuses`, from `Aggregate::commands`; the markup's
 `markup::refusing` and `markup::unrefusing` build the entries): a refusal
 not declared, a command not listed included, is the handler's bug,
 INTERNAL `ANGZARR_REASON_UNDECLARED_REFUSAL` (args `command_type`,
@@ -720,16 +720,16 @@ required fields outside their `Option`s (`causation()`, the generated
 `fact()`, a fact's origin; `correlation_id()`, `recorded_at()`,
 `rules_version()`), its payload decoded. A stored page whose meta lacks
 one is `ReplayError::IncompleteMeta`. A page holding a meta-event (an
-edition's creation) is the stream's, never a domain event: it is counted
-in the stream's length and folded by no domain.
+edition's creation) is the stream's, never an aggregate event: it is counted
+in the stream's length and folded by no aggregate.
 
 ## Process managers
 
-A process manager is a domain (angzarr decision 14.31). Its inputs are
+A process manager is an aggregate (angzarr decision 14.31). Its inputs are
 commands, which policies send it, and facts (timeouts, webhooks, refusal
-facts); it never subscribes to another domain's events. So
+facts); it never subscribes to another aggregate's events. So
 angzarr-embedded needs nothing of its own for one: its inputs take the five
-steps like any domain's, its events name the command or the fact as their
+steps like any aggregate's, its events name the command or the fact as their
 cause, and its deduplication is `find_command`'s, by command id and fact
 id. Its start rule is the kernel's: for a stream with no instance, an
 input whose type name after upcasting is not one of its descriptor's
@@ -747,9 +747,9 @@ is given the root.
 
 A rules version is the full version of the build that decides
 (`"1.4.2+build.7"`), never a label chosen by hand: an in-process Rust
-domain's is its crate's `CARGO_PKG_VERSION` (`Domain::RULES_VERSION`), the
+aggregate's is its crate's `CARGO_PKG_VERSION` (`Aggregate::RULES_VERSION`), the
 same value angzarr-build writes into its descriptor, and a child's is its
-descriptor's. The domain is registered at it; a child restarted on a new
+descriptor's. The aggregate is registered at it; a child restarted on a new
 build is described again and registered at its new version before it gets
 work (C-0563). Every answer reports it, and an answer reporting another
 version than the registered one is a handler bug: refused, nothing kept,
@@ -763,14 +763,14 @@ never needs a snapshot migration: the next load replays.
 ```rust
 pub trait Policy: Send + Sync + 'static {
     const NAME: &'static str;            // its outputs' component; its position's handler
-    type Sources: EventSources;          // one EventSource (a Domain, or a child-hosted domain's
-                                         // name and events) or a tuple of them; its input domains
+    type Sources: EventSources;          // one EventSource (an Aggregate, or a child-hosted aggregate's
+                                         // name and events) or a tuple of them; its input aggregates
                                          // are those of the events it names
     const SENDS: &'static [TypeName];    // the commands and facts it may answer
-    type Target: CommandTarget;          // a Domain, or a remote domain's name and commands
+    type Target: CommandTarget;          // an Aggregate, or a remote aggregate's name and commands
     fn on_event(&self, event: &Any, ctx: &PolicyContext)
         -> Result<Option<Commands<Self::Target>>, Report>;
-    fn on_refused(&self, refused: &Refused) -> Result<Any, Report>   // its ONE Translate callback
+    fn on_refused(&self, refused: &Refused) -> Result<Any, Report>   // its ONE ReactToRefusal callback
         { /* ANGZARR_REASON_NO_REFUSAL_HANDLER: a bug */ }
 }
 registry.policy(ListToDrawSystems);                          // ONE list, in registration order
@@ -791,12 +791,12 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   `Commands::to`, `Commands::fact`).
 - **A policy's outputs are the kernel's to check and address** (decision
   14.42; `check_outputs`). Every output names its root, 16 bytes
-  (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`, naming the destination domain
+  (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`, naming the destination aggregate
   and the type); has a body (a body-less output is the policy's bug); and
   is not the trigger's own stream (`ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`);
-  an output for a domain the kernel cannot route is
-  `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN`. The kernel addresses each
-  to the policy's output domain at its root, in the trigger's edition (an
+  an output for an aggregate the kernel cannot route is
+  `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`. The kernel addresses each
+  to the policy's output aggregate at its root, in the trigger's edition (an
   output names none, decision 14.78), and builds its input, a
   `CommandBook` or a `ReferenceBook` with produced provenance (decision
   14.119): its payload, its derived id (`ids::reaction_id`), the
@@ -808,7 +808,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   step, never a chain: a step is one atomic write to the store (see *The
   store port*), one stream's events at the length the step loaded, with
   the step's positions. The command's write comes first; then each policy
-  of its domain runs on those events, each of its outputs a step of its
+  of its aggregate runs on those events, each of its outputs a step of its
   own in its target, the policy's position on the source written with the
   trigger's last target's step (or alone, when no step writes it). A step
   that writes events sets off its stream's policies in turn: the chain
@@ -828,10 +828,10 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   position stays where the last committed step put it, and `resume` runs
   the step again.
 - **A refusal is Translated into a fact** (decision 14.89). A command its
-  target refuses with a typed refusal reaches its policy's ONE Translate
-  callback (`Policy::on_refused`, the router's `TranslateRequest`: the
+  target refuses with a typed refusal reaches its policy's ONE ReactToRefusal
+  callback (`Policy::on_refused`, the router's `ReactToRefusalRequest`: the
   trigger, the refused `CommandBook` as sent and the typed refusal;
-  `Refused` in Rust). The fact it answers (`TranslateResponse.fact`, a
+  `Refused` in Rust). The fact it answers (`ReactResponse.fact`, a
   payload) goes to the stream of the triggering event as a step of its
   own, a `ReferenceBook` whose `fact_id` and correlation are the refused
   command's and whose produced provenance names the trigger and the
@@ -848,13 +848,13 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   it), so nothing is forgotten (`Kernel::forget_gone` is gone; decision
   14.68 is superseded). `Kernel::resume` runs, for
   every stream of every policy's source, each policy on each event from its
-  position on: after a crash, after a failed step, or for a policy new to a
-  domain with history. A command owes steps for its own events only: a
+  position on: after a crash, after a failed step, or for a policy new to an
+  aggregate with history. A command owes steps for its own events only: a
   fresh command runs its policies on its events, moving each position past
   them and past any history before them, and a retried command answered
   DUPLICATE settles what its own events still owe, so a client's retry
   after a crash finishes the chain. A step run again is deduplicated by its
-  derived command id. So a policy new to a domain with history runs over it
+  derived command id. So a policy new to an aggregate with history runs over it
   only through `resume` before the stream's next command. The host's `run`
   calls `resume` once at start, before it hands back its `App`, so what a
   crash left owed is run first.
@@ -865,9 +865,9 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
 - **Targeting from the event**: `on_event` receives the event with its
   trigger and correlation, so a policy may forward only some events.
 - **A policy's error is a bug.** Policies should not fail for business
-  reasons: they react to events the application's own domains created, so
+  reasons: they react to events the application's own aggregates created, so
   an `Err` is a bug. `on_event`'s error (a marked-up policy's handler's, or
-  a marked event that does not decode) and `on_refused`'s (its Translate
+  a marked event that does not decode) and `on_refused`'s (its ReactToRefusal
   callback's) fail the step as `StepError::PolicyFailed`, a defect
   (`Recovery::Bug`), never a business `Rejected`: the step is dead-lettered
   as a handler's bug, the error's code and args its `cause`, never English.
@@ -982,8 +982,8 @@ is handed, and a delivery past its stream's mark waits while one fill
 reads the predecessors from the store and hands them first.
 
 - **Subscribe** a projector (angzarr-router's `ProjectorHandler`, boxed,
-  over a `Scope` of domains, at a `Credit` of instances)
-  or a policy (`BusPolicy`, over its input domain, its instances, one
+  over a `Scope` of aggregates, at a `Credit` of instances)
+  or a policy (`BusPolicy`, over its input aggregate, its instances, one
   event of a stream at a time); several subscriptions share one `Bus`,
   each its own pool, its name the component's (it keys its positions).
   A policy the registry runs inline is refused (never both), and so is a
@@ -1005,7 +1005,7 @@ reads the predecessors from the store and hands them first.
   (`Kernel::react_served`): the kernel reacts, routes and stamps the
   outputs, writes them to the outbox with the position in one write,
   relays each as a step in its target and clears it (a refused command's
-  entry replaced by its Translate fact's in one write), and settles the
+  entry replaced by its ReactToRefusal fact's in one write), and settles the
   inline chain and projectors after it; an entry left pending (a crash, a
   failure run again) is relayed when the policy is next served
   (`Kernel::relay_pending`). `Kernel::resume` never touches a bus's
@@ -1062,7 +1062,7 @@ pub trait EventStore {
     fn read(&self, stream: StreamRef<'_>, from: u64, to: Option<u64>) -> impl Future<Output = Result<Slice, StoreError>>;
     fn head(&self, stream: StreamRef<'_>) -> impl Future<Output = Result<Head, StoreError>>;
     fn find_command(&self, stream: StreamRef<'_>, command_id: Uuid) -> impl Future<Output = Result<Vec<EventPage>, StoreError>>;
-    fn covers(&self, domain: &str) -> impl Future<Output = Result<Vec<Cover>, StoreError>>;
+    fn covers(&self, aggregate: &str) -> impl Future<Output = Result<Vec<Cover>, StoreError>>;
 }
 pub struct Write<'a> { events: Option<Append<'a>>, positions: &'a [(PositionKey<'a>, u64)],
     outbox: &'a [OutboxEntry], dead_letters: .. }
@@ -1090,14 +1090,14 @@ replay is the kernel's `KernelError::Unreadable`; the store's
 
 | Column | From |
 |---|---|
-| `domain`, `edition`, `root` | the cover; main's edition `''` on SQLite |
+| `aggregate`, `edition`, `root` | the cover; main's edition `''` on SQLite |
 | `sequence` | `EventPage.sequence` |
 | `page` | the `EventPage` bytes as written |
 | `command_id` | `EventMeta.causation`'s command id, on either arm |
 | `correlation_id`, `recorded_at` | the rest of `EventMeta`, for `ReadByCorrelation` and `ReadUntilTime` |
 
-Unique on (`domain`, `edition`, `root`, `sequence`); a **non-unique index on
-(`domain`, `edition`, `root`, `command_id`)** for `find_command`. There is no
+Unique on (`aggregate`, `edition`, `root`, `sequence`); a **non-unique index on
+(`aggregate`, `edition`, `root`, `command_id`)** for `find_command`. There is no
 commands table and no claim: "already applied?" is "does the stream hold
 events with this command id?", atomic with the write because the id is
 written with the events.
@@ -1182,12 +1182,12 @@ implemented.
 A snapshot is angzarr's `Snapshot { sequence, state: Any, rules_version }`,
 a framework optimisation, never business data. A state offers one with
 every answer (`State::snapshot`), and the kernel writes the one a step that
-writes events offers as the domain's storage policy says (decision 14.40,
+writes events offers as the aggregate's storage policy says (decision 14.40,
 `SnapshotPolicy`, a kernel setting, `Kernel::snapshot_policy` and
 `AppBuilder::snapshot_policy`, and for an application `run` from its
 config, `store.snapshots`): once the stream has gained the policy's
 events since the snapshot the step's load started from (since its start,
-with none), every write by default, and a domain the policy names at its
+with none), every write by default, and an aggregate the policy names at its
 own. It is stamped with the last event's sequence and the rules version
 the events carry, and kept newest only (each replaces the last: the
 store's one retention). It is its own call (`write_snapshot`), never in a
@@ -1199,7 +1199,7 @@ state's type, by the full name its type URL ends in, is the registered
 state's, decision 14.101; and its rules version passes types.proto's
 default rule against the registered version: one leading `v` or `V`
 stripped from each, equal SemVer major and minor, or, when either is not
-SemVer, the versions equal as recorded), a typed domain's state restores
+SemVer, the versions equal as recorded), a typed aggregate's state restores
 it (`Registry::snapshot_usable`: a state that takes no snapshots restores
 none) and its sequence is below the head (one at or past it claims events
 the stream does not hold: a purge left it, or it was written ahead of
@@ -1250,7 +1250,7 @@ is never a payload. Its why (`AngzarrDeadLetter.why`, decision 14.101) is
 exactly one of:
 
 - `refusal`: a policy's command its destination refused with a typed
-  refusal that did not reach a Translate answer, the refusal object
+  refusal that did not reach a ReactToRefusal answer, the refusal object
   whole, keyed by its type;
 - `reason`: every other failure, the key the spec spells and its args as
   they were answered (decisions 14.37 and 14.48), never angzarr-embedded's
@@ -1263,7 +1263,7 @@ exactly one of:
   handler answered; the router's own error on malformed input; a policy's own
   error, keyed as a handler's bug; the kernel's refusal of a policy's
   outputs, `ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`,
-  `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN` or
+  `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE` or
   `ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`; a projector's failure); the framework's own refusals of a
   policy's command (`ANGZARR_REASON_EDITION_NOT_FORKED`,
   `ANGZARR_REASON_PM_NO_INSTANCE`);
@@ -1273,8 +1273,8 @@ exactly one of:
 
 Every letter names the component that could not take its payload and
 its kind (`source_component`, `source_component_kind`): a policy, a
-projector, or a domain of the kind the registry holds it as, UNSPECIFIED
-for a domain handled by a coordinator elsewhere, whose descriptor is not
+projector, or an aggregate of the kind the registry holds it as, UNSPECIFIED
+for an aggregate handled by a coordinator elsewhere, whose descriptor is not
 here.
 
 **Every line starts with the prefix**: anything arriving there almost
@@ -1339,14 +1339,14 @@ no tracing dependency and reports it nowhere.
 | `Failure::Downstream { path, error }` | a step down the chain failed; what was committed before it stands | by `StepError`: a rejection `Business`, a malformed reaction `Bug`, else by `KernelError` |
 | `Failure::Projection` | the command committed, then an inline projector failed | `Retry` |
 | `KernelError::Malformed` | step 1 refused the book | `Invalid` |
-| `KernelError::UnknownType` | a command or fact type the domain does not decode, after upcasting | `Invalid` |
-| `KernelError::InvalidPayload` | a command or fact that decodes but is not a valid domain value (`WireError`: a required field absent, an undefined enum value) | `Invalid` |
+| `KernelError::UnknownType` | a command or fact type the aggregate does not decode, after upcasting | `Invalid` |
+| `KernelError::InvalidPayload` | a command or fact that decodes but is not a valid aggregate value (`WireError`: a required field absent, an undefined enum value) | `Invalid` |
 | `KernelError::Router` | a status: the router's error, a handler's failure, the coordinator's ABORTED (`EXPECTED_SEQUENCE_MISMATCH`, `CONFLICT_NOT_COMMUTATIVE`), an undeclared refusal (`UNDECLARED_REFUSAL`, INTERNAL) | by its status's class: a fatal bug `Bug` (dead-lettered), ABORTED and a retryable bug `Retry`, the caller's statuses `Business` |
 | `KernelError::HandlerUnavailable` | a remote handler that could not be reached | `Retry` |
 | `KernelError::RetryCapExhausted` | an input that lost its race at every run the cap allows; ABORTED on the wire | `Retry` |
 | `KernelError::RulesVersionMismatch`, `StateTypeMismatch` | an answer of another rules version or another state type than the registered one | `Bug` |
 | `StoreError::Conflict`, `Unavailable` | run again with the same command id (step 3 makes it safe) | `Retry` |
-| `Upcast`, `WrongDomain`, `BeforeSnapshot`, `UnregisteredDomain` (a stored stream of a domain the application did not register; an incoming book for one is `Malformed`), `Replay(..)`, `StoreError::Discontinuous`, `Unreadable` | a bug or a misconfiguration | `Bug` |
+| `Upcast`, `WrongAggregate`, `BeforeSnapshot`, `UnregisteredAggregate` (a stored stream of an aggregate the application did not register; an incoming book for one is `Malformed`), `Replay(..)`, `StoreError::Discontinuous`, `Unreadable` | a bug or a misconfiguration | `Bug` |
 
 A duplicate is not an error: it is `Handled::Duplicate`. Each error becomes
 a `Diagnostic` with the implementation (codes under `angzarr-embedded-*`,
@@ -1376,7 +1376,7 @@ type itself:
 
 | Concept | Type |
 |---|---|
-| stream identity | `v1::Cover { domain, root: Uuid, optional edition }`; main is the unset edition |
+| stream identity | `v1::Cover { aggregate, root: Uuid, optional edition }`; main is the unset edition |
 | an event's identity; a reaction's causation | `v1::EventRef { stream: Cover, sequence }` |
 | a command | `v1::CommandBook { cover, page: CommandPage { payload: Any, provenance: client: ClientProvenance { handling } \| produced: Produced, command_id, correlation_id } }` |
 | a fact | `v1::ReferenceBook { cover, page: FactPage { payload: Any, provenance: external: FactOrigin \| produced: Produced, fact_id, correlation_id } }` |
@@ -1416,16 +1416,16 @@ impl Kernel<'_> {
     pub fn new(registry: &Registry) -> Kernel<'_>;   // no log: the store keeps each dead letter
     pub fn log_with(self, log: &dyn DeadLetterLog) -> Kernel<'_>;  // each letter's line, too
     pub fn window_cap(self, cap: u64) -> Kernel<'_>;               // the longest window decided on
-    pub async fn handle<D: Domain, S: Store>(&self, store: &S, book: CommandBook,
+    pub async fn handle<D: Aggregate, S: Store>(&self, store: &S, book: CommandBook,
         sampled: &Sampled) -> Result<Answer, Failure<Infallible>>;
-    pub async fn record<D: Domain, S: Store>(&self, store: &S, book: ReferenceBook,
+    pub async fn record<D: Aggregate, S: Store>(&self, store: &S, book: ReferenceBook,
         sampled: &Sampled) -> Result<Handled, Failure<Infallible>>;  // a fact: never refused
     // a stream as step 3 loads it: the newest usable snapshot, the events after it
-    pub async fn load<D: Domain, S: Store>(&self, store: &S, stream: &Cover)
+    pub async fn load<D: Aggregate, S: Store>(&self, store: &S, stream: &Cover)
         -> Result<(Stream<D>, u64), KernelError>;
     // shape from the loaded state, send at that head; a send the head moved
     // past is loaded and shaped again, under the race re-run cap
-    pub async fn handle_shaped<D: Domain, S: Store, P: Payload, T>(&self, store: &S,
+    pub async fn handle_shaped<D: Aggregate, S: Store, P: Payload, T>(&self, store: &S,
         stream: &Cover, sampled: &Sampled, shape: impl FnMut(&D::State) -> (Option<P>, T))
         -> Result<(Option<Answer>, T), Failure<Infallible>>;
     pub async fn handle_any<S: Store>(&self, store: &S, book: CommandBook,
@@ -1440,10 +1440,10 @@ impl Kernel<'_> {
 }
 // what a chain recorded, typed only when asked
 impl Recorded {
-    pub fn events<D: Domain>(&self, stream: &Cover, registry: &Registry)
+    pub fn events<D: Aggregate>(&self, stream: &Cover, registry: &Registry)
         -> Result<Vec<Envelope<D::Event>>, KernelError>;
     // the state the chain left: its last step's load, then what it wrote; never read back
-    pub fn state<D: Domain>(&self, stream: &Cover, registry: &Registry)
+    pub fn state<D: Aggregate>(&self, stream: &Cover, registry: &Registry)
         -> Result<Option<D::State>, KernelError>;   // Handled::state: none for a duplicate
 }
 // a refusal, as its caller reads it: the answer's refused arm, no status
@@ -1454,10 +1454,10 @@ impl Rejected {
     pub fn rejection<R: Any>(&self) -> Option<&R>;                 // the handler's own, in process
 }
 // addressing and wrapping, on the wire types
-Cover::natural(domain, key)                          // CoverExt: root = compute_root(domain, key)
+Cover::natural(aggregate, key)                          // CoverExt: root = compute_root(aggregate, key)
 CommandBook::command(cover, payload).at(head).with_id(id)   // CommandBookExt
 // a stored log, replayed or decoded
-impl<D: Domain> Stream<D> {
+impl<D: Aggregate> Stream<D> {
     pub fn replay(cover: Cover, pages: &[EventPage], registry: &Registry) -> Result<Stream<D>, KernelError>;
     pub fn decode_book(book: &EventBook, registry: &Registry) -> Result<Vec<Envelope<D::Event>>, KernelError>;
 }
@@ -1491,9 +1491,9 @@ impl<S: ReadStore + Store + Processed + Watch> angzarr_bus::Bus for Bus<'_, S> {
 }
 // registration
 impl Registry {
-    pub fn register<D: Domain>(&mut self, upcaster: Upcaster,
-        handlers: impl FnOnce(DomainDispatch<D::State>) -> DomainDispatch<D::State>) -> Result<&mut Self, Misconfigured>;
-    pub fn command_handler(&mut self, domain: &str, handler: impl CommandHandler + 'static,
+    pub fn register<D: Aggregate>(&mut self, upcaster: Upcaster,
+        handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>) -> Result<&mut Self, Misconfigured>;
+    pub fn command_handler(&mut self, aggregate: &str, handler: impl CommandHandler + 'static,
         descriptor: ComponentDescriptor) -> Result<&mut Self, Misconfigured>;
     pub fn policy<P: Policy>(&mut self, policy: P) -> Result<&mut Self, Misconfigured>;  // one list, run in registration order
     pub fn policy_dispatch(&mut self, dispatch: PolicyDispatch) -> Result<&mut Self, Misconfigured>;
@@ -1501,8 +1501,8 @@ impl Registry {
 }
 // what is registered, read-only
 impl Catalog {
-    pub fn snapshot_usable(&self, domain: &str, snapshot: &Snapshot) -> bool;
-    pub fn domains(&self) -> impl Iterator<Item = &str>;    // and remotes, policy_names, projector_names
+    pub fn snapshot_usable(&self, aggregate: &str, snapshot: &Snapshot) -> bool;
+    pub fn aggregates(&self) -> impl Iterator<Item = &str>;    // and remotes, policy_names, projector_names
 }
 ```
 
@@ -1526,14 +1526,14 @@ re-runs deduplicate in both, with no switch.
 
 - Events, commands and facts are prost messages with `prost::Name` under
   versioned packages (`hatpick.list.v1`, `hatpick.draw_system.v1`), one
-  message per kind; each domain's enums implement `Payload` with a
-  `Decoder`. Each domain registers an `Upcaster` (empty to start) in one
+  message per kind; each aggregate's enums implement `Payload` with a
+  `Decoder`. Each aggregate registers an `Upcaster` (empty to start) in one
   `Registry`.
-- Each domain gains `type Fact` (`Infallible` today) and `ingest`.
+- Each aggregate gains `type Fact` (`Infallible` today) and `ingest`.
 - **`Stamp` goes, and with it every actor.** Who did what is written by the
   server to its security log, keyed by the command id; events record no
   person. `Stamp.at` becomes `EventMeta.recorded_at`, which a fold reads
-  from its event's page (`Domain::apply`'s `PageContext`).
+  from its event's page (`Aggregate::apply`'s `PageContext`).
 - **`ListState` becomes a prost message** with its `State` impl, written by
   hand until angzarr's generator exists, with a test that names it a
   stand-in. Every map field is a `btree_map`, so encoding is
@@ -1550,7 +1550,7 @@ re-runs deduplicate in both, with no switch.
 - **The draw lifecycle is events in the draw-system stream**: `Draw {
   random }` (sampled by the API handler) → `Drawn`; `Accepted`, `Skipped`,
   `Expired`. History and stats replay on read.
-- Roots keyed by a business key use `ids::compute_root(domain, key)`.
+- Roots keyed by a business key use `ids::compute_root(aggregate, key)`.
 
 **hatpick-server**:
 
@@ -1585,7 +1585,7 @@ re-runs deduplicate in both, with no switch.
    before then.
 2. **Snapshot validity in the coordinator**, not the typed step. The
    registry holds the state's type and the rules version, so the
-   domain-blind coordinator can discard early and load from 0 in one read.
+   business-blind coordinator can discard early and load from 0 in one read.
    I recommend keeping it there, as the spec puts it (types.proto, the
    Snapshot region: the coordinator decides).
 3. **Dedup for reactions inside a chain.** Uniform with the origin,
@@ -1627,7 +1627,7 @@ is the reaction's own causation, for tracing.
 ## The tests
 
 Beside the module each contract is about, in its `*.test.rs` under
-`crates/angzarr-embedded/src/`, over the toy domains in `toys.test.rs` and the
+`crates/angzarr-embedded/src/`, over the toy aggregates in `toys.test.rs` and the
 in-memory store (`angzarr_ports::MemoryStore`). The store's own contract is
 angzarr-ports' conformance suite, run by each adapter (angzarr-store-sqlite
 runs it in full); angzarr-embedded tests the kernel over it, not the store.
@@ -1661,7 +1661,7 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   state type an answer reports (stamped in full, refused when not the
   registered one); snapshots (one under an incompatible rules version or
   another state type is not offered, one at or past the head is not used).
-- **domain.test.rs**: ingest reads a read-only context; a fact is never
+- **aggregate.test.rs**: ingest reads a read-only context; a fact is never
   refused and is stamped at the head; decide reads the rules version,
   stream, instant and ids.
 - **upcast.test.rs**: upcasting runs the chain in registration order; old
@@ -1709,7 +1709,7 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   `#[policy]`, `#[projector]`) end to end: dispatch by type URL, returned
   events applied in order, continuations of as many steps as they take,
   typed refusals, the refusal flow (a refusal Translated into a fact to the
-  source, a refusal with no Translate dead-lettered), a failing step
+  source, a refusal with no ReactToRefusal dead-lettered), a failing step
   keeping the commits before it, and **a typed refusal is the command's
   answer, with its object; a failure under any status is no refusal: a
   bug, dead-lettered, and as a policy's step its position moves past the

@@ -60,7 +60,7 @@ fn test_the_adapter_hands_the_markup_a_step_per_event() {
     let source = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
     let flat = source.replace([' ', '\n'], "");
     for expected in [
-        // One helper per domain, not a fold per handler: each event a step
+        // One helper per aggregate, not a fold per handler: each event a step
         // of the markup, a command's returning the handler's own failure.
         "fnemitted<E:Fails<Self>+'static>(events:Vec<LedgerStateEvent>",
         "fnrecorded(events:Vec<LedgerStateEvent>)->FactEmit<Self>{",

@@ -127,7 +127,7 @@ pub enum Answer {
 pub struct Admitted {
     /// The handler's registered name.
     pub name: String,
-    /// Its streams (a policy's, its input domain).
+    /// Its streams (a policy's, its input aggregate).
     pub scope: Scope,
 }
 
@@ -387,7 +387,7 @@ type Key = (String, Vec<u8>, Option<String>);
 fn key(cover: &Cover) -> Key {
     let root = cover.root.as_ref().map(|root| root.value.to_vec());
     (
-        cover.domain.clone(),
+        cover.aggregate.clone(),
         root.unwrap_or_default(),
         cover.edition.clone(),
     )

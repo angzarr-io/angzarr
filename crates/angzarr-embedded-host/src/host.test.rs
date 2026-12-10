@@ -8,7 +8,7 @@ use prost_types::Any;
 
 use super::*;
 use crate::config::ComponentConfig;
-use crate::fake_child::{self, config, domain, mode};
+use crate::fake_child::{self, aggregate, config, mode};
 use crate::remote::is_retryable;
 use test_dir::{OnPanic, TestDir, TestFile};
 
@@ -21,11 +21,11 @@ fn for_sockets(prefix: &str) -> TestDir {
     TestDir::under(&base, prefix, OnPanic::from_env())
 }
 
-fn command(domain: &str, type_url: &str) -> cpb::HandleRequest {
+fn command(aggregate: &str, type_url: &str) -> cpb::HandleRequest {
     cpb::HandleRequest {
         command: Some(pb::CommandBook {
             cover: Some(pb::Cover {
-                domain: domain.to_string(),
+                aggregate: aggregate.to_string(),
                 ..Default::default()
             }),
             page: Some(pb::CommandPage {
@@ -66,11 +66,11 @@ trait Awaited: std::future::Future + Sized {
 impl<F: std::future::Future> Awaited for F {}
 
 fn player(mode: &str) -> ComponentConfig {
-    domain("player", "player", mode)
+    aggregate("player", "player", mode)
 }
 
-fn started(domains: Vec<ComponentConfig>) -> Host {
-    Host::start(config(domains)).expect("the host starts")
+fn started(aggregates: Vec<ComponentConfig>) -> Host {
+    Host::start(config(aggregates)).expect("the host starts")
 }
 
 /// The fake's `pid-<n>` rules version, from its descriptor.
@@ -89,7 +89,7 @@ fn alive(pid: &str) -> bool {
 
 /// Describe's descriptor is the handler's: its name, its kind.
 #[test]
-fn start_describes_each_remote_domain() {
+fn start_describes_each_remote_aggregate() {
     let host = started(vec![player(mode::SERVE)]);
     let handlers = host.handlers();
     assert_eq!(handlers.len(), 1);
@@ -105,21 +105,21 @@ fn start_describes_each_remote_domain() {
     assert_eq!(handler.command_types(), Vec::<String>::new());
     assert_eq!(
         format!("{handler:?}"),
-        "RemoteCommandHandler { domain: \"player\", .. }"
+        "RemoteCommandHandler { aggregate: \"player\", .. }"
     );
     assert_eq!(host.handler("player").unwrap().name(), "player");
     assert!(host.handler("table").is_none());
     host.shutdown();
 }
 
-/// Every domain the config names, each with its own child, in order; the
+/// Every aggregate the config names, each with its own child, in order; the
 /// in-process ones are not launched and get no handler.
 #[test]
-fn in_process_domains_are_left_to_the_caller() {
+fn in_process_aggregates_are_left_to_the_caller() {
     let table = ComponentConfig {
         name: "table".to_string(),
         language: "rust".to_string(),
-        kind: crate::config::ComponentKindConfig::Domain,
+        kind: crate::config::ComponentKindConfig::Aggregate,
         upcasts: None,
         launch: None,
         entry: Vec::new(),
@@ -131,7 +131,7 @@ fn in_process_domains_are_left_to_the_caller() {
     let host = started(vec![
         table,
         player(mode::SERVE),
-        domain("dealer", "dealer", mode::SERVE),
+        aggregate("dealer", "dealer", mode::SERVE),
     ]);
     let names: Vec<String> = host
         .handlers()
@@ -394,7 +394,7 @@ fn the_python_player_comes_up_by_its_default_launch() {
     let player = ComponentConfig {
         name: "player".to_string(),
         language: "python".to_string(),
-        kind: crate::config::ComponentKindConfig::Domain,
+        kind: crate::config::ComponentKindConfig::Aggregate,
         upcasts: None,
         launch: None,
         entry: vec!["angzarr-player".to_string()],
@@ -441,7 +441,7 @@ fn the_configured_launch_is_what_runs() {
     assert_eq!(
         Host::start(config(vec![player])).err(),
         Some(HostError::Spawn {
-            domain: "player".to_string(),
+            aggregate: "player".to_string(),
             program: "/nonexistent/angzarr-player".to_string(),
             kind: "NotFound".to_string(),
         })
@@ -449,14 +449,14 @@ fn the_configured_launch_is_what_runs() {
 }
 
 /// A handler is named by the component its child describes, and found by
-/// the domain it is configured for: the two differ (`PlayerAggregate` in
-/// the domain `player`).
+/// the aggregate it is configured for: the two differ (`PlayerAggregate` in
+/// the aggregate `player`).
 #[test]
-fn a_handler_is_named_by_its_component_and_found_by_its_domain() {
-    let host = started(vec![domain("player", "PlayerAggregate", mode::SERVE)]);
-    let handler = host.handler("player").expect("found by its domain");
+fn a_handler_is_named_by_its_component_and_found_by_its_aggregate() {
+    let host = started(vec![aggregate("player", "PlayerAggregate", mode::SERVE)]);
+    let handler = host.handler("player").expect("found by its aggregate");
     assert_eq!(handler.name(), "PlayerAggregate");
-    assert_eq!(handler.domain(), "player");
+    assert_eq!(handler.aggregate(), "player");
     assert!(host.handler("PlayerAggregate").is_none());
     assert_eq!(
         host.shutdown(),
@@ -465,26 +465,26 @@ fn a_handler_is_named_by_its_component_and_found_by_its_domain() {
 }
 
 #[test]
-fn a_domain_configured_twice_is_refused() {
+fn an_aggregate_configured_twice_is_refused() {
     assert_eq!(
         Host::start(config(vec![player(mode::SERVE), player(mode::SERVE)])).err(),
-        Some(HostError::DuplicateDomain {
-            domain: "player".to_string(),
+        Some(HostError::DuplicateAggregate {
+            aggregate: "player".to_string(),
         })
     );
 }
 
-/// A start that fails leaves no child behind: the domains that came up
+/// A start that fails leaves no child behind: the aggregates that came up
 /// before the failing one are stopped.
 #[test]
 fn a_failed_start_stops_the_children_it_started() {
     let tag = format!("failed-start-{}", std::process::id());
     let mut config = config(vec![
-        domain("dealer", "dealer", mode::SERVE),
+        aggregate("dealer", "dealer", mode::SERVE),
         player(mode::EXITS),
     ]);
-    for domain in &mut config.components {
-        domain.env.insert(TAG_ENV.to_string(), tag.clone());
+    for aggregate in &mut config.components {
+        aggregate.env.insert(TAG_ENV.to_string(), tag.clone());
     }
     assert!(Host::start(config).is_err());
     assert_eq!(
@@ -571,8 +571,8 @@ fn files_in(dir: &Path) -> usize {
 fn fake_supervisor(sockets: &Path) -> Supervisor {
     let mut launch = fake_child::launch();
     Supervisor {
-        domain: "player".to_string(),
-        kind: ComponentKindConfig::Domain,
+        aggregate: "player".to_string(),
+        kind: ComponentKindConfig::Aggregate,
         launch: Launch {
             program: launch.remove(0),
             args: launch,
@@ -638,21 +638,21 @@ fn described(kind: pb::ComponentKind) -> pb::ComponentDescriptor {
     };
     let kind = match kind {
         pb::ComponentKind::ProcessManager => Kind::ProcessManager(pb::ProcessManagerDescriptor {
-            domain: "order".to_string(),
+            aggregate: "order".to_string(),
             state: state(),
             starting_types: vec!["orders.v1.Place".to_string()],
             ..pb::ProcessManagerDescriptor::default()
         }),
         pb::ComponentKind::Policy => Kind::Policy(pb::PolicyDescriptor {
-            input_domains: vec!["order".to_string()],
-            output_domain: "inventory".to_string(),
+            input_aggregates: vec!["order".to_string()],
+            output_aggregate: "inventory".to_string(),
             sends: Vec::new(),
         }),
         pb::ComponentKind::Projector => Kind::Projector(pb::ProjectorDescriptor {
-            input_domains: vec!["order".to_string()],
+            input_aggregates: vec!["order".to_string()],
         }),
         _ => Kind::Aggregate(pb::AggregateDescriptor {
-            domain: "order".to_string(),
+            aggregate: "order".to_string(),
             state: state(),
             ..pb::AggregateDescriptor::default()
         }),
@@ -672,21 +672,21 @@ fn policy_of(descriptor: &mut pb::ComponentDescriptor) -> &mut pb::PolicyDescrip
     }
 }
 
-/// C-0687: the host refuses a policy's descriptor with no output domain,
-/// naming the component, under ANGZARR_REASON_POLICY_NO_OUTPUT_DOMAIN.
+/// C-0687: the host refuses a policy's descriptor with no output aggregate,
+/// naming the component, under ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE.
 #[test]
-fn a_policy_descriptor_without_an_output_domain_is_refused() {
+fn a_policy_descriptor_without_an_output_aggregate_is_refused() {
     use coded_diagnostic::Diagnostic;
     let mut descriptor = described(pb::ComponentKind::Policy);
     assert_eq!(angzarr_embedded::validate_descriptor(&descriptor), Ok(()));
-    policy_of(&mut descriptor).output_domain = String::new();
+    policy_of(&mut descriptor).output_aggregate = String::new();
     let refused = angzarr_embedded::validate_descriptor(&descriptor)
         .err()
         .unwrap();
-    assert_eq!(refused.code(), "ANGZARR_REASON_POLICY_NO_OUTPUT_DOMAIN");
+    assert_eq!(refused.code(), "ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE");
     assert_eq!(
         refused,
-        angzarr_embedded::Misconfigured::PolicyNoOutputDomain {
+        angzarr_embedded::Misconfigured::PolicyNoOutputAggregate {
             component: "order".to_string()
         }
     );
@@ -751,29 +751,29 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
             ProcessManager,
             |d| {
                 if let Some(Kind::ProcessManager(pm)) = d.kind.as_mut() {
-                    pm.domain.clear();
+                    pm.aggregate.clear();
                 }
             },
-            "ANGZARR_REASON_DESCRIPTOR_NO_DOMAIN",
+            "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE",
         ),
         (
             Policy,
-            |d| policy_of(d).output_domain.clear(),
-            "ANGZARR_REASON_POLICY_NO_OUTPUT_DOMAIN",
+            |d| policy_of(d).output_aggregate.clear(),
+            "ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE",
         ),
         (
             Policy,
-            |d| policy_of(d).input_domains.clear(),
-            "ANGZARR_REASON_NO_INPUT_DOMAIN",
+            |d| policy_of(d).input_aggregates.clear(),
+            "ANGZARR_REASON_NO_INPUT_AGGREGATE",
         ),
         (
             Projector,
             |d| {
                 if let Some(Kind::Projector(p)) = d.kind.as_mut() {
-                    p.input_domains.clear();
+                    p.input_aggregates.clear();
                 }
             },
-            "ANGZARR_REASON_NO_INPUT_DOMAIN",
+            "ANGZARR_REASON_NO_INPUT_AGGREGATE",
         ),
     ];
     for (kind, fault, expected) in cases {
@@ -798,32 +798,34 @@ fn a_host_dropped_on_a_current_thread_runtime_stops_its_children() {
 
 /// A restarted child is registered by its new descriptor only if it is
 /// the same component: its name and kind, and for a policy or projector
-/// its inputs and output domain, which its registration routes by. A
-/// domain may change anything else (its rules version, its state, its
+/// its inputs and output aggregate, which its registration routes by. An
+/// aggregate may change anything else (its rules version, its state, its
 /// starting types).
 #[test]
 fn a_restarted_child_must_describe_the_same_component() {
     use pb::component_descriptor::Kind;
     use pb::ComponentKind::{Aggregate, Policy, ProcessManager, Projector};
-    use ComponentKindConfig::{Domain, Policy as PolicyKind, Projector as ProjectorKind};
+    use ComponentKindConfig::{
+        Aggregate as AggregateKind, Policy as PolicyKind, Projector as ProjectorKind,
+    };
     let aggregate = described(Aggregate);
     let rebuilt = pb::ComponentDescriptor {
         rules_version: "1.5.0".to_string(),
         kind: Some(Kind::Aggregate(pb::AggregateDescriptor {
-            domain: "order".to_string(),
+            aggregate: "order".to_string(),
             state: None,
             ..pb::AggregateDescriptor::default()
         })),
         ..aggregate.clone()
     };
-    assert!(same_component(Domain, &aggregate, &rebuilt));
+    assert!(same_component(AggregateKind, &aggregate, &rebuilt));
     let renamed = pb::ComponentDescriptor {
         name: "other".to_string(),
         ..aggregate.clone()
     };
-    assert!(!same_component(Domain, &aggregate, &renamed));
+    assert!(!same_component(AggregateKind, &aggregate, &renamed));
     let rekinded = described(ProcessManager);
-    assert!(!same_component(Domain, &aggregate, &rekinded));
+    assert!(!same_component(AggregateKind, &aggregate, &rekinded));
 
     let policy = described(Policy);
     let rebuilt = pb::ComponentDescriptor {
@@ -832,16 +834,16 @@ fn a_restarted_child_must_describe_the_same_component() {
     };
     assert!(same_component(PolicyKind, &policy, &rebuilt));
     let mut rerouted = policy.clone();
-    policy_of(&mut rerouted).output_domain = "billing".to_string();
+    policy_of(&mut rerouted).output_aggregate = "billing".to_string();
     assert!(!same_component(PolicyKind, &policy, &rerouted));
     let mut resourced = policy.clone();
-    policy_of(&mut resourced).input_domains = vec!["cart".to_string()];
+    policy_of(&mut resourced).input_aggregates = vec!["cart".to_string()];
     assert!(!same_component(PolicyKind, &policy, &resourced));
 
     let projector = described(Projector);
     let more = pb::ComponentDescriptor {
         kind: Some(Kind::Projector(pb::ProjectorDescriptor {
-            input_domains: vec!["order".to_string(), "cart".to_string()],
+            input_aggregates: vec!["order".to_string(), "cart".to_string()],
         })),
         ..projector.clone()
     };
@@ -860,7 +862,7 @@ fn a_restarted_child_must_describe_the_same_component() {
 #[test]
 fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
     let supervisor = |kind| Supervisor {
-        domain: "order".to_string(),
+        aggregate: "order".to_string(),
         kind,
         launch: Launch {
             program: "true".to_string(),
@@ -873,7 +875,7 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
         link: Arc::new(crate::remote::Link::default()),
         hooks: Hooks::default(),
     };
-    let order = supervisor(ComponentKindConfig::Domain);
+    let order = supervisor(ComponentKindConfig::Aggregate);
     let first = described(pb::ComponentKind::Aggregate);
     assert_eq!(order.registered_by(&first, true), Ok(()));
     assert_eq!(order.link.registered().descriptor, first);
@@ -884,7 +886,7 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
     assert_eq!(
         order.registered_by(&renamed, false),
         Err(HostError::DescriptorChanged {
-            domain: "order".to_string()
+            aggregate: "order".to_string()
         })
     );
     assert_eq!(order.link.registered().descriptor, first, "the old kept");

@@ -59,7 +59,7 @@ pub const ANGZARR_BUILD_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// the release's commit.
 pub const ANGZARR_BUILD_REV: &str = "66df97ceb80a2171d6586aede69cb1ede8633b25";
 
-/// From how far a command may reach a domain through the host's listener
+/// From how far a command may reach an aggregate through the host's listener
 /// (the host config's `expose`); not exposed is the default and is not
 /// written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,8 +92,8 @@ pub struct AppSeed {
     /// The protos' include directories, as the build script names them.
     pub includes: Vec<String>,
     /// The language of each component not in Rust, by its name in the
-    /// application (its `component_name`), a domain's
-    /// also by its domain: a Python one is served by a child process, the
+    /// application (its `component_name`), an aggregate's
+    /// also by its aggregate: a Python one is served by a child process, the
     /// project of `angzarr scaffold python` (`dir` and its
     /// `angzarr-<project>` entry point). Every other component is Rust, in
     /// process.
@@ -301,26 +301,26 @@ fn manifest_angzarr(text: &str) -> Result<Option<Angzarr>, AppError> {
         .and_then(|m| m.angzarr))
 }
 
-/// The domains a host config serves from a child process: every
-/// `kind: domain` component not in Rust, or given a `launch`, by name.
+/// The aggregates a host config serves from a child process: every
+/// `kind: aggregate` component not in Rust, or given a `launch`, by name.
 /// What `angzarr_build::app` leaves out of the adapters and `register()`.
-pub fn remote_domains(config: &str) -> Result<Vec<String>, CodegenError> {
+pub fn remote_aggregates(config: &str) -> Result<Vec<String>, CodegenError> {
     Ok(read(config)?
         .components
         .iter()
-        .filter(|c| c.kind == Kind::Domain && !in_process(c))
+        .filter(|c| c.kind == Kind::Aggregate && !in_process(c))
         .map(|c| c.name.clone())
         .collect())
 }
 
-/// What a host config serves from a child process besides its domains:
+/// What a host config serves from a child process besides its aggregates:
 /// every policy, projector or upcaster not in Rust, or given a `launch`, by
 /// name.
 pub fn child_components(config: &str) -> Result<Vec<String>, CodegenError> {
     Ok(read(config)?
         .components
         .iter()
-        .filter(|c| c.kind != Kind::Domain && !in_process(c))
+        .filter(|c| c.kind != Kind::Aggregate && !in_process(c))
         .map(|c| c.name.clone())
         .collect())
 }
@@ -340,21 +340,21 @@ pub fn in_process_components(config: &str) -> Result<Vec<String>, CodegenError> 
 /// What [`lint_app`] finds wrong with a host config against the protos.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum AppLint {
-    /// A component no component of the protos is: a `domain` no aggregate
+    /// A component no component of the protos is: an `aggregate` no aggregate
     /// or process manager is named, a `policy` no policy is.
     UnknownComponent { name: String, kind: String },
     /// Two components of one name, whatever their kinds.
     DuplicateComponent { name: String },
-    /// A domain an aggregate or process manager of the protos owns, which
+    /// An aggregate an aggregate or process manager of the protos owns, which
     /// the config does not list.
-    UnlistedDomain { domain: String },
-    /// A policy the config lists whose source domain no component of the
+    UnlistedAggregate { aggregate: String },
+    /// A policy the config lists whose source aggregate no component of the
     /// application owns: nothing would ever trigger it.
-    PolicySourceAbsent { policy: String, domain: String },
-    /// A policy the config lists whose target domain no component of the
+    PolicySourceAbsent { policy: String, aggregate: String },
+    /// A policy the config lists whose target aggregate no component of the
     /// application owns, in process or declared remote: its commands would
     /// go nowhere.
-    PolicyTargetAbsent { policy: String, domain: String },
+    PolicyTargetAbsent { policy: String, aggregate: String },
     /// An `expose` on what is not an aggregate: a policy, projector or
     /// upcaster (`kind` its config kind) or a process manager.
     NotExposable { name: String, kind: String },
@@ -377,7 +377,7 @@ impl Diagnostic for AppLint {
         match self {
             AppLint::UnknownComponent { .. } => code!("app-unknown-component"),
             AppLint::DuplicateComponent { .. } => code!("app-duplicate-component"),
-            AppLint::UnlistedDomain { .. } => code!("app-unlisted-domain"),
+            AppLint::UnlistedAggregate { .. } => code!("app-unlisted-aggregate"),
             AppLint::PolicySourceAbsent { .. } => code!("app-policy-source-absent"),
             AppLint::PolicyTargetAbsent { .. } => code!("app-policy-target-absent"),
             AppLint::NotExposable { .. } => code!("app-not-exposable"),
@@ -392,9 +392,9 @@ impl Diagnostic for AppLint {
                 texts![name, kind]
             }
             AppLint::DuplicateComponent { name } | AppLint::EmptyLaunch { name } => texts![name],
-            AppLint::UnlistedDomain { domain } => texts![domain],
-            AppLint::PolicySourceAbsent { policy, domain }
-            | AppLint::PolicyTargetAbsent { policy, domain } => texts![policy, domain],
+            AppLint::UnlistedAggregate { aggregate } => texts![aggregate],
+            AppLint::PolicySourceAbsent { policy, aggregate }
+            | AppLint::PolicyTargetAbsent { policy, aggregate } => texts![policy, aggregate],
             AppLint::UnknownLanguage { name, language } => texts![name, language],
         }
     }
@@ -408,16 +408,16 @@ pub fn app_lint_samples() -> Vec<Box<dyn Diagnostic>> {
             kind: text("kind"),
         }),
         Box::new(AppLint::DuplicateComponent { name: text("name") }),
-        Box::new(AppLint::UnlistedDomain {
-            domain: text("domain"),
+        Box::new(AppLint::UnlistedAggregate {
+            aggregate: text("aggregate"),
         }),
         Box::new(AppLint::PolicySourceAbsent {
             policy: text("policy"),
-            domain: text("domain"),
+            aggregate: text("aggregate"),
         }),
         Box::new(AppLint::PolicyTargetAbsent {
             policy: text("policy"),
-            domain: text("domain"),
+            aggregate: text("aggregate"),
         }),
         Box::new(AppLint::NotExposable {
             name: text("name"),
@@ -480,7 +480,7 @@ fn has_default_launch(language: &str) -> bool {
 /// The kind a component of the protos is listed as in a host config.
 fn config_kind(kind: ComponentKind) -> Kind {
     match kind {
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => Kind::Domain,
+        ComponentKind::Aggregate | ComponentKind::ProcessManager => Kind::Aggregate,
         ComponentKind::Policy => Kind::Policy,
         ComponentKind::Projector => Kind::Projector,
     }
@@ -496,14 +496,15 @@ fn listed<'a>(components: &'a [Component], kind: Kind, name: &str) -> Option<&'a
 
 fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
     let mut lints = Vec::new();
-    // The domains the application has: each listed domain's, by the
+    // The aggregates the application has: each listed aggregate's, by the
     // protos' component of its name, or its name.
-    let domains: Vec<&str> = config
+    let aggregates: Vec<&str> = config
         .components
         .iter()
-        .filter(|c| c.kind == Kind::Domain)
+        .filter(|c| c.kind == Kind::Aggregate)
         .map(|c| {
-            listed(components, Kind::Domain, &c.name).map_or(c.name.as_str(), |d| d.domain.as_str())
+            listed(components, Kind::Aggregate, &c.name)
+                .map_or(c.name.as_str(), |d| d.aggregate.as_str())
         })
         .collect();
     for (i, listed) in config.components.iter().enumerate() {
@@ -518,7 +519,7 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
             kind: listed.kind.as_str().to_string(),
         };
         match listed.kind {
-            Kind::Domain => match self::listed(components, Kind::Domain, &listed.name) {
+            Kind::Aggregate => match self::listed(components, Kind::Aggregate, &listed.name) {
                 None => lints.push(unknown()),
                 Some(pm)
                     if pm.kind == ComponentKind::ProcessManager
@@ -534,16 +535,16 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
             Kind::Policy => match self::listed(components, Kind::Policy, &listed.name) {
                 None => lints.push(unknown()),
                 Some(policy) => {
-                    if !domains.contains(&policy.input_domain.as_str()) {
+                    if !aggregates.contains(&policy.input_aggregate.as_str()) {
                         lints.push(AppLint::PolicySourceAbsent {
                             policy: listed.name.clone(),
-                            domain: policy.input_domain.clone(),
+                            aggregate: policy.input_aggregate.clone(),
                         });
                     }
-                    if !domains.contains(&policy.output_domain.as_str()) {
+                    if !aggregates.contains(&policy.output_aggregate.as_str()) {
                         lints.push(AppLint::PolicyTargetAbsent {
                             policy: listed.name.clone(),
-                            domain: policy.output_domain.clone(),
+                            aggregate: policy.output_aggregate.clone(),
                         });
                     }
                 }
@@ -552,7 +553,7 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
             // is its own.
             Kind::Projector | Kind::Upcaster => {}
         }
-        if listed.kind != Kind::Domain && listed.expose != Expose::None {
+        if listed.kind != Kind::Aggregate && listed.expose != Expose::None {
             lints.push(AppLint::NotExposable {
                 name: listed.name.clone(),
                 kind: listed.kind.as_str().to_string(),
@@ -570,14 +571,14 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
             _ => {}
         }
     }
-    for component in components.iter().filter(|c| c.kind.is_domain()) {
+    for component in components.iter().filter(|c| c.kind.is_aggregate()) {
         let listed = config
             .components
             .iter()
-            .any(|c| c.kind == Kind::Domain && c.name == component.component_name);
+            .any(|c| c.kind == Kind::Aggregate && c.name == component.component_name);
         if !listed {
-            lints.push(AppLint::UnlistedDomain {
-                domain: component.component_name.clone(),
+            lints.push(AppLint::UnlistedAggregate {
+                aggregate: component.component_name.clone(),
             });
         }
     }
@@ -596,13 +597,13 @@ struct Entry {
 }
 
 impl Entry {
-    /// `component`'s entry in its seeded language: by its name, a domain's
-    /// also by its domain; its Python project its domain's, else its name
-    /// (as `scaffold python --domain` names it).
+    /// `component`'s entry in its seeded language: by its name, an aggregate's
+    /// also by its aggregate; its Python project its aggregate's, else its name
+    /// (as `scaffold python --aggregate` names it).
     fn of(component: &Component, seed: &AppSeed) -> Entry {
         let kind = config_kind(component.kind);
-        let by = if kind == Kind::Domain {
-            &component.domain
+        let by = if kind == Kind::Aggregate {
+            &component.aggregate
         } else {
             &component.component_name
         };
@@ -619,12 +620,12 @@ impl Entry {
         }
     }
 
-    /// A domain the seed names that the protos lack, listed for the lint to
+    /// An aggregate the seed names that the protos lack, listed for the lint to
     /// name.
     fn unknown(name: &str, language: &str) -> Entry {
         Entry {
             name: name.to_string(),
-            kind: Kind::Domain,
+            kind: Kind::Aggregate,
             language: language.to_string(),
             project: None,
         }
@@ -704,8 +705,8 @@ fn pair(key: &str, value: Value) -> (String, Value) {
 }
 
 /// The entries a seed makes for `components`, in the config's order: every
-/// aggregate and process manager (Rust, or a Python child for a domain the
-/// seed names); every policy both of whose domains are among them; every
+/// aggregate and process manager (Rust, or a Python child for an aggregate the
+/// seed names); every policy both of whose aggregates are among them; every
 /// projector all of whose sources are (a Python child's too: the host
 /// records its events), each in Rust; then each name the seed gives that
 /// is none of them, and each exposure naming nothing listed, for the lint
@@ -721,7 +722,7 @@ fn seeded_entries(components: &[Component], seed: &AppSeed) -> Vec<Entry> {
                     .all(|s| model::owner(components, s).is_some())
         }
     };
-    let mut entries: Vec<Entry> = [Kind::Domain, Kind::Policy, Kind::Projector]
+    let mut entries: Vec<Entry> = [Kind::Aggregate, Kind::Policy, Kind::Projector]
         .into_iter()
         .flat_map(|kind| {
             components
@@ -853,7 +854,7 @@ fn build_script(files: &[&str], includes: &[String], domain: Option<&DomainCrate
         "// @generated by `angzarr scaffold app`. Do not edit: every run rewrites it.\n\
          \n\
          {doc}\
-         //! from the protos and angzarr.yaml; a domain angzarr.yaml serves from a\n\
+         //! from the protos and angzarr.yaml; an aggregate angzarr.yaml serves from a\n\
          //! child process is its command and event sets, and `register()`\n\
          //! registers the in-process components angzarr.yaml lists.\n\
          \n\

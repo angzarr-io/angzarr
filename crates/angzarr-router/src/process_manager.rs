@@ -1,10 +1,10 @@
 //! ProcessManagerDispatch — an event handler with its own state and its own
 //! stream (decision 14.118; docs/design/process-managers.md): React to one
-//! source stream's book of events, Translate one refusal of a command it
+//! source stream's book of events, ReactToRefusal one refusal of a command it
 //! sent, each answering the PM's own events, its state with them folded in,
 //! and the commands and facts it sends.
 //!
-//! A process manager handles events only, from one or more source domains,
+//! A process manager handles events only, from one or more source aggregates,
 //! and never takes a command or a fact. Its state is rebuilt from its own
 //! stream (the request's `history`) as an aggregate's is ([`Rebuilder`]).
 //! Each page of a declared event type runs its handler on the state with
@@ -65,7 +65,7 @@ pub type RefusalFn<S> = Box<
 /// The dispatch table for one process manager.
 pub struct ProcessManagerDispatch<S> {
     name: String,
-    domain: String,
+    aggregate: String,
     rebuilder: Rebuilder<S>,
     handlers: HashMap<String, EventFn<S>>,
     refused: Option<RefusalFn<S>>,
@@ -76,21 +76,21 @@ pub struct ProcessManagerDispatch<S> {
 /// outputs so far, and the state with its events folded in.
 struct Answering<S> {
     state: S,
-    events: Vec<Any>,
+    events: Vec<cpb::ProcessManagerEvent>,
     outputs: Vec<cpb::Output>,
 }
 
 impl<S> ProcessManagerDispatch<S> {
     /// An empty process-manager table over a Rebuilder of its own state,
-    /// its own stream in `domain` (ProcessManagerDecl.domain).
+    /// its own stream in `aggregate` (ProcessManagerDecl.aggregate).
     pub fn new(
         name: impl Into<String>,
-        domain: impl Into<String>,
+        aggregate: impl Into<String>,
         rebuilder: Rebuilder<S>,
     ) -> Self {
         ProcessManagerDispatch {
             name: name.into(),
-            domain: domain.into(),
+            aggregate: aggregate.into(),
             rebuilder,
             handlers: HashMap::new(),
             refused: None,
@@ -106,7 +106,7 @@ impl<S> ProcessManagerDispatch<S> {
     }
 
     /// Registers the reaction to a fully-qualified event type, of any of its
-    /// source domains.
+    /// source aggregates.
     pub fn on_event(
         mut self,
         full_name: &str,
@@ -137,9 +137,9 @@ impl<S> ProcessManagerDispatch<S> {
         &self.name
     }
 
-    /// The domain of its own stream.
-    pub fn domain(&self) -> &str {
-        &self.domain
+    /// The aggregate of its own stream.
+    pub fn aggregate(&self) -> &str {
+        &self.aggregate
     }
 
     /// The registered fully-qualified event type names.
@@ -184,7 +184,17 @@ impl<S> ProcessManagerDispatch<S> {
             at,
             &meta,
         )?;
-        answering.events.extend(reaction.events);
+        answering
+            .events
+            .extend(
+                reaction
+                    .events
+                    .into_iter()
+                    .map(|event| cpb::ProcessManagerEvent {
+                        event: Some(event),
+                        cause: Some(cause),
+                    }),
+            );
         answering.outputs.extend(caused_by(reaction.outputs, cause));
         Ok(())
     }
@@ -204,7 +214,7 @@ impl<S> ProcessManagerDispatch<S> {
     /// stream, then runs each page of the handed book whose type it
     /// declares, in order, each on the state with the earlier pages' events
     /// folded in; answers every page's events and outputs, in order, each
-    /// output naming its page. A page of an undeclared type, or a
+    /// event and output naming its page. A page of an undeclared type, or a
     /// meta-event, answers nothing. A failing handler fails the whole book:
     /// a bug, nothing answered.
     pub fn react(
@@ -233,18 +243,18 @@ impl<S> ProcessManagerDispatch<S> {
         Ok(self.answer(answering))
     }
 
-    /// `ProcessManagerService.Translate`: rebuilds the instance's state,
+    /// `ProcessManagerService.ReactToRefusal`: rebuilds the instance's state,
     /// then runs the one refusal callback on the refused command's payload
     /// and the destination's refusal; answers as React does, its outputs
     /// naming the trigger event (the one the refused command's provenance
     /// names). With no callback (a process manager written by hand),
     /// ANGZARR_REASON_NO_REFUSAL_HANDLER naming the refused command's type
     /// URL.
-    pub fn translate(
+    pub fn react_to_refusal(
         &self,
-        req: &cpb::ProcessManagerTranslateRequest,
+        req: &cpb::ProcessManagerReactToRefusalRequest,
     ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        let unrefused = cpb::TranslateRequest::default();
+        let unrefused = cpb::ReactToRefusalRequest::default();
         let refused = req.refused.as_ref().unwrap_or(&unrefused);
         let unsent = pb::CommandBook::default();
         let sent = refused.command.as_ref().unwrap_or(&unsent);

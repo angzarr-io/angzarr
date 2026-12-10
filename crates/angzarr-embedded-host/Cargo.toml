@@ -1,7 +1,7 @@
 [package]
 name = "angzarr-embedded-host"
 version = "0.1.0"
-description = "Hosts an angzarr-embedded application's remote components (domains, policies, projectors): launches each as a child process, waits for its gRPC health to report SERVING on a Unix socket, describes and supervises it, and hands each back to the kernel by its kind. Part of angzarr-embedded, angzarr's in-app runtime; for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
+description = "Hosts an angzarr-embedded application's remote components (aggregates, policies, projectors): launches each as a child process, waits for its gRPC health to report SERVING on a Unix socket, describes and supervises it, and hands each back to the kernel by its kind. Part of angzarr-embedded, angzarr's in-app runtime; for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
 edition = "2021"
 license = "AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"
 publish.workspace = true
@@ -28,7 +28,7 @@ rust-version = "1.89"
 # angzarr-proto's core rev (decision 14.64), not this crate's.
 [dependencies]
 # The kernel's Registry, which Host::register fills with the remote
-# domains.
+# aggregates.
 angzarr-embedded = { path = "../angzarr-embedded" }
 # The config's schema and its versioned loader: angzarr.yaml, which the CLI
 # writes, read strictly.
@@ -40,7 +40,7 @@ angzarr-proto = { path = "../angzarr-proto" }
 angzarr-proto-component = { path = "../angzarr-proto-component" }
 angzarr-proto-transport-embedded = { path = "../angzarr-proto-transport-embedded" }
 # `CommandHandlerCoordinatorService`'s client stub (group C), which
-# `RemoteCoordinator` calls: a domain whose streams a coordinator elsewhere
+# `RemoteCoordinator` calls: an aggregate whose streams a coordinator elsewhere
 # owns (`Registry::remote`), reached by `Handle` and `Deliver`.
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 angzarr-router = { path = "../angzarr-router" }

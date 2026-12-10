@@ -1,5 +1,5 @@
 //! The kernel's checks of a policy's answer (decision 14.42): each output
-//! addressed to the target domain in the trigger's edition, rooted, never
+//! addressed to the target aggregate in the trigger's edition, rooted, never
 //! the trigger's own stream; and each stamped with produced provenance
 //! (decision 14.119).
 
@@ -33,14 +33,14 @@ fn to_ledger(body: cpb::output::Body) -> cpb::Output {
 fn to_ledger_declared() -> Declared<'static> {
     Declared {
         name: "account-ledger",
-        output_domain: "ledger",
+        output_aggregate: "ledger",
         sends: crate::toys::sends!(ledger::Record),
     }
 }
 
 fn ledger_in(edition: Option<&str>) -> Cover {
     Cover {
-        domain: "ledger".to_string(),
+        aggregate: "ledger".to_string(),
         root: Some(ledger_root()),
         edition: edition.map(str::to_string),
     }
@@ -75,7 +75,7 @@ fn an_output_is_addressed_to_the_target_in_its_triggers_edition() {
 }
 
 #[test]
-fn an_output_with_no_root_is_the_policys_bug_naming_its_domain_and_type() {
+fn an_output_with_no_root_is_the_policys_bug_naming_its_aggregate_and_type() {
     for root in [
         None,
         Some(crate::v1::Uuid {
@@ -101,7 +101,7 @@ fn an_output_with_no_root_is_the_policys_bug_naming_its_domain_and_type() {
             crate::angzarr_router::error::GrpcCode::Internal
         );
         let extra = |key: &str| refused.extras.get(key).map(String::as_str);
-        assert_eq!(extra("domain"), Some("ledger"));
+        assert_eq!(extra("aggregate"), Some("ledger"));
         assert_eq!(extra("command_type"), Some("toy.ledger.cmd.v1.Record"));
     }
 }
@@ -131,7 +131,7 @@ fn an_output_with_no_body_is_the_policys_bug() {
 #[test]
 fn an_output_never_addresses_its_triggers_own_stream() {
     let trigger = Cover {
-        domain: "ledger".to_string(),
+        aggregate: "ledger".to_string(),
         root: Some(ledger_root()),
         edition: Some("what-if".to_string()),
     };
@@ -148,7 +148,7 @@ fn an_output_never_addresses_its_triggers_own_stream() {
         Some(format!("ledger/{}@what-if", ledger_root()).as_str())
     );
     assert_eq!(extra("command_type"), Some("toy.ledger.cmd.v1.Record"));
-    // Its own domain at another root is another stream.
+    // Its own aggregate at another root is another stream.
     let elsewhere = check_outputs(
         to_ledger_declared(),
         &trigger,
@@ -326,7 +326,7 @@ fn an_order_unpacks_as_it_was_packed() {
     }
 }
 
-/// A refusal hands the policy's Translate the refused command whole, its
+/// A refusal hands the policy's ReactToRefusal the refused command whole, its
 /// typed refusal and the trigger: what it needs to answer the refusal fact
 /// (policies.md §4). It carries no status (decision 14.124). With no
 /// translation of its own, a policy answers as the router answers one with
@@ -429,21 +429,21 @@ impl<const NAMED: usize> crate::Policy for Both<NAMED> {
     }
 }
 
-/// A policy's sources are the domains of the events it names (decision
+/// A policy's sources are the aggregates of the events it names (decision
 /// 14.118, C-0994): each found among its sources, each once, in the order
 /// first named; a hand-written policy naming none reads every event of
 /// every source.
 #[test]
-fn a_policys_input_domains_are_those_of_the_events_it_names() {
+fn a_policys_input_aggregates_are_those_of_the_events_it_names() {
     let named = super::dispatch(Both::<2>).expect("both are sourced");
-    assert_eq!(named.input_domains(), ["ledger", "account"]);
+    assert_eq!(named.input_aggregates(), ["ledger", "account"]);
     let ledger_only = super::dispatch(Both::<1>).expect("sourced");
-    assert_eq!(ledger_only.input_domains(), ["ledger"]);
+    assert_eq!(ledger_only.input_aggregates(), ["ledger"]);
     let every = super::dispatch(Both::<0>).expect("every event");
-    assert_eq!(every.input_domains(), ["account", "ledger"]);
+    assert_eq!(every.input_aggregates(), ["account", "ledger"]);
 }
 
-/// An event none of a policy's sources records has no domain to read it
+/// An event none of a policy's sources records has no aggregate to read it
 /// from: the policy is refused, naming it.
 #[test]
 fn a_policy_naming_an_event_none_of_its_sources_records_is_refused() {

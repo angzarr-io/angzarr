@@ -76,7 +76,7 @@ fn a_refusal_goes_out_as_its_object_and_reads_back_keyed_by_its_type() {
     assert_eq!(
         read.refusal_object(),
         &object,
-        "what a refused policy's Translate is handed"
+        "what a refused policy's ReactToRefusal is handed"
     );
 }
 

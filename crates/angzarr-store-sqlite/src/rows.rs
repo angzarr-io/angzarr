@@ -69,14 +69,14 @@ fn wire_error(error: WireError, cover: &Cover, sequence: u64) -> StoreError {
     }
 }
 
-/// A stream of `domain` from its stored edition and root.
+/// A stream of `aggregate` from its stored edition and root.
 pub(crate) fn cover<D: Dialect>(
-    domain: &str,
+    aggregate: &str,
     edition: String,
     root: &[u8],
 ) -> Result<Cover, StoreError> {
     Ok(Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(stream_root(root)?.into()),
         edition: D::cover_edition(edition),
     })

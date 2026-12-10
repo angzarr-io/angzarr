@@ -1,4 +1,4 @@
-//! Errors, kept apart by whose they are: a domain's rejection is for the
+//! Errors, kept apart by whose they are: an aggregate's rejection is for the
 //! person who gave the command; a [`Malformed`] book is the caller's; a
 //! [`KernelError`] is a fault in delivery, storage or a log, for the
 //! operator.
@@ -16,7 +16,7 @@
 //! `StoreError`, shared with angzarr: [`KernelError::Store`] forwards its
 //! `angzarr-ports-*` code and args unchanged, rendered from angzarr-ports'
 //! own catalog. Every error about a payload names its type URL; a stream
-//! is named as `domain/root`, with `@edition` outside the main timeline.
+//! is named as `aggregate/root`, with `@edition` outside the main timeline.
 
 use std::fmt;
 
@@ -31,7 +31,7 @@ use super::store::DeadLetter;
 /// Why a command, or a step its chain set off, failed.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Failure<R> {
-    /// The domain refused it, deliberately, with one of its command's
+    /// The aggregate refused it, deliberately, with one of its command's
     /// declared typed refusals (decision 14.124): no status, the business's
     /// answer. Nothing was staged, appended or applied. Internal to the
     /// chain: the public verbs answer it as [`Answer::Refused`](super::Answer::Refused).
@@ -86,8 +86,8 @@ pub enum StepError {
     /// not the caller's: it is also written to the dead-letter log.
     Kernel(KernelError),
     /// The policy itself failed: its `on_event` or its `on_refused` (its
-    /// Translate callback) answered an error, or a marked event did not decode. A defect, never a business refusal: policies react to
-    /// events the application's own domains recorded, so an error is a
+    /// ReactToRefusal callback) answered an error, or a marked event did not decode. A defect, never a business refusal: policies react to
+    /// events the application's own aggregates recorded, so an error is a
     /// bug. Its report (code and args) is the `cause` of the dead letter's
     /// reason, `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, and the
     /// policy's position moved past the trigger (or stayed at it, under
@@ -95,7 +95,7 @@ pub enum StepError {
     PolicyFailed(Report),
 }
 
-/// A fault outside any domain's rules.
+/// A fault outside any aggregate's rules.
 #[derive(Clone, PartialEq, Debug)]
 pub enum KernelError {
     /// The book was refused at step 1, before anything else ran.
@@ -117,37 +117,37 @@ pub enum KernelError {
         attempts: u32,
         cap: u32,
     },
-    /// The handler of `stream`'s domain answered reporting rules version
-    /// `reported`, not `registered`, the version its domain is registered
+    /// The handler of `stream`'s aggregate answered reporting rules version
+    /// `reported`, not `registered`, the version its aggregate is registered
     /// at (`HandleResponse.rules_version`, C-0558): a handler bug, refused
     /// with nothing persisted, and dead-lettered as every handler bug is.
     /// angzarr's INTERNAL, `ANGZARR_REASON_RULES_VERSION_MISMATCH`
-    /// (decision 14.56), its `component` the stream's domain, with
+    /// (decision 14.56), its `component` the stream's aggregate, with
     /// `registered` and `reported`.
     RulesVersionMismatch {
         stream: Cover,
         registered: String,
         reported: String,
     },
-    /// The handler of `stream`'s domain answered a state of type
-    /// `state_type`, not `registered`, the state type its domain is
+    /// The handler of `stream`'s aggregate answered a state of type
+    /// `state_type`, not `registered`, the state type its aggregate is
     /// registered with (C-0818; decision 14.102): a handler bug, refused
     /// with nothing persisted, and dead-lettered. angzarr's INTERNAL,
     /// `ANGZARR_REASON_STATE_TYPE_MISMATCH`, its `component` the stream's
-    /// domain.
+    /// aggregate.
     StateTypeMismatch {
         stream: Cover,
         registered: String,
         state_type: String,
     },
-    /// A command's or fact's payload type that the domain does not decode,
+    /// A command's or fact's payload type that the aggregate does not decode,
     /// after the upcaster: refused naming its type URL (angzarr's
     /// INVALID_ARGUMENT). Found at step 5, after deduplication.
     UnknownType {
         stream: Cover,
         type_url: String,
     },
-    /// A command's or fact's payload that decodes as a type the domain
+    /// A command's or fact's payload that decodes as a type the aggregate
     /// reads, but is not a valid value of it (a required field absent, an
     /// undefined enum value): the sender's to fix, as `UnknownType` is.
     InvalidPayload {
@@ -160,9 +160,9 @@ pub enum KernelError {
         stream: Cover,
         error: UpcastError,
     },
-    /// A book or a log for `stream` was given to an `expected` domain's
+    /// A book or a log for `stream` was given to an `expected` aggregate's
     /// code.
-    WrongDomain {
+    WrongAggregate {
         stream: Cover,
         expected: &'static str,
     },
@@ -172,13 +172,13 @@ pub enum KernelError {
         stream: Cover,
         first: u64,
     },
-    /// A stored stream of `domain` was replayed, resumed or dispatched, or
-    /// its typed step run, but the registry does not hold `domain`: the
+    /// A stored stream of `aggregate` was replayed, resumed or dispatched, or
+    /// its typed step run, but the registry does not hold `aggregate`: the
     /// application did not register it. A misconfiguration, unlike an
-    /// incoming book for an unregistered domain
-    /// ([`Malformed::UnknownDomain`], the caller's).
-    UnregisteredDomain {
-        domain: String,
+    /// incoming book for an unregistered aggregate
+    /// ([`Malformed::UnknownAggregate`], the caller's).
+    UnregisteredAggregate {
+        aggregate: String,
     },
     /// Event `sequence` of `stream` is stored but cannot be replayed as a
     /// current event: a payload type nothing upcasts or decodes (replay is
@@ -210,10 +210,10 @@ pub enum KernelError {
     /// forked, `ANGZARR_REASON_EDITION_NOT_FORKED`). A typed refusal is
     /// never this ([`Failure::Rejected`]); under a business status it is
     /// the framework's refusal, answered to a client and never a policy's
-    /// Translate; under INTERNAL a bug; under ABORTED the coordinator's
+    /// ReactToRefusal; under INTERNAL a bug; under ABORTED the coordinator's
     /// own (a handler's own ABORTED is taken as its bug).
     Router(angzarr_router::error::CodedError),
-    /// The domain's handler could not be reached (a remote handler whose
+    /// The aggregate's handler could not be reached (a remote handler whose
     /// process is not running, or whose transport failed: its
     /// `ANGZARR_REASON_HANDLER_UNAVAILABLE`, UNAVAILABLE). Nothing ran
     /// and nothing was written:
@@ -229,11 +229,11 @@ pub enum KernelError {
     /// (decision 14.107: a caller that waits for none calls Handle).
     SyncNoProjectors,
     /// A SIMPLE call named `projector`, which is not registered for the
-    /// events of the command's `domain` (an unknown name included): refused
+    /// events of the command's `aggregate` (an unknown name included): refused
     /// before anything ran. angzarr's INVALID_ARGUMENT,
     /// `ANGZARR_REASON_SYNC_PROJECTOR_NOT_SUBSCRIBED`.
     SyncProjectorNotSubscribed {
-        domain: String,
+        aggregate: String,
         projector: String,
     },
     /// A SIMPLE call's named `projector` failed to project the events of
@@ -262,17 +262,17 @@ pub enum ReplayError {
     /// `correlation_id` or `recorded_at`), or holds it malformed: every
     /// recorded event has all three.
     IncompleteMeta { sequence: u64, field: &'static str },
-    /// The log is `found`'s, given to an `expected` domain's code.
-    WrongDomain {
+    /// The log is `found`'s, given to an `expected` aggregate's code.
+    WrongAggregate {
         found: String,
         expected: &'static str,
     },
 }
 
-/// A payload that is not one of the types a domain decodes.
+/// A payload that is not one of the types an aggregate decodes.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PayloadError {
-    /// No decoder for this type URL: not a current type of the domain's
+    /// No decoder for this type URL: not a current type of the aggregate's
     /// (strict: never skipped).
     UnknownType { type_url: String },
     /// The type is known, but its bytes do not decode as it.
@@ -280,8 +280,8 @@ pub enum PayloadError {
         type_url: String,
         error: prost::DecodeError,
     },
-    /// The bytes decode, but the message is not a valid domain value: a
-    /// required field absent, an enum value the domain does not define
+    /// The bytes decode, but the message is not a valid aggregate value: a
+    /// required field absent, an enum value the aggregate does not define
     /// ([`WireError`](super::WireError)), or a state's own invariant.
     Invalid { type_url: String, reason: Report },
 }
@@ -291,7 +291,7 @@ pub enum PayloadError {
 pub enum UpcastError {
     /// The rule could not read its input.
     Payload(PayloadError),
-    /// The rule from `source` failed for the domain's own reason.
+    /// The rule from `source` failed for the aggregate's own reason.
     Rule { source: String, error: Report },
     /// The upcaster sidecar could not be reached, or answered under a
     /// retryable status (decision 14.39): what needs upcasting waits, and
@@ -314,8 +314,8 @@ pub enum UpcastError {
 /// [`Registry::check`](super::Registry::check) before anything is read.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct UpcastChainError {
-    /// The domain, named in every error.
-    pub domain: String,
+    /// The aggregate, named in every error.
+    pub aggregate: String,
     pub problem: ChainProblem,
 }
 
@@ -327,7 +327,7 @@ pub enum ChainProblem {
     /// `source`: rules run in registration order, so a payload reaching
     /// `source` stops there.
     OutOfOrder { source: String, produced_by: String },
-    /// A chain from `source` ends at `ends_at`, which the domain does not
+    /// A chain from `source` ends at `ends_at`, which the aggregate does not
     /// decode: every payload of that type would be refused.
     DeadEnd { source: String, ends_at: String },
 }
@@ -340,11 +340,11 @@ pub enum ChainProblem {
 /// and re-issue against the new head), the store unavailable, a handler that
 /// could not be reached or answered under a retryable status, a gap (catch
 /// the target up first); `Business` a rejection, at the origin or
-/// downstream; `Invalid` a malformed book or a payload type the domain does
+/// downstream; `Invalid` a malformed book or a payload type the aggregate does
 /// not decode (angzarr's INVALID_ARGUMENT); `Bug` a malformed policy book, a
 /// handler's bug or panic (a status of the bug class: INTERNAL, UNKNOWN,
 /// DATA_LOSS), the router's own error on malformed input, a discontinuous
-/// append, a key of the wrong domain, a chain too deep, unknown rules, a log
+/// append, a key of the wrong aggregate, a chain too deep, unknown rules, a log
 /// that does not replay, an event the store cannot read back.
 pub use angzarr_ports::Recovery;
 
@@ -396,7 +396,7 @@ impl KernelError {
     /// UNAVAILABLE (decision 14.49). The store failing to answer is
     /// `ANGZARR_REASON_STORE_UNAVAILABLE` (the store's failure its
     /// `cause`), and an upcaster sidecar that could not be reached
-    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`domain` and `cause`), each
+    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`aggregate` and `cause`), each
     /// UNAVAILABLE, so that when the retries are spent the key is what is
     /// reported (decision 14.51).
     pub fn as_coded(&self) -> Option<angzarr_router::error::CodedError> {
@@ -426,7 +426,7 @@ impl KernelError {
                 error: error @ UpcastError::Unavailable { .. },
             } => (
                 AngzarrReason::UpcasterUnavailable,
-                std::iter::once((args::DOMAIN.to_string(), stream.domain.clone()))
+                std::iter::once((args::AGGREGATE.to_string(), stream.aggregate.clone()))
                     .chain(super::route::flat_args(error))
                     .collect(),
             ),
@@ -453,9 +453,9 @@ impl KernelError {
             KernelError::UnknownType { .. } => Own(code!("unknown-type")),
             KernelError::InvalidPayload { .. } => Own(code!("invalid-payload")),
             KernelError::Upcast { .. } => Own(code!("upcast")),
-            KernelError::WrongDomain { .. } => Own(code!("wrong-domain")),
+            KernelError::WrongAggregate { .. } => Own(code!("wrong-aggregate")),
             KernelError::BeforeSnapshot { .. } => Own(code!("before-snapshot")),
-            KernelError::UnregisteredDomain { .. } => Own(code!("unregistered-domain")),
+            KernelError::UnregisteredAggregate { .. } => Own(code!("unregistered-aggregate")),
             KernelError::Unreadable { .. } => Own(code!("unreadable")),
             KernelError::PredecessorMissing { .. } => Own(code!("predecessor-missing")),
             KernelError::Malformed(m) => Wrapped(m.code()),
@@ -486,9 +486,9 @@ impl KernelError {
             KernelError::Upcast { .. }
             | KernelError::RulesVersionMismatch { .. }
             | KernelError::StateTypeMismatch { .. }
-            | KernelError::WrongDomain { .. }
+            | KernelError::WrongAggregate { .. }
             | KernelError::BeforeSnapshot { .. }
-            | KernelError::UnregisteredDomain { .. }
+            | KernelError::UnregisteredAggregate { .. }
             | KernelError::Unreadable { .. }
             | KernelError::PredecessorMissing { .. }
             | KernelError::Replay(_) => Recovery::Bug,
@@ -506,13 +506,13 @@ fn store_report(error: &StoreError) -> Report {
         })
 }
 
-/// A stream as an error names it: `domain/root`, then `@edition` outside
+/// A stream as an error names it: `aggregate/root`, then `@edition` outside
 /// the main timeline.
 pub(crate) fn cover_text(cover: &Cover) -> String {
     let root = cover.root.as_ref().map(Uuid::to_string).unwrap_or_default();
     match &cover.edition {
-        Some(edition) => format!("{}/{root}@{edition}", cover.domain),
-        None => format!("{}/{root}", cover.domain),
+        Some(edition) => format!("{}/{root}@{edition}", cover.aggregate),
+        None => format!("{}/{root}", cover.aggregate),
     }
 }
 
@@ -629,7 +629,7 @@ impl KernelError {
             | KernelError::UnknownType { stream, .. }
             | KernelError::InvalidPayload { stream, .. }
             | KernelError::Upcast { stream, .. }
-            | KernelError::WrongDomain { stream, .. }
+            | KernelError::WrongAggregate { stream, .. }
             | KernelError::BeforeSnapshot { stream, .. }
             | KernelError::Unreadable { stream, .. }
             | KernelError::PredecessorMissing { stream, .. }
@@ -638,7 +638,7 @@ impl KernelError {
             KernelError::Malformed(_)
             | KernelError::SyncNoProjectors
             | KernelError::SyncProjectorNotSubscribed { .. }
-            | KernelError::UnregisteredDomain { .. }
+            | KernelError::UnregisteredAggregate { .. }
             | KernelError::Replay(_)
             | KernelError::Store(_)
             | KernelError::Router(_) => None,
@@ -661,7 +661,7 @@ impl KernelError {
                 registered,
                 reported,
             } => vec![
-                (args::COMPONENT, s.domain.as_str().into()),
+                (args::COMPONENT, s.aggregate.as_str().into()),
                 (args::REGISTERED, registered.as_str().into()),
                 (args::REPORTED, reported.as_str().into()),
             ],
@@ -670,7 +670,7 @@ impl KernelError {
                 registered,
                 state_type,
             } => vec![
-                (args::COMPONENT, s.domain.as_str().into()),
+                (args::COMPONENT, s.aggregate.as_str().into()),
                 (args::REGISTERED, registered.as_str().into()),
                 (args::STATE_TYPE, state_type.as_str().into()),
             ],
@@ -684,9 +684,11 @@ impl KernelError {
                 ("reason", Arg::nested(reason)),
             ],
             KernelError::Upcast { error, .. } => vec![("error", Arg::nested(error))],
-            KernelError::WrongDomain { expected, .. } => vec![("expected", (*expected).into())],
+            KernelError::WrongAggregate { expected, .. } => vec![("expected", (*expected).into())],
             KernelError::BeforeSnapshot { first, .. } => vec![("first", (*first).into())],
-            KernelError::UnregisteredDomain { domain } => vec![("domain", domain.as_str().into())],
+            KernelError::UnregisteredAggregate { aggregate } => {
+                vec![("aggregate", aggregate.as_str().into())]
+            }
             KernelError::Replay(error) => error.args(),
             KernelError::Unreadable {
                 sequence, reason, ..
@@ -707,12 +709,15 @@ impl KernelError {
                 .map(|(name, value)| (name.as_str(), Arg::Str(value.clone())))
                 .collect(),
             KernelError::HandlerUnavailable { stream: s, cause } => vec![
-                (args::DOMAIN, s.domain.as_str().into()),
+                (args::AGGREGATE, s.aggregate.as_str().into()),
                 (args::CAUSE, cause.as_str().into()),
             ],
             KernelError::SyncNoProjectors => Vec::new(),
-            KernelError::SyncProjectorNotSubscribed { domain, projector } => vec![
-                (args::DOMAIN, domain.as_str().into()),
+            KernelError::SyncProjectorNotSubscribed {
+                aggregate,
+                projector,
+            } => vec![
+                (args::AGGREGATE, aggregate.as_str().into()),
                 (args::PROJECTOR, projector.as_str().into()),
             ],
             KernelError::SyncProjectionFailed {
@@ -791,7 +796,7 @@ impl Diagnostic for ReplayError {
             ReplayError::OutOfSequence { .. } => code!("replay-out-of-sequence"),
             ReplayError::RecordedBackwards { .. } => code!("replay-recorded-backwards"),
             ReplayError::IncompleteMeta { .. } => code!("replay-incomplete-meta"),
-            ReplayError::WrongDomain { .. } => code!("replay-wrong-domain"),
+            ReplayError::WrongAggregate { .. } => code!("replay-wrong-aggregate"),
         }
     }
 
@@ -804,7 +809,7 @@ impl Diagnostic for ReplayError {
             ReplayError::IncompleteMeta { sequence, field } => {
                 vec![("sequence", (*sequence).into()), ("field", (*field).into())]
             }
-            ReplayError::WrongDomain { found, expected } => vec![
+            ReplayError::WrongAggregate { found, expected } => vec![
                 ("found", found.as_str().into()),
                 ("expected", (*expected).into()),
             ],
@@ -828,7 +833,7 @@ pub(crate) fn store_args(error: &StoreError) -> Vec<(&'static str, Arg)> {
 }
 
 /// A stored page the kernel cannot give back as a current event: its
-/// payload upcasts or decodes as nothing the domain knows, or its bytes do
+/// payload upcasts or decodes as nothing the aggregate knows, or its bytes do
 /// not decode as that type. The kernel's, never the store's (angzarr-ports'
 /// `StoreError::Unreadable` is the store's: bytes it cannot return).
 pub(crate) fn unreadable(stream: &Cover, sequence: u64, reason: Report) -> KernelError {
@@ -921,7 +926,7 @@ impl Diagnostic for UpcastChainError {
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
-        let mut args = vec![("domain", self.domain.as_str().into())];
+        let mut args = vec![("aggregate", self.aggregate.as_str().into())];
         match &self.problem {
             ChainProblem::Duplicate { source } => args.push(("source", source.as_str().into())),
             ChainProblem::OutOfOrder {

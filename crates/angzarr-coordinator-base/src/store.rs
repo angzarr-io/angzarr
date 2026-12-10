@@ -20,14 +20,14 @@ use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
 
 use crate::{flat_args, Code, Coded, Refusal};
 
-/// A stream as the spec's keys name it: `domain/root`, the edition apart.
+/// A stream as the spec's keys name it: `aggregate/root`, the edition apart.
 fn stream_text(stream: &Cover) -> String {
     let root = stream
         .root
         .as_ref()
         .map(ToString::to_string)
         .unwrap_or_default();
-    format!("{}/{root}", stream.domain)
+    format!("{}/{root}", stream.aggregate)
 }
 
 /// The status of a store error that is not a spec key. A race lost (a

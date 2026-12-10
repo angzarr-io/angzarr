@@ -3,7 +3,7 @@ syntax = "proto3";
 // The descriptor fixture of spec features/codegen/descriptor.feature: the
 // "order" aggregate, the OrderToInventory policy and two projectors, one
 // whose events' owner folds them in the set and one whose event's owner is
-// outside it (named by the entry's domain override).
+// outside it (named by the entry's aggregate override).
 package orders.v1;
 
 import "io/angzarr/v1/options.proto";
@@ -11,7 +11,7 @@ import "io/angzarr/v1/options.proto";
 message OrderState {
   option (io.angzarr.v1.component) = {
     component_name: "order"
-    aggregate: {domain: "order"}
+    aggregate: {aggregate: "order"}
   };
 
   string customer = 1;
@@ -28,7 +28,7 @@ message PlaceOrder {
 
 // Folded by the order, translated by OrderToInventory, viewed by
 // OrderSummary: its policy's and its projector's source is the order's
-// domain, derived from its owner.
+// aggregate, derived from its owner.
 message OrderPlaced {
   option (io.angzarr.v1.event) = {component: "orders.v1.OrderState"};
   option (io.angzarr.v1.event) = {component: "orders.v1.OrderToInventoryPolicy"};
@@ -40,7 +40,7 @@ message OrderPlaced {
 message OrderToInventoryPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-order-inventory"
-    policy: {output_domain: "inventory"}
+    policy: {output_aggregate: "inventory"}
   };
 }
 
@@ -51,12 +51,12 @@ message OrderSummaryView {
   };
 }
 
-// An event whose owner is not in the set: the audit domain, named by the
+// An event whose owner is not in the set: the audit aggregate, named by the
 // entry's override.
 message AuditEntry {
   option (io.angzarr.v1.event) = {
     component: "orders.v1.AuditTrailView"
-    domain: "audit"
+    aggregate: "audit"
   };
 
   string note = 1;

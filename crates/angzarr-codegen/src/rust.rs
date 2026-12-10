@@ -166,7 +166,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
     for component in package
         .components
         .iter()
-        .filter(|c| c.kind.is_domain() && c.events.is_empty())
+        .filter(|c| c.kind.is_aggregate() && c.events.is_empty())
     {
         items.extend(no_events_message(component, wire));
     }
@@ -188,7 +188,7 @@ fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
     for component in &package.components {
         let declared = component
             .kind
-            .is_domain()
+            .is_aggregate()
             .then_some(&component.anchor)
             .into_iter()
             .chain(
@@ -225,11 +225,11 @@ fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
     items
 }
 
-/// The event type of a domain with no events (`{Component}Event`, an enum
+/// The event type of an aggregate with no events (`{Component}Event`, an enum
 /// with no value) as a `DomainMessage`, which the markup's `Emit::of` takes
 /// of nothing else: the adapter's empty decision is `Emit::of(None::<..>)`
-/// of it. Its wire type is the domain's state message, a prost message
-/// with a type URL no event of the domain has; nothing decodes to it.
+/// of it. Its wire type is the aggregate's state message, a prost message
+/// with a type URL no event of the aggregate has; nothing decodes to it.
 fn no_events_message(component: &crate::model::Component, wire: &syn::Path) -> TokenStream {
     let root = root();
     let events = format_ident!("{}Event", component.name);
@@ -372,7 +372,7 @@ fn handler_reexports() -> TokenStream {
         pub use #root::markup::Refused;
 
         /// What a projector's handler reads besides the event: the stream
-        /// it is from (its source domain and root), its sequence there and
+        /// it is from (its source aggregate and root), its sequence there and
         /// when it was recorded.
         pub use #root::markup::ProjectionContext;
 
@@ -427,7 +427,7 @@ fn window_reexports(package: &Package) -> TokenStream {
 }
 
 /// What the user's handlers read and fail with, under the domain layer's
-/// names, so a user file imports only `crate::domain`: the runtime's
+/// names, so a user file imports only `crate::aggregate`: the runtime's
 /// contexts and its `Failed`, `Unrefusable` and `RetryableStatus`
 /// re-exported ([`handler_reexports`]), and `Bug`, a
 /// defect: a diagnostic key and its args, never text (decision 14.37).
@@ -453,7 +453,7 @@ fn handler_context(serving: bool) -> TokenStream {
         /// fails with it as
         /// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a policy as its
         /// `Err`, since a policy reacts to events the application's own
-        /// domains recorded. A diagnostic key and its args, never text; it
+        /// aggregates recorded. A diagnostic key and its args, never text; it
         /// goes out as ROUTER_REASON_UNHANDLED_HANDLER_ERROR, the key its
         /// `cause`, and the runtime alerts it and dead-letters the input.
         #[derive(Clone, Debug, PartialEq, Eq)]
@@ -698,7 +698,7 @@ fn field_arg(field: &FieldDescriptor) -> Option<TokenStream> {
 }
 
 /// An enum of `messages`, one variant each, named as its type, with a
-/// `From` of each type and its `Payload`: the domain's one nameable payload
+/// `From` of each type and its `Payload`: the aggregate's one nameable payload
 /// set, which the markup takes (`command = ..`, `event = ..`) instead of
 /// writing its own. Its `Payload` stands on markup's public functions, so
 /// writing the enum by hand is writing the same code.
@@ -737,12 +737,12 @@ fn output_enum(component: &crate::model::Component) -> TokenStream {
         .collect();
     let doc = format!(
         " What a policy sends {}: its commands and facts, each in its arm. As a \
-         `markup::CommandTarget`, its domain and commands: the destination a \
+         `markup::CommandTarget`, its aggregate and commands: the destination a \
          process manager's compensation step names (decision 14.74).",
         component.name
     );
     let root = root();
-    let domain = &component.domain;
+    let aggregate = &component.aggregate;
     let commands: Vec<String> = component
         .inputs
         .iter()
@@ -755,7 +755,7 @@ fn output_enum(component: &crate::model::Component) -> TokenStream {
         pub enum #name { #(#variants(#variants)),* }
 
         impl #root::markup::CommandTarget for #name {
-            const DOMAIN: &'static str = #domain;
+            const AGGREGATE: &'static str = #aggregate;
 
             fn command_types() -> Vec<String> {
                 vec![#(#commands.to_string()),*]
@@ -772,9 +772,9 @@ fn output_enum(component: &crate::model::Component) -> TokenStream {
     }
 }
 
-/// A domain's facts as one choice (`<Domain>Fact`), when it takes any: one
+/// An aggregate's facts as one choice (`<Aggregate>Fact`), when it takes any: one
 /// variant per fact, each `From` its type; what a policy's translating
-/// callback answers this domain, its source, with. It is a
+/// callback answers this aggregate, its source, with. It is a
 /// `markup::Translation` for any source ingesting each of its facts, so the
 /// markup packs whichever it holds.
 fn fact_enum(component: &crate::model::Component) -> TokenStream {
@@ -1192,7 +1192,7 @@ impl Field {
             name: ident(oneof.name()),
             proto_name: oneof.name().to_string(),
             shape: Shape::Choice {
-                domain: name,
+                aggregate: name,
                 wire: at.wire_choice(oneof),
                 arms,
             },
@@ -1201,7 +1201,7 @@ impl Field {
     }
 }
 
-/// One arm of a oneof: its variant, in the domain choice and prost's, its
+/// One arm of a oneof: its variant, in the aggregate choice and prost's, its
 /// proto name and its value.
 struct ChoiceArm {
     variant: syn::Ident,
@@ -1218,9 +1218,9 @@ enum Elem {
     AsIs(TokenStream),
     /// An id newtype of angzarr-proto's `Uuid` (`id_type`).
     Id(TokenStream),
-    /// A domain enum; `i32` on the wire.
+    /// An aggregate enum; `i32` on the wire.
     Enum(TokenStream),
-    /// A domain message, and its wire type.
+    /// An aggregate message, and its wire type.
     Message(TokenStream, TokenStream),
 }
 
@@ -1260,7 +1260,7 @@ impl Elem {
         }
     }
 
-    /// The function taking one domain value to its wire value, or `None`
+    /// The function taking one aggregate value to its wire value, or `None`
     /// where the two are one type.
     fn wire_fn(&self) -> Option<TokenStream> {
         let root = root();
@@ -1272,7 +1272,7 @@ impl Elem {
         }
     }
 
-    /// `value`, one wire value, as its domain value (`?` refusing what the
+    /// `value`, one wire value, as its aggregate value (`?` refusing what the
     /// domain type cannot hold), `field` naming it in a refusal.
     fn decoded_one(&self, value: TokenStream, message: &str, field: &str) -> TokenStream {
         let root = root();
@@ -1298,10 +1298,10 @@ enum Shape {
     Repeated(Elem),
     /// A map, by its key's Rust type.
     Map(TokenStream, Elem),
-    /// A oneof: the domain choice, prost's, and the arms. Required: an
+    /// A oneof: the aggregate choice, prost's, and the arms. Required: an
     /// unset oneof is refused.
     Choice {
-        domain: syn::Ident,
+        aggregate: syn::Ident,
         wire: TokenStream,
         arms: Vec<ChoiceArm>,
     },
@@ -1323,11 +1323,11 @@ impl Shape {
                 let t = e.domain_type();
                 quote!(::std::collections::BTreeMap<#k, #t>)
             }
-            Shape::Choice { domain, .. } => quote!(#domain),
+            Shape::Choice { aggregate, .. } => quote!(#aggregate),
         }
     }
 
-    /// `value`, a domain value of this shape, as its wire value.
+    /// `value`, an aggregate value of this shape, as its wire value.
     fn encoded(&self, value: TokenStream) -> TokenStream {
         match self {
             Shape::Single(e @ (Elem::Scalar(_) | Elem::Enum(_))) => match e.wire_fn() {
@@ -1350,21 +1350,25 @@ impl Shape {
                 Some(f) => quote!(#value.into_iter().map(|(k, v)| (k, #f(v))).collect()),
                 None => value,
             },
-            Shape::Choice { domain, wire, arms } => {
+            Shape::Choice {
+                aggregate,
+                wire,
+                arms,
+            } => {
                 let arms = arms.iter().map(|a| {
                     let v = &a.variant;
                     let inner = match a.elem.wire_fn() {
                         Some(f) => quote!(#f(v)),
                         None => quote!(v),
                     };
-                    quote!(#domain::#v(v) => #wire::#v(#inner))
+                    quote!(#aggregate::#v(v) => #wire::#v(#inner))
                 });
                 quote!(Some(match #value { #(#arms),* }))
             }
         }
     }
 
-    /// `value`, a wire value of this shape, as its domain value, refusing
+    /// `value`, a wire value of this shape, as its aggregate value, refusing
     /// what the domain type cannot hold.
     fn decoded(&self, value: TokenStream, message: &str, field: &str) -> TokenStream {
         let root = root();
@@ -1411,11 +1415,15 @@ impl Shape {
                     .map(|(k, v)| #d::try_from(v).map(|v| (k, v)))
                     .collect::<Result<::std::collections::BTreeMap<_, _>, _>>()?
             },
-            Shape::Choice { domain, wire, arms } => {
+            Shape::Choice {
+                aggregate,
+                wire,
+                arms,
+            } => {
                 let arms = arms.iter().map(|a| {
                     let v = &a.variant;
                     let inner = a.elem.decoded_one(quote!(v), message, &a.proto_name);
-                    quote!(#wire::#v(v) => #domain::#v(#inner))
+                    quote!(#wire::#v(v) => #aggregate::#v(#inner))
                 });
                 quote!(match #value.ok_or(#missing)? { #(#arms),* })
             }

@@ -178,7 +178,7 @@ impl angzarr_router::router::PolicyComponent for FlakyPolicy {
         "flaky-policy"
     }
 
-    fn input_domains(&self) -> &[String] {
+    fn input_aggregates(&self) -> &[String] {
         crate::toys::sources!("account")
     }
     fn sends(&self) -> &[String] {
@@ -201,10 +201,10 @@ impl angzarr_router::router::PolicyComponent for FlakyPolicy {
         })
     }
 
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        _: &cpb::TranslateRequest,
-    ) -> Result<cpb::TranslateResponse, CodedError> {
+        _: &cpb::ReactToRefusalRequest,
+    ) -> Result<cpb::ReactResponse, CodedError> {
         self.translates.fetch_add(1, SeqCst);
         Err(CodedError::bug("toy-translates-nothing", []))
     }
@@ -376,7 +376,7 @@ impl angzarr_router::router::PolicyComponent for NegativePayment {
         "negative-payment"
     }
 
-    fn input_domains(&self) -> &[String] {
+    fn input_aggregates(&self) -> &[String] {
         crate::toys::sources!("account")
     }
     fn sends(&self) -> &[String] {
@@ -396,10 +396,10 @@ impl angzarr_router::router::PolicyComponent for NegativePayment {
         Ok(cpb::ReactResponse { outputs })
     }
 
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        _: &cpb::TranslateRequest,
-    ) -> Result<cpb::TranslateResponse, CodedError> {
+        _: &cpb::ReactToRefusalRequest,
+    ) -> Result<cpb::ReactResponse, CodedError> {
         Err(CodedError::bug("toy-translates-nothing", []))
     }
 }
@@ -554,7 +554,7 @@ fn a_destinations_own_aborted_is_its_bug_dead_lettered_at_once() {
         };
         let (answered, translates, letters, position) = against_ledger_answering(answer, retry);
         assert!(answered.is_err());
-        assert_eq!(translates, 0, "an ABORTED answer reaches no Translate");
+        assert_eq!(translates, 0, "an ABORTED answer reaches no ReactToRefusal");
         let letter = crate::toys::one_letter(letters);
         let Some(Why::Reason(reason)) = &letter.why else {
             panic!("a reason: {letter:?}");

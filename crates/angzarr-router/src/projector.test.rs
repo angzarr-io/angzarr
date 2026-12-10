@@ -1,6 +1,6 @@
 //! ProjectorDispatch contracts, transliterated from client-go's projector
 //! dispatch (engine.go ProjectorDispatch.Dispatch + features/projector.go):
-//! one instance folds every declared page (C-0086), undeclared domains fold
+//! one instance folds every declared page (C-0086), undeclared aggregates fold
 //! nothing but still finish (C-0032), unhandled event types are skipped
 //! (C-0031). The answer is the projection payload alone (decision 14.78).
 
@@ -17,25 +17,25 @@ use crate::test_support::*;
 use crate::type_url;
 
 /// The fold-observing projection the Go bank calls the write model: records
-/// each folded event's domain, in order.
+/// each folded event's aggregate, in order.
 #[derive(Default)]
 struct Folded {
     entries: Vec<String>,
 }
 
-/// Folds a Cover event into the write log by domain.
+/// Folds a Cover event into the write log by aggregate.
 fn fold_cover(p: &mut Folded, any: &Any, _ctx: &PageContext<'_>) -> Result<(), HandlerError> {
     let c =
         pb::Cover::decode(any.value.as_slice()).map_err(|e| HandlerError::Other(e.to_string()))?;
-    p.entries.push(c.domain);
+    p.entries.push(c.aggregate);
     Ok(())
 }
 
-/// An EventBook whose cover carries `domain`, over the given pages.
-fn run(domain: &str, pages: Vec<pb::EventPage>) -> pb::EventBook {
+/// An EventBook whose cover carries `aggregate`, over the given pages.
+fn run(aggregate: &str, pages: Vec<pb::EventPage>) -> pb::EventBook {
     pb::EventBook {
         cover: Some(pb::Cover {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
             ..Default::default()
         }),
         pages,
@@ -50,9 +50,9 @@ fn project(events: pb::EventBook) -> cpb::ProjectRequest {
     }
 }
 
-/// Project's request for a run of `domain` over `pages`.
-fn book(domain: &str, pages: Vec<pb::EventPage>) -> cpb::ProjectRequest {
-    project(run(domain, pages))
+/// Project's request for a run of `aggregate` over `pages`.
+fn book(aggregate: &str, pages: Vec<pb::EventPage>) -> cpb::ProjectRequest {
+    project(run(aggregate, pages))
 }
 
 /// A projection payload carrying `count`, as the counting finishers answer.
@@ -73,19 +73,19 @@ fn count(answer: &cpb::ProjectResponse) -> u64 {
 }
 
 /// A projector whose Finish reports the fold count — so the public dispatch
-/// result observes how many folds ran. `domains == None` consumes every
-/// domain.
-fn counting_projector(domains: Option<&[&str]>) -> ProjectorDispatch<Folded> {
+/// result observes how many folds ran. `aggregates == None` consumes every
+/// aggregate.
+fn counting_projector(aggregates: Option<&[&str]>) -> ProjectorDispatch<Folded> {
     let mut d = ProjectorDispatch::new("write-model", Folded::default)
         .on_event(&cover_full_name(), fold_cover);
-    if let Some(ds) = domains {
-        d = d.for_domains(ds.iter().copied());
+    if let Some(ds) = aggregates {
+        d = d.for_aggregates(ds.iter().copied());
     }
     d.finish(|p, _events| Ok(counted(p.entries.len())))
 }
 
-fn cover_pages(domain: &str, n: usize) -> Vec<pb::EventPage> {
-    (0..n).map(|_| event_page(cover_any(domain))).collect()
+fn cover_pages(aggregate: &str, n: usize) -> Vec<pb::EventPage> {
+    (0..n).map(|_| event_page(cover_any(aggregate))).collect()
 }
 
 #[test]
@@ -139,31 +139,31 @@ fn a_meta_event_page_is_skipped() {
 }
 
 #[test]
-fn undeclared_domain_folds_nothing_but_finishes() {
-    // for_domains("order") with a run in "inventory": no page folds
+fn undeclared_aggregate_folds_nothing_but_finishes() {
+    // for_aggregates("order") with a run in "inventory": no page folds
     // (C-0032), but Finish still runs and answers its projection.
     let proj = counting_projector(Some(&["order"]))
         .dispatch(&book("inventory", cover_pages("inventory", 3)))
         .expect("dispatch");
-    assert_eq!(count(&proj), 0, "undeclared domain folds nothing");
+    assert_eq!(count(&proj), 0, "undeclared aggregate folds nothing");
 }
 
 #[test]
-fn declared_domain_folds() {
+fn declared_aggregate_folds() {
     let proj = counting_projector(Some(&["order"]))
         .dispatch(&book("order", cover_pages("order", 2)))
         .expect("dispatch");
     assert_eq!(count(&proj), 2);
 }
 
-// There is no wildcard domain (decision 14.53): "*" is a domain like any
+// There is no wildcard aggregate (decision 14.53): "*" is an aggregate like any
 // other, consuming only itself.
 #[test]
-fn a_star_domain_is_no_wildcard() {
+fn a_star_aggregate_is_no_wildcard() {
     let proj = counting_projector(Some(&["order", "*"]))
         .dispatch(&book("inventory", cover_pages("inventory", 3)))
         .expect("dispatch");
-    assert_eq!(count(&proj), 0, "\"*\" consumes no other domain");
+    assert_eq!(count(&proj), 0, "\"*\" consumes no other aggregate");
 }
 
 #[test]
@@ -176,7 +176,7 @@ fn empty_run_finishes_with_zero_folds() {
 
 // Decision 14.42: the router guards no envelope; a request with no run is
 // an empty one, and a run with no cover is read with an empty cover, of the
-// domain "".
+// aggregate "".
 #[test]
 fn a_run_with_no_cover_is_read_with_an_empty_cover() {
     let no_cover = project(pb::EventBook {
@@ -186,11 +186,11 @@ fn a_run_with_no_cover_is_read_with_an_empty_cover() {
     let proj = counting_projector(None)
         .dispatch(&no_cover)
         .expect("folded");
-    assert_eq!(count(&proj), 2, "every domain is consumed");
+    assert_eq!(count(&proj), 2, "every aggregate is consumed");
     let proj = counting_projector(Some(&["order"]))
         .dispatch(&no_cover)
         .expect("finished");
-    assert_eq!(count(&proj), 0, "the empty domain is not order");
+    assert_eq!(count(&proj), 0, "the empty aggregate is not order");
     let proj = counting_projector(None)
         .dispatch(&cpb::ProjectRequest::default())
         .expect("finished");
@@ -214,7 +214,7 @@ fn finish_answers_its_payload_seeing_the_run() {
         .on_event(&cover_full_name(), fold_cover)
         .finish(|p, events| {
             assert_eq!(
-                events.cover.as_ref().map(|c| c.domain.as_str()),
+                events.cover.as_ref().map(|c| c.aggregate.as_str()),
                 Some("order")
             );
             Ok(cover_any(&p.entries.join(",")))
@@ -363,18 +363,18 @@ fn folds_observe_the_run_cover_and_page_sequence() {
 
 // --- the batched fold (router-owned projections across the C ABI) -----------
 
-/// Each batched fold call: its page sequences and cover domain.
+/// Each batched fold call: its page sequences and cover aggregate.
 type FoldCalls = Arc<Mutex<Vec<(Vec<u64>, String)>>>;
 
 /// A projector whose batched fold records each call's page sequences and
-/// cover domain, and counts the pages folded.
+/// cover aggregate, and counts the pages folded.
 fn batched(calls: FoldCalls) -> ProjectorDispatch<Folded> {
     ProjectorDispatch::new("write-model", Folded::default)
-        .for_domains(["order"])
+        .for_aggregates(["order"])
         .with_fold(move |p: &mut Folded, pages, cover| {
             calls.lock().unwrap().push((
                 pages.iter().map(pb::EventPage::plain_sequence).collect(),
-                cover.domain.clone(),
+                cover.aggregate.clone(),
             ));
             p.entries.extend(pages.iter().map(|_| "folded".to_string()));
             Ok(())
@@ -400,7 +400,7 @@ fn a_batched_fold_sees_every_page_of_a_consumed_run_in_one_call() {
 }
 
 #[test]
-fn a_batched_fold_is_not_called_for_an_undeclared_domain_or_no_pages() {
+fn a_batched_fold_is_not_called_for_an_undeclared_aggregate_or_no_pages() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let d = batched(calls.clone());
     let proj = d

@@ -89,24 +89,24 @@ fn a_malformed_wire_value_is_reported_and_never_canonical() {
 }
 
 #[test]
-fn compute_root_is_uuidv5_of_domain_colon_key() {
+fn compute_root_is_uuidv5_of_aggregate_colon_key() {
     let root = compute_root("player", "alice@example.com").unwrap();
     assert_eq!(root.to_string(), "cfe936c0-2912-5ca9-96e6-f37c0b441759");
     // Version 5, RFC 9562 variant.
     assert_eq!(root.value[6] >> 4, 5);
     assert_eq!(root.value[8] >> 6, 0b10);
 
-    // The key may hold ':'; the domain may not.
+    // The key may hold ':'; the aggregate may not.
     assert_eq!(
         compute_root("orders", "a:b").unwrap().to_string(),
         "83100d05-781b-57aa-810f-d03c4de94c2a"
     );
     assert_eq!(
         compute_root("orders:a", "b"),
-        Err(UuidError::DomainContainsColon)
+        Err(UuidError::AggregateContainsColon)
     );
 
-    // Deterministic, and the domain separates keys.
+    // Deterministic, and the aggregate separates keys.
     assert_eq!(compute_root("player", "x"), compute_root("player", "x"));
     assert_ne!(compute_root("player", "x"), compute_root("table", "x"));
 }
@@ -141,7 +141,7 @@ fn a_external_fact_id_is_its_default_correlation() {
 fn trigger(edition: Option<&str>) -> EventRef {
     EventRef {
         stream: Some(Cover {
-            domain: "list".into(),
+            aggregate: "list".into(),
             root: Some(TEXT.parse().unwrap()),
             edition: edition.map(Into::into),
         }),
@@ -202,11 +202,11 @@ fn reaction_id_separates_every_input() {
     let base = reaction_id(&trigger(None), "reminders", 0).unwrap();
     let mut later = trigger(None);
     later.sequence = Some(Sequence::at(8));
-    let mut other_domain = trigger(None);
-    other_domain.stream.as_mut().unwrap().domain = "lists".into();
+    let mut other_aggregate = trigger(None);
+    other_aggregate.stream.as_mut().unwrap().aggregate = "lists".into();
     for other in [
         reaction_id(&later, "reminders", 0),
-        reaction_id(&other_domain, "reminders", 0),
+        reaction_id(&other_aggregate, "reminders", 0),
         reaction_id(&trigger(Some("x")), "reminders", 0),
         reaction_id(&trigger(None), "reminder", 0),
         reaction_id(&trigger(None), "reminders", 1),

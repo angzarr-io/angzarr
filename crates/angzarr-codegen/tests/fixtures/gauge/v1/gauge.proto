@@ -13,7 +13,7 @@ enum Mode {
 message GaugeState {
   option (io.angzarr.v1.component) = {
     component_name: "gauge"
-    aggregate: {domain: "gauge"}
+    aggregate: {aggregate: "gauge"}
   };
   Mode mode = 1;
 }
@@ -32,7 +32,7 @@ message SwitchedOn {
 message ReadingState {
   option (io.angzarr.v1.component) = {
     component_name: "pmg-reading"
-    process_manager: {domain: "reading", starting_types: ["gauge.v1.StartReading"]}
+    process_manager: {aggregate: "reading", starting_types: ["gauge.v1.StartReading"]}
   };
   uint32 readings = 1;
 }

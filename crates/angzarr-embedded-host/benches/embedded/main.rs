@@ -6,8 +6,8 @@
 //! contains the filter (`command_latency`, `write_throughput`,
 //! `rehydration`, `projector_catch_up`, `fsync_floor`).
 
+mod aggregate;
 mod backing;
-mod domain;
 mod floor;
 mod latency;
 mod rehydration;

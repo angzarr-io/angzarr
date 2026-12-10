@@ -59,7 +59,7 @@ fn decode_message_decodes_or_names_the_message_type() {
     );
 }
 
-// A page's domain event is its body's event arm; a meta-event is never
+// A page's aggregate event is its body's event arm; a meta-event is never
 // business code's (decision 14.106).
 #[test]
 fn a_pages_event_is_its_event_arm_only() {
@@ -85,7 +85,7 @@ fn a_pages_event_is_its_event_arm_only() {
 #[test]
 fn a_pages_context_is_its_cover_sequence_and_meta() {
     let cover = pb::Cover {
-        domain: "d".to_string(),
+        aggregate: "d".to_string(),
         ..Default::default()
     };
     let at = pb::Sequence {

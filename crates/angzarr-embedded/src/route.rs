@@ -7,12 +7,12 @@
 //!   router's shape) is the kernel's code too, verbatim, with its args, so
 //!   [`KernelError::Router`](super::KernelError::Router) needs no table
 //!   (decision 14.60).
-//! - [`Rejected`]: a domain's typed refusal, as the caller receives it
+//! - [`Rejected`]: an aggregate's typed refusal, as the caller receives it
 //!   (decision 14.95: typed refusals only): its key and args, its typed
 //!   refusal object and the business status it travelled as.
-//! - The table a typed [`Domain`] is dispatched by: the router's
-//!   `DomainDispatch` over the domain's state, folding with the domain's
-//!   own `apply`, with the state's codec; the domain's handlers are
+//! - The table a typed [`Aggregate`] is dispatched by: the router's
+//!   `AggregateDispatch` over the aggregate's state, folding with the aggregate's
+//!   own `apply`, with the state's codec; the aggregate's handlers are
 //!   registered on it.
 
 use std::cell::RefCell;
@@ -21,8 +21,8 @@ use std::future::Future;
 use std::sync::Arc;
 
 use angzarr_ports::tombstone;
+use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb;
-use angzarr_router::domain::DomainDispatch;
 use angzarr_router::error::{CodedError, GrpcCode, HandlerError, Refusal};
 use angzarr_router::rebuild::{FoldFailure, Rebuilder};
 use angzarr_router::PageContext;
@@ -30,19 +30,19 @@ use coded_diagnostic::{Arg, Diagnostic, Report};
 use prost::Message;
 use prost_types::Any;
 
+use super::aggregate::{Aggregate, State};
 use super::diagnostic::DiagnosticToWire;
-use super::domain::{Domain, State};
 use super::error::PayloadError;
 use super::payload::{type_name, Payload};
 
-/// A domain's typed refusal of a command, as its caller receives it
+/// An aggregate's typed refusal of a command, as its caller receives it
 /// (decision 14.124): the refused arm of the answer, never a status. The
 /// typed refusal object is one of the command's `refuses` types; its
 /// report is its key (the refusal's fully-qualified type) with no args.
-/// The refusing domain recorded nothing.
+/// The refusing aggregate recorded nothing.
 ///
-/// A domain's handler in this process refused with a value (a marked-up
-/// domain's `Refuses` choice, a hand-written domain's own), which is kept
+/// An aggregate's handler in this process refused with a value (a marked-up
+/// aggregate's `Refuses` choice, a hand-written aggregate's own), which is kept
 /// beside the object, to match as a value ([`Rejected::rejection`]); a
 /// refusal from another process is its object alone. Two rejections are
 /// equal when their objects are.
@@ -59,7 +59,7 @@ impl PartialEq for Rejected {
     }
 }
 
-/// A domain's refusal as its handler made it: any value it offered.
+/// An aggregate's refusal as its handler made it: any value it offered.
 pub(crate) type Typed = Arc<dyn std::any::Any + Send + Sync>;
 
 /// A [`Typed`] refusal, kept in a [`Rejected`]: shown as `..`, since its
@@ -91,7 +91,7 @@ impl Rejected {
         }
     }
 
-    /// The domain's own refusal, as its handler in this process made it,
+    /// The aggregate's own refusal, as its handler in this process made it,
     /// if it is an `R`. `None` for a refusal from another process (its
     /// object alone: [`Rejected::refusal_object`]), and for any other type.
     pub fn rejection<R: std::any::Any>(&self) -> Option<&R> {
@@ -104,7 +104,7 @@ impl Rejected {
         &self.report
     }
 
-    /// The typed refusal object, packed: what a refused policy's Translate
+    /// The typed refusal object, packed: what a refused policy's ReactToRefusal
     /// is handed.
     pub fn refusal_object(&self) -> &Any {
         &self.refusal
@@ -186,7 +186,7 @@ pub(crate) fn offer<R: std::any::Any + Send + Sync>(rejection: R) {
     });
 }
 
-/// The dispatch to a domain's handlers `dispatch` makes, run, and the
+/// The dispatch to an aggregate's handlers `dispatch` makes, run, and the
 /// refusal its handler kept ([`offer`]) while it was made (a handler in
 /// process may run as its future is made) or polled: on whatever thread
 /// polls it, each poll sees only this dispatch's slot, so concurrent
@@ -324,7 +324,7 @@ pub(crate) fn report(error: &CodedError) -> Report {
 
 // ------------------------------------------------------------- the table
 
-/// The router's table for typed domain `D`, before its handlers: named
+/// The router's table for typed aggregate `D`, before its handlers: named
 /// `D::NAME`, folding each
 /// event, upcast by the kernel before it is handed over, through
 /// `D::apply`, answering `D::RULES_VERSION`, its state's type its anchor,
@@ -332,9 +332,9 @@ pub(crate) fn report(error: &CodedError) -> Report {
 /// state from `fresh`, and the state every answer carries, as its
 /// [`State::snapshot`] offers it ([`Offering`] drops the answer's state
 /// when it offers none).
-pub(crate) fn table<D: Domain>(
+pub(crate) fn table<D: Aggregate>(
     fresh: Arc<dyn Fn() -> D::State + Send + Sync>,
-) -> DomainDispatch<D::State> {
+) -> AggregateDispatch<D::State> {
     let anchor = <<D::State as State>::Anchor as prost::Name>::full_name();
     let restore_fresh = Arc::clone(&fresh);
     let reset = Arc::clone(&fresh);
@@ -383,19 +383,19 @@ pub(crate) fn table<D: Domain>(
                     .map_or_else(Any::default, |anchor| super::payload::pack(&anchor))
             },
         );
-    DomainDispatch::new(D::NAME, D::NAME, rebuilder).with_rules_version(D::RULES_VERSION)
+    AggregateDispatch::new(D::NAME, D::NAME, rebuilder).with_rules_version(D::RULES_VERSION)
 }
 
-/// A typed domain's table, as the registry dispatches it: its answers as
+/// A typed aggregate's table, as the registry dispatches it: its answers as
 /// the router's, but one whose state offers no snapshot carries none. The
 /// router's codec answers a state with every answer, so the table's
 /// encodes one that offers none as an `Any` with no type URL, which no
 /// state is, and this drops it.
-pub(crate) struct Offering<S>(pub(crate) DomainDispatch<S>);
+pub(crate) struct Offering<S>(pub(crate) AggregateDispatch<S>);
 
 impl<S> angzarr_router::router::CommandHandler for Offering<S>
 where
-    DomainDispatch<S>: angzarr_router::router::CommandHandler,
+    AggregateDispatch<S>: angzarr_router::router::CommandHandler,
 {
     fn name(&self) -> &str {
         angzarr_router::router::CommandHandler::name(&self.0)

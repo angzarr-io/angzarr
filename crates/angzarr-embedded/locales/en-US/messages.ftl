@@ -6,11 +6,11 @@
 # key, whose English is the spec's catalog (angzarr_proto::REASONS_EN_US;
 # decision 14.60), never here.
 
-## The audited kernel, angzarr_embedded's crate root. $stream names a stream as domain/root,
+## The audited kernel, angzarr_embedded's crate root. $stream names a stream as aggregate/root,
 ## with @edition outside the main timeline.
 
 malformed-no-cover = the book has no cover
-malformed-unknown-domain = no domain "{ $domain }" is registered
+malformed-unknown-aggregate = no aggregate "{ $aggregate }" is registered
 malformed-no-root = the cover has no root
 malformed-bad-root = the root is { $len ->
         [one] one byte
@@ -48,16 +48,16 @@ sync-deadline-passed = the projector was still running when the call's deadline 
 projector-panicked = the projector { $name } panicked: { $message }
 policy-output-no-body = a policy's output holds neither a command nor a fact
 unsourced-event = policy "{ $component }" handles { $event_type }, which none of its sources records
-unknown-type = stream { $stream }'s domain does not decode the type { $type_url }
+unknown-type = stream { $stream }'s aggregate does not decode the type { $type_url }
 invalid-payload = a { $type_url } for stream { $stream } is not a valid value: { $reason }
 upcast = upcasting a payload for stream { $stream } failed: { $error }
-wrong-domain = stream { $stream } was given to the { $expected } domain's code
+wrong-aggregate = stream { $stream } was given to the { $expected } aggregate's code
 before-snapshot = stream { $stream } holds its events from { $first } on only, after its snapshot
-unregistered-domain = a stored { $domain } stream was read, but no domain "{ $domain }" is registered
+unregistered-aggregate = a stored { $aggregate } stream was read, but no aggregate "{ $aggregate }" is registered
 replay-out-of-sequence = page { $index } of the log claims sequence { $found }, not the one due
 replay-recorded-backwards = event { $sequence } was recorded before the event before it
 replay-incomplete-meta = event { $sequence }'s metadata lacks a well-formed { $field }
-replay-wrong-domain = a { $found } log was given to the { $expected } domain's code
+replay-wrong-aggregate = a { $found } log was given to the { $expected } aggregate's code
 
 unreadable = event { $sequence } of stream { $stream } cannot be replayed: { $reason }
 predecessor-missing = event { $sequence } of stream { $stream } waits on event { $missing }, which no source has
@@ -65,7 +65,7 @@ predecessor-missing = event { $sequence } of stream { $stream } waits on event {
 payload-unknown-type = no decoder for the type { $type_url }
 payload-decode = a payload of type { $type_url } does not decode
 not-snapshotted = a snapshot of { $anchor } was handed to a state that takes none, so it cannot be restored
-not-its-stream = a command whose { $domain } key is { $key } was sent to another stream: its stream is the one that key names
+not-its-stream = a command whose { $aggregate } key is { $key } was sent to another stream: its stream is the one that key names
 payload-invalid = a payload of type { $type_url } is not a valid value: { $reason }
 wire-missing = { $message }.{ $field } is required and absent
 wire-unknown-enum = { $message }.{ $field } holds { $value }, which no variant defines
@@ -73,9 +73,9 @@ upcast-unavailable = the upcaster sidecar is not serving ({ $cause }): retry
 upcast-rule = the upcast rule from { $source } failed: { $error }
 upcast-answer-keys = the upcaster answered other keys than the payloads asked: each page's sequence once, a split whole, or one unsequenced payload for a lone one
 upcast-lone-split = the upcast rules split a lone { $source } into { $parts } parts: a command or a fact cannot split
-upcaster-duplicate = domain { $domain }'s upcaster has two typed rules from { $source }: the second never runs
-upcaster-out-of-order = domain { $domain }'s upcaster registers the rule from { $source } before the rule from { $produced_by }, which produces it
-upcaster-dead-end = domain { $domain }'s upcaster takes { $source } to { $ends_at }, which the domain does not decode
+upcaster-duplicate = aggregate { $aggregate }'s upcaster has two typed rules from { $source }: the second never runs
+upcaster-out-of-order = aggregate { $aggregate }'s upcaster registers the rule from { $source } before the rule from { $produced_by }, which produces it
+upcaster-dead-end = aggregate { $aggregate }'s upcaster takes { $source } to { $ends_at }, which the aggregate does not decode
 
 
 ## A process manager's compensation (markup::Compensation, angzarr decision 14.74).

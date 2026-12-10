@@ -184,8 +184,8 @@ fn error_naming(w: &mut Generator, name: String, rest: String) {
         Some(why(|m| matches!(m, MarkupError::DuplicateName { .. })))
     } else if rest.contains("its component_name") {
         Some(why(|m| matches!(m, MarkupError::ComponentName { .. })))
-    } else if rest.contains("its missing output_domain") {
-        Some(why(|m| matches!(m, MarkupError::NoOutputDomain { .. })))
+    } else if rest.contains("its missing output_aggregate") {
+        Some(why(|m| matches!(m, MarkupError::NoOutputAggregate { .. })))
     } else if rest.contains("unresolved refuses type") {
         Some(why(|m| matches!(m, MarkupError::UnknownRefusal { .. })))
     } else if rest.contains("its refuses type") {
@@ -265,12 +265,12 @@ fn rules_version(w: &mut Generator, version: String) {
     assert_eq!(w.descriptor().rules_version, version);
 }
 
-#[then(regex = r#"^its aggregate arm carries domain "([\w-]+)" and state type_name "([^"]+)"$"#)]
-fn aggregate_arm(w: &mut Generator, domain: String, state: String) {
+#[then(regex = r#"^its aggregate arm carries aggregate "([\w-]+)" and state type_name "([^"]+)"$"#)]
+fn aggregate_arm(w: &mut Generator, name: String, state: String) {
     let Some(Kind::Aggregate(aggregate)) = w.descriptor().kind else {
         panic!("no aggregate arm");
     };
-    assert_eq!(aggregate.domain, domain);
+    assert_eq!(aggregate.aggregate, name);
     assert_eq!(aggregate.state.map(|s| s.type_name), Some(state));
 }
 
@@ -295,9 +295,9 @@ fn arm_is_set(w: &mut Generator, wanted: String, carrying: String) {
     let kind = w.descriptor().kind;
     assert_eq!(arm(&kind), wanted);
     let carried = match kind {
-        Some(Kind::Aggregate(a)) => !a.domain.is_empty() && a.state.is_some(),
-        Some(Kind::ProcessManager(p)) => !p.domain.is_empty() && p.state.is_some(),
-        Some(Kind::Projector(_)) => carrying == "input_domains only",
+        Some(Kind::Aggregate(a)) => !a.aggregate.is_empty() && a.state.is_some(),
+        Some(Kind::ProcessManager(p)) => !p.aggregate.is_empty() && p.state.is_some(),
+        Some(Kind::Projector(_)) => carrying == "input_aggregates only",
         other => panic!("{other:?}"),
     };
     assert!(carried, "{wanted} does not carry {carrying}");
@@ -309,15 +309,15 @@ fn no_other_arm(_w: &mut Generator) {
 }
 
 #[then(
-    regex = r#"^(?:its|the descriptor's) process_manager arm (?:carries|names) domain "([\w-]+)"$"#
+    regex = r#"^(?:its|the descriptor's) process_manager arm (?:carries|names) aggregate "([\w-]+)"$"#
 )]
-fn pm_domain(w: &mut Generator, domain: String) {
-    assert_eq!(pm(w).domain, domain);
+fn pm_aggregate(w: &mut Generator, aggregate: String) {
+    assert_eq!(pm(w).aggregate, aggregate);
 }
 
-#[then(regex = r#"^it names domain "([\w-]+)"$"#)]
-fn it_names_domain(w: &mut Generator, domain: String) {
-    assert_eq!(pm(w).domain, domain);
+#[then(regex = r#"^it names aggregate "([\w-]+)"$"#)]
+fn it_names_aggregate(w: &mut Generator, aggregate: String) {
+    assert_eq!(pm(w).aggregate, aggregate);
 }
 
 fn pm(w: &Generator) -> angzarr_proto::v1::ProcessManagerDescriptor {
@@ -350,12 +350,12 @@ fn pm_lists(w: &mut Generator, wanted: String) {
     assert!(starting.contains(&full(&wanted)), "{starting:?}");
 }
 
-#[then(regex = r#"^its projector arm lists input_domains "([\w-]+)" and "([\w-]+)"$"#)]
-fn projector_domains(w: &mut Generator, first: String, second: String) {
+#[then(regex = r#"^its projector arm lists input_aggregates "([\w-]+)" and "([\w-]+)"$"#)]
+fn projector_aggregates(w: &mut Generator, first: String, second: String) {
     let Some(Kind::Projector(projector)) = w.descriptor().kind else {
         panic!("no projector arm");
     };
-    assert_eq!(projector.input_domains, [first, second]);
+    assert_eq!(projector.input_aggregates, [first, second]);
 }
 
 fn policy_arm(w: &Generator) -> angzarr_proto::v1::PolicyDescriptor {
@@ -366,7 +366,7 @@ fn policy_arm(w: &Generator) -> angzarr_proto::v1::PolicyDescriptor {
 }
 
 #[then(
-    regex = r#"^the descriptor's policy arm carries input_domains "([\w-]+)" and "([\w-]+)", output_domain "([\w-]+)" and sends "([^"]+)"$"#
+    regex = r#"^the descriptor's policy arm carries input_aggregates "([\w-]+)" and "([\w-]+)", output_aggregate "([\w-]+)" and sends "([^"]+)"$"#
 )]
 fn policy_arm_carries(
     w: &mut Generator,
@@ -376,8 +376,8 @@ fn policy_arm_carries(
     sends: String,
 ) {
     let policy = policy_arm(w);
-    assert_eq!(policy.input_domains, [first, second]);
-    assert_eq!(policy.output_domain, output);
+    assert_eq!(policy.input_aggregates, [first, second]);
+    assert_eq!(policy.output_aggregate, output);
     assert_eq!(policy.sends, [full(&sends)]);
 }
 
@@ -429,18 +429,18 @@ fn aggregate_event(w: &mut Generator, event: String, other: String) {
     assert_eq!(found.commutes_with, [full(&other)]);
 }
 
-/// The source domains the descriptor's event-handler arm derives.
-#[then(regex = r#"^its descriptor's input_domains are "([\w-]+)"(?: and "([\w-]+)")?$"#)]
-fn input_domains_are(w: &mut Generator, first: String, second: String) {
+/// The source aggregates the descriptor's event-handler arm derives.
+#[then(regex = r#"^its descriptor's input_aggregates are "([\w-]+)"(?: and "([\w-]+)")?$"#)]
+fn input_aggregates_are(w: &mut Generator, first: String, second: String) {
     let wanted: Vec<String> = [first, second]
         .into_iter()
         .filter(|d| !d.is_empty())
         .collect();
-    let domains = match w.descriptor().kind {
-        Some(Kind::Policy(p)) => p.input_domains,
-        Some(Kind::ProcessManager(p)) => p.input_domains,
-        Some(Kind::Projector(p)) => p.input_domains,
+    let aggregates = match w.descriptor().kind {
+        Some(Kind::Policy(p)) => p.input_aggregates,
+        Some(Kind::ProcessManager(p)) => p.input_aggregates,
+        Some(Kind::Projector(p)) => p.input_aggregates,
         other => panic!("no event handler arm: {other:?}"),
     };
-    assert_eq!(domains, wanted);
+    assert_eq!(aggregates, wanted);
 }

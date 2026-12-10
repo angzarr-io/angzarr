@@ -1,5 +1,5 @@
-//! The Python scaffold: one domain's uv project, the user's logic
-//! interface and implementation written once over the domain's plain types,
+//! The Python scaffold: one aggregate's uv project, the user's logic
+//! interface and implementation written once over the aggregate's plain types,
 //! the plain types, the dispatch and the harness glue the CLI's. Pinned by golden files (`tests/golden/python/player`), the
 //! blackjack player of spec decision 14.38.
 
@@ -17,7 +17,7 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/python/p
 
 fn player_app() -> PythonApp {
     PythonApp {
-        domain: "player".to_string(),
+        aggregate: "player".to_string(),
         protos: ProtoInput::Git {
             url: "https://github.com/angzarr-io/angzarr-project".to_string(),
             rev: "ef975bcf6fd6a0207476667d18ddc7bb29a10ab4".to_string(),
@@ -135,7 +135,7 @@ fn test_generated_files_carry_the_marker_and_import_no_user_module() {
 }
 
 /// The child's host answers `Describe` with the generated descriptor,
-/// unchanged (decision 14.42): `_gen/main.py` registers the domain with
+/// unchanged (decision 14.42): `_gen/main.py` registers the aggregate with
 /// `_descriptor.DESCRIPTOR`, over the logic the user's `__main__.py` builds
 /// and hands it.
 #[test]
@@ -166,9 +166,9 @@ fn test_main_py_registers_the_logic_it_is_handed_with_its_generated_descriptor()
 }
 
 /// The interface is an ABC of the required methods, so an implementation
-/// lacking one fails to instantiate. A domain has no optional methods: a
+/// lacking one fails to instantiate. An aggregate has no optional methods: a
 /// refusal of a command its policies send is theirs to translate, so the
-/// domain is handed no pass-through refusal, and the interface declares
+/// aggregate is handed no pass-through refusal, and the interface declares
 /// no reference protocol of refusal callbacks.
 #[test]
 fn test_the_interface_is_an_abc_of_the_required_methods_alone() {
@@ -283,7 +283,7 @@ fn test_domain_py_gives_the_logic_its_bug_and_no_untyped_rejection() {
 fn test_scaffold_python_refuses_a_message_named_as_a_reserved_name() {
     const FILE: &str = "bad/v1/reserved_name.proto";
     let app = PythonApp {
-        domain: "things".to_string(),
+        aggregate: "things".to_string(),
         ..player_app()
     };
     let refused = scaffold_python(&descriptors(&[FILE]), &[FILE], &app);
@@ -299,7 +299,7 @@ fn test_scaffold_python_refuses_a_message_named_as_a_reserved_name() {
 fn test_scaffold_python_refuses_a_message_named_bug() {
     const FILE: &str = "bad/v1/reserved_bug.proto";
     let app = PythonApp {
-        domain: "things".to_string(),
+        aggregate: "things".to_string(),
         ..player_app()
     };
     let refused = scaffold_python(&descriptors(&[FILE]), &[FILE], &app);
@@ -329,15 +329,15 @@ fn test_the_dispatch_hands_each_decision_its_context() {
 }
 
 #[test]
-fn test_scaffold_python_refuses_a_domain_the_protos_do_not_declare() {
+fn test_scaffold_python_refuses_an_aggregate_the_protos_do_not_declare() {
     let app = PythonApp {
-        domain: "nowhere".to_string(),
+        aggregate: "nowhere".to_string(),
         ..player_app()
     };
     assert_eq!(
         scaffold_python(&descriptors(BLACKJACK), &[PLAYER], &app),
-        Err(CodegenError::Use(UseError::PythonNoDomain {
-            domain: "nowhere".to_string()
+        Err(CodegenError::Use(UseError::PythonNoAggregate {
+            aggregate: "nowhere".to_string()
         }))
     );
 }
@@ -397,7 +397,7 @@ fn test_complete_adds_only_the_absent_required_methods_to_the_class() {
     // The user's helper is not the scaffold's; a fold of a message the
     // protos no longer declare is.
     assert_eq!(completion.notes.obsolete, ["apply_move_undone"]);
-    // A domain has no optional method to report.
+    // An aggregate has no optional method to report.
     assert_eq!(completion.notes.optional, Vec::<String>::new());
 }
 
@@ -486,7 +486,7 @@ fn test_reroot_python_moves_framework_imports_and_makes_the_projects_relative() 
 }
 
 #[test]
-fn test_the_logic_takes_and_returns_the_domains_plain_types() {
+fn test_the_logic_takes_and_returns_the_aggregates_plain_types() {
     let files = player();
     let logic = &file(&files, INTERFACE).source;
     assert!(logic.contains("class PlayerLogic(ABC):"), "{logic}");
@@ -625,7 +625,7 @@ const BASKET: &[&str] = &["pyshop/v1/mood.proto", "pyshop/v1/basket.proto"];
 
 fn basket_app() -> PythonApp {
     PythonApp {
-        domain: "store".to_string(),
+        aggregate: "store".to_string(),
         protos: ProtoInput::Directory("proto".to_string()),
         rules_version: "0.1.0".to_string(),
     }
@@ -716,7 +716,7 @@ fn test_scaffold_python_converts_an_optional_enum_absent_as_none() {
 /// runs (the project root), so each is under the directory, as the
 /// directory itself is.
 #[test]
-fn test_scaffold_python_generates_every_domain_file_its_messages_reach() {
+fn test_scaffold_python_generates_every_aggregate_file_its_messages_reach() {
     let buf = basket_file("buf.gen.yaml");
     assert!(
         buf.contains(
@@ -754,7 +754,7 @@ fn test_scaffold_python_wraps_the_interfaces_doc_at_79_columns() {
     );
     let first = lines.next().unwrap();
     assert!(
-        first.starts_with("\"\"\"StoreLogic: the store domain's logic"),
+        first.starts_with("\"\"\"StoreLogic: the store aggregate's logic"),
         "{logic}"
     );
     let doc: Vec<&str> = std::iter::once(first)
@@ -775,7 +775,7 @@ fn test_scaffold_python_wraps_the_interfaces_doc_at_79_columns() {
 #[test]
 fn test_scaffold_python_scaffolds_a_command_with_a_typed_refusal() {
     let app = PythonApp {
-        domain: "wallet".to_string(),
+        aggregate: "wallet".to_string(),
         ..basket_app()
     };
     let files = scaffold_python(&descriptors(BUYIN), &["buyin/v1/wallet.proto"], &app).unwrap();
@@ -863,7 +863,7 @@ fn test_an_event_several_commands_emit_gets_a_helper_named_for_each() {
 
 /// Runs `script` with python3 beside the player's `domain.py`, an
 /// `angzarr_client.router` stub standing in for the client.
-fn run_player_domain(script: &str) -> std::process::Output {
+fn run_player_aggregate(script: &str) -> std::process::Output {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-from-command"));
     let client = dir.join("angzarr_client");
     std::fs::create_dir_all(&client).unwrap();
@@ -896,7 +896,7 @@ fn run_player_domain(script: &str) -> std::process::Output {
 
 #[test]
 fn test_from_command_copies_the_shared_fields_and_takes_the_rest() {
-    let out = run_player_domain(
+    let out = run_player_aggregate(
         "cmd = DecideMove(table_root=b't', round=2, seat=3, cards=(Card(1, Suit.CLUBS),), \
          total=11, soft=True, dealer_up=Card(5, Suit.HEARTS), can_double=True, stack=9, wager=4)\n\
          e = MoveDecided.from_command(cmd, action=MoveAction.HIT)\n\

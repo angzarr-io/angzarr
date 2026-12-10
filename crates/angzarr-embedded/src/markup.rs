@@ -3,10 +3,10 @@
 //! `#[handles_cmd]`, `#[handles_fact]`, `#[on_refused]`, `#[applies]`),
 //! policy (`#[policy]`, `#[on_event]`) and projector (`#[projector]`,
 //! `#[projects]`); see angzarr-embedded-macros' crate docs. A hand-written
-//! [`Domain`] needs none of it; a hand-written component that wants what
+//! [`Aggregate`] needs none of it; a hand-written component that wants what
 //! the markup does uses the same functions the expansion calls.
 //!
-//! - [`Context`]: a domain handler's third argument, what it may read
+//! - [`Context`]: an aggregate handler's third argument, what it may read
 //!   besides itself and its input: one context, an aggregate's and a
 //!   process manager's alike, its stream's root ([`Context::root`]) and
 //!   whether a natural key is the stream's ([`Context::rooted_by`],
@@ -34,19 +34,19 @@
 //!   answer, never a status), a fatal bug, or a retryable bug (under the
 //!   status it picks).
 //! - [`Refused`]: a refusal of a command a policy sent, as its ONE
-//!   Translate callback reads it (decision 14.89).
-//! - [`ProcessManager`]: what sets a process manager, a domain, apart: its
+//!   ReactToRefusal callback reads it (decision 14.89).
+//! - [`ProcessManager`]: what sets a process manager, an aggregate, apart: its
 //!   starting inputs. [`Compensation`] its rollback (angzarr decision
 //!   14.74): each step paired in code with its undo, the failed event and
 //!   the completed steps' undos to send, newest first ([`Compensated`]), a
 //!   step completed late undone at once, and an undo that is a command
 //!   refused at registration
 //!   ([`UndoTargetsCommand`]; decision 14.83).
-//! - [`Routed`]: a marked-up domain's handlers, registered on
+//! - [`Routed`]: a marked-up aggregate's handlers, registered on
 //!   angzarr-router's table.
 //! - [`Policy`], [`Commands`] and [`PolicyContext`]: a policy, its output
-//!   and its handler's context. [`Decides`] and [`Ingests`] say what a
-//!   domain takes, for the checks on a policy.
+//!   and its handler's context. [`Decides`] and [`Ingests`] say what an
+//!   aggregate takes, for the checks on a policy.
 //! - [`AsyncProjector`] and [`ProjectionContext`]: a projector.
 //! - [`assert_step_idempotent`]: the test helper for a continuation step,
 //!   which must be idempotent on its own result (there is no step cap).
@@ -59,7 +59,7 @@
 //!   anything the markup writes can be written by hand
 //!   (`src/hand_written.test.rs` registers an aggregate and a policy
 //!   with no macro): packing and decoding ([`pack_message`],
-//!   [`type_url_of`], [`decode_message`]); running a domain's handler as
+//!   [`type_url_of`], [`decode_message`]); running an aggregate's handler as
 //!   one decision ([`run_command`], [`run_rooted_command`], [`run_fact`];
 //!   an AGGREGATE_HANDLES command's handler through [`windowed`]);
 //!   a policy's answers ([`policy_answer`], [`translated_fact`]); a
@@ -82,13 +82,13 @@ use angzarr_router::error::HandlerError;
 use coded_diagnostic::code;
 use prost_types::{Any, Timestamp};
 
-use super::domain::Domain;
+use super::aggregate::Aggregate;
 use super::error::PayloadError;
 use super::payload::Payload as _;
 use super::wire::WireError;
 
 /// Where an applied event sits, angzarr-router's: an `#[applies]`
-/// applier's optional third argument, [`Domain::apply`]'s page.
+/// applier's optional third argument, [`Aggregate::apply`]'s page.
 pub use angzarr_router::PageContext;
 
 /// The error a [`Snapshots::restore`] returns, re-exported so the
@@ -98,7 +98,7 @@ pub use coded_diagnostic::Report;
 /// angzarr-router's context of the input a handler decides: a
 /// [`Context`]'s `command`, and the input's arm with what it alone
 /// carries.
-pub use angzarr_router::domain::{CommandContext, InputArm};
+pub use angzarr_router::aggregate::{CommandContext, InputArm};
 
 /// The statuses a handler's retryable bug may go out under,
 /// angzarr-router's: a [`Failed::RetryableBug`]'s status. They are not
@@ -120,18 +120,18 @@ pub use angzarr_router::error::RetryableStatus;
 /// failure keeps its code through `.bug()` ([`BugExt`]). A fact's
 /// `FactEmit::then` steps take the router's [`CommandContext`] and return
 /// `Result<FactEmit<Self>, Bug>` as well.
-pub use angzarr_router::domain::FactEmit;
+pub use angzarr_router::aggregate::FactEmit;
 
 /// A fact handler's failure: see [`FactEmit`].
 pub use angzarr_router::error::{Bug, BugExt};
 
 /// What a handler, or a continuation step, reads besides the instance and
-/// its input, all read-only: the ONE handler context of every domain, an
+/// its input, all read-only: the ONE handler context of every aggregate, an
 /// aggregate's and a process manager's alike.
 ///
 /// - [`Context::command`]: angzarr-router's whole
-///   [`CommandContext`](angzarr_router::domain::CommandContext), as the
-///   router hands it to the handler: `cover` (the stream's domain, root and
+///   [`CommandContext`](angzarr_router::aggregate::CommandContext), as the
+///   router hands it to the handler: `cover` (the stream's aggregate, root and
 ///   edition), `next_sequence`, `had_prior_events` (events since the stream's
 ///   latest tombstone), `arm` (a command's
 ///   expected sequence as sent, or a fact's origin), the input's identity:
@@ -188,18 +188,18 @@ impl Context {
             .and_then(|cover| cover.root.as_ref())
     }
 
-    /// Whether the stream is the one `domain`'s natural key `key` names:
-    /// its root is `key`'s UUIDv5 under `domain`
+    /// Whether the stream is the one `aggregate`'s natural key `key` names:
+    /// its root is `key`'s UUIDv5 under `aggregate`
     /// ([`ids::compute_root`](angzarr_proto::ids::compute_root)), as
     /// [`Cover::natural`](super::CoverExt::natural) addresses it. What
     /// `#[handles_cmd(C, rooted_by = field)]` checks before its handler
     /// runs; [`NotItsStream`] otherwise.
-    pub fn rooted_by(&self, domain: &str, key: &str) -> Result<(), NotItsStream> {
-        let derived = angzarr_proto::ids::compute_root(domain, key).ok();
+    pub fn rooted_by(&self, aggregate: &str, key: &str) -> Result<(), NotItsStream> {
+        let derived = angzarr_proto::ids::compute_root(aggregate, key).ok();
         match derived.is_some() && derived.as_ref() == self.root() {
             true => Ok(()),
             false => Err(NotItsStream {
-                domain: domain.to_string(),
+                aggregate: aggregate.to_string(),
                 key: key.to_string(),
             }),
         }
@@ -207,13 +207,13 @@ impl Context {
 }
 
 /// A command whose natural key is not its stream's: its key's UUIDv5 under
-/// its domain is not the root it was sent to ([`Context::rooted_by`]), so
+/// its aggregate is not the root it was sent to ([`Context::rooted_by`]), so
 /// it would record one entity's events on another's stream. Refused
 /// INVALID_ARGUMENT, before its handler runs, by a `#[handles_cmd(C,
 /// rooted_by = field)]` handler ([`run_rooted_command`]).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NotItsStream {
-    pub domain: String,
+    pub aggregate: String,
     pub key: String,
 }
 
@@ -230,7 +230,7 @@ impl coded_diagnostic::Diagnostic for NotItsStream {
 
     fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
         vec![
-            ("domain", self.domain.as_str().into()),
+            ("aggregate", self.aggregate.as_str().into()),
             ("key", self.key.as_str().into()),
         ]
     }
@@ -248,7 +248,7 @@ pub trait DomainMessage: Clone + Send + Sync + Sized + 'static {
     /// This value on the wire.
     fn to_wire(&self) -> Self::Wire;
 
-    /// The domain value a decoded message holds, or why it holds none.
+    /// The aggregate value a decoded message holds, or why it holds none.
     fn from_wire(wire: Self::Wire) -> Result<Self, WireError>;
 }
 
@@ -281,12 +281,12 @@ type Step<A> = Box<dyn FnOnce(&A, &Context) -> Result<Emit<A>, Failed<TypedRefus
 /// A continuation is the only way a later event is decided from the state
 /// after an earlier one. Applying an event never sets off processing: an
 /// applier only assigns state.
-pub struct Emit<A: Domain> {
+pub struct Emit<A: Aggregate> {
     events: Vec<A::Event>,
     next: Option<Step<A>>,
 }
 
-impl<A: Domain> Emit<A> {
+impl<A: Aggregate> Emit<A> {
     /// These events, and no continuation.
     pub fn of(events: impl Emits<A>) -> Emit<A> {
         events.into_emit()
@@ -322,7 +322,7 @@ impl<A: Domain> Emit<A> {
     }
 }
 
-impl<A: Domain> fmt::Debug for Emit<A>
+impl<A: Aggregate> fmt::Debug for Emit<A>
 where
     A::Event: fmt::Debug,
 {
@@ -336,7 +336,7 @@ where
 
 /// What a handler's or a step's `Ok` may be, for aggregate `A`:
 ///
-/// - a domain event `T`: one event;
+/// - an aggregate event `T`: one event;
 /// - a tuple `(T1, T2)`, `(T1, T2, T3)`, `(T1, T2, T3, T4)`: a fixed set,
 ///   in order;
 /// - `Option<T>`: one or none;
@@ -344,23 +344,23 @@ where
 /// - an [`Emit`]: events and a continuation.
 ///
 /// A variable list of different types is not a shape (deferred).
-pub trait Emits<A: Domain> {
+pub trait Emits<A: Aggregate> {
     /// The events and the continuation, if any.
     fn into_emit(self) -> Emit<A>;
 }
 
-impl<A: Domain> Emits<A> for Emit<A> {
+impl<A: Aggregate> Emits<A> for Emit<A> {
     fn into_emit(self) -> Emit<A> {
         self
     }
 }
 
 /// These events, with no continuation.
-fn emitted<A: Domain>(events: Vec<A::Event>) -> Emit<A> {
+fn emitted<A: Aggregate>(events: Vec<A::Event>) -> Emit<A> {
     Emit { events, next: None }
 }
 
-impl<A: Domain, T: DomainMessage + Into<A::Event>> Emits<A> for T {
+impl<A: Aggregate, T: DomainMessage + Into<A::Event>> Emits<A> for T {
     fn into_emit(self) -> Emit<A> {
         emitted(vec![self.into()])
     }
@@ -368,7 +368,7 @@ impl<A: Domain, T: DomainMessage + Into<A::Event>> Emits<A> for T {
 
 impl<A, T1, T2> Emits<A> for (T1, T2)
 where
-    A: Domain,
+    A: Aggregate,
     T1: DomainMessage + Into<A::Event>,
     T2: DomainMessage + Into<A::Event>,
 {
@@ -379,7 +379,7 @@ where
 
 impl<A, T1, T2, T3> Emits<A> for (T1, T2, T3)
 where
-    A: Domain,
+    A: Aggregate,
     T1: DomainMessage + Into<A::Event>,
     T2: DomainMessage + Into<A::Event>,
     T3: DomainMessage + Into<A::Event>,
@@ -391,7 +391,7 @@ where
 
 impl<A, T1, T2, T3, T4> Emits<A> for (T1, T2, T3, T4)
 where
-    A: Domain,
+    A: Aggregate,
     T1: DomainMessage + Into<A::Event>,
     T2: DomainMessage + Into<A::Event>,
     T3: DomainMessage + Into<A::Event>,
@@ -407,25 +407,25 @@ where
     }
 }
 
-impl<A: Domain, T: DomainMessage + Into<A::Event>> Emits<A> for Option<T> {
+impl<A: Aggregate, T: DomainMessage + Into<A::Event>> Emits<A> for Option<T> {
     fn into_emit(self) -> Emit<A> {
         emitted(self.into_iter().map(Into::into).collect())
     }
 }
 
-impl<A: Domain, T: DomainMessage + Into<A::Event>> Emits<A> for Vec<T> {
+impl<A: Aggregate, T: DomainMessage + Into<A::Event>> Emits<A> for Vec<T> {
     fn into_emit(self) -> Emit<A> {
         emitted(self.into_iter().map(Into::into).collect())
     }
 }
 
 /// A process manager written in the markup (`#[process_manager]`). A
-/// process manager IS A DOMAIN: its inputs are commands (which policies send
+/// process manager IS AN AGGREGATE: its inputs are commands (which policies send
 /// it, and which it may refuse) and facts (timeouts, webhooks, refusal
 /// facts, which it never refuses); its only output is its own events. It
-/// subscribes to nothing: the policy for (another domain, the PM's domain)
-/// turns that domain's events into commands to it. The macro gives it the
-/// same `Domain` and `State` impls an `#[aggregate]` gets; this trait adds
+/// subscribes to nothing: the policy for (another aggregate, the PM's aggregate)
+/// turns that aggregate's events into commands to it. The macro gives it the
+/// same `Aggregate` and `State` impls an `#[aggregate]` gets; this trait adds
 /// the two things that set a PM apart. Registered with
 /// [`Registry::process_manager`](super::Registry::process_manager).
 ///
@@ -450,21 +450,21 @@ impl<A: Domain, T: DomainMessage + Into<A::Event>> Emits<A> for Vec<T> {
 /// The kernel registers it on the router's process-manager table, and
 /// applies the start rule by `STARTS`: the descriptor's starting types,
 /// which the markup generates (decision 14.42).
-pub trait ProcessManager: Domain<State = Self> {
+pub trait ProcessManager: Aggregate<State = Self> {
     /// The input types (commands and facts) that may start an instance,
     /// in marker order: angzarr's `ComponentDescriptor.starting_types`.
     const STARTS: &'static [TypeName];
 }
 
 /// That `A` decides command `C`: `#[handles_cmd(C)]` on its impl, or, for
-/// a remote domain's command set ([`CommandTarget`]), written beside it.
+/// a remote aggregate's command set ([`CommandTarget`]), written beside it.
 /// What a policy's [`Commands`] is checked against. Emitted by the macro,
 /// one per command.
 pub trait Decides<C: DomainMessage>: CommandTarget {}
 
 /// That `A` ingests fact `F`: `#[handles_fact(F)]` on its impl, or, for
-/// a child-hosted domain's event set ([`EventSource`]), written beside it.
-/// What a policy's Translate callback is checked against: it must return a
+/// a child-hosted aggregate's event set ([`EventSource`]), written beside it.
+/// What a policy's ReactToRefusal callback is checked against: it must return a
 /// fact its source ingests; and what a policy's fact for its target is
 /// ([`Commands::fact`]). Emitted by the macro, one per fact.
 pub trait Ingests<F: DomainMessage>: EventSource {}
@@ -475,10 +475,10 @@ pub trait Ingests<F: DomainMessage>: EventSource {}
 /// with: `#[handles_cmd(C, refuses(T1, T2, ..))]`, the markup's
 /// `CommandOptions.refuses`. The macro emits it for each such command,
 /// with [`Refusing::Refuses`] a choice of exactly those types, each
-/// `From` its type (and the choice `Into` the domain's [`Rejection`]): a
+/// `From` its type (and the choice `Into` the aggregate's [`Rejection`]): a
 /// handler returning `Err(T.into())` for a `T` not listed does not
 /// compile.
-pub trait Refusing<C: DomainMessage>: Domain {
+pub trait Refusing<C: DomainMessage>: Aggregate {
     /// The choice of the listed refusal objects.
     type Refuses: Into<TypedRefusal>;
     /// The listed types, in order.
@@ -486,7 +486,7 @@ pub trait Refusing<C: DomainMessage>: Domain {
 }
 
 /// Command `C` of `A` as `A`'s descriptor lists it
-/// ([`Domain::commands`]): its full name and the refusals it declares
+/// ([`Aggregate::commands`]): its full name and the refusals it declares
 /// ([`Refusing::REFUSES`]), its conflict mode STRICT. What `#[aggregate]`
 /// emits for a command marked `refuses(..)`.
 pub fn refusing<A: Refusing<C>, C: DomainMessage>() -> angzarr_proto::v1::CommandDescriptor {
@@ -497,7 +497,7 @@ pub fn refusing<A: Refusing<C>, C: DomainMessage>() -> angzarr_proto::v1::Comman
     }
 }
 
-/// Command `C` as its domain's descriptor lists it when it declares no
+/// Command `C` as its aggregate's descriptor lists it when it declares no
 /// refusal: its full name, STRICT, refusing nothing. What `#[aggregate]`
 /// emits for a command marked without `refuses(..)`.
 pub fn unrefusing<C: DomainMessage>() -> angzarr_proto::v1::CommandDescriptor {
@@ -513,10 +513,10 @@ pub fn unrefusing<C: DomainMessage>() -> angzarr_proto::v1::CommandDescriptor {
 pub type Refuses<A, C> = <A as Refusing<C>>::Refuses;
 
 /// A typed refusal object, packed: one of a command's `refuses` types (a
-/// [`DomainMessage`] of the command's own domain), the refused arm of the
+/// [`DomainMessage`] of the command's own aggregate), the refused arm of the
 /// command's answer (decision 14.124), keyed by the object's full type
-/// name: the object is the refusal's data. A marked-up domain's
-/// `Domain::Rejection`: what its caller matches
+/// name: the object is the refusal's data. A marked-up aggregate's
+/// `Aggregate::Rejection`: what its caller matches
 /// ([`Rejected::rejection`](super::Rejected::rejection)).
 #[derive(Clone, PartialEq, Debug)]
 pub struct TypedRefusal {
@@ -599,10 +599,10 @@ impl coded_diagnostic::Diagnostic for Unrefusable {
 /// `refuses(..)`, its [`Refuses`] choice; for one without,
 /// [`Unrefusable`].
 ///
-/// - [`Failed::Rejected`]: the domain said no, with one of its command's
+/// - [`Failed::Rejected`]: the aggregate said no, with one of its command's
 ///   typed refusals. It is the business's answer, an OK answer in the
 ///   response's refused arm, never a status (decision 14.124), and it
-///   reaches the issuing policy's or process manager's Translate.
+///   reaches the issuing policy's or process manager's ReactToRefusal.
 /// - [`Failed::Bug`]: a defect, never a business answer: the report of
 ///   the bug value (a policy's `Err` is the same), its code and args. It
 ///   goes out as INTERNAL ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the code
@@ -700,15 +700,15 @@ impl<X: coded_diagnostic::Diagnostic> fmt::Display for Failed<X> {
 }
 
 /// What a command handler's or a continuation step's `Err` may be, for
-/// domain `A`: a [`Failed`] of anything `Into` a [`TypedRefusal`] (a
+/// aggregate `A`: a [`Failed`] of anything `Into` a [`TypedRefusal`] (a
 /// [`Refuses`] choice, [`Unrefusable`]), or, as the macro emits for each
-/// domain, a [`Refuses`] choice as is.
-pub trait Fails<A: Domain> {
+/// aggregate, a [`Refuses`] choice as is.
+pub trait Fails<A: Aggregate> {
     /// This failure, its refusal as a typed refusal.
     fn into_failed(self) -> Failed<TypedRefusal>;
 }
 
-impl<A: Domain, X: Into<TypedRefusal>> Fails<A> for Failed<X> {
+impl<A: Aggregate, X: Into<TypedRefusal>> Fails<A> for Failed<X> {
     fn into_failed(self) -> Failed<TypedRefusal> {
         self.widen()
     }
@@ -719,7 +719,7 @@ impl<A: Domain, X: Into<TypedRefusal>> Fails<A> for Failed<X> {
 /// A policy: the kernel's one [`Policy`](super::Policy) trait, which
 /// `#[policy]` implements (answering refusals) and a hand-written policy
 /// implements as it is. Policies should not fail for business reasons:
-/// they react to events the application's own domains created, so an `Err`
+/// they react to events the application's own aggregates created, so an `Err`
 /// is a bug, dead-lettered as
 /// [`StepError::PolicyFailed`](super::StepError::PolicyFailed).
 pub use super::policy::{no_refusal_handler, CommandTarget, EventSource, Policy, Refused};
@@ -732,7 +732,7 @@ pub use super::compensation::{Compensated, Compensation, UndoTargetsCommand};
 /// is any [`Diagnostic`](coded_diagnostic::Diagnostic): a bug,
 /// dead-lettered as
 /// [`StepError::PolicyFailed`](super::StepError::PolicyFailed)): what it
-/// sends its target `T` ([`CommandTarget`]: a domain here, or a remote
+/// sends its target `T` ([`CommandTarget`]: an aggregate here, or a remote
 /// one's command set), each with the root of the stream it is for, in
 /// order: commands of types `T` decides ([`Decides`],
 /// [`Commands::to`]), and facts of types it ingests ([`Ingests`],
@@ -812,11 +812,11 @@ impl<T: CommandTarget> Commands<T> {
     }
 }
 
-impl<T: Domain> Commands<T> {
+impl<T: Aggregate> Commands<T> {
     /// These commands and `command`, one of `T`'s, for the stream of `T` at
-    /// `root`: a hand-written policy's way to send one of a domain's
+    /// `root`: a hand-written policy's way to send one of an aggregate's
     /// command payload.
-    pub fn send(self, root: Uuid, command: &<T as Domain>::Command) -> Commands<T> {
+    pub fn send(self, root: Uuid, command: &<T as Aggregate>::Command) -> Commands<T> {
         self.then(root, command.to_any(), false)
     }
 }
@@ -870,7 +870,7 @@ impl PolicyContext {
 
     /// The root of the stream the event was recorded on, the source's: the
     /// trigger's `stream.root`. A policy whose target stream is the source
-    /// stream's counterpart (the same root in another domain) sends its
+    /// stream's counterpart (the same root in another aggregate) sends its
     /// command there. The kernel's trigger always names its stream; a
     /// context built by hand whose trigger names none has the empty root.
     pub fn source_root(&self) -> &Uuid {
@@ -908,13 +908,13 @@ impl PolicyContext {
     }
 }
 
-/// The producing input's id `meta` names as the event's cause, either arm
-/// (decision 14.102).
+/// The producing input's id `meta` names as the event's cause, a command
+/// or a fact (decision 14.102); an event cause names none (decision 14.136).
 fn command_id_of(meta: &EventMeta) -> Option<&Uuid> {
     match &meta.causation {
         Some(Causation::Command(cause)) => cause.command_id.as_ref(),
         Some(Causation::Fact(cause)) => cause.fact_id.as_ref(),
-        None => None,
+        Some(Causation::Event(_)) | None => None,
     }
 }
 
@@ -931,7 +931,7 @@ fn fact_origin_of(meta: &EventMeta) -> Option<&FactOrigin> {
 }
 
 /// A projector written in the markup (`#[projector]`): one or more source
-/// domains, one instance per process, each event it marks handed to its
+/// aggregates, one instance per process, each event it marks handed to its
 /// handler for the event's type. It reaches the kernel as any projector
 /// does, on the projector port ([`Projected`]): registered with
 /// [`Registry::projector`](super::Registry::projector), run after commit
@@ -941,12 +941,12 @@ fn fact_origin_of(meta: &EventMeta) -> Option<&FactOrigin> {
 /// caught up from the store by a [`CatchUp`](super::CatchUp). Projectors run on the async
 /// command path, the only one (async everywhere), so there is no guard
 /// against blocking on a synchronous one. Several
-/// projectors on one domain each receive every committed event of it they
+/// projectors on one aggregate each receive every committed event of it they
 /// mark; one's failure does not stop the others.
 pub trait AsyncProjector: Send + 'static {
     /// Named in the error a failure raises.
     const NAME: &'static str;
-    /// The domains whose events it projects, by name, in marker order:
+    /// The aggregates whose events it projects, by name, in marker order:
     /// at least one. Its one instance receives the committed events of
     /// each, every stream's in its order;
     /// [`ProjectionContext::stream`] says which stream an event is from.
@@ -1187,7 +1187,7 @@ impl ProjectionContext {
 /// settles: there is no step cap.
 pub fn assert_step_idempotent<A, S, O, E>(instance: A, step: S, ctx: &Context) -> A
 where
-    A: Domain<State = A>,
+    A: Aggregate<State = A>,
     A::Event: fmt::Debug,
     S: Fn(&A, &Context) -> Result<O, E>,
     O: Emits<A>,
@@ -1231,14 +1231,14 @@ where
 }
 
 /// The test helper for a FACT's continuation step: the router's own
-/// `DomainDispatch::check_fact_step_idempotent` over `instance`'s table.
+/// `AggregateDispatch::check_fact_step_idempotent` over `instance`'s table.
 /// Runs `step` on `instance`, folds its own events in, runs it again there,
 /// and panics, naming what the second run did, unless it emitted nothing
 /// and continued nowhere. A step must be idempotent on its own result, or a
 /// chain through it never settles: there is no step cap.
 pub fn assert_fact_step_idempotent<A, S>(instance: &A, step: S, ctx: &CommandContext)
 where
-    A: Domain<State = A> + Clone + Send + Sync,
+    A: Aggregate<State = A> + Clone + Send + Sync,
     S: Fn(&A, &CommandContext) -> Result<FactEmit<A>, Bug>,
 {
     let seed = instance.clone();
@@ -1252,7 +1252,7 @@ where
 /// `ctx` is for, at the sequence it will be given, with the metadata the
 /// kernel will stamp it with ([`CommandContext::event_meta`] of `ctx`
 /// under `A`'s rules version), so the state decided is the state replayed.
-fn decided<A: Domain>(working: &mut A::State, event: &A::Event, ctx: &Context, index: usize) {
+fn decided<A: Aggregate>(working: &mut A::State, event: &A::Event, ctx: &Context, index: usize) {
     let meta = ctx.command.event_meta(A::RULES_VERSION);
     let page = PageContext {
         cover: ctx.command.cover.as_ref(),
@@ -1264,7 +1264,7 @@ fn decided<A: Domain>(working: &mut A::State, event: &A::Event, ctx: &Context, i
 
 // ---------------------------------------------------------------- the glue
 //
-// What angzarr-embedded-macros' expansion calls, and a hand-written domain,
+// What angzarr-embedded-macros' expansion calls, and a hand-written aggregate,
 // policy or projector calls the same way: stable, public API.
 
 /// `value` packed as its wire message: an `Any` whose type URL is its
@@ -1306,15 +1306,15 @@ pub fn decode_message<T: DomainMessage>(any: &Any) -> Result<Option<T>, PayloadE
         })
 }
 
-/// A marked-up domain's handlers, as angzarr-router dispatches them: what
+/// A marked-up aggregate's handlers, as angzarr-router dispatches them: what
 /// `#[aggregate]` and `#[process_manager]` generate, each marked handler
-/// registered on the router's table for the domain (`on_command`,
+/// registered on the router's table for the aggregate (`on_command`,
 /// `on_fact`).
-pub trait Routed: Domain {
+pub trait Routed: Aggregate {
     /// `table`, with every marked handler registered on it.
     fn route(
-        table: angzarr_router::domain::DomainDispatch<Self::State>,
-    ) -> angzarr_router::domain::DomainDispatch<Self::State>;
+        table: angzarr_router::aggregate::AggregateDispatch<Self::State>,
+    ) -> angzarr_router::aggregate::AggregateDispatch<Self::State>;
 }
 
 /// The context a handler reads: the router's, its instant included.
@@ -1363,12 +1363,12 @@ fn unreadable(any: &Any, error: Option<PayloadError>) -> angzarr_router::error::
 /// (decision 14.104): its events packed, and each continuation run on the
 /// state the router folds them into, with the [`Context`] of the router's,
 /// its failure as the router carries it ([`handler_error`]).
-fn routed<A>(emit: Emit<A>) -> angzarr_router::domain::Emit<A>
+fn routed<A>(emit: Emit<A>) -> angzarr_router::aggregate::Emit<A>
 where
-    A: Domain<State = A>,
+    A: Aggregate<State = A>,
 {
     let Emit { events, next } = emit;
-    let emitted = angzarr_router::domain::Emit::of(events.iter().map(|event| event.to_any()));
+    let emitted = angzarr_router::aggregate::Emit::of(events.iter().map(|event| event.to_any()));
     match next {
         None => emitted,
         Some(step) => emitted.then(move |state: &A, cctx: &CommandContext| {
@@ -1401,7 +1401,7 @@ fn handler_error(failed: Failed<TypedRefusal>) -> HandlerError {
 }
 
 /// Runs a command handler as ONE decision, for angzarr-router's
-/// `DomainDispatch::on_command` (a [`Routed`] domain's table): decodes
+/// `AggregateDispatch::on_command` (a [`Routed`] aggregate's table): decodes
 /// `any` as the command `C` (a payload that is not one is the router's
 /// ANGZARR_REASON_ANY_DECODE_FAILED, INTERNAL), calls `handler` with the
 /// instance, the command and the [`Context`] made of `cctx`, and answers
@@ -1411,16 +1411,16 @@ fn handler_error(failed: Failed<TypedRefusal>) -> HandlerError {
 /// decision as the router carries a typed refusal, under its status; there
 /// is no step cap.
 ///
-/// What `#[handles_cmd]` registers; a hand-written [`Routed`] domain
+/// What `#[handles_cmd]` registers; a hand-written [`Routed`] aggregate
 /// registers its own handler with it, as `#[aggregate]` would.
 pub fn run_command<A, C, O, E>(
     any: &Any,
     state: &A,
     cctx: &CommandContext,
     handler: impl FnOnce(&A, C, &Context) -> Result<O, E>,
-) -> Result<angzarr_router::domain::Emit<A>, HandlerError>
+) -> Result<angzarr_router::aggregate::Emit<A>, HandlerError>
 where
-    A: Domain<State = A>,
+    A: Aggregate<State = A>,
     C: DomainMessage,
     O: Emits<A>,
     E: Fails<A>,
@@ -1442,9 +1442,9 @@ pub fn run_rooted_command<A, C, O, E>(
     cctx: &CommandContext,
     key: impl FnOnce(&C) -> &str,
     handler: impl FnOnce(&A, C, &Context) -> Result<O, E>,
-) -> Result<angzarr_router::domain::Emit<A>, HandlerError>
+) -> Result<angzarr_router::aggregate::Emit<A>, HandlerError>
 where
-    A: Domain<State = A>,
+    A: Aggregate<State = A>,
     C: DomainMessage,
     O: Emits<A>,
     E: Fails<A>,
@@ -1458,7 +1458,7 @@ where
 
 /// An AGGREGATE_HANDLES command's window (decision 14.122, C-1048): the
 /// events of its stream after the command's expected sequence, as the
-/// domain's events `E` (upcast; a purge's tombstone is no event), empty at
+/// aggregate's events `E` (upcast; a purge's tombstone is no event), empty at
 /// the head. Its handler takes it by value and answers only through
 /// [`Window::resolve`]: a [`Resolved`] has no other constructor, and a
 /// window none but the kernel's ([`windowed`]), so a handler that ignores
@@ -1468,9 +1468,9 @@ pub struct Window<E> {
     events: Vec<E>,
 }
 
-/// The [`Window`] of domain `A`'s events: what an `#[aggregate]`'s
+/// The [`Window`] of aggregate `A`'s events: what an `#[aggregate]`'s
 /// AGGREGATE_HANDLES handler takes, `window: WindowOf<Self>`.
-pub type WindowOf<A> = Window<<A as Domain>::Event>;
+pub type WindowOf<A> = Window<<A as Aggregate>::Event>;
 
 impl<E> Window<E> {
     /// The window's events, oldest first.
@@ -1513,7 +1513,7 @@ pub fn windowed<A, C, O, E>(
     handler: impl FnOnce(&A, C, WindowOf<A>, &Context) -> Result<Resolved<O>, E>,
 ) -> Result<impl FnOnce(&A, C, &Context) -> Result<O, E>, HandlerError>
 where
-    A: Domain,
+    A: Aggregate,
 {
     let pages = cctx
         .window
@@ -1536,9 +1536,9 @@ fn decide<A, C, O, E>(
     command: C,
     ctx: &Context,
     handler: impl FnOnce(&A, C, &Context) -> Result<O, E>,
-) -> Result<angzarr_router::domain::Emit<A>, HandlerError>
+) -> Result<angzarr_router::aggregate::Emit<A>, HandlerError>
 where
-    A: Domain<State = A>,
+    A: Aggregate<State = A>,
     O: Emits<A>,
     E: Fails<A>,
 {
@@ -1548,7 +1548,7 @@ where
 }
 
 /// Runs a fact handler as ONE decision, for angzarr-router's
-/// `DomainDispatch::on_fact`: decodes `any` as the fact `F` and calls
+/// `AggregateDispatch::on_fact`: decodes `any` as the fact `F` and calls
 /// `handler`, whose answer is the router's `Result<FactEmit<A>, Bug>`. A
 /// payload that is not an `F` is a bug that keeps the router's code,
 /// ANGZARR_REASON_ANY_DECODE_FAILED (INTERNAL). A fact is never refused:
@@ -1561,9 +1561,9 @@ where
 ///
 /// ```compile_fail
 /// # use angzarr_embedded::markup::{run_fact, Context, DomainMessage, Emit};
-/// # use angzarr_embedded::angzarr_router::domain::CommandContext;
-/// # use angzarr_embedded::{Any, Domain};
-/// # fn commanding<A: Domain<State = A>, F: DomainMessage>(
+/// # use angzarr_embedded::angzarr_router::aggregate::CommandContext;
+/// # use angzarr_embedded::{Any, Aggregate};
+/// # fn commanding<A: Aggregate<State = A>, F: DomainMessage>(
 /// #     any: &Any, state: &A, cctx: &CommandContext,
 /// # ) {
 /// let _ = run_fact::<A, F>(any, state, cctx, |_: &A, _: F, _: &Context| {
@@ -1578,7 +1578,7 @@ pub fn run_fact<A, F>(
     handler: impl FnOnce(&A, F, &Context) -> Result<FactEmit<A>, Bug>,
 ) -> Result<FactEmit<A>, Bug>
 where
-    A: Domain<State = A>,
+    A: Aggregate<State = A>,
     F: DomainMessage,
 {
     let ctx = context_of(cctx);
@@ -1586,10 +1586,10 @@ where
     handler(state, fact, &ctx)
 }
 
-/// What a policy's Translate callback (`#[on_refused]`) answers on
+/// What a policy's ReactToRefusal callback (`#[on_refused]`) answers on
 /// success, for its source `S`: a fact `F` the source ingests
 /// ([`Ingests`]), the refusal translated, or a choice of such facts that
-/// implements it (angzarr-cli's generated `<Domain>Fact`). There is no
+/// implements it (angzarr-cli's generated `<Aggregate>Fact`). There is no
 /// declining and no pass-through (decision 14.89): a refusal the callback
 /// does not handle is its error, a bug. A callback answering anything else
 /// does not compile.
@@ -1606,7 +1606,7 @@ impl<S: Ingests<F>, F: DomainMessage> Translation<S> for F {
 
 /// [`Translation`] for a policy of several sources (decision 14.118): any
 /// fact, since which source ingests it is the trigger's to say, and the
-/// trigger is known only when the refusal comes. Its domain holds it to
+/// trigger is known only when the refusal comes. Its aggregate holds it to
 /// what it ingests when it is recorded: a fact it does not take is the
 /// policy's bad output (C-1076).
 macro_rules! translations {
@@ -1623,7 +1623,7 @@ translations!(A, B);
 translations!(A, B, C);
 translations!(A, B, C, D);
 
-/// A Translate callback's answer as [`Policy::on_refused`] returns it: its
+/// A ReactToRefusal callback's answer as [`Policy::on_refused`] returns it: its
 /// fact, one the policy's source `S` ingests, packed; or its error as a
 /// [`Report`], whose code and args are the dead letter's `cause`.
 pub fn translated_fact<S, T: Translation<S>, E: coded_diagnostic::Diagnostic>(
@@ -1653,8 +1653,8 @@ where
     Box::pin(run)
 }
 
-/// The state descriptor of a domain whose anchor is `S`: `S`'s full name
-/// (decision 14.101), what the registry lists a typed domain's state as.
+/// The state descriptor of an aggregate whose anchor is `S`: `S`'s full name
+/// (decision 14.101), what the registry lists a typed aggregate's state as.
 pub fn state_descriptor<S: prost::Name>() -> angzarr_proto::v1::StateDescriptor {
     angzarr_proto::v1::StateDescriptor {
         type_name: S::full_name(),
@@ -1708,7 +1708,7 @@ impl TypeName {
 /// ```
 ///
 /// One that overrides both opts in: it offers its state with every answer,
-/// which the kernel stores as the domain's storage policy says, and
+/// which the kernel stores as the aggregate's storage policy says, and
 /// resumes a fresh instance from one (docs/design/snapshots.md):
 ///
 /// ```text
@@ -1754,7 +1754,7 @@ pub trait Snapshots {
 }
 
 /// `state`'s [`Snapshots::snapshot`], as its anchor's wire type: what a
-/// marked-up domain's [`State::snapshot`](super::State::snapshot) offers.
+/// marked-up aggregate's [`State::snapshot`](super::State::snapshot) offers.
 pub fn snapshot_wire<S: Snapshots>(state: &S) -> Option<<S::Anchor as DomainMessage>::Wire> {
     state.snapshot().map(|anchor| anchor.to_wire())
 }
@@ -1762,7 +1762,7 @@ pub fn snapshot_wire<S: Snapshots>(state: &S) -> Option<<S::Anchor as DomainMess
 /// `wire` restored onto `state` ([`Snapshots::restore`]), once it reads as
 /// the anchor's domain type: a value it cannot hold is refused, naming
 /// the field, before `restore` sees it, the state left as it was. What a
-/// marked-up domain's [`State::restore`](super::State::restore) does.
+/// marked-up aggregate's [`State::restore`](super::State::restore) does.
 pub fn restore_wire<S: Snapshots>(
     state: &mut S,
     wire: <S::Anchor as DomainMessage>::Wire,

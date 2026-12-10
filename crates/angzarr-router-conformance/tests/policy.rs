@@ -90,7 +90,7 @@ async fn emits_one_reserve(w: &mut PolicyWorld, cause: u64) {
     );
 }
 
-#[then("the output carries no domain, no edition, no command id and no correlation")]
+#[then("the output carries no aggregate, no edition, no command id and no correlation")]
 async fn no_coordinator_fields(w: &mut PolicyWorld) {
     // An Output is a root, a payload in its arm and its cause, and nothing
     // else (decision 14.78): there is no field to carry them in.

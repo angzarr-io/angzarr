@@ -4,7 +4,7 @@
 //! | Measure | Instrument | Attributes | Why |
 //! |---|---|---|---|
 //! | [`Metrics::refused`] | counter [`REFUSALS`] | [`COMMAND_TYPE`], [`REFUSAL_TYPE`] | a refusal is an OK answer (rule A13, decision 14.124), so status metrics no longer show it |
-//! | [`Metrics::causation_depth`] | histogram [`CAUSATION_DEPTH`] | [`DOMAIN`] | no chain is capped (rule A21): a runaway shows in the depth of the inputs it sets off, alertable |
+//! | [`Metrics::causation_depth`] | histogram [`CAUSATION_DEPTH`] | [`AGGREGATE`] | no chain is capped (rule A21): a runaway shows in the depth of the inputs it sets off, alertable |
 //!
 //! A type is named by its full protobuf name (`orders.v1.CancelOrder`).
 //!
@@ -29,20 +29,20 @@ pub const CAUSATION_DEPTH: &str = "angzarr.causation_depth";
 pub const COMMAND_TYPE: &str = "command_type";
 /// The refusal's type, a [`REFUSALS`] attribute.
 pub const REFUSAL_TYPE: &str = "refusal_type";
-/// The domain that took the input, a [`CAUSATION_DEPTH`] attribute.
-pub const DOMAIN: &str = "domain";
+/// The aggregate that took the input, a [`CAUSATION_DEPTH`] attribute.
+pub const AGGREGATE: &str = "aggregate";
 
 /// What a runtime measures. Each method records and returns: a measure is
 /// never an error, and never holds up what it measures.
 pub trait Metrics: Send + Sync {
     /// A command of `command_type` was refused with a refusal of
-    /// `refusal_type`, by the business code of the domain that owns it.
+    /// `refusal_type`, by the business code of the aggregate that owns it.
     fn refused(&self, command_type: &str, refusal_type: &str);
 
-    /// `domain` took an input (a command or a fact) whose provenance
+    /// `aggregate` took an input (a command or a fact) whose provenance
     /// names causation depth `depth`: 0 for a client's or an external
     /// one, one more than its trigger's for a produced one.
-    fn causation_depth(&self, domain: &str, depth: u32);
+    fn causation_depth(&self, aggregate: &str, depth: u32);
 }
 
 /// One measure, as a [`Recorder`] keeps it.
@@ -53,7 +53,7 @@ pub enum Measure {
         refusal_type: String,
     },
     CausationDepth {
-        domain: String,
+        aggregate: String,
         depth: u32,
     },
 }
@@ -86,11 +86,14 @@ impl Recorder {
         counted.count() as u64
     }
 
-    /// The causation depths recorded for `domain`, in order.
-    pub fn depths(&self, domain: &str) -> Vec<u32> {
+    /// The causation depths recorded for `aggregate`, in order.
+    pub fn depths(&self, aggregate: &str) -> Vec<u32> {
         let held = self.held();
         let depths = held.iter().filter_map(|measure| match measure {
-            Measure::CausationDepth { domain: d, depth } if d == domain => Some(*depth),
+            Measure::CausationDepth {
+                aggregate: d,
+                depth,
+            } if d == aggregate => Some(*depth),
             _ => None,
         });
         depths.collect()
@@ -113,9 +116,9 @@ impl Metrics for Recorder {
         });
     }
 
-    fn causation_depth(&self, domain: &str, depth: u32) {
+    fn causation_depth(&self, aggregate: &str, depth: u32) {
         self.keep(Measure::CausationDepth {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
             depth,
         });
     }
@@ -131,7 +134,7 @@ mod otel {
     use opentelemetry::metrics::{Counter, Histogram, Meter};
     use opentelemetry::KeyValue;
 
-    use super::{Metrics, CAUSATION_DEPTH, COMMAND_TYPE, DOMAIN, REFUSALS, REFUSAL_TYPE};
+    use super::{Metrics, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, REFUSALS, REFUSAL_TYPE};
 
     /// The name of the meter [`GlobalOpenTelemetry`] takes from the
     /// global provider.
@@ -155,7 +158,7 @@ mod otel {
                     .build(),
                 depth: meter
                     .u64_histogram(CAUSATION_DEPTH)
-                    .with_description("the causation depth of each input taken, per domain")
+                    .with_description("the causation depth of each input taken, per aggregate")
                     .build(),
             }
         }
@@ -170,8 +173,8 @@ mod otel {
             self.refusals.add(1, &attributes);
         }
 
-        fn causation_depth(&self, domain: &str, depth: u32) {
-            let attributes = [KeyValue::new(DOMAIN, domain.to_string())];
+        fn causation_depth(&self, aggregate: &str, depth: u32) {
+            let attributes = [KeyValue::new(AGGREGATE, aggregate.to_string())];
             self.depth.record(u64::from(depth), &attributes);
         }
     }
@@ -195,8 +198,8 @@ mod otel {
             GlobalOpenTelemetry::instruments().refused(command_type, refusal_type);
         }
 
-        fn causation_depth(&self, domain: &str, depth: u32) {
-            GlobalOpenTelemetry::instruments().causation_depth(domain, depth);
+        fn causation_depth(&self, aggregate: &str, depth: u32) {
+            GlobalOpenTelemetry::instruments().causation_depth(aggregate, depth);
         }
     }
 }

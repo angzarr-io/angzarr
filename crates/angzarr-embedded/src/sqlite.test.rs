@@ -18,7 +18,7 @@ use crate::v1::{
     command_page, ClientProvenance, CommandBook, CommandPage, Cover, Sequence, Snapshot, Uuid,
 };
 use crate::{
-    pack, Answer, Any, Domain, EventStore, Failure, Handled, Kernel, KernelError,
+    pack, Aggregate, Answer, Any, EventStore, Failure, Handled, Kernel, KernelError,
     MemoryDeadLetters, Payload, PayloadError, PositionKey, PositionStore, Recovery, Registry,
     Sampled, SnapshotStore, State, StoreError, Stream, StreamRef, Timestamp, Upcaster,
 };
@@ -113,7 +113,7 @@ impl Diagnostic for Never {
 
 struct Tally;
 
-impl Domain for Tally {
+impl Aggregate for Tally {
     type State = Count;
     type Command = Add;
     type Fact = std::convert::Infallible;
@@ -128,14 +128,14 @@ impl Domain for Tally {
 }
 
 /// The tally's handler, on the router's table. A negative `n` is a bug
-/// in this toy: the handler panics, as a domain's bug would.
+/// in this toy: the handler panics, as an aggregate's bug would.
 fn tally_handlers(
-    table: crate::angzarr_router::domain::DomainDispatch<Count>,
-) -> crate::angzarr_router::domain::DomainDispatch<Count> {
+    table: crate::angzarr_router::aggregate::AggregateDispatch<Count>,
+) -> crate::angzarr_router::aggregate::AggregateDispatch<Count> {
     table.on_command("tally.v1.Add", |any, _, _| {
         let cmd = Add::from_any(any).expect("routed by type");
         assert!(cmd.n >= 0, "a tally never adds a negative");
-        Ok(crate::angzarr_router::domain::Emit::of([Added {
+        Ok(crate::angzarr_router::aggregate::Emit::of([Added {
             n: cmd.n,
         }
         .to_any()]))
@@ -175,7 +175,7 @@ fn sampled(seconds: i64) -> Sampled {
 /// `book` through the kernel for a `D` stream, over `store`, with the
 /// registry's policies: what an accepted command came to. No command
 /// these tests send is refused, so a refusal panics.
-async fn handle<D: Domain>(
+async fn handle<D: Aggregate>(
     store: &SqliteStore,
     registry: &Registry,
     book: CommandBook,
@@ -313,7 +313,7 @@ async fn a_database_path_never_lands_on_a_leftover() {
 
 fn ledger_cover() -> Cover {
     Cover {
-        domain: "ledger".to_string(),
+        aggregate: "ledger".to_string(),
         root: Some(ledger_root()),
         edition: None,
     }
@@ -649,7 +649,7 @@ async fn a_caught_up_catch_up_reads_each_stream_once() {
 /// round trips over 2N streams are twice its round trips over N, plus the
 /// same fixed few (the listings), so nothing it does per stream looks at
 /// every other stream. (That the statements themselves search one stream,
-/// not its whole domain, is angzarr-store-sqlite's
+/// not its whole aggregate, is angzarr-store-sqlite's
 /// `a_read_of_one_stream_searches_that_stream_alone`.)
 #[tokio::test]
 async fn a_resumes_round_trips_grow_with_its_streams_linearly() {

@@ -7,28 +7,28 @@ import "io/angzarr/v1/options.proto";
 message OrderState {
   option (io.angzarr.v1.component) = {
     component_name: "order"
-    aggregate: {domain: "order"}
+    aggregate: {aggregate: "order"}
   };
 }
 
 message ReturnsState {
   option (io.angzarr.v1.component) = {
     component_name: "returns"
-    aggregate: {domain: "returns"}
+    aggregate: {aggregate: "returns"}
   };
 }
 
 message InventoryState {
   option (io.angzarr.v1.component) = {
     component_name: "inventory"
-    aggregate: {domain: "inventory"}
+    aggregate: {aggregate: "inventory"}
   };
 }
 
 message ToInventory {
   option (io.angzarr.v1.component) = {
     component_name: "policy-to-inventory"
-    policy: {output_domain: "inventory" sends: "multi.v1.ReserveStock"}
+    policy: {output_aggregate: "inventory" sends: "multi.v1.ReserveStock"}
   };
 }
 

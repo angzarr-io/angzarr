@@ -17,8 +17,8 @@ use angzarr_store_sqlite::SqliteStore;
 use criterion::{BenchmarkId, Criterion, Throughput};
 use test_dir::TestDir;
 
+use crate::aggregate::{self, Tally};
 use crate::backing::{next_root, report_statements, runtime, Backing, Entry, Snapshots, Via};
-use crate::domain::{self, Tally};
 
 const LOADED: u32 = 1000;
 const STREAMS: u32 = 10;
@@ -103,7 +103,7 @@ async fn load_once(
     cold: bool,
     statements: &mut u64,
 ) -> Duration {
-    let registry = domain::registry();
+    let registry = aggregate::registry();
     let kernel = Kernel::new(&registry);
     let start = Instant::now();
     let opened;
@@ -115,7 +115,7 @@ async fn load_once(
     };
     let before = store.round_trips();
     let (stream, head) = kernel
-        .load::<Tally, _>(store, &domain::stream(root))
+        .load::<Tally, _>(store, &aggregate::stream(root))
         .await
         .expect("loads");
     let took = start.elapsed();
@@ -149,11 +149,11 @@ async fn catch_up_once(path: &Path, registry: &Registry, stored: bool) -> (Durat
     let store = Arc::new(SqliteStore::open(path).await.expect("opens"));
     let mut catch_up = match stored {
         true => CatchUp::tracked(
-            &[domain::DOMAIN],
+            &[aggregate::AGGREGATE],
             counting.clone(),
             Arc::new(DurablePositions::owning(Arc::clone(&store))),
         ),
-        false => CatchUp::new(&[domain::DOMAIN], counting.clone()),
+        false => CatchUp::new(&[aggregate::AGGREGATE], counting.clone()),
     }
     .expect("a source is named");
     let caught = catch_up
@@ -171,7 +171,7 @@ async fn catch_up_once(path: &Path, registry: &Registry, stored: bool) -> (Durat
 
 fn catch_up(c: &mut Criterion) {
     let mut group = group(c, "projector_catch_up");
-    let registry = domain::registry();
+    let registry = aggregate::registry();
     for events in [1000u32, 10_000] {
         group.throughput(Throughput::Elements(u64::from(events)));
         let name = "from-nothing";

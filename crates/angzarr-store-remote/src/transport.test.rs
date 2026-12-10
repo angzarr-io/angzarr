@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use angzarr_bus::{Body, Credit, Delivery, OrderingKey, Scope};
 use angzarr_ports::contract::{edition_stream, page};
 use angzarr_proto::v1::{Cover, EventBook};
-use angzarr_proto_transport_distributed::v1::DomainFrom;
+use angzarr_proto_transport_distributed::v1::{AggregateFrom, OneEdition};
 use tonic::transport::Endpoint;
 
 use super::*;
@@ -17,9 +17,9 @@ use crate::writer::{Asked, Then, Writer};
 /// How long a test waits for what must not come.
 const QUIET: Duration = Duration::from_millis(300);
 
-fn cover(domain: &str, n: u8) -> Cover {
+fn cover(aggregate: &str, n: u8) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(angzarr_proto::v1::Uuid::from_bytes([n; 16])),
         edition: None,
     }
@@ -43,11 +43,13 @@ fn book(stream: &Cover, sequences: std::ops::Range<u64>) -> EventBook {
     }
 }
 
-fn subscribed(domain: &str, seen: &[(&Cover, u64)], edition: Option<&str>) -> Asked {
-    Asked::Subscribe(DomainFrom {
-        domain: domain.to_string(),
+fn subscribed(aggregate: &str, seen: &[(&Cover, u64)], edition: Option<&str>) -> Asked {
+    Asked::Subscribe(AggregateFrom {
+        aggregate: aggregate.to_string(),
         seen: seen.iter().map(|(c, next)| cursor(c, *next)).collect(),
-        edition: edition.map(str::to_string),
+        edition: Some(OneEdition {
+            name: edition.map(str::to_string),
+        }),
     })
 }
 
@@ -76,16 +78,16 @@ fn books(queue: Vec<Delivery>) -> Books<'static> {
     }
 }
 
-fn received(domain: &str, sequence: u64) -> Delivery {
-    delivery(&cover(domain, 1), page(sequence, 1))
+fn received(aggregate: &str, sequence: u64) -> Delivery {
+    delivery(&cover(aggregate, 1), page(sequence, 1))
 }
 
-/// Why: a subscription is one domain on one timeline (`DomainFrom`), so a
-/// scope is subscribed domain by domain, on main and on each edition the
+/// Why: a subscription is one aggregate on one timeline (`AggregateFrom`), so a
+/// scope is subscribed aggregate by aggregate, on main and on each edition the
 /// writer lists, each stream from its own mark: an edition's sequences are
 /// apart from main's.
 #[tokio::test]
-async fn a_run_subscribes_each_domain_on_each_timeline_from_its_own_marks() {
+async fn a_run_subscribes_each_aggregate_on_each_timeline_from_its_own_marks() {
     let writer = Writer::default();
     let (a, ax, b) = (
         cover("a", 1),
@@ -124,7 +126,7 @@ async fn opened_now_an_unmarked_stream_is_subscribed_from_its_head() {
     writer.holds(one.clone(), vec![page(0, 1), page(1, 1)]);
     writer.holds(two.clone(), vec![page(0, 1)]);
     let store = writer.serve(None).await;
-    let scope = Scope::domain("a");
+    let scope = Scope::aggregate("a");
     let marks = [(one.clone(), 1)];
     Subscribed { store }
         .open(opening(&scope, &marks, Start::Now))
@@ -145,7 +147,7 @@ async fn received_events_are_delivered_in_order_and_a_repeat_is_dropped() {
     let a = cover("a", 1);
     writer.answers(vec![book(&a, 0..2)], Then::Hold);
     let store = writer.serve(None).await;
-    let scope = Scope::domain("a");
+    let scope = Scope::aggregate("a");
     let transport = Subscribed { store };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -173,7 +175,7 @@ async fn an_ended_subscription_resubscribes_from_what_was_received() {
     let a = cover("a", 1);
     writer.answers(vec![book(&a, 0..2)], Then::End);
     let store = writer.serve(None).await;
-    let scope = Scope::domain("a");
+    let scope = Scope::aggregate("a");
     let transport = Subscribed { store };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -205,7 +207,7 @@ async fn a_subscription_dropped_too_slow_resubscribes_from_its_cursors() {
     writer.answers(vec![book(&a, 0..3)], Then::TooSlow);
     writer.answers(vec![book(&a, 3..4)], Then::Hold);
     let store = writer.serve(None).await;
-    let scope = Scope::domain("a");
+    let scope = Scope::aggregate("a");
     let transport = Subscribed { store };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -236,7 +238,7 @@ async fn a_refused_resubscription_ends_the_run_in_an_error() {
     writer.answers(vec![book(&a, 0..1)], Then::End);
     writer.answers(Vec::new(), Then::Refuse);
     let store = writer.serve(None).await;
-    let scope = Scope::domain("a");
+    let scope = Scope::aggregate("a");
     let transport = Subscribed { store };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))

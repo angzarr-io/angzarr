@@ -24,7 +24,7 @@
 //! kernel never runs (a purge at the head read) the use case retries
 //! itself, waiting as the kernel waits ([`Runner::again`]).
 //!
-//! **A refusal is typed.** The domain's typed refusal comes back as its
+//! **A refusal is typed.** The aggregate's typed refusal comes back as its
 //! object, decoded ([`Refusal`]), matched as a value, never by its code;
 //! what kept a command from being decided at all is [`Unrun`], for each
 //! use case to report as its own error.
@@ -43,8 +43,8 @@ use std::time::Duration;
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
 use angzarr_embedded::{
-    Answer, DeadLetter, Domain, Failure, Handled, Kernel, OnRetryable, Payload, Recovery, Registry,
-    Rejected, Sampled, Store, Wait,
+    Aggregate, Answer, DeadLetter, Failure, Handled, Kernel, OnRetryable, Payload, Recovery,
+    Registry, Rejected, Sampled, Store, Wait,
 };
 use coded_diagnostic::Report;
 
@@ -137,7 +137,7 @@ impl<D: Delay + Jitter + Send> Wait for Ported<'_, D> {
     }
 }
 
-/// A domain's refusal of a command, as the use case reads it: its typed
+/// An aggregate's refusal of a command, as the use case reads it: its typed
 /// refusal object, decoded as `R` (`None` for one of another type, the
 /// coordinator's `ExpectedSequenceMismatch` among them), and as reported.
 #[derive(Clone, PartialEq, Debug)]
@@ -158,7 +158,7 @@ pub enum Unrun {
 }
 
 /// What [`Runner::run`] needs besides the store and the command: the
-/// registry the command's domain is in, the clock that stamps it, the
+/// registry the command's aggregate is in, the clock that stamps it, the
 /// ports the kernel waits on, the retry it runs under, and where the dead
 /// letters its calls answer are gathered for the use case to return.
 pub struct Runner<'a, C, D> {
@@ -182,7 +182,7 @@ impl<C: Clock, D: Delay + Jitter + Send> Runner<'_, C, D> {
         command_id: &Uuid,
     ) -> Result<Result<Handled, Refusal<R>>, Unrun>
     where
-        A: Domain,
+        A: Aggregate,
         R: DomainMessage,
         S: Store,
     {
@@ -217,7 +217,7 @@ impl<C: Clock, D: Delay + Jitter + Send> Runner<'_, C, D> {
         shape: impl FnMut(&A::State) -> (Option<P>, T),
     ) -> Result<Result<(Option<Handled>, T), Refusal<R>>, Unrun>
     where
-        A: Domain,
+        A: Aggregate,
         R: DomainMessage,
         S: Store,
         P: Payload,
@@ -278,7 +278,7 @@ impl<C: Clock, D: Delay + Jitter + Send> Runner<'_, C, D> {
     }
 
     /// What the kernel answered, as the use case reads it: its answer, or
-    /// the domain's typed refusal; a retryable failure, which has had the
+    /// the aggregate's typed refusal; a retryable failure, which has had the
     /// kernel's retries, given up on at once ([`Unrun::GaveUp`]); any
     /// other failure, [`Unrun::Failed`].
     fn settled<H, R: DomainMessage>(
@@ -306,7 +306,7 @@ fn kernel<'k>(registry: &'k Registry, retry: OnRetryable, waits: &'k dyn Wait) -
     Kernel::new(registry).on_retryable(retry).wait_with(waits)
 }
 
-// The tests' toy domain and fakes.
+// The tests' toy aggregate and fakes.
 #[cfg(test)]
 #[path = "note.test.rs"]
 mod note;

@@ -4,7 +4,7 @@
 // Regenerated every build; the implementations are the user's and are
 // never touched.
 
-/// The adapter layer: each component's angzarr-embedded markup, every handler delegating to the component's interface (the domain layer's trait) on its implementation (the user's). A domain's handlers fail with the generated layer's `Failed`, whose size is not the application's to choose.
+/// The adapter layer: each component's angzarr-embedded markup, every handler delegating to the component's interface (the domain layer's trait) on its implementation (the user's). An aggregate's handlers fail with the generated layer's `Failed`, whose size is not the application's to choose.
 #[allow(clippy::result_large_err)]
 pub mod adapters {
     #[allow(unused_imports)]
@@ -28,7 +28,7 @@ pub mod adapters {
         }
     }
     #[aggregate(
-        domain = "ledger",
+        aggregate = "ledger",
         command = LedgerStateCommand,
         event = LedgerStateEvent
     )]
@@ -193,7 +193,11 @@ pub mod adapters {
             &self.0
         }
     }
-    #[aggregate(domain = "audit", command = AuditStateCommand, event = AuditStateEvent)]
+    #[aggregate(
+        aggregate = "audit",
+        command = AuditStateCommand,
+        event = AuditStateEvent
+    )]
     #[allow(clippy::result_large_err)]
     impl AuditState {
         #[handles_cmd(Audit, refuses(PostRefused, Unreasoned))]

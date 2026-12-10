@@ -2,9 +2,9 @@
 //! at build time from its protos (decision 14.42): its name in an
 //! application (decision 14.87), the build's version as its rules version,
 //! and, in the arm of its kind (decision 14.78), what that kind has: an
-//! aggregate's domain and state, a process manager's domain, state and
-//! starting types, a policy's derived input domain and its output domain,
-//! a projector's derived input domains. Types are named by their
+//! aggregate's name and state, a process manager's aggregate, state and
+//! starting types, a policy's derived input aggregate and its output aggregate,
+//! a projector's derived input aggregates. Types are named by their
 //! fully-qualified name, never a type URL (decision 14.101). The business
 //! process answers `ComponentService.Describe` with it unchanged; the
 //! coordinator validates it.
@@ -79,25 +79,25 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
     };
     let kind = match component.kind {
         ComponentKind::Aggregate => Kind::Aggregate(AggregateDescriptor {
-            domain: component.domain.clone(),
+            aggregate: component.aggregate.clone(),
             state: state(),
             commands: commands(component),
             events: events(component),
         }),
         ComponentKind::ProcessManager => Kind::ProcessManager(ProcessManagerDescriptor {
-            domain: component.domain.clone(),
+            aggregate: component.aggregate.clone(),
             state: state(),
-            input_domains: component.sources.clone(),
+            input_aggregates: component.sources.clone(),
             starting_types: component.starting_types.clone(),
             sends: component.sends.clone(),
         }),
         ComponentKind::Policy => Kind::Policy(PolicyDescriptor {
-            input_domains: component.sources.clone(),
-            output_domain: component.output_domain.clone(),
+            input_aggregates: component.sources.clone(),
+            output_aggregate: component.output_aggregate.clone(),
             sends: component.sends.clone(),
         }),
         ComponentKind::Projector => Kind::Projector(ProjectorDescriptor {
-            input_domains: component.sources.clone(),
+            input_aggregates: component.sources.clone(),
         }),
     };
     ComponentDescriptor {
@@ -146,7 +146,7 @@ fn events(component: &Component) -> Vec<EventDescriptor> {
 
 /// The Rust build layer's descriptors (`angzarr-descriptors.rs`): every
 /// component's in `files` but those a child process serves, which has its
-/// own: `remote` names a domain by its stream domain, a policy or a
+/// own: `remote` names an aggregate by its stream aggregate, a policy or a
 /// projector by its name in the application.
 pub fn descriptors_rs(
     descriptor_set: &[u8],
@@ -157,7 +157,7 @@ pub fn descriptors_rs(
     let entries = build(descriptor_set, files, rules_version)?
         .into_iter()
         .filter(|(c, _)| {
-            !remote.contains(&c.domain.as_str()) && !remote.contains(&c.component_name.as_str())
+            !remote.contains(&c.aggregate.as_str()) && !remote.contains(&c.component_name.as_str())
         })
         .map(|(_, d)| {
             let name = d.name;

@@ -26,7 +26,7 @@ fn named(kind: Kind) -> ComponentDescriptor {
 
 fn aggregate() -> AggregateDescriptor {
     AggregateDescriptor {
-        domain: "order".to_string(),
+        aggregate: "order".to_string(),
         state: state(),
         ..AggregateDescriptor::default()
     }
@@ -34,7 +34,7 @@ fn aggregate() -> AggregateDescriptor {
 
 fn process_manager() -> ProcessManagerDescriptor {
     ProcessManagerDescriptor {
-        domain: "order".to_string(),
+        aggregate: "order".to_string(),
         state: state(),
         starting_types: vec!["toy.Start".to_string()],
         ..ProcessManagerDescriptor::default()
@@ -43,15 +43,15 @@ fn process_manager() -> ProcessManagerDescriptor {
 
 fn policy() -> PolicyDescriptor {
     PolicyDescriptor {
-        input_domains: vec!["cart".to_string()],
-        output_domain: "inventory".to_string(),
+        input_aggregates: vec!["cart".to_string()],
+        output_aggregate: "inventory".to_string(),
         ..PolicyDescriptor::default()
     }
 }
 
 fn projector() -> ProjectorDescriptor {
     ProjectorDescriptor {
-        input_domains: vec!["cart".to_string()],
+        input_aggregates: vec!["cart".to_string()],
     }
 }
 
@@ -117,17 +117,17 @@ fn each_rule_refuses_under_its_key() {
         ),
         (
             named(Kind::Aggregate(AggregateDescriptor {
-                domain: String::new(),
+                aggregate: String::new(),
                 ..aggregate()
             })),
-            "ANGZARR_REASON_DESCRIPTOR_NO_DOMAIN",
+            "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE",
         ),
         (
             named(Kind::ProcessManager(ProcessManagerDescriptor {
-                domain: String::new(),
+                aggregate: String::new(),
                 ..process_manager()
             })),
-            "ANGZARR_REASON_DESCRIPTOR_NO_DOMAIN",
+            "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE",
         ),
         (
             named(Kind::Aggregate(AggregateDescriptor {
@@ -145,23 +145,23 @@ fn each_rule_refuses_under_its_key() {
         ),
         (
             named(Kind::Policy(PolicyDescriptor {
-                input_domains: Vec::new(),
+                input_aggregates: Vec::new(),
                 ..policy()
             })),
-            "ANGZARR_REASON_NO_INPUT_DOMAIN",
+            "ANGZARR_REASON_NO_INPUT_AGGREGATE",
         ),
         (
             named(Kind::Policy(PolicyDescriptor {
-                output_domain: String::new(),
+                output_aggregate: String::new(),
                 ..policy()
             })),
-            "ANGZARR_REASON_POLICY_NO_OUTPUT_DOMAIN",
+            "ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE",
         ),
         (
             named(Kind::Projector(ProjectorDescriptor {
-                input_domains: Vec::new(),
+                input_aggregates: Vec::new(),
             })),
-            "ANGZARR_REASON_NO_INPUT_DOMAIN",
+            "ANGZARR_REASON_NO_INPUT_AGGREGATE",
         ),
     ] {
         assert_eq!(refused(descriptor.clone()), key, "{descriptor:?}");
@@ -171,12 +171,12 @@ fn each_rule_refuses_under_its_key() {
 #[test]
 fn a_refusal_names_the_component_and_its_kind() {
     let refusal = validate_descriptor(&named(Kind::Projector(ProjectorDescriptor {
-        input_domains: Vec::new(),
+        input_aggregates: Vec::new(),
     })))
     .unwrap_err();
     assert_eq!(
         refusal,
-        super::Misconfigured::NoInputDomain {
+        super::Misconfigured::NoInputAggregate {
             component: "order".to_string(),
             kind: "COMPONENT_KIND_PROJECTOR".to_string(),
         }

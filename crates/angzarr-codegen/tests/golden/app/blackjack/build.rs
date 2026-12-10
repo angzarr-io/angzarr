@@ -4,7 +4,7 @@
 //! The application's generated layer, into OUT_DIR (`angzarr-app.rs`,
 //! which src/main.rs includes): the wire types, the markup domain layer,
 //! the adapters, the descriptors and `register()`,
-//! from the protos and angzarr.yaml; a domain angzarr.yaml serves from a
+//! from the protos and angzarr.yaml; an aggregate angzarr.yaml serves from a
 //! child process is its command and event sets, and `register()`
 //! registers the in-process components angzarr.yaml lists.
 

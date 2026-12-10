@@ -1,4 +1,4 @@
-//! A fake remote domain for the host's tests: this very test binary, run
+//! A fake remote aggregate for the host's tests: this very test binary, run
 //! again as the child. The host launches it as
 //! `<test binary> --exact fake_child::entry --nocapture` with
 //! `ANGZARR_FAKE_CHILD` set to a mode; [`entry`] is a no-op in every other
@@ -110,9 +110,9 @@ pub(crate) const KIND_ENV: &str = "ANGZARR_FAKE_KIND";
 /// A process manager's starting types, comma-separated, as its descriptor
 /// lists them.
 pub(crate) const STARTING_ENV: &str = "ANGZARR_FAKE_STARTING";
-/// A policy's or projector's input domain.
+/// A policy's or projector's input aggregate.
 pub(crate) const INPUT_ENV: &str = "ANGZARR_FAKE_INPUT";
-/// A policy's target domain.
+/// A policy's target aggregate.
 pub(crate) const TARGET_ENV: &str = "ANGZARR_FAKE_TARGET";
 /// The file a policy or projector logs its calls to.
 pub(crate) const LOG_ENV: &str = "ANGZARR_FAKE_LOG";
@@ -120,9 +120,9 @@ pub(crate) const LOG_ENV: &str = "ANGZARR_FAKE_LOG";
 pub(crate) const HEALTH_ENV: &str = "ANGZARR_FAKE_HEALTH";
 /// The Unix socket a child reads its health from, byte by byte.
 pub(crate) const CONTROL_ENV: &str = "ANGZARR_FAKE_CONTROL";
-/// The domain an aggregate or process manager describes; its described
+/// The aggregate an aggregate or process manager describes; its described
 /// name when unset.
-pub(crate) const DOMAIN_ENV: &str = "ANGZARR_FAKE_DOMAIN";
+pub(crate) const AGGREGATE_ENV: &str = "ANGZARR_FAKE_AGGREGATE";
 /// A path: while a file is there, a health `Check` never answers.
 pub(crate) const CHECK_HANG_ENV: &str = "ANGZARR_FAKE_CHECK_HANG";
 
@@ -231,14 +231,14 @@ pub(crate) fn launch() -> Vec<String> {
     ]
 }
 
-/// A domain whose child is the fake in `mode`, describing itself as
+/// An aggregate whose child is the fake in `mode`, describing itself as
 /// `name`. Its language is Python, whose default launch (uv) the config's
 /// `launch` overrides: the fake is what runs.
-pub(crate) fn domain(name: &str, described: &str, mode: &str) -> ComponentConfig {
+pub(crate) fn aggregate(name: &str, described: &str, mode: &str) -> ComponentConfig {
     ComponentConfig {
         name: name.to_string(),
         language: "python".to_string(),
-        kind: crate::config::ComponentKindConfig::Domain,
+        kind: crate::config::ComponentKindConfig::Aggregate,
         upcasts: None,
         launch: Some(launch()),
         entry: vec!["-m".to_string(), "never.used".to_string()],
@@ -246,20 +246,20 @@ pub(crate) fn domain(name: &str, described: &str, mode: &str) -> ComponentConfig
         env: BTreeMap::from([
             (MODE_ENV.to_string(), mode.to_string()),
             (NAME_ENV.to_string(), described.to_string()),
-            (DOMAIN_ENV.to_string(), name.to_string()),
+            (AGGREGATE_ENV.to_string(), name.to_string()),
         ]),
         expose: Default::default(),
         scaffold: Default::default(),
     }
 }
 
-/// A config of `domains`, with short waits so the tests are quick.
-pub(crate) fn config(domains: Vec<ComponentConfig>) -> HostConfig {
+/// A config of `aggregates`, with short waits so the tests are quick.
+pub(crate) fn config(aggregates: Vec<ComponentConfig>) -> HostConfig {
     HostConfig {
         store: Default::default(),
         policy: Default::default(),
         retry: Default::default(),
-        components: domains,
+        components: aggregates,
         supervision: Supervision {
             handshake_timeout_ms: 20_000,
             initial_backoff_ms: 50,
@@ -552,9 +552,9 @@ impl ComponentService for Fake {
     ) -> Result<Response<pb::ComponentDescriptor>, Status> {
         use pb::component_descriptor::Kind;
         let env = |name| std::env::var(name).unwrap_or_default();
-        // The domain it serves: its component entry's name
-        // ([`DOMAIN_ENV`]), else its described name.
-        let domain = match env(DOMAIN_ENV) {
+        // The aggregate it serves: its component entry's name
+        // ([`AGGREGATE_ENV`]), else its described name.
+        let aggregate = match env(AGGREGATE_ENV) {
             named if !named.is_empty() => named,
             _ => self.name.clone(),
         };
@@ -563,24 +563,24 @@ impl ComponentService for Fake {
         });
         let kind = match env(KIND_ENV).as_str() {
             kind::POLICY => Kind::Policy(pb::PolicyDescriptor {
-                input_domains: [env(INPUT_ENV)]
+                input_aggregates: [env(INPUT_ENV)]
                     .into_iter()
                     .filter(|d| !d.is_empty())
                     .collect(),
-                output_domain: env(TARGET_ENV),
+                output_aggregate: env(TARGET_ENV),
                 // What its React answers (decision 14.126).
                 sends: [HOLD, HOLD_TOO_MUCH]
                     .map(|url| url.trim_start_matches('/').to_string())
                     .to_vec(),
             }),
             kind::PROJECTOR => Kind::Projector(pb::ProjectorDescriptor {
-                input_domains: [env(INPUT_ENV)]
+                input_aggregates: [env(INPUT_ENV)]
                     .into_iter()
                     .filter(|d| !d.is_empty())
                     .collect(),
             }),
             kind::PROCESS_MANAGER => Kind::ProcessManager(pb::ProcessManagerDescriptor {
-                domain: domain.clone(),
+                aggregate: aggregate.clone(),
                 state,
                 starting_types: env(STARTING_ENV)
                     .split(',')
@@ -590,7 +590,7 @@ impl ComponentService for Fake {
                 ..pb::ProcessManagerDescriptor::default()
             }),
             _ => Kind::Aggregate(pb::AggregateDescriptor {
-                domain: domain.clone(),
+                aggregate: aggregate.clone(),
                 state,
                 commands: refusing_commands(),
                 events: Vec::new(),
@@ -722,18 +722,21 @@ impl PolicyService for Fake {
         Ok(Response::new(cpb::ReactResponse { outputs }))
     }
 
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        request: Request<cpb::TranslateRequest>,
-    ) -> Result<Response<cpb::TranslateResponse>, Status> {
+        request: Request<cpb::ReactToRefusalRequest>,
+    ) -> Result<Response<cpb::ReactResponse>, Status> {
         let request = request.into_inner();
         let typed = (request.refusal.as_ref()).map_or(String::new(), |any| any.type_url.clone());
         log(&format!("refused {typed}"));
         let refused = (request.command.and_then(|c| c.page))
             .and_then(|page| page.payload)
             .map_or(String::new(), |any| any.type_url);
-        Ok(Response::new(cpb::TranslateResponse {
-            fact: Some(packed(SEAT_RELEASED, refused.into_bytes())),
+        Ok(Response::new(cpb::ReactResponse {
+            outputs: vec![angzarr_router::policy::fact(
+                None,
+                packed(SEAT_RELEASED, refused.into_bytes()),
+            )],
         }))
     }
 }

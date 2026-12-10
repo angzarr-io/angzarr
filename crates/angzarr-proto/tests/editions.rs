@@ -14,7 +14,7 @@ use prost::{Message, Name};
 
 fn stream(edition: &str) -> Cover {
     Cover {
-        domain: "player".into(),
+        aggregate: "player".into(),
         root: Some(Uuid {
             value: vec![7; 16].into(),
         }),
@@ -25,7 +25,7 @@ fn stream(edition: &str) -> Cover {
 #[test]
 fn a_meta_event_is_one_kind_today_the_edition_creation() {
     let fork = MetaEvent {
-        kind: Some(meta_event::Kind::Created(EditionCreated {})),
+        kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
     };
     assert_eq!(MetaEvent::decode(&*fork.encode_to_vec()).unwrap(), fork);
     // created is field 1, and the creation itself is empty: its page's

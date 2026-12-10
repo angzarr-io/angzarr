@@ -11,7 +11,7 @@ use super::*;
 fn parses_the_increase_request_skeleton() {
     let req: cpb::HandleRequest = parse_txtpb(HANDLE_REQUEST, SKEL_INCREASE);
     let book = req.command.expect("a command book");
-    assert_eq!(book.cover.as_ref().expect("cover").domain, "counter");
+    assert_eq!(book.cover.as_ref().expect("cover").aggregate, "counter");
     let page = book.page.expect("page");
     assert!(matches!(
         page.provenance,

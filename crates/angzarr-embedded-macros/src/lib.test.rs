@@ -5,18 +5,18 @@
 use proc_macro2::TokenStream as Tokens;
 use quote::quote;
 
-use super::{domain, flow, Flow, Kind};
+use super::{expand_aggregate, flow, Flow, Kind};
 
 /// The aggregate expansion's error for `item`, under `attr`.
 fn refused(kind: Kind, attr: Tokens, item: Tokens) -> String {
-    match domain(attr, item, kind) {
+    match expand_aggregate(attr, item, kind) {
         Ok(_) => panic!("expanded, but should be refused"),
         Err(error) => error.to_string(),
     }
 }
 
 fn lamp(item: Tokens) -> String {
-    refused(Kind::Aggregate, quote!(domain = "lamp"), item)
+    refused(Kind::Aggregate, quote!(aggregate = "lamp"), item)
 }
 
 #[test]
@@ -51,11 +51,11 @@ fn a_command_listing_no_refusal_that_refuses_is_refused() {
 }
 
 /// A command that lists no refusal fails with `Failed<Unrefusable>`, and
-/// the domain's rejection is a typed refusal.
+/// the aggregate's rejection is a typed refusal.
 #[test]
 fn a_command_listing_no_refusal_fails_unrefusable() {
-    let expanded = domain(
-        quote!(domain = "lamp"),
+    let expanded = expand_aggregate(
+        quote!(aggregate = "lamp"),
         quote! {
             impl Lamp {
                 #[handles_cmd(On)]
@@ -95,8 +95,8 @@ fn only_a_failed_of_one_argument_is_looked_through() {
 
 #[test]
 fn a_refusing_handler_may_fail_with_its_choice() {
-    domain(
-        quote!(domain = "lamp"),
+    expand_aggregate(
+quote!(aggregate = "lamp"),
         quote! {
             impl Lamp {
                 #[handles_cmd(On, refuses(Burnt))]
@@ -198,8 +198,8 @@ fn a_fact_handler_returning_a_result_is_refused() {
 /// types, its one failure a bug.
 #[test]
 fn a_fact_handler_returning_a_fact_emit_is_accepted() {
-    let expanded = domain(
-        quote!(domain = "lamp"),
+    let expanded = expand_aggregate(
+        quote!(aggregate = "lamp"),
         quote! {
             impl Lamp {
                 #[handles_fact(Cut)]
@@ -278,11 +278,11 @@ fn a_command_handler_returning_a_fact_emit_is_refused() {
 /// with `signature`, in an aggregate or a process manager.
 fn handled(kind: Kind, marker: &str, args: Tokens, signature: Tokens) -> Result<String, String> {
     let attr = match kind {
-        Kind::Aggregate => quote!(domain = "lamp"),
-        Kind::ProcessManager => quote!(domain = "timer"),
+        Kind::Aggregate => quote!(aggregate = "lamp"),
+        Kind::ProcessManager => quote!(aggregate = "timer"),
     };
     let marker = quote::format_ident!("{marker}");
-    domain(
+    expand_aggregate(
         attr,
         quote! {
             impl Lamp {
@@ -446,8 +446,8 @@ fn the_two_attributes_share_the_one_handler_per_type_rule() {
 /// generator gives them) is cross-checked against its `starts` markers; with
 /// none given, nothing is checked.
 fn timer(args: Tokens) -> Result<String, String> {
-    domain(
-        quote!(domain = "timer", #args),
+    expand_aggregate(
+quote!(aggregate = "timer", #args),
         quote! {
             impl Timer {
                 #[handles_cmd(Start, starts)]
@@ -492,7 +492,7 @@ fn a_starts_marker_the_starting_types_omit_is_refused() {
 fn starting_types_on_an_aggregate_is_refused() {
     let error = refused(
         Kind::Aggregate,
-        quote!(domain = "lamp", starting_types = [On]),
+        quote!(aggregate = "lamp", starting_types = [On]),
         quote! {
             impl Lamp {
                 #[handles_cmd(On)]
@@ -506,10 +506,10 @@ fn starting_types_on_an_aggregate_is_refused() {
     );
 }
 
-/// A domain takes no `#[on_refused]`: a refusal reaches the policy's
-/// Translate callback, never a domain.
+/// An aggregate takes no `#[on_refused]`: a refusal reaches the policy's
+/// ReactToRefusal callback, never an aggregate.
 #[test]
-fn an_on_refused_on_a_domain_is_refused() {
+fn an_on_refused_on_an_aggregate_is_refused() {
     for marker in [quote!(#[on_refused]), quote!(#[on_refused(On)])] {
         let error = lamp(quote! {
             impl Lamp {
@@ -517,7 +517,10 @@ fn an_on_refused_on_a_domain_is_refused() {
                 fn on_refused(&self, refused: &Refused) -> Result<Dark, Infallible> { todo!() }
             }
         });
-        assert!(error.contains("a domain has no `#[on_refused]`"), "{error}");
+        assert!(
+            error.contains("an aggregate has no `#[on_refused]`"),
+            "{error}"
+        );
     }
 }
 
@@ -536,7 +539,7 @@ fn starts_on_an_aggregate_is_refused() {
 fn starts_on_an_applier_is_refused() {
     let error = refused(
         Kind::ProcessManager,
-        quote!(domain = "timer"),
+        quote!(aggregate = "timer"),
         quote! {
             impl Timer {
                 #[applies(Rang, starts)]
@@ -563,8 +566,8 @@ fn refuses_on_a_fact_handler_is_refused() {
 
 #[test]
 fn a_process_manager_marking_no_input_starts_declares_no_starting_type() {
-    let expanded = domain(
-        quote!(domain = "timer"),
+    let expanded = expand_aggregate(
+        quote!(aggregate = "timer"),
         quote! {
             impl Timer {
                 #[handles_fact(Ring)]
@@ -598,7 +601,7 @@ fn policy(item: Tokens) -> Result<String, String> {
     .map_err(|error| error.to_string())
 }
 
-/// A policy's one Translate callback is its `on_refused` (decision 14.89);
+/// A policy's one ReactToRefusal callback is its `on_refused` (decision 14.89);
 /// with none, the trait's default answers every refusal a bug.
 #[test]
 fn a_policys_one_translate_callback_is_its_on_refused() {
@@ -632,7 +635,7 @@ fn a_policys_translate_callback_is_one_of_its_shape() {
                     fn again(&self, refused: &Refused) -> Result<Lost, Infallible> { todo!() }
                 }
             },
-            "a second Translate callback: `refused`",
+            "a second ReactToRefusal callback: `refused`",
         ),
         (
             quote! {
@@ -733,7 +736,7 @@ fn a_policys_sources_are_a_list_of_domain_types() {
         quote!(name = "s", sources = [1], target = B, sends = []),
     ] {
         let error = expand(attr.clone()).expect_err("refused").to_string();
-        assert!(error.contains("`sources = [<domain>"), "{attr}: {error}");
+        assert!(error.contains("`sources = [<aggregate>"), "{attr}: {error}");
     }
 }
 
@@ -779,7 +782,7 @@ fn an_unknown_flow_argument_names_the_usage() {
 /// `source`, a bare type, an empty list and anything else in the list are
 /// refused.
 #[test]
-fn a_projectors_sources_are_a_list_of_domains() {
+fn a_projectors_sources_are_a_list_of_aggregates() {
     let refused = |attr: Tokens| {
         flow(attr, quote!(impl P {}), Flow::Projector)
             .expect_err("refused")
@@ -797,11 +800,11 @@ fn a_projectors_sources_are_a_list_of_domains() {
         );
     }
     let error = refused(quote!(name = "p", sources = []));
-    assert!(error.contains("at least one source domain"), "{error}");
+    assert!(error.contains("at least one source aggregate"), "{error}");
 }
 
 /// Each source is its name: a string as written, a type as its
-/// `Domain::NAME`, in order.
+/// `Aggregate::NAME`, in order.
 #[test]
 fn a_projectors_sources_are_named_in_order() {
     let expanded = flow(
@@ -811,7 +814,7 @@ fn a_projectors_sources_are_named_in_order() {
     )
     .expect("expanded")
     .to_string();
-    let wallet = quote!(<Wallet as ::angzarr_embedded::Domain>::NAME).to_string();
+    let wallet = quote!(<Wallet as ::angzarr_embedded::Aggregate>::NAME).to_string();
     let sources =
         format!("const SOURCES : & 'static [& 'static str] = & [{wallet} , \"lamp\" ,] ;");
     assert!(expanded.contains(&sources), "{expanded}");
@@ -819,7 +822,7 @@ fn a_projectors_sources_are_named_in_order() {
 
 /// `lamp`'s aggregate expansion of `item`, which must expand.
 fn expanded(kind: Kind, item: Tokens) -> String {
-    domain(quote!(domain = "lamp"), item, kind)
+    expand_aggregate(quote!(aggregate = "lamp"), item, kind)
         .expect("expands")
         .to_string()
 }
@@ -851,7 +854,7 @@ fn a_commands_conflict_mode_reaches_its_descriptor() {
 }
 
 /// Events declared commuting on both sides (the owner's ruling Q8) reach
-/// the domain's event descriptors, each naming the other.
+/// the aggregate's event descriptors, each naming the other.
 #[test]
 fn a_pair_declared_on_both_sides_reaches_the_event_descriptors() {
     let expansion = expanded(
@@ -911,7 +914,7 @@ fn a_commuting_event_not_its_own_is_refused() {
 fn a_conflict_declaration_where_it_means_nothing_is_refused() {
     let pm = refused(
         Kind::ProcessManager,
-        quote!(domain = "lamp"),
+        quote!(aggregate = "lamp"),
         quote! {
             impl Lamp {
                 #[applies(Lit, commutes_with(Lit))]

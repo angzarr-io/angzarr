@@ -1,12 +1,12 @@
 //! Running a command through the kernel: the retry, its waits on the
 //! ports, a refusal typed, a shaped command shaped again. The toy note
-//! (`note.test.rs`) is the domain the commands go to; any marked-up one
+//! (`note.test.rs`) is the aggregate the commands go to; any marked-up one
 //! would do.
 
 use std::time::Duration;
 
 use crate::note::{
-    Erase, FakeClock, FakeDelay, Note, NoteCommand, NoteRejection, Rewrite, Write, NOTE_DOMAIN,
+    Erase, FakeClock, FakeDelay, Note, NoteCommand, NoteRejection, Rewrite, Write, NOTE_AGGREGATE,
 };
 use angzarr_embedded::angzarr_ports::memory::MemoryStore;
 use angzarr_embedded::testing::{block_on_ready as ready, At, Fault, FaultyStore};
@@ -32,7 +32,7 @@ fn registry() -> Registry {
 }
 
 fn stream() -> Cover {
-    Cover::natural(NOTE_DOMAIN, "swift-amber")
+    Cover::natural(NOTE_AGGREGATE, "swift-amber")
 }
 
 /// `command` to the note swift-amber's stream.
@@ -267,7 +267,7 @@ fn test_a_rejection_is_answered_not_retried() {
         Some(NoteRejection::Written {
             text: "Ship it".to_string()
         }),
-        "the domain's own rejection, typed"
+        "the aggregate's own rejection, typed"
     );
     assert_eq!(
         refusal.report,
@@ -479,9 +479,9 @@ fn test_a_shaped_command_that_loses_the_race_is_shaped_again_on_the_new_head() {
     );
 }
 
-/// A refusal of a shaped command is the domain's own, typed.
+/// A refusal of a shaped command is the aggregate's own, typed.
 #[test]
-fn test_a_shaped_command_the_domain_refuses_comes_back_typed() {
+fn test_a_shaped_command_the_aggregate_refuses_comes_back_typed() {
     let mut store = Flaky::default();
     let mut delay = FakeDelay::default();
     run(&mut store, &mut delay, 3).unwrap().unwrap();

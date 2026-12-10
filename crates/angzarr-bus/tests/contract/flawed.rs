@@ -86,7 +86,7 @@ enum Flaw {
     /// A transport opened at its subscription's marks starts every stream
     /// at its beginning.
     Unmarked,
-    /// A transport keys its marks by domain and root, not by edition: an
+    /// A transport keys its marks by aggregate and root, not by edition: an
     /// edition's mark is taken for main's.
     IgnoresEdition,
     /// A held delivery's delay is ignored.
@@ -635,8 +635,8 @@ impl Harness for Broken {
     type Bus<'h> = Wrapped<BrokenBus<'h, StoreTransport<'h, Store>>>;
     type Scripted<'h> = Wrapped<BrokenBus<'h, Scripted>>;
 
-    fn domains(&self) -> Domains {
-        self.run.domains()
+    fn aggregates(&self) -> Aggregates {
+        self.run.aggregates()
     }
 
     fn bus(&self, wake: Wake, carry: Carry) -> Self::Bus<'_> {
@@ -842,8 +842,8 @@ where
 impl TransportHarness for Broken {
     type Transport<'h> = Halting<Brokerish<Pumped<Pulled<StoreTransport<'h, Store>>>>>;
 
-    fn domain(&self) -> String {
-        self.run.domain()
+    fn aggregate(&self) -> String {
+        self.run.aggregate()
     }
 
     fn transport(&self, carry: Carry) -> Self::Transport<'_> {
@@ -884,9 +884,9 @@ fn credit(instances: usize) -> angzarr_bus::Credit {
     )
 }
 
-fn stream(domain: &str, n: u8) -> Cover {
+fn stream(aggregate: &str, n: u8) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(angzarr_proto::v1::Uuid::from_bytes([n; 16])),
         edition: None,
     }

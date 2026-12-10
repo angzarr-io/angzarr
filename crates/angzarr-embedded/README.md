@@ -23,21 +23,21 @@ policies (`BusPolicy`) from the store, over its own transport or any other
 
 ## The model
 
-- A **domain** declares its state, commands, facts, events, rejections and
+- A **aggregate** declares its state, commands, facts, events, rejections and
   rules: **decide** turns a command into events (or a rejection, a
   `Diagnostic` with a stable code and named args), **ingest** turns a fact
   into events, and **apply** folds an event into the state. No state is
   ever stored: every state is a fold of a stream, resumed from a snapshot
-  at most. A process manager is a domain too; its rollback, each step
+  at most. A process manager is an aggregate too; its rollback, each step
   paired in code with its undo, is `markup::Compensation`'s.
-- A stream is angzarr's: a `Cover` (domain, edition, root), its events
+- A stream is angzarr's: a `Cover` (aggregate, edition, root), its events
   `EventPage`s with angzarr's `EventMeta`, which the kernel stamps.
-- A **policy** carries one domain's events into another's commands.
+- A **policy** carries one aggregate's events into another's commands.
 - A **projector** builds a read model from committed events, one stream's
   book at a time: ONE port (angzarr-router's `ProjectorHandler`), run
   inline on each commit or caught up from the store (`CatchUp`), its
   positions per stream, held in memory or stored.
-- Markup (angzarr-embedded-macros) generates a domain's, policy's or projector's glue
+- Markup (angzarr-embedded-macros) generates an aggregate's, policy's or projector's glue
   from a hand-written impl.
 
 One input (a command, `Kernel::handle`, or a fact, `Kernel::record`),

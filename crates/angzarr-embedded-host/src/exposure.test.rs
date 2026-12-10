@@ -15,19 +15,22 @@ fn an_exposure_admits_the_arrivals_at_or_inside_it() {
     assert_eq!(admitted(Arrival::Ip), [Expose::Ip]);
 }
 
-/// The local log line names the domain, where the request arrived from
+/// The local log line names the aggregate, where the request arrived from
 /// and the component's exposure, as code and args.
 #[test]
 fn not_exposed_is_its_code_and_args() {
     let line = NotExposed {
-        domain: "table".to_string(),
+        aggregate: "table".to_string(),
         arrival: Arrival::Ip,
         expose: Expose::None,
     }
     .to_string();
     assert_eq!(
         line,
-        concat!(code!("not-exposed"), " domain=table arrival=ip expose=none")
+        concat!(
+            code!("not-exposed"),
+            " aggregate=table arrival=ip expose=none"
+        )
     );
 }
 
@@ -36,8 +39,8 @@ fn not_exposed_is_its_code_and_args() {
 #[test]
 fn a_kernel_failure_unserved_is_its_own_answer() {
     use angzarr_embedded::{Failure, KernelError};
-    let failure = Failure::Kernel(KernelError::UnregisteredDomain {
-        domain: "table".to_string(),
+    let failure = Failure::Kernel(KernelError::UnregisteredAggregate {
+        aggregate: "table".to_string(),
     });
     let unserved = Unserved::Failed(failure.clone());
     assert_eq!(unserved.answer(), &failure);

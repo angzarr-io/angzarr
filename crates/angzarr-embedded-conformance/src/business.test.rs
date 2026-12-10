@@ -1,4 +1,4 @@
-//! The business process behind a domain, as the coordinator sees it: a
+//! The business process behind an aggregate, as the coordinator sees it: a
 //! scripted angzarr-router `CommandHandler`, registered with
 //! `Registry::command_handler` as a child's would be. It keeps every
 //! `HandleRequest` and `RecordRequest` it is delivered and answers each as
@@ -31,7 +31,7 @@ pub(crate) enum Race {
     /// On the delivery's own stream, at its head, an event of this type
     /// (a bare name).
     SameStreamEvent(String),
-    /// On another root of the same domain.
+    /// On another root of the same aggregate.
     OtherRoot,
 }
 
@@ -186,9 +186,9 @@ struct Script {
     nth: BTreeMap<usize, Answer>,
 }
 
-/// One domain's business process.
+/// One aggregate's business process.
 pub(crate) struct Business {
-    /// Its domain's type URL package: `/orders.v1.` for `order`.
+    /// Its aggregate's type URL package: `/orders.v1.` for `order`.
     package: String,
     /// The version it reports: the one it was built at.
     rules_version: Mutex<String>,
@@ -435,12 +435,12 @@ impl Business {
             .unwrap_or_else(|| script.every.clone())
     }
 
-    /// The type URL of `name` in this domain's package.
+    /// The type URL of `name` in this aggregate's package.
     pub(crate) fn type_url(&self, name: &str) -> String {
         format!("/{}{name}", self.package)
     }
 
-    /// Another write on `stream`'s domain while a delivery is decided.
+    /// Another write on `stream`'s aggregate while a delivery is decided.
     async fn land(&self, stream: &Cover, race: Race) {
         let event = match &race {
             Race::SameStreamEvent(event) => event.clone(),
@@ -469,7 +469,7 @@ impl Business {
             meta: None,
         };
         self.store
-            .write(Write::append(at.domain, at, head, &[page]))
+            .write(Write::append(at.aggregate, at, head, &[page]))
             .await
             .expect("another write lands");
     }

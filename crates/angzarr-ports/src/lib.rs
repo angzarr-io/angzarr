@@ -30,7 +30,7 @@
 //! | [`ReadStore`] / [`ReadUnit`] | reads that all see one moment | opt-in |
 //! | [`Watch`] | a cheap "anything committed?" | opt-in |
 //! | [`CommitNotify`] | a push when this process commits ([`CommitSignal`], [`CommitWait`], [`WeakCommitSignal`]); [`Watch`] is its fallback for other processes | opt-in |
-//! | [`ReadUntilTime`], [`ReadByCorrelation`], [`ListStreams`] (every domain's, or one's) | core's queries | opt-in |
+//! | [`ReadUntilTime`], [`ReadByCorrelation`], [`ListStreams`] (every aggregate's, or one's) | core's queries | opt-in |
 //! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a purge never touches: the tombstone is its next event | opt-in |
 //! | [`Outbox`] | the transactional outbox's relay side, kind-agnostic (entries are written in a [`Write`]) | opt-in |
 //! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]) | opt-in |

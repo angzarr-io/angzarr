@@ -11,7 +11,7 @@ use super::*;
 
 fn stream() -> Cover {
     Cover {
-        domain: "recovered".to_string(),
+        aggregate: "recovered".to_string(),
         root: Some(Uuid::from_bytes([7; 16])),
         edition: None,
     }
@@ -35,7 +35,7 @@ async fn stored(count: u64) -> MemoryStore {
     if count > 0 {
         let sref = StreamRef::try_from(&stream).unwrap();
         store
-            .write(Write::append(sref.domain, sref, 0, &pages))
+            .write(Write::append(sref.aggregate, sref, 0, &pages))
             .await
             .expect("the events are appended");
     }
@@ -59,8 +59,8 @@ impl EventRead for Counted {
         EventRead::read(&self.store, stream, from, to).await
     }
 
-    async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        EventRead::covers(&self.store, domain).await
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        EventRead::covers(&self.store, aggregate).await
     }
 }
 

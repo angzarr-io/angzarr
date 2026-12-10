@@ -16,7 +16,7 @@ fn each_refusal_has_its_status() {
     };
     assert_eq!(too_large.status(), Code::ResourceExhausted);
     for invalid in [
-        Invalid::NoDomain,
+        Invalid::NoAggregate,
         Invalid::BadRoot,
         Invalid::EmptyEdition,
         Invalid::BadCorrelation,
@@ -35,8 +35,8 @@ fn an_invalid_request_is_coded_under_its_own_key_and_args() {
     assert_eq!(coded.key, "angzarr-reads-many-streams");
     assert_eq!(coded.args["streams"], "4");
 
-    let coded = ReadError::from(Invalid::NoDomain).coded();
-    assert_eq!(coded.key, "angzarr-reads-no-domain");
+    let coded = ReadError::from(Invalid::NoAggregate).coded();
+    assert_eq!(coded.key, "angzarr-reads-no-aggregate");
     assert!(coded.args.is_empty());
 }
 
@@ -67,12 +67,12 @@ fn a_read_error_is_the_diagnostic_of_what_it_holds() {
     let upcast = ReadError::from(Coded::new(
         Code::Unavailable,
         "ANGZARR_REASON_UPCASTER_UNAVAILABLE",
-        [("domain".to_string(), "player".to_string())],
+        [("aggregate".to_string(), "player".to_string())],
     ));
     assert_eq!(upcast.code(), "ANGZARR_REASON_UPCASTER_UNAVAILABLE");
     assert_eq!(
         upcast.to_string(),
-        "ANGZARR_REASON_UPCASTER_UNAVAILABLE domain=player"
+        "ANGZARR_REASON_UPCASTER_UNAVAILABLE aggregate=player"
     );
 
     let store = ReadError::from(StoreError::unknown_edition(cover("player", 1)));

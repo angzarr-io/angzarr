@@ -1,7 +1,7 @@
 //! Prints each typed refusal's diagnostic as the generated domain layer
 //! has it, one line each, `code arg=value ..`; then runs the app from its
 //! angzarr.yaml (the generated register() and a projector written by hand)
-//! and sends a command to each domain: the generated projector projects
+//! and sends a command to each aggregate: the generated projector projects
 //! both, the hand-written one the ledger's.
 
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic};
@@ -26,11 +26,11 @@ fn line(diagnostic: &dyn Diagnostic) -> String {
     format!("{} {}", diagnostic.code(), args.join(" "))
 }
 
-/// `command` to `domain`'s stream at root `n`, the `n`th command, as
+/// `command` to `aggregate`'s stream at root `n`, the `n`th command, as
 /// `App::handle` answers it: accepted or refused.
-async fn handle<C: DomainMessage>(app: &App, n: u8, domain: &str, command: C) -> Answer {
+async fn handle<C: DomainMessage>(app: &App, n: u8, aggregate: &str, command: C) -> Answer {
     let cover = Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(Uuid::from_bytes([n; 16])),
         edition: None,
     };
@@ -48,10 +48,10 @@ async fn handle<C: DomainMessage>(app: &App, n: u8, domain: &str, command: C) ->
         .expect("the command is answered")
 }
 
-/// `command` to `domain`'s stream at root `n`, the `n`th command, which
+/// `command` to `aggregate`'s stream at root `n`, the `n`th command, which
 /// must be handled.
-async fn send<C: DomainMessage>(app: &App, n: u8, domain: &str, command: C) {
-    let Answer::Accepted(_) = handle(app, n, domain, command).await else {
+async fn send<C: DomainMessage>(app: &App, n: u8, aggregate: &str, command: C) {
+    let Answer::Accepted(_) = handle(app, n, aggregate, command).await else {
         panic!("the command is handled");
     };
 }
@@ -119,7 +119,7 @@ async fn main() {
 /// in hex.
 async fn audit_command(app: &App, n: u8) -> String {
     let cover = Cover {
-        domain: "audit".to_string(),
+        aggregate: "audit".to_string(),
         root: Some(Uuid::from_bytes([n; 16])),
         edition: None,
     };

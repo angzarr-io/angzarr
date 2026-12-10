@@ -166,7 +166,7 @@ fn stream_with_snapshot(w: &mut Coordinator, snapshot: u64) {
     let cover = w.order();
     w.write(&cover, &["ItemAdded"; 8]);
     let (state_type, version) = {
-        let order = w.domain("order");
+        let order = w.aggregate("order");
         (
             format!("/{}", order.state_type),
             order.rules_version.clone(),

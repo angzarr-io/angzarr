@@ -121,7 +121,7 @@ fn by(sequence: u64, id: Uuid) -> EventPage {
 
 /// Append `pages` at `expected`, answering the new length.
 fn put(store: &MemoryStore, s: StreamRef<'_>, expected: u64, pages: &[EventPage]) -> u64 {
-    now(store.write(Write::append(s.domain, s, expected, pages)))
+    now(store.write(Write::append(s.aggregate, s, expected, pages)))
         .expect("the append lands")
         .next_sequence
         .expect("a write to a stream answers its length")
@@ -212,7 +212,7 @@ fn an_append_costs_the_same_however_long_the_stream() {
         let (_, b) = counted(|| put(&long, l, 2 * SHORT, &[by(2 * SHORT, command(7))]));
         assert_flat(&format!("an append to {what}"), a, b);
         let refused = |store: &MemoryStore, s: StreamRef<'_>, at| {
-            counted(|| now(store.write(Write::append(s.domain, s, at, &[]))).is_err())
+            counted(|| now(store.write(Write::append(s.aggregate, s, at, &[]))).is_err())
         };
         let ((stale, a), (stale_too, b)) = (refused(&short, s, 0), refused(&long, l, 0));
         assert!(stale && stale_too, "a stale expected length is refused");

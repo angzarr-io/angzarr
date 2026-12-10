@@ -3,9 +3,9 @@
 //!
 //! Every request is evaluated in one order: identify; the operation is
 //! allowed (the principal's [`Allowlist`](crate::Allowlist)); reach admits
-//! every domain named; the gate owns every stream named; stamp; handle. Any
+//! every aggregate named; the gate owns every stream named; stamp; handle. Any
 //! failure after identify is [`Denied`]: the audit sink gets the real reason
-//! and the caller is answered exactly as the endpoint answers a domain it
+//! and the caller is answered exactly as the endpoint answers an aggregate it
 //! does not serve. Only a bad credential ([`Unauthenticated`]) is shown,
 //! and, once the gate has admitted it, a malformed input
 //! ([`NoProvenance`](crate::NoProvenance)).
@@ -133,7 +133,7 @@ impl<C, R, G: Gate> Session<'_, C, R, G> {
     }
 
     /// The real reason `denied` goes to the audit sink, and back, for the
-    /// caller to answer as a missing domain.
+    /// caller to answer as a missing aggregate.
     pub(crate) fn refuse(&self, denied: Denied) -> Denied {
         if let Some(sink) = &self.coordinator.audit {
             sink.denied(self.principal.identity(), self.arrival, &denied);
@@ -163,7 +163,7 @@ impl<C, R, G: Gate> Session<'_, C, R, G> {
 impl<C, R: Served, G: Gate> Session<'_, C, R, G> {
     /// Whether the read operation `op` may be used on every stream `covers`
     /// names, or the [`Denied`] for the first step that fails, audited: the
-    /// operation is allowed; reach admits every cover's domain; the gate
+    /// operation is allowed; reach admits every cover's aggregate; the gate
     /// owns EVERY cover. All or nothing: one cover refused refuses the
     /// request, so nothing is ever answered for the others.
     pub fn authorize_streams(&self, op: ReadOp, covers: &[Cover]) -> Result<(), Denied> {
@@ -173,13 +173,13 @@ impl<C, R: Served, G: Gate> Session<'_, C, R, G> {
         for cover in covers {
             self.coordinator
                 .reads
-                .route(&cover.domain, self.arrival)
+                .route(&cover.aggregate, self.arrival)
                 .map_err(|hidden| self.refuse(Denied::NotExposed(hidden)))?;
         }
         for cover in covers {
             if !self.owns(cover) {
                 return Err(self.refuse(Denied::NotOwner {
-                    domain: cover.domain.clone(),
+                    aggregate: cover.aggregate.clone(),
                 }));
             }
         }
@@ -270,15 +270,15 @@ mod commands {
 
         /// The gate's order for a command: still valid; the body allowed;
         /// reach; ownership; stamp; the stamped book checked again; then
-        /// its provenance (malformed, shown: the gate admitted the domain).
+        /// its provenance (malformed, shown: the gate admitted the aggregate).
         async fn admit(&self, book: CommandBook) -> Result<CommandBook, C::Failure> {
             self.ensure_valid().await?;
-            let domain = domain_of(book.cover.as_ref());
+            let aggregate = aggregate_of(book.cover.as_ref());
             let check = |book: &CommandBook| {
                 self.allowlist()
                     .permits(book)
                     .and_then(|()| self.check_cover(book.cover.as_ref()))
-                    .map_err(|denied| self.unserved(&domain, denied))
+                    .map_err(|denied| self.unserved(&aggregate, denied))
             };
             check(&book)?;
             let stamped = self.coordinator.gate.stamp(self.principal.identity(), book);
@@ -291,12 +291,12 @@ mod commands {
         /// command's.
         async fn admit_fact(&self, book: ReferenceBook) -> Result<ReferenceBook, C::Failure> {
             self.ensure_valid().await?;
-            let domain = domain_of(book.cover.as_ref());
+            let aggregate = aggregate_of(book.cover.as_ref());
             let check = |book: &ReferenceBook| {
                 self.allowlist()
                     .permits_fact(book)
                     .and_then(|()| self.check_cover(book.cover.as_ref()))
-                    .map_err(|denied| self.unserved(&domain, denied))
+                    .map_err(|denied| self.unserved(&aggregate, denied))
             };
             check(&book)?;
             let stamped = self
@@ -308,33 +308,35 @@ mod commands {
             Ok(stamped)
         }
 
-        /// Reach admits the cover's domain, and the gate owns its stream.
+        /// Reach admits the cover's aggregate, and the gate owns its stream.
         fn check_cover(&self, cover: Option<&Cover>) -> Result<(), Denied> {
             let cover = cover.cloned().unwrap_or_default();
             self.coordinator
                 .commands
-                .route(&cover.domain, self.arrival)
+                .route(&cover.aggregate, self.arrival)
                 .map_err(Denied::NotExposed)?;
             if self.owns(&cover) {
                 Ok(())
             } else {
                 Err(Denied::NotOwner {
-                    domain: cover.domain,
+                    aggregate: cover.aggregate,
                 })
             }
         }
 
         /// `denied` audited, and the caller answered as the endpoint answers
-        /// a domain it does not serve.
-        fn unserved(&self, domain: &str, denied: Denied) -> C::Failure {
+        /// an aggregate it does not serve.
+        fn unserved(&self, aggregate: &str, denied: Denied) -> C::Failure {
             self.refuse(denied);
-            self.coordinator.commands.unknown_domain(domain)
+            self.coordinator.commands.unknown_aggregate(aggregate)
         }
     }
 
-    /// The domain a cover names; none is the empty domain.
-    fn domain_of(cover: Option<&Cover>) -> String {
-        cover.map(|cover| cover.domain.clone()).unwrap_or_default()
+    /// The aggregate a cover names; none is the empty aggregate.
+    fn aggregate_of(cover: Option<&Cover>) -> String {
+        cover
+            .map(|cover| cover.aggregate.clone())
+            .unwrap_or_default()
     }
 }
 

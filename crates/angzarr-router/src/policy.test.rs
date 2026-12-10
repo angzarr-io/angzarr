@@ -22,19 +22,19 @@ fn typed(fq: &str) -> Any {
     }
 }
 
-/// React's request: a book of `domain` holding `pages`.
-fn book(domain: &str, pages: Vec<pb::EventPage>) -> cpb::ReactRequest {
+/// React's request: a book of `aggregate` holding `pages`.
+fn book(aggregate: &str, pages: Vec<pb::EventPage>) -> cpb::ReactRequest {
     cpb::ReactRequest {
         events: Some(pb::EventBook {
-            cover: Some(stream(domain, None, 1)),
+            cover: Some(stream(aggregate, None, 1)),
             pages,
             ..Default::default()
         }),
     }
 }
 
-fn trigger(domain: &str, page: pb::EventPage) -> cpb::ReactRequest {
-    book(domain, vec![page])
+fn trigger(aggregate: &str, page: pb::EventPage) -> cpb::ReactRequest {
+    book(aggregate, vec![page])
 }
 
 fn reserve(root: u8) -> cpb::Output {
@@ -276,24 +276,24 @@ fn a_refusal_from_a_reaction_is_a_bug_caused_by_its_key() {
 }
 
 #[test]
-fn accessors_report_name_domains_and_types() {
+fn accessors_report_name_aggregates_and_types() {
     let policy = order_policy();
     assert_eq!(policy.name(), "order-inventory");
-    assert_eq!(policy.input_domains(), ["order"]);
-    assert_eq!(policy.output_domain(), "inventory");
+    assert_eq!(policy.input_aggregates(), ["order"]);
+    assert_eq!(policy.output_aggregate(), "inventory");
     assert_eq!(policy.event_types(), vec!["test.order.OrderPlaced"]);
 }
 
-/// A policy's sources are the domains of the events it names (decision
+/// A policy's sources are the aggregates of the events it names (decision
 /// 14.118): each once, in the order first named, so a policy reading two
-/// domains is run for the events of both.
+/// aggregates is run for the events of both.
 #[test]
-fn a_policys_sources_are_the_domains_of_the_events_it_names() {
+fn a_policys_sources_are_the_aggregates_of_the_events_it_names() {
     let policy = PolicyDispatch::new("to-inventory", "inventory")
         .on_event("order", "test.order.OrderPlaced", |_, _| Ok(vec![]))
         .on_event("returns", "test.returns.ReturnReceived", |_, _| Ok(vec![]))
         .on_event("order", "test.order.OrderAmended", |_, _| Ok(vec![]));
-    assert_eq!(policy.input_domains(), ["order", "returns"]);
+    assert_eq!(policy.input_aggregates(), ["order", "returns"]);
     let mut types = policy.event_types();
     types.sort();
     assert_eq!(
@@ -305,7 +305,7 @@ fn a_policys_sources_are_the_domains_of_the_events_it_names() {
         ]
     );
     assert!(PolicyDispatch::new("idle", "inventory")
-        .input_domains()
+        .input_aggregates()
         .is_empty());
 }
 

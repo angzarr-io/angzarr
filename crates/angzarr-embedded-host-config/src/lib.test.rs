@@ -6,11 +6,11 @@ use coded_diagnostic::Diagnostic;
 
 use super::*;
 
-fn domain(name: &str, language: &str) -> ComponentConfig {
+fn aggregate(name: &str, language: &str) -> ComponentConfig {
     ComponentConfig {
         name: name.to_string(),
         language: language.to_string(),
-        kind: ComponentKindConfig::Domain,
+        kind: ComponentKindConfig::Aggregate,
         upcasts: None,
         launch: None,
         entry: Vec::new(),
@@ -107,23 +107,23 @@ fn the_fixtures_load() {
 fn a_current_file_loads() {
     let documented = fixture("fixtures/v4-documented.yaml");
     let config = HostConfig::from_yaml(documented.input, documented.name).unwrap();
-    let mut table = domain("table", "rust");
+    let mut table = aggregate("table", "rust");
     table.expose = Expose::Loopback;
     table.scaffold = ComponentScaffold { snapshots: true };
-    let mut policy = domain("policy-table-player", "rust");
+    let mut policy = aggregate("policy-table-player", "rust");
     policy.kind = ComponentKindConfig::Policy;
-    let mut player = domain("player", "python");
+    let mut player = aggregate("player", "python");
     player.entry = strings(&["-m", "player.serve"]);
-    player.dir = Some(PathBuf::from("domains/player"));
+    player.dir = Some(PathBuf::from("aggregates/player"));
     player.env = BTreeMap::from([("PLAYER_SEATS".to_string(), "6".to_string())]);
-    let mut table_player = domain("table-player", "python");
+    let mut table_player = aggregate("table-player", "python");
     table_player.kind = ComponentKindConfig::Policy;
     table_player.entry = strings(&["-m", "table_player.serve"]);
-    let mut upcaster = domain("table-upcaster", "python");
+    let mut upcaster = aggregate("table-upcaster", "python");
     upcaster.kind = ComponentKindConfig::Upcaster;
     upcaster.upcasts = Some("table".to_string());
     upcaster.entry = strings(&["-m", "table_upcaster.serve"]);
-    let mut dealer = domain("dealer", "go");
+    let mut dealer = aggregate("dealer", "go");
     dealer.launch = Some(strings(&["./bin/dealer"]));
     assert_eq!(
         config,
@@ -142,9 +142,9 @@ fn a_current_file_loads() {
             store: StoreConfig {
                 snapshots: SnapshotsConfig {
                     every: NonZeroU64::MIN,
-                    domain: BTreeMap::from([(
+                    aggregate: BTreeMap::from([(
                         "table".to_string(),
-                        DomainSnapshots {
+                        AggregateSnapshots {
                             every: NonZeroU64::new(10).unwrap()
                         }
                     )]),
@@ -194,7 +194,7 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
             in_memory: false,
             snapshots: SnapshotsConfig {
                 every: NonZeroU64::MIN,
-                domain: BTreeMap::new(),
+                aggregate: BTreeMap::new(),
             },
         }
     );
@@ -239,11 +239,11 @@ fn a_newer_file_is_refused_with_the_readers_code() {
 /// comment-only file is this case: every default.
 #[test]
 fn a_file_with_no_stamp_loads_through_every_step() {
-    let body = "component:\n  - name: table\n    kind: domain\n    language: rust\n";
+    let body = "component:\n  - name: table\n    kind: aggregate\n    language: rust\n";
     let doc = angzarr_yaml::parse(body).unwrap();
     assert_eq!(loader().version_of(&doc), Ok(0));
     let stamped_config = read(body).unwrap();
-    assert_eq!(stamped_config.components, [domain("table", "rust")]);
+    assert_eq!(stamped_config.components, [aggregate("table", "rust")]);
     assert_eq!(HostConfig::from_yaml(body, FILE_NAME), Ok(stamped_config));
     for text in ["", "# nothing yet\n"] {
         assert_eq!(
@@ -284,7 +284,7 @@ fn malformed_yaml_is_refused() {
 /// one at the root.
 #[test]
 fn an_unknown_key_is_refused_with_its_key_path() {
-    let player = "component:\n  - name: player\n    kind: domain\n    language: python\n";
+    let player = "component:\n  - name: player\n    kind: aggregate\n    language: python\n";
     let unknown = "angzarr-yaml-decode-unknown-key".to_string();
     assert_eq!(
         refused_at(&format!("{player}    lanuch: [x]\n")),
@@ -295,9 +295,9 @@ fn an_unknown_key_is_refused_with_its_key_path() {
         (unknown.clone(), "retry.retries".to_string())
     );
     assert_eq!(
-        refused_at("domain:\n  - name: x\n"),
-        (unknown.clone(), "domain".to_string()),
-        "the old [[domain]] tables are refused, not read as none"
+        refused_at("aggregate:\n  - name: x\n"),
+        (unknown.clone(), "aggregate".to_string()),
+        "the old [[aggregate]] tables are refused, not read as none"
     );
     assert_eq!(
         refused_at("policy:\n  on_bugs: stay\n"),
@@ -312,17 +312,17 @@ fn a_missing_required_key_is_refused_at_its_path() {
     let missing = "angzarr-yaml-decode-missing-key".to_string();
     assert_eq!(
         refused_at(
-            "component:\n  - name: player\n    kind: domain\n    language: python\n  \
+            "component:\n  - name: player\n    kind: aggregate\n    language: python\n  \
              - name: table\n    language: rust\n"
         ),
         (missing.clone(), "component[1].kind".to_string())
     );
     assert_eq!(
-        refused_at("component:\n  - kind: domain\n    language: rust\n"),
+        refused_at("component:\n  - kind: aggregate\n    language: rust\n"),
         (missing.clone(), "component[0].name".to_string())
     );
     assert_eq!(
-        refused_at("component:\n  - name: table\n    kind: domain\n"),
+        refused_at("component:\n  - name: table\n    kind: aggregate\n"),
         (missing, "component[0].language".to_string())
     );
 }
@@ -347,17 +347,17 @@ fn a_value_of_the_wrong_type_is_refused_at_its_key() {
     );
 }
 
-/// A component's `kind` names what it is: `domain`, `policy`, `projector`
+/// A component's `kind` names what it is: `aggregate`, `policy`, `projector`
 /// or `upcaster`, with no default; anything else is refused at its key.
 #[test]
-fn a_components_kind_is_domain_policy_projector_or_upcaster() {
+fn a_components_kind_is_aggregate_policy_projector_or_upcaster() {
     let kind = |kind: &str| {
         read(&format!(
             "component:\n  - name: x\n    language: python\n    kind: {kind}\n"
         ))
         .map(|c| c.components[0].kind)
     };
-    assert_eq!(kind("domain"), Ok(ComponentKindConfig::Domain));
+    assert_eq!(kind("aggregate"), Ok(ComponentKindConfig::Aggregate));
     assert_eq!(kind("policy"), Ok(ComponentKindConfig::Policy));
     assert_eq!(kind("projector"), Ok(ComponentKindConfig::Projector));
     assert_eq!(kind("upcaster"), Ok(ComponentKindConfig::Upcaster));
@@ -374,7 +374,7 @@ fn a_components_kind_is_domain_policy_projector_or_upcaster() {
         );
     }
     let names: Vec<_> = [
-        ComponentKindConfig::Domain,
+        ComponentKindConfig::Aggregate,
         ComponentKindConfig::Policy,
         ComponentKindConfig::Projector,
         ComponentKindConfig::Upcaster,
@@ -382,14 +382,14 @@ fn a_components_kind_is_domain_policy_projector_or_upcaster() {
     .iter()
     .map(|k| k.as_str())
     .collect();
-    assert_eq!(names, ["domain", "policy", "projector", "upcaster"]);
+    assert_eq!(names, ["aggregate", "policy", "projector", "upcaster"]);
 }
 
 /// A component's `expose`: `none` when left out, `loopback` or `ip` when
 /// given; anything else is refused at its key.
 #[test]
 fn a_components_expose_is_none_by_default_else_loopback_or_ip() {
-    let component = "component:\n  - name: x\n    kind: domain\n    language: rust\n";
+    let component = "component:\n  - name: x\n    kind: aggregate\n    language: rust\n";
     let expose = |line: &str| read(&format!("{component}{line}")).map(|c| c.components[0].expose);
     assert_eq!(expose(""), Ok(Expose::None));
     assert_eq!(expose("    expose: none\n"), Ok(Expose::None));
@@ -538,26 +538,27 @@ fn a_version_2_file_loads_with_the_reset_window_defaulted() {
 }
 
 /// `store.snapshots` is the snapshot role's storage policy: a snapshot at
-/// every write by default, every N events for every domain, or a domain's
+/// every write by default, every N events for every aggregate, or an aggregate's
 /// own N; N is at least 1, and a key it does not know is refused.
 #[test]
-fn the_store_snapshots_mapping_sets_each_domains_frequency() {
+fn the_store_snapshots_mapping_sets_each_aggregates_frequency() {
     assert_eq!(
         read("").map(|c| c.store.snapshots),
         Ok(SnapshotsConfig {
             every: NonZeroU64::MIN,
-            domain: BTreeMap::new(),
+            aggregate: BTreeMap::new(),
         })
     );
-    let config =
-        read("store:\n  snapshots:\n    every: 5\n    domain:\n      table:\n        every: 2\n")
-            .unwrap();
+    let config = read(
+        "store:\n  snapshots:\n    every: 5\n    aggregate:\n      table:\n        every: 2\n",
+    )
+    .unwrap();
     assert_eq!(config.store.snapshots.every.get(), 5);
     assert_eq!(
         config
             .store
             .snapshots
-            .domain
+            .aggregate
             .get("table")
             .map(|d| d.every.get()),
         Some(2)
@@ -568,12 +569,12 @@ fn the_store_snapshots_mapping_sets_each_domains_frequency() {
             "store.snapshots.every",
         ),
         (
-            "store:\n  snapshots:\n    domain:\n      table:\n        every: 0\n",
-            "store.snapshots.domain.table.every",
+            "store:\n  snapshots:\n    aggregate:\n      table:\n        every: 0\n",
+            "store.snapshots.aggregate.table.every",
         ),
         (
-            "store:\n  snapshots:\n    domain:\n      table: {}\n",
-            "store.snapshots.domain.table",
+            "store:\n  snapshots:\n    aggregate:\n      table: {}\n",
+            "store.snapshots.aggregate.table",
         ),
         ("store:\n  snapshots:\n    keep: 2\n", "store.snapshots"),
     ] {
@@ -587,7 +588,7 @@ fn the_store_snapshots_mapping_sets_each_domains_frequency() {
 /// know is refused.
 #[test]
 fn a_components_scaffold_says_whether_it_takes_snapshots() {
-    let entry = "component:\n  - name: table\n    kind: domain\n    language: rust\n";
+    let entry = "component:\n  - name: table\n    kind: aggregate\n    language: rust\n";
     assert_eq!(
         read(entry).map(|c| c.components[0].scaffold),
         Ok(ComponentScaffold { snapshots: false })

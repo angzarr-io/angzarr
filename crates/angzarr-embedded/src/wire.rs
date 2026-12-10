@@ -1,4 +1,4 @@
-//! Why a wire message is not a valid domain value: what a generated
+//! Why a wire message is not a valid aggregate value: what a generated
 //! conversion from a prost message to its domain type returns
 //! (`angzarr_build`, backlog CR-4). The payload or snapshot it came from is
 //! then refused as [`PayloadError::Invalid`](super::PayloadError).
@@ -16,8 +16,8 @@ pub enum WireError {
         message: &'static str,
         field: &'static str,
     },
-    /// An enum field holds a value the domain does not define. The zero
-    /// value is one: `*_UNSPECIFIED` is the wire's absence, never a domain
+    /// An enum field holds a value the aggregate does not define. The zero
+    /// value is one: `*_UNSPECIFIED` is the wire's absence, never an aggregate
     /// value.
     UnknownEnum {
         message: &'static str,

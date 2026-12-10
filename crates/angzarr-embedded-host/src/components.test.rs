@@ -1,6 +1,6 @@
 //! Red tests (feat/host-admit-policies, the owner's rulings of 2026-10-29):
 //! the host's remote process managers apply their start rule, and the host
-//! carries policy and projector children beside its domains.
+//! carries policy and projector children beside its aggregates.
 //!
 //! - A remote process manager's start rule is the kernel's, from the
 //!   child's descriptor (`ComponentDescriptor.starting_types`), with no
@@ -34,7 +34,7 @@ use super::{Hooks, Host};
 use crate::config::{ComponentConfig, ComponentKindConfig};
 use crate::error::HostError;
 use crate::fake_child::{
-    config, domain, health, kind, mode, noted, CONTROL_ENV, HEALTH_ENV, HOLD, HOLD_TOO_MUCH,
+    aggregate, config, health, kind, mode, noted, CONTROL_ENV, HEALTH_ENV, HOLD, HOLD_TOO_MUCH,
     INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, STARTING_ENV, TARGET_ENV,
 };
 use test_dir::TestFile;
@@ -46,9 +46,9 @@ fn root() -> Uuid {
     Uuid::from_bytes([0x0b; 16])
 }
 
-fn cover(domain: &str) -> Cover {
+fn cover(aggregate: &str) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(root()),
         edition: None,
     }
@@ -61,10 +61,10 @@ fn any(type_url: &str) -> Any {
     }
 }
 
-/// Command `n` to `domain`'s stream, as a client sends it.
-fn send(domain: &str, n: u8, payload: Any) -> CommandBook {
+/// Command `n` to `aggregate`'s stream, as a client sends it.
+fn send(aggregate: &str, n: u8, payload: Any) -> CommandBook {
     CommandBook {
-        cover: Some(cover(domain)),
+        cover: Some(cover(aggregate)),
         page: Some(CommandPage {
             payload: Some(payload),
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
@@ -76,10 +76,10 @@ fn send(domain: &str, n: u8, payload: Any) -> CommandBook {
     }
 }
 
-/// Fact `n` to `domain`'s stream, from an outside source.
-fn tell(domain: &str, n: u8, payload: Any) -> ReferenceBook {
+/// Fact `n` to `aggregate`'s stream, from an outside source.
+fn tell(aggregate: &str, n: u8, payload: Any) -> ReferenceBook {
     ReferenceBook {
-        cover: Some(cover(domain)),
+        cover: Some(cover(aggregate)),
         page: Some(FactPage {
             payload: Some(payload),
             provenance: Some(fact_page::Provenance::External(FactOrigin {
@@ -119,14 +119,14 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
         .block_on(future)
 }
 
-/// An aggregate's descriptor, `name` in the domain `name` lowercased, its
+/// An aggregate's descriptor, `name` in the aggregate `name` lowercased, its
 /// state `state_type`.
 fn descriptor(name: &str, state_type: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
         rules_version: format!("{name}-1"),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
-            domain: name.to_lowercase(),
+            aggregate: name.to_lowercase(),
             state: Some(StateDescriptor {
                 type_name: state_type.to_string(),
             }),
@@ -250,11 +250,11 @@ fn log_lines(path: &Path) -> Vec<String> {
         .collect()
 }
 
-fn with_env(mut domain: ComponentConfig, env: &[(&str, &str)]) -> ComponentConfig {
+fn with_env(mut aggregate: ComponentConfig, env: &[(&str, &str)]) -> ComponentConfig {
     for (k, v) in env {
-        domain.env.insert(k.to_string(), v.to_string());
+        aggregate.env.insert(k.to_string(), v.to_string());
     }
-    domain
+    aggregate
 }
 
 // ---------------------------------------------------------------------
@@ -265,7 +265,7 @@ fn with_env(mut domain: ComponentConfig, env: &[(&str, &str)]) -> ComponentConfi
 /// starting types.
 fn process_manager(starting: &str) -> Host {
     let pm = with_env(
-        domain("audit", "AuditProcess", mode::SERVE),
+        aggregate("audit", "AuditProcess", mode::SERVE),
         &[(KIND_ENV, kind::PROCESS_MANAGER), (STARTING_ENV, starting)],
     );
     Host::start(config(vec![pm])).expect("the host starts")
@@ -373,7 +373,7 @@ fn a_remote_process_managers_starting_command_starts_an_instance_that_then_takes
 /// The start rule matches by type NAME: a descriptor may list a starting
 /// type as a full type URL (`type.googleapis.com/...`, as
 /// component.proto calls them) or as a bare name (as angzarr-router's
-/// `DomainDispatch` advertises them), and a payload under `/...` (angzarr's
+/// `AggregateDispatch` advertises them), and a payload under `/...` (angzarr's
 /// canonical prefix) matches either. Nothing else starts an instance.
 #[test]
 fn a_remote_process_managers_start_rule_matches_by_type_name_whatever_the_prefix() {
@@ -410,9 +410,9 @@ fn a_remote_process_managers_start_rule_matches_by_type_name_whatever_the_prefix
 
 /// A remote policy `table-wallet`, `kind: policy`, from `table` to
 /// `wallet`, logging its calls to `log`.
-fn policy_domain(log: &Path) -> ComponentConfig {
+fn policy_aggregate(log: &Path) -> ComponentConfig {
     let mut policy = with_env(
-        domain("table-wallet", "TableWalletPolicy", mode::SERVE),
+        aggregate("table-wallet", "TableWalletPolicy", mode::SERVE),
         &[
             (KIND_ENV, kind::POLICY),
             (INPUT_ENV, "table"),
@@ -426,17 +426,17 @@ fn policy_domain(log: &Path) -> ComponentConfig {
 
 /// `kind: policy` launches a `PolicyService` child, handed back as a
 /// policy (named by its descriptor, its sources its descriptor's inputs,
-/// what it sends its descriptor's), never as a domain.
+/// what it sends its descriptor's), never as an aggregate.
 #[test]
-fn a_policy_child_comes_up_as_a_policy_not_a_domain() {
+fn a_policy_child_comes_up_as_a_policy_not_an_aggregate() {
     let log = log_file("policy-comes-up");
-    let host = Host::start(config(vec![policy_domain(&log)])).expect("the host starts");
+    let host = Host::start(config(vec![policy_aggregate(&log)])).expect("the host starts");
 
     let policy = host
         .policy("table-wallet")
         .expect("handed back as a policy");
     assert_eq!(policy.name(), "TableWalletPolicy");
-    assert_eq!(policy.input_domains(), ["table"]);
+    assert_eq!(policy.input_aggregates(), ["table"]);
     assert_eq!(
         policy.sends(),
         ["test.wallet.v1.Hold", "test.wallet.v1.HoldTooMuch"],
@@ -447,7 +447,7 @@ fn a_policy_child_comes_up_as_a_policy_not_a_domain() {
     assert!(format!("{policy:?}").contains("table-wallet"), "{policy:?}");
     assert!(
         host.handler("table-wallet").is_none(),
-        "a policy is not a domain"
+        "a policy is not an aggregate"
     );
     host.shutdown();
 }
@@ -457,7 +457,7 @@ fn a_policy_child_comes_up_as_a_policy_not_a_domain() {
 #[test]
 fn a_remote_policy_turns_its_sources_events_into_commands_through_the_kernel() {
     let log_path = log_file("policy-commands");
-    let host = Host::start(config(vec![policy_domain(&log_path)])).expect("the host starts");
+    let host = Host::start(config(vec![policy_aggregate(&log_path)])).expect("the host starts");
     let mut registry = Registry::new();
     registry
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
@@ -495,7 +495,7 @@ fn a_remote_policy_turns_its_sources_events_into_commands_through_the_kernel() {
 #[test]
 fn a_refusal_of_a_remote_policys_command_is_answered_by_its_on_refused() {
     let log_path = log_file("policy-refused");
-    let host = Host::start(config(vec![policy_domain(&log_path)])).expect("the host starts");
+    let host = Host::start(config(vec![policy_aggregate(&log_path)])).expect("the host starts");
     let mut registry = Registry::new();
     registry
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
@@ -543,9 +543,9 @@ fn a_refusal_of_a_remote_policys_command_is_answered_by_its_on_refused() {
 
 /// A remote projector `table-view`, `kind: projector`, of `table`,
 /// logging its calls to `log`.
-fn projector_domain(log: &Path) -> ComponentConfig {
+fn projector_aggregate(log: &Path) -> ComponentConfig {
     let mut projector = with_env(
-        domain("table-view", "TableView", mode::SERVE),
+        aggregate("table-view", "TableView", mode::SERVE),
         &[
             (KIND_ENV, kind::PROJECTOR),
             (INPUT_ENV, "table"),
@@ -558,7 +558,7 @@ fn projector_domain(log: &Path) -> ComponentConfig {
 
 /// The host, the in-process table and the remote projector, registered.
 fn projected(log_path: &Path) -> (Host, Registry) {
-    let host = Host::start(config(vec![projector_domain(log_path)])).expect("the host starts");
+    let host = Host::start(config(vec![projector_aggregate(log_path)])).expect("the host starts");
     let mut registry = Registry::new();
     registry
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
@@ -581,11 +581,11 @@ fn quick() -> OnRetryable {
 }
 
 /// `kind: projector` launches a `ProjectorService` child, handed back as
-/// a projector of its descriptor's inputs, never as a domain.
+/// a projector of its descriptor's inputs, never as an aggregate.
 #[test]
-fn a_projector_child_comes_up_as_a_projector_not_a_domain() {
+fn a_projector_child_comes_up_as_a_projector_not_an_aggregate() {
     let log = log_file("projector-comes-up");
-    let host = Host::start(config(vec![projector_domain(&log)])).expect("the host starts");
+    let host = Host::start(config(vec![projector_aggregate(&log)])).expect("the host starts");
 
     let projector = host
         .projector("table-view")
@@ -599,7 +599,7 @@ fn a_projector_child_comes_up_as_a_projector_not_a_domain() {
     );
     assert!(
         host.handler("table-view").is_none(),
-        "a projector is not a domain"
+        "a projector is not an aggregate"
     );
     host.shutdown();
 }
@@ -804,44 +804,44 @@ fn a_remote_projectors_retryable_failure_with_retrying_off_is_returned() {
 /// refused at start: here a `kind: policy` child that is an aggregate.
 #[test]
 fn a_child_of_another_kind_than_configured_is_refused() {
-    let mut policy = domain("table-wallet", "TableWalletPolicy", mode::SERVE);
+    let mut policy = aggregate("table-wallet", "TableWalletPolicy", mode::SERVE);
     policy.kind = ComponentKindConfig::Policy;
     let refused = Host::start(config(vec![policy])).err();
     assert_eq!(
         refused,
         Some(HostError::KindMismatch {
-            domain: "table-wallet".to_string(),
+            aggregate: "table-wallet".to_string(),
             configured: "policy".to_string(),
             described: "AGGREGATE".to_string(),
         })
     );
 }
 
-/// A policy or projector child that names no input domain is refused at
+/// A policy or projector child that names no input aggregate is refused at
 /// start by the kernel's validation of its descriptor, under the spec's key
-/// (C-0747; decision 14.55): there is no wildcard domain.
+/// (C-0747; decision 14.55): there is no wildcard aggregate.
 #[test]
 fn a_reader_child_with_no_input_is_refused_under_its_key() {
     use coded_diagnostic::Diagnostic;
     let policy_log = log_file("policy-no-input");
     let projector_log = log_file("projector-no-input");
-    let mut policy = policy_domain(&policy_log);
+    let mut policy = policy_aggregate(&policy_log);
     policy.env.remove(INPUT_ENV);
-    let mut projector = projector_domain(&projector_log);
+    let mut projector = projector_aggregate(&projector_log);
     projector.env.remove(INPUT_ENV);
     for (child, name, kind) in [
         (policy, "table-wallet", "COMPONENT_KIND_POLICY"),
         (projector, "table-view", "COMPONENT_KIND_PROJECTOR"),
     ] {
         let refused = Host::start(config(vec![child])).err();
-        let Some(HostError::Descriptor { domain, cause }) = &refused else {
+        let Some(HostError::Descriptor { aggregate, cause }) = &refused else {
             panic!("refused for its descriptor: {refused:?}");
         };
-        assert_eq!(domain, name);
-        assert_eq!(cause.code(), "ANGZARR_REASON_NO_INPUT_DOMAIN");
+        assert_eq!(aggregate, name);
+        assert_eq!(cause.code(), "ANGZARR_REASON_NO_INPUT_AGGREGATE");
         assert_eq!(
             cause,
-            &angzarr_embedded::Misconfigured::NoInputDomain {
+            &angzarr_embedded::Misconfigured::NoInputAggregate {
                 component: if name == "table-wallet" {
                     "TableWalletPolicy"
                 } else {
@@ -907,20 +907,20 @@ fn a_remote_projectors_own_aborted_is_its_bug_never_retried() {
 }
 
 /// The host validates a child's descriptor at start (decision 14.42,
-/// C-0687): a policy child whose descriptor names no output domain is
+/// C-0687): a policy child whose descriptor names no output aggregate is
 /// refused, naming the component and the reason, and no child is left
 /// running.
 #[test]
-fn a_policy_child_with_no_output_domain_is_refused_at_start() {
+fn a_policy_child_with_no_output_aggregate_is_refused_at_start() {
     let log = log_file("policy-no-output");
-    let mut policy = policy_domain(&log);
+    let mut policy = policy_aggregate(&log);
     policy.env.remove(TARGET_ENV);
     let refused = Host::start(config(vec![policy])).err();
     assert_eq!(
         refused,
         Some(HostError::Descriptor {
-            domain: "table-wallet".to_string(),
-            cause: angzarr_embedded::Misconfigured::PolicyNoOutputDomain {
+            aggregate: "table-wallet".to_string(),
+            cause: angzarr_embedded::Misconfigured::PolicyNoOutputAggregate {
                 component: "TableWalletPolicy".to_string(),
             },
         })
@@ -929,9 +929,9 @@ fn a_policy_child_with_no_output_domain_is_refused_at_start() {
 
 /// A `kind = "upcaster"` sidecar child for `table` (decision 14.39),
 /// launched by the host and serving `UpcasterService`.
-fn upcaster_domain() -> ComponentConfig {
+fn upcaster_aggregate() -> ComponentConfig {
     let mut upcaster = with_env(
-        domain("table-upcaster", "TableUpcaster", mode::SERVE),
+        aggregate("table-upcaster", "TableUpcaster", mode::SERVE),
         &[(KIND_ENV, kind::UPCASTER)],
     );
     upcaster.kind = ComponentKindConfig::Upcaster;
@@ -942,21 +942,21 @@ fn upcaster_domain() -> ComponentConfig {
 /// The host, the in-process table and the table's remote upcaster,
 /// registered.
 fn upcast() -> (Host, Registry) {
-    let host = Host::start(config(vec![upcaster_domain()])).expect("the host starts");
+    let host = Host::start(config(vec![upcaster_aggregate()])).expect("the host starts");
     let mut registry = Registry::new();
     registry
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
         .unwrap();
     host.register(&mut registry)
-        .expect("an upcaster registers as its domain's sidecar");
+        .expect("an upcaster registers as its aggregate's sidecar");
     (host, registry)
 }
 
 /// `kind = "upcaster"` launches an `UpcasterService` child, handed back as
-/// its domain's sidecar, never as a domain.
+/// its aggregate's sidecar, never as an aggregate.
 #[test]
-fn an_upcaster_child_comes_up_as_its_domains_sidecar() {
-    let host = Host::start(config(vec![upcaster_domain()])).expect("the host starts");
+fn an_upcaster_child_comes_up_as_its_aggregates_sidecar() {
+    let host = Host::start(config(vec![upcaster_aggregate()])).expect("the host starts");
     let upcaster = host
         .upcaster("table-upcaster")
         .expect("handed back as an upcaster");
@@ -967,15 +967,15 @@ fn an_upcaster_child_comes_up_as_its_domains_sidecar() {
         shown.contains("table-upcaster") && shown.contains("\"table\""),
         "{shown}"
     );
-    assert!(host.handler("table-upcaster").is_none(), "not a domain");
+    assert!(host.handler("table-upcaster").is_none(), "not an aggregate");
     assert!(host.upcaster("table").is_none());
 }
 
-/// A remote upcaster sidecar upcasts its domain's inputs before the kernel
+/// A remote upcaster sidecar upcasts its aggregate's inputs before the kernel
 /// dispatches them (decision 14.39): an old `Sit` reaches the in-process
 /// table as the current `Seat`, which it records as `Seated`.
 #[test]
-fn a_remote_upcaster_upcasts_its_domains_inputs_before_dispatch() {
+fn a_remote_upcaster_upcasts_its_aggregates_inputs_before_dispatch() {
     let (_host, registry) = upcast();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
@@ -1033,8 +1033,8 @@ fn a_remote_upcaster_that_is_down_is_retryable() {
         cause
             .args()
             .iter()
-            .any(|(name, arg)| *name == "domain" && format!("{arg:?}") == "Str(\"table\")"),
-        "the sidecar's domain: {cause:?}"
+            .any(|(name, arg)| *name == "aggregate" && format!("{arg:?}") == "Str(\"table\")"),
+        "the sidecar's aggregate: {cause:?}"
     );
     assert!(payloads(&store, &cover("table")).is_empty());
 }
@@ -1069,15 +1069,15 @@ fn a_remote_upcasters_failing_rule_is_a_bug() {
     assert_eq!(failure.recovery(), angzarr_embedded::Recovery::Bug);
 }
 
-/// An upcaster that names no domain to upcast is refused at start.
+/// An upcaster that names no aggregate to upcast is refused at start.
 #[test]
-fn an_upcaster_naming_no_domain_is_refused() {
-    let mut upcaster = upcaster_domain();
+fn an_upcaster_naming_no_aggregate_is_refused() {
+    let mut upcaster = upcaster_aggregate();
     upcaster.upcasts = None;
     assert_eq!(
         Host::start(config(vec![upcaster])).err(),
-        Some(HostError::UpcasterNoDomain {
-            domain: "table-upcaster".to_string(),
+        Some(HostError::UpcasterNoAggregate {
+            aggregate: "table-upcaster".to_string(),
         })
     );
 }
@@ -1095,7 +1095,7 @@ fn not_serving<R>(failure: &Failure<R>) -> bool {
 }
 
 /// A sidecar is up only while its gRPC health reports SERVING (decision
-/// 14.39), as a domain is up only once described: one that connects but
+/// 14.39), as an aggregate is up only once described: one that connects but
 /// reports NOT_SERVING is handed back, but nothing that needs it is
 /// delivered (C-0681); once it turns SERVING it is used; once it turns
 /// NOT_SERVING again it is not. Each turn is forced through the fake's
@@ -1106,7 +1106,7 @@ fn a_sidecar_is_up_only_while_its_health_reports_serving() {
     let socket = TestFile::new("angzarr-ctl", "c.sock");
     let control = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let sidecar = with_env(
-        upcaster_domain(),
+        upcaster_aggregate(),
         &[
             (HEALTH_ENV, health::NOT_SERVING),
             (CONTROL_ENV, socket.to_str().unwrap()),
@@ -1178,7 +1178,7 @@ fn a_sidecar_is_up_only_while_its_health_reports_serving() {
 #[test]
 fn a_sidecar_whose_health_is_unknown_is_not_up() {
     for status in [health::UNKNOWN, health::SERVICE_UNKNOWN] {
-        let sidecar = with_env(upcaster_domain(), &[(HEALTH_ENV, status)]);
+        let sidecar = with_env(upcaster_aggregate(), &[(HEALTH_ENV, status)]);
         let (applied, acted) = std::sync::mpsc::channel();
         let hooks = Hooks {
             applied: Some(applied),
@@ -1220,7 +1220,7 @@ fn a_sidecar_whose_health_is_unknown_is_not_up() {
 /// with no status (decision 14.80). Its limit is short: it is waited out.
 #[test]
 fn a_sidecar_serving_no_health_is_refused_at_start() {
-    let sidecar = with_env(upcaster_domain(), &[(HEALTH_ENV, health::NONE)]);
+    let sidecar = with_env(upcaster_aggregate(), &[(HEALTH_ENV, health::NONE)]);
     let mut config = config(vec![sidecar]);
     config.supervision.handshake_timeout_ms = 300;
     assert_eq!(

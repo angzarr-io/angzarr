@@ -1,6 +1,8 @@
 //! The tables and columns, as sea-query identifiers: every statement names
 //! them through these, never as strings. Each backend's migrations create
-//! the tables (`migrations/<backend>/`).
+//! the tables (`migrations/<backend>/`). The column `domain` holds a
+//! stream's aggregate (`Cover.aggregate`): the name is the stored schema's,
+//! which the spec does not dictate.
 
 use sea_query::Iden;
 

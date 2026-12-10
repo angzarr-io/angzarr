@@ -1,15 +1,15 @@
-//! [`BadCursor`]: a domain subscription's cursor that is malformed.
+//! [`BadCursor`]: an aggregate subscription's cursor that is malformed.
 
 use std::fmt;
 
 use angzarr_coordinator_base::{Code, Coded, Refusal};
 use coded_diagnostic::{code, Arg, Diagnostic};
 
-/// A `DomainFrom` that is malformed: INVALID_ARGUMENT under this crate's
-/// key (the reads engine's own keys cover the domain and the edition).
+/// An `AggregateFrom` that is malformed: INVALID_ARGUMENT under this crate's
+/// key (the reads engine's own keys cover the aggregate and the edition).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BadCursor {
-    /// A cursor's cover is not a whole stream of the subscription's domain
+    /// A cursor's cover is not a whole stream of the subscription's aggregate
     /// on its timeline.
     Foreign,
     /// Two cursors for one stream.

@@ -104,7 +104,7 @@ use super::upcast::upcast_pages;
 /// step, the caller's explicit choice.
 ///
 /// Each page is upcast as a policy's trigger is, through its
-/// domain's upcast port. A book the projector fails (or that does not
+/// aggregate's upcast port. A book the projector fails (or that does not
 /// upcast) keeps the stream where it was, so the next step hands it again;
 /// the other streams go on. Delivery is at least once: a tracked position
 /// is recorded after its book is handed, and a failed record keeps the
@@ -155,19 +155,19 @@ struct Seen {
     next: u64,
 }
 
-/// A stream as a catch-up tells streams apart: its domain, root and
+/// A stream as a catch-up tells streams apart: its aggregate, root and
 /// edition (main's `None`).
 pub(super) fn key(cover: &Cover) -> (String, Vec<u8>, Option<String>) {
     let root = cover.root.as_ref().map(|r| r.value.to_vec());
     (
-        cover.domain.clone(),
+        cover.aggregate.clone(),
         root.unwrap_or_default(),
         cover.edition.clone(),
     )
 }
 
 /// The request handing a projector `pages` read from `cover`'s stream,
-/// `next_sequence` long, each upcast through its domain's upcast port: the
+/// `next_sequence` long, each upcast through its aggregate's upcast port: the
 /// event arm, and an edition's `EditionEnded` in its meta-event arm (how an
 /// event handler learns the edition is over, decision 14.129). A fork page
 /// is the system layer's and is never handed, though its sequence counts.
@@ -178,9 +178,9 @@ pub(super) async fn project_request(
     pages: Vec<EventPage>,
     next_sequence: u64,
 ) -> Result<ProjectRequest, KernelError> {
-    let pages = match catalog.upcast_port(&cover.domain) {
+    let pages = match catalog.upcast_port(&cover.aggregate) {
         None => pages,
-        Some(port) => upcast_pages(port, &cover.domain, &pages)
+        Some(port) => upcast_pages(port, &cover.aggregate, &pages)
             .await
             .map_err(|error| KernelError::Upcast {
                 stream: cover.clone(),
@@ -226,7 +226,7 @@ impl Caught {
 impl<P: ProjectorHandler> CatchUp<P> {
     /// `projector` over the streams of `sources`, its positions held in
     /// memory. Refused for no source, as registering one is
-    /// ([`Misconfigured::NoInputDomain`]).
+    /// ([`Misconfigured::NoInputAggregate`]).
     pub fn new(sources: &[&str], projector: P) -> Result<CatchUp<P>, Misconfigured> {
         Self::kept(sources, projector, Record::Held(HeldRecord::default()))
     }
@@ -247,7 +247,7 @@ impl<P: ProjectorHandler> CatchUp<P> {
 
     fn kept(sources: &[&str], projector: P, record: Record) -> Result<CatchUp<P>, Misconfigured> {
         if sources.is_empty() {
-            return Err(Misconfigured::NoInputDomain {
+            return Err(Misconfigured::NoInputAggregate {
                 component: projector.name().to_string(),
                 kind: angzarr_proto::v1::ComponentKind::Projector
                     .as_str_name()
@@ -411,7 +411,7 @@ impl<P: ProjectorHandler> CatchUp<P> {
 
     /// A stream the feed told moved: owed a step if it is of a source.
     fn moved(&mut self, change: StreamChange) {
-        if self.sources.contains(&change.stream.domain) {
+        if self.sources.contains(&change.stream.aggregate) {
             self.owed.insert(key(&change.stream), change.stream);
         }
     }

@@ -11,7 +11,7 @@ message IntakeState {
   option (io.angzarr.v1.component) = {
     component_name: "pmg-intake"
     process_manager: {
-      domain: "intake"
+      aggregate: "intake"
       starting_types: ["intake.v1.StartIntake"]
     }
   };

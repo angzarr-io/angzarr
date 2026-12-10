@@ -2,7 +2,7 @@ syntax = "proto3";
 
 // One aggregate whose names exercise the case conversions (an acronym, a
 // digit, several words), with a command and a fact each emitting any number
-// of two events; policy.proto holds a policy from its domain.
+// of two events; policy.proto holds a policy from its aggregate.
 package naming.v1;
 
 import "io/angzarr/v1/options.proto";
@@ -10,7 +10,7 @@ import "io/angzarr/v1/options.proto";
 message OrderBookState {
   option (io.angzarr.v1.component) = {
     component_name: "books"
-    aggregate: {domain: "books"}
+    aggregate: {aggregate: "books"}
   };
 
   DeliveryStatus status = 1;

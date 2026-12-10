@@ -1,8 +1,8 @@
-//! angzarr-embedded's host for remote components: an application's domains,
+//! angzarr-embedded's host for remote components: an application's aggregates,
 //! policies and projectors written in another language (or another
 //! process) run as child processes speaking gRPC on a Unix socket, in the
 //! HashiCorp go-plugin model, and reach the kernel beside its in-process
-//! ones: a domain as an angzarr-router [`CommandHandler`], a policy as a
+//! ones: an aggregate as an angzarr-router [`CommandHandler`], a policy as a
 //! [`PolicyComponent`], a projector as a [`ProjectorHandler`].
 //!
 //! For each remote `component` entry of a [`HostConfig`], [`Host::start`]:

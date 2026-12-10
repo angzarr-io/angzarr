@@ -24,7 +24,7 @@ impl Feed for Endless {
     async fn next(&self) -> Result<(u64, Box<Delivery>), ()> {
         let n = self.asked.fetch_add(1, Ordering::SeqCst) as u64;
         let stream = Cover {
-            domain: "d".to_string(),
+            aggregate: "d".to_string(),
             root: Some(Uuid::from_bytes([1; 16])),
             edition: None,
         };

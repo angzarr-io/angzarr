@@ -1,6 +1,6 @@
 //! `GetEvents` over a real Unix socket: what a poller that has only a
 //! socket path and a token sees, selection by selection, and what a caller
-//! beyond a domain's reach sees (nothing, as of a stream that is not there).
+//! beyond an aggregate's reach sees (nothing, as of a stream that is not there).
 
 mod counter;
 mod support;
@@ -14,7 +14,7 @@ use angzarr_proto_transport_distributed::v1::{
 };
 use counter::{
     bearing, commands, counted, cover, events, from_sequence, serve, serve_declared, Harness,
-    DOMAIN, WRITER,
+    AGGREGATE, WRITER,
 };
 use test_dir::TestDir;
 use tonic::transport::Channel;
@@ -106,12 +106,12 @@ async fn the_selections_reach_the_engine_as_asked() {
     );
 }
 
-/// Why: a domain the caller may not reach is indistinguishable from a
+/// Why: an aggregate the caller may not reach is indistinguishable from a
 /// stream that has no events: the same empty book at 0, not an error to
-/// probe; and Handle answers it exactly as it answers a domain not served.
-/// Here the listener declares `ip` for a domain served to loopback only.
+/// probe; and Handle answers it exactly as it answers an aggregate not served.
+/// Here the listener declares `ip` for an aggregate served to loopback only.
 #[tokio::test]
-async fn a_domain_beyond_the_arrival_reach_is_hidden_exactly_as_an_absent_one() {
+async fn an_aggregate_beyond_the_arrival_reach_is_hidden_exactly_as_an_absent_one() {
     let dir = TestDir::new("events-hidden");
     let hidden = serve_declared(
         support::socket_in(&dir, "h.sock"),
@@ -151,16 +151,16 @@ async fn a_domain_beyond_the_arrival_reach_is_hidden_exactly_as_an_absent_one() 
         error_info(&from_hidden)
             .unwrap()
             .metadata
-            .get("domain")
+            .get("aggregate")
             .map(String::as_str),
-        Some(DOMAIN)
+        Some(AGGREGATE)
     );
     // And nothing was written behind either.
-    assert!(EventRead::covers(&*hidden.store, DOMAIN)
+    assert!(EventRead::covers(&*hidden.store, AGGREGATE)
         .await
         .unwrap()
         .is_empty());
-    assert!(EventRead::covers(&*missing.store, DOMAIN)
+    assert!(EventRead::covers(&*missing.store, AGGREGATE)
         .await
         .unwrap()
         .is_empty());

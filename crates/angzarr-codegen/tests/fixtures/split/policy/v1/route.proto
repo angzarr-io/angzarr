@@ -8,7 +8,7 @@ message RoutePolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-depot-depot"
     policy: {
-      output_domain: "depot"
+      output_aggregate: "depot"
       sends: ["split.v1.Ship", "split.v1.RecordShipRefused"]
     }
   };

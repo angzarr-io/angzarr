@@ -1,4 +1,4 @@
-//! Upcasting, through a domain's upcaster sidecar: a scripted
+//! Upcasting, through an aggregate's upcaster sidecar: a scripted
 //! `UpcastPort`, registered with `Registry::upcast_with` as a child's
 //! sidecar would be, mapping old types to current ones (bytes as they
 //! are), or unreachable.
@@ -43,7 +43,7 @@ pub(crate) enum Keying {
     Gapped(u64),
 }
 
-/// One domain's sidecar: its rules, old type name to current, its splits,
+/// One aggregate's sidecar: its rules, old type name to current, its splits,
 /// old type name to its parts' (decision 14.123), whether it can be
 /// reached, how it keys a stream's pages, and every request it was sent.
 #[derive(Default)]
@@ -190,9 +190,9 @@ fn handed(delivered: &Delivered) -> (String, Vec<u8>, bool) {
 }
 
 #[given(regex = r#"^an "(\w+)" aggregate whose upcaster sidecar upcasts (\w+) to (\w+)$"#)]
-fn aggregate_upcasting(w: &mut Coordinator, domain: String, old: String, current: String) {
-    w.domain(&domain);
-    w.sidecar(&domain).rules.insert(old, current);
+fn aggregate_upcasting(w: &mut Coordinator, aggregate: String, old: String, current: String) {
+    w.aggregate(&aggregate);
+    w.sidecar(&aggregate).rules.insert(old, current);
 }
 
 #[given(
@@ -205,10 +205,10 @@ fn sidecar_upcasts(
     current: String,
     unhandled: String,
 ) {
-    let domain = w.domain_of(&name);
-    w.sidecar(&domain).rules.insert(old, current.clone());
+    let aggregate = w.aggregate_of(&name);
+    w.sidecar(&aggregate).rules.insert(old, current.clone());
     if !unhandled.is_empty() {
-        w.business(&domain).rule(Rule {
+        w.business(&aggregate).rule(Rule {
             input: current,
             once: None,
             refusal: internal("ANGZARR_REASON_UNKNOWN_COMMAND_TYPE").into(),
@@ -217,8 +217,8 @@ fn sidecar_upcasts(
 }
 
 #[given(regex = r#"^the "(\w+)" upcaster sidecar is configured but unreachable$"#)]
-fn sidecar_down(w: &mut Coordinator, domain: String) {
-    w.sidecar(&domain).down = true;
+fn sidecar_down(w: &mut Coordinator, aggregate: String) {
+    w.sidecar(&aggregate).down = true;
 }
 
 #[given(regex = r#"^order "([\w-]+)" has a stored (\w+) event at sequence 0$"#)]
@@ -335,13 +335,13 @@ fn still_stored_as(w: &mut Coordinator, order: String, sequence: usize, event: S
 
 #[then(regex = r#"^business code is handed an? (\w+)( fact)?(?: for "(\w+)")?$"#)]
 fn handed_as(w: &mut Coordinator, name: String, fact: String, content: String) {
-    let domain = w
+    let aggregate = w
         .handled
         .last()
         .and_then(|(b, _)| b.cover().cloned())
         .expect("a stream")
-        .domain;
-    let delivered = w.business(&domain).delivered().pop().expect("delivered");
+        .aggregate;
+    let delivered = w.business(&aggregate).delivered().pop().expect("delivered");
     let (got, bytes, is_fact) = handed(&delivered);
     assert_eq!(got, name);
     assert_eq!(is_fact, !fact.is_empty());
@@ -481,15 +481,23 @@ fn answered_error(w: &mut Coordinator) {
 }
 
 #[then(regex = r#"^the "(\w+)" coordinator reports NOT_SERVING$"#)]
-fn reports_not_serving(w: &mut Coordinator, domain: String) {
+fn reports_not_serving(w: &mut Coordinator, aggregate: String) {
     // The kernel answers what needs the sidecar UNAVAILABLE while it is
     // down: its readiness is the host's to report (C-0681, the host's).
-    assert!(w.sidecar(&domain).down);
+    assert!(w.sidecar(&aggregate).down);
 }
 
 #[given(regex = r#"^the "(\w+)" upcaster sidecar splits (\w+) into (\w+) and (\w+)$"#)]
-fn sidecar_splits(w: &mut Coordinator, domain: String, old: String, first: String, second: String) {
-    w.sidecar(&domain).splits.insert(old, vec![first, second]);
+fn sidecar_splits(
+    w: &mut Coordinator,
+    aggregate: String,
+    old: String,
+    first: String,
+    second: String,
+) {
+    w.sidecar(&aggregate)
+        .splits
+        .insert(old, vec![first, second]);
 }
 
 /// The projector a scenario names, else the one it speaks of as "a
@@ -498,7 +506,7 @@ fn projector_named(w: &mut Coordinator, name: &str) -> String {
     w.projectors
         .entry(name.to_string())
         .or_insert_with(|| Projected {
-            domains: vec!["order".to_string()],
+            aggregates: vec!["order".to_string()],
             ..Projected::default()
         });
     name.to_string()
@@ -593,7 +601,7 @@ fn sends_one_for_each(
     w: &mut Coordinator,
     name: String,
     command: String,
-    domain: String,
+    aggregate: String,
     root: String,
     first: String,
     second: String,
@@ -601,10 +609,10 @@ fn sends_one_for_each(
     let header = Header {
         name,
         input: "order".to_string(),
-        output: domain.clone(),
+        output: aggregate.clone(),
     };
     for on in [first, second] {
-        let reaction = reaction(&on, &domain, &command, Root::Named(root.clone()));
+        let reaction = reaction(&on, &aggregate, &command, Root::Named(root.clone()));
         reacts(w, &header, reaction);
     }
 }
@@ -616,14 +624,14 @@ async fn policy_reacts_to_stream(w: &mut Coordinator, order: String) {
     w.resume().await.expect("the policy reacts");
 }
 
-/// The produced provenance of each `command` `domain`'s `root` handled.
+/// The produced provenance of each `command` `aggregate`'s `root` handled.
 fn produced_handled(
     w: &mut Coordinator,
-    domain: &str,
+    aggregate: &str,
     root: &str,
     command: &str,
 ) -> Vec<CommandPage> {
-    (w.business(domain).delivered().into_iter())
+    (w.business(aggregate).delivered().into_iter())
         .filter(|delivered| delivered.payload().is_some_and(|p| bare(&p) == command))
         .filter(|delivered| delivered.cover().and_then(|c| c.root) == Some(root_of(root)))
         .filter_map(|delivered| match delivered.input()? {
@@ -634,8 +642,8 @@ fn produced_handled(
 }
 
 #[then(regex = r#"^"([\w-]+)" "([^"]+)" handles two (\w+) commands with different command ids$"#)]
-fn handles_two_distinct(w: &mut Coordinator, domain: String, root: String, command: String) {
-    let pages = produced_handled(w, &domain, &root, &command);
+fn handles_two_distinct(w: &mut Coordinator, aggregate: String, root: String, command: String) {
+    let pages = produced_handled(w, &aggregate, &root, &command);
     assert_eq!(pages.len(), 2, "{pages:?}");
     assert_ne!(pages[0].command_id, pages[1].command_id);
 }
@@ -646,9 +654,9 @@ fn handles_two_distinct(w: &mut Coordinator, domain: String, root: String, comma
 fn causes_name_parts(w: &mut Coordinator, sequence: u64, order: String) {
     let cover = w.cover("order", &order);
     let mut causes: Vec<(u64, u32)> = Vec::new();
-    let domains: Vec<String> = w.domains.keys().cloned().collect();
-    for domain in domains {
-        for delivered in w.business(&domain).delivered() {
+    let aggregates: Vec<String> = w.aggregates.keys().cloned().collect();
+    for aggregate in aggregates {
+        for delivered in w.business(&aggregate).delivered() {
             let Some(Input::Command(book)) = delivered.input() else {
                 continue;
             };

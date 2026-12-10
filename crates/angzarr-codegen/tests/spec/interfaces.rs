@@ -219,7 +219,7 @@ fn answers_a_fact(w: &mut Generator, domain_name: String) {
     let policy = w.last_component.clone().expect("a policy");
     let callback = callbacks(w, &policy).remove(0);
     let returns = text(&callback.sig.output);
-    // The source's facts: those of its domain's component.
+    // The source's facts: those of its aggregate's component.
     let source = w
         .protos
         .messages
@@ -227,7 +227,7 @@ fn answers_a_fact(w: &mut Generator, domain_name: String) {
         .find(|(_, m)| {
             m.component
                 .as_ref()
-                .is_some_and(|c| c.domain.as_deref() == Some(domain_name.as_str()))
+                .is_some_and(|c| c.aggregate.as_deref() == Some(domain_name.as_str()))
         })
         .map(|(name, _)| short(name).to_string())
         .expect("the source's component");

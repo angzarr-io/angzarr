@@ -1,9 +1,9 @@
 //! `EventStreamService`: `Subscribe` to one stream (`StreamFrom`) or to
-//! every stream of one domain (`DomainFrom`, decision 14.128) through the
+//! every stream of one aggregate (`AggregateFrom`, decision 14.128) through the
 //! gate as a subscribe read: catch-up through the GetEvents read path from
 //! each stream's resume point, then live, woken by the store's commit push
 //! and, as the fallback for commits the push cannot see, its change token
-//! polled. A domain subscription lists the domain's streams on its
+//! polled. An aggregate subscription lists the aggregate's streams on its
 //! timeline at every read, so a stream that starts after it opened is read
 //! from its start. `CorrelationFrom` is UNIMPLEMENTED. The crate's header
 //! has the behaviour.
@@ -23,7 +23,7 @@ use angzarr_proto::v1::{Cover, EventBook, Sequence};
 use angzarr_proto::ReasonSurface;
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
-    subscribe_request, DistributedReason, DomainFrom, StreamCursor, StreamFrom, SubscribeRequest,
+    subscribe_request, AggregateFrom, DistributedReason, StreamCursor, StreamFrom, SubscribeRequest,
 };
 use angzarr_reads::{Invalid, Query, ReadError, ReadPorts, Select};
 use tokio::sync::mpsc;
@@ -103,12 +103,12 @@ type Books =
 type Sender = mpsc::Sender<Result<EventBook, Status>>;
 
 /// A `StreamFrom`'s cover, validated as the reads engine validates a
-/// stream's (before any store call): a domain, a root of 16 bytes, an
+/// stream's (before any store call): an aggregate, a root of 16 bytes, an
 /// edition that is unset or named.
 pub(crate) fn followed_cover(cover: Option<Cover>) -> Result<Cover, Invalid> {
     let cover = cover.unwrap_or_default();
-    if cover.domain.is_empty() {
-        return Err(Invalid::NoDomain);
+    if cover.aggregate.is_empty() {
+        return Err(Invalid::NoAggregate);
     }
     match &cover.root {
         Some(root) if Uuid::try_from(root).is_ok() => {}
@@ -183,13 +183,13 @@ impl Refusal for Refused {
     }
 }
 
-/// What a subscription reads: one stream, or every stream of one domain on
+/// What a subscription reads: one stream, or every stream of one aggregate on
 /// one timeline.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Target {
     Stream,
-    Domain {
-        domain: String,
+    Aggregate {
+        aggregate: String,
         edition: Option<String>,
     },
 }
@@ -215,15 +215,17 @@ impl Watched {
         })
     }
 
-    /// A `DomainFrom`: its domain (required) on its timeline (unset is
-    /// main, a set name non-empty), each listed stream from its cursor; a
-    /// cursor of another domain or timeline, or two for one stream, is
-    /// malformed.
-    pub(crate) fn domain(from: DomainFrom) -> Result<Watched, Refused> {
-        if from.domain.is_empty() {
-            return Err(Invalid::NoDomain.into());
+    /// An `AggregateFrom`: its aggregate (required) on one timeline, its
+    /// `OneEdition`'s (a name unset is main, a set name non-empty), each
+    /// listed stream from its cursor; a cursor of another aggregate or
+    /// timeline, or two for one stream, is malformed. An `AggregateFrom`
+    /// naming no edition is taken as main's timeline.
+    pub(crate) fn aggregate(from: AggregateFrom) -> Result<Watched, Refused> {
+        if from.aggregate.is_empty() {
+            return Err(Invalid::NoAggregate.into());
         }
-        if from.edition.as_deref() == Some("") {
+        let edition = from.edition.and_then(|one| one.name);
+        if edition.as_deref() == Some("") {
             return Err(Invalid::EmptyEdition.into());
         }
         let mut positions: Vec<Position> = Vec::with_capacity(from.seen.len());
@@ -233,7 +235,7 @@ impl Watched {
         } in from.seen
         {
             let cover = followed_cover(cover)?;
-            if cover.domain != from.domain || cover.edition != from.edition {
+            if cover.aggregate != from.aggregate || cover.edition != edition {
                 return Err(Refused::Cursor(BadCursor::Foreign));
             }
             if positions.iter().any(|position| position.cover == cover) {
@@ -245,20 +247,20 @@ impl Watched {
             });
         }
         Ok(Watched {
-            target: Target::Domain {
-                domain: from.domain,
-                edition: from.edition,
+            target: Target::Aggregate {
+                aggregate: from.aggregate,
+                edition,
             },
             positions,
         })
     }
 
-    /// `listed`, a domain's streams of every timeline, taken in: each one
+    /// `listed`, an aggregate's streams of every timeline, taken in: each one
     /// on the subscription's timeline that it has no position for, and
     /// that `may` admits, from its start. A stream subscription lists
     /// nothing.
     pub(crate) fn admit(&mut self, listed: Vec<Cover>, may: &dyn Fn(&Cover) -> bool) {
-        let Target::Domain { edition, .. } = &self.target else {
+        let Target::Aggregate { edition, .. } = &self.target else {
             return;
         };
         for cover in listed {
@@ -306,7 +308,7 @@ struct Follower {
 }
 
 impl Follower {
-    /// Arm the push and take the token, then (for a domain) list its
+    /// Arm the push and take the token, then (for an aggregate) list its
     /// streams, then read each from its watermark: a commit after the
     /// arming is either in this read or resolves the push (and changes the
     /// token), so none is missed, a new stream's first commit included.
@@ -317,8 +319,8 @@ impl Follower {
     ) -> Result<(Follower, Vec<EventBook>), ReadError> {
         let push = reads.next_commit();
         let token = reads.change_token().await?;
-        if let Target::Domain { domain, .. } = &watched.target {
-            let listed = reads.streams(Some(domain)).await?;
+        if let Target::Aggregate { aggregate, .. } = &watched.target {
+            let listed = reads.streams(Some(aggregate)).await?;
             watched.admit(listed, may);
         }
         let mut books = Vec::new();
@@ -521,10 +523,14 @@ async fn follow_live<C: Sync, R: Follows, G: Gate>(
     }
 }
 
-/// A domain subscription's `edition` is one some stream is forked into, or
+/// An aggregate subscription's `edition` is one some stream is forked into, or
 /// the call is NOT_FOUND (C-0831), as a stream's read in it answers. (A
 /// stream subscription's read answers it itself.)
-async fn known_edition<R: Follows>(reads: &R, domain: &str, edition: &str) -> Result<(), Status> {
+async fn known_edition<R: Follows>(
+    reads: &R,
+    aggregate: &str,
+    edition: &str,
+) -> Result<(), Status> {
     let known = reads
         .edition_known(edition)
         .await
@@ -533,7 +539,7 @@ async fn known_edition<R: Follows>(reads: &R, domain: &str, edition: &str) -> Re
         return Ok(());
     }
     let asked = Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: None,
         edition: Some(edition.to_string()),
     };
@@ -592,19 +598,19 @@ where
         }
         let watched = match request.into_inner().target {
             Some(subscribe_request::Target::Stream(from)) => Watched::stream(from),
-            Some(subscribe_request::Target::Domain(from)) => Watched::domain(from),
+            Some(subscribe_request::Target::Aggregate(from)) => Watched::aggregate(from),
             Some(subscribe_request::Target::Correlation(_)) => {
                 return Err(unimplemented("subscribe_correlation"))
             }
             None => Err(Invalid::NoTarget.into()),
         }
         .map_err(|refused| status_of(&refused))?;
-        if let Target::Domain {
-            domain,
+        if let Target::Aggregate {
+            aggregate,
             edition: Some(edition),
         } = &watched.target
         {
-            known_edition(self.coordinator.reads(), domain, edition).await?;
+            known_edition(self.coordinator.reads(), aggregate, edition).await?;
         }
         // The first catch-up is read here, so what refuses it is the call's
         // status, not the stream's. The operation is asked of the gate once;

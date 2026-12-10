@@ -64,7 +64,7 @@ pub const CHECKS: &[&str] = &[
 
 fn stream(n: u8) -> Cover {
     Cover {
-        domain: "tracked".to_string(),
+        aggregate: "tracked".to_string(),
         root: Some(Uuid::from_bytes([n; 16])),
         edition: None,
     }
@@ -86,7 +86,7 @@ async fn marks<P: Positions>(tracker: &P, name: &str) -> Vec<(Cover, u64)> {
     };
     marks.sort_by_key(|(cover, _)| {
         let root = cover.root.as_ref().map(|root| root.value.to_vec());
-        (cover.domain.clone(), root, cover.edition.clone())
+        (cover.aggregate.clone(), root, cover.edition.clone())
     });
     marks
 }
@@ -187,7 +187,7 @@ pub async fn marks_list_every_stream_a_subscription_holds_a_mark_on<H: Positions
 
 /// Why: an edition is a stream of its own, its sequences apart from main's.
 /// Two covers that differ only in edition hold their own marks, recorded and
-/// listed apart; a tracker keyed by domain and root alone would start one
+/// listed apart; a tracker keyed by aggregate and root alone would start one
 /// at the other's mark.
 pub async fn marks_are_per_edition_stream<H: PositionsHarness>(harness: H) {
     let tracker = harness.tracker();

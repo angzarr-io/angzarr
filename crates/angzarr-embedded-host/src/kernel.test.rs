@@ -1,6 +1,6 @@
-//! The host's remote domains through angzarr-embedded's kernel: a command
-//! for the remote domain handled by `Kernel::handle_any`, its events
-//! written to the store; and a policy step from an in-process domain into
+//! The host's remote aggregates through angzarr-embedded's kernel: a command
+//! for the remote aggregate handled by `Kernel::handle_any`, its events
+//! written to the store; and a policy step from an in-process aggregate into
 //! the remote one.
 
 use angzarr_embedded::angzarr_router::cpb;
@@ -18,15 +18,15 @@ use angzarr_embedded::{
 use angzarr_ports::memory::MemoryStore;
 
 use super::Host;
-use crate::fake_child::{config, domain, mode, noted};
+use crate::fake_child::{aggregate, config, mode, noted};
 
 fn root() -> Uuid {
     Uuid::from_bytes([0x0a; 16])
 }
 
-fn cover(domain: &str) -> Cover {
+fn cover(aggregate: &str) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(root()),
         edition: None,
     }
@@ -39,10 +39,10 @@ fn any(type_url: &str) -> Any {
     }
 }
 
-/// Command `n` to `domain`'s stream, as a client sends it.
-fn send(domain: &str, n: u8, payload: Any) -> CommandBook {
+/// Command `n` to `aggregate`'s stream, as a client sends it.
+fn send(aggregate: &str, n: u8, payload: Any) -> CommandBook {
     CommandBook {
-        cover: Some(cover(domain)),
+        cover: Some(cover(aggregate)),
         page: Some(CommandPage {
             payload: Some(payload),
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
@@ -83,14 +83,14 @@ fn state(type_name: &str) -> Option<StateDescriptor> {
     })
 }
 
-/// The domain events of `pages`, in order.
+/// The aggregate events of `pages`, in order.
 fn events(pages: &[EventPage]) -> Vec<Option<Any>> {
     (pages.iter())
         .map(|p| angzarr_embedded::angzarr_router::page_event(p).cloned())
         .collect()
 }
 
-/// An in-process Rust domain, `table`, hand-written as the router's
+/// An in-process Rust aggregate, `table`, hand-written as the router's
 /// `CommandHandler`: every command is answered with one `Seated` event.
 struct Table;
 
@@ -125,13 +125,13 @@ fn table_descriptor() -> ComponentDescriptor {
     descriptor_in("table")
 }
 
-/// [`Table`]'s descriptor, its domain `domain`.
-fn descriptor_in(domain: &str) -> ComponentDescriptor {
+/// [`Table`]'s descriptor, its aggregate `aggregate`.
+fn descriptor_in(aggregate: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: "Table".to_string(),
         rules_version: "table-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
             state: state("test.table.v1.State"),
             ..AggregateDescriptor::default()
         })),
@@ -139,7 +139,7 @@ fn descriptor_in(domain: &str) -> ComponentDescriptor {
 }
 
 fn host() -> Host {
-    Host::start(config(vec![domain(
+    Host::start(config(vec![aggregate(
         "player",
         "PlayerAggregate",
         mode::SERVE,
@@ -147,8 +147,8 @@ fn host() -> Host {
     .expect("the host starts")
 }
 
-/// A command for the remote domain, handled through the kernel: the
-/// child decides, and its events land on the domain's stream, stamped with
+/// A command for the remote aggregate, handled through the kernel: the
+/// child decides, and its events land on the aggregate's stream, stamped with
 /// its rules version; the next command reaches the child with them.
 #[test]
 fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
@@ -192,7 +192,7 @@ fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
 /// table's event sets off a step the kernel dispatches through the child,
 /// and both streams are written.
 #[test]
-fn a_policy_step_from_an_in_process_domain_reaches_the_remote_one() {
+fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
     let host = host();
     let mut registry = Registry::new();
     registry
@@ -237,7 +237,7 @@ fn a_policy_step_from_an_in_process_domain_reaches_the_remote_one() {
     host.shutdown();
 }
 
-/// A child's refusal is the domain's answer, through the kernel: refused
+/// A child's refusal is the aggregate's answer, through the kernel: refused
 /// with its typed refusal whole (decision 14.124), nothing written and
 /// nothing dead-lettered.
 #[test]
@@ -326,10 +326,10 @@ fn a_remote_internal_failure_under_its_own_code_is_a_dead_lettered_bug() {
     host.shutdown();
 }
 
-/// Registering is by domain, refused as the registry refuses: a domain
+/// Registering is by aggregate, refused as the registry refuses: an aggregate
 /// registered already.
 #[test]
-fn register_is_refused_for_a_domain_registered_already() {
+fn register_is_refused_for_an_aggregate_registered_already() {
     let host = host();
     let mut registry = Registry::new();
     registry
@@ -338,14 +338,14 @@ fn register_is_refused_for_a_domain_registered_already() {
     assert_eq!(
         host.register(&mut registry),
         Err(Misconfigured::AlreadyRegistered {
-            domain: "player".to_string(),
+            aggregate: "player".to_string(),
         })
     );
     host.shutdown();
 }
 
 /// C-0563: a child that restarts is described again, and its new
-/// descriptor is what the domain is registered by before the new child
+/// descriptor is what the aggregate is registered by before the new child
 /// gets any work. The fake reports `pid-<n>`, so every child is a new
 /// build. The restart is forced (the child dies mid-call) and awaited by
 /// the supervisor's count of children published, never polled for: at the

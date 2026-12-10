@@ -1,4 +1,4 @@
-# The compile fixture of angzarr-build's tests/local.rs: a domain with no
+# The compile fixture of angzarr-build's tests/local.rs: an aggregate with no
 # events at all (the bare fixture), its wire types, domain layer, adapters
 # and register() generated, its component the scaffold of the day,
 # type-checked against angzarr-embedded and angzarr-router. Never run; a

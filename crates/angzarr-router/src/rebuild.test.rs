@@ -213,7 +213,7 @@ fn the_starting_state_is_decoded_before_the_pages_fold() {
         |start| {
             let c = pb::Cover::decode(start.value.as_slice())?;
             Ok(TestState {
-                applied: vec![format!("snap:{}", c.domain)],
+                applied: vec![format!("snap:{}", c.aggregate)],
             })
         },
         |_| Any::default(),
@@ -420,7 +420,7 @@ fn context_appliers_see_the_book_cover_and_page_sequence() {
     let r = fresh_rebuilder().apply_with_context(&cover_full_name(), |s, _any, ctx| {
         s.applied.push(format!(
             "{}@{}#{}",
-            ctx.cover.map_or("", |c| c.domain.as_str()),
+            ctx.cover.map_or("", |c| c.aggregate.as_str()),
             ctx.sequence.sequence,
             ctx.meta
                 .and_then(|m| m.correlation_id.as_ref())
@@ -430,7 +430,7 @@ fn context_appliers_see_the_book_cover_and_page_sequence() {
     });
     let mut book = pb::EventBook {
         cover: Some(pb::Cover {
-            domain: "ledger".to_string(),
+            aggregate: "ledger".to_string(),
             ..Default::default()
         }),
         pages: vec![
@@ -453,7 +453,7 @@ fn context_appliers_see_the_book_cover_and_page_sequence() {
             &mut state,
             &book.pages[0],
             Some(&pb::Cover {
-                domain: "facts".to_string(),
+                aggregate: "facts".to_string(),
                 ..Default::default()
             })
         )
@@ -466,15 +466,15 @@ fn context_appliers_see_the_book_cover_and_page_sequence() {
 
 // --- the batched fold (router-owned state across the C ABI) ----------------
 
-/// Each batched fold call: its page sequences and cover domain.
+/// Each batched fold call: its page sequences and cover aggregate.
 type FoldCalls = Arc<std::sync::Mutex<Vec<(Vec<u64>, String)>>>;
 
-/// A fold recording each call's page sequences and the cover domain.
+/// A fold recording each call's page sequences and the cover aggregate.
 fn batch_rebuilder(calls: FoldCalls) -> crate::rebuild::Rebuilder<TestState> {
     starting_at(fresh_rebuilder(), "snap").with_fold(move |s: &mut TestState, pages, cover| {
         calls.lock().unwrap().push((
             pages.iter().map(pb::EventPage::plain_sequence).collect(),
-            cover.map(|c| c.domain.clone()).unwrap_or_default(),
+            cover.map(|c| c.aggregate.clone()).unwrap_or_default(),
         ));
         s.applied.push(format!("fold{}", pages.len()));
         Ok(())
@@ -487,7 +487,7 @@ fn a_batched_fold_sees_every_page_in_one_call() {
     let r = batch_rebuilder(calls.clone());
     let book = pb::EventBook {
         cover: Some(pb::Cover {
-            domain: "ledger".to_string(),
+            aggregate: "ledger".to_string(),
             ..Default::default()
         }),
         snapshot: Some(pb::Snapshot {

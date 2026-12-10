@@ -6,7 +6,7 @@ import "io/angzarr/v1/options.proto";
 message DepotState {
   option (io.angzarr.v1.component) = {
     component_name: "depot"
-    aggregate: {domain: "depot"}
+    aggregate: {aggregate: "depot"}
   };
 }
 

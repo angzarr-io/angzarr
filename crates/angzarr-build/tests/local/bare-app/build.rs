@@ -1,5 +1,5 @@
 //! The wire types, the markup domain layer, the adapters and register(),
-//! generated from the bare fixture proto (a domain with no events) into
+//! generated from the bare fixture proto (an aggregate with no events) into
 //! OUT_DIR.
 
 const PROTOS: &[&str] = &["bare/v1/bare.proto"];

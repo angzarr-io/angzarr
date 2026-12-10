@@ -94,7 +94,7 @@ pub trait Gate: MaybeSend + MaybeSync {
 /// it is given holds a credential.
 pub trait AuditSink<I>: MaybeSend + MaybeSync {
     /// `principal`, arrived from `arrival`, was refused for the reason in
-    /// `denied` (and the caller answered as for a missing domain).
+    /// `denied` (and the caller answered as for a missing aggregate).
     fn denied(&self, principal: &I, arrival: Arrival, denied: &Denied);
 
     /// A credential presented from `arrival` was missing, stale or revoked.

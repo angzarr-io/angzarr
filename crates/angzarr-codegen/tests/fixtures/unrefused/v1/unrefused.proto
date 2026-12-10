@@ -8,7 +8,7 @@ import "io/angzarr/v1/options.proto";
 message OrderState {
   option (io.angzarr.v1.component) = {
     component_name: "order"
-    aggregate: {domain: "order"}
+    aggregate: {aggregate: "order"}
   };
 }
 
@@ -27,7 +27,7 @@ message OrderPlaced {
 message InventoryState {
   option (io.angzarr.v1.component) = {
     component_name: "inventory"
-    aggregate: {domain: "inventory"}
+    aggregate: {aggregate: "inventory"}
   };
 }
 
@@ -45,6 +45,6 @@ message StockReserved {
 message OrderToInventoryPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-order-inventory"
-    policy: {output_domain: "inventory" sends: "unrefused.v1.ReserveStock"}
+    policy: {output_aggregate: "inventory" sends: "unrefused.v1.ReserveStock"}
   };
 }

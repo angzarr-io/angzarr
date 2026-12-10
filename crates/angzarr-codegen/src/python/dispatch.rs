@@ -38,14 +38,14 @@ fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
         }
         ComponentKind::Policy if unit.refusal.is_some() => {
             "and converts what it returns back: each output, with its target root, \
-             into a command book to the policy's target domain, in the arm the target \
+             into a command book to the policy's target aggregate, in the arm the target \
              declares (a command, or a fact it records and never refuses); the \
              refusal of a command it sent into its one callback's arguments (the \
              command and its typed refusal), and the fact it answers with."
         }
         ComponentKind::Policy => {
             "and converts what it returns back: each output, with its target root, \
-             into a command book to the policy's target domain, in the arm the target \
+             into a command book to the policy's target aggregate, in the arm the target \
              declares (a command, or a fact it records and never refuses)."
         }
         ComponentKind::Projector => {
@@ -64,7 +64,7 @@ fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
     format!("{doc}\n\"\"\"\n")
 }
 
-/// The events a domain's decisions return, a list (decision 14.75), on the
+/// The events an aggregate's decisions return, a list (decision 14.75), on the
 /// wire.
 const WIRE_EVENTS: &str = "\n\ndef _wire(result) -> list:\n    \
     return [_EVENTS[type(event)](event) for event in result or ()]\n\n\n\
@@ -152,7 +152,7 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
         "",
     );
     out.push_str(&match unit.kind() {
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => domain_dispatch(unit, &new),
+        ComponentKind::Aggregate | ComponentKind::ProcessManager => aggregate_dispatch(unit, &new),
         ComponentKind::Policy => policy_dispatch(unit, &new),
         ComponentKind::Projector => projector_dispatch(unit, &new),
     });
@@ -233,7 +233,7 @@ fn typed_refusals(path: &RefusalPath) -> String {
 
 /// An aggregate's or a process manager's dispatch: its rebuilder of folds,
 /// a decision per command and a record per fact.
-fn domain_dispatch(unit: &Unit, new: &str) -> String {
+fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
     let component = &unit.component;
     let mut out = table(
         "Each event's plain type, and its converter to the wire.",
@@ -267,7 +267,7 @@ fn domain_dispatch(unit: &Unit, new: &str) -> String {
     out.push_str(&call(
         4,
         &format!("dispatch = _az.{}", dispatch_type(component.kind)),
-        &format!("\"{}\", \"{}\", rebuilder", unit.name, component.domain),
+        &format!("\"{}\", \"{}\", rebuilder", unit.name, component.aggregate),
     ));
     for input in &component.inputs {
         out.push_str(&input_handler(input, &state_to));
@@ -275,7 +275,7 @@ fn domain_dispatch(unit: &Unit, new: &str) -> String {
     out
 }
 
-/// A domain's fold of `event` through its logic, `state_to` and
+/// An aggregate's fold of `event` through its logic, `state_to` and
 /// `state_from` its state's converters, registered with its rebuilder.
 fn fold_handler(event: &MessageDescriptor, state_to: &str, state_from: &str) -> String {
     let method = format!("apply_{}", snake(event.name()));
@@ -291,7 +291,7 @@ fn fold_handler(event: &MessageDescriptor, state_to: &str, state_from: &str) -> 
     out
 }
 
-/// A domain's decision of a command, or record of a fact, `state_to` its
+/// An aggregate's decision of a command, or record of a fact, `state_to` its
 /// state's converter to the plain type.
 fn input_handler(input: &Input, state_to: &str) -> String {
     let method = snake(input.message.name());
@@ -330,7 +330,7 @@ fn input_handler(input: &Input, state_to: &str) -> String {
 }
 
 /// A policy's dispatch: a reaction per event, its outputs addressed to
-/// the target domain, each in the arm the target declares (decision
+/// the target aggregate, each in the arm the target declares (decision
 /// 14.69), and, when its target can refuse and its source takes facts, its
 /// one refusal callback over the target's commands and refusals (decisions
 /// 14.89, 14.99), registered for each command of the target that can be
@@ -349,12 +349,12 @@ fn policy_dispatch(unit: &Unit, new: &str) -> String {
     ));
     out.push_str(&format!(
         "\n\ndef _outputs(result) -> list:\n    \
-         \"\"\"A reaction's outputs, each to its root of the {target} domain, a\n    \
+         \"\"\"A reaction's outputs, each to its root of the {target} aggregate, a\n    \
          command or a fact as the target declares it.\n    \
          \"\"\"\n    \
          books = []\n    \
          for root, output in result or ():\n        \
-         book = _t.CommandBook(cover=_t.Cover(domain=\"{target}\"))\n        \
+         book = _t.CommandBook(cover=_t.Cover(aggregate=\"{target}\"))\n        \
          book.cover.root.value = root\n        \
          to_wire = _COMMANDS.get(type(output))\n        \
          if to_wire is not None:\n            \
@@ -364,7 +364,7 @@ fn policy_dispatch(unit: &Unit, new: &str) -> String {
          book.page.fact.payload.CopyFrom(_az.pack(wire))\n        \
          books.append(book)\n    \
          return books\n",
-        target = component.output_domain,
+        target = component.output_aggregate,
     ));
     if let Some(path) = &unit.refusal {
         out.push_str(&table(
@@ -382,7 +382,7 @@ fn policy_dispatch(unit: &Unit, new: &str) -> String {
         "dispatch = _az.PolicyDispatch",
         &format!(
             "\"{}\", \"{}\", \"{}\"",
-            unit.name, component.input_domain, component.output_domain
+            unit.name, component.input_aggregate, component.output_aggregate
         ),
     ));
     for event in &component.events {

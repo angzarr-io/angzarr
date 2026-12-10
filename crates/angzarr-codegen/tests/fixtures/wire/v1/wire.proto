@@ -7,7 +7,7 @@ import "io/angzarr/v1/options.proto";
 message VaultState {
   option (io.angzarr.v1.component) = {
     component_name: "vault"
-    aggregate: {domain: "vault"}
+    aggregate: {aggregate: "vault"}
   };
 }
 

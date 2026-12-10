@@ -240,11 +240,11 @@ pub trait EventStore: MaybeSend + MaybeSync {
         command_id: Uuid,
     ) -> impl Future<Output = Result<Vec<EventPage>, StoreError>> + MaybeSend;
 
-    /// Every stream of `domain` holding at least one page of its own, in
+    /// Every stream of `aggregate` holding at least one page of its own, in
     /// every edition, in [`StreamRef`]'s order.
     fn covers(
         &self,
-        domain: &str,
+        aggregate: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
 
     /// Whether the backing store can serve a read now: `Ok` or the failure
@@ -254,16 +254,16 @@ pub trait EventStore: MaybeSend + MaybeSync {
     /// writes nothing. An adapter with a cheaper or truer probe overrides it.
     fn health(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
         async move {
-            self.head(StreamRef::main(HEALTH_PROBE_DOMAIN, Uuid::nil()))
+            self.head(StreamRef::main(HEALTH_PROBE_AGGREGATE, Uuid::nil()))
                 .await
                 .map(|_| ())
         }
     }
 }
 
-/// The domain of the stream [`EventStore::health`] reads by default. A
+/// The aggregate of the stream [`EventStore::health`] reads by default. A
 /// read of an absent stream is empty, so the probe creates nothing.
-const HEALTH_PROBE_DOMAIN: &str = "angzarr-health-probe";
+const HEALTH_PROBE_AGGREGATE: &str = "angzarr-health-probe";
 
 // ============================================================ read-only
 
@@ -292,7 +292,7 @@ pub trait EventRead: MaybeSend + MaybeSync {
     /// As [`EventStore::covers`].
     fn covers(
         &self,
-        domain: &str,
+        aggregate: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
 }
 
@@ -308,8 +308,8 @@ impl<T: EventStore + ?Sized> EventRead for T {
     async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
         EventStore::head(self, stream).await
     }
-    async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        EventStore::covers(self, domain).await
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        EventStore::covers(self, aggregate).await
     }
 }
 
@@ -533,7 +533,7 @@ pub trait ReadStore: MaybeSend + MaybeSync {
 pub trait ReadUnit: MaybeSend {
     fn covers(
         &mut self,
-        domain: &str,
+        aggregate: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
 
     fn read(
@@ -593,28 +593,28 @@ pub trait ReadUntilTime: MaybeSend + MaybeSync {
 /// Opt-in: everything one correlation wrote.
 pub trait ReadByCorrelation: MaybeSend + MaybeSync {
     /// One book per stream holding pages of `correlation_id`, those pages
-    /// only, in [`StreamRef`] order; limited to `domain` when given. The
+    /// only, in [`StreamRef`] order; limited to `aggregate` when given. The
     /// timeline is `edition` (`None`: main), read as [`EventStore::read`]
     /// reads it.
     fn read_by_correlation(
         &self,
-        domain: Option<&str>,
+        aggregate: Option<&str>,
         edition: Option<&str>,
         correlation_id: Uuid,
     ) -> impl Future<Output = Result<Vec<EventBook>, StoreError>> + MaybeSend;
 }
 
-/// Opt-in: every stream, or one domain's. REQUIRED of any backend serving
+/// Opt-in: every stream, or one aggregate's. REQUIRED of any backend serving
 /// `EventQueryService.ListStreams`, which lists every stream across all
-/// domains, or with its domain filter one domain's (decision 14.128). Not
-/// folded into [`EventStore::covers`]: that needs a domain, and the base
-/// contract has no list of domains. With no `domain` it answers exactly
-/// `covers(d)` over every domain `d` holding a stream, in domain order; with
-/// one, exactly `covers(domain)`.
+/// aggregates, or with its aggregate filter one aggregate's (decision 14.128). Not
+/// folded into [`EventStore::covers`]: that needs an aggregate, and the base
+/// contract has no list of aggregates. With no `aggregate` it answers exactly
+/// `covers(d)` over every aggregate `d` holding a stream, in aggregate order; with
+/// one, exactly `covers(aggregate)`.
 pub trait ListStreams: MaybeSend + MaybeSync {
     fn list_streams(
         &self,
-        domain: Option<&str>,
+        aggregate: Option<&str>,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
 }
 
@@ -626,7 +626,7 @@ pub trait ListStreams: MaybeSend + MaybeSync {
 /// sequences, so the record stays true and the handler is handed the
 /// stream's tombstone next. It answers every stream whose position for `handler` is
 /// above 0 (0 is no position: what an unwritten or forgotten one reads
-/// as), with that position, in [`ListStreams`]' order: by domain, then main
+/// as), with that position, in [`ListStreams`]' order: by aggregate, then main
 /// first, then by edition and root. A distributed coordinator keeps it
 /// durably; a driver may hold one of its own in memory.
 pub trait Processed: MaybeSend + MaybeSync {
@@ -749,11 +749,11 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
         key: DeadLetterKey<'_>,
     ) -> impl Future<Output = Result<Option<DeadLetter>, StoreError>> + MaybeSend;
 
-    /// Every stream of `domain` a letter is about, in every edition, in
+    /// Every stream of `aggregate` a letter is about, in every edition, in
     /// [`StreamRef`]'s order, each once.
     fn dead_lettered(
         &self,
-        domain: &str,
+        aggregate: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
 
     /// Every letter about `stream`, in key order, removed as it is read:
@@ -820,7 +820,7 @@ pub enum ExportRow {
 /// from main's.
 ///
 /// **The order.** One stream at a time, in [`StreamRef`]'s order (by
-/// domain, then main first, then each edition by name, then root), every
+/// aggregate, then main first, then each edition by name, then root), every
 /// stream holding any row: events, a snapshot, a position above 0 or a
 /// dead letter. Within a stream: its own pages by sequence, then its
 /// snapshot, then the positions on it by handler, then the dead letters
@@ -870,9 +870,9 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
     }
     fn covers(
         &self,
-        domain: &str,
+        aggregate: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend {
-        (**self).covers(domain)
+        (**self).covers(aggregate)
     }
     fn health(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
         (**self).health()
@@ -907,9 +907,9 @@ impl<T: PositionStore + ?Sized> PositionStore for Arc<T> {
 impl<T: ListStreams + ?Sized> ListStreams for Arc<T> {
     fn list_streams(
         &self,
-        domain: Option<&str>,
+        aggregate: Option<&str>,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend {
-        (**self).list_streams(domain)
+        (**self).list_streams(aggregate)
     }
 }
 
@@ -927,11 +927,11 @@ impl<T: Processed + ?Sized> Processed for Arc<T> {
 impl<T: ReadByCorrelation + ?Sized> ReadByCorrelation for Arc<T> {
     fn read_by_correlation(
         &self,
-        domain: Option<&str>,
+        aggregate: Option<&str>,
         edition: Option<&str>,
         correlation_id: Uuid,
     ) -> impl Future<Output = Result<Vec<EventBook>, StoreError>> + MaybeSend {
-        (**self).read_by_correlation(domain, edition, correlation_id)
+        (**self).read_by_correlation(aggregate, edition, correlation_id)
     }
 }
 

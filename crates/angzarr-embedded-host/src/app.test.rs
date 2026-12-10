@@ -9,7 +9,7 @@ use coded_diagnostic::Report;
 
 use super::*;
 use crate::config::HostConfig;
-use crate::fake_child::{config, domain, mode, noted};
+use crate::fake_child::{aggregate, config, mode, noted};
 use test_dir::TestDir;
 
 /// `body` stamped at the current version, written as `angzarr.yaml` into
@@ -28,14 +28,14 @@ async fn run_config(
     run_with(config.clone(), Languages::builtin(), register).await
 }
 
-/// A player domain served by the fake child.
+/// A player aggregate served by the fake child.
 fn player_config() -> HostConfig {
-    config(vec![domain("player", "PlayerAggregate", mode::SERVE)])
+    config(vec![aggregate("player", "PlayerAggregate", mode::SERVE)])
 }
 
 fn player() -> Cover {
     Cover {
-        domain: "player".to_string(),
+        aggregate: "player".to_string(),
         root: Some(Uuid::from_bytes([0x0a; 16])),
         edition: None,
     }
@@ -72,10 +72,10 @@ fn nothing(_: &mut Registry) -> Result<(), Misconfigured> {
     Ok(())
 }
 
-/// The whole application from its config: a command for the remote domain
+/// The whole application from its config: a command for the remote aggregate
 /// goes through the kernel and its event is in the store.
 #[tokio::test(flavor = "multi_thread")]
-async fn run_handles_a_command_for_a_remote_domain() {
+async fn run_handles_a_command_for_a_remote_aggregate() {
     let mut config = player_config();
     config.store.in_memory = true;
     let app = run_config(&config, nothing).await.expect("the app runs");
@@ -116,11 +116,11 @@ async fn purge_removes_the_streams_events_and_leaves_its_tombstone() {
     app.shutdown().await;
 }
 
-/// The stream a domain's upcaster covers is read through it, as every other
+/// The stream an aggregate's upcaster covers is read through it, as every other
 /// reader of the stream reads it: what the store holds is the old shape, and
-/// `events` answers the shape the domain's rules make of it.
+/// `events` answers the shape the aggregate's rules make of it.
 #[tokio::test(flavor = "multi_thread")]
-async fn events_are_read_through_the_domains_upcaster() {
+async fn events_are_read_through_the_aggregates_upcaster() {
     let mut config = player_config();
     config.store.in_memory = true;
     let app = run_config(&config, |registry: &mut Registry| {
@@ -182,10 +182,10 @@ async fn a_stream_whose_rule_fails_is_a_refused_read() {
     app.shutdown().await;
 }
 
-/// `register` is called with the remote domains already registered, and
+/// `register` is called with the remote aggregates already registered, and
 /// what it registers is the kernel's too.
 #[tokio::test(flavor = "multi_thread")]
-async fn run_calls_register_for_the_in_process_domains() {
+async fn run_calls_register_for_the_in_process_aggregates() {
     let mut config = player_config();
     config.store.in_memory = true;
     let app = run_config(&config, |registry: &mut Registry| {
@@ -194,16 +194,16 @@ async fn run_calls_register_for_the_in_process_domains() {
                 .command_handler("player", NoHandler, fixtures::descriptor("player"))
                 .err(),
             Some(Misconfigured::AlreadyRegistered {
-                domain: "player".to_string(),
+                aggregate: "player".to_string(),
             }),
-            "the remote domain is registered before register runs"
+            "the remote aggregate is registered before register runs"
         );
         Ok(())
     })
     .await
     .unwrap();
     assert_eq!(
-        app.registry().catalog().domains().collect::<Vec<_>>(),
+        app.registry().catalog().aggregates().collect::<Vec<_>>(),
         ["player"],
         "the app's registry is the one run filled"
     );
@@ -295,14 +295,14 @@ async fn the_kernel_follows_the_configs_snapshot_setting() {
     drop(app);
     let path = written(
         &dir,
-        "store:\n  in_memory: true\n  snapshots:\n    every: 3\n    domain:\n      \
+        "store:\n  in_memory: true\n  snapshots:\n    every: 3\n    aggregate:\n      \
          table:\n        every: 7\n",
     );
     let app = run(&path, nothing).await.unwrap();
     let n = |events: u64| NonZeroU64::new(events).unwrap();
     assert_eq!(
         app.kernel().snapshots(),
-        &SnapshotPolicy::every(n(3)).domain("table", n(7))
+        &SnapshotPolicy::every(n(3)).aggregate("table", n(7))
     );
     drop(app);
 }
@@ -338,7 +338,7 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
         ),
         "{refused:?}"
     );
-    for text in ["[[domain]\n", "schema_version: 5\n"] {
+    for text in ["[[aggregate]\n", "schema_version: 5\n"] {
         std::fs::write(&path, text).unwrap();
         assert!(
             matches!(
@@ -378,7 +378,7 @@ async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
     let dir = TestDir::new("angzarr-host-app");
     let path = written(
         &dir,
-        "component:\n  - name: table\n    kind: domain\n    language: rustacean\n\
+        "component:\n  - name: table\n    kind: aggregate\n    language: rustacean\n\
          store:\n  in_memory: true\n",
     );
     let refused = run(&path, nothing).await.err();
@@ -466,7 +466,7 @@ async fn ending_an_edition_ends_its_forked_streams_and_leaves_main() {
         body: Some(angzarr_embedded::v1::event_page::Body::MetaEvent(
             angzarr_embedded::v1::MetaEvent {
                 kind: Some(angzarr_embedded::v1::meta_event::Kind::Created(
-                    angzarr_embedded::v1::EditionCreated {},
+                    angzarr_embedded::v1::EditionCreated { parent: None },
                 )),
             },
         )),
@@ -528,18 +528,18 @@ mod fixtures {
         }
     }
 
-    pub fn cover(domain: &str, root: u8) -> Cover {
+    pub fn cover(aggregate: &str, root: u8) -> Cover {
         Cover {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
             root: Some(Uuid::from_bytes([root; 16])),
             edition: None,
         }
     }
 
-    /// Command `n`, of type `type_url`, to `domain`'s stream `root`.
-    pub fn book(domain: &str, root: u8, n: u8, type_url: &str) -> CommandBook {
+    /// Command `n`, of type `type_url`, to `aggregate`'s stream `root`.
+    pub fn book(aggregate: &str, root: u8, n: u8, type_url: &str) -> CommandBook {
         CommandBook {
-            cover: Some(cover(domain, root)),
+            cover: Some(cover(aggregate, root)),
             page: Some(CommandPage {
                 payload: Some(any(type_url)),
                 provenance: Some(command_page::Provenance::Client(ClientProvenance {
@@ -560,7 +560,7 @@ mod fixtures {
         descriptor_of(name, ComponentKind::Aggregate, &[])
     }
 
-    /// A domain's descriptor of `kind` (an aggregate, or a process manager
+    /// An aggregate's descriptor of `kind` (an aggregate, or a process manager
     /// started by `starting`), as angzarr-build generates it.
     pub fn descriptor_of(
         name: &str,
@@ -570,18 +570,18 @@ mod fixtures {
         let state = Some(StateDescriptor {
             type_name: format!("test.{name}.v1.State"),
         });
-        let domain = name.to_string();
+        let aggregate = name.to_string();
         let kind = match kind {
             ComponentKind::ProcessManager => {
                 component_descriptor::Kind::ProcessManager(ProcessManagerDescriptor {
-                    domain,
+                    aggregate,
                     state,
                     starting_types: starting.iter().map(|t| t.to_string()).collect(),
                     ..ProcessManagerDescriptor::default()
                 })
             }
             _ => component_descriptor::Kind::Aggregate(AggregateDescriptor {
-                domain,
+                aggregate,
                 state,
                 ..AggregateDescriptor::default()
             }),
@@ -678,13 +678,13 @@ mod concurrency {
     use super::fixtures::*;
     use super::*;
 
-    /// A config listing the in-process aggregates `domains`, and an
+    /// A config listing the in-process aggregates `aggregates`, and an
     /// in-memory store.
-    fn in_memory(dir: &Path, domains: &[&str]) -> PathBuf {
+    fn in_memory(dir: &Path, aggregates: &[&str]) -> PathBuf {
         let mut text = String::from("component:\n");
-        for domain in domains {
+        for aggregate in aggregates {
             text.push_str(&format!(
-                "  - name: {domain}\n    kind: domain\n    language: rust\n"
+                "  - name: {aggregate}\n    kind: aggregate\n    language: rust\n"
             ));
         }
         text.push_str("store:\n  in_memory: true\n");
@@ -705,7 +705,7 @@ mod concurrency {
             .collect()
     }
 
-    /// Two aggregates, two domains: a command to each, sent from two tasks
+    /// Two aggregates, two aggregates: a command to each, sent from two tasks
     /// at once. Their handlers can finish only once both are inside at
     /// the same time, so both deciding [`MET`] is the overlap; a host that
     /// handled one after the other would leave the first [`ALONE`].
@@ -717,11 +717,11 @@ mod concurrency {
         let app = run(
             in_memory(&dir, &["left", "right"]),
             move |registry: &mut Registry| {
-                for domain in ["left", "right"] {
+                for aggregate in ["left", "right"] {
                     registry.command_handler(
-                        domain,
+                        aggregate,
                         Meeting(meeting.clone()),
-                        descriptor(domain),
+                        descriptor(aggregate),
                     )?;
                 }
                 Ok(())
@@ -730,10 +730,10 @@ mod concurrency {
         .await
         .expect("the app runs");
         let app = Arc::new(app);
-        let send = |domain: &'static str, n: u8| {
+        let send = |aggregate: &'static str, n: u8| {
             let app = app.clone();
             tokio::spawn(async move {
-                app.handle(book(domain, 1, n, "/test.meet.v1.Meet"), &sampled(n))
+                app.handle(book(aggregate, 1, n, "/test.meet.v1.Meet"), &sampled(n))
                     .await
             })
         };
@@ -754,7 +754,7 @@ mod concurrency {
     }
 
     /// Two streams of ONE aggregate are as independent as two aggregates'
-    /// streams: nothing orders streams against each other, a domain's
+    /// streams: nothing orders streams against each other, an aggregate's
     /// included.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn two_streams_of_one_aggregate_handle_commands_concurrently() {
@@ -799,7 +799,7 @@ mod concurrency {
 }
 
 /// The exposure seam (red, design-by-test, 2026-10-30): what the host's
-/// listener calls for each request, [`App::serve`]. A domain is served
+/// listener calls for each request, [`App::serve`]. An aggregate is served
 /// only to an arrival its `component` entry's `expose` admits; the answer is
 /// `CommandHandlerCoordinatorService.Handle`'s.
 mod exposure {
@@ -816,7 +816,7 @@ mod exposure {
         ComponentConfig {
             name: name.to_string(),
             language: "rust".to_string(),
-            kind: crate::config::ComponentKindConfig::Domain,
+            kind: crate::config::ComponentKindConfig::Aggregate,
             upcasts: None,
             launch: None,
             entry: Vec::new(),
@@ -840,11 +840,11 @@ mod exposure {
         };
         config.store.in_memory = true;
         run_config(&config, |registry: &mut Registry| {
-            for domain in ["hidden", "local", "open"] {
+            for aggregate in ["hidden", "local", "open"] {
                 registry.command_handler(
-                    domain,
+                    aggregate,
                     Meeting(std::sync::Arc::new(Rendezvous::of(1))),
-                    descriptor(domain),
+                    descriptor(aggregate),
                 )?;
             }
             Ok(())
@@ -853,42 +853,42 @@ mod exposure {
         .expect("the app runs")
     }
 
-    fn meet(domain: &str) -> CommandBook {
-        book(domain, 1, 1, "/test.meet.v1.Meet")
+    fn meet(aggregate: &str) -> CommandBook {
+        book(aggregate, 1, 1, "/test.meet.v1.Meet")
     }
 
-    /// The kernel's refusal of `domain` as unknown: what a caller gets for
-    /// a domain that is not registered, and for one not exposed to it.
-    fn unknown(domain: &str) -> Failure<std::convert::Infallible> {
-        Failure::Kernel(KernelError::Malformed(Malformed::UnknownDomain {
-            domain: domain.to_string(),
+    /// The kernel's refusal of `aggregate` as unknown: what a caller gets for
+    /// an aggregate that is not registered, and for one not exposed to it.
+    fn unknown(aggregate: &str) -> Failure<std::convert::Infallible> {
+        Failure::Kernel(KernelError::Malformed(Malformed::UnknownAggregate {
+            aggregate: aggregate.to_string(),
         }))
     }
 
-    /// A request is served when its domain is exposed to where it arrived
+    /// A request is served when its aggregate is exposed to where it arrived
     /// from: loopback reaches `"loopback"` and `"ip"`, the network only
     /// `"ip"`. The answer is the stream's events, APPLIED.
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_exposed_domain_is_served_to_the_arrivals_its_exposure_admits() {
+    async fn an_exposed_aggregate_is_served_to_the_arrivals_its_exposure_admits() {
         let app = app().await;
-        for (domain, arrived) in [
+        for (aggregate, arrived) in [
             ("local", Arrival::Loopback),
             ("open", Arrival::Loopback),
             ("open", Arrival::Ip),
         ] {
-            let mut book = meet(domain);
+            let mut book = meet(aggregate);
             if arrived == Arrival::Ip {
-                book.cover = Some(fixtures::cover(domain, 2));
+                book.cover = Some(fixtures::cover(aggregate, 2));
             }
             let response = app
                 .serve(book.clone(), arrived, &sampled(1))
                 .await
-                .unwrap_or_else(|e| panic!("{domain} from {arrived:?}: {e:?}"));
+                .unwrap_or_else(|e| panic!("{aggregate} from {arrived:?}: {e:?}"));
             let Answered::Accepted { events, delivery } = response else {
-                panic!("{domain} from {arrived:?}: accepted, not {response:?}");
+                panic!("{aggregate} from {arrived:?}: accepted, not {response:?}");
             };
             let events = events.expect("the stream's events");
-            assert_eq!(events.cover, book.cover, "{domain} from {arrived:?}");
+            assert_eq!(events.cover, book.cover, "{aggregate} from {arrived:?}");
             let payloads: Vec<_> = events
                 .pages
                 .iter()
@@ -898,56 +898,56 @@ mod exposure {
                         .unwrap_or_default()
                 })
                 .collect();
-            assert_eq!(payloads, [MET], "{domain} from {arrived:?}");
+            assert_eq!(payloads, [MET], "{aggregate} from {arrived:?}");
             assert_eq!(
                 delivery,
                 DeliveryOutcome::Applied,
-                "{domain} from {arrived:?}"
+                "{aggregate} from {arrived:?}"
             );
         }
     }
 
-    /// A request for a domain not exposed to where it arrived from is
-    /// refused exactly as an unknown domain is: the caller cannot tell a
-    /// hidden domain from a missing one (the owner's ruling, 2026-10-30).
+    /// A request for an aggregate not exposed to where it arrived from is
+    /// refused exactly as an unknown aggregate is: the caller cannot tell a
+    /// hidden aggregate from a missing one (the owner's ruling, 2026-10-30).
     /// The real reason goes back beside the answer, for the listener's own
     /// log: the host writes to no terminal. It reaches no handler: nothing
     /// is written.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_domain_not_exposed_to_the_arrival_is_refused_as_unknown() {
+    async fn an_aggregate_not_exposed_to_the_arrival_is_refused_as_unknown() {
         let app = app().await;
-        for (domain, arrived, expose) in [
+        for (aggregate, arrived, expose) in [
             ("hidden", Arrival::Loopback, Expose::None),
             ("hidden", Arrival::Ip, Expose::None),
             ("local", Arrival::Ip, Expose::Loopback),
         ] {
             assert_eq!(
-                app.serve(meet(domain), arrived, &sampled(1)).await.err(),
+                app.serve(meet(aggregate), arrived, &sampled(1)).await.err(),
                 Some(Unserved::Hidden {
-                    answer: unknown(domain),
+                    answer: unknown(aggregate),
                     hidden: NotExposed {
-                        domain: domain.to_string(),
+                        aggregate: aggregate.to_string(),
                         arrival: arrived,
                         expose,
                     },
                 }),
-                "{domain} from {arrived:?}"
+                "{aggregate} from {arrived:?}"
             );
             assert!(
-                app.events(&fixtures::cover(domain, 1))
+                app.events(&fixtures::cover(aggregate, 1))
                     .await
                     .unwrap()
                     .is_empty(),
-                "{domain}: nothing written"
+                "{aggregate}: nothing written"
             );
         }
     }
 
-    /// A domain that is not registered at all is refused as the kernel
-    /// refuses it for a local caller: the unknown domain, whatever the
+    /// An aggregate that is not registered at all is refused as the kernel
+    /// refuses it for a local caller: the unknown aggregate, whatever the
     /// arrival.
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_unknown_domain_is_the_kernels_unknown_domain() {
+    async fn an_unknown_aggregate_is_the_kernels_unknown_aggregate() {
         let app = app().await;
         for arrived in [Arrival::Loopback, Arrival::Ip] {
             let unserved = app.serve(meet("nowhere"), arrived, &sampled(1)).await.err();
@@ -959,7 +959,7 @@ mod exposure {
             assert_eq!(
                 unserved.as_ref().and_then(Unserved::hidden),
                 Some(&NotExposed {
-                    domain: "nowhere".to_string(),
+                    aggregate: "nowhere".to_string(),
                     arrival: arrived,
                     expose: Expose::None,
                 }),
@@ -990,7 +990,7 @@ mod exposure_edges {
         ComponentConfig {
             name: name.to_string(),
             language: "rust".to_string(),
-            kind: crate::config::ComponentKindConfig::Domain,
+            kind: crate::config::ComponentKindConfig::Aggregate,
             upcasts: None,
             launch: None,
             entry: Vec::new(),
@@ -1001,7 +1001,7 @@ mod exposure_edges {
         }
     }
 
-    /// A domain answering every input with no events; its kind is its
+    /// An aggregate answering every input with no events; its kind is its
     /// descriptor's.
     struct Quiet;
 
@@ -1052,7 +1052,7 @@ mod exposure_edges {
         .await
     }
 
-    /// Only an aggregate is served through the listener: a domain exposed
+    /// Only an aggregate is served through the listener: an aggregate exposed
     /// but registered as a process manager is refused at run, by its
     /// descriptor's kind; one not exposed runs.
     #[tokio::test(flavor = "multi_thread")]
@@ -1062,7 +1062,7 @@ mod exposure_edges {
                 .await
                 .err(),
             Some(HostError::NotExposable {
-                domain: "pmg-quiet".to_string(),
+                aggregate: "pmg-quiet".to_string(),
                 kind: "process_manager".to_string(),
             })
         );
@@ -1073,8 +1073,8 @@ mod exposure_edges {
     }
 
     /// An in-process process manager's `component` entry names it by its
-    /// component name (decision 14.50: `pmg-` and its domain), not by its
-    /// domain: listed by its domain it is refused as listed and not
+    /// component name (decision 14.50: `pmg-` and its aggregate), not by its
+    /// aggregate: listed by its aggregate it is refused as listed and not
     /// registered.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_process_manager_is_listed_by_its_component_name() {
@@ -1085,8 +1085,8 @@ mod exposure_edges {
                 .await
                 .err(),
             Some(HostError::NotRegistered {
-                domain: "quiet".to_string(),
-                kind: "domain".to_string(),
+                aggregate: "quiet".to_string(),
+                kind: "aggregate".to_string(),
             })
         );
         assert_eq!(
@@ -1094,8 +1094,8 @@ mod exposure_edges {
                 .await
                 .err(),
             Some(HostError::NotRegistered {
-                domain: "pmg-quiet".to_string(),
-                kind: "domain".to_string(),
+                aggregate: "pmg-quiet".to_string(),
+                kind: "aggregate".to_string(),
             })
         );
     }
@@ -1176,7 +1176,7 @@ mod listing {
         }
     }
 
-    /// What `register` registers: each of `left` and `right` as a domain,
+    /// What `register` registers: each of `left` and `right` as an aggregate,
     /// `left-right` as a policy, `left-view` as a projector, as `with`
     /// says.
     #[derive(Clone, Copy, Default)]
@@ -1218,8 +1218,8 @@ mod listing {
         upcaster.upcasts = Some("left".to_string());
         let app = ran(
             vec![
-                listed("left", ComponentKindConfig::Domain),
-                listed("right", ComponentKindConfig::Domain),
+                listed("left", ComponentKindConfig::Aggregate),
+                listed("right", ComponentKindConfig::Aggregate),
                 listed("left-right", ComponentKindConfig::Policy),
                 listed("left-view", ComponentKindConfig::Projector),
                 upcaster,
@@ -1238,9 +1238,9 @@ mod listing {
     /// refused by its name and kind.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_listed_component_nobody_registered_is_refused() {
-        let left = || listed("left", ComponentKindConfig::Domain);
+        let left = || listed("left", ComponentKindConfig::Aggregate);
         for (component, kind) in [
-            (listed("right", ComponentKindConfig::Domain), "domain"),
+            (listed("right", ComponentKindConfig::Aggregate), "aggregate"),
             (listed("left-right", ComponentKindConfig::Policy), "policy"),
             (
                 listed("left-view", ComponentKindConfig::Projector),
@@ -1251,7 +1251,7 @@ mod listing {
             assert_eq!(
                 ran(vec![left(), component], With::default()).await.err(),
                 Some(HostError::NotRegistered {
-                    domain: name,
+                    aggregate: name,
                     kind: kind.to_string(),
                 }),
                 "{kind}"
@@ -1259,26 +1259,26 @@ mod listing {
         }
     }
 
-    /// An in-process upcaster's domain is one registered here; one naming
-    /// a domain nobody registered is refused, and one naming none is
-    /// refused as an upcaster with no domain.
+    /// An in-process upcaster's aggregate is one registered here; one naming
+    /// an aggregate nobody registered is refused, and one naming none is
+    /// refused as an upcaster with no aggregate.
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_in_process_upcaster_names_a_registered_domain() {
-        let left = || listed("left", ComponentKindConfig::Domain);
+    async fn an_in_process_upcaster_names_a_registered_aggregate() {
+        let left = || listed("left", ComponentKindConfig::Aggregate);
         let mut nowhere = listed("upcaster", ComponentKindConfig::Upcaster);
         nowhere.upcasts = Some("nowhere".to_string());
         assert_eq!(
             ran(vec![left(), nowhere], With::default()).await.err(),
             Some(HostError::NotRegistered {
-                domain: "upcaster".to_string(),
+                aggregate: "upcaster".to_string(),
                 kind: "upcaster".to_string(),
             })
         );
         let none = listed("upcaster", ComponentKindConfig::Upcaster);
         assert_eq!(
             ran(vec![left(), none], With::default()).await.err(),
-            Some(HostError::UpcasterNoDomain {
-                domain: "upcaster".to_string(),
+            Some(HostError::UpcasterNoAggregate {
+                aggregate: "upcaster".to_string(),
             })
         );
     }
@@ -1290,19 +1290,19 @@ mod listing {
         assert_eq!(
             ran(Vec::new(), With::default()).await.err(),
             Some(HostError::NotListed {
-                domain: "left".to_string(),
-                kind: "domain".to_string(),
+                aggregate: "left".to_string(),
+                kind: "aggregate".to_string(),
             })
         );
-        let domains = || {
+        let aggregates = || {
             vec![
-                listed("left", ComponentKindConfig::Domain),
-                listed("right", ComponentKindConfig::Domain),
+                listed("left", ComponentKindConfig::Aggregate),
+                listed("right", ComponentKindConfig::Aggregate),
             ]
         };
         assert_eq!(
             ran(
-                domains(),
+                aggregates(),
                 With {
                     right: true,
                     policy: true,
@@ -1312,13 +1312,13 @@ mod listing {
             .await
             .err(),
             Some(HostError::NotListed {
-                domain: "left-right".to_string(),
+                aggregate: "left-right".to_string(),
                 kind: "policy".to_string(),
             })
         );
         assert_eq!(
             ran(
-                domains(),
+                aggregates(),
                 With {
                     right: true,
                     projector: true,
@@ -1328,30 +1328,30 @@ mod listing {
             .await
             .err(),
             Some(HostError::NotListed {
-                domain: "left-view".to_string(),
+                aggregate: "left-view".to_string(),
                 kind: "projector".to_string(),
             })
         );
     }
 
-    /// A policy whose name a listed domain has is listed nowhere as a
+    /// A policy whose name a listed aggregate has is listed nowhere as a
     /// policy: names are held to their kind.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_listing_of_another_kind_does_not_list_a_component() {
         let mut config = HostConfig {
             components: vec![
-                listed("left", ComponentKindConfig::Domain),
-                listed("right", ComponentKindConfig::Domain),
+                listed("left", ComponentKindConfig::Aggregate),
+                listed("right", ComponentKindConfig::Aggregate),
             ],
             ..HostConfig::default()
         };
         config.store.in_memory = true;
         let refused = run_config(&config, |registry: &mut Registry| {
-            for domain in ["left", "right"] {
+            for aggregate in ["left", "right"] {
                 registry.command_handler(
-                    domain,
+                    aggregate,
                     Meeting(std::sync::Arc::new(Rendezvous::of(1))),
-                    descriptor(domain),
+                    descriptor(aggregate),
                 )?;
             }
             registry.policy_dispatch(idle_policy("right"))?;
@@ -1362,7 +1362,7 @@ mod listing {
         assert_eq!(
             refused,
             Some(HostError::NotListed {
-                domain: "right".to_string(),
+                aggregate: "right".to_string(),
                 kind: "policy".to_string(),
             })
         );
@@ -1380,7 +1380,7 @@ mod listing {
             .await
             .err(),
             Some(HostError::NotRegistered {
-                domain: "left".to_string(),
+                aggregate: "left".to_string(),
                 kind: "policy".to_string(),
             })
         );
@@ -1415,7 +1415,7 @@ mod resume {
         }
     }
 
-    /// `left` as a domain whose every command decides [`MET`].
+    /// `left` as an aggregate whose every command decides [`MET`].
     fn left(registry: &mut Registry) {
         registry
             .command_handler(
@@ -1493,8 +1493,8 @@ mod resume {
 
         let mut config = HostConfig {
             components: vec![
-                listed("left", ComponentKindConfig::Domain),
-                listed("right", ComponentKindConfig::Domain),
+                listed("left", ComponentKindConfig::Aggregate),
+                listed("right", ComponentKindConfig::Aggregate),
                 listed("left-right", ComponentKindConfig::Policy),
             ],
             ..HostConfig::default()
@@ -1540,15 +1540,15 @@ mod parts {
     use super::*;
     use crate::stores::{OneStore, Stores};
 
-    /// `name` as a domain whose every command decides [`MET`].
+    /// `name` as an aggregate whose every command decides [`MET`].
     fn meeting(registry: &mut Registry, name: &str) {
         registry
             .command_handler(name, Meeting(Arc::new(Rendezvous::of(1))), descriptor(name))
             .unwrap();
     }
 
-    fn meet(domain: &str, n: u8) -> CommandBook {
-        book(domain, 1, n, "/test.meet.v1.Meet")
+    fn meet(aggregate: &str, n: u8) -> CommandBook {
+        book(aggregate, 1, n, "/test.meet.v1.Meet")
     }
 
     /// The payloads of `cover`'s stream in `store`.
@@ -1587,7 +1587,7 @@ mod parts {
         assert!(app.resumed().is_empty());
     }
 
-    /// A domain answering every command with [`MET`] and its state, the
+    /// An aggregate answering every command with [`MET`] and its state, the
     /// state its descriptor registers.
     struct Stated;
 
@@ -1622,7 +1622,7 @@ mod parts {
         }
     }
 
-    /// The app's kernel stores the snapshots its domains offer as the
+    /// The app's kernel stores the snapshots its aggregates offer as the
     /// policy it is given says: here every second event of `stated`.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_app_stores_snapshots_as_its_snapshot_policy_says() {

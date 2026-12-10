@@ -8,8 +8,8 @@ use angzarr_proto::v1::{Cover, EventBook, Sequence};
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
-    query, subscribe_request, DomainFrom, ListStreamsRequest, Query, SequenceRange, StreamCursor,
-    SubscribeRequest,
+    query, subscribe_request, AggregateFrom, ListStreamsRequest, OneEdition, Query, SequenceRange,
+    StreamCursor, SubscribeRequest,
 };
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
@@ -40,7 +40,7 @@ impl fmt::Debug for Bearer {
 
 /// The writer's store, read from another process: `EventRead` over
 /// `EventQueryService.GetEvents`, `ListStreams` over its `ListStreams`, and
-/// a domain's live events over `EventStreamService.Subscribe`. It writes
+/// an aggregate's live events over `EventStreamService.Subscribe`. It writes
 /// nothing. No connection is made until a call is.
 #[derive(Clone)]
 pub struct RemoteStore {
@@ -85,21 +85,23 @@ impl RemoteStore {
         request
     }
 
-    /// Subscribe to every stream of `domain` on `edition`'s timeline (main
+    /// Subscribe to every stream of `aggregate` on `edition`'s timeline (main
     /// when `None`), each from its cursor in `seen` and from its start when
     /// not listed: catch-up, then live (`EventStreamService.Subscribe`,
-    /// `DomainFrom`).
+    /// `AggregateFrom`).
     pub(crate) async fn subscribe(
         &self,
-        domain: &str,
+        aggregate: &str,
         edition: Option<&str>,
         seen: Vec<StreamCursor>,
     ) -> Result<Streaming<EventBook>, StoreError> {
         let request = self.presenting(SubscribeRequest {
-            target: Some(subscribe_request::Target::Domain(DomainFrom {
-                domain: domain.to_string(),
+            target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
+                aggregate: aggregate.to_string(),
                 seen,
-                edition: edition.map(str::to_string),
+                edition: Some(OneEdition {
+                    name: edition.map(str::to_string),
+                }),
             })),
         });
         Ok(EventStreamServiceClient::new(self.channel.clone())
@@ -111,11 +113,11 @@ impl RemoteStore {
 }
 
 impl ListStreams for RemoteStore {
-    /// Every stream of `domain` (every domain when `None`) the bearer may
+    /// Every stream of `aggregate` (every aggregate when `None`) the bearer may
     /// see, every timeline's, in the store's order.
-    async fn list_streams(&self, domain: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
         let request = self.presenting(ListStreamsRequest {
-            domain: domain.map(str::to_string),
+            aggregate: aggregate.map(str::to_string),
         });
         let mut covers = EventQueryServiceClient::new(self.channel.clone())
             .list_streams(request)
@@ -172,8 +174,8 @@ impl EventRead for RemoteStore {
         Ok(slice)
     }
 
-    async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        self.list_streams(Some(domain)).await
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.list_streams(Some(aggregate)).await
     }
 }
 

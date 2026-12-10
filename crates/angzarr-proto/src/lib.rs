@@ -23,7 +23,7 @@
 //! 14.104), a key travelling as its value's full name, `as_str_name()`,
 //! never its number, with its args and its [`ReasonSurface`] generated from
 //! its option. Every message implements [`prost::Name`] with no type-name
-//! domain, so `prost_types::Any::from_msg` yields type URLs of the form
+//! aggregate, so `prost_types::Any::from_msg` yields type URLs of the form
 //! `/io.angzarr.v1.EventPage`.
 //!
 //! [`google::rpc::Code`] is the vendored googleapis status code (decision
@@ -124,7 +124,7 @@ pub const REASONS_EN_US: (&str, &str) = (
 
 /// The args a core reason key declares (decision 14.60), by the key's full
 /// name (`ANGZARR_REASON_ANY_DECODE_FAILED`): `None` for a name that is no
-/// live key of core's `AngzarrReason` (a domain's own code, a transport's
+/// live key of core's `AngzarrReason` (an aggregate's own code, a transport's
 /// key, or the `UNSPECIFIED`).
 pub fn reason_key_args(key: &str) -> Option<&'static [&'static str]> {
     v1::AngzarrReason::from_str_name(key)

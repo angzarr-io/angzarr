@@ -48,10 +48,10 @@ pub(super) fn check(
     Ok(())
 }
 
-/// An event folded by two stateful components, and a domain override on an
+/// An event folded by two stateful components, and an aggregate override on an
 /// event whose owner is in the set.
 fn folding(markup: &Markup<'_>, declaring: &[MessageDescriptor]) -> Result<(), MarkupError> {
-    let stateful = markup.domains();
+    let stateful = markup.aggregates();
     for message in declaring {
         let consumers: Vec<(String, String)> = markup
             .consumers(message)
@@ -59,7 +59,7 @@ fn folding(markup: &Markup<'_>, declaring: &[MessageDescriptor]) -> Result<(), M
             .map(|c| {
                 (
                     super::string_field(c, "component"),
-                    super::string_field(c, "domain"),
+                    super::string_field(c, "aggregate"),
                 )
             })
             .collect();
@@ -77,12 +77,12 @@ fn folding(markup: &Markup<'_>, declaring: &[MessageDescriptor]) -> Result<(), M
             });
         }
         if !folders.is_empty()
-            && let Some((component, domain)) = consumers.iter().find(|(_, d)| !d.is_empty())
+            && let Some((component, aggregate)) = consumers.iter().find(|(_, d)| !d.is_empty())
         {
             return Err(MarkupError::OverrideOnOwned {
                 event: message.full_name().to_string(),
                 component: component.clone(),
-                domain: domain.clone(),
+                aggregate: aggregate.clone(),
             });
         }
     }
@@ -132,13 +132,13 @@ fn starts_from_its_inputs(d: &Declared) -> Result<(), MarkupError> {
 }
 
 /// Each event a policy or projector names has a source: an owner in the
-/// set, else the domain its entry gives.
+/// set, else the aggregate its entry gives.
 fn has_a_source(owners: &BTreeMap<String, String>, d: &Declared) -> Result<(), MarkupError> {
-    if d.component.kind.is_domain() {
+    if d.component.kind.is_aggregate() {
         return Ok(());
     }
-    for (event, domain) in &d.entries {
-        if domain.is_empty() && !owners.contains_key(event.full_name()) {
+    for (event, aggregate) in &d.entries {
+        if aggregate.is_empty() && !owners.contains_key(event.full_name()) {
             return Err(MarkupError::EventWithoutSource {
                 component: d.component.anchor.full_name().to_string(),
                 event: event.full_name().to_string(),
@@ -149,15 +149,15 @@ fn has_a_source(owners: &BTreeMap<String, String>, d: &Declared) -> Result<(), M
 }
 
 /// Each `sends` entry of a process manager is a command or fact of an
-/// aggregate, and a policy's one of its output domain's (component-options.md
+/// aggregate, and a policy's one of its output aggregate's (component-options.md
 /// section 10). While a process manager takes commands and facts (C-1041,
 /// held open by the codegen tier's PENDING_PM_EVENTS), a policy whose output
-/// domain is a process manager's sends that manager's inputs.
+/// aggregate is a process manager's sends that manager's inputs.
 fn sends_inputs(markup: &Markup<'_>, d: &Declared) -> Result<(), MarkupError> {
     let c = &d.component;
     for sends in &c.sends {
         let fits = match (markup.input_owner(sends), c.kind) {
-            (Some((_, domain)), ComponentKind::Policy) => domain == c.output_domain,
+            (Some((_, aggregate)), ComponentKind::Policy) => aggregate == c.output_aggregate,
             (Some((kind, _)), _) => kind == ComponentKind::Aggregate,
             (None, _) => false,
         };
@@ -178,13 +178,13 @@ fn source_takes_a_fact(declared: &[Declared], d: &Declared) -> Result<(), Markup
     if c.kind != ComponentKind::Policy {
         return Ok(());
     }
-    let owner = |domain: &str| {
+    let owner = |aggregate: &str| {
         declared
             .iter()
             .map(|d| &d.component)
-            .find(|o| o.kind.is_domain() && o.domain == domain)
+            .find(|o| o.kind.is_aggregate() && o.aggregate == aggregate)
     };
-    let Some(target) = owner(&c.output_domain) else {
+    let Some(target) = owner(&c.output_aggregate) else {
         return Ok(());
     };
     let refusing = |i: &Input| {
@@ -199,7 +199,7 @@ fn source_takes_a_fact(declared: &[Declared], d: &Declared) -> Result<(), Markup
         {
             return Err(MarkupError::SourceTakesNoFact {
                 policy: c.anchor.full_name().to_string(),
-                domain: source.clone(),
+                aggregate: source.clone(),
             });
         }
     }

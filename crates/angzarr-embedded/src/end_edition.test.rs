@@ -69,7 +69,12 @@ fn forked() -> MemoryStore {
             body: Some(crate::v1::event_page::Body::Event(crate::Any::default())),
             ..page
         };
-        let write = Write::append(&main.domain, sref(&main), 0, std::slice::from_ref(&event));
+        let write = Write::append(
+            &main.aggregate,
+            sref(&main),
+            0,
+            std::slice::from_ref(&event),
+        );
         store.write(write).ready().unwrap();
         fork(&store, &cover_in("account", n, edition));
     }

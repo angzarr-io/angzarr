@@ -1,9 +1,10 @@
-//! PolicyDispatch's Translate: the one refusal path through the policy's
+//! PolicyDispatch's ReactToRefusal: the one refusal path through the policy's
 //! ONE refusal callback (decision 14.89), handed the refused command as it
 //! was sent, the destination's typed refusal, packed, and the full context
-//! (decision 14.126), and answering a domestic fact's payload alone, or a
-//! bug; a policy written by hand with no callback answers
-//! ANGZARR_REASON_NO_REFUSAL_HANDLER.
+//! (decision 14.126), and answering in React's shape: the domestic fact
+//! as one output for the trigger's root, caused by the trigger event
+//! (decision 14.140), or a bug; a policy written by hand with no callback
+//! answers ANGZARR_REASON_NO_REFUSAL_HANDLER.
 
 use std::sync::{Arc, Mutex};
 
@@ -73,8 +74,8 @@ fn trigger_book() -> pb::EventBook {
     }
 }
 
-fn request() -> cpb::TranslateRequest {
-    cpb::TranslateRequest {
+fn request() -> cpb::ReactToRefusalRequest {
+    cpb::ReactToRefusalRequest {
         trigger: Some(trigger_book()),
         command: Some(sent(3, 0)),
         refusal: Some(insufficient()),
@@ -119,16 +120,23 @@ fn buyin_wallet(seen: Seen) -> PolicyDispatch {
     })
 }
 
-// The callback's answer is the domestic fact's payload alone.
+// The callback's answer is React's shape (decision 14.140): its fact, one
+// output for the trigger's root, naming the trigger event as its cause.
 #[test]
-fn translate_answers_the_callbacks_domestic_fact_alone() {
+fn react_to_refusal_answers_the_callbacks_fact_for_the_trigger_caused_by_it() {
     let answer = buyin_wallet(Seen::default())
-        .translate(&request())
+        .react_to_refusal(&request())
         .expect("translated");
     assert_eq!(
         answer,
-        cpb::TranslateResponse {
-            fact: Some(any_of(&FundsUnavailable { available: 100 })),
+        cpb::ReactResponse {
+            outputs: vec![cpb::Output {
+                root: Some(uuid_of(7)),
+                body: Some(cpb::output::Body::Fact(any_of(&FundsUnavailable {
+                    available: 100
+                }))),
+                cause: Some(pb::Sequence::at(3)),
+            }],
         }
     );
 }
@@ -140,7 +148,7 @@ fn translate_answers_the_callbacks_domestic_fact_alone() {
 fn the_callback_reads_the_command_refusal_trigger_and_command() {
     let seen = Seen::default();
     buyin_wallet(seen.clone())
-        .translate(&request())
+        .react_to_refusal(&request())
         .expect("translated");
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
@@ -188,13 +196,16 @@ fn an_unhandled_refusal_or_a_failing_callback_is_a_bug() {
     let mut req = request();
     req.refusal = Some(any_of(&ReleaseFunds { amount: 1 }));
     let err = buyin_wallet(Seen::default())
-        .translate(&req)
+        .react_to_refusal(&req)
         .expect_err("a bug");
     assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
     let failing = PolicyDispatch::new("p", "wallet")
         .on_refused(|_command, _refusal, _ctx| Err(HandlerError::Other("boom".to_string())));
     assert_eq!(
-        failing.translate(&request()).expect_err("a bug").code,
+        failing
+            .react_to_refusal(&request())
+            .expect_err("a bug")
+            .code,
         AngzarrReason::UnhandledHandlerError.as_str_name()
     );
 }
@@ -204,13 +215,13 @@ fn an_unhandled_refusal_or_a_failing_callback_is_a_bug() {
 #[test]
 fn with_no_callback_translate_is_no_refusal_handler() {
     let err = PolicyDispatch::new("p", "wallet")
-        .translate(&request())
+        .react_to_refusal(&request())
         .expect_err("no callback");
     assert_eq!(err.code, AngzarrReason::NoRefusalHandler.as_str_name());
     assert_eq!(err.extras.get("command_type"), Some(&hold_funds().type_url));
     assert_eq!(err.grpc, crate::error::GrpcCode::Internal);
     let err = PolicyDispatch::new("p", "wallet")
-        .translate(&cpb::TranslateRequest::default())
+        .react_to_refusal(&cpb::ReactToRefusalRequest::default())
         .expect_err("no callback");
     assert_eq!(err.extras.get("command_type"), Some(&String::new()));
 }
@@ -232,9 +243,12 @@ fn an_empty_request_reaches_the_callback_as_empty_parts() {
         Ok(Any::default())
     });
     assert_eq!(
-        policy.translate(&cpb::TranslateRequest::default()),
-        Ok(cpb::TranslateResponse {
-            fact: Some(Any::default())
+        policy.react_to_refusal(&cpb::ReactToRefusalRequest::default()),
+        Ok(cpb::ReactResponse {
+            outputs: crate::policy::caused_by(
+                vec![crate::policy::fact(None, Any::default())],
+                Default::default()
+            ),
         }),
         "an empty fact is answered like any other (policies.md \u{a7}6)"
     );
@@ -257,8 +271,8 @@ fn there_is_one_callback_per_policy() {
         .on_refused(|_c, _r, _x| Ok(any_of(&BuyInFailed { requested: 1 })))
         .on_refused(|_c, _r, _x| Ok(any_of(&BuyInFailed { requested: 2 })));
     assert_eq!(
-        policy.translate(&request()).expect("translated").fact,
-        Some(any_of(&BuyInFailed { requested: 2 }))
+        facts_of(policy.react_to_refusal(&request()).expect("translated")),
+        [any_of(&BuyInFailed { requested: 2 })]
     );
 }
 
@@ -268,15 +282,15 @@ fn a_policy_router_translates_and_no_other_router_does() {
         .policy(buyin_wallet(Seen::default()))
         .build()
         .expect("one policy");
-    assert!(now(router.dispatch_translate(&request())).is_ok());
+    assert!(now(router.dispatch_react_to_refusal(&request())).is_ok());
     let router = RouterBuilder::new()
-        .aggregate(crate::domain::DomainDispatch::new(
+        .aggregate(crate::aggregate::AggregateDispatch::new(
             "wallet",
             "wallet",
             fresh_rebuilder(),
         ))
         .build()
         .expect("one aggregate");
-    let err = now(router.dispatch_translate(&request())).expect_err("no policy");
+    let err = now(router.dispatch_react_to_refusal(&request())).expect_err("no policy");
     assert_eq!(err.code, AngzarrReason::NoComponentOfKind.as_str_name());
 }

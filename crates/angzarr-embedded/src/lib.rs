@@ -1,7 +1,7 @@
 //! A small, deterministic event-sourcing engine on angzarr's wire types:
-//! angzarr's local runtime, designed in `docs/design/audit.md`: a domain
+//! angzarr's local runtime, designed in `docs/design/audit.md`: an aggregate
 //! decides commands and ingests facts into events, applied to its folded
-//! state, policies carry one domain's events into another's commands, and
+//! state, policies carry one aggregate's events into another's commands, and
 //! every step is committed on its own through angzarr's shared store ports.
 //!
 //! The crate knows nothing about any particular application.
@@ -19,7 +19,7 @@
 //!   installs; no SDK and no exporter is linked, and it builds for
 //!   `wasm32-unknown-unknown`.
 //!
-//! Each module's tests are in its `*.test.rs`, over the toy domains of
+//! Each module's tests are in its `*.test.rs`, over the toy aggregates of
 //! `toys.test.rs`.
 //!
 //! angzarr-embedded is the in-process runtime, and it **operates on angzarr's wire
@@ -38,7 +38,7 @@
 //! One command, end to end, in angzarr's normative order:
 //!
 //! 1. **Validate** ([`check`]): the one place a [`CommandBook`](v1::CommandBook)
-//!    is checked, domain-blind, with the [`Catalog`] for what is registered.
+//!    is checked, business-blind, with the [`Catalog`] for what is registered.
 //!    What comes out is a [`Checked`], whose accessors are never optional
 //!    where the book was required to say something. Nothing downstream
 //!    unwraps a prost `Option`.
@@ -62,14 +62,14 @@
 //!    AGGREGATE_HANDLES hands the handler the window to resolve;
 //!    COMMUTATIVE accepts only declared commuting event pairs. A window
 //!    ahead of the head or past [`Kernel::window_cap`] is the mismatch.
-//! 5. **Dispatch**: angzarr-router's `CommandHandler` for the domain gets
+//! 5. **Dispatch**: angzarr-router's `CommandHandler` for the aggregate gets
 //!    the `HandleRequest` (the snapshot, the events, upcast, and the input)
 //!    and runs its handler: a command's, which may refuse with a typed
 //!    refusal ([`Rejected`]), or a fact's, which may not. The kernel awaits
 //!    it; business code stays synchronous. Business output is payloads
 //!    only: the kernel stamps every event's [`EventMeta`](v1::EventMeta).
 //!
-//! A domain whose streams another coordinator owns ([`Registry::remote`],
+//! An aggregate whose streams another coordinator owns ([`Registry::remote`],
 //! [`Target::Remote`]) takes steps 1 and 2 only: its command, identified,
 //! is handed to that coordinator's [`CoordinatorPort`], and its answer is
 //! the step's.
@@ -79,7 +79,7 @@
 //!
 //! Each step is ONE atomic write to the store (no unit of work): one
 //! stream's events at the length it was loaded at, with the step's
-//! positions. Then every [`Policy`] for the source's domain runs, through
+//! positions. Then every [`Policy`] for the source's aggregate runs, through
 //! angzarr-router's `PolicyComponent` (a `PolicyDispatch`, or a policy in
 //! another process), once per written event, each of its commands and facts
 //! a step of its own in its target, with the policy's position written
@@ -98,6 +98,7 @@
 // matchable by pattern. Revisit (box `Downstream`) if profiling says so.
 #![allow(clippy::result_large_err)]
 
+mod aggregate;
 mod book;
 mod bus;
 mod catalog;
@@ -107,7 +108,6 @@ mod coordinator;
 mod dead_letter;
 mod diagnostic;
 mod digest;
-mod domain;
 mod error;
 mod fixture;
 mod handle;
@@ -130,14 +130,14 @@ pub mod testing;
 mod upcast;
 mod wire;
 
-// The toy domains the kernel's tests run on.
+// The toy aggregates the kernel's tests run on.
 #[cfg(test)]
 #[path = "toys.test.rs"]
 pub(crate) mod toys;
 
 // Aggregates, a process manager, policies and a projector written in
 // angzarr-embedded-macros' markup (`markup` is its runtime), on angzarr-embedded as a dependent
-// sees it (`::angzarr-embedded`), beside a hand-written domain.
+// sees it (`::angzarr-embedded`), beside a hand-written aggregate.
 #[cfg(test)]
 #[path = "decorated.test.rs"]
 mod decorated;
@@ -168,6 +168,7 @@ mod sqlite;
 #[path = "reexports.test.rs"]
 mod reexports;
 
+pub use aggregate::{Aggregate, NotSnapshotted, State};
 /// angzarr core's bus interface, which [`Bus`] implements,
 /// re-exported so a dependent names the one this crate is built on.
 pub use angzarr_bus;
@@ -186,7 +187,7 @@ pub use angzarr_router;
 /// registers and a [`CatchUp`] catches up.
 pub use angzarr_router::router::ProjectorHandler;
 /// Where a folded event sits, angzarr-router's: its stream's cover, its
-/// sequence and its metadata, what [`Domain::apply`] is given.
+/// sequence and its metadata, what [`Aggregate::apply`] is given.
 pub use angzarr_router::PageContext;
 /// angzarr-store-sqlite, the shared SQLite store, re-exported so an
 /// application pins it through angzarr-embedded. Behind the `sqlite`
@@ -206,7 +207,6 @@ pub use coded_diagnostic;
 pub use dead_letter::{dead_letter_line, DeadLetterLog, MemoryDeadLetters, DEAD_LETTER_PREFIX};
 pub use diagnostic::{DiagnosticToWire, WireDiagnosticExt};
 pub use digest::Folded;
-pub use domain::{Domain, NotSnapshotted, State};
 pub use error::{
     class, ChainProblem, Class, Failure, KernelError, PayloadError, Recovery, ReplayError, Step,
     StepError, UpcastChainError, UpcastError,
@@ -294,7 +294,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(boxed(failure_samples()));
     samples.extend(boxed(router_samples()));
     samples.push(Box::new(markup::NotItsStream {
-        domain: sample_domain(),
+        aggregate: sample_aggregate(),
         key: "swift-amber-falcon".to_string(),
     }));
     samples.push(Box::new(NotSnapshotted {
@@ -325,14 +325,14 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
 /// The stream the samples are about.
 fn sample_stream() -> v1::Cover {
     v1::Cover {
-        domain: "account".to_string(),
+        aggregate: "account".to_string(),
         root: Some(v1::Uuid::from_bytes([7; 16])),
         edition: Some("what-if".to_string()),
     }
 }
 
-/// The domain the samples name.
-fn sample_domain() -> String {
+/// The aggregate the samples name.
+fn sample_aggregate() -> String {
     "account".to_string()
 }
 
@@ -351,8 +351,8 @@ fn sample_report() -> coded_diagnostic::Report {
 fn malformed_samples() -> Vec<Malformed> {
     vec![
         Malformed::NoCover,
-        Malformed::UnknownDomain {
-            domain: sample_domain(),
+        Malformed::UnknownAggregate {
+            aggregate: sample_aggregate(),
         },
         Malformed::NoRoot,
         Malformed::BadRoot { len: 15 },
@@ -405,7 +405,7 @@ fn kernel_samples() -> Vec<KernelError> {
                 error: sample_report(),
             },
         },
-        KernelError::WrongDomain {
+        KernelError::WrongAggregate {
             stream: sample_stream(),
             expected: "ledger",
         },
@@ -413,8 +413,8 @@ fn kernel_samples() -> Vec<KernelError> {
             stream: sample_stream(),
             first: 10,
         },
-        KernelError::UnregisteredDomain {
-            domain: sample_domain(),
+        KernelError::UnregisteredAggregate {
+            aggregate: sample_aggregate(),
         },
         KernelError::Unreadable {
             stream: sample_stream(),
@@ -434,7 +434,7 @@ fn kernel_samples() -> Vec<KernelError> {
         },
         KernelError::SyncNoProjectors,
         KernelError::SyncProjectorNotSubscribed {
-            domain: sample_domain(),
+            aggregate: sample_aggregate(),
             projector: "balances".to_string(),
         },
         KernelError::SyncProjectionFailed {
@@ -456,7 +456,7 @@ fn replay_samples() -> Vec<ReplayError> {
             sequence: 4,
             field: "correlation_id",
         },
-        ReplayError::WrongDomain {
+        ReplayError::WrongAggregate {
             found: "ledger".to_string(),
             expected: "account",
         },
@@ -558,7 +558,7 @@ fn chain_samples() -> Vec<UpcastChainError> {
         },
     ]
     .map(|problem| UpcastChainError {
-        domain: sample_domain(),
+        aggregate: sample_aggregate(),
         problem,
     })
     .into()
@@ -566,20 +566,20 @@ fn chain_samples() -> Vec<UpcastChainError> {
 
 /// Each [`Misconfigured`] variant.
 pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
-    let component = || sample_domain();
+    let component = || sample_aggregate();
     let kind = |k: v1::ComponentKind| k.as_str_name().to_string();
     vec![
         Misconfigured::AlreadyRegistered {
-            domain: component(),
+            aggregate: component(),
         },
         Misconfigured::ComponentRegistered {
             component: "bookkeeping".to_string(),
         },
-        Misconfigured::UpcasterUnknownDomain {
-            domain: component(),
+        Misconfigured::UpcasterUnknownAggregate {
+            aggregate: component(),
         },
-        Misconfigured::UpcasterForAnotherDomain {
-            domain: component(),
+        Misconfigured::UpcasterForAnotherAggregate {
+            aggregate: component(),
             upcaster: "ledger".to_string(),
         },
         Misconfigured::MissingRulesVersion {
@@ -588,7 +588,7 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
         Misconfigured::DescriptorNoKind {
             component: component(),
         },
-        Misconfigured::DescriptorNoDomain {
+        Misconfigured::DescriptorNoAggregate {
             component: component(),
             kind: kind(v1::ComponentKind::Aggregate),
         },
@@ -596,15 +596,15 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
             component: component(),
             kind: kind(v1::ComponentKind::Aggregate),
         },
-        Misconfigured::NoInputDomain {
+        Misconfigured::NoInputAggregate {
             component: "balances".to_string(),
             kind: kind(v1::ComponentKind::Projector),
         },
-        Misconfigured::PolicyNoOutputDomain {
+        Misconfigured::PolicyNoOutputAggregate {
             component: "bookkeeping".to_string(),
         },
         Misconfigured::RemoteSource {
-            domain: component(),
+            aggregate: component(),
             component: "bookkeeping".to_string(),
         },
     ]
@@ -636,8 +636,8 @@ fn failure_samples() -> Vec<Failure<WireError>> {
     vec![
         Failure::Downstream {
             path: Vec::new(),
-            error: StepError::Kernel(KernelError::UnregisteredDomain {
-                domain: sample_domain(),
+            error: StepError::Kernel(KernelError::UnregisteredAggregate {
+                aggregate: sample_aggregate(),
             }),
             dead_letters: Vec::new(),
         },

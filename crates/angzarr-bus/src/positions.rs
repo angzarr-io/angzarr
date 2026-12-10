@@ -147,10 +147,10 @@ impl MemoryPositions {
     }
 }
 
-/// A stream as a tracker tells streams apart: domain, root and edition.
+/// A stream as a tracker tells streams apart: aggregate, root and edition.
 fn identity(stream: &Cover) -> Vec<u8> {
     let root = stream.root.as_ref().map(|root| root.value.to_vec());
-    let mut id = stream.domain.clone().into_bytes();
+    let mut id = stream.aggregate.clone().into_bytes();
     id.push(0);
     id.extend(root.unwrap_or_default());
     id.push(0);

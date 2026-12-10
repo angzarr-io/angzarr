@@ -1,4 +1,4 @@
-//! Toy domains for the kernel's tests, their payloads prost messages under
+//! Toy aggregates for the kernel's tests, their payloads prost messages under
 //! versioned packages, as hatpick's will be:
 //!
 //! - an **account**: a fee on every withdrawal, facts from a payment
@@ -9,21 +9,21 @@
 //!   its own snapshot form;
 //! - a **ledger** a policy commands from the account, which refuses large
 //!   amounts, for the chain. Its state is a plain Rust type whose snapshot
-//!   form is a prost message, as a generated domain state's is.
+//!   form is a prost message, as a generated aggregate state's is.
 
 use std::convert::Infallible;
 use std::fmt;
 
 pub use angzarr_ports::memory::MemoryStore;
 
-use crate::angzarr_router::domain::{CommandContext, DomainDispatch, Emit, InputArm};
+use crate::angzarr_router::aggregate::{AggregateDispatch, CommandContext, Emit, InputArm};
 use crate::markup::{Commands, PolicyContext};
 use crate::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventPage,
     FactOrigin, FactPage, Handling, ReferenceBook, Sequence, Uuid,
 };
 use crate::{
-    ids, pack, Any, Decoder, Domain, Misconfigured, Payload, PayloadError, Policy, Registry,
+    ids, pack, Aggregate, Any, Decoder, Misconfigured, Payload, PayloadError, Policy, Registry,
     Sampled, State, Timestamp, Upcaster,
 };
 use crate::{EventStore, ListStreams, PositionKey, PositionStore, Store, StreamRef};
@@ -56,12 +56,12 @@ macro_rules! sends {
 }
 pub(crate) use sends;
 
-/// A hand-written `PolicyComponent`'s `input_domains`, built once.
+/// A hand-written `PolicyComponent`'s `input_aggregates`, built once.
 macro_rules! sources {
-    ($($domain:literal),* $(,)?) => {{
+    ($($aggregate:literal),* $(,)?) => {{
         static SOURCES: ::std::sync::OnceLock<Vec<String>> = ::std::sync::OnceLock::new();
         SOURCES
-            .get_or_init(|| vec![$($domain.to_string()),*])
+            .get_or_init(|| vec![$($aggregate.to_string()),*])
             .as_slice()
     }};
 }
@@ -114,20 +114,20 @@ pub fn at(seconds: i64) -> Sampled {
 
 // ---------------------------------------------------------------- books
 
-/// `domain`'s stream `n`, on the main timeline.
-pub fn cover(domain: &str, n: u128) -> Cover {
+/// `aggregate`'s stream `n`, on the main timeline.
+pub fn cover(aggregate: &str, n: u128) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(root(n)),
         edition: None,
     }
 }
 
-/// `domain`'s stream `n` in `edition`.
-pub fn cover_in(domain: &str, n: u128, edition: &str) -> Cover {
+/// `aggregate`'s stream `n` in `edition`.
+pub fn cover_in(aggregate: &str, n: u128, edition: &str) -> Cover {
     Cover {
         edition: Some(edition.to_string()),
-        ..cover(domain, n)
+        ..cover(aggregate, n)
     }
 }
 
@@ -225,26 +225,26 @@ impl EditFact for ReferenceBook {
 
 /// What a toy's handler reads besides the state and its input: the
 /// router's `CommandContext` (the stream, the input's ids, a fact's
-/// origin), the instant the kernel records at, and the domain's rules
-/// version. (A fixture standing in for a domain's handlers.)
-pub struct ToyCtx<'a, D: Domain> {
+/// origin), the instant the kernel records at, and the aggregate's rules
+/// version. (A fixture standing in for an aggregate's handlers.)
+pub struct ToyCtx<'a, D: Aggregate> {
     pub stream: Cover,
     pub command_id: Uuid,
     pub correlation_id: Uuid,
     pub source: Option<FactOrigin>,
     pub recorded_at: Timestamp,
     pub rules_version: &'a str,
-    pub domain: std::marker::PhantomData<fn() -> D>,
+    pub aggregate: std::marker::PhantomData<fn() -> D>,
     /// The stream's next sequence.
     pub head: u64,
 }
 
-/// A toy domain's handlers, written against the state: its command
+/// A toy aggregate's handlers, written against the state: its command
 /// handler, which may refuse (its rejection travels as the typed
 /// [`ToyRefusal`], FAILED_PRECONDITION, and is kept for the caller), and
 /// its fact handler, which may not. Registered on the router's table by
 /// [`register`].
-pub trait Toy: Domain {
+pub trait Toy: Aggregate {
     fn decide(
         cmd: &Self::Command,
         state: &Self::State,
@@ -257,9 +257,9 @@ pub trait Toy: Domain {
     }
 }
 
-/// The router's context, with the kernel's instant and the domain's rules
+/// The router's context, with the kernel's instant and the aggregate's rules
 /// version, as a toy reads it.
-fn toy_ctx<'a, D: Domain>(cctx: &CommandContext) -> ToyCtx<'a, D> {
+fn toy_ctx<'a, D: Aggregate>(cctx: &CommandContext) -> ToyCtx<'a, D> {
     ToyCtx {
         stream: cctx.cover.clone().unwrap_or_default(),
         command_id: cctx.input_id.clone().unwrap_or_default(),
@@ -272,7 +272,7 @@ fn toy_ctx<'a, D: Domain>(cctx: &CommandContext) -> ToyCtx<'a, D> {
         },
         recorded_at: cctx.recorded_at.unwrap_or_default(),
         rules_version: D::RULES_VERSION,
-        domain: std::marker::PhantomData,
+        aggregate: std::marker::PhantomData,
         head: cctx.next_sequence,
     }
 }
@@ -288,7 +288,7 @@ named!(
 
 /// Every command of toy `D`, as its descriptor lists it: STRICT, declaring
 /// the toy refusal every toy refuses with.
-pub fn toy_commands<D: Domain>() -> Vec<crate::v1::CommandDescriptor> {
+pub fn toy_commands<D: Aggregate>() -> Vec<crate::v1::CommandDescriptor> {
     use prost::Name as _;
     (<D::Command as Payload>::type_urls().iter())
         .map(|url| crate::v1::CommandDescriptor {
@@ -307,7 +307,8 @@ pub fn toy_refusal(rejection: &dyn Diagnostic) -> Any {
 }
 
 /// `D`'s handlers, on the router's table.
-pub fn handlers<D: Toy>() -> impl FnOnce(DomainDispatch<D::State>) -> DomainDispatch<D::State> {
+pub fn handlers<D: Toy>() -> impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>
+{
     move |mut table| {
         for url in <D::Command as Payload>::type_urls() {
             table = table.on_command(crate::type_name(&url), move |any, state, cctx| {
@@ -327,7 +328,7 @@ pub fn handlers<D: Toy>() -> impl FnOnce(DomainDispatch<D::State>) -> DomainDisp
                 let fact = D::Fact::from_any(any).expect("the router routed it by type");
                 let ctx = toy_ctx::<D>(cctx);
                 let events = D::ingest(state, &fact, &ctx);
-                Ok(angzarr_router::domain::FactEmit::of(
+                Ok(angzarr_router::aggregate::FactEmit::of(
                     events.iter().map(Payload::to_any),
                 ))
             });
@@ -341,29 +342,29 @@ pub fn register<D: Toy>(registry: &mut Registry, upcaster: Upcaster) -> Result<(
     registry.register::<D>(upcaster, handlers::<D>()).map(drop)
 }
 
-/// The descriptor angzarr-build generates for typed domain `D` when a
+/// The descriptor angzarr-build generates for typed aggregate `D` when a
 /// handler the kernel does not build serves it: of `kind`, under
 /// `rules_version`, a process manager's instance started by the `starting`
 /// types (full names).
-pub fn descriptor_of<D: Domain>(
+pub fn descriptor_of<D: Aggregate>(
     kind: crate::v1::ComponentKind,
     rules_version: &str,
     starting: &[&str],
 ) -> crate::v1::ComponentDescriptor {
     use crate::v1::component_descriptor::Kind;
     let state = Some(crate::markup::state_descriptor::<<D::State as State>::Anchor>());
-    let domain = D::NAME.to_string();
+    let aggregate = D::NAME.to_string();
     let kind = match kind {
         crate::v1::ComponentKind::ProcessManager => {
             Kind::ProcessManager(crate::v1::ProcessManagerDescriptor {
-                domain,
+                aggregate,
                 state,
                 starting_types: starting.iter().map(|t| t.to_string()).collect(),
                 ..Default::default()
             })
         }
         _ => Kind::Aggregate(crate::v1::AggregateDescriptor {
-            domain,
+            aggregate,
             state,
             ..Default::default()
         }),
@@ -685,7 +686,7 @@ thread_local! {
     pub static APPLIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-impl Domain for Account {
+impl Aggregate for Account {
     type State = AccountState;
     type Command = AccountCmd;
     type Fact = AccountFact;
@@ -764,7 +765,7 @@ impl Toy for Account {
         assert!(cents >= 0, "toy ingest bug: a negative payment");
         // What the rest of the context says, pinned here: a wrong value is a
         // panic, so the fact tests fail on it.
-        assert_eq!(ctx.stream.domain, "account");
+        assert_eq!(ctx.stream.aggregate, "account");
         // An outside system's fact is identified by its external id; a
         // produced one (a policy's fact, a refusal fact) by its stamp, its
         // text standing in for the external id.
@@ -876,7 +877,7 @@ pub use shelf::ShelfState;
 
 /// **A test fixture standing in for generated code**: what angzarr's
 /// generator emits for `ShelfState`. Never hand-write this for a real
-/// domain.
+/// aggregate.
 impl State for ShelfState {
     /// A prost state is its own anchor, and takes snapshots of itself.
     type Anchor = Self;
@@ -975,7 +976,7 @@ impl Payload for ShelfEvent {
     }
 }
 
-impl Domain for Shelf {
+impl Aggregate for Shelf {
     type State = ShelfState;
     type Command = ShelfCmd;
     type Fact = Infallible;
@@ -1169,7 +1170,7 @@ impl Payload for ledger::Recorded {
     }
 }
 
-impl Domain for Ledger {
+impl Aggregate for Ledger {
     type State = LedgerState;
     type Command = ledger::Record;
     type Fact = Infallible;
@@ -1247,7 +1248,7 @@ pub fn trigger_sequence(ctx: &PolicyContext) -> u64 {
 
 /// Handle `book` through the kernel over `store`, with the registry's
 /// policies and no projections, logging dead letters to nowhere the test reads.
-pub fn handle<D: Domain>(
+pub fn handle<D: Aggregate>(
     store: &impl Store,
     registry: &Registry,
     book: CommandBook,
@@ -1262,7 +1263,7 @@ pub fn handle<D: Domain>(
 
 /// Record `book` through the kernel over `store`, as [`handle`] handles a
 /// command.
-pub fn record<D: Domain>(
+pub fn record<D: Aggregate>(
     store: &impl Store,
     registry: &Registry,
     book: ReferenceBook,
@@ -1327,7 +1328,7 @@ pub fn fork_page(sequence: u64) -> EventPage {
         body: Some(crate::v1::event_page::Body::MetaEvent(
             crate::v1::MetaEvent {
                 kind: Some(crate::v1::meta_event::Kind::Created(
-                    crate::v1::EditionCreated {},
+                    crate::v1::EditionCreated { parent: None },
                 )),
             },
         )),
@@ -1345,7 +1346,7 @@ pub fn fork(store: &impl Store, stream: &Cover) {
     let head = slice(store, &main).next_sequence;
     store
         .write(crate::Write::append(
-            sref(stream).domain,
+            sref(stream).aggregate,
             sref(stream),
             head,
             &[fork_page(head)],
@@ -1369,7 +1370,7 @@ pub fn mismatch_of<R>(failure: &crate::Failure<R>) -> Option<(u64, u64)> {
     Some((arg(reason_args::EXPECTED)?, arg(reason_args::ACTUAL)?))
 }
 
-/// Every stream holding an event, in every domain, in the ports' order.
+/// Every stream holding an event, in every aggregate, in the ports' order.
 pub fn streams(store: &MemoryStore) -> Vec<Cover> {
     store.list_streams(None).ready().unwrap()
 }
@@ -1413,7 +1414,7 @@ pub fn opened(store: &impl Store, registry: &Registry, n: u128, cents: i64) {
     .unwrap();
 }
 
-/// Every policy `registry` holds for `stream`'s domain, put at the
+/// Every policy `registry` holds for `stream`'s aggregate, put at the
 /// stream's head, as if each had settled its history. Why: policies
 /// registered for a test must have settled the stream's history before the
 /// step under test; a policy left at 0 reacts to it (policies.md §1, in
@@ -1421,7 +1422,7 @@ pub fn opened(store: &impl Store, registry: &Registry, n: u128, cents: i64) {
 /// ([`opened`] through a registry without the policy).
 pub fn caught_up(store: &impl Store, registry: &Registry, stream: &Cover) {
     let head = slice(store, stream).next_sequence;
-    for policy in registry.policies(&stream.domain) {
+    for policy in registry.policies(&stream.aggregate) {
         crate::testing::mark(store, policy.name(), sref(stream), head)
             .ready()
             .expect("the positions are written");

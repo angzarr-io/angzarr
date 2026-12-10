@@ -1,7 +1,7 @@
 //! The coordinator a scenario runs: angzarr-embedded's kernel over an
-//! in-memory store, every domain behind a scripted business process
+//! in-memory store, every aggregate behind a scripted business process
 //! ([`Business`]) registered by its descriptor, as a child's is. Givens
-//! describe the domains and write their history; whens hand the kernel
+//! describe the aggregates and write their history; whens hand the kernel
 //! inputs, keeping each answer and what the dead-letter log was told;
 //! thens read the answers, the deliveries and the store.
 
@@ -29,9 +29,9 @@ use crate::tests::business::{Business, Process};
 use crate::tests::policy::{Policy, Script};
 use crate::tests::upcasting::{Port, Sidecar};
 
-/// A domain as its descriptor registers it, and the business process
+/// An aggregate as its descriptor registers it, and the business process
 /// behind it.
-pub(crate) struct Domain {
+pub(crate) struct Aggregate {
     pub(crate) kind: ComponentKind,
     pub(crate) rules_version: String,
     /// The state message's full name, no type URL prefix (decision 14.101).
@@ -72,12 +72,12 @@ impl Wait for Waits {
     }
 }
 
-/// The world: one coordinator, its store and its domains.
+/// The world: one coordinator, its store and its aggregates.
 #[derive(cucumber::World)]
 #[world(init = Self::new)]
 pub(crate) struct Coordinator {
     pub(crate) store: MemoryStore,
-    pub(crate) domains: BTreeMap<String, Domain>,
+    pub(crate) aggregates: BTreeMap<String, Aggregate>,
     pub(crate) retry: OnRetryable,
     pub(crate) waits: Waits,
     pub(crate) log: MemoryDeadLetters,
@@ -96,16 +96,16 @@ pub(crate) struct Coordinator {
     /// The scenario's outline row, its values by their header.
     pub(crate) row: BTreeMap<String, String>,
     pub(crate) policies: Vec<PolicyDef>,
-    /// Domains spoken of that no component of is registered.
+    /// Aggregates spoken of that no component of is registered.
     pub(crate) absent: BTreeSet<String>,
     /// The window cap, if not the kernel's default.
     pub(crate) window_cap: Option<u64>,
-    /// Each component's domain, by the name a scenario gives it.
+    /// Each component's aggregate, by the name a scenario gives it.
     pub(crate) names: BTreeMap<String, String>,
     /// The correlation an order's events are recorded under when a when
     /// names none: "the order's correlation".
     pub(crate) order_correlation: Option<String>,
-    /// Each domain's upcaster sidecar, if it has one.
+    /// Each aggregate's upcaster sidecar, if it has one.
     pub(crate) sidecars: BTreeMap<String, Arc<Mutex<Sidecar>>>,
     /// What the clock reads when the next input is accepted, if a given
     /// set it.
@@ -115,9 +115,9 @@ pub(crate) struct Coordinator {
     /// What each catch-up of the owed policy steps came to.
     pub(crate) resumed: Vec<Result<Recorded, Failure<Infallible>>>,
     /// Each catch-up projector a scenario declares, by name: its source
-    /// domain and every book it was handed (processed_state.feature).
+    /// aggregate and every book it was handed (processed_state.feature).
     pub(crate) projectors: BTreeMap<String, crate::tests::processed::Projected>,
-    /// Domains another coordinator owns, by name: each the inputs its
+    /// Aggregates another coordinator owns, by name: each the inputs its
     /// port was handed, as the policy's coordinator stamped them.
     pub(crate) remotes: BTreeMap<String, Remote>,
     /// What each EndEdition came to: how many streams it ended, or why
@@ -139,7 +139,7 @@ pub(crate) struct Coordinator {
     pub(crate) subscribed: Option<crate::tests::subscriptions::Subscribed>,
 }
 
-/// A coordinator elsewhere owning a domain: it keeps every input handed
+/// A coordinator elsewhere owning an aggregate: it keeps every input handed
 /// to it and accepts each, persisting nothing the scenario reads.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Remote(Arc<Mutex<Vec<Input>>>);
@@ -185,7 +185,7 @@ impl CoordinatorPort for Remote {
 /// script.
 pub(crate) struct PolicyDef {
     pub(crate) name: String,
-    /// The domains whose events it reacts to, the first the scenario's
+    /// The aggregates whose events it reacts to, the first the scenario's
     /// "translating from".
     pub(crate) inputs: Vec<String>,
     pub(crate) output: String,
@@ -195,16 +195,16 @@ pub(crate) struct PolicyDef {
 impl fmt::Debug for Coordinator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Coordinator")
-            .field("domains", &self.domains.keys().collect::<Vec<_>>())
+            .field("aggregates", &self.aggregates.keys().collect::<Vec<_>>())
             .field("pending", &self.pending)
             .field("answers", &self.answers())
             .finish_non_exhaustive()
     }
 }
 
-/// The type URL package of `domain`'s messages: `orders.v1.` for `order`.
-pub(crate) fn package(domain: &str) -> String {
-    let plural = match domain {
+/// The type URL package of `aggregate`'s messages: `orders.v1.` for `order`.
+pub(crate) fn package(aggregate: &str) -> String {
+    let plural = match aggregate {
         "order" => "orders",
         other => other,
     };
@@ -250,14 +250,14 @@ pub(crate) fn root(name: &str) -> Uuid {
 impl Coordinator {
     fn new() -> Coordinator {
         let mut world = Coordinator::empty();
-        world.order_domain();
+        world.order_aggregate();
         world
     }
 
     fn empty() -> Coordinator {
         Coordinator {
             store: MemoryStore::new(),
-            domains: BTreeMap::new(),
+            aggregates: BTreeMap::new(),
             retry: OnRetryable::default(),
             waits: Waits::default(),
             log: MemoryDeadLetters::new(),
@@ -306,9 +306,9 @@ impl Coordinator {
             return Arc::clone(&def.script);
         }
         for input in inputs {
-            self.domain(input);
+            self.aggregate(input);
         }
-        self.domain(output);
+        self.aggregate(output);
         let script = Arc::new(Mutex::new(Script::default()));
         self.policies.push(PolicyDef {
             name: name.to_string(),
@@ -319,15 +319,15 @@ impl Coordinator {
         script
     }
 
-    /// `domain`'s upcaster sidecar, registered if it is not yet.
-    pub(crate) fn sidecar(&mut self, domain: &str) -> MutexGuard<'_, Sidecar> {
-        let sidecar = self.sidecars.entry(domain.to_string()).or_default();
+    /// `aggregate`'s upcaster sidecar, registered if it is not yet.
+    pub(crate) fn sidecar(&mut self, aggregate: &str) -> MutexGuard<'_, Sidecar> {
+        let sidecar = self.sidecars.entry(aggregate.to_string()).or_default();
         sidecar.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The domain of the component a scenario names (`Fulfillment`): its
+    /// The aggregate of the component a scenario names (`Fulfillment`): its
     /// own name, lower case, unless a given said otherwise.
-    pub(crate) fn domain_of(&self, name: &str) -> String {
+    pub(crate) fn aggregate_of(&self, name: &str) -> String {
         self.names
             .get(name)
             .cloned()
@@ -337,13 +337,13 @@ impl Coordinator {
     /// `name`'s aggregate, registered at rules version `1.4.2+build.7`
     /// with state `<package><Name>State` (`orders.v1.OrderState`), unless a
     /// given has said otherwise.
-    pub(crate) fn domain(&mut self, name: &str) -> &mut Domain {
+    pub(crate) fn aggregate(&mut self, name: &str) -> &mut Aggregate {
         let store = self.store.clone();
-        self.domains.entry(name.to_string()).or_insert_with(|| {
+        self.aggregates.entry(name.to_string()).or_insert_with(|| {
             let package = package(name);
             let state_type = format!("{package}{}State", camel(name));
             let rules_version = "1.4.2+build.7";
-            Domain {
+            Aggregate {
                 kind: ComponentKind::Aggregate,
                 rules_version: rules_version.to_string(),
                 business: Arc::new(Business::new(
@@ -358,10 +358,10 @@ impl Coordinator {
         })
     }
 
-    /// The order domain, as [`Coordinator::domain`] registers it: its
+    /// The order aggregate, as [`Coordinator::aggregate`] registers it: its
     /// business process handles every command a scenario sends but
     /// `RemoveEverything`, the one C-0540 sends to no handler.
-    fn order_domain(&mut self) {
+    fn order_aggregate(&mut self) {
         let business = self.business("order");
         let error = crate::tests::policy::internal("ANGZARR_REASON_UNKNOWN_COMMAND_TYPE");
         business.rule(crate::tests::business::Rule {
@@ -371,34 +371,34 @@ impl Coordinator {
         });
     }
 
-    /// `name`, a process manager's domain, starting from the inputs
-    /// `starting`, as [`Coordinator::domain`] registers a domain.
-    pub(crate) fn process_manager(&mut self, name: &str, starting: &[&str]) -> &mut Domain {
-        let domain = self.domain(name);
-        domain.kind = ComponentKind::ProcessManager;
-        domain.business.takes_every_fact();
-        domain
+    /// `name`, a process manager's aggregate, starting from the inputs
+    /// `starting`, as [`Coordinator::aggregate`] registers an aggregate.
+    pub(crate) fn process_manager(&mut self, name: &str, starting: &[&str]) -> &mut Aggregate {
+        let aggregate = self.aggregate(name);
+        aggregate.kind = ComponentKind::ProcessManager;
+        aggregate.business.takes_every_fact();
+        aggregate
             .starting
             .extend(starting.iter().map(|s| s.to_string()));
-        domain
+        aggregate
     }
 
     /// `name` registered at, and its business process built at, `version`.
     pub(crate) fn registered_at(&mut self, name: &str, version: &str) {
-        let domain = self.domain(name);
-        domain.rules_version = version.to_string();
-        domain.business.built_at(version);
+        let aggregate = self.aggregate(name);
+        aggregate.rules_version = version.to_string();
+        aggregate.business.built_at(version);
     }
 
     /// `name`'s business process.
     pub(crate) fn business(&mut self, name: &str) -> Arc<Business> {
-        Arc::clone(&self.domain(name).business)
+        Arc::clone(&self.aggregate(name).business)
     }
 
-    /// The stream of `domain` root `name`, on the main timeline.
-    pub(crate) fn cover(&self, domain: &str, name: &str) -> Cover {
+    /// The stream of `aggregate` root `name`, on the main timeline.
+    pub(crate) fn cover(&self, aggregate: &str, name: &str) -> Cover {
         Cover {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
             root: Some(root(name)),
             edition: None,
         }
@@ -422,9 +422,9 @@ impl Coordinator {
         self.current = Some(cover);
     }
 
-    /// The type URL of `name` in `domain`'s package.
-    pub(crate) fn type_url(&mut self, domain: &str, name: &str) -> String {
-        self.business(domain).type_url(name)
+    /// The type URL of `name` in `aggregate`'s package.
+    pub(crate) fn type_url(&mut self, aggregate: &str, name: &str) -> String {
+        self.business(aggregate).type_url(name)
     }
 
     /// Events of the types `names` appended to `cover`, at its head, as a
@@ -436,7 +436,7 @@ impl Coordinator {
             .map(|(sequence, name)| EventPage {
                 sequence: Some(Sequence::at(sequence)),
                 body: Some(event_page::Body::Event(Any {
-                    type_url: self.type_url(&cover.domain, name),
+                    type_url: self.type_url(&cover.aggregate, name),
                     value: Vec::new(),
                 })),
                 // Recorded in the stream's root's correlation, as every
@@ -457,7 +457,7 @@ impl Coordinator {
         let page = EventPage {
             sequence: Some(Sequence::at(head)),
             body: Some(event_page::Body::Event(Any {
-                type_url: self.type_url(&cover.domain, name),
+                type_url: self.type_url(&cover.aggregate, name),
                 value: Vec::new(),
             })),
             meta: Some(meta),
@@ -467,7 +467,12 @@ impl Coordinator {
 
     fn append(&mut self, cover: &Cover, head: u64, pages: &[EventPage]) {
         self.store
-            .write(Write::append(sref(cover).domain, sref(cover), head, pages))
+            .write(Write::append(
+                sref(cover).aggregate,
+                sref(cover),
+                head,
+                pages,
+            ))
             .ready()
             .expect("the given events are written");
     }
@@ -525,10 +530,10 @@ impl Coordinator {
             .expect("the in-memory store reads")
     }
 
-    /// Every stream of `domain` the store holds.
-    pub(crate) fn store_covers(&self, domain: &str) -> Vec<Cover> {
+    /// Every stream of `aggregate` the store holds.
+    pub(crate) fn store_covers(&self, aggregate: &str) -> Vec<Cover> {
         self.store
-            .covers(domain)
+            .covers(aggregate)
             .ready()
             .expect("the in-memory store lists its streams")
     }
@@ -555,10 +560,10 @@ impl Coordinator {
     /// of its own and no expected sequence.
     pub(crate) fn command(&mut self, cover: &Cover, name: &str) -> CommandBook {
         let payload = Any {
-            type_url: self.type_url(&cover.domain, name),
+            type_url: self.type_url(&cover.aggregate, name),
             value: Vec::new(),
         };
-        self.business(&cover.domain).sent(name);
+        self.business(&cover.aggregate).sent(name);
         self.inputs += 1;
         let mut bytes = [0x0c; 16];
         bytes[12..].copy_from_slice(&self.inputs.to_be_bytes());
@@ -579,7 +584,7 @@ impl Coordinator {
     /// id left to the coordinator, which derives it from its origin.
     pub(crate) fn fact(&mut self, cover: &Cover, name: &str, external_id: &str) -> ReferenceBook {
         let payload = Any {
-            type_url: self.type_url(&cover.domain, name),
+            type_url: self.type_url(&cover.aggregate, name),
             value: Vec::new(),
         };
         let origin = FactOrigin {
@@ -610,58 +615,58 @@ impl Coordinator {
         book
     }
 
-    /// Every domain, registered by its descriptor.
+    /// Every aggregate, registered by its descriptor.
     pub(crate) fn registry(&self) -> Registry {
         let mut registry = Registry::new();
         let present = self
-            .domains
+            .aggregates
             .iter()
             .filter(|(name, _)| !self.absent.contains(*name))
             .filter(|(name, _)| !self.remotes.contains_key(*name));
-        for (name, domain) in present {
+        for (name, aggregate) in present {
             let package = package(name);
             let state = Some(StateDescriptor {
-                type_name: domain.state_type.clone(),
+                type_name: aggregate.state_type.clone(),
             });
-            let kind = match domain.kind {
+            let kind = match aggregate.kind {
                 ComponentKind::ProcessManager => {
                     component_descriptor::Kind::ProcessManager(ProcessManagerDescriptor {
-                        domain: name.clone(),
+                        aggregate: name.clone(),
                         state,
-                        starting_types: (domain.starting.iter())
+                        starting_types: (aggregate.starting.iter())
                             .map(|s| format!("{package}{s}"))
                             .collect(),
                         ..ProcessManagerDescriptor::default()
                     })
                 }
                 _ => component_descriptor::Kind::Aggregate(AggregateDescriptor {
-                    domain: name.clone(),
+                    aggregate: name.clone(),
                     state,
-                    commands: domain.business.command_descriptors(),
-                    events: domain.business.event_descriptors(),
+                    commands: aggregate.business.command_descriptors(),
+                    events: aggregate.business.event_descriptors(),
                 }),
             };
             let descriptor = ComponentDescriptor {
                 name: name.clone(),
-                rules_version: domain.rules_version.clone(),
+                rules_version: aggregate.rules_version.clone(),
                 kind: Some(kind),
             };
             let process = Process {
-                business: Arc::clone(&domain.business),
+                business: Arc::clone(&aggregate.business),
             };
             registry
                 .command_handler(name, process, descriptor)
                 .unwrap_or_else(|e| panic!("{name} registers: {e}"));
         }
-        for (domain, remote) in &self.remotes {
+        for (aggregate, remote) in &self.remotes {
             registry
-                .remote(domain, remote.clone())
-                .unwrap_or_else(|e| panic!("{domain} registers remote: {e}"));
+                .remote(aggregate, remote.clone())
+                .unwrap_or_else(|e| panic!("{aggregate} registers remote: {e}"));
         }
-        for (domain, sidecar) in &self.sidecars {
+        for (aggregate, sidecar) in &self.sidecars {
             registry
-                .upcast_with(domain, Port(Arc::clone(sidecar)))
-                .unwrap_or_else(|e| panic!("{domain}'s sidecar registers: {e}"));
+                .upcast_with(aggregate, Port(Arc::clone(sidecar)))
+                .unwrap_or_else(|e| panic!("{aggregate}'s sidecar registers: {e}"));
         }
         for def in &self.policies {
             let sends = crate::tests::policy::locked(&def.script).sends(&def.output);
@@ -694,11 +699,11 @@ impl Coordinator {
             return;
         }
         let covers: Vec<Cover> = self
-            .domains
+            .aggregates
             .keys()
-            .flat_map(|domain| {
+            .flat_map(|aggregate| {
                 self.store
-                    .covers(domain)
+                    .covers(aggregate)
                     .ready()
                     .expect("the in-memory store lists its streams")
             })
@@ -708,8 +713,8 @@ impl Coordinator {
             .map(|cover| (key(cover), self.pages(cover).len() as u64))
             .collect();
         self.baseline = Some(baseline);
-        for domain in self.domains.values() {
-            domain.business.begin();
+        for aggregate in self.aggregates.values() {
+            aggregate.business.begin();
         }
     }
 
@@ -744,7 +749,7 @@ impl Coordinator {
         let input = input.into();
         let mut registry = self.registry();
         for (name, projected) in &self.projectors {
-            let sources: Vec<&str> = projected.domains.iter().map(String::as_str).collect();
+            let sources: Vec<&str> = projected.aggregates.iter().map(String::as_str).collect();
             registry
                 .projector_handler(&sources, projected.recording(name))
                 .unwrap_or_else(|e| panic!("{name} registers: {e}"));
@@ -837,13 +842,13 @@ impl Coordinator {
         let page = EventPage {
             sequence: Some(Sequence::at(head)),
             body: Some(event_page::Body::MetaEvent(MetaEvent {
-                kind: Some(meta_event::Kind::Created(EditionCreated {})),
+                kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
             })),
             meta: None,
         };
         self.store
             .write(Write::append(
-                sref(cover).domain,
+                sref(cover).aggregate,
                 sref(cover),
                 head,
                 &[page],
@@ -913,7 +918,7 @@ pub(crate) fn cause_of(
             };
             (cause.fact_id.clone(), origin)
         }
-        None => (None, None),
+        Some(Causation::Event(_)) | None => (None, None),
     }
 }
 

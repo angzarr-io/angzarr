@@ -1,4 +1,4 @@
-//! The domain the end-to-end tests serve: a counter (one Fact type,
+//! The aggregate the end-to-end tests serve: a counter (one Fact type,
 //! `Counted`) over an in-memory store, behind a gate of bearer tokens, on a
 //! Unix socket. Nothing here is the crate's: it is what an embedder writes.
 
@@ -32,8 +32,8 @@ use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 use tonic::{Request, Status};
 
-/// The one domain served.
-pub const DOMAIN: &str = "counter";
+/// The one aggregate served.
+pub const AGGREGATE: &str = "counter";
 /// The Fact type the writers may send.
 pub const COUNTED: &str = "type.invalid/counter.v1.Counted";
 /// A Fact type no principal may send.
@@ -82,7 +82,7 @@ impl Counter {
     ) -> Result<Answered, Coded> {
         let root = Uuid::try_from(&cover.root.clone().unwrap_or_default())
             .map_err(|_| Coded::new(Code::InvalidArgument, "counter-bad-root", []))?;
-        let stream = StreamRef::main(&cover.domain, root);
+        let stream = StreamRef::main(&cover.aggregate, root);
         let read = EventRead::read(&*self.store, stream, 0, None)
             .await
             .map_err(internal)?;
@@ -115,7 +115,7 @@ impl Counter {
         };
         let pages = [page.clone()];
         self.store
-            .write(Write::append(stream.domain, stream, head, &pages))
+            .write(Write::append(stream.aggregate, stream, head, &pages))
             .await
             .map_err(internal)?;
         Ok(Answered::applied(EventBook {
@@ -128,8 +128,8 @@ impl Counter {
 }
 
 impl Served for Counter {
-    fn reach(&self, domain: &str) -> Reach {
-        self.served.reach(domain)
+    fn reach(&self, aggregate: &str) -> Reach {
+        self.served.reach(aggregate)
     }
 }
 
@@ -180,11 +180,11 @@ impl Wait for Tokio {
 impl Commands for Counter {
     type Failure = Coded;
 
-    fn unknown_domain(&self, domain: &str) -> Coded {
+    fn unknown_aggregate(&self, aggregate: &str) -> Coded {
         Coded::new(
             Code::NotFound,
-            "counter-unknown-domain",
-            [("domain".to_string(), domain.to_string())],
+            "counter-unknown-aggregate",
+            [("aggregate".to_string(), aggregate.to_string())],
         )
     }
 
@@ -424,7 +424,7 @@ pub async fn serve(path: PathBuf) -> Harness {
 /// declares `arrival` (the socket's own default, loopback, when `None`).
 pub async fn serve_declared(path: PathBuf, reach: Reach, arrival: Option<Arrival>) -> Harness {
     let store = Arc::new(MemoryStore::new());
-    let served: BTreeMap<String, Reach> = [(DOMAIN.to_string(), reach)].into();
+    let served: BTreeMap<String, Reach> = [(AGGREGATE.to_string(), reach)].into();
     let commands = Counter {
         store: Arc::clone(&store),
         served: served.clone(),
@@ -455,7 +455,7 @@ pub async fn serve_declared(path: PathBuf, reach: Reach, arrival: Option<Arrival
 /// is asked for).
 pub async fn serve_trusted(path: PathBuf) -> Running {
     let store = Arc::new(MemoryStore::new());
-    let served: BTreeMap<String, Reach> = [(DOMAIN.to_string(), Reach::Loopback)].into();
+    let served: BTreeMap<String, Reach> = [(AGGREGATE.to_string(), Reach::Loopback)].into();
     let commands = Counter {
         store: Arc::clone(&store),
         served: served.clone(),
@@ -470,10 +470,10 @@ pub async fn serve_trusted(path: PathBuf) -> Running {
         .expect("binds")
 }
 
-/// Stream `n` of the counter domain.
+/// Stream `n` of the counter aggregate.
 pub fn cover(n: u8) -> Cover {
     Cover {
-        domain: DOMAIN.to_string(),
+        aggregate: AGGREGATE.to_string(),
         root: Some(angzarr_proto::v1::Uuid {
             value: vec![n; 16].into(),
         }),

@@ -46,18 +46,18 @@ pub fn uuid(n: u8) -> Uuid {
     }
 }
 
-/// Stream `n` of `domain`.
-pub fn cover(domain: &str, n: u8) -> Cover {
+/// Stream `n` of `aggregate`.
+pub fn cover(aggregate: &str, n: u8) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(uuid(n)),
         edition: None,
     }
 }
 
 /// A client's command of `type_url`, command id `id`, addressed to stream
-/// `root` of `domain`, with no expected sequence.
-pub fn command(domain: &str, root: u8, type_url: &str, id: u8) -> CommandBook {
+/// `root` of `aggregate`, with no expected sequence.
+pub fn command(aggregate: &str, root: u8, type_url: &str, id: u8) -> CommandBook {
     let mut page = CommandPage {
         provenance: Some(command_page::Provenance::Client(ClientProvenance::default())),
         command_id: Some(uuid(id)),
@@ -65,14 +65,14 @@ pub fn command(domain: &str, root: u8, type_url: &str, id: u8) -> CommandBook {
     };
     page.payload.get_or_insert_with(Default::default).type_url = type_url.to_string();
     CommandBook {
-        cover: Some(cover(domain, root)),
+        cover: Some(cover(aggregate, root)),
         page: Some(page),
     }
 }
 
 /// An external fact of `type_url`, fact id `id`, addressed to stream `root`
-/// of `domain`.
-pub fn fact(domain: &str, root: u8, type_url: &str, id: u8) -> ReferenceBook {
+/// of `aggregate`.
+pub fn fact(aggregate: &str, root: u8, type_url: &str, id: u8) -> ReferenceBook {
     let mut page = FactPage {
         provenance: Some(fact_page::Provenance::External(FactOrigin {
             external_id: format!("ext-{id}"),
@@ -83,7 +83,7 @@ pub fn fact(domain: &str, root: u8, type_url: &str, id: u8) -> ReferenceBook {
     };
     page.payload.get_or_insert_with(Default::default).type_url = type_url.to_string();
     ReferenceBook {
-        cover: Some(cover(domain, root)),
+        cover: Some(cover(aggregate, root)),
         page: Some(page),
     }
 }
@@ -112,7 +112,7 @@ pub struct TestGate {
     pub identified: AtomicUsize,
     /// The agent names `stamp` ran for.
     pub stamps: Mutex<Vec<&'static str>>,
-    /// The (domain, root byte) of every `owns` asked.
+    /// The (aggregate, root byte) of every `owns` asked.
     pub owns_asked: Mutex<Vec<(String, u8)>>,
     /// A stamp that redirects the command to root 9.
     pub redirect: AtomicBool,
@@ -236,7 +236,7 @@ impl Gate for TestGate {
         self.owns_asked
             .lock()
             .unwrap()
-            .push((cover.domain.clone(), root));
+            .push((cover.aggregate.clone(), root));
         identity.roots.contains(&root)
     }
 
@@ -303,7 +303,7 @@ impl AuditSink<Agent> for Sink {
     }
 }
 
-/// What serves domains: `table` to loopback, `lobby` to the network.
+/// What serves aggregates: `table` to loopback, `lobby` to the network.
 pub fn served() -> BTreeMap<String, Reach> {
     [
         ("table".to_string(), Reach::Loopback),
@@ -316,8 +316,8 @@ pub fn served() -> BTreeMap<String, Reach> {
 pub struct Table(pub BTreeMap<String, Reach>);
 
 impl Served for Table {
-    fn reach(&self, domain: &str) -> Reach {
-        self.0.reach(domain)
+    fn reach(&self, aggregate: &str) -> Reach {
+        self.0.reach(aggregate)
     }
 }
 
@@ -341,21 +341,21 @@ mod endpoint {
     use super::served;
     use crate::{Commands, Reach, Served, Synced};
 
-    /// An endpoint's own failure: its native unknown-domain, apart from a
+    /// An endpoint's own failure: its native unknown-aggregate, apart from a
     /// coded refusal.
     #[derive(Clone, Debug, PartialEq)]
     pub enum Failure {
-        UnknownDomain(String),
+        UnknownAggregate(String),
         Coded(Coded),
     }
 
     impl Refusal for Failure {
         fn coded(&self) -> Coded {
             match self {
-                Failure::UnknownDomain(domain) => Coded::new(
+                Failure::UnknownAggregate(aggregate) => Coded::new(
                     Code::NotFound,
-                    "unknown-domain",
-                    [("domain".to_string(), domain.clone())],
+                    "unknown-aggregate",
+                    [("aggregate".to_string(), aggregate.clone())],
                 ),
                 Failure::Coded(coded) => coded.clone(),
             }
@@ -439,16 +439,16 @@ mod endpoint {
     }
 
     impl Served for Endpoint {
-        fn reach(&self, domain: &str) -> Reach {
-            self.reach.reach(domain)
+        fn reach(&self, aggregate: &str) -> Reach {
+            self.reach.reach(aggregate)
         }
     }
 
     impl Commands for Endpoint {
         type Failure = Failure;
 
-        fn unknown_domain(&self, domain: &str) -> Failure {
-            Failure::UnknownDomain(domain.to_string())
+        fn unknown_aggregate(&self, aggregate: &str) -> Failure {
+            Failure::UnknownAggregate(aggregate.to_string())
         }
 
         fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Failure>> {
@@ -507,16 +507,16 @@ mod endpoint {
     pub struct Bare(pub Endpoint);
 
     impl Served for Bare {
-        fn reach(&self, domain: &str) -> Reach {
-            self.0.reach(domain)
+        fn reach(&self, aggregate: &str) -> Reach {
+            self.0.reach(aggregate)
         }
     }
 
     impl Commands for Bare {
         type Failure = Failure;
 
-        fn unknown_domain(&self, domain: &str) -> Failure {
-            self.0.unknown_domain(domain)
+        fn unknown_aggregate(&self, aggregate: &str) -> Failure {
+            self.0.unknown_aggregate(aggregate)
         }
 
         fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Failure>> {

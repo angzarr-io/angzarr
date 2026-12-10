@@ -1,8 +1,8 @@
 //! The Python scaffold: one component's uv project, served to
 //! angzarr-embedded as a child process through angzarr-client-python's
 //! harness (`angzarr_client.child`). The component is an aggregate or a
-//! process manager of a domain, a policy, or a projector over one or
-//! more source domains (decision 14.50).
+//! process manager of an aggregate, a policy, or a projector over one or
+//! more source aggregates (decision 14.50).
 //!
 //! The project is split so that the user never edits a generated file and
 //! a run never rewrites the user's (decision item S):
@@ -97,7 +97,7 @@ const GEN: &str = "_gen";
 /// [`model::RESERVED`]: a reaction's and a projection's context.
 const PYTHON_RESERVED: &[&str] = &["PageContext"];
 
-/// Where `buf generate` reads the domain's protos from.
+/// Where `buf generate` reads the aggregate's protos from.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ProtoInput {
     /// A git repository at a revision, the protos under its `proto`, as
@@ -111,12 +111,12 @@ pub enum ProtoInput {
 /// One Python component's project.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PythonApp {
-    /// What the project serves: a domain (its aggregate's or process
+    /// What the project serves: an aggregate (its aggregate's or process
     /// manager's, e.g. `player`), or a component's name in an application
     /// (its `component_name`: `policy-table-player`,
-    /// `projector-wallet-ledger`). The package is `angzarr_<domain>`,
-    /// the distribution and its script `angzarr-<domain>`.
-    pub domain: String,
+    /// `projector-wallet-ledger`). The package is `angzarr_<aggregate>`,
+    /// the distribution and its script `angzarr-<aggregate>`.
+    pub aggregate: String,
     pub protos: ProtoInput,
     /// The build version the component reports as its rules_version.
     pub rules_version: String,
@@ -124,11 +124,11 @@ pub struct PythonApp {
 
 impl PythonApp {
     fn package(&self) -> String {
-        format!("angzarr_{}", self.domain.replace('-', "_"))
+        format!("angzarr_{}", self.aggregate.replace('-', "_"))
     }
 
     fn script(&self) -> String {
-        format!("angzarr-{}", self.domain.replace('_', "-"))
+        format!("angzarr-{}", self.aggregate.replace('_', "-"))
     }
 }
 
@@ -142,7 +142,7 @@ struct Unit {
     /// A policy's target's facts: what its reactions send as facts, the
     /// arm the target declares (decision 14.69).
     sent_facts: Vec<MessageDescriptor>,
-    /// A projector's source domains.
+    /// A projector's source aggregates.
     sources: Vec<String>,
     /// A policy's one refusal callback, when its target has a command that
     /// can refuse and its source takes facts to answer with (decisions
@@ -169,14 +169,14 @@ impl Unit {
         self.component.kind
     }
 
-    /// A domain: an aggregate or a process manager, deciding inputs and
+    /// An aggregate: an aggregate or a process manager, deciding inputs and
     /// folding its events.
-    fn is_domain(&self) -> bool {
-        self.kind().is_domain()
+    fn is_aggregate(&self) -> bool {
+        self.kind().is_aggregate()
     }
 }
 
-/// The project of `app.domain`: the component of that domain, or of that
+/// The project of `app.aggregate`: the component of that aggregate, or of that
 /// name, declared in `files`, as the files listed in the module doc. Paths
 /// are relative to the project root.
 pub fn scaffold_python(
@@ -187,11 +187,11 @@ pub fn scaffold_python(
     let pool = model::pool_components(descriptor_set)?;
     let components: Vec<Component> = model::components(descriptor_set, files, ALL_KINDS)?
         .into_iter()
-        .filter(|c| c.domain == app.domain || c.component_name == app.domain)
+        .filter(|c| c.aggregate == app.aggregate || c.component_name == app.aggregate)
         .collect();
     if components.is_empty() {
-        return Err(UseError::PythonNoDomain {
-            domain: app.domain.clone(),
+        return Err(UseError::PythonNoAggregate {
+            aggregate: app.aggregate.clone(),
         }
         .into());
     }
@@ -405,7 +405,7 @@ impl<'a> Project<'a> {
 /// `component` with what its kind needs beside it, from the descriptor
 /// set's `pool`: the commands and facts a policy sends its target (refused
 /// when no aggregate or process manager of the set owns its
-/// `output_domain`), exactly its `sends` (decision 14.126), and, when a
+/// `output_aggregate`), exactly its `sends` (decision 14.126), and, when a
 /// command it sends can refuse and its source takes facts, its refusal
 /// path; a projector's sources.
 fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> {
@@ -423,7 +423,7 @@ fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> 
         };
         commands = sent_in(Arm::Command);
         sent_facts = sent_in(Arm::Fact);
-        if let Some(source) = model::owner(pool, &component.input_domain) {
+        if let Some(source) = model::owner(pool, &component.input_aggregate) {
             facts = source
                 .inputs
                 .iter()
@@ -457,12 +457,12 @@ fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> 
     })
 }
 
-/// What the project serves, for its docs: `the player domain`, `the
+/// What the project serves, for its docs: `the player aggregate`, `the
 /// policy-table-player policy`.
 fn served(app: &PythonApp, unit: &Unit) -> String {
     match unit.kind() {
         ComponentKind::Aggregate | ComponentKind::ProcessManager => {
-            format!("the {} domain", app.domain)
+            format!("the {} aggregate", app.aggregate)
         }
         ComponentKind::Policy => format!("the {} policy", unit.name),
         ComponentKind::Projector => format!("the {} projector", unit.name),
@@ -541,7 +541,7 @@ fn alias(message: &MessageDescriptor) -> String {
     format!("_{stem}")
 }
 
-/// The messages the plain types start from: a domain's state, inputs,
+/// The messages the plain types start from: an aggregate's state, inputs,
 /// what they emit and refuse, and its events; a policy's events and its
 /// target's inputs, commands and facts; a projector's projection and its
 /// events.

@@ -1,4 +1,4 @@
-//! The rules version: registered with a domain, reported with every
+//! The rules version: registered with an aggregate, reported with every
 //! answer, stamped on what the answer produced, and the rule by which a
 //! stored snapshot is offered with a delivery.
 
@@ -24,16 +24,16 @@ fn events_up_to(w: &mut Coordinator, cover: &angzarr_embedded::v1::Cover, last: 
 #[given(
     regex = r#"^an "(\w+)" aggregate registered with state type "([^"]+)" and rules version "([^"]*)"$"#
 )]
-fn registered_with(w: &mut Coordinator, domain: String, state_type: String, version: String) {
-    w.domain(&domain).state_type = state_type;
-    w.registered_at(&domain, &version);
+fn registered_with(w: &mut Coordinator, aggregate: String, state_type: String, version: String) {
+    w.aggregate(&aggregate).state_type = state_type;
+    w.registered_at(&aggregate, &version);
 }
 
 #[given(regex = r#"^a process manager "(\w+)" registered with rules version "([^"]*)"$"#)]
 fn process_manager_at(w: &mut Coordinator, name: String, version: String) {
-    let domain = name.to_lowercase();
-    w.process_manager(&domain, &["StartFulfillment"]);
-    w.registered_at(&domain, &version);
+    let aggregate = name.to_lowercase();
+    w.process_manager(&aggregate, &["StartFulfillment"]);
+    w.registered_at(&aggregate, &version);
 }
 
 #[given(
@@ -72,7 +72,7 @@ fn two_instances(_w: &mut Coordinator, _first: String, _second: String) {
     // described, when it decides (below).
 }
 
-#[given(r#"the "order" domain has the default snapshot storage policy"#)]
+#[given(r#"the "order" aggregate has the default snapshot storage policy"#)]
 fn default_storage(_w: &mut Coordinator) {}
 
 #[when(
@@ -95,7 +95,7 @@ async fn instance_decides(w: &mut Coordinator, version: String, order: String) {
 /// ShippingQuoted events", "an ItemAdded event and a snapshot", "an
 /// ItemAdded event and a state of type "/orders.v1.LegacyOrderState""),
 /// reporting `version`.
-fn answering(w: &mut Coordinator, domain: &str, answered: &str, version: &str) {
+fn answering(w: &mut Coordinator, aggregate: &str, answered: &str, version: &str) {
     let state_type = answered
         .split(" and ")
         .find(|part| part.starts_with("a state of type"))
@@ -110,7 +110,7 @@ fn answering(w: &mut Coordinator, domain: &str, answered: &str, version: &str) {
         })
         .collect();
     let version = version.to_string();
-    w.business(domain).every(|a| {
+    w.business(aggregate).every(|a| {
         a.events = Some(names);
         a.rules_version = Some(version);
         if state_type.is_some() {

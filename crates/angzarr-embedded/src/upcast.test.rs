@@ -68,7 +68,7 @@ fn upcasting_by_type_url_runs_the_chain_in_registration_order() {
     assert_eq!(upcast.body, Some(event_page::Body::Event(current)));
 
     let elsewhere = UpcastRequest {
-        domain: "ledger".to_string(),
+        aggregate: "ledger".to_string(),
         input: Some(pages_of(vec![old.clone()])),
     };
     assert_eq!(
@@ -77,7 +77,7 @@ fn upcasting_by_type_url_runs_the_chain_in_registration_order() {
             old.plain_sequence(),
             pack(&account::v0::Credited { euros: 2 })
         )],
-        "another domain's pages answered unchanged, keyed by sequence"
+        "another aggregate's pages answered unchanged, keyed by sequence"
     );
 }
 
@@ -177,7 +177,7 @@ fn a_lone_payload_is_answered_by_one_payload_keyed_no_sequence() {
     assert_eq!(
         account_upcaster()
             .dispatch(&UpcastRequest {
-                domain: "account".to_string(),
+                aggregate: "account".to_string(),
                 input: Some(upcast_request::Input::LonePayload(old.clone())),
             })
             .unwrap()
@@ -215,7 +215,7 @@ fn a_meta_event_page_is_not_sent_and_kept() {
         sequence: Some(crate::v1::Sequence::at(0)),
         body: Some(event_page::Body::MetaEvent(crate::v1::MetaEvent {
             kind: Some(crate::v1::meta_event::Kind::Created(
-                crate::v1::EditionCreated {},
+                crate::v1::EditionCreated { parent: None },
             )),
         })),
         meta: None,
@@ -258,7 +258,7 @@ fn old_events_replay_through_the_upcaster() {
     let store = MemoryStore::new();
     store
         .write(Write::append(
-            sref(&cover("account", 1)).domain,
+            sref(&cover("account", 1)).aggregate,
             sref(&cover("account", 1)),
             0,
             &log,
@@ -383,7 +383,7 @@ fn an_upcaster_is_checked_for_order_and_untyped_rules_are_not_followed() {
             .unwrap_or_default()
             .into_iter()
             .map(|e| {
-                assert_eq!(e.domain, "account");
+                assert_eq!(e.aggregate, "account");
                 e.problem
             })
             .collect()
@@ -473,13 +473,13 @@ fn an_upcast_rule_reports_its_own_failure_and_bytes_it_cannot_read() {
     assert_eq!(failure.recovery(), crate::Recovery::Bug);
 
     let mut request = UpcastRequest {
-        domain: "account".to_string(),
+        aggregate: "account".to_string(),
         input: Some(pages_of(vec![page(0, old.clone()), EventPage::default()])),
     };
     assert_eq!(
         account_upcaster().dispatch(&request).unwrap().pages,
         [keyed(0, pack(&account::Deposited { cents: 200 }))],
-        "its own domain's pages upcast; a page with no event not answered"
+        "its own aggregate's pages upcast; a page with no event not answered"
     );
     request.input = Some(pages_of(vec![page(0, old.clone()), page(1, old)]));
     assert!(registry
@@ -651,7 +651,7 @@ fn an_upcasters_split_rule_answers_parts_a_later_rule_may_split_again() {
     ];
     let answer = upcaster
         .dispatch(&UpcastRequest {
-            domain: "account".to_string(),
+            aggregate: "account".to_string(),
             input: Some(pages_of(pages.clone())),
         })
         .unwrap();
@@ -669,7 +669,7 @@ fn an_upcasters_split_rule_answers_parts_a_later_rule_may_split_again() {
     assert_eq!(upcast.len(), 4, "three parts, then the unsplit event");
     assert!(upcaster
         .dispatch(&UpcastRequest {
-            domain: "account".to_string(),
+            aggregate: "account".to_string(),
             input: Some(upcast_request::Input::LonePayload(pack(
                 &account::v0::Credited { euros: 2 }
             ))),
@@ -758,7 +758,7 @@ fn a_policy_reacts_to_each_part_of_a_split_event_and_passes_it_once() {
     kernel.resume(&store, &at(30)).ready().unwrap();
 
     let ledger_cover = crate::v1::Cover {
-        domain: "ledger".to_string(),
+        aggregate: "ledger".to_string(),
         root: Some(crate::toys::ledger_root()),
         edition: None,
     };

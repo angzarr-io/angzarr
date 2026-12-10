@@ -1,7 +1,7 @@
 # Messages for angzarr-ports' store errors. Each id is a StoreError code
 # without the crate's name, which the build prefixes
 # (coded_diagnostic::build); the variables are its args. $stream names a
-# stream as domain/root, with @edition outside the main timeline; $cause is
+# stream as aggregate/root, with @edition outside the main timeline; $cause is
 # the adapter's own error, rendered by its own message, from the adapter's
 # catalog. A runtime that forwards these errors under their own codes
 # renders them from this catalog, which the crate exports as

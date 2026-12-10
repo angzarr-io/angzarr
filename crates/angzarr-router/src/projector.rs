@@ -10,8 +10,8 @@
 //! carries no projection. Unlike the aggregate there is no prior-state
 //! rebuild, no snapshot, and no refusal path: an event with no registered
 //! handler is skipped with a warn; a run whose cover carries an undeclared
-//! domain never folds, though Finish still runs. There is no wildcard
-//! domain (decision 14.53): a projector lists every domain it reads.
+//! aggregate never folds, though Finish still runs. There is no wildcard
+//! aggregate (decision 14.53): a projector lists every aggregate it reads.
 //!
 //! A TOMBSTONE ([`angzarr_ports::tombstone`], what a purge leaves of a
 //! stream) puts the projection back to its default, as it does an
@@ -56,7 +56,7 @@ pub type BatchFoldFn<P> =
 pub struct ProjectorDispatch<P> {
     name: String,
     factory: Box<dyn Fn() -> P + Send + Sync>,
-    domains: Option<HashSet<String>>,
+    aggregates: Option<HashSet<String>>,
     handlers: HashMap<String, EventFn<P>>,
     fold: Option<BatchFoldFn<P>>,
     finish: Option<FinishFn<P>>,
@@ -70,7 +70,7 @@ impl<P> ProjectorDispatch<P> {
         ProjectorDispatch {
             name: name.into(),
             factory: Box::new(factory),
-            domains: None,
+            aggregates: None,
             handlers: HashMap::new(),
             fold: None,
             finish: None,
@@ -79,7 +79,7 @@ impl<P> ProjectorDispatch<P> {
     }
 
     /// Folds through one batched `fold` instead of the per-type folds: a
-    /// delivery whose domain the projector consumes hands it every page (and
+    /// delivery whose aggregate the projector consumes hands it every page (and
     /// the book's cover) in a single call, and none when there are none.
     pub fn with_fold(
         mut self,
@@ -99,11 +99,14 @@ impl<P> ProjectorDispatch<P> {
         self
     }
 
-    /// Restricts folding to books whose cover carries one of these domains,
+    /// Restricts folding to books whose cover carries one of these aggregates,
     /// each named (no wildcard, decision 14.53). Unset (the default)
-    /// consumes every domain.
-    pub fn for_domains(mut self, domains: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.domains = Some(domains.into_iter().map(Into::into).collect());
+    /// consumes every aggregate.
+    pub fn for_aggregates(
+        mut self,
+        aggregates: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.aggregates = Some(aggregates.into_iter().map(Into::into).collect());
         self
     }
 
@@ -145,7 +148,7 @@ impl<P> ProjectorDispatch<P> {
 
     /// `ProjectorService.Project`: folds every page of the request's run
     /// into one projection instance, then runs the finisher, answering its
-    /// payload (none without one). An undeclared domain folds nothing but
+    /// payload (none without one). An undeclared aggregate folds nothing but
     /// still finishes; an event type with no thunk, and a meta-event, are
     /// skipped. It guards no envelope (decision 14.42): a request with no
     /// run is an empty one, and a run with no cover is read as one with an
@@ -157,8 +160,8 @@ impl<P> ProjectorDispatch<P> {
         let cover = events.cover.as_ref().unwrap_or(&uncovered);
 
         let mut projection = (self.factory)();
-        let consumed = match self.domains.as_ref() {
-            Some(set) => set.contains(&cover.domain),
+        let consumed = match self.aggregates.as_ref() {
+            Some(set) => set.contains(&cover.aggregate),
             None => true,
         };
 

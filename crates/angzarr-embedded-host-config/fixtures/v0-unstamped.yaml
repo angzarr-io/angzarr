@@ -2,7 +2,7 @@
 # which has the version-1 shape, so it loads through every step.
 component:
   - name: table
-    kind: domain
+    kind: aggregate
     language: rust
 store:
   in_memory: true

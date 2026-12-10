@@ -4,16 +4,16 @@
 use super::*;
 use angzarr_proto::v1::{Cover, Uuid};
 
-fn stream(domain: &str, edition: Option<&str>, n: u8) -> Cover {
+fn stream(aggregate: &str, edition: Option<&str>, n: u8) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(Uuid::from_bytes([n; 16])),
         edition: edition.map(str::to_string),
     }
 }
 
 #[test]
-fn an_ordering_key_is_the_stream_domain_edition_and_root() {
+fn an_ordering_key_is_the_stream_aggregate_edition_and_root() {
     let key = OrderingKey::of(&stream("mutant", None, 1));
     assert_eq!(key.as_str(), "mutant//01010101010101010101010101010101");
     let key = OrderingKey::of(&stream("mutant", Some("what-if"), 0xab));

@@ -211,7 +211,7 @@ type Key = (String, Vec<u8>, Option<String>);
 fn key(cover: &Cover) -> Key {
     let root = cover.root.as_ref().map(|root| root.value.to_vec());
     (
-        cover.domain.clone(),
+        cover.aggregate.clone(),
         root.unwrap_or_default(),
         cover.edition.clone(),
     )
@@ -356,8 +356,8 @@ async fn listed<S: ReadStore>(
 ) -> Result<BTreeMap<Key, (Cover, u64)>, StoreError> {
     let mut listed = BTreeMap::new();
     let mut reads = store.begin_read().await?;
-    for domain in scope.domains() {
-        for cover in reads.covers(domain).await? {
+    for aggregate in scope.aggregates() {
+        for cover in reads.covers(aggregate).await? {
             let head = reads.head(StreamRef::try_from(&cover)?).await?;
             listed.insert(key(&cover), (cover, head.next_sequence));
         }

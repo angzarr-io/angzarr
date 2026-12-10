@@ -18,7 +18,7 @@
 //!
 //! | Record | Shape | One per |
 //! |---|---|---|
-//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "formatVersion": 1, "generation": "20261209", "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
+//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "formatVersion": 1, "generation": "20261210", "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
 //! | `page` | `{"page": {"cover": Cover, "page": EventPage}}` | a stream's own page |
 //! | `snapshot` | `{"snapshot": {"cover": Cover, "snapshot": Snapshot}}` | stream with a snapshot |
 //! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N"}}` | position above 0 |
@@ -47,7 +47,7 @@
 //! writes one line per stream, `{"cover": Cover, "head": "h", "state":
 //! Any}` ([`record::DigestLine`]), in the same JSON mapping, keys sorted.
 //! The old build's digest of the source and the new build's of the import
-//! must be the same bytes. A domain that takes no snapshot (a marked-up
+//! must be the same bytes. An aggregate that takes no snapshot (a marked-up
 //! aggregate with no `snapshot = ..`) has no form of its state to show:
 //! its lines hold its cover and head alone, so its fold is not compared.
 //!
@@ -81,10 +81,10 @@ pub const FORMAT: &str = "angzarr-store-jsonl";
 pub const FORMAT_VERSION: u32 = 1;
 
 /// The proto generation this build's stored messages are shaped by: the
-/// date of the spec draft its protos were cut from (the 2026-12-09 draft,
-/// whose events are identified by a `Sequence`). A constant of the build,
-/// not a switch.
-pub const GENERATION: &str = "20261209";
+/// date of the spec draft its protos were cut from (the 2026-12-10 draft,
+/// whose events are identified by a `Sequence` and whose streams name their
+/// aggregate, `Cover.aggregate`). A constant of the build, not a switch.
+pub const GENERATION: &str = "20261210";
 
 /// This crate's en-US Fluent catalog, its name first (its ids under the
 /// crate's package name: `coded_diagnostic::build`).

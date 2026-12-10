@@ -295,7 +295,7 @@ fn spec() -> String {
 /// The player's Python project scaffolded into `root` (no buf, no lock).
 fn player(root: &Path) -> Result<Vec<Scaffolded>, BuildError> {
     let app = angzarr_build::PythonApp {
-        domain: "player".to_string(),
+        aggregate: "player".to_string(),
         protos: angzarr_build::ProtoInput::Directory(spec()),
         rules_version: "0.1.0".to_string(),
     };
@@ -319,7 +319,7 @@ fn test_a_generated_file_without_the_marker_is_refused_and_nothing_written() {
     let root = empty_dir();
     player(&root).unwrap();
     let domain = root.join(GEN).join("domain.py");
-    let mine = "\"\"\"My own domain, written in place of the generated one.\"\"\"\n";
+    let mine = "\"\"\"My own domain layer, written in place of the generated one.\"\"\"\n";
     std::fs::write(&domain, mine).unwrap();
     let logic = root.join(GEN).join("logic.py");
     std::fs::remove_file(&logic).unwrap();
@@ -429,7 +429,7 @@ fn test_host_scaffold_reads_the_apps_host_config() {
 
 /// A host config taking the wallet's snapshots.
 const WALLET_SNAPSHOTS: &str = "schema_version: 4\ncomponent:\n  \
-    - {name: wallet, kind: domain, language: rust, scaffold: {snapshots: true}}\n";
+    - {name: wallet, kind: aggregate, language: rust, scaffold: {snapshots: true}}\n";
 
 /// `scaffold_into`, what `angzarr scaffold rust` calls, reads the host
 /// config beside the source directory, in the crate's root: the wallet's

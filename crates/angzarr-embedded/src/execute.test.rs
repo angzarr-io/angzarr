@@ -3,10 +3,12 @@
 //! steps on one stream. An application runs `Kernel::handle`, the full
 //! loop, with a store and a chain.
 
+use crate::aggregate::{Aggregate, State};
 use crate::check::{check, Sampled};
-use crate::coordinator::{admit, decide, mismatch, unknown_domain, upcast, Admitted, Contextual};
+use crate::coordinator::{
+    admit, decide, mismatch, unknown_aggregate, upcast, Admitted, Contextual,
+};
 use crate::dead_letter::DeadLetterLog;
-use crate::domain::{Domain, State};
 use crate::error::{Failure, KernelError};
 use crate::payload::pack;
 use crate::registry::Registry;
@@ -24,12 +26,12 @@ pub enum Executed<'a, E> {
     Duplicate(&'a [Envelope<E>]),
 }
 
-impl<D: Domain> Stream<D> {
+impl<D: Aggregate> Stream<D> {
     /// [`check`], identify, admit `book` (a command's or a fact's) against
     /// this stream's own events (deduplication, a process manager's start
     /// rule), check its expected sequence, dispatch it through the router
-    /// (awaited), and fold what it decided on. A book for another domain is
-    /// [`KernelError::WrongDomain`]; one for another stream of it, or at
+    /// (awaited), and fold what it decided on. A book for another aggregate is
+    /// [`KernelError::WrongAggregate`]; one for another stream of it, or at
     /// another head, is ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`.
     pub async fn execute(
         &mut self,
@@ -41,8 +43,8 @@ impl<D: Domain> Stream<D> {
         let kernel = Failure::Kernel;
         let checked = check(book, registry.catalog())
             .map_err(|m| Failure::Kernel(KernelError::Malformed(m)))?;
-        if checked.domain() != D::NAME {
-            return Err(kernel(KernelError::WrongDomain {
+        if checked.aggregate() != D::NAME {
+            return Err(kernel(KernelError::WrongAggregate {
                 stream: checked.cover().clone(),
                 expected: D::NAME,
             }));
@@ -55,7 +57,7 @@ impl<D: Domain> Stream<D> {
         }
         registry
             .handler(D::NAME)
-            .ok_or_else(|| kernel(unknown_domain(D::NAME)))?;
+            .ok_or_else(|| kernel(unknown_aggregate(D::NAME)))?;
         let found = self.command_run(command.command_id());
         let recorded: Vec<EventPage> = self.events[found.clone()]
             .iter()

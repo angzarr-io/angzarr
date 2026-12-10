@@ -1,7 +1,7 @@
-//! A write-only application: an [`App`] whose every domain is remote
+//! A write-only application: an [`App`] whose every aggregate is remote
 //! ([`Registry::remote`] over a [`RemoteCoordinator`]), owning none, over
 //! a memory store. It forwards a client's command and fact to the
-//! coordinator that owns the domain ([`crate::served`]) and keeps nothing
+//! coordinator that owns the aggregate ([`crate::served`]) and keeps nothing
 //! of its own.
 
 use std::time::Duration;
@@ -16,18 +16,18 @@ use angzarr_ports::Export;
 use tonic::transport::Channel;
 
 use crate::served::{
-    any, cover, nowhere, serve, table_registry, ARRIVE, ARRIVED, DOMAIN, SEAT, SEATED, TOKEN,
+    any, cover, nowhere, serve, table_registry, AGGREGATE, ARRIVE, ARRIVED, SEAT, SEATED, TOKEN,
 };
 use crate::{App, OneStore, RemoteCoordinator};
 
-/// The runner: every domain it sends to is the coordinator's on
+/// The runner: every aggregate it sends to is the coordinator's on
 /// `channel`, over a store of its own; a retryable failure is retried once, at once.
 async fn runner(channel: Channel) -> App<OneStore<MemoryStore>> {
     let mut registry = Registry::new();
     let port = RemoteCoordinator::new(channel)
         .presenting(TOKEN)
         .expect("a visible-ASCII token");
-    registry.remote(DOMAIN, port).expect("routes");
+    registry.remote(AGGREGATE, port).expect("routes");
     App::builder(OneStore::new(MemoryStore::new()), registry)
         .on_retryable(OnRetryable {
             max_retries: 1,
@@ -89,13 +89,13 @@ async fn rows(store: &MemoryStore) -> usize {
 }
 
 /// WHY: a per-session runner writes its session's facts and commands to
-/// the daemon and owns no domain (ctxloom's design, D16). It can be the
-/// kernel itself, `Registry::remote` for every domain, only if that kernel
+/// the daemon and owns no aggregate (ctxloom's design, D16). It can be the
+/// kernel itself, `Registry::remote` for every aggregate, only if that kernel
 /// forwards with nothing written locally: no events, no positions, no
 /// outbox, no snapshots. The events must land on the owner's streams, and
 /// the runner's own store must stay empty, so any store will do.
 #[tokio::test]
-async fn a_runner_whose_every_domain_is_remote_forwards_and_writes_nothing_locally() {
+async fn a_runner_whose_every_aggregate_is_remote_forwards_and_writes_nothing_locally() {
     let served = serve().await;
     let runner = runner(served.channel().await).await;
 
@@ -184,7 +184,7 @@ async fn a_command_the_owner_could_not_be_reached_for_is_its_callers_and_leaves_
 /// act (ctxloom's session runner, remote or local). The same command book
 /// must record the same event payloads on its stream whether it is sent
 /// through `Registry::remote` to a served coordinator (identify, allowlist,
-/// reach, owns, stamp, handle) or handled by the domain locally, and a
+/// reach, owns, stamp, handle) or handled by the aggregate locally, and a
 /// repeat of it must be refused DUPLICATE with those same events in both.
 /// Per-run ids and timestamps are not compared.
 #[tokio::test]

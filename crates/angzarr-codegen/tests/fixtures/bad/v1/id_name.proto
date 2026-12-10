@@ -8,7 +8,7 @@ import "io/angzarr/codegen/v1/codegen.proto";
 message TicketState {
   option (io.angzarr.v1.component) = {
     component_name: "tickets"
-    aggregate: {domain: "tickets"}
+    aggregate: {aggregate: "tickets"}
   };
 }
 

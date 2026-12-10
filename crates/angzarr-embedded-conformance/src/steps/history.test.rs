@@ -1,4 +1,4 @@
-//! Givens about what is registered and what is stored: a domain's
+//! Givens about what is registered and what is stored: an aggregate's
 //! registered state, its streams' events and snapshots.
 
 use cucumber::gherkin::Step;
@@ -18,8 +18,8 @@ fn events_table(w: &mut Coordinator, step: &Step) {
 }
 
 #[given(regex = r#"^an? "([\w-]+)" aggregate$"#)]
-fn aggregate(w: &mut Coordinator, domain: String) {
-    w.domain(&domain);
+fn aggregate(w: &mut Coordinator, name: String) {
+    w.aggregate(&name);
 }
 
 #[given(regex = r#"^a new "order" aggregate with no events$"#)]
@@ -40,7 +40,7 @@ fn snapshot_and_events(w: &mut Coordinator, snapshot: u64, first: u64, second: u
     let names = vec!["ItemAdded"; second as usize + 1];
     w.write(&cover, &names);
     let (state_type, version) = {
-        let order = w.domain("order");
+        let order = w.aggregate("order");
         (
             format!("/{}", order.state_type),
             order.rules_version.clone(),

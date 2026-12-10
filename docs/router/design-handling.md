@@ -28,7 +28,7 @@
 > current contract is docs/architecture.md's Errors row.
 
 > **Superseded in part on the POC line (spec 636b313, decision 14.31):** a
-> process manager is a domain, so every passage below about process-manager
+> process manager is an aggregate, so every passage below about process-manager
 > triggers, `ProcessManagerDispatch`, `ProcessManagerHandler`,
 > `ProcessManagerHandleResponse`/`process_state` and their C-ABI
 > descriptors describes code deleted on `poc/dispatch`. Kept as the record
@@ -149,7 +149,7 @@ message, and its type URL is registered. Every host callback is stateless.
 - **changed:** takes `ChangedCall { before, after }` (two state Anys) and
   returns `ChangedUnits { units }`. COMMUTATIVE copies state bytes, so it needs
   neither a state packer nor a snapshot loader.
-- **PM event** (one callback per (input domain, type)): the aux is
+- **PM event** (one callback per (input aggregate, type)): the aux is
   `PmEventAux { trigger_cover = 2; state = 3 }`. The callback returns
   `ProcessManagerHandleResponse`.
 
@@ -218,11 +218,11 @@ language. Hosts only send it.
 - **Fields.**
   - `name`.
   - `kind`: AGGREGATE, SAGA, PROCESS_MANAGER or PROJECTOR.
-  - `inputs`: the domains whose events the component consumes, one
-    `Target` per domain, deduplicated and sorted:
-    - a saga: its input domain;
-    - a process manager: its source domains;
-    - a projector: its declared domains, or `*` when it declares none;
+  - `inputs`: the aggregates whose events the component consumes, one
+    `Target` per aggregate, deduplicated and sorted:
+    - a saga: its input aggregate;
+    - a process manager: its source aggregates;
+    - a projector: its declared aggregates, or `*` when it declares none;
     - an aggregate: none, because it consumes commands and no events.
   - `rules_version`.
   - `state`: set for aggregates and process managers only.
@@ -256,9 +256,9 @@ Projectors now follow the aggregate and process-manager model. Each delivery
 starts from the projection message's default, `Any { type_url: "/" +
 projection_type_url, value: [] }`.
 
-- For a declared domain, one stateless host fold, `FoldCall { state:
+- For a declared aggregate, one stateless host fold, `FoldCall { state:
   projection, pages, cover }`, returns the new projection `Any`. An undeclared
-  domain folds nothing.
+  aggregate folds nothing.
 - The router answers the `Projection` itself, so the host needs no finish
   step:
   - `cover`: the book's cover;
@@ -406,43 +406,43 @@ Owner ruling, 2026-10-20 (spec 825311f, decisions 14.19–14.23): one
 coordinator, one component, one business process. A component is one
 aggregate, saga, process manager or projector; its upcaster chain is part of
 it, not a component of its own. Nothing hosts several. (A saga or PM emitting
-commands to several domains, or a PM or projector with several input
-domains, stays.)
+commands to several aggregates, or a PM or projector with several input
+aggregates, stays.)
 
 - **Native `Router`.** `RouterBuilder` takes one component (and, optionally,
   its upcaster chain); a second component of any kind, or a second chain, is
   `DUPLICATE_REGISTRATION`; none is `ROUTER_REASON_NO_HANDLERS_REGISTERED`. The router
   dispatches to that component: commands and facts to the aggregate, a saga
-  source (from the saga's input domain) to the saga, a PM request to the PM,
+  source (from the saga's input aggregate) to the saga, a PM request to the PM,
   an EventBook to the projector (`dispatch_projector`, one `Projection`), and
-  `upcast` through the chain for its domain (otherwise pass-through).
+  `upcast` through the chain for its aggregate (otherwise pass-through).
   `Router::component_descriptor()` is singular.
 - **C ABI.** `FfiRouter` holds one core `Router`; a second `register_*` of any
   kind is `DUPLICATE_REGISTRATION`. `angzarr_router_component_descriptor`
   replaces the plural entry point and answers one `ComponentDescriptor`.
   ABI_VERSION stays 4 (unreleased).
 - **Deleted:** `CommandHandlers` (the cross-aggregate claims table, `sole`,
-  `serves`, first-handler-of-the-domain fallbacks), `MIXED_HANDLER_KINDS`,
+  `serves`, first-handler-of-the-aggregate fallbacks), `MIXED_HANDLER_KINDS`,
   saga fan-out and merge, chaining across several upcaster components,
   `dispatch_projectors`, `ProcessManagerRoute`, `select_process_managers`,
   `merge_responses`, `ProcessManagerHandler::rules_version`,
-  `CommandHandler::{domain, fact_types}`, and the co-resident
+  `CommandHandler::{aggregate, fact_types}`, and the co-resident
   AuditProcessManager fixture. `DUPLICATE_COMMAND_HANDLER` keeps only its
   within-aggregate meaning.
 
 ## One destination per saga (round 11)
 
 Decision 14.24, SG-1, spec 9a84005: a saga translates between exactly two
-domains, its one source (`input_domain`) and its one destination
-(`output_domain`); `output_domains` is PROCESS_MANAGER only.
+aggregates, its one source (`input_aggregate`) and its one destination
+(`output_aggregate`); `output_aggregates` is PROCESS_MANAGER only.
 
-- **Core.** `SagaDispatch::new(name, input_domain, output_domain)` takes the
-  one destination (it took a list of target domains), read back with
-  `output_domain()`. An answer holding a command whose cover names any other
-  domain (an absent or empty cover included) is refused
+- **Core.** `SagaDispatch::new(name, input_aggregate, output_aggregate)` takes the
+  one destination (it took a list of target aggregates), read back with
+  `output_aggregate()`. An answer holding a command whose cover names any other
+  aggregate (an absent or empty cover included) is refused
   `SAGA_COMMAND_OUTSIDE_DESTINATION` (INTERNAL), with no commands, naming
-  `expected_domain` and `actual_domain` in the ErrorInfo metadata (C-0583).
-- **C ABI.** `SagaDescriptor.output_domain = 7`; `target_domains = 3` is
+  `expected_aggregate` and `actual_aggregate` in the ErrorInfo metadata (C-0583).
+- **C ABI.** `SagaDescriptor.output_aggregate = 7`; `target_aggregates = 3` is
   reserved (ABI 3 published it). ABI_VERSION stays 4.
 - **Registration refusals name the component already hosted** (C-0580):
   `DUPLICATE_REGISTRATION` carries metadata `component` and

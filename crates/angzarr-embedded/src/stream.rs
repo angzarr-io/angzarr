@@ -8,8 +8,8 @@ use coded_diagnostic::Report;
 use prost::{Message, Name};
 use prost_types::Timestamp;
 
+use super::aggregate::{Aggregate, State};
 use super::check::Malformed;
-use super::domain::{Domain, State};
 use super::error::{unreadable, KernelError, PayloadError, ReplayError};
 use super::payload::{pack, type_name, Payload};
 use super::registry::Registry;
@@ -78,7 +78,7 @@ impl<E> Envelope<E> {
                 Some(angzarr_proto::v1::fact_cause::Provenance::External(origin)) => Some(origin),
                 _ => None,
             },
-            Causation::Command(_) => None,
+            Causation::Command(_) | Causation::Event(_) => None,
         }
     }
 
@@ -158,7 +158,7 @@ impl<E> Envelope<E> {
 
     /// Event `sequence` of `event` with `meta`, its required fields checked
     /// present and well-formed: how the kernel stamps a decision's events
-    /// ([`CommandContext::event_meta`](angzarr_router::domain::CommandContext::event_meta)) and reads a stored
+    /// ([`CommandContext::event_meta`](angzarr_router::aggregate::CommandContext::event_meta)) and reads a stored
     /// page's.
     pub(crate) fn stamped(
         sequence: u64,
@@ -170,6 +170,7 @@ impl<E> Envelope<E> {
         let command_id = match &causation {
             Causation::Command(cause) => cause.command_id.clone(),
             Causation::Fact(cause) => cause.fact_id.clone(),
+            Causation::Event(_) => None,
         }
         .filter(Uuid::is_well_formed)
         .ok_or_else(|| incomplete("causation"))?;
@@ -203,14 +204,14 @@ impl<E> Envelope<E> {
     }
 }
 
-/// A domain's event log and the state folded from it, under one cover
-/// whose domain is `D::NAME`: a stored log replayed ([`Stream::replay`],
+/// An aggregate's event log and the state folded from it, under one cover
+/// whose aggregate is `D::NAME`: a stored log replayed ([`Stream::replay`],
 /// [`Stream::resume`]).
 ///
 /// A stream resumed from a snapshot ([`Stream::resume`]) holds only the
 /// events after it: [`Stream::events`] starts at [`Stream::first`], and
 /// [`Stream::len`] counts from 0 all the same.
-pub struct Stream<D: Domain> {
+pub struct Stream<D: Aggregate> {
     cover: Cover,
     /// The sequence of the first held event: 0, or the snapshot's + 1.
     first: u64,
@@ -229,7 +230,7 @@ pub struct Stream<D: Domain> {
     last_recorded_at: Option<Timestamp>,
 }
 
-impl<D: Domain> Stream<D> {
+impl<D: Aggregate> Stream<D> {
     /// An empty `D` stream: `root` in `edition` (`None`: main). Refuses a
     /// root that is not 16 bytes and a set empty edition, as [`check`](super::check)
     /// would.
@@ -243,7 +244,7 @@ impl<D: Domain> Stream<D> {
             return Err(Malformed::EmptyEdition);
         }
         Ok(Stream::empty(Cover {
-            domain: D::NAME.to_string(),
+            aggregate: D::NAME.to_string(),
             root: Some(root),
             edition,
         }))
@@ -271,17 +272,17 @@ impl<D: Domain> Stream<D> {
     fn typed(registry: &Registry) -> Result<&Upcaster, KernelError> {
         registry
             .upcaster(D::NAME)
-            .ok_or_else(|| KernelError::UnregisteredDomain {
-                domain: D::NAME.to_string(),
+            .ok_or_else(|| KernelError::UnregisteredAggregate {
+                aggregate: D::NAME.to_string(),
             })
     }
 
-    fn check_domain(cover: &Cover) -> Result<(), KernelError> {
-        if cover.domain == D::NAME {
+    fn check_aggregate(cover: &Cover) -> Result<(), KernelError> {
+        if cover.aggregate == D::NAME {
             Ok(())
         } else {
-            Err(KernelError::Replay(ReplayError::WrongDomain {
-                found: cover.domain.clone(),
+            Err(KernelError::Replay(ReplayError::WrongAggregate {
+                found: cover.aggregate.clone(),
                 expected: D::NAME,
             }))
         }
@@ -360,7 +361,7 @@ impl<D: Domain> Stream<D> {
     /// registry's factory for `D`, if it holds one, else the default), each
     /// page decoded
     /// ([`Envelope::decode`], upcast) and folded by `D::apply`. Refuses a
-    /// cover of another domain, a sequence out of order, a triggering event in
+    /// cover of another aggregate, a sequence out of order, a triggering event in
     /// this stream that is not earlier, and a `recorded_at` earlier than the
     /// event before.
     pub fn replay(
@@ -368,7 +369,7 @@ impl<D: Domain> Stream<D> {
         pages: &[EventPage],
         registry: &Registry,
     ) -> Result<Stream<D>, KernelError> {
-        Self::check_domain(&cover)?;
+        Self::check_aggregate(&cover)?;
         let mut stream = Stream::from_state(cover, registry.fresh::<D>());
         stream.fold(pages, registry)?;
         Ok(stream)
@@ -377,13 +378,13 @@ impl<D: Domain> Stream<D> {
     /// The events of `book`, a `D` stream's (a projector's, or what a chain
     /// recorded), each decoded as replay decodes it ([`Envelope::decode`],
     /// upcast), in order. Nothing is folded. Refuses a book of another
-    /// domain.
+    /// aggregate.
     pub fn decode_book(
         book: &EventBook,
         registry: &Registry,
     ) -> Result<Vec<Envelope<D::Event>>, KernelError> {
         let cover = book.cover.clone().unwrap_or_default();
-        Self::check_domain(&cover)?;
+        Self::check_aggregate(&cover)?;
         let upcaster = Self::typed(registry)?;
         let mut envelopes = Vec::with_capacity(book.pages.len());
         for page in &book.pages {
@@ -407,7 +408,7 @@ impl<D: Domain> Stream<D> {
         pages: &[EventPage],
         registry: &Registry,
     ) -> Result<Stream<D>, KernelError> {
-        Self::check_domain(&cover)?;
+        Self::check_aggregate(&cover)?;
         let any = snapshot.state.clone().unwrap_or_default();
         let state = if type_name(&any.type_url) == <D::State as State>::Anchor::full_name() {
             <D::State as State>::Anchor::decode(&any.value[..])

@@ -1,16 +1,16 @@
-//! Where a command for a domain is handled: the routing seam.
+//! Where a command for an aggregate is handled: the routing seam.
 //!
 //! Every command the kernel handles, the application's own and every
-//! policy step's, names its domain in `cover.domain`, and the registry
-//! resolves that name to a [`Target`]: a domain handled here (its handler
+//! policy step's, names its aggregate in `cover.aggregate`, and the registry
+//! resolves that name to a [`Target`]: an aggregate handled here (its handler
 //! in this process, or in a child behind a local socket, the kernel's
-//! pipeline over the kernel's store either way), or a domain whose streams
+//! pipeline over the kernel's store either way), or an aggregate whose streams
 //! another coordinator owns, reached through a [`CoordinatorPort`] (a
 //! distributed angzarr's `CommandHandlerCoordinatorService`, say). The
 //! kernel knows only the port: what sits behind it is the composition
 //! root's, so a transport is added without touching the kernel.
 //!
-//! A command for a remote domain is checked and identified here (its
+//! A command for a remote aggregate is checked and identified here (its
 //! command id fixed before it leaves, so a retry is deduplicated there; a
 //! correlation its sender left unset is left unset, for the remote
 //! coordinator's own default), then handed to the port (the coordinator's
@@ -18,9 +18,9 @@
 //! nothing of its stream is loaded, admitted, decided or written here, and
 //! no policy or projector here handles its events
 //! ([`Misconfigured::RemoteSource`](super::Misconfigured::RemoteSource)). Its answer
-//! comes back as a local domain's would: its events, a duplicate, its
+//! comes back as a local aggregate's would: its events, a duplicate, its
 //! refusal, or a failure under the class its status gives. A policy's step into a remote
-//! domain goes the same way, the policy's position written here.
+//! aggregate goes the same way, the policy's position written here.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -54,7 +54,7 @@ pub enum Answered {
 /// own future stays `Send` across it.
 pub type Coordinated<'a> = Pin<Box<dyn Future<Output = Result<Answered, CodedError>> + Send + 'a>>;
 
-/// A coordinator elsewhere that owns a domain's streams, as the kernel
+/// A coordinator elsewhere that owns an aggregate's streams, as the kernel
 /// reaches it: angzarr's `CommandHandlerCoordinatorService`. It is handed
 /// the input as the kernel identified it (its id fixed here, so a retry is
 /// deduplicated there; a client's correlation as its sender set it, or
@@ -64,22 +64,22 @@ pub type Coordinated<'a> = Pin<Box<dyn Future<Output = Result<Answered, CodedErr
 /// ([`CodedError`]: a bug, a retryable failure), which the kernel treats
 /// as it treats a local handler's.
 pub trait CoordinatorPort: Send + Sync {
-    /// Handle `book`, a command for one of this coordinator's domains
+    /// Handle `book`, a command for one of this coordinator's aggregates
     /// (`Handle`).
     fn handle(&self, book: CommandBook) -> Coordinated<'_>;
 
-    /// Record `book`, a fact for one of this coordinator's domains
+    /// Record `book`, a fact for one of this coordinator's aggregates
     /// (`Record`).
     fn record(&self, book: ReferenceBook) -> Coordinated<'_>;
 }
 
-/// What a domain name resolves to ([`Registry::target`](super::Registry::target)).
+/// What an aggregate name resolves to ([`Registry::target`](super::Registry::target)).
 pub enum Target<'r> {
     /// Handled here: the kernel's pipeline over its own store, deciding
     /// through this handler (in this process, or a child's behind its
     /// socket).
     Local(&'r dyn DynCommandHandler),
-    /// Handled by the coordinator that owns the domain's streams: nothing
+    /// Handled by the coordinator that owns the aggregate's streams: nothing
     /// of it is loaded or written here.
     Remote(&'r dyn CoordinatorPort),
 }

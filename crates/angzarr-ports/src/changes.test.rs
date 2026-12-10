@@ -9,7 +9,7 @@ use crate::{ChangeCursor, Changed, Changes, EventStore, StreamRef, Write};
 
 fn stream(n: u8) -> Cover {
     Cover {
-        domain: "touched".to_string(),
+        aggregate: "touched".to_string(),
         root: Some(Uuid::from_bytes([n; 16])),
         edition: None,
     }
@@ -25,7 +25,7 @@ async fn append(store: &MemoryStore, stream: &Cover, count: u64) {
         })
         .collect();
     store
-        .write(Write::append(sref.domain, sref, head, &pages))
+        .write(Write::append(sref.aggregate, sref, head, &pages))
         .await
         .unwrap();
 }

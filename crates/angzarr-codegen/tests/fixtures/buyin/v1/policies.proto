@@ -1,7 +1,7 @@
 syntax = "proto3";
 
 // The two policies (stateless event-to-command mappers): one per (source
-// domain, target domain) pair, each on an empty marker message. Their
+// aggregate, target aggregate) pair, each on an empty marker message. Their
 // events are wired by the (event) entries on the events they consume.
 package buyin.v1;
 
@@ -12,7 +12,7 @@ message BuyInWalletPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-buyin-wallet"
     policy: {
-      output_domain: "wallet"
+      output_aggregate: "wallet"
       sends: ["buyin.v1.Hold", "buyin.v1.RecordBuyInRefused"]
     }
   };
@@ -22,6 +22,6 @@ message BuyInWalletPolicy {
 message WalletBuyInPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-wallet-buyin"
-    policy: {output_domain: "buyin" sends: "buyin.v1.RecordHeld"}
+    policy: {output_aggregate: "buyin" sends: "buyin.v1.RecordHeld"}
   };
 }

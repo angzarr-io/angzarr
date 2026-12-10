@@ -1,6 +1,6 @@
-//! A stream's JetStream subject: `<prefix>.<domain>.<edition>.<root>`, one
+//! A stream's JetStream subject: `<prefix>.<aggregate>.<edition>.<root>`, one
 //! subject per stream (its [`OrderingKey`](angzarr_bus::OrderingKey)'s
-//! place), so a domain's subjects are `<prefix>.<domain>.>` and JetStream
+//! place), so an aggregate's subjects are `<prefix>.<aggregate>.>` and JetStream
 //! keeps a stream's messages in its order.
 //!
 //! Each token is reversible, so a delivery names its stream from its subject
@@ -25,12 +25,12 @@ pub(crate) fn of(prefix: &str, stream: &Cover) -> String {
             .collect();
         format!("{PRESENT}{hex}")
     });
-    format!("{prefix}.{}.{edition}.{root}", text(&stream.domain))
+    format!("{prefix}.{}.{edition}.{root}", text(&stream.aggregate))
 }
 
-/// Every subject of `domain`'s streams under `prefix`.
-pub(crate) fn of_domain(prefix: &str, domain: &str) -> String {
-    format!("{prefix}.{}.>", text(domain))
+/// Every subject of `aggregate`'s streams under `prefix`.
+pub(crate) fn of_aggregate(prefix: &str, aggregate: &str) -> String {
+    format!("{prefix}.{}.>", text(aggregate))
 }
 
 /// The stream `subject` names under `prefix`; `None` for a subject this
@@ -38,11 +38,11 @@ pub(crate) fn of_domain(prefix: &str, domain: &str) -> String {
 pub(crate) fn stream(prefix: &str, subject: &str) -> Option<Cover> {
     let rest = subject.strip_prefix(prefix)?.strip_prefix('.')?;
     let mut tokens = rest.split('.');
-    let (domain, edition, root) = (tokens.next()?, tokens.next()?, tokens.next()?);
+    let (aggregate, edition, root) = (tokens.next()?, tokens.next()?, tokens.next()?);
     if tokens.next().is_some() {
         return None;
     }
-    let domain = untext(domain)??;
+    let aggregate = untext(aggregate)??;
     let edition = untext(edition)?;
     let root = match root {
         ABSENT => None,
@@ -51,7 +51,7 @@ pub(crate) fn stream(prefix: &str, subject: &str) -> Option<Cover> {
         }),
     };
     Some(Cover {
-        domain,
+        aggregate,
         root,
         edition,
     })

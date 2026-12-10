@@ -47,7 +47,7 @@ pub struct CommandContext {
     /// produce non-default zero states, so business code cannot infer
     /// existence from state.
     pub had_prior_events: bool,
-    /// The cover of the input being handled: the stream's domain, root and
+    /// The cover of the input being handled: the stream's aggregate, root and
     /// edition.
     pub cover: Option<pb::Cover>,
     /// The input's kind and its provenance.

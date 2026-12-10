@@ -22,7 +22,7 @@ use super::*;
 use crate::{Credit, Following};
 
 const NAME: &str = "feed";
-const DOMAIN: &str = "stored";
+const AGGREGATE: &str = "stored";
 
 /// A timer: a delay of a millisecond or less passes after one yield, a
 /// longer one never does.
@@ -48,7 +48,7 @@ impl Timer for Frozen {
 
 fn stream(n: u8) -> Cover {
     Cover {
-        domain: DOMAIN.to_string(),
+        aggregate: AGGREGATE.to_string(),
         root: Some(Uuid::from_bytes([n; 16])),
         edition: None,
     }
@@ -70,7 +70,7 @@ async fn append(store: &MemoryStore, stream: &Cover, count: u64) {
     let head = store.head(sref).await.unwrap().next_sequence;
     let pages: Vec<EventPage> = (head..head + count).map(page).collect();
     store
-        .write(Write::append(sref.domain, sref, head, &pages))
+        .write(Write::append(sref.aggregate, sref, head, &pages))
         .await
         .unwrap();
 }
@@ -82,12 +82,12 @@ async fn fork(store: &MemoryStore, stream: &Cover) {
     let created = EventPage {
         sequence: Some(Sequence::at(head)),
         body: Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(EditionCreated {})),
+            kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
         })),
         ..EventPage::default()
     };
     store
-        .write(Write::append(sref.domain, sref, head, &[created]))
+        .write(Write::append(sref.aggregate, sref, head, &[created]))
         .await
         .unwrap();
 }
@@ -114,7 +114,7 @@ async fn record(store: &MemoryStore, stream: &Cover, mark: u64) {
 }
 
 fn scope() -> Scope {
-    Scope::domain(DOMAIN)
+    Scope::aggregate(AGGREGATE)
 }
 
 fn credit(instances: usize) -> Credit {
@@ -476,7 +476,7 @@ async fn a_feed_opened_with_no_marks_starts_at_the_beginning_whatever_is_stored(
 
 /// Why: an edition is a stream of its own, its sequences apart from
 /// main's. Two covers that differ only in edition each start at their own
-/// mark; a feed that keys marks by domain and root alone starts one of them
+/// mark; a feed that keys marks by aggregate and root alone starts one of them
 /// at the other's.
 #[tokio::test]
 async fn two_editions_of_one_root_start_each_at_its_own_mark() {
@@ -551,9 +551,9 @@ impl angzarr_ports::ReadStore for Counting {
 }
 
 impl<U: angzarr_ports::ReadUnit> angzarr_ports::ReadUnit for CountedUnit<U> {
-    async fn covers(&mut self, domain: &str) -> Result<Vec<Cover>, angzarr_ports::StoreError> {
+    async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, angzarr_ports::StoreError> {
         self.ops.covers.fetch_add(1, Ordering::SeqCst);
-        self.inner.covers(domain).await
+        self.inner.covers(aggregate).await
     }
 
     async fn read(
@@ -607,7 +607,7 @@ async fn commit_cost(n: usize, incremental: bool) -> (usize, usize, usize, usize
     };
     for stream in 0..n {
         let cover = Cover {
-            domain: DOMAIN.to_string(),
+            aggregate: AGGREGATE.to_string(),
             root: Some(Uuid::from_bytes((stream as u128 + 1).to_be_bytes())),
             edition: None,
         };
@@ -625,7 +625,7 @@ async fn commit_cost(n: usize, incremental: bool) -> (usize, usize, usize, usize
         feed.settle(token, Settle::Handled).await.unwrap();
     }
     let touched = Cover {
-        domain: DOMAIN.to_string(),
+        aggregate: AGGREGATE.to_string(),
         root: Some(Uuid::from_bytes((n as u128 / 2 + 1).to_be_bytes())),
         edition: None,
     };
@@ -964,7 +964,7 @@ async fn a_commit_landed_during_the_feeds_read_is_delivered_not_left_unread() {
     let feed = open(&transport, &scope(), 1).await;
     assert!(stays_quiet(&feed, 5).await);
     let elsewhere = Cover {
-        domain: "elsewhere".to_string(),
+        aggregate: "elsewhere".to_string(),
         ..stream(9)
     };
     let committing = async {

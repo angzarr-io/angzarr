@@ -73,12 +73,12 @@ fn projector(d: ComponentDescriptor) -> angzarr_proto::v1::ProjectorDescriptor {
 
 // C-0715
 #[test]
-fn a_policy_descriptor_names_its_derived_input_domain_and_its_output_domain() {
+fn a_policy_descriptor_names_its_derived_input_aggregate_and_its_output_aggregate() {
     let d = descriptor("policy-order-inventory");
     assert_eq!(d.rules_version, VERSION);
     let policy = policy(d);
-    assert_eq!(policy.input_domains, ["order"]);
-    assert_eq!(policy.output_domain, "inventory");
+    assert_eq!(policy.input_aggregates, ["order"]);
+    assert_eq!(policy.output_aggregate, "inventory");
 }
 
 // C-0535
@@ -88,7 +88,7 @@ fn the_generated_descriptor_carries_the_build_version_and_the_states_name() {
     assert_eq!(order.name, "order");
     assert_eq!(order.rules_version, VERSION);
     let aggregate = aggregate(order);
-    assert_eq!(aggregate.domain, "order");
+    assert_eq!(aggregate.aggregate, "order");
     // A name, not a type URL (decision 14.101).
     assert_eq!(
         aggregate.state,
@@ -100,9 +100,9 @@ fn the_generated_descriptor_carries_the_build_version_and_the_states_name() {
 
 // C-0716, C-0866
 #[test]
-fn a_process_manager_descriptor_names_its_domain_state_and_starting_types() {
+fn a_process_manager_descriptor_names_its_aggregate_state_and_starting_types() {
     let pm = process_manager(descriptor("pmg-fulfillment"));
-    assert_eq!(pm.domain, "fulfillment");
+    assert_eq!(pm.aggregate, "fulfillment");
     assert_eq!(
         pm.state,
         Some(StateDescriptor {
@@ -131,16 +131,16 @@ fn each_kinds_descriptor_is_the_arm_of_its_kind() {
 
 // C-0867, decision 14.78
 #[test]
-fn a_projector_descriptor_lists_the_domains_of_the_events_it_names() {
+fn a_projector_descriptor_lists_the_aggregates_of_the_events_it_names() {
     // Derived from the owner of the event it names, the order aggregate.
     let summary = projector(descriptor("projector-order-summary-view"));
-    assert_eq!(summary.input_domains, ["order"]);
+    assert_eq!(summary.input_aggregates, ["order"]);
 }
 
 #[test]
-fn a_projector_descriptor_takes_an_unowned_events_domain_from_the_entrys_override() {
+fn a_projector_descriptor_takes_an_unowned_events_aggregate_from_the_entrys_override() {
     let audit = projector(descriptor("projector-audit-trail-view"));
-    assert_eq!(audit.input_domains, ["audit"]);
+    assert_eq!(audit.input_aggregates, ["audit"]);
 }
 
 /// shipping.proto's descriptors: its components' sources are derived from
@@ -169,23 +169,23 @@ fn shipped(name: &str) -> ComponentDescriptor {
 #[test]
 fn a_policys_source_is_derived_from_an_owner_in_another_file() {
     let policy = policy(shipped("policy-order-shipping"));
-    assert_eq!(policy.input_domains, ["order"]);
-    assert_eq!(policy.output_domain, "shipping");
+    assert_eq!(policy.input_aggregates, ["order"]);
+    assert_eq!(policy.output_aggregate, "shipping");
 }
 
 /// A process manager owns the events it folds as an aggregate does.
 #[test]
-fn a_policys_source_is_a_process_managers_domain_when_it_owns_the_event() {
+fn a_policys_source_is_a_process_managers_aggregate_when_it_owns_the_event() {
     let policy = policy(shipped("policy-fulfillment-shipping"));
-    assert_eq!(policy.input_domains, ["fulfillment"]);
+    assert_eq!(policy.input_aggregates, ["fulfillment"]);
 }
 
-/// A projector's sources are each owner's domain once, in the order of the
+/// A projector's sources are each owner's aggregate once, in the order of the
 /// events it names.
 #[test]
-fn a_projectors_sources_are_each_owners_domain_once_and_an_unowned_event_none() {
+fn a_projectors_sources_are_each_owners_aggregate_once_and_an_unowned_event_none() {
     let board = projector(shipped("projector-shipping-board"));
-    assert_eq!(board.input_domains, ["order", "fulfillment"]);
+    assert_eq!(board.input_aggregates, ["order", "fulfillment"]);
 }
 
 #[test]
@@ -267,8 +267,8 @@ fn the_rust_build_layer_holds_each_descriptor_unchanged() {
 }
 
 #[test]
-fn the_rust_build_layer_leaves_a_remote_domain_to_its_process() {
-    // The order domain is served by a child process: its aggregate's
+fn the_rust_build_layer_leaves_a_remote_aggregate_to_its_process() {
+    // The order aggregate is served by a child process: its aggregate's
     // descriptor is that process's; the policy and the projectors stay.
     let source = descriptors_rs(&descriptors_set(), FILES, &["order"], VERSION).unwrap();
     let names: Vec<String> = rust_entries(&source).into_iter().map(|e| e.0).collect();
@@ -284,7 +284,7 @@ fn the_rust_build_layer_leaves_a_remote_domain_to_its_process() {
 }
 
 /// A policy or a projector a child process serves is left to it by its
-/// name, as a remote domain is by its domain.
+/// name, as a remote aggregate is by its aggregate.
 #[test]
 fn the_rust_build_layer_leaves_a_child_policy_or_projector_to_its_process() {
     let remote = ["policy-order-inventory", "projector-audit-trail-view"];
@@ -298,7 +298,7 @@ fn the_rust_build_layer_leaves_a_child_policy_or_projector_to_its_process() {
 
 fn order_app() -> PythonApp {
     PythonApp {
-        domain: "order".to_string(),
+        aggregate: "order".to_string(),
         protos: ProtoInput::Directory("proto".to_string()),
         rules_version: VERSION.to_string(),
     }

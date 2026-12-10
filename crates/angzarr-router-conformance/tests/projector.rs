@@ -17,15 +17,15 @@ use cucumber::{given, then, when, World};
 struct ProjectorWorld {
     /// Outcome of the dispatched run.
     result: Option<Result<cpb::ProjectResponse, CodedError>>,
-    /// The projector's declared domains.
-    domains: Vec<&'static str>,
+    /// The projector's declared aggregates.
+    aggregates: Vec<&'static str>,
 }
 
 impl ProjectorWorld {
     /// Projects through the kernel-facing [`ProjectorHandler`], awaiting
     /// its answer.
     async fn project(&mut self, req: cpb::ProjectRequest) {
-        let projector = conf::counter_projector(&self.domains);
+        let projector = conf::counter_projector(&self.aggregates);
         self.result = Some(ProjectorHandler::dispatch(&projector, &req).await);
     }
 
@@ -42,12 +42,12 @@ impl ProjectorWorld {
 
 #[given("a counter projection")]
 async fn a_counter_projection(w: &mut ProjectorWorld) {
-    w.domains = vec!["counter"];
+    w.aggregates = vec!["counter"];
 }
 
-#[when(regex = r#"^(\d+) events are delivered in domain "([^"]*)"$"#)]
-async fn events_delivered(w: &mut ProjectorWorld, count: u32, domain: String) {
-    w.project(conf::delivery(&domain, count)).await;
+#[when(regex = r#"^(\d+) events are delivered in aggregate "([^"]*)"$"#)]
+async fn events_delivered(w: &mut ProjectorWorld, count: u32, aggregate: String) {
+    w.project(conf::delivery(&aggregate, count)).await;
 }
 
 #[then(regex = r"^the projection records (\d+) events?$")]
@@ -61,7 +61,7 @@ async fn records_count(w: &mut ProjectorWorld, count: u32) {
 
 #[then("the projection records nothing")]
 async fn records_nothing(w: &mut ProjectorWorld) {
-    assert_eq!(w.count(), 0, "an undeclared domain folds nothing");
+    assert_eq!(w.count(), 0, "an undeclared aggregate folds nothing");
 }
 
 #[tokio::main]

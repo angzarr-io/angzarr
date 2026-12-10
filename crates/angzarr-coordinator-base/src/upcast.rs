@@ -1,7 +1,7 @@
 //! The upcast port, on core's messages, and its two drivers.
 //!
 //! Every payload a coordinator hands on is upcast first, through its
-//! domain's [`Upcast`]: its upcaster sidecar, or an in-process table called
+//! aggregate's [`Upcast`]: its upcaster sidecar, or an in-process table called
 //! directly under the same contract. The port speaks core's messages, not a
 //! transport's: pages (`EventPage`) or one lone payload (`Any`) in, payloads
 //! keyed by the page's `Sequence` (or by nothing, for the lone one) out.
@@ -60,13 +60,13 @@ pub struct Upcasted {
     pub payload: Any,
 }
 
-/// What a domain's payloads are upcast through. Object-safe: the future is
+/// What an aggregate's payloads are upcast through. Object-safe: the future is
 /// boxed, `Send` on every target but wasm32.
 pub trait Upcast: MaybeSend + MaybeSync {
-    /// `input`, for `domain`, upcast.
+    /// `input`, for `aggregate`, upcast.
     fn upcast<'a>(
         &'a self,
-        domain: &'a str,
+        aggregate: &'a str,
         input: Input<'a>,
     ) -> BoxFuture<'a, Result<Vec<Upcasted>, UpcastError>>;
 }
@@ -87,22 +87,23 @@ pub enum UpcastError {
 }
 
 impl UpcastError {
-    /// This failure for `domain`, as the coordinator answers it: an
-    /// unreachable upcaster `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`domain`,
+    /// This failure for `aggregate`, as the coordinator answers it: an
+    /// unreachable upcaster `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`aggregate`,
     /// and its failure as `cause` and `cause.<arg>`), a refusal as it is, a
-    /// rule bug INTERNAL under this crate's code with `domain`.
-    pub fn coded(&self, domain: &str) -> Coded {
-        let with_domain = || std::iter::once((reason_args::DOMAIN.to_string(), domain.to_string()));
+    /// rule bug INTERNAL under this crate's code with `aggregate`.
+    pub fn coded(&self, aggregate: &str) -> Coded {
+        let with_aggregate =
+            || std::iter::once((reason_args::AGGREGATE.to_string(), aggregate.to_string()));
         match self {
             UpcastError::Unavailable { .. } => Coded::spec(
                 AngzarrReason::UpcasterUnavailable,
-                with_domain().chain(flat_args(self)),
+                with_aggregate().chain(flat_args(self)),
             ),
             UpcastError::Refused(coded) => coded.clone(),
             UpcastError::Rule { .. } => Coded::new(
                 Code::Internal,
                 self.code(),
-                with_domain().chain(flat_args(self)),
+                with_aggregate().chain(flat_args(self)),
             ),
         }
     }
@@ -155,38 +156,38 @@ pub(crate) fn samples() -> Vec<UpcastError> {
     ]
 }
 
-/// `pages` of a `domain` stream, read from the store, upcast through
+/// `pages` of an `aggregate` stream, read from the store, upcast through
 /// `port`: sent as one request, and each event page replaced by its answer,
 /// or by its split's parts, consecutive and in part order, in its place
 /// (each part keeping the page's meta; upcasting.md §7). A framework
 /// meta-event or an empty page stays as it was, and an answer under its
 /// sequence is passed over. No pages, no request. A port that fails, or an
-/// answer that breaks the contract, is [`UpcastError::coded`] for `domain`.
+/// answer that breaks the contract, is [`UpcastError::coded`] for `aggregate`.
 pub async fn upcast_pages(
     port: &dyn Upcast,
-    domain: &str,
+    aggregate: &str,
     pages: &[EventPage],
 ) -> Result<Vec<EventPage>, Coded> {
     if pages.is_empty() {
         return Ok(Vec::new());
     }
     let answers = port
-        .upcast(domain, Input::Pages(pages))
+        .upcast(aggregate, Input::Pages(pages))
         .await
-        .map_err(|error| error.coded(domain))?;
-    splice(pages, answers).map_err(|error| error.coded(domain))
+        .map_err(|error| error.coded(aggregate))?;
+    splice(pages, answers).map_err(|error| error.coded(aggregate))
 }
 
 /// `payload`, an incoming command's or fact's, upcast through `port` for
-/// `domain`: sent as a lone payload, and answered by exactly one entry keyed
+/// `aggregate`: sent as a lone payload, and answered by exactly one entry keyed
 /// no sequence. A port that fails, or any other answer, is
-/// [`UpcastError::coded`] for `domain`.
-pub async fn upcast_input(port: &dyn Upcast, domain: &str, payload: &Any) -> Result<Any, Coded> {
+/// [`UpcastError::coded`] for `aggregate`.
+pub async fn upcast_input(port: &dyn Upcast, aggregate: &str, payload: &Any) -> Result<Any, Coded> {
     let answers = port
-        .upcast(domain, Input::Lone(payload))
+        .upcast(aggregate, Input::Lone(payload))
         .await
-        .map_err(|error| error.coded(domain))?;
-    lone(answers).map_err(|error| error.coded(domain))
+        .map_err(|error| error.coded(aggregate))?;
+    lone(answers).map_err(|error| error.coded(aggregate))
 }
 
 /// The one answer of a lone payload.

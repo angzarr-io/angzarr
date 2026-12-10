@@ -3,10 +3,10 @@
 schema_version: 4
 component:
   - name: orders
-    kind: domain
+    kind: aggregate
     language: rust
     scaffold:
       snapshots: true
   - name: catalog
-    kind: domain
+    kind: aggregate
     language: rust

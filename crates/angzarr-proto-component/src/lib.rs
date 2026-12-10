@@ -10,9 +10,9 @@
 //!   a typed refusal (decision 14.124); `Record` takes a fact and answers
 //!   accepted only (decision 14.121).
 //! - **Policy**: `React` on one stream's events answers `Output`s (a root,
-//!   a command or fact arm, and the event that caused it); `Translate`, the
+//!   a command or fact arm, and the event that caused it); `ReactToRefusal`, the
 //!   one refusal callback, answers a fact.
-//! - **Process manager**: `React` and `Translate`, each answering the PM's
+//! - **Process manager**: `React` and `ReactToRefusal`, each answering the PM's
 //!   own events, state and outputs (`ProcessManagerResponse`).
 //! - **Projector**: `Project`. **Upcaster**: `Upcast`. **Component**:
 //!   `Describe`, answering core's `ComponentDescriptor`.

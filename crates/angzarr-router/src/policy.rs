@@ -1,10 +1,10 @@
 //! PolicyDispatch — a stateless policy: React to one source stream's book
-//! of events, Translate one refusal of a command it sent (decision 14.118;
+//! of events, ReactToRefusal one refusal of a command it sent (decision 14.118;
 //! docs/design/policies.md §6).
 //!
-//! A policy may read events of several domains: its sources are the
-//! domains of the events it names (decision 14.118; the descriptor's
-//! `input_domains`), each event registered with the domain that records
+//! A policy may read events of several aggregates: its sources are the
+//! aggregates of the events it names (decision 14.118; the descriptor's
+//! `input_aggregates`), each event registered with the aggregate that records
 //! it. A policy holds NO state and rebuilds nothing. React is handed ONE
 //! stream's EventBook of one or more pages (decision 14.118): each page of a
 //! declared event type answers its outputs, an undeclared one nothing
@@ -12,7 +12,7 @@
 //! in the arm of its kind, a command or a fact (decisions 14.78 and 14.91),
 //! and its cause: the router names the handed event that caused it, by its
 //! sequence (and part), so batching keeps derived ids and the refusal path
-//! working. Everything else (its domain, edition, identity, correlation and
+//! working. Everything else (its aggregate, edition, identity, correlation and
 //! provenance) is the coordinator's, which also checks every output
 //! (decision 14.42). The router passes the outputs through as business code
 //! returned them, in order.
@@ -117,7 +117,7 @@ pub(crate) fn trigger_page<'a>(
 }
 
 /// The refused command's payload and its [`RefusalContext`], from a
-/// Translate request's trigger book and command (either may be absent: the
+/// ReactToRefusal request's trigger book and command (either may be absent: the
 /// router guards no envelope).
 pub(crate) fn refusal_context<'a>(
     trigger: Option<&'a pb::EventBook>,
@@ -153,17 +153,17 @@ pub(crate) fn no_refusal_handler(command: &Any) -> CodedError {
 /// The policy's ONE refusal callback (decision 14.89): the refused
 /// command's payload (one of the commands it sends), the destination's
 /// typed refusal, packed, and the context; answers a fact of the policy's
-/// own source domain, packed, or a bug for a refusal it does not handle.
+/// own source aggregate, packed, or a bug for a refusal it does not handle.
 pub type RefusalFn =
     Box<dyn for<'a> Fn(&Any, &Any, &RefusalContext<'a>) -> Result<Any, HandlerError> + Send + Sync>;
 
 /// The dispatch table for one policy component.
 pub struct PolicyDispatch {
     name: String,
-    /// The domains of the events it names, each once, in the order first
+    /// The aggregates of the events it names, each once, in the order first
     /// named.
-    input_domains: Vec<String>,
-    output_domain: String,
+    input_aggregates: Vec<String>,
+    output_aggregate: String,
     sends: Vec<String>,
     handlers: HashMap<String, EventFn>,
     refused: Option<RefusalFn>,
@@ -171,13 +171,13 @@ pub struct PolicyDispatch {
 
 impl PolicyDispatch {
     /// An empty policy table with commands and facts for its one
-    /// destination domain, `output_domain` (decision 14.24). Its sources
-    /// are the domains of the events it names ([`PolicyDispatch::on_event`]).
-    pub fn new(name: impl Into<String>, output_domain: impl Into<String>) -> Self {
+    /// destination aggregate, `output_aggregate` (decision 14.24). Its sources
+    /// are the aggregates of the events it names ([`PolicyDispatch::on_event`]).
+    pub fn new(name: impl Into<String>, output_aggregate: impl Into<String>) -> Self {
         PolicyDispatch {
             name: name.into(),
-            input_domains: Vec::new(),
-            output_domain: output_domain.into(),
+            input_aggregates: Vec::new(),
+            output_aggregate: output_aggregate.into(),
             sends: Vec::new(),
             handlers: HashMap::new(),
             refused: None,
@@ -185,20 +185,20 @@ impl PolicyDispatch {
     }
 
     /// Registers the reaction to a fully-qualified event type that
-    /// `domain` records, which makes `domain` one of its sources; it
+    /// `aggregate` records, which makes `aggregate` one of its sources; it
     /// receives the event's [`PageContext`]: the source book's cover, the
     /// event's sequence and its metadata.
     pub fn on_event(
         mut self,
-        domain: &str,
+        aggregate: &str,
         full_name: &str,
         thunk: impl for<'a> Fn(&Any, &PageContext<'a>) -> Result<Vec<cpb::Output>, HandlerError>
             + Send
             + Sync
             + 'static,
     ) -> Self {
-        if !self.input_domains.iter().any(|held| held == domain) {
-            self.input_domains.push(domain.to_string());
+        if !self.input_aggregates.iter().any(|held| held == aggregate) {
+            self.input_aggregates.push(aggregate.to_string());
         }
         self.handlers.insert(full_name.to_string(), Box::new(thunk));
         self
@@ -232,17 +232,17 @@ impl PolicyDispatch {
         &self.name
     }
 
-    /// The domains whose events this policy consumes: those of the events
+    /// The aggregates whose events this policy consumes: those of the events
     /// it names, each once, in the order first named.
-    pub fn input_domains(&self) -> &[String] {
-        &self.input_domains
+    pub fn input_aggregates(&self) -> &[String] {
+        &self.input_aggregates
     }
 
-    /// The one domain its commands and facts go to: the descriptor's
-    /// output domain, which the coordinator addresses them to and checks
+    /// The one aggregate its commands and facts go to: the descriptor's
+    /// output aggregate, which the coordinator addresses them to and checks
     /// them against (decision 14.42).
-    pub fn output_domain(&self) -> &str {
-        &self.output_domain
+    pub fn output_aggregate(&self) -> &str {
+        &self.output_aggregate
     }
 
     /// The full names of the commands and facts it declares it sends
@@ -285,18 +285,19 @@ impl PolicyDispatch {
         Ok(cpb::ReactResponse { outputs })
     }
 
-    /// `PolicyService.Translate`: the policy's one refusal callback run on
+    /// `PolicyService.ReactToRefusal`: the policy's one refusal callback run on
     /// the refused command's payload and the destination's refusal, its
-    /// answer the domestic fact's payload alone (C-0971): the coordinator
-    /// addresses, identifies and delivers it. A failing callback, or one
+    /// answer in React's shape: one output, the domestic fact for the
+    /// trigger's stream, caused by the trigger event (C-0971): the
+    /// coordinator addresses, identifies and delivers it. A failing callback, or one
     /// answering a bug for a refusal it does not handle, is a policy bug
     /// (dead-lettered and alerted; C-0854). With no callback (a policy
     /// written by hand), ANGZARR_REASON_NO_REFUSAL_HANDLER naming the
     /// refused command's type URL (C-0670).
-    pub fn translate(
+    pub fn react_to_refusal(
         &self,
-        req: &cpb::TranslateRequest,
-    ) -> Result<cpb::TranslateResponse, CodedError> {
+        req: &cpb::ReactToRefusalRequest,
+    ) -> Result<cpb::ReactResponse, CodedError> {
         let unsent = pb::CommandBook::default();
         let sent = req.command.as_ref().unwrap_or(&unsent);
         let untyped = Any::default();
@@ -310,8 +311,11 @@ impl PolicyDispatch {
         };
         let refusal = req.refusal.as_ref().unwrap_or(&untyped);
         let context = refusal_context(req.trigger.as_ref(), sent);
-        let fact = call_handler(|| refused(command, refusal, &context))?;
-        Ok(cpb::TranslateResponse { fact: Some(fact) })
+        let payload = call_handler(|| refused(command, refusal, &context))?;
+        let root = context.trigger.cover.and_then(|cover| cover.root.clone());
+        Ok(cpb::ReactResponse {
+            outputs: caused_by(vec![fact(root, payload)], context.trigger.sequence),
+        })
     }
 }
 

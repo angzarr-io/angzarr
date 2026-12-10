@@ -12,7 +12,7 @@
 //!   handled or a failure, and the bus routes nothing (its instances may
 //!   record through a runtime as a side effect, each record with its own
 //!   identity);
-//! - **a policy**, over its one input domain: its answer is outputs, which
+//! - **a policy**, over its one input aggregate: its answer is outputs, which
 //!   the bus routes (addressed, stamped, checked, their command ids
 //!   derived by `ids::reaction_id`) and commits with the policy's
 //!   position.

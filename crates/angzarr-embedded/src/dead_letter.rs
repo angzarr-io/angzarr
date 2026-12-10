@@ -32,7 +32,7 @@
 //! English (decision 14.37), and the kernel never sets the transport arm:
 //!
 //! - a reaction its destination refused with a typed refusal, which never
-//!   reaches its policy's Translate, or a client's asynchronous one: the
+//!   reaches its policy's ReactToRefusal, or a client's asynchronous one: the
 //!   `refusal` arm, the object whole, keyed by its type;
 //! - every other failure, the `reason` arm, the key the spec spells and its
 //!   args as they were answered (decision 14.48, as amended), never
@@ -48,7 +48,7 @@
 //!     policy's own error ([`StepError::PolicyFailed`](super::StepError::PolicyFailed));
 //!     the kernel's refusal of a policy's output
 //!     (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`,
-//!     `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN`,
+//!     `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`,
 //!     `ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER`); a projector's failure;
 //!   - the framework's own refusals of a reaction: its edition stream not
 //!     forked (`ANGZARR_REASON_EDITION_NOT_FORKED`), a process manager
@@ -63,8 +63,8 @@
 //!
 //! Every letter names the component that could not take its payload and
 //! its kind ([`Component`]: `source_component`, `source_component_kind`):
-//! a policy, a projector, or a domain of the kind the registry holds it as,
-//! UNSPECIFIED for a domain handled by a coordinator elsewhere.
+//! a policy, a projector, or an aggregate of the kind the registry holds it as,
+//! UNSPECIFIED for an aggregate handled by a coordinator elsewhere.
 //!
 //! Every line starts with [`DEAD_LETTER_PREFIX`]: **anything arriving there
 //! almost certainly indicates a problem**, never business as usual, so an
@@ -184,9 +184,9 @@ impl<'a> Component<'a> {
         }
     }
 
-    /// The domain `name`, of the kind `registry` holds it as
+    /// The aggregate `name`, of the kind `registry` holds it as
     /// ([`Catalog::kind`]).
-    pub(crate) fn domain(catalog: &Catalog, name: &'a str) -> Self {
+    pub(crate) fn aggregate(catalog: &Catalog, name: &'a str) -> Self {
         Component {
             name,
             kind: catalog.kind(name),
@@ -205,7 +205,7 @@ pub(crate) enum Cause<'a> {
     /// A policy's output its check refused, the answer refused with it: a
     /// bug, whose letter's payload is the event it answered
     /// (`rejected_events`), the output never delivered (C-0736): `named`,
-    /// its destination domain and its payload's type.
+    /// its destination aggregate and its payload's type.
     MalformedReaction {
         malformed: &'a Malformed,
         named: (&'a str, &'a str),
@@ -218,7 +218,7 @@ pub(crate) fn write(log: &dyn DeadLetterLog, payload: Payload, component: Compon
     log.letter(&letter(payload, component, cause));
 }
 
-/// Write the dead letter for `command`, which its domain could not take
+/// Write the dead letter for `command`, which its aggregate could not take
 /// for the kernel's `error`: none for a fact, which is never dead-lettered
 /// (decision 14.120).
 pub(crate) fn write_command(
@@ -231,7 +231,7 @@ pub(crate) fn write_command(
         write(
             log,
             payload,
-            Component::domain(catalog, command.domain()),
+            Component::aggregate(catalog, command.aggregate()),
             Cause::Kernel(error),
         );
     }
@@ -321,15 +321,15 @@ pub(crate) fn why(cause: &Cause, payload: &Payload) -> Why {
     })
 }
 
-/// The domain and payload type a letter's payload names, if it holds a
+/// The aggregate and payload type a letter's payload names, if it holds a
 /// command or a reaction.
 fn named(payload: &Payload) -> (&str, &str) {
-    fn domain(cover: Option<&Cover>) -> &str {
-        cover.map_or("", |c| c.domain.as_str())
+    fn aggregate(cover: Option<&Cover>) -> &str {
+        cover.map_or("", |c| c.aggregate.as_str())
     }
     match payload {
         Payload::RejectedCommand(book) => (
-            domain(book.cover.as_ref()),
+            aggregate(book.cover.as_ref()),
             book.page
                 .as_ref()
                 .and_then(|p| p.payload.as_ref())
@@ -341,25 +341,25 @@ fn named(payload: &Payload) -> (&str, &str) {
 
 /// A reaction the kernel built that its check refused, by the
 /// coordinator's key where the spec has one, naming the reaction's
-/// destination `domain` and its payload's type (`named`): a policy's
-/// output with no root (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`) or to a
-/// domain the kernel cannot route
-/// (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN`); any other under
+/// destination `aggregate` and its payload's type (`named`): a policy's
+/// output with no root (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`) or to an
+/// aggregate the kernel cannot route
+/// (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`); any other under
 /// angzarr-embedded's code.
 fn malformed_reason(malformed: &Malformed, named: (&str, &str)) -> angzarr_proto::v1::Diagnostic {
-    let (domain, command_type) = named;
+    let (aggregate, command_type) = named;
     let naming = |reason: AngzarrReason| {
         coded(&route::spec_coded(
             reason,
             [
-                (args::DOMAIN.to_string(), domain.to_string()),
+                (args::AGGREGATE.to_string(), aggregate.to_string()),
                 (args::COMMAND_TYPE.to_string(), command_type.to_string()),
             ],
         ))
     };
     match malformed {
         Malformed::NoRoot | Malformed::BadRoot { .. } => naming(AngzarrReason::PolicyCommandNoRoot),
-        Malformed::UnknownDomain { .. } => naming(AngzarrReason::PolicyCommandUnknownDomain),
+        Malformed::UnknownAggregate { .. } => naming(AngzarrReason::PolicyCommandUnknownAggregate),
         other => other.to_wire(),
     }
 }

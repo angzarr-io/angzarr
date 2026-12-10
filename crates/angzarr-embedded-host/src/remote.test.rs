@@ -92,7 +92,7 @@ fn an_unavailable_status_is_retryable() {
     assert_eq!(
         coded.extras,
         BTreeMap::from([
-            (args::DOMAIN.to_string(), "player".to_string()),
+            (args::AGGREGATE.to_string(), "player".to_string()),
             (
                 angzarr_proto::v1::reason_args::CAUSE.to_string(),
                 causes::TRANSPORT.to_string()
@@ -117,7 +117,7 @@ fn a_child_not_running_is_retryable() {
                 .as_str_name()
                 .to_string(),
             extras: BTreeMap::from([
-                (args::DOMAIN.to_string(), "player".to_string()),
+                (args::AGGREGATE.to_string(), "player".to_string()),
                 (
                     angzarr_proto::v1::reason_args::CAUSE.to_string(),
                     causes::NOT_RUNNING.to_string()

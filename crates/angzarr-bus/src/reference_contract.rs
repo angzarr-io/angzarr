@@ -35,7 +35,9 @@ use coded_diagnostic::{Arg, Diagnostic, Report};
 use prost_types::Any;
 
 use super::transport::TransportHarness;
-use super::{Brokerish, Carry, Delivery, Domains, Failing, Harness, React, Scripted, Sink, Wake};
+use super::{
+    Aggregates, Brokerish, Carry, Delivery, Failing, Harness, React, Scripted, Sink, Wake,
+};
 use crate::{
     Admitted, Answer, Dispatch, Handler, Hub, Item, Patience, PullTransport, Pumped, Recover,
     Recovered, Resolve, RetryPolicy, Scope, StoreRead, Timer,
@@ -78,7 +80,7 @@ impl Diagnostic for Taken {
 pub struct Policy {
     /// Its name.
     pub name: String,
-    /// Its input domain.
+    /// Its input aggregate.
     pub source: String,
     /// What it answers.
     pub react: Arc<dyn React>,
@@ -114,7 +116,7 @@ where
             },
             Handler::Policy(policy) => Admitted {
                 name: policy.name.clone(),
-                scope: Scope::domain(&policy.source),
+                scope: Scope::aggregate(&policy.source),
             },
         })
     }
@@ -185,7 +187,7 @@ where
         let last = roots.len() - 1;
         for (index, root) in roots.into_iter().enumerate() {
             let target = Cover {
-                domain: "target".to_string(),
+                aggregate: "target".to_string(),
                 root: Some(root),
                 edition: item.stream.edition.clone(),
             };
@@ -506,7 +508,7 @@ impl<L: Live> ReferenceRun<L> {
         let sref = StreamRef::try_from(stream).unwrap();
         let pages = [page];
         let head = pages[0].plain_sequence();
-        let write = Write::append(sref.domain, sref, head, &pages);
+        let write = Write::append(sref.aggregate, sref, head, &pages);
         self.memory().write(write).await.unwrap();
         self.live.committed(stream, &pages).await;
     }
@@ -516,7 +518,7 @@ impl<L: Live> ReferenceRun<L> {
         let created = EventPage {
             sequence: Some(Sequence::at(self.head(stream).await)),
             body: Some(event_page::Body::MetaEvent(MetaEvent {
-                kind: Some(meta_event::Kind::Created(EditionCreated {})),
+                kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
             })),
             ..EventPage::default()
         };
@@ -536,8 +538,8 @@ impl<L: Live> Harness for ReferenceRun<L> {
     where
         L: 'h;
 
-    fn domains(&self) -> Domains {
-        Domains {
+    fn aggregates(&self) -> Aggregates {
+        Aggregates {
             first: "first".to_string(),
             second: "second".to_string(),
             target: "target".to_string(),
@@ -657,7 +659,7 @@ impl<L: Live> TransportHarness for ReferenceRun<L> {
     where
         L: 'h;
 
-    fn domain(&self) -> String {
+    fn aggregate(&self) -> String {
         "first".to_string()
     }
 

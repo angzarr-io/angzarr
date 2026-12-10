@@ -9,7 +9,7 @@ import "pyshop/v1/mood.proto";
 message BasketState {
   option (io.angzarr.v1.component) = {
     component_name: "store"
-    aggregate: {domain: "store"}
+    aggregate: {aggregate: "store"}
   };
 
   string owner = 1;

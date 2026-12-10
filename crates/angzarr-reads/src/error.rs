@@ -11,15 +11,15 @@ use coded_diagnostic::{code, Arg, Diagnostic};
 /// A request this crate refuses, whatever the store holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Invalid {
-    /// The cover names no domain.
-    NoDomain,
+    /// The cover names no aggregate.
+    NoAggregate,
     /// The cover's root is unset or not 16 bytes.
     BadRoot,
     /// An edition is named and its name is empty.
     EmptyEdition,
     /// A correlation id is unset where one is required, or not 16 bytes.
     BadCorrelation,
-    /// A query of a domain names neither a root nor a correlation.
+    /// A query of an aggregate names neither a root nor a correlation.
     NoTarget,
     /// A unary read was asked for one book and `streams` streams answer.
     ManyStreams { streams: u64 },
@@ -51,7 +51,7 @@ impl fmt::Display for Invalid {
 impl Diagnostic for Invalid {
     fn code(&self) -> &str {
         match self {
-            Invalid::NoDomain => code!("no-domain"),
+            Invalid::NoAggregate => code!("no-aggregate"),
             Invalid::BadRoot => code!("bad-root"),
             Invalid::EmptyEdition => code!("empty-edition"),
             Invalid::BadCorrelation => code!("bad-correlation"),
@@ -63,7 +63,7 @@ impl Diagnostic for Invalid {
 
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
-            Invalid::NoDomain
+            Invalid::NoAggregate
             | Invalid::BadRoot
             | Invalid::EmptyEdition
             | Invalid::BadCorrelation
@@ -159,7 +159,7 @@ impl std::error::Error for ReadError {}
 /// One of every [`Invalid`] variant, each once: [`crate::diagnostic_samples`].
 pub(crate) fn samples() -> Vec<Invalid> {
     vec![
-        Invalid::NoDomain,
+        Invalid::NoAggregate,
         Invalid::BadRoot,
         Invalid::EmptyEdition,
         Invalid::BadCorrelation,

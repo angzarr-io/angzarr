@@ -2,7 +2,7 @@
 # without the crate's name, which the build prefixes
 # (coded_diagnostic::build); the variables are its args. A row is named by
 # $kind (page, snapshot, position, dead-letter), $stream
-# (domain:edition:root, the edition empty for main) and $place (a page's
+# (aggregate:edition:root, the edition empty for main) and $place (a page's
 # sequence, a letter's place, a position's handler).
 
 ## Export: refused, nothing written.

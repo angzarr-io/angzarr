@@ -35,9 +35,9 @@ pub struct ComponentName {
     pub kind: NameKind,
     /// Its name in an application (its `component_name`).
     pub name: String,
-    /// The stream domain it owns: an aggregate's or a process manager's,
+    /// The stream aggregate it owns: an aggregate's or a process manager's,
     /// else empty.
-    pub domain: String,
+    pub aggregate: String,
 }
 
 /// Every component declared in `files` of the descriptor set (protoc's
@@ -54,7 +54,7 @@ pub fn component_names(
             component: c.anchor.full_name().to_string(),
             kind: c.kind.name_kind(),
             name: c.component_name,
-            domain: c.domain,
+            aggregate: c.aggregate,
         })
         .collect())
 }

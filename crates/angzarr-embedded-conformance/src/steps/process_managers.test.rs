@@ -1,4 +1,4 @@
-//! Process managers: each a domain behind its own coordinator, its
+//! Process managers: each an aggregate behind its own coordinator, its
 //! instances streams rooted at a correlation, started only by its starting
 //! inputs. An instance's state is its stream: a scenario's "state
 //! awaiting stock" is an `AwaitingStock` event on it.
@@ -7,39 +7,39 @@ use cucumber::{given, then};
 
 use crate::tests::world::Coordinator;
 
-/// `name`'s process manager owning `domain`, starting from `starting` (by
+/// `name`'s process manager owning `aggregate`, starting from `starting` (by
 /// default `Start<Name>`).
-fn process_manager(w: &mut Coordinator, name: &str, domain: &str, starting: &str) {
+fn process_manager(w: &mut Coordinator, name: &str, aggregate: &str, starting: &str) {
     let starting = match starting.is_empty() {
         true => format!("Start{name}"),
         false => starting.to_string(),
     };
-    w.names.insert(name.to_string(), domain.to_string());
-    w.process_manager(domain, &[starting.as_str()]);
+    w.names.insert(name.to_string(), aggregate.to_string());
+    w.process_manager(aggregate, &[starting.as_str()]);
 }
 
 #[given(regex = r#"^an? "([\w-]+)" aggregate "([^"]+)" on the main timeline$"#)]
-fn aggregate_on_main(w: &mut Coordinator, domain: String, _root: String) {
-    w.domain(&domain);
+fn aggregate_on_main(w: &mut Coordinator, aggregate: String, _root: String) {
+    w.aggregate(&aggregate);
 }
 
 #[given(
-    regex = r#"^a process manager "(\w+)" owning domain "([\w-]+)"(?: whose (?:(\w+) command is a starting input|starting_types lists (\w+)))?$"#
+    regex = r#"^a process manager "(\w+)" owning aggregate "([\w-]+)"(?: whose (?:(\w+) command is a starting input|starting_types lists (\w+)))?$"#
 )]
-fn owning_domain(
+fn owning_aggregate(
     w: &mut Coordinator,
     name: String,
-    domain: String,
+    aggregate: String,
     starting: String,
     listed: String,
 ) {
-    process_manager(w, &name, &domain, &(starting + &listed));
+    process_manager(w, &name, &aggregate, &(starting + &listed));
 }
 
 #[given(regex = r#"^"(\w+)" has no instance (?:for correlation|at root) "([^"]+)"$"#)]
 fn no_instance(w: &mut Coordinator, name: String, correlation: String) {
-    let domain = w.domain_of(&name);
-    let cover = w.cover(&domain, &correlation);
+    let aggregate = w.aggregate_of(&name);
+    let cover = w.cover(&aggregate, &correlation);
     assert!(w.pages(&cover).is_empty());
 }
 

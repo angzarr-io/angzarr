@@ -19,10 +19,10 @@ use crate::tests::business::Refusal;
 use crate::tests::policy::locked;
 use crate::tests::world::Coordinator;
 
-/// `cover` as the log seam names a stream: `domain/root`.
+/// `cover` as the log seam names a stream: `aggregate/root`.
 fn stream(cover: &Cover) -> String {
     let root = cover.root.clone().unwrap_or_default();
-    format!("{}/{root}", cover.domain)
+    format!("{}/{root}", cover.aggregate)
 }
 
 /// The one event of `target` the log seam recorded.
@@ -79,17 +79,17 @@ fn acceptance_not_on_event(w: &mut Coordinator) {
 }
 
 #[given(regex = r#"^the "(\w+)" business process cannot be reached$"#)]
-fn cannot_be_reached(w: &mut Coordinator, domain: String) {
+fn cannot_be_reached(w: &mut Coordinator, aggregate: String) {
     let unreachable =
         CodedError::retryable_bug(RetryableStatus::Unavailable, "PROCESS_UNREACHABLE", []);
-    w.business(&domain)
+    w.business(&aggregate)
         .every(|a| a.refuse = Some(Refusal::Error(unreachable)));
 }
 
 #[given(regex = r#"^the "(\w+)" business process answers every (\w+) INTERNAL$"#)]
-fn answers_internal(w: &mut Coordinator, domain: String, _fact: String) {
+fn answers_internal(w: &mut Coordinator, aggregate: String, _fact: String) {
     let failing = CodedError::bug("PROCESS_FAILED", []);
-    w.business(&domain)
+    w.business(&aggregate)
         .every(|a| a.refuse = Some(Refusal::Error(failing)));
 }
 
@@ -161,7 +161,7 @@ fn record_answered(
     );
     if !to.is_empty() {
         let to: Address = to.parse().expect("an address");
-        let mut cover = w.cover(&to.domain, &to.root);
+        let mut cover = w.cover(&to.aggregate, &to.root);
         cover.edition = Some(edition);
         let named = format!(
             "{}@{}",
@@ -205,9 +205,9 @@ async fn logs_and_skips(w: &mut Coordinator) {
 #[given(
     regex = r#"^"(\w+)"'s business process answers the (\w+) fact UNAVAILABLE until it recovers$"#
 )]
-fn unavailable_until_recovered(w: &mut Coordinator, domain: String, _fact: String) {
+fn unavailable_until_recovered(w: &mut Coordinator, aggregate: String, _fact: String) {
     let down = CodedError::retryable_bug(RetryableStatus::Unavailable, "PROCESS_DOWN", []);
-    w.business(&domain)
+    w.business(&aggregate)
         .every(|a| a.refuse = Some(Refusal::Error(down)));
 }
 
@@ -281,8 +281,8 @@ fn passes_once_recorded(w: &mut Coordinator, policy: String, event: String) {
 }
 
 #[then(regex = r#"^"(\w+)" "([\w-]+)" records the (\w+) fact once$"#)]
-fn recorded_once(w: &mut Coordinator, domain: String, name: String, fact: String) {
-    let cover = w.cover(&domain, &name);
+fn recorded_once(w: &mut Coordinator, aggregate: String, name: String, fact: String) {
+    let cover = w.cover(&aggregate, &name);
     let suffix = format!(".{fact}");
     let recorded = w
         .persisted(&cover)

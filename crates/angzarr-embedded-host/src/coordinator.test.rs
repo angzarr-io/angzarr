@@ -12,12 +12,12 @@ use angzarr_proto::v1::reason_args as args;
 
 use super::{BearerNotText, RemoteCoordinator};
 use crate::served::{
-    any, cover, nowhere, serve, table_full, Coordinated, ARRIVE, ARRIVED, DOMAIN, OVERFILL, SEAT,
-    SEATED, TOKEN,
+    any, cover, nowhere, serve, table_full, Coordinated, AGGREGATE, ARRIVE, ARRIVED, OVERFILL,
+    SEAT, SEATED, TOKEN,
 };
 
 /// Command `type_url` for stream `n`, its command id `id`, as the kernel
-/// hands a remote domain's book to its port (identified here).
+/// hands a remote aggregate's book to its port (identified here).
 fn command(n: u8, type_url: &str, id: u8) -> CommandBook {
     CommandBook {
         cover: Some(cover(n)),
@@ -73,7 +73,7 @@ fn payloads(events: &Option<EventBook>) -> Vec<String> {
         .collect()
 }
 
-/// WHY: the port is how a write-only process's command reaches the domain's
+/// WHY: the port is how a write-only process's command reaches the aggregate's
 /// owner (`Handle`). Its answer must be what the owner persisted, APPLIED,
 /// and the events must be in the OWNER's store: the client neither invents
 /// an answer nor loses the server's.
@@ -133,8 +133,8 @@ async fn a_retry_of_the_same_command_answers_duplicate_with_the_streams_events()
     assert_eq!(served.events(&cover(3)).await.len(), 1, "written once");
 }
 
-/// WHY: the kernel treats a remote domain's refusal as it treats a local
-/// handler's, and a refused policy's Translate needs the typed object. So
+/// WHY: the kernel treats a remote aggregate's refusal as it treats a local
+/// handler's, and a refused policy's ReactToRefusal needs the typed object. So
 /// the answer that comes back must be the refused answer carrying the
 /// typed object whole, as the handler answered it on the other side
 /// (decision 14.124: OK, never a status); and nothing is written there.
@@ -153,7 +153,7 @@ async fn a_typed_refusal_comes_back_as_the_refused_answer() {
 }
 
 /// WHY: a coordinator that is down (restarting, not yet up) must read as a
-/// RETRYABLE failure naming the book's domain, so the kernel's retry and a
+/// RETRYABLE failure naming the book's aggregate, so the kernel's retry and a
 /// runner's outage handling take it; never a bug or a refusal.
 #[tokio::test]
 async fn an_unreachable_coordinator_is_a_retryable_error() {
@@ -170,8 +170,8 @@ async fn an_unreachable_coordinator_is_a_retryable_error() {
     assert_eq!(failed.code, AngzarrReason::HandlerUnavailable.as_str_name());
     assert_eq!(failed.grpc, GrpcCode::Unavailable);
     assert_eq!(
-        failed.extras.get(args::DOMAIN).map(String::as_str),
-        Some(DOMAIN)
+        failed.extras.get(args::AGGREGATE).map(String::as_str),
+        Some(AGGREGATE)
     );
 }
 
@@ -205,7 +205,7 @@ async fn a_secret_a_header_cannot_carry_is_refused_when_the_port_is_built() {
     assert_eq!(built.err(), Some(BearerNotText));
 }
 
-/// WHY: a policy step into a remote domain goes by `Handle` too, with its
+/// WHY: a policy step into a remote aggregate goes by `Handle` too, with its
 /// produced provenance (decision 14.121: either provenance on the one
 /// RPC): the command must reach the owner as the kernel stamped it (its
 /// derived id, its cause, its component) and be decided there.

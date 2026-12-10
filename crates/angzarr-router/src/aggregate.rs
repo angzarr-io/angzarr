@@ -1,9 +1,9 @@
-//! DomainDispatch — an aggregate's input → events table. A process manager
-//! is an event handler, not a domain that takes inputs (decision 14.118):
+//! AggregateDispatch — an aggregate's input → events table. A process manager
+//! is an event handler, not an aggregate that takes inputs (decision 14.118):
 //! it is [`crate::process_manager::ProcessManagerDispatch`].
 //!
-//! One call per input, pure: [`DomainDispatch::handle`] runs a command's
-//! handler and [`DomainDispatch::record`] a fact's. The runtime (the
+//! One call per input, pure: [`AggregateDispatch::handle`] runs a command's
+//! handler and [`AggregateDispatch::record`] a fact's. The runtime (the
 //! angzarr-embedded kernel, or core's coordinator) owns the store reads and
 //! writes around it, and admits the input first.
 //!
@@ -34,7 +34,7 @@
 //! [`CommandContext::window`]. No admit rules:
 //!
 //! ```compile_fail
-//! use angzarr_router::domain::admit_rules;
+//! use angzarr_router::aggregate::admit_rules;
 //! ```
 
 use std::collections::HashMap;
@@ -64,7 +64,7 @@ pub type StepFn<S> = Box<dyn FnOnce(&S, &CommandContext) -> Result<Emit<S>, Hand
 /// events, in order, as one list (the wire's `Accepted.events`). There is no
 /// step cap: a step that always continues never terminates, a handler bug
 /// with no framework guard; a step must be idempotent on its own result,
-/// which [`DomainDispatch::check_step_idempotent`] checks.
+/// which [`AggregateDispatch::check_step_idempotent`] checks.
 pub struct Emit<S> {
     events: Vec<Any>,
     next: Option<StepFn<S>>,
@@ -147,7 +147,7 @@ impl<S> std::fmt::Debug for Emit<S> {
 /// A fact step cannot refuse, nor fail with any [`HandlerError`]:
 ///
 /// ```compile_fail
-/// use angzarr_router::domain::FactEmit;
+/// use angzarr_router::aggregate::FactEmit;
 /// use angzarr_router::error::{HandlerError, Refusal};
 /// let _ = FactEmit::<()>::none().then(|_, _| {
 ///     Err(HandlerError::from(Refusal::new(prost_types::Any::default())))
@@ -157,7 +157,7 @@ impl<S> std::fmt::Debug for Emit<S> {
 /// nor with a [`Refusal`]:
 ///
 /// ```compile_fail
-/// use angzarr_router::domain::FactEmit;
+/// use angzarr_router::aggregate::FactEmit;
 /// use angzarr_router::error::Refusal;
 /// let _ = FactEmit::<()>::none().then(|_, _| Err(Refusal::new(prost_types::Any::default())));
 /// ```
@@ -165,7 +165,7 @@ impl<S> std::fmt::Debug for Emit<S> {
 /// and a step cannot return a command's [`Emit`]:
 ///
 /// ```compile_fail
-/// use angzarr_router::domain::{Emit, FactEmit};
+/// use angzarr_router::aggregate::{Emit, FactEmit};
 /// let _ = FactEmit::<()>::none().then(|_, _| Ok(Emit::none()));
 /// ```
 pub struct FactEmit<S>(Emit<S>);
@@ -230,7 +230,7 @@ pub enum Continues {
 }
 
 /// Why a step is not idempotent on its own result
-/// ([`DomainDispatch::check_step_idempotent`]).
+/// ([`AggregateDispatch::check_step_idempotent`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum NotIdempotent {
     /// A run of the step failed.
@@ -257,25 +257,25 @@ type Decided = Result<Vec<Any>, Refusal>;
 type Step<'a, S> = Box<dyn FnOnce(&S) -> Result<Emit<S>, HandlerError> + 'a>;
 
 /// The dispatch table for one aggregate.
-pub struct DomainDispatch<S> {
+pub struct AggregateDispatch<S> {
     name: String,
-    domain: String,
+    aggregate: String,
     rebuilder: Rebuilder<S>,
     handlers: HashMap<String, HandlerFn<S>>,
     facts: HashMap<String, HandlerFn<S>>,
     rules_version: String,
 }
 
-impl<S> DomainDispatch<S> {
+impl<S> AggregateDispatch<S> {
     /// An empty aggregate table over a Rebuilder.
     pub fn new(
         name: impl Into<String>,
-        domain: impl Into<String>,
+        aggregate: impl Into<String>,
         rebuilder: Rebuilder<S>,
     ) -> Self {
-        DomainDispatch {
+        AggregateDispatch {
             name: name.into(),
-            domain: domain.into(),
+            aggregate: aggregate.into(),
             rebuilder,
             handlers: HashMap::new(),
             facts: HashMap::new(),
@@ -330,9 +330,9 @@ impl<S> DomainDispatch<S> {
         &self.name
     }
 
-    /// The aggregate's domain.
-    pub fn domain(&self) -> &str {
-        &self.domain
+    /// The aggregate's name.
+    pub fn aggregate(&self) -> &str {
+        &self.aggregate
     }
 
     /// The registered fully-qualified command type names.
@@ -506,5 +506,5 @@ impl<S> DomainDispatch<S> {
 }
 
 #[cfg(test)]
-#[path = "domain.test.rs"]
-mod domain_tests;
+#[path = "aggregate.test.rs"]
+mod aggregate_tests;

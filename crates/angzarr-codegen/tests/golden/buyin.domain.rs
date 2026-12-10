@@ -347,7 +347,7 @@ pub use ::angzarr_embedded::markup::CommandContext;
 /// metadata.
 pub use ::angzarr_embedded::markup::Refused;
 /// What a projector's handler reads besides the event: the stream
-/// it is from (its source domain and root), its sequence there and
+/// it is from (its source aggregate and root), its sequence there and
 /// when it was recorded.
 pub use ::angzarr_embedded::markup::ProjectionContext;
 /// What a process manager rolls back with (decision 14.74): each
@@ -380,7 +380,7 @@ pub use ::angzarr_embedded::markup::Report;
 /// fails with it as
 /// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a policy as its
 /// `Err`, since a policy reacts to events the application's own
-/// domains recorded. A diagnostic key and its args, never text; it
+/// aggregates recorded. A diagnostic key and its args, never text; it
 /// goes out as ROUTER_REASON_UNHANDLED_HANDLER_ERROR, the key its
 /// `cause`, and the runtime alerts it and dead-letters the input.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -480,7 +480,7 @@ impl ::angzarr_embedded::Payload for WalletStateCommand {
             .to_vec()
     }
 }
-/// What a policy sends WalletState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its domain and commands: the destination a process manager's compensation step names (decision 14.74).
+/// What a policy sends WalletState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
 #[derive(Clone, Debug, PartialEq)]
 pub enum WalletStateOutput {
     Deposit(Deposit),
@@ -488,7 +488,7 @@ pub enum WalletStateOutput {
     RecordBuyInRefused(RecordBuyInRefused),
 }
 impl ::angzarr_embedded::markup::CommandTarget for WalletStateOutput {
-    const DOMAIN: &'static str = "wallet";
+    const AGGREGATE: &'static str = "wallet";
     fn command_types() -> Vec<String> {
         vec!["buyin.v1.Deposit".to_string(), "buyin.v1.Hold".to_string()]
     }
@@ -647,7 +647,7 @@ impl ::angzarr_embedded::Payload for BuyInStateCommand {
             .to_vec()
     }
 }
-/// What a policy sends BuyInState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its domain and commands: the destination a process manager's compensation step names (decision 14.74).
+/// What a policy sends BuyInState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuyInStateOutput {
     StartBuyIn(StartBuyIn),
@@ -655,7 +655,7 @@ pub enum BuyInStateOutput {
     HoldLost(HoldLost),
 }
 impl ::angzarr_embedded::markup::CommandTarget for BuyInStateOutput {
-    const DOMAIN: &'static str = "buyin";
+    const AGGREGATE: &'static str = "buyin";
     fn command_types() -> Vec<String> {
         vec!["buyin.v1.StartBuyIn".to_string(), "buyin.v1.RecordHeld".to_string()]
     }
@@ -1256,7 +1256,7 @@ impl BuyInWalletPolicyRefusal {
 /// Each reaction takes the source stream's root, the event and its context, and
 /// returns what it sends its target, each with its target root: a command, or a
 /// fact the target declares, sent in the arm the target declares. Or its `Bug`:
-/// a defect, since a policy reacts to events the application's own domains
+/// a defect, since a policy reacts to events the application's own aggregates
 /// recorded. It returns only what its `sends` lists. Its one `refused`
 /// callback, required when a command it sends can refuse, takes the command
 /// refused, a choice of exactly those commands, and the refusal, a choice of
@@ -1384,7 +1384,7 @@ impl WalletBuyInPolicyRefusal {
 /// Each reaction takes the source stream's root, the event and its context, and
 /// returns what it sends its target, each with its target root: a command, or a
 /// fact the target declares, sent in the arm the target declares. Or its `Bug`:
-/// a defect, since a policy reacts to events the application's own domains
+/// a defect, since a policy reacts to events the application's own aggregates
 /// recorded. It returns only what its `sends` lists. Its one `refused`
 /// callback, required when a command it sends can refuse, takes the command
 /// refused, a choice of exactly those commands, and the refusal, a choice of

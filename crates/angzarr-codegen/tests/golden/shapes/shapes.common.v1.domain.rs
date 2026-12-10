@@ -30,7 +30,7 @@ pub use ::angzarr_embedded::markup::{Failed, Unrefusable};
 /// fails with it as
 /// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a policy as its
 /// `Err`, since a policy reacts to events the application's own
-/// domains recorded. A diagnostic key and its args, never text; it
+/// aggregates recorded. A diagnostic key and its args, never text; it
 /// goes out as ROUTER_REASON_UNHANDLED_HANDLER_ERROR, the key its
 /// `cause`, and the runtime alerts it and dead-letters the input.
 #[derive(Clone, Debug, PartialEq, Eq)]

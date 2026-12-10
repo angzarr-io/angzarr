@@ -5,8 +5,8 @@
 
 use prost_types::Any;
 
+use crate::aggregate::{AggregateDispatch, Emit, FactEmit};
 use crate::cpb;
-use crate::domain::{DomainDispatch, Emit, FactEmit};
 use crate::error::{AngzarrReason, CodedError};
 use crate::pb;
 use crate::policy::{self, PolicyDispatch};
@@ -19,8 +19,8 @@ use crate::router::{
     RouterBuilder,
 };
 use crate::test_support::{
-    accepted, command_page, event_page, fact_page, fresh_rebuilder, now, uuid_of, LedgerState,
-    TestState,
+    accepted, command_page, event_page, fact_page, facts_of, fresh_rebuilder, now, uuid_of,
+    LedgerState, TestState,
 };
 use crate::type_url;
 
@@ -31,21 +31,25 @@ fn any_of_type(fq: &str) -> Any {
     }
 }
 
-/// An aggregate in `domain` handling `commands`, each emitting one event
+/// An aggregate in `aggregate` handling `commands`, each emitting one event
 /// tagged (type URL) with `label`.
-fn aggregate(label: &'static str, domain: &str, commands: &[&str]) -> DomainDispatch<TestState> {
-    let mut agg = DomainDispatch::new(label, domain, fresh_rebuilder());
+fn aggregate(
+    label: &'static str,
+    aggregate: &str,
+    commands: &[&str],
+) -> AggregateDispatch<TestState> {
+    let mut agg = AggregateDispatch::new(label, aggregate, fresh_rebuilder());
     for c in commands {
         agg = agg.on_command(c, move |_, _, _| Ok(Emit::of([any_of_type(label)])));
     }
     agg
 }
 
-fn command(domain: &str, fq: &str) -> cpb::HandleRequest {
+fn command(aggregate: &str, fq: &str) -> cpb::HandleRequest {
     cpb::HandleRequest {
         command: Some(pb::CommandBook {
             cover: Some(pb::Cover {
-                domain: domain.to_string(),
+                aggregate: aggregate.to_string(),
                 ..Default::default()
             }),
             page: Some(command_page(any_of_type(fq))),
@@ -54,12 +58,12 @@ fn command(domain: &str, fq: &str) -> cpb::HandleRequest {
     }
 }
 
-/// A fact of `fq` recorded to `domain`.
-fn fact(domain: &str, fq: &str) -> cpb::RecordRequest {
+/// A fact of `fq` recorded to `aggregate`.
+fn fact(aggregate: &str, fq: &str) -> cpb::RecordRequest {
     cpb::RecordRequest {
         fact: Some(pb::ReferenceBook {
             cover: Some(pb::Cover {
-                domain: domain.to_string(),
+                aggregate: aggregate.to_string(),
                 ..Default::default()
             }),
             page: Some(fact_page(any_of_type(fq))),
@@ -96,9 +100,9 @@ fn pm(name: &'static str) -> ProcessManagerDispatch<LedgerState> {
         })
 }
 
-fn pm_request(domain: &str) -> cpb::ProcessManagerRequest {
+fn pm_request(aggregate: &str) -> cpb::ProcessManagerRequest {
     cpb::ProcessManagerRequest {
-        events: trigger(domain).events,
+        events: trigger(aggregate).events,
         ..Default::default()
     }
 }
@@ -186,11 +190,11 @@ fn a_router_dispatches_commands_and_facts_to_its_aggregate() {
     crate::test_support::assert_bug(&err);
 }
 
-fn trigger(domain: &str) -> cpb::ReactRequest {
+fn trigger(aggregate: &str) -> cpb::ReactRequest {
     cpb::ReactRequest {
         events: Some(pb::EventBook {
             cover: Some(pb::Cover {
-                domain: domain.to_string(),
+                aggregate: aggregate.to_string(),
                 ..Default::default()
             }),
             pages: vec![event_page(any_of_type("test.Created"))],
@@ -218,9 +222,9 @@ fn a_router_runs_its_policy() {
             .outputs,
         policy::caused_by(vec![reserve()], pb::Sequence::at(0))
     );
-    // Decision 14.42: the coordinator delivers only the input domain's
+    // Decision 14.42: the coordinator delivers only the input aggregate's
     // events, and the router guards no envelope: a trigger from another
-    // domain is handled all the same.
+    // aggregate is handled all the same.
     assert_eq!(
         now(router.dispatch_react(&trigger("billing")))
             .expect("policy")
@@ -232,7 +236,7 @@ fn a_router_runs_its_policy() {
 
 // A process manager is an event handler with its own state (decision
 // 14.118): the router hands it a book of events and answers its events,
-// its outputs and its rules version; Translate reaches its one callback.
+// its outputs and its rules version; ReactToRefusal reaches its one callback.
 #[test]
 fn a_router_runs_its_process_manager() {
     let router = RouterBuilder::new()
@@ -240,20 +244,25 @@ fn a_router_runs_its_process_manager() {
         .build()
         .expect("build");
     let resp = now(router.dispatch_pm_react(&pm_request("order"))).expect("pm");
-    assert_eq!(label_of(&resp.events), "test.Started");
+    let events: Vec<Any> = (resp.events.iter())
+        .filter_map(|e| e.event.clone())
+        .collect();
+    assert_eq!(label_of(&events), "test.Started");
     assert_eq!(resp.rules_version, "9");
     assert_eq!(
         resp.outputs,
         policy::caused_by(vec![reserve()], pb::Sequence::at(0))
     );
-    let resp = now(router.dispatch_pm_translate(&cpb::ProcessManagerTranslateRequest::default()))
+    let resp =
+        now(router
+            .dispatch_pm_react_to_refusal(&cpb::ProcessManagerReactToRefusalRequest::default()))
         .expect("translated");
     assert!(resp.events.is_empty() && resp.outputs.is_empty());
 }
 
-fn run(domain: &str) -> cpb::ProjectRequest {
+fn run(aggregate: &str) -> cpb::ProjectRequest {
     cpb::ProjectRequest {
-        events: trigger(domain).events,
+        events: trigger(aggregate).events,
     }
 }
 
@@ -294,7 +303,7 @@ fn a_router_refuses_dispatch_of_another_kind() {
             ),
             (
                 "policy",
-                now(router.dispatch_translate(&cpb::TranslateRequest::default())).err(),
+                now(router.dispatch_react_to_refusal(&cpb::ReactToRefusalRequest::default())).err(),
             ),
             (
                 "process manager",
@@ -302,8 +311,10 @@ fn a_router_refuses_dispatch_of_another_kind() {
             ),
             (
                 "process manager",
-                now(router.dispatch_pm_translate(&cpb::ProcessManagerTranslateRequest::default()))
-                    .err(),
+                now(router.dispatch_pm_react_to_refusal(
+                    &cpb::ProcessManagerReactToRefusalRequest::default(),
+                ))
+                .err(),
             ),
             (
                 "projector",
@@ -412,7 +423,7 @@ fn a_router_refuses_another_component_naming_both() {
 #[test]
 fn a_dyn_twin_is_its_component_again() {
     let agg: Box<dyn DynCommandHandler> = Box::new(
-        DomainDispatch::new("agg", "agg", Rebuilder::<LedgerState>::of_message())
+        AggregateDispatch::new("agg", "agg", Rebuilder::<LedgerState>::of_message())
             .with_rules_version("3")
             .on_command("test.Start", |_, _, _| Ok(Emit::none()))
             .on_fact("test.Seen", |_, _, _| Ok(FactEmit::none())),
@@ -453,9 +464,9 @@ fn a_dyn_twin_is_its_component_again() {
         "9"
     );
     assert_eq!(
-        now(ProcessManagerHandler::translate(
+        now(ProcessManagerHandler::react_to_refusal(
             &boxed_pm,
-            &cpb::ProcessManagerTranslateRequest::default()
+            &cpb::ProcessManagerReactToRefusalRequest::default()
         ))
         .expect("translated")
         .rules_version,
@@ -477,8 +488,8 @@ fn a_dyn_twin_is_its_component_again() {
 
 // --- the registration descriptor (types.proto ComponentDescriptor) -----------
 
-fn ledger(version: &str) -> DomainDispatch<LedgerState> {
-    DomainDispatch::new("ledger", "ledger", Rebuilder::of_message())
+fn ledger(version: &str) -> AggregateDispatch<LedgerState> {
+    AggregateDispatch::new("ledger", "ledger", Rebuilder::of_message())
         .with_rules_version(version)
         .on_command("test.Ledger", |_, _, _| Ok(Emit::none()))
 }
@@ -494,7 +505,7 @@ fn describe_answers_the_descriptor_it_was_given_unchanged() {
         rules_version: String::new(),
         kind: Some(pb::component_descriptor::Kind::Policy(
             pb::PolicyDescriptor {
-                output_domain: "inventory".to_string(),
+                output_aggregate: "inventory".to_string(),
                 ..Default::default()
             },
         )),
@@ -521,7 +532,7 @@ impl PolicyComponent for Relay {
     fn name(&self) -> &str {
         "relay"
     }
-    fn input_domains(&self) -> &[String] {
+    fn input_aggregates(&self) -> &[String] {
         static SOURCES: std::sync::LazyLock<Vec<String>> =
             std::sync::LazyLock::new(|| vec!["order".to_string()]);
         &SOURCES
@@ -536,10 +547,10 @@ impl PolicyComponent for Relay {
             outputs: vec![reserve()],
         })
     }
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        req: &cpb::TranslateRequest,
-    ) -> Result<cpb::TranslateResponse, CodedError> {
+        req: &cpb::ReactToRefusalRequest,
+    ) -> Result<cpb::ReactResponse, CodedError> {
         let refused = req
             .command
             .as_ref()
@@ -547,15 +558,18 @@ impl PolicyComponent for Relay {
             .and_then(|page| page.payload.as_ref())
             .map(|payload| payload.type_url.clone())
             .unwrap_or_default();
-        Ok(cpb::TranslateResponse {
-            fact: Some(any_of_type(&format!("relayed{refused}"))),
+        Ok(cpb::ReactResponse {
+            outputs: vec![policy::fact(
+                None,
+                any_of_type(&format!("relayed{refused}")),
+            )],
         })
     }
 }
 
 /// A refusal of a `test.Reserve` command, triggered by an `order` event.
-fn reserve_refused() -> cpb::TranslateRequest {
-    cpb::TranslateRequest {
+fn reserve_refused() -> cpb::ReactToRefusalRequest {
+    cpb::ReactToRefusalRequest {
         trigger: trigger("order").events,
         command: Some(pb::CommandBook {
             page: Some(command_page(any_of_type("test.Reserve"))),
@@ -571,7 +585,7 @@ fn reserve_refused() -> cpb::TranslateRequest {
 fn a_hand_written_policy_answers_through_policy_component() {
     let boxed: Box<dyn DynPolicyComponent> = Box::new(Relay);
     assert_eq!(PolicyComponent::name(&boxed), "relay");
-    assert_eq!(PolicyComponent::input_domains(&boxed), ["order"]);
+    assert_eq!(PolicyComponent::input_aggregates(&boxed), ["order"]);
     assert_eq!(PolicyComponent::sends(&boxed), ["test.Reserve"]);
     assert_eq!(
         now(PolicyComponent::react(&boxed, &trigger("order")))
@@ -580,10 +594,14 @@ fn a_hand_written_policy_answers_through_policy_component() {
         [reserve()]
     );
     assert_eq!(
-        now(PolicyComponent::translate(&boxed, &reserve_refused()))
+        facts_of(
+            now(PolicyComponent::react_to_refusal(
+                &boxed,
+                &reserve_refused()
+            ))
             .expect("answered")
-            .fact,
-        Some(any_of_type("relayed/test.Reserve"))
+        ),
+        [any_of_type("relayed/test.Reserve")]
     );
 }
 
@@ -597,10 +615,10 @@ fn a_policy_dispatch_answers_through_policy_component() {
         .on_refused(|_, _, _| Ok(any_of_type("test.ReserveFailed")));
     let policy: &dyn DynPolicyComponent = &dispatch;
     assert_eq!(PolicyComponent::name(policy), "s");
-    assert_eq!(PolicyComponent::input_domains(policy), ["order"]);
+    assert_eq!(PolicyComponent::input_aggregates(policy), ["order"]);
     assert_eq!(PolicyComponent::sends(policy), ["test.Reserve"]);
     assert_eq!(PolicyComponent::name(&dispatch), "s");
-    assert_eq!(PolicyComponent::input_domains(&dispatch), ["order"]);
+    assert_eq!(PolicyComponent::input_aggregates(&dispatch), ["order"]);
     assert_eq!(
         now(PolicyComponent::react(policy, &trigger("order")))
             .expect("policy")
@@ -608,16 +626,24 @@ fn a_policy_dispatch_answers_through_policy_component() {
         policy::caused_by(vec![reserve()], pb::Sequence::at(0))
     );
     assert_eq!(
-        now(PolicyComponent::translate(policy, &reserve_refused()))
+        facts_of(
+            now(PolicyComponent::react_to_refusal(
+                policy,
+                &reserve_refused()
+            ))
             .expect("translated")
-            .fact,
-        Some(any_of_type("test.ReserveFailed"))
+        ),
+        [any_of_type("test.ReserveFailed")]
     );
     let boxed: Box<dyn DynPolicyComponent> = Box::new(dispatch);
     assert_eq!(
-        now(PolicyComponent::translate(&boxed, &reserve_refused()))
+        facts_of(
+            now(PolicyComponent::react_to_refusal(
+                &boxed,
+                &reserve_refused()
+            ))
             .expect("translated")
-            .fact,
-        Some(any_of_type("test.ReserveFailed"))
+        ),
+        [any_of_type("test.ReserveFailed")]
     );
 }

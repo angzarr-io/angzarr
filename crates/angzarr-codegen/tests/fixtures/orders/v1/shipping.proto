@@ -11,11 +11,11 @@ import "orders/v1/orders.proto";
 message OrderToShippingPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-order-shipping"
-    policy: {output_domain: "shipping"}
+    policy: {output_aggregate: "shipping"}
   };
 }
 
-// An event of the order domain, as the shipping policy sees it: reached
+// An event of the order aggregate, as the shipping policy sees it: reached
 // from its own file's marker.
 message OrderShipped {
   option (io.angzarr.v1.event) = {component: "orders.v1.OrderToShippingPolicy"};
@@ -24,8 +24,8 @@ message OrderShipped {
   string customer = 1;
 }
 
-// A second event of the order domain: its owner is the same, so the
-// shipping policy's source is still the one domain.
+// A second event of the order aggregate: its owner is the same, so the
+// shipping policy's source is still the one aggregate.
 message OrderPacked {
   option (io.angzarr.v1.event) = {component: "orders.v1.OrderToShippingPolicy"};
   option (io.angzarr.v1.event) = {component: "orders.v1.OrderState"};
@@ -39,7 +39,7 @@ message OrderPacked {
 message FulfillmentToShippingPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-fulfillment-shipping"
-    policy: {output_domain: "shipping"}
+    policy: {output_aggregate: "shipping"}
   };
 }
 

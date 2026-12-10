@@ -7,7 +7,7 @@ const ROOT: [u8; 16] = [7; 16];
 
 fn cover(edition: Option<&str>, root: Option<Vec<u8>>) -> Cover {
     Cover {
-        domain: "account".to_string(),
+        aggregate: "account".to_string(),
         root: root.map(|r| v1::Uuid { value: r.into() }),
         edition: edition.map(str::to_string),
     }
@@ -20,7 +20,7 @@ fn a_stream_ref_round_trips_through_its_cover() {
         StreamRef::in_edition("account", "what-if", Uuid::from_bytes(ROOT)),
     ] {
         let c = s.to_cover();
-        assert_eq!(c.domain, "account");
+        assert_eq!(c.aggregate, "account");
         assert_eq!(c.edition.as_deref(), s.edition);
         assert_eq!(c.root, Some(v1::Uuid::from_bytes(ROOT)));
         assert_eq!(StreamRef::try_from(&c), Ok(s));
@@ -50,7 +50,7 @@ fn a_malformed_cover_is_no_stream() {
 }
 
 /// The derived order is the listing order (`covers`): main first, then
-/// each edition by name, then root as bytes, within a domain.
+/// each edition by name, then root as bytes, within an aggregate.
 #[test]
 fn stream_refs_order_as_covers_lists_them() {
     let root = |n| Uuid::from_bytes([n; 16]);

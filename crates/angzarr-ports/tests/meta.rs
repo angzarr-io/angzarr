@@ -63,12 +63,12 @@ enum Bug {
     ForgetsTheEnd,
     /// Its head's instant is the stream's first event's.
     HeadFirstInstant,
-    /// It keys a stream by domain and root, so an edition's is main's.
+    /// It keys a stream by aggregate and root, so an edition's is main's.
     IgnoresTheEdition,
-    /// It lists a domain's streams by root first.
+    /// It lists an aggregate's streams by root first.
     ListsByRoot,
     // ---- dedup
-    /// It finds a command's events on every stream of the domain.
+    /// It finds a command's events on every stream of the aggregate.
     FindsAcrossStreams,
     /// It indexes a command's events but not a fact's.
     FactsUnindexed,
@@ -237,15 +237,15 @@ enum Bug {
     // ---- core's reads
     /// `read_until_time` excludes events recorded at `until`.
     UntilTimeExclusive,
-    /// `read_by_correlation` ignores its domain.
-    CorrelationIgnoresDomain,
+    /// `read_by_correlation` ignores its aggregate.
+    CorrelationIgnoresAggregate,
     /// `read_by_correlation` ignores its edition.
     CorrelationIgnoresEdition,
     /// `list_streams` orders by root first.
     ListStreamsByRoot,
-    /// `list_streams` lists every domain's streams, whatever domain it is
+    /// `list_streams` lists every aggregate's streams, whatever aggregate it is
     /// given.
-    ListStreamsIgnoresDomain,
+    ListStreamsIgnoresAggregate,
     /// `processed` answers every handler's positions.
     ProcessedAnyHandler,
     /// `processed` answers a position put back to 0.
@@ -283,7 +283,7 @@ enum Bug {
     LetterLosesOccurredAt,
     /// A letter about a malformed stream is dropped, the rest landing.
     MalformedLetterDropped,
-    /// A stream's letters are read with every stream's of its domain.
+    /// A stream's letters are read with every stream's of its aggregate.
     LettersAcrossStreams,
     /// A stream's letters are read by component first.
     LettersByComponent,
@@ -297,14 +297,14 @@ enum Bug {
     RemovalCountsKeys,
     /// A removal removes nothing, and says it did.
     RemovalIsANoOp,
-    /// A drain takes every stream's letters of the domain.
-    DrainTakesTheDomain,
+    /// A drain takes every stream's letters of the aggregate.
+    DrainTakesTheAggregate,
     /// A drain reads and removes nothing.
     DrainKeeps,
     /// `dead_lettered` lists a stream once per letter.
     DeadLetteredRepeats,
-    /// `dead_lettered` ignores its domain.
-    DeadLetteredAnyDomain,
+    /// `dead_lettered` ignores its aggregate.
+    DeadLetteredAnyAggregate,
     #[cfg(feature = "purge")]
     /// A purge keeps the stream's letters.
     PurgeKeepsLetters,
@@ -377,11 +377,15 @@ struct Owned(String, Option<String>, Uuid);
 
 impl Owned {
     fn of(s: StreamRef<'_>) -> Owned {
-        Owned(s.domain.to_string(), s.edition.map(str::to_string), s.root)
+        Owned(
+            s.aggregate.to_string(),
+            s.edition.map(str::to_string),
+            s.root,
+        )
     }
     fn get(&self) -> StreamRef<'_> {
         StreamRef {
-            domain: &self.0,
+            aggregate: &self.0,
             edition: self.1.as_deref(),
             root: self.2,
         }
@@ -960,7 +964,7 @@ impl EventStore for Broken {
         let stream = self.keyed(stream);
         if self.is(Bug::FindsAcrossStreams) {
             let mut found = Vec::new();
-            for cover in self.inner.covers(stream.domain).await? {
+            for cover in self.inner.covers(stream.aggregate).await? {
                 let other = StreamRef::try_from(&cover)?;
                 found.extend(self.inner.find_command(other, command_id).await?);
             }
@@ -981,11 +985,11 @@ impl EventStore for Broken {
         Ok(found)
     }
 
-    async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        let mut covers = self.inner.covers(domain).await?;
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        let mut covers = self.inner.covers(aggregate).await?;
         if self.is(Bug::EmptyAppendCreates) {
             for s in self.shared.created.lock().unwrap().iter() {
-                if s.0 == domain {
+                if s.0 == aggregate {
                     covers.push(s.get().to_cover());
                 }
             }
@@ -1022,7 +1026,7 @@ impl SnapshotStore for Broken {
             let head = self.inner.head(stream).await?.next_sequence;
             self.inner
                 .write(Write::append(
-                    stream.domain,
+                    stream.aggregate,
                     stream,
                     head,
                     &[contract::page(head, 0)],
@@ -1123,7 +1127,7 @@ impl Broken {
                 self.inner.purge(stream, actual).await?;
                 (self
                     .inner
-                    .write(Write::append(stream.domain, stream, 0, &pages)))
+                    .write(Write::append(stream.aggregate, stream, 0, &pages)))
                 .await?;
                 self.put_positions(stream, kept).await?;
             }
@@ -1140,7 +1144,7 @@ impl Purge for Broken {
             return Ok(self.inner.head(stream).await?.next_sequence);
         }
         if self.is(Bug::PurgeUnforkedTakesMain) && stream.edition.is_some() {
-            let main = StreamRef::main(stream.domain, stream.root);
+            let main = StreamRef::main(stream.aggregate, stream.root);
             let head = self.inner.head(main).await?.next_sequence;
             if head == expected {
                 self.inner.purge(main, head).await?;
@@ -1395,11 +1399,11 @@ impl ReadStore for Broken {
 }
 
 impl ReadUnit for BrokenRead {
-    async fn covers(&mut self, domain: &str) -> Result<Vec<Cover>, StoreError> {
+    async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         if self.store.is(Bug::ReadUnitIsLive) {
-            return self.store.covers(domain).await;
+            return self.store.covers(aggregate).await;
         }
-        self.inner.covers(domain).await
+        self.inner.covers(aggregate).await
     }
 
     async fn read(
@@ -1492,14 +1496,14 @@ impl ReadUntilTime for Broken {
 impl ReadByCorrelation for Broken {
     async fn read_by_correlation(
         &self,
-        domain: Option<&str>,
+        aggregate: Option<&str>,
         edition: Option<&str>,
         correlation_id: Uuid,
     ) -> Result<Vec<EventBook>, StoreError> {
-        let domain = if self.is(Bug::CorrelationIgnoresDomain) {
+        let aggregate = if self.is(Bug::CorrelationIgnoresAggregate) {
             None
         } else {
-            domain
+            aggregate
         };
         let edition = if self.is(Bug::CorrelationIgnoresEdition) {
             None
@@ -1507,15 +1511,15 @@ impl ReadByCorrelation for Broken {
             edition
         };
         self.inner
-            .read_by_correlation(domain, edition, correlation_id)
+            .read_by_correlation(aggregate, edition, correlation_id)
             .await
     }
 }
 
 impl ListStreams for Broken {
-    async fn list_streams(&self, domain: Option<&str>) -> Result<Vec<Cover>, StoreError> {
-        let domain = domain.filter(|_| !self.is(Bug::ListStreamsIgnoresDomain));
-        let mut all = self.inner.list_streams(domain).await?;
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+        let aggregate = aggregate.filter(|_| !self.is(Bug::ListStreamsIgnoresAggregate));
+        let mut all = self.inner.list_streams(aggregate).await?;
         if self.is(Bug::ListStreamsByRoot) {
             all.sort_by_key(|c| c.root.clone().map(|r| r.value));
         }
@@ -1589,7 +1593,7 @@ impl DeadLetterStore for Broken {
             Bug::LettersFallThrough => self.inner.dead_letters(main_of(stream)).await?,
             Bug::LettersAcrossStreams => {
                 let mut every = Vec::new();
-                for cover in self.inner.dead_lettered(stream.domain).await? {
+                for cover in self.inner.dead_lettered(stream.aggregate).await? {
                     let s = StreamRef::try_from(&cover)?;
                     every.extend(self.inner.dead_letters(s).await?);
                 }
@@ -1611,11 +1615,11 @@ impl DeadLetterStore for Broken {
         self.inner.dead_letter(key).await
     }
 
-    async fn dead_lettered(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        if self.is(Bug::DeadLetteredAnyDomain) {
+    async fn dead_lettered(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        if self.is(Bug::DeadLetteredAnyAggregate) {
             let mut every = Vec::new();
             for cover in self.inner.list_streams(None).await? {
-                every.extend(self.inner.dead_lettered(&cover.domain).await?);
+                every.extend(self.inner.dead_lettered(&cover.aggregate).await?);
             }
             for d in ["ledger", "order", "nothing"] {
                 every.extend(self.inner.dead_lettered(d).await?);
@@ -1630,7 +1634,7 @@ impl DeadLetterStore for Broken {
             every.dedup();
             return Ok(every);
         }
-        let streams = self.inner.dead_lettered(domain).await?;
+        let streams = self.inner.dead_lettered(aggregate).await?;
         if !self.is(Bug::DeadLetteredRepeats) {
             return Ok(streams);
         }
@@ -1652,9 +1656,9 @@ impl DeadLetterStore for Broken {
     ) -> Result<Vec<DeadLetter>, StoreError> {
         match self.bug {
             Bug::DrainKeeps => self.inner.dead_letters(stream).await,
-            Bug::DrainTakesTheDomain => {
+            Bug::DrainTakesTheAggregate => {
                 let drained = self.inner.drain_dead_letters(stream).await?;
-                for cover in self.inner.dead_lettered(stream.domain).await? {
+                for cover in self.inner.dead_lettered(stream.aggregate).await? {
                     self.inner
                         .drain_dead_letters(StreamRef::try_from(&cover)?)
                         .await?;
@@ -1688,6 +1692,7 @@ fn key_derived(page: &EventPage) -> Option<Uuid> {
             fact_cause::Provenance::Produced(_) => Uuid::try_from(cause.fact_id.as_ref()?).ok(),
         },
         Causation::Command(cause) => Uuid::try_from(cause.command_id.as_ref()?).ok(),
+        Causation::Event(_) => None,
     }
 }
 
@@ -2030,7 +2035,7 @@ fn the_read_checks_catch_a_wrong_range_start_or_end() {
 #[test]
 fn the_stream_checks_catch_a_lost_edition_and_a_wrong_order() {
     catches!(
-        a_stream_is_domain_edition_and_root,
+        a_stream_is_aggregate_edition_and_root,
         broken,
         IgnoresTheEdition
     );
@@ -2383,18 +2388,18 @@ fn the_core_read_checks_catch_a_wrong_bound_filter_or_order() {
     catches!(
         read_by_correlation_gives_one_book_per_stream,
         broken,
-        CorrelationIgnoresDomain,
+        CorrelationIgnoresAggregate,
         CorrelationIgnoresEdition,
     );
     catches!(
-        list_streams_is_every_domains_covers_in_order,
+        list_streams_is_every_aggregates_covers_in_order,
         broken,
         ListStreamsByRoot
     );
     catches!(
-        list_streams_for_a_domain_is_that_domains_covers,
+        list_streams_for_an_aggregate_is_that_aggregates_covers,
         broken,
-        ListStreamsIgnoresDomain
+        ListStreamsIgnoresAggregate
     );
     catches!(
         processed_is_a_handlers_record_in_stream_order,
@@ -2495,7 +2500,7 @@ fn an_honest_broken_store_passes_every_check() {
         a_read_of_no_such_stream_is_empty_at_zero,
         a_read_past_the_end_is_empty_but_knows_the_end,
         head_is_the_next_sequence_and_the_last_recorded_at,
-        a_stream_is_domain_edition_and_root,
+        a_stream_is_aggregate_edition_and_root,
         covers_orders_main_first_then_by_edition_and_root,
         an_unforked_edition_stream_reads_as_main,
         an_edition_stream_takes_only_a_fork_as_its_first_own_event,
@@ -2524,8 +2529,8 @@ fn an_honest_broken_store_passes_every_check() {
         a_change_token_changes_when_its_own_store_commits,
         read_until_time_is_the_prefix_recorded_by_then,
         read_by_correlation_gives_one_book_per_stream,
-        list_streams_is_every_domains_covers_in_order,
-        list_streams_for_a_domain_is_that_domains_covers,
+        list_streams_is_every_aggregates_covers_in_order,
+        list_streams_for_an_aggregate_is_that_aggregates_covers,
         processed_is_a_handlers_record_in_stream_order,
         an_outbox_entry_lands_with_its_write_or_not_at_all,
         a_write_clears_outbox_entries_with_its_own,
@@ -2544,7 +2549,7 @@ fn an_honest_broken_store_passes_every_check() {
         a_dead_letter_written_again_replaces_the_one_kept,
         dead_letters_are_removed_by_key,
         a_drain_takes_one_streams_dead_letters,
-        dead_lettered_lists_a_domains_streams_holding_letters,
+        dead_lettered_lists_an_aggregates_streams_holding_letters,
         a_dead_letter_on_a_malformed_stream_refuses_its_write,
         a_write_holding_another_components_letter_is_refused,
         dead_letters_written_drained_and_removed_change_the_change_token,
@@ -3009,8 +3014,8 @@ mod migrations {
             self.data.find_command(stream, command_id).await
         }
 
-        async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-            self.data.covers(domain).await
+        async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+            self.data.covers(aggregate).await
         }
     }
 
@@ -3424,18 +3429,18 @@ fn a_drain_takes_one_streams_dead_letters_catches_too_much_or_nothing() {
     catches!(
         a_drain_takes_one_streams_dead_letters,
         broken,
-        DrainTakesTheDomain,
+        DrainTakesTheAggregate,
         DrainKeeps,
     );
 }
 
 #[test]
-fn dead_lettered_catches_repeats_and_other_domains() {
+fn dead_lettered_catches_repeats_and_other_aggregates() {
     catches!(
-        dead_lettered_lists_a_domains_streams_holding_letters,
+        dead_lettered_lists_an_aggregates_streams_holding_letters,
         broken,
         DeadLetteredRepeats,
-        DeadLetteredAnyDomain,
+        DeadLetteredAnyAggregate,
         DrainKeeps,
     );
 }
@@ -3570,7 +3575,7 @@ impl angzarr_ports::contract::changes::ChangesFixture for BrokenFeed {
             let pages = [page(sequence, 255)];
             self.broken
                 .inner
-                .write(Write::append(stream.domain, stream, sequence, &pages))
+                .write(Write::append(stream.aggregate, stream, sequence, &pages))
                 .await
                 .unwrap();
         }

@@ -46,7 +46,7 @@ pub trait DynEventStore: MaybeSend + MaybeSync {
         stream: StreamRef<'a>,
         command_id: Uuid,
     ) -> BoxFuture<'a, Result<Vec<EventPage>, StoreError>>;
-    fn covers<'a>(&'a self, domain: &'a str) -> BoxFuture<'a, Result<Vec<Cover>, StoreError>>;
+    fn covers<'a>(&'a self, aggregate: &'a str) -> BoxFuture<'a, Result<Vec<Cover>, StoreError>>;
     fn health(&self) -> BoxFuture<'_, Result<(), StoreError>>;
 }
 
@@ -91,7 +91,7 @@ pub trait DynReadUntilTime: MaybeSend + MaybeSync {
 pub trait DynReadByCorrelation: MaybeSend + MaybeSync {
     fn read_by_correlation<'a>(
         &'a self,
-        domain: Option<&'a str>,
+        aggregate: Option<&'a str>,
         edition: Option<&'a str>,
         correlation_id: Uuid,
     ) -> BoxFuture<'a, Result<Vec<EventBook>, StoreError>>;
@@ -111,7 +111,7 @@ pub trait DynEditionKnown: MaybeSend + MaybeSync {
 pub trait DynListStreams: MaybeSend + MaybeSync {
     fn list_streams<'a>(
         &'a self,
-        domain: Option<&'a str>,
+        aggregate: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<Cover>, StoreError>>;
 }
 
@@ -154,8 +154,8 @@ impl<T: EventStore> DynEventStore for T {
     ) -> BoxFuture<'a, Result<Vec<EventPage>, StoreError>> {
         Box::pin(EventStore::find_command(self, stream, command_id))
     }
-    fn covers<'a>(&'a self, domain: &'a str) -> BoxFuture<'a, Result<Vec<Cover>, StoreError>> {
-        Box::pin(EventStore::covers(self, domain))
+    fn covers<'a>(&'a self, aggregate: &'a str) -> BoxFuture<'a, Result<Vec<Cover>, StoreError>> {
+        Box::pin(EventStore::covers(self, aggregate))
     }
     fn health(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(EventStore::health(self))
@@ -210,13 +210,13 @@ impl<T: ReadUntilTime> DynReadUntilTime for T {
 impl<T: ReadByCorrelation> DynReadByCorrelation for T {
     fn read_by_correlation<'a>(
         &'a self,
-        domain: Option<&'a str>,
+        aggregate: Option<&'a str>,
         edition: Option<&'a str>,
         correlation_id: Uuid,
     ) -> BoxFuture<'a, Result<Vec<EventBook>, StoreError>> {
         Box::pin(ReadByCorrelation::read_by_correlation(
             self,
-            domain,
+            aggregate,
             edition,
             correlation_id,
         ))
@@ -238,9 +238,9 @@ impl<T: EditionKnown> DynEditionKnown for T {
 impl<T: ListStreams> DynListStreams for T {
     fn list_streams<'a>(
         &'a self,
-        domain: Option<&'a str>,
+        aggregate: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<Cover>, StoreError>> {
-        Box::pin(ListStreams::list_streams(self, domain))
+        Box::pin(ListStreams::list_streams(self, aggregate))
     }
 }
 
@@ -281,8 +281,8 @@ impl EventStore for dyn DynStore + '_ {
     ) -> Result<Vec<EventPage>, StoreError> {
         DynEventStore::find_command(self, stream, command_id).await
     }
-    async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        DynEventStore::covers(self, domain).await
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        DynEventStore::covers(self, aggregate).await
     }
     async fn health(&self) -> Result<(), StoreError> {
         DynEventStore::health(self).await
@@ -321,11 +321,11 @@ impl ReadUntilTime for dyn DynReadUntilTime + '_ {
 impl ReadByCorrelation for dyn DynReadByCorrelation + '_ {
     async fn read_by_correlation(
         &self,
-        domain: Option<&str>,
+        aggregate: Option<&str>,
         edition: Option<&str>,
         correlation_id: Uuid,
     ) -> Result<Vec<EventBook>, StoreError> {
-        DynReadByCorrelation::read_by_correlation(self, domain, edition, correlation_id).await
+        DynReadByCorrelation::read_by_correlation(self, aggregate, edition, correlation_id).await
     }
 }
 

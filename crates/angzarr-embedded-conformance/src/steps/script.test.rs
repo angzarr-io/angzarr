@@ -51,8 +51,8 @@ fn race_cap(w: &mut Coordinator, runs: u32) {
 #[given(
     regex = r"^the (\w+) aggregate declares (?:facts? )?(\w+)(?: and (\w+))?(?: (?:an? )?facts?)?(?:,? (?:each )?with the \(fact\) option)?$"
 )]
-fn declares_facts(w: &mut Coordinator, domain: String, first: String, second: String) {
-    let business = w.business(&domain);
+fn declares_facts(w: &mut Coordinator, aggregate: String, first: String, second: String) {
+    let business = w.business(&aggregate);
     business.declare_fact(&first);
     if !second.is_empty() {
         business.declare_fact(&second);

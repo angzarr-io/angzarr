@@ -76,7 +76,7 @@ pub(crate) struct Advance<'a> {
 /// a write of their own ([`Port::write_letters`]).
 pub(crate) trait Port {
     /// One step's write: `pages` to `stream` at `expected`, as the stream's
-    /// domain's; once it lands, the pages published (when the kernel
+    /// aggregate's; once it lands, the pages published (when the kernel
     /// publishes, [`crate::Publishes`]); then, when there are any, the
     /// step's `positions` ((handler,
     /// the stream it consumes, its next sequence)) as
@@ -141,8 +141,8 @@ pub(crate) trait Port {
         trigger: Option<(&Cover, u64)>,
     ) -> impl Future<Output = Result<(), StoreError>>;
 
-    /// Every stream of `domain` holding an event.
-    fn covers(&mut self, domain: &str) -> impl Future<Output = Result<Vec<Cover>, StoreError>>;
+    /// Every stream of `aggregate` holding an event.
+    fn covers(&mut self, aggregate: &str) -> impl Future<Output = Result<Vec<Cover>, StoreError>>;
 }
 
 /// Write `letters` as their components' own: one write per component,
@@ -217,7 +217,7 @@ impl<S: Store> Port for StorePort<'_, S> {
         positions: &[Advance<'_>],
     ) -> Result<u64, StoreError> {
         let write = Write::append(
-            &stream.domain,
+            &stream.aggregate,
             StreamRef::try_from(stream)?,
             expected,
             pages,
@@ -314,7 +314,7 @@ impl<S: Store> Port for StorePort<'_, S> {
         write_owned_letters(self.store, &letters).await
     }
 
-    async fn covers(&mut self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        self.store.covers(domain).await
+    async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.store.covers(aggregate).await
     }
 }

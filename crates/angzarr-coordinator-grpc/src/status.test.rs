@@ -8,7 +8,7 @@ fn coded() -> Coded {
         Code::FailedPrecondition,
         "ANGZARR_REASON_SEQUENCE_MISMATCH",
         [
-            ("domain".to_string(), "player".to_string()),
+            ("aggregate".to_string(), "player".to_string()),
             ("cause.errno".to_string(), "111".to_string()),
         ],
     )
@@ -28,8 +28,8 @@ fn a_refusal_is_a_status_with_errorinfo_reason_and_args() {
     assert_eq!(
         info.metadata.into_iter().collect::<Vec<_>>(),
         [
+            ("aggregate".to_string(), "player".to_string()),
             ("cause.errno".to_string(), "111".to_string()),
-            ("domain".to_string(), "player".to_string()),
         ]
     );
 }

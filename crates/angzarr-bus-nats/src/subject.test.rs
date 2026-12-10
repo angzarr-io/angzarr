@@ -1,11 +1,11 @@
 //! A stream's subject: one per stream, reversible, and a valid NATS subject
-//! whatever the domain or edition holds.
+//! whatever the aggregate or edition holds.
 
 use super::*;
 
-fn cover(domain: &str, edition: Option<&str>, root: Option<Vec<u8>>) -> Cover {
+fn cover(aggregate: &str, edition: Option<&str>, root: Option<Vec<u8>>) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: root.map(|value| Uuid {
             value: value.into(),
         }),
@@ -35,7 +35,7 @@ fn a_subject_names_its_stream_back() {
 }
 
 /// Why: NATS splits a subject at `.` and reads `*`, `>` and whitespace as
-/// wildcards or separators: a domain holding one must not leak into the
+/// wildcards or separators: an aggregate holding one must not leak into the
 /// subject, or one stream's events land on another's subject.
 #[test]
 fn a_subject_has_four_tokens_of_safe_characters() {
@@ -59,12 +59,12 @@ fn absent_and_empty_have_subjects_apart() {
     assert_ne!(rootless, empty_root);
 }
 
-/// Why: a subscription filters its domains by `<prefix>.<domain>.>`, which
-/// must match the domain's streams and no other domain's, a domain that
+/// Why: a subscription filters its aggregates by `<prefix>.<aggregate>.>`, which
+/// must match the aggregate's streams and no other aggregate's, an aggregate that
 /// shares a prefix with it included.
 #[test]
-fn a_domain_filter_is_the_domain_token_and_the_rest() {
-    let filter = of_domain("angzarr", "player");
+fn an_aggregate_filter_is_the_aggregate_token_and_the_rest() {
+    let filter = of_aggregate("angzarr", "player");
     let base = filter.strip_suffix(".>").expect("a wildcard tail");
     let player = of("angzarr", &cover("player", None, Some(vec![1])));
     let players = of("angzarr", &cover("players", None, Some(vec![1])));

@@ -151,14 +151,14 @@ pub fn command(n: u8) -> Uuid {
     Uuid::from_bytes([n; 16])
 }
 
-/// `domain`'s stream `n` on the main timeline.
-pub fn main_stream(domain: &'static str, n: u8) -> StreamRef<'static> {
-    StreamRef::main(domain, Uuid::from_bytes([n; 16]))
+/// `aggregate`'s stream `n` on the main timeline.
+pub fn main_stream(aggregate: &'static str, n: u8) -> StreamRef<'static> {
+    StreamRef::main(aggregate, Uuid::from_bytes([n; 16]))
 }
 
-/// `domain`'s stream `n` in `edition`.
-pub fn edition_stream(domain: &'static str, n: u8, edition: &'static str) -> StreamRef<'static> {
-    StreamRef::in_edition(domain, edition, Uuid::from_bytes([n; 16]))
+/// `aggregate`'s stream `n` in `edition`.
+pub fn edition_stream(aggregate: &'static str, n: u8, edition: &'static str) -> StreamRef<'static> {
+    StreamRef::in_edition(aggregate, edition, Uuid::from_bytes([n; 16]))
 }
 
 /// An event's cause when command `id` produced it.
@@ -299,12 +299,13 @@ fn key<'a>(handler: &'a str, stream: StreamRef<'a>) -> PositionKey<'a> {
 }
 
 /// A stream's fork into its edition at `sequence`, its fork sequence
-/// (decision 14.86): the meta-event `EditionCreated`, empty (decision
-/// 14.107), as ForkStream appends it; the page's cover names the edition.
+/// (decision 14.86): the meta-event `EditionCreated` of a stream forked
+/// from main (its parent unset; decision 14.142), as ForkStream appends it;
+/// the page's cover names the edition.
 pub fn created_page(sequence: u64) -> EventPage {
     let mut page = stamped(sequence, by_command(command(0xF0)), 0xC0);
     page.body = Some(event_page::Body::MetaEvent(MetaEvent {
-        kind: Some(meta_event::Kind::Created(EditionCreated {})),
+        kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
     }));
     page
 }
@@ -330,7 +331,7 @@ pub async fn append<S: EventStore>(
     expected: u64,
     pages: &[EventPage],
 ) -> Result<u64, StoreError> {
-    let written = (store.write(Write::append(stream.domain, stream, expected, pages))).await?;
+    let written = (store.write(Write::append(stream.aggregate, stream, expected, pages))).await?;
     Ok(written
         .next_sequence
         .expect("a write to a stream answers its length"))
@@ -503,7 +504,7 @@ pub async fn head_is_the_next_sequence_and_the_last_recorded_at<S: Store>(store:
 
 // --------------------------------------------------------- base: streams
 
-pub async fn a_stream_is_domain_edition_and_root<S: Store>(store: S) {
+pub async fn a_stream_is_aggregate_edition_and_root<S: Store>(store: S) {
     let (main1, ledger1, main2) = (
         main_stream("account", 1),
         main_stream("ledger", 1),
@@ -617,7 +618,7 @@ pub async fn find_command_finds_a_commands_events_on_its_stream<S: Store>(store:
     );
 }
 
-/// A process manager is a domain that takes facts only, and deduplicates
+/// A process manager is an aggregate that takes facts only, and deduplicates
 /// by the fact's id (14.31: facts in, no triggers). A fact's events
 /// carry `causation.command_id` = the fact's derived command id
 /// (`fact_command_id(external_id)`), so `find_command` is the fact lookup
@@ -994,7 +995,7 @@ pub async fn positions_are_per_handler_and_per_stream<S: Store>(store: S) {
     assert_eq!(
         store.position(key("a", main_stream("ledger", 1))).await,
         Ok(0),
-        "another domain"
+        "another aggregate"
     );
     assert_eq!(
         store
@@ -1144,7 +1145,7 @@ async fn assert_closed<S: Store>(store: &S, stream: StreamRef<'_>, at: u64, what
         Ok(vec![]),
         "{what}: command ids"
     );
-    let listed = store.covers(stream.domain).await.unwrap();
+    let listed = store.covers(stream.aggregate).await.unwrap();
     assert!(
         listed.contains(&stream.to_cover()),
         "{what}: covers {listed:?}"
@@ -1343,7 +1344,7 @@ async fn assert_unpurged<S: Store>(store: &S, s: StreamRef<'_>, what: &str) {
         Ok(2),
         "{what}: a position on it"
     );
-    let listed = store.covers(s.domain).await.unwrap();
+    let listed = store.covers(s.aggregate).await.unwrap();
     assert!(listed.contains(&s.to_cover()), "{what}: covers {listed:?}");
 }
 
@@ -2464,7 +2465,7 @@ where
             book(a1, vec![correlated(0, 1, 7), correlated(2, 3, 7)], 3),
             book(l1, vec![correlated(0, 5, 7)], 1),
         ]),
-        "every domain, main only, its pages only, in stream order"
+        "every aggregate, main only, its pages only, in stream order"
     );
     assert_eq!(
         store
@@ -2499,7 +2500,7 @@ where
     );
 }
 
-pub async fn list_streams_is_every_domains_covers_in_order<S>(store: S)
+pub async fn list_streams_is_every_aggregates_covers_in_order<S>(store: S)
 where
     S: Store + ListStreams,
 {
@@ -2527,10 +2528,10 @@ where
     );
 }
 
-/// Decision 14.128, `ListStreams`' domain filter: with a domain, exactly
-/// that domain's covers (every edition's, in `covers`' order), never
-/// another's; a domain holding no stream lists none.
-pub async fn list_streams_for_a_domain_is_that_domains_covers<S>(store: S)
+/// Decision 14.128, `ListStreams`' aggregate filter: with an aggregate, exactly
+/// that aggregate's covers (every edition's, in `covers`' order), never
+/// another's; an aggregate holding no stream lists none.
+pub async fn list_streams_for_an_aggregate_is_that_aggregates_covers<S>(store: S)
 where
     S: Store + ListStreams,
 {
@@ -2547,7 +2548,7 @@ where
             main_stream("account", 2),
             edition_stream("account", 1, "a"),
         ])),
-        "its own streams, of every edition, and not a domain it prefixes"
+        "its own streams, of every edition, and not an aggregate it prefixes"
     );
     assert_eq!(
         store.list_streams(Some("ledger")).await,
@@ -2785,7 +2786,7 @@ async fn put_outbox_on<S: EventStore>(
     store
         .write(Write {
             outbox: entries,
-            ..Write::append(stream.domain, stream, expected, &pages)
+            ..Write::append(stream.aggregate, stream, expected, &pages)
         })
         .await
         .unwrap();
@@ -3238,9 +3239,9 @@ where
     assert_eq!(store.dead_letters(b).await, Ok(vec![b_letter]), "kept");
 }
 
-/// The streams of a domain holding letters, in StreamRef's order, each
+/// The streams of an aggregate holding letters, in StreamRef's order, each
 /// once: how an operator finds them, with no order across their letters.
-pub async fn dead_lettered_lists_a_domains_streams_holding_letters<S>(store: S)
+pub async fn dead_lettered_lists_an_aggregates_streams_holding_letters<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
@@ -4072,7 +4073,7 @@ where
     );
 }
 
-/// P2: one stream at a time, in `StreamRef`'s order (domain, main first,
+/// P2: one stream at a time, in `StreamRef`'s order (aggregate, main first,
 /// then each edition, then root), whatever order they were written in;
 /// within a stream, its pages by sequence.
 pub async fn export_orders_a_streams_pages_by_sequence_and_streams_as_list_streams<S>(store: S)
@@ -4143,7 +4144,7 @@ where
     assert_eq!(export_of(&store, "positions").await, want);
 }
 
-/// P5: a dead letter about a stream holding no event, in a domain holding
+/// P5: a dead letter about a stream holding no event, in an aggregate holding
 /// none, is exported; a stream's letters in key order.
 pub async fn export_includes_dead_letters_about_a_stream_with_no_events<S>(store: S)
 where
@@ -4361,8 +4362,8 @@ macro_rules! store_contract {
     };
     (list_streams, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            list_streams_is_every_domains_covers_in_order,
-            list_streams_for_a_domain_is_that_domains_covers,
+            list_streams_is_every_aggregates_covers_in_order,
+            list_streams_for_an_aggregate_is_that_aggregates_covers,
         );
     };
     (processed, $(#[$t:meta])+, $f:expr) => {
@@ -4402,7 +4403,7 @@ macro_rules! store_contract {
             a_dead_letter_written_again_replaces_the_one_kept,
             dead_letters_are_removed_by_key,
             a_drain_takes_one_streams_dead_letters,
-            dead_lettered_lists_a_domains_streams_holding_letters,
+            dead_lettered_lists_an_aggregates_streams_holding_letters,
             a_dead_letter_on_a_malformed_stream_refuses_its_write,
             a_write_holding_another_components_letter_is_refused,
         );
@@ -4487,7 +4488,7 @@ macro_rules! store_contract {
             a_read_of_no_such_stream_is_empty_at_zero,
             a_read_past_the_end_is_empty_but_knows_the_end,
             head_is_the_next_sequence_and_the_last_recorded_at,
-            a_stream_is_domain_edition_and_root,
+            a_stream_is_aggregate_edition_and_root,
             covers_orders_main_first_then_by_edition_and_root,
             an_unforked_edition_stream_reads_as_main,
             an_edition_stream_takes_only_a_fork_as_its_first_own_event,

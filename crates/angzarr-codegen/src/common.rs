@@ -123,13 +123,13 @@ pub(crate) fn local_name(full: &str, package: &str) -> String {
         .replace('.', "")
 }
 
-/// A message's domain name: its [`local_name`] (`PlaceOrder.Gift` as
+/// A message's aggregate name: its [`local_name`] (`PlaceOrder.Gift` as
 /// `PlaceOrderGift`).
 pub(crate) fn message_name(m: &MessageDescriptor) -> String {
     local_name(m.full_name(), m.package_name())
 }
 
-/// The domain name of a oneof's choice: its message's domain name, then
+/// The aggregate name of a oneof's choice: its message's aggregate name, then
 /// the oneof's name in upper camel case (`PlaceOrder.payment` as
 /// `PlaceOrderPayment`).
 pub(crate) fn choice_name(oneof: &prost_reflect::OneofDescriptor) -> String {
@@ -156,7 +156,7 @@ pub(crate) fn upper_camel(snake: &str) -> String {
         .collect()
 }
 
-/// An enum's domain name: its [`local_name`].
+/// An enum's aggregate name: its [`local_name`].
 pub(crate) fn enum_name(e: &EnumDescriptor) -> String {
     local_name(e.full_name(), e.package_name())
 }

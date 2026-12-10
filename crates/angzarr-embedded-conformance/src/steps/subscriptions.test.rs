@@ -29,7 +29,7 @@ use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, EventBook, EventPage, Sequence};
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
-    subscribe_request, DomainFrom, StreamCursor, SubscribeRequest,
+    subscribe_request, AggregateFrom, StreamCursor, SubscribeRequest,
 };
 use angzarr_reads::{Query, ReadError, Reads};
 use tonic::codegen::tokio_stream::{Stream, StreamExt as _};
@@ -88,17 +88,17 @@ struct Counted {
 }
 
 impl Served for Counted {
-    fn reach(&self, domain: &str) -> Reach {
-        self.reads.reach(domain)
+    fn reach(&self, aggregate: &str) -> Reach {
+        self.reads.reach(aggregate)
     }
 }
 
 impl Queries for Counted {
     fn streams<'a>(
         &'a self,
-        domain: Option<&'a str>,
+        aggregate: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
-        self.reads.streams(domain)
+        self.reads.streams(aggregate)
     }
 
     fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
@@ -147,12 +147,16 @@ impl std::fmt::Debug for Subscribed {
     }
 }
 
-/// A subscription to every stream of `domain`, from `seen`, presenting
+/// A subscription to every stream of `aggregate`, from `seen`, presenting
 /// `bearer`.
-fn domain_from(domain: &str, seen: Vec<StreamCursor>, bearer: &[u8]) -> Request<SubscribeRequest> {
+fn aggregate_from(
+    aggregate: &str,
+    seen: Vec<StreamCursor>,
+    bearer: &[u8],
+) -> Request<SubscribeRequest> {
     let mut request = Request::new(SubscribeRequest {
-        target: Some(subscribe_request::Target::Domain(DomainFrom {
-            domain: domain.to_string(),
+        target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
+            aggregate: aggregate.to_string(),
             edition: None,
             seen,
         })),
@@ -176,14 +180,14 @@ async fn take(books: &mut Books, count: usize) -> Vec<u64> {
 }
 
 impl Subscribed {
-    /// The edge over `store`, serving `domain`.
-    fn serve(store: &MemoryStore, domain: &str) -> Subscribed {
+    /// The edge over `store`, serving `aggregate`.
+    fn serve(store: &MemoryStore, aggregate: &str) -> Subscribed {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .expect("a runtime");
-        let served: BTreeMap<String, Reach> = [(domain.to_string(), Reach::Ip)].into();
+        let served: BTreeMap<String, Reach> = [(aggregate.to_string(), Reach::Ip)].into();
         let events = Arc::new(AtomicUsize::new(0));
         let reads = Counted {
             reads: ServedReads::new(Reads::new(store.clone()), served),
@@ -239,14 +243,14 @@ impl Subscribed {
 }
 
 #[given(
-    regex = r#"^a client subscribed to domain "([\w-]+)" and received order "([\w-]+)"'s pages (\d+) to (\d+)$"#
+    regex = r#"^a client subscribed to aggregate "([\w-]+)" and received order "([\w-]+)"'s pages (\d+) to (\d+)$"#
 )]
-fn subscribed_and_received(w: &mut World, domain: String, order: String, first: u64, last: u64) {
-    let cover = w.cover(&domain, &order);
+fn subscribed_and_received(w: &mut World, aggregate: String, order: String, first: u64, last: u64) {
+    let cover = w.cover(&aggregate, &order);
     assert_eq!(w.pages(&cover).len() as u64, last + 1, "the background's");
-    let mut subscribed = Subscribed::serve(&w.store, &domain);
-    let mut slow = subscribed.subscribe(domain_from(&domain, Vec::new(), SLOW));
-    let mut other = subscribed.subscribe(domain_from(&domain, Vec::new(), b"other"));
+    let mut subscribed = Subscribed::serve(&w.store, &aggregate);
+    let mut slow = subscribed.subscribe(aggregate_from(&aggregate, Vec::new(), SLOW));
+    let mut other = subscribed.subscribe(aggregate_from(&aggregate, Vec::new(), b"other"));
     let count = usize::try_from(last - first + 1).expect("small");
     let received = subscribed.runtime.block_on(take(&mut slow, count));
     assert_eq!(received, (first..=last).collect::<Vec<_>>());
@@ -338,7 +342,7 @@ fn resumes_losing_nothing(w: &mut World, after: u64) {
         cover: Some(cover),
         next_sequence: Some(Sequence::at(next)),
     };
-    let mut resumed = subscribed.subscribe(domain_from("order", vec![cursor], SLOW));
+    let mut resumed = subscribed.subscribe(aggregate_from("order", vec![cursor], SLOW));
     let rest = usize::try_from(head - next).expect("small");
     let got = subscribed.runtime.block_on(take(&mut resumed, rest));
     let mut every: Vec<u64> = received.iter().copied().filter(|&s| s > after).collect();

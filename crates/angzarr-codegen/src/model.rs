@@ -73,9 +73,9 @@ impl ComponentKind {
         }
     }
 
-    /// An aggregate or a process manager: a domain, owning a stream domain,
+    /// An aggregate or a process manager: an aggregate, owning a stream aggregate,
     /// deciding its inputs and folding its events.
-    pub(crate) fn is_domain(self) -> bool {
+    pub(crate) fn is_aggregate(self) -> bool {
         matches!(
             self,
             ComponentKind::Aggregate | ComponentKind::ProcessManager
@@ -83,7 +83,7 @@ impl ComponentKind {
     }
 }
 
-/// The write side's kinds: what owns a policy's domains.
+/// The write side's kinds: what owns a policy's aggregates.
 pub(crate) const WRITE_KINDS: &[ComponentKind] = &[
     ComponentKind::Aggregate,
     ComponentKind::Policy,
@@ -140,12 +140,12 @@ pub(crate) struct Component {
     /// Its one required name in an application
     /// (`ComponentOptions.component_name`, decision 14.87).
     pub component_name: String,
-    /// The stream domain it owns (an aggregate's or a process manager's).
-    pub domain: String,
-    /// A policy's source domain, derived from the events it names.
-    pub input_domain: String,
-    /// A policy's target domain.
-    pub output_domain: String,
+    /// The stream aggregate it owns (an aggregate's or a process manager's).
+    pub aggregate: String,
+    /// A policy's source aggregate, derived from the events it names.
+    pub input_aggregate: String,
+    /// A policy's target aggregate.
+    pub output_aggregate: String,
     /// A process manager's `starting_types`: the full names of the inputs
     /// that may start an instance, as it declares them.
     pub starting_types: Vec<String>,
@@ -153,7 +153,7 @@ pub(crate) struct Component {
     /// An aggregate's or a process manager's events (folded), or the events
     /// a policy or projector reacts to.
     pub events: Vec<MessageDescriptor>,
-    /// A policy's or projector's source domains, each once, in the order
+    /// A policy's or projector's source aggregates, each once, in the order
     /// of the events it names: derived from their owners (decision 14.78).
     /// Empty for an aggregate or a process manager, which subscribes to
     /// nothing.
@@ -169,19 +169,19 @@ pub(crate) struct Component {
 
 impl Component {
     /// A policy's target: the aggregate or process manager of `components`
-    /// owning its output domain, refused when none does.
+    /// owning its output aggregate, refused when none does.
     pub fn target<'a>(&self, components: &'a [Component]) -> Result<&'a Component, MarkupError> {
-        owner(components, &self.output_domain).ok_or_else(|| MarkupError::UnownedDomain {
+        owner(components, &self.output_aggregate).ok_or_else(|| MarkupError::UnownedAggregate {
             policy: self.anchor.full_name().to_string(),
-            domain: self.output_domain.clone(),
+            aggregate: self.output_aggregate.clone(),
         })
     }
 
-    /// A policy both of whose domains an aggregate or process manager of
+    /// A policy both of whose aggregates an aggregate or process manager of
     /// `components` owns: one an application of them runs.
     pub fn is_connected(&self, components: &[Component]) -> bool {
-        owner(components, &self.input_domain).is_some()
-            && owner(components, &self.output_domain).is_some()
+        owner(components, &self.input_aggregate).is_some()
+            && owner(components, &self.output_aggregate).is_some()
     }
 
     /// The input whose message is `full_name`.
@@ -192,11 +192,11 @@ impl Component {
     }
 }
 
-/// The aggregate or process manager of `components` owning `domain`.
-pub(crate) fn owner<'a>(components: &'a [Component], domain: &str) -> Option<&'a Component> {
+/// The aggregate or process manager of `components` owning `aggregate`.
+pub(crate) fn owner<'a>(components: &'a [Component], aggregate: &str) -> Option<&'a Component> {
     components
         .iter()
-        .find(|c| c.kind.is_domain() && c.domain == domain)
+        .find(|c| c.kind.is_aggregate() && c.aggregate == aggregate)
 }
 
 /// Everything generated into one package.
@@ -313,7 +313,7 @@ pub(crate) fn build_markup(
         .collect();
     let packages = packages(components, |c| {
         c.kind
-            .is_domain()
+            .is_aggregate()
             .then(|| c.anchor.clone())
             .into_iter()
             .chain(
@@ -395,7 +395,7 @@ pub(crate) fn decode(descriptor_set: &[u8]) -> Result<DescriptorPool, ProtoError
 }
 
 /// Every marked-up component of every file in the descriptor set, so a
-/// scaffold finds the owners of a policy's domains declared outside the
+/// scaffold finds the owners of a policy's aggregates declared outside the
 /// files it scaffolds.
 pub(crate) fn pool_components(descriptor_set: &[u8]) -> Result<Vec<Component>, CodegenError> {
     let pool = decode(descriptor_set)?;
@@ -580,7 +580,7 @@ impl<'a> Markup<'a> {
             .unwrap_or_default()
     }
 
-    /// The kind and domain of the component whose command or fact
+    /// The kind and aggregate of the component whose command or fact
     /// `full_name` is; `None` when it is no message or no input.
     fn input_owner(&self, full_name: &str) -> Option<(ComponentKind, String)> {
         let message = self.pool.get_message_by_name(full_name)?;
@@ -589,13 +589,13 @@ impl<'a> Markup<'a> {
             .pool
             .get_message_by_name(&string_field(&declared, "component"))?;
         let (kind, declaration) = ComponentKind::declared(&self.component(&owner)?)?;
-        Some((kind, string_field(&declaration, "domain")))
+        Some((kind, string_field(&declaration, "aggregate")))
     }
 
     /// The commuting events of each event `component` folds that declares
     /// some, kept on the component.
     fn commuting(&self, component: &mut Component) {
-        if !component.kind.is_domain() {
+        if !component.kind.is_aggregate() {
             return;
         }
         for event in &component.events {
@@ -632,40 +632,40 @@ impl<'a> Markup<'a> {
         values(message, self.event.as_ref())
     }
 
-    /// The domain of every aggregate and process manager of the set by its
+    /// The aggregate of every aggregate and process manager of the set by its
     /// anchor's full name.
-    fn domains(&self) -> BTreeMap<String, String> {
-        let mut domains = BTreeMap::new();
+    fn aggregates(&self) -> BTreeMap<String, String> {
+        let mut aggregates = BTreeMap::new();
         for file in self.pool.files() {
             for message in file.messages() {
                 let Some(options) = self.component(&message) else {
                     continue;
                 };
                 if let Some((kind, declaration)) = ComponentKind::declared(&options)
-                    && kind.is_domain()
+                    && kind.is_aggregate()
                 {
-                    domains.insert(
+                    aggregates.insert(
                         message.full_name().to_string(),
-                        string_field(&declaration, "domain"),
+                        string_field(&declaration, "aggregate"),
                     );
                 }
             }
         }
-        domains
+        aggregates
     }
 
-    /// The domain of the owner of each event of `messages` the set has one
+    /// The aggregate of the owner of each event of `messages` the set has one
     /// for, by the event's full name: the one aggregate or process manager
     /// with an `(event)` entry folding it (decision 14.78).
     fn owners(&self, messages: &[MessageDescriptor]) -> BTreeMap<String, String> {
-        let domains = self.domains();
+        let aggregates = self.aggregates();
         let mut owners = BTreeMap::new();
         for message in messages {
             for consumer in self.consumers(message) {
-                if let Some(domain) = domains.get(&string_field(&consumer, "component")) {
+                if let Some(aggregate) = aggregates.get(&string_field(&consumer, "component")) {
                     owners
                         .entry(message.full_name().to_string())
-                        .or_insert_with(|| domain.clone());
+                        .or_insert_with(|| aggregate.clone());
                 }
             }
         }
@@ -696,9 +696,9 @@ impl<'a> Markup<'a> {
         if !kinds.contains(&kind) {
             return Ok(None);
         }
-        let output_domain = string_field(&declaration, "output_domain");
-        if kind == ComponentKind::Policy && output_domain.is_empty() {
-            return Err(MarkupError::NoOutputDomain {
+        let output_aggregate = string_field(&declaration, "output_aggregate");
+        if kind == ComponentKind::Policy && output_aggregate.is_empty() {
+            return Err(MarkupError::NoOutputAggregate {
                 component: full_name(),
             }
             .into());
@@ -719,9 +719,9 @@ impl<'a> Markup<'a> {
                 name: message.name().to_string(),
                 interface: format!("{}Interface", message.name()),
                 component_name,
-                domain: string_field(&declaration, "domain"),
-                input_domain: String::new(),
-                output_domain,
+                aggregate: string_field(&declaration, "aggregate"),
+                input_aggregate: String::new(),
+                output_aggregate,
                 starting_types: strings_field(&declaration, "starting_types"),
                 inputs: Vec::new(),
                 events: Vec::new(),
@@ -792,7 +792,7 @@ fn values(message: &MessageDescriptor, ext: Option<&ExtensionDescriptor>) -> Vec
 /// A component as it is declared, with the `(event)` entries naming it.
 struct Declared {
     component: Component,
-    /// Each event it names, with the domain its entry overrides (empty:
+    /// Each event it names, with the aggregate its entry overrides (empty:
     /// none), in the order the set declares them.
     entries: Vec<(MessageDescriptor, String)>,
 }
@@ -806,31 +806,31 @@ impl Declared {
     }
 
     /// `event`, of an `(event)` entry for this component, added to its
-    /// events; `domain` is the entry's override.
-    fn attach(&mut self, event: &MessageDescriptor, domain: String) {
+    /// events; `aggregate` is the entry's override.
+    fn attach(&mut self, event: &MessageDescriptor, aggregate: String) {
         if !self.component.events.contains(event) {
             self.component.events.push(event.clone());
         }
-        self.entries.push((event.clone(), domain));
+        self.entries.push((event.clone(), aggregate));
     }
 
-    /// A policy's or projector's source domains, derived from the events it
-    /// names (decision 14.78): each event's owner's domain, else its
-    /// entry's override, each once, in order; a policy's `input_domain` is
+    /// A policy's or projector's source aggregates, derived from the events it
+    /// names (decision 14.78): each event's owner's aggregate, else its
+    /// entry's override, each once, in order; a policy's `input_aggregate` is
     /// the first. A component of another kind subscribes to nothing.
     fn derive_sources(&mut self, owners: &BTreeMap<String, String>) {
         let component = &mut self.component;
-        if component.kind.is_domain() {
+        if component.kind.is_aggregate() {
             return;
         }
-        for (event, domain) in &self.entries {
-            let source = owners.get(event.full_name()).unwrap_or(domain);
+        for (event, aggregate) in &self.entries {
+            let source = owners.get(event.full_name()).unwrap_or(aggregate);
             if !source.is_empty() && !component.sources.contains(source) {
                 component.sources.push(source.clone());
             }
         }
         if component.kind == ComponentKind::Policy {
-            component.input_domain = component.sources.first().cloned().unwrap_or_default();
+            component.input_aggregate = component.sources.first().cloned().unwrap_or_default();
         }
     }
 }
@@ -846,7 +846,7 @@ fn attach_event(
     let name = string_field(consumer, "component");
     match Declared::named(components, &name) {
         Some(component) => {
-            component.attach(event, string_field(consumer, "domain"));
+            component.attach(event, string_field(consumer, "aggregate"));
             None
         }
         None => Some(name),

@@ -4,8 +4,8 @@
 //! `fixture/compensation.proto`, its messages written here as prost
 //! declares them, its destinations as their stand-ins declare them (the
 //! inventory takes ReleaseStock as a fact and RestockItems as a command;
-//! the payment domain RefundPayment as a fact). The shipment's React and
-//! Translate are written here as an author writes them, each answering
+//! the payment aggregate RefundPayment as a fact). The shipment's React and
+//! ReactToRefusal are written here as an author writes them, each answering
 //! what the tooling builds.
 
 use std::fmt;
@@ -20,8 +20,8 @@ use cucumber::{given, then, when};
 /// The fixture's package.
 const PACKAGE: &str = "test.compensation";
 
-/// A fixture message: its prost declaration under `test.compensation`, a
-/// domain message of its own wire type.
+/// A fixture message: its prost declaration under `test.compensation`, an
+/// aggregate message of its own wire type.
 macro_rules! message {
     ($name:ident { $($field:ident: $tag:literal),* }) => {
         #[derive(Clone, PartialEq, ::prost::Message)]
@@ -119,7 +119,7 @@ impl Sent {
 pub(crate) struct Inventory;
 
 impl CommandTarget for Inventory {
-    const DOMAIN: &'static str = "inventory";
+    const AGGREGATE: &'static str = "inventory";
 
     fn command_types() -> Vec<String> {
         vec![TypeName::of::<RestockItems>().full_name()]
@@ -127,7 +127,7 @@ impl CommandTarget for Inventory {
 }
 
 impl EventSource for Inventory {
-    const DOMAIN: &'static str = "inventory";
+    const AGGREGATE: &'static str = "inventory";
 
     fn event_types() -> Vec<String> {
         Vec::new()
@@ -136,11 +136,11 @@ impl EventSource for Inventory {
 
 impl Ingests<ReleaseStock> for Inventory {}
 
-/// The payment domain: RefundPayment a fact.
+/// The payment aggregate: RefundPayment a fact.
 pub(crate) struct Payment;
 
 impl CommandTarget for Payment {
-    const DOMAIN: &'static str = "payment";
+    const AGGREGATE: &'static str = "payment";
 
     fn command_types() -> Vec<String> {
         Vec::new()
@@ -148,7 +148,7 @@ impl CommandTarget for Payment {
 }
 
 impl EventSource for Payment {
-    const DOMAIN: &'static str = "payment";
+    const AGGREGATE: &'static str = "payment";
 
     fn event_types() -> Vec<String> {
         Vec::new()
@@ -164,7 +164,7 @@ type Shipped = Compensation<ShipmentState, Event, Sent>;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Call {
     React,
-    Translate,
+    ReactToRefusal,
 }
 
 /// One scenario: the shipment's state, which undo "reserve stock" sends,
@@ -222,7 +222,7 @@ fn steps(restocks: bool) -> Result<Shipped, UndoTargetsCommand> {
     )
 }
 
-/// An event of another domain the shipment handles.
+/// An event of another aggregate the shipment handles.
 enum Handed {
     StockReserved(StockReserved),
     PaymentCharged(PaymentCharged),
@@ -284,16 +284,16 @@ impl Shipment {
         self.answered = Some((Call::React, answer));
     }
 
-    /// The shipment's Translate, as its author writes it: a refused step
+    /// The shipment's ReactToRefusal, as its author writes it: a refused step
     /// rolls the shipment back.
-    fn translate(&mut self, refusal: Refusal) {
+    fn react_to_refusal(&mut self, refusal: Refusal) {
         let reason = match refusal {
             Refusal::OutOfStock(_) => "out of stock",
             Refusal::PaymentDeclined(_) => "payment declined",
         };
         let state = self.state.clone();
         let answer = self.compensation().rollback(&state, reason.to_string());
-        self.answered = Some((Call::Translate, answer));
+        self.answered = Some((Call::ReactToRefusal, answer));
     }
 
     /// The answer of `call`.
@@ -365,26 +365,26 @@ fn stock_reserved(w: &mut Shipment) {
     }));
 }
 
-#[when("the payment domain's PaymentCharged event is handed to the shipment")]
+#[when("the payment aggregate's PaymentCharged event is handed to the shipment")]
 fn payment_charged(w: &mut Shipment) {
     w.react(Handed::PaymentCharged(PaymentCharged {
         charge_id: "c1".to_string(),
     }));
 }
 
-#[when("the shipping domain's AddressUndeliverable event is handed to the shipment")]
+#[when("the shipping aggregate's AddressUndeliverable event is handed to the shipment")]
 fn undeliverable(w: &mut Shipment) {
     w.react(Handed::AddressUndeliverable(AddressUndeliverable {}));
 }
 
-#[when("the payment domain refuses ChargePayment with PaymentDeclined")]
+#[when("the payment aggregate refuses ChargePayment with PaymentDeclined")]
 fn declined(w: &mut Shipment) {
-    w.translate(Refusal::PaymentDeclined(PaymentDeclined {}));
+    w.react_to_refusal(Refusal::PaymentDeclined(PaymentDeclined {}));
 }
 
 #[when("the inventory refuses ReserveStock with OutOfStock")]
 fn out_of_stock(w: &mut Shipment) {
-    w.translate(Refusal::OutOfStock(OutOfStock {}));
+    w.react_to_refusal(Refusal::OutOfStock(OutOfStock {}));
 }
 
 #[when("the shipment process manager starts")]
@@ -419,10 +419,10 @@ fn react_sends(w: &mut Shipment, listed: String) {
 }
 
 #[then(
-    regex = r#"^the shipment's Translate answer records ShipmentFailed "([^"]+)"( alone, and sends nothing)?$"#
+    regex = r#"^the shipment's ReactToRefusal answer records ShipmentFailed "([^"]+)"( alone, and sends nothing)?$"#
 )]
 fn translate_records_failed(w: &mut Shipment, reason: String, alone: String) {
-    let answer = w.answer(Call::Translate);
+    let answer = w.answer(Call::ReactToRefusal);
     assert_eq!(answer.events, [Event::ShipmentFailed(reason)]);
     if !alone.is_empty() {
         assert!(answer.outputs.is_empty(), "{:?}", answer.outputs);

@@ -13,7 +13,7 @@
 //!
 //! - `Handle`, a command, and `Record`, a fact (decision 14.121), to the
 //!   aggregate, once the coordinator has admitted it (decision 14.42);
-//! - `React`, one stream's book of events, and `Translate`, one refusal of
+//! - `React`, one stream's book of events, and `ReactToRefusal`, one refusal of
 //!   a command it sent, to the policy or the process manager;
 //! - `Project`, one stream's run, to the projector.
 //!
@@ -22,8 +22,8 @@
 
 use std::future::Future;
 
+use crate::aggregate::AggregateDispatch;
 use crate::cpb;
-use crate::domain::DomainDispatch;
 use crate::error::{AngzarrReason, CodedError};
 use crate::pb;
 use crate::policy::PolicyDispatch;
@@ -35,7 +35,7 @@ use angzarr_proto::v1::reason_args;
 /// An aggregate as the router sees it, whatever its state type.
 ///
 /// Kernel-facing (owner ruling 2026-10-30): the coordinator awaits
-/// [`handle`](Self::handle) and [`record`](Self::record). [`DomainDispatch`]
+/// [`handle`](Self::handle) and [`record`](Self::record). [`AggregateDispatch`]
 /// implements it by running the business code's synchronous functions and
 /// answering at once (a ready future); a hand-written aggregate (one in
 /// another process, say) awaits its I/O. Business code is never async. Hold
@@ -136,26 +136,26 @@ impl<T: CommandHandler + ?Sized> CommandHandler for Box<T> {
     }
 }
 
-impl<S> CommandHandler for DomainDispatch<S> {
+impl<S> CommandHandler for AggregateDispatch<S> {
     fn name(&self) -> &str {
-        DomainDispatch::name(self)
+        AggregateDispatch::name(self)
     }
     fn command_types(&self) -> Vec<String> {
-        DomainDispatch::command_types(self)
+        AggregateDispatch::command_types(self)
     }
-    /// [`DomainDispatch::handle`]'s answer, ready.
+    /// [`AggregateDispatch::handle`]'s answer, ready.
     fn handle(
         &self,
         req: &cpb::HandleRequest,
     ) -> impl Future<Output = Result<cpb::HandleResponse, CodedError>> + MaybeSend {
-        std::future::ready(DomainDispatch::handle(self, req))
+        std::future::ready(AggregateDispatch::handle(self, req))
     }
-    /// [`DomainDispatch::record`]'s answer, ready.
+    /// [`AggregateDispatch::record`]'s answer, ready.
     fn record(
         &self,
         req: &cpb::RecordRequest,
     ) -> impl Future<Output = Result<cpb::RecordResponse, CodedError>> + MaybeSend {
-        std::future::ready(DomainDispatch::record(self, req))
+        std::future::ready(AggregateDispatch::record(self, req))
     }
 }
 
@@ -174,10 +174,10 @@ pub trait ProcessManagerHandler: MaybeSend + MaybeSync {
         &self,
         req: &cpb::ProcessManagerRequest,
     ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend;
-    /// `ProcessManagerService.Translate`: one refusal of a command it sent.
-    fn translate(
+    /// `ProcessManagerService.ReactToRefusal`: one refusal of a command it sent.
+    fn react_to_refusal(
         &self,
-        req: &cpb::ProcessManagerTranslateRequest,
+        req: &cpb::ProcessManagerReactToRefusalRequest,
     ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend;
 }
 
@@ -192,10 +192,10 @@ pub trait DynProcessManagerHandler: MaybeSend + MaybeSync {
         &'a self,
         req: &'a cpb::ProcessManagerRequest,
     ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>>;
-    /// [`ProcessManagerHandler::translate`], boxed.
-    fn translate<'a>(
+    /// [`ProcessManagerHandler::react_to_refusal`], boxed.
+    fn react_to_refusal<'a>(
         &'a self,
-        req: &'a cpb::ProcessManagerTranslateRequest,
+        req: &'a cpb::ProcessManagerReactToRefusalRequest,
     ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>>;
 }
 
@@ -209,11 +209,11 @@ impl<T: ProcessManagerHandler> DynProcessManagerHandler for T {
     ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>> {
         Box::pin(ProcessManagerHandler::react(self, req))
     }
-    fn translate<'a>(
+    fn react_to_refusal<'a>(
         &'a self,
-        req: &'a cpb::ProcessManagerTranslateRequest,
+        req: &'a cpb::ProcessManagerReactToRefusalRequest,
     ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>> {
-        Box::pin(ProcessManagerHandler::translate(self, req))
+        Box::pin(ProcessManagerHandler::react_to_refusal(self, req))
     }
 }
 
@@ -227,11 +227,11 @@ impl ProcessManagerHandler for dyn DynProcessManagerHandler + '_ {
     ) -> Result<cpb::ProcessManagerResponse, CodedError> {
         DynProcessManagerHandler::react(self, req).await
     }
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        req: &cpb::ProcessManagerTranslateRequest,
+        req: &cpb::ProcessManagerReactToRefusalRequest,
     ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        DynProcessManagerHandler::translate(self, req).await
+        DynProcessManagerHandler::react_to_refusal(self, req).await
     }
 }
 
@@ -245,11 +245,11 @@ impl<T: ProcessManagerHandler + ?Sized> ProcessManagerHandler for Box<T> {
     ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
         (**self).react(req)
     }
-    fn translate(
+    fn react_to_refusal(
         &self,
-        req: &cpb::ProcessManagerTranslateRequest,
+        req: &cpb::ProcessManagerReactToRefusalRequest,
     ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
-        (**self).translate(req)
+        (**self).react_to_refusal(req)
     }
 }
 
@@ -264,12 +264,12 @@ impl<S> ProcessManagerHandler for ProcessManagerDispatch<S> {
     ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
         std::future::ready(ProcessManagerDispatch::react(self, req))
     }
-    /// [`ProcessManagerDispatch::translate`]'s answer, ready.
-    fn translate(
+    /// [`ProcessManagerDispatch::react_to_refusal`]'s answer, ready.
+    fn react_to_refusal(
         &self,
-        req: &cpb::ProcessManagerTranslateRequest,
+        req: &cpb::ProcessManagerReactToRefusalRequest,
     ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
-        std::future::ready(ProcessManagerDispatch::translate(self, req))
+        std::future::ready(ProcessManagerDispatch::react_to_refusal(self, req))
     }
 }
 
@@ -286,10 +286,10 @@ impl<S> ProcessManagerHandler for ProcessManagerDispatch<S> {
 pub trait PolicyComponent: MaybeSend + MaybeSync {
     /// The component's name.
     fn name(&self) -> &str;
-    /// The domains whose events it reacts to (decision 14.118): its
-    /// descriptor's `input_domains`. A refusal's fact goes to the stream of
+    /// The aggregates whose events it reacts to (decision 14.118): its
+    /// descriptor's `input_aggregates`. A refusal's fact goes to the stream of
     /// the event that caused the refused command, whichever it is.
-    fn input_domains(&self) -> &[String];
+    fn input_aggregates(&self) -> &[String];
     /// The full names of the commands and facts it sends, its descriptor's
     /// `sends` (decision 14.126): the runtime refuses any other output as
     /// its bug, ANGZARR_REASON_UNDECLARED_OUTPUT.
@@ -299,12 +299,12 @@ pub trait PolicyComponent: MaybeSend + MaybeSync {
         &self,
         req: &cpb::ReactRequest,
     ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend;
-    /// `PolicyService.Translate`: one refusal of a command it sent, as a
+    /// `PolicyService.ReactToRefusal`: one refusal of a command it sent, as a
     /// fact of its own source.
-    fn translate(
+    fn react_to_refusal(
         &self,
-        req: &cpb::TranslateRequest,
-    ) -> impl Future<Output = Result<cpb::TranslateResponse, CodedError>> + MaybeSend;
+        req: &cpb::ReactToRefusalRequest,
+    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend;
 }
 
 /// [`PolicyComponent`], object-safe: its futures boxed. Every
@@ -313,8 +313,8 @@ pub trait PolicyComponent: MaybeSend + MaybeSync {
 pub trait DynPolicyComponent: MaybeSend + MaybeSync {
     /// [`PolicyComponent::name`].
     fn name(&self) -> &str;
-    /// [`PolicyComponent::input_domains`].
-    fn input_domains(&self) -> &[String];
+    /// [`PolicyComponent::input_aggregates`].
+    fn input_aggregates(&self) -> &[String];
     /// [`PolicyComponent::sends`].
     fn sends(&self) -> &[String];
     /// [`PolicyComponent::react`], boxed.
@@ -322,19 +322,19 @@ pub trait DynPolicyComponent: MaybeSend + MaybeSync {
         &'a self,
         req: &'a cpb::ReactRequest,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>>;
-    /// [`PolicyComponent::translate`], boxed.
-    fn translate<'a>(
+    /// [`PolicyComponent::react_to_refusal`], boxed.
+    fn react_to_refusal<'a>(
         &'a self,
-        req: &'a cpb::TranslateRequest,
-    ) -> BoxFuture<'a, Result<cpb::TranslateResponse, CodedError>>;
+        req: &'a cpb::ReactToRefusalRequest,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>>;
 }
 
 impl<T: PolicyComponent> DynPolicyComponent for T {
     fn name(&self) -> &str {
         PolicyComponent::name(self)
     }
-    fn input_domains(&self) -> &[String] {
-        PolicyComponent::input_domains(self)
+    fn input_aggregates(&self) -> &[String] {
+        PolicyComponent::input_aggregates(self)
     }
     fn sends(&self) -> &[String] {
         PolicyComponent::sends(self)
@@ -345,11 +345,11 @@ impl<T: PolicyComponent> DynPolicyComponent for T {
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(PolicyComponent::react(self, req))
     }
-    fn translate<'a>(
+    fn react_to_refusal<'a>(
         &'a self,
-        req: &'a cpb::TranslateRequest,
-    ) -> BoxFuture<'a, Result<cpb::TranslateResponse, CodedError>> {
-        Box::pin(PolicyComponent::translate(self, req))
+        req: &'a cpb::ReactToRefusalRequest,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        Box::pin(PolicyComponent::react_to_refusal(self, req))
     }
 }
 
@@ -357,8 +357,8 @@ impl PolicyComponent for dyn DynPolicyComponent + '_ {
     fn name(&self) -> &str {
         DynPolicyComponent::name(self)
     }
-    fn input_domains(&self) -> &[String] {
-        DynPolicyComponent::input_domains(self)
+    fn input_aggregates(&self) -> &[String] {
+        DynPolicyComponent::input_aggregates(self)
     }
     fn sends(&self) -> &[String] {
         DynPolicyComponent::sends(self)
@@ -366,11 +366,11 @@ impl PolicyComponent for dyn DynPolicyComponent + '_ {
     async fn react(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         DynPolicyComponent::react(self, req).await
     }
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        req: &cpb::TranslateRequest,
-    ) -> Result<cpb::TranslateResponse, CodedError> {
-        DynPolicyComponent::translate(self, req).await
+        req: &cpb::ReactToRefusalRequest,
+    ) -> Result<cpb::ReactResponse, CodedError> {
+        DynPolicyComponent::react_to_refusal(self, req).await
     }
 }
 
@@ -378,8 +378,8 @@ impl<T: PolicyComponent + ?Sized> PolicyComponent for Box<T> {
     fn name(&self) -> &str {
         (**self).name()
     }
-    fn input_domains(&self) -> &[String] {
-        (**self).input_domains()
+    fn input_aggregates(&self) -> &[String] {
+        (**self).input_aggregates()
     }
     fn sends(&self) -> &[String] {
         (**self).sends()
@@ -390,11 +390,11 @@ impl<T: PolicyComponent + ?Sized> PolicyComponent for Box<T> {
     ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
         (**self).react(req)
     }
-    fn translate(
+    fn react_to_refusal(
         &self,
-        req: &cpb::TranslateRequest,
-    ) -> impl Future<Output = Result<cpb::TranslateResponse, CodedError>> + MaybeSend {
-        (**self).translate(req)
+        req: &cpb::ReactToRefusalRequest,
+    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
+        (**self).react_to_refusal(req)
     }
 }
 
@@ -402,8 +402,8 @@ impl PolicyComponent for PolicyDispatch {
     fn name(&self) -> &str {
         PolicyDispatch::name(self)
     }
-    fn input_domains(&self) -> &[String] {
-        PolicyDispatch::input_domains(self)
+    fn input_aggregates(&self) -> &[String] {
+        PolicyDispatch::input_aggregates(self)
     }
     fn sends(&self) -> &[String] {
         PolicyDispatch::sends(self)
@@ -415,12 +415,12 @@ impl PolicyComponent for PolicyDispatch {
     ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
         std::future::ready(PolicyDispatch::react(self, req))
     }
-    /// [`PolicyDispatch::translate`]'s answer, ready.
-    fn translate(
+    /// [`PolicyDispatch::react_to_refusal`]'s answer, ready.
+    fn react_to_refusal(
         &self,
-        req: &cpb::TranslateRequest,
-    ) -> impl Future<Output = Result<cpb::TranslateResponse, CodedError>> + MaybeSend {
-        std::future::ready(PolicyDispatch::translate(self, req))
+        req: &cpb::ReactToRefusalRequest,
+    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
+        std::future::ready(PolicyDispatch::react_to_refusal(self, req))
     }
 }
 
@@ -664,14 +664,14 @@ impl Router {
         }
     }
 
-    /// `PolicyService.Translate`: the policy's one refusal callback on a
+    /// `PolicyService.ReactToRefusal`: the policy's one refusal callback on a
     /// refusal of a command it sent (decision 14.89).
-    pub async fn dispatch_translate(
+    pub async fn dispatch_react_to_refusal(
         &self,
-        req: &cpb::TranslateRequest,
-    ) -> Result<cpb::TranslateResponse, CodedError> {
+        req: &cpb::ReactToRefusalRequest,
+    ) -> Result<cpb::ReactResponse, CodedError> {
         match &self.component {
-            Component::Policy(policy) => PolicyComponent::translate(policy, req).await,
+            Component::Policy(policy) => PolicyComponent::react_to_refusal(policy, req).await,
             _ => Err(wrong_kind()),
         }
     }
@@ -688,14 +688,16 @@ impl Router {
         }
     }
 
-    /// `ProcessManagerService.Translate`: the process manager's one refusal
+    /// `ProcessManagerService.ReactToRefusal`: the process manager's one refusal
     /// callback, answered as React is (the owner's ruling Q3, 2026-12-09).
-    pub async fn dispatch_pm_translate(
+    pub async fn dispatch_pm_react_to_refusal(
         &self,
-        req: &cpb::ProcessManagerTranslateRequest,
+        req: &cpb::ProcessManagerReactToRefusalRequest,
     ) -> Result<cpb::ProcessManagerResponse, CodedError> {
         match &self.component {
-            Component::ProcessManager(pm) => DynProcessManagerHandler::translate(&**pm, req).await,
+            Component::ProcessManager(pm) => {
+                DynProcessManagerHandler::react_to_refusal(&**pm, req).await
+            }
             _ => Err(wrong_kind()),
         }
     }

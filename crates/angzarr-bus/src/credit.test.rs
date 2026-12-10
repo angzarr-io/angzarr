@@ -7,7 +7,7 @@ use angzarr_proto::v1::{Cover, Uuid};
 
 fn key(n: u8) -> OrderingKey {
     OrderingKey::of(&Cover {
-        domain: "mutant".to_string(),
+        aggregate: "mutant".to_string(),
         root: Some(Uuid::from_bytes([n; 16])),
         edition: None,
     })

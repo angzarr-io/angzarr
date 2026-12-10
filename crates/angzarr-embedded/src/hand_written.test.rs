@@ -1,6 +1,6 @@
 //! A **counter** aggregate and a **notes** policy written by hand, with no
 //! macro: every impl the markup would generate (`Payload`, `State`,
-//! `Domain`, `Routed`, `Decides`, `Policy`) is written here through
+//! `Aggregate`, `Routed`, `Decides`, `Policy`) is written here through
 //! `markup`'s public functions, the ones the expansion calls. On
 //! angzarr-embedded as a dependent sees it, `::angzarr_embedded`, so
 //! nothing private is reached: what this compiles against is the API a
@@ -10,14 +10,14 @@
 //! `Registry::aggregate` decides its commands as one decision (its event,
 //! or its typed refusal with nothing committed), and a hand-written policy
 //! registered with `Registry::policy` answers its source's event with a
-//! command to another root of its own domain (never the trigger's own
+//! command to another root of its own aggregate (never the trigger's own
 //! stream, decision 14.71), which the kernel runs as the next step. A policy's target known by its name
-//! and commands alone (`CommandTarget`), a domain a coordinator elsewhere
+//! and commands alone (`CommandTarget`), an aggregate a coordinator elsewhere
 //! owns (`Registry::remote`), needs no stand-in aggregate: its step goes
 //! to that coordinator. A policy's source known by its name and events
-//! alone (`EventSource`), a domain a child process serves
+//! alone (`EventSource`), an aggregate a child process serves
 //! (`Registry::command_handler`), needs none either: its events set the
-//! policy off as a typed domain's do.
+//! policy off as a typed aggregate's do.
 
 use std::convert::Infallible;
 use std::fmt;
@@ -26,8 +26,8 @@ use std::sync::{Arc, Mutex};
 use ::angzarr_embedded::angzarr_proto::v1::{
     component_descriptor, AggregateDescriptor, ComponentDescriptor,
 };
+use ::angzarr_embedded::angzarr_router::aggregate::AggregateDispatch;
 use ::angzarr_embedded::angzarr_router::cpb;
-use ::angzarr_embedded::angzarr_router::domain::DomainDispatch;
 use ::angzarr_embedded::angzarr_router::error::CodedError;
 use ::angzarr_embedded::angzarr_router::router::CommandHandler;
 use ::angzarr_embedded::markup::{
@@ -39,7 +39,7 @@ use ::angzarr_embedded::v1::{
     EventPage, ReferenceBook, StateDescriptor, Uuid,
 };
 use ::angzarr_embedded::{
-    type_name, Answer, Answered, Any, Coordinated, CoordinatorPort, Domain, Handled, Kernel,
+    type_name, Aggregate, Answer, Answered, Any, Coordinated, CoordinatorPort, Handled, Kernel,
     MemoryDeadLetters, OnRetryable, Payload, PayloadError, Registry, Sampled, State, Timestamp,
     WireError,
 };
@@ -404,7 +404,7 @@ impl State for Counter {
     type Anchor = wire::CounterState;
 }
 
-impl Domain for Counter {
+impl Aggregate for Counter {
     type State = Self;
     type Command = CounterCommand;
     type Fact = Infallible;
@@ -430,7 +430,7 @@ impl Domain for Counter {
 }
 
 impl Routed for Counter {
-    fn route(table: DomainDispatch<Counter>) -> DomainDispatch<Counter> {
+    fn route(table: AggregateDispatch<Counter>) -> AggregateDispatch<Counter> {
         table
             .on_command(
                 &TypeName::of::<wire::Bump>().full_name(),
@@ -452,7 +452,7 @@ impl Decides<Note> for Counter {}
 
 // ------------------------------------------------------------- the policy
 
-/// Notes every bump on the notes counter, [`notes`]: its own domain at
+/// Notes every bump on the notes counter, [`notes`]: its own aggregate at
 /// another root, as a policy may address it (never its trigger's own
 /// stream, decision 14.71).
 pub struct NoteBumps;
@@ -477,15 +477,15 @@ impl Policy for NoteBumps {
     }
 }
 
-// ------------------------------------------------- a remote domain's target
+// ------------------------------------------------- a remote aggregate's target
 
-/// The bank's commands: a domain a coordinator elsewhere owns, known here
+/// The bank's commands: an aggregate a coordinator elsewhere owns, known here
 /// by its name and the commands it decides alone. No aggregate stands in
 /// for it.
 pub struct Bank;
 
 impl CommandTarget for Bank {
-    const DOMAIN: &'static str = "bank";
+    const AGGREGATE: &'static str = "bank";
 
     fn command_types() -> Vec<String> {
         vec![TypeName::of::<wire::Deposit>().full_name()]
@@ -577,7 +577,7 @@ fn notes() -> Uuid {
 fn bump(by: i64) -> CommandBook {
     CommandBook {
         cover: Some(Cover {
-            domain: Counter::NAME.to_string(),
+            aggregate: Counter::NAME.to_string(),
             root: Some(root()),
             edition: None,
         }),
@@ -672,7 +672,7 @@ fn a_hand_written_aggregates_refusal_is_the_callers() {
     );
 }
 
-/// A hand-written aggregate's refusal comes back typed, as the domain's
+/// A hand-written aggregate's refusal comes back typed, as the aggregate's
 /// rejection: the typed refusal its handler made, its object matched as a
 /// value, never by its code.
 #[test]
@@ -697,7 +697,7 @@ fn a_hand_written_aggregates_refusal_comes_back_typed_as_its_rejection() {
         Answer::Accepted(_) => panic!("refused, not accepted"),
     };
     let rejection = rejected
-        .rejection::<<Counter as Domain>::Rejection>()
+        .rejection::<<Counter as Aggregate>::Rejection>()
         .expect("typed");
     assert_eq!(
         rejection.object::<NotPositive>(),
@@ -726,16 +726,16 @@ fn hand_written_payloads_round_trip() {
     ));
 }
 
-/// A policy whose target is a remote domain's command set: the counter's
+/// A policy whose target is a remote aggregate's command set: the counter's
 /// event sets off a step the kernel hands the bank's coordinator, its
 /// command for the bank account of the trigger's root, produced by the
 /// policy (decision 14.119), with no aggregate of the bank's here.
 #[test]
-fn a_policy_targets_a_remote_domain_by_its_command_set_alone() {
+fn a_policy_targets_a_remote_aggregate_by_its_command_set_alone() {
     let bank = BankCoordinator::default();
     let mut registry = Registry::new();
     registry.aggregate::<Counter>(Counter::default).unwrap();
-    registry.remote(Bank::DOMAIN, bank.clone()).unwrap();
+    registry.remote(Bank::AGGREGATE, bank.clone()).unwrap();
     registry.policy(BankBumps).unwrap();
     // Only the counter's step is committed here: the bank's events are its
     // coordinator's.
@@ -746,7 +746,10 @@ fn a_policy_targets_a_remote_domain_by_its_command_set_alone() {
     let delivered = bank.delivered.lock().unwrap().clone();
     assert_eq!(delivered.len(), 1, "{delivered:?}");
     let cover = delivered[0].cover.clone().unwrap_or_default();
-    assert_eq!((cover.domain.as_str(), cover.root), ("bank", Some(root())));
+    assert_eq!(
+        (cover.aggregate.as_str(), cover.root),
+        ("bank", Some(root()))
+    );
     let page = delivered[0].page.clone().unwrap_or_default();
     assert_eq!(
         page.payload,
@@ -759,11 +762,11 @@ fn a_policy_targets_a_remote_domain_by_its_command_set_alone() {
     assert_eq!(produced.depth, 1);
 }
 
-/// A domain's command set, as a policy's target reads it, is the
-/// domain's: its name and the full names of its commands.
+/// An aggregate's command set, as a policy's target reads it, is the
+/// aggregate's: its name and the full names of its commands.
 #[test]
-fn a_domain_is_its_own_command_target() {
-    assert_eq!(<Counter as CommandTarget>::DOMAIN, "counter");
+fn an_aggregate_is_its_own_command_target() {
+    assert_eq!(<Counter as CommandTarget>::AGGREGATE, "counter");
     assert_eq!(
         <Counter as CommandTarget>::command_types(),
         ["toy.counter.v1.Bump", "toy.counter.v1.Note"]
@@ -780,7 +783,7 @@ fn a_typed_refusal_reads_back_as_its_type() {
 
 // ------------------------------------------------ a child-hosted source
 
-/// The player's events: a domain a child process serves (not Rust), known
+/// The player's events: an aggregate a child process serves (not Rust), known
 /// here by its name and the events it records. No aggregate stands in for
 /// it.
 pub struct Player;
@@ -788,14 +791,14 @@ pub struct Player;
 const MOVE_DECIDED: &str = "toy.player.v1.MoveDecided";
 
 impl EventSource for Player {
-    const DOMAIN: &'static str = "player";
+    const AGGREGATE: &'static str = "player";
 
     fn event_types() -> Vec<String> {
         vec![MOVE_DECIDED.to_string()]
     }
 }
 
-/// The fact a Translate callback of the player's policy would answer: one
+/// The fact a ReactToRefusal callback of the player's policy would answer: one
 /// the player ingests, written beside its event set as `Decides` is beside
 /// a command set.
 impl Ingests<Noted> for Player {}
@@ -837,7 +840,7 @@ fn player_descriptor() -> ComponentDescriptor {
         name: "Player".to_string(),
         rules_version: "player-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
-            domain: Player::DOMAIN.to_string(),
+            aggregate: Player::AGGREGATE.to_string(),
             state: Some(StateDescriptor {
                 type_name: "toy.player.v1.State".to_string(),
             }),
@@ -875,7 +878,7 @@ impl Policy for PlayerBumps {
 fn decide() -> CommandBook {
     CommandBook {
         cover: Some(Cover {
-            domain: Player::DOMAIN.to_string(),
+            aggregate: Player::AGGREGATE.to_string(),
             root: Some(root()),
             edition: None,
         }),
@@ -892,15 +895,15 @@ fn decide() -> CommandBook {
     }
 }
 
-/// A policy whose source is a child-hosted domain's event set: the
+/// A policy whose source is a child-hosted aggregate's event set: the
 /// player's event, recorded here through its child, sets off the
 /// counter's step, with no aggregate of the player's here.
 #[test]
-fn a_policy_is_sourced_from_a_child_hosted_domain_by_its_event_set_alone() {
+fn a_policy_is_sourced_from_a_child_hosted_aggregate_by_its_event_set_alone() {
     let mut registry = Registry::new();
     registry.aggregate::<Counter>(Counter::default).unwrap();
     registry
-        .command_handler(Player::DOMAIN, PlayerChild, player_descriptor())
+        .command_handler(Player::AGGREGATE, PlayerChild, player_descriptor())
         .unwrap();
     registry.policy(PlayerBumps).unwrap();
     let store = Mem::default();
@@ -926,7 +929,7 @@ fn a_policy_is_sourced_from_a_child_hosted_domain_by_its_event_set_alone() {
         .steps()
         .iter()
         .map(|book| {
-            let domain = book.cover.as_ref().map(|c| c.domain.clone());
+            let aggregate = book.cover.as_ref().map(|c| c.aggregate.clone());
             let types = book
                 .pages
                 .iter()
@@ -935,7 +938,7 @@ fn a_policy_is_sourced_from_a_child_hosted_domain_by_its_event_set_alone() {
                     type_name(&event.type_url).to_string()
                 })
                 .collect();
-            (domain.unwrap_or_default(), types)
+            (aggregate.unwrap_or_default(), types)
         })
         .collect();
     assert_eq!(
@@ -951,18 +954,18 @@ fn a_policy_is_sourced_from_a_child_hosted_domain_by_its_event_set_alone() {
     assert!(log.letters().is_empty(), "{:?}", log.letters());
 }
 
-/// A domain's event set, as a policy's source reads it, is the domain's:
+/// An aggregate's event set, as a policy's source reads it, is the aggregate's:
 /// its name and the full names of its events.
 #[test]
-fn a_domain_is_its_own_event_source() {
-    assert_eq!(<Counter as EventSource>::DOMAIN, "counter");
+fn an_aggregate_is_its_own_event_source() {
+    assert_eq!(<Counter as EventSource>::AGGREGATE, "counter");
     assert_eq!(
         <Counter as EventSource>::event_types(),
         ["toy.counter.v1.Bumped", "toy.counter.v1.Noted"]
     );
 }
 
-/// A Translate callback's fact for a child-hosted source is checked
+/// A ReactToRefusal callback's fact for a child-hosted source is checked
 /// against what the source's event set says it ingests, and packs as any
 /// fact does.
 #[test]
@@ -974,12 +977,12 @@ fn a_fact_for_a_child_hosted_source_packs_as_any_fact() {
     );
 }
 
-/// The re-fold digest of a domain that takes no snapshot (the counter,
+/// The re-fold digest of an aggregate that takes no snapshot (the counter,
 /// whose state offers none) lists its streams with their heads, and no state: it
 /// has no form of one to show, and a stand-in would compare nothing
 /// (store-export-import.plan.md, section 5.3.2).
 #[test]
-fn a_digest_of_a_domain_with_no_snapshot_form_gives_no_state() {
+fn a_digest_of_an_aggregate_with_no_snapshot_form_gives_no_state() {
     let registry = registry();
     let store = Mem::default();
     let sampled = Sampled {

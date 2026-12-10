@@ -107,14 +107,14 @@ pub enum Wake {
     CommitOnly,
 }
 
-/// The domains the suite writes to.
+/// The aggregates the suite writes to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Domains {
-    /// A domain whose streams the suite appends to.
+pub struct Aggregates {
+    /// An aggregate whose streams the suite appends to.
     pub first: String,
     /// Another, for scope.
     pub second: String,
-    /// The domain a policy's outputs go to. Each output records exactly
+    /// The aggregate a policy's outputs go to. Each output records exactly
     /// one event at its root.
     pub target: String,
 }
@@ -151,7 +151,7 @@ pub trait Sink: MaybeSend + MaybeSync {
 
 /// The suite's policy: what a harness serves as its bus's [`Bus::Policy`].
 pub trait React: MaybeSend + MaybeSync {
-    /// The outputs for `trigger`, as the roots of the target domain's
+    /// The outputs for `trigger`, as the roots of the target aggregate's
     /// streams each goes to, in order (one output each); an error is the
     /// policy's bug.
     fn react(&self, trigger: &EventRef) -> BoxFuture<'_, Result<Vec<Uuid>, Cause>>;
@@ -172,8 +172,8 @@ pub trait Harness {
     where
         Self: 'h;
 
-    /// The domains the suite writes to.
-    fn domains(&self) -> Domains;
+    /// The aggregates the suite writes to.
+    fn aggregates(&self) -> Aggregates;
     /// How the transports of the buses it builds carry deliveries: what the
     /// checks pass to [`Harness::bus`] and [`Harness::bus_over`]. Exact
     /// unless the suite runs broker-like ([`Brokered`]).
@@ -191,7 +191,7 @@ pub trait Harness {
     /// `sink` as the bus's projector named `name`.
     fn projector(&self, name: &str, sink: Arc<dyn Sink>) -> Self::Projector;
     /// `react` as the bus's policy named `name`, over `source`'s events,
-    /// to [`Domains::target`]: each root it answers one output there.
+    /// to [`Aggregates::target`]: each root it answers one output there.
     fn policy(&self, name: &str, source: &str, react: Arc<dyn React>) -> Self::Policy;
     /// Commit one event at `stream`'s head.
     fn append(&self, stream: &Cover) -> impl Future<Output = ()>;
@@ -252,7 +252,7 @@ pub fn hang(idle: impl Future<Output = ()> + 'static) -> Pin<Box<dyn Future<Outp
 const PROBE: &str = "probe";
 /// Another projector's.
 const SECOND: &str = "second";
-/// A projector over both domains'.
+/// A projector over both aggregates'.
 const BOTH: &str = "both";
 /// The suite's policy's.
 const RELAY: &str = "relay";
@@ -271,10 +271,10 @@ const SCRIPTED: &str = "angzarr-bus-contract-scripted-failure";
 pub async fn a_crash_hands_again_exactly_what_the_stored_position_does_not_cover<H: Harness>(
     harness: H,
 ) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 3).await;
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     let stuck = Probe::new();
     stuck.lock().stuck.push(event(&a, 1));
     let mut bus = bus_of(&harness, Wake::Poll);
@@ -298,13 +298,16 @@ pub async fn a_crash_hands_again_exactly_what_the_stored_position_does_not_cover
 /// command id `reaction_id(trigger, name, index)`; its checkpoint
 /// lost and the bus re-served, it runs again and lands nothing more.
 pub async fn a_re_served_policy_delivers_nothing_twice<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
-    let targets = [stream(&domains.target, 11), stream(&domains.target, 12)];
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
+    let targets = [
+        stream(&aggregates.target, 11),
+        stream(&aggregates.target, 12),
+    ];
     append(&harness, &a, 2).await;
     let relay = Relay::to(&targets);
     let mut bus = bus_of(&harness, Wake::Poll);
-    react(&harness, &mut bus, RELAY, &domains.first, &relay);
+    react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
     serve(&harness, &mut bus, "the policy", |t| t.handled >= 2).await;
     for (index, target) in targets.iter().enumerate() {
         let expected: Vec<Uuid> = (0..2).map(|s| derived(&a, s, index)).collect();
@@ -314,7 +317,7 @@ pub async fn a_re_served_policy_delivers_nothing_twice<H: Harness>(harness: H) {
     drop(bus);
     harness.rewind(RELAY, &a, 0).await;
     let mut bus = bus_of(&harness, Wake::Poll);
-    react(&harness, &mut bus, RELAY, &domains.first, &relay);
+    react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
     serve(&harness, &mut bus, "re-served", |t| t.handled >= 2).await;
     assert_eq!(relay.triggers().len(), 4, "the policy runs again");
     for target in &targets {
@@ -323,24 +326,24 @@ pub async fn a_re_served_policy_delivers_nothing_twice<H: Harness>(harness: H) {
     assert_eq!(harness.position(RELAY, &a).await, 2);
 }
 
-/// Three projectors and a policy on one bus, over one domain, the other,
+/// Three projectors and a policy on one bus, over one aggregate, the other,
 /// and both: each is handed every event of its scope and nothing else,
 /// each with positions of its own.
 pub async fn several_subscriptions_on_one_bus_are_each_served_their_scope<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let (a, b) = (stream(&domains.first, 1), stream(&domains.second, 2));
+    let aggregates = harness.aggregates();
+    let (a, b) = (stream(&aggregates.first, 1), stream(&aggregates.second, 2));
     append(&harness, &a, 2).await;
     append(&harness, &b, 3).await;
     let (first, second, both) = (Probe::new(), Probe::new(), Probe::new());
     let relay = Relay::to(&[]);
     let mut bus = bus_of(&harness, Wake::Poll);
     let one = credit(2);
-    let scope_both = Scope::of(&domains.first, &[&domains.second]);
+    let scope_both = Scope::of(&aggregates.first, &[&aggregates.second]);
     project(
         &harness,
         &mut bus,
         PROBE,
-        Scope::domain(&domains.first),
+        Scope::aggregate(&aggregates.first),
         one,
         &first,
     );
@@ -348,12 +351,12 @@ pub async fn several_subscriptions_on_one_bus_are_each_served_their_scope<H: Har
         &harness,
         &mut bus,
         SECOND,
-        Scope::domain(&domains.second),
+        Scope::aggregate(&aggregates.second),
         one,
         &second,
     );
     project(&harness, &mut bus, BOTH, scope_both, one, &both);
-    react(&harness, &mut bus, RELAY, &domains.first, &relay);
+    react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
     serve(&harness, &mut bus, "four subscriptions", |t| {
         t.handled >= 12
     })
@@ -377,7 +380,7 @@ pub async fn several_subscriptions_on_one_bus_are_each_served_their_scope<H: Har
             harness.position(name, stream).await,
             at,
             "{name} on {}",
-            stream.domain
+            stream.aggregate
         );
     }
 }
@@ -385,14 +388,14 @@ pub async fn several_subscriptions_on_one_bus_are_each_served_their_scope<H: Har
 /// With four instances and the default credit, two streams' events are
 /// each handed one at a time, in order, to a projector and to a policy.
 pub async fn a_streams_events_are_handed_one_at_a_time_in_order_by_default<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let (a, b) = (stream(&domains.first, 1), stream(&domains.first, 2));
+    let aggregates = harness.aggregates();
+    let (a, b) = (stream(&aggregates.first, 1), stream(&aggregates.first, 2));
     append(&harness, &a, 5).await;
     append(&harness, &b, 5).await;
     let probe = Probe::new();
     let relay = Relay::to(&[]);
     let mut bus = bus_of(&harness, Wake::Poll);
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(
         &harness,
         &mut bus,
@@ -401,7 +404,7 @@ pub async fn a_streams_events_are_handed_one_at_a_time_in_order_by_default<H: Ha
         Credit::new(nonzero(4)),
         &probe,
     );
-    let policy = harness.policy(RELAY, &domains.first, relay.clone());
+    let policy = harness.policy(RELAY, &aggregates.first, relay.clone());
     subscribe(&mut bus, Subscription::policy(nonzero(4), policy));
     serve(&harness, &mut bus, "in order", |t| t.handled >= 20).await;
     assert_eq!(probe.lock().most_of_one, 1, "one event of a stream at once");
@@ -423,14 +426,14 @@ pub async fn a_streams_events_are_handed_one_at_a_time_in_order_by_default<H: Ha
 /// other in the handler, so a bus that takes fewer fails by its deadline.
 pub async fn credit_bounds_what_is_in_flight<H: Harness>(harness: H) {
     const INSTANCES: usize = 2;
-    let domains = harness.domains();
-    let streams: Vec<Cover> = (1..=4).map(|n| stream(&domains.first, n)).collect();
+    let aggregates = harness.aggregates();
+    let streams: Vec<Cover> = (1..=4).map(|n| stream(&aggregates.first, n)).collect();
     for s in &streams {
         append(&harness, s, 2).await;
     }
     let probe = Probe::meeting(INSTANCES);
     let mut bus = bus_of(&harness, Wake::Poll);
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(INSTANCES), &probe);
     serve(&harness, &mut bus, "two instances", |t| t.handled >= 8).await;
     let state = probe.lock();
@@ -443,14 +446,17 @@ pub async fn credit_bounds_what_is_in_flight<H: Harness>(harness: H) {
 /// landed exactly once: never the position without its outputs, nor an
 /// output twice.
 pub async fn a_policys_position_moves_only_with_its_outputs<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
-    let targets = [stream(&domains.target, 11), stream(&domains.target, 12)];
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
+    let targets = [
+        stream(&aggregates.target, 11),
+        stream(&aggregates.target, 12),
+    ];
     append(&harness, &a, 1).await;
     let relay = Relay::to(&targets);
     harness.fail_position_commit(targets.len());
     let mut bus = bus_of(&harness, Wake::Poll);
-    react(&harness, &mut bus, RELAY, &domains.first, &relay);
+    react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
     let handed = serve(&harness, &mut bus, "a failed commit, handed again", |t| {
         !t.failures.is_empty() && t.handled >= 1
     })
@@ -474,13 +480,13 @@ pub async fn a_policys_position_moves_only_with_its_outputs<H: Harness>(harness:
 /// dead-lettered, and a failure reported names the subscription, stream
 /// and sequence.
 pub async fn a_held_failure_is_handed_again<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 1).await;
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
     let mut bus = bus_of(&harness, Wake::Poll);
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let tally = serve(&harness, &mut bus, "handed again", |t| t.handled >= 1).await;
     for failed in &tally.failures {
@@ -501,13 +507,13 @@ pub async fn a_held_failure_is_handed_again<H: Harness>(harness: H) {
 /// and the event passed: it is not handed again, its stream goes on, and
 /// the position is past it.
 pub async fn a_projectors_bug_is_dead_lettered_and_its_stream_goes_on<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 2).await;
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), true));
     let mut bus = bus_of(&harness, Wake::Poll);
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let tally = serve(&harness, &mut bus, "a projector's bug", |t| t.handled >= 1).await;
     let reported: Vec<_> = (tally.failures.iter())
@@ -524,13 +530,13 @@ pub async fn a_projectors_bug_is_dead_lettered_and_its_stream_goes_on<H: Harness
 /// position moved past the trigger with a dead letter kept, and it is not
 /// run again, or the position stayed and it is.
 pub async fn a_policys_bug_is_dead_lettered_or_held<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 1).await;
     let relay = Relay::to(&[]);
     relay.lock().failing = true;
     let mut bus = bus_of(&harness, Wake::Poll);
-    react(&harness, &mut bus, RELAY, &domains.first, &relay);
+    react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
     // Passed (its position moved past it), or held and run again: either
     // ends on what was reported or run, never on a quiet moment.
     let watched = relay.clone();
@@ -564,10 +570,10 @@ pub async fn a_policys_bug_is_dead_lettered_or_held<H: Harness>(harness: H) {
 /// stopped, having served nothing. A bus that returns because nothing is
 /// owed has an idle moment no broker can give it.
 pub async fn a_serve_with_nothing_to_serve_ends_only_when_it_is_stopped<H: Harness>(harness: H) {
-    let domains = harness.domains();
+    let aggregates = harness.aggregates();
     let probe = Probe::new();
     let mut bus = bus_of(&harness, Wake::Poll);
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let (handle, stop) = stop();
     let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
@@ -588,12 +594,12 @@ pub async fn a_serve_with_nothing_to_serve_ends_only_when_it_is_stopped<H: Harne
 /// for that delivery to settle (its position recorded), and then returns:
 /// the drain, in a serve that is never told it is caught up.
 pub async fn a_stop_settles_what_is_in_flight_and_takes_nothing_new<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 3).await;
     let probe = Probe::gated(1);
     let mut bus = bus_of(&harness, Wake::Poll);
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let (handle, stop) = stop();
     let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
@@ -626,12 +632,12 @@ pub async fn a_stop_settles_what_is_in_flight_and_takes_nothing_new<H: Harness>(
 /// A stop fired before the serve begins delivers nothing: the serve returns
 /// at once, nothing handed, no position moved.
 pub async fn a_stop_fired_before_the_serve_delivers_nothing<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 2).await;
     let probe = Probe::new();
     let mut bus = bus_of(&harness, Wake::Poll);
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let (handle, stop) = stop();
     handle.fire();
@@ -651,13 +657,13 @@ pub async fn a_stop_fired_before_the_serve_delivers_nothing<H: Harness>(harness:
 /// when a handled event is reported its handler has answered and the next
 /// has not, and a failure is reported at its turn with what became of it.
 pub async fn each_delivery_is_reported_as_it_settles<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 3).await;
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 1), true));
     let mut bus = bus_of(&harness, Wake::Poll);
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let (handle, stop) = stop();
     let log: Arc<Mutex<Vec<(String, usize)>>> = Arc::default();
@@ -702,10 +708,10 @@ pub async fn each_delivery_is_reported_as_it_settles<H: Harness>(harness: H) {
 /// the bus hands exactly what was not handled, nothing twice and nothing
 /// skipped.
 pub async fn a_stopped_serve_leaves_its_positions_for_the_next<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 4).await;
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     let (first, second) = (Probe::new(), Probe::new());
     let mut bus = bus_of(&harness, Wake::Poll);
     project(&harness, &mut bus, PROBE, scope, credit(1), &first);
@@ -719,7 +725,7 @@ pub async fn a_stopped_serve_leaves_its_positions_for_the_next<H: Harness>(harne
     );
     drop(bus);
     let mut bus = bus_of(&harness, Wake::Poll);
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &second);
     let owed = 4 - handled.len() as u64;
     serve(&harness, &mut bus, "the next serve", move |t| {
@@ -745,14 +751,14 @@ pub async fn a_stopped_serve_leaves_its_positions_for_the_next<H: Harness>(harne
 pub async fn a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport<H: Harness>(
     harness: H,
 ) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 3).await;
     let script = Scripted::new([(a.clone(), 2, Body::Reference)]);
     let probe = Probe::new();
     harness.fail_reads(3);
     let mut bus = bus_over(&harness, script.clone());
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
     serve(&harness, &mut bus, "a failed fill", move |_| {
@@ -777,8 +783,8 @@ pub async fn a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport
 pub async fn a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_back<H: Harness>(
     harness: H,
 ) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 2).await;
     let script = Scripted::new([
         (a.clone(), 0, Body::Reference),
@@ -787,7 +793,7 @@ pub async fn a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_
     let probe = Probe::new();
     harness.fail_position_commit(1);
     let mut bus = bus_over(&harness, script.clone());
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
     serve(&harness, &mut bus, "a store failure", move |_| {
@@ -816,13 +822,13 @@ pub async fn deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_n
 >(
     harness: H,
 ) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 10).await;
     let script = Scripted::new((0..10).rev().map(|n| (a.clone(), n, Body::Reference)));
     let probe = Probe::new();
     let mut bus = bus_over(&harness, script.clone());
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(10), &probe);
     let all = script.clone();
     serve(&harness, &mut bus, "ten ahead", move |_| {
@@ -842,15 +848,15 @@ pub async fn deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_n
 /// reads failing meanwhile, the one event its handler fails once is the one
 /// hold the transport sees, and its attempt count rises by that one.
 pub async fn a_handlers_failure_is_the_one_hold_the_transport_sees<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 3).await;
     let script = Scripted::new([(a.clone(), 2, Body::Reference)]);
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 1), false));
     harness.fail_reads(2);
     let mut bus = bus_over(&harness, script.clone());
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
     serve(&harness, &mut bus, "one failure", move |_| {
@@ -874,8 +880,8 @@ pub async fn a_handlers_failure_is_the_one_hold_the_transport_sees<H: Harness>(h
 /// at least [`RetryPolicy::MIN_DELAY`](crate::RetryPolicy::MIN_DELAY), so a
 /// failing event cannot be redelivered at the broker's speed.
 pub async fn a_held_delivery_never_comes_back_at_once<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 1).await;
     let script = Scripted::new([(a.clone(), 0, Body::Reference)]);
     let probe = Probe::new();
@@ -883,7 +889,7 @@ pub async fn a_held_delivery_never_comes_back_at_once<H: Harness>(harness: H) {
         probe.lock().failing.push((event(&a, 0), false));
     }
     let mut bus = bus_over(&harness, script.clone());
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
     serve(&harness, &mut bus, "two holds", move |_| {
@@ -913,12 +919,12 @@ pub async fn a_held_delivery_never_comes_back_at_once<H: Harness>(harness: H) {
 pub async fn a_purged_stream_hands_a_projector_its_tombstone_then_what_follows<H: Harness>(
     harness: H,
 ) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 2).await;
     let probe = Probe::new();
     let mut bus = bus_of(&harness, Wake::Poll);
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     serve(&harness, &mut bus, "before the purge", |t| t.handled >= 2).await;
     harness.purge(&a).await;
@@ -934,11 +940,11 @@ pub async fn a_purged_stream_hands_a_projector_its_tombstone_then_what_follows<H
 /// A bus that is never polled, waiting, is woken by a commit and hands the
 /// event committed, of a stream it had never seen.
 pub async fn a_commit_wakes_the_bus_with_no_poll<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     let probe = Probe::new();
     let mut bus = bus_of(&harness, Wake::CommitOnly);
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let tally = Shared::default();
     let commit = async {
@@ -969,8 +975,8 @@ pub async fn a_commit_wakes_the_bus_with_no_poll<H: Harness>(harness: H) {
 pub async fn out_of_order_deliveries_are_served_in_stream_order_from_the_store<H: Harness>(
     harness: H,
 ) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 3).await;
     let pages = harness.landed(&a).await;
     let late = |at: usize| {
@@ -983,7 +989,7 @@ pub async fn out_of_order_deliveries_are_served_in_stream_order_from_the_store<H
     let script = Scripted::new([(a.clone(), 2, Body::Reference), late(0), late(1)]);
     let probe = Probe::new();
     let mut bus = bus_over(&harness, script.clone());
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
     serve(&harness, &mut bus, "out of order", move |_| {
@@ -1008,8 +1014,8 @@ pub async fn out_of_order_deliveries_are_served_in_stream_order_from_the_store<H
 pub async fn a_policys_out_of_order_triggers_are_reacted_to_in_stream_order<H: Harness>(
     harness: H,
 ) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 2).await;
     let script = Scripted::new([
         (a.clone(), 1, Body::Reference),
@@ -1017,7 +1023,7 @@ pub async fn a_policys_out_of_order_triggers_are_reacted_to_in_stream_order<H: H
     ]);
     let relay = Relay::to(&[]);
     let mut bus = bus_over(&harness, script.clone());
-    react(&harness, &mut bus, RELAY, &domains.first, &relay);
+    react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
     let all = script.clone();
     serve(&harness, &mut bus, "out of order", move |_| {
         all.settled().len() >= 2
@@ -1030,14 +1036,14 @@ pub async fn a_policys_out_of_order_triggers_are_reacted_to_in_stream_order<H: H
 /// A delivery its handler fails retryably is settled held and delivered
 /// again, its attempt one more, then settled handled.
 pub async fn a_held_delivery_is_settled_held_and_delivered_again<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 1).await;
     let script = Scripted::new([(a.clone(), 0, Body::Reference)]);
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
     let mut bus = bus_over(&harness, script.clone());
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
     serve(&harness, &mut bus, "held", move |_| {
@@ -1057,13 +1063,13 @@ pub async fn a_held_delivery_is_settled_held_and_delivered_again<H: Harness>(har
 /// in stream order: the first delivery's predecessors recovered from the
 /// store in batches, the later deliveries dropped as duplicates.
 pub async fn seventy_delivered_last_first_are_handled_in_order<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 70).await;
     let script = Scripted::new((0..70).rev().map(|n| (a.clone(), n, Body::Reference)));
     let probe = Probe::new();
     let mut bus = bus_over(&harness, script.clone());
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(4), &probe);
     let all = script.clone();
     serve(&harness, &mut bus, "seventy", move |_| {
@@ -1084,15 +1090,15 @@ pub async fn seventy_delivered_last_first_are_handled_in_order<H: Harness>(harne
 /// handed, the missing sequence never skipped; at the retry cap the
 /// delivery is dead-lettered, and the stream stays where it was.
 pub async fn a_missing_predecessor_holds_and_is_never_skipped<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let (a, b) = (stream(&domains.first, 1), stream(&domains.first, 2));
+    let aggregates = harness.aggregates();
+    let (a, b) = (stream(&aggregates.first, 1), stream(&aggregates.first, 2));
     append(&harness, &a, 2).await;
     let pages = harness.landed(&a).await;
     let orphan = Body::Event(Box::new(pages[1].clone()));
     let script = Scripted::new([(b.clone(), 1, orphan)]);
     let probe = Probe::new();
     let mut bus = bus_over(&harness, script.clone());
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
     let dead = move |_: &Tally| {
@@ -1117,8 +1123,8 @@ pub async fn a_missing_predecessor_holds_and_is_never_skipped<H: Harness>(harnes
 pub async fn a_poison_event_recovered_from_the_store_is_dead_lettered_at_the_cap<H: Harness>(
     harness: H,
 ) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 2).await;
     let script = Scripted::new([(a.clone(), 1, Body::Reference)]);
     let probe = Probe::new();
@@ -1127,7 +1133,7 @@ pub async fn a_poison_event_recovered_from_the_store_is_dead_lettered_at_the_cap
         probe.lock().failing.push((event(&a, 0), false));
     }
     let mut bus = bus_over(&harness, script.clone());
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let (watched, second) = (probe.clone(), event(&a, 1));
     let done = move |_: &Tally| watched.done().contains(&second);
@@ -1145,8 +1151,8 @@ pub async fn a_poison_event_recovered_from_the_store_is_dead_lettered_at_the_cap
 /// A gap longer than a recovery batch is recovered in batches within the
 /// credit, another stream going on meanwhile.
 pub async fn a_long_gap_is_recovered_within_credit<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let (a, b) = (stream(&domains.first, 1), stream(&domains.first, 2));
+    let aggregates = harness.aggregates();
+    let (a, b) = (stream(&aggregates.first, 1), stream(&aggregates.first, 2));
     append(&harness, &a, 150).await;
     append(&harness, &b, 1).await;
     let script = Scripted::new([
@@ -1155,7 +1161,7 @@ pub async fn a_long_gap_is_recovered_within_credit<H: Harness>(harness: H) {
     ]);
     let probe = Probe::new();
     let mut bus = bus_over(&harness, script.clone());
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(2), &probe);
     let all = script.clone();
     serve(&harness, &mut bus, "a long gap", move |_| {
@@ -1177,14 +1183,14 @@ pub async fn a_long_gap_is_recovered_within_credit<H: Harness>(harness: H) {
 
 /// A held delivery is settled with the retry policy's delay.
 pub async fn a_held_delivery_carries_its_delay<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 1).await;
     let script = Scripted::new([(a.clone(), 0, Body::Reference)]);
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
     let mut bus = bus_over(&harness, script.clone());
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
     serve(&harness, &mut bus, "held", move |_| {
@@ -1208,10 +1214,10 @@ pub async fn a_held_delivery_carries_its_delay<H: Harness>(harness: H) {
 pub async fn an_ephemeral_projector_starts_at_zero_each_serve_and_stores_no_position<H: Harness>(
     harness: H,
 ) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 3).await;
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     let first = Probe::new();
     let mut bus = bus_of(&harness, Wake::Poll);
     project_ephemeral(&harness, &mut bus, PROBE, scope.clone(), credit(2), &first);
@@ -1232,14 +1238,14 @@ pub async fn an_ephemeral_projector_starts_at_zero_each_serve_and_stores_no_posi
 /// write, so a subscription that keeps its positions in memory may not be a
 /// policy: the bus refuses it when it is subscribed.
 pub async fn an_ephemeral_policy_is_refused<H: Harness>(harness: H) {
-    let domains = harness.domains();
+    let aggregates = harness.aggregates();
     let relay = Relay::to(&[]);
     let mut bus = bus_of(&harness, Wake::Poll);
-    let policy = harness.policy(RELAY, &domains.first, relay.clone());
+    let policy = harness.policy(RELAY, &aggregates.first, relay.clone());
     let tracker = Arc::new(MemoryPositions::new());
     let ephemeral = Subscription::policy(NonZeroUsize::MIN, policy).positions(tracker);
     assert!(bus.subscribe(ephemeral).is_err(), "refused");
-    let policy = harness.policy(RELAY, &domains.first, relay);
+    let policy = harness.policy(RELAY, &aggregates.first, relay);
     let durable = Subscription::policy(NonZeroUsize::MIN, policy);
     assert!(bus.subscribe(durable).is_ok(), "the same policy, durable");
 }
@@ -1248,8 +1254,8 @@ pub async fn an_ephemeral_policy_is_refused<H: Harness>(harness: H) {
 /// is: the first delivery's predecessors are recovered from the store and
 /// handed first, the late originals dropped, and nothing is stored.
 pub async fn an_ephemeral_projector_recovers_out_of_order_deliveries<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 3).await;
     let script = Scripted::new([
         (a.clone(), 2, Body::Reference),
@@ -1258,7 +1264,7 @@ pub async fn an_ephemeral_projector_recovers_out_of_order_deliveries<H: Harness>
     ]);
     let probe = Probe::new();
     let mut bus = bus_over(&harness, script.clone());
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project_ephemeral(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
     serve(&harness, &mut bus, "out of order", move |_| {
@@ -1275,14 +1281,14 @@ pub async fn an_ephemeral_projector_recovers_out_of_order_deliveries<H: Harness>
 pub async fn an_ephemeral_projector_holds_and_dead_letters_as_a_durable_one<H: Harness>(
     harness: H,
 ) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 3).await;
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
     probe.lock().failing.push((event(&a, 1), true));
     let mut bus = bus_of(&harness, Wake::Poll);
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project_ephemeral(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let tally = serve(&harness, &mut bus, "failures", |t| t.handled >= 2).await;
     let reported: Vec<_> = (tally.failures.iter())
@@ -1305,10 +1311,10 @@ pub async fn an_ephemeral_projector_holds_and_dead_letters_as_a_durable_one<H: H
 /// after a restart the durable one is handed only what is new, the
 /// ephemeral one everything, and only the durable one has a stored row.
 pub async fn a_durable_and_an_ephemeral_projector_share_a_bus<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 2).await;
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     let (durable, ephemeral) = (Probe::new(), Probe::new());
     let mut bus = bus_of(&harness, Wake::Poll);
     project(
@@ -1359,14 +1365,14 @@ pub async fn a_durable_and_an_ephemeral_projector_share_a_bus<H: Harness>(harnes
 /// A failure is reported with what became of it: a retryable one held (it
 /// is handed again), a bug dead-lettered and passed.
 pub async fn a_failure_is_reported_with_what_became_of_it<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 3).await;
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
     probe.lock().failing.push((event(&a, 1), true));
     let mut bus = bus_of(&harness, Wake::Poll);
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let tally = serve(&harness, &mut bus, "failures", |t| t.handled >= 2).await;
     let reported: Vec<(Option<u64>, Outcome)> = (tally.failures.iter())
@@ -1382,15 +1388,15 @@ pub async fn a_failure_is_reported_with_what_became_of_it<H: Harness>(harness: H
 /// A delivery waiting on a predecessor no source has is reported held at
 /// each attempt, then dead-lettered at the retry cap, its stream held.
 pub async fn a_missing_predecessor_is_reported_held_then_dead_lettered<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let (a, b) = (stream(&domains.first, 1), stream(&domains.first, 2));
+    let aggregates = harness.aggregates();
+    let (a, b) = (stream(&aggregates.first, 1), stream(&aggregates.first, 2));
     append(&harness, &a, 2).await;
     let pages = harness.landed(&a).await;
     let orphan = Body::Event(Box::new(pages[1].clone()));
     let script = Scripted::new([(b.clone(), 1, orphan)]);
     let probe = Probe::new();
     let mut bus = bus_over(&harness, script.clone());
-    let scope = Scope::domain(&domains.first);
+    let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
     let dead = move |_: &Tally| {
@@ -1411,13 +1417,13 @@ pub async fn a_missing_predecessor_is_reported_held_then_dead_lettered<H: Harnes
 /// A policy's failure is reported held if its position stayed (it is run
 /// again), and passed if its position moved past it with a letter kept.
 pub async fn a_policys_failure_is_reported_by_what_became_of_its_position<H: Harness>(harness: H) {
-    let domains = harness.domains();
-    let a = stream(&domains.first, 1);
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
     append(&harness, &a, 1).await;
     let relay = Relay::to(&[]);
     relay.lock().failing = true;
     let mut bus = bus_of(&harness, Wake::Poll);
-    react(&harness, &mut bus, RELAY, &domains.first, &relay);
+    react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
     let enough = |t: &Tally| !t.failures.is_empty();
     let tally = serve(&harness, &mut bus, "a policy's bug", enough).await;
     assert!(!tally.failures.is_empty(), "its bug is reported");
@@ -1457,8 +1463,8 @@ impl<H: Harness> Harness for Brokered<H> {
     where
         Self: 'h;
 
-    fn domains(&self) -> Domains {
-        self.0.domains()
+    fn aggregates(&self) -> Aggregates {
+        self.0.aggregates()
     }
 
     fn carry(&self) -> Carry {
@@ -2231,10 +2237,10 @@ fn credit(instances: usize) -> Credit {
     Credit::new(nonzero(instances))
 }
 
-/// Stream `n` of `domain`, in main.
-fn stream(domain: &str, n: u8) -> Cover {
+/// Stream `n` of `aggregate`, in main.
+fn stream(aggregate: &str, n: u8) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(Uuid::from_bytes([n; 16])),
         edition: None,
     }
@@ -2280,11 +2286,13 @@ fn derived(stream: &Cover, sequence: u64, index: usize) -> Uuid {
     }
 }
 
-/// Each page's causation's id: its command's, or its fact's.
+/// Each page's causation's id: its command's, or its fact's; an event
+/// cause names none (decision 14.136).
 fn causes(pages: &[EventPage]) -> Vec<Uuid> {
     let cause = |page: &EventPage| match page.meta.as_ref()?.causation.as_ref()? {
         Causation::Command(command) => command.command_id.clone(),
         Causation::Fact(fact) => fact.fact_id.clone(),
+        Causation::Event(_) => None,
     };
     pages
         .iter()
@@ -2299,7 +2307,7 @@ fn sorted(mut deliveries: Vec<Delivery>) -> Vec<Delivery> {
         let root = stream.root.as_ref().map(|root| root.value.to_vec());
         let Delivery::Event { sequence, .. } = delivery;
         let sequence = *sequence;
-        (stream.domain.clone(), root, sequence)
+        (stream.aggregate.clone(), root, sequence)
     });
     deliveries
 }

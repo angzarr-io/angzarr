@@ -10,7 +10,7 @@ import "io/angzarr/v1/options.proto";
 message CartState {
   option (io.angzarr.v1.component) = {
     component_name: "carts"
-    aggregate: {domain: "carts"}
+    aggregate: {aggregate: "carts"}
   };
 
   string owner = 1;

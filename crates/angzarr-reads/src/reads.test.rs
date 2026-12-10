@@ -274,7 +274,7 @@ fn a_store_failure_fails_the_read_with_its_key() {
 // --------------------------------------------------------------- upcasting
 
 /// Every page of every book is upcast when a port is given, through the
-/// port of the book's domain, after the read and before the books are cut
+/// port of the book's aggregate, after the read and before the books are cut
 /// (so the size judged is the answered pages'); with none, pages are as
 /// stored.
 #[test]
@@ -303,9 +303,9 @@ fn every_page_read_is_upcast_when_a_port_is_given() {
     assert_eq!(any.type_url, "/angzarr.contract.v1.Page");
 }
 
-/// A correlated read upcasts each book through its own domain's port call.
+/// A correlated read upcasts each book through its own aggregate's port call.
 #[test]
-fn a_correlated_read_is_upcast_per_domain() {
+fn a_correlated_read_is_upcast_per_aggregate() {
     let handle = Handle::new();
     block_on(seed(&handle.store, main_stream("player", 1), 1));
     block_on(seed(&handle.store, main_stream("order", 2), 1));
@@ -327,7 +327,7 @@ fn a_correlated_read_is_upcast_per_domain() {
     assert_eq!(*port.asked.lock().unwrap(), ["order", "player"]);
 }
 
-/// A down upcaster fails the read UNAVAILABLE under its key, with the domain.
+/// A down upcaster fails the read UNAVAILABLE under its key, with the aggregate.
 #[test]
 fn a_down_upcaster_fails_the_read_unavailable_with_its_key() {
     let handle = player(2);
@@ -337,7 +337,7 @@ fn a_down_upcaster_fails_the_read_unavailable_with_its_key() {
         .coded();
     assert_eq!(coded.code, Code::Unavailable);
     assert_eq!(coded.key, AngzarrReason::UpcasterUnavailable.as_str_name());
-    assert_eq!(coded.args["domain"], "player");
+    assert_eq!(coded.args["aggregate"], "player");
 }
 
 /// No page, no request: an absent stream asks the upcaster nothing, so a
@@ -405,20 +405,20 @@ fn a_malformed_cover_or_correlation_is_invalid_argument() {
         }),
         ..cover("player", 1)
     };
-    let no_domain = Cover {
-        domain: String::new(),
+    let no_aggregate = Cover {
+        aggregate: String::new(),
         ..cover("player", 1)
     };
-    let domain_only = Cover {
+    let aggregate_only = Cover {
         root: None,
         ..cover("player", 1)
     };
     let empty_edition = cover_in("player", 1, "");
     let rows = [
-        (no_domain, None, Invalid::NoDomain),
+        (no_aggregate, None, Invalid::NoAggregate),
         (with_root(15), None, Invalid::BadRoot),
         (with_root(17), None, Invalid::BadRoot),
-        (domain_only, None, Invalid::NoTarget),
+        (aggregate_only, None, Invalid::NoTarget),
         (empty_edition, None, Invalid::EmptyEdition),
         (
             cover("player", 1),
@@ -474,7 +474,7 @@ fn a_malformed_correlated_read_is_invalid_argument() {
 // -------------------------------------------------------------- visibility
 
 fn only_player(stream: &Cover) -> bool {
-    stream.domain == "player"
+    stream.aggregate == "player"
 }
 
 /// A stream the caller may not read answers as an absent one: one empty book
@@ -526,7 +526,7 @@ fn correlated_reads_and_list_streams_drop_what_is_not_visible() {
     let covers: Vec<Option<Cover>> = books.into_iter().map(|b| b.cover).collect();
     assert_eq!(covers, [Some(cover("player", 1)), Some(cover("player", 3))]);
 
-    let by_domain = block_on(reads.events(&Query {
+    let by_aggregate = block_on(reads.events(&Query {
         cover: Cover {
             root: None,
             ..cover("order", 2)
@@ -535,14 +535,17 @@ fn correlated_reads_and_list_streams_drop_what_is_not_visible() {
         correlation: Some(uuid(0xC0)),
     }))
     .unwrap();
-    assert!(by_domain.is_empty(), "a domain not visible has no books");
+    assert!(
+        by_aggregate.is_empty(),
+        "an aggregate not visible has no books"
+    );
 
     let listed = block_on(reads.list_streams(None)).unwrap();
     assert_eq!(listed, [cover("player", 1), cover("player", 3)]);
     let of_order = block_on(reads.list_streams(Some("order"))).unwrap();
     assert!(
         of_order.is_empty(),
-        "a domain filter answers what is visible of it"
+        "an aggregate filter answers what is visible of it"
     );
 }
 
@@ -561,11 +564,11 @@ fn every_stream_is_visible_by_default() {
 
 fn workflow() -> Handle {
     let handle = Handle::new();
-    let write = |domain: &'static str, n: u8, pages: &[(u64, u8)]| {
+    let write = |aggregate: &'static str, n: u8, pages: &[(u64, u8)]| {
         let pages: Vec<EventPage> = pages.iter().map(|(s, c)| correlated(*s, 1, *c)).collect();
         block_on(contract::append(
             &handle.store,
-            main_stream(domain, n),
+            main_stream(aggregate, n),
             0,
             &pages,
         ))
@@ -577,17 +580,17 @@ fn workflow() -> Handle {
     handle
 }
 
-/// A correlation answers one book per stream holding it, in every domain,
+/// A correlation answers one book per stream holding it, in every aggregate,
 /// those pages only, each book at its stream's head.
 #[test]
-fn a_correlation_answers_one_book_per_stream_in_every_domain() {
+fn a_correlation_answers_one_book_per_stream_in_every_aggregate() {
     let handle = workflow();
     let books = block_on(reads_over(&handle).correlated(Some(&uuid(0xA1)), None)).unwrap();
     let summary: Vec<(String, Vec<u64>, u64)> = books
         .iter()
         .map(|b| {
             (
-                b.cover.as_ref().unwrap().domain.clone(),
+                b.cover.as_ref().unwrap().aggregate.clone(),
                 sequences(b),
                 b.next_sequence.map_or(0, |at| at.sequence),
             )
@@ -615,7 +618,7 @@ fn a_correlations_books_are_cut_within_the_limits() {
 }
 
 /// A correlation with no events is an empty answer, not NOT_FOUND, on the
-/// RPC and on a domain query alike.
+/// RPC and on an aggregate query alike.
 #[test]
 fn a_correlation_with_no_events_is_empty_not_not_found() {
     let handle = workflow();
@@ -635,10 +638,10 @@ fn a_correlation_with_no_events_is_empty_not_not_found() {
     assert!(none.is_empty());
 }
 
-/// A query of a domain and a correlation (no root) searches every stream of
-/// the domain, and the selection applies within each.
+/// A query of an aggregate and a correlation (no root) searches every stream of
+/// the aggregate, and the selection applies within each.
 #[test]
-fn a_domain_and_a_correlation_select_within_each_stream_of_the_domain() {
+fn an_aggregate_and_a_correlation_select_within_each_stream_of_the_aggregate() {
     let handle = workflow();
     block_on(contract::append(
         &handle.store,
@@ -683,7 +686,7 @@ fn a_domain_and_a_correlation_select_within_each_stream_of_the_domain() {
     );
 }
 
-/// One stream per edition in a list, every edition and domain, each once.
+/// One stream per edition in a list, every edition and aggregate, each once.
 #[test]
 fn list_streams_answers_one_cover_per_stream_of_every_edition() {
     let handle = Handle::new();
@@ -753,15 +756,15 @@ fn get_event_book_of_an_absent_stream_is_the_empty_book() {
     assert_eq!(book.next_sequence, Some(Sequence::at(0)));
 }
 
-/// A unary read of a domain and correlation answers the one stream that has
+/// A unary read of an aggregate and correlation answers the one stream that has
 /// it; none is an empty book under the query's cover; several are refused
 /// (a unary RPC answers one book).
 #[test]
 fn get_event_book_by_correlation_answers_one_stream_or_refuses() {
     let handle = workflow();
-    let by_corr = |c: u8, domain: &str| Query {
+    let by_corr = |c: u8, aggregate: &str| Query {
         cover: Cover {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
             root: None,
             edition: None,
         },
@@ -775,7 +778,7 @@ fn get_event_book_by_correlation_answers_one_stream_or_refuses() {
     assert_eq!(sequences(&book), [0, 2]);
 
     let none = block_on(reads.event_book(&by_corr(0xEE, "player"))).unwrap();
-    assert_eq!(none.cover.as_ref().unwrap().domain, "player");
+    assert_eq!(none.cover.as_ref().unwrap().aggregate, "player");
     assert!(none.pages.is_empty());
 
     block_on(contract::append(

@@ -1,4 +1,4 @@
-//! A domain served by a child process, as a hand-written Rust policy names
+//! An aggregate served by a child process, as a hand-written Rust policy names
 //! it: its stand-in, generated from its proto (`stand_ins`), its command
 //! set and its event set. Blackjack's table crate hosts the table and its
 //! two policies in process and the Python player as a child: the player's
@@ -28,7 +28,7 @@ fn impls(source: &str, ty: &str) -> Vec<(String, String)> {
 }
 
 #[test]
-fn test_a_stand_in_is_its_domains_command_and_event_sets_from_its_proto() {
+fn test_a_stand_in_is_its_aggregates_command_and_event_sets_from_its_proto() {
     let source = stand_ins(&descriptors(BLACKJACK), &[PLAYER]).unwrap();
     let found = impls(&source, "PlayerState");
     let traits: Vec<&str> = found.iter().map(|(t, _)| t.as_str()).collect();
@@ -45,11 +45,11 @@ fn test_a_stand_in_is_its_domains_command_and_event_sets_from_its_proto() {
     let body = |name: &str| &found.iter().find(|(t, _)| t == name).unwrap().1;
     assert_eq!(
         body("CommandTarget"),
-        "constDOMAIN:&'staticstr=\"player\";fncommand_types()->Vec<String>{vec![\"io.angzarr.examples.v1.DecideMove\".to_string()]}"
+        "constAGGREGATE:&'staticstr=\"player\";fncommand_types()->Vec<String>{vec![\"io.angzarr.examples.v1.DecideMove\".to_string()]}"
     );
     assert_eq!(
         body("EventSource"),
-        "constDOMAIN:&'staticstr=\"player\";fnevent_types()->Vec<String>{vec![\"io.angzarr.examples.v1.MoveDecided\".to_string(),\"io.angzarr.examples.v1.MoveRefused\".to_string()]}"
+        "constAGGREGATE:&'staticstr=\"player\";fnevent_types()->Vec<String>{vec![\"io.angzarr.examples.v1.MoveDecided\".to_string(),\"io.angzarr.examples.v1.MoveRefused\".to_string()]}"
     );
     assert!(
         source.starts_with(&format!("// {}", angzarr_codegen::LICENCE_HEADER)),
@@ -60,7 +60,7 @@ fn test_a_stand_in_is_its_domains_command_and_event_sets_from_its_proto() {
 /// Each aggregate and process manager of the files gets one, its facts
 /// as `Ingests`; a policy or a projector gets none.
 #[test]
-fn test_every_domain_of_the_files_gets_a_stand_in_and_nothing_else_does() {
+fn test_every_aggregate_of_the_files_gets_a_stand_in_and_nothing_else_does() {
     let source = stand_ins(&descriptors(BUYIN), BUYIN).unwrap();
     let buy_in: Vec<String> = impls(&source, "BuyInState")
         .into_iter()
@@ -83,7 +83,7 @@ fn test_every_domain_of_the_files_gets_a_stand_in_and_nothing_else_does() {
     }
 }
 
-/// `app` (a crate root naming `domain` and `stand_ins`) compiles, warnings
+/// `app` (a crate root naming `aggregate` and `stand_ins`) compiles, warnings
 /// denied, against the markup's traits (a stub of angzarr-embedded's, their
 /// shapes as its `markup`'s).
 fn assert_compiles(app: &str) {
@@ -93,8 +93,8 @@ fn assert_compiles(app: &str) {
         dir.join("stub.rs"),
         "pub mod markup {\n\
          pub trait DomainMessage: Clone + Send + Sync + Sized + 'static {}\n\
-         pub trait CommandTarget: 'static { const DOMAIN: &'static str; fn command_types() -> Vec<String>; }\n\
-         pub trait EventSource: 'static { const DOMAIN: &'static str; fn event_types() -> Vec<String>; }\n\
+         pub trait CommandTarget: 'static { const AGGREGATE: &'static str; fn command_types() -> Vec<String>; }\n\
+         pub trait EventSource: 'static { const AGGREGATE: &'static str; fn event_types() -> Vec<String>; }\n\
          pub trait Decides<C: DomainMessage>: CommandTarget {}\n\
          pub trait Ingests<F: DomainMessage>: EventSource {}\n\
          }\n",
@@ -142,7 +142,7 @@ fn test_a_stand_in_compiles_and_is_a_policys_target_and_source() {
          }}\n\
          pub mod stand_ins {{\n{source}\n}}\n\
          fn target<T: ::angzarr_embedded::markup::Decides<domain::DecideMove>>() -> &'static str {{\n\
-         <T as ::angzarr_embedded::markup::CommandTarget>::DOMAIN\n}}\n\
+         <T as ::angzarr_embedded::markup::CommandTarget>::AGGREGATE\n}}\n\
          fn source<T: ::angzarr_embedded::markup::EventSource>() -> Vec<String> {{ T::event_types() }}\n\
          pub fn check() -> (&'static str, Vec<String>) {{\n\
          (target::<stand_ins::PlayerState>(), source::<stand_ins::PlayerState>())\n}}\n"
@@ -178,7 +178,7 @@ fn test_a_stand_in_takes_a_policys_fact() {
          pub mod domain {{\n{domain}}}\n\
          pub mod stand_ins {{\n{source}\n}}\n\
          fn fact_target<T: ::angzarr_embedded::markup::Ingests<domain::HoldLost>>() -> &'static str {{\n\
-         <T as ::angzarr_embedded::markup::EventSource>::DOMAIN\n}}\n\
+         <T as ::angzarr_embedded::markup::EventSource>::AGGREGATE\n}}\n\
          pub fn check() -> &'static str {{ fact_target::<stand_ins::BuyInState>() }}\n"
     ));
 }

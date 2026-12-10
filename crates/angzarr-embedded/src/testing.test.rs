@@ -184,7 +184,7 @@ fn the_harness_starts_its_clock_where_it_is_told() {
     assert!(harness
         .registry()
         .catalog()
-        .domains()
+        .aggregates()
         .any(|d| d == "account"));
     assert_eq!(harness.cover(), &cover("account", 1));
 }

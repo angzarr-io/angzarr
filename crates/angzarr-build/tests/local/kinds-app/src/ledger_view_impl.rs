@@ -13,13 +13,21 @@ pub struct LedgerViewImpl {
 impl LedgerViewInterface for LedgerViewImpl {
     async fn posted(&mut self, _event: &Posted, ctx: &ProjectionContext) -> Result<(), Bug> {
         self.state.seen += 1;
-        println!("view: Posted from {} ({})", ctx.stream().domain, self.state.seen);
+        println!(
+            "view: Posted from {} ({})",
+            ctx.stream().aggregate,
+            self.state.seen
+        );
         Ok(())
     }
 
     async fn audited(&mut self, _event: &Audited, ctx: &ProjectionContext) -> Result<(), Bug> {
         self.state.seen += 1;
-        println!("view: Audited from {} ({})", ctx.stream().domain, self.state.seen);
+        println!(
+            "view: Audited from {} ({})",
+            ctx.stream().aggregate,
+            self.state.seen
+        );
         Ok(())
     }
 }

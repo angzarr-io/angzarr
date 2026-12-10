@@ -8,7 +8,7 @@ const ROOT: &str = "07070707-0707-0707-0707-070707070707";
 
 fn cover(edition: Option<&str>) -> Cover {
     Cover {
-        domain: "account".to_string(),
+        aggregate: "account".to_string(),
         root: Some(Uuid::from_bytes([7; 16])),
         edition: edition.map(str::to_string),
     }

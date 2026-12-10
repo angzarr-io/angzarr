@@ -147,11 +147,11 @@ fn generated(files: &[&str], wire: &[(&str, &str)], remote: &[&str]) -> Vec<Stri
 fn generated_with(
     files: &[&str],
     wire: &[(&str, &str)],
-    domain: &[(&str, &str)],
+    aggregate: &[(&str, &str)],
     remote: &[&str],
 ) -> Vec<String> {
     let set = descriptors(files);
-    let mut sources: Vec<String> = markup_domain_with(&set, files, wire, domain)
+    let mut sources: Vec<String> = markup_domain_with(&set, files, wire, aggregate)
         .unwrap()
         .into_iter()
         .map(|g| g.source)

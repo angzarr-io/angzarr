@@ -216,7 +216,7 @@ fn bus_on<'h>(
     Bus::new(Host::new(store, kernel, &clock, wait, EVERY, FULL).pushed_by(store))
 }
 
-/// `worker` on `bus`, over the account domain, as `instances` at once,
+/// `worker` on `bus`, over the account aggregate, as `instances` at once,
 /// `per_stream` of a stream in flight.
 fn work(
     bus: &mut impl angzarr_bus::Bus<
@@ -229,7 +229,7 @@ fn work(
 ) -> Result<(), Misconfigured> {
     let projector: Box<dyn DynProjectorHandler> = Box::new(worker.clone());
     let credit = angzarr_bus::Credit::new(n(instances));
-    let scope = angzarr_bus::Scope::domain("account");
+    let scope = angzarr_bus::Scope::aggregate("account");
     bus.subscribe(angzarr_bus::Subscription::projector(
         scope, credit, projector,
     ))
@@ -636,7 +636,7 @@ fn ledger_records(store: &MemoryStore) -> Vec<u64> {
 
 fn ledger() -> Cover {
     Cover {
-        domain: "ledger".to_string(),
+        aggregate: "ledger".to_string(),
         root: Some(crate::toys::ledger_root()),
         edition: None,
     }
@@ -671,7 +671,7 @@ fn a_bus_refuses_a_policy_run_inline_or_of_a_remote_source() {
     let banking = BusPolicy::component(Banking, "ledger");
     assert_eq!(banking.sources(), ["bank"]);
     let refused = Some(Misconfigured::RemoteSource {
-        domain: "bank".to_string(),
+        aggregate: "bank".to_string(),
         component: "banking".to_string(),
     });
     let policy = angzarr_bus::Subscription::policy(n(1), banking);
@@ -778,7 +778,12 @@ async fn a_policy_is_not_called_for_a_tombstone_written_to_its_stream() {
     let stream = cover("account", 1);
     let page = [crate::angzarr_ports::tombstone::page(2)];
     store
-        .write(Write::append(sref(&stream).domain, sref(&stream), 2, &page))
+        .write(Write::append(
+            sref(&stream).aggregate,
+            sref(&stream),
+            2,
+            &page,
+        ))
         .ready()
         .unwrap();
     let asked = drain(&mut bus).await;
@@ -1165,7 +1170,7 @@ impl angzarr_router::router::PolicyComponent for Banking {
         "banking"
     }
 
-    fn input_domains(&self) -> &[String] {
+    fn input_aggregates(&self) -> &[String] {
         crate::toys::sources!("bank")
     }
     fn sends(&self) -> &[String] {
@@ -1179,10 +1184,10 @@ impl angzarr_router::router::PolicyComponent for Banking {
         Ok(Default::default())
     }
 
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        _: &crate::angzarr_router::cpb::TranslateRequest,
-    ) -> Result<crate::angzarr_router::cpb::TranslateResponse, CodedError> {
+        _: &crate::angzarr_router::cpb::ReactToRefusalRequest,
+    ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
         Ok(Default::default())
     }
 }
@@ -1227,8 +1232,8 @@ impl EventStore for Counted {
         Ok(pages)
     }
 
-    async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        self.inner.covers(domain).await
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.inner.covers(aggregate).await
     }
 }
 
@@ -1292,8 +1297,8 @@ struct CountedReads {
 }
 
 impl ReadUnit for CountedReads {
-    async fn covers(&mut self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        self.inner.covers(domain).await
+    async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.inner.covers(aggregate).await
     }
 
     async fn read(
@@ -1426,7 +1431,7 @@ mod refused {
     use super::*;
 
     /// The writes of the opening trigger's step, then the refused one's
-    /// Translate swap failing.
+    /// ReactToRefusal swap failing.
     pub const SWAP_FAILS: [Fault; 4] =
         [Fault::Sound, Fault::Sound, Fault::Sound, Fault::Unavailable];
 
@@ -1501,7 +1506,7 @@ mod refused {
     }
 }
 
-/// A refused command whose Translate swap did not land stays pending as it
+/// A refused command whose ReactToRefusal swap did not land stays pending as it
 /// was, and is translated when the policy is next served; the fact lands
 /// once, the outbox ends empty.
 #[tokio::test]
@@ -1525,7 +1530,7 @@ async fn a_pending_refused_command_is_translated_when_the_policy_is_next_served(
     assert!(refused::pending(store.inner()).is_empty());
 }
 
-/// `Answering`, but its Translate needs the trigger it is handed: the
+/// `Answering`, but its ReactToRefusal needs the trigger it is handed: the
 /// stream it came from and its metadata.
 struct Echoing;
 
@@ -1661,8 +1666,8 @@ async fn a_relayed_command_whose_handler_faults_is_cleared() {
 /// as the codes of their reasons.
 fn stored_letters(store: &MemoryStore) -> Vec<String> {
     let mut codes = Vec::new();
-    for domain in ["account", "ledger"] {
-        for stream in store.dead_lettered(domain).ready().unwrap() {
+    for aggregate in ["account", "ledger"] {
+        for stream in store.dead_lettered(aggregate).ready().unwrap() {
             for kept in store.dead_letters(sref(&stream)).ready().unwrap() {
                 let code = match &kept.letter.why {
                     Some(crate::v1::angzarr_dead_letter::Why::Reason(reason)) => {
@@ -1764,7 +1769,7 @@ async fn a_relayed_command_whose_handler_fails_retryably_stays_pending() {
     assert_eq!(pending, 2, "left pending");
 }
 
-/// `worker` on `bus`, over the account domain, its positions in memory.
+/// `worker` on `bus`, over the account aggregate, its positions in memory.
 fn work_ephemeral(
     bus: &mut impl angzarr_bus::Bus<
         Projector = Box<dyn DynProjectorHandler>,
@@ -1774,7 +1779,7 @@ fn work_ephemeral(
     worker: &Worker,
 ) -> Result<(), Misconfigured> {
     let projector: Box<dyn DynProjectorHandler> = Box::new(worker.clone());
-    let scope = angzarr_bus::Scope::domain("account");
+    let scope = angzarr_bus::Scope::aggregate("account");
     let credit = angzarr_bus::Credit::new(n(1));
     bus.subscribe(angzarr_bus::Subscription::projector(scope, credit, projector).ephemeral())
 }
@@ -1888,7 +1893,7 @@ async fn a_router_held_projector_is_handed_the_tombstone_on_the_bus() {
     let kernel = kernel(&registry);
     let mut bus = bus_on(&store, &kernel, &Never);
     let credit = angzarr_bus::Credit::new(n(1));
-    let scope = angzarr_bus::Scope::domain("account");
+    let scope = angzarr_bus::Scope::aggregate("account");
     bus.subscribe(angzarr_bus::Subscription::projector(
         scope, credit, projector,
     ))
@@ -1910,7 +1915,7 @@ impl angzarr_router::router::PolicyComponent for BadFact {
         "bad-fact"
     }
 
-    fn input_domains(&self) -> &[String] {
+    fn input_aggregates(&self) -> &[String] {
         crate::toys::sources!("account")
     }
     fn sends(&self) -> &[String] {
@@ -1932,10 +1937,10 @@ impl angzarr_router::router::PolicyComponent for BadFact {
         Ok(crate::angzarr_router::cpb::ReactResponse { outputs })
     }
 
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        _: &crate::angzarr_router::cpb::TranslateRequest,
-    ) -> Result<crate::angzarr_router::cpb::TranslateResponse, CodedError> {
+        _: &crate::angzarr_router::cpb::ReactToRefusalRequest,
+    ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
         Ok(Default::default())
     }
 }

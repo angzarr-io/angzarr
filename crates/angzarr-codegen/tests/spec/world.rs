@@ -80,15 +80,15 @@ pub fn component_name_of(name: &str) -> String {
 }
 
 impl Generator {
-    /// A component `name` of `kind` in the package of `domain`, declared
+    /// A component `name` of `kind` in the package of `aggregate`, declared
     /// by its anchor message, named as the scenario's name stands for.
     pub fn component(
         &mut self,
         name: &str,
         kind: &str,
-        domain: &str,
+        aggregate: &str,
     ) -> &mut crate::protos::Component {
-        let full = format!("{}.{}", package(domain), anchor_of(name));
+        let full = format!("{}.{}", package(aggregate), anchor_of(name));
         self.declare(name, &full, kind)
     }
 
@@ -135,7 +135,7 @@ impl Generator {
 
     /// The event `name` (`order.OrderPlaced`) consumed by `component`.
     /// Its owner is the aggregate or process manager of its package's
-    /// domain, which folds it unless a scenario said otherwise: the
+    /// aggregate, which folds it unless a scenario said otherwise: the
     /// scenarios that name only the consumer leave the folding implied.
     pub fn consumed(&mut self, event: &str, component: &str) {
         let event = full(event);
@@ -153,11 +153,11 @@ impl Generator {
         let owner = self.protos.messages.iter().find_map(|(name, m)| {
             let c = m.component.as_ref()?;
             let owns = matches!(c.kind.as_str(), "AGGREGATE" | "PROCESS_MANAGER")
-                && c.domain.as_deref().map(package) == event_package;
+                && c.aggregate.as_deref().map(package) == event_package;
             owns.then(|| name.clone())
         });
         // With no owner in the scenario, the owner is outside the set: the
-        // entry names its package's domain, as the override does.
+        // entry names its package's aggregate, as the override does.
         let outside = (!folded && owner.is_none())
             .then(|| event_package.clone())
             .flatten();
@@ -168,8 +168,8 @@ impl Generator {
         message.events.push((consumer, outside));
     }
 
-    /// The domain of `event` (`order.OrderPlaced`), owned: the aggregate
-    /// of its package's domain, declared here when the scenario declares
+    /// The aggregate of `event` (`order.OrderPlaced`), owned: the aggregate
+    /// of its package's aggregate, declared here when the scenario declares
     /// none (the scenarios naming only a policy's events leave its source
     /// implied, as they leave its destination, [`Generator::sends`]).
     pub fn sourced(&mut self, event: &str) {
@@ -177,8 +177,8 @@ impl Generator {
     }
 
     /// The component `name` sends `sends`. Its destination is the
-    /// aggregate of its package's domain, declared here taking it as a
-    /// command when the scenario declares no aggregate of that domain (the
+    /// aggregate of its package's aggregate, declared here taking it as a
+    /// command when the scenario declares no aggregate of that aggregate (the
     /// scenarios naming only the sender leave the destination implied).
     pub fn sends(&mut self, name: &str, sends: &str) {
         let sends = full(sends);
@@ -188,9 +188,9 @@ impl Generator {
         self.component_named(name).sends.push(sends);
     }
 
-    /// The aggregate of the domain named by `message`'s package, declared
+    /// The aggregate of the aggregate named by `message`'s package, declared
     /// (and its anchor answered) when no component of one of `kinds` owns
-    /// that domain; the component last declared stays the last.
+    /// that aggregate; the component last declared stays the last.
     fn implied_owner(&mut self, message: &str, kinds: &[&str]) -> Option<String> {
         let package_of = message
             .rsplit_once('.')
@@ -199,7 +199,7 @@ impl Generator {
         let owned = self.protos.messages.values().any(|m| {
             m.component.as_ref().is_some_and(|c| {
                 kinds.contains(&c.kind.as_str())
-                    && c.domain.as_deref().map(package) == Some(package_of.clone())
+                    && c.aggregate.as_deref().map(package) == Some(package_of.clone())
             })
         });
         if owned {
@@ -207,7 +207,7 @@ impl Generator {
         }
         let owner = format!("{}State", anchor_of(&package_of));
         let last = self.last_component.clone();
-        self.component(&owner, "AGGREGATE", &package_of).domain = Some(package_of.clone());
+        self.component(&owner, "AGGREGATE", &package_of).aggregate = Some(package_of.clone());
         self.last_component = last;
         Some(owner)
     }

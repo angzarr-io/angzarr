@@ -197,7 +197,7 @@ async fn an_end_is_a_write_to_the_feed_and_a_commit_to_the_push() {
 }
 
 /// Why: an end takes only its edition's streams: the same root in another
-/// domain of the edition ends with it, while the same stream in another
+/// aggregate of the edition ends with it, while the same stream in another
 /// edition and the unforked main stream keep every row as they were
 /// (events, snapshot, positions).
 #[tokio::test]
@@ -242,7 +242,7 @@ async fn an_end_keeps_the_neighbours_of_its_edition() {
 /// Why: the listing is one summary per edition, forks by stream, each at
 /// its first row (its fork sequence), whatever else the streams hold.
 #[tokio::test]
-async fn a_listing_gives_each_streams_fork_sequence_and_orders_by_domain_and_root() {
+async fn a_listing_gives_each_streams_fork_sequence_and_orders_by_aggregate_and_root() {
     let store = SqliteStore::open_in_memory().await.unwrap();
     let main = main_stream("a", 1);
     append(&store, main, 0, &[page(0, 1), page(1, 1)])
@@ -313,7 +313,7 @@ async fn plan_of(store: &SqliteStore, sql: &str, args: &[&str]) -> Vec<String> {
     rows.into_iter().map(|(.., detail)| detail).collect()
 }
 
-/// Why: the edition lookups cross every domain, so they must not read the
+/// Why: the edition lookups cross every aggregate, so they must not read the
 /// table: a read unit asks whether an edition exists before every read, and
 /// the listing and an end's enumeration are one pass each. All are served
 /// by the partial index of the edition streams' rows, whatever main holds.

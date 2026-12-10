@@ -294,7 +294,7 @@ fn of_stream<D: Dialect>(
     root_column: impl sea_query::IntoColumnRef,
 ) -> Condition {
     Cond::all()
-        .add(Expr::col(domain).eq(cover.domain.clone()))
+        .add(Expr::col(domain).eq(cover.aggregate.clone()))
         .add(Expr::col(edition).eq(D::edition(cover)))
         .add(Expr::col(root_column).eq(root(cover)))
 }
@@ -340,12 +340,14 @@ pub(crate) fn insert_pages<D: Dialect>(
             .and_then(|causation| match causation {
                 Causation::Command(cause) => cause.command_id.as_ref(),
                 Causation::Fact(cause) => cause.fact_id.as_ref(),
+                // A process manager's event: no input id (decision 14.136).
+                Causation::Event(_) => None,
             })
             .map(|id| id.value.to_vec());
         let (correlation_id, recorded_at) = meta_columns(page);
         insert
             .values([
-                cover.domain.clone().into(),
+                cover.aggregate.clone().into(),
                 D::edition(cover).into(),
                 root(cover).into(),
                 sequence_column(page.plain_sequence()).into(),
@@ -422,7 +424,7 @@ pub(crate) fn upsert_snapshot<D: Dialect>(
             Snapshots::Wire,
         ])
         .values([
-            cover.domain.clone().into(),
+            cover.aggregate.clone().into(),
             D::edition(cover).into(),
             root(cover).into(),
             snapshot.encode_to_vec().into(),

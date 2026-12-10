@@ -1,6 +1,6 @@
 //! The registry: angzarr-embedded's mirror of each component's
 //! descriptor (its kind, its state's type, its rules version), looked up
-//! by `cover.domain`. These run.
+//! by `cover.aggregate`. These run.
 
 use crate::v1::Snapshot;
 use crate::{pack, Misconfigured, Registry, Upcaster};
@@ -18,7 +18,7 @@ fn registration_fills_the_state_descriptor_from_the_generated_impl() {
         Some("v2")
     );
     assert_eq!(
-        registry.catalog().domains().collect::<Vec<_>>(),
+        registry.catalog().aggregates().collect::<Vec<_>>(),
         ["account", "ledger", "shelf"]
     );
 }
@@ -34,7 +34,7 @@ fn misconfiguration_is_refused_at_registration() {
             )
             .err(),
         Some(Misconfigured::AlreadyRegistered {
-            domain: "account".to_string()
+            aggregate: "account".to_string()
         })
     );
 
@@ -46,14 +46,14 @@ fn misconfiguration_is_refused_at_registration() {
                 crate::toys::handlers::<crate::toys::Account>()
             )
             .err(),
-        Some(Misconfigured::UpcasterForAnotherDomain {
-            domain: "account".to_string(),
+        Some(Misconfigured::UpcasterForAnotherAggregate {
+            aggregate: "account".to_string(),
             upcaster: "ledger".to_string()
         })
     );
     /// An account built without a version.
     struct Unversioned;
-    impl crate::Domain for Unversioned {
+    impl crate::Aggregate for Unversioned {
         type State = account::AccountState;
         type Command = std::convert::Infallible;
         type Fact = std::convert::Infallible;
@@ -72,7 +72,7 @@ fn misconfiguration_is_refused_at_registration() {
         })
     );
     assert!(
-        fresh.catalog().domains().next().is_none(),
+        fresh.catalog().aggregates().next().is_none(),
         "nothing half-registered"
     );
 }
@@ -152,29 +152,29 @@ fn named(
     }
 }
 
-/// An aggregate of `domain` holding `state`.
+/// An aggregate of `aggregate` holding `state`.
 fn aggregate_of(
-    domain: &str,
+    aggregate: &str,
     state: Option<crate::v1::StateDescriptor>,
 ) -> angzarr_proto::v1::component_descriptor::Kind {
     angzarr_proto::v1::component_descriptor::Kind::Aggregate(
         angzarr_proto::v1::AggregateDescriptor {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
             state,
             ..Default::default()
         },
     )
 }
 
-/// A process manager of `domain` holding `state`, started by `starting`.
+/// A process manager of `aggregate` holding `state`, started by `starting`.
 fn process_manager_of(
-    domain: &str,
+    aggregate: &str,
     state: Option<crate::v1::StateDescriptor>,
     starting: &[&str],
 ) -> angzarr_proto::v1::component_descriptor::Kind {
     angzarr_proto::v1::component_descriptor::Kind::ProcessManager(
         angzarr_proto::v1::ProcessManagerDescriptor {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
             state,
             starting_types: starting.iter().map(|t| t.to_string()).collect(),
             ..Default::default()
@@ -189,7 +189,7 @@ fn base_state() -> crate::v1::StateDescriptor {
 }
 
 /// A handler registers on what its descriptor says: refused without a
-/// rules version or a state type, or for a descriptor of another domain
+/// rules version or a state type, or for a descriptor of another aggregate
 /// than the one it is registered as; a process manager's kind kept.
 #[test]
 fn a_command_handler_registers_by_its_descriptor() {
@@ -228,11 +228,11 @@ fn a_command_handler_registers_by_its_descriptor() {
             "hello",
             aggregate_of("elsewhere", Some(base_state()))
         )),
-        Some(Misconfigured::DescriptorNoDomain {
+        Some(Misconfigured::DescriptorNoAggregate {
             component: "hello".to_string(),
             kind: "COMPONENT_KIND_AGGREGATE".to_string(),
         }),
-        "a descriptor of another domain"
+        "a descriptor of another aggregate"
     );
 
     let mut registry = crate::Registry::new();
@@ -267,13 +267,13 @@ fn a_command_handler_registers_by_its_descriptor() {
     assert_eq!(aggregate.catalog().kind("hello"), ComponentKind::Aggregate);
 }
 
-/// C-0563: a domain registered by its descriptor is described again
+/// C-0563: an aggregate registered by its descriptor is described again
 /// through its [`Description`](crate::Description): the new
 /// descriptor replaces the old whole (its rules version, its state, a
 /// process manager's starting types), and one the registry refuses
 /// leaves the old in place.
 #[test]
-fn a_described_domain_is_replaced_whole_by_its_new_descriptor() {
+fn a_described_aggregate_is_replaced_whole_by_its_new_descriptor() {
     let mut registry = crate::Registry::new();
     let description = registry
         .described_handler(
@@ -287,7 +287,7 @@ fn a_described_domain_is_replaced_whole_by_its_new_descriptor() {
         .unwrap();
     assert_eq!(
         format!("{description:?}"),
-        "Description { domain: \"hello\", .. }"
+        "Description { aggregate: \"hello\", .. }"
     );
     let next = crate::v1::StateDescriptor {
         type_name: "toy.hello.v2.State".to_string(),
@@ -338,11 +338,11 @@ fn a_described_domain_is_replaced_whole_by_its_new_descriptor() {
         .is_err());
 }
 
-/// A domain's name as a component of an application is decision 14.50's
-/// default: an aggregate's is its domain, a process manager's `pmg-` and
-/// its domain; a domain not registered here has none.
+/// An aggregate's name as a component of an application is decision 14.50's
+/// default: an aggregate's is its aggregate, a process manager's `pmg-` and
+/// its aggregate; an aggregate not registered here has none.
 #[test]
-fn a_domain_is_named_as_a_component_by_its_kind() {
+fn an_aggregate_is_named_as_a_component_by_its_kind() {
     let names = |kind| {
         let mut registry = crate::Registry::new();
         registry
@@ -422,14 +422,14 @@ fn the_registry_names_its_policies_and_projectors_in_order() {
 #[test]
 fn a_snapshot_is_usable_under_the_registered_major_and_minor() {
     let mut registry = crate::Registry::new();
-    for (domain, version) in [("hello", "1.4.2+build.7"), ("label", "release-7")] {
+    for (aggregate, version) in [("hello", "1.4.2+build.7"), ("label", "release-7")] {
         registry
             .command_handler(
-                domain,
+                aggregate,
                 Hello,
                 angzarr_proto::v1::ComponentDescriptor {
                     rules_version: version.to_string(),
-                    ..named(domain, aggregate_of(domain, Some(base_state())))
+                    ..named(aggregate, aggregate_of(aggregate, Some(base_state())))
                 },
             )
             .unwrap();

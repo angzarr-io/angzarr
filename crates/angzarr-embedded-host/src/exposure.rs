@@ -1,16 +1,16 @@
 //! The exposure seam: what the host's listener (later, one gRPC server
-//! serving `CommandHandlerCoordinatorService`, routed by `cover.domain`)
+//! serving `CommandHandlerCoordinatorService`, routed by `cover.aggregate`)
 //! calls for each request, [`App::serve`](crate::App::serve). It takes the
 //! request's book and where the request arrived from, and answers as
 //! `CommandHandlerCoordinatorService.Handle` does, in core's messages (the
 //! kernel's [`Answered`](angzarr_embedded::Answered), from which the listener
 //! builds the distributed transport's `CommandResponse`; decision 14.64), or
-//! the kernel's refusal. A domain is served only when its `component` entry's
+//! the kernel's refusal. An aggregate is served only when its `component` entry's
 //! `expose` admits the arrival ([`Expose`]): a request on loopback reaches
 //! a component exposed `"loopback"` or `"ip"`, one from the network only a
-//! component exposed `"ip"`. A domain not exposed to the arrival is
-//! answered exactly as an unknown domain is (the kernel's
-//! `Malformed::UnknownDomain`), so a caller cannot tell a hidden domain
+//! component exposed `"ip"`. An aggregate not exposed to the arrival is
+//! answered exactly as an unknown aggregate is (the kernel's
+//! `Malformed::UnknownAggregate`), so a caller cannot tell a hidden aggregate
 //! from a missing one; the real reason ([`NotExposed`]) goes back to the
 //! listener beside that answer ([`Unserved::Hidden`]), for it to log
 //! locally: the host writes to no terminal of its own.
@@ -52,12 +52,12 @@ impl Arrival {
     }
 }
 
-/// Why a request for `domain` was answered as an unknown domain: its
+/// Why a request for `aggregate` was answered as an unknown aggregate: its
 /// component is exposed `expose`, which does not admit `arrival`. The
 /// host's local log line, never the caller's answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotExposed {
-    pub domain: String,
+    pub aggregate: String,
     pub arrival: Arrival,
     pub expose: Expose,
 }
@@ -75,7 +75,7 @@ impl Diagnostic for NotExposed {
 
     fn args(&self) -> Vec<(&str, Arg)> {
         vec![
-            ("domain", self.domain.as_str().into()),
+            ("aggregate", self.aggregate.as_str().into()),
             ("arrival", self.arrival.as_str().into()),
             ("expose", self.expose.as_str().into()),
         ]
@@ -84,11 +84,11 @@ impl Diagnostic for NotExposed {
 
 /// Why a request to the host's listener was not served
 /// ([`App::serve_in`](crate::App::serve_in)): what its caller is answered,
-/// and, for a hidden domain, why, which only the host's own log may say.
+/// and, for a hidden aggregate, why, which only the host's own log may say.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Unserved {
-    /// Its domain is not exposed to where it arrived from: answered
-    /// `answer`, exactly as an unknown domain is; `hidden` is the real
+    /// Its aggregate is not exposed to where it arrived from: answered
+    /// `answer`, exactly as an unknown aggregate is; `hidden` is the real
     /// reason, the listener's to log locally, never the caller's.
     Hidden {
         answer: Failure<Infallible>,
@@ -106,7 +106,7 @@ impl Unserved {
         }
     }
 
-    /// Why the domain was hidden, for the host's own log: `None` for the
+    /// Why the aggregate was hidden, for the host's own log: `None` for the
     /// kernel's own failure.
     pub fn hidden(&self) -> Option<&NotExposed> {
         match self {
@@ -120,7 +120,7 @@ impl Unserved {
 /// test.
 pub(crate) fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
     vec![Box::new(NotExposed {
-        domain: "player".to_string(),
+        aggregate: "player".to_string(),
         arrival: Arrival::Ip,
         expose: Expose::Loopback,
     })]

@@ -54,12 +54,12 @@ use crate::stream::{PositionKey, Slice, StreamRef};
 use crate::tombstone;
 
 /// A stream's place: its fields, ordered as [`StreamRef`] orders them
-/// (domain, then main before each edition by name, then root as bytes).
+/// (aggregate, then main before each edition by name, then root as bytes).
 type Key = (String, Option<String>, Uuid);
 
 fn key(stream: StreamRef<'_>) -> Key {
     (
-        stream.domain.to_string(),
+        stream.aggregate.to_string(),
         stream.edition.map(str::to_string),
         stream.root,
     )
@@ -71,7 +71,7 @@ fn main_key(k: &Key) -> Key {
 
 fn cover(key: &Key) -> Cover {
     StreamRef {
-        domain: &key.0,
+        aggregate: &key.0,
         edition: key.1.as_deref(),
         root: key.2,
     }
@@ -480,20 +480,23 @@ fn last_recorded_at(view: View<'_>) -> Option<Timestamp> {
         .and_then(|m| m.recorded_at)
 }
 
-/// The command (or fact) that caused `page`: either arm of its causation
-/// (decision 14.102), when it names a well-formed id.
+/// The command (or fact) that caused `page`: its causation's command or
+/// fact arm (decision 14.102), when it names a well-formed id. An event
+/// cause names no input id: a process manager is deduplicated by its
+/// position on the source stream (decision 14.136).
 fn cause(page: &EventPage) -> Option<Uuid> {
     let id = match page.meta.as_ref()?.causation.as_ref()? {
         Causation::Command(cause) => cause.command_id.as_ref(),
         Causation::Fact(cause) => cause.fact_id.as_ref(),
+        Causation::Event(_) => None,
     };
     Uuid::try_from(id?).ok()
 }
 
-fn covers_of(streams: &BTreeMap<Key, Arc<Log>>, domain: &str) -> Vec<Cover> {
+fn covers_of(streams: &BTreeMap<Key, Arc<Log>>, aggregate: &str) -> Vec<Cover> {
     streams
         .iter()
-        .filter(|(k, log)| k.0 == domain && !log.is_empty())
+        .filter(|(k, log)| k.0 == aggregate && !log.is_empty())
         .map(|(k, _)| cover(k))
         .collect()
 }
@@ -838,8 +841,8 @@ impl EventStore for MemoryStore {
         Ok(self.lock().find_command(&key(stream), command_id))
     }
 
-    async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        Ok(covers_of(&self.lock().data.streams, domain))
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        Ok(covers_of(&self.lock().data.streams, aggregate))
     }
 }
 
@@ -972,8 +975,8 @@ impl ReadStore for MemoryStore {
 }
 
 impl ReadUnit for MemoryRead {
-    async fn covers(&mut self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        Ok(covers_of(&self.data.streams, domain))
+    async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        Ok(covers_of(&self.data.streams, aggregate))
     }
 
     async fn read(
@@ -1146,7 +1149,7 @@ impl ReadUntilTime for MemoryStore {
 impl ReadByCorrelation for MemoryStore {
     async fn read_by_correlation(
         &self,
-        domain: Option<&str>,
+        aggregate: Option<&str>,
         edition: Option<&str>,
         correlation_id: Uuid,
     ) -> Result<Vec<EventBook>, StoreError> {
@@ -1163,7 +1166,7 @@ impl ReadByCorrelation for MemoryStore {
         let streams: BTreeSet<Key> = data
             .streams
             .iter()
-            .filter(|(k, own)| !own.is_empty() && domain.is_none_or(|d| k.0 == d))
+            .filter(|(k, own)| !own.is_empty() && aggregate.is_none_or(|d| k.0 == d))
             .filter(|(k, _)| k.1.is_none() || k.1.as_deref() == edition)
             .map(|(k, _)| (k.0.clone(), edition.map(str::to_string), k.2))
             .collect();
@@ -1184,13 +1187,13 @@ impl ReadByCorrelation for MemoryStore {
 }
 
 impl ListStreams for MemoryStore {
-    async fn list_streams(&self, domain: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
         Ok(self
             .lock()
             .data
             .streams
             .iter()
-            .filter(|(k, log)| !log.is_empty() && domain.is_none_or(|d| k.0 == d))
+            .filter(|(k, log)| !log.is_empty() && aggregate.is_none_or(|d| k.0 == d))
             .map(|(k, _)| cover(k))
             .collect())
     }
@@ -1224,14 +1227,14 @@ impl DeadLetterStore for MemoryStore {
             .cloned())
     }
 
-    async fn dead_lettered(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
+    async fn dead_lettered(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         let state = self.lock();
         let data = &state.data;
         let streams: BTreeSet<&Key> = data
             .dead_letters
             .keys()
             .map(|(k, ..)| k)
-            .filter(|k| k.0 == domain)
+            .filter(|k| k.0 == aggregate)
             .collect();
         Ok(streams.into_iter().map(cover).collect())
     }

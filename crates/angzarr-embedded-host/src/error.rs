@@ -1,6 +1,6 @@
 //! The host's errors: why a remote component could not be started. Each is a
 //! code and its args (`coded_diagnostic::Diagnostic`), and its
-//! `Display` is those, never English. A failure once a domain is running is not
+//! `Display` is those, never English. A failure once an aggregate is running is not
 //! one of these: it is the router's [`CodedError`], from
 //! [`RemoteCommandHandler`]'s dispatch.
 //!
@@ -31,16 +31,16 @@ impl angzarr_embedded::SpecKey for Embedded {
 
 /// Why the host could not start: a config it refuses, or a remote
 /// component that did not come up. Every variant about one component names
-/// it as `domain`: its `component` entry name.
+/// it as `aggregate`: its `component` entry name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostError {
     /// Two `component` entries with one name.
-    DuplicateDomain { domain: String },
+    DuplicateAggregate { aggregate: String },
     /// A remote component whose language has no default launch command, and
     /// whose config gives none.
-    NoLaunch { domain: String, language: String },
+    NoLaunch { aggregate: String, language: String },
     /// A `launch` with no program in it.
-    EmptyLaunch { domain: String },
+    EmptyLaunch { aggregate: String },
     /// A component whose `language` is not one of the languages loaded
     /// (`config::Languages`): `key` its key path
     /// (`component[1].language`), `loaded` the loaded languages' names, in
@@ -53,13 +53,13 @@ pub enum HostError {
     /// The launch command's program could not be started. `kind` is the I/O
     /// error's `std::io::ErrorKind`, by name.
     Spawn {
-        domain: String,
+        aggregate: String,
         program: String,
         kind: String,
     },
     /// `ComponentService.Describe` failed; `grpc_code` is the status's wire
     /// code.
-    Describe { domain: String, grpc_code: i32 },
+    Describe { aggregate: String, grpc_code: i32 },
     /// A child that did not report its server's health (service `""`)
     /// SERVING on the socket path the host chose within the start limit
     /// (`timeout_ms`), or exited first (docs/design/child-protocol.md §2;
@@ -74,28 +74,28 @@ pub enum HostError {
     /// The child described itself as another kind than its `kind` says:
     /// `described` is its descriptor's `ComponentKind`, by name.
     KindMismatch {
-        domain: String,
+        aggregate: String,
         configured: String,
         described: String,
     },
-    /// A `kind = "upcaster"` component that names no domain to upcast
+    /// A `kind = "upcaster"` component that names no aggregate to upcast
     /// (`upcasts`).
-    UpcasterNoDomain { domain: String },
+    UpcasterNoAggregate { aggregate: String },
     /// A component given an `expose` other than `"none"` that is not an
     /// aggregate: `kind` is its `kind`, by its name in the config. Only an aggregate
     /// is served through the host's listener.
-    NotExposable { domain: String, kind: String },
+    NotExposable { aggregate: String, kind: String },
     /// The child's descriptor fails the coordinator's validation
     /// (decision 14.42, C-0687; `angzarr_embedded::validate_descriptor`).
     Descriptor {
-        domain: String,
+        aggregate: String,
         cause: angzarr_embedded::Misconfigured,
     },
     /// A restarted child described another component than its first
     /// child did: another name or kind, or a policy or projector of other
-    /// inputs or another output domain. It is not published; the host
+    /// inputs or another output aggregate. It is not published; the host
     /// takes such a change only when it starts.
-    DescriptorChanged { domain: String },
+    DescriptorChanged { aggregate: String },
     /// A probed child exited on its stdin's end with a status other than
     /// 0 ([`crate::probe`]): the spec's `EMBEDDED_REASON_CHILD_EXIT_STATUS`.
     ExitStatus { component: String, exit_code: i32 },
@@ -105,7 +105,7 @@ pub enum HostError {
     /// ([`ChildExit::ended`](crate::ChildExit::ended)).
     NotExited { component: String, ended: String },
     /// The probe was given an input a child of `kind` does not handle (a
-    /// command for a policy, a book of events for a domain): the spec's
+    /// command for a policy, a book of events for an aggregate): the spec's
     /// `EMBEDDED_REASON_PROBE_INPUT`.
     ProbeInput { component: String, kind: String },
     /// The configured `socket_dir` is too long for a Unix socket path to
@@ -123,14 +123,14 @@ pub enum HostError {
     ConfigInvalid { path: String, cause: Report },
     /// An in-process component its `component` entry lists (`kind` its kind
     /// in the config) that the application's `register` did not register: no
-    /// domain, policy or projector of that name, or, for an upcaster, no
-    /// domain here of its `upcasts`.
-    NotRegistered { domain: String, kind: String },
+    /// aggregate, policy or projector of that name, or, for an upcaster, no
+    /// aggregate here of its `upcasts`.
+    NotRegistered { aggregate: String, kind: String },
     /// A component the application's `register` registered in process
     /// (`kind` its kind in the config) that no `component` entry lists as an
     /// in-process component of that kind: every component is listed.
-    NotListed { domain: String, kind: String },
-    /// The registry refused a domain (the kernel's `Misconfigured`).
+    NotListed { aggregate: String, kind: String },
+    /// The registry refused an aggregate (the kernel's `Misconfigured`).
     Register { cause: Report },
     /// The store could not be opened (the kernel's store error).
     Store { cause: Report },
@@ -148,7 +148,7 @@ impl fmt::Display for HostError {
 impl Diagnostic for HostError {
     fn code(&self) -> &str {
         match self {
-            HostError::DuplicateDomain { .. } => code!("duplicate-domain"),
+            HostError::DuplicateAggregate { .. } => code!("duplicate-aggregate"),
             HostError::NoLaunch { .. } => code!("no-launch"),
             HostError::EmptyLaunch { .. } => code!("empty-launch"),
             HostError::UnknownLanguage { .. } => code!("unknown-language"),
@@ -158,7 +158,7 @@ impl Diagnostic for HostError {
             HostError::KindMismatch { .. } => code!("kind-mismatch"),
             HostError::Descriptor { .. } => code!("descriptor"),
             HostError::DescriptorChanged { .. } => code!("descriptor-changed"),
-            HostError::UpcasterNoDomain { .. } => code!("upcaster-no-domain"),
+            HostError::UpcasterNoAggregate { .. } => code!("upcaster-no-aggregate"),
             HostError::NotExposable { .. } => code!("not-exposable"),
             HostError::ExitStatus { .. } => EmbeddedReason::ChildExitStatus.as_str_name(),
             HostError::NotExited { .. } => EmbeddedReason::ChildNotExited.as_str_name(),
@@ -175,25 +175,25 @@ impl Diagnostic for HostError {
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
-        let domain = |d: &str| ("domain", Arg::from(d));
+        let aggregate = |d: &str| ("aggregate", Arg::from(d));
         let component = |c: &str| (reason_args::COMPONENT, Arg::from(c));
         match self {
-            HostError::DuplicateDomain { domain: d }
-            | HostError::EmptyLaunch { domain: d }
-            | HostError::DescriptorChanged { domain: d }
-            | HostError::UpcasterNoDomain { domain: d } => {
-                vec![domain(d)]
+            HostError::DuplicateAggregate { aggregate: d }
+            | HostError::EmptyLaunch { aggregate: d }
+            | HostError::DescriptorChanged { aggregate: d }
+            | HostError::UpcasterNoAggregate { aggregate: d } => {
+                vec![aggregate(d)]
             }
             HostError::NoLaunch {
-                domain: d,
+                aggregate: d,
                 language,
-            } => vec![domain(d), ("language", language.as_str().into())],
+            } => vec![aggregate(d), ("language", language.as_str().into())],
             HostError::Spawn {
-                domain: d,
+                aggregate: d,
                 program,
                 kind,
             } => vec![
-                domain(d),
+                aggregate(d),
                 ("program", program.as_str().into()),
                 ("kind", kind.as_str().into()),
             ],
@@ -210,10 +210,10 @@ impl Diagnostic for HostError {
             HostError::ProbeInput { component: c, kind } => {
                 vec![component(c), (reason_args::KIND, kind.as_str().into())]
             }
-            HostError::NotExposable { domain: d, kind }
-            | HostError::NotRegistered { domain: d, kind }
-            | HostError::NotListed { domain: d, kind } => {
-                vec![domain(d), ("kind", kind.as_str().into())]
+            HostError::NotExposable { aggregate: d, kind }
+            | HostError::NotRegistered { aggregate: d, kind }
+            | HostError::NotListed { aggregate: d, kind } => {
+                vec![aggregate(d), ("kind", kind.as_str().into())]
             }
             HostError::NotServing {
                 component: c,
@@ -225,20 +225,23 @@ impl Diagnostic for HostError {
                 (reason_args::TIMEOUT_MS, (*timeout_ms).into()),
             ],
             HostError::Describe {
-                domain: d,
+                aggregate: d,
                 grpc_code,
-            } => vec![domain(d), ("grpc_code", (*grpc_code).into())],
+            } => vec![aggregate(d), ("grpc_code", (*grpc_code).into())],
             HostError::KindMismatch {
-                domain: d,
+                aggregate: d,
                 configured,
                 described,
             } => vec![
-                domain(d),
+                aggregate(d),
                 ("configured", configured.as_str().into()),
                 ("described", described.as_str().into()),
             ],
-            HostError::Descriptor { domain: d, cause } => {
-                vec![domain(d), ("cause", Arg::nested(cause))]
+            HostError::Descriptor {
+                aggregate: d,
+                cause,
+            } => {
+                vec![aggregate(d), ("cause", Arg::nested(cause))]
             }
             HostError::SocketDirTooLong { dir, max_bytes } => vec![
                 ("dir", dir.as_str().into()),
@@ -281,24 +284,24 @@ pub(crate) fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
 fn component_samples() -> Vec<HostError> {
     let d = || "player".to_string();
     vec![
-        HostError::DuplicateDomain { domain: d() },
+        HostError::DuplicateAggregate { aggregate: d() },
         HostError::NoLaunch {
-            domain: d(),
+            aggregate: d(),
             language: "go".to_string(),
         },
-        HostError::EmptyLaunch { domain: d() },
+        HostError::EmptyLaunch { aggregate: d() },
         HostError::UnknownLanguage {
             key: "component[1].language".to_string(),
             language: "go".to_string(),
             loaded: "python,rust".to_string(),
         },
         HostError::Spawn {
-            domain: d(),
+            aggregate: d(),
             program: "uv".to_string(),
             kind: "NotFound".to_string(),
         },
         HostError::Describe {
-            domain: d(),
+            aggregate: d(),
             grpc_code: 14,
         },
         HostError::NotServing {
@@ -307,22 +310,22 @@ fn component_samples() -> Vec<HostError> {
             timeout_ms: 5000,
         },
         HostError::KindMismatch {
-            domain: d(),
+            aggregate: d(),
             configured: "policy".to_string(),
             described: "AGGREGATE".to_string(),
         },
-        HostError::UpcasterNoDomain { domain: d() },
+        HostError::UpcasterNoAggregate { aggregate: d() },
         HostError::NotExposable {
-            domain: d(),
+            aggregate: d(),
             kind: "policy".to_string(),
         },
         HostError::Descriptor {
-            domain: d(),
-            cause: angzarr_embedded::Misconfigured::PolicyNoOutputDomain {
+            aggregate: d(),
+            cause: angzarr_embedded::Misconfigured::PolicyNoOutputAggregate {
                 component: "TableWalletPolicy".to_string(),
             },
         },
-        HostError::DescriptorChanged { domain: d() },
+        HostError::DescriptorChanged { aggregate: d() },
         HostError::ExitStatus {
             component: d(),
             exit_code: 3,
@@ -336,11 +339,11 @@ fn component_samples() -> Vec<HostError> {
             kind: "policy".to_string(),
         },
         HostError::NotRegistered {
-            domain: d(),
+            aggregate: d(),
             kind: "policy".to_string(),
         },
         HostError::NotListed {
-            domain: d(),
+            aggregate: d(),
             kind: "projector".to_string(),
         },
     ]
@@ -366,7 +369,7 @@ fn host_samples() -> Vec<HostError> {
             ),
         },
         HostError::Register {
-            cause: Report::new(code!("duplicate-domain")).arg("domain", "player"),
+            cause: Report::new(code!("duplicate-aggregate")).arg("aggregate", "player"),
         },
         HostError::Store {
             cause: Report::new(code!("runtime")).arg("kind", "Other"),

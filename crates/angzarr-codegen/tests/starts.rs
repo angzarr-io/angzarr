@@ -44,7 +44,7 @@ fn test_a_fact_that_does_not_start_is_not_marked_starts() {
 fn test_a_process_manager_lists_its_starting_types() {
     let source = adapter();
     assert!(
-        source.contains("#[process_manager(domain=\"intake\",command=IntakeStateCommand,event=IntakeStateEvent,starting_types=[StartIntake])]"),
+        source.contains("#[process_manager(aggregate=\"intake\",command=IntakeStateCommand,event=IntakeStateEvent,starting_types=[StartIntake])]"),
         "{source}"
     );
     let buyin = adapters(&descriptors(BUYIN), BUYIN, &[])
@@ -53,7 +53,7 @@ fn test_a_process_manager_lists_its_starting_types() {
     assert!(buyin.contains("starting_types=[StartBuyIn])]"), "{buyin}");
     assert!(
         buyin.contains(
-            "#[aggregate(domain=\"wallet\",command=WalletStateCommand,event=WalletStateEvent)]"
+            "#[aggregate(aggregate=\"wallet\",command=WalletStateCommand,event=WalletStateEvent)]"
         ),
         "{buyin}"
     );

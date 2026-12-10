@@ -1,5 +1,5 @@
 //! A subscription: a projector over a scope at its credit, or a policy over
-//! its input domain, one event of a stream at a time.
+//! its input aggregate, one event of a stream at a time.
 
 use std::num::NonZeroUsize;
 
@@ -10,24 +10,24 @@ fn n(count: usize) -> NonZeroUsize {
     NonZeroUsize::new(count).unwrap()
 }
 
-fn stream(domain: &str, edition: Option<&str>) -> Cover {
+fn stream(aggregate: &str, edition: Option<&str>) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(Uuid::from_bytes([1; 16])),
         edition: edition.map(str::to_string),
     }
 }
 
 #[test]
-fn a_scope_is_its_domains_in_order_each_once() {
+fn a_scope_is_its_aggregates_in_order_each_once() {
     let scope = Scope::of("mutant", &["run", "mutant", "plan"]);
-    assert_eq!(scope.domains(), ["mutant", "run", "plan"]);
-    assert_eq!(Scope::domain("run").domains(), ["run"]);
-    assert_eq!(Scope::of("run", &[]), Scope::domain("run"));
+    assert_eq!(scope.aggregates(), ["mutant", "run", "plan"]);
+    assert_eq!(Scope::aggregate("run").aggregates(), ["run"]);
+    assert_eq!(Scope::of("run", &[]), Scope::aggregate("run"));
 }
 
 #[test]
-fn a_scope_holds_every_stream_of_its_domains_in_every_edition() {
+fn a_scope_holds_every_stream_of_its_aggregates_in_every_edition() {
     let scope = Scope::of("mutant", &["run"]);
     assert!(scope.holds(&stream("mutant", None)));
     assert!(scope.holds(&stream("run", Some("what-if"))));
@@ -43,12 +43,12 @@ fn a_credit_is_its_instances() {
 fn a_projector_subscription_keeps_its_scope_credit_and_sink() {
     let credit = Credit::new(n(4));
     let subscription: Subscription<&str, ()> =
-        Subscription::projector(Scope::domain("mutant"), credit, "runner");
+        Subscription::projector(Scope::aggregate("mutant"), credit, "runner");
     assert_eq!(subscription.credit(), credit);
     assert!(!subscription.is_policy());
     match subscription.handler() {
         Handler::Projector { scope, projector } => {
-            assert_eq!((scope, *projector), (&Scope::domain("mutant"), "runner"));
+            assert_eq!((scope, *projector), (&Scope::aggregate("mutant"), "runner"));
         }
         Handler::Policy(()) => panic!("a projector subscription is a projector's"),
     }
@@ -78,7 +78,7 @@ fn a_policy_subscription_is_its_policy_at_its_instances() {
 #[test]
 fn a_subscription_may_keep_its_positions_in_memory() {
     let kept: Subscription<&str, ()> =
-        Subscription::projector(Scope::domain("mutant"), Credit::new(n(1)), "runner");
+        Subscription::projector(Scope::aggregate("mutant"), Credit::new(n(1)), "runner");
     assert!(kept.tracker().is_none());
     let ephemeral = kept.clone().ephemeral();
     let own = ephemeral.tracker().expect("it has its own tracker");

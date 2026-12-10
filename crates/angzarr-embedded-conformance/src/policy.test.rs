@@ -3,16 +3,17 @@
 //! `Registry::policy_component` as a child's would be. It answers each
 //! trigger with the outputs its reactions name, as business code returns
 //! them (a root and a payload in the arm of its kind, decision 14.78), and
-//! answers a refusal with the fact its Translate callback makes (decision
+//! answers a refusal with the fact its ReactToRefusal callback makes (decision
 //! 14.89), or, with no callback, ANGZARR_REASON_NO_REFUSAL_HANDLER.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use angzarr_embedded::angzarr_router::cpb::{
-    self, ReactRequest, ReactResponse, TranslateRequest, TranslateResponse,
+    self, ReactRequest, ReactResponse, ReactToRefusalRequest,
 };
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, CodedError, GrpcCode};
+use angzarr_embedded::angzarr_router::policy;
 use angzarr_embedded::angzarr_router::router::PolicyComponent;
 use angzarr_embedded::v1::EventBook;
 use angzarr_embedded::{type_name, Any};
@@ -43,21 +44,21 @@ pub(crate) enum Arm {
 }
 
 /// One reaction: on an event of type `on`, an output of `arm` of type
-/// `command` for the policy's destination, at `root`. `domain` names the
+/// `command` for the policy's destination, at `root`. `aggregate` names the
 /// destination's package the type is in.
 #[derive(Clone, Debug)]
 pub(crate) struct Reaction {
     pub(crate) on: String,
-    pub(crate) domain: String,
+    pub(crate) aggregate: String,
     pub(crate) command: String,
     pub(crate) arm: Arm,
     pub(crate) root: Root,
 }
 
-/// What the policy's Translate callback answers.
+/// What the policy's ReactToRefusal callback answers.
 #[derive(Clone, Debug)]
 pub(crate) enum Translation {
-    /// The fact of this type in the source domain, payload only.
+    /// The fact of this type in the source aggregate, payload only.
     Fact(String),
     /// A fact with no payload (C-0834).
     Empty,
@@ -69,7 +70,7 @@ pub(crate) enum Translation {
 #[derive(Default)]
 pub(crate) struct Script {
     pub(crate) reactions: Vec<Reaction>,
-    /// Its Translate callback; none: a policy with no callback.
+    /// Its ReactToRefusal callback; none: a policy with no callback.
     pub(crate) translation: Option<Translation>,
     /// Every handled source failing so.
     pub(crate) fails: Option<CodedError>,
@@ -79,7 +80,7 @@ pub(crate) struct Script {
     /// Every trigger it was handed, one event each.
     pub(crate) sources: Vec<EventBook>,
     /// Every refusal it was handed.
-    pub(crate) refusals: Vec<TranslateRequest>,
+    pub(crate) refusals: Vec<ReactToRefusalRequest>,
     /// The deepest trigger it answers, for a chain the scenario leaves
     /// unending (a policy answering each event with a command for a new
     /// stream): past it business code answers nothing, so the call
@@ -103,7 +104,7 @@ impl Script {
     pub(crate) fn sends(&self, output: &str) -> Vec<String> {
         match &self.sends {
             None => (self.reactions.iter())
-                .map(|r| format!("{}{}", package(&r.domain), r.command))
+                .map(|r| format!("{}{}", package(&r.aggregate), r.command))
                 .collect(),
             Some(named) => (named.iter())
                 .map(|name| format!("{}{name}", package(output)))
@@ -126,10 +127,10 @@ pub(crate) fn bare(any: &Any) -> String {
         .to_string()
 }
 
-/// `name`'s payload in `domain`'s package, empty.
-pub(crate) fn payload(domain: &str, name: &str) -> Any {
+/// `name`'s payload in `aggregate`'s package, empty.
+pub(crate) fn payload(aggregate: &str, name: &str) -> Any {
     Any {
-        type_url: format!("/{}{name}", package(domain)),
+        type_url: format!("/{}{name}", package(aggregate)),
         value: Vec::new(),
     }
 }
@@ -146,7 +147,7 @@ impl Reaction {
                 .map(|trigger| root_of(&format!("{trigger}+"))),
             Root::Unnamed => None,
         };
-        let payload = payload(&self.domain, &self.command);
+        let payload = payload(&self.aggregate, &self.command);
         cpb::Output {
             root,
             cause: page.sequence,
@@ -163,7 +164,7 @@ impl PolicyComponent for Policy {
         &self.name
     }
 
-    fn input_domains(&self) -> &[String] {
+    fn input_aggregates(&self) -> &[String] {
         &self.inputs
     }
 
@@ -196,7 +197,10 @@ impl PolicyComponent for Policy {
         Ok(ReactResponse { outputs })
     }
 
-    async fn translate(&self, request: &TranslateRequest) -> Result<TranslateResponse, CodedError> {
+    async fn react_to_refusal(
+        &self,
+        request: &ReactToRefusalRequest,
+    ) -> Result<ReactResponse, CodedError> {
         let mut script = locked(&self.script);
         script.refusals.push(request.clone());
         match &script.translation {
@@ -210,14 +214,16 @@ impl PolicyComponent for Policy {
                     [("command_type".to_string(), command_type)],
                 ))
             }
-            // A fact of the trigger's own domain, the stream it goes to.
-            Some(Translation::Fact(name)) => Ok(TranslateResponse {
-                fact: (request.trigger.as_ref())
+            // A fact of the trigger's own aggregate, the stream it goes to.
+            Some(Translation::Fact(name)) => Ok(ReactResponse {
+                outputs: (request.trigger.as_ref())
                     .and_then(|book| book.cover.as_ref())
-                    .map(|cover| payload(&cover.domain, name)),
+                    .map(|cover| policy::fact(cover.root.clone(), payload(&cover.aggregate, name)))
+                    .into_iter()
+                    .collect(),
             }),
-            Some(Translation::Empty) => Ok(TranslateResponse {
-                fact: Some(Any::default()),
+            Some(Translation::Empty) => Ok(ReactResponse {
+                outputs: vec![policy::fact(None, Any::default())],
             }),
             Some(Translation::Fails(error)) => Err(error.clone()),
         }
@@ -238,6 +244,9 @@ pub(crate) fn depth(page: &angzarr_embedded::v1::EventPage) -> u32 {
             Some(fact_cause::Provenance::Produced(produced)) => produced.depth,
             _ => 0,
         },
+        Some(event_meta::Causation::Event(cause)) => {
+            cause.produced.as_ref().map_or(0, |produced| produced.depth)
+        }
         None => 0,
     }
 }

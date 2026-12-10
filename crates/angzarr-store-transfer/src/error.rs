@@ -13,7 +13,7 @@ use coded_diagnostic::{code, Arg, Diagnostic};
 pub struct RowAt {
     /// `page`, `snapshot`, `position` or `dead-letter`.
     pub kind: &'static str,
-    /// The stream: `domain:edition:root`, the edition empty for main.
+    /// The stream: `aggregate:edition:root`, the edition empty for main.
     pub stream: String,
     /// Where on the stream: a page's sequence, a letter's sequence or
     /// command id, a position's handler; empty for a snapshot.

@@ -10,17 +10,17 @@
 //!   `EditionAdminService` (`EndEdition`, for a principal whose allowlist
 //!   names it; `ForkStream` and `ListEditions` are UNIMPLEMENTED, keyed);
 //!   with `reads`, an `EventQueryService` (`GetEvents`, and `ListStreams`
-//!   with its domain filter, each stream one the caller may list; the
+//!   with its aggregate filter, each stream one the caller may list; the
 //!   other RPCs are UNIMPLEMENTED, keyed). On every request the arrival is
 //!   the one its listener declared ([`arrival_of`]) and the credential is
 //!   the `authorization` bearer ([`bearer`]), handed to the gate's
 //!   `identify`; a refused request is the status the gate's contract names
 //!   (UNAUTHENTICATED for a bad or revoked credential, the endpoint's own
-//!   unknown-domain for anything else the gate forbids). [`Server::add_edge`]
+//!   unknown-aggregate for anything else the gate forbids). [`Server::add_edge`]
 //!   adds the services.
 //! - With `subscribe` (off by default; it needs `reads`), an
 //!   `EventStreamService`: `Subscribe` to one stream (`StreamFrom`) or to
-//!   every stream of one domain on one timeline (`DomainFrom`, each listed
+//!   every stream of one aggregate on one timeline (`AggregateFrom`, each listed
 //!   stream from its cursor, any other from its start), served by
 //!   [`Server::add_event_stream`] for a read half that [`Follows`]. The
 //!   gate is asked as for a subscribe read (`ReadOp::Subscribe`); each
@@ -29,7 +29,7 @@
 //!   delivered through the GetEvents read path (catch-up), then every page
 //!   committed after (live), with no gap and no duplicate: the subscription
 //!   keeps the next sequence it owes each stream, reads from it, and drops
-//!   what it has delivered. A domain subscription lists its domain's
+//!   what it has delivered. An aggregate subscription lists its aggregate's
 //!   streams at every read, so a stream that starts later is read from its
 //!   start. It goes live on the store's commit push
 //!   (`angzarr_ports::CommitNotify`, armed before every read) and polls the

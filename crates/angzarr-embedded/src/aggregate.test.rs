@@ -84,7 +84,7 @@ mod ingest {
 }
 
 mod tx {
-    //! What a decide reads through its `Tx`: a probe domain records every
+    //! What a decide reads through its `Tx`: a probe aggregate records every
     //! accessor into its event, reached as a policy's target so it has a
     //! causation too.
     use crate::toys::prelude::*;
@@ -94,7 +94,7 @@ mod tx {
     use crate::toys::{Toy, ToyCtx};
     use crate::v1::Uuid;
     use crate::{
-        ids, pack, Decoder, Domain, Kernel, MemoryDeadLetters, Payload, PayloadError, Policy,
+        ids, pack, Aggregate, Decoder, Kernel, MemoryDeadLetters, Payload, PayloadError, Policy,
         Registry, State, Upcaster,
     };
 
@@ -117,7 +117,7 @@ mod tx {
         #[prost(string, tag = "1")]
         pub rules_version: String,
         #[prost(string, tag = "2")]
-        pub domain: String,
+        pub aggregate: String,
         #[prost(int64, tag = "3")]
         pub recorded_seconds: i64,
         #[prost(bytes = "vec", tag = "4")]
@@ -218,9 +218,9 @@ mod tx {
         }
     }
 
-    pub struct ProbeDomain;
+    pub struct ProbeAggregate;
 
-    impl Domain for ProbeDomain {
+    impl Aggregate for ProbeAggregate {
         type State = ProbeState;
         type Command = Probe;
         type Fact = Infallible;
@@ -237,7 +237,7 @@ mod tx {
         }
     }
 
-    impl Toy for ProbeDomain {
+    impl Toy for ProbeAggregate {
         fn decide(
             _: &Probe,
             state: &ProbeState,
@@ -245,7 +245,7 @@ mod tx {
         ) -> Result<Vec<ProbeEvent>, Infallible> {
             let probed = Probed {
                 rules_version: ctx.rules_version.to_string(),
-                domain: ctx.stream.domain.clone(),
+                aggregate: ctx.stream.aggregate.clone(),
                 recorded_seconds: ctx.recorded_at.seconds,
                 command_id: ctx.command_id.value.to_vec(),
                 correlation_id: ctx.correlation_id.value.to_vec(),
@@ -271,14 +271,15 @@ mod tx {
     impl Policy for Probing {
         const NAME: &'static str = "probing";
         type Sources = Account;
-        type Target = ProbeDomain;
+        type Target = ProbeAggregate;
         const SENDS: &'static [crate::markup::TypeName] = &[crate::markup::TypeName::of::<Probe>()];
 
         fn on_event(
             &self,
             _: &crate::Any,
             _: &crate::markup::PolicyContext,
-        ) -> Result<Option<crate::markup::Commands<ProbeDomain>>, crate::markup::Report> {
+        ) -> Result<Option<crate::markup::Commands<ProbeAggregate>>, crate::markup::Report>
+        {
             Ok(Some(
                 crate::markup::Commands::none().send(probe_root(), &Probe {}),
             ))
@@ -294,9 +295,9 @@ mod tx {
             )
             .unwrap();
         registry
-            .register::<ProbeDomain>(
+            .register::<ProbeAggregate>(
                 Upcaster::new("u", "probe"),
-                crate::toys::handlers::<ProbeDomain>(),
+                crate::toys::handlers::<ProbeAggregate>(),
             )
             .unwrap();
         registry
@@ -305,7 +306,7 @@ mod tx {
     fn probes(books: &[crate::v1::EventBook]) -> Vec<Probed> {
         let probe: Vec<_> = books
             .iter()
-            .filter(|b| b.cover.as_ref().is_some_and(|c| c.domain == "probe"))
+            .filter(|b| b.cover.as_ref().is_some_and(|c| c.aggregate == "probe"))
             .cloned()
             .collect();
         crate::toys::payloads::<ProbeEvent>(&probe)
@@ -344,7 +345,7 @@ mod tx {
             probes(&handled.books()),
             [Probed {
                 rules_version: "p7".to_string(),
-                domain: "probe".to_string(),
+                aggregate: "probe".to_string(),
                 recorded_seconds: 50,
                 command_id: ids::reaction_id(&trigger, "probing", 0)
                     .unwrap()
@@ -384,7 +385,7 @@ mod tx {
 
     impl Policy for ProbeToLedger {
         const NAME: &'static str = "probe-to-ledger";
-        type Sources = ProbeDomain;
+        type Sources = ProbeAggregate;
         type Target = crate::toys::Ledger;
         const SENDS: &'static [crate::markup::TypeName] =
             &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
@@ -439,7 +440,7 @@ mod tx {
             .ready()
             .unwrap();
         let probe = crate::v1::Cover {
-            domain: "probe".to_string(),
+            aggregate: "probe".to_string(),
             root: Some(probe_root()),
             edition: None,
         };
@@ -449,7 +450,7 @@ mod tx {
             "the probe step's two events"
         );
         let ledger = crate::v1::Cover {
-            domain: "ledger".to_string(),
+            aggregate: "ledger".to_string(),
             root: Some(crate::toys::ledger_root()),
             edition: None,
         };
@@ -478,8 +479,8 @@ mod tx {
                 error: crate::StepError::PolicyFailed(report),
                 ..
             } if coded_diagnostic::Diagnostic::code(report) == "ANGZARR_REASON_NO_REFUSAL_HANDLER" && path.len() == 2
-                && path[0].stream.domain == "probe"
-                && path[1].stream.domain == "ledger"
+                && path[0].stream.aggregate == "probe"
+                && path[1].stream.aggregate == "ledger"
                 && path[1].cause.sequence == Some(crate::v1::Sequence::at(0))
         ));
         assert_eq!(
@@ -487,6 +488,6 @@ mod tx {
             2,
             "the account's and the probe's commits stand; the ledger refused"
         );
-        assert_eq!(refusing.registry().catalog().domains().count(), 3);
+        assert_eq!(refusing.registry().catalog().aggregates().count(), 3);
     }
 }

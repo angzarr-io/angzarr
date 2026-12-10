@@ -41,7 +41,7 @@ async fn a_loopback_bind_declared_loopback_serves_loopback_reach() {
         assert_eq!(running.bound().endpoints()[0].arrival(), Arrival::Loopback);
         let arrival = support::arrival(support::tcp(addr).await).await;
         assert_eq!(arrival, "loopback");
-        // What it reaches: loopback and ip domains, not the unexposed.
+        // What it reaches: loopback and ip aggregates, not the unexposed.
         assert!(Arrival::Loopback.admitted_by(Reach::Loopback));
         assert!(Arrival::Loopback.admitted_by(Reach::Ip));
         assert!(!Arrival::Loopback.admitted_by(Reach::None));
@@ -81,9 +81,9 @@ async fn a_refused_declaration_binds_nothing() {
 
 /// The container bridge: TCP declared ip. Its requests arrive as ip, even
 /// when the address it listens on is loopback, and an ip arrival reaches
-/// only the domains exposed to ip.
+/// only the aggregates exposed to ip.
 #[tokio::test]
-async fn a_bridge_listener_declared_ip_reaches_only_ip_reach_domains() {
+async fn a_bridge_listener_declared_ip_reaches_only_ip_reach_aggregates() {
     let running = serve(Listener::tcp(local()).declare(Arrival::Ip))
         .await
         .expect("wider than the bind is allowed");

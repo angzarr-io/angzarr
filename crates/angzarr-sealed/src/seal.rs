@@ -19,7 +19,7 @@ pub fn suite() -> Algorithm {
 
 /// HPKE's `info` (RFC 9180 section 5.1) for every seal: the ASCII text
 /// `angzarr-sealed v1`, 17 bytes, the same for every value. It is the
-/// domain separation of this crate's use of HPKE; nothing per-value is in
+/// aggregate separation of this crate's use of HPKE; nothing per-value is in
 /// it, because everything per-value is authenticated as the aad
 /// ([`associated_data`]) where it is length-prefixed.
 pub const INFO: &[u8] = b"angzarr-sealed v1";
@@ -42,7 +42,7 @@ pub(crate) fn length_word(field: &'static str, len: usize) -> Result<[u8; 4], Se
 
 /// The associated data a Sealed is authenticated with: the key id, the
 /// algorithm and the field's `data`, each length-prefixed (u32 big-endian)
-/// so no two triples encode alike, behind a fixed domain-separation label.
+/// so no two triples encode alike, behind a fixed aggregate-separation label.
 ///
 /// Layout (every integer is a u32, 4 bytes, big-endian):
 ///

@@ -35,7 +35,7 @@ fn a_reach_admits_the_arrivals_at_or_inside_it() {
     }
 }
 
-/// Reach is ordered by how far it goes, and a domain nothing names is not
+/// Reach is ordered by how far it goes, and an aggregate nothing names is not
 /// served.
 #[test]
 fn reach_is_ordered_and_defaults_to_none() {
@@ -52,28 +52,28 @@ fn arrival_and_reach_are_their_args() {
     assert_eq!(Reach::Ip.as_str(), "ip");
 }
 
-/// The log line names the domain, where the request arrived from and how
-/// far the domain is served, as code and args.
+/// The log line names the aggregate, where the request arrived from and how
+/// far the aggregate is served, as code and args.
 #[test]
-fn hidden_carries_domain_arrival_and_reach_for_the_log() {
+fn hidden_carries_aggregate_arrival_and_reach_for_the_log() {
     let hidden = Hidden {
-        domain: "table".to_string(),
+        aggregate: "table".to_string(),
         arrival: Arrival::Ip,
         reach: Reach::None,
     };
     assert_eq!(hidden.code(), "angzarr-coordinator-hidden");
     assert_eq!(
         hidden.to_string(),
-        "angzarr-coordinator-hidden domain=table arrival=ip reach=none"
+        "angzarr-coordinator-hidden aggregate=table arrival=ip reach=none"
     );
     let args: Vec<_> = hidden.args().into_iter().map(|(name, _)| name).collect();
-    assert_eq!(args, ["domain", "arrival", "reach"]);
+    assert_eq!(args, ["aggregate", "arrival", "reach"]);
 }
 
-/// A map serves the domains it names to the reach it gives, and every
-/// other domain to none.
+/// A map serves the aggregates it names to the reach it gives, and every
+/// other aggregate to none.
 #[test]
-fn a_map_serves_the_domains_it_names_and_no_other() {
+fn a_map_serves_the_aggregates_it_names_and_no_other() {
     let btree: BTreeMap<String, Reach> = [
         ("player".to_string(), Reach::Ip),
         ("table".to_string(), Reach::Loopback),
@@ -89,7 +89,7 @@ fn a_map_serves_the_domains_it_names_and_no_other() {
 }
 
 /// A route is served when the reach admits the arrival, and is the
-/// `Hidden` with the real reason when it does not (a domain nothing names
+/// `Hidden` with the real reason when it does not (an aggregate nothing names
 /// is hidden at reach none).
 #[test]
 fn a_route_is_served_or_the_hidden_reason() {
@@ -98,7 +98,7 @@ fn a_route_is_served_or_the_hidden_reason() {
     assert_eq!(
         map.route("table", Arrival::Ip),
         Err(Hidden {
-            domain: "table".to_string(),
+            aggregate: "table".to_string(),
             arrival: Arrival::Ip,
             reach: Reach::Loopback,
         })
@@ -106,7 +106,7 @@ fn a_route_is_served_or_the_hidden_reason() {
     assert_eq!(
         map.route("hand", Arrival::Loopback),
         Err(Hidden {
-            domain: "hand".to_string(),
+            aggregate: "hand".to_string(),
             arrival: Arrival::Loopback,
             reach: Reach::None,
         })

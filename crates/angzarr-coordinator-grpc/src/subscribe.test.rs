@@ -5,12 +5,13 @@ use std::time::Duration;
 
 use angzarr_ports::CommitSignal;
 use angzarr_proto::v1::{EventPage, Sequence, Uuid as WireUuid};
+use angzarr_proto_transport_distributed::v1::OneEdition;
 
 use super::*;
 
 fn cover() -> Cover {
     Cover {
-        domain: "counter".to_string(),
+        aggregate: "counter".to_string(),
         root: Some(WireUuid {
             value: vec![1; 16].into(),
         }),
@@ -41,7 +42,7 @@ fn sequences(book: &EventBook) -> Vec<u64> {
 
 // ------------------------------------------------------------- the cover
 
-/// Why: a subscription names one stream: a domain, a root of 16 bytes,
+/// Why: a subscription names one stream: an aggregate, a root of 16 bytes,
 /// and an edition unset or named; each lack is the reads engine's own
 /// refusal, so it is keyed as GetEvents keys it.
 #[test]
@@ -52,12 +53,15 @@ fn a_followed_cover_is_one_whole_stream() {
         ..cover()
     };
     assert_eq!(followed_cover(Some(edition.clone())), Ok(edition));
-    assert_eq!(followed_cover(None), Err(Invalid::NoDomain));
-    let no_domain = Cover {
-        domain: String::new(),
+    assert_eq!(followed_cover(None), Err(Invalid::NoAggregate));
+    let no_aggregate = Cover {
+        aggregate: String::new(),
         ..cover()
     };
-    assert_eq!(followed_cover(Some(no_domain)), Err(Invalid::NoDomain));
+    assert_eq!(
+        followed_cover(Some(no_aggregate)),
+        Err(Invalid::NoAggregate)
+    );
     let no_root = Cover {
         root: None,
         ..cover()
@@ -249,11 +253,11 @@ async fn a_subscriber_gone_wins_over_a_push() {
     );
 }
 
-// ------------------------------------------------------ the domain target
+// ------------------------------------------------------ the aggregate target
 
 fn order(root: u8, edition: Option<&str>) -> Cover {
     Cover {
-        domain: "order".to_string(),
+        aggregate: "order".to_string(),
         root: Some(WireUuid {
             value: vec![root; 16].into(),
         }),
@@ -268,23 +272,26 @@ fn cursor(cover: Cover, next: u64) -> StreamCursor {
     }
 }
 
-fn domain_from(seen: Vec<StreamCursor>, edition: Option<&str>) -> DomainFrom {
-    DomainFrom {
-        domain: "order".to_string(),
+fn aggregate_from(seen: Vec<StreamCursor>, edition: Option<&str>) -> AggregateFrom {
+    AggregateFrom {
+        aggregate: "order".to_string(),
         seen,
-        edition: edition.map(str::to_string),
+        edition: Some(OneEdition {
+            name: edition.map(str::to_string),
+        }),
     }
 }
 
-/// C-0954: a domain subscription resumes each listed stream from its cursor
+/// C-0954: an aggregate subscription resumes each listed stream from its cursor
 /// (its next sequence, inclusive).
 #[test]
-fn a_domain_target_starts_each_listed_stream_at_its_cursor() {
-    let watched = Watched::domain(domain_from(vec![cursor(order(1, None), 3)], None)).unwrap();
+fn an_aggregate_target_starts_each_listed_stream_at_its_cursor() {
+    let watched =
+        Watched::aggregate(aggregate_from(vec![cursor(order(1, None), 3)], None)).unwrap();
     assert_eq!(
         watched.target,
-        Target::Domain {
-            domain: "order".to_string(),
+        Target::Aggregate {
+            aggregate: "order".to_string(),
             edition: None,
         }
     );
@@ -297,13 +304,13 @@ fn a_domain_target_starts_each_listed_stream_at_its_cursor() {
     );
 }
 
-/// C-0830: a domain target with no domain, an empty edition, a cursor whose
-/// stream is not whole, of another domain or timeline, or two cursors for
+/// C-0830: an aggregate target with no aggregate, an empty edition, a cursor whose
+/// stream is not whole, of another aggregate or timeline, or two cursors for
 /// one stream, is malformed: INVALID_ARGUMENT before anything is read.
 #[test]
-fn a_malformed_domain_target_is_invalid_argument() {
-    let refused = |from: DomainFrom| {
-        let refused = Watched::domain(from).unwrap_err();
+fn a_malformed_aggregate_target_is_invalid_argument() {
+    let refused = |from: AggregateFrom| {
+        let refused = Watched::aggregate(from).unwrap_err();
         assert_eq!(
             refused.coded().code,
             angzarr_coordinator_base::Code::InvalidArgument,
@@ -311,11 +318,11 @@ fn a_malformed_domain_target_is_invalid_argument() {
         );
         refused.coded().key
     };
-    let mut no_domain = domain_from(Vec::new(), None);
-    no_domain.domain = String::new();
-    assert_eq!(refused(no_domain), "angzarr-reads-no-domain");
+    let mut no_aggregate = aggregate_from(Vec::new(), None);
+    no_aggregate.aggregate = String::new();
+    assert_eq!(refused(no_aggregate), "angzarr-reads-no-aggregate");
     assert_eq!(
-        refused(domain_from(Vec::new(), Some(""))),
+        refused(aggregate_from(Vec::new(), Some(""))),
         "angzarr-reads-empty-edition"
     );
     let bad_root = StreamCursor {
@@ -326,25 +333,25 @@ fn a_malformed_domain_target_is_invalid_argument() {
         next_sequence: None,
     };
     assert_eq!(
-        refused(domain_from(vec![bad_root], None)),
+        refused(aggregate_from(vec![bad_root], None)),
         "angzarr-reads-bad-root"
     );
     let foreign = "angzarr-coordinator-grpc-subscribe-bad-cursor";
     let mut payment = order(1, None);
-    payment.domain = "payment".to_string();
+    payment.aggregate = "payment".to_string();
     assert_eq!(
-        refused(domain_from(vec![cursor(payment, 0)], None)),
+        refused(aggregate_from(vec![cursor(payment, 0)], None)),
         foreign
     );
     assert_eq!(
-        refused(domain_from(
+        refused(aggregate_from(
             vec![cursor(order(1, Some("what-if")), 0)],
             None
         )),
         foreign
     );
     assert_eq!(
-        refused(domain_from(
+        refused(aggregate_from(
             vec![cursor(order(1, None), 0), cursor(order(1, None), 2)],
             None
         )),
@@ -352,13 +359,13 @@ fn a_malformed_domain_target_is_invalid_argument() {
     );
 }
 
-/// C-0953, C-0955: what a domain's listing adds is each stream of the
+/// C-0953, C-0955: what an aggregate's listing adds is each stream of the
 /// subscription's timeline it does not yet read, from its start; another
 /// timeline's streams, and those the gate does not give, are never read,
 /// and a stream already read keeps its watermark.
 #[test]
 fn a_listing_adds_the_new_streams_of_the_timeline_from_their_start() {
-    let mut watched = Watched::domain(domain_from(
+    let mut watched = Watched::aggregate(aggregate_from(
         vec![cursor(order(1, Some("what-if")), 3)],
         Some("what-if"),
     ))

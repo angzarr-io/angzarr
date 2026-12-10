@@ -124,7 +124,7 @@ fn till_descriptor() -> ComponentDescriptor {
         name: "Till".to_string(),
         rules_version: "till-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
-            domain: "till".to_string(),
+            aggregate: "till".to_string(),
             state: Some(StateDescriptor {
                 type_name: "toy.till.v1.State".to_string(),
             }),

@@ -20,8 +20,8 @@ fn test_component_names_are_the_blackjack_spec_names() {
                      component,
                      kind,
                      name,
-                     domain,
-                 }| (component, kind, name, domain),
+                     aggregate,
+                 }| (component, kind, name, aggregate),
             )
             .collect();
     let at = |component: &str| {
@@ -40,7 +40,7 @@ fn test_component_names_are_the_blackjack_spec_names() {
             s("table")
         )
     );
-    // The name is the declared one, not a formula of the kind and domains.
+    // The name is the declared one, not a formula of the kind and aggregates.
     assert_eq!(at("BuyInState").2, "pmg-buy-in");
     assert_eq!(at("BuyInState").1, NameKind::ProcessManager);
     assert_eq!(at("TablePlayerPolicy").2, "policy-table-player");

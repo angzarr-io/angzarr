@@ -132,7 +132,7 @@ pub struct PinDrift {
 /// so each is stubbed.
 ///
 /// A policy is scaffolded when an aggregate or a process manager of the
-/// descriptor set owns each of its `input_domain` and `output_domain`.
+/// descriptor set owns each of its `input_aggregate` and `output_aggregate`.
 pub fn scaffold(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<ScaffoldFile>, CodegenError> {
     scaffold_with(descriptor_set, files, &[], &[], &ScaffoldConfig::default())
 }
@@ -144,7 +144,7 @@ pub fn scaffold(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<ScaffoldFil
 /// ```yaml
 /// component:
 ///   - name: orders
-///     kind: domain
+///     kind: aggregate
 ///     language: rust
 ///     scaffold:
 ///       snapshots: true
@@ -162,7 +162,7 @@ pub struct ScaffoldConfig {
 }
 
 /// [`scaffold`], each component's implementation importing its package's
-/// domain layer at the Rust path `domain` names for it, and holding a wire
+/// domain layer at the Rust path `aggregate` names for it, and holding a wire
 /// state at the path `wire` names (`crate::domain` and `crate::wire` for a
 /// package neither names), as [`markup_domain_with`] places them, and
 /// written as `config` says. A component `config` names that `files`
@@ -180,7 +180,7 @@ pub fn scaffold_with(
     let pool = model::pool_components(descriptor_set)?;
     if let Some(stateless) = components
         .iter()
-        .find(|c| !c.kind.is_domain() && config.snapshots.contains(&c.component_name))
+        .find(|c| !c.kind.is_aggregate() && config.snapshots.contains(&c.component_name))
     {
         return Err(UseError::ScaffoldNoComponent {
             component: stateless.component_name.clone(),
@@ -196,7 +196,7 @@ pub fn scaffold_with(
         let anchor = component.anchor.full_name().to_string();
         let methods = interface_methods(component, &pool)?;
         let selected =
-            component.kind.is_domain() && config.snapshots.contains(&component.component_name);
+            component.kind.is_aggregate() && config.snapshots.contains(&component.component_name);
         let stubs: Vec<&Method> = methods
             .iter()
             .filter(|m| m.default.is_none() || selected)
@@ -213,7 +213,7 @@ pub fn scaffold_with(
             impl_source(component, &stubs, wire, domain),
             Owner::User,
         );
-        if component.kind.is_domain() {
+        if component.kind.is_aggregate() {
             implementation.optional = SNAPSHOT_METHODS.map(String::from).to_vec();
             if selected {
                 implementation.selected = implementation.optional.clone();
@@ -321,7 +321,9 @@ fn interface_methods(
     match component.kind {
         ComponentKind::Projector => Ok(projector_methods(component)),
         ComponentKind::Policy => policy_methods(component, pool),
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => Ok(domain_methods(component)),
+        ComponentKind::Aggregate | ComponentKind::ProcessManager => {
+            Ok(aggregate_methods(component))
+        }
     }
 }
 
@@ -373,7 +375,7 @@ fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Metho
     });
     // A refusal's fact goes to its trigger's stream: one source's fact
     // choice is what it answers; a policy of several has no callback, its
-    // fact's type being the trigger's domain's, not one choice.
+    // fact's type being the trigger's aggregate's, not one choice.
     let choice = match &component.sources[..] {
         [one] => owner(pool, one).and_then(fact_choice),
         _ => None,
@@ -397,11 +399,11 @@ fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Metho
     Ok(reactions.chain(callback).collect())
 }
 
-/// The domain layer's choice of a domain's facts (`<Domain>Fact`), when it
+/// The domain layer's choice of an aggregate's facts (`<Aggregate>Fact`), when it
 /// takes any: what a translating callback answers its source with.
-pub(crate) fn fact_choice(domain: &Component) -> Option<String> {
-    (domain.kind.is_domain() && domain.inputs.iter().any(|i| i.fact))
-        .then(|| format!("{}Fact", domain.name))
+pub(crate) fn fact_choice(aggregate: &Component) -> Option<String> {
+    (aggregate.kind.is_aggregate() && aggregate.inputs.iter().any(|i| i.fact))
+        .then(|| format!("{}Fact", aggregate.name))
 }
 
 /// The domain layer's choice of the typed refusals `policy` is handed
@@ -420,7 +422,7 @@ pub(crate) fn sent_command_name(policy: &Component) -> String {
 /// An aggregate's or a process manager's interface: a decision per command,
 /// a record per fact, and a fold per event; then its snapshots
 /// ([`snapshot_methods`]).
-fn domain_methods(component: &Component) -> Vec<Method> {
+fn aggregate_methods(component: &Component) -> Vec<Method> {
     let decisions = component.inputs.iter().map(|input| {
         let ty = input.message.name();
         let out = decided(component);
@@ -518,7 +520,7 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
     let anchor = component.anchor.full_name();
     let what = match component.kind {
         ComponentKind::Projector => {
-            "One async method per projected event, of any of its source domains \
+            "One async method per projected event, of any of its source aggregates \
              (`ctx.stream()` says which), returning its `Bug` when the projection fails."
         }
         ComponentKind::Policy => {
@@ -526,7 +528,7 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
              and returns what it sends its target, each with its target root: a command, \
              or a fact the target declares, sent in the arm the target declares. Or its \
              `Bug`: a defect, since a policy reacts to events the application's own \
-             domains recorded. It returns only what its `sends` lists. Its one `refused` \
+             aggregates recorded. It returns only what its `sends` lists. Its one `refused` \
              callback, required when a command it sends can refuse, takes the command \
              refused, a choice of exactly those commands, and the refusal, a choice of \
              exactly their refusal messages (a missing arm does not compile), and answers \
@@ -547,7 +549,7 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
                  resumes a fresh implementation from (`markup::Snapshots`). Their defaults \
                  take none; overriding both opts in.";
     let mut paragraphs = vec![head.as_str(), what];
-    if component.kind.is_domain() {
+    if component.kind.is_aggregate() {
         paragraphs.push(state);
     }
     let mut out = String::new();
@@ -559,7 +561,7 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
             out.push_str(&format!("/// {line}\n"));
         }
     }
-    // A domain's handlers fail with the generated layer's `Failed`, whose
+    // An aggregate's handlers fail with the generated layer's `Failed`, whose
     // size is not the application's to choose.
     out.push_str(&format!(
         "#[allow(clippy::result_large_err)]\npub trait {interface} {{\n"
@@ -598,7 +600,7 @@ fn impl_source(
         rust_path(wire, package, WIRE),
         rust_path(domain, package, DOMAIN),
     );
-    let held = component.kind.is_domain() && crate::rust::has_default(&component.anchor);
+    let held = component.kind.is_aggregate() && crate::rust::has_default(&component.anchor);
     let written = |m: &Method| m.body.filter(|_| held);
     let stubs = if methods.iter().any(|m| written(m).is_some()) {
         "each `todo!()` but\n//! `snapshot` and `restore`, which take snapshots of `state`"
@@ -1012,9 +1014,9 @@ fn first_message(sig: &syn::Signature) -> Option<(String, String)> {
 
 // -------------------------------------------------------- generated layer
 
-/// The components of an application in `files`, with `remote` the domains
+/// The components of an application in `files`, with `remote` the aggregates
 /// served by a child process: every aggregate and process manager, and
-/// every policy whose two domains are owned among them.
+/// every policy whose two aggregates are owned among them.
 fn application(components: &[Component]) -> Vec<&Component> {
     components
         .iter()
@@ -1034,9 +1036,9 @@ fn application(components: &[Component]) -> Vec<&Component> {
 /// manager's adapter implements angzarr-embedded's `markup::Snapshots` over
 /// its anchor's domain type through its interface's `snapshot` and
 /// `restore`, so it takes snapshots exactly when its implementation
-/// overrides them. What a child process serves is in `remote`, a domain by its
-/// stream domain, a policy or a projector by its name in the application.
-/// A remote domain has no markup here: it is its command set
+/// overrides them. What a child process serves is in `remote`, an aggregate by its
+/// stream aggregate, a policy or a projector by its name in the application.
+/// A remote aggregate has no markup here: it is its command set
 /// (`CommandTarget`) and its event set (`EventSource`), so a policy can name
 /// it as its source or target; it is never registered. A remote policy or
 /// projector has nothing here.
@@ -1049,7 +1051,7 @@ pub fn adapters(
 }
 
 /// [`adapters`], each component's adapter reading its package's domain
-/// layer at the Rust path `domain` names for it (`crate::domain` for a
+/// layer at the Rust path `aggregate` names for it (`crate::domain` for a
 /// package it does not name), as [`markup_domain_with`] places them. Over
 /// layers at more than one path, each package's adapters are a module of
 /// their own, re-exported, so every adapter is still `adapters::<Component>`.
@@ -1067,10 +1069,10 @@ pub fn adapters_with(
     let mut macros = vec![];
     let mut has_policy = false;
     for component in application(&components) {
-        if !component.kind.is_domain() && remote.contains(&component.component_name.as_str()) {
+        if !component.kind.is_aggregate() && remote.contains(&component.component_name.as_str()) {
             continue;
         }
-        let is_remote = remote.contains(&component.domain.as_str());
+        let is_remote = remote.contains(&component.aggregate.as_str());
         let tokens = match component.kind {
             ComponentKind::Projector => {
                 markup.push("Report");
@@ -1097,11 +1099,11 @@ pub fn adapters_with(
                 if component.inputs.iter().any(|i| i.fact) {
                     markup.push("Ingests");
                 }
-                remote_domain(component)
+                remote_aggregate(component)
             }
             _ => {
-                domain_imports(component, &mut markup, &mut macros);
-                domain_adapter(component, domain)
+                aggregate_imports(component, &mut markup, &mut macros);
+                aggregate_adapter(component, domain)
             }
         };
         let package = component.anchor.package_name();
@@ -1117,7 +1119,7 @@ pub fn adapters_with(
     let markup: Vec<syn::Ident> = markup.iter().map(|m| format_ident!("{m}")).collect();
     let macros: Vec<syn::Ident> = macros.iter().map(|m| format_ident!("{m}")).collect();
     let macros_crate = runtime_macros();
-    // A remote domain alone takes no macro: no import of none.
+    // A remote aggregate alone takes no macro: no import of none.
     let macros = if macros.is_empty() {
         quote!()
     } else {
@@ -1134,7 +1136,7 @@ pub fn adapters_with(
     let layers = adapter_layers(packages, domain);
     let doc = " The adapter layer: each component's angzarr-embedded markup, every \
                handler delegating to the component's interface (the domain layer's \
-               trait) on its implementation (the user's). A domain's handlers fail \
+               trait) on its implementation (the user's). An aggregate's handlers fail \
                with the generated layer's `Failed`, whose size is not the \
                application's to choose.";
     let source = file(quote! {
@@ -1262,15 +1264,15 @@ impl Adapter {
     }
 }
 
-/// A domain adapter's helpers turning a handling's list of the domain's
+/// An aggregate adapter's helpers turning a handling's list of the aggregate's
 /// events (decision 14.75) into what the markup takes: `emitted`, a
 /// command's `Emit`, generic over the handler's failure `E`, and
 /// `recorded`, a fact's `FactEmit` of the events packed, each command event one
-/// continuation step (the markup takes no event enum as is). One of each per domain, generated
+/// continuation step (the markup takes no event enum as is). One of each per aggregate, generated
 /// only where an input takes it, so no handler repeats the fold.
 fn steps(component: &Component) -> TokenStream {
     let enum_name = format_ident!("{}Event", component.name);
-    // The empty decision starts from an event type: the domain's first, or
+    // The empty decision starts from an event type: the aggregate's first, or
     // with none its own event type, which the domain layer makes a
     // `DomainMessage` for the purpose.
     let first = component
@@ -1314,17 +1316,17 @@ fn steps(component: &Component) -> TokenStream {
     out
 }
 
-/// The markup macro of a domain of `kind`: `process_manager` or
+/// The markup macro of an aggregate of `kind`: `process_manager` or
 /// `aggregate`.
-/// What a domain's adapter takes from the markup and its macros: an
+/// What an aggregate's adapter takes from the markup and its macros: an
 /// AGGREGATE_HANDLES command's handler the window and `Resolved` too.
-fn domain_imports(
+fn aggregate_imports(
     component: &Component,
     markup: &mut Vec<&'static str>,
     macros: &mut Vec<&'static str>,
 ) {
     macros.extend(["applies", "handles_cmd", "handles_fact"]);
-    macros.push(domain_markup(component.kind));
+    macros.push(aggregate_markup(component.kind));
     markup.extend(["Fails", "FactEmit", "Refuses"]);
     let windowed = ConflictMode::AggregateHandles;
     if component
@@ -1336,7 +1338,7 @@ fn domain_imports(
     }
 }
 
-fn domain_markup(kind: ComponentKind) -> &'static str {
+fn aggregate_markup(kind: ComponentKind) -> &'static str {
     if kind == ComponentKind::ProcessManager {
         "process_manager"
     } else {
@@ -1344,9 +1346,9 @@ fn domain_markup(kind: ComponentKind) -> &'static str {
     }
 }
 
-/// A domain's adapter: its handler per input and fold per event, each
+/// An aggregate's adapter: its handler per input and fold per event, each
 /// delegating to its interface.
-fn domain_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStream {
+fn aggregate_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStream {
     let adapter = Adapter::of(component, domain);
     let snapshots = snapshots(component, &adapter, domain);
     let declaration = adapter.declaration(component);
@@ -1355,8 +1357,8 @@ fn domain_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStream
         interface,
         implementation,
     } = &adapter;
-    let markup = format_ident!("{}", domain_markup(component.kind));
-    let domain = &component.domain;
+    let markup = format_ident!("{}", aggregate_markup(component.kind));
+    let aggregate = &component.aggregate;
     // A process manager lists its starting inputs, which the macro
     // cross-checks against the handlers marked `starts`.
     let starting = (component.kind == ComponentKind::ProcessManager).then(|| {
@@ -1368,7 +1370,7 @@ fn domain_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStream
         quote!(, starting_types = [#(#types),*])
     });
     // The domain layer's named enums, which carry their Payload: the
-    // domain's payloads, so the markup writes none of its own.
+    // aggregate's payloads, so the markup writes none of its own.
     let commands = format_ident!("{}Command", component.name);
     let events = format_ident!("{}Event", component.name);
     let handlers = component.inputs.iter().map(|input| {
@@ -1395,7 +1397,7 @@ fn domain_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStream
             }
         }
 
-        #[#markup(domain = #domain, command = #commands, event = #events #starting)]
+        #[#markup(aggregate = #aggregate, command = #commands, event = #events #starting)]
         #[allow(clippy::result_large_err)]
         impl #name {
             #(#methods)*
@@ -1409,7 +1411,7 @@ fn domain_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStream
     }
 }
 
-/// A domain adapter's `markup::Snapshots`: its anchor's domain type (its
+/// An aggregate adapter's `markup::Snapshots`: its anchor's domain type (its
 /// state), and the interface's `snapshot` and `restore`, which take none
 /// unless the implementation overrides them. The markup writes the
 /// aggregate's or process manager's `State` from it, the anchor's wire type
@@ -1438,7 +1440,7 @@ fn snapshots(component: &Component, adapter: &Adapter, domain: &[(&str, &str)]) 
     }
 }
 
-/// A domain adapter's fold of `event`, delegating to `interface`, marked
+/// An aggregate adapter's fold of `event`, delegating to `interface`, marked
 /// with the events it commutes with (`(commutes_with)`, decision 14.122),
 /// if any, so the markup's descriptor lists them as the generated one does.
 fn fold_method(
@@ -1486,7 +1488,7 @@ fn starts(input: &Input) -> TokenStream {
     }
 }
 
-/// A domain adapter's handler of the fact `input`, delegating to
+/// An aggregate adapter's handler of the fact `input`, delegating to
 /// `interface`: the router's `FactEmit`, its one failure a `Bug`.
 fn fact_method(input: &Input, interface: &TokenStream) -> TokenStream {
     let ty = ident(input.message.name());
@@ -1507,7 +1509,7 @@ fn fact_method(input: &Input, interface: &TokenStream) -> TokenStream {
     }
 }
 
-/// A domain adapter's handler of the command `input`, delegating to
+/// An aggregate adapter's handler of the command `input`, delegating to
 /// `interface`, its refusals widened to the adapter's. An AGGREGATE_HANDLES
 /// command's takes the window and hands it on, its answer the `Resolved`
 /// the interface's resolved (decision 14.122).
@@ -1563,21 +1565,24 @@ fn command_method(input: &Input, interface: &TokenStream) -> TokenStream {
 /// Rust policy names it by, its command set (`CommandTarget`, `Decides` of
 /// each command) and its event set (`EventSource`, `Ingests` of each fact),
 /// for a crate that hand-writes its policies and generates no adapter of
-/// the domain. Its domain types are `crate::domain`'s.
+/// the aggregate. Its domain types are `crate::domain`'s.
 pub fn stand_ins(descriptor_set: &[u8], files: &[&str]) -> Result<String, CodegenError> {
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
-    let domains: Vec<&Component> = components.iter().filter(|c| c.kind.is_domain()).collect();
+    let aggregates: Vec<&Component> = components
+        .iter()
+        .filter(|c| c.kind.is_aggregate())
+        .collect();
     let mut markup = vec!["CommandTarget", "EventSource"];
-    if domains.iter().any(|d| d.inputs.iter().any(|i| !i.fact)) {
+    if aggregates.iter().any(|d| d.inputs.iter().any(|i| !i.fact)) {
         markup.push("Decides");
     }
-    if domains.iter().any(|d| d.inputs.iter().any(|i| i.fact)) {
+    if aggregates.iter().any(|d| d.inputs.iter().any(|i| i.fact)) {
         markup.push("Ingests");
     }
     markup.sort_unstable();
     let markup: Vec<syn::Ident> = markup.iter().map(|m| format_ident!("{m}")).collect();
     let root = root();
-    let items = domains.into_iter().map(remote_domain);
+    let items = aggregates.into_iter().map(remote_aggregate);
     let source = file(quote! {
         #[allow(unused_imports)]
         use #root::markup::{#(#markup),*};
@@ -1589,7 +1594,7 @@ pub fn stand_ins(descriptor_set: &[u8], files: &[&str]) -> Result<String, Codege
         ".rs",
         format!(
             "// @generated by angzarr-codegen from {}. Do not edit.\n//\n\
-             // The stand-ins of the domains a child process serves: each one's command\n\
+             // The stand-ins of the aggregates a child process serves: each one's command\n\
              // set and event set, as a Rust policy names it as its target or source.\n\
              // Regenerated every build; never registered.\n\n{source}",
             files.join(", ")
@@ -1597,18 +1602,18 @@ pub fn stand_ins(descriptor_set: &[u8], files: &[&str]) -> Result<String, Codege
     ))
 }
 
-/// A remote domain (served by a child process) as a policy names it: its
+/// A remote aggregate (served by a child process) as a policy names it: its
 /// command set (`CommandTarget`, `Decides` of each command) and its
 /// event set (`EventSource`, `Ingests` of each fact), each type by its full
 /// name. No aggregate stands in for it.
-fn remote_domain(component: &Component) -> TokenStream {
+fn remote_aggregate(component: &Component) -> TokenStream {
     let name = ident(&component.name);
     let doc = format!(
         " `{}`, served by a child process: its commands and events, as a \
          policy names it; never registered.",
         component.anchor.full_name()
     );
-    let domain = &component.domain;
+    let aggregate = &component.aggregate;
     let full = |m: &prost_reflect::MessageDescriptor| m.full_name().to_string();
     let commands: Vec<String> = component
         .inputs
@@ -1631,7 +1636,7 @@ fn remote_domain(component: &Component) -> TokenStream {
         pub struct #name;
 
         impl CommandTarget for #name {
-            const DOMAIN: &'static str = #domain;
+            const AGGREGATE: &'static str = #aggregate;
 
             fn command_types() -> Vec<String> {
                 vec![#(#commands.to_string()),*]
@@ -1641,7 +1646,7 @@ fn remote_domain(component: &Component) -> TokenStream {
         #(#decides)*
 
         impl EventSource for #name {
-            const DOMAIN: &'static str = #domain;
+            const AGGREGATE: &'static str = #aggregate;
 
             fn event_types() -> Vec<String> {
                 vec![#(#events.to_string()),*]
@@ -1652,7 +1657,7 @@ fn remote_domain(component: &Component) -> TokenStream {
     }
 }
 
-/// A policy's adapter: its sources (the owners of its events' domains), its
+/// A policy's adapter: its sources (the owners of its events' aggregates), its
 /// `sends` as its declaration lists them, its reaction per event, each
 /// output in the arm its target declares, and, when its interface has one
 /// (a policy of one source), its one `#[on_refused]` callback delegating to
@@ -1668,12 +1673,12 @@ fn policy_adapter(
     let Adapter {
         name, interface, ..
     } = &adapter;
-    // Each source, the owner of a domain its events come from (decision
+    // Each source, the owner of an aggregate its events come from (decision
     // 14.118), in the order first named.
     let sources: Option<Vec<&Component>> = (component.sources.iter())
-        .map(|domain| owner(components, domain))
+        .map(|aggregate| owner(components, aggregate))
         .collect();
-    let (Some(sources), Some(target)) = (sources, owner(components, &component.output_domain))
+    let (Some(sources), Some(target)) = (sources, owner(components, &component.output_aggregate))
     else {
         return quote!();
     };
@@ -1793,14 +1798,14 @@ fn projector_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
 
 /// The generated `register(&mut Registry)`: every adapter of the
 /// application declared in `files` registered with the runtime, the
-/// `remote` domains (served by a child process) left to the host.
+/// `remote` aggregates (served by a child process) left to the host.
 pub fn register(
     descriptor_set: &[u8],
     files: &[&str],
     remote: &[&str],
 ) -> Result<String, CodegenError> {
     registration(descriptor_set, files, &|c: &Component| {
-        c.kind == ComponentKind::Policy || !remote.contains(&c.domain.as_str())
+        c.kind == ComponentKind::Policy || !remote.contains(&c.aggregate.as_str())
     })
 }
 
@@ -1839,7 +1844,7 @@ fn registration(
             }
         })
         .collect::<Vec<_>>();
-    // Every domain remote leaves the body empty: the registry is still
+    // Every aggregate remote leaves the body empty: the registry is still
     // taken, for one signature, and bound so the build warns of nothing.
     let unused = registrations.is_empty().then(|| quote!(let _ = registry;));
     let root = root();
@@ -1868,7 +1873,7 @@ fn registration(
 /// The domain layer for marked-up components: the domain types, their wire
 /// conversions and each one's `DomainMessage` impl, and each component's
 /// `<Component>Command` and `<Component>Event` enums with their `Payload`
-/// impls, the domain's payloads (the adapters name them to the markup);
+/// impls, the aggregate's payloads (the adapters name them to the markup);
 /// nothing the markup generates itself (no `State` impl).
 ///
 /// The wire types at each package's `wire` path are prost's, built with
@@ -1894,7 +1899,7 @@ pub fn markup_domain(
     markup_domain_with(descriptor_set, files, wire, &[])
 }
 
-/// [`markup_domain`], each package's layer at the Rust path `domain` names
+/// [`markup_domain`], each package's layer at the Rust path `aggregate` names
 /// for it.
 pub fn markup_domain_with(
     descriptor_set: &[u8],

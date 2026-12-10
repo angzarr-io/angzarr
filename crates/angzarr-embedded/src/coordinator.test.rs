@@ -253,8 +253,11 @@ mod dedup {
             Ok(pages)
         }
 
-        async fn covers(&self, domain: &str) -> Result<Vec<crate::v1::Cover>, crate::StoreError> {
-            self.store.covers(domain).await
+        async fn covers(
+            &self,
+            aggregate: &str,
+        ) -> Result<Vec<crate::v1::Cover>, crate::StoreError> {
+            self.store.covers(aggregate).await
         }
     }
 
@@ -548,7 +551,7 @@ mod pipeline {
         let pages = prepared.decide(&at(32), &registry, &log).unwrap();
         assert!(pages.is_empty(), "a sweep of nothing withdraws nothing");
 
-        // A cover of another domain than the one decoded for.
+        // A cover of another aggregate than the one decoded for.
         let mut wrong = Coordinator::new(&store, &registry);
         let identified = check(deposit(6), registry.catalog())
             .unwrap()
@@ -562,7 +565,7 @@ mod pipeline {
                 .unwrap()
                 .decode::<crate::toys::Ledger>(&registry)
                 .err(),
-            Some(KernelError::Replay(crate::ReplayError::WrongDomain {
+            Some(KernelError::Replay(crate::ReplayError::WrongAggregate {
                 found: "account".to_string(),
                 expected: "ledger"
             }))
@@ -698,7 +701,7 @@ mod snapshot {
 
     /// The kernel writes the snapshot from the state the router returns
     /// with a command's events (decision 14.40), stamped with the last
-    /// event's sequence and the domain's rules version, under the default
+    /// event's sequence and the aggregate's rules version, under the default
     /// policy: the newest only, each replacing the last. A decision with no
     /// events writes none.
     #[test]
@@ -717,7 +720,10 @@ mod snapshot {
 
         let snapshot = stored().expect("written with the deposit");
         assert_eq!(snapshot.plain_sequence(), 1, "the last event's");
-        assert_eq!(snapshot.rules_version, "v2", "the domain's current rules");
+        assert_eq!(
+            snapshot.rules_version, "v2",
+            "the aggregate's current rules"
+        );
         assert_eq!(state(&snapshot).cents, 100);
         assert!(registry.catalog().snapshot_usable("account", &snapshot));
 
@@ -756,7 +762,7 @@ mod snapshot {
 
     struct UnsnapshottedAccount;
 
-    impl crate::Domain for UnsnapshottedAccount {
+    impl crate::Aggregate for UnsnapshottedAccount {
         type State = Unsnapshotted;
         type Command = AccountCmd;
         type Fact = crate::toys::AccountFact;
@@ -770,11 +776,11 @@ mod snapshot {
             event: &crate::toys::AccountEvent,
             page: &crate::PageContext<'_>,
         ) {
-            <Account as crate::Domain>::apply(&mut state.0, event, page);
+            <Account as crate::Aggregate>::apply(&mut state.0, event, page);
         }
     }
 
-    /// A stream holding a snapshot an opted-in build of its domain wrote
+    /// A stream holding a snapshot an opted-in build of its aggregate wrote
     /// (the account's own, and one claiming 999 cents, which shows when it
     /// is used), loaded by a build that takes no snapshots: the snapshot is
     /// not offered, and the whole history is folded from sequence 0, on
@@ -904,15 +910,15 @@ mod snapshot {
         assert_eq!(written, (0..6).map(Some).collect::<Vec<_>>());
     }
 
-    /// A domain the policy names has its own frequency; the rest keep the
+    /// An aggregate the policy names has its own frequency; the rest keep the
     /// policy's.
     #[test]
-    fn a_domain_the_policy_names_is_snapshotted_at_its_own_frequency() {
-        let account = crate::SnapshotPolicy::every(every(100)).domain("account", every(2));
+    fn an_aggregate_the_policy_names_is_snapshotted_at_its_own_frequency() {
+        let account = crate::SnapshotPolicy::every(every(100)).aggregate("account", every(2));
         let written = written_under(&account, &MemoryStore::new(), six_writes());
         assert_eq!(written, [None, Some(1), Some(1), Some(3), Some(3), Some(5)]);
 
-        let other = crate::SnapshotPolicy::every(every(2)).domain("shelf", every(100));
+        let other = crate::SnapshotPolicy::every(every(2)).aggregate("shelf", every(100));
         let written = written_under(&other, &MemoryStore::new(), six_writes());
         assert_eq!(written, [None, Some(1), Some(1), Some(3), Some(3), Some(5)]);
     }
@@ -983,7 +989,7 @@ mod snapshot {
     }
 
     #[test]
-    fn a_domain_typed_state_snapshots_as_its_wire_form_and_resumes_from_it() {
+    fn an_aggregate_typed_state_snapshots_as_its_wire_form_and_resumes_from_it() {
         let registry = registry();
         let stream = recorded(40);
 
@@ -1034,7 +1040,7 @@ mod snapshot {
 
 mod upcasting {
     //! The kernel upcasts every incoming payload before dispatch, through
-    //! the domain's upcaster port (decision 14.39): the router is handed the
+    //! the aggregate's upcaster port (decision 14.39): the router is handed the
     //! current type only.
     use std::sync::{Arc, Mutex};
 
@@ -1114,7 +1120,7 @@ mod upcasting {
 
     /// `book` handled at `seconds`, with no retries: what an accepted
     /// command came to. No command these tests send is refused by its
-    /// domain, so a refusal panics.
+    /// aggregate, so a refusal panics.
     fn any(
         store: &MemoryStore,
         registry: &Registry,
@@ -1340,7 +1346,7 @@ mod upcasting {
         ];
         store
             .write(Write::append(
-                sref(&cover("account", 1)).domain,
+                sref(&cover("account", 1)).aggregate,
                 sref(&cover("account", 1)),
                 0,
                 &log,
@@ -1350,7 +1356,7 @@ mod upcasting {
     }
 
     /// A stream loaded for a command reaches its handler in current shapes,
-    /// through the domain's sidecar, whoever built the handler (C-0584).
+    /// through the aggregate's sidecar, whoever built the handler (C-0584).
     #[test]
     fn a_handlers_stored_events_reach_it_as_the_current_types() {
         let (registry, seen) = handled_account(account_upcaster());
@@ -1390,7 +1396,7 @@ mod upcasting {
             .ready()
             .unwrap();
         let ledger = crate::v1::Cover {
-            domain: "ledger".to_string(),
+            aggregate: "ledger".to_string(),
             root: Some(ledger_root()),
             edition: None,
         };
@@ -1470,7 +1476,7 @@ mod admission {
 
     /// `book` handled at `seconds`, with no retries: what an accepted
     /// command came to. No command these tests send is refused by its
-    /// domain, so a refusal panics.
+    /// aggregate, so a refusal panics.
     fn any(
         store: &MemoryStore,
         registry: &Registry,
@@ -1699,7 +1705,7 @@ mod rules_version {
                     rules_version: "1.4.2+build.7".to_string(),
                     kind: Some(pb::component_descriptor::Kind::Aggregate(
                         pb::AggregateDescriptor {
-                            domain: "order".to_string(),
+                            aggregate: "order".to_string(),
                             state: Some(pb::StateDescriptor {
                                 type_name: "orders.v1.OrderState".to_string(),
                             }),

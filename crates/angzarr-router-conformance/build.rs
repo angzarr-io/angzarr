@@ -8,7 +8,7 @@ use std::path::PathBuf;
 /// `io.angzarr.v1.*`, `io.angzarr.component.v1.*` and `google.rpc.*` are
 /// extern-pathed to the router crate
 /// so we DON'T regenerate them: the harness must build the SAME Rust types
-/// `DomainDispatch::dispatch` consumes. extern_path suppresses codegen
+/// `AggregateDispatch::dispatch` consumes. extern_path suppresses codegen
 /// only — the descriptor set still carries those files for the pool. The
 /// framework protos are the ones angzarr-proto embeds (the files its types
 /// were generated from, written out by `protos::write_include_dir`), so the

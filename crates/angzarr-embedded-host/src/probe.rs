@@ -10,7 +10,7 @@
 //! (there is no handshake line: decision 14.80); describe it, its
 //! descriptor of
 //! the kind its entry says and valid; hand it one input ([`Input`]: a
-//! command for a domain, a book of events for a policy or a projector),
+//! command for an aggregate, a book of events for a policy or a projector),
 //! which it must answer; and stop it, after which it must have exited by
 //! itself, with status 0, on its stdin's end. A step that fails ends the
 //! probe: the child is stopped, and every step after it is not run. An
@@ -59,7 +59,7 @@ pub enum Outcome {
     NotRun,
 }
 
-/// What the probe hands the child to handle: a command for a domain (an
+/// What the probe hands the child to handle: a command for an aggregate (an
 /// aggregate or a process manager), as its `HandleRequest`; a book of
 /// events for a policy (its first page, the trigger) or a projector.
 #[derive(Clone, Debug)]
@@ -73,13 +73,13 @@ pub enum Input {
 pub const PROBE_ROOT: [u8; 16] = [7; 16];
 
 impl Input {
-    /// A command to `domain`, on [`PROBE_ROOT`]: one page, its payload of
+    /// A command to `aggregate`, on [`PROBE_ROOT`]: one page, its payload of
     /// `type_url`, `payload` its encoded message (empty: every field its
     /// default).
-    pub fn command(domain: &str, type_url: &str, payload: Vec<u8>) -> Input {
+    pub fn command(aggregate: &str, type_url: &str, payload: Vec<u8>) -> Input {
         Input::Command(Box::new(cpb::HandleRequest {
             command: Some(pb::CommandBook {
-                cover: Some(probe_cover(domain)),
+                cover: Some(probe_cover(aggregate)),
                 page: Some(pb::CommandPage {
                     payload: Some(packed(type_url, payload)),
                     provenance: Some(pb::command_page::Provenance::Client(pb::ClientProvenance {
@@ -89,18 +89,18 @@ impl Input {
                 }),
             }),
             history: Some(pb::EventBook {
-                cover: Some(probe_cover(domain)),
+                cover: Some(probe_cover(aggregate)),
                 ..pb::EventBook::default()
             }),
             ..cpb::HandleRequest::default()
         }))
     }
 
-    /// One event of `domain`, on [`PROBE_ROOT`], at sequence 0: its payload
+    /// One event of `aggregate`, on [`PROBE_ROOT`], at sequence 0: its payload
     /// of `type_url`, `payload` its encoded message.
-    pub fn event(domain: &str, type_url: &str, payload: Vec<u8>) -> Input {
+    pub fn event(aggregate: &str, type_url: &str, payload: Vec<u8>) -> Input {
         Input::Events(Box::new(pb::EventBook {
-            cover: Some(probe_cover(domain)),
+            cover: Some(probe_cover(aggregate)),
             pages: vec![pb::EventPage {
                 sequence: Some(pb::Sequence::at(0)),
                 body: Some(pb::event_page::Body::Event(packed(type_url, payload))),
@@ -112,9 +112,9 @@ impl Input {
     }
 }
 
-fn probe_cover(domain: &str) -> pb::Cover {
+fn probe_cover(aggregate: &str) -> pb::Cover {
     pb::Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(pb::Uuid::from_bytes(PROBE_ROOT)),
         ..pb::Cover::default()
     }
@@ -275,7 +275,7 @@ fn supervisor(
             })?;
     let Placement::Remote(launch) = language.placement(component)? else {
         return Err(HostError::NoLaunch {
-            domain: component.name.clone(),
+            aggregate: component.name.clone(),
             language: component.language.clone(),
         });
     };
@@ -284,7 +284,7 @@ fn supervisor(
         std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from),
     )?;
     Ok(Supervisor {
-        domain: component.name.clone(),
+        aggregate: component.name.clone(),
         kind: component.kind,
         launch,
         supervision: supervision.clone(),
@@ -312,7 +312,7 @@ async fn handle(
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Ok(up.channel.clone());
     let (name, descriptor) = (name.to_string(), up.descriptor.clone());
     let answered = match (kind, input) {
-        (ComponentKindConfig::Domain, Input::Command(command)) => {
+        (ComponentKindConfig::Aggregate, Input::Command(command)) => {
             RemoteCommandHandler::new(name, descriptor, link, call_timeout)
                 .handle(&command)
                 .await

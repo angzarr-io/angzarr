@@ -45,14 +45,14 @@ impl PositionsHarness for InStore {
         let created = EventPage {
             sequence: Some(Sequence::at(head)),
             body: Some(event_page::Body::MetaEvent(MetaEvent {
-                kind: Some(meta_event::Kind::Created(EditionCreated {})),
+                kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
             })),
             ..EventPage::default()
         };
         let pages = [created];
         let forked = self
             .store
-            .write(Write::append(sref.domain, sref, head, &pages));
+            .write(Write::append(sref.aggregate, sref, head, &pages));
         forked.await.unwrap();
     }
 }
@@ -69,7 +69,7 @@ mod durable {
 
 fn stream(edition: Option<&str>) -> Cover {
     Cover {
-        domain: "tracked".to_string(),
+        aggregate: "tracked".to_string(),
         root: Some(Uuid::from_bytes([1; 16])),
         edition: edition.map(str::to_string),
     }
@@ -146,7 +146,7 @@ mod broken {
         ClaimsAtomic,
         /// It lists no marks, whatever it holds.
         ListsNothing,
-        /// It keys a mark by domain and root, not by edition.
+        /// It keys a mark by aggregate and root, not by edition.
         IgnoresEdition,
         /// It moves a mark from wherever it stands, whatever it was read at.
         Unconditional,

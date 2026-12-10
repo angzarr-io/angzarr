@@ -11,7 +11,7 @@ import "shapes/common/v1/common.proto";
 message CatalogState {
   option (io.angzarr.v1.component) = {
     component_name: "catalog"
-    aggregate: {domain: "catalog"}
+    aggregate: {aggregate: "catalog"}
   };
 
   repeated Item items = 1;

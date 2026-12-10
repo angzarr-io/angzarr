@@ -6,7 +6,7 @@
 //!   are, with no runtime.
 //! - [`Samples`]: a deterministic [`Sampled`] source, a second apart, each
 //!   under its own command id.
-//! - [`Harness`]: given/when/then on one stream of a domain, through the
+//! - [`Harness`]: given/when/then on one stream of an aggregate, through the
 //!   kernel ([`Kernel::handle`]) over angzarr-ports' in-memory store
 //!   wrapped in its [`FaultyStore`], so a test can also fail the store or
 //!   change it between calls.
@@ -36,7 +36,7 @@ use crate::v1::{
     Sequence, Uuid,
 };
 use crate::{
-    Answer, CommandBookExt, Domain, EventStore, Failure, Handled, Kernel, OnRetryable, Payload,
+    Aggregate, Answer, CommandBookExt, EventStore, Failure, Handled, Kernel, OnRetryable, Payload,
     Registry, Rejected, Sampled, Stream, StreamRef, Timestamp, Write,
 };
 
@@ -112,18 +112,18 @@ impl Samples {
     }
 }
 
-/// Given/when/then on the stream `cover` of the domain `D`, through the
+/// Given/when/then on the stream `cover` of the aggregate `D`, through the
 /// kernel over an in-memory store that fails what the test says.
-pub struct Harness<D: Domain> {
+pub struct Harness<D: Aggregate> {
     registry: Registry,
     cover: Cover,
     store: FaultyStore<MemoryStore>,
     samples: Samples,
-    domain: PhantomData<fn() -> D>,
+    aggregate: PhantomData<fn() -> D>,
 }
 
-impl<D: Domain> Harness<D> {
-    /// The empty stream `cover`, its domain registered in `registry`,
+impl<D: Aggregate> Harness<D> {
+    /// The empty stream `cover`, its aggregate registered in `registry`,
     /// sampled from second 1 ([`Samples::starting_at`]`(0)`); retrying is
     /// off, so a retryable failure comes back at once.
     pub fn new(registry: Registry, cover: Cover) -> Harness<D> {
@@ -132,7 +132,7 @@ impl<D: Domain> Harness<D> {
             cover,
             store: FaultyStore::default(),
             samples: Samples::starting_at(0),
-            domain: PhantomData,
+            aggregate: PhantomData,
         }
     }
 
@@ -167,7 +167,7 @@ impl<D: Domain> Harness<D> {
                 meta: Some(meta.clone()),
             })
             .collect();
-        let write = Write::append(stream.domain, stream, head, &pages);
+        let write = Write::append(stream.aggregate, stream, head, &pages);
         self.store
             .inner()
             .write(write)
@@ -193,7 +193,7 @@ impl<D: Domain> Harness<D> {
         Then {
             handled: kernel.handle::<D, _>(&self.store, book, &sampled).ready(),
             cover: self.cover.clone(),
-            domain: PhantomData,
+            aggregate: PhantomData,
         }
     }
 
@@ -230,13 +230,13 @@ impl<D: Domain> Harness<D> {
 }
 
 /// **Then**: what one handling answered.
-pub struct Then<D: Domain> {
+pub struct Then<D: Aggregate> {
     handled: Result<Answer, Failure<Infallible>>,
     cover: Cover,
-    domain: PhantomData<fn() -> D>,
+    aggregate: PhantomData<fn() -> D>,
 }
 
-impl<D: Domain> Then<D> {
+impl<D: Aggregate> Then<D> {
     /// The events the decision recorded on the stream, decoded. Panics on
     /// anything but an applied command.
     #[track_caller]

@@ -10,7 +10,7 @@ use std::convert::Infallible;
 
 use crate::toys::{at, command, cover, fact, handle, payloads, record, Edit, Toy, ToyCtx};
 use crate::v1::ReferenceBook;
-use crate::{pack, Any, Decoder, Domain, Payload, PayloadError, Registry, State, Upcaster};
+use crate::{pack, Aggregate, Any, Decoder, Payload, PayloadError, Registry, State, Upcaster};
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct RunState {
@@ -168,7 +168,7 @@ impl RunEvent {
 
 pub struct Run;
 
-impl Domain for Run {
+impl Aggregate for Run {
     type State = RunState;
     type Command = RunCmd;
     type Fact = Outcome;

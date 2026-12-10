@@ -47,12 +47,14 @@ async fn reacts_to_that(w: &mut Coordinator, _event: String) {
     w.resume().await.expect("the policy reacts");
 }
 
-/// Every event `command` recorded, of any stream of any domain: its
+/// Every event `command` recorded, of any stream of any aggregate: its
 /// recorded event's pages.
 fn recorded_by(w: &Coordinator, command: &str) -> Vec<angzarr_embedded::v1::EventPage> {
     let event = recorded(command).to_string();
-    let domains: Vec<String> = w.domains.keys().cloned().collect();
-    let covers = domains.iter().flat_map(|domain| w.store_covers(domain));
+    let aggregates: Vec<String> = w.aggregates.keys().cloned().collect();
+    let covers = aggregates
+        .iter()
+        .flat_map(|aggregate| w.store_covers(aggregate));
     let pages = covers.flat_map(|cover| w.pages(&cover));
     let of_event = |page: &angzarr_embedded::v1::EventPage| {
         angzarr_embedded::angzarr_router::page_event(page).is_some_and(|any| bare(any) == event)
@@ -67,9 +69,9 @@ fn command_at_depth(w: &mut Coordinator, command: String, expected: u32) {
 }
 
 #[then(regex = r#"^the coordinator's causation-depth measure records (\d+) for "([\w-]+)"$"#)]
-fn depth_measured(w: &mut Coordinator, expected: u32, domain: String) {
-    let depths = w.metrics.depths(&domain);
-    assert!(depths.contains(&expected), "{domain}: {depths:?}");
+fn depth_measured(w: &mut Coordinator, expected: u32, aggregate: String) {
+    let depths = w.metrics.depths(&aggregate);
+    assert!(depths.contains(&expected), "{aggregate}: {depths:?}");
 }
 
 #[then(regex = r"^the coordinator's refusal count for (\w+) and (\w+) rises by one$")]

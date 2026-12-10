@@ -3,9 +3,9 @@
 //!
 //! The coordinator awaits [`CommandHandler::handle`] and
 //! [`CommandHandler::record`], [`PolicyComponent::react`] and
-//! [`PolicyComponent::translate`], [`ProcessManagerHandler::react`] and
-//! [`ProcessManagerHandler::translate`], and [`ProjectorHandler::dispatch`].
-//! The router's own components ([`DomainDispatch`], [`PolicyDispatch`],
+//! [`PolicyComponent::react_to_refusal`], [`ProcessManagerHandler::react`] and
+//! [`ProcessManagerHandler::react_to_refusal`], and [`ProjectorHandler::dispatch`].
+//! The router's own components ([`AggregateDispatch`], [`PolicyDispatch`],
 //! [`ProcessManagerDispatch`], [`ProjectorDispatch`]) wrap the
 //! business code's synchronous functions in a ready future: they answer on
 //! the first poll, exactly what their synchronous dispatch answers. A
@@ -21,8 +21,8 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
+use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb;
-use angzarr_router::domain::DomainDispatch;
 use angzarr_router::error::CodedError;
 use angzarr_router::policy::PolicyDispatch;
 use angzarr_router::process_manager::ProcessManagerDispatch;
@@ -82,17 +82,17 @@ impl CommandHandler for AwaitedAggregate {
 
 /// A policy behind I/O.
 struct AwaitedPolicy {
-    /// The domains it reads, as its remote descriptor would list them.
+    /// The aggregates it reads, as its remote descriptor would list them.
     sources: Vec<String>,
     reactions: Pending<cpb::ReactResponse>,
-    translation: Pending<cpb::TranslateResponse>,
+    translation: Pending<cpb::ReactResponse>,
 }
 
 impl PolicyComponent for AwaitedPolicy {
     fn name(&self) -> &str {
         "remote-policy"
     }
-    fn input_domains(&self) -> &[String] {
+    fn input_aggregates(&self) -> &[String] {
         &self.sources
     }
     fn sends(&self) -> &[String] {
@@ -101,10 +101,10 @@ impl PolicyComponent for AwaitedPolicy {
     async fn react(&self, _req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
         Ok(answer_of(&self.reactions).await)
     }
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        _req: &cpb::TranslateRequest,
-    ) -> Result<cpb::TranslateResponse, CodedError> {
+        _req: &cpb::ReactToRefusalRequest,
+    ) -> Result<cpb::ReactResponse, CodedError> {
         Ok(answer_of(&self.translation).await)
     }
 }
@@ -125,9 +125,9 @@ impl ProcessManagerHandler for AwaitedProcessManager {
     ) -> Result<cpb::ProcessManagerResponse, CodedError> {
         Ok(answer_of(&self.reactions).await)
     }
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        _req: &cpb::ProcessManagerTranslateRequest,
+        _req: &cpb::ProcessManagerReactToRefusalRequest,
     ) -> Result<cpb::ProcessManagerResponse, CodedError> {
         Ok(answer_of(&self.translation).await)
     }
@@ -222,12 +222,12 @@ fn fact() -> cpb::RecordRequest {
 // it, polls again (ready, with that answer): the interleaving is forced,
 // not hoped for.
 #[tokio::test]
-async fn a_router_awaits_a_domain_that_answers_later() {
+async fn a_router_awaits_an_aggregate_that_answers_later() {
     let (answer, pending) = waiting();
     let router = RouterBuilder::new()
         .aggregate(AwaitedAggregate::handling(pending))
         .build()
-        .expect("one domain");
+        .expect("one aggregate");
     let req = conf::increase_command(1);
     let mut dispatched = pin!(router.dispatch_handle(&req));
     assert!(poll!(dispatched.as_mut()).is_pending());
@@ -267,7 +267,7 @@ async fn a_boxed_policy_is_awaited_until_it_answers() {
         translation: pending_translation,
     });
     assert_eq!(PolicyComponent::name(&policy), "remote-policy");
-    assert_eq!(PolicyComponent::input_domains(&policy), ["order"]);
+    assert_eq!(PolicyComponent::input_aggregates(&policy), ["order"]);
 
     let req = trigger();
     let mut handled = pin!(PolicyComponent::react(&policy, &req));
@@ -275,17 +275,17 @@ async fn a_boxed_policy_is_awaited_until_it_answers() {
     reactions.send(reacted()).unwrap();
     assert_eq!(poll!(handled.as_mut()), Poll::Ready(Ok(reacted())));
 
-    let req = cpb::TranslateRequest::default();
-    let mut translated = pin!(PolicyComponent::translate(&policy, &req));
+    let req = cpb::ReactToRefusalRequest::default();
+    let mut translated = pin!(PolicyComponent::react_to_refusal(&policy, &req));
     assert!(poll!(translated.as_mut()).is_pending());
-    let fact = cpb::TranslateResponse {
-        fact: Some(stock_unreserved()),
+    let fact = cpb::ReactResponse {
+        outputs: vec![angzarr_router::policy::fact(None, stock_unreserved())],
     };
     translation.send(fact.clone()).unwrap();
     assert_eq!(poll!(translated.as_mut()), Poll::Ready(Ok(fact)));
 }
 
-// A remote process manager is held boxed too, and its React and Translate
+// A remote process manager is held boxed too, and its React and ReactToRefusal
 // are each awaited until it answers (decision 14.118).
 #[tokio::test]
 async fn a_boxed_process_manager_is_awaited_until_it_answers() {
@@ -310,8 +310,8 @@ async fn a_boxed_process_manager_is_awaited_until_it_answers() {
         Poll::Ready(Ok(pm_answered_with("reacted")))
     );
 
-    let req = cpb::ProcessManagerTranslateRequest::default();
-    let mut translating = pin!(router.dispatch_pm_translate(&req));
+    let req = cpb::ProcessManagerReactToRefusalRequest::default();
+    let mut translating = pin!(router.dispatch_pm_react_to_refusal(&req));
     assert!(poll!(translating.as_mut()).is_pending());
     translation.send(pm_answered_with("translated")).unwrap();
     assert_eq!(
@@ -321,24 +321,24 @@ async fn a_boxed_process_manager_is_awaited_until_it_answers() {
 }
 
 #[tokio::test]
-async fn boxed_domains_and_projectors_dispatch_through_their_twins() {
+async fn boxed_aggregates_and_projectors_dispatch_through_their_twins() {
     let (handled, pending_handled) = waiting();
     let (recorded, pending_recorded) = waiting();
-    let domain: Box<dyn DynCommandHandler> = Box::new(AwaitedAggregate {
+    let aggregate: Box<dyn DynCommandHandler> = Box::new(AwaitedAggregate {
         handled: pending_handled,
         recorded: pending_recorded,
     });
-    assert_eq!(CommandHandler::name(&domain), "remote");
+    assert_eq!(CommandHandler::name(&aggregate), "remote");
     assert_eq!(
-        CommandHandler::command_types(&domain),
+        CommandHandler::command_types(&aggregate),
         ["test.counter.IncreaseBy"]
     );
     handled.send(answered_with("boxed")).unwrap();
     recorded.send(recorded_with("boxed")).unwrap();
     let router = RouterBuilder::new()
-        .aggregate(domain)
+        .aggregate(aggregate)
         .build()
-        .expect("one boxed domain");
+        .expect("one boxed aggregate");
     assert_eq!(
         router.dispatch_handle(&conf::increase_command(1)).await,
         Ok(answered_with("boxed"))
@@ -376,7 +376,7 @@ fn translating() -> PolicyDispatch {
 // first poll, and answers what its synchronous dispatch answers.
 #[tokio::test]
 async fn the_routers_own_components_answer_on_the_first_poll() {
-    let counter: DomainDispatch<_> = conf::counter_aggregate(Default::default());
+    let counter: AggregateDispatch<_> = conf::counter_aggregate(Default::default());
     let req = conf::increase_command(2);
     assert_eq!(
         first_poll(CommandHandler::handle(&counter, &req)).await,
@@ -399,15 +399,19 @@ async fn the_routers_own_components_answer_on_the_first_poll() {
         first_poll(PolicyComponent::react(&policy, &source)).await,
         policy.react(&source)
     );
-    let refusal = cpb::TranslateRequest::default();
+    let refusal = cpb::ReactToRefusalRequest::default();
     let translating = translating();
     assert_eq!(
-        first_poll(PolicyComponent::translate(&translating, &refusal)).await,
-        translating.translate(&refusal)
+        first_poll(PolicyComponent::react_to_refusal(&translating, &refusal)).await,
+        translating.react_to_refusal(&refusal)
     );
     assert_eq!(
-        translating.translate(&refusal).map(|t| t.fact),
-        Ok(Some(stock_unreserved())),
+        translating.react_to_refusal(&refusal).map(|t| t
+            .outputs
+            .into_iter()
+            .filter_map(|o| o.body)
+            .collect::<Vec<_>>()),
+        Ok(vec![cpb::output::Body::Fact(stock_unreserved())]),
         "the translation is answered"
     );
 
@@ -417,10 +421,10 @@ async fn the_routers_own_components_answer_on_the_first_poll() {
         first_poll(ProcessManagerHandler::react(&pm, &delivery)).await,
         pm.react(&delivery)
     );
-    let refused = cpb::ProcessManagerTranslateRequest::default();
+    let refused = cpb::ProcessManagerReactToRefusalRequest::default();
     assert_eq!(
-        first_poll(ProcessManagerHandler::translate(&pm, &refused)).await,
-        pm.translate(&refused)
+        first_poll(ProcessManagerHandler::react_to_refusal(&pm, &refused)).await,
+        pm.react_to_refusal(&refused)
     );
 
     let projector: ProjectorDispatch<_> = conf::counter_projector(&["counter"]);
@@ -436,7 +440,7 @@ async fn a_router_hosting_its_own_components_answers_on_the_first_poll() {
     let router = RouterBuilder::new()
         .aggregate(conf::counter_aggregate(Default::default()))
         .build()
-        .expect("one domain");
+        .expect("one aggregate");
     let req = conf::increase_command(1);
     let answer = first_poll(router.dispatch_handle(&req)).await;
     assert_eq!(
@@ -459,10 +463,10 @@ async fn a_router_hosting_its_own_components_answers_on_the_first_poll() {
         first_poll(router.dispatch_react(&source)).await,
         translating().react(&source)
     );
-    let refusal = cpb::TranslateRequest::default();
+    let refusal = cpb::ReactToRefusalRequest::default();
     assert_eq!(
-        first_poll(router.dispatch_translate(&refusal)).await,
-        translating().translate(&refusal)
+        first_poll(router.dispatch_react_to_refusal(&refusal)).await,
+        translating().react_to_refusal(&refusal)
     );
 
     let router = RouterBuilder::new()
@@ -501,7 +505,7 @@ async fn dispatch_spawns_on_a_multi_threaded_runtime() {
         RouterBuilder::new()
             .aggregate(AwaitedAggregate::handling(pending))
             .build()
-            .expect("one domain"),
+            .expect("one aggregate"),
     );
     let shared = Arc::clone(&router);
     let task =

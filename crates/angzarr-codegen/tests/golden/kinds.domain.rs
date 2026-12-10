@@ -549,7 +549,7 @@ pub use ::angzarr_embedded::markup::CommandContext;
 /// metadata.
 pub use ::angzarr_embedded::markup::Refused;
 /// What a projector's handler reads besides the event: the stream
-/// it is from (its source domain and root), its sequence there and
+/// it is from (its source aggregate and root), its sequence there and
 /// when it was recorded.
 pub use ::angzarr_embedded::markup::ProjectionContext;
 /// What a process manager rolls back with (decision 14.74): each
@@ -582,7 +582,7 @@ pub use ::angzarr_embedded::markup::Report;
 /// fails with it as
 /// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a policy as its
 /// `Err`, since a policy reacts to events the application's own
-/// domains recorded. A diagnostic key and its args, never text; it
+/// aggregates recorded. A diagnostic key and its args, never text; it
 /// goes out as ROUTER_REASON_UNHANDLED_HANDLER_ERROR, the key its
 /// `cause`, and the runtime alerts it and dead-letters the input.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -747,7 +747,7 @@ impl ::angzarr_embedded::Payload for LedgerStateCommand {
             .to_vec()
     }
 }
-/// What a policy sends LedgerState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its domain and commands: the destination a process manager's compensation step names (decision 14.74).
+/// What a policy sends LedgerState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerStateOutput {
     Post(Post),
@@ -761,7 +761,7 @@ pub enum LedgerStateOutput {
     Swept(Swept),
 }
 impl ::angzarr_embedded::markup::CommandTarget for LedgerStateOutput {
-    const DOMAIN: &'static str = "ledger";
+    const AGGREGATE: &'static str = "ledger";
     fn command_types() -> Vec<String> {
         vec![
             "kinds.v1.Post".to_string(), "kinds.v1.Open".to_string(), "kinds.v1.Four"
@@ -955,13 +955,13 @@ impl ::angzarr_embedded::Payload for AuditStateCommand {
         [::angzarr_embedded::markup::type_url_of::<Audit>()].to_vec()
     }
 }
-/// What a policy sends AuditState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its domain and commands: the destination a process manager's compensation step names (decision 14.74).
+/// What a policy sends AuditState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
 #[derive(Clone, Debug, PartialEq)]
 pub enum AuditStateOutput {
     Audit(Audit),
 }
 impl ::angzarr_embedded::markup::CommandTarget for AuditStateOutput {
-    const DOMAIN: &'static str = "audit";
+    const AGGREGATE: &'static str = "audit";
     fn command_types() -> Vec<String> {
         vec!["kinds.v1.Audit".to_string()]
     }
@@ -1782,7 +1782,7 @@ pub trait AuditStateInterface {
 /// scaffold rust` writes it once), and the generated adapter
 /// (`adapters::LedgerView`) carries the markup and calls it.
 ///
-/// One async method per projected event, of any of its source domains
+/// One async method per projected event, of any of its source aggregates
 /// (`ctx.stream()` says which), returning its `Bug` when the projection fails.
 #[allow(clippy::result_large_err)]
 pub trait LedgerViewInterface {
@@ -1920,7 +1920,7 @@ impl LedgerAuditPolicyRefusal {
 /// Each reaction takes the source stream's root, the event and its context, and
 /// returns what it sends its target, each with its target root: a command, or a
 /// fact the target declares, sent in the arm the target declares. Or its `Bug`:
-/// a defect, since a policy reacts to events the application's own domains
+/// a defect, since a policy reacts to events the application's own aggregates
 /// recorded. It returns only what its `sends` lists. Its one `refused`
 /// callback, required when a command it sends can refuse, takes the command
 /// refused, a choice of exactly those commands, and the refusal, a choice of

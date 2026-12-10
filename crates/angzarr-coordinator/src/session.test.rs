@@ -1,6 +1,6 @@
 //! The command path through the gate: identify, operation allowed, reach,
 //! owns, stamp, handle; and every refusal after identify answered as a
-//! missing domain is.
+//! missing aggregate is.
 
 use angzarr_coordinator_base::{Answer, Code, Coded};
 use angzarr_proto::v1::{CommandBook, ReferenceBook};
@@ -31,25 +31,25 @@ fn open<'a, C, R>(
     block_on(coordinator.open(arrival, Some(&credential))).expect("a good credential opens")
 }
 
-/// What a missing domain is answered: the endpoint's own unknown-domain.
-fn missing(domain: &str) -> Failure {
-    Failure::UnknownDomain(domain.to_string())
+/// What a missing aggregate is answered: the endpoint's own unknown-aggregate.
+fn missing(aggregate: &str) -> Failure {
+    Failure::UnknownAggregate(aggregate.to_string())
 }
 
-fn fact(domain: &str, root: u8, id: u8) -> ReferenceBook {
-    crate::support::fact(domain, root, FACT, id)
+fn fact(aggregate: &str, root: u8, id: u8) -> ReferenceBook {
+    crate::support::fact(aggregate, root, FACT, id)
 }
 
-fn command(domain: &str, root: u8, id: u8) -> CommandBook {
-    crate::support::command(domain, root, COMMAND, id)
+fn command(aggregate: &str, root: u8, id: u8) -> CommandBook {
+    crate::support::command(aggregate, root, COMMAND, id)
 }
 
-fn fact_of(domain: &str, root: u8, type_url: &str, id: u8) -> ReferenceBook {
-    crate::support::fact(domain, root, type_url, id)
+fn fact_of(aggregate: &str, root: u8, type_url: &str, id: u8) -> ReferenceBook {
+    crate::support::fact(aggregate, root, type_url, id)
 }
 
-fn command_of(domain: &str, root: u8, type_url: &str, id: u8) -> CommandBook {
-    crate::support::command(domain, root, type_url, id)
+fn command_of(aggregate: &str, root: u8, type_url: &str, id: u8) -> CommandBook {
+    crate::support::command(aggregate, root, type_url, id)
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn a_fact_on_an_owned_stream_is_applied_and_again_is_duplicate() {
 }
 
 #[test]
-fn a_fact_on_a_stream_not_owned_is_answered_as_an_unknown_domain() {
+fn a_fact_on_a_stream_not_owned_is_answered_as_an_unknown_aggregate() {
     let (coordinator, sink) = coordinator();
     let session = open(&coordinator, "tok-fact", Arrival::Loopback);
     let failure = block_on(session.record(fact("table", 2, 7))).unwrap_err();
@@ -75,7 +75,7 @@ fn a_fact_on_a_stream_not_owned_is_answered_as_an_unknown_domain() {
 }
 
 #[test]
-fn a_command_body_for_a_fact_only_principal_is_answered_as_an_unknown_domain() {
+fn a_command_body_for_a_fact_only_principal_is_answered_as_an_unknown_aggregate() {
     let (coordinator, sink) = coordinator();
     let session = open(&coordinator, "tok-fact", Arrival::Loopback);
     let failure = block_on(session.handle(command("table", 1, 7))).unwrap_err();
@@ -89,7 +89,7 @@ fn a_command_body_for_a_fact_only_principal_is_answered_as_an_unknown_domain() {
 }
 
 #[test]
-fn a_type_outside_the_allowlist_is_answered_as_an_unknown_domain() {
+fn a_type_outside_the_allowlist_is_answered_as_an_unknown_aggregate() {
     let (coordinator, sink) = coordinator();
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
     for url in [
@@ -108,12 +108,12 @@ fn a_type_outside_the_allowlist_is_answered_as_an_unknown_domain() {
     assert_eq!(sink.reasons(), ["type_not_allowed"; 5]);
 }
 
-/// Every refusal after identify is byte-for-byte what a domain the endpoint
+/// Every refusal after identify is byte-for-byte what an aggregate the endpoint
 /// does not serve is answered, for the same name.
 #[test]
-fn a_denial_answers_exactly_as_a_missing_domain_does() {
+fn a_denial_answers_exactly_as_a_missing_aggregate_does() {
     let (coordinator, _sink) = coordinator();
-    // What the endpoint answers for a domain nobody serves: here, a request
+    // What the endpoint answers for an aggregate nobody serves: here, a request
     // an all-allowed principal sends to "ghost".
     let ghost = {
         let fw = Coordinator::new(Endpoint::serving(Default::default()), (), Trusted);
@@ -215,7 +215,7 @@ fn the_real_reason_goes_to_the_audit_sink_and_never_the_token() {
 }
 
 /// A bad credential is the caller's to be told, as UNAUTHENTICATED, and
-/// is no hidden domain.
+/// is no hidden aggregate.
 #[test]
 fn an_unauthenticated_request_is_not_hidden() {
     let (coordinator, sink) = coordinator();
@@ -282,7 +282,7 @@ fn stamp_runs_after_the_gate_and_its_book_is_still_checked_by_the_endpoint() {
 /// A stamp cannot redirect a command to a stream the principal does not own:
 /// the stamped book is checked as the original was.
 #[test]
-fn a_stamp_that_moves_the_stream_is_refused_as_an_unknown_domain() {
+fn a_stamp_that_moves_the_stream_is_refused_as_an_unknown_aggregate() {
     let (coordinator, sink) = coordinator();
     coordinator
         .gate()
@@ -367,7 +367,7 @@ fn the_sync_forms_pass_the_projectors_on() {
 }
 
 /// C-1069: an input the gate admits whose page sets neither provenance arm
-/// is malformed, INVALID_ARGUMENT, shown (the domain is the caller's to
+/// is malformed, INVALID_ARGUMENT, shown (the aggregate is the caller's to
 /// see), and never reaches the endpoint, on every verb.
 #[test]
 fn an_input_with_no_provenance_arm_is_invalid_argument_on_every_verb() {
@@ -416,10 +416,10 @@ fn an_input_with_no_provenance_arm_is_invalid_argument_on_every_verb() {
 }
 
 /// The gate comes before the provenance check: a malformed input to a
-/// stream the caller may not reach is answered as a missing domain, so a
+/// stream the caller may not reach is answered as a missing aggregate, so a
 /// malformed probe learns nothing.
 #[test]
-fn a_malformed_input_the_gate_refuses_is_still_a_missing_domain() {
+fn a_malformed_input_the_gate_refuses_is_still_a_missing_aggregate() {
     let (coordinator, sink) = coordinator();
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
     let mut unowned = fact("table", 9, 1);
@@ -468,7 +468,7 @@ fn end_edition_is_the_admins_and_refused_as_unimplemented() {
 
 /// The gate comes before the endpoint's own `Unimplemented`: a refused
 /// request to an operation the endpoint lacks is answered as a missing
-/// domain, so nothing can be learned of the endpoint's operations by a
+/// aggregate, so nothing can be learned of the endpoint's operations by a
 /// caller who may not reach the stream. An allowed one reaches it.
 #[test]
 fn the_other_entry_points_pass_the_same_gate_before_the_endpoint() {
@@ -555,7 +555,7 @@ fn the_order_is_allowlist_then_reach_then_ownership() {
     assert_eq!(
         denials[1].2,
         Denied::NotExposed(crate::Hidden {
-            domain: "table".to_string(),
+            aggregate: "table".to_string(),
             arrival: Arrival::Ip,
             reach: Reach::Loopback,
         })
@@ -567,9 +567,9 @@ fn the_order_is_allowlist_then_reach_then_ownership() {
     );
 }
 
-/// A book with no cover is the empty domain, which nothing serves.
+/// A book with no cover is the empty aggregate, which nothing serves.
 #[test]
-fn a_book_with_no_cover_is_answered_as_the_empty_domain() {
+fn a_book_with_no_cover_is_answered_as_the_empty_aggregate() {
     let (coordinator, sink) = coordinator();
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
     let mut sent = fact("table", 1, 1);
@@ -579,15 +579,18 @@ fn a_book_with_no_cover_is_answered_as_the_empty_domain() {
 }
 
 /// A coordinator with no command half answers a command, once the caller is
-/// identified, as commands-not-served with its domain.
+/// identified, as commands-not-served with its aggregate.
 #[test]
-fn a_commands_less_coordinator_answers_commands_not_served_with_the_domain() {
+fn a_commands_less_coordinator_answers_commands_not_served_with_the_aggregate() {
     let coordinator = Coordinator::new(NoCommands, (), Trusted);
     let session = block_on(coordinator.open(Arrival::Loopback, None)).unwrap();
     let coded: Coded = block_on(session.record(fact("table", 1, 1))).unwrap_err();
     assert_eq!(coded.code, Code::Unimplemented);
     assert_eq!(coded.key, "DISTRIBUTED_REASON_COMMANDS_NOT_SERVED");
-    assert_eq!(coded.args.get("domain").map(String::as_str), Some("table"));
+    assert_eq!(
+        coded.args.get("aggregate").map(String::as_str),
+        Some("table")
+    );
     // The gate is first: a bad credential is still UNAUTHENTICATED.
     let gated = Coordinator::new(NoCommands, (), TestGate::new());
     assert!(block_on(gated.open(Arrival::Loopback, None)).is_err());

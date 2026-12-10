@@ -220,7 +220,7 @@ fn only_the_sources_streams_are_handed() {
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let ledger = Cover {
-        domain: "ledger".to_string(),
+        aggregate: "ledger".to_string(),
         root: Some(crate::toys::ledger_root()),
         edition: None,
     };
@@ -555,7 +555,7 @@ fn a_stored_position_past_the_head_is_handed_from_the_start() {
 }
 
 /// A position the projector's name holds outside its sources (another
-/// domain's stream) is not its catch-up's: nothing is handed for it.
+/// aggregate's stream) is not its catch-up's: nothing is handed for it.
 #[test]
 fn a_stored_position_outside_the_sources_is_not_handed() {
     let registry = registry();
@@ -705,7 +705,7 @@ fn follow_polls_waits_and_stops_when_told() {
 /// is, held or stored.
 #[test]
 fn a_catch_up_with_no_source_is_refused() {
-    let refused = Some(crate::Misconfigured::NoInputDomain {
+    let refused = Some(crate::Misconfigured::NoInputAggregate {
         component: "recorder".to_string(),
         kind: "COMPONENT_KIND_PROJECTOR".to_string(),
     });
@@ -735,7 +735,7 @@ fn tombstoned_in_place(store: &MemoryStore, n: u128) {
     let pages = [angzarr_ports::tombstone::page(head)];
     store
         .write(Write::append(
-            sref(&stream).domain,
+            sref(&stream).aggregate,
             sref(&stream),
             head,
             &pages,

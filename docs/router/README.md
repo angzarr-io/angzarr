@@ -62,7 +62,7 @@ semantics it guarantees.
 
 ```
 crates/
-├── router/        # the router: Rebuilder, DomainDispatch and Emit,
+├── router/        # the router: Rebuilder, AggregateDispatch and Emit,
 │                  # ProcessManagerDispatch, PolicyDispatch,
 │                  # ProjectorDispatch, UpcasterDispatch, Router,
 │                  # Refusal, CodedError

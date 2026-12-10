@@ -6,7 +6,7 @@ schema_version: 1
 tag_permits:
   namespaces:
     # One per task.
-    area: [domain, read-model, tasks, tags, projects, store, import, config,
+    area: [aggregate, read-model, tasks, tags, projects, store, import, config,
            integration, cli, mcp, platform, build, docs]
     human: [decision, voice, authority]
     platform: [linux, macos, windows]

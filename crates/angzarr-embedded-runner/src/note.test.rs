@@ -1,7 +1,7 @@
-//! The tests' toy domain and fakes: a **note**, written once, rewritten,
+//! The tests' toy aggregate and fakes: a **note**, written once, rewritten,
 //! erased, in angzarr-embedded-macros' markup, refusing a second write and
 //! anything after its erasure with its own typed rejection; and a clock and
-//! a delay whose every reading, wait and draw is exact. Any marked-up domain
+//! a delay whose every reading, wait and draw is exact. Any marked-up aggregate
 //! would do; this one is the smallest that refuses, and whose state a shape
 //! can read.
 
@@ -15,8 +15,8 @@ use coded_diagnostic::{code, Arg, Diagnostic};
 
 use crate::{Clock, Delay, Jitter};
 
-/// The note's domain.
-pub const NOTE_DOMAIN: &str = "note";
+/// The note's aggregate.
+pub const NOTE_AGGREGATE: &str = "note";
 
 // ---------------------------------------------------------------- the wire
 
@@ -246,7 +246,7 @@ impl markup::Snapshots for Note {
     type Anchor = NoteState;
 }
 
-#[aggregate(domain = "note", command = NoteCommand, event = NoteEvent)]
+#[aggregate(aggregate = "note", command = NoteCommand, event = NoteEvent)]
 impl Note {
     /// Write the note: refused on a stream with history.
     #[handles_cmd(Write, refuses(NoteRejection))]

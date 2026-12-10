@@ -71,14 +71,14 @@ use angzarr_proto::v1::{Cover, EventPage};
 use super::{Credit, Scope, Stop};
 
 /// The key a stream's deliveries are ordered and partitioned by, derived
-/// from the stream alone (domain, edition, root), never chosen by a
+/// from the stream alone (aggregate, edition, root), never chosen by a
 /// producer: Kafka's partition key, an AMQP consistent-hash routing key, a
 /// JetStream subject token, an SQS message group.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OrderingKey(String);
 
 impl OrderingKey {
-    /// `stream`'s key: `domain/edition/root`, the root as lowercase hex
+    /// `stream`'s key: `aggregate/edition/root`, the root as lowercase hex
     /// and main's edition empty.
     pub fn of(stream: &Cover) -> OrderingKey {
         let edition = stream.edition.as_deref().unwrap_or_default();
@@ -86,7 +86,7 @@ impl OrderingKey {
         let hex: String = (root.unwrap_or_default().iter())
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        OrderingKey(format!("{}/{edition}/{hex}", stream.domain))
+        OrderingKey(format!("{}/{edition}/{hex}", stream.aggregate))
     }
 
     /// As text.

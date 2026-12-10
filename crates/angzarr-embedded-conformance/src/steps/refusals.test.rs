@@ -1,9 +1,9 @@
 //! A refused policy command becoming one fact for the policy's own source
 //! (policy_refusal.feature; decision 46 #5): the target's typed refusal,
-//! the policy's one Translate callback (decision 14.89), and the fact the
+//! the policy's one ReactToRefusal callback (decision 14.89), and the fact the
 //! coordinator addresses to the trigger's exact stream and identifies with
 //! the refused command's id. A failure of any other class never reaches
-//! Translate.
+//! ReactToRefusal.
 
 use cucumber::{given, then, when};
 
@@ -46,9 +46,9 @@ fn fact_payload(delivered: &Delivered) -> Option<Any> {
     delivered.is_fact().then(|| delivered.payload()).flatten()
 }
 
-/// The facts delivered to `domain` (of type `name`, any when empty).
-fn facts(w: &mut Coordinator, domain: &str, name: &str) -> Vec<Delivered> {
-    w.business(domain)
+/// The facts delivered to `aggregate` (of type `name`, any when empty).
+fn facts(w: &mut Coordinator, aggregate: &str, name: &str) -> Vec<Delivered> {
+    w.business(aggregate)
         .delivered()
         .into_iter()
         .filter(|d| fact_payload(d).is_some_and(|p| name.is_empty() || bare(&p) == name))
@@ -75,19 +75,18 @@ fn named_policy<'w>(w: &'w Coordinator, name: &str) -> &'w crate::tests::world::
     regex = r#"^a "wallet" aggregate whose HoldFunds lists the refusal InsufficientFunds, and refuses with it when funds are short$"#
 )]
 fn wallet(w: &mut Coordinator) {
-    w.domain("wallet");
+    w.aggregate("wallet");
 }
 
 #[given(
-    regex = r#"^"(\w+)"'s one refusal callback answers the "([\w-]+)" fact (\w+) for an? (\w+) refusal of (\w+)$"#
+    regex = r#"^"(\w+)"'s one refusal callback answers an? (\w+) refusal of (\w+) with the (\w+) fact for the trigger's root$"#
 )]
 fn one_callback(
     w: &mut Coordinator,
     name: String,
-    _domain: String,
-    fact: String,
     _refusal: String,
     _command: String,
+    fact: String,
 ) {
     locked(&named_policy(w, &name).script).translation = Some(Translation::Fact(fact));
 }
@@ -142,7 +141,7 @@ fn callback_fails(w: &mut Coordinator, name: String) {
     locked(&named_policy(w, &name).script).translation = Some(Translation::Fails(code));
 }
 
-#[given(regex = r#"^"(\w+)"'s Translate answers a fact with no payload$"#)]
+#[given(regex = r#"^"(\w+)"'s ReactToRefusal answers a fact output with no payload for "[\w-]+"$"#)]
 fn empty_translation(w: &mut Coordinator, name: String) {
     locked(&named_policy(w, &name).script).translation = Some(Translation::Empty);
 }
@@ -165,7 +164,7 @@ fn builds_another(w: &mut Coordinator, name: String, command: String, on: String
 
 #[given(regex = r#"^the "wallet" aggregate's (\w+) lists no refusal$"#)]
 fn lists_no_refusal(w: &mut Coordinator, _command: String) {
-    w.domain("wallet");
+    w.aggregate("wallet");
 }
 
 #[given(
@@ -217,21 +216,23 @@ async fn records_buy_in(
         reaction.root = Root::Named(wallet.clone());
     }
     w.begin();
-    let domain = w.domain_of(&name);
+    let aggregate = w.aggregate_of(&name);
     // BuyIn's handler records its event as it starts an instance.
-    w.domain(&domain).starting.push(format!("Record{event}"));
+    w.aggregate(&aggregate)
+        .starting
+        .push(format!("Record{event}"));
     let cover = Cover {
         edition: (!edition.is_empty()).then_some(edition),
-        ..w.cover(&domain, &correlation)
+        ..w.cover(&aggregate, &correlation)
     };
     w.record(&cover, &event, Some(&correlation)).await;
 }
 
-/// The one Translate request the policy was handed.
+/// The one ReactToRefusal request the policy was handed.
 fn the_translation(
     w: &Coordinator,
     name: &str,
-) -> angzarr_embedded::angzarr_router::cpb::TranslateRequest {
+) -> angzarr_embedded::angzarr_router::cpb::ReactToRefusalRequest {
     let script = locked(&named_policy(w, name).script);
     assert_eq!(script.refusals.len(), 1, "{:?}", script.refusals);
     script.refusals[0].clone()
@@ -250,7 +251,7 @@ fn wallet_refuses(w: &mut Coordinator, wallet: String, refusal: String) {
 }
 
 #[then(
-    regex = r#"^"(\w+)"'s Translate is called once, with a book holding the (\w+) event, the (\w+) CommandBook as it was sent, and that (\w+)$"#
+    regex = r#"^"(\w+)"'s ReactToRefusal is called once, with a book holding the (\w+) event, the (\w+) CommandBook as it was sent, and that (\w+)$"#
 )]
 fn translate_called_once(
     w: &mut Coordinator,
@@ -271,12 +272,12 @@ fn translate_called_once(
     let sent = translation.command.expect("the refused command");
     let payload = (sent.page.as_ref()).and_then(|p| p.payload.as_ref());
     assert_eq!(payload.map(bare), Some(command));
-    let domain = sent
+    let aggregate = sent
         .cover
         .as_ref()
-        .map(|c| c.domain.clone())
+        .map(|c| c.aggregate.clone())
         .expect("a cover");
-    let delivered = w.business(&domain).delivered().pop().expect("delivered");
+    let delivered = w.business(&aggregate).delivered().pop().expect("delivered");
     assert_eq!(
         delivered.input(),
         Some(Input::Command(sent)),
@@ -286,25 +287,29 @@ fn translate_called_once(
     assert_eq!(bare(&refused), refusal);
 }
 
-#[then(regex = r"^Translate answers the (\w+) payload alone$")]
-fn answers_payload_alone(w: &mut Coordinator, fact: String) {
+#[then(
+    regex = r"^ReactToRefusal answers one output: the (\w+) fact for the trigger's root, its cause the \w+ event$"
+)]
+fn answers_one_output(w: &mut Coordinator, fact: String) {
     let input = holds_funds(w).inputs[0].clone();
-    assert_eq!(facts(w, &input, &fact).len(), 1);
+    let delivered = facts(w, &input, &fact);
+    assert_eq!(delivered.len(), 1, "{delivered:?}");
+    assert!(delivered[0].causation().is_some(), "caused by the trigger");
 }
 
 #[then(regex = r#"^a (\w+) fact is recorded on "([\w-]+)" (?:root|item) "([^"]+)"$"#)]
-fn fact_delivered(w: &mut Coordinator, fact: String, domain: String, name: String) {
-    let delivered = facts(w, &domain, &fact);
+fn fact_delivered(w: &mut Coordinator, fact: String, aggregate: String, name: String) {
+    let delivered = facts(w, &aggregate, &fact);
     assert_eq!(delivered.len(), 1, "{delivered:?}");
-    assert_eq!(delivered[0].cover(), Some(w.cover(&domain, &name)));
+    assert_eq!(delivered[0].cover(), Some(w.cover(&aggregate, &name)));
     assert!(delivered[0].causation().is_some(), "a reaction's");
 }
 
 #[then(
-    regex = r#"^exactly one fact is recorded on "([\w-]+)" for the refusal, and its payload is the one Translate answered$"#
+    regex = r#"^exactly one fact is recorded on "([\w-]+)" for the refusal, and it is the output ReactToRefusal answered$"#
 )]
-fn exactly_one_fact(w: &mut Coordinator, domain: String) {
-    let delivered = facts(w, &domain, "");
+fn exactly_one_fact(w: &mut Coordinator, aggregate: String) {
+    let delivered = facts(w, &aggregate, "");
     assert_eq!(delivered.len(), 1, "{delivered:?}");
     assert_eq!(
         fact_payload(&delivered[0]).map(|p| bare(&p)),
@@ -326,8 +331,8 @@ fn no_own_fact(w: &mut Coordinator) {
 
 #[then(regex = r#"^no handler of "([\w-]+)" is chosen by the refused command's type (\w+)$"#)]
 fn no_handler_by_command(w: &mut Coordinator, name: String, command: String) {
-    let domain = w.domain_of(&name);
-    for delivered in w.business(&domain).delivered() {
+    let aggregate = w.aggregate_of(&name);
+    for delivered in w.business(&aggregate).delivered() {
         let any = delivered.payload();
         assert_ne!(any.map(|a| bare(&a)), Some(command.clone()));
     }
@@ -396,7 +401,7 @@ fn no_event_with_id(w: &mut Coordinator, wallet: String) {
 }
 
 #[then(
-    regex = r#"^"(\w+)"'s Translate (is not called|is called with the refusal|is called with the (\w+) refusal)$"#
+    regex = r#"^"(\w+)"'s ReactToRefusal (is not called|is called with the refusal|is called with the (\w+) refusal)$"#
 )]
 fn translate_called(w: &mut Coordinator, name: String, called: String, refusal: String) {
     let script = locked(&named_policy(w, &name).script);
@@ -431,7 +436,7 @@ fn hold_funds_letters(w: &Coordinator) -> Vec<AngzarrDeadLetter> {
         .into_iter()
         .filter(|l| match &l.payload {
             Some(Payload::RejectedCommand(book)) => {
-                book.cover.as_ref().is_some_and(|c| c.domain == "wallet")
+                book.cover.as_ref().is_some_and(|c| c.aggregate == "wallet")
             }
             _ => false,
         })
@@ -454,13 +459,13 @@ fn hold_funds_dead_lettered(w: &mut Coordinator) {
     assert!(!hold_funds_letters(w).is_empty() && !w.alerts().is_empty());
 }
 
-/// The events recorded in `domain` since the first when, but for the
+/// The events recorded in `aggregate` since the first when, but for the
 /// trigger the scenario recorded itself.
-fn recorded_in(w: &Coordinator, domain: &str) -> Vec<String> {
-    if !w.domains.contains_key(domain) {
+fn recorded_in(w: &Coordinator, aggregate: &str) -> Vec<String> {
+    if !w.aggregates.contains_key(aggregate) {
         return Vec::new();
     }
-    w.store_covers(domain)
+    w.store_covers(aggregate)
         .iter()
         .flat_map(|c| w.persisted(c))
         .filter_map(|p| angzarr_embedded::angzarr_router::page_event(&p).map(bare))
@@ -470,11 +475,11 @@ fn recorded_in(w: &Coordinator, domain: &str) -> Vec<String> {
 
 #[then(regex = r#"^nothing is recorded in "([\w-]+)"(?: or "([\w-]+)")?$"#)]
 fn nothing_recorded(w: &mut Coordinator, first: String, second: String) {
-    for domain in [first, second].iter().filter(|d| !d.is_empty()) {
+    for aggregate in [first, second].iter().filter(|d| !d.is_empty()) {
         assert!(
-            recorded_in(w, domain).is_empty(),
-            "{domain}: {:?}",
-            recorded_in(w, domain)
+            recorded_in(w, aggregate).is_empty(),
+            "{aggregate}: {:?}",
+            recorded_in(w, aggregate)
         );
     }
 }
@@ -489,7 +494,7 @@ fn step_failure(w: &Coordinator) -> Answered {
 }
 
 #[then(
-    regex = r#"^"(\w+)"'s Translate fails INTERNAL with reason (\w+), naming command_type (\w+)$"#
+    regex = r#"^"(\w+)"'s ReactToRefusal fails INTERNAL with reason (\w+), naming command_type (\w+)$"#
 )]
 fn translate_refused(w: &mut Coordinator, name: String, reason: String, command_type: String) {
     assert_eq!(locked(&named_policy(w, &name).script).refusals.len(), 1);
@@ -558,7 +563,7 @@ fn refused_with_object(
 }
 
 #[then(
-    regex = r#"^"(\w+)"'s Translate receives a refusal that unpacks to (\w+) with available (\d+) and requested (\d+)$"#
+    regex = r#"^"(\w+)"'s ReactToRefusal receives a refusal that unpacks to (\w+) with available (\d+) and requested (\d+)$"#
 )]
 fn receives_refusal(
     w: &mut Coordinator,
@@ -626,12 +631,12 @@ fn hold_funds_not_forked(w: &mut Coordinator, reason: String, wallet: String, ed
     assert_eq!(answer.arg("stream"), Some(stream.as_str()));
 }
 
-#[then(regex = r#"^recording the refusal fact on "([\w-]+)" fails (\w+) with reason (\w+)$"#)]
-fn refusal_fact_fails(w: &mut Coordinator, domain: String, status_name: String, reason: String) {
+#[then(regex = r#"^recording that fact on "([\w-]+)" fails (\w+) with reason (\w+)$"#)]
+fn refusal_fact_fails(w: &mut Coordinator, aggregate: String, status_name: String, reason: String) {
     let answer = step_failure(w);
     assert_eq!(answer.status(), Some(status(&status_name)), "{answer:?}");
     assert_eq!(answer.reason(), Some(reason.as_str()), "{answer:?}");
-    assert_eq!(facts(w, &domain, "").len(), 1, "recorded once");
+    assert_eq!(facts(w, &aggregate, "").len(), 1, "recorded once");
 }
 
 #[then("the fact is not sent again, and no dead letter holds it")]

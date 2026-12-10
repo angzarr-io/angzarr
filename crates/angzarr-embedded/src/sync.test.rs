@@ -1,6 +1,6 @@
 //! SIMPLE: a command answered once the projectors it names have projected
 //! its events, with their projections; a resend is a DUPLICATE that waits
-//! on them again; a call that names none, or one not run for its domain,
+//! on them again; a call that names none, or one not run for its aggregate,
 //! is refused before anything runs; a named projector that fails or
 //! outlasts the deadline fails the call, its decision committed.
 
@@ -426,7 +426,7 @@ fn naming_no_projector_is_refused_before_anything_runs() {
 }
 
 #[test]
-fn naming_a_projector_not_subscribed_to_the_domain_is_refused_before_anything_runs() {
+fn naming_a_projector_not_subscribed_to_the_aggregate_is_refused_before_anything_runs() {
     let view = View::named("balances");
     let mut registry = with_views(&[&view]);
     let ledger_view = View::named("ledger-totals");
@@ -443,14 +443,14 @@ fn naming_a_projector_not_subscribed_to_the_domain_is_refused_before_anything_ru
             .err()
             .unwrap();
         let error = KernelError::SyncProjectorNotSubscribed {
-            domain: "account".to_string(),
+            aggregate: "account".to_string(),
             projector: name.to_string(),
         };
         assert_eq!(error.code(), "ANGZARR_REASON_SYNC_PROJECTOR_NOT_SUBSCRIBED");
         refused(
             failure,
             error,
-            &[("domain", "account"), ("projector", name)],
+            &[("aggregate", "account"), ("projector", name)],
         );
     }
     assert_eq!(account_sequences(&store), [0, 1], "nothing persisted");

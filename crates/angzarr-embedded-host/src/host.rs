@@ -1,7 +1,7 @@
 //! The host: launches every remote component of a [`HostConfig`], waits for
 //! it to report SERVING on the socket the host chose, describes it, and
 //! hands back a handler of its
-//! kind (a [`RemoteCommandHandler`] per domain, a [`RemotePolicyHandler`]
+//! kind (a [`RemoteCommandHandler`] per aggregate, a [`RemotePolicyHandler`]
 //! per policy, a [`RemoteProjectorHandler`] per projector) to register with
 //! the application's registry beside its in-process ones. Then it
 //! supervises: a child that
@@ -10,9 +10,9 @@
 //! while it is down its handler's dispatch is retryable
 //! ([`crate::is_retryable`]). A restarted child is described again, and its
 //! component registered by its new descriptor before it is published
-//! (C-0563): a registered domain's whole descriptor is replaced, and a
+//! (C-0563): a registered aggregate's whole descriptor is replaced, and a
 //! child describing another component (another name or kind, or a policy
-//! or projector of other inputs or another output domain) is not published.
+//! or projector of other inputs or another output aggregate) is not published.
 //!
 //! Every child's gRPC health (`grpc.health.v1`, its server's, service
 //! `""`) is watched from when it is first SERVING on, as the child protocol has every
@@ -45,7 +45,7 @@
 //! registry.aggregate::<table::Table>(Default::default)?; // in-process
 //! host.register(&mut registry)?; // every remote component, by its kind
 //! let kernel = Kernel::new(&registry);
-//! // ... kernel.handle_any(&store, book, &sampled) for any domain;
+//! // ... kernel.handle_any(&store, book, &sampled) for any aggregate;
 //! // dropping `host` stops the children.
 //! ```
 //!
@@ -125,14 +125,14 @@ impl ChildExit {
 /// them down as [`Host::shutdown`] does.
 pub struct Host {
     runtime: Option<tokio::runtime::Runtime>,
-    domains: Vec<Supervised>,
+    aggregates: Vec<Supervised>,
 }
 
 /// A component the host launches: its `component` entry's name and kind,
-/// its launch command, and the domain it upcasts (an upcaster's; empty
+/// its launch command, and the aggregate it upcasts (an upcaster's; empty
 /// for any other kind).
 struct Remote {
-    domain: String,
+    aggregate: String,
     kind: ComponentKindConfig,
     launch: Launch,
     upcasts: String,
@@ -140,34 +140,34 @@ struct Remote {
 
 /// The components of `config` the host launches, in its order, each
 /// held to the config's rules first: its languages known
-/// ([`Languages::check`]), names unique, only a domain exposed, an upcaster
-/// naming its domain, and each placed by its language.
+/// ([`Languages::check`]), names unique, only an aggregate exposed, an upcaster
+/// naming its aggregate, and each placed by its language.
 fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<Remote>, HostError> {
     languages.check(config)?;
     let mut names = BTreeSet::new();
     let mut remote = Vec::new();
     for (index, component) in config.components.iter().enumerate() {
         if !names.insert(component.name.as_str()) {
-            return Err(HostError::DuplicateDomain {
-                domain: component.name.clone(),
+            return Err(HostError::DuplicateAggregate {
+                aggregate: component.name.clone(),
             });
         }
-        if component.expose != Expose::None && component.kind != ComponentKindConfig::Domain {
+        if component.expose != Expose::None && component.kind != ComponentKindConfig::Aggregate {
             return Err(HostError::NotExposable {
-                domain: component.name.clone(),
+                aggregate: component.name.clone(),
                 kind: component.kind.as_str().to_string(),
             });
         }
         let upcasts = component.upcasts.clone().unwrap_or_default();
         if component.kind == ComponentKindConfig::Upcaster && upcasts.is_empty() {
-            return Err(HostError::UpcasterNoDomain {
-                domain: component.name.clone(),
+            return Err(HostError::UpcasterNoAggregate {
+                aggregate: component.name.clone(),
             });
         }
         let language = languages.of(config, index)?;
         if let Placement::Remote(launch) = language.placement(component)? {
             remote.push(Remote {
-                domain: component.name.clone(),
+                aggregate: component.name.clone(),
                 kind: component.kind,
                 launch,
                 upcasts,
@@ -180,7 +180,7 @@ fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<R
 /// What a remote component is handed back as, by its kind.
 #[derive(Clone)]
 enum Hosted {
-    Domain(RemoteCommandHandler),
+    Aggregate(RemoteCommandHandler),
     Policy(RemotePolicyHandler),
     Projector(RemoteProjectorHandler),
     Upcaster(RemoteUpcaster),
@@ -205,17 +205,17 @@ impl Host {
     /// whose `status` is the last it reported, or `none`, a child serving
     /// no health or exiting first included), and described, its descriptor of the kind
     /// its `kind` says ([`HostError::KindMismatch`]; one that fails
-    /// validation, a policy or projector naming no input domain among
+    /// validation, a policy or projector naming no input aggregate among
     /// them, [`HostError::Descriptor`]; one that does not answer within
     /// the call timeout, [`HostError::Describe`]). An upcaster sidecar is
     /// not described, and may come up not SERVING:
     /// it is handed back down, its upcasts retryable, until it reports
-    /// SERVING. One naming no domain to upcast is refused before
-    /// any child starts ([`HostError::UpcasterNoDomain`]), as is a
-    /// component other than a domain given an `expose`
-    /// ([`HostError::NotExposable`]). In-process domains are left to the
+    /// SERVING. One naming no aggregate to upcast is refused before
+    /// any child starts ([`HostError::UpcasterNoAggregate`]), as is a
+    /// component other than an aggregate given an `expose`
+    /// ([`HostError::NotExposable`]). In-process aggregates are left to the
     /// caller. Refused, with every child already started stopped again,
-    /// when any domain's config is refused or any child fails to come up
+    /// when any aggregate's config is refused or any child fails to come up
     /// the first time. It blocks until then: an async caller calls it off
     /// its workers.
     pub fn start(config: HostConfig) -> Result<Host, HostError> {
@@ -227,7 +227,7 @@ impl Host {
     pub fn none() -> Host {
         Host {
             runtime: None,
-            domains: Vec::new(),
+            aggregates: Vec::new(),
         }
     }
 
@@ -265,10 +265,10 @@ impl Host {
             })?;
         let mut host = Host {
             runtime: None,
-            domains: Vec::new(),
+            aggregates: Vec::new(),
         };
         for Remote {
-            domain,
+            aggregate,
             kind,
             launch,
             upcasts,
@@ -279,7 +279,7 @@ impl Host {
             let (up, came_up) = mpsc::channel();
             let (end, ended) = mpsc::channel();
             let supervisor = Supervisor {
-                domain: domain.clone(),
+                aggregate: aggregate.clone(),
                 kind,
                 launch,
                 supervision: config.supervision.clone(),
@@ -293,7 +293,7 @@ impl Host {
             let error = match came_up.recv() {
                 Ok(Ok(descriptor)) => {
                     let parts = (
-                        domain.clone(),
+                        aggregate.clone(),
                         descriptor,
                         link,
                         Duration::from_millis(config.supervision.call_timeout_ms),
@@ -308,12 +308,12 @@ impl Host {
                         ComponentKindConfig::Upcaster => Hosted::Upcaster(RemoteUpcaster::new(
                             parts.0, upcasts, parts.2, parts.3,
                         )),
-                        _ => Hosted::Domain(RemoteCommandHandler::new(
+                        _ => Hosted::Aggregate(RemoteCommandHandler::new(
                             parts.0, parts.1, parts.2, parts.3,
                         )),
                     };
-                    host.domains.push(Supervised {
-                        name: domain,
+                    host.aggregates.push(Supervised {
+                        name: aggregate,
                         hosted,
                         stop: Some(stop),
                         ended: Mutex::new(ended),
@@ -337,23 +337,23 @@ impl Host {
         Ok(host)
     }
 
-    /// One handler per remote domain, in the config's order: not its
+    /// One handler per remote aggregate, in the config's order: not its
     /// policies or projectors.
     pub fn handlers(&self) -> Vec<RemoteCommandHandler> {
-        self.domains
+        self.aggregates
             .iter()
             .filter_map(|d| match &d.hosted {
-                Hosted::Domain(handler) => Some(handler.clone()),
+                Hosted::Aggregate(handler) => Some(handler.clone()),
                 _ => None,
             })
             .collect()
     }
 
-    /// The handler of the remote domain named `domain`; `None` for a
+    /// The handler of the remote aggregate named `aggregate`; `None` for a
     /// policy or a projector.
-    pub fn handler(&self, domain: &str) -> Option<RemoteCommandHandler> {
-        self.hosted(domain).and_then(|hosted| match hosted {
-            Hosted::Domain(handler) => Some(handler.clone()),
+    pub fn handler(&self, aggregate: &str) -> Option<RemoteCommandHandler> {
+        self.hosted(aggregate).and_then(|hosted| match hosted {
+            Hosted::Aggregate(handler) => Some(handler.clone()),
             _ => None,
         })
     }
@@ -386,47 +386,47 @@ impl Host {
     }
 
     fn hosted(&self, name: &str) -> Option<&Hosted> {
-        self.domains
+        self.aggregates
             .iter()
             .find(|d| d.name == name)
             .map(|d| &d.hosted)
     }
 
-    /// Registers every remote component into `registry`: a domain's
-    /// handler as the domain it is configured for (the kernel then
-    /// dispatches that domain's commands, and its policies' steps into it,
+    /// Registers every remote component into `registry`: an aggregate's
+    /// handler as the aggregate it is configured for (the kernel then
+    /// dispatches that aggregate's commands, and its policies' steps into it,
     /// through the child: `Kernel::handle_any`); a policy beside every
     /// other policy of its source; a projector of its sources; and, last, an
-    /// upcaster sidecar as the port its domain's inputs are upcast through
-    /// (decision 14.39), which domain the caller registers first if it is
+    /// upcaster sidecar as the port its aggregate's inputs are upcast through
+    /// (decision 14.39), which aggregate the caller registers first if it is
     /// in-process. In-process components are registered by the caller as
-    /// ever. Refused as the registry refuses a component: a domain
+    /// ever. Refused as the registry refuses a component: an aggregate
     /// registered already, a descriptor with no state or rules version, a
-    /// policy or projector of a name registered already, an upcaster of a
-    /// domain not registered.
+    /// policy or projector of a name registered already, an upcaster of an
+    /// aggregate not registered.
     pub fn register(&self, registry: &mut Registry) -> Result<(), Misconfigured> {
-        for component in &self.domains {
+        for component in &self.aggregates {
             match &component.hosted {
-                Hosted::Domain(handler) => {
+                Hosted::Aggregate(handler) => {
                     // Under the lock the supervisor describes a restarted
                     // child under: registered by the current child's
                     // descriptor, and every later one's replaces it.
                     let mut registered = handler.link().registered();
                     let description = registry.described_handler(
-                        handler.domain(),
+                        handler.aggregate(),
                         handler.clone(),
                         registered.descriptor.clone(),
                     )?;
                     registered.description = Some(description);
                 }
                 Hosted::Policy(handler) => {
-                    let output_domain = match handler.descriptor().kind {
+                    let output_aggregate = match handler.descriptor().kind {
                         Some(pb::component_descriptor::Kind::Policy(policy)) => {
-                            policy.output_domain
+                            policy.output_aggregate
                         }
                         _ => String::new(),
                     };
-                    registry.policy_component(handler.clone(), &output_domain)?;
+                    registry.policy_component(handler.clone(), &output_aggregate)?;
                 }
                 Hosted::Projector(handler) => {
                     registry.projector_handler(&handler.sources(), handler.clone())?;
@@ -434,9 +434,9 @@ impl Host {
                 Hosted::Upcaster(_) => {}
             }
         }
-        // Each sidecar upcasts a domain registered by now: a remote one,
+        // Each sidecar upcasts an aggregate registered by now: a remote one,
         // above, or an in-process one, by the caller before.
-        for component in &self.domains {
+        for component in &self.aggregates {
             if let Hosted::Upcaster(upcaster) = &component.hosted {
                 registry.upcast_with(upcaster.upcasts(), upcaster.clone())?;
             }
@@ -446,20 +446,20 @@ impl Host {
 
     /// Stops supervising and stops every child: closes its stdin, waits up
     /// to the shutdown grace for it to exit, and kills it if it has not.
-    /// How each ended, by domain, in the config's order.
+    /// How each ended, by aggregate, in the config's order.
     pub fn shutdown(mut self) -> Vec<(String, ChildExit)> {
         self.stop_all()
     }
 
     /// Stops every child, all at once, and then the runtime.
     fn stop_all(&mut self) -> Vec<(String, ChildExit)> {
-        for domain in &mut self.domains {
-            if let Some(stop) = domain.stop.take() {
+        for aggregate in &mut self.aggregates {
+            if let Some(stop) = aggregate.stop.take() {
                 let _ = stop.send(());
             }
         }
         let exits = self
-            .domains
+            .aggregates
             .drain(..)
             .map(|d| {
                 let ended = d.ended.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -490,17 +490,17 @@ impl Drop for Host {
 }
 
 /// Refuses a child whose descriptor is of another kind than its `kind`
-/// says ([`HostError::KindMismatch`]: a domain is an aggregate or a process
-/// manager). A policy or projector naming no input domain is the kernel's
+/// says ([`HostError::KindMismatch`]: an aggregate is an aggregate or a process
+/// manager). A policy or projector naming no input aggregate is the kernel's
 /// validation's ([`HostError::Descriptor`]).
 fn check_kind(
-    domain: &str,
+    aggregate: &str,
     kind: ComponentKindConfig,
     descriptor: &pb::ComponentDescriptor,
 ) -> Result<(), HostError> {
     let described = angzarr_embedded::kind_of(descriptor);
     let agrees = match kind {
-        ComponentKindConfig::Domain => matches!(
+        ComponentKindConfig::Aggregate => matches!(
             described,
             pb::ComponentKind::Aggregate | pb::ComponentKind::ProcessManager
         ),
@@ -511,7 +511,7 @@ fn check_kind(
     match agrees {
         true => Ok(()),
         false => Err(HostError::KindMismatch {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
             configured: kind.as_str().to_string(),
             described: described
                 .as_str_name()
@@ -524,7 +524,7 @@ fn check_kind(
 /// Whether `described`, a restarted child's descriptor, is of the same
 /// component as `registered`, the one its component was registered by: the
 /// same name and kind, and for a policy or a projector (`kind`) the same
-/// input domains and output domain, which its registration routes by.
+/// input aggregates and output aggregate, which its registration routes by.
 fn same_component(
     kind: ComponentKindConfig,
     registered: &pb::ComponentDescriptor,
@@ -535,7 +535,7 @@ fn same_component(
         ComponentKindConfig::Policy | ComponentKindConfig::Projector => {
             registered.kind == described.kind
         }
-        ComponentKindConfig::Domain | ComponentKindConfig::Upcaster => true,
+        ComponentKindConfig::Aggregate | ComponentKindConfig::Upcaster => true,
     };
     routed
         && registered.name == described.name
@@ -860,7 +860,7 @@ enum Ended {
 /// One remote component's supervisor: it starts the child, restarts it when it
 /// exits or is unhealthy past its grace, and stops it when told.
 pub(crate) struct Supervisor {
-    pub(crate) domain: String,
+    pub(crate) aggregate: String,
     pub(crate) kind: ComponentKindConfig,
     pub(crate) launch: Launch,
     pub(crate) supervision: Supervision,
@@ -1009,7 +1009,7 @@ impl Supervisor {
     /// Registers a child by `descriptor`, its answer to `Describe` (an
     /// upcaster sidecar, which is not described, is left as it is): the
     /// `first` child's is the one its component is registered by; a
-    /// restarted child's replaces it, its registered domain's descriptor
+    /// restarted child's replaces it, its registered aggregate's descriptor
     /// replaced whole
     /// ([`Description::replace`](angzarr_embedded::Description::replace)),
     /// under the lock [`Host::register`] registers under, before the child
@@ -1017,7 +1017,7 @@ impl Supervisor {
     /// refuses it ([`HostError::Register`]) or it describes another
     /// component than the first child did ([`HostError::DescriptorChanged`]):
     /// another name or kind, or a policy or projector of other inputs or
-    /// another output domain, which the kernel routes by for good.
+    /// another output aggregate, which the kernel routes by for good.
     fn registered_by(
         &self,
         descriptor: &pb::ComponentDescriptor,
@@ -1029,7 +1029,7 @@ impl Supervisor {
         let mut registered = self.link.registered();
         if !first && !same_component(self.kind, &registered.descriptor, descriptor) {
             return Err(HostError::DescriptorChanged {
-                domain: self.domain.clone(),
+                aggregate: self.aggregate.clone(),
             });
         }
         if let Some(description) = &registered.description {
@@ -1093,7 +1093,7 @@ impl Supervisor {
     /// the child, if one started, is killed and reaped, and its socket file
     /// removed, before the error is returned.
     pub(crate) async fn come_up(&self) -> Result<Up, HostError> {
-        let domain = || self.domain.clone();
+        let aggregate = || self.aggregate.clone();
         let socket = SocketFile::fresh(&self.socket_dir);
         let mut command = Command::new(&self.launch.program);
         command
@@ -1108,7 +1108,7 @@ impl Supervisor {
             command.current_dir(dir);
         }
         let mut child = spawn(&mut command).map_err(|e| HostError::Spawn {
-            domain: domain(),
+            aggregate: aggregate(),
             program: self.launch.program.clone(),
             kind: format!("{:?}", e.kind()),
         })?;
@@ -1122,7 +1122,7 @@ impl Supervisor {
         let sidecar = self.kind == ComponentKindConfig::Upcaster;
         let reached = async {
             let ((channel, watch), serving) = ready(
-                &self.domain,
+                &self.aggregate,
                 &mut child,
                 &socket,
                 &self.supervision,
@@ -1143,14 +1143,14 @@ impl Supervisor {
                 .describe(describe)
                 .await
                 .map_err(|status| HostError::Describe {
-                    domain: domain(),
+                    aggregate: aggregate(),
                     grpc_code: status.code() as i32,
                 })?
                 .into_inner();
-            check_kind(&self.domain, self.kind, &descriptor)?;
+            check_kind(&self.aggregate, self.kind, &descriptor)?;
             angzarr_embedded::validate_descriptor(&descriptor).map_err(|cause| {
                 HostError::Descriptor {
-                    domain: domain(),
+                    aggregate: aggregate(),
                     cause,
                 }
             })?;

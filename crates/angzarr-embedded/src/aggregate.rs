@@ -1,4 +1,4 @@
-//! What the kernel knows of a domain's types: its state and how its events
+//! What the kernel knows of an aggregate's types: its state and how its events
 //! fold into it.
 
 use coded_diagnostic::Diagnostic;
@@ -6,7 +6,7 @@ use coded_diagnostic::Diagnostic;
 use super::payload::Payload;
 use angzarr_router::PageContext;
 
-/// A domain's state: a domain type, registered as its component's anchor
+/// An aggregate's state: a domain type, registered as its component's anchor
 /// ([`State::Anchor`]): an aggregate's or a process manager's anchor is
 /// its event-sourced state (docs/design/component-options.md §1), so the
 /// anchor's full name is the state type its descriptor registers, and what
@@ -15,7 +15,7 @@ use angzarr_router::PageContext;
 /// Snapshots are a framework optimisation, never business data
 /// (docs/design/snapshots.md): a state opts in by overriding
 /// [`State::snapshot`] and [`State::restore`], and offers itself with every
-/// answer; the kernel stores what is offered as the domain's
+/// answer; the kernel stores what is offered as the aggregate's
 /// [`SnapshotPolicy`](super::SnapshotPolicy) says, and starts a load from
 /// it only when [`Catalog::snapshot_usable`](super::Catalog::snapshot_usable)
 /// passes it and the state restores it. A state that keeps both defaults
@@ -39,7 +39,7 @@ pub trait State: Default + Clone + Send + 'static {
     /// holds, keeping whatever it does not (a marked-up aggregate's
     /// immutable configuration, from the registry's factory): resuming
     /// builds a fresh instance, then restores it. A wire value need not be
-    /// a valid state (a required field absent, an enum value the domain
+    /// a valid state (a required field absent, an enum value the aggregate
     /// does not define, a broken invariant), so a restore may refuse it: a
     /// snapshot the state refuses is not offered (docs/design/snapshots.md
     /// section 3), and the load replays the stream from its first event.
@@ -92,8 +92,8 @@ impl Diagnostic for NotSnapshotted {
 
 /// One kind of event stream, as the kernel reads it: its state, its
 /// commands and facts, its events and how each folds into the state. Its
-/// handlers are angzarr-router's: a domain is dispatched by the router's
-/// `DomainDispatch` over its state, built by the kernel from this
+/// handlers are angzarr-router's: an aggregate is dispatched by the router's
+/// `AggregateDispatch` over its state, built by the kernel from this
 /// description ([`Registry::register`](super::Registry::register)), its
 /// command and fact handlers registered on it (`#[aggregate]` and
 /// `#[process_manager]` generate them).
@@ -103,14 +103,14 @@ impl Diagnostic for NotSnapshotted {
 /// - **Business output is payloads only.** A handler emits events; the
 ///   kernel builds the pages: their sequences and their `EventMeta`.
 /// - everything `'static` and `Send`.
-pub trait Domain: Sized + 'static {
+pub trait Aggregate: Sized + 'static {
     /// Folded from the events. Never stored, except as a snapshot.
     type State: State;
     /// A request to change the stream. Decided, never stored.
     type Command: Payload + Send + 'static;
     /// Something that already happened outside the system (a webhook, an
     /// integration). Recorded, never refused.
-    /// [`std::convert::Infallible`] for a domain that takes none.
+    /// [`std::convert::Infallible`] for an aggregate that takes none.
     type Fact: Payload + Send + 'static;
     /// What a stream stores.
     type Event: Payload + Clone + Send + Sync + 'static;
@@ -120,16 +120,16 @@ pub trait Domain: Sized + 'static {
     /// rejection itself ([`Rejected::rejection`](super::Rejected::rejection)).
     /// Kernel faults are never folded into it: see [`Failure`](super::Failure).
     type Rejection: Diagnostic + Send + Sync + 'static;
-    /// The domain's name: the `Cover.domain` of every stream of this
-    /// domain, and its key in the [`Registry`](super::Registry). Stable
+    /// The aggregate's name: the `Cover.aggregate` of every stream of this
+    /// aggregate, and its key in the [`Registry`](super::Registry). Stable
     /// across releases; never contains `':'`.
     const NAME: &'static str;
 
-    /// The full version of the build the domain is (types.proto,
+    /// The full version of the build the aggregate is (types.proto,
     /// `EventMeta.rules_version`): its crate's `CARGO_PKG_VERSION`, the
     /// version angzarr-build writes into its descriptor, never a label
     /// chosen by hand (`#[aggregate]` and `#[process_manager]` give
-    /// `env!("CARGO_PKG_VERSION")`). The domain is registered at it, and its
+    /// `env!("CARGO_PKG_VERSION")`). The aggregate is registered at it, and its
     /// answers report it; the kernel reads it only to choose which
     /// snapshots to offer ([`Catalog::snapshot_usable`](super::Catalog::snapshot_usable)).
     const RULES_VERSION: &'static str;
@@ -140,13 +140,13 @@ pub trait Domain: Sized + 'static {
     /// cause, correlation, fact origin, rules version and `recorded_at`).
     /// An event of the decision being made is folded with the metadata it
     /// will be stamped with when it is committed
-    /// ([`CommandContext::event_meta`](angzarr_router::domain::CommandContext::event_meta) of the handler's context: its
+    /// ([`CommandContext::event_meta`](angzarr_router::aggregate::CommandContext::event_meta) of the handler's context: its
     /// instant is the handler's `Context::recorded_at`), so the state
     /// decided is the state replayed. Pure: the same state, event and page
     /// always give the same result.
     fn apply(state: &mut Self::State, event: &Self::Event, page: &PageContext<'_>);
 
-    /// The commands the domain handles, as its descriptor lists them
+    /// The commands the aggregate handles, as its descriptor lists them
     /// (`AggregateDescriptor.commands`, decision 14.122): each one's full
     /// name, its conflict mode and the refusals it declares, by full name.
     /// The kernel judges a stale command by its mode, and a refusal its
@@ -158,7 +158,7 @@ pub trait Domain: Sized + 'static {
         Vec::new()
     }
 
-    /// The events the domain stores, as its descriptor lists them
+    /// The events the aggregate stores, as its descriptor lists them
     /// (`AggregateDescriptor.events`): each one's full name and the events
     /// it commutes with, which a stale COMMUTATIVE command is judged by
     /// (pipeline.md §5). None by default.
@@ -168,5 +168,5 @@ pub trait Domain: Sized + 'static {
 }
 
 #[cfg(test)]
-#[path = "domain.test.rs"]
+#[path = "aggregate.test.rs"]
 mod tests;

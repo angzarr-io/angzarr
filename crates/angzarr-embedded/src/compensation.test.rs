@@ -41,7 +41,7 @@ toy!(Reserved, Charged, Unrelated, Release, Refund, Ship);
 struct Warehouse;
 
 impl CommandTarget for Warehouse {
-    const DOMAIN: &'static str = "warehouse";
+    const AGGREGATE: &'static str = "warehouse";
 
     fn command_types() -> Vec<String> {
         vec![TypeName::of::<Ship>().full_name()]

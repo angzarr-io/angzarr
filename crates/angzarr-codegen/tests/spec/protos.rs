@@ -1,4 +1,4 @@
-//! The protos a scenario declares, written out and compiled: each domain
+//! The protos a scenario declares, written out and compiled: each aggregate
 //! its own package (`buy-in` is `buyin`), each message with the options the
 //! scenario gives it, compiled by protoc into the descriptor set the
 //! generator reads, with angzarr's options importable.
@@ -16,8 +16,8 @@ pub struct Component {
     pub kind: String,
     /// `component_name`; none declares none.
     pub component_name: Option<String>,
-    pub domain: Option<String>,
-    pub output_domain: Option<String>,
+    pub aggregate: Option<String>,
+    pub output_aggregate: Option<String>,
     pub starting_types: Vec<String>,
     /// A policy's or process manager's `sends`.
     pub sends: Vec<String>,
@@ -43,7 +43,7 @@ pub struct Input {
 pub struct Message {
     pub component: Option<Component>,
     pub input: Option<Input>,
-    /// Its `(event)` entries: the component, and the domain it names.
+    /// Its `(event)` entries: the component, and the aggregate it names.
     pub events: Vec<(String, Option<String>)>,
     /// Its `(commutes_with)` entries, by full name.
     pub commutes_with: Vec<String>,
@@ -58,16 +58,16 @@ pub struct Protos {
     pub imports: Vec<String>,
 }
 
-/// A domain's package: its name with no `-`.
-pub fn package(domain: &str) -> String {
-    domain.replace('-', "")
+/// An aggregate's package: its name with no `-`.
+pub fn package(aggregate: &str) -> String {
+    aggregate.replace('-', "")
 }
 
 /// A type as a scenario names it, `buy-in.RecordFundsHeld`, by its full
 /// proto name, `buyin.RecordFundsHeld`.
 pub fn full(name: &str) -> String {
     match name.rsplit_once('.') {
-        Some((domain, rest)) => format!("{}.{rest}", package(domain)),
+        Some((aggregate, rest)) => format!("{}.{rest}", package(aggregate)),
         None => name.to_string(),
     }
 }
@@ -83,7 +83,10 @@ fn component_option(c: &Component) -> String {
         let _ = writeln!(out, "    component_name: \"{name}\"");
     }
     let mut arm = String::new();
-    for (key, value) in [("domain", &c.domain), ("output_domain", &c.output_domain)] {
+    for (key, value) in [
+        ("aggregate", &c.aggregate),
+        ("output_aggregate", &c.output_aggregate),
+    ] {
         if let Some(value) = value {
             let _ = write!(arm, " {key}: \"{value}\"");
         }
@@ -120,10 +123,10 @@ fn input_option(i: &Input) -> String {
         .collect()
 }
 
-fn event_option((component, domain): &(String, Option<String>)) -> String {
-    let domain = domain
+fn event_option((component, aggregate): &(String, Option<String>)) -> String {
+    let domain = aggregate
         .as_ref()
-        .map(|d| format!(" domain: \"{d}\""))
+        .map(|d| format!(" aggregate: \"{d}\""))
         .unwrap_or_default();
     format!("  option (io.angzarr.v1.event) = {{component: \"{component}\"{domain}}};\n")
 }

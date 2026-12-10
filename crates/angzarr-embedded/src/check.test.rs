@@ -19,8 +19,8 @@ use crate::v1::{
 /// request holding its input (`HandleRequest` for a command,
 /// `RecordRequest` for a fact), `event_meta`.
 fn stamped(id: &Identified, recorded_at: Timestamp, rules_version: &str) -> EventMeta {
+    use angzarr_router::aggregate::{command_context, fact_context};
     use angzarr_router::cpb;
-    use angzarr_router::domain::{command_context, fact_context};
     let context = match id.to_input() {
         Input::Command(book) => command_context(&cpb::HandleRequest {
             command: Some(book),
@@ -77,7 +77,7 @@ fn identified(input: impl Into<Input>, seconds: i64) -> Identified {
         .identify(&at(seconds))
 }
 
-/// The cover: present, its domain known, its root 16 bytes, its edition
+/// The cover: present, its aggregate known, its root 16 bytes, its edition
 /// unset or named.
 #[test]
 fn a_malformed_cover_is_refused() {
@@ -93,10 +93,10 @@ fn a_malformed_cover_is_refused() {
             Malformed::NoCover,
         ),
         (
-            "a domain nobody registered",
+            "an aggregate nobody registered",
             command(cover("nowhere", 1), deposit(1)).into(),
-            Malformed::UnknownDomain {
-                domain: "nowhere".to_string(),
+            Malformed::UnknownAggregate {
+                aggregate: "nowhere".to_string(),
             },
         ),
         (
@@ -222,7 +222,7 @@ fn a_malformed_external_fact_is_refused() {
 fn a_checked_command_has_non_optional_accessors() {
     let checked = check(ok().expecting(4), registry().catalog()).unwrap();
     assert_eq!(checked.cover(), &cover("account", 1));
-    assert_eq!(checked.domain(), "account");
+    assert_eq!(checked.aggregate(), "account");
     assert_eq!(Some(checked.root()), cover("account", 1).root.as_ref());
     assert_eq!(checked.edition(), None);
     assert_eq!(checked.payload(), &deposit(1));
@@ -498,7 +498,7 @@ fn record() -> Any {
 
 fn ledger() -> Cover {
     Cover {
-        domain: "ledger".to_string(),
+        aggregate: "ledger".to_string(),
         root: Some(crate::toys::ledger_root()),
         edition: None,
     }

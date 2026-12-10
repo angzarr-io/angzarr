@@ -1,4 +1,4 @@
-//! A domain with no events on angzarr-embedded: its wire types, domain
+//! An aggregate with no events on angzarr-embedded: its wire types, domain
 //! layer, adapters and register() generated from the bare fixture proto, its
 //! component the scaffold of the day (`todo!()` bodies), written into this
 //! directory by tests/local.rs before it builds, never committed.

@@ -193,7 +193,7 @@ fn replay_refuses_a_log_that_does_not_hold_together() {
 
     assert_eq!(
         Stream::<Account>::replay(cover("ledger", 1), &log(), &registry()).err(),
-        Some(KernelError::Replay(ReplayError::WrongDomain {
+        Some(KernelError::Replay(ReplayError::WrongAggregate {
             found: "ledger".to_string(),
             expected: "account"
         }))
@@ -272,9 +272,9 @@ fn a_stream_resumes_from_a_snapshot_and_holds_only_what_follows_it() {
 
 /// A book of a stream's pages (a projector's, or what a chain recorded)
 /// decodes as replay decodes it, each page upcast and checked, folding
-/// nothing; a book of another domain's stream is refused.
+/// nothing; a book of another aggregate's stream is refused.
 #[test]
-fn a_book_decodes_as_its_domains_events() {
+fn a_book_decodes_as_its_aggregates_events() {
     let registry = registry_with_upcasters();
     let pages = log();
     let book = crate::v1::EventBook {
@@ -291,7 +291,7 @@ fn a_book_decodes_as_its_domains_events() {
     };
     assert_eq!(
         Stream::<Account>::decode_book(&shelf, &registry).err(),
-        Some(KernelError::Replay(ReplayError::WrongDomain {
+        Some(KernelError::Replay(ReplayError::WrongAggregate {
             found: "shelf".to_string(),
             expected: "account",
         }))
@@ -334,7 +334,7 @@ fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
         )
         .ready()
         .err(),
-        Some(Failure::Kernel(KernelError::WrongDomain {
+        Some(Failure::Kernel(KernelError::WrongAggregate {
             stream: cover("ledger", 1),
             expected: "account"
         }))
@@ -511,15 +511,15 @@ fn the_kernels_errors_say_how_to_recover() {
         ),
         (
             Recovery::Bug,
-            KernelError::WrongDomain {
+            KernelError::WrongAggregate {
                 stream: stream.clone(),
                 expected: "ledger",
             },
         ),
         (
             Recovery::Bug,
-            KernelError::UnregisteredDomain {
-                domain: "ledger".to_string(),
+            KernelError::UnregisteredAggregate {
+                aggregate: "ledger".to_string(),
             },
         ),
         (
@@ -821,7 +821,7 @@ fn an_unreachable_handler_carries_its_cause_as_a_key() {
         .any(|arg| matches!(arg, ("cause", Arg::Str(key)) if key == "not-running")));
     assert_eq!(
         unreachable.to_string(),
-        "ANGZARR_REASON_HANDLER_UNAVAILABLE stream=account/0a000000-0000-0000-0000-000000000001 domain=account cause=not-running"
+        "ANGZARR_REASON_HANDLER_UNAVAILABLE stream=account/0a000000-0000-0000-0000-000000000001 aggregate=account cause=not-running"
     );
 }
 
@@ -909,10 +909,10 @@ fn an_event_the_kernel_cannot_replay_is_its_own_error() {
 }
 
 #[test]
-fn a_domain_the_registry_lacks_cannot_be_replayed_or_snapshotted() {
+fn an_aggregate_the_registry_lacks_cannot_be_replayed_or_snapshotted() {
     let empty = crate::Registry::new();
-    let unknown = Some(KernelError::UnregisteredDomain {
-        domain: "account".to_string(),
+    let unknown = Some(KernelError::UnregisteredAggregate {
+        aggregate: "account".to_string(),
     });
     assert_eq!(
         Stream::<Account>::replay(cover("account", 1), &log(), &empty).err(),
@@ -927,16 +927,16 @@ fn a_domain_the_registry_lacks_cannot_be_replayed_or_snapshotted() {
     let stream = replay(&log()).unwrap();
     assert_eq!(stream.snapshot(&empty), None);
     assert_eq!(
-        KernelError::UnregisteredDomain {
-            domain: "account".to_string()
+        KernelError::UnregisteredAggregate {
+            aggregate: "account".to_string()
         }
         .recovery(),
         Recovery::Bug,
         "the application's misconfiguration, not the caller's"
     );
     assert_eq!(
-        Failure::<Malformed>::Kernel(KernelError::Malformed(Malformed::UnknownDomain {
-            domain: "account".to_string()
+        Failure::<Malformed>::Kernel(KernelError::Malformed(Malformed::UnknownAggregate {
+            aggregate: "account".to_string()
         }))
         .recovery(),
         Recovery::Invalid,

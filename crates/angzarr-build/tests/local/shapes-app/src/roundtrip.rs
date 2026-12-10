@@ -1,5 +1,5 @@
 //! Every domain type converts to its wire type and back unchanged, through
-//! prost's bytes too; and a wire value the domain cannot hold is refused,
+//! prost's bytes too; and a wire value the aggregate cannot hold is refused,
 //! naming the field.
 
 use angzarr_embedded::markup::DomainMessage;
@@ -25,7 +25,8 @@ fn timestamp() -> impl Strategy<Value = Timestamp> {
 }
 
 fn duration() -> impl Strategy<Value = prost_types::Duration> {
-    (any::<i64>(), any::<i32>()).prop_map(|(seconds, nanos)| prost_types::Duration { seconds, nanos })
+    (any::<i64>(), any::<i32>())
+        .prop_map(|(seconds, nanos)| prost_types::Duration { seconds, nanos })
 }
 
 fn money() -> impl Strategy<Value = Money> {
@@ -152,7 +153,7 @@ proptest! {
 /// package's, and an enum number with no value are each refused, naming
 /// the field.
 #[test]
-fn what_the_domain_cannot_hold_is_refused() {
+fn what_the_aggregate_cannot_hold_is_refused() {
     let whole = || {
         order_wire::PlaceOrder::from(PlaceOrder {
             items: Vec::new(),
@@ -185,10 +186,7 @@ fn what_the_domain_cannot_hold_is_refused() {
         missing("order")
     );
     assert_eq!(
-        refused(order_wire::PlaceOrder {
-            pace: 7,
-            ..whole()
-        }),
+        refused(order_wire::PlaceOrder { pace: 7, ..whole() }),
         WireError::UnknownEnum {
             message: "shapes.order.v1.PlaceOrder",
             field: "pace",

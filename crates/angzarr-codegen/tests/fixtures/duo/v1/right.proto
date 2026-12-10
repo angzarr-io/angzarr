@@ -5,11 +5,11 @@ import "io/angzarr/v1/options.proto";
 message RightState {
   option (io.angzarr.v1.component) = {
     component_name: "right"
-    aggregate: {domain: "right"}
+    aggregate: {aggregate: "right"}
   };
 }
 
-// The projector of both domains' events: named by string, so this file
+// The projector of both aggregates' events: named by string, so this file
 // does not import the one that declares it.
 message RightMoved {
   option (io.angzarr.v1.event) = {component: "duo.v1.RightState"};

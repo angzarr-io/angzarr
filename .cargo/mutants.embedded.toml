@@ -50,7 +50,7 @@ exclude_re = [
     # row: `actual` is never below `from`, so `<=` and `==` choose alike.
     'crates/angzarr-store-sqlite/src/sqlite\.rs:\d+:\d+: replace <= with == in <impl angzarr_ports::Purge for SqliteStore>::purge$',
     # angzarr-embedded-host
-    # The mutant is the code: a remote domain's command_types already
+    # The mutant is the code: a remote aggregate's command_types already
     # returns an empty Vec, so `vec![]` changes nothing.
     '''replace <impl CommandHandler for RemoteCommandHandler>::command_types -> Vec<String> with vec!\[\]$''',
     # without_unix.rs is compiled only where there are no Unix sockets

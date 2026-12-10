@@ -12,7 +12,7 @@ use prost_types::Any;
 use super::*;
 use crate::config::{ComponentConfig, ComponentKindConfig, Languages};
 use crate::fake_child::{
-    config, domain, health, kind, mode, HEALTH_ENV, INPUT_ENV, KIND_ENV, TARGET_ENV,
+    aggregate, config, health, kind, mode, HEALTH_ENV, INPUT_ENV, KIND_ENV, TARGET_ENV,
 };
 
 fn any(type_url: &str) -> Any {
@@ -22,14 +22,14 @@ fn any(type_url: &str) -> Any {
     }
 }
 
-/// A command to `domain`, its payload `payload`.
-fn command(domain: &str, payload: Any) -> Input {
-    Input::command(domain, &payload.type_url, payload.value)
+/// A command to `aggregate`, its payload `payload`.
+fn command(aggregate: &str, payload: Any) -> Input {
+    Input::command(aggregate, &payload.type_url, payload.value)
 }
 
-/// One event of `domain`, its payload `payload`.
-fn events(domain: &str, payload: Any) -> Input {
-    Input::event(domain, &payload.type_url, payload.value)
+/// One event of `aggregate`, its payload `payload`.
+fn events(aggregate: &str, payload: Any) -> Input {
+    Input::event(aggregate, &payload.type_url, payload.value)
 }
 
 fn with(mut component: ComponentConfig, env: &[(&str, &str)]) -> ComponentConfig {
@@ -93,7 +93,7 @@ fn expect(passed: usize, failed: Option<&str>) -> Vec<(Step, Option<String>)> {
 #[test]
 fn a_conforming_child_passes_every_step() {
     let probed = probed(
-        domain("player", "player", mode::SERVE),
+        aggregate("player", "player", mode::SERVE),
         command("player", any("/examples.blackjack.SitDown")),
     );
     assert_eq!(outcomes(&probed), expect(6, None));
@@ -105,7 +105,7 @@ fn a_conforming_child_passes_every_step() {
 #[test]
 fn a_conforming_policy_and_projector_pass_every_step() {
     let mut policy = with(
-        domain("table-wallet", "TableWalletPolicy", mode::SERVE),
+        aggregate("table-wallet", "TableWalletPolicy", mode::SERVE),
         &[
             (KIND_ENV, kind::POLICY),
             (INPUT_ENV, "table"),
@@ -116,7 +116,7 @@ fn a_conforming_policy_and_projector_pass_every_step() {
     let probed_policy = probed(policy, events("table", any("/test.table.v1.Seated")));
     assert_eq!(outcomes(&probed_policy), expect(6, None));
     let mut projector = with(
-        domain("ledger", "Ledger", mode::SERVE),
+        aggregate("ledger", "Ledger", mode::SERVE),
         &[(KIND_ENV, kind::PROJECTOR), (INPUT_ENV, "table")],
     );
     projector.kind = ComponentKindConfig::Projector;
@@ -128,7 +128,7 @@ fn a_conforming_policy_and_projector_pass_every_step() {
 /// it runs.
 #[test]
 fn a_program_that_cannot_start_fails_the_launch() {
-    let mut player = domain("player", "player", mode::SERVE);
+    let mut player = aggregate("player", "player", mode::SERVE);
     player.launch = Some(vec!["/nonexistent/angzarr-player".to_string()]);
     let probed = probed(
         player,
@@ -141,12 +141,12 @@ fn a_program_that_cannot_start_fails_the_launch() {
 /// A component that runs in process has no launch to probe.
 #[test]
 fn an_in_process_component_fails_the_launch() {
-    let mut table = domain("table", "table", mode::SERVE);
+    let mut table = aggregate("table", "table", mode::SERVE);
     table.language = "rust".to_string();
     table.launch = None;
     let in_process = probed(table, command("table", any("/examples.blackjack.SitDown")));
     assert_eq!(outcomes(&in_process), expect(0, Some(code!("no-launch"))));
-    let mut cobol = domain("table", "table", mode::SERVE);
+    let mut cobol = aggregate("table", "table", mode::SERVE);
     cobol.language = "cobol".to_string();
     let unknown = probed(cobol, command("table", any("/examples.blackjack.SitDown")));
     assert_eq!(
@@ -162,15 +162,15 @@ fn an_in_process_component_fails_the_launch() {
 fn a_child_not_serving_fails_the_serving_step() {
     for child in [
         with(
-            domain("player", "player", mode::SERVE),
+            aggregate("player", "player", mode::SERVE),
             &[(HEALTH_ENV, health::NOT_SERVING)],
         ),
         with(
-            domain("player", "player", mode::SERVE),
+            aggregate("player", "player", mode::SERVE),
             &[(HEALTH_ENV, health::NONE)],
         ),
-        domain("player", "player", mode::SILENT),
-        domain("player", "player", mode::EXITS),
+        aggregate("player", "player", mode::SILENT),
+        aggregate("player", "player", mode::EXITS),
     ] {
         let probed = probed(child, command("player", any("/examples.blackjack.SitDown")));
         assert_eq!(
@@ -185,7 +185,7 @@ fn a_child_not_serving_fails_the_serving_step() {
 #[test]
 fn a_child_of_another_kind_fails_the_describe_step() {
     let player = with(
-        domain("player", "player", mode::SERVE),
+        aggregate("player", "player", mode::SERVE),
         &[
             (KIND_ENV, kind::POLICY),
             (INPUT_ENV, "table"),
@@ -206,7 +206,7 @@ fn a_child_of_another_kind_fails_the_describe_step() {
 #[test]
 fn an_input_not_answered_fails_the_handle_step() {
     let died = probed(
-        domain("player", "player", mode::SERVE),
+        aggregate("player", "player", mode::SERVE),
         command("player", any("/examples.blackjack.Die")),
     );
     assert_eq!(
@@ -215,7 +215,7 @@ fn an_input_not_answered_fails_the_handle_step() {
     );
     assert!(!died.passed(), "the steps before it passed; not the probe");
     let other_kind = probed(
-        domain("player", "player", mode::SERVE),
+        aggregate("player", "player", mode::SERVE),
         events("player", any("/examples.blackjack.SitDown")),
     );
     assert_eq!(
@@ -229,7 +229,7 @@ fn an_input_not_answered_fails_the_handle_step() {
 #[test]
 fn a_child_ignoring_its_stdins_end_fails_the_shutdown_step() {
     let probed = probed(
-        domain("player", "player", mode::STUBBORN),
+        aggregate("player", "player", mode::STUBBORN),
         command("player", any("/examples.blackjack.SitDown")),
     );
     assert_eq!(
@@ -250,7 +250,7 @@ fn a_child_ignoring_its_stdins_end_fails_the_shutdown_step() {
 #[test]
 fn an_upcaster_sidecar_is_not_described_or_handed_an_input() {
     let mut upcaster = with(
-        domain("table-upcaster", "TableUpcaster", mode::SERVE),
+        aggregate("table-upcaster", "TableUpcaster", mode::SERVE),
         &[(KIND_ENV, kind::UPCASTER)],
     );
     upcaster.kind = ComponentKindConfig::Upcaster;
@@ -284,7 +284,7 @@ fn client_pythons_child_shim_passes_every_step() {
     let player = ComponentConfig {
         name: "player".to_string(),
         language: "python".to_string(),
-        kind: ComponentKindConfig::Domain,
+        kind: ComponentKindConfig::Aggregate,
         upcasts: None,
         launch: None,
         entry: vec!["angzarr-player".to_string()],
@@ -340,7 +340,7 @@ fn a_probes_input_is_on_its_root_of_the_type_given() {
     let book = command.command.unwrap();
     let cover = book.cover.unwrap();
     assert_eq!(
-        (cover.domain.as_str(), cover.root),
+        (cover.aggregate.as_str(), cover.root),
         ("player", root.clone())
     );
     let page = book.page.unwrap();
@@ -360,7 +360,7 @@ fn a_probes_input_is_on_its_root_of_the_type_given() {
         panic!("events");
     };
     let cover = book.cover.clone().unwrap();
-    assert_eq!((cover.domain.as_str(), cover.root), ("table", root));
+    assert_eq!((cover.aggregate.as_str(), cover.root), ("table", root));
     assert_eq!(book.head(), 1);
     let page = &book.pages[0];
     assert_eq!(page.plain_sequence(), 0);

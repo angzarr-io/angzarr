@@ -15,11 +15,11 @@ use angzarr_proto_transport_distributed::cloudevents::v1::{cloud_event, CloudEve
 use angzarr_proto_transport_distributed::sererr::v1::CapturedError;
 use angzarr_proto_transport_distributed::v1::{
     addressed, bus_envelope, command_result, command_sync_result, delete_dead_letter_response,
-    subscribe_request, Accepted, AcceptedSync, Addressed, BusEnvelope, ClaimCheck,
+    subscribe_request, Accepted, AcceptedSync, Addressed, AggregateFrom, BusEnvelope, ClaimCheck,
     CloudEventsResponse, CommandResult, CommandSyncResult, CorrelationFrom, CorrelationQuery,
-    DeadLetterEnvelope, DeadLetterRemoved, DeleteDeadLetterResponse, DomainFrom, EndEditionRequest,
+    DeadLetterEnvelope, DeadLetterRemoved, DeleteDeadLetterResponse, EndEditionRequest,
     ExecuteResponse, ForkStreamRequest, HandleSyncRequest, ListEditionsResponse,
-    ListStreamsRequest, PayloadReference, PayloadRetrievalFailed, RecordSyncRequest,
+    ListStreamsRequest, OneEdition, PayloadReference, PayloadRetrievalFailed, RecordSyncRequest,
     StoredDeadLetter, StreamCursor, StreamFrom, SubscribeRequest,
 };
 use prost::{Message, Name};
@@ -61,7 +61,7 @@ fn uuid(byte: u8) -> Uuid {
 
 fn stream(edition: &str) -> Cover {
     Cover {
-        domain: "lists".into(),
+        aggregate: "lists".into(),
         root: Some(uuid(0xab)),
         edition: Some(edition.into()),
     }
@@ -267,9 +267,9 @@ fn a_correlation_query_tells_main_from_an_empty_edition() {
 }
 
 #[test]
-fn a_subscription_targets_a_stream_a_correlation_or_a_domain_and_resumes_per_stream() {
+fn a_subscription_targets_a_stream_a_correlation_or_an_aggregate_and_resumes_per_stream() {
     // Decisions 14.105, 14.106 and 14.128: per-stream catch-up, an
-    // inclusive start, no store-wide position; a domain target is the
+    // inclusive start, no store-wide position; an aggregate target is the
     // broker-free fallback's (C1).
     let from = SubscribeRequest {
         target: Some(subscribe_request::Target::Stream(StreamFrom {
@@ -289,17 +289,17 @@ fn a_subscription_targets_a_stream_a_correlation_or_a_domain_and_resumes_per_str
         })),
     };
     round_trip(&correlation);
-    let domain = SubscribeRequest {
-        target: Some(subscribe_request::Target::Domain(DomainFrom {
-            domain: "lists".into(),
+    let aggregate = SubscribeRequest {
+        target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
+            aggregate: "lists".into(),
             seen: vec![StreamCursor::default()],
             edition: None,
         })),
     };
-    round_trip(&domain);
+    round_trip(&aggregate);
     assert_eq!(tags(&from), [ld(1)]);
     assert_eq!(tags(&correlation), [ld(2)]);
-    assert_eq!(tags(&domain), [ld(3)]);
+    assert_eq!(tags(&aggregate), [ld(3)]);
     assert_eq!(
         StreamCursor {
             cover: None,
@@ -310,14 +310,14 @@ fn a_subscription_targets_a_stream_a_correlation_or_a_domain_and_resumes_per_str
     );
 }
 
-/// Decision 14.128: ListStreams filters by domain, unset listing every
-/// domain's streams.
+/// Decision 14.128: ListStreams filters by aggregate, unset listing every
+/// aggregate's streams.
 #[test]
-fn list_streams_takes_an_optional_domain() {
-    let all = ListStreamsRequest { domain: None };
+fn list_streams_takes_an_optional_aggregate() {
+    let all = ListStreamsRequest { aggregate: None };
     assert!(all.encode_to_vec().is_empty());
     let lists = ListStreamsRequest {
-        domain: Some("lists".into()),
+        aggregate: Some("lists".into()),
     };
     round_trip(&lists);
     assert_eq!(tags(&lists), [ld(1)]);
@@ -328,18 +328,62 @@ fn fork_stream_states_its_fork_sequence() {
     let request = ForkStreamRequest {
         stream: Some(stream("what-if")),
         fork_sequence: Some(Sequence::at(5)),
+        parent: None,
     };
     round_trip(&request);
     // Field 2, a Sequence.
     assert_eq!(
         ForkStreamRequest {
             stream: None,
-            fork_sequence: Some(Sequence::at(3))
+            fork_sequence: Some(Sequence::at(3)),
+            parent: None,
         }
         .encode_to_vec(),
         [ld(2), 2, varint(1), 3]
     );
     assert!(ForkStreamRequest::default().encode_to_vec().is_empty());
+}
+
+/// Decision 14.142: a stream forks from the edition named its parent, unset
+/// being main; a set parent is sent even when empty, so the coordinator can
+/// refuse it rather than read it as main.
+#[test]
+fn fork_stream_names_its_parent_edition_unset_being_main() {
+    let from = ForkStreamRequest {
+        stream: Some(stream("what-if-2")),
+        fork_sequence: Some(Sequence::at(2)),
+        parent: Some("what-if".into()),
+    };
+    round_trip(&from);
+    assert_eq!(tags(&from), [ld(1), ld(2), ld(3)]);
+    let empty = ForkStreamRequest {
+        parent: Some(String::new()),
+        ..ForkStreamRequest::default()
+    };
+    assert_eq!(empty.encode_to_vec(), [ld(3), 0]);
+}
+
+/// Decision 14.142: an aggregate subscription naming no edition covers
+/// every edition, and one naming a `OneEdition` covers that one, its name
+/// unset being main: the three are distinct on the wire.
+#[test]
+fn an_aggregate_subscription_tells_every_edition_from_main_and_from_one() {
+    let every = AggregateFrom::default();
+    let main = AggregateFrom {
+        edition: Some(OneEdition { name: None }),
+        ..AggregateFrom::default()
+    };
+    let one = AggregateFrom {
+        edition: Some(OneEdition {
+            name: Some("what-if".into()),
+        }),
+        ..AggregateFrom::default()
+    };
+    assert!(every.encode_to_vec().is_empty());
+    assert_eq!(main.encode_to_vec(), [ld(3), 0]);
+    round_trip(&one);
+    assert_eq!(tags(&one), [ld(3)]);
+    assert_eq!(tags(one.edition.as_ref().expect("one edition")), [ld(1)]);
 }
 
 #[test]
@@ -366,7 +410,7 @@ fn editions_are_listed_as_core_summaries_and_ended_by_name() {
 fn a_stored_dead_letter_mirrors_the_why_and_a_delete_answers_its_outcome() {
     let stored = StoredDeadLetter {
         id: 9,
-        domain: "lists".into(),
+        aggregate: "lists".into(),
         why: Some(
             angzarr_proto_transport_distributed::v1::stored_dead_letter::Why::Reason(diagnostic(
                 "ANGZARR_REASON_HANDLER_UNAVAILABLE",

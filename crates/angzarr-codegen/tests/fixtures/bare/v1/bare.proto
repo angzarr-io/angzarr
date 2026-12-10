@@ -1,4 +1,4 @@
-// A domain with no events at all: its commands name no emits and there is
+// An aggregate with no events at all: its commands name no emits and there is
 // no event to return a list of, so a decision returns nothing (or its
 // refusal).
 syntax = "proto3";
@@ -8,7 +8,7 @@ import "io/angzarr/v1/options.proto";
 message BareState {
   option (io.angzarr.v1.component) = {
     component_name: "bare"
-    aggregate: {domain: "bare"}
+    aggregate: {aggregate: "bare"}
   };
 }
 

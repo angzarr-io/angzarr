@@ -31,7 +31,7 @@ fn a_recorder_keeps_every_measure_and_counts_per_type_pair() {
     assert_eq!(
         recorder.measures()[1],
         Measure::CausationDepth {
-            domain: "inventory".to_string(),
+            aggregate: "inventory".to_string(),
             depth: 3
         }
     );
@@ -134,7 +134,7 @@ mod opentelemetry_api {
                 (
                     "angzarr.causation_depth".to_string(),
                     3,
-                    vec![pair("domain", "inventory")]
+                    vec![pair("aggregate", "inventory")]
                 ),
             ]
         );

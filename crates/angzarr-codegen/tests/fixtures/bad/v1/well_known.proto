@@ -6,7 +6,7 @@ import "google/protobuf/struct.proto";
 message ThingState {
   option (io.angzarr.v1.component) = {
     component_name: "things"
-    aggregate: {domain: "things"}
+    aggregate: {aggregate: "things"}
   };
 }
 

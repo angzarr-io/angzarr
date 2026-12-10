@@ -97,7 +97,7 @@ fn down() -> StoreError {
 fn conflict() -> StoreError {
     StoreError::conflict(
         Cover {
-            domain: "player".to_string(),
+            aggregate: "player".to_string(),
             root: Some(Uuid::from_bytes([1; 16])),
             edition: Some("what-if".to_string()),
         },

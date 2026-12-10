@@ -10,7 +10,7 @@ use coded_diagnostic::code;
 
 fn stream() -> Cover {
     Cover {
-        domain: "account".to_string(),
+        aggregate: "account".to_string(),
         root: Some(v1::Uuid::from_bytes([7; 16])),
         edition: None,
     }

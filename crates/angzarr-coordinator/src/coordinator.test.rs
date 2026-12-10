@@ -99,7 +99,7 @@ fn open_as_skips_the_credential_and_hits_the_same_checks() {
     assert_eq!(
         both.authorize_streams(ReadOp::Events, &[cover("table", 3)]),
         Err(Denied::NotOwner {
-            domain: "table".to_string()
+            aggregate: "table".to_string()
         })
     );
     assert_eq!(
@@ -154,7 +154,7 @@ fn reach_comes_before_ownership_on_every_cover() {
     assert_eq!(
         denied,
         Denied::NotExposed(crate::Hidden {
-            domain: "table".to_string(),
+            aggregate: "table".to_string(),
             arrival: Arrival::Ip,
             reach: Reach::Loopback,
         })
@@ -181,7 +181,7 @@ fn ownership_is_checked_on_every_cover_in_a_multi_cover_request() {
         assert_eq!(
             session.authorize_streams(ReadOp::Events, &covers),
             Err(Denied::NotOwner {
-                domain: "lobby".to_string()
+                aggregate: "lobby".to_string()
             }),
             "{covers:?}"
         );
@@ -216,7 +216,7 @@ fn a_request_naming_a_mix_of_owned_and_unowned_covers_is_refused_never_partially
     assert_eq!(
         result,
         Err(Denied::NotOwner {
-            domain: "table".to_string()
+            aggregate: "table".to_string()
         })
     );
     // One refusal, one audit entry, naming the real reason.

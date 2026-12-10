@@ -1,4 +1,4 @@
-// A projector of two domains, whose two sources are declared by the events
+// A projector of two aggregates, whose two sources are declared by the events
 // of two other protos: an application generating only one of them does not
 // list it.
 syntax = "proto3";

@@ -33,8 +33,8 @@ const HOLD: usize = 64;
 const HELD: Duration = Duration::from_millis(50);
 
 /// Subscribes to the writer's events. A run lists the streams of each
-/// domain of its scope (`ListStreams`, its domain filter), then subscribes
-/// to each domain on every timeline it found (main, and each edition
+/// aggregate of its scope (`ListStreams`, its aggregate filter), then subscribes
+/// to each aggregate on every timeline it found (main, and each edition
 /// listed), each stream from its mark in the opening ([`Opening::marks`],
 /// read by the bus from the subscriber's tracker, wherever it keeps them),
 /// a stream not marked from its start, or, opened [now](Start::Now), from
@@ -95,12 +95,12 @@ impl PullTransport for Subscribed {
                 .insert(OrderingKey::of(cover), (cover.clone(), *mark));
         }
         let mut timelines = BTreeSet::new();
-        for domain in opening.scope.domains() {
+        for aggregate in opening.scope.aggregates() {
             timelines.insert(Timeline {
-                domain: domain.clone(),
+                aggregate: aggregate.clone(),
                 edition: None,
             });
-            for stream in self.store.list_streams(Some(domain)).await? {
+            for stream in self.store.list_streams(Some(aggregate)).await? {
                 timelines.insert(Timeline::of(&stream));
                 let key = OrderingKey::of(&stream);
                 if opening.unmarked == Start::Now && !state.received.contains_key(&key) {
@@ -123,10 +123,10 @@ impl PullTransport for Subscribed {
     }
 }
 
-/// One domain's streams on one timeline: what one subscription covers.
+/// One aggregate's streams on one timeline: what one subscription covers.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Timeline {
-    domain: String,
+    aggregate: String,
     edition: Option<String>,
 }
 
@@ -134,7 +134,7 @@ impl Timeline {
     /// The timeline `stream` is on.
     fn of(stream: &Cover) -> Timeline {
         Timeline {
-            domain: stream.domain.clone(),
+            aggregate: stream.aggregate.clone(),
             edition: stream.edition.clone(),
         }
     }
@@ -202,7 +202,7 @@ impl Books<'_> {
         let timeline = &self.timelines[at];
         let seen = self.seen(timeline);
         let books = (self.store)
-            .subscribe(&timeline.domain, timeline.edition.as_deref(), seen)
+            .subscribe(&timeline.aggregate, timeline.edition.as_deref(), seen)
             .await?;
         let answers: Answers = Box::pin(books.map(Some).chain(tokio_stream::once(None)));
         self.calls.lock().await.insert(at, answers);

@@ -120,7 +120,7 @@ pub(crate) async fn survey(conn: &mut SqliteConnection) -> Result<Surveyed, Stor
     // follow one.
     let mut current: BTreeMap<(String, String, Vec<u8>), bool> = BTreeMap::new();
     for row in &pages {
-        let domain: String = row.try_get(0).map_err(unavailable)?;
+        let aggregate: String = row.try_get(0).map_err(unavailable)?;
         let edition: String = row.try_get(1).map_err(unavailable)?;
         let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
         let sequence: i64 = row.try_get(3).map_err(unavailable)?;
@@ -135,7 +135,7 @@ pub(crate) async fn survey(conn: &mut SqliteConnection) -> Result<Surveyed, Stor
             }
         }
         let seen = current
-            .entry((domain.clone(), edition.clone(), root.clone()))
+            .entry((aggregate.clone(), edition.clone(), root.clone()))
             .or_default();
         match shape {
             Shape::V1 => *seen = true,
@@ -144,9 +144,9 @@ pub(crate) async fn survey(conn: &mut SqliteConnection) -> Result<Surveyed, Stor
         }
         count(&mut detected.pages, shape);
         match shape {
-            Shape::V0 => legacy.push(Legacy::Page(domain, edition, root, sequence)),
+            Shape::V0 => legacy.push(Legacy::Page(aggregate, edition, root, sequence)),
             Shape::Unrecognised if detected.refusal.is_none() => {
-                let cover = rows::cover::<SqliteDialect>(&domain, edition, &root)?;
+                let cover = rows::cover::<SqliteDialect>(&aggregate, edition, &root)?;
                 detected.refusal = Some(StoreError::WireUnrecognised {
                     table: "events".to_string(),
                     stream: Box::new(cover),
@@ -163,16 +163,16 @@ pub(crate) async fn survey(conn: &mut SqliteConnection) -> Result<Surveyed, Stor
     .await
     .map_err(unavailable)?;
     for row in &snapshots {
-        let domain: String = row.try_get(0).map_err(unavailable)?;
+        let aggregate: String = row.try_get(0).map_err(unavailable)?;
         let edition: String = row.try_get(1).map_err(unavailable)?;
         let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
         let bytes: Vec<u8> = row.try_get(3).map_err(unavailable)?;
         let shape = wire::shape_of_snapshot(&bytes);
         count(&mut detected.snapshots, shape);
         match shape {
-            Shape::V0 => legacy.push(Legacy::Snapshot(domain, edition, root)),
+            Shape::V0 => legacy.push(Legacy::Snapshot(aggregate, edition, root)),
             Shape::Unrecognised if detected.refusal.is_none() => {
-                let cover = rows::cover::<SqliteDialect>(&domain, edition, &root)?;
+                let cover = rows::cover::<SqliteDialect>(&aggregate, edition, &root)?;
                 detected.refusal = Some(StoreError::WireUnrecognised {
                     table: "snapshots".to_string(),
                     stream: Box::new(cover),
@@ -226,13 +226,13 @@ pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreErr
     for row in &legacy {
         let old = i64::from(WireVersion::V0.0);
         match row {
-            Legacy::Page(domain, edition, root, sequence) => {
+            Legacy::Page(aggregate, edition, root, sequence) => {
                 sqlx::query(
                     "UPDATE events SET wire = ?1 \
                      WHERE domain = ?2 AND edition = ?3 AND root = ?4 AND sequence = ?5",
                 )
                 .bind(old)
-                .bind(domain)
+                .bind(aggregate)
                 .bind(edition)
                 .bind(root)
                 .bind(sequence)
@@ -240,13 +240,13 @@ pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreErr
                 .await
                 .map_err(unavailable)?;
             }
-            Legacy::Snapshot(domain, edition, root) => {
+            Legacy::Snapshot(aggregate, edition, root) => {
                 sqlx::query(
                     "UPDATE snapshots SET wire = ?1 \
                      WHERE domain = ?2 AND edition = ?3 AND root = ?4",
                 )
                 .bind(old)
-                .bind(domain)
+                .bind(aggregate)
                 .bind(edition)
                 .bind(root)
                 .execute(&mut *conn)
@@ -354,13 +354,13 @@ pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten
     .await
     .map_err(unavailable)?;
     for row in &pages {
-        let domain: String = row.try_get(0).map_err(unavailable)?;
+        let aggregate: String = row.try_get(0).map_err(unavailable)?;
         let edition: String = row.try_get(1).map_err(unavailable)?;
         let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
         let sequence: i64 = row.try_get(3).map_err(unavailable)?;
         let bytes: Vec<u8> = row.try_get(4).map_err(unavailable)?;
         let wire: i64 = row.try_get(5).map_err(unavailable)?;
-        let cover: Cover = rows::cover::<SqliteDialect>(&domain, edition.clone(), &root)?;
+        let cover: Cover = rows::cover::<SqliteDialect>(&aggregate, edition.clone(), &root)?;
         let page = rows::page(&cover, sequence, wire, &bytes)?;
         sqlx::query(
             "UPDATE events SET page = ?1, wire = ?2 \
@@ -368,7 +368,7 @@ pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten
         )
         .bind(page.encode_to_vec())
         .bind(current)
-        .bind(domain)
+        .bind(aggregate)
         .bind(edition)
         .bind(root)
         .bind(sequence)
@@ -384,12 +384,12 @@ pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten
             .await
             .map_err(unavailable)?;
     for row in &snapshots {
-        let domain: String = row.try_get(0).map_err(unavailable)?;
+        let aggregate: String = row.try_get(0).map_err(unavailable)?;
         let edition: String = row.try_get(1).map_err(unavailable)?;
         let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
         let bytes: Vec<u8> = row.try_get(3).map_err(unavailable)?;
         let wire: i64 = row.try_get(4).map_err(unavailable)?;
-        let cover: Cover = rows::cover::<SqliteDialect>(&domain, edition.clone(), &root)?;
+        let cover: Cover = rows::cover::<SqliteDialect>(&aggregate, edition.clone(), &root)?;
         let snapshot = rows::snapshot(&cover, wire, &bytes)?;
         sqlx::query(
             "UPDATE snapshots SET snapshot = ?1, wire = ?2 \
@@ -397,7 +397,7 @@ pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten
         )
         .bind(snapshot.encode_to_vec())
         .bind(current)
-        .bind(domain)
+        .bind(aggregate)
         .bind(edition)
         .bind(root)
         .execute(&mut *tx)

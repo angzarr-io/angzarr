@@ -10,9 +10,9 @@ use prost_types::Any;
 use super::*;
 use crate::{Failed, Outcome};
 
-fn stream(domain: &str, n: u8) -> Cover {
+fn stream(aggregate: &str, n: u8) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(Uuid::from_bytes([n; 16])),
         edition: None,
     }
@@ -28,7 +28,7 @@ async fn append(store: &MemoryStore, stream: &Cover, count: u64) {
             meta: None,
         }];
         store
-            .write(Write::append(sref.domain, sref, head, &page))
+            .write(Write::append(sref.aggregate, sref, head, &page))
             .await
             .unwrap();
     }
@@ -69,7 +69,7 @@ fn failed(subscription: &str, stream: &Cover, sequence: u64, outcome: Outcome) -
 #[tokio::test]
 async fn test_a_store_with_nothing_to_serve_is_drained_at_once() {
     let store = MemoryStore::new();
-    let scope = Scope::domain("account");
+    let scope = Scope::aggregate("account");
     let (stop, _report) = drain_to_heads(&store, &[("probe", &scope)]).await.unwrap();
     assert!(stop.is_fired());
 }
@@ -80,7 +80,7 @@ async fn test_a_subscription_already_at_the_heads_is_drained_at_once() {
     let a = stream("account", 1);
     append(&store, &a, 2).await;
     record(&store, "probe", &a, 2).await;
-    let scope = Scope::domain("account");
+    let scope = Scope::aggregate("account");
     let (stop, _report) = drain_to_heads(&store, &[("probe", &scope)]).await.unwrap();
     assert!(stop.is_fired());
 }
@@ -90,7 +90,7 @@ async fn test_the_stop_fires_when_the_last_event_before_the_heads_is_handled_and
     let store = MemoryStore::new();
     let a = stream("account", 1);
     append(&store, &a, 3).await;
-    let scope = Scope::domain("account");
+    let scope = Scope::aggregate("account");
     let (stop, mut report) = drain_to_heads(&store, &[("probe", &scope)]).await.unwrap();
     assert!(!stop.is_fired());
     report(&handled("probe", &a, 0));
@@ -106,7 +106,7 @@ async fn test_a_stored_mark_is_where_the_subscription_starts() {
     let a = stream("account", 1);
     append(&store, &a, 3).await;
     record(&store, "probe", &a, 2).await;
-    let scope = Scope::domain("account");
+    let scope = Scope::aggregate("account");
     let (stop, mut report) = drain_to_heads(&store, &[("probe", &scope)]).await.unwrap();
     assert!(!stop.is_fired());
     report(&handled("probe", &a, 2));
@@ -119,7 +119,7 @@ async fn test_every_subscription_and_every_stream_of_its_scope_is_waited_for() {
     let (a, b) = (stream("account", 1), stream("account", 2));
     append(&store, &a, 1).await;
     append(&store, &b, 1).await;
-    let scope = Scope::domain("account");
+    let scope = Scope::aggregate("account");
     let (stop, mut report) = drain_to_heads(&store, &[("one", &scope), ("two", &scope)])
         .await
         .unwrap();
@@ -137,7 +137,7 @@ async fn test_streams_outside_a_subscriptions_scope_are_not_waited_for() {
     append(&store, &stream("shelf", 1), 5).await;
     let a = stream("account", 1);
     append(&store, &a, 1).await;
-    let scope = Scope::domain("account");
+    let scope = Scope::aggregate("account");
     let (stop, mut report) = drain_to_heads(&store, &[("probe", &scope)]).await.unwrap();
     report(&handled("probe", &a, 0));
     assert!(stop.is_fired());
@@ -148,7 +148,7 @@ async fn test_an_event_failed_and_passed_counts_as_served() {
     let store = MemoryStore::new();
     let a = stream("account", 1);
     append(&store, &a, 1).await;
-    let scope = Scope::domain("account");
+    let scope = Scope::aggregate("account");
     let (stop, mut report) = drain_to_heads(&store, &[("probe", &scope)]).await.unwrap();
     assert!(!stop.is_fired());
     report(&Report::Failed(&failed("probe", &a, 0, Outcome::Passed)));
@@ -160,7 +160,7 @@ async fn test_a_held_or_dead_lettered_failure_is_not_served() {
     let store = MemoryStore::new();
     let a = stream("account", 1);
     append(&store, &a, 1).await;
-    let scope = Scope::domain("account");
+    let scope = Scope::aggregate("account");
     let (stop, mut report) = drain_to_heads(&store, &[("probe", &scope)]).await.unwrap();
     report(&Report::Failed(&failed("probe", &a, 0, Outcome::Held)));
     report(&Report::Failed(&failed(
@@ -177,7 +177,7 @@ async fn test_what_is_committed_after_the_heads_were_read_is_not_waited_for() {
     let store = MemoryStore::new();
     let a = stream("account", 1);
     append(&store, &a, 1).await;
-    let scope = Scope::domain("account");
+    let scope = Scope::aggregate("account");
     let (stop, mut report) = drain_to_heads(&store, &[("probe", &scope)]).await.unwrap();
     append(&store, &a, 1).await;
     report(&handled("probe", &a, 0));
@@ -189,7 +189,7 @@ async fn test_a_report_of_another_subscription_moves_nothing() {
     let store = MemoryStore::new();
     let a = stream("account", 1);
     append(&store, &a, 1).await;
-    let scope = Scope::domain("account");
+    let scope = Scope::aggregate("account");
     let (stop, mut report) = drain_to_heads(&store, &[("probe", &scope)]).await.unwrap();
     report(&handled("other", &a, 0));
     assert!(!stop.is_fired());

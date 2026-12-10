@@ -32,10 +32,10 @@ pub trait Commands: MaybeSend + MaybeSync {
     /// (an unimplemented operation, a malformed input) is one.
     type Failure: Refusal + From<Coded> + MaybeSend;
 
-    /// The frontend's own answer for a domain it does not serve: what a
-    /// hidden domain is answered as, so a caller cannot tell hidden from
+    /// The frontend's own answer for an aggregate it does not serve: what a
+    /// hidden aggregate is answered as, so a caller cannot tell hidden from
     /// missing.
-    fn unknown_domain(&self, domain: &str) -> Self::Failure;
+    fn unknown_aggregate(&self, aggregate: &str) -> Self::Failure;
 
     /// DECISION: one command, answered accepted or refused.
     fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Self::Failure>>;
@@ -90,16 +90,16 @@ fn unimplemented<'a, T: 'a, F: From<Coded> + 'a>(
 
 /// A coordinator with no command half: what the edge is generic over where a
 /// frontend serves reads alone. Every input answers UNIMPLEMENTED,
-/// `DISTRIBUTED_REASON_COMMANDS_NOT_SERVED`, with the domain, and so does
-/// `EndEdition` (with no domain).
+/// `DISTRIBUTED_REASON_COMMANDS_NOT_SERVED`, with the aggregate, and so does
+/// `EndEdition` (with no aggregate).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NoCommands;
 
-/// A coordinator with no command half serves no domain: every input is
-/// refused as unserved, and answered `commands-not-served` with its domain.
+/// A coordinator with no command half serves no aggregate: every input is
+/// refused as unserved, and answered `commands-not-served` with its aggregate.
 impl Served for NoCommands {
-    fn reach(&self, domain: &str) -> Reach {
-        let _ = domain;
+    fn reach(&self, aggregate: &str) -> Reach {
+        let _ = aggregate;
         Reach::None
     }
 }
@@ -107,8 +107,8 @@ impl Served for NoCommands {
 impl Commands for NoCommands {
     type Failure = Coded;
 
-    fn unknown_domain(&self, domain: &str) -> Coded {
-        not_served(domain)
+    fn unknown_aggregate(&self, aggregate: &str) -> Coded {
+        not_served(aggregate)
     }
 
     fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Coded>> {
@@ -149,35 +149,35 @@ impl Commands for NoCommands {
 
 /// The input to `cover` refused as not served.
 fn refuse<'a, T: 'a>(cover: Option<&Cover>) -> BoxFuture<'a, Result<T, Coded>> {
-    let refused = not_served(domain_of(cover));
+    let refused = not_served(aggregate_of(cover));
     Box::pin(async move { Err(refused) })
 }
 
-/// The domain a cover names; none is the empty domain.
-fn domain_of(cover: Option<&Cover>) -> &str {
-    cover.map_or("", |cover| cover.domain.as_str())
+/// The aggregate a cover names; none is the empty aggregate.
+fn aggregate_of(cover: Option<&Cover>) -> &str {
+    cover.map_or("", |cover| cover.aggregate.as_str())
 }
 
 /// The key a coordinator with no command half answers every command under:
-/// `DISTRIBUTED_REASON_COMMANDS_NOT_SERVED` (UNIMPLEMENTED, arg `domain`),
+/// `DISTRIBUTED_REASON_COMMANDS_NOT_SERVED` (UNIMPLEMENTED, arg `aggregate`),
 /// the spec's key for a server that takes no commands. The edge links no
 /// transport, so the key is spelled here.
 pub const COMMANDS_NOT_SERVED: &str = "DISTRIBUTED_REASON_COMMANDS_NOT_SERVED";
 
-fn not_served(domain: &str) -> Coded {
+fn not_served(aggregate: &str) -> Coded {
     Coded::new(
         Code::Unimplemented,
         COMMANDS_NOT_SERVED,
-        [("domain".to_string(), domain.to_string())],
+        [("aggregate".to_string(), aggregate.to_string())],
     )
 }
 
 /// Why a request was not served: what its caller is answered, and, for a
-/// hidden domain, why, which only the frontend's own log may say.
+/// hidden aggregate, why, which only the frontend's own log may say.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Unserved<F> {
-    /// Its domain is not served to where it arrived from: answered
-    /// `answer`, exactly as an unknown domain is; `hidden` is the real
+    /// Its aggregate is not served to where it arrived from: answered
+    /// `answer`, exactly as an unknown aggregate is; `hidden` is the real
     /// reason, the frontend's to log, never the caller's.
     Hidden { answer: F, hidden: Hidden },
     /// The endpoint's own failure, answered as it is.
@@ -192,7 +192,7 @@ impl<F> Unserved<F> {
         }
     }
 
-    /// Why the domain was hidden, for the frontend's own log: `None` for
+    /// Why the aggregate was hidden, for the frontend's own log: `None` for
     /// the endpoint's own failure.
     pub fn hidden(&self) -> Option<&Hidden> {
         match self {
@@ -202,18 +202,18 @@ impl<F> Unserved<F> {
     }
 }
 
-/// `endpoint` serves `domain` to `arrival`, or the request is
-/// [`Unserved::Hidden`]: answered as the endpoint's own unknown domain, the
+/// `endpoint` serves `aggregate` to `arrival`, or the request is
+/// [`Unserved::Hidden`]: answered as the endpoint's own unknown aggregate, the
 /// real reason beside it.
 pub fn route_command<E: Commands + Served>(
     endpoint: &E,
-    domain: &str,
+    aggregate: &str,
     arrival: Arrival,
 ) -> Result<(), Unserved<E::Failure>> {
     endpoint
-        .route(domain, arrival)
+        .route(aggregate, arrival)
         .map_err(|hidden| Unserved::Hidden {
-            answer: endpoint.unknown_domain(domain),
+            answer: endpoint.unknown_aggregate(aggregate),
             hidden,
         })
 }

@@ -1,7 +1,7 @@
 syntax = "proto3";
 
-// A projector naming no component_name or input_domains: its name is its
-// anchor's in kebab case, its sources its events' domains.
+// A projector naming no component_name or input_aggregates: its name is its
+// anchor's in kebab case, its sources its events' aggregates.
 package pyshop.v1;
 
 import "io/angzarr/v1/options.proto";
@@ -9,7 +9,7 @@ import "io/angzarr/v1/options.proto";
 message PageState {
   option (io.angzarr.v1.component) = {
     component_name: "pages"
-    aggregate: {domain: "pages"}
+    aggregate: {aggregate: "pages"}
   };
 
   int64 views = 1;
@@ -25,7 +25,7 @@ message ViewPage {
 message PageViewed {
   option (io.angzarr.v1.event) = {component: "pyshop.v1.PageState"};
   option (io.angzarr.v1.event) = {component: "pyshop.v1.HTTPServerView"};
-  // PageCounter's one source is its input_domain: the entry leaves it
+  // PageCounter's one source is its input_aggregate: the entry leaves it
   // unset.
   option (io.angzarr.v1.event) = {component: "pyshop.v1.PageCounter"};
   option (io.angzarr.v1.event) = {component: "pyshop.v1.PagesTallyPolicy"};
@@ -42,7 +42,7 @@ message HTTPServerView {
   int64 views = 1;
 }
 
-// A projector reading the one domain its input_domain names.
+// A projector reading the one aggregate its input_aggregate names.
 message PageCounter {
   option (io.angzarr.v1.component) = {
     component_name: "projector-page-counter"
@@ -57,7 +57,7 @@ message PageCounter {
 message TallyState {
   option (io.angzarr.v1.component) = {
     component_name: "tally"
-    aggregate: {domain: "tally"}
+    aggregate: {aggregate: "tally"}
   };
 
   int64 count = 1;
@@ -72,6 +72,6 @@ message Tallied {
 message PagesTallyPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-pages-tally"
-    policy: {output_domain: "tally" sends: "pyshop.v1.Tallied"}
+    policy: {output_aggregate: "tally" sends: "pyshop.v1.Tallied"}
   };
 }

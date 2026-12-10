@@ -15,11 +15,11 @@ use protos::{Component, Input, Protos, compile};
 
 const VERSION: &str = "1.0.0";
 
-fn aggregate(domain: &str) -> Component {
+fn aggregate(aggregate: &str) -> Component {
     Component {
         kind: "AGGREGATE".to_string(),
-        component_name: Some(format!("{domain}-state")),
-        domain: Some(domain.to_string()),
+        component_name: Some(format!("{aggregate}-state")),
+        aggregate: Some(aggregate.to_string()),
         ..Default::default()
     }
 }
@@ -28,7 +28,7 @@ fn policy(name: &str, output: &str) -> Component {
     Component {
         kind: "POLICY".to_string(),
         component_name: Some(name.to_string()),
-        output_domain: Some(output.to_string()),
+        output_aggregate: Some(output.to_string()),
         ..Default::default()
     }
 }
@@ -59,7 +59,7 @@ fn describe(protos: &Protos) -> Result<usize, CodegenError> {
     descriptors(&set, &names, VERSION).map(|d| d.len())
 }
 
-/// An order domain: its aggregate folding `OrderPlaced` and `OrderShipped`.
+/// An order aggregate: its aggregate folding `OrderPlaced` and `OrderShipped`.
 fn orders() -> Protos {
     let mut p = Protos::default();
     p.message("order.OrderState").component = Some(aggregate("order"));
@@ -94,7 +94,7 @@ fn a_policy_naming_an_event_is_not_refused() {
 }
 
 #[test]
-fn an_event_naming_a_policy_with_no_owner_and_no_domain_has_no_source() {
+fn an_event_naming_a_policy_with_no_owner_and_no_aggregate_has_no_source() {
     let mut p = Protos::default();
     p.message("policies.Ship").component = Some(policy("ship", "order"));
     p.message("order.OrderPlaced")
@@ -107,7 +107,7 @@ fn an_event_naming_a_policy_with_no_owner_and_no_domain_has_no_source() {
             event: "order.OrderPlaced".to_string(),
         }))
     );
-    // With the entry's domain, the event needs no owner in the set.
+    // With the entry's aggregate, the event needs no owner in the set.
     let mut p = Protos::default();
     p.message("policies.Ship").component = Some(policy("ship", "order"));
     p.message("order.OrderPlaced")
@@ -131,7 +131,7 @@ fn an_event_two_stateful_components_fold_names_the_first_two() {
     p.message("pm.PmState").component = Some(Component {
         kind: "PROCESS_MANAGER".to_string(),
         component_name: Some("pm".to_string()),
-        domain: Some("pm".to_string()),
+        aggregate: Some("pm".to_string()),
         ..Default::default()
     });
     p.message("order.OrderPlaced")
@@ -159,13 +159,13 @@ fn an_override_is_refused_on_the_folding_entry_too() {
         Err(CodegenError::Markup(MarkupError::OverrideOnOwned {
             event: "order.OrderPlaced".to_string(),
             component: "order.OrderState".to_string(),
-            domain: "order".to_string(),
+            aggregate: "order".to_string(),
         }))
     );
 }
 
 #[test]
-fn a_policy_of_two_events_of_one_domain_has_one_source() {
+fn a_policy_of_two_events_of_one_aggregate_has_one_source() {
     let mut p = orders();
     p.message("policies.Ship").component = Some(policy("ship", "order"));
     for event in ["order.OrderPlaced", "order.OrderShipped"] {
@@ -176,16 +176,16 @@ fn a_policy_of_two_events_of_one_domain_has_one_source() {
     assert_eq!(describe(&p), Ok(2));
 }
 
-/// A policy's events may come from several domains, each a source
-/// (decision 14.118): three domains are three sources, in order.
+/// A policy's events may come from several aggregates, each a source
+/// (decision 14.118): three aggregates are three sources, in order.
 #[test]
-fn a_policy_of_three_domains_has_each_as_a_source() {
+fn a_policy_of_three_aggregates_has_each_as_a_source() {
     let mut p = orders();
-    for (domain, event) in [("pay", "pay.Paid"), ("stock", "stock.Held")] {
-        p.message(&format!("{domain}.State")).component = Some(aggregate(domain));
+    for (name, event) in [("pay", "pay.Paid"), ("stock", "stock.Held")] {
+        p.message(&format!("{name}.State")).component = Some(aggregate(name));
         p.message(event)
             .events
-            .push((format!("{domain}.State"), None));
+            .push((format!("{name}.State"), None));
     }
     p.message("policies.Ship").component = Some(policy("ship", "order"));
     for event in ["order.OrderPlaced", "pay.Paid", "stock.Held"] {
@@ -204,7 +204,7 @@ fn a_policy_of_three_domains_has_each_as_a_source() {
     let Some(angzarr_proto::v1::component_descriptor::Kind::Policy(policy)) = decoded.kind else {
         panic!("{decoded:?}");
     };
-    assert_eq!(policy.input_domains, ["order", "pay", "stock"]);
+    assert_eq!(policy.input_aggregates, ["order", "pay", "stock"]);
 }
 
 /// A process manager listing `starting` among its inputs `commands` and
@@ -214,7 +214,7 @@ fn manager(starting: &[&str], commands: &[&str], facts: &[&str]) -> Protos {
     p.message("pm.PmState").component = Some(Component {
         kind: "PROCESS_MANAGER".to_string(),
         component_name: Some("pm".to_string()),
-        domain: Some("pm".to_string()),
+        aggregate: Some("pm".to_string()),
         starting_types: starting.iter().map(ToString::to_string).collect(),
         ..Default::default()
     });
@@ -248,7 +248,7 @@ fn the_first_starting_type_that_is_no_input_is_refused() {
     );
 }
 
-/// An order policy sending `Hold` to the wallet domain, which refuses with
+/// An order policy sending `Hold` to the wallet aggregate, which refuses with
 /// `Insufficient` when `refuses`; the order aggregate takes `facts`.
 fn translating(facts: &[&str], refuses: bool) -> Protos {
     let mut p = orders();
@@ -294,7 +294,7 @@ fn a_command_that_can_refuse_needs_the_source_to_take_a_fact() {
         describe(&translating(&[], true)),
         Err(CodegenError::Markup(MarkupError::SourceTakesNoFact {
             policy: "policies.ToWallet".to_string(),
-            domain: "order".to_string(),
+            aggregate: "order".to_string(),
         }))
     );
 }
@@ -345,10 +345,10 @@ fn a_sends_entry_naming_no_input_is_refused() {
 }
 
 /// While a process manager takes commands and facts (the divergence
-/// PENDING_PM_EVENTS holds open, C-1041), a policy whose output domain is
+/// PENDING_PM_EVENTS holds open, C-1041), a policy whose output aggregate is
 /// a process manager's sends that manager's inputs: its sends may name
 /// them, or it could send nothing at all (decision 14.126). Another
-/// domain's input is still refused.
+/// aggregate's input is still refused.
 #[test]
 fn a_policy_may_send_its_process_managers_input() {
     let mut p = manager(&["pm.Start"], &["pm.Start"], &[]);
@@ -393,10 +393,10 @@ fn a_policy_whose_target_is_outside_the_set_asks_nothing_of_its_source() {
     assert_eq!(describe(&p), Ok(2));
 }
 
-/// A command refusing with a message of its own domain is accepted: a
+/// A command refusing with a message of its own aggregate is accepted: a
 /// refusal message declares nothing of its own (decision 14.95).
 #[test]
-fn a_command_refusing_with_its_own_domains_message_is_accepted() {
+fn a_command_refusing_with_its_own_aggregates_message_is_accepted() {
     let mut p = orders();
     let mut add = input("order.OrderState");
     add.refuses = vec!["order.Closed".to_string()];

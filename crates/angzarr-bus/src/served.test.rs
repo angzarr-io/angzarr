@@ -9,7 +9,7 @@ fn failed(subscription: &str, sequence: Option<u64>) -> Failed {
     Failed {
         subscription: subscription.to_string(),
         stream: Cover {
-            domain: "mutant".to_string(),
+            aggregate: "mutant".to_string(),
             root: Some(Uuid::from_bytes([2; 16])),
             edition: None,
         },
@@ -90,7 +90,7 @@ fn a_failure_alone_is_something_served() {
 
 fn cover() -> Cover {
     Cover {
-        domain: "mutant".to_string(),
+        aggregate: "mutant".to_string(),
         root: Some(Uuid::from_bytes([2; 16])),
         edition: None,
     }

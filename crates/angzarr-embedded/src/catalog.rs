@@ -3,14 +3,14 @@
 //! configuration it reads. Read-only to everything but the [`Registry`]
 //! that fills it ([`Registry::catalog`]).
 //!
-//! The pipeline's domain-blind steps ([`check`](super::check), the
-//! coordinator's) look a domain up here by `cover.domain` and see only
+//! The pipeline's business-blind steps ([`check`](super::check), the
+//! coordinator's) look an aggregate up here by `cover.aggregate` and see only
 //! what angzarr's coordinator sees: the state's `StateDescriptor` (its
 //! type's name), the rules version, a process manager's starting types,
 //! and what its payloads are upcast through. A policy and a projector are
-//! listed by their descriptors too: their names and the domains they read.
+//! listed by their descriptors too: their names and the aggregates they read.
 //! Every entry is made from a `ComponentDescriptor`, generated for a Rust
-//! component (from its markup or its `Domain`) or answered by a child to
+//! component (from its markup or its `Aggregate`) or answered by a child to
 //! `Describe`, and is held to the same rules either way; the handlers
 //! behind them are the [`Registry`]'s.
 //!
@@ -30,8 +30,8 @@ use super::misconfigured::{kind_of, validate_descriptor, Misconfigured};
 use super::payload::type_name;
 use super::upcast::UpcastPort;
 
-/// What a domain's descriptor tells the kernel: replaced whole, under
-/// its lock, when the domain is described again ([`Description::replace`]).
+/// What an aggregate's descriptor tells the kernel: replaced whole, under
+/// its lock, when the aggregate is described again ([`Description::replace`]).
 struct Described {
     /// The state's descriptor.
     state: StateDescriptor,
@@ -50,12 +50,12 @@ struct Described {
     commuting: BTreeSet<(String, String)>,
 }
 
-/// One domain handled here.
+/// One aggregate handled here.
 struct Listed {
     /// What its descriptor says, shared with its [`Description`].
     described: Arc<RwLock<Described>>,
     /// What its incoming payloads are upcast through (decision 14.39): a
-    /// typed domain's [`Upcaster`](super::Upcaster), or the port
+    /// typed aggregate's [`Upcaster`](super::Upcaster), or the port
     /// [`Registry::upcast_with`](super::Registry::upcast_with) gave.
     /// `None`: nothing is upcast.
     upcast: Option<Arc<dyn UpcastPort>>,
@@ -71,14 +71,14 @@ impl Listed {
     }
 }
 
-/// A domain listed by its descriptor: what its coordinator holds to
+/// An aggregate listed by its descriptor: what its coordinator holds to
 /// describe it again. A business process that reconnects is described
 /// again (component.proto, Registration; C-0563), and
 /// [`Description::replace`] lists its new descriptor whole, at once,
 /// before anything more is delivered to it.
 #[derive(Clone)]
 pub struct Description {
-    domain: String,
+    aggregate: String,
     kind: ComponentKind,
     described: Arc<RwLock<Described>>,
 }
@@ -86,18 +86,18 @@ pub struct Description {
 impl fmt::Debug for Description {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Description")
-            .field("domain", &self.domain)
+            .field("aggregate", &self.aggregate)
             .finish_non_exhaustive()
     }
 }
 
 impl Description {
-    /// List `descriptor` as the domain's in place of the one it was
+    /// List `descriptor` as the aggregate's in place of the one it was
     /// registered by: its state, its rules version and a process manager's
     /// starting types, all at once. Refused, the old
-    /// one kept, as registering a domain refuses a descriptor.
+    /// one kept, as registering an aggregate refuses a descriptor.
     pub fn replace(&self, descriptor: ComponentDescriptor) -> Result<(), Misconfigured> {
-        let described = described(&self.domain, self.kind, descriptor)?;
+        let described = described(&self.aggregate, self.kind, descriptor)?;
         *self
             .described
             .write()
@@ -106,11 +106,11 @@ impl Description {
     }
 }
 
-/// What `descriptor` says of `domain`, a handler of `kind`, refused as
+/// What `descriptor` says of `aggregate`, a handler of `kind`, refused as
 /// [`validate_descriptor`] refuses it, and when it describes another kind
-/// or another domain than the one it lists again.
+/// or another aggregate than the one it lists again.
 fn described(
-    domain: &str,
+    aggregate: &str,
     kind: ComponentKind,
     descriptor: ComponentDescriptor,
 ) -> Result<Described, Misconfigured> {
@@ -124,10 +124,10 @@ fn described(
                 .map(|command| (command.type_name.clone(), command))
                 .collect();
             commuting = commuting_pairs(&a.events);
-            (a.domain, a.state, None)
+            (a.aggregate, a.state, None)
         }
         Some(Kind::ProcessManager(pm)) if kind == ComponentKind::ProcessManager => (
-            pm.domain,
+            pm.aggregate,
             pm.state,
             // A listed type URL counts by the name it ends in.
             Some(
@@ -142,8 +142,8 @@ fn described(
             })
         }
     };
-    if named != domain {
-        return Err(Misconfigured::DescriptorNoDomain {
+    if named != aggregate {
+        return Err(Misconfigured::DescriptorNoAggregate {
             component: descriptor.name,
             kind: kind.as_str_name().to_string(),
         });
@@ -170,13 +170,13 @@ fn commuting_pairs(events: &[EventDescriptor]) -> BTreeSet<(String, String)> {
     pairs
 }
 
-/// The domain a domain's descriptor (an aggregate's or a process
+/// The aggregate an aggregate's descriptor (an aggregate's or a process
 /// manager's) names; `None` for another kind.
-pub(crate) fn domain_of(descriptor: &ComponentDescriptor) -> Option<&str> {
+pub(crate) fn aggregate_of(descriptor: &ComponentDescriptor) -> Option<&str> {
     use component_descriptor::Kind;
     match &descriptor.kind {
-        Some(Kind::Aggregate(a)) => Some(&a.domain),
-        Some(Kind::ProcessManager(pm)) => Some(&pm.domain),
+        Some(Kind::Aggregate(a)) => Some(&a.aggregate),
+        Some(Kind::ProcessManager(pm)) => Some(&pm.aggregate),
         _ => None,
     }
 }
@@ -236,14 +236,14 @@ fn major_minor(version: &str) -> Option<(u64, u64)> {
 }
 
 /// Every component an application runs, by name, as its descriptor
-/// describes it: its domains (handled here, or by a coordinator elsewhere),
+/// describes it: its aggregates (handled here, or by a coordinator elsewhere),
 /// its policies and its projectors.
 #[derive(Default)]
 pub struct Catalog {
-    domains: BTreeMap<String, Listed>,
-    /// The domains whose streams a coordinator elsewhere owns
+    aggregates: BTreeMap<String, Listed>,
+    /// The aggregates whose streams a coordinator elsewhere owns
     /// ([`Registry::remote`](super::Registry::remote)): never one of
-    /// `domains`.
+    /// `aggregates`.
     remotes: BTreeSet<String>,
     /// The policies' descriptors, in registration order.
     policies: Vec<ComponentDescriptor>,
@@ -252,71 +252,70 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// List the domain `descriptor` names by its descriptor, its payloads
-    /// upcast through `upcast`. Refused when the domain is taken (here or
+    /// List the aggregate `descriptor` names by its descriptor, its payloads
+    /// upcast through `upcast`. Refused when the aggregate is taken (here or
     /// remote), and as [`validate_descriptor`] refuses the descriptor;
     /// refused, nothing is listed.
-    pub(crate) fn list_domain(
+    pub(crate) fn list_aggregate(
         &mut self,
         descriptor: ComponentDescriptor,
         upcast: Option<Arc<dyn UpcastPort>>,
     ) -> Result<Description, Misconfigured> {
         validate_descriptor(&descriptor)?;
         let kind = kind_of(&descriptor);
-        let domain = domain_of(&descriptor)
+        let aggregate = aggregate_of(&descriptor)
             .ok_or_else(|| Misconfigured::DescriptorNoKind {
                 component: descriptor.name.clone(),
             })?
             .to_string();
-        self.free(&domain)?;
-        let described = Arc::new(RwLock::new(described(&domain, kind, descriptor)?));
-        self.domains.insert(
-            domain.clone(),
+        self.free(&aggregate)?;
+        let described = Arc::new(RwLock::new(described(&aggregate, kind, descriptor)?));
+        self.aggregates.insert(
+            aggregate.clone(),
             Listed {
                 described: Arc::clone(&described),
                 upcast,
             },
         );
         Ok(Description {
-            domain,
+            aggregate,
             kind,
             described,
         })
     }
 
-    /// Upcast `domain`'s incoming payloads through `port`; refused for a
-    /// domain not listed here.
+    /// Upcast `aggregate`'s incoming payloads through `port`; refused for an
+    /// aggregate not listed here.
     pub(crate) fn upcast_with(
         &mut self,
-        domain: &str,
+        aggregate: &str,
         port: Arc<dyn UpcastPort>,
     ) -> Result<(), Misconfigured> {
-        let listed =
-            self.domains
-                .get_mut(domain)
-                .ok_or_else(|| Misconfigured::UpcasterUnknownDomain {
-                    domain: domain.to_string(),
-                })?;
+        let listed = self.aggregates.get_mut(aggregate).ok_or_else(|| {
+            Misconfigured::UpcasterUnknownAggregate {
+                aggregate: aggregate.to_string(),
+            }
+        })?;
         listed.upcast = Some(port);
         Ok(())
     }
 
-    /// List `domain` as a coordinator elsewhere's. Refused when the name is
+    /// List `aggregate` as a coordinator elsewhere's. Refused when the name is
     /// taken, and when a policy or projector here reads its events.
-    pub(crate) fn list_remote(&mut self, domain: &str) -> Result<(), Misconfigured> {
-        self.free(domain)?;
+    pub(crate) fn list_remote(&mut self, aggregate: &str) -> Result<(), Misconfigured> {
+        self.free(aggregate)?;
         let reader = self
             .policies
             .iter()
             .chain(&self.projectors)
-            .find(|reader| reads(reader, domain));
+            .find(|reader| reads(reader, aggregate));
         if let Some(reader) = reader {
             return Err(Misconfigured::RemoteSource {
-                domain: domain.to_string(),
+                aggregate: aggregate.to_string(),
                 component: reader.name.clone(),
             });
         }
-        self.remotes.insert(domain.to_string());
+        self.remotes.insert(aggregate.to_string());
         Ok(())
     }
 
@@ -330,7 +329,7 @@ impl Catalog {
     ) -> Result<(), Misconfigured> {
         let name = declared.name;
         if sources.is_empty() {
-            return Err(Misconfigured::NoInputDomain {
+            return Err(Misconfigured::NoInputAggregate {
                 component: name.to_string(),
                 kind: ComponentKind::Policy.as_str_name().to_string(),
             });
@@ -340,8 +339,8 @@ impl Catalog {
         self.policies.push(ComponentDescriptor {
             name: name.to_string(),
             kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
-                input_domains: sources.to_vec(),
-                output_domain: declared.output_domain.to_string(),
+                input_aggregates: sources.to_vec(),
+                output_aggregate: declared.output_aggregate.to_string(),
                 sends: declared.sends.to_vec(),
             })),
             ..ComponentDescriptor::default()
@@ -357,7 +356,7 @@ impl Catalog {
         sources: &[&str],
     ) -> Result<(), Misconfigured> {
         if sources.is_empty() {
-            return Err(Misconfigured::NoInputDomain {
+            return Err(Misconfigured::NoInputAggregate {
                 component: name.to_string(),
                 kind: ComponentKind::Projector.as_str_name().to_string(),
             });
@@ -366,7 +365,7 @@ impl Catalog {
         self.projectors.push(ComponentDescriptor {
             name: name.to_string(),
             kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
-                input_domains: sources.iter().map(|s| s.to_string()).collect(),
+                input_aggregates: sources.iter().map(|s| s.to_string()).collect(),
             })),
             ..ComponentDescriptor::default()
         });
@@ -388,71 +387,71 @@ impl Catalog {
         }
         if let Some(remote) = sources.iter().find(|s| self.remotes.contains(**s)) {
             return Err(Misconfigured::RemoteSource {
-                domain: remote.to_string(),
+                aggregate: remote.to_string(),
                 component: name.to_string(),
             });
         }
         Ok(())
     }
 
-    /// Refused when `domain` is handled somewhere already: here or remote.
-    fn free(&self, domain: &str) -> Result<(), Misconfigured> {
-        match self.is_here(domain) || self.is_remote(domain) {
+    /// Refused when `aggregate` is handled somewhere already: here or remote.
+    fn free(&self, aggregate: &str) -> Result<(), Misconfigured> {
+        match self.is_here(aggregate) || self.is_remote(aggregate) {
             true => Err(Misconfigured::AlreadyRegistered {
-                domain: domain.to_string(),
+                aggregate: aggregate.to_string(),
             }),
             false => Ok(()),
         }
     }
 
-    /// Whether `domain` is handled here.
-    pub(crate) fn is_here(&self, domain: &str) -> bool {
-        self.domains.contains_key(domain)
+    /// Whether `aggregate` is handled here.
+    pub(crate) fn is_here(&self, aggregate: &str) -> bool {
+        self.aggregates.contains_key(aggregate)
     }
 
-    /// Whether `domain` is a coordinator elsewhere's.
-    pub(crate) fn is_remote(&self, domain: &str) -> bool {
-        self.remotes.contains(domain)
+    /// Whether `aggregate` is a coordinator elsewhere's.
+    pub(crate) fn is_remote(&self, aggregate: &str) -> bool {
+        self.remotes.contains(aggregate)
     }
 
-    /// Whether `domain` is a process manager's.
-    pub(crate) fn is_process_manager(&self, domain: &str) -> bool {
-        self.kind(domain) == ComponentKind::ProcessManager
+    /// Whether `aggregate` is a process manager's.
+    pub(crate) fn is_process_manager(&self, aggregate: &str) -> bool {
+        self.kind(aggregate) == ComponentKind::ProcessManager
     }
 
-    /// `domain`'s kind: a process manager's or an aggregate's, as
-    /// listed here; `UNSPECIFIED` for a domain handled elsewhere (its
+    /// `aggregate`'s kind: a process manager's or an aggregate's, as
+    /// listed here; `UNSPECIFIED` for an aggregate handled elsewhere (its
     /// descriptor is its coordinator's) or not registered.
-    pub fn kind(&self, domain: &str) -> ComponentKind {
-        match self.domains.get(domain) {
+    pub fn kind(&self, aggregate: &str) -> ComponentKind {
+        match self.aggregates.get(aggregate) {
             Some(listed) if listed.described().starting.is_some() => ComponentKind::ProcessManager,
             Some(_) => ComponentKind::Aggregate,
             None => ComponentKind::Unspecified,
         }
     }
 
-    /// `domain`'s state descriptor, if registered: what [`check`](super::check)
+    /// `aggregate`'s state descriptor, if registered: what [`check`](super::check)
     /// reads capabilities from.
-    pub fn state(&self, domain: &str) -> Option<StateDescriptor> {
-        self.domains
-            .get(domain)
+    pub fn state(&self, aggregate: &str) -> Option<StateDescriptor> {
+        self.aggregates
+            .get(aggregate)
             .map(|listed| listed.described().state.clone())
     }
 
-    /// `domain`'s registered rules version: what its events are stamped
+    /// `aggregate`'s registered rules version: what its events are stamped
     /// with.
-    pub fn rules_version(&self, domain: &str) -> Option<String> {
-        self.domains
-            .get(domain)
+    pub fn rules_version(&self, aggregate: &str) -> Option<String> {
+        self.aggregates
+            .get(aggregate)
             .map(|listed| listed.described().rules_version.clone())
     }
 
-    /// The conflict mode `domain`'s descriptor declares for `command`, a
+    /// The conflict mode `aggregate`'s descriptor declares for `command`, a
     /// full name (decision 14.122): STRICT for a command it does not list,
-    /// and for a domain handled elsewhere.
-    pub(crate) fn conflict(&self, domain: &str, command: &str) -> ConflictMode {
-        self.domains
-            .get(domain)
+    /// and for an aggregate handled elsewhere.
+    pub(crate) fn conflict(&self, aggregate: &str, command: &str) -> ConflictMode {
+        self.aggregates
+            .get(aggregate)
             .and_then(|listed| {
                 let described = listed.described();
                 described.commands.get(command).map(|c| c.conflict())
@@ -460,61 +459,61 @@ impl Catalog {
             .unwrap_or(ConflictMode::Unspecified)
     }
 
-    /// Whether `domain`'s descriptor declares `refusal` among `command`'s
+    /// Whether `aggregate`'s descriptor declares `refusal` among `command`'s
     /// refusals, both full names (decision 14.124): a command it does not
     /// list declares none, so cannot refuse.
-    pub(crate) fn declares_refusal(&self, domain: &str, command: &str, refusal: &str) -> bool {
-        self.domains.get(domain).is_some_and(|listed| {
+    pub(crate) fn declares_refusal(&self, aggregate: &str, command: &str, refusal: &str) -> bool {
+        self.aggregates.get(aggregate).is_some_and(|listed| {
             let described = listed.described();
             (described.commands.get(command))
                 .is_some_and(|c| c.refuses.iter().any(|r| r == refusal))
         })
     }
 
-    /// Whether `domain`'s descriptor declares events `a` and `b`, full
+    /// Whether `aggregate`'s descriptor declares events `a` and `b`, full
     /// names, commuting (pipeline.md §5).
-    pub(crate) fn commute(&self, domain: &str, a: &str, b: &str) -> bool {
-        self.domains.get(domain).is_some_and(|listed| {
+    pub(crate) fn commute(&self, aggregate: &str, a: &str, b: &str) -> bool {
+        self.aggregates.get(aggregate).is_some_and(|listed| {
             let pair = (a.to_string(), b.to_string());
             listed.described().commuting.contains(&pair)
         })
     }
 
-    /// `domain`'s starting input types, by full name, if it is a process
+    /// `aggregate`'s starting input types, by full name, if it is a process
     /// manager's: what the kernel's start rule admits with no instance.
-    pub(crate) fn starting_types(&self, domain: &str) -> Option<BTreeSet<String>> {
-        self.domains.get(domain)?.described().starting.clone()
+    pub(crate) fn starting_types(&self, aggregate: &str) -> Option<BTreeSet<String>> {
+        self.aggregates.get(aggregate)?.described().starting.clone()
     }
 
-    /// `pages` of a `domain` stream, read from the store, upcast through the
-    /// domain's rules (decision 14.39): what every reader of a stored stream
+    /// `pages` of an `aggregate` stream, read from the store, upcast through the
+    /// aggregate's rules (decision 14.39): what every reader of a stored stream
     /// is handed, so a reader outside the kernel (an embedder's own read of a
-    /// stream) calls this rather than decode what the store holds. A domain
+    /// stream) calls this rather than decode what the store holds. An aggregate
     /// with no upcaster answers `pages` as they are.
     pub async fn upcast_pages(
         &self,
-        domain: &str,
+        aggregate: &str,
         pages: Vec<angzarr_proto::v1::EventPage>,
     ) -> Result<Vec<angzarr_proto::v1::EventPage>, super::error::UpcastError> {
-        match self.upcast_port(domain) {
+        match self.upcast_port(aggregate) {
             None => Ok(pages),
-            Some(port) => super::upcast::upcast_pages(port, domain, &pages).await,
+            Some(port) => super::upcast::upcast_pages(port, aggregate, &pages).await,
         }
     }
 
-    /// What `domain`'s incoming payloads are upcast through, if anything.
-    pub(crate) fn upcast_port(&self, domain: &str) -> Option<&dyn UpcastPort> {
-        self.domains.get(domain)?.upcast.as_deref()
+    /// What `aggregate`'s incoming payloads are upcast through, if anything.
+    pub(crate) fn upcast_port(&self, aggregate: &str) -> Option<&dyn UpcastPort> {
+        self.aggregates.get(aggregate)?.upcast.as_deref()
     }
 
-    /// Whether a load may start from `snapshot` of a `domain` stream
+    /// Whether a load may start from `snapshot` of an `aggregate` stream
     /// (docs/design/snapshots.md §3): its state's type, by the name its
     /// type URL ends in, is the registered state's (decision 14.101), and its rules version passes the default
     /// compatibility rule against the registered one ([`compatible`]). A
     /// snapshot that fails is not offered: the stream is replayed from its
     /// events, never migrated.
-    pub fn snapshot_usable(&self, domain: &str, snapshot: &Snapshot) -> bool {
-        let Some(listed) = self.domains.get(domain) else {
+    pub fn snapshot_usable(&self, aggregate: &str, snapshot: &Snapshot) -> bool {
+        let Some(listed) = self.aggregates.get(aggregate) else {
             return false;
         };
         let described = listed.described();
@@ -539,37 +538,39 @@ impl Catalog {
             .map(|projector| projector.name.as_str())
     }
 
-    /// The domains handled here, in name order.
-    pub fn domains(&self) -> impl Iterator<Item = &str> {
-        self.domains.keys().map(String::as_str)
+    /// The aggregates handled here, in name order.
+    pub fn aggregates(&self) -> impl Iterator<Item = &str> {
+        self.aggregates.keys().map(String::as_str)
     }
 
-    /// The domains a coordinator elsewhere handles, in name order.
+    /// The aggregates a coordinator elsewhere handles, in name order.
     pub fn remotes(&self) -> impl Iterator<Item = &str> {
         self.remotes.iter().map(String::as_str)
     }
 
-    /// `domain`'s name as a component of an application, what a host's
+    /// `aggregate`'s name as a component of an application, what a host's
     /// `component` entry lists it by (decision 14.50's default
-    /// `component_name`): an aggregate's is its domain, a process
-    /// manager's `pmg-` and its domain. `None` for a domain not handled
+    /// `component_name`): an aggregate's is its aggregate, a process
+    /// manager's `pmg-` and its aggregate. `None` for an aggregate not handled
     /// here.
-    pub fn component_name(&self, domain: &str) -> Option<String> {
-        match self.kind(domain) {
-            ComponentKind::ProcessManager => Some(format!("pmg-{domain}")),
+    pub fn component_name(&self, aggregate: &str) -> Option<String> {
+        match self.kind(aggregate) {
+            ComponentKind::ProcessManager => Some(format!("pmg-{aggregate}")),
             ComponentKind::Unspecified => None,
-            _ => Some(domain.to_string()),
+            _ => Some(aggregate.to_string()),
         }
     }
 }
 
 /// Whether reader `descriptor` (a policy's or a projector's) reads
-/// `domain`'s events.
-fn reads(descriptor: &ComponentDescriptor, domain: &str) -> bool {
+/// `aggregate`'s events.
+fn reads(descriptor: &ComponentDescriptor, aggregate: &str) -> bool {
     use component_descriptor::Kind;
     match &descriptor.kind {
-        Some(Kind::Policy(policy)) => policy.input_domains.iter().any(|d| d == domain),
-        Some(Kind::Projector(projector)) => projector.input_domains.iter().any(|d| d == domain),
+        Some(Kind::Policy(policy)) => policy.input_aggregates.iter().any(|d| d == aggregate),
+        Some(Kind::Projector(projector)) => {
+            projector.input_aggregates.iter().any(|d| d == aggregate)
+        }
         _ => false,
     }
 }

@@ -9,7 +9,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use angzarr_router::domain::{DomainDispatch, Emit, FactEmit};
+use angzarr_router::aggregate::{AggregateDispatch, Emit, FactEmit};
 use angzarr_router::error::{Bug, BugExt, CodedError, HandlerError, Refusal, RetryableStatus};
 use angzarr_router::policy::{self, PolicyDispatch};
 use angzarr_router::process_manager::{ProcessManagerDispatch, Reaction};
@@ -107,7 +107,7 @@ pub fn any_of<M: prost::Message + prost::Name>(msg: &M) -> prost_types::Any {
     }
 }
 
-/// A page whose body is the domain event `event`.
+/// A page whose body is the aggregate event `event`.
 pub fn event_page(sequence: u64, event: prost_types::Any) -> pb::EventPage {
     pb::EventPage {
         body: Some(pb::event_page::Body::Event(event)),
@@ -149,7 +149,7 @@ pub fn fact_page(payload: prost_types::Any, external_id: &str) -> pb::FactPage {
 // ---------------------------------------------------------------------------
 
 /// Build the CounterAggregate dispatch table (appliers and handlers).
-pub fn counter_aggregate(observed: ObservedSink) -> DomainDispatch<CounterState> {
+pub fn counter_aggregate(observed: ObservedSink) -> AggregateDispatch<CounterState> {
     let rebuilder = Rebuilder::of_message().apply(
         "test.counter.Increased",
         |state: &mut CounterState, event| {
@@ -163,7 +163,7 @@ pub fn counter_aggregate(observed: ObservedSink) -> DomainDispatch<CounterState>
         },
     );
 
-    DomainDispatch::new("counter", "counter", rebuilder)
+    AggregateDispatch::new("counter", "counter", rebuilder)
         // n > 0 emits n Increased; n == 0 is refused with its typed refusal.
         .on_command("test.counter.IncreaseBy", move |any, state, ctx| {
             // Record the historical-state evidence (host state never crosses).
@@ -207,13 +207,13 @@ pub struct ProjectorState {
     pub count: u32,
 }
 
-/// Build the CounterProjector dispatch table: over `domains` it folds each
+/// Build the CounterProjector dispatch table: over `aggregates` it folds each
 /// Increased event into a running count, then finishes into a projection
 /// payload, the CounterProjectorState carrying that count. A run from any
-/// other domain folds nothing (C-0713).
-pub fn counter_projector(domains: &[&str]) -> ProjectorDispatch<ProjectorState> {
+/// other aggregate folds nothing (C-0713).
+pub fn counter_projector(aggregates: &[&str]) -> ProjectorDispatch<ProjectorState> {
     ProjectorDispatch::new("counter-projector", ProjectorState::default)
-        .for_domains(domains.iter().copied())
+        .for_aggregates(aggregates.iter().copied())
         .on_event(
             "test.counter.Increased",
             |state: &mut ProjectorState, event, _ctx| {
@@ -233,13 +233,13 @@ pub fn counter_projector(domains: &[&str]) -> ProjectorDispatch<ProjectorState> 
         })
 }
 
-/// A run of `n` Increased events whose cover carries `domain` — the
+/// A run of `n` Increased events whose cover carries `aggregate` — the
 /// projector's delivery.
-pub fn delivery(domain: &str, n: u32) -> cpb::ProjectRequest {
+pub fn delivery(aggregate: &str, n: u32) -> cpb::ProjectRequest {
     cpb::ProjectRequest {
         events: Some(pb::EventBook {
             cover: Some(pb::Cover {
-                domain: domain.to_string(),
+                aggregate: aggregate.to_string(),
                 ..Default::default()
             }),
             pages: (0..u64::from(n))
@@ -290,12 +290,12 @@ fn reserve_output() -> cpb::Output {
 }
 
 /// React's request: a book holding one event of `event_fq` in the
-/// "counter" domain at sequence `seq`.
+/// "counter" aggregate at sequence `seq`.
 pub fn policy_event_source(event_fq: &str, seq: u64) -> cpb::ReactRequest {
     cpb::ReactRequest {
         events: Some(pb::EventBook {
             cover: Some(pb::Cover {
-                domain: "counter".to_string(),
+                aggregate: "counter".to_string(),
                 ..Default::default()
             }),
             pages: vec![event_page(
@@ -446,10 +446,10 @@ pub fn uuid_of(label: &str) -> pb::Uuid {
     }
 }
 
-/// A cover in `domain` with the root for `label`.
-pub fn cover_of(domain: &str, label: &str) -> pb::Cover {
+/// A cover in `aggregate` with the root for `label`.
+pub fn cover_of(aggregate: &str, label: &str) -> pb::Cover {
     pb::Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(uuid_of(label)),
         ..Default::default()
     }
@@ -546,12 +546,12 @@ pub fn metadata_projector(seen: MetaSink) -> ProjectorDispatch<()> {
     )
 }
 
-/// The ledger aggregate (domain "ledger") over CounterState: Increased folds
+/// The ledger aggregate (aggregate "ledger") over CounterState: Increased folds
 /// count += 1 and records the page sequence it applied; a starting state
 /// decodes as CounterState; IncreaseBy records the handled cover and emits one
 /// Increased; the only fact, Increased, is recorded as received and flagged
 /// by a CounterState carrying the count it brings the ledger to.
-pub fn ledger_aggregate(seen: CoverSink, applied: SequenceSink) -> DomainDispatch<CounterState> {
+pub fn ledger_aggregate(seen: CoverSink, applied: SequenceSink) -> AggregateDispatch<CounterState> {
     let rebuilder = Rebuilder::of_message().apply_with_context(
         "test.counter.Increased",
         move |state: &mut CounterState, _, ctx| {
@@ -560,7 +560,7 @@ pub fn ledger_aggregate(seen: CoverSink, applied: SequenceSink) -> DomainDispatc
             Ok(())
         },
     );
-    DomainDispatch::new("ledger", "ledger", rebuilder)
+    AggregateDispatch::new("ledger", "ledger", rebuilder)
         .on_command("test.counter.IncreaseBy", move |_cmd, _state, cctx| {
             seen.lock().unwrap().push(cctx.cover.clone());
             Ok(Emit::of([increased_any()]))
@@ -905,14 +905,14 @@ fn add_item_emit(item: String, returns: &AddItemReturns) -> Emit<orders::v1::Ord
     }
 }
 
-/// The order aggregate (domain "order") behaving as `behaviour`: AddItem
+/// The order aggregate (aggregate "order") behaving as `behaviour`: AddItem
 /// records what business code saw in `seen`, then fails or answers its
 /// Emit; Acknowledge answers no events; the fact ItemDelivered is recorded
 /// as received (or as `behaviour.fact` says).
 pub fn order_aggregate(
     behaviour: OrderBehaviour,
     seen: OrderSink,
-) -> DomainDispatch<orders::v1::OrderState> {
+) -> AggregateDispatch<orders::v1::OrderState> {
     let facts = seen.clone();
     let OrderBehaviour {
         rules_version,
@@ -920,7 +920,7 @@ pub fn order_aggregate(
         returns,
         fact,
     } = behaviour;
-    DomainDispatch::new("order", "order", order_rebuilder())
+    AggregateDispatch::new("order", "order", order_rebuilder())
         .with_rules_version(rules_version)
         .on_command("orders.v1.AddItem", move |cmd, state, cctx| {
             let item = angzarr_router::decode_message::<orders::v1::AddItem>(&cmd.value)?.item;

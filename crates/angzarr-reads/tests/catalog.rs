@@ -22,7 +22,7 @@ fn reads_errors_have_catalog_messages() {
     let samples = angzarr_reads::diagnostic_samples();
     let sampled: BTreeSet<String> = samples.iter().map(|d| d.code().to_string()).collect();
     let expected: BTreeSet<String> = [
-        "angzarr-reads-no-domain",
+        "angzarr-reads-no-aggregate",
         "angzarr-reads-bad-root",
         "angzarr-reads-empty-edition",
         "angzarr-reads-bad-correlation",

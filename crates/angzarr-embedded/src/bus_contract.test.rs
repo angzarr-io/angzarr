@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_bus::contract::{
-    Brokerish, Carry, Delivery, Domains, Failing, Harness, React, Scripted, Sink, Wake,
+    Aggregates, Brokerish, Carry, Delivery, Failing, Harness, React, Scripted, Sink, Wake,
 };
 use angzarr_bus::{Pumped, RetryPolicy, StoreTransport};
 use angzarr_ports::faulty::{Fault, FaultyStore};
@@ -73,7 +73,7 @@ impl PolicyComponent for Reacting {
         &self.name
     }
 
-    fn input_domains(&self) -> &[String] {
+    fn input_aggregates(&self) -> &[String] {
         &self.sources
     }
     fn sends(&self) -> &[String] {
@@ -103,10 +103,10 @@ impl PolicyComponent for Reacting {
         })
     }
 
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        _: &cpb::TranslateRequest,
-    ) -> Result<cpb::TranslateResponse, CodedError> {
+        _: &cpb::ReactToRefusalRequest,
+    ) -> Result<cpb::ReactResponse, CodedError> {
         Err(CodedError::bug("toy-relay-translates-nothing", []))
     }
 }
@@ -155,7 +155,7 @@ fn clock() -> Timestamp {
     instant(100)
 }
 
-/// The kernel over the toy domains, its retries off (a failed commit is
+/// The kernel over the toy aggregates, its retries off (a failed commit is
 /// handed back at once) and its dead letters logged, the store faulty on
 /// demand: the bus's commits go through the faults, the suite's appends
 /// and reads straight to the store.
@@ -203,8 +203,8 @@ impl Harness for Embedded {
         crate::Bus<'h, FaultyStore<MemoryStore>, Brokerish<StoreFed<'h, FaultyStore<MemoryStore>>>>;
     type Scripted<'h> = crate::Bus<'h, FaultyStore<MemoryStore>, Brokerish<Pumped<Scripted>>>;
 
-    fn domains(&self) -> Domains {
-        Domains {
+    fn aggregates(&self) -> Aggregates {
+        Aggregates {
             first: "account".to_string(),
             second: "shelf".to_string(),
             target: "ledger".to_string(),
@@ -265,7 +265,7 @@ impl Harness for Embedded {
         let stored = pages(self.memory(), stream);
         let fresh = stored.last().is_none_or(angzarr_ports::tombstone::is);
         let sampled = at(10 + id as i64);
-        let handled = match (stream.domain.as_str(), fresh) {
+        let handled = match (stream.aggregate.as_str(), fresh) {
             ("account", true) => {
                 let book = command(stream.clone(), AccountCmd::Open.to_any()).id(id);
                 self.kernel

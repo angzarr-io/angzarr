@@ -5,11 +5,11 @@ use coded_diagnostic::Report;
 
 use super::*;
 
-fn domain(name: &str, language: &str) -> ComponentConfig {
+fn aggregate(name: &str, language: &str) -> ComponentConfig {
     ComponentConfig {
         name: name.to_string(),
         language: language.to_string(),
-        kind: ComponentKindConfig::Domain,
+        kind: ComponentKindConfig::Aggregate,
         upcasts: None,
         launch: None,
         entry: Vec::new(),
@@ -56,16 +56,16 @@ fn the_built_in_languages_are_rust_in_process_and_python_by_uv() {
 
 #[test]
 fn python_defaults_to_uv_run_locked_then_its_entry() {
-    let mut player = domain("player", "python");
+    let mut player = aggregate("player", "python");
     player.entry = strings(&["-m", "player.serve"]);
-    player.dir = Some(PathBuf::from("domains/player"));
+    player.dir = Some(PathBuf::from("aggregates/player"));
     player.env = BTreeMap::from([("K".to_string(), "v".to_string())]);
     assert_eq!(
         placed(&player),
         Ok(Placement::Remote(Launch {
             program: "uv".to_string(),
             args: strings(&["run", "--locked", "-m", "player.serve"]),
-            dir: Some(PathBuf::from("domains/player")),
+            dir: Some(PathBuf::from("aggregates/player")),
             env: BTreeMap::from([("K".to_string(), "v".to_string())]),
         }))
     );
@@ -74,7 +74,7 @@ fn python_defaults_to_uv_run_locked_then_its_entry() {
 /// `launch` replaces the default and the entry entirely.
 #[test]
 fn a_configured_launch_overrides_the_default() {
-    let mut player = domain("player", "python");
+    let mut player = aggregate("player", "python");
     player.entry = strings(&["-m", "player.serve"]);
     player.launch = Some(strings(&["python3", "serve.py", "--fast"]));
     assert_eq!(
@@ -89,14 +89,17 @@ fn a_configured_launch_overrides_the_default() {
 }
 
 #[test]
-fn a_rust_domain_without_a_launch_is_in_process() {
-    assert_eq!(placed(&domain("table", "rust")), Ok(Placement::InProcess));
+fn a_rust_aggregate_without_a_launch_is_in_process() {
+    assert_eq!(
+        placed(&aggregate("table", "rust")),
+        Ok(Placement::InProcess)
+    );
 }
 
-/// A Rust domain may be remote too: a `launch` makes it a child.
+/// A Rust aggregate may be remote too: a `launch` makes it a child.
 #[test]
-fn a_rust_domain_with_a_launch_is_remote() {
-    let mut table = domain("table", "rust");
+fn a_rust_aggregate_with_a_launch_is_remote() {
+    let mut table = aggregate("table", "rust");
     table.launch = Some(strings(&["./target/release/table-server"]));
     assert_eq!(
         placed(&table),
@@ -116,13 +119,13 @@ fn a_rust_domain_with_a_launch_is_remote() {
 fn a_loaded_language_with_no_default_needs_a_launch() {
     let go = Language::child("go");
     assert_eq!(
-        go.placement(&domain("dealer", "go")),
+        go.placement(&aggregate("dealer", "go")),
         Err(HostError::NoLaunch {
-            domain: "dealer".to_string(),
+            aggregate: "dealer".to_string(),
             language: "go".to_string(),
         })
     );
-    let mut dealer = domain("dealer", "go");
+    let mut dealer = aggregate("dealer", "go");
     dealer.launch = Some(strings(&["./bin/dealer"]));
     assert!(matches!(go.placement(&dealer), Ok(Placement::Remote(_))));
 }
@@ -131,7 +134,7 @@ fn a_loaded_language_with_no_default_needs_a_launch() {
 #[test]
 fn a_loaded_language_launches_by_its_default() {
     let node = Language::child("node").launched_by(["node"]);
-    let mut dealer = domain("dealer", "node");
+    let mut dealer = aggregate("dealer", "node");
     dealer.entry = strings(&["dealer.js"]);
     assert_eq!(
         node.placement(&dealer),
@@ -152,8 +155,8 @@ fn a_loaded_language_launches_by_its_default() {
 #[test]
 fn a_language_not_loaded_is_refused_with_its_key_path_and_the_loaded_languages() {
     let text = stamped(
-        "component:\n  - name: table\n    kind: domain\n    language: rust\n  \
-         - name: dealer\n    kind: domain\n    language: go\n    launch: [./bin/dealer]\n",
+        "component:\n  - name: table\n    kind: aggregate\n    language: rust\n  \
+         - name: dealer\n    kind: aggregate\n    language: go\n    launch: [./bin/dealer]\n",
     );
     let config = parse(&text, "angzarr.yaml").unwrap();
     assert_eq!(
@@ -176,28 +179,28 @@ fn a_language_not_loaded_is_refused_with_its_key_path_and_the_loaded_languages()
 
 #[test]
 fn an_empty_launch_is_refused() {
-    let mut player = domain("player", "python");
+    let mut player = aggregate("player", "python");
     player.launch = Some(Vec::new());
     assert_eq!(
         placed(&player),
         Err(HostError::EmptyLaunch {
-            domain: "player".to_string(),
+            aggregate: "player".to_string(),
         })
     );
 }
 
 /// Only an aggregate is served through the host's listener: a policy, a
 /// projector or an upcaster given an `expose` is refused at start, before
-/// any child starts, whatever its language. A domain's is accepted.
+/// any child starts, whatever its language. An aggregate's is accepted.
 #[test]
-fn exposing_anything_but_a_domain_is_refused_at_start() {
+fn exposing_anything_but_an_aggregate_is_refused_at_start() {
     for kind in [
         ComponentKindConfig::Policy,
         ComponentKindConfig::Projector,
         ComponentKindConfig::Upcaster,
     ] {
         for expose in [Expose::Loopback, Expose::Ip] {
-            let mut component = domain("table-player", "rust");
+            let mut component = aggregate("table-player", "rust");
             component.kind = kind;
             component.upcasts = Some("table".to_string());
             component.expose = expose;
@@ -208,14 +211,14 @@ fn exposing_anything_but_a_domain_is_refused_at_start() {
             assert_eq!(
                 crate::Host::start(config).err(),
                 Some(HostError::NotExposable {
-                    domain: "table-player".to_string(),
+                    aggregate: "table-player".to_string(),
                     kind: kind.as_str().to_string(),
                 }),
                 "{kind:?} exposed {expose:?}"
             );
         }
     }
-    let mut table = domain("table", "rust");
+    let mut table = aggregate("table", "rust");
     table.expose = Expose::Ip;
     let host = crate::Host::start(HostConfig {
         components: vec![table],
@@ -266,9 +269,9 @@ mod strict {
     #[test]
     fn a_valid_config_reads() {
         let text =
-            stamped("component:\n  - name: player\n    kind: domain\n    language: python\n");
+            stamped("component:\n  - name: player\n    kind: aggregate\n    language: python\n");
         let config = parse(&text, "angzarr.yaml").unwrap();
-        assert_eq!(config.components, [domain("player", "python")]);
+        assert_eq!(config.components, [aggregate("player", "python")]);
     }
 
     /// An unknown key, at its path, under the reader's code, naming the
@@ -343,7 +346,7 @@ fn the_retry_and_policy_settings_are_the_kernels() {
 }
 
 /// The config's `store.snapshots` is the kernel's snapshot policy: one at
-/// every write by default, its `every` for every domain, and a domain's own
+/// every write by default, its `every` for every aggregate, and an aggregate's own
 /// in its place.
 #[test]
 fn the_store_snapshots_setting_is_the_kernels_snapshot_policy() {
@@ -356,15 +359,15 @@ fn the_store_snapshots_setting_is_the_kernels_snapshot_policy() {
     );
     let config = SnapshotsConfig {
         every: n(4),
-        domain: BTreeMap::from([
-            ("table".to_string(), DomainSnapshots { every: n(2) }),
-            ("seat".to_string(), DomainSnapshots { every: n(9) }),
+        aggregate: BTreeMap::from([
+            ("table".to_string(), AggregateSnapshots { every: n(2) }),
+            ("seat".to_string(), AggregateSnapshots { every: n(9) }),
         ]),
     };
     assert_eq!(
         snapshot_policy(&config),
         SnapshotPolicy::every(n(4))
-            .domain("table", n(2))
-            .domain("seat", n(9))
+            .aggregate("table", n(2))
+            .aggregate("seat", n(9))
     );
 }

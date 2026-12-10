@@ -74,8 +74,8 @@ pub trait TransportHarness {
     fn carry(&self) -> Carry {
         Carry::Exact
     }
-    /// A domain whose streams the checks append to.
-    fn domain(&self) -> String;
+    /// An aggregate whose streams the checks append to.
+    fn aggregate(&self) -> String;
     /// A new transport over the harness's durable state: built again after
     /// another is dropped, it is that transport reopened. Held deliveries
     /// are delivered again within the deadline. The harness wraps what it
@@ -114,8 +114,8 @@ impl<H: TransportHarness> TransportHarness for Brokered<H> {
         Carry::Broker
     }
 
-    fn domain(&self) -> String {
-        self.0.domain()
+    fn aggregate(&self) -> String {
+        self.0.aggregate()
     }
 
     fn transport(&self, carry: Carry) -> Self::Transport<'_> {
@@ -150,10 +150,10 @@ const WAITS: usize = 64;
 /// Each delivery names its stream and sequence, its key is its stream's,
 /// and its body is the stored event or a reference the store resolves.
 pub async fn a_delivery_carries_its_stream_sequence_key_and_body<H: TransportHarness>(harness: H) {
-    let a = stream(&harness.domain(), 1);
+    let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 2).await;
     let transport = harness.transport(harness.carry());
-    let scope = Scope::domain(&harness.domain());
+    let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let wait = received(&harness, &sink, 2, "two deliveries");
     running(
@@ -184,9 +184,9 @@ pub async fn a_delivery_carries_its_stream_sequence_key_and_body<H: TransportHar
 pub async fn an_unsettled_delivery_is_delivered_again_after_reopening<H: TransportHarness>(
     harness: H,
 ) {
-    let a = stream(&harness.domain(), 1);
+    let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 1).await;
-    let scope = Scope::domain(&harness.domain());
+    let scope = Scope::aggregate(&harness.aggregate());
     {
         let transport = harness.transport(harness.carry());
         let sink = Taking::manual();
@@ -216,9 +216,9 @@ pub async fn an_unsettled_delivery_is_delivered_again_after_reopening<H: Transpo
 pub async fn a_handled_and_recorded_delivery_is_not_delivered_again<H: TransportHarness>(
     harness: H,
 ) {
-    let a = stream(&harness.domain(), 1);
+    let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 1).await;
-    let scope = Scope::domain(&harness.domain());
+    let scope = Scope::aggregate(&harness.aggregate());
     let handled = {
         let transport = harness.transport(harness.carry());
         let sink = Taking::manual();
@@ -263,11 +263,14 @@ pub async fn a_handled_and_recorded_delivery_is_not_delivered_again<H: Transport
 pub async fn a_transport_starts_each_stream_at_the_mark_it_is_opened_with<H: TransportHarness>(
     harness: H,
 ) {
-    let (a, b) = (stream(&harness.domain(), 1), stream(&harness.domain(), 2));
+    let (a, b) = (
+        stream(&harness.aggregate(), 1),
+        stream(&harness.aggregate(), 2),
+    );
     append(&harness, &a, 3).await;
     append(&harness, &b, 1).await;
     let transport = harness.transport(harness.carry());
-    let scope = Scope::domain(&harness.domain());
+    let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let marks = [(a.clone(), 2)];
     let steps = |_: StopHandle| async {
@@ -291,10 +294,10 @@ pub async fn a_transport_starts_each_stream_at_the_mark_it_is_opened_with<H: Tra
 
 /// Why: an edition is a stream of its own, its sequences apart from main's.
 /// Two covers that differ only in edition start each at its own mark; a
-/// transport that keys marks by domain and root alone starts one at the
+/// transport that keys marks by aggregate and root alone starts one at the
 /// other's.
 pub async fn two_editions_of_a_root_start_each_at_its_own_mark<H: TransportHarness>(harness: H) {
-    let main = stream(&harness.domain(), 1);
+    let main = stream(&harness.aggregate(), 1);
     let edition = Cover {
         edition: Some("what-if".to_string()),
         ..main.clone()
@@ -303,7 +306,7 @@ pub async fn two_editions_of_a_root_start_each_at_its_own_mark<H: TransportHarne
     // Forked at main's head (3), its own event at 4.
     append(&harness, &edition, 1).await;
     let transport = harness.transport(harness.carry());
-    let scope = Scope::domain(&harness.domain());
+    let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let marks = [(main.clone(), 2), (edition.clone(), 4)];
     let steps = |_: StopHandle| async {
@@ -337,10 +340,10 @@ fn starts(sink: &Taking) -> Vec<(Cover, u64)> {
 /// A delivery settled held with no delay is delivered again, its attempt
 /// one more where the transport counts attempts.
 pub async fn a_held_delivery_is_delivered_again_one_attempt_more<H: TransportHarness>(harness: H) {
-    let a = stream(&harness.domain(), 1);
+    let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 1).await;
     let transport = harness.transport(harness.carry());
-    let scope = Scope::domain(&harness.domain());
+    let scope = Scope::aggregate(&harness.aggregate());
     let held = Settle::Held {
         after: Some(Duration::ZERO),
     };
@@ -365,10 +368,10 @@ pub async fn a_held_delivery_is_delivered_again_one_attempt_more<H: TransportHar
 /// A delivery held for an hour is not delivered again now, nor anything
 /// after it on its stream.
 pub async fn a_held_delivery_waits_out_its_delay<H: TransportHarness>(harness: H) {
-    let a = stream(&harness.domain(), 1);
+    let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 2).await;
     let transport = harness.transport(harness.carry());
-    let scope = Scope::domain(&harness.domain());
+    let scope = Scope::aggregate(&harness.aggregate());
     let held = Settle::Held {
         after: Some(Duration::from_secs(3600)),
     };
@@ -389,15 +392,15 @@ pub async fn a_held_delivery_waits_out_its_delay<H: TransportHarness>(harness: H
 /// stream one: a stream's second waits for its first.
 pub async fn credit_bounds_what_is_unsettled<H: TransportHarness>(harness: H) {
     let (a, b, c) = (
-        stream(&harness.domain(), 1),
-        stream(&harness.domain(), 2),
-        stream(&harness.domain(), 3),
+        stream(&harness.aggregate(), 1),
+        stream(&harness.aggregate(), 2),
+        stream(&harness.aggregate(), 3),
     );
     for s in [&a, &b, &c] {
         append(&harness, s, 2).await;
     }
     let transport = harness.transport(harness.carry());
-    let scope = Scope::domain(&harness.domain());
+    let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::manual();
     let steps = |_: StopHandle| async {
         received(&harness, &sink, 2, "the first two").await;
@@ -424,12 +427,12 @@ pub async fn credit_bounds_what_is_unsettled<H: TransportHarness>(harness: H) {
 pub async fn a_purged_stream_delivers_its_tombstone_then_what_follows<H: TransportHarness>(
     harness: H,
 ) {
-    let a = stream(&harness.domain(), 1);
+    let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 1).await;
     harness.purge(&a).await;
     append(&harness, &a, 1).await;
     let transport = harness.transport(harness.carry());
-    let scope = Scope::domain(&harness.domain());
+    let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let wait = received(&harness, &sink, 2, "the tombstone, then what follows it");
     let marks = [(a.clone(), 1)];
@@ -462,7 +465,7 @@ pub async fn a_transport_with_nothing_to_deliver_ends_only_when_it_is_stopped<
     harness: H,
 ) {
     let transport = harness.transport(harness.carry());
-    let scope = Scope::domain(&harness.domain());
+    let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let (handle, stopped) = stop();
     let mut run = pin!(transport.run(opening(&scope, credit(1), &[]), &sink, stopped));
@@ -484,10 +487,10 @@ pub async fn a_transport_with_nothing_to_deliver_ends_only_when_it_is_stopped<
 pub async fn a_stop_drains_what_is_in_flight_and_delivers_nothing_new<H: TransportHarness>(
     harness: H,
 ) {
-    let a = stream(&harness.domain(), 1);
+    let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 3).await;
     let transport = harness.transport(harness.carry());
-    let scope = Scope::domain(&harness.domain());
+    let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::manual();
     let (handle, stopped) = stop();
     let mut run = pin!(transport.run(opening(&scope, credit(1), &[]), &sink, stopped));
@@ -512,8 +515,8 @@ pub async fn a_stop_drains_what_is_in_flight_and_delivers_nothing_new<H: Transpo
 /// opened over what was recorded, is delivered what the first did not
 /// receive. A broker that counts a delivery taken on receipt would lose it.
 pub async fn a_delivery_taken_as_the_stop_fires_is_not_lost<H: TransportHarness>(harness: H) {
-    let a = stream(&harness.domain(), 1);
-    let scope = Scope::domain(&harness.domain());
+    let a = stream(&harness.aggregate(), 1);
+    let scope = Scope::aggregate(&harness.aggregate());
     let transport = harness.transport(harness.carry());
     let sink = Taking::handling();
     let steps = |_: StopHandle| async {
@@ -552,10 +555,10 @@ pub async fn a_delivery_taken_as_the_stop_fires_is_not_lost<H: TransportHarness>
 pub async fn a_transport_is_attached_once_before_its_first_delivery<H: TransportHarness>(
     harness: H,
 ) {
-    let a = stream(&harness.domain(), 1);
+    let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 1).await;
     let transport = harness.transport(harness.carry());
-    let scope = Scope::domain(&harness.domain());
+    let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let wait = received(&harness, &sink, 1, "the delivery");
     running(
@@ -579,10 +582,13 @@ pub async fn a_transport_is_attached_once_before_its_first_delivery<H: Transport
 pub async fn a_stream_opened_now_delivers_only_what_follows_the_attach<H: TransportHarness>(
     harness: H,
 ) {
-    let (a, b) = (stream(&harness.domain(), 1), stream(&harness.domain(), 2));
+    let (a, b) = (
+        stream(&harness.aggregate(), 1),
+        stream(&harness.aggregate(), 2),
+    );
     append(&harness, &a, 2).await;
     let transport = harness.transport(harness.carry());
-    let scope = Scope::domain(&harness.domain());
+    let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let steps = |_: StopHandle| async {
         attached(&harness, &sink).await;
@@ -605,10 +611,10 @@ pub async fn a_stream_opened_now_delivers_only_what_follows_the_attach<H: Transp
 
 /// A stop fired before the run begins delivers nothing: it ends at once.
 pub async fn a_stop_fired_before_the_run_delivers_nothing<H: TransportHarness>(harness: H) {
-    let a = stream(&harness.domain(), 1);
+    let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 2).await;
     let transport = harness.transport(harness.carry());
-    let scope = Scope::domain(&harness.domain());
+    let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let (handle, stopped) = stop();
     handle.fire();
@@ -700,9 +706,9 @@ pub const CHECKS: &[&str] = &[
     "a_stream_opened_now_delivers_only_what_follows_the_attach",
 ];
 
-fn stream(domain: &str, n: u8) -> Cover {
+fn stream(aggregate: &str, n: u8) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(Uuid::from_bytes([n; 16])),
         edition: None,
     }

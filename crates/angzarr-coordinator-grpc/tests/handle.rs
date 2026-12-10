@@ -21,7 +21,7 @@ use angzarr_proto::v1::{
 use angzarr_proto_transport_distributed::v1::{command_result, Accepted, CommandResult};
 use counter::{
     bearing, command, command_of, commands, counted, cover, events, fact_of, from_sequence,
-    presenting, serve, DOMAIN, LIMIT_REACHED, OTHER, OVERFLOW, READER, SEVEN, WRITER,
+    presenting, serve, AGGREGATE, LIMIT_REACHED, OTHER, OVERFLOW, READER, SEVEN, WRITER,
 };
 use test_dir::TestDir;
 use tonic::Code;
@@ -79,7 +79,7 @@ async fn a_fact_with_a_valid_bearer_is_applied_and_read_back_by_get_events() {
 }
 
 /// Why: no credential is UNAUTHENTICATED under the gate's own key, shown as
-/// it is (not as a hidden domain), and nothing is written.
+/// it is (not as a hidden aggregate), and nothing is written.
 #[tokio::test]
 async fn a_request_with_no_bearer_is_unauthenticated_and_writes_nothing() {
     let dir = TestDir::new("handle-none");
@@ -155,7 +155,7 @@ async fn a_malformed_authorization_is_unauthenticated_before_the_gate() {
 /// Why: the allowlist is closed. A body kind a principal may not send (a
 /// reader's command or fact) and a type it may not send (a writer's
 /// command or fact of an unlisted type) are each refused, answered as the
-/// endpoint answers a domain it does not serve (the gate contract), the
+/// endpoint answers an aggregate it does not serve (the gate contract), the
 /// real reasons going to the audit sink, and nothing is written.
 #[tokio::test]
 async fn a_body_the_allowlist_forbids_is_refused_and_writes_nothing() {
@@ -187,11 +187,11 @@ async fn a_body_the_allowlist_forbids_is_refused_and_writes_nothing() {
         );
     for status in statuses {
         assert_eq!(status.code(), Code::NotFound);
-        assert_eq!(status.message(), "counter-unknown-domain");
+        assert_eq!(status.message(), "counter-unknown-aggregate");
         let info = error_info(&status).expect("keyed");
         assert_eq!(
-            info.metadata.get("domain").map(String::as_str),
-            Some(DOMAIN)
+            info.metadata.get("aggregate").map(String::as_str),
+            Some(AGGREGATE)
         );
     }
 
@@ -434,7 +434,7 @@ async fn end_edition_ends_every_forked_stream_and_is_an_administrators() {
     let channel = support::uds(&harness.path).await;
     let root = angzarr_proto::uuid::Uuid::try_from(&cover(2).root.unwrap()).unwrap();
     let stream = StreamRef {
-        domain: DOMAIN,
+        aggregate: AGGREGATE,
         root,
         edition: Some("what-if"),
     };
@@ -476,11 +476,11 @@ async fn end_edition_ends_every_forked_stream_and_is_an_administrators() {
 }
 
 /// C-0832, C-0957: ListStreams answers one cover per stream, of every
-/// domain or of the one asked for; each one the caller may list (a read is
+/// aggregate or of the one asked for; each one the caller may list (a read is
 /// a filter: another's stream is absent, and a caller that may not list
 /// sees none).
 #[tokio::test]
-async fn list_streams_answers_each_listable_stream_of_the_domain_asked() {
+async fn list_streams_answers_each_listable_stream_of_the_aggregate_asked() {
     use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
     use angzarr_proto_transport_distributed::v1::ListStreamsRequest;
     use tokio_stream::StreamExt;
@@ -494,10 +494,10 @@ async fn list_streams_answers_each_listable_stream_of_the_domain_asked() {
             .await
             .expect("applied");
     }
-    let list = |domain: Option<&str>, token: &str| {
+    let list = |aggregate: Option<&str>, token: &str| {
         let mut q = EventQueryServiceClient::new(channel.clone());
         let request = ListStreamsRequest {
-            domain: domain.map(str::to_string),
+            aggregate: aggregate.map(str::to_string),
         };
         let token = token.to_string();
         async move {
@@ -515,7 +515,7 @@ async fn list_streams_answers_each_listable_stream_of_the_domain_asked() {
     };
 
     assert_eq!(list(None, WRITER).await, [cover(7), cover(8)]);
-    assert_eq!(list(Some(DOMAIN), WRITER).await, [cover(7), cover(8)]);
+    assert_eq!(list(Some(AGGREGATE), WRITER).await, [cover(7), cover(8)]);
     assert_eq!(list(Some("payment"), WRITER).await, []);
     assert_eq!(list(None, SEVEN).await, [cover(7)]);
     assert_eq!(list(None, READER).await, []);

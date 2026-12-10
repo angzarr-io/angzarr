@@ -109,7 +109,7 @@ impl Orders {
             .next_sequence;
         store
             .write(Write::append(
-                sref(&order()).domain,
+                sref(&order()).aggregate,
                 sref(&order()),
                 head,
                 &[note(head)],
@@ -172,14 +172,14 @@ fn accepted(type_url: &str) -> Accepted {
 /// A losing script: every delivery loses the race.
 const ALWAYS: usize = usize::MAX;
 
-fn descriptor(name: &str, domain: &str, rules_version: &str) -> ComponentDescriptor {
+fn descriptor(name: &str, aggregate: &str, rules_version: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
         rules_version: rules_version.to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
-            domain: domain.to_string(),
+            aggregate: aggregate.to_string(),
             state: Some(StateDescriptor {
-                type_name: format!("toy.{domain}.v1.State"),
+                type_name: format!("toy.{aggregate}.v1.State"),
             }),
             ..AggregateDescriptor::default()
         })),
@@ -209,7 +209,7 @@ fn store_at_three() -> MemoryStore {
     let store = MemoryStore::new();
     store
         .write(Write::append(
-            sref(&order()).domain,
+            sref(&order()).aggregate,
             sref(&order()),
             0,
             &[note(0), note(1), note(2)],

@@ -1,4 +1,4 @@
-//! A remote component as angzarr-router sees one: a domain (an aggregate
+//! A remote component as angzarr-router sees one: an aggregate (an aggregate
 //! or a process manager) as a [`CommandHandler`] over
 //! `CommandHandlerService`, a policy as a [`PolicyComponent`] over
 //! `PolicyService`, a projector as a [`ProjectorHandler`] over
@@ -49,7 +49,7 @@ use angzarr_proto_component::v1::upcaster_service_client::UpcasterServiceClient;
 use coded_diagnostic::Report;
 
 /// The values of a remote handler's `cause` when it could not be reached
-/// (`ANGZARR_REASON_HANDLER_UNAVAILABLE`, whose `domain` names the
+/// (`ANGZARR_REASON_HANDLER_UNAVAILABLE`, whose `aggregate` names the
 /// component's).
 pub mod causes {
     /// No child is up: it exited and is being restarted.
@@ -88,7 +88,7 @@ pub(crate) struct Link {
     pub(crate) channel: RwLock<Result<Channel, &'static str>>,
     /// What the component is registered by: its current child's
     /// descriptor, and once [`Host::register`](crate::Host::register) has
-    /// registered a domain, its registration's [`Description`]. The
+    /// registered an aggregate, its registration's [`Description`]. The
     /// supervisor replaces both, under this lock, before it publishes a
     /// child described again (C-0563), so registering never misses a
     /// child's descriptor and a child never gets work before it is
@@ -116,7 +116,7 @@ pub(crate) struct Registered {
     /// The descriptor its current child (or, while it is down, its last)
     /// answered `Describe` with.
     pub(crate) descriptor: pb::ComponentDescriptor,
-    /// A registered domain's registration, which a child described again
+    /// A registered aggregate's registration, which a child described again
     /// replaces its descriptor through.
     pub(crate) description: Option<Description>,
 }
@@ -160,11 +160,11 @@ impl Remote {
         }
     }
 
-    /// The domains its descriptor names as its inputs: a policy's
+    /// The aggregates its descriptor names as its inputs: a policy's
     /// sources. Empty for any other kind.
     fn inputs(&self) -> &[String] {
         match &self.descriptor.kind {
-            Some(pb::component_descriptor::Kind::Policy(policy)) => &policy.input_domains,
+            Some(pb::component_descriptor::Kind::Policy(policy)) => &policy.input_aggregates,
             _ => &[],
         }
     }
@@ -179,7 +179,7 @@ impl Remote {
     }
 }
 
-/// A remote domain's handler (an aggregate or a process manager). Cloning
+/// A remote aggregate's handler (an aggregate or a process manager). Cloning
 /// it is cheap; every clone reaches the same supervised child, whichever
 /// process it currently is.
 #[derive(Clone)]
@@ -204,26 +204,26 @@ impl RemoteCommandHandler {
         }
     }
 
-    /// Watches how many children of this domain have come up.
+    /// Watches how many children of this aggregate have come up.
     #[cfg(test)]
     pub(crate) fn generations(&self) -> tokio::sync::watch::Receiver<u64> {
         self.inner.link.generation.subscribe()
     }
 
-    /// The domain this handler is configured for: its `component` entry
+    /// The aggregate this handler is configured for: its `component` entry
     /// name.
-    pub fn domain(&self) -> &str {
+    pub fn aggregate(&self) -> &str {
         &self.inner.name
     }
 
     /// The descriptor its current child answered `Describe` with (its
-    /// last, while it is down): what the kernel registers the domain by.
+    /// last, while it is down): what the kernel registers the aggregate by.
     pub fn descriptor(&self) -> pb::ComponentDescriptor {
         self.inner.current()
     }
 
     /// The link to its children, which [`Host::register`](crate::Host::register)
-    /// registers the domain through.
+    /// registers the aggregate through.
     pub(crate) fn link(&self) -> &Link {
         &self.inner.link
     }
@@ -232,14 +232,14 @@ impl RemoteCommandHandler {
 impl std::fmt::Debug for RemoteCommandHandler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RemoteCommandHandler")
-            .field("domain", &self.inner.name)
+            .field("aggregate", &self.inner.name)
             .finish_non_exhaustive()
     }
 }
 
 impl CommandHandler for RemoteCommandHandler {
-    /// The component's name, as its descriptor gives it (a domain's
-    /// component is named for itself, not for the domain:
+    /// The component's name, as its descriptor gives it (an aggregate's
+    /// component is named for itself, not for the aggregate:
     /// `PlayerAggregate` for `player`).
     fn name(&self) -> &str {
         &self.inner.descriptor.name
@@ -276,7 +276,7 @@ impl CommandHandler for RemoteCommandHandler {
 
 /// A remote policy's handler: its child serves `PolicyService`, and the
 /// kernel runs it as any policy of its sources
-/// ([`PolicyComponent::input_domains`], its descriptor's inputs).
+/// ([`PolicyComponent::input_aggregates`], its descriptor's inputs).
 /// Cloning it is cheap.
 #[derive(Clone)]
 pub struct RemotePolicyHandler {
@@ -320,8 +320,8 @@ impl PolicyComponent for RemotePolicyHandler {
         &self.inner.descriptor.name
     }
 
-    /// The domains whose events it handles: its descriptor's inputs.
-    fn input_domains(&self) -> &[String] {
+    /// The aggregates whose events it handles: its descriptor's inputs.
+    fn input_aggregates(&self) -> &[String] {
         self.inner.inputs()
     }
 
@@ -340,17 +340,19 @@ impl PolicyComponent for RemotePolicyHandler {
             .await
     }
 
-    /// `PolicyService.Translate` on the child: the refused command, its
+    /// `PolicyService.ReactToRefusal` on the child: the refused command, its
     /// trigger and the typed refusal in, a fact's payload out, which the
     /// kernel addresses and identifies (decisions 14.42 and 14.89).
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        req: &cpb::TranslateRequest,
-    ) -> Result<cpb::TranslateResponse, CodedError> {
+        req: &cpb::ReactToRefusalRequest,
+    ) -> Result<cpb::ReactResponse, CodedError> {
         let req = req.clone();
         self.inner
             .call(move |channel| async move {
-                PolicyServiceClient::new(channel).translate(req).await
+                PolicyServiceClient::new(channel)
+                    .react_to_refusal(req)
+                    .await
             })
             .await
     }
@@ -366,7 +368,7 @@ impl RemotePolicyHandler {
 
 /// A remote upcaster sidecar (decision 14.39): its child serves
 /// `UpcasterService` and gRPC health, for [`Self::upcasts`], and the kernel
-/// upcasts that domain's inputs through it, as its `UpcastPort`, while its
+/// upcasts that aggregate's inputs through it, as its `UpcastPort`, while its
 /// health reports SERVING. Cloning it is cheap.
 #[derive(Clone)]
 pub struct RemoteUpcaster {
@@ -397,7 +399,7 @@ impl RemoteUpcaster {
         &self.inner.name
     }
 
-    /// The domain whose payloads it upcasts.
+    /// The aggregate whose payloads it upcasts.
     pub fn upcasts(&self) -> &str {
         &self.upcasts
     }
@@ -443,7 +445,7 @@ impl RemoteUpcaster {
             return UpcastError::Unavailable {
                 cause: Report::of(&KernelError::HandlerUnavailable {
                     stream: pb::Cover {
-                        domain: self.upcasts.clone(),
+                        aggregate: self.upcasts.clone(),
                         ..Default::default()
                     },
                     cause,
@@ -496,13 +498,15 @@ impl RemoteProjectorHandler {
         &self.inner.name
     }
 
-    /// The domains whose events it projects: its descriptor's inputs, in
+    /// The aggregates whose events it projects: its descriptor's inputs, in
     /// order.
     pub fn sources(&self) -> Vec<&str> {
         match &self.inner.descriptor.kind {
-            Some(pb::component_descriptor::Kind::Projector(projector)) => {
-                projector.input_domains.iter().map(String::as_str).collect()
-            }
+            Some(pb::component_descriptor::Kind::Projector(projector)) => projector
+                .input_aggregates
+                .iter()
+                .map(String::as_str)
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -538,7 +542,7 @@ impl ProjectorHandler for RemoteProjectorHandler {
 
 /// A non-OK status from the child's `Handle`, in the router's terms (see
 /// the module's docs).
-pub(crate) fn status_to_coded(domain: &str, status: &tonic::Status) -> CodedError {
+pub(crate) fn status_to_coded(aggregate: &str, status: &tonic::Status) -> CodedError {
     let details = RpcStatus::decode(status.details())
         .map(|rpc| rpc.details)
         .unwrap_or_default();
@@ -549,7 +553,7 @@ pub(crate) fn status_to_coded(domain: &str, status: &tonic::Status) -> CodedErro
         && (status.code() == Code::Unavailable
             || (status.code() == Code::Unknown && std::error::Error::source(status).is_some()));
     if transport {
-        let mut error = unavailable(domain, causes::TRANSPORT);
+        let mut error = unavailable(aggregate, causes::TRANSPORT);
         error
             .extras
             .insert(args::EXT_ERR_TXT.to_string(), transport_text(status));
@@ -603,12 +607,12 @@ fn transport_text(status: &tonic::Status) -> String {
     }
 }
 
-/// `ANGZARR_REASON_HANDLER_UNAVAILABLE` for `domain`, for `cause`.
-pub(crate) fn unavailable(domain: &str, cause: &str) -> CodedError {
+/// `ANGZARR_REASON_HANDLER_UNAVAILABLE` for `aggregate`, for `cause`.
+pub(crate) fn unavailable(aggregate: &str, cause: &str) -> CodedError {
     angzarr_embedded::spec_coded(
         AngzarrReason::HandlerUnavailable,
         [
-            (args::DOMAIN.to_string(), domain.to_string()),
+            (args::AGGREGATE.to_string(), aggregate.to_string()),
             (args::CAUSE.to_string(), cause.to_string()),
         ],
     )

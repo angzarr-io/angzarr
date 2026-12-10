@@ -15,7 +15,7 @@ use crate::rebuild::Rebuilder;
 use crate::{type_url, TYPE_URL_PREFIX};
 
 /// The fold-observing state the Go bank calls counterState: records which
-/// payload domains applied, in order.
+/// payload aggregates applied, in order.
 #[derive(Debug, Default)]
 pub struct TestState {
     pub applied: Vec<String>,
@@ -33,9 +33,9 @@ pub fn cover_full_name() -> String {
     pb::Cover::full_name()
 }
 
-pub fn cover_any(domain: &str) -> Any {
+pub fn cover_any(aggregate: &str) -> Any {
     any_of(&pb::Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         ..Default::default()
     })
 }
@@ -60,10 +60,10 @@ pub fn sequenced_event_page(seq: u64, event: Any) -> pb::EventPage {
     }
 }
 
-/// A book of Cover events, one per domain, in order, at sequences 0...
-pub fn book_of_covers(domains: &[&str]) -> pb::EventBook {
+/// A book of Cover events, one per aggregate, in order, at sequences 0...
+pub fn book_of_covers(aggregates: &[&str]) -> pb::EventBook {
     pb::EventBook {
-        pages: domains
+        pages: aggregates
             .iter()
             .zip(0..)
             .map(|(d, seq)| sequenced_event_page(seq, cover_any(d)))
@@ -81,11 +81,11 @@ pub fn corrupt_cover_any() -> Any {
 }
 
 /// The applier the Go bank calls coverApplier: decodes a Cover and records
-/// its domain.
+/// its aggregate.
 pub fn cover_applier(r: Rebuilder<TestState>) -> Rebuilder<TestState> {
     r.apply(&cover_full_name(), |s, payload| {
         let c = pb::Cover::decode(payload.value.as_slice())?;
-        s.applied.push(c.domain);
+        s.applied.push(c.aggregate);
         Ok(())
     })
 }
@@ -260,10 +260,21 @@ pub fn fq<M: prost::Name>() -> String {
     M::full_name()
 }
 
-/// A stream's cover: `domain`, `edition` (None for main), root `root`.
-pub fn stream(domain: &str, edition: Option<&str>, root: u8) -> pb::Cover {
+/// A stream's cover: `aggregate`, `edition` (None for main), root `root`.
+/// The facts of a policy's ReactToRefusal answer, its outputs' fact arms in
+/// order (decision 14.140).
+pub fn facts_of(answer: cpb::ReactResponse) -> Vec<Any> {
+    (answer.outputs.into_iter())
+        .filter_map(|output| match output.body {
+            Some(cpb::output::Body::Fact(fact)) => Some(fact),
+            _ => None,
+        })
+        .collect()
+}
+
+pub fn stream(aggregate: &str, edition: Option<&str>, root: u8) -> pb::Cover {
     pb::Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(uuid_of(root)),
         edition: edition.map(str::to_string),
     }

@@ -1,8 +1,8 @@
 //! A policy's failure on an event it reacts to, dead-lettered: what the
 //! dead letter carries (the trigger, its one why, its retries, the
 //! component), never rendered text. A dead letter is kept by the store and
-//! told to the dead-letter log; "published to angzarr.dlq.{domain}" is its
-//! stream's domain.
+//! told to the dead-letter log; "published to angzarr.dlq.{aggregate}" is its
+//! stream's aggregate.
 
 use cucumber::{given, then, when};
 
@@ -78,14 +78,14 @@ fn attempted(w: &mut Coordinator, times: String) {
 }
 
 #[then(regex = r#"^a dead letter is published to "angzarr\.dlq\.([\w-]+)"$"#)]
-fn published(w: &mut Coordinator, domain: String) {
+fn published(w: &mut Coordinator, aggregate: String) {
     let letter = the_letter(w);
     let cover = match &letter.payload {
         Some(Payload::RejectedEvents(book)) => book.cover.clone(),
         Some(Payload::RejectedCommand(book)) => book.cover.clone(),
         _ => None,
     };
-    assert_eq!(cover.map(|c| c.domain), Some(domain));
+    assert_eq!(cover.map(|c| c.aggregate), Some(aggregate));
     assert!(!w.alerts().is_empty(), "alerted");
 }
 

@@ -7,7 +7,7 @@ use std::fmt::Debug;
 
 use angzarr_proto::v1::{Cover, EventPage};
 
-use super::domain::Domain;
+use super::aggregate::Aggregate;
 use super::registry::Registry;
 use super::stream::Stream;
 use angzarr_router::PageContext;
@@ -33,7 +33,7 @@ pub fn check_replay_fixtures<D>(
     fixtures: &[ReplayFixture<'_, D::State>],
 ) -> Result<(), Vec<String>>
 where
-    D: Domain,
+    D: Aggregate,
     D::State: PartialEq + Debug,
 {
     let mut failures = Vec::new();
@@ -84,7 +84,7 @@ where
 #[track_caller]
 pub fn assert_replay_fixtures<D>(registry: &Registry, fixtures: &[ReplayFixture<'_, D::State>])
 where
-    D: Domain,
+    D: Aggregate,
     D::State: PartialEq + Debug,
 {
     if let Err(failures) = check_replay_fixtures::<D>(registry, fixtures) {

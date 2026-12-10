@@ -23,7 +23,7 @@ default = ["commands", "reads"]
 commands = ["angzarr-coordinator/commands"]
 # The EventQueryService (`GetEvents`, `ListStreams`).
 reads = ["angzarr-coordinator/reads", "dep:angzarr-reads"]
-# The EventStreamService (`Subscribe`, one stream or one domain's: catch-up,
+# The EventStreamService (`Subscribe`, one stream or one aggregate's: catch-up,
 # then live on the store's commit push with its change token polled as the fallback).
 # Off by default: a read half that follows needs a store with `Watch` and
 # `CommitNotify`. It links tokio's timer and `select!`.
@@ -71,7 +71,7 @@ http-body = "1"
 coded-diagnostic = { workspace = true, features = ["build"] }
 
 [dev-dependencies]
-# The tests' counter domain's store; `contract`'s stream and page builders.
+# The tests' counter aggregate's store; `contract`'s stream and page builders.
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "contract"] }
 mutants.workspace = true
 # Each test's scratch directory (a short path, for a socket).

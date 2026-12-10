@@ -1,7 +1,7 @@
 //! On wasm32 the kernel-facing dispatch traits ask no `Send` (owner rulings
 //! 2026-10-27 and 2026-10-30): a browser coordinator's components, whose
 //! handles are not `Send`, implement the same one trait set, and the
-//! router hosts them. `RcDomain`, `RcPolicy`, `RcProcessManager` and
+//! router hosts them. `RcAggregate`, `RcPolicy`, `RcProcessManager` and
 //! `RcProjector` stand for
 //! such components: each holds an `Rc`, so neither it nor its dispatch
 //! future (which holds the `Rc` across an await) is `Send`.
@@ -31,9 +31,9 @@ async fn across_an_await(held: Rc<str>) -> String {
     held.to_string()
 }
 
-struct RcDomain(Rc<str>);
+struct RcAggregate(Rc<str>);
 
-impl CommandHandler for RcDomain {
+impl CommandHandler for RcAggregate {
     fn name(&self) -> &str {
         &self.0
     }
@@ -69,9 +69,9 @@ impl ProcessManagerHandler for RcProcessManager {
             ..Default::default()
         })
     }
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        _req: &cpb::ProcessManagerTranslateRequest,
+        _req: &cpb::ProcessManagerReactToRefusalRequest,
     ) -> Result<cpb::ProcessManagerResponse, CodedError> {
         Ok(cpb::ProcessManagerResponse {
             rules_version: across_an_await(Rc::clone(&self.0)).await,
@@ -86,7 +86,7 @@ impl PolicyComponent for RcPolicy {
     fn name(&self) -> &str {
         &self.0
     }
-    fn input_domains(&self) -> &[String] {
+    fn input_aggregates(&self) -> &[String] {
         &[]
     }
     fn sends(&self) -> &[String] {
@@ -96,12 +96,12 @@ impl PolicyComponent for RcPolicy {
         across_an_await(Rc::clone(&self.0)).await;
         Ok(cpb::ReactResponse::default())
     }
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        _req: &cpb::TranslateRequest,
-    ) -> Result<cpb::TranslateResponse, CodedError> {
+        _req: &cpb::ReactToRefusalRequest,
+    ) -> Result<cpb::ReactResponse, CodedError> {
         across_an_await(Rc::clone(&self.0)).await;
-        Ok(cpb::TranslateResponse::default())
+        Ok(cpb::ReactResponse::default())
     }
 }
 
@@ -134,9 +134,9 @@ fn now<F: Future>(future: F) -> F::Output {
 #[wasm_bindgen_test]
 fn a_router_hosts_components_that_are_not_send() {
     let router = RouterBuilder::new()
-        .aggregate(RcDomain(Rc::from("rc")))
+        .aggregate(RcAggregate(Rc::from("rc")))
         .build()
-        .expect("one domain");
+        .expect("one aggregate");
     let answer = now(router.dispatch_handle(&cpb::HandleRequest::default()));
     assert_eq!(answer.expect("answered").rules_version, "rc");
     let answer = now(router.dispatch_record(&cpb::RecordRequest::default()));
@@ -162,15 +162,23 @@ fn a_router_hosts_components_that_are_not_send() {
 
 #[wasm_bindgen_test]
 fn components_that_are_not_send_box_through_their_twins() {
-    let domain: Box<dyn DynCommandHandler> = Box::new(RcDomain(Rc::from("rc")));
+    let aggregate: Box<dyn DynCommandHandler> = Box::new(RcAggregate(Rc::from("rc")));
     let policy: Box<dyn DynPolicyComponent> = Box::new(RcPolicy(Rc::from("rc")));
     let pm: Box<dyn DynProcessManagerHandler> = Box::new(RcProcessManager(Rc::from("rc")));
     let projector: Box<dyn DynProjectorHandler> = Box::new(RcProjector(Rc::from("rc")));
-    assert!(now(CommandHandler::handle(&domain, &Default::default())).is_ok());
-    assert!(now(CommandHandler::record(&domain, &Default::default())).is_ok());
+    assert!(now(CommandHandler::handle(&aggregate, &Default::default())).is_ok());
+    assert!(now(CommandHandler::record(&aggregate, &Default::default())).is_ok());
     assert!(now(ProcessManagerHandler::react(&pm, &Default::default())).is_ok());
-    assert!(now(ProcessManagerHandler::translate(&pm, &Default::default())).is_ok());
+    assert!(now(ProcessManagerHandler::react_to_refusal(
+        &pm,
+        &Default::default()
+    ))
+    .is_ok());
     assert!(now(PolicyComponent::react(&policy, &Default::default())).is_ok());
-    assert!(now(PolicyComponent::translate(&policy, &Default::default())).is_ok());
+    assert!(now(PolicyComponent::react_to_refusal(
+        &policy,
+        &Default::default()
+    ))
+    .is_ok());
     assert!(now(ProjectorHandler::dispatch(&projector, &Default::default())).is_ok());
 }

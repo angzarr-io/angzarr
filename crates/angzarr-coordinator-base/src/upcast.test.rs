@@ -75,14 +75,17 @@ impl Scripted {
 impl Upcast for Scripted {
     fn upcast<'a>(
         &'a self,
-        domain: &'a str,
+        aggregate: &'a str,
         input: Input<'a>,
     ) -> BoxFuture<'a, Result<Vec<Upcasted>, UpcastError>> {
         let asked = match input {
             Input::Pages(pages) => Asked::Pages(pages.to_vec()),
             Input::Lone(payload) => Asked::Lone(payload.clone()),
         };
-        self.asked.lock().unwrap().push((domain.to_string(), asked));
+        self.asked
+            .lock()
+            .unwrap()
+            .push((aggregate.to_string(), asked));
         let answer = self.answer.lock().unwrap().take().expect("one request");
         Box::pin(std::future::ready(answer))
     }
@@ -122,7 +125,7 @@ fn upcast_pages_round_trips_keyed_pages() {
     assert_eq!(
         port.asked(),
         [("player".to_string(), Asked::Pages(pages))],
-        "one request: the domain and every page, as read"
+        "one request: the aggregate and every page, as read"
     );
 }
 
@@ -269,8 +272,8 @@ fn an_answer_that_is_not_exactly_the_requested_events_is_a_rule_bug() {
         assert_eq!(
             error.args.into_iter().collect::<Vec<_>>(),
             [
+                ("aggregate".to_string(), "order".to_string()),
                 ("at".to_string(), at.to_string()),
-                ("domain".to_string(), "order".to_string()),
                 ("problem".to_string(), problem.to_string()),
             ],
             "{answer:?}"
@@ -348,7 +351,7 @@ fn a_lone_answer_that_is_not_one_no_sequence_entry_is_a_rule_bug() {
 
 /// An upcaster that cannot be reached is the spec's
 /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE`, UNAVAILABLE, whichever driver
-/// asked, naming the domain and carrying the failure as `cause`.
+/// asked, naming the aggregate and carrying the failure as `cause`.
 #[test]
 fn a_down_upcaster_is_unavailable_with_its_key() {
     let want = |error: Coded| {
@@ -357,9 +360,9 @@ fn a_down_upcaster_is_unavailable_with_its_key() {
         assert_eq!(
             error.args.into_iter().collect::<Vec<_>>(),
             [
+                ("aggregate".to_string(), "player".to_string()),
                 ("cause".to_string(), "annals-upcaster-io".to_string()),
                 ("cause.errno".to_string(), "111".to_string()),
-                ("domain".to_string(), "player".to_string()),
             ]
         );
     };

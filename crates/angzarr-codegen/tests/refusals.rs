@@ -146,8 +146,8 @@ fn test_a_refusal_carries_no_status() {
 }
 
 /// A domain type taking the name the domain layer gives a component's
-/// interface (its trait), or its facts' choice, is refused, naming it; a
-/// domain taking no fact has no choice, and leaves the name free (item S).
+/// interface (its trait), or its facts' choice, is refused, naming it; an
+/// aggregate taking no fact has no choice, and leaves the name free (item S).
 #[test]
 fn test_markup_domain_refuses_a_type_named_as_an_interface_or_a_fact_choice() {
     for (file, message, name, component) in [

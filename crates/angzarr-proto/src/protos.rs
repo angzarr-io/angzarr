@@ -1,5 +1,5 @@
 //! angzarr's `.proto` sources, embedded, for dependents that compile protos
-//! of their own against angzarr's: a domain whose messages carry the
+//! of their own against angzarr's: an aggregate whose messages carry the
 //! `(io.angzarr.v1.component)`, `(command)`, `(fact)` or `(event)` options
 //! must let protoc import `io/angzarr/v1/options.proto`.
 //!

@@ -80,11 +80,11 @@ async fn serve(minted: &Minted) -> (Running, SocketAddr) {
 }
 
 /// The probe's answer over TLS to `url`, trusting only `root`, naming
-/// `domain` when given: the failure at connect or at the call is the Err.
-async fn call(url: &str, root: &Minted, domain: Option<&str>) -> Result<String, String> {
+/// `aggregate` when given: the failure at connect or at the call is the Err.
+async fn call(url: &str, root: &Minted, aggregate: Option<&str>) -> Result<String, String> {
     let mut tls = ClientTlsConfig::new().ca_certificate(root.root());
-    if let Some(domain) = domain {
-        tls = tls.domain_name(domain);
+    if let Some(aggregate) = aggregate {
+        tls = tls.domain_name(aggregate);
     }
     let channel = Endpoint::from_shared(url.to_string())
         .unwrap()
@@ -153,7 +153,7 @@ async fn an_ip_san_that_is_not_the_url_ip_is_refused() {
     assert!(call(&format!("https://{addr}"), &right, None).await.is_ok());
 }
 
-/// A dns SAN is checked against the domain the client names (the URL's
+/// A dns SAN is checked against the aggregate the client names (the URL's
 /// host is an IP here): the matching name connects, another does not.
 #[tokio::test]
 async fn a_dns_san_is_checked_against_the_domain_name_override() {

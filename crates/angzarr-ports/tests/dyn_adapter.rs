@@ -84,7 +84,7 @@ async fn one_dyn_store_upcasts_to_each_port() {
     let s = main_stream("account", 1);
     let pages = [page(0, 1)];
     events
-        .write(Write::append(s.domain, s, 0, &pages))
+        .write(Write::append(s.aggregate, s, 0, &pages))
         .await
         .unwrap();
     assert_eq!(
@@ -106,11 +106,11 @@ async fn editions_are_served_through_dyn() {
     let main = main_stream("account", 1);
     let e = edition_stream("account", 1, "what-if");
     let first = [page(0, 1)];
-    DynEventStore::write(&*events, Write::append(main.domain, main, 0, &first))
+    DynEventStore::write(&*events, Write::append(main.aggregate, main, 0, &first))
         .await
         .unwrap();
     let created = [created_page(1)];
-    DynEventStore::write(&*events, Write::append(e.domain, e, 1, &created))
+    DynEventStore::write(&*events, Write::append(e.aggregate, e, 1, &created))
         .await
         .unwrap();
     let listed = editions.list_editions().await.unwrap();
@@ -133,7 +133,7 @@ async fn core_reads_are_served_through_dyn() {
     let store = MemoryStore::new();
     let s = main_stream("account", 1);
     let pages = [correlated(0, 1, 7), correlated(1, 2, 8)];
-    DynEventStore::write(&store, Write::append(s.domain, s, 0, &pages))
+    DynEventStore::write(&store, Write::append(s.aggregate, s, 0, &pages))
         .await
         .unwrap();
     let until: Arc<dyn DynReadUntilTime> = Arc::new(store.clone());

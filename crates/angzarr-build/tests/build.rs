@@ -338,10 +338,10 @@ fn test_descriptors_into_writes_each_components_descriptor_with_the_version() {
     assert!(source.contains("2.0.0"), "{source}");
 }
 
-/// A child-served domain's stand-in, generated from its proto into the
+/// A child-served aggregate's stand-in, generated from its proto into the
 /// output directory, for a crate that hand-writes the policies naming it.
 #[test]
-fn test_stand_ins_into_writes_the_remote_domains_stand_in() {
+fn test_stand_ins_into_writes_the_remote_aggregates_stand_in() {
     let out = out_dir();
     angzarr_build::stand_ins_into(
         &real_fs(),

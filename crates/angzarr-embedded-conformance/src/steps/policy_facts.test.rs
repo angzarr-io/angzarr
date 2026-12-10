@@ -42,16 +42,16 @@ fn id_of(input: &Input) -> Option<Uuid> {
     }
 }
 
-/// The one delivery to `domain`'s business since the first when that is a
+/// The one delivery to `aggregate`'s business since the first when that is a
 /// fact (`fact`) or a command of type `name` (any type, `name` empty).
 fn delivered(
     w: &mut Coordinator,
-    domain: &str,
+    aggregate: &str,
     name: &str,
     fact: bool,
 ) -> (Input, Option<EventRef>) {
     let found: Vec<(Input, Option<EventRef>)> = w
-        .business(domain)
+        .business(aggregate)
         .delivered()
         .iter()
         .map(page)
@@ -63,7 +63,7 @@ fn delivered(
     assert_eq!(
         found.len(),
         1,
-        "one delivery to {domain} of {name}: {found:?}"
+        "one delivery to {aggregate} of {name}: {found:?}"
     );
     found[0].clone()
 }
@@ -85,12 +85,12 @@ fn trigger(w: &Coordinator, order: &str, event: &str) -> EventRef {
 }
 
 /// The page of `cover` recording an input of type `name`.
-fn recording(w: &Coordinator, domain: &str, name: &str, of: &str) -> EventPage {
-    let cover = w.cover(domain, name);
+fn recording(w: &Coordinator, aggregate: &str, name: &str, of: &str) -> EventPage {
+    let cover = w.cover(aggregate, name);
     w.pages(&cover)
         .into_iter()
         .find(|p| angzarr_embedded::angzarr_router::page_event(p).is_some_and(|a| bare(a) == of))
-        .unwrap_or_else(|| panic!("{of} recorded on {domain} {name}"))
+        .unwrap_or_else(|| panic!("{of} recorded on {aggregate} {name}"))
 }
 
 fn letters(w: &Coordinator) -> Vec<AngzarrDeadLetter> {
@@ -98,9 +98,9 @@ fn letters(w: &Coordinator) -> Vec<AngzarrDeadLetter> {
 }
 
 #[then(regex = r#"^"([\w-]+)" "([^"]+)" records the (\w+) fact$"#)]
-fn records_the_fact(w: &mut Coordinator, domain: String, name: String, fact: String) {
-    let (delivered, _) = delivered(w, &domain, &fact, true);
-    let page = recording(w, &domain, &name, &fact);
+fn records_the_fact(w: &mut Coordinator, aggregate: String, name: String, fact: String) {
+    let (delivered, _) = delivered(w, &aggregate, &fact, true);
+    let page = recording(w, &aggregate, &name, &fact);
     let meta = page.meta.expect("stamped");
     let (cause, origin) = cause_of(&meta);
     assert_eq!(origin, origin_of(&delivered), "the fact's origin");
@@ -157,7 +157,7 @@ fn answers_one(
     arm: String,
     to: Address,
 ) {
-    let mut reaction = reaction(&on, &to.domain, &name, Root::Named(to.root));
+    let mut reaction = reaction(&on, &to.aggregate, &name, Root::Named(to.root));
     reaction.arm = arm_of(&arm);
     reacts(w, &header, reaction);
 }
@@ -167,22 +167,22 @@ fn answers_one(
 #[given(
     regex = r#"^"([\w-]+)"'s coordinator rejects the (\w+) fact INVALID_ARGUMENT as malformed$"#
 )]
-fn rejects_malformed(w: &mut Coordinator, domain: String, fact: String) {
+fn rejects_malformed(w: &mut Coordinator, aggregate: String, fact: String) {
     let refusal = Refusal::Error(CodedError {
         code: "MALFORMED_FACT".to_string(),
         extras: BTreeMap::new(),
         grpc: GrpcCode::InvalidArgument,
     });
-    w.business(&domain).rule(Rule {
+    w.business(&aggregate).rule(Rule {
         input: fact,
         once: None,
         refusal,
     });
 }
 
-/// The facts `domain`'s business was handed since the first when.
-fn facts_to(w: &mut Coordinator, domain: &str) -> usize {
-    w.business(domain)
+/// The facts `aggregate`'s business was handed since the first when.
+fn facts_to(w: &mut Coordinator, aggregate: &str) -> usize {
+    w.business(aggregate)
         .delivered()
         .iter()
         .filter(|d| d.is_fact())
@@ -241,7 +241,7 @@ fn order_position_follows(w: &mut Coordinator, policy: String) {
 #[then(
     regex = r#"^"([\w-]+)"'s router answers the (\w+) (?:fact|command) INTERNAL with reason (\w+)$"#
 )]
-fn router_answers(w: &mut Coordinator, _domain: String, name: String, reason: String) {
+fn router_answers(w: &mut Coordinator, _aggregate: String, name: String, reason: String) {
     let letters = letters(w);
     let letter = letters
         .iter()
@@ -267,13 +267,13 @@ fn sent(w: &Coordinator) -> Vec<Input> {
 }
 
 #[then(
-    regex = r#"^both commands are addressed to domain "([\w-]+)", roots "([^"]+)" and "([^"]+)", on the main timeline$"#
+    regex = r#"^both commands are addressed to aggregate "([\w-]+)", roots "([^"]+)" and "([^"]+)", on the main timeline$"#
 )]
-fn both_addressed(w: &mut Coordinator, domain: String, first: String, second: String) {
+fn both_addressed(w: &mut Coordinator, aggregate: String, first: String, second: String) {
     let covers: Vec<_> = sent(w).iter().filter_map(|i| i.cover().cloned()).collect();
     assert_eq!(
         covers,
-        [w.cover(&domain, &first), w.cover(&domain, &second)]
+        [w.cover(&aggregate, &first), w.cover(&aggregate, &second)]
     );
     assert!(covers.iter().all(|c| c.edition.is_none()), "{covers:?}");
 }

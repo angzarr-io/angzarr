@@ -8,21 +8,21 @@ use super::*;
 use crate::support::block_on;
 use crate::{Arrival, Reach, Unauthenticated, Unimplemented};
 
-/// An endpoint's own failure: its native unknown-domain, apart from a
+/// An endpoint's own failure: its native unknown-aggregate, apart from a
 /// coded refusal of the edge's.
 #[derive(Clone, Debug, PartialEq)]
 enum Failure {
-    UnknownDomain(String),
+    UnknownAggregate(String),
     Coded(Coded),
 }
 
 impl Refusal for Failure {
     fn coded(&self) -> Coded {
         match self {
-            Failure::UnknownDomain(domain) => Coded::new(
+            Failure::UnknownAggregate(aggregate) => Coded::new(
                 Code::NotFound,
-                "unknown-domain",
-                [("domain".to_string(), domain.clone())],
+                "unknown-aggregate",
+                [("aggregate".to_string(), aggregate.clone())],
             ),
             Failure::Coded(coded) => coded.clone(),
         }
@@ -39,16 +39,16 @@ impl From<Coded> for Failure {
 struct Endpoint(BTreeMap<String, Reach>);
 
 impl Served for Endpoint {
-    fn reach(&self, domain: &str) -> Reach {
-        self.0.reach(domain)
+    fn reach(&self, aggregate: &str) -> Reach {
+        self.0.reach(aggregate)
     }
 }
 
 impl Commands for Endpoint {
     type Failure = Failure;
 
-    fn unknown_domain(&self, domain: &str) -> Failure {
-        Failure::UnknownDomain(domain.to_string())
+    fn unknown_aggregate(&self, aggregate: &str) -> Failure {
+        Failure::UnknownAggregate(aggregate.to_string())
     }
 
     fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Failure>> {
@@ -65,57 +65,57 @@ fn endpoint() -> Endpoint {
     Endpoint([("table".to_string(), Reach::Loopback)].into())
 }
 
-fn cover(domain: &str) -> Option<Cover> {
+fn cover(aggregate: &str) -> Option<Cover> {
     Some(Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         ..Cover::default()
     })
 }
 
-fn book(domain: &str) -> CommandBook {
+fn book(aggregate: &str) -> CommandBook {
     CommandBook {
-        cover: cover(domain),
+        cover: cover(aggregate),
         ..CommandBook::default()
     }
 }
 
-fn fact(domain: &str) -> ReferenceBook {
+fn fact(aggregate: &str) -> ReferenceBook {
     ReferenceBook {
-        cover: cover(domain),
+        cover: cover(aggregate),
         ..ReferenceBook::default()
     }
 }
 
-/// A domain not served to the arrival is answered as the endpoint's own
-/// unknown-domain, the real reason beside it for the log.
+/// An aggregate not served to the arrival is answered as the endpoint's own
+/// unknown-aggregate, the real reason beside it for the log.
 #[test]
-fn an_unserved_domain_is_answered_as_the_endpoints_unknown_domain() {
+fn an_unserved_aggregate_is_answered_as_the_endpoints_unknown_aggregate() {
     let unserved = route_command(&endpoint(), "table", Arrival::Ip).unwrap_err();
     assert_eq!(
         unserved.answer(),
-        &Failure::UnknownDomain("table".to_string())
+        &Failure::UnknownAggregate("table".to_string())
     );
     assert_eq!(
         unserved.hidden(),
         Some(&Hidden {
-            domain: "table".to_string(),
+            aggregate: "table".to_string(),
             arrival: Arrival::Ip,
             reach: Reach::Loopback,
         })
     );
-    // A domain nothing names answers the same way, so hidden and missing
+    // An aggregate nothing names answers the same way, so hidden and missing
     // cannot be told apart.
     let missing = route_command(&endpoint(), "hand", Arrival::Loopback).unwrap_err();
     assert_eq!(
         missing.answer(),
-        &Failure::UnknownDomain("hand".to_string())
+        &Failure::UnknownAggregate("hand".to_string())
     );
     assert_eq!(missing.hidden().map(|h| h.reach), Some(Reach::None));
 }
 
-/// A served domain routes.
+/// A served aggregate routes.
 #[test]
-fn a_served_domain_routes() {
+fn a_served_aggregate_routes() {
     assert_eq!(
         route_command(&endpoint(), "table", Arrival::Loopback),
         Ok(())
@@ -126,19 +126,19 @@ fn a_served_domain_routes() {
 /// reason.
 #[test]
 fn an_endpoint_failure_unserved_is_its_own_answer() {
-    let failure = Failure::UnknownDomain("x".to_string());
+    let failure = Failure::UnknownAggregate("x".to_string());
     let unserved = Unserved::Failed(failure.clone());
     assert_eq!(unserved.answer(), &failure);
     assert_eq!(unserved.hidden(), None);
 }
 
 /// A bad credential is not a hidden answer: it has its own code, names no
-/// domain, arrival or reach, and the endpoint's own failure carries no hidden
+/// aggregate, arrival or reach, and the endpoint's own failure carries no hidden
 /// reason.
 #[test]
 fn unauthenticated_is_not_hidden() {
     let hidden = route_command(&endpoint(), "table", Arrival::Ip).unwrap_err();
-    let reason = hidden.hidden().expect("a hidden domain has its reason");
+    let reason = hidden.hidden().expect("a hidden aggregate has its reason");
     assert_ne!(Unauthenticated.code(), reason.code());
     assert!(Unauthenticated.args().is_empty());
     let failed = Unserved::Failed(Failure::from(Coded::new(
@@ -188,14 +188,17 @@ fn the_defaults_are_unimplemented_with_their_operation() {
 
 /// C-0588: a coordinator with no command half answers every input, and
 /// `EndEdition`, UNIMPLEMENTED `DISTRIBUTED_REASON_COMMANDS_NOT_SERVED`
-/// with the domain (none for `EndEdition`).
+/// with the aggregate (none for `EndEdition`).
 #[test]
 fn no_commands_answers_every_input_commands_not_served() {
     let none = NoCommands;
     let coded = block_on(none.handle(book("table"))).unwrap_err();
     assert_eq!(coded.code, Code::Unimplemented);
     assert_eq!(coded.key, COMMANDS_NOT_SERVED);
-    assert_eq!(coded.args.get("domain").map(String::as_str), Some("table"));
+    assert_eq!(
+        coded.args.get("aggregate").map(String::as_str),
+        Some("table")
+    );
     assert_eq!(
         block_on(none.handle_async(book("table"))).unwrap_err(),
         coded
@@ -211,7 +214,7 @@ fn no_commands_answers_every_input_commands_not_served() {
     );
     let ended = block_on(none.end_edition("what-if".to_string())).unwrap_err();
     assert_eq!(ended.key, COMMANDS_NOT_SERVED);
-    assert_eq!(ended.args.get("domain").map(String::as_str), Some(""));
-    assert_eq!(none.unknown_domain("table"), coded);
+    assert_eq!(ended.args.get("aggregate").map(String::as_str), Some(""));
+    assert_eq!(none.unknown_aggregate("table"), coded);
     assert_eq!(none.reach("table"), Reach::None);
 }

@@ -1,5 +1,5 @@
 //! The snapshot storage policy's frequency: every write by default, every
-//! N events for every domain or for one, counted from the snapshot the
+//! N events for every aggregate or for one, counted from the snapshot the
 //! load started from, or from the stream's start.
 
 use std::num::NonZeroU64;
@@ -39,13 +39,13 @@ fn every_n_events_counts_from_the_snapshot_the_load_started_from() {
 
 #[test]
 fn a_domain_named_has_its_own_frequency_and_the_rest_the_policys() {
-    let policy = SnapshotPolicy::every(n(10)).domain("lamp", n(2));
+    let policy = SnapshotPolicy::every(n(10)).aggregate("lamp", n(2));
     assert_eq!(policy.events("lamp"), n(2));
     assert_eq!(policy.events("wallet"), n(10));
     assert!(policy.due("lamp", None, 1));
     assert!(!policy.due("wallet", None, 1));
     assert!(policy.due("wallet", None, 9));
-    let again = policy.domain("lamp", n(5));
+    let again = policy.aggregate("lamp", n(5));
     assert_eq!(again.events("lamp"), n(5), "named again: the last given");
 }
 

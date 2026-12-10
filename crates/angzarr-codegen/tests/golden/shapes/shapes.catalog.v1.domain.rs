@@ -233,7 +233,7 @@ pub use ::angzarr_embedded::markup::CommandContext;
 /// metadata.
 pub use ::angzarr_embedded::markup::Refused;
 /// What a projector's handler reads besides the event: the stream
-/// it is from (its source domain and root), its sequence there and
+/// it is from (its source aggregate and root), its sequence there and
 /// when it was recorded.
 pub use ::angzarr_embedded::markup::ProjectionContext;
 /// What a process manager rolls back with (decision 14.74): each
@@ -266,7 +266,7 @@ pub use ::angzarr_embedded::markup::Report;
 /// fails with it as
 /// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a policy as its
 /// `Err`, since a policy reacts to events the application's own
-/// domains recorded. A diagnostic key and its args, never text; it
+/// aggregates recorded. A diagnostic key and its args, never text; it
 /// goes out as ROUTER_REASON_UNHANDLED_HANDLER_ERROR, the key its
 /// `cause`, and the runtime alerts it and dead-letters the input.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -350,13 +350,13 @@ impl ::angzarr_embedded::Payload for CatalogStateCommand {
         [::angzarr_embedded::markup::type_url_of::<ListItem>()].to_vec()
     }
 }
-/// What a policy sends CatalogState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its domain and commands: the destination a process manager's compensation step names (decision 14.74).
+/// What a policy sends CatalogState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
 #[derive(Clone, Debug, PartialEq)]
 pub enum CatalogStateOutput {
     ListItem(ListItem),
 }
 impl ::angzarr_embedded::markup::CommandTarget for CatalogStateOutput {
-    const DOMAIN: &'static str = "catalog";
+    const AGGREGATE: &'static str = "catalog";
     fn command_types() -> Vec<String> {
         vec!["shapes.catalog.v1.ListItem".to_string()]
     }

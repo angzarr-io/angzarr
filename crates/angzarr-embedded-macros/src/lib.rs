@@ -1,12 +1,12 @@
 //! Decorators over hand-written components. [`aggregate`] and
 //! [`process_manager`] generate, from the impl's [`handles_cmd`] and [`handles_fact`] and
-//! [`applies`] markers, the runtime glue that runs a
-//! domain on angzarr-embedded (its `angzarr_embedded::Domain` and
+//! [`applies`] markers, the runtime glue that runs an
+//! aggregate on angzarr-embedded (its `angzarr_embedded::Aggregate` and
 //! `angzarr_embedded::State` impls, routing by type URL), a nameable
 //! `<Name>Handler` trait, and its constants. [`policy`] generates a policy's
-//! `angzarr_embedded::markup::Policy`, its one Translate callback
+//! `angzarr_embedded::markup::Policy`, its one ReactToRefusal callback
 //! ([`on_refused`]) included, and [`projector`] a projector's
-//! `AsyncProjector`. Hand-writing `Domain` stays first-class; this is a way
+//! `AsyncProjector`. Hand-writing `Aggregate` stays first-class; this is a way
 //! of writing one, not a layer over it: the expansion calls only
 //! `angzarr_embedded::markup`'s documented, stable public functions
 //! (`run_command`, `decode_message`, `policy_answer`, ...), so anything it
@@ -30,7 +30,7 @@
 //!    `#[handles_cmd(Cmd)]` handler per command typed from its `emits` and
 //!    `refuses` (and marked `starts` where the proto says so), one
 //!    `#[applies(Event)]` per event; and, for a policy, the `#[policy]`
-//!    impl with its one `#[on_refused]` Translate callback over the
+//!    impl with its one `#[on_refused]` ReactToRefusal callback over the
 //!    refusals of its target's commands. Each delegates to a generated
 //!    trait; `angzarr scaffold rust` writes the user's implementation of it
 //!    once, `todo!()` bodies, and never overwrites it. Every handler
@@ -41,12 +41,12 @@
 //!
 //! A command the proto declares and the markup does not handle reaches the
 //! router as a type URL it does not know, and is refused at run time as the
-//! kernel's unknown type, like any type no domain reads.
+//! kernel's unknown type, like any type no aggregate reads.
 //!
 //! # The markup
 //!
 //! ```text
-//! #[aggregate(domain = "wallet")]
+//! #[aggregate(aggregate = "wallet")]
 //! impl Wallet {
 //!     #[handles_cmd(Deposit)] // lists no refusal: it cannot refuse
 //!     fn deposit(&self, cmd: Deposit, ctx: &Context) -> Result<Emit<Self>, Failed<Unrefusable>> { .. }
@@ -63,12 +63,12 @@
 //! ```
 //!
 //! - [`aggregate`], on an inherent impl:
-//!   - `domain`: the `Domain::NAME`, a string literal;
+//!   - `aggregate`: the `Aggregate::NAME`, a string literal;
 //!   - `vis` (optional, default `pub`): the visibility of the generated
 //!     `<Name>Handler` trait. An impl does not carry its type's
 //!     visibility, so the scaffold writes the struct's here.
-//!   - `command` and `event` (optional): the domain's command and event
-//!     enums, its `Domain::Command` and `Domain::Event`, in place of the
+//!   - `command` and `event` (optional): the aggregate's command and event
+//!     enums, its `Aggregate::Command` and `Aggregate::Event`, in place of the
 //!     ones the macro writes into a module no path names: angzarr-build's
 //!     named `<Component>Command` and `<Component>Event`, which carry
 //!     their `Payload` impl, or enums written by hand. Either is an
@@ -127,21 +127,21 @@
 //!   commits, so the state decided is the state replayed).
 //! - `rooted_by = field` on a command handler's [`handles_cmd`]: the command's `field` (a
 //!   `String`, or anything `AsRef<str>`) is its natural key, and the
-//!   stream's root must be that key's UUIDv5 under the domain
+//!   stream's root must be that key's UUIDv5 under the aggregate
 //!   (`Context::rooted_by`, as `Cover::natural` addresses it); a command
 //!   sent elsewhere is refused INVALID_ARGUMENT before its handler runs,
 //!   under `angzarr-embedded-not-its-stream`: it is no typed refusal of the
 //!   command's.
 //!
-//! There are no other markers on a domain: a refusal of a policy's command
-//! reaches that policy's Translate callback, never a domain, so a domain's
+//! There are no other markers on an aggregate: a refusal of a policy's command
+//! reaches that policy's ReactToRefusal callback, never an aggregate, so an aggregate's
 //! `#[on_refused]` does not compile. Stateless rules are not a marker:
 //! refusing has no side effects, because the application creates what a
 //! command needs inside the same unit of work its events commit in.
 //!
 //! ## The instance is the aggregate
 //!
-//! The aggregate's state is its own fields: `Domain::State` is the
+//! The aggregate's state is its own fields: `Aggregate::State` is the
 //! aggregate type, and the macro generates its `State` impl. There is no
 //! separate state parameter.
 //!
@@ -199,7 +199,7 @@
 //! If it can't be refused, it is a fact. A **command** (a request: a user,
 //! a CLI, an API, a policy) may be refused, if it lists its typed refusals,
 //! so its handler returns `Result`, and a refusal goes back to the caller,
-//! the domain recording nothing. A **fact** (a timeout, a webhook, an
+//! the aggregate recording nothing. A **fact** (a timeout, a webhook, an
 //! import, a refusal fact from a policy) already happened and is never
 //! refused: its handler returns the router's `Result<FactEmit<Self>, Bug>`
 //! and always records an outcome, a refusal included, as an event
@@ -217,7 +217,7 @@
 //! fact whose payload does not decode fails with
 //! ANGZARR_REASON_ANY_DECODE_FAILED. The step test helper is the router's
 //! `markup::assert_fact_step_idempotent` (the router's
-//! `DomainDispatch::check_fact_step_idempotent` over the domain's table).
+//! `AggregateDispatch::check_fact_step_idempotent` over the aggregate's table).
 //!
 //! ## Typed refusals
 //!
@@ -225,26 +225,26 @@
 //! (decision 14.95), the markup's spelling of the proto's
 //! `(command).refuses`: `#[handles_cmd(Hold, refuses(InsufficientFunds,
 //! WalletClosed))]`. Each listed type is a domain type of the command's own
-//! domain (a `DomainMessage`, never an event). The handler's `Err` is then
+//! aggregate (a `DomainMessage`, never an event). The handler's `Err` is then
 //! `Refuses<Self, Hold>`, a choice the macro builds of exactly those
 //! types, each `From` its type: `Err(InsufficientFunds { .. }.into())`. An
 //! object not listed does not compile. It is the command's answer, the
 //! refused arm of `HandleResponse` (decision 14.124), never a status; to
 //! fail with a bug as well, the `Err` is `Failed<Refuses<Self, Hold>>`
 //! instead: `Err(Failed::rejected(InsufficientFunds { .. }))`,
-//! `Err(Failed::bug(&broke))`, the list still checked. A marked-up domain's
-//! `Domain::Rejection` is `markup::TypedRefusal`: what its caller matches.
+//! `Err(Failed::bug(&broke))`, the list still checked. A marked-up aggregate's
+//! `Aggregate::Rejection` is `markup::TypedRefusal`: what its caller matches.
 //!
 //! A command that lists no refusal cannot refuse (C-0674): its handler's
 //! `Err` is `Failed<Unrefusable>`, which holds a bug or a retryable bug
-//! only. A domain's own untyped rejection does not compile.
+//! only. An aggregate's own untyped rejection does not compile.
 //!
 //! ## Three ways to fail
 //!
 //! A command handler's or a step's `Failed` is one of three:
 //!
 //! - `Failed::rejected(..)` (business): a typed refusal, the command's
-//!   answer, to the caller or the issuing policy's Translate callback;
+//!   answer, to the caller or the issuing policy's ReactToRefusal callback;
 //!   never retried.
 //! - `Failed::bug(&broke)` (bug, fatal): INTERNAL
 //!   ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, `broke`'s code as its `cause`;
@@ -260,19 +260,19 @@
 //!   means wait longer before resending (a quota or a capacity limit was
 //!   hit).
 //!
-//! A bug never reaches a policy's Translate.
+//! A bug never reaches a policy's ReactToRefusal.
 //!
 //! ## Process managers
 //!
-//! A process manager IS A DOMAIN: [`process_manager`] takes the same
+//! A process manager IS AN AGGREGATE: [`process_manager`] takes the same
 //! arguments and markers as [`aggregate`] and generates the same
 //! expansion. Its inputs are commands (which policies send it, and which it
 //! may refuse) and facts (timeouts, webhooks, refusal facts); its only
 //! output is its own events. It has no triggers: it subscribes to no
-//! domain, and the policy for (another domain, the PM's domain) turns that
-//! domain's events into commands to it. It sends no commands: to act on
-//! another domain it records an event carrying the command's data, and
-//! the policy for (the PM's domain, that domain) builds the command. Where a
+//! aggregate, and the policy for (another aggregate, the PM's aggregate) turns that
+//! aggregate's events into commands to it. It sends no commands: to act on
+//! another aggregate it records an event carrying the command's data, and
+//! the policy for (the PM's aggregate, that aggregate) builds the command. Where a
 //! workflow's logic belongs together, the PM and its policies run in one
 //! process, each policy hop a step committed on its own.
 //!
@@ -307,7 +307,7 @@
 //!   does not compile.
 //!
 //! Deduplication is by command id and fact id, before the handler runs,
-//! as for any domain, and it has the one handler context every domain has.
+//! as for any aggregate, and it has the one handler context every aggregate has.
 //! Its rollback is `markup::Compensation`'s (decision 14.74): the failed
 //! event, and every completed step's undo, a fact of its destination the
 //! process manager sends itself; a step whose undo is a command is refused
@@ -328,12 +328,12 @@
 //! ```
 //!
 //! - [`policy`], on an inherent impl: `name` (the component its commands'
-//!   ids are derived from), `sources` (each a `markup::EventSource`: a
-//!   domain here, by its type, or a child-hosted domain's event set; its
-//!   input domains are those of the events it marks, decision 14.118, and
+//!   ids are derived from), `sources` (each a `markup::EventSource`: an
+//!   aggregate here, by its type, or a child-hosted aggregate's event set; its
+//!   input aggregates are those of the events it marks, decision 14.118, and
 //!   one none of them records is refused at registration) and `target` (a
-//!   `markup::CommandTarget`: a domain here, by its type, or a remote
-//!   domain's command set): one target; and `sends`, the
+//!   `markup::CommandTarget`: an aggregate here, by its type, or a remote
+//!   aggregate's command set): one target; and `sends`, the
 //!   target's commands and facts it sends (decision 14.126), its
 //!   descriptor's `sends`: any other output is its bug, refused before
 //!   anything is delivered (`ANGZARR_REASON_UNDECLARED_OUTPUT`).
@@ -344,12 +344,12 @@
 //!   a process manager, `ctx.correlation_id()`). It always returns
 //!   `Result`; `E` is any `Diagnostic` (`Infallible` for a handler that
 //!   cannot fail).
-//! - [`on_refused`], on at most one method: the policy's ONE Translate
+//! - [`on_refused`], on at most one method: the policy's ONE ReactToRefusal
 //!   callback (decision 14.89), `fn(&self, refused: &Refused) -> Result<F, E>`,
-//!   `F` a fact of the trigger's domain, which it is delivered to.
+//!   `F` a fact of the trigger's aggregate, which it is delivered to.
 //!
 //! **Policies should not fail for business reasons**: they react to events
-//! the application's own domains created, so an `Err` is a bug, an event
+//! the application's own aggregates created, so an `Err` is a bug, an event
 //! the policy cannot answer. So is an event of a type the policy marks
 //! that does not decode. Either fails the step as
 //! `StepError::PolicyFailed`, a defect (never the business `Rejected`):
@@ -362,7 +362,7 @@
 //!
 //! When a target refuses a policy's command with a typed refusal, it
 //! records nothing, and the refusal takes ONE path (decision 46 #5): the
-//! policy's Translate callback is handed it, a `markup::Refused`: the
+//! policy's ReactToRefusal callback is handed it, a `markup::Refused`: the
 //! refused command as it was delivered (`refused.command::<Hold>()`,
 //! `refused.command_book()`), the target's typed refusal
 //! (`refused.refusal::<InsufficientFunds>()`), and the trigger with its
@@ -382,11 +382,11 @@
 //! (the `markup::Policy::on_refused` default), and the refused command is
 //! dead-lettered. A framework refusal (a stream not forked in its edition,
 //! a process manager with no instance) is no typed refusal and never
-//! reaches Translate: it is dead-lettered.
+//! reaches ReactToRefusal: it is dead-lettered.
 //!
 //! ## Context, refusals and domain types
 //!
-//! Every domain handler and step takes the one `Context`: the instant its
+//! Every aggregate handler and step takes the one `Context`: the instant its
 //! events will be recorded at (`ctx.recorded_at()`), and, as its public
 //! field `ctx.command`, angzarr-router's whole `CommandContext` for the
 //! input: the stream it decides (`ctx.command.cover`), the next sequence,
@@ -419,7 +419,7 @@
 //! implementation keeping `Snapshots`' defaults takes no snapshots, and
 //! every load replays from the start; one overriding `snapshot` and
 //! `restore` opts in: its state is offered with every answer, stored as
-//! the domain's storage policy says, and a resume builds a fresh instance
+//! the aggregate's storage policy says, and a resume builds a fresh instance
 //! from the factory, then restores it, so the configuration the snapshot
 //! does not hold survives.
 //!
@@ -460,7 +460,7 @@
 //!     }
 //! }
 //!
-//! impl ::angzarr_embedded::Domain for Wallet {
+//! impl ::angzarr_embedded::Aggregate for Wallet {
 //!     type State = Self;
 //!     type Command = __wallet_markup::Command;
 //!     type Fact = __wallet_markup::Fact;
@@ -479,7 +479,7 @@
 //! }
 //!
 //! // Every marked handler, registered on angzarr-router's table for the
-//! // domain (`DomainDispatch<Wallet>`, which the registry builds, folding
+//! // aggregate (`AggregateDispatch<Wallet>`, which the registry builds, folding
 //! // with `apply`): each command handler by its command's full name, run by
 //! // `markup::run_command` (the handler's decision as the router's `Emit`,
 //! // which the router runs to its end; a refusal as the router's typed
@@ -487,7 +487,7 @@
 //! // (A process manager's `starts` inputs are its
 //! // `markup::ProcessManager::STARTS`, not routes.)
 //! impl markup::Routed for Wallet {
-//!     fn route(table: DomainDispatch<Wallet>) -> DomainDispatch<Wallet> {
+//!     fn route(table: AggregateDispatch<Wallet>) -> AggregateDispatch<Wallet> {
 //!         table
 //!             .on_command("toy.wallet.cmd.v1.Deposit", |any, state, cctx| {
 //!                 markup::run_command::<Wallet, Deposit, _, _>(any, state, cctx, Wallet::deposit)
@@ -498,7 +498,7 @@
 //!
 //! // A process manager's, besides: impl ProcessManager for BuyIn { const STARTS = ..; }
 //!
-//! /// The domain's handler set, as a type, with the `vis` given: every
+//! /// The aggregate's handler set, as a type, with the `vis` given: every
 //! /// marked method's signature, implemented by delegating to it.
 //! pub trait WalletHandler {
 //!     fn deposit(&self, cmd: Deposit, ctx: &Context) -> Result<Emit<Wallet>, Failed<Unrefusable>>;
@@ -526,11 +526,11 @@
 //! `Failed<Unrefusable>`; a marker's type that is not its method's parameter
 //! type; a marked method whose shape is not the one above; a `refuses` type
 //! that is not a domain type; `starts` on an aggregate; an `#[on_refused]`
-//! on a domain; a second `#[on_refused]` on a policy, or one naming a
-//! command; a one-source policy's Translate callback returning anything but
+//! on an aggregate; a second `#[on_refused]` on a policy, or one naming a
+//! command; a one-source policy's ReactToRefusal callback returning anything but
 //! a fact its source ingests (a policy of several sources answers a fact
-//! the trigger's domain is held to when it is recorded); a policy handler's
-//! commands for another domain than its target.
+//! the trigger's aggregate is held to when it is recorded); a policy handler's
+//! commands for another aggregate than its target.
 //!
 //! Which of the messages is a fact is the marker's to say, and the
 //! signature is checked against it. Checking the marker against the
@@ -538,7 +538,7 @@
 //!
 //! **Not on angzarr-embedded.** [`rejected`] and [`state_factory`],
 //! angzarr-macros' rejection handlers and state factories, are a
-//! `compile_error!` here: a refusal reaches the policy's one Translate
+//! `compile_error!` here: a refusal reaches the policy's one ReactToRefusal
 //! callback, `#[on_refused]`, and the instance is built by `Default` or the
 //! registry's factory, as above.
 //!
@@ -565,7 +565,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -576,11 +576,11 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
+//! # aggregate!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn)]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<Option<SwitchedOn>, Failed<Unrefusable>> {
@@ -626,7 +626,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -637,11 +637,11 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
+//! # aggregate!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn)]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<Option<SwitchedOn>, Failed<Unrefusable>> {
@@ -694,7 +694,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, SwitchedOn);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -705,11 +705,11 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn, conflict = AGGREGATE_HANDLES)]
 //!     fn switch_on(
@@ -751,7 +751,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, SwitchedOn);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -762,11 +762,11 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn, conflict = AGGREGATE_HANDLES)]
 //!     fn switch_on(
@@ -805,7 +805,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, SwitchedOn);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -816,11 +816,11 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn, conflict = AGGREGATE_HANDLES)]
 //!     fn switch_on(
@@ -862,7 +862,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -873,11 +873,11 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
+//! # aggregate!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn)]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<Option<SwitchedOn>, Failed<Unrefusable>> {
@@ -923,7 +923,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -934,11 +934,11 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
+//! # aggregate!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn)]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<Option<SwitchedOn>, Failed<Unrefusable>> {
@@ -983,7 +983,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -994,11 +994,11 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
+//! # aggregate!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn)]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<Option<SwitchedOn>, Failed<Unrefusable>> {
@@ -1044,7 +1044,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -1055,11 +1055,11 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
+//! # aggregate!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn)]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<Option<SwitchedOn>, Failed<Unrefusable>> {
@@ -1106,7 +1106,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -1117,7 +1117,7 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
+//! # aggregate!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! mod lamp {
 //!     use super::*;
 //!
@@ -1130,7 +1130,7 @@
 //!         type Anchor = LampState;
 //!     }
 //!
-//!     #[aggregate(domain = "lamp", vis = pub(self))]
+//!     #[aggregate(aggregate = "lamp", vis = pub(self))]
 //!     impl Lamp {
 //!         #[handles_cmd(SwitchOn)]
 //!         fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<Option<SwitchedOn>, Failed<Unrefusable>> {
@@ -1184,7 +1184,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, PowerCut, SwitchedOn, WentDark);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -1195,11 +1195,11 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, PowerCut, SwitchedOn, WentDark);
+//! # aggregate!(LampState, SwitchOn, PowerCut, SwitchedOn, WentDark);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn)]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<Option<SwitchedOn>, Failed<Unrefusable>> {
@@ -1246,7 +1246,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, PowerCut, SwitchedOn, WentDark);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -1257,11 +1257,11 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, PowerCut, SwitchedOn, WentDark);
+//! # aggregate!(LampState, SwitchOn, PowerCut, SwitchedOn, WentDark);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn)]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Option<SwitchedOn> {
@@ -1307,7 +1307,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, PowerCut, SwitchedOn, WentDark);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -1318,11 +1318,11 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, PowerCut, SwitchedOn, WentDark);
+//! # aggregate!(LampState, SwitchOn, PowerCut, SwitchedOn, WentDark);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn)]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<Option<SwitchedOn>, Failed<Unrefusable>> {
@@ -1368,7 +1368,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, PowerCut, SwitchedOn, WentDark);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -1379,11 +1379,11 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, PowerCut, SwitchedOn, WentDark);
+//! # aggregate!(LampState, SwitchOn, PowerCut, SwitchedOn, WentDark);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn)]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<Option<SwitchedOn>, Failed<Unrefusable>> {
@@ -1428,7 +1428,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -1439,11 +1439,11 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
+//! # aggregate!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[validates(SwitchOn)]
 //!     fn bright_enough(_cmd: &SwitchOn) -> Result<(), Infallible> {
@@ -1473,7 +1473,7 @@
 //! ```
 //!
 //! Nor does a `#[rejected]` handler: a refusal reaches the policy's one
-//! Translate callback, `#[on_refused]`.
+//! ReactToRefusal callback, `#[on_refused]`.
 //!
 //! ```compile_fail
 //! # use std::convert::Infallible;
@@ -1494,7 +1494,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -1505,13 +1505,13 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
+//! # aggregate!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
 //! use angzarr_embedded_macros::rejected;
 //!
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn)]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<Option<SwitchedOn>, Failed<Unrefusable>> {
@@ -1533,7 +1533,7 @@
 //!         self.on = false;
 //!     }
 //!
-//!     #[rejected(domain = "grid", command = "Supply")]
+//!     #[rejected(aggregate = "grid", command = "Supply")]
 //!     fn supply_refused(&self) {}
 //! }
 //! ```
@@ -1559,7 +1559,7 @@
 //! #     }
 //! #     wire!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -1570,13 +1570,13 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
+//! # aggregate!(LampState, SwitchOn, SwitchOff, SwitchedOn, SwitchedOff);
 //! # #[derive(Clone, Default)]
 //! # pub struct Lamp { on: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Lamp { type Anchor = LampState; }
 //! use angzarr_embedded_macros::state_factory;
 //!
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn)]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<Option<SwitchedOn>, Failed<Unrefusable>> {
@@ -1605,9 +1605,9 @@
 //! }
 //! ```
 //!
-//! A domain, a process manager and a policy that compile (the control for the
+//! An aggregate, a process manager and a policy that compile (the control for the
 //! examples below): typed refusals, a starting input, and a policy with no
-//! Translate callback (every refusal of its command a bug).
+//! ReactToRefusal callback (every refusal of its command a bug).
 //!
 //! ```no_run
 //! # use angzarr_embedded::markup::{Bug, FactEmit};
@@ -1635,7 +1635,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -1646,8 +1646,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -1669,7 +1669,7 @@
 //! # pub struct Timer { rang: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Timer { type Anchor = TimerState; }
 //! # pub struct TimerLamp;
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn, refuses(Burnt))]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<SwitchedOn, Refuses<Self, SwitchOn>> {
@@ -1695,7 +1695,7 @@
 //!     }
 //! }
 //!
-//! #[process_manager(domain = "timer")]
+//! #[process_manager(aggregate = "timer")]
 //! impl Timer {
 //!     #[handles_cmd(StartTimer, starts)]
 //!     fn start(&self, _cmd: StartTimer, _ctx: &Context) -> Result<TimerStarted, Failed<Unrefusable>> {
@@ -1762,7 +1762,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -1773,8 +1773,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -1796,7 +1796,7 @@
 //! # pub struct Timer { rang: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Timer { type Anchor = TimerState; }
 //! # pub struct TimerLamp;
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn, refuses(Burnt))]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<SwitchedOn, Refuses<Self, SwitchOn>> {
@@ -1852,7 +1852,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -1863,8 +1863,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -1886,7 +1886,7 @@
 //! # pub struct Timer { rang: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Timer { type Anchor = TimerState; }
 //! # pub struct TimerLamp;
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn, refuses(Burnt))]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<SwitchedOn, Burnt> {
@@ -1914,7 +1914,7 @@
 //! ```
 //!
 //! Nor a `refuses` naming a wire type: a refusal object is a domain type
-//! (of the command's own domain), as an event is.
+//! (of the command's own aggregate), as an event is.
 //!
 //! ```compile_fail
 //! # use angzarr_embedded::markup::{Bug, FactEmit};
@@ -1942,7 +1942,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -1953,8 +1953,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -1976,7 +1976,7 @@
 //! # pub struct Timer { rang: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Timer { type Anchor = TimerState; }
 //! # pub struct TimerLamp;
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn, refuses(wire::Burnt))]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<SwitchedOn, Refuses<Self, SwitchOn>> {
@@ -2032,7 +2032,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -2043,8 +2043,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -2066,7 +2066,7 @@
 //! # pub struct Timer { rang: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Timer { type Anchor = TimerState; }
 //! # pub struct TimerLamp;
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn, starts, refuses(Burnt))]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<SwitchedOn, Refuses<Self, SwitchOn>> {
@@ -2093,7 +2093,7 @@
 //! }
 //! ```
 //!
-//! A process manager is a domain: it is named by `domain`, as an
+//! A process manager is an aggregate: it is named by `aggregate`, as an
 //! aggregate is, not by a `name`.
 //!
 //! ```compile_fail
@@ -2122,7 +2122,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -2133,8 +2133,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -2186,7 +2186,7 @@
 //! }
 //! ```
 //!
-//! A process manager has no triggers: `#[on]` is gone. Another domain's
+//! A process manager has no triggers: `#[on]` is gone. Another aggregate's
 //! events reach it as commands, through a policy.
 //!
 //! ```compile_fail
@@ -2215,7 +2215,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -2226,8 +2226,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -2251,7 +2251,7 @@
 //! # pub struct TimerLamp;
 //! use angzarr_embedded_macros::on;
 //!
-//! #[process_manager(domain = "timer")]
+//! #[process_manager(aggregate = "timer")]
 //! impl Timer {
 //!     #[handles_cmd(StartTimer, starts)]
 //!     fn start(&self, _cmd: StartTimer, _ctx: &Context) -> Result<TimerStarted, Failed<Unrefusable>> {
@@ -2309,7 +2309,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -2320,8 +2320,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -2346,8 +2346,8 @@
 //! use angzarr_embedded::markup::process_manager_root;
 //! ```
 //!
-//! A domain takes no `#[on_refused]`: a refusal of a policy's command
-//! reaches that policy's Translate callback, never a domain.
+//! An aggregate takes no `#[on_refused]`: a refusal of a policy's command
+//! reaches that policy's ReactToRefusal callback, never an aggregate.
 //!
 //! ```compile_fail
 //! # use angzarr_embedded::markup::{Bug, FactEmit};
@@ -2375,7 +2375,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -2386,8 +2386,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -2409,7 +2409,7 @@
 //! # pub struct Timer { rang: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Timer { type Anchor = TimerState; }
 //! # pub struct TimerLamp;
-//! #[process_manager(domain = "timer")]
+//! #[process_manager(aggregate = "timer")]
 //! impl Timer {
 //!     #[handles_cmd(StartTimer, starts)]
 //!     fn start(&self, _cmd: StartTimer, _ctx: &Context) -> Result<TimerStarted, Failed<Unrefusable>> {
@@ -2445,7 +2445,7 @@
 //! ```
 //!
 //! A policy translating its commands' refusals: its one `#[on_refused]`
-//! Translate callback returns the source's own fact (the control for the
+//! ReactToRefusal callback returns the source's own fact (the control for the
 //! examples below).
 //!
 //! ```no_run
@@ -2474,7 +2474,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -2485,8 +2485,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -2508,7 +2508,7 @@
 //! # pub struct Timer { rang: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Timer { type Anchor = TimerState; }
 //! # pub struct TimerLamp;
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn, refuses(Burnt))]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<SwitchedOn, Refuses<Self, SwitchOn>> {
@@ -2534,7 +2534,7 @@
 //!     }
 //! }
 //!
-//! #[process_manager(domain = "timer")]
+//! #[process_manager(aggregate = "timer")]
 //! impl Timer {
 //!     #[handles_cmd(StartTimer, starts)]
 //!     fn start(&self, _cmd: StartTimer, _ctx: &Context) -> Result<TimerStarted, Failed<Unrefusable>> {
@@ -2577,7 +2577,7 @@
 //! }
 //! ```
 //!
-//! A policy has ONE Translate callback (decision 14.89): a second does not
+//! A policy has ONE ReactToRefusal callback (decision 14.89): a second does not
 //! compile.
 //!
 //! ```compile_fail
@@ -2606,7 +2606,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -2617,8 +2617,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -2640,7 +2640,7 @@
 //! # pub struct Timer { rang: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Timer { type Anchor = TimerState; }
 //! # pub struct TimerLamp;
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn, refuses(Burnt))]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<SwitchedOn, Refuses<Self, SwitchOn>> {
@@ -2666,7 +2666,7 @@
 //!     }
 //! }
 //!
-//! #[process_manager(domain = "timer")]
+//! #[process_manager(aggregate = "timer")]
 //! impl Timer {
 //!     #[handles_cmd(StartTimer, starts)]
 //!     fn start(&self, _cmd: StartTimer, _ctx: &Context) -> Result<TimerStarted, Failed<Unrefusable>> {
@@ -2743,7 +2743,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -2754,8 +2754,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -2777,7 +2777,7 @@
 //! # pub struct Timer { rang: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Timer { type Anchor = TimerState; }
 //! # pub struct TimerLamp;
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn, refuses(Burnt))]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<SwitchedOn, Refuses<Self, SwitchOn>> {
@@ -2803,7 +2803,7 @@
 //!     }
 //! }
 //!
-//! #[process_manager(domain = "timer")]
+//! #[process_manager(aggregate = "timer")]
 //! impl Timer {
 //!     #[handles_cmd(StartTimer, starts)]
 //!     fn start(&self, _cmd: StartTimer, _ctx: &Context) -> Result<TimerStarted, Failed<Unrefusable>> {
@@ -2875,7 +2875,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -2886,8 +2886,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -2909,7 +2909,7 @@
 //! # pub struct Timer { rang: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Timer { type Anchor = TimerState; }
 //! # pub struct TimerLamp;
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn, refuses(Burnt))]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<SwitchedOn, Refuses<Self, SwitchOn>> {
@@ -2935,7 +2935,7 @@
 //!     }
 //! }
 //!
-//! #[process_manager(domain = "timer")]
+//! #[process_manager(aggregate = "timer")]
 //! impl Timer {
 //!     #[handles_cmd(StartTimer, starts)]
 //!     fn start(&self, _cmd: StartTimer, _ctx: &Context) -> Result<TimerStarted, Failed<Unrefusable>> {
@@ -2978,7 +2978,7 @@
 //! }
 //! ```
 //!
-//! Nor a `translate(..)` argument: a policy's one Translate callback is its
+//! Nor a `translate(..)` argument: a policy's one ReactToRefusal callback is its
 //! `#[on_refused]`, and nothing else marks it.
 //!
 //! ```compile_fail
@@ -3007,7 +3007,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -3018,8 +3018,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -3041,7 +3041,7 @@
 //! # pub struct Timer { rang: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Timer { type Anchor = TimerState; }
 //! # pub struct TimerLamp;
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn, refuses(Burnt))]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<SwitchedOn, Refuses<Self, SwitchOn>> {
@@ -3067,7 +3067,7 @@
 //!     }
 //! }
 //!
-//! #[process_manager(domain = "timer")]
+//! #[process_manager(aggregate = "timer")]
 //! impl Timer {
 //!     #[handles_cmd(StartTimer, starts)]
 //!     fn start(&self, _cmd: StartTimer, _ctx: &Context) -> Result<TimerStarted, Failed<Unrefusable>> {
@@ -3110,7 +3110,7 @@
 //! }
 //! ```
 //!
-//! A policy sends to its one target: commands for another domain do not
+//! A policy sends to its one target: commands for another aggregate do not
 //! compile.
 //!
 //! ```compile_fail
@@ -3139,7 +3139,7 @@
 //! #     wire!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
 //! #     wire!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # }
-//! # macro_rules! domain {
+//! # macro_rules! aggregate {
 //! #     ($($name:ident),*) => {$(
 //! #         #[derive(Clone, Debug)]
 //! #         pub struct $name;
@@ -3150,8 +3150,8 @@
 //! #         }
 //! #     )*};
 //! # }
-//! # domain!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
-//! # domain!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
+//! # aggregate!(LampState, SwitchOn, SwitchedOn, PowerCut, WentDark, Burnt, Fused);
+//! # aggregate!(TimerState, StartTimer, TimerStarted, Ring, Rang, LampLost, Lost);
 //! # macro_rules! refusal {
 //! #     ($($name:ident),*) => {$(
 //! #         impl std::fmt::Display for $name {
@@ -3173,7 +3173,7 @@
 //! # pub struct Timer { rang: bool }
 //! # impl angzarr_embedded::markup::Snapshots for Timer { type Anchor = TimerState; }
 //! # pub struct TimerLamp;
-//! #[aggregate(domain = "lamp")]
+//! #[aggregate(aggregate = "lamp")]
 //! impl Lamp {
 //!     #[handles_cmd(SwitchOn, refuses(Burnt))]
 //!     fn switch_on(&self, _cmd: SwitchOn, _ctx: &Context) -> Result<SwitchedOn, Refuses<Self, SwitchOn>> {
@@ -3199,7 +3199,7 @@
 //!     }
 //! }
 //!
-//! #[process_manager(domain = "timer")]
+//! #[process_manager(aggregate = "timer")]
 //! impl Timer {
 //!     #[handles_cmd(StartTimer, starts)]
 //!     fn start(&self, _cmd: StartTimer, _ctx: &Context) -> Result<TimerStarted, Failed<Unrefusable>> {
@@ -3282,10 +3282,10 @@ use syn::{
 };
 
 /// Marks an inherent impl as an aggregate, and generates its angzarr-embedded
-/// `State` and `Domain` impls, its `<Name>Handler` trait and its
+/// `State` and `Aggregate` impls, its `<Name>Handler` trait and its
 /// constants (see the crate docs).
 ///
-/// Arguments: `domain = "<name>"` (the `Domain::NAME`); optionally
+/// Arguments: `aggregate = "<name>"` (the `Aggregate::NAME`); optionally
 /// `rejection = <type>` (inferred from the
 /// command handlers without `refuses` when absent) and `vis =
 /// <visibility>` (the trait's; `pub` when absent). A process manager also
@@ -3293,18 +3293,18 @@ use syn::{
 /// `starts` markers.
 #[proc_macro_attribute]
 pub fn aggregate(attr: TokenStream, item: TokenStream) -> TokenStream {
-    domain(attr.into(), item.into(), Kind::Aggregate)
+    expand_aggregate(attr.into(), item.into(), Kind::Aggregate)
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }
 
-/// Marks an inherent impl as a PROCESS MANAGER: a domain, marked up as an
+/// Marks an inherent impl as a PROCESS MANAGER: an aggregate, marked up as an
 /// aggregate is (the same arguments, markers and expansion), plus
 /// `markup::ProcessManager`: only an input marked `starts` may start an
 /// instance, by the kernel's start rule (see the crate docs).
 #[proc_macro_attribute]
 pub fn process_manager(attr: TokenStream, item: TokenStream) -> TokenStream {
-    domain(attr.into(), item.into(), Kind::ProcessManager)
+    expand_aggregate(attr.into(), item.into(), Kind::ProcessManager)
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }
@@ -3330,14 +3330,14 @@ pub fn handles_fact(_attr: TokenStream, item: TokenStream) -> TokenStream {
     item
 }
 
-/// Marks a policy's ONE Translate callback (decision 14.89):
+/// Marks a policy's ONE ReactToRefusal callback (decision 14.89):
 /// `#[on_refused]`, no arguments, on at most one method,
 /// `fn(&self, refused: &Refused) -> Result<F, E>`, every refusal of a
 /// command the policy sent handed to it, its `Ok` a fact `F` of the
 /// policy's source (`markup::Translation`), its `Err` (any `Diagnostic`)
 /// a bug. A policy without one answers every refusal with the bug
-/// `ANGZARR_REASON_NO_REFUSAL_HANDLER`. On a domain it is refused: a
-/// refusal reaches the policy's Translate, never a domain. Inert:
+/// `ANGZARR_REASON_NO_REFUSAL_HANDLER`. On an aggregate it is refused: a
+/// refusal reaches the policy's ReactToRefusal, never an aggregate. Inert:
 /// [`policy`] reads it.
 #[proc_macro_attribute]
 pub fn on_refused(_attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -3352,12 +3352,12 @@ pub fn applies(_attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 /// angzarr-macros' rejection handler, which angzarr-embedded refuses: a refusal
-/// reaches its policy's one Translate callback, `#[on_refused]`.
+/// reaches its policy's one ReactToRefusal callback, `#[on_refused]`.
 #[proc_macro_attribute]
 pub fn rejected(_attr: TokenStream, _item: TokenStream) -> TokenStream {
     Error::new(
         Span::call_site(),
-        "angzarr-embedded has no #[rejected]: a refusal reaches the policy's one Translate \
+        "angzarr-embedded has no #[rejected]: a refusal reaches the policy's one ReactToRefusal \
          callback, #[on_refused]",
     )
     .into_compile_error()
@@ -3378,17 +3378,17 @@ pub fn state_factory(_attr: TokenStream, _item: TokenStream) -> TokenStream {
 }
 
 /// Marks an inherent impl as a POLICY: `#[policy(name = "..", sources =
-/// [<domain>, ..], target = <domain>, sends = [<command or fact>, ..])]`
+/// [<aggregate>, ..], target = <aggregate>, sends = [<command or fact>, ..])]`
 /// (see the crate docs), each source any
-/// `markup::EventSource` (a domain here, by its type, or a child-hosted
-/// domain's event set) and its target any `markup::CommandTarget` (a
-/// domain here, by its type, or a remote domain's command set), with no
+/// `markup::EventSource` (an aggregate here, by its type, or a child-hosted
+/// aggregate's event set) and its target any `markup::CommandTarget` (an
+/// aggregate here, by its type, or a remote aggregate's command set), with no
 /// stand-in aggregate for either. Generates `markup::Policy`: its events
-/// routed to their `#[on_event]` handlers, and its one Translate callback,
+/// routed to their `#[on_event]` handlers, and its one ReactToRefusal callback,
 /// `#[on_refused]`, if it has one (a bug for every refusal otherwise).
 ///
 /// Policies should not fail for business reasons: they react to events the
-/// application's own domains created, so an `Err` from an `#[on_event]`
+/// application's own aggregates created, so an `Err` from an `#[on_event]`
 /// handler (or a marked event that does not decode) is a bug, dead-lettered
 /// as `StepError::PolicyFailed`.
 #[proc_macro_attribute]
@@ -3417,13 +3417,13 @@ pub fn on_event(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
-/// One or more source domains, `sources = [..]`, each a domain type (its
-/// `Domain::NAME`) or a domain's name as a string (a domain with no Rust
+/// One or more source aggregates, `sources = [..]`, each a domain type (its
+/// `Aggregate::NAME`) or an aggregate's name as a string (an aggregate with no Rust
 /// type here, a child's): `AsyncProjector::SOURCES`, in that order. ONE
 /// instance per process, registered with its ports: `registry.projector(Balances::new(port))`. The kernel's async
 /// path runs it AFTER COMMIT, awaited before the call returns, so a
 /// failure reaches the caller as `Failure::Projection`, carrying what was
-/// committed, and does not stop the other projectors on the domain.
+/// committed, and does not stop the other projectors on the aggregate.
 /// Unmarked events are skipped. It runs on the async command path, the
 /// only one, so nothing guards against blocking on a synchronous path.
 #[proc_macro_attribute]
@@ -3481,7 +3481,7 @@ impl Parse for FlowArg {
 fn usage(flow: Flow) -> &'static str {
     match flow {
         Flow::Policy => {
-            "#[policy] takes `name = \"..\"`, `sources = [<domain>, ..]`, `target = <domain>` \
+            "#[policy] takes `name = \"..\"`, `sources = [<aggregate>, ..]`, `target = <aggregate>` \
              and `sends = [<command or fact>, ..]`"
         }
         Flow::Projector => {
@@ -3723,7 +3723,7 @@ fn policy_sends(sends: &Expr) -> syn::Result<Vec<Type>> {
     types_of(&array.elems)
 }
 
-/// A policy's one Translate callback (decision 14.89): the one method
+/// A policy's one ReactToRefusal callback (decision 14.89): the one method
 /// marked `#[on_refused]`, with no arguments, taking `&self` and the
 /// refusal and returning a `Result`; `None` when there is none. A second
 /// one, one naming a command, or one also an `#[on_event]` handler, is
@@ -3744,7 +3744,7 @@ fn translate_callback(imp: &ItemImpl) -> syn::Result<Option<&Ident>> {
         if !matches!(attr.meta, syn::Meta::Path(_)) {
             return Err(Error::new_spanned(
                 attr,
-                "a policy has one Translate callback, `#[on_refused]`, with no arguments: \
+                "a policy has one ReactToRefusal callback, `#[on_refused]`, with no arguments: \
                  every refusal of a command it sent reaches it",
             ));
         }
@@ -3755,7 +3755,7 @@ fn translate_callback(imp: &ItemImpl) -> syn::Result<Option<&Ident>> {
             return Err(Error::new_spanned(
                 &method.sig,
                 format!(
-                    "a second Translate callback: `{}` is the policy's one `#[on_refused]`",
+                    "a second ReactToRefusal callback: `{}` is the policy's one `#[on_refused]`",
                     first.sig.ident
                 ),
             ));
@@ -3764,13 +3764,13 @@ fn translate_callback(imp: &ItemImpl) -> syn::Result<Option<&Ident>> {
         if receiver(sig) != Some(false) || sig.inputs.len() != 2 {
             return Err(Error::new_spanned(
                 sig,
-                "the Translate callback takes `&self` and the refusal, `&Refused`",
+                "the ReactToRefusal callback takes `&self` and the refusal, `&Refused`",
             ));
         }
         if returned(sig).is_none_or(|(name, _)| name != "Result") {
             return Err(Error::new_spanned(
                 sig,
-                "the Translate callback returns `Result<Fact, E>`: a fact of the policy's \
+                "the ReactToRefusal callback returns `Result<Fact, E>`: a fact of the policy's \
                  source, or a bug",
             ));
         }
@@ -3826,7 +3826,7 @@ fn projector_impl(imp: &ItemImpl, args: FlowArgs) -> syn::Result<Tokens> {
 }
 
 /// A projector's `sources = [..]`, each as the name it is: a string as
-/// written, a domain type as its `Domain::NAME`. Anything else, and an
+/// written, a domain type as its `Aggregate::NAME`. Anything else, and an
 /// empty list, is refused.
 fn projector_sources(sources: &Expr) -> syn::Result<Vec<Tokens>> {
     let Expr::Array(array) = sources else {
@@ -3835,7 +3835,7 @@ fn projector_sources(sources: &Expr) -> syn::Result<Vec<Tokens>> {
     if array.elems.is_empty() {
         return Err(Error::new_spanned(
             sources,
-            "#[projector] projects at least one source domain",
+            "#[projector] projects at least one source aggregate",
         ));
     }
     array
@@ -3846,13 +3846,15 @@ fn projector_sources(sources: &Expr) -> syn::Result<Vec<Tokens>> {
                 lit: syn::Lit::Str(name),
                 ..
             }) => Ok(quote!(#name)),
-            Expr::Path(domain) => Ok(quote!(<#domain as ::angzarr_embedded::Domain>::NAME)),
+            Expr::Path(aggregate) => {
+                Ok(quote!(<#aggregate as ::angzarr_embedded::Aggregate>::NAME))
+            }
             other => Err(Error::new_spanned(other, usage(Flow::Projector))),
         })
         .collect()
 }
 
-/// Which domain [`domain`] expands.
+/// Which aggregate [`aggregate`] expands.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Aggregate,
@@ -3861,7 +3863,7 @@ enum Kind {
 
 /// One `key = value` argument of `#[aggregate]` or `#[process_manager]`.
 enum Arg {
-    Domain(Expr),
+    Aggregate(Expr),
     Vis(Visibility),
     Command(Type),
     Event(Type),
@@ -3873,7 +3875,7 @@ impl Parse for Arg {
         let key: Ident = input.parse()?;
         input.parse::<Token![=]>()?;
         match key.to_string().as_str() {
-            "domain" => Ok(Arg::Domain(input.parse()?)),
+            "aggregate" => Ok(Arg::Aggregate(input.parse()?)),
             "vis" => Ok(Arg::Vis(input.parse()?)),
             "command" => Ok(Arg::Command(input.parse()?)),
             "event" => Ok(Arg::Event(input.parse()?)),
@@ -3889,7 +3891,7 @@ impl Parse for Arg {
             }
             _ => Err(Error::new_spanned(
                 key,
-                "takes `domain = \"..\"`, and optionally `vis = <visibility>`, \
+                "takes `aggregate = \"..\"`, and optionally `vis = <visibility>`, \
                  `command = <enum>`, `event = <enum>` and, on a process manager, \
                  `starting_types = [<input>, ..]`",
             )),
@@ -4322,33 +4324,33 @@ fn variant(ty: &Type, prefix: &str) -> syn::Result<Ident> {
 }
 
 /// `#[aggregate]`'s or `#[process_manager]`'s arguments.
-struct DomainArgs {
-    domain: Expr,
+struct AggregateArgs {
+    aggregate: Expr,
     vis: Visibility,
     command: Option<Type>,
     event: Option<Type>,
     starting_types: Option<(Ident, Vec<Type>)>,
 }
 
-impl DomainArgs {
-    /// The arguments, `domain` given; `vis` is `pub` when absent.
+impl AggregateArgs {
+    /// The arguments, `aggregate` given; `vis` is `pub` when absent.
     fn parse(attr: Tokens) -> syn::Result<Self> {
         let args = Punctuated::<Arg, Token![,]>::parse_terminated.parse2(attr)?;
-        let mut domain = None;
+        let mut aggregate = None;
         let (mut command, mut event, mut starting_types) = (None, None, None);
         let mut vis: Visibility = syn::parse_quote!(pub);
         for arg in args {
             match arg {
-                Arg::Domain(value) => domain = Some(value),
+                Arg::Aggregate(value) => aggregate = Some(value),
                 Arg::Vis(value) => vis = value,
                 Arg::Command(value) => command = Some(value),
                 Arg::Event(value) => event = Some(value),
                 Arg::StartingTypes(key, types) => starting_types = Some((key, types)),
             }
         }
-        Ok(DomainArgs {
-            domain: domain
-                .ok_or_else(|| Error::new(Span::call_site(), "needs `domain = \"..\"`"))?,
+        Ok(AggregateArgs {
+            aggregate: aggregate
+                .ok_or_else(|| Error::new(Span::call_site(), "needs `aggregate = \"..\"`"))?,
             vis,
             command,
             event,
@@ -4357,7 +4359,7 @@ impl DomainArgs {
     }
 }
 
-/// A domain's payload types, its `Domain::Command`, `Fact` and `Event`,
+/// An aggregate's payload types, its `Aggregate::Command`, `Fact` and `Event`,
 /// and the enums written for those the markup does not give.
 struct Payloads {
     command: Type,
@@ -4392,8 +4394,8 @@ impl<'a> Decorated<'a> {
         }) {
             return Err(Error::new_spanned(
                 refused,
-                "a domain has no `#[on_refused]`: a refusal of a policy's command reaches that \
-                 policy's one Translate callback, which answers a fact of this domain",
+                "an aggregate has no `#[on_refused]`: a refusal of a policy's command reaches that \
+                 policy's one ReactToRefusal callback, which answers a fact of this aggregate",
             ));
         }
         let methods = marked(imp, &["handles_cmd", "handles_fact", "applies"])?;
@@ -4482,9 +4484,9 @@ impl<'a> Decorated<'a> {
             .collect()
     }
 
-    /// The domain's payload types. A command or event enum given
+    /// The aggregate's payload types. A command or event enum given
     /// (`command = ..`, `event = ..`: angzarr-build's named enum or one
-    /// written by hand) is the domain's; otherwise the macro writes one no
+    /// written by hand) is the aggregate's; otherwise the macro writes one no
     /// path names. The fact enum is always written.
     fn payloads(&self, command: Option<Type>, event: Option<Type>) -> syn::Result<Payloads> {
         let commands = self.variants("handles_cmd", "")?;
@@ -4581,8 +4583,8 @@ impl<'a> Decorated<'a> {
         quote! {
             impl #m::Routed for #self_ty {
                 fn route(
-                    table: ::angzarr_embedded::angzarr_router::domain::DomainDispatch<Self>,
-                ) -> ::angzarr_embedded::angzarr_router::domain::DomainDispatch<Self> {
+                    table: ::angzarr_embedded::angzarr_router::aggregate::AggregateDispatch<Self>,
+                ) -> ::angzarr_embedded::angzarr_router::aggregate::AggregateDispatch<Self> {
                     table
                         #(#routes)*
                 }
@@ -4590,9 +4592,9 @@ impl<'a> Decorated<'a> {
         }
     }
 
-    /// `Domain` itself: its payload types, its rejection (a typed refusal),
+    /// `Aggregate` itself: its payload types, its rejection (a typed refusal),
     /// its name, and its fold, each event handed to its applier.
-    fn domain_impl(&self, domain: &Expr, payloads: &Payloads) -> Tokens {
+    fn aggregate_impl(&self, aggregate: &Expr, payloads: &Payloads) -> Tokens {
         let m = markup();
         let self_ty = self.self_ty;
         let Payloads {
@@ -4617,14 +4619,14 @@ impl<'a> Decorated<'a> {
         let commands = self.command_descriptors();
         let events = self.event_descriptors();
         quote! {
-            impl ::angzarr_embedded::Domain for #self_ty {
+            impl ::angzarr_embedded::Aggregate for #self_ty {
                 type State = Self;
                 type Command = #command;
                 type Fact = #fact;
                 type Event = #event;
                 type Rejection = #m::TypedRefusal;
 
-                const NAME: &'static str = #domain;
+                const NAME: &'static str = #aggregate;
                 const RULES_VERSION: &'static str = ::core::env!("CARGO_PKG_VERSION");
 
                 fn apply(
@@ -4855,7 +4857,7 @@ impl<'a> Decorated<'a> {
             })
             .unzip();
         quote! {
-            /// The domain's handler set: every marked method.
+            /// The aggregate's handler set: every marked method.
             #vis trait #handler {
                 #(#declared;)*
             }
@@ -4883,7 +4885,7 @@ impl<'a> Decorated<'a> {
     }
 }
 
-/// The domain's `State`, from its `markup::Snapshots`: its anchor's wire
+/// The aggregate's `State`, from its `markup::Snapshots`: its anchor's wire
 /// type, and the snapshot it offers and restores as that type.
 fn state_impl(self_ty: &Type) -> Tokens {
     let m = markup();
@@ -4907,8 +4909,8 @@ fn state_impl(self_ty: &Type) -> Tokens {
 
 /// The expansion of an aggregate or a process manager (see the crate
 /// docs).
-fn domain(attr: Tokens, item: Tokens, kind: Kind) -> syn::Result<Tokens> {
-    let args = DomainArgs::parse(attr)?;
+fn expand_aggregate(attr: Tokens, item: Tokens, kind: Kind) -> syn::Result<Tokens> {
+    let args = AggregateArgs::parse(attr)?;
     let imp: ItemImpl = syn::parse2(item)?;
     let decorated = Decorated::new(&imp, kind, args.vis)?;
     let self_ty = decorated.self_ty;
@@ -4917,7 +4919,7 @@ fn domain(attr: Tokens, item: Tokens, kind: Kind) -> syn::Result<Tokens> {
     let written = &payloads.written;
     let state = state_impl(self_ty);
     let handles = decorated.handles();
-    let domain_impl = decorated.domain_impl(&args.domain, &payloads);
+    let aggregate_impl = decorated.aggregate_impl(&args.aggregate, &payloads);
     let routed = decorated.routed();
     let starts = decorated.starts(args.starting_types.as_ref())?;
     let handler_trait = decorated.handler_trait();
@@ -4932,7 +4934,7 @@ fn domain(attr: Tokens, item: Tokens, kind: Kind) -> syn::Result<Tokens> {
         #handles
         #(#refusing)*
 
-        #domain_impl
+        #aggregate_impl
 
         #routed
 

@@ -4,7 +4,7 @@ schema_version: 4
 
 component:
   - name: table
-    kind: domain              # required: domain, policy, projector or upcaster
+    kind: aggregate              # required: aggregate, policy, projector or upcaster
     language: rust            # in-process: registered by main.rs, not launched
     expose: loopback          # reachable through the host's listener from
                               # this machine; ip from the network; none (the
@@ -13,10 +13,10 @@ component:
     kind: policy              # in-process too: main.rs registers it
     language: rust
   - name: player
-    kind: domain
+    kind: aggregate
     language: python          # launched as `uv run --locked -m player.serve`
     entry: [-m, player.serve]
-    dir: domains/player
+    dir: aggregates/player
     env:
       PLAYER_SEATS: "6"
   - name: table-player
@@ -29,7 +29,7 @@ component:
     language: python
     entry: [-m, table_upcaster.serve]
   - name: dealer
-    kind: domain
+    kind: aggregate
     language: go              # loaded by the application, with no default:
     launch: [./bin/dealer]    # the launch command is given
 

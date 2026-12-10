@@ -53,7 +53,7 @@ fn deposit(n: u128, cents: i64) -> CommandBook {
 
 fn ledger_cover() -> crate::v1::Cover {
     crate::v1::Cover {
-        domain: "ledger".to_string(),
+        aggregate: "ledger".to_string(),
         root: Some(ledger_root()),
         edition: None,
     }
@@ -107,7 +107,7 @@ fn a_policys_events_carry_the_derived_command_id_as_causation_and_no_trigger() {
 }
 
 /// A policy step its target refuses with a typed refusal reaches the
-/// policy's ONE Translate callback (decision 14.89); a policy that does not
+/// policy's ONE ReactToRefusal callback (decision 14.89); a policy that does not
 /// translate answers a bug, ANGZARR_REASON_NO_REFUSAL_HANDLER: the call
 /// fails with the path to the step, but rolls nothing back, the command's
 /// commit stands. The refused command is dead-lettered, the policy's
@@ -260,7 +260,7 @@ fn a_deep_chain_is_never_stopped_by_its_depth() {
         "nothing for its depth"
     );
     let deepest = crate::v1::Cover {
-        domain: "ledger".to_string(),
+        aggregate: "ledger".to_string(),
         root: Some(ids::compute_root("ledger", &DEEP.to_string()).unwrap()),
         edition: None,
     };
@@ -281,7 +281,7 @@ fn a_deep_chain_is_never_stopped_by_its_depth() {
 }
 
 /// The kernel measures what an operator alerts on (the metrics port):
-/// every decision's input depth for the domain taking it (rule A21, C-0993,
+/// every decision's input depth for the aggregate taking it (rule A21, C-0993,
 /// C-1059: no cap, so a runaway shows only here), and every refusal per
 /// command and refusal type (rule A13, C-0988: a refusal is an OK answer,
 /// so no status metric shows it). The client's deposit is depth 0 in
@@ -457,7 +457,7 @@ fn a_hand_written_policy_translates_no_refusal() {
 }
 
 #[test]
-fn a_book_for_another_domain_is_refused() {
+fn a_book_for_another_aggregate_is_refused() {
     let registry = registry();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
@@ -473,7 +473,7 @@ fn a_book_for_another_domain_is_refused() {
         .unwrap();
     assert_eq!(
         failure,
-        Failure::Kernel(KernelError::WrongDomain {
+        Failure::Kernel(KernelError::WrongAggregate {
             stream: cover("account", 1),
             expected: "ledger"
         })
@@ -795,7 +795,7 @@ fn projectors_run_after_commit_over_their_sources_streams() {
         recorded
             .events::<Ledger>(&cover("account", 1), &registry)
             .err(),
-        Some(KernelError::Replay(crate::ReplayError::WrongDomain {
+        Some(KernelError::Replay(crate::ReplayError::WrongAggregate {
             found: "account".to_string(),
             expected: "ledger"
         }))
@@ -1142,10 +1142,10 @@ fn a_filtered_policy_reaches_its_target_only_for_the_events_it_targets() {
     );
 }
 
-/// A policy's command for a domain the kernel cannot route is the policy's
+/// A policy's command for an aggregate the kernel cannot route is the policy's
 /// bug: never delivered, its triggering event dead-lettered
 /// (`rejected_events`, C-0736) under
-/// `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN`, naming the command.
+/// `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`, naming the command.
 #[test]
 fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
     let mut registry = crate::Registry::new();
@@ -1174,8 +1174,8 @@ fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
     assert_eq!(path.len(), 1);
     assert_eq!(
         error,
-        &StepError::Kernel(KernelError::Malformed(crate::Malformed::UnknownDomain {
-            domain: "ledger".to_string()
+        &StepError::Kernel(KernelError::Malformed(crate::Malformed::UnknownAggregate {
+            aggregate: "ledger".to_string()
         }))
     );
     assert_eq!(
@@ -1188,7 +1188,7 @@ fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
     assert!(lines[0].starts_with(crate::DEAD_LETTER_PREFIX));
     assert!(
         lines[0]
-            .contains("bookkeeping: ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_DOMAIN command_type=toy.ledger.cmd.v1.Record domain=ledger sequence=0 stream=account/"),
+            .contains("bookkeeping: ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE aggregate=ledger command_type=toy.ledger.cmd.v1.Record sequence=0 stream=account/"),
         "{}",
         lines[0]
     );
@@ -1370,14 +1370,14 @@ fn a_triggers_commands_are_indexed_in_target_order() {
 /// The `n`th of [`TwoLedgers`]' ledgers.
 fn two_ledgers(n: u8) -> crate::v1::Cover {
     crate::v1::Cover {
-        domain: "ledger".to_string(),
+        aggregate: "ledger".to_string(),
         root: Some(ids::compute_root("ledger", &n.to_string()).unwrap()),
         edition: None,
     }
 }
 
 /// Reaction fan-out (the owner's addition): several policies on one source
-/// domain, through the builder, each run for every event of that domain, in
+/// aggregate, through the builder, each run for every event of that aggregate, in
 /// the order they were registered (per event, every policy; per policy,
 /// every target), each as its own committed step, after the command's own;
 /// each policy's position in its own write after its targets'.
@@ -1619,7 +1619,7 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
     assert_eq!(store.writes().len(), 2, "and nothing run again");
 }
 
-/// The refusals a policy was handed, each as its Translate callback reads
+/// The refusals a policy was handed, each as its ReactToRefusal callback reads
 /// it.
 type Answered = std::sync::Arc<std::sync::Mutex<Vec<crate::Refused>>>;
 
@@ -1680,7 +1680,7 @@ impl crate::Policy for UnansweringBookkeeping {
     }
 }
 
-/// A policy's Translate callback reads the refused command whole, as it
+/// A policy's ReactToRefusal callback reads the refused command whole, as it
 /// was delivered (its target's stream, its derived id, the trigger's
 /// correlation, its produced provenance: the trigger as its causation, the
 /// policy as its component), its target's typed refusal (which carries no
@@ -1744,7 +1744,7 @@ fn a_policys_translate_reads_the_refused_command_and_its_refusal() {
     assert_eq!(refused.meta(), &stored, "the trigger's metadata, whole");
 }
 
-/// The fact a Translate callback answers goes to the trigger's exact stream
+/// The fact a ReactToRefusal callback answers goes to the trigger's exact stream
 /// as a step of its own (decision 14.89), identified by the refused
 /// command's id, its provenance produced by the policy for the trigger;
 /// the step is done and the call succeeds.
@@ -1933,7 +1933,7 @@ fn a_retry_after_a_crash_settles_what_its_stream_still_owes() {
     );
 }
 
-/// A policy added to a domain with history owes it everything: `resume`
+/// A policy added to an aggregate with history owes it everything: `resume`
 /// runs it from the start (position 0), one step per event.
 #[test]
 fn resume_runs_a_new_policy_over_its_sources_history() {
@@ -2222,8 +2222,8 @@ fn an_outside_callers_lost_race_with_an_expected_sequence_is_run_again_and_check
     assert!(log.lines().is_empty(), "{:?}", log.lines());
 }
 
-/// What an [`Unchecked`] policy's Translate answers.
-type Translated = fn(&cpb::TranslateRequest) -> Result<cpb::TranslateResponse, CodedError>;
+/// What an [`Unchecked`] policy's ReactToRefusal answers.
+type Translated = fn(&cpb::ReactToRefusalRequest) -> Result<cpb::ReactResponse, CodedError>;
 
 /// A policy of the account's events, behind a router that checks nothing:
 /// it answers whatever `answer` builds for the triggering event, as a
@@ -2253,7 +2253,7 @@ impl crate::angzarr_router::router::PolicyComponent for Unchecked {
     fn name(&self) -> &str {
         "unchecked"
     }
-    fn input_domains(&self) -> &[String] {
+    fn input_aggregates(&self) -> &[String] {
         crate::toys::sources!("account")
     }
     fn sends(&self) -> &[String] {
@@ -2270,10 +2270,10 @@ impl crate::angzarr_router::router::PolicyComponent for Unchecked {
             outputs: (self.answer)(&trigger),
         })
     }
-    async fn translate(
+    async fn react_to_refusal(
         &self,
-        request: &cpb::TranslateRequest,
-    ) -> Result<cpb::TranslateResponse, CodedError> {
+        request: &cpb::ReactToRefusalRequest,
+    ) -> Result<cpb::ReactResponse, CodedError> {
         (self.translated)(request)
     }
 }
@@ -2291,16 +2291,16 @@ fn record_at(root: crate::v1::Uuid) -> cpb::Output {
 }
 
 /// What the kernel refuses `answer`'s outputs with, as a policy into
-/// `output_domain` of the account's opening, nothing delivered: the
+/// `output_aggregate` of the account's opening, nothing delivered: the
 /// trigger dead-lettered under the refusal's key and args, as answered,
 /// and the position held at the trigger.
 fn unchecked_refusal(
-    output_domain: &str,
+    output_aggregate: &str,
     answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>,
 ) -> CodedError {
     let mut registry = registry();
     registry
-        .policy_component(Unchecked::answering(answer), output_domain)
+        .policy_component(Unchecked::answering(answer), output_aggregate)
         .unwrap();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
@@ -2368,7 +2368,7 @@ fn a_policys_output_with_no_root_refuses_its_whole_answer() {
     ] {
         assert_eq!(refused.code, "ANGZARR_REASON_POLICY_COMMAND_NO_ROOT");
         assert_eq!(
-            refused.extras.get("domain").map(String::as_str),
+            refused.extras.get("aggregate").map(String::as_str),
             Some("ledger")
         );
         assert_eq!(
@@ -2463,7 +2463,7 @@ fn a_policys_outputs_are_delivered_stamped_each_by_its_index() {
     let trigger = event_ref(cover("account", 1), 0);
     for index in 0..2 {
         let ledger = crate::v1::Cover {
-            domain: "ledger".to_string(),
+            aggregate: "ledger".to_string(),
             root: Some(two_ledgers_root(index as u8)),
             edition: None,
         };
@@ -2757,7 +2757,7 @@ fn refusing_ledger() -> crate::Registry {
 /// business status, which a fact never is refused with (decision 14.72):
 /// its process's bug, never dead-lettered (decision 14.120; C-0977), so
 /// the policy's step fails and its position holds the trigger, to send it
-/// again. Not the refusal path: no Translate, no refusal fact.
+/// again. Not the refusal path: no ReactToRefusal, no refusal fact.
 #[test]
 fn a_policys_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_lettered() {
     let mut registry = refusing_ledger();
@@ -2897,8 +2897,11 @@ fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
                     )]
                 },
                 translated: |_| {
-                    Ok(cpb::TranslateResponse {
-                        fact: Some(crate::toys::AccountFact::PaymentReceived(0).to_any()),
+                    Ok(cpb::ReactResponse {
+                        outputs: vec![crate::angzarr_router::policy::fact(
+                            None,
+                            crate::toys::AccountFact::PaymentReceived(0).to_any(),
+                        )],
                     })
                 },
             },

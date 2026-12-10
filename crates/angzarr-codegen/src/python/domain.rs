@@ -58,7 +58,7 @@ const COMPENSATION: &str = "# What a process manager rolls back with: each step 
     from angzarr_client import Compensation as Compensation\n";
 
 /// `domain.py`'s re-exports of the harness, with the comment saying what
-/// each is for: a domain's context and the class a decision fails with (a
+/// each is for: an aggregate's context and the class a decision fails with (a
 /// process manager's compensation tooling too), or a reaction's or a
 /// projection's context and its `Bug`.
 fn reexports(unit: &Unit) -> String {
@@ -72,7 +72,7 @@ fn reexports(unit: &Unit) -> String {
 
 /// [`reexports`] but for a process manager's compensation tooling.
 fn base_reexports(unit: &Unit) -> &'static str {
-    if unit.is_domain() {
+    if unit.is_aggregate() {
         "# What a decision reads besides its command and state, and the class it\n\
          # fails with, raised, a diagnostic key and its args, never text;\n\
          # re-exported so the logic imports only this module. A business \"no\" is\n\
@@ -84,7 +84,7 @@ fn base_reexports(unit: &Unit) -> &'static str {
          from angzarr_client.router import CommandContext as CommandContext\n"
     } else if unit.refusal.is_some() {
         "# What a handler reads besides its event (its page's context: the book's\n\
-         # cover, the source domain and root among it, and the page's sequence),\n\
+         # cover, the source aggregate and root among it, and the page's sequence),\n\
          # what the refusal callback reads besides the refused command (that\n\
          # command's context), and the class they fail with, raised, a diagnostic\n\
          # key and its args, never text; re-exported so the logic imports only this\n\
@@ -96,7 +96,7 @@ fn base_reexports(unit: &Unit) -> &'static str {
          from angzarr_client.router import PageContext as PageContext\n"
     } else {
         "# What a handler reads besides its event (its page's context: the book's\n\
-         # cover, the source domain and root among it, and the page's sequence),\n\
+         # cover, the source aggregate and root among it, and the page's sequence),\n\
          # and the class it fails with, raised, a diagnostic key and its args,\n\
          # never text; re-exported so the logic imports only this module.\n\
          # - Bug(key, **args): a defect; the runtime alerts it\n\

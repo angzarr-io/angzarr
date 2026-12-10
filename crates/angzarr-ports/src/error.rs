@@ -350,8 +350,8 @@ pub enum Arg {
     Cause(Cause),
 }
 
-/// A stream's text form, as its arg: `domain/root`, or
-/// `domain/root@edition` (annals' form).
+/// A stream's text form, as its arg: `aggregate/root`, or
+/// `aggregate/root@edition` (annals' form).
 fn stream_text(stream: &Cover) -> String {
     let root = stream
         .root
@@ -359,8 +359,8 @@ fn stream_text(stream: &Cover) -> String {
         .map(ToString::to_string)
         .unwrap_or_default();
     match &stream.edition {
-        Some(edition) => format!("{}/{root}@{edition}", stream.domain),
-        None => format!("{}/{root}", stream.domain),
+        Some(edition) => format!("{}/{root}@{edition}", stream.aggregate),
+        None => format!("{}/{root}", stream.aggregate),
     }
 }
 
@@ -595,7 +595,7 @@ impl std::error::Error for StoreError {}
 /// One of every variant, each once: [`crate::diagnostic_samples`].
 pub(crate) fn samples() -> Vec<StoreError> {
     let stream = || Cover {
-        domain: "account".to_string(),
+        aggregate: "account".to_string(),
         root: Some(angzarr_proto::v1::Uuid::from_bytes([7; 16])),
         edition: None,
     };

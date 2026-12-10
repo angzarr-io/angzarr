@@ -8,7 +8,7 @@
 //! events, folded into its state: a step is completed once its recording
 //! event is folded, and the state says so ([`Compensation::step`]'s
 //! `recorded`). A rollback starts from either of the PM's calls, React
-//! handed an event meaning the work cannot finish or Translate handed the
+//! handed an event meaning the work cannot finish or ReactToRefusal handed the
 //! refusal of a command it sent (the owner's ruling Q6), and both answer
 //! the same [`Compensated`]: the failed event, and each completed step's
 //! undo, newest first, which the PM sends itself in the same outbox write.
@@ -142,7 +142,7 @@ impl<S, E, O, R> Compensation<S, E, O, R> {
     /// The rollback of `state` for `reason`: the failed event alone, and
     /// the undo of each step the state records done, newest first (the
     /// reverse of their registration). One call's answer, from React or
-    /// Translate alike.
+    /// ReactToRefusal alike.
     pub fn rollback(&self, state: &S, reason: R) -> Compensated<E, O> {
         Compensated {
             events: vec![(self.failed)(state, reason)],

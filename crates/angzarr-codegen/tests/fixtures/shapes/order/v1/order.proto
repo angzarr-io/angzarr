@@ -16,7 +16,7 @@ import "shapes/common/v1/common.proto";
 message OrderState {
   option (io.angzarr.v1.component) = {
     component_name: "orders"
-    aggregate: {domain: "orders"}
+    aggregate: {aggregate: "orders"}
   };
 
   optional google.protobuf.Timestamp placed_at = 1;

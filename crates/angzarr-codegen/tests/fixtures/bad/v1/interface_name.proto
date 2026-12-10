@@ -9,7 +9,7 @@ message ShelfStateInterface {
 message ShelfState {
   option (io.angzarr.v1.component) = {
     component_name: "shelves"
-    aggregate: {domain: "shelves"}
+    aggregate: {aggregate: "shelves"}
   };
 }
 

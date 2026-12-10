@@ -9,10 +9,10 @@
 schema_version: 4
 component:
   - name: table
-    kind: domain
+    kind: aggregate
     language: rust
   - name: player
-    kind: domain
+    kind: aggregate
     language: python
     dir: player
     entry: [angzarr-player]

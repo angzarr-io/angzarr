@@ -1,5 +1,5 @@
-//! Routing and reach: where a request arrived from, how far a domain is
-//! served, and why a domain was answered as an unknown one.
+//! Routing and reach: where a request arrived from, how far an aggregate is
+//! served, and why an aggregate was answered as an unknown one.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -25,7 +25,7 @@ impl Arrival {
         }
     }
 
-    /// Whether a domain reached as far as `reach` is served to a request
+    /// Whether an aggregate reached as far as `reach` is served to a request
     /// from here: loopback is admitted by `Loopback` and `Ip`, the network
     /// by `Ip` alone, and `None` admits nothing.
     pub fn admitted_by(&self, reach: Reach) -> bool {
@@ -36,7 +36,7 @@ impl Arrival {
     }
 }
 
-/// How far a domain is served: the ceiling a frontend reports per domain.
+/// How far an aggregate is served: the ceiling a frontend reports per aggregate.
 /// Ordered by reach, `None` the least.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Reach {
@@ -65,23 +65,23 @@ impl Reach {
     }
 }
 
-/// What says, per domain, how far it is served: the embedded host's expose
-/// map, a distributed coordinator's single domain, a read container's
-/// configured table. A domain it does not name is not served.
+/// What says, per aggregate, how far it is served: the embedded host's expose
+/// map, a distributed coordinator's single aggregate, a read container's
+/// configured table. An aggregate it does not name is not served.
 pub trait Served {
-    /// How far `domain` is served.
-    fn reach(&self, domain: &str) -> Reach;
+    /// How far `aggregate` is served.
+    fn reach(&self, aggregate: &str) -> Reach;
 
-    /// Whether a request for `domain` that arrived from `arrival` may be
+    /// Whether a request for `aggregate` that arrived from `arrival` may be
     /// served, or why not: the [`Hidden`] a frontend answers as an unknown
-    /// domain and logs.
-    fn route(&self, domain: &str, arrival: Arrival) -> Result<(), Hidden> {
-        let reach = self.reach(domain);
+    /// aggregate and logs.
+    fn route(&self, aggregate: &str, arrival: Arrival) -> Result<(), Hidden> {
+        let reach = self.reach(aggregate);
         if arrival.admitted_by(reach) {
             Ok(())
         } else {
             Err(Hidden {
-                domain: domain.to_string(),
+                aggregate: aggregate.to_string(),
                 arrival,
                 reach,
             })
@@ -90,23 +90,23 @@ pub trait Served {
 }
 
 impl Served for BTreeMap<String, Reach> {
-    fn reach(&self, domain: &str) -> Reach {
-        self.get(domain).copied().unwrap_or_default()
+    fn reach(&self, aggregate: &str) -> Reach {
+        self.get(aggregate).copied().unwrap_or_default()
     }
 }
 
 impl Served for HashMap<String, Reach> {
-    fn reach(&self, domain: &str) -> Reach {
-        self.get(domain).copied().unwrap_or_default()
+    fn reach(&self, aggregate: &str) -> Reach {
+        self.get(aggregate).copied().unwrap_or_default()
     }
 }
 
-/// Why a request for `domain` was answered as an unknown domain: it is
+/// Why a request for `aggregate` was answered as an unknown aggregate: it is
 /// served as far as `reach`, which does not admit `arrival`. The
 /// frontend's local log line, never the caller's answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hidden {
-    pub domain: String,
+    pub aggregate: String,
     pub arrival: Arrival,
     pub reach: Reach,
 }
@@ -124,7 +124,7 @@ impl Diagnostic for Hidden {
 
     fn args(&self) -> Vec<(&str, Arg)> {
         vec![
-            ("domain", self.domain.as_str().into()),
+            ("aggregate", self.aggregate.as_str().into()),
             ("arrival", self.arrival.as_str().into()),
             ("reach", self.reach.as_str().into()),
         ]
@@ -137,7 +137,7 @@ impl std::error::Error for Hidden {}
 /// test.
 pub(crate) fn samples() -> Vec<Box<dyn Diagnostic>> {
     vec![Box::new(Hidden {
-        domain: "player".to_string(),
+        aggregate: "player".to_string(),
         arrival: Arrival::Ip,
         reach: Reach::Loopback,
     })]

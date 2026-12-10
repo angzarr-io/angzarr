@@ -6,7 +6,7 @@ use prost_types::Timestamp;
 
 use crate::error::StoreError;
 
-/// One stream: `(domain, edition, root)`, borrowed. `edition` `None` is the
+/// One stream: `(aggregate, edition, root)`, borrowed. `edition` `None` is the
 /// main timeline, which has no name (types.proto, `Cover.edition`).
 ///
 /// Core's key, kept: `Copy`, no allocation per call, and a root that is
@@ -14,29 +14,29 @@ use crate::error::StoreError;
 /// ([`StreamRef::to_cover`], `TryFrom<&Cover>`), refusing a malformed one
 /// at the boundary rather than in every backend.
 ///
-/// The derived order is the port's listing order: by domain, then main
+/// The derived order is the port's listing order: by aggregate, then main
 /// first (`None` sorts first), then each edition by name, then root as bytes.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct StreamRef<'a> {
-    pub domain: &'a str,
+    pub aggregate: &'a str,
     pub edition: Option<&'a str>,
     pub root: Uuid,
 }
 
 impl<'a> StreamRef<'a> {
     /// A stream on the main timeline.
-    pub const fn main(domain: &'a str, root: Uuid) -> Self {
+    pub const fn main(aggregate: &'a str, root: Uuid) -> Self {
         StreamRef {
-            domain,
+            aggregate,
             edition: None,
             root,
         }
     }
 
     /// A stream in the named edition.
-    pub const fn in_edition(domain: &'a str, edition: &'a str, root: Uuid) -> Self {
+    pub const fn in_edition(aggregate: &'a str, edition: &'a str, root: Uuid) -> Self {
         StreamRef {
-            domain,
+            aggregate,
             edition: Some(edition),
             root,
         }
@@ -45,7 +45,7 @@ impl<'a> StreamRef<'a> {
     /// The stream as a wire `Cover`.
     pub fn to_cover(&self) -> Cover {
         Cover {
-            domain: self.domain.to_string(),
+            aggregate: self.aggregate.to_string(),
             root: Some(self.root.into()),
             edition: self.edition.map(str::to_string),
         }
@@ -68,7 +68,7 @@ impl<'a> TryFrom<&'a Cover> for StreamRef<'a> {
             edition => edition,
         };
         Ok(StreamRef {
-            domain: &cover.domain,
+            aggregate: &cover.aggregate,
             edition,
             root,
         })
@@ -109,11 +109,11 @@ impl Slice {
 }
 
 /// A handler's position on one stream: angzarr's
-/// `(handler, domain, edition, root)` key (ruling S3).
+/// `(handler, aggregate, edition, root)` key (ruling S3).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct PositionKey<'a> {
     /// The projector or policy whose position it is. (A process manager is
-    /// a domain: it keeps no reactor position.)
+    /// an aggregate: it keeps no reactor position.)
     pub handler: &'a str,
     /// The stream it consumes.
     pub stream: StreamRef<'a>,

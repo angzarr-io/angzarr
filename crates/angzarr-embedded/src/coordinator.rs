@@ -4,9 +4,9 @@
 //! angzarr's aggregate coordinator is a service that loads a stream, checks
 //! the command's expected sequence and hands a `HandleRequest` to business
 //! code. angzarr-embedded has no service and sends nothing: the chain does
-//! the same steps in process, through the store, domain-blind (it sees
-//! `Cover`s, pages and the [`Registry`], never a domain's types), and hands
-//! the `HandleRequest` to the domain's router (its `CommandHandler`), which
+//! the same steps in process, through the store, business-blind (it sees
+//! `Cover`s, pages and the [`Registry`], never an aggregate's types), and hands
+//! the `HandleRequest` to the aggregate's router (its `CommandHandler`), which
 //! owns the business rules (docs/design/pipeline.md §2):
 //!
 //! 3. [`deduplicate`]: **load the stream first** (the newest usable
@@ -31,11 +31,11 @@
 //!    the head or longer than the window cap is the mismatch.
 //! 5. [`decide`]: the `HandleRequest` (the stream's snapshot and events,
 //!    upcast; the input with its ids, its payload upcast through the
-//!    domain's port before step 3 decided anything by its type, decision
+//!    aggregate's port before step 3 decided anything by its type, decision
 //!    14.39; the instant it was accepted; a reaction's causation) through
 //!    the router, whose handler decides or records; the kernel stamps every
 //!    event it answers with
-//!    [`CommandContext::event_meta`](angzarr_router::domain::CommandContext::event_meta)
+//!    [`CommandContext::event_meta`](angzarr_router::aggregate::CommandContext::event_meta)
 //!    of the request's context and the rules version the answer reports,
 //!    which must be the registered one, as its state's type must be the
 //!    registered state's. The router catches a panicking handler, a bug.
@@ -54,9 +54,9 @@ use angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_proto::v1::reason_args as args;
 use prost_types::{Any, Timestamp};
 
+use super::aggregate::Aggregate;
 use super::check::{Identified, Input, Malformed, Sampled};
 use super::dead_letter::{self, Cause, Component, DeadLetterLog};
-use super::domain::Domain;
 use super::error::{cover_text, Failure, KernelError, UpcastError};
 use super::log;
 use super::payload::type_name;
@@ -96,7 +96,7 @@ pub(crate) struct Loaded {
     head: u64,
 }
 
-/// A stream as a load reads it, domain-blind: the newest usable snapshot,
+/// A stream as a load reads it, business-blind: the newest usable snapshot,
 /// the events after it (every event, with none), and the last event's
 /// `recorded_at`, the floor for the next.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -130,7 +130,7 @@ impl History {
     /// from its snapshot ([`Stream::resume`]), or replayed from its first
     /// event ([`Stream::replay`]), each event checked and upcast as replay
     /// checks it.
-    pub(crate) fn stream<D: Domain>(
+    pub(crate) fn stream<D: Aggregate>(
         &self,
         cover: Cover,
         registry: &Registry,
@@ -149,7 +149,7 @@ impl History {
 
 /// A command with its stream's history, at the head its expected sequence
 /// (if any) named: what step 5 hands business code, in process.
-/// Domain-blind: the history is pages.
+/// Aggregate-blind: the history is pages.
 pub(crate) struct Contextual {
     pub(crate) command: Identified,
     /// The command's payload upcast (decision 14.39): what the router is
@@ -196,11 +196,11 @@ impl Contextual {
     }
 }
 
-/// The refusal for an incoming book whose domain the registry does not
+/// The refusal for an incoming book whose aggregate the registry does not
 /// hold: the caller's.
-pub(crate) fn unknown_domain(domain: &str) -> KernelError {
-    KernelError::Malformed(Malformed::UnknownDomain {
-        domain: domain.to_string(),
+pub(crate) fn unknown_aggregate(aggregate: &str) -> KernelError {
+    KernelError::Malformed(Malformed::UnknownAggregate {
+        aggregate: aggregate.to_string(),
     })
 }
 
@@ -268,7 +268,7 @@ pub(crate) async fn deduplicate<P: Port>(
 /// naming the stream and the edition, and nothing is written. The caller
 /// forks the stream; nothing propagates. It is the framework's key, never a
 /// typed refusal, so a policy's reaction so refused is dead-lettered and
-/// never reaches its Translate.
+/// never reaches its ReactToRefusal.
 fn not_forked(command: &Identified) -> Failure<Rejected> {
     edition_refused(command, AngzarrReason::EditionNotForked)
 }
@@ -322,7 +322,7 @@ pub(crate) fn admit(
     if !recorded.is_empty() {
         return Ok(Admitted::Duplicate(recorded));
     }
-    let Some(starting) = registry.catalog().starting_types(command.domain()) else {
+    let Some(starting) = registry.catalog().starting_types(command.aggregate()) else {
         return Ok(Admitted::Dispatch);
     };
     if exists {
@@ -349,12 +349,12 @@ pub(crate) fn admit(
     ))))
 }
 
-/// `command`'s payload upcast through its domain's port (decision 14.39),
-/// before the kernel decides anything by its type: as sent when the domain
+/// `command`'s payload upcast through its aggregate's port (decision 14.39),
+/// before the kernel decides anything by its type: as sent when the aggregate
 /// has no port.
 pub(crate) async fn upcast(registry: &Registry, command: &Identified) -> Result<Any, UpcastError> {
-    match registry.catalog().upcast_port(command.domain()) {
-        Some(port) => upcast_input(port, command.domain(), command.payload()).await,
+    match registry.catalog().upcast_port(command.aggregate()) {
+        Some(port) => upcast_input(port, command.aggregate(), command.payload()).await,
         None => Ok(command.payload().clone()),
     }
 }
@@ -367,7 +367,7 @@ pub(crate) async fn read<P: Port>(
     command: &Identified,
 ) -> Result<Loaded, KernelError> {
     let current = upcast(registry, command).await;
-    let usable = |s: &Snapshot| registry.snapshot_usable(command.domain(), s);
+    let usable = |s: &Snapshot| registry.snapshot_usable(command.aggregate(), s);
     let (history, head) = read_history(port, command.cover(), usable).await?;
     Ok(Loaded {
         current,
@@ -438,7 +438,7 @@ pub(crate) async fn load<P: Port>(
             error,
         })
     })?;
-    let conflict = (registry.catalog()).conflict(command.domain(), type_name(&current.type_url));
+    let conflict = (registry.catalog()).conflict(command.aggregate(), type_name(&current.type_url));
     let window = match command.expected_sequence() {
         None => Vec::new(),
         Some(expected) => {
@@ -515,14 +515,14 @@ async fn window<P: Port>(
     upcast_window(registry, command, pages).await
 }
 
-/// `pages` of `command`'s stream through its domain's upcaster, if any.
+/// `pages` of `command`'s stream through its aggregate's upcaster, if any.
 async fn upcast_window(
     registry: &Registry,
     command: &Identified,
     pages: Vec<EventPage>,
 ) -> Result<Vec<EventPage>, KernelError> {
-    match registry.catalog().upcast_port(command.domain()) {
-        Some(port) => upcast_pages(port, command.domain(), &pages).await,
+    match registry.catalog().upcast_port(command.aggregate()) {
+        Some(port) => upcast_pages(port, command.aggregate(), &pages).await,
         None => Ok(pages),
     }
     .map_err(|error| KernelError::Upcast {
@@ -544,7 +544,7 @@ pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
     ))
 }
 
-/// Step 5: `command` through its domain's router, against its stream's
+/// Step 5: `command` through its aggregate's router, against its stream's
 /// history: the events it answers, stamped at the instant the input was
 /// accepted, `recorded_at = max(sampled now, the stream's last)` (the
 /// `HandleRequest.recorded_at` its handler read), with the rules version
@@ -564,11 +564,11 @@ pub(crate) async fn decide(
     dead_letters: &dyn DeadLetterLog,
 ) -> Result<Decided, Failure<Rejected>> {
     let identified = &command.command;
-    let domain = identified.domain();
+    let aggregate = identified.aggregate();
     let kernel = Failure::Kernel;
     let handler = registry
-        .handler(domain)
-        .ok_or_else(|| kernel(unknown_domain(domain)))?;
+        .handler(aggregate)
+        .ok_or_else(|| kernel(unknown_aggregate(aggregate)))?;
     let request = handle_request(command, registry, sampled.now)
         .await
         .map_err(kernel)?;
@@ -594,7 +594,10 @@ pub(crate) async fn decide(
     };
     // Read after the answer: a child described again is registered by its
     // new descriptor before it gets work, so its answer meets its version.
-    let registered = registry.catalog().rules_version(domain).unwrap_or_default();
+    let registered = registry
+        .catalog()
+        .rules_version(aggregate)
+        .unwrap_or_default();
     if rules_version != registered {
         return dead_letter(KernelError::RulesVersionMismatch {
             stream: identified.cover().clone(),
@@ -605,7 +608,7 @@ pub(crate) async fn decide(
     if let Some(state) = &accepted.state {
         let registered = registry
             .catalog()
-            .state(domain)
+            .state(aggregate)
             .map(|s| s.type_name)
             .unwrap_or_default();
         if type_name(&state.type_url) != registered {
@@ -627,10 +630,10 @@ pub(crate) async fn decide(
 fn declared(command: &Contextual, registry: &Registry, refusal: &Any) -> Result<(), CodedError> {
     let command_type = type_name(&command.current.type_url);
     let refusal_type = type_name(&refusal.type_url);
-    let domain = command.command.domain();
+    let aggregate = command.command.aggregate();
     if registry
         .catalog()
-        .declares_refusal(domain, command_type, refusal_type)
+        .declares_refusal(aggregate, command_type, refusal_type)
     {
         return Ok(());
     }
@@ -656,12 +659,12 @@ fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Resul
     }
     let window = distinct(command.window.iter().filter_map(angzarr_router::page_event));
     let answered = distinct(events.iter());
-    let domain = command.command.domain();
+    let aggregate = command.command.aggregate();
     let catalog = registry.catalog();
     let pairs: Vec<(String, String)> = (window.iter())
         .flat_map(|w| answered.iter().map(move |a| (w.clone(), a.clone())))
         .collect();
-    if pairs.iter().all(|(w, a)| catalog.commute(domain, w, a)) {
+    if pairs.iter().all(|(w, a)| catalog.commute(aggregate, w, a)) {
         let expected = command.command.expected_sequence().unwrap_or_default();
         log::commutative_accepted(command.command.cover(), expected, command.head, &pairs);
         return Ok(());
@@ -704,10 +707,10 @@ pub(crate) enum Request {
 impl Request {
     /// The context the handler is handed with it, whose `event_meta`
     /// stamps every event it answers.
-    pub(crate) fn context(&self) -> angzarr_router::domain::CommandContext {
+    pub(crate) fn context(&self) -> angzarr_router::aggregate::CommandContext {
         match self {
-            Request::Handle(request) => angzarr_router::domain::command_context(request),
-            Request::Record(request) => angzarr_router::domain::fact_context(request),
+            Request::Handle(request) => angzarr_router::aggregate::command_context(request),
+            Request::Record(request) => angzarr_router::aggregate::fact_context(request),
         }
     }
 
@@ -742,7 +745,7 @@ impl Request {
 }
 
 /// The router's `error` for `command`, as the kernel fails it: a type the
-/// domain does not read named as sent (decision 14.39); else a router
+/// aggregate does not read named as sent (decision 14.39); else a router
 /// error, dead-lettered when it is a handler's bug.
 fn failed(
     command: &Contextual,
@@ -767,7 +770,7 @@ fn failed(
     }
 }
 
-/// The answer's events, kept from the stream's `head` on, each a domain
+/// The answer's events, kept from the stream's `head` on, each an aggregate
 /// event stamped with `meta`, and its state as the snapshot at the last of
 /// them, under the rules version it reported.
 fn stamped(accepted: cpb::Accepted, rules_version: String, head: u64, meta: &EventMeta) -> Decided {
@@ -814,7 +817,7 @@ pub(crate) async fn write_snapshot<P: Port>(
     since: Option<u64>,
     policy: &SnapshotPolicy,
 ) {
-    let due = snapshot.filter(|s| policy.due(&stream.domain, since, s.plain_sequence()));
+    let due = snapshot.filter(|s| policy.due(&stream.aggregate, since, s.plain_sequence()));
     if let Some(snapshot) = due {
         let _ = port.write_snapshot(stream, &snapshot).await;
     }
@@ -833,7 +836,7 @@ fn as_sent(mut error: CodedError, sent: &Any, current: &Any) -> CodedError {
     error
 }
 
-/// The request step 5 hands `command`'s domain (decision 14.121): the
+/// The request step 5 hands `command`'s aggregate (decision 14.121): the
 /// input, its payload upcast and its provenance as sent; its stream's
 /// history, its pages upcast, at the head; and the instant the input is
 /// accepted at, `max(now, the stream's last)`, what its events are
@@ -844,8 +847,8 @@ pub(crate) async fn handle_request(
     now: Timestamp,
 ) -> Result<Request, KernelError> {
     let identified = &command.command;
-    let pages = match registry.catalog().upcast_port(identified.domain()) {
-        Some(port) => upcast_pages(port, identified.domain(), &command.pages).await,
+    let pages = match registry.catalog().upcast_port(identified.aggregate()) {
+        Some(port) => upcast_pages(port, identified.aggregate(), &command.pages).await,
         None => Ok(command.pages.clone()),
     }
     .map_err(|error| KernelError::Upcast {
@@ -938,7 +941,7 @@ pub(crate) async fn forward(
                         payload,
                         // Its kind is its coordinator's to say: unknown here.
                         Component {
-                            name: command.domain(),
+                            name: command.aggregate(),
                             kind: ComponentKind::Unspecified,
                         },
                         Cause::Kernel(error),

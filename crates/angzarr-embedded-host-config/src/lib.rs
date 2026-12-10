@@ -10,7 +10,7 @@
 //! schema_version: 4
 //! component:
 //!   - name: table
-//!     kind: domain              # required: domain, policy, projector or upcaster
+//!     kind: aggregate              # required: aggregate, policy, projector or upcaster
 //!     language: rust            # in-process: registered by main.rs, not launched
 //!     expose: loopback          # reachable through the host's listener from
 //!                               # this machine; ip from the network; none (the
@@ -22,10 +22,10 @@
 //!     kind: policy              # in-process too: main.rs registers it
 //!     language: rust
 //!   - name: player
-//!     kind: domain
+//!     kind: aggregate
 //!     language: python          # launched as `uv run --locked -m player.serve`
 //!     entry: [-m, player.serve]
-//!     dir: domains/player
+//!     dir: aggregates/player
 //!   - name: table-player
 //!     kind: policy              # a PolicyService child
 //!     language: python
@@ -36,7 +36,7 @@
 //!     language: python
 //!     entry: [-m, table_upcaster.serve]
 //!   - name: dealer
-//!     kind: domain
+//!     kind: aggregate
 //!     language: go              # loaded by the application, with no default:
 //!     launch: [./bin/dealer]    # the launch command is given
 //! supervision:
@@ -54,9 +54,9 @@
 //!     every: 1                  # the events a stream gains between the
 //!                               # snapshots stored of it: 1, every write, by
 //!                               # default; the newest only is kept
-//!     domain:
+//!     aggregate:
 //!       table:
-//!         every: 10             # a domain's own, in place of `every`
+//!         every: 10             # an aggregate's own, in place of `every`
 //! policy:
 //!   on_bug: move_past           # a policy step's bug, dead-lettered, moves its
 //!                               # position past the trigger; stay keeps it
@@ -92,10 +92,10 @@
 //!   application loads, which this schema cannot know: angzarr-embedded-host
 //!   checks it.
 //!
-//! A component's `kind` is required, with no default: `domain` (an
+//! A component's `kind` is required, with no default: `aggregate` (an
 //! aggregate or a process manager; a child serves
 //! `CommandHandlerService`), `policy` (`PolicyService`), `projector`
-//! (`ProjectorService`) or `upcaster` (an upcaster, naming the domain it
+//! (`ProjectorService`) or `upcaster` (an upcaster, naming the aggregate it
 //! `upcasts`; a child is a sidecar, decision 14.39, serving
 //! `UpcasterService` and gRPC health).
 
@@ -138,7 +138,7 @@ pub const CURRENT: u32 = 4;
 ///   14.67), its default left in place as version 2's health keys were.
 /// - **3 to 4**: a `component` entry gains `scaffold` (whether `angzarr
 ///   scaffold rust` writes its implementation taking snapshots), and
-///   `store` gains `snapshots` (how often a domain's snapshots are
+///   `store` gains `snapshots` (how often an aggregate's snapshots are
 ///   stored), each left at its default.
 pub fn loader() -> Loader {
     Migrations::new(KIND, CURRENT)
@@ -332,7 +332,7 @@ pub struct StoreConfig {
     /// An in-memory SQLite store instead, gone when the application ends;
     /// `path` is then unused.
     pub in_memory: bool,
-    /// How often each domain's snapshots are stored.
+    /// How often each aggregate's snapshots are stored.
     pub snapshots: SnapshotsConfig,
 }
 
@@ -347,7 +347,7 @@ impl Default for StoreConfig {
 }
 
 /// The `store` mapping's `snapshots`: the snapshot role's storage policy,
-/// per domain (angzarr's docs/design/snapshots.md section 1; angzarr core
+/// per aggregate (angzarr's docs/design/snapshots.md section 1; angzarr core
 /// names the role `storage.snapshots`). Snapshots are a framework
 /// optimisation: a state offers one with every answer, and this says which
 /// are stored. The newest only is kept. The kernel's `SnapshotPolicy`;
@@ -358,23 +358,23 @@ pub struct SnapshotsConfig {
     /// The events a stream gains between the snapshots stored of it, at
     /// least 1: 1, every write, by default.
     pub every: NonZeroU64,
-    /// A domain's own, by its name, in place of `every`.
-    pub domain: BTreeMap<String, DomainSnapshots>,
+    /// An aggregate's own, by its name, in place of `every`.
+    pub aggregate: BTreeMap<String, AggregateSnapshots>,
 }
 
 impl Default for SnapshotsConfig {
     fn default() -> Self {
         SnapshotsConfig {
             every: NonZeroU64::MIN,
-            domain: BTreeMap::new(),
+            aggregate: BTreeMap::new(),
         }
     }
 }
 
-/// One domain's entry of `store.snapshots.domain`.
+/// One aggregate's entry of `store.snapshots.aggregate`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DomainSnapshots {
+pub struct AggregateSnapshots {
     /// The events its stream gains between the snapshots stored of it, at
     /// least 1.
     pub every: NonZeroU64,
@@ -384,21 +384,21 @@ pub struct DomainSnapshots {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentConfig {
-    /// The component's name. An in-process domain's is its component name
-    /// (decision 14.50): an aggregate's domain, a process manager's `pmg-`
-    /// and its domain. A remote domain is registered as the domain this
+    /// The component's name. An in-process aggregate's is its component name
+    /// (decision 14.50): an aggregate's own name, a process manager's `pmg-`
+    /// and its aggregate. A remote aggregate is registered as the aggregate this
     /// names.
     pub name: String,
     /// The language it is written in: one of the languages the application
     /// loads (`rust`, `python`, and any it adds), lowercase.
     pub language: String,
-    /// What it is, required: `domain` (an aggregate or a process
+    /// What it is, required: `aggregate` (an aggregate or a process
     /// manager; a child serves `CommandHandlerService`), `policy`
     /// (`PolicyService`), `projector` (`ProjectorService`) or
     /// `upcaster` (a child is a sidecar, serving `UpcasterService` and
     /// gRPC health).
     pub kind: ComponentKindConfig,
-    /// An upcaster's: the domain whose payloads it upcasts (decision
+    /// An upcaster's: the aggregate whose payloads it upcasts (decision
     /// 14.39); unset for every other kind.
     #[serde(default)]
     pub upcasts: Option<String>,
@@ -420,7 +420,7 @@ pub struct ComponentConfig {
     pub env: BTreeMap<String, String>,
     /// Who may send it commands from outside the application, through the
     /// host's one listener (`CommandHandlerCoordinatorService`, routed by
-    /// `cover.domain`, this component's `name`): nobody (`none`, the
+    /// `cover.aggregate`, this component's `name`): nobody (`none`, the
     /// default), this machine only (`loopback`) or the network (`ip`).
     /// Only an aggregate may be exposed.
     #[serde(default)]
@@ -478,23 +478,23 @@ impl Expose {
 pub enum ComponentKindConfig {
     /// An aggregate or a process manager (`CommandHandlerService`); which,
     /// its descriptor says.
-    Domain,
+    Aggregate,
     /// A policy (`PolicyService`).
     Policy,
     /// A projector (`ProjectorService`).
     Projector,
     /// An upcaster sidecar (`UpcasterService` and gRPC health, decision
-    /// 14.39) for the domain its component `upcasts`: no descriptor, no
+    /// 14.39) for the aggregate its component `upcasts`: no descriptor, no
     /// coordinator of its own.
     Upcaster,
 }
 
 impl ComponentKindConfig {
-    /// Its form in the file: `domain`, `policy`, `projector` or
+    /// Its form in the file: `aggregate`, `policy`, `projector` or
     /// `upcaster`.
     pub fn as_str(&self) -> &'static str {
         match self {
-            ComponentKindConfig::Domain => "domain",
+            ComponentKindConfig::Aggregate => "aggregate",
             ComponentKindConfig::Policy => "policy",
             ComponentKindConfig::Projector => "projector",
             ComponentKindConfig::Upcaster => "upcaster",

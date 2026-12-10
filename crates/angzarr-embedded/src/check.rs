@@ -8,9 +8,9 @@
 //! provenance arm: a command a client's (with its Handling) or a produced
 //! one; a fact an external one (its `FactOrigin`) or a produced one.
 //!
-//! [`check`] is the one place an input is checked. It is domain-blind: it
-//! knows no domain's types, only the [`Catalog`]'s entry for
-//! `cover.domain` (is it registered here or remote, is it a process
+//! [`check`] is the one place an input is checked. It is business-blind: it
+//! knows no aggregate's types, only the [`Catalog`]'s entry for
+//! `cover.aggregate` (is it registered here or remote, is it a process
 //! manager). Everything it refuses is [`Malformed`], before any id is
 //! minted, anything is looked up or any business code runs
 //! (docs/design/pipeline.md §3). What it accepts is a [`Checked`]: the same
@@ -97,9 +97,9 @@ impl Input {
 pub enum Malformed {
     /// The book has no cover.
     NoCover,
-    /// `cover.domain` is not registered: angzarr-embedded can decode
+    /// `cover.aggregate` is not registered: angzarr-embedded can decode
     /// nothing for it.
-    UnknownDomain { domain: String },
+    UnknownAggregate { aggregate: String },
     /// The cover has no root.
     NoRoot,
     /// The root is not a UUID's 16 bytes.
@@ -142,7 +142,7 @@ impl Diagnostic for Malformed {
     fn code(&self) -> &str {
         match self {
             Malformed::NoCover => code!("malformed-no-cover"),
-            Malformed::UnknownDomain { .. } => code!("malformed-unknown-domain"),
+            Malformed::UnknownAggregate { .. } => code!("malformed-unknown-aggregate"),
             Malformed::NoRoot => code!("malformed-no-root"),
             Malformed::BadRoot { .. } => code!("malformed-bad-root"),
             Malformed::EmptyEdition => code!("malformed-empty-edition"),
@@ -160,7 +160,9 @@ impl Diagnostic for Malformed {
 
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
-            Malformed::UnknownDomain { domain } => vec![("domain", domain.as_str().into())],
+            Malformed::UnknownAggregate { aggregate } => {
+                vec![("aggregate", aggregate.as_str().into())]
+            }
             Malformed::BadRoot { len }
             | Malformed::BadCommandId { len }
             | Malformed::BadCorrelationId { len } => vec![("len", (*len).into())],
@@ -168,7 +170,7 @@ impl Diagnostic for Malformed {
                 let reason = match error {
                     UuidError::Length(_) => "bad-root",
                     UuidError::Text => "text",
-                    UuidError::DomainContainsColon => "domain-contains-colon",
+                    UuidError::AggregateContainsColon => "aggregate-contains-colon",
                     UuidError::MissingCause => "missing-cause",
                     UuidError::EmptyEdition => "empty-edition",
                     UuidError::EmptyComponent => "empty-component",
@@ -317,8 +319,8 @@ pub struct Checked {
     process_manager: bool,
 }
 
-/// Validate `input`: step 1. Domain-blind; the catalog answers only
-/// whether `cover.domain` is registered (here or remote) and whether it is
+/// Validate `input`: step 1. Aggregate-blind; the catalog answers only
+/// whether `cover.aggregate` is registered (here or remote) and whether it is
 /// a process manager. Refuses, in [`Malformed`]'s order, every case
 /// docs/design/pipeline.md §3 lists as malformed.
 pub fn check(input: impl Into<Input>, catalog: &Catalog) -> Result<Checked, Malformed> {
@@ -340,7 +342,7 @@ pub fn check(input: impl Into<Input>, catalog: &Catalog) -> Result<Checked, Malf
     // An input to a process manager whose correlation is unset is given
     // its cover's root (decision 14.31); a set one is kept, whatever it is
     // (decision 14.36).
-    let process_manager = catalog.is_process_manager(&cover.domain);
+    let process_manager = catalog.is_process_manager(&cover.aggregate);
     Ok(Checked {
         cover,
         root,
@@ -411,13 +413,13 @@ fn identity_checked(body: &Body, id: Option<&Uuid>) -> Result<(), Malformed> {
     Ok(())
 }
 
-/// The book's cover, and its root: a domain here or a remote one's, a
+/// The book's cover, and its root: an aggregate here or a remote one's, a
 /// well-formed root, and an edition unset or named.
 fn checked_cover(cover: Option<Cover>, catalog: &Catalog) -> Result<(Cover, Uuid), Malformed> {
     let cover = cover.ok_or(Malformed::NoCover)?;
-    if !catalog.is_here(&cover.domain) && !catalog.is_remote(&cover.domain) {
-        return Err(Malformed::UnknownDomain {
-            domain: cover.domain,
+    if !catalog.is_here(&cover.aggregate) && !catalog.is_remote(&cover.aggregate) {
+        return Err(Malformed::UnknownAggregate {
+            aggregate: cover.aggregate,
         });
     }
     let root = cover.root.clone().ok_or(Malformed::NoRoot)?;
@@ -438,14 +440,14 @@ fn well_formed(id: Option<&Uuid>, malformed: fn(usize) -> Malformed) -> Result<(
 }
 
 impl Checked {
-    /// The target stream, as sent: domain, root (16 bytes), edition (unset
+    /// The target stream, as sent: aggregate, root (16 bytes), edition (unset
     /// for main, never empty).
     pub fn cover(&self) -> &Cover {
         &self.cover
     }
 
-    pub fn domain(&self) -> &str {
-        &self.cover.domain
+    pub fn aggregate(&self) -> &str {
+        &self.cover.aggregate
     }
 
     /// The root: always present, always 16 bytes.
@@ -553,7 +555,7 @@ impl Checked {
 
 /// A [`Checked`] input with its ids assigned: what deduplication looks up
 /// and what every event it produces is stamped with
-/// ([`CommandContext::event_meta`](angzarr_router::domain::CommandContext::event_meta)
+/// ([`CommandContext::event_meta`](angzarr_router::aggregate::CommandContext::event_meta)
 /// of its request's context).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Identified {
@@ -572,8 +574,8 @@ impl Identified {
         &self.cover
     }
 
-    pub fn domain(&self) -> &str {
-        &self.cover.domain
+    pub fn aggregate(&self) -> &str {
+        &self.cover.aggregate
     }
 
     pub fn root(&self) -> &Uuid {
@@ -707,7 +709,7 @@ impl Identified {
         }
     }
 
-    /// The input handed to a remote domain's coordinator: as
+    /// The input handed to a remote aggregate's coordinator: as
     /// [`Identified::to_input`], its id fixed here, but a client's
     /// correlation the sender left unset is unset still, so the remote
     /// coordinator applies its own default (a process manager's root,

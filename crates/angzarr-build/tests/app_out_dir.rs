@@ -17,7 +17,7 @@ fn test_app_reads_the_crates_config_and_writes_into_out_dir() {
         "schema_version: 1\
          \ncomponent:\
          \n  - name: carts\
-         \n    kind: domain\
+         \n    kind: aggregate\
          \n    language: rust\
          \n",
     )

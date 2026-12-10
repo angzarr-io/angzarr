@@ -6,14 +6,14 @@
 //! in its refused arm), and commits nothing.
 //!
 //! The owner's words (decision 14.31): "policy calls foreign command handler,
-//! which refuses. policy then calls its domain command handler and passes it a
+//! which refuses. policy then calls its aggregate command handler and passes it a
 //! fact (that the foreign CH refused)". The one path (decision 46 #5): the
 //! policy's one refusal callback translates it (decision 14.89).
 
 use prost::Message;
 
+use crate::aggregate::{AggregateDispatch, Emit, FactEmit};
 use crate::cpb;
-use crate::domain::{DomainDispatch, Emit, FactEmit};
 use crate::error::Refusal;
 use crate::pb;
 use crate::policy::{self, PolicyDispatch};
@@ -22,8 +22,8 @@ use crate::test_support::*;
 const INSTANCE: u8 = 7;
 const EDITION: &str = "what-if";
 
-fn wallet() -> DomainDispatch<TestState> {
-    DomainDispatch::new("wallet", "wallet", fresh_rebuilder()).on_command(
+fn wallet() -> AggregateDispatch<TestState> {
+    AggregateDispatch::new("wallet", "wallet", fresh_rebuilder()).on_command(
         &fq::<HoldFunds>(),
         |command, _state, _ctx| {
             let hold = HoldFunds::decode(command.value.as_slice()).expect("HoldFunds");
@@ -36,8 +36,8 @@ fn wallet() -> DomainDispatch<TestState> {
     )
 }
 
-fn buyin() -> DomainDispatch<TestState> {
-    DomainDispatch::new("buyin", "buyin", fresh_rebuilder())
+fn buyin() -> AggregateDispatch<TestState> {
+    AggregateDispatch::new("buyin", "buyin", fresh_rebuilder())
         .on_command(&fq::<StartBuyIn>(), |command, _state, _ctx| {
             let start = StartBuyIn::decode(command.value.as_slice()).expect("StartBuyIn");
             Ok(Emit::of([any_of(&BuyInStarted {
@@ -83,7 +83,7 @@ fn sent(output: &cpb::Output, edition: Option<&str>, trigger: &pb::Cover) -> cpb
     cpb::HandleRequest {
         command: Some(pb::CommandBook {
             cover: Some(pb::Cover {
-                domain: "wallet".to_string(),
+                aggregate: "wallet".to_string(),
                 root: output.root.clone(),
                 edition: edition.map(str::to_string),
             }),
@@ -157,18 +157,23 @@ fn run(policy: PolicyDispatch, edition: Option<&str>) -> prost_types::Any {
         })
     );
 
-    // 4. Back to the policy: Translate, handed the whole trigger book, finds
+    // 4. Back to the policy: ReactToRefusal, handed the whole trigger book, finds
     //    the event the command names and answers the domestic fact's
     //    payload; the runtime addresses it to the trigger's exact stream.
     let command = delivery.command.clone().expect("the command");
     let fact = policy
-        .translate(&cpb::TranslateRequest {
+        .react_to_refusal(&cpb::ReactToRefusalRequest {
             trigger: Some(trigger),
             command: Some(command.clone()),
             refusal: Some(refusal),
         })
         .expect("translated")
-        .fact
+        .outputs
+        .into_iter()
+        .find_map(|output| match output.body {
+            Some(cpb::output::Body::Fact(fact)) => Some(fact),
+            _ => None,
+        })
         .expect("a fact");
     let page = command.page.expect("a page");
     let Some(pb::command_page::Provenance::Produced(cause)) = page.provenance else {

@@ -20,7 +20,7 @@ pub trait ReadPorts: EventRead + ReadByCorrelation + ListStreams + EditionKnown 
 impl<T: EventRead + ReadByCorrelation + ListStreams + EditionKnown> ReadPorts for T {}
 
 /// A query (`Query`, without its transport): the cover selects the stream
-/// (domain required; root, or a correlation, or both), `select` which of its
+/// (aggregate required; root, or a correlation, or both), `select` which of its
 /// pages, and `correlation` keeps only the pages of that correlation. A
 /// correlation is the wire's `Uuid`, so a malformed one is reachable.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,15 +86,15 @@ impl<S: ReadPorts> Reads<S> {
     /// GetEvents: the books `query` selects, each within the limits. A
     /// stream (a cover with a root) answers at least one book, empty at the
     /// head when it holds nothing selected, and empty at 0 when it is absent
-    /// or not visible; a domain and a correlation answer one stream's books
+    /// or not visible; an aggregate and a correlation answer one stream's books
     /// per matching stream, none when none match.
     pub async fn events(&self, query: &Query) -> Result<Vec<EventBook>, ReadError> {
         Ok(self.books(self.streams(query).await?))
     }
 
     /// GetEventBook: the one book `query` selects. A read that needs more
-    /// than one book is RESOURCE_EXHAUSTED (a unary answer cannot chunk), a
-    /// domain and correlation answered by several streams is refused, and
+    /// than one book is RESOURCE_EXHAUSTED (a unary answer cannot chunk), an
+    /// aggregate and correlation answered by several streams is refused, and
     /// by none is the empty book under the query's cover.
     pub async fn event_book(&self, query: &Query) -> Result<EventBook, ReadError> {
         let mut streams = self.streams(query).await?;
@@ -122,7 +122,7 @@ impl<S: ReadPorts> Reads<S> {
     }
 
     /// GetCorrelatedEvents: one book per stream holding pages of
-    /// `correlation`, in every domain, on `edition`'s timeline, each within
+    /// `correlation`, in every aggregate, on `edition`'s timeline, each within
     /// the limits; none when the correlation has no events.
     pub async fn correlated(
         &self,
@@ -135,9 +135,9 @@ impl<S: ReadPorts> Reads<S> {
     }
 
     /// ListStreams: one cover per visible stream, every edition's, of
-    /// every domain or of `domain` alone (decision 14.128).
-    pub async fn list_streams(&self, domain: Option<&str>) -> Result<Vec<Cover>, ReadError> {
-        let mut covers = ListStreams::list_streams(&self.store, domain).await?;
+    /// every aggregate or of `aggregate` alone (decision 14.128).
+    pub async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, ReadError> {
+        let mut covers = ListStreams::list_streams(&self.store, aggregate).await?;
         covers.retain(|cover| self.sees(cover));
         Ok(covers)
     }
@@ -151,8 +151,8 @@ impl<S: ReadPorts> Reads<S> {
     /// The streams `query` selects, validated, visible and upcast.
     async fn streams(&self, query: &Query) -> Result<Vec<Stream>, ReadError> {
         let cover = &query.cover;
-        if cover.domain.is_empty() {
-            return Err(Invalid::NoDomain.into());
+        if cover.aggregate.is_empty() {
+            return Err(Invalid::NoAggregate.into());
         }
         let root = match &cover.root {
             Some(root) => Some(StreamUuid::try_from(root).map_err(|_| Invalid::BadRoot)?),
@@ -169,7 +169,7 @@ impl<S: ReadPorts> Reads<S> {
         match (root, correlation) {
             (Some(root), correlation) => {
                 let stream = StreamRef {
-                    domain: &cover.domain,
+                    aggregate: &cover.aggregate,
                     edition: cover.edition.as_deref(),
                     root,
                 };
@@ -177,7 +177,11 @@ impl<S: ReadPorts> Reads<S> {
             }
             (None, Some(correlation)) => {
                 let streams = self
-                    .by_correlation(Some(&cover.domain), cover.edition.as_deref(), correlation)
+                    .by_correlation(
+                        Some(&cover.aggregate),
+                        cover.edition.as_deref(),
+                        correlation,
+                    )
                     .await?;
                 Ok(streams
                     .into_iter()
@@ -217,17 +221,17 @@ impl<S: ReadPorts> Reads<S> {
             pages.retain(|page| in_correlation(page, correlation));
         }
         Ok(Stream {
-            pages: self.upcast(stream.domain, pages).await?,
+            pages: self.upcast(stream.aggregate, pages).await?,
             cover,
             next_sequence: slice.next_sequence,
         })
     }
 
-    /// The streams holding pages of `correlation` (of `domain`, when
+    /// The streams holding pages of `correlation` (of `aggregate`, when
     /// given), visible and upcast.
     async fn by_correlation(
         &self,
-        domain: Option<&str>,
+        aggregate: Option<&str>,
         edition: Option<&str>,
         correlation: StreamUuid,
     ) -> Result<Vec<Stream>, ReadError> {
@@ -235,19 +239,19 @@ impl<S: ReadPorts> Reads<S> {
             return Err(Invalid::EmptyEdition.into());
         }
         let asked = Cover {
-            domain: domain.unwrap_or_default().to_string(),
+            aggregate: aggregate.unwrap_or_default().to_string(),
             root: None,
             edition: edition.map(str::to_string),
         };
         self.known(edition, &asked).await?;
         let books =
-            ReadByCorrelation::read_by_correlation(&self.store, domain, edition, correlation)
+            ReadByCorrelation::read_by_correlation(&self.store, aggregate, edition, correlation)
                 .await?;
         let mut streams = Vec::new();
         for book in books {
             let cover = book.cover.unwrap_or_default();
             if self.sees(&cover) {
-                let pages = self.upcast(&cover.domain, book.pages).await?;
+                let pages = self.upcast(&cover.aggregate, book.pages).await?;
                 streams.push(Stream {
                     cover,
                     pages,
@@ -268,15 +272,15 @@ impl<S: ReadPorts> Reads<S> {
         }
     }
 
-    /// `pages` of `domain`, through the upcaster when there is one (and
+    /// `pages` of `aggregate`, through the upcaster when there is one (and
     /// there is a page).
     async fn upcast(
         &self,
-        domain: &str,
+        aggregate: &str,
         pages: Vec<EventPage>,
     ) -> Result<Vec<EventPage>, ReadError> {
         match &self.upcast {
-            Some(port) => Ok(upcast_pages(port.as_ref(), domain, &pages).await?),
+            Some(port) => Ok(upcast_pages(port.as_ref(), aggregate, &pages).await?),
             None => Ok(pages),
         }
     }

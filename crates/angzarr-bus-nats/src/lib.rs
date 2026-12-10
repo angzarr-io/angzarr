@@ -14,8 +14,8 @@
 //! carry.
 //!
 //! **What JetStream adds, kept here and out of the port:**
-//! - one subject per stream, `<prefix>.<domain>.<edition>.<root>`
-//!   (`subject.rs`), so a subscription filters its domains and JetStream keeps
+//! - one subject per stream, `<prefix>.<aggregate>.<edition>.<root>`
+//!   (`subject.rs`), so a subscription filters its aggregates and JetStream keeps
 //!   each stream's order;
 //! - message-id dedup of a publish repeated within the stream's duplicate
 //!   window (`Nats-Msg-Id`, the subject and the sequence); the bus drops
@@ -152,8 +152,8 @@ impl NatsTransport {
     /// The consumer a session of `opening` reads through.
     fn consumer(&self, opening: &Opening<'_>) -> pull::Config {
         let prefix = &self.settings.prefix;
-        let filter_subjects = (opening.scope.domains().iter())
-            .map(|domain| subject::of_domain(prefix, domain))
+        let filter_subjects = (opening.scope.aggregates().iter())
+            .map(|aggregate| subject::of_aggregate(prefix, aggregate))
             .collect();
         let deliver_policy = match opening.unmarked {
             Start::Beginning => DeliverPolicy::All,

@@ -28,7 +28,7 @@ struct Calls {
     tokens: u32,
     /// Read units begun.
     units: u32,
-    /// Domain-wide listings (`covers`), the store's or a unit's.
+    /// Aggregate-wide listings (`covers`), the store's or a unit's.
     covers: u32,
     /// Every stream read, its head read or its position read, in order.
     streams: Vec<Cover>,
@@ -127,9 +127,9 @@ impl EventStore for Counting {
         self.inner.find_command(stream, command_id).await
     }
 
-    async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.count(|calls| calls.covers += 1);
-        self.inner.covers(domain).await
+        self.inner.covers(aggregate).await
     }
 }
 
@@ -200,9 +200,9 @@ struct CountingRead<'s> {
 }
 
 impl ReadUnit for CountingRead<'_> {
-    async fn covers(&mut self, domain: &str) -> Result<Vec<Cover>, StoreError> {
+    async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.store.count(|calls| calls.covers += 1);
-        self.inner.covers(domain).await
+        self.inner.covers(aggregate).await
     }
 
     async fn read(
@@ -229,7 +229,7 @@ impl ReadUnit for CountingRead<'_> {
     }
 }
 
-/// How many idle streams the source domain holds.
+/// How many idle streams the source aggregate holds.
 const IDLE: u128 = 40;
 
 /// A store of [`IDLE`] opened accounts, and a catch-up (held, or stored)
@@ -269,7 +269,7 @@ fn changed(
 }
 
 /// WHY: a commit to one stream must cost a step that stream, not the
-/// store's history. A step that lists the domain and asks every stream
+/// store's history. A step that lists the aggregate and asks every stream
 /// "anything new?" on each commit is O(history) per commit: about 1.5
 /// cores and hundreds of MB/s of reads on an idle daemon of 2,418 streams.
 /// Held or stored alike.
@@ -286,7 +286,7 @@ fn one_commit_costs_a_step_the_one_stream_it_moved() {
             Some(vec![cover("account", 7)])
         );
         assert_eq!(recorder.take(), [(cover("account", 7), vec![2], 3)]);
-        assert_eq!(calls.covers, 0, "no domain-wide listing ({stored})");
+        assert_eq!(calls.covers, 0, "no aggregate-wide listing ({stored})");
         assert_eq!(
             calls.distinct_streams(),
             [cover("account", 7)],
@@ -329,7 +329,7 @@ fn an_overflow_scans_everything_once_and_hands_every_owed_stream() {
     let caught = changed(&mut catch_up, &store, &registry);
     let calls = store.calls();
     assert_eq!(calls.overflows, 1, "the feed was asked, and overflowed");
-    assert!(calls.covers > 0, "a full scan lists the domain");
+    assert!(calls.covers > 0, "a full scan lists the aggregate");
     assert_eq!(
         caught.map(|c| c.handed().to_vec()),
         Some(vec![cover("account", 3), cover("account", 9)])
@@ -353,10 +353,10 @@ fn an_overflow_scans_everything_once_and_hands_every_owed_stream() {
     );
 }
 
-/// WHY: a commit to a domain the projector does not source is none of its
+/// WHY: a commit to an aggregate the projector does not source is none of its
 /// business, and must not cost it a read: no listing, no unit, no stream.
 #[test]
-fn a_commit_to_a_domain_not_sourced_reads_no_stream() {
+fn a_commit_to_an_aggregate_not_sourced_reads_no_stream() {
     let (store, registry, recorder, mut catch_up) = caught_up_with_idle(false);
     let ledger = cover("ledger", 1);
     let page = EventPage {
@@ -366,7 +366,7 @@ fn a_commit_to_a_domain_not_sourced_reads_no_stream() {
     store
         .memory()
         .write(Write::append(
-            sref(&ledger).domain,
+            sref(&ledger).aggregate,
             sref(&ledger),
             0,
             &[page],

@@ -10,7 +10,7 @@ import "io/angzarr/v1/options.proto";
 message SeatState {
   option (io.angzarr.v1.component) = {
     component_name: "seats"
-    aggregate: {domain: "seats"}
+    aggregate: {aggregate: "seats"}
   };
   int64 stack = 1;
 }

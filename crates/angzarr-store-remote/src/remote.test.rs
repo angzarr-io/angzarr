@@ -8,9 +8,9 @@ use angzarr_proto_transport_distributed::v1::SequenceRange;
 use super::Bearer;
 use crate::writer::{Asked, Writer};
 
-fn cover(domain: &str, n: u8) -> Cover {
+fn cover(aggregate: &str, n: u8) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(angzarr_proto::v1::Uuid::from_bytes([n; 16])),
         edition: None,
     }
@@ -25,11 +25,11 @@ fn a_bearer_never_renders_its_secret() {
     assert_eq!(bearer.as_str(), "hunter2");
 }
 
-/// Why: a subscriber catches a domain up by listing its streams, so the
-/// domain filter (decision 14.128) is asked of the writer, not applied
-/// after every domain's streams crossed the wire; unset, every domain's.
+/// Why: a subscriber catches an aggregate up by listing its streams, so the
+/// aggregate filter (decision 14.128) is asked of the writer, not applied
+/// after every aggregate's streams crossed the wire; unset, every aggregate's.
 #[tokio::test]
-async fn list_streams_asks_the_writer_for_a_domains_streams() {
+async fn list_streams_asks_the_writer_for_an_aggregates_streams() {
     let writer = Writer::default();
     writer.holds(cover("a", 1), vec![]);
     writer.holds(cover("b", 2), vec![]);

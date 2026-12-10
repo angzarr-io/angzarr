@@ -98,10 +98,10 @@ pub const CHECKS: &[&str] = &[
 /// Room enough for any check's answer in one page.
 const PAGE: usize = 4096;
 
-const DOMAIN: &str = "feed";
+const AGGREGATE: &str = "feed";
 
 fn stream(n: u8) -> StreamRef<'static> {
-    main_stream(DOMAIN, n)
+    main_stream(AGGREGATE, n)
 }
 
 /// Append `count` events to stream `n`, at its head.
@@ -111,7 +111,7 @@ async fn commit<S: Store>(store: &S, n: u8, count: u64) {
         .map(|sequence| page(sequence, n))
         .collect();
     store
-        .write(Write::append(DOMAIN, stream(n), head, &pages))
+        .write(Write::append(AGGREGATE, stream(n), head, &pages))
         .await
         .expect("the events land");
 }
@@ -417,7 +417,7 @@ pub async fn a_refused_write_reports_nothing<F: ChangesFixture>(fixture: F) {
     let since = cursor(&store).await;
     let stale = [page(0, 9)];
     let refused = store
-        .write(Write::append(DOMAIN, stream(1), 0, &stale))
+        .write(Write::append(AGGREGATE, stream(1), 0, &stale))
         .await;
     assert!(refused.is_err(), "the write is refused");
     let (changes, _) = changed(&store, &since).await;
@@ -490,7 +490,7 @@ where
 {
     let store = fixture.handle().await;
     commit(&store, 1, 2).await;
-    let edition = edition_stream(DOMAIN, 1, "ended");
+    let edition = edition_stream(AGGREGATE, 1, "ended");
     fork(&store, edition).await;
     let since = cursor(&store).await;
     store

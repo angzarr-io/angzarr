@@ -78,24 +78,24 @@ impl BusPolicy {
     }
 
     /// A policy built as angzarr-router's dispatch table: its sources its
-    /// input domains and its target its output domain.
+    /// input aggregates and its target its output aggregate.
     pub fn dispatch(dispatch: PolicyDispatch) -> BusPolicy {
-        let output_domain = dispatch.output_domain().to_string();
+        let output_aggregate = dispatch.output_aggregate().to_string();
         BusPolicy {
             entry: PolicyEntry {
                 dispatch: Box::new(dispatch),
-                output_domain,
+                output_aggregate,
             },
         }
     }
 
     /// A policy written as angzarr-router's `PolicyComponent`, its outputs
-    /// held to `output_domain`.
-    pub fn component(policy: impl PolicyComponent + 'static, output_domain: &str) -> BusPolicy {
+    /// held to `output_aggregate`.
+    pub fn component(policy: impl PolicyComponent + 'static, output_aggregate: &str) -> BusPolicy {
         BusPolicy {
             entry: PolicyEntry {
                 dispatch: Box::new(policy),
-                output_domain: output_domain.to_string(),
+                output_aggregate: output_aggregate.to_string(),
             },
         }
     }
@@ -105,7 +105,7 @@ impl BusPolicy {
         self.entry.name()
     }
 
-    /// The domains whose events it handles.
+    /// The aggregates whose events it handles.
     pub fn sources(&self) -> &[String] {
         self.entry.sources()
     }
@@ -334,7 +334,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
                     return Err(Misconfigured::ComponentRegistered { component: name });
                 }
                 let Some((first, rest)) = policy.sources().split_first() else {
-                    return Err(Misconfigured::NoInputDomain {
+                    return Err(Misconfigured::NoInputAggregate {
                         component: name,
                         kind: crate::v1::ComponentKind::Policy.as_str_name().to_string(),
                     });
@@ -346,10 +346,10 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
                 }
             }
         };
-        let domains = admitted.scope.domains();
-        if let Some(remote) = domains.iter().find(|source| catalog.is_remote(source)) {
+        let aggregates = admitted.scope.aggregates();
+        if let Some(remote) = aggregates.iter().find(|source| catalog.is_remote(source)) {
             return Err(Misconfigured::RemoteSource {
-                domain: remote.clone(),
+                aggregate: remote.clone(),
                 component: admitted.name,
             });
         }

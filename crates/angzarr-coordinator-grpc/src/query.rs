@@ -1,4 +1,4 @@
-//! `EventQueryService`: `GetEvents` and `ListStreams` (with its domain
+//! `EventQueryService`: `GetEvents` and `ListStreams` (with its aggregate
 //! filter) through the gate onto the reads engine; the other RPCs are
 //! UNIMPLEMENTED with a typed status.
 
@@ -18,7 +18,7 @@ use tonic::{Request, Response, Status};
 use crate::edge::{unimplemented, Presented};
 use crate::{status_of, Edge};
 
-/// The read half a coordinator serves: the domains it reaches and the
+/// The read half a coordinator serves: the aggregates it reaches and the
 /// engine that answers `GetEvents`.
 pub trait Queries: Served + MaybeSend + MaybeSync {
     /// The books of `query`, chunked under the engine's limits.
@@ -27,33 +27,33 @@ pub trait Queries: Served + MaybeSend + MaybeSync {
         query: &'a ReadQuery,
     ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>>;
 
-    /// Every stream of `domain` (every domain when `None`) the store holds,
+    /// Every stream of `aggregate` (every aggregate when `None`) the store holds,
     /// one cover each, for `ListStreams`.
     fn streams<'a>(
         &'a self,
-        domain: Option<&'a str>,
+        aggregate: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>>;
 
     /// Whether some stream is forked into edition `name`.
     fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>>;
 }
 
-/// A [`Reads`] engine and the reach it serves each domain at.
+/// A [`Reads`] engine and the reach it serves each aggregate at.
 pub struct ServedReads<S> {
     pub(crate) reads: Reads<S>,
     served: BTreeMap<String, Reach>,
 }
 
 impl<S: ReadPorts> ServedReads<S> {
-    /// `reads`, serving the domains in `served`.
+    /// `reads`, serving the aggregates in `served`.
     pub fn new(reads: Reads<S>, served: BTreeMap<String, Reach>) -> ServedReads<S> {
         ServedReads { reads, served }
     }
 }
 
 impl<S> Served for ServedReads<S> {
-    fn reach(&self, domain: &str) -> Reach {
-        self.served.reach(domain)
+    fn reach(&self, aggregate: &str) -> Reach {
+        self.served.reach(aggregate)
     }
 }
 
@@ -67,9 +67,9 @@ impl<S: ReadPorts + MaybeSend + MaybeSync> Queries for ServedReads<S> {
 
     fn streams<'a>(
         &'a self,
-        domain: Option<&'a str>,
+        aggregate: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
-        Box::pin(async move { self.reads.list_streams(domain).await })
+        Box::pin(async move { self.reads.list_streams(aggregate).await })
     }
 
     fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
@@ -173,7 +173,7 @@ where
 
     type ListStreamsStream = Covers;
 
-    /// One cover per stream of the request's domain (every domain when
+    /// One cover per stream of the request's aggregate (every aggregate when
     /// unset; C-0832, C-0957), each one the caller may list. A read is a
     /// filter, never an error: a caller that may not list, or owns none,
     /// is answered no stream.
@@ -186,12 +186,12 @@ where
         if !session.still_valid().await {
             return Err(status_of(&angzarr_coordinator::Unauthenticated.coded()));
         }
-        let domain = request.into_inner().domain;
+        let aggregate = request.into_inner().aggregate;
         let mut covers = match session.authorize_streams(ReadOp::ListStreams, &[]) {
             Ok(()) => self
                 .coordinator
                 .reads()
-                .streams(domain.as_deref())
+                .streams(aggregate.as_deref())
                 .await
                 .map_err(|failure| status_of(&failure))?,
             Err(_denied) => Vec::new(),

@@ -28,7 +28,7 @@ pub(crate) fn expected(delivered: &Delivered) -> Option<u64> {
     }
 }
 
-/// The order domain's deliveries.
+/// The order aggregate's deliveries.
 fn seen(w: &mut Coordinator) -> Vec<Delivered> {
     w.business("order").delivered()
 }

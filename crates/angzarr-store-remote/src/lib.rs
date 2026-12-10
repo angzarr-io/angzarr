@@ -3,15 +3,15 @@
 //! (angzarr-project's `docs/design/cross-process-delivery.md`, section 5).
 //!
 //! - `SubscribeTransport`: angzarr-bus's push `Transport` over
-//!   `EventStreamService.Subscribe`, one subscription per domain of the
-//!   scope and timeline (`DomainFrom`), opened at the subscriber's marks
+//!   `EventStreamService.Subscribe`, one subscription per aggregate of the
+//!   scope and timeline (`AggregateFrom`), opened at the subscriber's marks
 //!   (`Opening::marks`, which the bus reads from the subscription's
 //!   tracker, wherever it keeps them). The writer catches each stream up
 //!   from there, then sends what commits after. The bus (`Hub`) on top of
 //!   it is unchanged: its gap recovery reads the writer's store through
 //!   `RemoteStore`, and it de-duplicates by stream sequence.
 //! - `RemoteStore`: `EventRead` over `EventQueryService.GetEvents` and
-//!   `ListStreams` over its `ListStreams` (with the domain filter), behind
+//!   `ListStreams` over its `ListStreams` (with the aggregate filter), behind
 //!   the writer's bearer gate. It writes nothing.
 //!
 //! Events only: no presence, and no credit protocol beyond the transport's

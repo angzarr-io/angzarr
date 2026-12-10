@@ -8,7 +8,7 @@
 //! from `[u8; 16]` and [`uuid::Uuid`] are lossless.
 //!
 //! Framework-derived values are UUIDv5 under three fixed namespaces:
-//! [`compute_root`] (`"{domain}:{key}"` under [`ROOT_NAMESPACE`]),
+//! [`compute_root`] (`"{aggregate}:{key}"` under [`ROOT_NAMESPACE`]),
 //! [`reaction_id`] (the cause, component and index as netstrings under
 //! [`COMMAND_NAMESPACE`]), and [`external_fact_id`] /
 //! [`external_fact_correlation`] (one value: `external_id` under
@@ -26,7 +26,7 @@ pub const ROOT_NAMESPACE: uuid::Uuid = uuid::uuid!("d4741b1a-52cd-43cf-add1-3dbb
 /// Namespace for an external fact's id, which is also its default
 /// correlation: `e9ef0ae2-6fc6-4c14-b713-ef03971dd867`. Generated once as a
 /// random UUIDv4; never changes. Separate from [`ROOT_NAMESPACE`] so a fact's
-/// id never equals a root by accident (`"{domain}:{key}"` is also a valid
+/// id never equals a root by accident (`"{aggregate}:{key}"` is also a valid
 /// external id).
 pub const FACT_CORRELATION_NAMESPACE: uuid::Uuid =
     uuid::uuid!("e9ef0ae2-6fc6-4c14-b713-ef03971dd867");
@@ -45,8 +45,8 @@ pub enum UuidError {
     Length(usize),
     /// The text is not a hyphenated 8-4-4-4-12 hex UUID.
     Text,
-    /// A domain passed to [`compute_root`] contains `':'`, the separator.
-    DomainContainsColon,
+    /// An aggregate passed to [`compute_root`] contains `':'`, the separator.
+    AggregateContainsColon,
     /// A cause passed to [`reaction_id`] has no stream or no sequence, or
     /// its stream has no root.
     MissingCause,
@@ -61,7 +61,7 @@ impl fmt::Display for UuidError {
         match self {
             UuidError::Length(n) => write!(f, "a UUID is 16 bytes, got {n}"),
             UuidError::Text => f.write_str("not a hyphenated 8-4-4-4-12 hex UUID"),
-            UuidError::DomainContainsColon => f.write_str("a domain never contains ':'"),
+            UuidError::AggregateContainsColon => f.write_str("an aggregate never contains ':'"),
             UuidError::MissingCause => {
                 f.write_str("the cause needs a stream with a root, and a sequence")
             }
@@ -151,14 +151,14 @@ impl FromStr for v1::Uuid {
     }
 }
 
-/// A derived root: UUIDv5([`ROOT_NAMESPACE`], `"{domain}:{key}"`), the name
-/// being the UTF-8 bytes with no normalisation. Refuses a domain containing
+/// A derived root: UUIDv5([`ROOT_NAMESPACE`], `"{aggregate}:{key}"`), the name
+/// being the UTF-8 bytes with no normalisation. Refuses an aggregate containing
 /// `':'`, which would make the name ambiguous.
-pub fn compute_root(domain: &str, key: &str) -> Result<v1::Uuid, UuidError> {
-    if domain.contains(':') {
-        return Err(UuidError::DomainContainsColon);
+pub fn compute_root(aggregate: &str, key: &str) -> Result<v1::Uuid, UuidError> {
+    if aggregate.contains(':') {
+        return Err(UuidError::AggregateContainsColon);
     }
-    let name = format!("{domain}:{key}");
+    let name = format!("{aggregate}:{key}");
     Ok(uuid::Uuid::new_v5(&ROOT_NAMESPACE, name.as_bytes()).into())
 }
 
@@ -190,7 +190,7 @@ fn netstring(name: &mut Vec<u8>, s: &[u8]) {
 /// named `component` (a policy or a process manager) sends for the event
 /// `cause` (`types.proto`, `derived_ids` region; identity-and-streams.md
 /// §3.2): UUIDv5([`COMMAND_NAMESPACE`], name), where name is the netstrings
-/// of the cause's domain, edition (`""` for main), root (canonical lowercase
+/// of the cause's aggregate, edition (`""` for main), root (canonical lowercase
 /// text), sequence (decimal), its part (decimal) only when the part is not
 /// 0, then `component` and `index` (decimal). An unsplit event's ids are
 /// those of its part 0.
@@ -215,7 +215,7 @@ pub fn reaction_id(
         return Err(UuidError::EmptyComponent);
     }
     let mut name = Vec::with_capacity(112 + edition.len() + component.len());
-    netstring(&mut name, stream.domain.as_bytes());
+    netstring(&mut name, stream.aggregate.as_bytes());
     netstring(&mut name, edition.as_bytes());
     netstring(&mut name, root.hyphenated().to_string().as_bytes());
     netstring(&mut name, at.sequence.to_string().as_bytes());

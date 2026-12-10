@@ -410,8 +410,8 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
         self.inner.find_command(stream, command_id).await
     }
 
-    async fn covers(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        self.inner.covers(domain).await
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.inner.covers(aggregate).await
     }
 }
 
@@ -495,8 +495,8 @@ impl<S: Watch> Watch for FaultyStore<S> {
 }
 
 impl<S: ListStreams> ListStreams for FaultyStore<S> {
-    async fn list_streams(&self, domain: Option<&str>) -> Result<Vec<Cover>, StoreError> {
-        self.inner.list_streams(domain).await
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+        self.inner.list_streams(aggregate).await
     }
 }
 
@@ -527,8 +527,8 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
         self.inner.dead_letter(key).await
     }
 
-    async fn dead_lettered(&self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        self.inner.dead_lettered(domain).await
+    async fn dead_lettered(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.inner.dead_lettered(aggregate).await
     }
 
     async fn drain_dead_letters(
@@ -566,8 +566,8 @@ impl<S: ReadStore> ReadStore for FaultyStore<S> {
 }
 
 impl<S: ReadStore> ReadUnit for FaultyRead<'_, S> {
-    async fn covers(&mut self, domain: &str) -> Result<Vec<Cover>, StoreError> {
-        self.inner.covers(domain).await
+    async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.inner.covers(aggregate).await
     }
 
     async fn read(

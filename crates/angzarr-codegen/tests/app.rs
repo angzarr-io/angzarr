@@ -15,7 +15,7 @@ mod common;
 use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, AppError, AppLint, AppSeed, CodegenError, DomainCrate,
     Exposure, Owner, RetrySeed, ScaffoldFile, Warning, app, app_layer, child_components,
-    in_process_components, lint_app, remote_domains,
+    in_process_components, lint_app, remote_aggregates,
 };
 use common::*;
 
@@ -148,7 +148,7 @@ fn an_app_over_a_domain_crate_reuses_its_domain_layer_and_generates_none() {
         "{layer}"
     );
     assert!(
-        !layer.contains(".domain.rs") && !layer.contains("examples.v1.rs"),
+        !layer.contains(".aggregate.rs") && !layer.contains("examples.v1.rs"),
         "no generated wire types or domain layer: {layer}"
     );
     let build = &file(&files, "build.rs").source;
@@ -276,10 +276,10 @@ fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
     let hand = "schema_version: 4\
                 \ncomponent:\
                 \n  - name: table\
-                \n    kind: domain\
+                \n    kind: aggregate\
                 \n    language: rust\
                 \n  - name: player\
-                \n    kind: domain\
+                \n    kind: aggregate\
                 \n    language: python\
                 \n    dir: player\
                 \n    entry: [angzarr-player]\
@@ -302,10 +302,10 @@ fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
     // not a setting the generated one must share.
     let remote_player = "component:\
                          \n  - name: table\
-                         \n    kind: domain\
+                         \n    kind: aggregate\
                          \n    language: rust\
                          \n  - name: player\
-                         \n    kind: domain\
+                         \n    kind: aggregate\
                          \n    language: python\
                          \n    entry: [angzarr-player]\
                          \n";
@@ -347,7 +347,7 @@ fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
     let config = &file(&files, "angzarr.yaml").source;
     assert!(
         config.contains(
-            "  - name: table\n    kind: domain\n    language: rust\n    expose: loopback\n"
+            "  - name: table\n    kind: aggregate\n    language: rust\n    expose: loopback\n"
         ),
         "{config}"
     );
@@ -382,11 +382,11 @@ fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
     let mine = "schema_version: 1\
                 \ncomponent:\
                 \n  - name: table\
-                \n    kind: domain\
+                \n    kind: aggregate\
                 \n    language: go\
                 \n    launch: [./bin/table]\
                 \n  - name: player\
-                \n    kind: domain\
+                \n    kind: aggregate\
                 \n    language: rust\
                 \n";
     let files = app(
@@ -426,7 +426,7 @@ fn a_seed_naming_a_component_the_protos_lack_is_refused() {
         Err(CodegenError::App(AppError::Refused {
             lints: vec![AppLint::UnknownComponent {
                 name: "dealer".to_string(),
-                kind: "domain".to_string(),
+                kind: "aggregate".to_string(),
             }]
         }))
     );
@@ -434,7 +434,7 @@ fn a_seed_naming_a_component_the_protos_lack_is_refused() {
 
 #[test]
 fn a_seed_exposing_a_process_manager_is_refused() {
-    // A process manager's name is pmg- and its domain (decision 14.50).
+    // A process manager's name is pmg- and its aggregate (decision 14.50).
     let buyin = AppSeed {
         expose: vec![("pmg-buyin".to_string(), Exposure::Loopback)],
         ..seed("buyin")
@@ -455,7 +455,7 @@ fn an_existing_config_with_lints_is_refused() {
     let mine = "schema_version: 1\
                 \ncomponent:\
                 \n  - name: dealer\
-                \n    kind: domain\
+                \n    kind: aggregate\
                 \n    language: rust\
                 \n";
     let refused = app(
@@ -489,17 +489,17 @@ fn the_generated_configs_have_no_lints() {
 }
 
 #[test]
-fn lint_app_flags_an_unknown_component_a_duplicate_and_an_unlisted_domain() {
+fn lint_app_flags_an_unknown_component_a_duplicate_and_an_unlisted_aggregate() {
     let config = "schema_version: 1\
                   \ncomponent:\
                   \n  - name: table\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: rust\
                   \n  - name: table\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: rust\
                   \n  - name: dealer\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: rust\
                   \n";
     assert_eq!(
@@ -510,10 +510,10 @@ fn lint_app_flags_an_unknown_component_a_duplicate_and_an_unlisted_domain() {
             },
             AppLint::UnknownComponent {
                 name: "dealer".to_string(),
-                kind: "domain".to_string(),
+                kind: "aggregate".to_string(),
             },
-            AppLint::UnlistedDomain {
-                domain: "player".to_string()
+            AppLint::UnlistedAggregate {
+                aggregate: "player".to_string()
             },
         ]
     );
@@ -524,10 +524,10 @@ fn lint_app_flags_a_policy_component_the_protos_do_not_declare() {
     let config = "schema_version: 1\
                   \ncomponent:\
                   \n  - name: table\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: rust\
                   \n  - name: player\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: python\
                   \n  - name: dealer-table-policy\
                   \n    kind: policy\
@@ -543,14 +543,14 @@ fn lint_app_flags_a_policy_component_the_protos_do_not_declare() {
 }
 
 #[test]
-fn lint_app_flags_a_policy_whose_source_domain_is_not_in_the_app() {
+fn lint_app_flags_a_policy_whose_source_aggregate_is_not_in_the_app() {
     // The table alone, and the player-to-table policy listed: it reads the
     // player, which nothing of the application owns. A policy of the
     // protos the config does not list is not registered, and no lint.
     let config = "schema_version: 1\
                   \ncomponent:\
                   \n  - name: table\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: rust\
                   \n  - name: policy-player-table\
                   \n    kind: policy\
@@ -561,26 +561,26 @@ fn lint_app_flags_a_policy_whose_source_domain_is_not_in_the_app() {
         lints(config, &files),
         [AppLint::PolicySourceAbsent {
             policy: "policy-player-table".to_string(),
-            domain: "player".to_string(),
+            aggregate: "player".to_string(),
         }]
     );
     let table = "schema_version: 1\
                  \ncomponent:\
                  \n  - name: table\
-                 \n    kind: domain\
+                 \n    kind: aggregate\
                  \n    language: rust\
                  \n";
     assert_eq!(lints(table, &files), []);
 }
 
 #[test]
-fn lint_app_flags_a_remote_policy_whose_source_domain_is_not_in_the_app() {
+fn lint_app_flags_a_remote_policy_whose_source_aggregate_is_not_in_the_app() {
     // A Python child serving the player-to-table policy, by its name from
     // the protos, beside the table alone.
     let config = "schema_version: 1\
                   \ncomponent:\
                   \n  - name: table\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: rust\
                   \n  - name: policy-player-table\
                   \n    kind: policy\
@@ -592,7 +592,7 @@ fn lint_app_flags_a_remote_policy_whose_source_domain_is_not_in_the_app() {
         lints(config, &files),
         [AppLint::PolicySourceAbsent {
             policy: "policy-player-table".to_string(),
-            domain: "player".to_string(),
+            aggregate: "player".to_string(),
         }]
     );
 }
@@ -605,10 +605,10 @@ fn lint_app_flags_a_policy_whose_target_is_not_in_the_app_unless_declared_remote
     let base = "schema_version: 1\
                 \ncomponent:\
                 \n  - name: table\
-                \n    kind: domain\
+                \n    kind: aggregate\
                 \n    language: rust\
                 \n  - name: player\
-                \n    kind: domain\
+                \n    kind: aggregate\
                 \n    language: python\
                 \n  - name: policy-table-wallet\
                 \n    kind: policy\
@@ -619,16 +619,16 @@ fn lint_app_flags_a_policy_whose_target_is_not_in_the_app_unless_declared_remote
         [
             AppLint::PolicyTargetAbsent {
                 policy: "policy-table-wallet".to_string(),
-                domain: "wallet".to_string(),
+                aggregate: "wallet".to_string(),
             },
-            AppLint::UnlistedDomain {
-                domain: "wallet".to_string()
+            AppLint::UnlistedAggregate {
+                aggregate: "wallet".to_string()
             },
         ]
     );
     // The wallet declared remote, a child of its own: no lint.
     let remote = format!(
-        "{base}  - name: wallet\n    kind: domain\n    language: go\n    launch: [./bin/wallet]\n"
+        "{base}  - name: wallet\n    kind: aggregate\n    language: go\n    launch: [./bin/wallet]\n"
     );
     assert_eq!(lint_app(&remote, &set, &files).unwrap().lints, []);
 }
@@ -638,11 +638,11 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
     let config = "schema_version: 1\
                   \ncomponent:\
                   \n  - name: table\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: rust\
                   \n    expose: ip\
                   \n  - name: player\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: python\
                   \n  - name: policy-table-player\
                   \n    kind: policy\
@@ -670,10 +670,10 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
     let buyin = "schema_version: 1\
                  \ncomponent:\
                  \n  - name: wallet\
-                 \n    kind: domain\
+                 \n    kind: aggregate\
                  \n    language: rust\
                  \n  - name: pmg-buyin\
-                 \n    kind: domain\
+                 \n    kind: aggregate\
                  \n    language: rust\
                  \n    expose: loopback\
                  \n";
@@ -691,10 +691,10 @@ fn lint_app_flags_a_language_with_no_launch_and_an_empty_launch() {
     let config = "schema_version: 1\
                   \ncomponent:\
                   \n  - name: table\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: rust\
                   \n  - name: player\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: cobol\
                   \n";
     assert_eq!(
@@ -707,10 +707,10 @@ fn lint_app_flags_a_language_with_no_launch_and_an_empty_launch() {
     let empty = "schema_version: 1\
                  \ncomponent:\
                  \n  - name: table\
-                 \n    kind: domain\
+                 \n    kind: aggregate\
                  \n    language: rust\
                  \n  - name: player\
-                 \n    kind: domain\
+                 \n    kind: aggregate\
                  \n    language: python\
                  \n    launch: []\
                  \n";
@@ -732,7 +732,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
             "schema_version: 1\
              \ncomponent:\
              \n  - name: player\
-             \n    kind: domain\
+             \n    kind: aggregate\
              \n    language: python\
              \n    lanuch: [x]\
              \n",
@@ -759,7 +759,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
             "schema_version: 1\
              \ncomponent:\
              \n  - name: table\
-             \n    kind: domain\
+             \n    kind: aggregate\
              \n    language: rust\
              \n    expose: world\
              \n",
@@ -807,7 +807,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
     // The old TOML is not the host's config, and neither is a file of a
     // newer version.
     for config in [
-        "[[component]]\nname = \"table\"\nkind = \"domain\"\nlanguage = \"rust\"\n",
+        "[[component]]\nname = \"table\"\nkind = \"aggregate\"\nlanguage = \"rust\"\n",
         "schema_version: 5\n",
     ] {
         assert!(
@@ -839,17 +839,17 @@ fn an_unstamped_or_older_config_lints_as_the_current_one() {
 }
 
 #[test]
-fn remote_domains_are_the_domains_not_in_rust_or_given_a_launch() {
+fn remote_aggregates_are_the_aggregates_not_in_rust_or_given_a_launch() {
     let config = "schema_version: 1\
                   \ncomponent:\
                   \n  - name: table\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: rust\
                   \n  - name: player\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: python\
                   \n  - name: dealer\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: rust\
                   \n    launch: [./dealer]\
                   \n  - name: table-view\
@@ -857,19 +857,19 @@ fn remote_domains_are_the_domains_not_in_rust_or_given_a_launch() {
                   \n    language: python\
                   \n";
     assert_eq!(
-        remote_domains(config).unwrap(),
+        remote_aggregates(config).unwrap(),
         ["player".to_string(), "dealer".to_string()]
     );
 }
 
-/// What a child process serves besides a domain: every policy, projector
+/// What a child process serves besides an aggregate: every policy, projector
 /// or upcaster not in Rust, or given a `launch`, by name.
 #[test]
 fn child_components_are_the_others_not_in_rust_or_given_a_launch() {
     let config = "schema_version: 1\
                   \ncomponent:\
                   \n  - name: player\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: python\
                   \n  - name: policy-table-player\
                   \n    kind: policy\
@@ -889,16 +889,16 @@ fn child_components_are_the_others_not_in_rust_or_given_a_launch() {
 }
 
 /// What the host runs in process: every component in Rust with no
-/// `launch`, a domain included, by name and in the config's order.
+/// `launch`, an aggregate included, by name and in the config's order.
 #[test]
 fn in_process_components_are_those_in_rust_with_no_launch() {
     let config = "schema_version: 1\
                   \ncomponent:\
                   \n  - name: table\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: rust\
                   \n  - name: player\
-                  \n    kind: domain\
+                  \n    kind: aggregate\
                   \n    language: python\
                   \n  - name: policy-table-player\
                   \n    kind: policy\
@@ -932,11 +932,11 @@ fn a_projector_is_listed_when_its_sources_are_all_the_applications() {
             .source
             .contains(&format!("- name: {name}\n    kind: projector\n"))
     };
-    // The ledger is two projectors, each of one domain's events.
+    // The ledger is two projectors, each of one aggregate's events.
     for name in ["projector-wallet-ledger", "projector-table-ledger"] {
         assert!(listed(name, WITH_LEDGER, &seed("ledger")), "{name}");
     }
-    // A Python domain that is not one of its sources leaves it listed.
+    // A Python aggregate that is not one of its sources leaves it listed.
     let player = AppSeed {
         languages: vec![("player".to_string(), "python".to_string())],
         ..seed("ledger")
@@ -954,7 +954,7 @@ fn a_projector_is_listed_when_its_sources_are_all_the_applications() {
     let alone = [WITH_LEDGER[0], WITH_LEDGER[2]];
     assert!(!listed("projector-wallet-ledger", &alone, &seed("ledger")));
     assert!(listed("projector-table-ledger", &alone, &seed("ledger")));
-    // A projector of one source, in an application of its one domain.
+    // A projector of one source, in an application of its one aggregate.
     const LONE: &[&str] = &["lone/v1/lone.proto"];
     let files = app(&descriptors(LONE), LONE, &seed("lone"), None, None).unwrap();
     assert!(
@@ -967,7 +967,7 @@ fn a_projector_is_listed_when_its_sources_are_all_the_applications() {
 }
 
 #[test]
-fn a_projector_of_two_domains_is_listed_only_when_both_are_the_applications() {
+fn a_projector_of_two_aggregates_is_listed_only_when_both_are_the_applications() {
     const DUO: &[&str] = &[
         "duo/v1/left.proto",
         "duo/v1/right.proto",
@@ -1003,7 +1003,7 @@ fn an_exposure_lands_on_its_component_alone_and_one_naming_none_is_a_lint() {
         Err(CodegenError::App(AppError::Refused {
             lints: vec![AppLint::UnknownComponent {
                 name: "nowhere".to_string(),
-                kind: "domain".to_string(),
+                kind: "aggregate".to_string(),
             }]
         }))
     );
@@ -1096,10 +1096,10 @@ fn a_seed_puts_a_projector_in_its_language() {
     );
 }
 
-/// A domain is named by its name in the application or by its domain; its
-/// Python project is its domain's, as `scaffold python --domain` names it.
+/// An aggregate is named by its name in the application or by its aggregate; its
+/// Python project is its aggregate's, as `scaffold python --aggregate` names it.
 #[test]
-fn a_seed_names_a_domain_by_its_component_name_or_its_domain() {
+fn a_seed_names_an_aggregate_by_its_component_name_or_its_aggregate() {
     const BUYIN: &[&str] = &[
         "buyin/v1/wallet.proto",
         "buyin/v1/buy_in.proto",
@@ -1113,7 +1113,7 @@ fn a_seed_names_a_domain_by_its_component_name_or_its_domain() {
         let files = app(&descriptors(BUYIN), BUYIN, &seeded, None, None).unwrap();
         assert_eq!(
             entry(&file(&files, "angzarr.yaml").source, "pmg-buyin"),
-            "  - name: pmg-buyin\n    kind: domain\n    language: python\n    \
+            "  - name: pmg-buyin\n    kind: aggregate\n    language: python\n    \
              dir: buyin\n    entry: [angzarr-buyin]",
             "{name}"
         );
@@ -1144,7 +1144,7 @@ fn a_seed_in_a_language_with_no_launch_is_refused() {
 /// nothing starts it.
 #[test]
 fn a_process_manager_with_a_starting_input_is_not_warned_of() {
-    let buyin = "schema_version: 1\ncomponent:\n  - name: pmg-buyin\n    kind: domain\n    language: rust\n";
+    let buyin = "schema_version: 1\ncomponent:\n  - name: pmg-buyin\n    kind: aggregate\n    language: rust\n";
     let linted = lint_app(buyin, &descriptors(BUYIN), BUYIN).unwrap();
     assert!(
         linted
@@ -1201,10 +1201,10 @@ fn a_manifests_domain_crate_is_read_from_its_metadata() {
 #[test]
 fn a_host_configs_scaffold_settings_are_the_scaffolds_configuration() {
     let config = "schema_version: 4\ncomponent:\n\
-                  - {name: carts, kind: domain, language: rust, scaffold: {snapshots: true}}\n\
-                  - {name: pmg-checkout, kind: domain, language: rust, scaffold: {snapshots: true}}\n\
-                  - {name: stock, kind: domain, language: rust}\n\
-                  - {name: ledger, kind: domain, language: rust, scaffold: {snapshots: false}}\n";
+                  - {name: carts, kind: aggregate, language: rust, scaffold: {snapshots: true}}\n\
+                  - {name: pmg-checkout, kind: aggregate, language: rust, scaffold: {snapshots: true}}\n\
+                  - {name: stock, kind: aggregate, language: rust}\n\
+                  - {name: ledger, kind: aggregate, language: rust, scaffold: {snapshots: false}}\n";
     assert_eq!(
         angzarr_codegen::host_scaffold(config).unwrap(),
         angzarr_codegen::ScaffoldConfig {
@@ -1216,7 +1216,7 @@ fn a_host_configs_scaffold_settings_are_the_scaffolds_configuration() {
         angzarr_codegen::ScaffoldConfig::default()
     );
     let unknown = "schema_version: 4\ncomponent:\n\
-                   - {name: carts, kind: domain, language: rust, scaffold: {snapshot: true}}\n";
+                   - {name: carts, kind: aggregate, language: rust, scaffold: {snapshot: true}}\n";
     assert!(
         matches!(
             angzarr_codegen::host_scaffold(unknown),

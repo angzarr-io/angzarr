@@ -213,7 +213,7 @@ fn test_another_packages_type_is_referenced_through_its_layer() {
 /// A package whose types another's reach, without a path for its domain
 /// layer, is refused: nothing is duplicated into the package reaching it.
 #[test]
-fn test_another_packages_type_without_a_domain_path_is_refused() {
+fn test_another_packages_type_without_an_aggregate_path_is_refused() {
     assert_eq!(
         markup_domain(&descriptors(SHAPES), SHAPES, WIRE),
         Err(CodegenError::Use(UseError::NoDomainPath {
@@ -226,7 +226,7 @@ fn test_another_packages_type_without_a_domain_path_is_refused() {
 /// Another package's message held as a map's values, or its enum, is
 /// another package's type too: without a domain path, refused.
 #[test]
-fn test_another_packages_map_value_or_enum_without_a_domain_path_is_refused() {
+fn test_another_packages_map_value_or_enum_without_an_aggregate_path_is_refused() {
     let wire = [
         ("foreign.other.v1", "crate::wire::other"),
         ("foreign.map.v1", "crate::wire::map"),
@@ -498,7 +498,7 @@ const GAUGE: &[&str] = &["gauge/v1/gauge.proto"];
 /// and its component's interface is `<Anchor>Interface`, so the two never
 /// collide.
 #[test]
-fn test_an_anchor_is_a_domain_type_beside_its_interface() {
+fn test_an_anchor_is_an_aggregate_type_beside_its_interface() {
     let order = layer("shapes.order.v1");
     assert_eq!(
         fields(&order, "OrderState"),
@@ -663,7 +663,7 @@ fn test_an_aggregates_adapter_takes_its_snapshots_through_its_interface() {
         impl_markup(marked),
         (
             "aggregate".to_string(),
-            "domain=\"orders\",command=OrderStateCommand,event=OrderStateEvent".to_string()
+            "aggregate=\"orders\",command=OrderStateCommand,event=OrderStateEvent".to_string()
         )
     );
     let snapshots = file

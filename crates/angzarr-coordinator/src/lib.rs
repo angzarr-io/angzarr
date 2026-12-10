@@ -3,8 +3,8 @@
 //! kernel's private `coordinator` module is its in-process pipeline.)
 //!
 //! - Routing and reach: [`Arrival`] (where a request came from), [`Reach`]
-//!   (how far a domain is served), [`Served`] (what a frontend says per
-//!   domain) and [`Hidden`] (why a domain was answered as an unknown one:
+//!   (how far an aggregate is served), [`Served`] (what a frontend says per
+//!   aggregate) and [`Hidden`] (why an aggregate was answered as an unknown one:
 //!   the log's, never the caller's).
 //! - With the `commands` feature: [`Commands`] (what a frontend implements
 //!   to take commands through `Handle`, `HandleAsync` and `HandleSync`,
@@ -19,8 +19,8 @@
 //!   and [`Coordinator`], the commands, the reads and the gate composed,
 //!   whose [`Session`] runs every request in one order: identify, operation
 //!   allowed, reach, owns every stream named, stamp, a provenance arm,
-//!   handle. A refusal after identify is answered as the endpoint answers a
-//!   domain it does not serve, its real reason going to the [`AuditSink`];
+//!   handle. A refusal after identify is answered as the endpoint answers an
+//!   aggregate it does not serve, its real reason going to the [`AuditSink`];
 //!   only a bad credential and a malformed input ([`NoProvenance`]) are
 //!   shown.
 //!

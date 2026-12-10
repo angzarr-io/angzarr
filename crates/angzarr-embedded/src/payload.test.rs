@@ -61,7 +61,7 @@ fn payloads_are_any_packed_by_their_prost_name() {
 }
 
 #[test]
-fn a_domain_that_takes_no_facts_decodes_none() {
+fn an_aggregate_that_takes_no_facts_decodes_none() {
     use crate::Payload;
     use std::convert::Infallible;
     assert!(<Infallible as Payload>::type_urls().is_empty());
@@ -94,15 +94,15 @@ mod wire_and_domain {
     }
 
     #[derive(Clone, PartialEq, Debug)]
-    pub struct StampedDomain {
+    pub struct StampedAggregate {
         pub at: Timestamp,
     }
 
-    impl TryFrom<Stamped> for StampedDomain {
+    impl TryFrom<Stamped> for StampedAggregate {
         type Error = WireError;
 
         fn try_from(wire: Stamped) -> Result<Self, WireError> {
-            Ok(StampedDomain {
+            Ok(StampedAggregate {
                 at: wire.at.ok_or(WireError::Missing {
                     message: "toy.wire.v1.Stamped",
                     field: "at",
@@ -115,23 +115,23 @@ mod wire_and_domain {
 #[test]
 fn decode_as_converts_a_valid_wire_message_to_its_domain_type() {
     use crate::{decode_as, Timestamp};
-    use wire_and_domain::{Stamped, StampedDomain};
+    use wire_and_domain::{Stamped, StampedAggregate};
 
     let at = Timestamp {
         seconds: 7,
         nanos: 0,
     };
-    let decoded = decode_as::<Stamped, StampedDomain>(&pack(&Stamped { at: Some(at) }));
-    assert_eq!(decoded, Ok(StampedDomain { at }));
+    let decoded = decode_as::<Stamped, StampedAggregate>(&pack(&Stamped { at: Some(at) }));
+    assert_eq!(decoded, Ok(StampedAggregate { at }));
 }
 
 #[test]
-fn decode_as_refuses_a_wire_message_its_domain_type_cannot_hold() {
+fn decode_as_refuses_a_wire_message_its_aggregate_type_cannot_hold() {
     use crate::decode_as;
     use coded_diagnostic::Diagnostic;
-    use wire_and_domain::{Stamped, StampedDomain};
+    use wire_and_domain::{Stamped, StampedAggregate};
 
-    let error = decode_as::<Stamped, StampedDomain>(&pack(&Stamped { at: None }))
+    let error = decode_as::<Stamped, StampedAggregate>(&pack(&Stamped { at: None }))
         .expect_err("at is required");
     let PayloadError::Invalid { type_url, reason } = &error else {
         panic!("expected an invalid payload, got {error:?}");
@@ -143,14 +143,14 @@ fn decode_as_refuses_a_wire_message_its_domain_type_cannot_hold() {
 #[test]
 fn decode_as_refuses_bytes_that_do_not_decode() {
     use crate::decode_as;
-    use wire_and_domain::{Stamped, StampedDomain};
+    use wire_and_domain::{Stamped, StampedAggregate};
 
     let any = Any {
         type_url: "/toy.wire.v1.Stamped".to_string(),
         value: vec![0x0a],
     };
     assert!(matches!(
-        decode_as::<Stamped, StampedDomain>(&any),
+        decode_as::<Stamped, StampedAggregate>(&any),
         Err(PayloadError::Decode { .. })
     ));
 }

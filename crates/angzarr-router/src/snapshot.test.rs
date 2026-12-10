@@ -11,14 +11,14 @@ use std::collections::BTreeMap;
 use prost::Message;
 use prost_types::Any;
 
+use crate::aggregate::{AggregateDispatch, Emit, FactEmit};
 use crate::cpb;
-use crate::domain::{DomainDispatch, Emit, FactEmit};
 use crate::pb;
 use crate::rebuild::Rebuilder;
 use crate::test_support::*;
 use crate::type_url;
 
-/// One counter per item; each Cover event bumps the item its domain names.
+/// One counter per item; each Cover event bumps the item its aggregate names.
 #[derive(Clone, PartialEq, prost::Message)]
 struct Items {
     #[prost(btree_map = "string, uint32", tag = "1")]
@@ -32,7 +32,7 @@ impl prost::Name for Items {
 
 fn items_rebuilder() -> Rebuilder<Items> {
     Rebuilder::of_message().apply(&cover_full_name(), |s: &mut Items, any| {
-        let key = pb::Cover::decode(any.value.as_slice())?.domain;
+        let key = pb::Cover::decode(any.value.as_slice())?.aggregate;
         *s.items.entry(key).or_default() += 1;
         Ok(())
     })
@@ -52,11 +52,11 @@ fn image(pairs: &[(&str, u32)]) -> Any {
 /// The aggregate: `test.Bump(key)` emits one bump of `key`, `test.Nothing`
 /// emits nothing, `test.Refuse` is refused; the fact `test.Note(key)` is
 /// recorded and flagged with a bump of "flag".
-fn items(rebuilder: Rebuilder<Items>) -> DomainDispatch<Items> {
-    DomainDispatch::new("items", "items", rebuilder)
+fn items(rebuilder: Rebuilder<Items>) -> AggregateDispatch<Items> {
+    AggregateDispatch::new("items", "items", rebuilder)
         .with_rules_version("7")
         .on_command("test.Bump", |cmd, _state, _cctx| {
-            let key = pb::Cover::decode(cmd.value.as_slice()).unwrap().domain;
+            let key = pb::Cover::decode(cmd.value.as_slice()).unwrap().aggregate;
             Ok(Emit::of([cover_any(&key)]))
         })
         .on_command("test.Nothing", |_cmd, _state, _cctx| Ok(Emit::none()))
@@ -65,7 +65,7 @@ fn items(rebuilder: Rebuilder<Items>) -> DomainDispatch<Items> {
         })
         .on_fact("test.Note", |fact, _state, _cctx| {
             Ok(FactEmit::of([
-                cover_any(&pb::Cover::decode(fact.value.as_slice()).unwrap().domain),
+                cover_any(&pb::Cover::decode(fact.value.as_slice()).unwrap().aggregate),
                 cover_any("flag"),
             ]))
         })
@@ -122,7 +122,7 @@ fn a_command_emitting_nothing_still_answers_the_current_state() {
 }
 
 // Decision 14.124: a refusal is an OK answer in the refused arm, which
-// has no state: the refusing domain records nothing.
+// has no state: the refusing aggregate records nothing.
 #[test]
 fn a_refusal_answers_the_refusal_and_no_state() {
     let resp = items(items_rebuilder())
@@ -145,7 +145,7 @@ fn a_fact_answers_the_state_after_its_record() {
 
 #[test]
 fn a_rebuilder_with_no_state_message_answers_no_state() {
-    let resp = DomainDispatch::new("t", "t", cover_applier(fresh_rebuilder()))
+    let resp = AggregateDispatch::new("t", "t", cover_applier(fresh_rebuilder()))
         .on_command("test.Nothing", |_, _, _| Ok(Emit::none()))
         .handle(&command_for(typed("test.Nothing", "")))
         .expect("accepted");
@@ -181,7 +181,7 @@ fn of_messages_codec_decodes_the_state_it_encodes() {
 
 #[test]
 fn an_emitted_event_that_does_not_fold_fails_the_command() {
-    let corrupt = DomainDispatch::new("items", "items", items_rebuilder())
+    let corrupt = AggregateDispatch::new("items", "items", items_rebuilder())
         .on_command("test.Bump", |_cmd, _state, _cctx| {
             Ok(Emit::of([corrupt_cover_any()]))
         });
@@ -206,7 +206,7 @@ fn emitted_events_fold_at_the_sequences_they_will_be_given() {
             Ok(())
         },
     );
-    let resp = DomainDispatch::new("items", "items", rebuilder)
+    let resp = AggregateDispatch::new("items", "items", rebuilder)
         .on_command("test.Bump", |_cmd, _state, _cctx| {
             Ok(Emit::of([cover_any("x"), cover_any("y")]))
         })

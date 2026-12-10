@@ -16,7 +16,7 @@ use angzarr_bus::contract::reference::{
     Taken,
 };
 use angzarr_bus::contract::transport::TransportHarness;
-use angzarr_bus::contract::{Domains, Harness, React, Scripted, Sink, Wake};
+use angzarr_bus::contract::{Aggregates, Harness, React, Scripted, Sink, Wake};
 use angzarr_bus::{
     Admitted, Answer, Dispatch, Following, Handler, Hub, Item, Pumped, RetryPolicy, Scope,
     StoreRead, StoreTransport, Timer,

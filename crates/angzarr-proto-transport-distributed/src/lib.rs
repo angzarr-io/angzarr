@@ -11,8 +11,8 @@
 //!   `PolicyCoordinatorService` (`Execute`, answering `Addressed` command or
 //!   fact books); `ProjectorCoordinatorService`; `EventQueryService`
 //!   (`Query`, `CorrelationQuery`, `TemporalQuery`, `ListStreams` with its
-//!   domain filter); `EventStreamService` (`SubscribeRequest`, a stream, a
-//!   correlation or a domain, caught up per stream); `EditionAdminService`
+//!   aggregate filter); `EventStreamService` (`SubscribeRequest`, a stream, a
+//!   correlation or an aggregate, caught up per stream); `EditionAdminService`
 //!   (`ForkStream`, `ListEditions`, `EndEdition`); and `DlqAdminService`,
 //!   which answers plain results (decision 14.106). No `connect` is
 //!   generated: hand a client the channel your transport made.

@@ -1,6 +1,6 @@
 //! [`Denied`]: the real reason a request was refused after the caller was
 //! identified. It is the audit log's, never the caller's: the caller is
-//! answered exactly as a missing domain is answered.
+//! answered exactly as a missing aggregate is answered.
 
 use std::fmt;
 
@@ -9,19 +9,19 @@ use coded_diagnostic::{code, Arg, Diagnostic};
 use crate::{Arrival, Hidden, Reach};
 
 /// Why the gate refused a request: one variant per step that can fail after
-/// `identify`. Carries what the request named (a domain, a type URL), never
+/// `identify`. Carries what the request named (an aggregate, a type URL), never
 /// a credential: nothing here has one to carry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Denied {
-    /// The domain is not served as far as the request arrived from.
+    /// The aggregate is not served as far as the request arrived from.
     NotExposed(Hidden),
     /// The body kind is allowed, the type is not.
     TypeNotAllowed { type_url: String },
     /// No body of this kind is allowed (`kind` is `"none"` for a request
     /// with no body).
     BodyKindNotAllowed { kind: &'static str },
-    /// The principal does not own a stream the request names, in `domain`.
-    NotOwner { domain: String },
+    /// The principal does not own a stream the request names, in `aggregate`.
+    NotOwner { aggregate: String },
     /// The principal may not use this read operation.
     SelectionNotAllowed { operation: &'static str },
     /// The principal may not do this administration operation.
@@ -65,13 +65,13 @@ impl Diagnostic for Denied {
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
             Denied::NotExposed(hidden) => vec![
-                ("domain", hidden.domain.as_str().into()),
+                ("aggregate", hidden.aggregate.as_str().into()),
                 ("arrival", hidden.arrival.as_str().into()),
                 ("reach", hidden.reach.as_str().into()),
             ],
             Denied::TypeNotAllowed { type_url } => vec![("type_url", type_url.as_str().into())],
             Denied::BodyKindNotAllowed { kind } => vec![("kind", (*kind).into())],
-            Denied::NotOwner { domain } => vec![("domain", domain.as_str().into())],
+            Denied::NotOwner { aggregate } => vec![("aggregate", aggregate.as_str().into())],
             Denied::SelectionNotAllowed { operation } | Denied::AdminNotAllowed { operation } => {
                 vec![("operation", (*operation).into())]
             }
@@ -85,7 +85,7 @@ impl std::error::Error for Denied {}
 pub(crate) fn samples() -> Vec<Box<dyn Diagnostic>> {
     let variants = [
         Denied::NotExposed(Hidden {
-            domain: "player".to_string(),
+            aggregate: "player".to_string(),
             arrival: Arrival::Ip,
             reach: Reach::Loopback,
         }),
@@ -94,7 +94,7 @@ pub(crate) fn samples() -> Vec<Box<dyn Diagnostic>> {
         },
         Denied::BodyKindNotAllowed { kind: "fact" },
         Denied::NotOwner {
-            domain: "player".to_string(),
+            aggregate: "player".to_string(),
         },
         Denied::SelectionNotAllowed {
             operation: "subscribe",

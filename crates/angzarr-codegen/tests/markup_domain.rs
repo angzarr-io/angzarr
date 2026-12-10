@@ -132,7 +132,7 @@ fn test_markup_domain_leaves_the_state_to_the_markup() {
 }
 
 /// Every command and event enum the layer names carries its `Payload`:
-/// the one nameable payload of its domain, which the markup takes
+/// the one nameable payload of its aggregate, which the markup takes
 /// (`command = ..`, `event = ..`) instead of writing its own.
 #[test]
 fn test_markup_domain_implements_payload_for_every_command_and_event_enum() {
@@ -261,9 +261,9 @@ fn items(file: &syn::File) -> Vec<String> {
         .collect()
 }
 
-/// Each domain has its command and event choices; each policy its own
+/// Each aggregate has its command and event choices; each policy its own
 /// choices of what it sends (decision 14.126): its outputs, and, when a
-/// command it sends can refuse, that command and its refusal. A domain has
+/// command it sends can refuse, that command and its refusal. An aggregate has
 /// no refusal choice of its own: no policy is handed one.
 #[test]
 fn test_markup_domain_has_each_components_command_event_and_refusal_enums() {
@@ -679,9 +679,9 @@ fn test_a_policys_interface_is_its_targets_layers() {
     );
 }
 
-/// Each domain's `<Component>Output` is a `CommandTarget` (decision 14.74:
+/// Each aggregate's `<Component>Output` is a `CommandTarget` (decision 14.74:
 /// the destination a process manager's compensation step names): its
-/// domain and its commands, never its facts; a domain taking facts alone
+/// aggregate and its commands, never its facts; an aggregate taking facts alone
 /// has none, typed as the list it returns.
 #[test]
 fn test_each_output_is_a_command_target_of_its_commands() {
@@ -702,7 +702,9 @@ fn test_each_output_is_a_command_target_of_its_commands() {
     assert_eq!(target.as_deref(), Some("TallyStateOutput"), "{generated}");
     let flat: String = generated.split_whitespace().collect();
     assert!(
-        flat.contains("constDOMAIN:&'staticstr=\"tally\";fncommand_types()->Vec<String>{vec![]}"),
+        flat.contains(
+            "constAGGREGATE:&'staticstr=\"tally\";fncommand_types()->Vec<String>{vec![]}"
+        ),
         "{generated}"
     );
     let buyin: String = markup_domain(&descriptors(BUYIN), BUYIN, BUYIN_WIRE)

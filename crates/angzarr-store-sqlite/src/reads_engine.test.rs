@@ -13,9 +13,9 @@ use angzarr_reads::{Query, Reads, Select};
 
 use crate::SqliteStore;
 
-fn cover(domain: &str, n: u8, edition: Option<&str>) -> Cover {
+fn cover(aggregate: &str, n: u8, edition: Option<&str>) -> Cover {
     Cover {
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         root: Some(Uuid {
             value: vec![n; 16].into(),
         }),
@@ -180,7 +180,7 @@ async fn list_streams_names_each_edition_stream_beside_main() {
     );
 }
 
-/// Why: ListStreams' domain filter (decision 14.128) answers that domain's
+/// Why: ListStreams' aggregate filter (decision 14.128) answers that aggregate's
 /// streams alone, every timeline's.
 #[tokio::test]
 async fn list_streams_for_a_domain_names_only_its_streams() {

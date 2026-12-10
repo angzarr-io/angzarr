@@ -45,7 +45,7 @@ impl std::str::FromStr for Header {
 /// A stream as a scenario names it: `"inventory" "inv-7"`.
 #[derive(Debug, Default)]
 pub(crate) struct Address {
-    pub(crate) domain: String,
+    pub(crate) aggregate: String,
     pub(crate) root: String,
 }
 
@@ -54,8 +54,8 @@ impl std::str::FromStr for Address {
 
     fn from_str(text: &str) -> Result<Address, String> {
         match &quoted(text)[..] {
-            [domain, root] => Ok(Address {
-                domain: domain.clone(),
+            [aggregate, root] => Ok(Address {
+                aggregate: aggregate.clone(),
                 root: root.clone(),
             }),
             _ => Err(format!("no stream: {text}")),
@@ -63,11 +63,11 @@ impl std::str::FromStr for Address {
     }
 }
 
-/// A reaction on `on`: a `command` of `domain`'s package, at `root`.
-pub(crate) fn reaction(on: &str, domain: &str, command: &str, root: Root) -> Reaction {
+/// A reaction on `on`: a `command` of `aggregate`'s package, at `root`.
+pub(crate) fn reaction(on: &str, aggregate: &str, command: &str, root: Root) -> Reaction {
     Reaction {
         on: on.to_string(),
-        domain: domain.to_string(),
+        aggregate: aggregate.to_string(),
         command: command.to_string(),
         arm: Arm::Command,
         root,
@@ -81,7 +81,7 @@ pub(crate) fn reacts(w: &mut Coordinator, header: &Header, reaction: Reaction) {
 }
 
 #[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+")(?:, whose descriptor names output domain "[\w-]+")?$"#
+    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+")(?:, whose descriptor names output aggregate "[\w-]+")?$"#
 )]
 fn policy(w: &mut Coordinator, header: Header) {
     w.policy(&header.name, &header.input, &header.output);
@@ -91,7 +91,7 @@ fn policy(w: &mut Coordinator, header: Header) {
     regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") that sends (\w+) to ("[\w-]+" "[^"]+") on (\w+)$"#
 )]
 fn sends_to_root(w: &mut Coordinator, header: Header, command: String, to: Address, on: String) {
-    let reaction = reaction(&on, &to.domain, &command, Root::Named(to.root));
+    let reaction = reaction(&on, &to.aggregate, &command, Root::Named(to.root));
     reacts(w, &header, reaction);
 }
 
@@ -104,7 +104,7 @@ fn sends_with_no_root(w: &mut Coordinator, header: Header, command: String, on: 
 }
 
 #[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") that builds (?:a )?(\w+)(?: command)? from (\w+)(?:, setting its root to the trigger's correlation)?$"#
+    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") that builds (?:a )?(\w+)(?: command)? from (\w+)(?:, setting its root to the trigger's correlation)?(?:, whose sends lists \w+ and the "[\w-]+" fact \w+)?$"#
 )]
 fn builds(w: &mut Coordinator, header: Header, command: String, on: String) {
     let reaction = reaction(&on, &header.output, &command, Root::TriggerCorrelation);
@@ -144,7 +144,7 @@ fn its_business_code_answers(
     reacts(
         w,
         &header,
-        reaction(&on, &to.domain, &first, Root::Named(to.root)),
+        reaction(&on, &to.aggregate, &first, Root::Named(to.root)),
     );
     if !second.is_empty() {
         let elsewhere = reaction(&on, &other, &second, Root::Named("elsewhere-1".to_string()));
@@ -204,7 +204,7 @@ fn sends_arm_to_root(
         false => (fact, Arm::Fact),
         true => (named, arm_of(&arm)),
     };
-    let mut reaction = reaction(&on, &to.domain, &command, Root::Named(to.root));
+    let mut reaction = reaction(&on, &to.aggregate, &command, Root::Named(to.root));
     reaction.arm = arm;
     reacts(w, &header, reaction);
 }
@@ -242,7 +242,7 @@ fn answers_in_order(
     to: Address,
 ) {
     for (name, arm) in outputs.0 {
-        let mut reaction = reaction(&on, &to.domain, &name, Root::Named(to.root.clone()));
+        let mut reaction = reaction(&on, &to.aggregate, &name, Root::Named(to.root.clone()));
         reaction.arm = arm;
         reacts(w, &header, reaction);
     }
@@ -251,8 +251,8 @@ fn answers_in_order(
 #[given(
     regex = r#"^no component of "([\w-]+)" is registered with the policy's coordinator, and it knows no coordinator for "[\w-]+"$"#
 )]
-fn unregistered(w: &mut Coordinator, domain: String) {
-    w.absent.insert(domain);
+fn unregistered(w: &mut Coordinator, aggregate: String) {
+    w.absent.insert(aggregate);
 }
 
 #[when(
@@ -292,15 +292,15 @@ async fn add_item_handled(w: &mut Coordinator, order: String) {
 }
 
 /// The policy a scenario's "policy-emitted" command comes from: `Reactor`,
-/// from `payment` to `domain`, sending `command` to the stream `root` on
+/// from `payment` to `aggregate`, sending `command` to the stream `root` on
 /// each PaymentReceived.
-pub(crate) fn reactor(w: &mut Coordinator, domain: &str, command: &str, root: Root) {
+pub(crate) fn reactor(w: &mut Coordinator, aggregate: &str, command: &str, root: Root) {
     let header = Header {
         name: "Reactor".to_string(),
         input: "payment".to_string(),
-        output: domain.to_string(),
+        output: aggregate.to_string(),
     };
-    let reaction = reaction("PaymentReceived", domain, command, root);
+    let reaction = reaction("PaymentReceived", aggregate, command, root);
     reacts(w, &header, reaction);
 }
 
@@ -328,11 +328,11 @@ fn answers_one_output(
     owned_elsewhere(w, &header.output);
 }
 
-/// `domain` owned by a coordinator elsewhere, so each CommandBook and
+/// `aggregate` owned by a coordinator elsewhere, so each CommandBook and
 /// reference book the policy's coordinator stamps for it is seen whole as
 /// it leaves.
-fn owned_elsewhere(w: &mut Coordinator, domain: &str) {
-    w.remotes.entry(domain.to_string()).or_default();
+fn owned_elsewhere(w: &mut Coordinator, aggregate: &str) {
+    w.remotes.entry(aggregate.to_string()).or_default();
 }
 
 #[given(
@@ -365,13 +365,13 @@ fn reaction_for_this_stream(w: &mut Coordinator, header: Header, on: String, com
 
 // ------------------------------------------------- several sources (C-0994)
 
-/// A policy reading two domains, as a scenario introduces it:
+/// A policy reading two aggregates, as a scenario introduces it:
 /// `"ToInventory" translating OrderPlaced from "order" and ReturnReceived
 /// from "returns" into ReserveStock for "inventory"`.
 #[derive(Debug, Default)]
 pub(crate) struct TwoSources {
     name: String,
-    /// Each source's event the policy reacts to, and its domain.
+    /// Each source's event the policy reacts to, and its aggregate.
     sources: [(String, String); 2],
     command: String,
     output: String,
@@ -384,12 +384,12 @@ impl std::str::FromStr for TwoSources {
         let words: Vec<&str> = text.split_whitespace().collect();
         let unquoted = |word: &str| word.trim_matches('"').to_string();
         match words[..] {
-            [name, "translating", first, "from", first_domain, "and", second, "from", second_domain, "into", command, "for", output] => {
+            [name, "translating", first, "from", first_aggregate, "and", second, "from", second_aggregate, "into", command, "for", output] => {
                 Ok(TwoSources {
                     name: unquoted(name),
                     sources: [
-                        (first.to_string(), unquoted(first_domain)),
-                        (second.to_string(), unquoted(second_domain)),
+                        (first.to_string(), unquoted(first_aggregate)),
+                        (second.to_string(), unquoted(second_aggregate)),
                     ],
                     command: command.to_string(),
                     output: unquoted(output),
@@ -404,7 +404,10 @@ impl std::str::FromStr for TwoSources {
     regex = r#"^a policy ("\w+" translating \w+ from "[\w-]+" and \w+ from "[\w-]+" into \w+ for "[\w-]+")$"#
 )]
 fn from_two_sources(w: &mut Coordinator, policy: TwoSources) {
-    let inputs = policy.sources.each_ref().map(|(_, domain)| domain.as_str());
+    let inputs = policy
+        .sources
+        .each_ref()
+        .map(|(_, aggregate)| aggregate.as_str());
     let script = w.policy_from(&policy.name, &inputs, &policy.output);
     let mut script = locked(&script);
     for (on, _) in &policy.sources {
@@ -420,14 +423,14 @@ fn from_two_sources(w: &mut Coordinator, policy: TwoSources) {
 async fn recorded_on_two_sources(
     w: &mut Coordinator,
     first: String,
-    first_domain: String,
+    first_aggregate: String,
     first_root: String,
     second: String,
-    second_domain: String,
+    second_aggregate: String,
     second_root: String,
 ) {
-    let first_cover = w.cover(&first_domain, &first_root);
-    let second_cover = w.cover(&second_domain, &second_root);
+    let first_cover = w.cover(&first_aggregate, &first_root);
+    let second_cover = w.cover(&second_aggregate, &second_root);
     w.begin();
     w.record(&first_cover, &first, None).await;
     w.record(&second_cover, &second, None).await;

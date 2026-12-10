@@ -55,7 +55,7 @@ fn a_digest_is_one_line_per_stream_its_state_expanded_and_deterministic() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(lines.len(), 2, "one line per stream");
-    assert_eq!(lines[0]["cover"]["domain"], "tasks");
+    assert_eq!(lines[0]["cover"]["aggregate"], "tasks");
     assert_eq!(lines[0]["head"], "3");
     assert_eq!(lines[1]["head"], "0");
     assert_eq!(
@@ -88,7 +88,7 @@ fn a_digest_refuses_a_state_the_pool_cannot_resolve() {
     }
 }
 
-/// A stream of a domain that takes no snapshot has no state to show (its
+/// A stream of an aggregate that takes no snapshot has no state to show (its
 /// runtime gives none): its line is its cover and head alone, never a
 /// stand-in for a state.
 #[test]

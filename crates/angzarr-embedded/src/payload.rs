@@ -1,13 +1,13 @@
-//! Payloads are `google.protobuf.Any`, packed from a domain's prost
+//! Payloads are `google.protobuf.Any`, packed from an aggregate's prost
 //! messages by their [`prost::Name`]. The type URL is the version: a new
 //! version of an event (or a command) is a new message in a new package
 //! (`pkg.v1.Foo`, then `pkg.v2.Foo`), and the old one is upcast by type URL
 //! before it is decoded ([`Upcaster`](super::Upcaster)).
 //!
-//! A domain's events, commands and facts are each one Rust type, usually
+//! An aggregate's events, commands and facts are each one Rust type, usually
 //! an enum with one variant per message; [`Payload`] packs and unpacks it,
-//! and [`Decoder`] is the table of type URLs unpacking reads from. A
-//! domain's state is a single prost message, packed with [`pack`]
+//! and [`Decoder`] is the table of type URLs unpacking reads from. An
+//! aggregate's state is a single prost message, packed with [`pack`]
 //! ([`State`](super::State)).
 
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ use coded_diagnostic::Report;
 use super::error::PayloadError;
 use super::wire::WireError;
 
-/// A domain's events, commands or facts, as `Any`.
+/// An aggregate's events, commands or facts, as `Any`.
 pub trait Payload: Sized {
     /// Pack this value as the message for its current type: [`pack`].
     fn to_any(&self) -> Any;
@@ -35,7 +35,7 @@ pub trait Payload: Sized {
     fn type_urls() -> Vec<String>;
 }
 
-/// A domain that takes no facts (`type Fact = Infallible`): nothing to pack,
+/// An aggregate that takes no facts (`type Fact = Infallible`): nothing to pack,
 /// and every payload refused as [`PayloadError::UnknownType`].
 impl Payload for std::convert::Infallible {
     fn to_any(&self) -> Any {
@@ -91,7 +91,7 @@ pub fn type_name(type_url: &str) -> &str {
 /// One message type's decoder.
 type Decode<E> = Box<dyn Fn(&[u8]) -> Result<E, prost::DecodeError> + Send + Sync>;
 
-/// The type URLs a domain's payload decodes from, each to its variant.
+/// The type URLs an aggregate's payload decodes from, each to its variant.
 /// Built once:
 ///
 /// ```ignore

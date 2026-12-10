@@ -7,7 +7,7 @@ use super::*;
 fn book() -> EventBook {
     EventBook {
         cover: Some(Cover {
-            domain: "player".to_string(),
+            aggregate: "player".to_string(),
             ..Cover::default()
         }),
         next_sequence: Some(Sequence::at(3)),

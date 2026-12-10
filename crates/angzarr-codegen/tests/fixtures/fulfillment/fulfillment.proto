@@ -10,7 +10,7 @@ message FulfillmentState {
   option (io.angzarr.v1.component) = {
     component_name: "pmg-fulfillment"
     process_manager: {
-      domain: "fulfillment"
+      aggregate: "fulfillment"
       starting_types: ["fulfillment.StartFulfillment"]
     }
   };

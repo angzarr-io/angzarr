@@ -1,7 +1,7 @@
 //! The logic interface (`_gen/logic.py`: an `abc.ABC` of the required
 //! methods over the plain types), the CLI's, and its implementation
 //! (`logic_impl.py`, every method a TODO), the user's, written once. Every
-//! method is required: a domain has no optional refusal handler (a policy
+//! method is required: an aggregate has no optional refusal handler (a policy
 //! translates the refusal of a command it sent), and a policy's one refusal
 //! callback is required when its target can refuse.
 
@@ -24,15 +24,15 @@ struct Method {
     todo: String,
 }
 
-/// The interface's name: a domain's, camel-cased, then `Logic` (`player`
+/// The interface's name: an aggregate's, camel-cased, then `Logic` (`player`
 /// as `PlayerLogic`); a policy's or a projector's code name, then `Logic`
 /// (`LedgerProjectorLogic`).
 pub(super) fn logic_name(app: &PythonApp, unit: &Unit) -> String {
-    if !unit.is_domain() {
+    if !unit.is_aggregate() {
         return format!("{}Logic", unit.component.name);
     }
     let camel: String = app
-        .domain
+        .aggregate
         .split(['_', '-'])
         .filter(|w| !w.is_empty())
         .map(|w| {
@@ -63,7 +63,7 @@ fn decided(component: &Component, input: &Input) -> String {
         .join(" | ")
 }
 
-/// The interface's methods, by kind, every one required. A domain's: a
+/// The interface's methods, by kind, every one required. An aggregate's: a
 /// decision per command (or fact) from the state and its context (the
 /// harness's `CommandContext`, re-exported by `domain.py`), returning what
 /// it emits or a typed refusal, and a fold per event from the state to the
@@ -78,7 +78,7 @@ fn decided(component: &Component, input: &Input) -> String {
 /// in the plain types (`domain.py`).
 fn methods(unit: &Unit) -> Vec<Method> {
     match unit.kind() {
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => domain_methods(unit),
+        ComponentKind::Aggregate | ComponentKind::ProcessManager => aggregate_methods(unit),
         ComponentKind::Policy => policy_methods(unit),
         ComponentKind::Projector => projector_methods(unit),
     }
@@ -90,7 +90,7 @@ fn param(name: &str, ty: &str) -> (String, String) {
 }
 
 /// An aggregate's or a process manager's methods (see [`methods`]).
-fn domain_methods(unit: &Unit) -> Vec<Method> {
+fn aggregate_methods(unit: &Unit) -> Vec<Method> {
     let component = &unit.component;
     let state = component.anchor.name();
     let decisions = component.inputs.iter().map(|input| {
@@ -272,7 +272,7 @@ fn duties(unit: &Unit) -> String {
         }
         ComponentKind::Projector => {
             "each projection a coroutine, its event's ``PageContext`` too (the source \
-             domain is its cover's), returning the next projection (raising ``Bug`` \
+             aggregate is its cover's), returning the next projection (raising ``Bug`` \
              for a defect)."
                 .to_string()
         }
@@ -286,7 +286,7 @@ pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
     let name = logic_name(app, unit);
     let owner = match unit.kind() {
         ComponentKind::Aggregate | ComponentKind::ProcessManager => {
-            format!("the {} domain's logic", app.domain)
+            format!("the {} aggregate's logic", app.aggregate)
         }
         ComponentKind::Policy => format!("the {} policy's logic", unit.name),
         ComponentKind::Projector => format!("the {} projector's logic", unit.name),

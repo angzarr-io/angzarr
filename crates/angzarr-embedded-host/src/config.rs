@@ -27,7 +27,7 @@
 //! holds the two to each other: one listed that `register` did not
 //! register ([`HostError::NotRegistered`]), and one registered that no
 //! `component` entry lists ([`HostError::NotListed`]), are refused, by name
-//! and kind; an in-process upcaster's `upcasts` is a domain registered
+//! and kind; an in-process upcaster's `upcasts` is an aggregate registered
 //! here.
 
 use std::collections::BTreeMap;
@@ -35,7 +35,7 @@ use std::path::PathBuf;
 
 use angzarr_embedded::{OnPolicyBug, OnRetryable, SnapshotPolicy};
 pub use angzarr_embedded_host_config::{
-    loader, stamped, ComponentConfig, ComponentKindConfig, ComponentScaffold, DomainSnapshots,
+    loader, stamped, AggregateSnapshots, ComponentConfig, ComponentKindConfig, ComponentScaffold,
     Expose, HostConfig, OnBug, PolicyConfig, RetryConfig, SnapshotsConfig, StoreConfig,
     Supervision, CURRENT, FILE_NAME, FIXTURES, KEY, KIND,
 };
@@ -79,11 +79,11 @@ pub fn on_retryable(retry: &RetryConfig) -> OnRetryable {
 }
 
 /// `store.snapshots` as the kernel's [`SnapshotPolicy`]: its `every` for
-/// every domain, and each domain's own in its place.
+/// every aggregate, and each aggregate's own in its place.
 pub fn snapshot_policy(snapshots: &SnapshotsConfig) -> SnapshotPolicy {
-    snapshots.domain.iter().fold(
+    snapshots.aggregate.iter().fold(
         SnapshotPolicy::every(snapshots.every),
-        |policy, (domain, own)| policy.domain(domain.clone(), own.every),
+        |policy, (aggregate, own)| policy.aggregate(aggregate.clone(), own.every),
     )
 }
 
@@ -251,7 +251,7 @@ impl Language {
                 .collect(),
             (None, Runs::Child(None)) => {
                 return Err(HostError::NoLaunch {
-                    domain: component.name.clone(),
+                    aggregate: component.name.clone(),
                     language: component.language.clone(),
                 })
             }
@@ -259,7 +259,7 @@ impl Language {
         let mut words = words.into_iter();
         let Some(program) = words.next() else {
             return Err(HostError::EmptyLaunch {
-                domain: component.name.clone(),
+                aggregate: component.name.clone(),
             });
         };
         Ok(Placement::Remote(Launch {

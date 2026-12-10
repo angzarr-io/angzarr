@@ -1,4 +1,4 @@
-//! The domain the benchmarks run: a tally. `Add { n, times }` emits `times`
+//! The aggregate the benchmarks run: a tally. `Add { n, times }` emits `times`
 //! `Added { n }` events, so one command seeds a stream of any length in one
 //! write, and `times: 1` is the ordinary one-event command. Its state is a
 //! prost message that snapshots itself, so a snapshot costs what a small
@@ -7,15 +7,15 @@
 use std::convert::Infallible;
 use std::fmt;
 
-use angzarr_embedded::angzarr_router::domain::{DomainDispatch, Emit};
+use angzarr_embedded::angzarr_router::aggregate::{AggregateDispatch, Emit};
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic, Report};
 use angzarr_embedded::v1::{command_page, ClientProvenance, CommandBook, CommandPage, Cover, Uuid};
 use angzarr_embedded::{
-    pack, Any, Domain, PageContext, Payload, PayloadError, Registry, Sampled, State, Timestamp,
+    pack, Aggregate, Any, PageContext, Payload, PayloadError, Registry, Sampled, State, Timestamp,
     Upcaster,
 };
 
-pub const DOMAIN: &str = "tally";
+pub const AGGREGATE: &str = "tally";
 
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Count {
@@ -113,14 +113,14 @@ impl Diagnostic for Never {
 
 pub struct Tally;
 
-impl Domain for Tally {
+impl Aggregate for Tally {
     type State = Count;
     type Command = Add;
     type Fact = Infallible;
     type Event = Added;
     type Rejection = Never;
     const RULES_VERSION: &'static str = "v1";
-    const NAME: &'static str = DOMAIN;
+    const NAME: &'static str = AGGREGATE;
 
     fn apply(state: &mut Count, event: &Added, _: &PageContext<'_>) {
         state.n += event.n;
@@ -132,8 +132,8 @@ pub fn registry() -> Registry {
     let mut registry = Registry::new();
     registry
         .register::<Tally>(
-            Upcaster::new("tally-up", DOMAIN),
-            |table: DomainDispatch<Count>| {
+            Upcaster::new("tally-up", AGGREGATE),
+            |table: AggregateDispatch<Count>| {
                 table.on_command("tally.v1.Add", |any, _, _| {
                     let cmd = Add::from_any(any).expect("routed by type");
                     Ok(Emit::of(
@@ -149,7 +149,7 @@ pub fn registry() -> Registry {
 /// The tally stream of `root`.
 pub fn stream(root: u128) -> Cover {
     Cover {
-        domain: DOMAIN.to_string(),
+        aggregate: AGGREGATE.to_string(),
         root: Some(Uuid::from_bytes(root.to_be_bytes())),
         edition: None,
     }

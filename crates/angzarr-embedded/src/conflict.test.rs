@@ -125,7 +125,7 @@ impl Orders {
             .next_sequence;
         let stream = order();
         let pages = [page(head, event)];
-        let write = Write::append(&stream.domain, sref(&stream), head, &pages);
+        let write = Write::append(&stream.aggregate, sref(&stream), head, &pages);
         self.store.write(write).await.unwrap();
     }
 }
@@ -218,7 +218,7 @@ fn descriptor(add_item: ConflictMode, change_address: ConflictMode) -> Component
         name: "Order".to_string(),
         rules_version: "order-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
-            domain: "order".to_string(),
+            aggregate: "order".to_string(),
             state: Some(StateDescriptor {
                 type_name: "toy.order.v1.State".to_string(),
             }),
@@ -260,7 +260,7 @@ fn store_at_three() -> MemoryStore {
         page(2, NOTE_ADDED),
     ];
     let stream = order();
-    let write = Write::append(&stream.domain, sref(&stream), 0, &pages);
+    let write = Write::append(&stream.aggregate, sref(&stream), 0, &pages);
     store.write(write).ready().unwrap();
     store
 }

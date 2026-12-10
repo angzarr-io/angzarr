@@ -31,8 +31,8 @@ fn the_kernel_classifies_every_status_itself() {
 }
 
 /// An unreachable handler on the wire, under decision 14.49's key,
-/// UNAVAILABLE (a retryable bug) with its domain and cause. A stored
-/// stream of a domain the application did not register is embedded's own
+/// UNAVAILABLE (a retryable bug) with its aggregate and cause. A stored
+/// stream of an aggregate the application did not register is embedded's own
 /// error, which the spec has no key for: it keeps its own code and has no
 /// coordinator's answer.
 #[test]
@@ -45,7 +45,7 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
     use super::KernelError;
     use angzarr_proto::v1::AngzarrReason;
     let stream = || angzarr_proto::v1::Cover {
-        domain: "shelf".to_string(),
+        aggregate: "shelf".to_string(),
         ..Default::default()
     };
     let coded = |error: KernelError| {
@@ -60,13 +60,13 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
     };
-    let deep = KernelError::UnregisteredDomain {
-        domain: "ledger".to_string(),
+    let deep = KernelError::UnregisteredAggregate {
+        aggregate: "ledger".to_string(),
     };
-    assert_eq!(deep.code(), code!("unregistered-domain"));
+    assert_eq!(deep.code(), code!("unregistered-aggregate"));
     assert_eq!(
         deep.to_string(),
-        concat!(code!("unregistered-domain"), " domain=ledger")
+        concat!(code!("unregistered-aggregate"), " aggregate=ledger")
     );
     assert!(deep.as_coded().is_none(), "no spec key: no wire answer");
     assert_eq!(
@@ -78,7 +78,7 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
             AngzarrReason::HandlerUnavailable.as_str_name().to_string(),
             extras(&[
                 ("stream", "shelf/"),
-                ("domain", "shelf"),
+                ("aggregate", "shelf"),
                 ("cause", "timeout")
             ]),
             GrpcCode::Unavailable
@@ -89,7 +89,7 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
 /// The retryable failures of the store and the upcaster sidecar on the
 /// wire, under decision 14.51's keys, each UNAVAILABLE (a retryable bug):
 /// a store that could not answer, its failure the `cause`; a sidecar that
-/// could not be reached, its domain and cause. A race the store lost is
+/// could not be reached, its aggregate and cause. A race the store lost is
 /// never answered as itself (it is run again, and given up at the race
 /// re-run cap as ANGZARR_REASON_RETRY_CAP_EXHAUSTED; decision 14.84), and a
 /// store error that is not retryable has no wire answer here.
@@ -103,7 +103,7 @@ fn the_retryable_store_and_sidecar_failures_are_coded_under_their_keys() {
     use super::{KernelError, UpcastError};
     use angzarr_proto::v1::AngzarrReason;
     let stream = || angzarr_proto::v1::Cover {
-        domain: "shelf".to_string(),
+        aggregate: "shelf".to_string(),
         ..Default::default()
     };
     let coded = |error: KernelError| {
@@ -153,7 +153,7 @@ fn the_retryable_store_and_sidecar_failures_are_coded_under_their_keys() {
         (
             AngzarrReason::UpcasterUnavailable.as_str_name().to_string(),
             extras(&[
-                ("domain", "shelf"),
+                ("aggregate", "shelf"),
                 ("cause", "x-sidecar-down"),
                 ("cause.port", "50051")
             ]),
@@ -186,7 +186,7 @@ fn a_spec_keyed_kernel_error_is_its_key_with_its_declared_args() {
 
     use super::KernelError;
     let stream = || angzarr_proto::v1::Cover {
-        domain: "shelf".to_string(),
+        aggregate: "shelf".to_string(),
         ..Default::default()
     };
     for (error, status) in spec_keyed(stream) {
@@ -308,7 +308,7 @@ fn every_forwarded_store_error_is_sampled() {
 
 /// Every message the crate's catalog defines has a sample under its code,
 /// so the catalog check judges each one; and the samples name the stream and
-/// domain they say they do.
+/// aggregate they say they do.
 #[test]
 fn every_catalog_message_has_a_sample_and_the_samples_name_their_stream() {
     let samples = crate::diagnostic_samples();
@@ -335,7 +335,7 @@ fn every_catalog_message_has_a_sample_and_the_samples_name_their_stream() {
         }
     };
     assert_eq!(
-        arg("angzarr-embedded-malformed-unknown-domain", "domain"),
+        arg("angzarr-embedded-malformed-unknown-aggregate", "aggregate"),
         "account"
     );
     let streams: Vec<String> = samples

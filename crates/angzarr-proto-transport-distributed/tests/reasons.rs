@@ -35,7 +35,7 @@ fn the_keys_are_the_distribution_only_ones() {
 fn a_keys_args_are_its_options_and_found_by_its_name() {
     assert_eq!(
         DistributedReason::ComponentNotRegistered.args(),
-        &[reason_args::DOMAIN]
+        &[reason_args::AGGREGATE]
     );
     assert_eq!(
         DistributedReason::PayloadUnavailable.args(),

@@ -66,8 +66,11 @@ mod tests {
     #[test]
     fn each_aggregate_is_registered_as_its_anchor() {
         let registry = registered();
-        let state = |domain: &str| registry.catalog().state(domain).map(|s| s.type_name);
-        assert_eq!(state("orders").as_deref(), Some("shapes.order.v1.OrderState"));
+        let state = |aggregate: &str| registry.catalog().state(aggregate).map(|s| s.type_name);
+        assert_eq!(
+            state("orders").as_deref(),
+            Some("shapes.order.v1.OrderState")
+        );
         assert_eq!(
             state("catalog").as_deref(),
             Some("shapes.catalog.v1.CatalogState")
@@ -118,7 +121,7 @@ mod tests {
     /// Registered by register(), the orders' snapshot is usable at their
     /// rules version, and one of another state type is not.
     #[test]
-    fn a_registered_domains_snapshot_of_its_anchor_is_usable() {
+    fn a_registered_aggregates_snapshot_of_its_anchor_is_usable() {
         let registry = registered();
         let catalog = registry.catalog();
         let snapshot = |state| Snapshot {

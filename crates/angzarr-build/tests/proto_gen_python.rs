@@ -16,7 +16,7 @@ fn real_fs() -> file_system::Os {
 
 fn app() -> PythonApp {
     PythonApp {
-        domain: "player".to_string(),
+        aggregate: "player".to_string(),
         protos: ProtoInput::Directory("proto".to_string()),
         rules_version: "0.1.0".to_string(),
     }

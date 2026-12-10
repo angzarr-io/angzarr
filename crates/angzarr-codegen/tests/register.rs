@@ -1,6 +1,6 @@
 //! The generated `register(&mut Registry)`: every component the protos
 //! declare, its adapter registered with angzarr-embedded, so an application
-//! calls one function; a domain served by a child process is left to the
+//! calls one function; an aggregate served by a child process is left to the
 //! host. Pinned by a golden file; the
 //! end-to-end test (angzarr-build's `tests/local.rs`) runs it.
 
@@ -80,7 +80,7 @@ fn test_register_of_one_aggregate_registers_it_alone() {
 }
 
 #[test]
-fn test_register_leaves_a_remote_domain_to_the_host_and_keeps_its_policies() {
+fn test_register_leaves_a_remote_aggregate_to_the_host_and_keeps_its_policies() {
     let source = register(&descriptors(BUYIN), BUYIN, &["buyin"]).unwrap();
     assert_eq!(
         registrations(&source),
@@ -93,7 +93,7 @@ fn test_register_leaves_a_remote_domain_to_the_host_and_keeps_its_policies() {
 }
 
 #[test]
-fn test_register_leaves_out_a_policy_whose_domain_is_not_in_the_files() {
+fn test_register_leaves_out_a_policy_whose_aggregate_is_not_in_the_files() {
     // The blackjack table and its policies, without the wallet:
     // TableWalletPolicy has no target here, TablePlayerPolicy and
     // PlayerTablePolicy have the remote player.
@@ -154,8 +154,8 @@ fn compile_denying_warnings(source: &str) -> Result<(), String> {
 }
 
 #[test]
-fn test_register_with_every_domain_remote_compiles_with_warnings_denied() {
-    // The one domain, carts, is remote: nothing is registered in-process.
+fn test_register_with_every_aggregate_remote_compiles_with_warnings_denied() {
+    // The one aggregate, carts, is remote: nothing is registered in-process.
     const SHOP: &str = "shop/v1/shop.proto";
     let source = register(&descriptors(&[SHOP]), &[SHOP], &["carts"]).unwrap();
     if let Err(diagnostics) = compile_denying_warnings(&source) {

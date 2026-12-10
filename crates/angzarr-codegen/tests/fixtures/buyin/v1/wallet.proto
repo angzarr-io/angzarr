@@ -8,7 +8,7 @@ import "io/angzarr/v1/options.proto";
 message WalletState {
   option (io.angzarr.v1.component) = {
     component_name: "wallet"
-    aggregate: {domain: "wallet"}
+    aggregate: {aggregate: "wallet"}
   };
 
   int64 balance = 1;
@@ -62,7 +62,7 @@ message BuyInRefusalRecorded {
   string reason = 1;
 }
 
-// Hold's typed refusal: a message of the wallet's domain, never an event.
+// Hold's typed refusal: a message of the wallet's aggregate, never an event.
 message InsufficientFunds {
   int64 short = 1;
 }
