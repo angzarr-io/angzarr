@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use crate::common::snake;
-use crate::model::{Component, ComponentKind, Input};
+use crate::model::{ComponentKind, Input};
 
 use super::layout::{head, wrap};
 use super::{GENERATED, PythonApp, Unit};
@@ -46,11 +46,11 @@ pub(super) fn logic_name(app: &PythonApp, unit: &Unit) -> String {
     format!("{camel}Logic")
 }
 
-/// What a decision of `input` returns: a list of its events (decision
-/// 14.75), of its emits or, when it lists none, of any of `component`'s
-/// events (None when it has none), or one of its typed refusals.
-fn decided(component: &Component, input: &Input) -> String {
-    let events = match input.decided(component) {
+/// What a decision of `input` returns: a list of its emits (decision
+/// 14.75; None when it lists none: it records no events, decision
+/// 14.146), or one of its typed refusals.
+fn decided(input: &Input) -> String {
+    let events = match input.emits.as_slice() {
         [] => "None".to_string(),
         events => {
             let names: Vec<&str> = events.iter().map(|e| e.name()).collect();
@@ -108,7 +108,7 @@ fn aggregate_methods(unit: &Unit) -> Vec<Method> {
                 param("state", state),
                 param("ctx", "CommandContext"),
             ],
-            returns: decided(component, input),
+            returns: decided(input),
             todo: format!("{todo} {ty}"),
         }
     });

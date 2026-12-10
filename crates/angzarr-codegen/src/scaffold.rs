@@ -455,6 +455,8 @@ fn aggregate_methods(component: &Component) -> Vec<Method> {
             default: None,
         }
     });
+    // An event its inputs emit that nothing folds changes no state: its
+    // fold is the interface's, and does nothing.
     let folds = component.events.iter().map(|event| Method {
         name: format!("apply_{}", snake(event.name())),
         receiver: "&mut self",
@@ -463,7 +465,8 @@ fn aggregate_methods(component: &Component) -> Vec<Method> {
         asynchronous: false,
         refused: false,
         body: None,
-        default: None,
+        default: (component.unfolded.contains(event.full_name()))
+            .then(|| "let _ = event;".to_string()),
     });
     decisions
         .chain(folds)

@@ -22,6 +22,8 @@ mod generation;
 mod interfaces;
 #[path = "spec/protos.rs"]
 mod protos;
+#[path = "spec/roots.rs"]
+mod roots;
 #[path = "spec/tags.rs"]
 mod tags;
 #[path = "spec/world.rs"]

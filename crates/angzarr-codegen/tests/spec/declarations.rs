@@ -291,15 +291,20 @@ fn command_and_fact(
 /// A command naming its conflict mode (or none, STRICT), and what it
 /// refuses with.
 #[given(
-    regex = r#"^a command "([^"]+)" for "(\w+)" naming (?:conflict mode (\w+)|no conflict mode)(?: and refuses "([^"]+)")?$"#
+    regex = r#"^a command "([^"]+)" for "(\w+)"(?: emitting "([^"]+)",)? naming (?:conflict mode (\w+)|no conflict mode)(?: and refuses "([^"]+)")?$"#
 )]
 fn command_with_mode(
     w: &mut Generator,
     command: String,
     component: String,
+    emits: String,
     mode: String,
     refusal: String,
 ) {
+    if !emits.is_empty() {
+        w.protos.message(&full(&emits));
+        w.input(&command, &component).emits.push(full(&emits));
+    }
     let input = w.input(&command, &component);
     input.conflict = Some(mode).filter(|m| !m.is_empty());
     if !refusal.is_empty() {

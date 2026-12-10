@@ -511,12 +511,12 @@ fn test_markup_domain_refuses_a_command_naming_a_message_that_is_no_component() 
 }
 
 #[test]
-fn test_markup_domain_refuses_a_command_emitting_a_non_event() {
+fn test_markup_domain_refuses_a_command_emitting_a_message_the_set_lacks() {
     assert_eq!(
         refusal("bad/v1/unknown_emit.proto"),
         CodegenError::Markup(MarkupError::UnknownEmit {
             command: "bad.v1.Poke".to_string(),
-            event: "bad.v1.Poke".to_string(),
+            event: "bad.v1.Prodded".to_string(),
         })
     );
 }

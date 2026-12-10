@@ -5,7 +5,10 @@
 descriptors = the descriptor set does not decode: { $detail }
 file-not-in-set = { $file } is not in the descriptor set
 unknown-component = { $message } names the component { $component }, which no message declares
-unknown-emit = { $command } emits { $event }, which is not an event of its component
+unknown-emit = { $command } emits { $event }, which is not a message of the descriptor set
+root-field-type = { $message } marks { $field } (root), which is neither a string nor an io.angzarr.v1.UUID, or is repeated, a map or a oneof member
+root-on-non-input = { $message } marks { $field } (root), but is neither a command nor a fact
+two-root-fields = { $message } marks both { $field } and { $other } (root): one field names its stream
 unknown-refusal = { $command } refuses { $refusal }, which is not a message of the descriptor set
 unowned-aggregate = { $policy } names the aggregate { $aggregate }, which no aggregate or process manager owns
 unsupported-kind = { $component } is a component of kind { $kind }, which this generator does not emit

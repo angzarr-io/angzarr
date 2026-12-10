@@ -193,11 +193,11 @@ fn test_a_map_field_is_a_dict_of_its_plain_type() {
     );
 }
 
-/// A command declaring no emits returns raw payloads of any of its
-/// aggregate's events (unset is MANY): a list of any of them, typed, as Rust's
-/// `Vec<LedgerStateEvent>`, not nothing.
+/// A command declaring no emits records no events (decision 14.146: empty
+/// means none, never "any of its aggregate's events"), however many events
+/// its aggregate has: it returns None.
 #[test]
-fn test_a_command_with_no_emits_returns_a_list_of_any_of_its_aggregates_events() {
+fn test_a_command_with_no_emits_returns_none_whatever_its_aggregates_events() {
     let files = scaffold_python(
         &descriptors(&["kinds/v1/kinds.proto"]),
         &["kinds/v1/kinds.proto"],
@@ -206,10 +206,7 @@ fn test_a_command_with_no_emits_returns_a_list_of_any_of_its_aggregates_events()
     .unwrap();
     assert_has(
         source(&files, "/logic.py"),
-        &[
-            "def raw(self, cmd: Raw, state: LedgerState, ctx: CommandContext) \
-           -> list[Posted | Noted | Cleared | Closed]: ...",
-        ],
+        &["def raw(self, cmd: Raw, state: LedgerState, ctx: CommandContext) -> None: ..."],
     );
 }
 

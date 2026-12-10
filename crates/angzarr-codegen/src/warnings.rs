@@ -182,7 +182,7 @@ fn graph(components: &[Component]) -> BTreeMap<Node, BTreeSet<Node>> {
         if c.kind.is_aggregate() {
             for input in &c.inputs {
                 let decided = input
-                    .decided(c)
+                    .emits
                     .iter()
                     .map(|e| Node::Event(e.full_name().to_string()));
                 edges
