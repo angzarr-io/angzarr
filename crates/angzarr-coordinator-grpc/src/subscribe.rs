@@ -20,7 +20,6 @@ use angzarr_ports::{
 };
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{Cover, EventBook, Sequence};
-use angzarr_proto::ReasonSurface;
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
     subscribe_request, AggregateFrom, DistributedReason, StreamCursor, StreamFrom, SubscribeRequest,
@@ -29,7 +28,7 @@ use angzarr_reads::{Invalid, Query, ReadError, ReadPorts, Select};
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
-use angzarr_coordinator_base::{Code, Coded, Refusal};
+use angzarr_coordinator_base::{Coded, Refusal};
 
 use crate::cursor::BadCursor;
 use crate::edge::{unimplemented, Presented};
@@ -353,13 +352,7 @@ pub(crate) struct TooSlow;
 impl Refusal for TooSlow {
     fn coded(&self) -> Coded {
         let reason = DistributedReason::SubscriberTooSlow;
-        let code = match reason.surface() {
-            Some(ReasonSurface::GrpcStatus(status)) => {
-                Code::try_from(status).unwrap_or(Code::Internal)
-            }
-            Some(ReasonSurface::Readiness) | None => Code::Internal,
-        };
-        Coded::new(code, reason.as_str_name(), [])
+        Coded::surfaced(reason.as_str_name(), reason.surface(), [])
     }
 }
 

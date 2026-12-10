@@ -90,6 +90,32 @@ fn spec_keys_spot_checked_against_the_spec() {
     assert_eq!(status(AngzarrReason::Unspecified), Code::Internal);
 }
 
+/// Any enum of keys whose `(reason)` option declares its surface (core's
+/// AngzarrReason, the distributed transport's DistributedReason) goes out
+/// as `Coded::spec` sends a core key: one mapping, so the transports never
+/// disagree on a key's status.
+#[test]
+fn a_surfaced_key_takes_the_status_its_surface_names() {
+    let surfaced = |surface| Coded::surfaced("K", surface, args([("k", "v")]));
+    let exhausted = surfaced(Some(angzarr_proto::ReasonSurface::GrpcStatus(
+        angzarr_proto::google::rpc::Code::ResourceExhausted,
+    )));
+    assert_eq!(exhausted.code, Code::ResourceExhausted);
+    assert_eq!(exhausted.key, "K");
+    assert_eq!(exhausted.args.get("k").map(String::as_str), Some("v"));
+    let readiness = surfaced(Some(angzarr_proto::ReasonSurface::Readiness));
+    assert_eq!(
+        readiness.code,
+        Code::Internal,
+        "a readiness key is no status"
+    );
+    assert_eq!(
+        surfaced(None).code,
+        Code::Internal,
+        "UNSPECIFIED is never answered"
+    );
+}
+
 /// A diagnostic's args flatten as angzarr carries them: by name, a wrapped
 /// cause as its code under the name and each of its args under
 /// `<name>.<arg>`, at any depth.

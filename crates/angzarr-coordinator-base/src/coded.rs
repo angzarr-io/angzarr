@@ -44,13 +44,25 @@ impl Coded {
     /// declares (decision 14.65). A readiness key is never answered so; it is
     /// INTERNAL here, the status of the bug answering it would be.
     pub fn spec(reason: AngzarrReason, args: impl IntoIterator<Item = (String, String)>) -> Coded {
-        let code = match reason.surface() {
+        Coded::surfaced(reason.as_str_name(), reason.surface(), args)
+    }
+
+    /// `key` with its args, under the status `surface` names: the
+    /// `(reason)` option's surface of any enum of keys (core's, or a
+    /// transport's). A readiness key, or none, is INTERNAL, as for
+    /// [`Coded::spec`].
+    pub fn surfaced(
+        key: &str,
+        surface: Option<ReasonSurface>,
+        args: impl IntoIterator<Item = (String, String)>,
+    ) -> Coded {
+        let code = match surface {
             Some(ReasonSurface::GrpcStatus(status)) => {
                 Code::try_from(status).unwrap_or(Code::Internal)
             }
             Some(ReasonSurface::Readiness) | None => Code::Internal,
         };
-        Coded::new(code, reason.as_str_name(), args)
+        Coded::new(code, key, args)
     }
 
     /// The gRPC status message: the key itself.
