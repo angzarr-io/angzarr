@@ -205,11 +205,14 @@ fn page(sequence: u64, event: &str) -> EventPage {
 /// the modes given, AddItem refusing OrderClosed; ItemAdded commuting with
 /// OrderNoteAdded, and ShippingAddressChanged with OrderNoteAdded only.
 fn descriptor(add_item: ConflictMode, change_address: ConflictMode) -> ComponentDescriptor {
-    let command = |type_name: &str, conflict: ConflictMode, refuses: &[&str]| CommandDescriptor {
-        type_name: type_name.to_string(),
-        conflict: conflict as i32,
-        refuses: refuses.iter().map(|r| r.to_string()).collect(),
-        ..Default::default()
+    let command = |type_name: &str, conflict: ConflictMode, refuses: &[&str], emits: &str| {
+        CommandDescriptor {
+            type_name: type_name.to_string(),
+            conflict: conflict as i32,
+            refuses: refuses.iter().map(|r| r.to_string()).collect(),
+            emits: vec![emits.to_string()],
+            ..Default::default()
+        }
     };
     let event = |type_name: &str, commutes_with: &[&str]| EventDescriptor {
         type_name: type_name.to_string(),
@@ -224,8 +227,8 @@ fn descriptor(add_item: ConflictMode, change_address: ConflictMode) -> Component
                 type_name: "toy.order.v1.State".to_string(),
             }),
             commands: vec![
-                command(ADD_ITEM, add_item, &[ORDER_CLOSED]),
-                command(CHANGE_ADDRESS, change_address, &[]),
+                command(ADD_ITEM, add_item, &[ORDER_CLOSED], ITEM_ADDED),
+                command(CHANGE_ADDRESS, change_address, &[], ADDRESS_CHANGED),
             ],
             events: vec![
                 event(ITEM_ADDED, &[NOTE_ADDED]),

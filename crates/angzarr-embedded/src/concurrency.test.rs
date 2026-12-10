@@ -128,6 +128,10 @@ fn till_descriptor() -> ComponentDescriptor {
             state: Some(StateDescriptor {
                 type_name: "toy.till.v1.State".to_string(),
             }),
+            commands: vec![crate::toys::emitting(
+                "toy.till.v1.Ring",
+                &["toy.till.v1.Rung"],
+            )],
             ..AggregateDescriptor::default()
         })),
     }

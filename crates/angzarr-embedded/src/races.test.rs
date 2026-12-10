@@ -181,6 +181,14 @@ fn descriptor(name: &str, aggregate: &str, rules_version: &str) -> ComponentDesc
             state: Some(StateDescriptor {
                 type_name: format!("toy.{aggregate}.v1.State"),
             }),
+            commands: vec![
+                crate::toys::emitting("toy.order.v1.AddItem", &["toy.order.v1.ItemAdded"]),
+                crate::toys::emitting("toy.bell.v1.Ring", &[RUNG]),
+            ],
+            facts: vec![crate::toys::recording(
+                "toy.order.v1.ShipmentDispatched",
+                &["toy.order.v1.ShipmentDispatched"],
+            )],
             ..AggregateDescriptor::default()
         })),
     }

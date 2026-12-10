@@ -591,6 +591,7 @@ impl Coordinator {
             external_id: external_id.to_string(),
             description: "a webhook".to_string(),
         };
+        self.business(&cover.aggregate).sent_fact(name);
         self.inputs += 1;
         ReferenceBook {
             cover: Some(cover.clone()),
@@ -618,6 +619,15 @@ impl Coordinator {
     /// Every aggregate, registered by its descriptor.
     pub(crate) fn registry(&self) -> Registry {
         let mut registry = Registry::new();
+        for def in &self.policies {
+            let sends = crate::tests::policy::locked(&def.script).sends(&def.output);
+            if let Some(aggregate) = self.aggregates.get(&def.output) {
+                for sent in &sends {
+                    let bare = sent.rsplit('.').next().unwrap_or(sent);
+                    aggregate.business.sent_by_policy(bare);
+                }
+            }
+        }
         let present = self
             .aggregates
             .iter()
@@ -636,6 +646,7 @@ impl Coordinator {
                         starting_types: (aggregate.starting.iter())
                             .map(|s| format!("{package}{s}"))
                             .collect(),
+                        events: aggregate.business.own_events(),
                         ..ProcessManagerDescriptor::default()
                     })
                 }
@@ -644,7 +655,7 @@ impl Coordinator {
                     state,
                     commands: aggregate.business.command_descriptors(),
                     events: aggregate.business.event_descriptors(),
-                    facts: Vec::new(),
+                    facts: aggregate.business.fact_descriptors(),
                 }),
             };
             let descriptor = ComponentDescriptor {

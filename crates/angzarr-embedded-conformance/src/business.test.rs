@@ -16,7 +16,7 @@ use angzarr_embedded::angzarr_router::router::CommandHandler;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{
     command_page, event_page, fact_page, CommandDescriptor, ConflictMode, Cover, EventBook,
-    EventDescriptor, EventPage, EventRef, Produced, Sequence, Uuid,
+    EventDescriptor, EventPage, EventRef, FactDescriptor, Produced, Sequence, Uuid,
 };
 use angzarr_embedded::{Any, EventStore, Input, StreamRef, Timestamp, Write};
 
@@ -216,6 +216,12 @@ pub(crate) struct Business {
     /// The typed refusals each command's descriptor lists beyond those its
     /// rules and script answer, by bare names.
     refuses: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    /// The fact types sent to it, by bare name: what its descriptor lists
+    /// beside the facts it has a handler for.
+    sent_facts: Mutex<BTreeSet<String>>,
+    /// Each input's emits its descriptor lists in place of the events it
+    /// answers, by bare names (decision 14.146).
+    emits: Mutex<BTreeMap<String, Vec<String>>>,
     seen: Mutex<Vec<Delivered>>,
     /// The deliveries made before the scenario's first when.
     before: Mutex<usize>,
@@ -248,6 +254,8 @@ impl Business {
             commutes: Mutex::default(),
             undeclared: Mutex::default(),
             refuses: Mutex::default(),
+            sent_facts: Mutex::default(),
+            emits: Mutex::default(),
             seen: Mutex::default(),
             before: Mutex::default(),
             returned: Mutex::default(),
@@ -271,6 +279,79 @@ impl Business {
     /// A command of the type `name` (a bare name) sent to it.
     pub(crate) fn sent(&self, name: &str) {
         locked(&self.commands).insert(name.to_string());
+    }
+
+    /// A fact of the type `name` (a bare name) sent to it.
+    pub(crate) fn sent_fact(&self, name: &str) {
+        locked(&self.sent_facts).insert(name.to_string());
+    }
+
+    /// An input of the type `name` (a bare name) a policy sends it: a fact
+    /// when it has a handler for that fact, else a command.
+    pub(crate) fn sent_by_policy(&self, name: &str) {
+        if locked(&self.facts).contains(name) {
+            self.sent_fact(name);
+        } else {
+            self.sent(name);
+        }
+    }
+
+    /// Its input `input`'s descriptor lists `events` as its emits (bare
+    /// names), whatever it answers.
+    pub(crate) fn declare_emits(&self, input: &str, events: &[&str]) {
+        locked(&self.emits).insert(
+            input.to_string(),
+            events.iter().map(|e| e.to_string()).collect(),
+        );
+    }
+
+    /// The emits of input `name` (a bare name) as its descriptor lists
+    /// them, by full name: those declared for it, else the event it
+    /// answers and every event its script answers.
+    fn emits_of(&self, name: &str) -> Vec<String> {
+        if let Some(listed) = locked(&self.emits).get(name) {
+            return listed
+                .iter()
+                .map(|e| format!("{}{e}", self.package))
+                .collect();
+        }
+        let script = locked(&self.script);
+        let mut events: BTreeSet<String> = std::iter::once(&script.every)
+            .chain(script.nth.values())
+            .filter_map(|answer| answer.events.clone())
+            .flatten()
+            .collect();
+        events.insert(recorded(name).to_string());
+        events
+            .iter()
+            .map(|e| format!("{}{e}", self.package))
+            .collect()
+    }
+
+    /// Its facts as its descriptor lists them: each it has a handler for
+    /// or is sent, with its emits.
+    pub(crate) fn fact_descriptors(&self) -> Vec<FactDescriptor> {
+        let mut names = locked(&self.facts).clone();
+        names.extend(locked(&self.sent_facts).iter().cloned());
+        names
+            .into_iter()
+            .map(|name| FactDescriptor {
+                type_name: format!("{}{name}", self.package),
+                emits: self.emits_of(&name),
+                ..FactDescriptor::default()
+            })
+            .collect()
+    }
+
+    /// Its own events, as a process manager's descriptor lists them: every
+    /// event its inputs' emits list.
+    pub(crate) fn own_events(&self) -> Vec<String> {
+        let mut names = locked(&self.commands).clone();
+        names.extend(locked(&self.facts).iter().cloned());
+        names.extend(locked(&self.sent_facts).iter().cloned());
+        names.extend(locked(&self.rules).iter().map(|rule| rule.input.clone()));
+        let events: BTreeSet<String> = names.iter().flat_map(|n| self.emits_of(n)).collect();
+        events.into_iter().collect()
     }
 
     /// Its command `name`'s descriptor names conflict mode `mode`.
@@ -315,6 +396,8 @@ impl Business {
             .chain(script.nth.values())
             .filter_map(|answer| typed_name(answer.refuse.as_ref()?))
             .collect();
+        // Released before each command's emits read the script again.
+        drop(script);
         let undeclared: BTreeSet<String> = (locked(&self.undeclared).iter())
             .map(|name| format!("{}{name}", self.package))
             .collect();
@@ -336,6 +419,7 @@ impl Business {
                     type_name: format!("{}{name}", self.package),
                     conflict: conflict.into(),
                     refuses: refuses.difference(&undeclared).cloned().collect(),
+                    emits: self.emits_of(&name),
                     ..CommandDescriptor::default()
                 }
             })
@@ -608,7 +692,12 @@ impl CommandHandler for Process {
     }
 
     async fn handle(&self, delivered: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        let rules_version = || locked(&self.business.rules_version).clone();
+        // A refusal reports the version its delivery's answer names.
+        let rules_version = || {
+            let n = locked(&self.business.seen).len();
+            (self.business.answer(n).rules_version)
+                .unwrap_or_else(|| locked(&self.business.rules_version).clone())
+        };
         match self.decide(Delivered::Handle(delivered.clone())).await {
             Ok(decided) => Ok(HandleResponse {
                 answer: Some(handle_response::Answer::Accepted(Accepted {

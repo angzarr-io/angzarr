@@ -210,11 +210,12 @@ const NO_BOOK_INPUT: Tag = Tag {
     why: "no surface takes an event book from outside: every book is built by the kernel's own upcast splice, which refuses a split not answered whole as the upcaster's rule bug",
 };
 
-/// Every answer checked against its component's declarations (decision
-/// 14.146): R9's run-time checks, bound by this branch as each lands.
-const UNBOUND_ANSWER_DECLARATIONS: Tag = Tag {
-    name: "unbound_answer_declarations",
-    why: "R9: the kernel does not yet check an answer's events against emits, nor compare the rules version before judging a refusal",
+/// A process manager's own events checked against its descriptor
+/// (decision 14.146): the kernel checks them, but a process manager here
+/// still takes commands and facts, not the events this scenario hands it.
+const UNBOUND_PM_EVENT_DECLARATIONS: Tag = Tag {
+    name: "unbound_pm_event_declarations",
+    why: "slice 7d: a process manager answering an event it does not declare; the kernel checks a process manager's own events, but hands it commands and facts, not events",
 };
 
 /// The (root) field (decision 14.150): an input of a rooted type checked
@@ -402,11 +403,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0892", UNBOUND_WIRE_VERSIONING),
     ("C-0893", UNBOUND_WIRE_VERSIONING),
     // answer_declarations.feature
-    ("C-1089", UNBOUND_ANSWER_DECLARATIONS),
-    ("C-1090", UNBOUND_ANSWER_DECLARATIONS),
-    ("C-1091", UNBOUND_ANSWER_DECLARATIONS),
-    ("C-1092", UNBOUND_ANSWER_DECLARATIONS),
-    ("C-1093", UNBOUND_ANSWER_DECLARATIONS),
+    ("C-1092", UNBOUND_PM_EVENT_DECLARATIONS),
     // root_fields.feature
     ("C-1104", UNBOUND_ROOT_FIELDS),
     ("C-1105", UNBOUND_ROOT_FIELDS),

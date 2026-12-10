@@ -165,6 +165,7 @@ impl Registry {
                     aggregate: aggregate.clone(),
                     state: Some(state),
                     starting_types: starting.into_iter().collect(),
+                    events: markup::every_event::<D>(),
                     ..ProcessManagerDescriptor::default()
                 })
             }
@@ -173,7 +174,7 @@ impl Registry {
                 state: Some(state),
                 commands: D::commands(),
                 events: D::events(),
-                facts: Vec::new(),
+                facts: D::facts(),
             }),
         };
         let descriptor = ComponentDescriptor {

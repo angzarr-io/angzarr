@@ -583,6 +583,14 @@ mod fixtures {
             _ => component_descriptor::Kind::Aggregate(AggregateDescriptor {
                 aggregate,
                 state,
+                commands: vec![angzarr_embedded::v1::CommandDescriptor {
+                    type_name: "test.meet.v1.Meet".to_string(),
+                    emits: [MET, ALONE]
+                        .iter()
+                        .map(|e| e.trim_start_matches('/').to_string())
+                        .collect(),
+                    ..Default::default()
+                }],
                 ..AggregateDescriptor::default()
             }),
         };

@@ -4618,6 +4618,7 @@ impl<'a> Decorated<'a> {
         };
         let commands = self.command_descriptors();
         let events = self.event_descriptors();
+        let facts = self.fact_descriptors();
         quote! {
             impl ::angzarr_embedded::Aggregate for #self_ty {
                 type State = Self;
@@ -4644,6 +4645,10 @@ impl<'a> Decorated<'a> {
 
                 fn events() -> ::std::vec::Vec<::angzarr_embedded::v1::EventDescriptor> {
                     #events
+                }
+
+                fn facts() -> ::std::vec::Vec<::angzarr_embedded::v1::FactDescriptor> {
+                    #facts
                 }
             }
         }
@@ -4693,11 +4698,20 @@ impl<'a> Decorated<'a> {
                         #(#m::TypeName::of::<<#refuses as #m::DomainMessage>::Wire>()
                             .full_name(),)*
                     ],
+                    emits: #m::every_event::<Self>(),
                     ..::std::default::Default::default()
                 }
             }
         });
         quote!(::std::vec![#(#descriptors,)*])
+    }
+
+    /// Each handled fact as its descriptor lists it: its full name and
+    /// every event of the aggregate as its emits.
+    fn fact_descriptors(&self) -> Tokens {
+        let m = markup();
+        let facts = self.methods.types(&["handles_fact"]);
+        quote!(::std::vec![#(#m::recording::<Self, #facts>(),)*])
     }
 
     /// The marker traits of what it handles: `Decides` each command,

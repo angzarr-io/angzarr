@@ -295,6 +295,40 @@ pub fn toy_commands<D: Aggregate>() -> Vec<crate::v1::CommandDescriptor> {
             type_name: crate::type_name(url).to_string(),
             conflict: crate::v1::ConflictMode::Unspecified as i32,
             refuses: vec![ToyRefusal::full_name()],
+            emits: crate::markup::every_event::<D>(),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// Command `command` (a full name) as a hand-written aggregate's
+/// descriptor lists it: STRICT, refusing nothing, emitting `events` (full
+/// names).
+pub fn emitting(command: &str, events: &[&str]) -> crate::v1::CommandDescriptor {
+    crate::v1::CommandDescriptor {
+        type_name: command.to_string(),
+        emits: events.iter().map(|e| e.to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+/// Fact `fact` (a full name) as a hand-written aggregate's descriptor
+/// lists it, emitting `events` (full names).
+pub fn recording(fact: &str, events: &[&str]) -> crate::v1::FactDescriptor {
+    crate::v1::FactDescriptor {
+        type_name: fact.to_string(),
+        emits: events.iter().map(|e| e.to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+/// Every fact of toy `D`, as its descriptor lists it: emitting any of the
+/// toy's events.
+pub fn toy_facts<D: Aggregate>() -> Vec<crate::v1::FactDescriptor> {
+    (<D::Fact as Payload>::type_urls().iter())
+        .map(|url| crate::v1::FactDescriptor {
+            type_name: crate::type_name(url).to_string(),
+            emits: crate::markup::every_event::<D>(),
             ..Default::default()
         })
         .collect()
@@ -361,13 +395,16 @@ pub fn descriptor_of<D: Aggregate>(
                 aggregate,
                 state,
                 starting_types: starting.iter().map(|t| t.to_string()).collect(),
+                events: crate::markup::every_event::<D>(),
                 ..Default::default()
             })
         }
         _ => Kind::Aggregate(crate::v1::AggregateDescriptor {
             aggregate,
             state,
-            ..Default::default()
+            commands: D::commands(),
+            events: D::events(),
+            facts: D::facts(),
         }),
     };
     crate::v1::ComponentDescriptor {
@@ -701,6 +738,10 @@ impl Aggregate for Account {
         toy_commands::<Self>()
     }
 
+    fn facts() -> Vec<crate::v1::FactDescriptor> {
+        toy_facts::<Self>()
+    }
+
     fn apply(s: &mut AccountState, e: &AccountEvent, _: &crate::PageContext<'_>) {
         APPLIED.with(|applied| applied.set(applied.get() + 1));
         match e {
@@ -951,6 +992,14 @@ impl Payload for ShelfCmd {
     }
 }
 
+fn shelf_events() -> Decoder<ShelfEvent> {
+    Decoder::new()
+        .on::<shelf::WasSet>(ShelfEvent::WasSet)
+        .on::<shelf::ColumnsSet>(|c| ShelfEvent::ColumnsSet(c.columns))
+        .on::<shelf::CooldownSet>(|c| ShelfEvent::CooldownSet(c.days))
+        .on::<shelf::Noted>(|n| ShelfEvent::Noted(n.note))
+}
+
 impl Payload for ShelfEvent {
     fn to_any(&self) -> Any {
         match self {
@@ -964,16 +1013,11 @@ impl Payload for ShelfEvent {
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
-        Decoder::new()
-            .on::<shelf::WasSet>(ShelfEvent::WasSet)
-            .on::<shelf::ColumnsSet>(|c| ShelfEvent::ColumnsSet(c.columns))
-            .on::<shelf::CooldownSet>(|c| ShelfEvent::CooldownSet(c.days))
-            .on::<shelf::Noted>(|n| ShelfEvent::Noted(n.note))
-            .decode(any)
+        shelf_events().decode(any)
     }
 
     fn type_urls() -> Vec<String> {
-        Vec::new()
+        shelf_events().type_urls()
     }
 }
 
@@ -989,6 +1033,10 @@ impl Aggregate for Shelf {
 
     fn commands() -> Vec<crate::v1::CommandDescriptor> {
         toy_commands::<Self>()
+    }
+
+    fn facts() -> Vec<crate::v1::FactDescriptor> {
+        toy_facts::<Self>()
     }
 
     fn apply(s: &mut ShelfState, e: &ShelfEvent, _: &crate::PageContext<'_>) {
@@ -1183,6 +1231,10 @@ impl Aggregate for Ledger {
 
     fn commands() -> Vec<crate::v1::CommandDescriptor> {
         toy_commands::<Self>()
+    }
+
+    fn facts() -> Vec<crate::v1::FactDescriptor> {
+        toy_facts::<Self>()
     }
 
     fn apply(s: &mut LedgerState, e: &ledger::Recorded, _: &crate::PageContext<'_>) {

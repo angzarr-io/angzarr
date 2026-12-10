@@ -23,7 +23,8 @@ use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use angzarr_proto::v1::{
     component_descriptor, CommandDescriptor, ComponentDescriptor, ComponentKind, ConflictMode,
-    EventDescriptor, PolicyDescriptor, ProjectorDescriptor, Snapshot, StateDescriptor,
+    EventDescriptor, FactDescriptor, PolicyDescriptor, ProjectorDescriptor, Snapshot,
+    StateDescriptor,
 };
 
 use super::misconfigured::{kind_of, validate_descriptor, Misconfigured};
@@ -33,6 +34,9 @@ use super::upcast::UpcastPort;
 /// What an aggregate's descriptor tells the kernel: replaced whole, under
 /// its lock, when the aggregate is described again ([`Description::replace`]).
 struct Described {
+    /// The component's name in its application (`ComponentDescriptor.name`):
+    /// what a check of its answers names it by.
+    name: String,
     /// The state's descriptor.
     state: StateDescriptor,
     /// The registered rules version.
@@ -44,6 +48,13 @@ struct Described {
     /// An aggregate's commands, by full name, as its descriptor lists
     /// them: each one's conflict mode and the refusals it declares.
     commands: BTreeMap<String, CommandDescriptor>,
+    /// An aggregate's facts, by full name, as its descriptor lists them:
+    /// each one's emits.
+    facts: BTreeMap<String, FactDescriptor>,
+    /// A process manager's own events, by full name (its descriptor's
+    /// `events`, the events it folds): all it may record on its own
+    /// stream. `None` for an aggregate, whose inputs each declare theirs.
+    events: Option<BTreeSet<String>>,
     /// An aggregate's pairs of event types declared commuting, by full
     /// name, each pair both ways: a pair commutes when either event's
     /// `commutes_with` names the other (pipeline.md §5).
@@ -117,25 +128,33 @@ fn described(
     validate_descriptor(&descriptor)?;
     use component_descriptor::Kind;
     let mut commands = BTreeMap::new();
+    let mut facts = BTreeMap::new();
     let mut commuting = BTreeSet::new();
+    let mut events = None;
     let (named, state, starting) = match descriptor.kind {
         Some(Kind::Aggregate(a)) if kind == ComponentKind::Aggregate => {
             commands = (a.commands.into_iter())
                 .map(|command| (command.type_name.clone(), command))
                 .collect();
+            facts = (a.facts.into_iter())
+                .map(|fact| (fact.type_name.clone(), fact))
+                .collect();
             commuting = commuting_pairs(&a.events);
             (a.aggregate, a.state, None)
         }
-        Some(Kind::ProcessManager(pm)) if kind == ComponentKind::ProcessManager => (
-            pm.aggregate,
-            pm.state,
-            // A listed type URL counts by the name it ends in.
-            Some(
-                (pm.starting_types.iter())
-                    .map(|t| type_name(t).to_string())
-                    .collect(),
-            ),
-        ),
+        Some(Kind::ProcessManager(pm)) if kind == ComponentKind::ProcessManager => {
+            events = Some(pm.events.into_iter().collect());
+            (
+                pm.aggregate,
+                pm.state,
+                // A listed type URL counts by the name it ends in.
+                Some(
+                    (pm.starting_types.iter())
+                        .map(|t| type_name(t).to_string())
+                        .collect(),
+                ),
+            )
+        }
         _ => {
             return Err(Misconfigured::DescriptorNoKind {
                 component: descriptor.name,
@@ -149,10 +168,13 @@ fn described(
         });
     }
     Ok(Described {
+        name: descriptor.name,
         state: state.unwrap_or_default(),
         rules_version: descriptor.rules_version,
         starting,
         commands,
+        facts,
+        events,
         commuting,
     })
 }
@@ -468,6 +490,35 @@ impl Catalog {
             (described.commands.get(command))
                 .is_some_and(|c| c.refuses.iter().any(|r| r == refusal))
         })
+    }
+
+    /// The first of `events` (full names) that `aggregate`'s descriptor
+    /// does not let `input` (a full name; a fact's when `fact`) record,
+    /// with the component's name (decision 14.146): a process manager's
+    /// own events bound every input of it; an aggregate's input is bound by
+    /// its own emits, empty meaning none, and an input it does not list
+    /// emits none. `None` when every event is declared.
+    pub(crate) fn undeclared_event<'e>(
+        &self,
+        aggregate: &str,
+        input: &str,
+        fact: bool,
+        events: impl IntoIterator<Item = &'e str>,
+    ) -> Option<(String, String)> {
+        let listed = self.aggregates.get(aggregate)?;
+        let described = listed.described();
+        let emits: &[String] = match (fact, &described.events) {
+            (_, Some(own)) => {
+                return (events.into_iter())
+                    .find(|event| !own.contains(*event))
+                    .map(|event| (described.name.clone(), event.to_string()));
+            }
+            (true, None) => described.facts.get(input).map_or(&[], |f| &f.emits),
+            (false, None) => described.commands.get(input).map_or(&[], |c| &c.emits),
+        };
+        (events.into_iter())
+            .find(|event| !emits.iter().any(|e| e == event))
+            .map(|event| (described.name.clone(), event.to_string()))
     }
 
     /// Whether `aggregate`'s descriptor declares events `a` and `b`, full

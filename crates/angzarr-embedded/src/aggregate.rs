@@ -165,6 +165,16 @@ pub trait Aggregate: Sized + 'static {
     fn events() -> Vec<angzarr_proto::v1::EventDescriptor> {
         Vec::new()
     }
+
+    /// The facts the aggregate records, as its descriptor lists them
+    /// (`AggregateDescriptor.facts`, decision 14.146): each one's full name
+    /// and the events it emits. A fact's answer holding an event its emits
+    /// does not list is the handler's bug,
+    /// `ANGZARR_REASON_UNDECLARED_EVENT`; a fact not listed emits none.
+    /// None by default.
+    fn facts() -> Vec<angzarr_proto::v1::FactDescriptor> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]

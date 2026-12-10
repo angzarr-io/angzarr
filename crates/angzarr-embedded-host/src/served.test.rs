@@ -23,7 +23,7 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::router::CommandHandler;
 use angzarr_embedded::v1::{
     component_descriptor, AggregateDescriptor, CommandBook, CommandDescriptor, ComponentDescriptor,
-    Cover, EventBook, EventPage, ReferenceBook, StateDescriptor, Uuid,
+    Cover, EventBook, EventPage, FactDescriptor, ReferenceBook, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{Any, Failure, Registry, Sampled, Timestamp};
 use angzarr_ports::memory::MemoryStore;
@@ -116,13 +116,24 @@ fn table_descriptor() -> ComponentDescriptor {
             state: Some(StateDescriptor {
                 type_name: "test.table.v1.State".to_string(),
             }),
-            commands: vec![CommandDescriptor {
-                type_name: OVERFILL.to_string(),
-                refuses: vec![TABLE_FULL.to_string()],
-                ..CommandDescriptor::default()
+            commands: vec![
+                CommandDescriptor {
+                    type_name: OVERFILL.to_string(),
+                    refuses: vec![TABLE_FULL.to_string()],
+                    ..CommandDescriptor::default()
+                },
+                CommandDescriptor {
+                    type_name: SEAT.to_string(),
+                    emits: vec![SEATED.to_string()],
+                    ..CommandDescriptor::default()
+                },
+            ],
+            facts: vec![FactDescriptor {
+                type_name: ARRIVE.to_string(),
+                emits: vec![ARRIVED.to_string()],
+                ..FactDescriptor::default()
             }],
             events: Vec::new(),
-            ..Default::default()
         })),
     }
 }

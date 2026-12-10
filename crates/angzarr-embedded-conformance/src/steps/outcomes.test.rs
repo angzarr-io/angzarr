@@ -28,7 +28,10 @@ pub(crate) fn named(text: &str) -> BTreeMap<String, String> {
         return args;
     }
     let mut args = BTreeMap::new();
-    if let Some(after) = text.split("refusal_type ").nth(1) {
+    for arg in ["refusal_type", "input_type", "event_type"] {
+        let Some(after) = text.split(&format!("{arg} ")).nth(1) else {
+            continue;
+        };
         let name = after.trim_start_matches("naming ");
         let name = name
             .split([' ', ','])
@@ -36,7 +39,7 @@ pub(crate) fn named(text: &str) -> BTreeMap<String, String> {
             .unwrap_or_default()
             .trim_matches('"');
         if !name.is_empty() {
-            args.insert("refusal_type".to_string(), name.to_string());
+            args.insert(arg.to_string(), name.to_string());
         }
     }
     let mut rest = text;
@@ -226,7 +229,12 @@ fn fails_with_reason(
 }
 
 #[then(regex = r"^the (?:caller|client|sender) is answered (\w+) with reason (\w+)(.*)$")]
-fn answered_with_reason(w: &mut Coordinator, status_name: String, reason: String, rest: String) {
+pub(crate) fn answered_with_reason(
+    w: &mut Coordinator,
+    status_name: String,
+    reason: String,
+    rest: String,
+) {
     assert_refused(w, &status_name, &reason, &args_of(w, &rest));
     if rest.contains("with no wait before it") {
         assert!(w.waits.waited().is_empty(), "{:?}", w.waits.waited());
