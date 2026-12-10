@@ -30,7 +30,7 @@
 //! - `policy`: a `PolicyService` from `ANGZARR_FAKE_INPUT` to
 //!   `ANGZARR_FAKE_TARGET`, reacting to a `...Seated` event with
 //!   [`HOLD`] and a `...SeatedBig` one with [`HOLD_TOO_MUCH`], each to the
-//!   event's root; and answering a refusal with the fact
+//!   event's root and caused by it; and answering a refusal with the fact
 //!   [`SEAT_RELEASED`] for the trigger's root, caused by the trigger, its
 //!   value the refused command's type URL;
 //! - `projector`: a `ProjectorService` of `ANGZARR_FAKE_INPUT`'s events,
@@ -717,9 +717,11 @@ impl PolicyService for Fake {
             } else {
                 continue;
             };
-            outputs.push(angzarr_router::policy::command(
-                root.clone(),
-                packed(command, Vec::new()),
+            // Each caused by the event it answers (decision 14.141).
+            let output = angzarr_router::policy::command(root.clone(), packed(command, Vec::new()));
+            outputs.extend(angzarr_router::policy::caused_by(
+                vec![output],
+                page.sequence.unwrap_or_default(),
             ));
         }
         Ok(Response::new(cpb::ReactResponse { outputs }))
