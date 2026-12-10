@@ -15,6 +15,7 @@ use angzarr_ports::memory::MemoryStore;
 use coded_diagnostic::{Arg, Diagnostic};
 
 use super::retries_tests::Waits;
+use super::tests::FailsFacts;
 use crate::angzarr_router::aggregate::Emit;
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{CodedError, GrpcCode, HandlerError, RetryableStatus};
@@ -910,34 +911,6 @@ fn a_handlers_bug_is_dead_lettered_with_its_code_as_the_cause() {
 }
 
 // ---------------------------------------------------------------- a refusal fact's source
-
-/// An account whose business process records an `Opened` for every
-/// command, and fails every fact, a refusal fact included, with `error`.
-struct FailsFacts(CodedError);
-
-impl CommandHandler for FailsFacts {
-    fn name(&self) -> &str {
-        "account"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        Ok(cpb::HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![crate::toys::AccountEvent::Opened.to_any()],
-                state: None,
-            })),
-            rules_version: "v2".to_string(),
-        })
-    }
-
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Err(self.0.clone())
-    }
-}
 
 /// A registry with [`FailsFacts`] failing with `error` as the source of a
 /// policy that sends the toy ledger a `Record` it refuses (over its limit)

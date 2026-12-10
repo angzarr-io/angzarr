@@ -2856,11 +2856,12 @@ fn a_clients_fact_answered_with_a_status_is_answered_and_never_dead_lettered() {
 }
 
 /// An account whose business process records an `Opened` for every
-/// command, and answers every fact, a refusal fact included, with a
-/// business status.
-struct RejectsFacts;
+/// command, and fails every fact, a refusal fact included, with its error
+/// (a business status here; a bug or a retryable one in
+/// handler_failures.test.rs).
+pub(super) struct FailsFacts(pub(super) CodedError);
 
-impl crate::angzarr_router::router::CommandHandler for RejectsFacts {
+impl crate::angzarr_router::router::CommandHandler for FailsFacts {
     fn name(&self) -> &str {
         "account"
     }
@@ -2877,7 +2878,7 @@ impl crate::angzarr_router::router::CommandHandler for RejectsFacts {
         })
     }
     async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Err(toy_refused())
+        Err(self.0.clone())
     }
 }
 
@@ -2892,7 +2893,7 @@ fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
     registry
         .command_handler(
             "account",
-            RejectsFacts,
+            FailsFacts(toy_refused()),
             crate::toys::descriptor_of::<Account>(crate::v1::ComponentKind::Aggregate, "v2", &[]),
         )
         .unwrap();
