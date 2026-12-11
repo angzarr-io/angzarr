@@ -86,8 +86,9 @@ impl Run<'_> {
 
     /// Run `source`'s process managers on its events, each from its own
     /// position on, in stream order: as a policy's, a framework meta-event
-    /// is never a trigger, and a step that fails holds the position at its
-    /// trigger.
+    /// is never a trigger, an edition's run starts at its fork (below it is
+    /// its parent's timeline, handled there; decision 14.107), and a step
+    /// that fails holds the position at its trigger.
     pub(super) async fn settle_managers<P: Port>(
         &mut self,
         port: &mut P,
@@ -99,8 +100,16 @@ impl Run<'_> {
         for manager in registry.process_managers(&source.aggregate) {
             let mut held = port.position(&manager.name, source).await.map_err(store)?;
             let slice = port.read_from(source, held).await.map_err(store)?;
+            // The stream's own fork is the highest read (a stream forked
+            // from an edition reads its ancestors' below it). The position
+            // stays as read: each mark is conditional on it.
+            let fork = (slice.pages.iter().filter(|p| is_fork(p)))
+                .map(EventPage::plain_sequence)
+                .max()
+                .unwrap_or_default();
             for page in &slice.pages {
-                if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
+                let event = angzarr_router::page_event(page).is_some();
+                if !event || tombstone::is(page) || page.plain_sequence() < fork {
                     continue;
                 }
                 let parts = self.parts(source, page, path).await?;

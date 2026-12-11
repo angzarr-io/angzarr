@@ -149,17 +149,6 @@ const DIVERGENCE_PM_ONE_EVENT: Tag = Tag {
     why: "the kernel hands a process manager one stored event per step, never a book of several; each event's own cause is bound (C-0559, C-1079)",
 };
 
-/// An edition stream's run starts at sequence 0, so a handler is handed
-/// main's events before the fork as the edition's: a process manager's
-/// step on one of them, of another correlation whose instance is not
-/// forked there, holds as unforked (decision 14.152) before the trigger
-/// the scenario records is reached. Binding waits on an edition's run
-/// starting at its fork.
-const UNBOUND_EDITION_RUN_FROM_FORK: Tag = Tag {
-    name: "unbound_edition_run_from_fork",
-    why: "an edition stream's run starts at 0, handing main's events before the fork as the edition's: the process manager holds on an earlier event's unforked instance",
-};
-
 /// A process manager's step held for a transient cause: its instance's
 /// stream not forked in the trigger's edition (decision 14.152). The
 /// kernel refuses the step before business code and holds the position,
@@ -242,7 +231,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0636", NO_EDITION_ADMIN),
     ("C-0661", NO_EDITION_ADMIN),
     ("C-0662", NO_EDITION_ADMIN),
-    ("C-0639", UNBOUND_EDITION_RUN_FROM_FORK),
     ("C-1057", NO_EDITION_ADMIN),
     // edition_propagation.feature
     // fact_flow.feature

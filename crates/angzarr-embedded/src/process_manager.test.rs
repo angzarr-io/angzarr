@@ -420,6 +420,51 @@ fn an_instance_not_forked_in_the_edition_holds_the_position() {
     assert_eq!(position(&store, NAME, &account), 0);
 }
 
+/// An edition's run of a process manager starts at the source stream's
+/// fork (decision 14.107, as a policy's does): main's events below it were
+/// handled on main, and handed again as the edition's they would answer,
+/// inside the edition, what main had already answered (C-0639). Only the
+/// edition's own deposit reaches the process manager, its instance's
+/// edition stream reading main's history through its own fork.
+#[test]
+fn an_editions_process_manager_starts_at_the_sources_fork() {
+    let (registry, handed) = registered(OPENED, Answers::default());
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    assert_eq!(handed.lock().unwrap().len(), 1, "main's Opened");
+    let account = cover_in("account", 1, "what-if");
+    fork(&store, &account);
+    fork(&store, &instance(Some("what-if")));
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+    kernel
+        .handle::<Account, _>(
+            &store,
+            to_account(AccountCmd::Deposit(5), 2, Some("what-if")),
+            &at(2),
+        )
+        .ready()
+        .expect("the edition's deposit is decided");
+    let handed = handed.lock().unwrap().clone();
+    assert_eq!(handed.len(), 2, "only the edition's deposit, once");
+    let trigger = handed[1].events.clone().unwrap();
+    assert_eq!(trigger.cover, Some(account.clone()));
+    let names: Vec<String> = (trigger.pages.iter())
+        .filter_map(crate::angzarr_router::page_event)
+        .map(|event| event.type_url.clone())
+        .collect();
+    assert!(names.iter().all(|n| n.ends_with(DEPOSITED)), "{names:?}");
+    let own = pages(&store, &instance(Some("what-if")));
+    let recorded = (own.iter())
+        .filter(|page| crate::angzarr_router::page_event(page).is_some())
+        .count();
+    assert_eq!(
+        recorded, 2,
+        "main's one, read through the fork, and the edition's"
+    );
+}
+
 /// A store that keeps no outbox: [`MemoryStore`]'s streams, snapshots
 /// and positions, and none of its outbox.
 struct Unkept(MemoryStore);

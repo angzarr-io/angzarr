@@ -11,7 +11,7 @@ use cucumber::{given, then, when};
 
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{
-    command_page, event_page, ComponentKind, Cover, EventMeta, EventPage, Sequence,
+    command_page, event_page, ComponentKind, Cover, EventBook, EventMeta, EventPage, Sequence,
 };
 
 use angzarr_embedded::Any;
@@ -34,19 +34,35 @@ fn script<'w>(w: &'w Coordinator, name: &str) -> std::sync::MutexGuard<'w, Manag
     locked(&manager(w, name).script)
 }
 
-/// `handled`, `Evt of "agg" and Evt of "agg"`, as (aggregate, event) pairs.
+/// `handled`, `Evt of "agg" and Evt of "agg"`, as (aggregate, event)
+/// pairs; an event named alone (`PlayerReady`) is of the aggregate its
+/// first word names (`player`).
 fn handled_events(handled: &str) -> Vec<(String, String)> {
     handled
         .split(" and ")
-        .map(|one| {
-            let (event, aggregate) = one.split_once(" of ").expect("`Event of \"aggregate\"`");
-            (aggregate.trim_matches('"').to_string(), event.to_string())
+        .map(|one| match one.split_once(" of ") {
+            Some((event, aggregate)) => {
+                (aggregate.trim_matches('"').to_string(), event.to_string())
+            }
+            None => (first_word(one).to_lowercase(), one.to_string()),
         })
         .collect()
 }
 
+/// The first word of the CamelCase `name`.
+fn first_word(name: &str) -> &str {
+    let end = (name.char_indices().skip(1))
+        .find(|(_, c)| c.is_ascii_uppercase())
+        .map_or(name.len(), |(at, _)| at);
+    &name[..end]
+}
+
 #[given(regex = r#"^a process manager "(\w+)" owning aggregate "([\w-]+)", handling (.+)$"#)]
 fn handling(w: &mut Coordinator, name: String, aggregate: String, rest: String) {
+    let (rest, instance) = match rest.split_once(", with an instance for correlation ") {
+        Some((rest, correlation)) => (rest.to_string(), Some(correlation.trim_matches('"'))),
+        None => (rest.clone(), None),
+    };
     let (handled, own) = match rest.split_once(", whose own events are ") {
         Some((handled, own)) => (handled.to_string(), Some(own.to_string())),
         None => (rest, None),
@@ -58,6 +74,9 @@ fn handling(w: &mut Coordinator, name: String, aggregate: String, rest: String) 
     define(w, &name, &aggregate, &inputs);
     if let Some(own) = own {
         script(w, &name).events = Some(own.split(" and ").map(str::to_string).collect());
+    }
+    if let Some(correlation) = instance {
+        in_state(w, &name, correlation, "started");
     }
 }
 
@@ -1115,4 +1134,40 @@ async fn bus_delivers_again(w: &mut Coordinator, _event: String) {
 #[then("no output is sent again")]
 fn no_output_again(w: &mut Coordinator) {
     assert_eq!(sent_reserves(w), 1, "sent once");
+}
+
+#[when(
+    regex = r#"^"([\w-]+)" "([\w-]+)" records (\w+) in edition "([\w-]+)" under correlation "([^"]+)"$"#
+)]
+async fn records_in_edition_under(
+    w: &mut Coordinator,
+    aggregate: String,
+    name: String,
+    event: String,
+    edition: String,
+    correlation: String,
+) {
+    let cover = crate::tests::editions::in_edition(&w.cover(&aggregate, &name), Some(&edition));
+    w.begin();
+    w.record(&cover, &event, Some(&correlation)).await;
+}
+
+/// The process manager is handed the trigger in its edition, with its
+/// instance's history read in that edition: the fork ForkStream wrote, over
+/// main's events below it.
+#[then(regex = r#"^the process manager handles it in edition "([\w-]+)"$"#)]
+fn handles_in_edition(w: &mut Coordinator, edition: String) {
+    let name = the_pm(w);
+    let handed = script(w, &name).handed.clone();
+    assert_eq!(handed.len(), 1, "the edition's trigger only: {handed:?}");
+    let edition_of = |book: Option<&EventBook>| {
+        (book.and_then(|b| b.cover.as_ref())).and_then(|c| c.edition.clone())
+    };
+    assert_eq!(edition_of(handed[0].events.as_ref()), Some(edition.clone()));
+    let history = handed[0].history.as_ref().expect("its instance's history");
+    assert_eq!(edition_of(Some(history)), Some(edition));
+    assert!(
+        (history.pages.iter()).any(angzarr_embedded::angzarr_ports::is_fork),
+        "the history read in the fork: {history:?}"
+    );
 }
