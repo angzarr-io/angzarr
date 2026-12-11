@@ -452,6 +452,7 @@ name = "angzarr-store-transfer"
 version = "0.1.0"
 dependencies = [
  "angzarr-ports",
+ "angzarr-store-sqlite",
  "coded-diagnostic",
  "prost",
  "prost-reflect",

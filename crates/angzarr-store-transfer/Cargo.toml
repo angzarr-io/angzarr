@@ -33,6 +33,9 @@ serde_json = "1"
 [dev-dependencies]
 # The tests export MemoryStore.
 angzarr-ports = { path = "../angzarr-ports", features = ["memory"] }
+# A purged stream's export is tested on the store the apps export, its
+# tombstone written by its own purge (the `purge` feature).
+angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["purge"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 # The tests build stored messages as the ports keep them.
 prost-types = "0.14"

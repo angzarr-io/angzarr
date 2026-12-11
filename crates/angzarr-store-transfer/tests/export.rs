@@ -731,3 +731,38 @@ fn descriptor_pool_refuses_a_set_that_does_not_decode_by_its_index() {
         Some(ExportError::DescriptorSet { index: 2 })
     );
 }
+
+/// WHY: a purge leaves a tombstone, angzarr-ports' own `StreamClosed`,
+/// in the stream. A store Purge has touched must export with angzarr's
+/// descriptors alone: the app names its own payloads, never the
+/// framework's, and a caller adds nothing for a purged stream. The
+/// tombstone is written as the importer reads it, by name: its type URL
+/// and its `reason`.
+#[tokio::test]
+async fn a_store_holding_a_purged_stream_exports_with_no_descriptor_of_the_apps() {
+    use angzarr_ports::Purge as _;
+    let store = angzarr_store_sqlite::SqliteStore::open_in_memory()
+        .await
+        .unwrap();
+    store
+        .write(Write::append(
+            stream().domain,
+            stream(),
+            0,
+            &[page(0), page(1)],
+        ))
+        .await
+        .unwrap();
+    store.purge(stream(), 2).await.unwrap();
+    let file = exported(&store).await.expect("a purged stream exports");
+    let pages: Vec<Value> = lines(&file)
+        .into_iter()
+        .filter(|record| kind(record) == "page")
+        .collect();
+    assert_eq!(pages.len(), 1, "the purge left its tombstone alone");
+    assert_eq!(pages[0]["page"]["page"]["sequence"], "2");
+    assert_eq!(
+        pages[0]["page"]["page"]["event"],
+        serde_json::json!({"@type": "/angzarr.ports.v1.StreamClosed", "reason": "purged"})
+    );
+}
