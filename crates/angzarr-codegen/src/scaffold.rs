@@ -1521,7 +1521,10 @@ fn adapter_layers(packages: Vec<(String, TokenStream)>, domain: &[(&str, &str)])
     if let [] | [_] = layers.as_slice() {
         let layer = path(layers.first().copied().unwrap_or(DOMAIN));
         let items = packages.into_iter().map(|(_, items)| items);
+        // A projector of other packages' events alone names nothing of its
+        // own layer bare: the import is then unused.
         return quote! {
+            #[allow(unused_imports)]
             use #layer::*;
             #(#items)*
         };
@@ -1537,6 +1540,7 @@ fn adapter_layers(packages: Vec<(String, TokenStream)>, domain: &[(&str, &str)])
                 mod #module {
                     #[allow(unused_imports)]
                     use super::*;
+                    #[allow(unused_imports)]
                     use #layer::*;
                     #items
                 }

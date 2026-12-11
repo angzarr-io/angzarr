@@ -13,6 +13,7 @@ pub mod adapters {
     mod shapes_catalog_v1 {
         #[allow(unused_imports)]
         use super::*;
+        #[allow(unused_imports)]
         use crate::domain::catalog::*;
         /// `shapes.catalog.v1.CatalogState`, delegating to `crate::domain::catalog::Catalog` on its implementation, `crate::default_catalog::DefaultCatalog` unless another is named.
         #[derive(Clone, Debug, Default, PartialEq)]
@@ -139,6 +140,7 @@ pub mod adapters {
     mod shapes_order_v1 {
         #[allow(unused_imports)]
         use super::*;
+        #[allow(unused_imports)]
         use crate::domain::order::*;
         /// `shapes.order.v1.OrderState`, delegating to `crate::domain::order::Order` on its implementation, `crate::default_order::DefaultOrder` unless another is named.
         #[derive(Clone, Debug, Default, PartialEq)]
