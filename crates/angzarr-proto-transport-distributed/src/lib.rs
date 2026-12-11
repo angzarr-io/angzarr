@@ -27,8 +27,9 @@
 //!   answers, `DISTRIBUTED_REASON_*` (decision 14.104), with their `args()`
 //!   and `surface()`, [`REASONS_EN_US`] and [`reason_key_args`].
 //!
-//! [`angzarr_proto`] and [`angzarr_proto_component`], whose services the
-//! distributed layer calls remote handlers by, are re-exported.
+//! [`angzarr_proto`] and [`angzarr_proto_component`] are re-exported; the
+//! services the distributed layer calls remote handlers by are
+//! angzarr-proto-component's stubs, which need its `services` feature.
 
 pub use angzarr_proto;
 pub use angzarr_proto_component;

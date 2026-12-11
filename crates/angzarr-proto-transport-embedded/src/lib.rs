@@ -14,7 +14,8 @@
 //!
 //! A child serves the component contract over its socket:
 //! [`angzarr_proto_component`] and core's [`angzarr_proto`] are re-exported,
-//! so a host takes the transport whole through this crate.
+//! the service stubs only with angzarr-proto-component's `services` feature,
+//! which a host turns on itself (angzarr-embedded-host does).
 
 pub use angzarr_proto;
 pub use angzarr_proto_component;
