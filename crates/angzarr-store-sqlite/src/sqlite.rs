@@ -1,6 +1,6 @@
 //! SQLite: the shared statements rendered by sea-query's SQLite builder and
-//! run on sqlx, over the connections a handle holds from its open to its
-//! close (one connection for a store in memory; see `Conn`), read units on
+//! run on sqlx, over the connections the host handed it
+//! ([`SqliteStore::over`]) until its close (one connection for a store in memory; see `Conn`), read units on
 //! a file reading on read-only ones of their own; the schema created by
 //! `migrations/sqlite/`.
 //!

@@ -17,8 +17,9 @@
 //! - [`Opener::open_for_write`] opens it to write, creating its directory and
 //!   the file; [`Opener::open_existing`] opens it read-only and never
 //!   creates it, finding no store where there is no file.
-//! - Both migrate a store older than the build (angzarr-store-sqlite's every
-//!   open does), backing the store up beside itself first, and refusing,
+//! - Both migrate a store older than the build, backing it up first, as the
+//!   opener's [`Settings`] say (by default: migrate, the backup beside the
+//!   store), or refuse it untouched when they say so; both refuse,
 //!   untouched, a store newer than the build or one a migration failed or
 //!   changed in. This crate writes no SQL and takes no backup of its own.
 //! - A store written before the embedded store existed (an earlier event
