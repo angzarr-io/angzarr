@@ -5,7 +5,9 @@
 
 mod common;
 
-use angzarr_codegen::{adapters_with, markup_domain_with};
+use angzarr_codegen::{
+    ScaffoldConfig, adapters_with, markup_domain_with, register_with, scaffold_with,
+};
 use common::{descriptors, squash};
 
 /// Approvals and the scheduler, each its own package, with the policies
@@ -96,5 +98,82 @@ fn test_a_process_managers_handled_event_is_named_at_its_packages_layer() {
     assert!(
         adapters.contains("decode_message::<crate::domain::orders::OrderPlaced>"),
         "{adapters}"
+    );
+}
+
+/// A depot, and its policy declared in a package with no domain types.
+const SPLIT: &[&str] = &["split/v1/depot.proto", "split/policy/v1/route.proto"];
+const SPLIT_DOMAIN: &[(&str, &str)] = &[
+    ("split.v1", "crate::domain::depot"),
+    ("split.policy.v1", "crate::domain::route"),
+];
+
+/// A policy's interface is in its target's layer, so its adapter, its
+/// registration and its scaffolded implementation name it there, never at
+/// the layer of the package that declares the policy: with a path given for
+/// each package, that layer is another, or none.
+#[test]
+fn test_a_policys_interface_adapter_and_registration_agree_on_its_layer() {
+    let set = descriptors(SPLIT);
+    let layers =
+        markup_domain_with(&set, SPLIT, &[("split.v1", "crate::wire")], SPLIT_DOMAIN).unwrap();
+    let homes: Vec<&str> = layers
+        .iter()
+        .filter(|g| g.source.contains("pub trait RoutePolicy:"))
+        .map(|g| g.package.as_str())
+        .collect();
+    assert_eq!(homes, ["split.v1"]);
+    let adapters = squash(&adapters_with(&set, SPLIT, &[], SPLIT_DOMAIN).unwrap());
+    assert!(
+        adapters.contains("pubstructRoutePolicy<I:crate::domain::depot::RoutePolicy="),
+        "{adapters}"
+    );
+    assert!(
+        !adapters.contains("crate::domain::route"),
+        "the policy's package has no layer: {adapters}"
+    );
+    let register = squash(&register_with(&set, SPLIT, &[], "1.0.0", SPLIT_DOMAIN).unwrap());
+    assert!(
+        register.contains("pubfnregister_route_policy<I:crate::domain::depot::RoutePolicy>"),
+        "{register}"
+    );
+    let scaffold = scaffold_with(
+        &set,
+        SPLIT,
+        &[("split.v1", "crate::wire")],
+        SPLIT_DOMAIN,
+        &ScaffoldConfig::default(),
+    )
+    .unwrap();
+    let implementation = scaffold
+        .iter()
+        .find(|f| f.path == "default_route_policy.rs")
+        .expect("the policy's implementation");
+    assert!(
+        implementation
+            .source
+            .contains("use crate::domain::depot::*;"),
+        "{}",
+        implementation.source
+    );
+}
+
+/// A policy anchored in a package of policies alone reads its target's
+/// layer, where its interface, its markers and its choices are: its adapter
+/// is among its target's package's, never in a module of its own package
+/// importing a layer that package does not have.
+#[test]
+fn test_a_policys_adapter_reads_its_targets_layer() {
+    let adapters =
+        squash(&adapters_with(&descriptors(WIRING), WIRING, &[], WIRING_DOMAIN).unwrap());
+    assert!(
+        adapters.contains(
+            "pubstructApprovalsSchedulerPolicy<I:crate::domain::scheduler::ApprovalsSchedulerPolicy="
+        ),
+        "{adapters}"
+    );
+    assert!(
+        !adapters.contains("crate::domain::policies"),
+        "the policies' package has no layer: {adapters}"
     );
 }

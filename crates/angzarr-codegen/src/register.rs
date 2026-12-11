@@ -22,7 +22,7 @@ use crate::common::snake;
 use crate::error::CodegenError;
 use crate::model::{Component, ComponentKind};
 use crate::rust::{RUNTIME, ident, root};
-use crate::scaffold::{DOMAIN, application, file, rust_path};
+use crate::scaffold::{DOMAIN, application, file, home, rust_path};
 
 /// The generated registration of every component of the application
 /// declared in `files`, each with its generated descriptor at
@@ -101,7 +101,10 @@ fn registration(
         }
     });
     let first = everything(&kept, rules_version);
-    let registers = kept.iter().map(|c| one(c, domain, rules_version));
+    let registers = kept
+        .iter()
+        .map(|c| Ok(one(c, home(c, &components)?, domain, rules_version)))
+        .collect::<Result<Vec<_>, CodegenError>>()?;
     let source = file(quote! {
         #first
         #(#registers)*
@@ -162,14 +165,19 @@ fn function(component: &Component) -> syn::Ident {
 }
 
 /// `register_<component>(registry, implementation)`: the component's
-/// adapter over `implementation`, registered with its descriptor.
-fn one(component: &Component, domain: &[(&str, &str)], rules_version: &str) -> TokenStream {
+/// adapter over `implementation`, registered with its descriptor, bound by
+/// its interface in the layer of `home` ([`home`]).
+fn one(
+    component: &Component,
+    home: &str,
+    domain: &[(&str, &str)],
+    rules_version: &str,
+) -> TokenStream {
     let root = root();
     let function = function(component);
     let name = ident(&component.name);
     let layer: syn::Path =
-        syn::parse_str(rust_path(domain, component.anchor.package_name(), DOMAIN))
-            .expect("a path that parses");
+        syn::parse_str(rust_path(domain, home, DOMAIN)).expect("a path that parses");
     let table = format_ident!("{TABLE}");
     let component_name = &component.component_name;
     let descriptor = quote!(#root::GeneratedDescriptors::descriptor(#table, #component_name)?);

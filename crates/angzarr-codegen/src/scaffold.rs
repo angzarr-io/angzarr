@@ -212,7 +212,7 @@ pub fn scaffold_with(
         let mut implementation = ScaffoldFile::new(
             anchor,
             format!("{}.rs", component.default_module()),
-            impl_source(component, &stubs, wire, domain),
+            impl_source(component, home(component, &pool)?, &stubs, wire, domain),
             Owner::User,
         );
         if component.kind.is_stateful() {
@@ -380,7 +380,7 @@ fn policy_methods(
     paths: &crate::Paths,
 ) -> Result<Vec<Method>, CodegenError> {
     let target = component.target(pool)?;
-    let home = target.anchor.package_name();
+    let home = home(component, pool)?;
     let mut reactions = Vec::with_capacity(component.events.len());
     for event in &component.events {
         let ty = crate::rust::at_home_text(event, home, paths)?;
@@ -744,6 +744,7 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
 /// type, and their bodies, like every other, are `todo!()`.
 fn impl_source(
     component: &Component,
+    home: &str,
     methods: &[&Method],
     wire: &[(&str, &str)],
     domain: &[(&str, &str)],
@@ -754,7 +755,7 @@ fn impl_source(
     let package = component.anchor.package_name();
     let (wire, domain) = (
         rust_path(wire, package, WIRE),
-        rust_path(domain, package, DOMAIN),
+        rust_path(domain, home, DOMAIN),
     );
     let held = component.kind.is_stateful() && crate::rust::has_default(&component.anchor);
     let written = |m: &Method| m.body.filter(|_| held);
@@ -1268,7 +1269,7 @@ pub fn adapters_with(
                 aggregate_adapter(component, domain)
             }
         };
-        let package = component.anchor.package_name();
+        let package = home(component, &components)?;
         match packages.iter_mut().find(|(p, _)| p == package) {
             Some((_, items)) => items.extend(tokens),
             None => packages.push((package.to_string(), tokens)),
@@ -1320,6 +1321,20 @@ pub(crate) fn rust_path<'a>(
         .iter()
         .find(|(p, rust)| *p == package && syn::parse_str::<syn::Path>(rust).is_ok())
         .map_or(default, |(_, rust)| rust)
+}
+
+/// The package whose layer declares `component`'s interface, what every
+/// emitter asks: a policy's, its target's (beside the outputs it names,
+/// whatever package declares the policy); any other component's, its own.
+/// A policy whose target none of `components` owns is refused.
+pub(crate) fn home<'a>(
+    component: &'a Component,
+    components: &'a [Component],
+) -> Result<&'a str, crate::error::MarkupError> {
+    Ok(match component.kind {
+        ComponentKind::Policy => component.target(components)?.anchor.package_name(),
+        _ => component.anchor.package_name(),
+    })
 }
 
 /// The adapters of each package, reading its domain layer: over one layer,
@@ -1381,10 +1396,11 @@ struct Adapter {
 }
 
 impl Adapter {
-    fn of(component: &Component, domain: &[(&str, &str)]) -> Adapter {
+    /// `component`'s adapter, its interface in the layer of `home`
+    /// ([`home`]).
+    fn of(component: &Component, home: &str, domain: &[(&str, &str)]) -> Adapter {
         let layer: syn::Path =
-            syn::parse_str(rust_path(domain, component.anchor.package_name(), DOMAIN))
-                .expect("a path that parses");
+            syn::parse_str(rust_path(domain, home, DOMAIN)).expect("a path that parses");
         let module = format_ident!("{}", component.default_module());
         let default = format_ident!("{}", component.default_impl());
         let name = ident(&component.name);
@@ -1487,7 +1503,7 @@ fn aggregate_imports(component: &Component, markup: &mut Vec<&'static str>) {
 /// An aggregate's adapter: a handler per input, delegating to its
 /// interface, and the kernel's traits ([`crate::kernel::aggregate`]).
 fn aggregate_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStream {
-    let adapter = Adapter::of(component, domain);
+    let adapter = Adapter::of(component, component.anchor.package_name(), domain);
     let snapshots = snapshots(component, &adapter, domain);
     let declaration = adapter.declaration(component);
     let Adapter {
@@ -1542,7 +1558,7 @@ fn process_manager_adapter(
     paths: &crate::Paths,
     domain: &[(&str, &str)],
 ) -> Result<TokenStream, CodegenError> {
-    let adapter = Adapter::of(component, domain);
+    let adapter = Adapter::of(component, component.anchor.package_name(), domain);
     let snapshots = snapshots(component, &adapter, domain);
     let declaration = adapter.declaration(component);
     let Adapter {
@@ -1810,7 +1826,8 @@ fn policy_adapter(
     paths: &crate::Paths,
     domain: &[(&str, &str)],
 ) -> Result<TokenStream, CodegenError> {
-    let adapter = Adapter::of(component, domain);
+    let home = home(component, components)?;
+    let adapter = Adapter::of(component, home, domain);
     let declaration = adapter.declaration(component);
     let Adapter {
         interface, head, ..
@@ -1826,8 +1843,7 @@ fn policy_adapter(
     };
     let source_tys: Vec<syn::Ident> = sources.iter().map(|source| ident(&source.name)).collect();
     let target_ty = ident(&target.name);
-    // Its events, each named from its target's layer, its interface's.
-    let home = target.anchor.package_name();
+    // Its events, each named from its interface's layer.
     let events = (component.events.iter())
         .map(|event| crate::rust::at_home(event, home, paths))
         .collect::<Result<Vec<_>, _>>()?;
@@ -1882,7 +1898,7 @@ fn policy_adapter(
 }
 
 fn projector_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStream {
-    let adapter = Adapter::of(component, domain);
+    let adapter = Adapter::of(component, component.anchor.package_name(), domain);
     let declaration = adapter.declaration(component);
     let Adapter {
         interface, head, ..
@@ -1953,12 +1969,8 @@ pub fn markup_domain_with(
     let paths = crate::Paths::of(wire, domain);
     for component in application(&components) {
         let methods = interface_methods(component, &components, &paths)?;
-        let home = match component.kind {
-            ComponentKind::Policy => component.target(&components)?,
-            _ => component,
-        };
         let layer = packages
-            .entry(home.anchor.package_name().to_string())
+            .entry(home(component, &components)?.to_string())
             .or_default();
         if component.kind.is_stateful() && component.name == component.anchor.name() {
             return Err(crate::error::ProtoError::StateName {
@@ -1971,11 +1983,12 @@ pub fn markup_domain_with(
         names.extend(fact_choice(component));
         let choices = match component.kind {
             ComponentKind::Policy => {
+                let target = component.target(&components)?;
                 names.push(sent_command_name(component));
-                names.extend(refusal_choice(component, home));
+                names.extend(refusal_choice(component, target));
                 Some(crate::rust::policy_choices(
                     component,
-                    home,
+                    target,
                     &components,
                     &paths,
                 )?)
