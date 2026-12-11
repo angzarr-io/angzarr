@@ -621,6 +621,13 @@ fn dropping_the_host_does_not_wait_for_its_children() {
 /// from that runtime, and stopped there.
 #[test]
 fn the_host_runs_on_the_callers_runtime() {
+    let test = concat!(module_path!(), "::the_host_runs_on_the_callers_runtime");
+    crate::alone::alone(test, host_on_the_callers_runtime);
+}
+
+/// The host of [`the_host_runs_on_the_callers_runtime`], in its own
+/// process: every thread it gains is the caller's runtime's.
+fn host_on_the_callers_runtime() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .thread_name("the-caller")
         .enable_all()
@@ -671,7 +678,8 @@ fn polled_outside_tokio<F: std::future::Future>(future: F) -> F::Output {
 }
 
 /// The names of this process's threads, each with its id: what a host
-/// that spawned a thread would add.
+/// that spawned a thread would add. A test counting them runs alone in its
+/// process ([`crate::alone`]).
 fn threads() -> std::collections::BTreeSet<String> {
     std::fs::read_dir("/proc/self/task")
         .unwrap()

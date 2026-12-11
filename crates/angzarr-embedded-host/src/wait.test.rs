@@ -23,7 +23,8 @@ use crate::stores::OneStore;
 use crate::App;
 
 /// The threads this process runs now, as the kernel sees them
-/// (`/proc/self/task`): the seam a wait that starts a thread shows in.
+/// (`/proc/self/task`): the seam a wait that starts a thread shows in. A
+/// test counting them runs alone in its process ([`crate::alone`]).
 fn threads() -> usize {
     std::fs::read_dir("/proc/self/task")
         .expect("procfs lists this process's threads")
@@ -53,6 +54,16 @@ fn paused() -> tokio::runtime::Runtime {
 #[cfg(target_os = "linux")]
 #[test]
 fn waits_pending_together_start_no_thread_and_end_on_the_hosts_clock() {
+    let test = concat!(
+        module_path!(),
+        "::waits_pending_together_start_no_thread_and_end_on_the_hosts_clock"
+    );
+    crate::alone::alone(test, waits_pending_together);
+}
+
+/// The waits of [`waits_pending_together_start_no_thread_and_end_on_the_hosts_clock`],
+/// in its own process.
+fn waits_pending_together() {
     let runtime = paused();
     let wait = TokioWait::new();
     runtime.block_on(async {
@@ -210,6 +221,16 @@ impl ProjectorHandler for Silent {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_apps_simple_call_is_timed_on_the_hosts_clock_with_no_thread() {
+    let test = concat!(
+        module_path!(),
+        "::an_apps_simple_call_is_timed_on_the_hosts_clock_with_no_thread"
+    );
+    crate::alone::alone(test, an_apps_simple_call_timed);
+}
+
+/// The call of [`an_apps_simple_call_is_timed_on_the_hosts_clock_with_no_thread`],
+/// in its own process.
+fn an_apps_simple_call_timed() {
     let runtime = paused();
     runtime.block_on(async {
         let mut registry = Registry::new();
