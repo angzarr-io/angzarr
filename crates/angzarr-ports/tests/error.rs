@@ -210,6 +210,11 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Invalid,
         ),
         (
+            StoreError::ImportTargetNotEmpty,
+            code!("store-import-target-not-empty"),
+            Invalid,
+        ),
+        (
             StoreError::WireNewerThanBuild {
                 stamped: 2,
                 build: 1,

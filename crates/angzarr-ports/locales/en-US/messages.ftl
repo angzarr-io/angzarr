@@ -36,3 +36,4 @@ store-wire-unrecognised = row { $sequence } of stream { $stream } in the { $tabl
 store-wire-unknown-version = a stored row is marked wire version { $wire }, which this build has no decoder for
 store-wire-legacy-transient = the store was written in an older wire version and holds { $outbox } pending outbox entries and { $dead_letters } dead letters, which cannot be carried across: clear them with the build that wrote them, then open it again
 store-backup-exists = no backup was written: something is already at { $target }
+store-import-target-not-empty = nothing was imported: an import lands only into an empty store, and this one holds rows

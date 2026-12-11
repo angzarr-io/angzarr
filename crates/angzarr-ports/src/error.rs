@@ -136,6 +136,9 @@ pub enum StoreError {
     /// as the adapter names it: a backup never overwrites. Nothing was
     /// written.
     BackupExists { target: String },
+    /// An import ([`Import`](crate::Import)) into a store that holds a
+    /// row: an import lands only into an empty store. Nothing was written.
+    ImportTargetNotEmpty,
     /// A store a newer wire package wrote (decision 14.113): its stamp's
     /// newest version, `stamped`, is beyond the newest this build decodes,
     /// `build`. Refused at open, untouched: run a build at least as new.
@@ -280,6 +283,7 @@ impl StoreError {
             | StoreError::MigrationUnknown { .. }
             | StoreError::MigrationIrreversible { .. }
             | StoreError::BackupExists { .. }
+            | StoreError::ImportTargetNotEmpty
             | StoreError::WireNewerThanBuild { .. }
             | StoreError::WireUnknownVersion { .. }
             | StoreError::WireLegacyTransient { .. } => None,
@@ -396,6 +400,7 @@ impl StoreError {
                 code!("store-migration-irreversible")
             }
             StoreError::BackupExists { .. } => code!("store-backup-exists"),
+            StoreError::ImportTargetNotEmpty => code!("store-import-target-not-empty"),
             StoreError::WireNewerThanBuild { .. } => code!("store-wire-newer-than-build"),
             StoreError::WireUnrecognised { .. } => code!("store-wire-unrecognised"),
             StoreError::WireUnknownVersion { .. } => code!("store-wire-unknown-version"),
@@ -477,6 +482,7 @@ impl StoreError {
                 vec![("version", Arg::Uint(*version))]
             }
             StoreError::BackupExists { target } => vec![("target", Arg::Str(target.clone()))],
+            StoreError::ImportTargetNotEmpty => Vec::new(),
             StoreError::WireNewerThanBuild { stamped, build } => vec![
                 ("stamped", Arg::Uint(u64::from(*stamped))),
                 ("build", Arg::Uint(u64::from(*build))),
@@ -522,6 +528,7 @@ impl StoreError {
             | StoreError::EditionEnded { .. } => Recovery::Invalid,
             StoreError::NewerThanBuild { .. }
             | StoreError::BackupExists { .. }
+            | StoreError::ImportTargetNotEmpty
             | StoreError::MigrationUnknown { .. }
             | StoreError::MigrationIrreversible { .. }
             | StoreError::WireNewerThanBuild { .. }
@@ -629,6 +636,7 @@ pub(crate) fn samples() -> Vec<StoreError> {
         StoreError::BackupExists {
             target: "state.db.pre-3-20261031T000000Z".to_string(),
         },
+        StoreError::ImportTargetNotEmpty,
         StoreError::WireNewerThanBuild {
             stamped: 2,
             build: 1,

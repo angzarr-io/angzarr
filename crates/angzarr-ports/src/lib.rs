@@ -97,6 +97,7 @@ pub mod without_purge {}
 
 mod changes;
 mod error;
+pub mod import;
 mod notify;
 mod send;
 mod store;
@@ -130,9 +131,10 @@ pub use send::{MaybeSend, MaybeSync};
 pub use store::Purge;
 pub use store::{
     edition_ended, is_ended, is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, ListStreams,
-    Mark, Outbox, OutboxEntry, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit,
-    ReadUntilTime, SnapshotStore, Store, Watch, Write, Written,
+    DeadLetterStore, EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, Import,
+    ImportRow, Imported, ListStreams, Mark, Outbox, OutboxEntry, PositionStore, Processed,
+    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, Store, Watch, Write,
+    Written,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use wire::{Shape, WireStamp, WireVersion};

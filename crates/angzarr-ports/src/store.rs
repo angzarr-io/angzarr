@@ -854,6 +854,69 @@ pub trait Export: MaybeSend + MaybeSync {
     fn export(&self) -> impl Future<Output = Result<Vec<ExportRow>, StoreError>> + MaybeSend;
 }
 
+// ================================================================= import
+
+/// One row an import lands: a typed row of the current proto generation,
+/// which the store encodes and stamps as its own build writes any row. An
+/// exported row's bytes are not an import's: an older export is brought to
+/// the current generation first (angzarr-store-transfer).
+#[derive(Clone, PartialEq, Debug)]
+pub enum ImportRow {
+    /// One of a stream's own pages, landing at its own sequence with its
+    /// own meta, never restamped.
+    Page { stream: Cover, page: EventPage },
+    /// The stream's snapshot.
+    Snapshot { stream: Cover, snapshot: Snapshot },
+    /// A handler's position on the stream: no owner and no [`Mark`], as it
+    /// was; a later write moves it from there. 0 is none.
+    Position {
+        stream: Cover,
+        handler: String,
+        next: u64,
+    },
+    /// A dead letter, under its own key ([`DeadLetter::key`]).
+    DeadLetter(DeadLetter),
+}
+
+/// What an import landed: how many streams held any row, and how many rows
+/// of each kind.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Imported {
+    pub streams: u64,
+    pub pages: u64,
+    pub snapshots: u64,
+    pub positions: u64,
+    pub dead_letters: u64,
+}
+
+/// Opt-in: an exported store's rows landed into an EMPTY store, at once:
+/// the one write that is no handling step's, the offline crossing of a
+/// proto generation (decision 14.130, ruling A17; B1's sanctioned bulk
+/// move), never a repair path.
+///
+/// - **Empty target only.** A store holding any event, snapshot, position,
+///   dead letter or outbox entry is refused
+///   [`StoreError::ImportTargetNotEmpty`], and nothing is written.
+/// - **Atomic.** All of it lands, or none: after any refusal the store is
+///   still empty. Watchers see one commit, and the change feed one touch
+///   per stream.
+/// - **As given.** Each page lands at its own sequence with its own meta;
+///   nothing is restamped and no expected length is checked.
+/// - **The store's shape, judged whole** ([`crate::import::plan`]): every
+///   stream as stores keep it (dense from its start or its latest
+///   tombstone, holes below that tombstone as purges leave them; an
+///   edition stream forked once, at or below its parent's head as
+///   imported, ended last), whatever order its rows come in; parent
+///   editions land before the streams forked from them. A later row of a
+///   snapshot, position or dead letter replaces an earlier one, as a write
+///   does.
+pub trait Import: MaybeSend + MaybeSync {
+    fn import(
+        &self,
+        rows: &[ImportRow],
+    ) -> impl Future<Output = Result<Imported, StoreError>> + MaybeSend;
+}
+
 // ========================================== shared handles: Arc<T> (base)
 
 impl<T: EventStore + ?Sized> EventStore for Arc<T> {

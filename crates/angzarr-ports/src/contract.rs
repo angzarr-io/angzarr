@@ -53,6 +53,10 @@
 //! | `shared_handles_export` (was `export_pair`) | [`Export`] | two handles |
 //! | `export_dead_letters` | [`Export`], [`DeadLetterStore`] | a store |
 //! | `export_every_kind` | [`Export`], [`DeadLetterStore`], [`Outbox`] | a store |
+//! | `import` | [`Import`] | a store |
+//! | `import_dead_letters` | [`Import`], [`DeadLetterStore`] | a store |
+//! | `import_watch` | [`Import`], [`Watch`] | a store |
+//! | `export_import` | [`Import`], [`Export`], [`DeadLetterStore`] | a store |
 //! | `migrations` | [`Migrations`] | an opened store |
 //! | `backup` | [`Migrations`], [`Backup`] | a [`BackupFixture`] |
 //! | `migrate_on_open` | [`Migrations`] | an [`OpenFixture`] |
@@ -126,8 +130,8 @@ use crate::notify::CommitNotify;
 use crate::store::Purge;
 use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export,
-    ExportRow, ListStreams, Mark, Outbox, OutboxEntry, Processed, ReadByCorrelation, ReadStore,
-    ReadUnit, ReadUntilTime, Store, Watch, Write, Written,
+    ExportRow, Import, ImportRow, Imported, ListStreams, Mark, Outbox, OutboxEntry, Processed,
+    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Store, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -4424,6 +4428,325 @@ where
     );
 }
 
+// ------------------------------------------------------------------ import
+
+/// `pages` of `stream` as import rows.
+fn page_rows(stream: StreamRef<'_>, pages: &[EventPage]) -> Vec<ImportRow> {
+    pages
+        .iter()
+        .map(|page| ImportRow::Page {
+            stream: stream.to_cover(),
+            page: page.clone(),
+        })
+        .collect()
+}
+
+/// The store's import of `rows`, which must land.
+async fn imported<S: Import>(store: &S, rows: &[ImportRow], what: &str) -> Imported {
+    match store.import(rows).await {
+        Ok(imported) => imported,
+        Err(e) => panic!("{what}: the import is refused: {e}"),
+    }
+}
+
+/// `stream`'s pages from 0, as the store reads them.
+async fn pages_read<S: Store>(store: &S, stream: StreamRef<'_>) -> Vec<EventPage> {
+    store.read(stream, 0, None).await.unwrap().pages
+}
+
+/// I1: an import lands only into an empty store: into one holding a row,
+/// a second import included, it is refused and lands nothing.
+pub async fn an_import_into_a_store_holding_a_row_is_refused_and_lands_nothing<S>(store: S)
+where
+    S: Store + Import,
+{
+    let (first, second) = (main_stream("account", 1), main_stream("account", 2));
+    imported(
+        &store,
+        &page_rows(first, &[page(0, 1)]),
+        "into an empty store",
+    )
+    .await;
+    assert_eq!(
+        store.import(&page_rows(second, &[page(0, 2)])).await,
+        Err(StoreError::ImportTargetNotEmpty),
+        "an import into a store holding a row is refused"
+    );
+    assert_eq!(pages_read(&store, second).await, [], "nothing of it landed");
+    assert_eq!(
+        pages_read(&store, first).await,
+        [page(0, 1)],
+        "and nothing moved"
+    );
+}
+
+/// I2: an import lands whole or not at all: a stream with a hole refuses
+/// the whole import, its other streams included.
+pub async fn an_import_lands_whole_or_not_at_all<S>(store: S)
+where
+    S: Store + Import,
+{
+    let (whole, holed) = (main_stream("account", 1), main_stream("ledger", 1));
+    let mut rows = page_rows(whole, &[page(0, 1), page(1, 2)]);
+    rows.extend(page_rows(holed, &[page(0, 3), page(2, 4)]));
+    assert_eq!(
+        store.import(&rows).await,
+        Err(StoreError::discontinuous(holed, 1, 2)),
+        "a hole is refused"
+    );
+    assert_eq!(
+        pages_read(&store, whole).await,
+        [],
+        "no stream of it landed"
+    );
+    assert_eq!(pages_read(&store, holed).await, []);
+    imported(
+        &store,
+        &page_rows(whole, &[page(0, 1)]),
+        "the store is still empty",
+    )
+    .await;
+}
+
+/// I3: each page lands at its own sequence with its own meta (cause,
+/// correlation, instant, rules), never restamped, and is found by its
+/// command as a written one is.
+pub async fn an_import_keeps_each_pages_sequence_and_meta<S>(store: S)
+where
+    S: Store + Import,
+{
+    let s = main_stream("account", 1);
+    let pages = [correlated(0, 1, 7), page(1, 2), fact_page(2, "pi_1")];
+    let counted = imported(&store, &page_rows(s, &pages), "three pages").await;
+    assert_eq!(
+        counted,
+        Imported {
+            streams: 1,
+            pages: 3,
+            ..Imported::default()
+        }
+    );
+    assert_eq!(pages_read(&store, s).await, pages, "each page as given");
+    assert_eq!(store.head(s).await.unwrap().last_recorded_at, Some(at(2)));
+    assert_eq!(
+        store.find_command(s, command(2)).await.unwrap(),
+        [page(1, 2)],
+        "found by its command"
+    );
+}
+
+/// I4: a purged stream lands as purges leave it: main's from its
+/// tombstone, an ended edition stream's fork, end and tombstone with the
+/// hole between; a later write continues after the tombstone.
+pub async fn an_import_takes_a_purged_stream_as_purges_leave_it<S>(store: S)
+where
+    S: Store + Import,
+{
+    let main = main_stream("account", 1);
+    let forked = edition_stream("account", 1, "x");
+    let mains = [crate::tombstone::page(5), page(6, 1)];
+    let own = [created_page(3), ended_page(8), crate::tombstone::page(9)];
+    let mut rows = page_rows(main, &mains);
+    rows.extend(page_rows(forked, &own));
+    imported(&store, &rows, "purged streams").await;
+    assert_eq!(pages_read(&store, main).await, mains);
+    assert_eq!(store.head(main).await.unwrap().next_sequence, 7);
+    assert_eq!(
+        pages_read(&store, forked).await,
+        own,
+        "main's below the fork are gone"
+    );
+    assert_eq!(store.head(forked).await.unwrap().next_sequence, 10);
+    assert_eq!(
+        append(&store, main, 7, &[page(7, 2)]).await,
+        Ok(8),
+        "a write continues after the tombstone"
+    );
+}
+
+/// I5: the purge's allowance is a hole below the latest tombstone, never
+/// one above it.
+pub async fn an_import_refuses_a_hole_above_the_latest_tombstone<S>(store: S)
+where
+    S: Store + Import,
+{
+    let s = main_stream("account", 1);
+    let rows = page_rows(s, &[crate::tombstone::page(5), page(7, 1)]);
+    assert_eq!(
+        store.import(&rows).await,
+        Err(StoreError::discontinuous(s, 6, 7))
+    );
+    assert_eq!(pages_read(&store, s).await, []);
+}
+
+/// I6: the store orders editions parent first: a stream forked from an
+/// edition, given before its parent's rows, lands and reads through its
+/// ancestors.
+pub async fn an_import_lands_a_child_edition_before_its_parent_in_row_order<S>(store: S)
+where
+    S: Store + Import,
+{
+    let main = main_stream("account", 1);
+    let (a, b) = (
+        edition_stream("account", 1, "a"),
+        edition_stream("account", 1, "b"),
+    );
+    let mut rows = page_rows(b, &[created_from(2, "a"), page(3, 3)]);
+    rows.extend(page_rows(a, &[created_page(1), page(2, 2)]));
+    rows.extend(page_rows(main, &[page(0, 0), page(1, 1)]));
+    imported(&store, &rows, "a child edition first").await;
+    assert_eq!(
+        pages_read(&store, b).await,
+        [
+            page(0, 0),
+            created_page(1),
+            created_from(2, "a"),
+            page(3, 3)
+        ],
+        "main's below a's fork, a's below b's, then b's own"
+    );
+}
+
+/// I7: the edition rules hold on an import as on a write: an edition
+/// stream with no fork, or an event after its end, is refused.
+pub async fn an_import_refuses_an_unforked_edition_stream_or_an_event_after_its_end<S>(store: S)
+where
+    S: Store + Import,
+{
+    let main = main_stream("account", 1);
+    let forked = edition_stream("account", 1, "x");
+    let mut unforked = page_rows(main, &[page(0, 1)]);
+    unforked.extend(page_rows(forked, &[page(1, 2)]));
+    assert_eq!(
+        store.import(&unforked).await,
+        Err(StoreError::edition_not_forked(forked))
+    );
+    let mut after_end = page_rows(main, &[page(0, 1)]);
+    after_end.extend(page_rows(
+        forked,
+        &[created_page(1), ended_page(2), page(3, 2)],
+    ));
+    assert_eq!(
+        store.import(&after_end).await,
+        Err(StoreError::edition_ended(forked))
+    );
+    assert_eq!(pages_read(&store, main).await, [], "nothing landed");
+}
+
+/// I8: an imported position reads back, and its handler moves it from
+/// there with an ordinary conditional mark.
+pub async fn an_imported_position_reads_back_and_a_handler_resumes_from_it<S>(store: S)
+where
+    S: Store + Import,
+{
+    let s = main_stream("account", 1);
+    let mut rows = page_rows(s, &[page(0, 1), page(1, 2), page(2, 3)]);
+    rows.push(ImportRow::Position {
+        stream: s.to_cover(),
+        handler: "h".to_string(),
+        next: 2,
+    });
+    imported(&store, &rows, "a position").await;
+    assert_eq!(store.position(key("h", s)).await.unwrap(), 2);
+    let marks = [mark(key("h", s), 2, 3)];
+    store
+        .write(Write::marks("h", &marks))
+        .await
+        .expect("the handler resumes from the imported position");
+    assert_eq!(store.position(key("h", s)).await.unwrap(), 3);
+}
+
+/// I9: an imported snapshot reads back as the stream's.
+pub async fn an_imported_snapshot_reads_back<S>(store: S)
+where
+    S: Store + Import,
+{
+    let s = main_stream("account", 1);
+    let mut rows = page_rows(s, &[page(0, 1), page(1, 2)]);
+    rows.push(ImportRow::Snapshot {
+        stream: s.to_cover(),
+        snapshot: snapshot(1, "v1"),
+    });
+    imported(&store, &rows, "a snapshot").await;
+    assert_eq!(
+        store.read_snapshot(s).await.unwrap(),
+        Some(snapshot(1, "v1"))
+    );
+}
+
+/// I10: an imported dead letter reads back by its key and with its stream.
+pub async fn an_imported_dead_letter_reads_back_by_key<S>(store: S)
+where
+    S: Store + Import + DeadLetterStore,
+{
+    let s = main_stream("refused", 1);
+    let letter = dead_letter(s, DeadLetterAt::Command(command(7)), "c", 1);
+    imported(
+        &store,
+        &[ImportRow::DeadLetter(letter.clone())],
+        "a letter alone",
+    )
+    .await;
+    assert_eq!(
+        store.dead_letter(letter.key().unwrap()).await.unwrap(),
+        Some(letter.clone())
+    );
+    assert_eq!(store.dead_letters(s).await.unwrap(), [letter]);
+}
+
+/// I11: watchers see an import: the change token moves.
+pub async fn an_import_moves_the_change_token<S>(store: S)
+where
+    S: Store + Import + Watch,
+{
+    let before = steady(&store, "before the import").await;
+    imported(
+        &store,
+        &page_rows(main_stream("account", 1), &[page(0, 1)]),
+        "a page",
+    )
+    .await;
+    assert_ne!(
+        store.change_token().await.unwrap(),
+        before,
+        "an import is a commit"
+    );
+}
+
+/// I12: the round trip: an export of an imported store is the rows
+/// imported, each kind, in the export's order.
+pub async fn export_of_an_import_is_its_rows<S>(store: S)
+where
+    S: Store + Import + Export + DeadLetterStore,
+{
+    let main = main_stream("account", 1);
+    let forked = edition_stream("account", 1, "x");
+    let mains = [page(0, 1), page(1, 2)];
+    let own = [created_page(1), page(2, 3)];
+    let letter = dead_letter(main, DeadLetterAt::Sequence(1), "p", 4);
+    let mut rows = page_rows(main, &mains);
+    rows.push(ImportRow::Snapshot {
+        stream: main.to_cover(),
+        snapshot: snapshot(1, "v1"),
+    });
+    rows.push(ImportRow::Position {
+        stream: main.to_cover(),
+        handler: "p".to_string(),
+        next: 2,
+    });
+    rows.push(ImportRow::DeadLetter(letter.clone()));
+    rows.extend(page_rows(forked, &own));
+    imported(&store, &rows, "every kind").await;
+    let mut want = pages_of(main, &mains);
+    want.extend([
+        Exported::Snapshot(main.to_cover(), snapshot(1, "v1")),
+        Exported::Position(main.to_cover(), "p".to_string(), 2),
+        Exported::DeadLetter(Box::new(letter)),
+    ]);
+    want.extend(pages_of(forked, &own));
+    assert_eq!(export_of(&store, "the imported store").await, want);
+}
+
 // ------------------------------------------------------------------- macro
 
 /// The checks of the shared-handles capability, by name: every check that
@@ -4658,6 +4981,34 @@ macro_rules! store_contract {
     (export_every_kind, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             export_yields_every_row_kind_once,
+        );
+    };
+    (import, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            an_import_into_a_store_holding_a_row_is_refused_and_lands_nothing,
+            an_import_lands_whole_or_not_at_all,
+            an_import_keeps_each_pages_sequence_and_meta,
+            an_import_takes_a_purged_stream_as_purges_leave_it,
+            an_import_refuses_a_hole_above_the_latest_tombstone,
+            an_import_lands_a_child_edition_before_its_parent_in_row_order,
+            an_import_refuses_an_unforked_edition_stream_or_an_event_after_its_end,
+            an_imported_position_reads_back_and_a_handler_resumes_from_it,
+            an_imported_snapshot_reads_back,
+        );
+    };
+    (import_dead_letters, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            an_imported_dead_letter_reads_back_by_key,
+        );
+    };
+    (import_watch, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            an_import_moves_the_change_token,
+        );
+    };
+    (export_import, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            export_of_an_import_is_its_rows,
         );
     };
     (migrations, $(#[$t:meta])+, $f:expr) => {
