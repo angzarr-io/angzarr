@@ -19,7 +19,7 @@
 //!
 //! Every component is listed in the config, in-process policies and
 //! projectors too, each by its name from the protos
-//! ([`crate::component_name`]) and with its `kind`. The config is read
+//! ([`crate::component_names`]) and with its `kind`. The config is read
 //! through angzarr-embedded-host-config, the schema angzarr-embedded-host
 //! runs: stamped `schema_version`, read strictly, so an unknown key or
 //! value, or a missing `kind`, is refused with the reader's error naming
