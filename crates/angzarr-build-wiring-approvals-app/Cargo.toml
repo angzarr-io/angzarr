@@ -1,0 +1,25 @@
+# A test-only member: the wiring fixture's approvals aggregate, an application's
+# crate of one aggregate, its wire types, domain layer, adapters,
+# descriptors and registration generated from its own proto alone. It
+# depends on no other aggregate's crate and none depends on it but the
+# wiring crate (angzarr-build-wiring-app), which generates the policies
+# between them and reads this crate's public domain layer.
+[package]
+name = "angzarr-build-wiring-approvals-app"
+version = "0.0.0"
+description = "Test-only: the wiring fixture's approvals aggregate, a crate of its own."
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish = false
+rust-version = "1.96"
+
+[dependencies]
+angzarr-embedded = { path = "../angzarr-embedded" }
+prost.workspace = true
+
+[build-dependencies]
+angzarr-build.workspace = true
+
+[lints]
+workspace = true

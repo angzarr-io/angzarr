@@ -1,0 +1,32 @@
+# A test-only member: the wiring fixture's policies, the two each way
+# between approvals and the scheduler, generated alone in a wiring crate
+# (decision 14.153) by `angzarr_build::policies`, reading each aggregate's
+# crate (angzarr-build-wiring-approvals-app, -scheduler-app) through its
+# public domain layer; and the application they make, run. Neither
+# aggregate crate depends on the other: that this crate builds is the proof
+# a two-way pair needs no dependency cycle. Its test (tests/run.rs) runs
+# the app's binary against this tree's crates.
+[package]
+name = "angzarr-build-wiring-app"
+version = "0.0.0"
+description = "Test-only: the wiring fixture's policies, generated alone in a wiring crate, and run."
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish = false
+rust-version = "1.96"
+
+[dependencies]
+angzarr-build-wiring-approvals-app = { path = "../angzarr-build-wiring-approvals-app" }
+angzarr-build-wiring-scheduler-app = { path = "../angzarr-build-wiring-scheduler-app" }
+angzarr-embedded = { path = "../angzarr-embedded" }
+angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+# The App is async, on the caller's runtime, which is tokio's
+# (angzarr-embedded-host), already in the graph through it.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[build-dependencies]
+angzarr-build.workspace = true
+
+[lints]
+workspace = true

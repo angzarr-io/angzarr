@@ -90,6 +90,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-build-wiring-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-build-wiring-approvals-app",
+ "angzarr-build-wiring-scheduler-app",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
+ "tokio",
+]
+
+[[package]]
+name = "angzarr-build-wiring-approvals-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "prost",
+]
+
+[[package]]
+name = "angzarr-build-wiring-scheduler-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "prost",
+]
+
+[[package]]
 name = "angzarr-bus"
 version = "0.1.0"
 dependencies = [

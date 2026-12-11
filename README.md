@@ -74,6 +74,9 @@ the `LICENSE-*` files, `deny.toml` and this table to it.
 | `angzarr-build-buyin-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the buy-in fixture app, generated and run by angzarr-embedded-host |
 | `angzarr-build-kinds-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the kinds fixture app, generated and run, with components written by hand |
 | `angzarr-build-surface-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the authoring surface, components declared in the app's own protos |
+| `angzarr-build-wiring-approvals-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the wiring fixture's approvals aggregate, a crate of its own |
+| `angzarr-build-wiring-scheduler-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the wiring fixture's scheduler aggregate, a crate of its own |
+| `angzarr-build-wiring-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the wiring fixture's policies, generated alone in a wiring crate, and run |
 | `archlint` | C | `Apache-2.0 OR BSD-3-Clause` | module-level architecture rules for a workspace |
 | `angzarr-store-remote` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams |
 | `angzarr-bus-nats` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the NATS JetStream adapter of the bus transport port (native only) |
