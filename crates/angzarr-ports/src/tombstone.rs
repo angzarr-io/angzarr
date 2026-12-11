@@ -12,28 +12,17 @@
 //! destroyed.
 //!
 //! The tombstone is an ordinary [`EventPage`] whose body is the event arm,
-//! an `Any` of [`StreamClosed`] under [`StreamClosed::type_url`]. It carries
-//! no `meta`: a purge has no cause, clock or rules of its own.
+//! an `Any` of [`StreamClosed`] (the spec's `io.angzarr.v1.StreamClosed`,
+//! decision 14.68) under [`StreamClosed::type_url`]. It carries no `meta`:
+//! a purge has no cause, clock or rules of its own.
 
+pub use angzarr_proto::v1::StreamClosed;
 use angzarr_proto::v1::{event_page, EventPage, Sequence};
 use prost::Name;
 use prost_types::Any;
 
 /// The reason a purge gives.
 pub const PURGED: &str = "purged";
-
-/// The event a purge appends: the stream's earlier events were deleted.
-#[derive(Clone, PartialEq, Eq, Hash, prost::Message)]
-pub struct StreamClosed {
-    /// Why the events were deleted ([`PURGED`] for a purge).
-    #[prost(string, tag = "1")]
-    pub reason: String,
-}
-
-impl Name for StreamClosed {
-    const NAME: &'static str = "StreamClosed";
-    const PACKAGE: &'static str = "angzarr.ports.v1";
-}
 
 /// The tombstone at `sequence`.
 pub fn page(sequence: u64) -> EventPage {
