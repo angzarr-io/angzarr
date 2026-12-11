@@ -18,3 +18,10 @@ unwritable = the { $kind } at { $stream } { $place } could not be written as pro
 missing-descriptor = the descriptors lack { $message }, which an export writes
 descriptor-set = descriptor set { $index } does not decode, or does not join the others
 write = the export could not be written ({ $kind })
+
+## Import: a version 1 record left out, with no counterpart in version 2.
+
+left-out-rejected-fact = the dead letter on line { $line } is a refused fact, which schema version 2 does not hold: left out
+left-out-reaction-fact = the dead letter on line { $line } is a policy's refused fact, which schema version 2 does not hold: left out
+left-out-edition-removal = the dead letter on line { $line } is a failed edition removal, and editions are never removed: left out
+left-out-presence-notices = the dead letter on line { $line } holds presence notices, which the spec no longer has: left out

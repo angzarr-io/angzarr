@@ -14,7 +14,7 @@ use crate::record::{
     At, Count, DeadLetterRecord, DigestLine, End, Header, PageRecord, PositionRecord, Record,
     SnapshotRecord, StreamCount,
 };
-use crate::{FORMAT, FORMAT_VERSION, GENERATION};
+use crate::{FORMAT, SCHEMA_VERSION};
 
 /// A pool of angzarr's descriptors (`angzarr_proto::FILE_DESCRIPTOR_SET`)
 /// and the app's `FileDescriptorSet`s, encoded: what an export expands
@@ -86,8 +86,7 @@ where
     let writer = Writer::new(pool)?;
     let header = Record::Header(Header {
         format: FORMAT.to_string(),
-        format_version: FORMAT_VERSION,
-        generation: GENERATION.to_string(),
+        schema_version: SCHEMA_VERSION,
         store: store.backend().to_string(),
         ledger,
     });

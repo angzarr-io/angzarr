@@ -16,7 +16,7 @@ use angzarr_ports::{
     AppliedMigration, DeadLetter, DeadLetterAt, EventStore, Export, ExportRow, Mark, Migration,
     Migrations, OutboxEntry, SnapshotStore, StoreError, StreamRef, Uuid, Watch, Write,
 };
-use angzarr_store_transfer::{descriptor_pool, export, ExportError, GENERATION};
+use angzarr_store_transfer::{descriptor_pool, export, ExportError, SCHEMA_VERSION};
 use prost::Message;
 use prost_types::{Any, Timestamp};
 use serde_json::Value;
@@ -142,7 +142,7 @@ fn kind(record: &Value) -> &str {
     object.keys().next().unwrap()
 }
 
-/// E1: a header naming the build's generation, the records, the end.
+/// E1: a header naming the file's one version, the records, the end.
 #[tokio::test]
 async fn export_writes_header_records_then_end() {
     let file = exported(&store().await).await.unwrap();
@@ -162,11 +162,16 @@ async fn export_writes_header_records_then_end() {
     );
     let header = &records[0]["header"];
     assert_eq!(header["format"], "angzarr-store-jsonl");
-    assert_eq!(header["formatVersion"], 1);
-    assert_eq!(header["generation"], GENERATION);
+    assert_eq!(header["schema_version"], SCHEMA_VERSION);
     assert_eq!(
-        GENERATION, "20261210",
+        SCHEMA_VERSION, 3,
         "this build's protos: the draft whose covers name their aggregate"
+    );
+    let keys: Vec<&String> = header.as_object().unwrap().keys().collect();
+    assert_eq!(
+        keys,
+        ["format", "ledger", "schema_version", "store"],
+        "one version, no generation or formatVersion beside it"
     );
     assert_eq!(header["store"], "angzarr-ports", "MemoryStore's package");
     assert_eq!(header["ledger"], serde_json::json!([]));

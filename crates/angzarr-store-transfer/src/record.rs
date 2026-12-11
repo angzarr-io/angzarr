@@ -25,17 +25,17 @@ pub enum Record {
     End(End),
 }
 
-/// The first line.
+/// The first line, as this build writes it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Header {
     /// [`FORMAT`](crate::FORMAT).
     pub format: String,
-    /// [`FORMAT_VERSION`](crate::FORMAT_VERSION).
-    pub format_version: u32,
-    /// The proto generation the JSON is shaped by
-    /// ([`GENERATION`](crate::GENERATION) of the build that wrote it).
-    pub generation: String,
+    /// The version of the records' JSON
+    /// ([`SCHEMA_VERSION`](crate::SCHEMA_VERSION) of the build that wrote
+    /// it).
+    #[serde(rename = "schema_version")]
+    pub schema_version: u32,
     /// The backend the rows came from, as its package names it.
     pub store: String,
     /// The versions of the store's ledger, in order.

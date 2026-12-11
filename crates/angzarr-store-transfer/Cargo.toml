@@ -25,6 +25,10 @@ prost-types = "0.14"
 # kept to be refused (the store export/import plan, D4 (a)): here only, so
 # angzarr-proto stays prost-only.
 prost-reflect = { version = "0.16", features = ["serde"] }
+# The file's version steps: a registry from each version this build reads
+# to the current one, checked when it is built (rust-support's, the
+# workspace's pin; angzarr-proto's wire steps use it too).
+tidemark = { workspace = true }
 # The JSONL format's records: serde structs (serde_json's own traits, with
 # their derive).
 serde = { version = "1", features = ["derive"] }

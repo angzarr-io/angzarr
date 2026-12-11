@@ -1,9 +1,8 @@
 //! A store carried across a proto generation: every row a store keeps,
 //! written as JSONL in proto3's JSON mapping, so a build whose protos are
-//! renumbered can read it back by name (the store export/import plan,
-//! session inept-sixth-stick). This build holds the EXPORT half; the
-//! import, its generation mappings and its verification come with the
-//! rewrite's build.
+//! renumbered can read it back by name (decision 14.130, ruling A17). A
+//! file of an older version is brought to the current one in memory, by
+//! tidemark's version steps ([`generations`]).
 //!
 //! # The format (a Rust contract, D7: not yet a spec document)
 //!
@@ -18,7 +17,7 @@
 //!
 //! | Record | Shape | One per |
 //! |---|---|---|
-//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "formatVersion": 1, "generation": "20261210", "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
+//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 3, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
 //! | `page` | `{"page": {"cover": Cover, "page": EventPage}}` | a stream's own page |
 //! | `snapshot` | `{"snapshot": {"cover": Cover, "snapshot": Snapshot}}` | stream with a snapshot |
 //! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N"}}` | position above 0 |
@@ -29,9 +28,11 @@
 //!   time, in `StreamRef`'s order (main before its editions), each its
 //!   pages by sequence, its snapshot, its positions by handler, its dead
 //!   letters in key order. The order across streams orders nothing.
-//! - **`generation`** names the proto generation the JSON is shaped by:
-//!   [`GENERATION`], the date of the spec draft this build's protos were
-//!   cut from. An importer chooses its mapping by it.
+//! - **`schema_version`** is the file's one version, [`SCHEMA_VERSION`]
+//!   for a file this build writes: an integer that grows with every change
+//!   of the records' JSON, each change a step in [`generations`]. A file
+//!   written before it carried one says its version by its `generation`
+//!   (the table in [`generations`]).
 //! - **`end`** holds the counts as the store reported them, so a
 //!   truncated file is told from a whole one; `records` counts the lines
 //!   between the header and it.
@@ -64,6 +65,7 @@
 
 mod error;
 mod export;
+pub mod generations;
 pub mod record;
 
 pub use error::{ExportError, RowAt};
@@ -77,14 +79,11 @@ pub use prost_reflect::DescriptorPool;
 /// What the file is: a header's `format`.
 pub const FORMAT: &str = "angzarr-store-jsonl";
 
-/// The format's version: a header's `formatVersion`.
-pub const FORMAT_VERSION: u32 = 1;
-
-/// The proto generation this build's stored messages are shaped by: the
-/// date of the spec draft its protos were cut from (the 2026-12-10 draft,
-/// whose events are identified by a `Sequence` and whose streams name their
-/// aggregate, `Cover.aggregate`). A constant of the build, not a switch.
-pub const GENERATION: &str = "20261210";
+/// The version of the records' JSON this build writes, and every older
+/// one it reads is stepped to: a header's `schema_version`. Version 3: the
+/// 2026-12-10 spec draft's messages, whose events are identified by a
+/// `Sequence` and whose streams name their aggregate (`Cover.aggregate`).
+pub const SCHEMA_VERSION: tidemark::Version = 3;
 
 /// This crate's en-US Fluent catalog, its name first (its ids under the
 /// crate's package name: `coded_diagnostic::build`).
@@ -99,13 +98,22 @@ pub const LOCALES: (&str, &[(&str, &str)]) = (
     include!(concat!(env!("OUT_DIR"), "/locales.rs")),
 );
 
-/// One value of every [`ExportError`] variant, each once, for the catalog
-/// parity test.
+/// One value of every error variant and every left-out reason, each
+/// once, for the catalog parity test.
 pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
-    error::samples()
-        .into_iter()
-        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>)
-        .collect()
+    let errors = (error::samples().into_iter())
+        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
+    let left_out = [
+        generations::Omission::RejectedFact,
+        generations::Omission::ReactionFact,
+        generations::Omission::EditionRemoval,
+        generations::Omission::PresenceNotices,
+    ]
+    .into_iter()
+    .map(|why| {
+        Box::new(generations::LeftOut { line: 2, why }) as Box<dyn coded_diagnostic::Diagnostic>
+    });
+    errors.chain(left_out).collect()
 }
 
 #[cfg(test)]
