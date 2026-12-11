@@ -716,30 +716,43 @@ fn a_childs_output_goes_where_the_host_routes_it() {
         .contains(fake_child::NOISY_STDERR));
 }
 
-/// F7: a child's environment is its `env` (and `ANGZARR_SOCKET`) alone
-/// unless its entry inherits the host's: a credential the host process
-/// holds (any variable it has, `PATH` here) reaches no child the config
-/// does not pass it to.
+/// A child inherits the host's environment unless its entry says not to
+/// (owner ruling: children inherit, as they always did): by default it
+/// sees the host's `PATH`; with `inherit_env: false` its environment is its
+/// `env` (and `ANGZARR_SOCKET`) alone, so it sees `PATH` only when `env`
+/// passes it.
 #[test]
-fn a_child_inherits_the_hosts_environment_only_when_configured() {
+fn a_child_inherits_the_hosts_environment_unless_its_entry_says_not_to() {
     assert!(
         std::env::var_os("PATH").is_some(),
         "the test process has a PATH"
     );
-    for inherit_env in [false, true] {
+    let entry = "component:\n  - name: player\n    kind: aggregate\n    language: python\n";
+    let by_default = crate::config::parse(&crate::config::stamped(entry), "angzarr.yaml")
+        .expect("the entry reads")
+        .components[0]
+        .inherit_env;
+    let cases = [
+        ("by default", by_default, false, true),
+        ("not inheriting", false, false, false),
+        ("not inheriting, passed in env", false, true, true),
+    ];
+    for (case, inherit_env, passed, sees_path) in cases {
         let names = TestFile::new("angzarr-child-env", "names");
-        let mut child = with(
-            player(mode::SERVE),
-            &[(fake_child::ENV_LOG_ENV, &names.display().to_string())],
-        );
+        let mut env = vec![(fake_child::ENV_LOG_ENV, names.display().to_string())];
+        if passed {
+            env.push(("PATH", "/passed".to_string()));
+        }
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let mut child = with(player(mode::SERVE), &env);
         child.inherit_env = inherit_env;
         let host = started(vec![child]);
         host.shutdown_blocking();
         let seen = std::fs::read_to_string(&*names).expect("the child listed its environment");
         let seen: Vec<&str> = seen.lines().collect();
-        assert!(seen.contains(&SOCKET_ENV), "{seen:?}");
-        assert!(seen.contains(&fake_child::MODE_ENV), "{seen:?}");
-        assert_eq!(seen.contains(&"PATH"), inherit_env, "{seen:?}");
+        assert!(seen.contains(&SOCKET_ENV), "{case}: {seen:?}");
+        assert!(seen.contains(&fake_child::MODE_ENV), "{case}: {seen:?}");
+        assert_eq!(seen.contains(&"PATH"), sees_path, "{case}: {seen:?}");
     }
 }
 

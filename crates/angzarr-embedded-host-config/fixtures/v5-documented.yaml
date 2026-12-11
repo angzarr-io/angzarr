@@ -21,8 +21,8 @@ component:
     dir: aggregates/player
     env:
       PLAYER_SEATS: "6"
-    inherit_env: true         # the host's environment beneath `env`
-                              # (false, the default: `env` alone)
+    inherit_env: false        # `env` alone (true, the default: the
+                              # host's environment beneath `env`)
   - name: table-player
     kind: policy              # a PolicyService child
     language: python
