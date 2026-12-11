@@ -764,7 +764,9 @@ impl<'k> Kernel<'k> {
 
     /// The `D` stream `stream` as the kernel's step 3 loads it, and its
     /// head: the newest snapshot the registry takes, then the events after
-    /// it, each checked and upcast as replay checks it; a stream with no
+    /// it, upcast through the aggregate's port as the command path upcasts
+    /// them (decision 14.39: a sidecar's answer awaited), a failure
+    /// [`KernelError::Upcast`], and each checked as replay checks it; a stream with no
     /// events is `D`'s fresh state at head 0. A cover of another aggregate is
     /// [`KernelError::WrongAggregate`]. What a caller decides from before it
     /// sends, as [`Kernel::handle_shaped`] does.
@@ -789,6 +791,7 @@ impl<'k> Kernel<'k> {
         let usable =
             |snapshot: &angzarr_proto::v1::Snapshot| registry.snapshot_usable(D::NAME, snapshot);
         let (history, head) = read_history(&mut port, stream, usable).await?;
+        let history = history.upcast(registry, stream).await?;
         Ok((history.stream::<D>(stream.clone(), registry)?, head))
     }
 
@@ -1804,7 +1807,7 @@ impl<'k> Run<'k> {
         let contextual = load(port, *novel, self.registry, self.window_cap).await?;
         let head = contextual.head();
         let decided = self.decided(&contextual).await?;
-        let pages = decided.pages;
+        let (pages, history) = (decided.pages, decided.history);
         if !pages.is_empty() {
             port.write(&cover, head, &pages, &[])
                 .await
@@ -1812,7 +1815,8 @@ impl<'k> Run<'k> {
             let since = contextual.snapshot_sequence();
             write_snapshot(port, &cover, decided.snapshot, since, self.snapshots).await;
         }
-        self.recorded.keep(&cover, contextual.into_history(&pages));
+        self.recorded
+            .keep(&cover, contextual.into_history(history, &pages));
         self.record(cover, head, pages);
         Ok(Origin::Wrote)
     }
@@ -2491,7 +2495,7 @@ impl<'k> Run<'k> {
         let contextual = load(port, *novel, self.registry, self.window_cap).await?;
         let head = contextual.head();
         let decided = self.decided(&contextual).await?;
-        let (pages, snapshot) = (decided.pages, decided.snapshot);
+        let (pages, snapshot, history) = (decided.pages, decided.snapshot, decided.history);
         if pages.is_empty() {
             if !positions.is_empty() {
                 port.write_positions(positions).await.map_err(store)?;
@@ -2503,7 +2507,8 @@ impl<'k> Run<'k> {
             .map_err(store)?;
         let since = contextual.snapshot_sequence();
         write_snapshot(port, &cover, snapshot, since, self.snapshots).await;
-        self.recorded.keep(&cover, contextual.into_history(&pages));
+        self.recorded
+            .keep(&cover, contextual.into_history(history, &pages));
         self.record(cover.clone(), head, pages);
         Ok(Stepped::Wrote(cover))
     }
@@ -2653,7 +2658,8 @@ impl Recorded {
     /// The state of the `D` stream `stream` as the chain left it: the
     /// history its last step in the chain was decided on, then what that
     /// step wrote, folded as replay folds it ([`Stream::resume`],
-    /// [`Stream::replay`]). From the commit itself: never read after it, so
+    /// [`Stream::replay`]), the history as its aggregate's upcast port
+    /// answered it for that step (a sidecar's answer included). From the commit itself: never read after it, so
     /// a write landing after the commit is not in it. `None` for a stream
     /// no step of the chain decided on (one of an aggregate in another
     /// process included); [`KernelError::Replay`] for a stream that is not
