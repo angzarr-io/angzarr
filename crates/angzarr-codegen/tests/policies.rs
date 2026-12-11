@@ -145,3 +145,29 @@ fn test_a_policy_only_generation_refuses_an_end_package_without_a_domain_path() 
     };
     assert_eq!(package, "wiring.scheduler.v1");
 }
+
+/// Two policies of one name, declared in two packages, would be two traits
+/// (and adapters, and registrations) of one name in the wiring crate's one
+/// flat layer: refused, naming both.
+#[test]
+fn test_a_policy_only_generation_refuses_two_policies_of_one_name() {
+    const TWIN: &[&str] = &["twin/left/v1/left.proto", "twin/right/v1/right.proto"];
+    let refused = policies(
+        &descriptors(TWIN),
+        TWIN,
+        &[
+            ("twin.left.v1", "::left::domain"),
+            ("twin.right.v1", "::right::domain"),
+        ],
+        "1.0.0",
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused,
+        CodegenError::Use(UseError::PolicyNameTaken {
+            name: "TwinPolicy".to_string(),
+            first: "twin.left.v1.TwinPolicy".to_string(),
+            second: "twin.right.v1.TwinPolicy".to_string(),
+        })
+    );
+}

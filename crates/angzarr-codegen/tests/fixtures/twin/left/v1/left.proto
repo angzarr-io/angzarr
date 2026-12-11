@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+// Two policies of one name, each declared in its own package: one layer
+// holding both, a wiring crate's, would hold two traits of that name.
+package twin.left.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message LeftState {
+  option (io.angzarr.v1.component) = {
+    component_name: "left"
+    aggregate: {aggregate: "left"}
+  };
+}
+
+message Lean {
+  option (io.angzarr.v1.command) = {
+    component: "twin.left.v1.LeftState"
+    emits: ["twin.left.v1.Leaned"]
+  };
+}
+
+message Leaned {
+  option (io.angzarr.v1.event) = {component: "twin.left.v1.LeftState"};
+  option (io.angzarr.v1.event) = {component: "twin.left.v1.TwinPolicy"};
+}
+
+message TwinPolicy {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-left-right"
+    policy: {output_aggregate: "right", sends: ["twin.right.v1.Note"]}
+  };
+}

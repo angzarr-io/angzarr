@@ -41,6 +41,14 @@ pub enum UseError {
     /// The scaffold's configuration names a component the protos declare
     /// as a policy or a projector, which holds no state to snapshot.
     ScaffoldNoComponent { component: String },
+    /// Two policies of a generation of policies alone, `first` and
+    /// `second`, declared in two packages, generate items of one name,
+    /// `name`, in the wiring crate's one layer (decision 14.153).
+    PolicyNameTaken {
+        name: String,
+        first: String,
+        second: String,
+    },
 }
 
 impl fmt::Display for UseError {
@@ -62,6 +70,7 @@ impl Diagnostic for UseError {
             UseError::ScaffoldImplNotFound { .. } => code!("scaffold-impl-not-found"),
             UseError::InputMismatch { .. } => code!("input-mismatch"),
             UseError::ScaffoldNoComponent { .. } => code!("scaffold-no-component"),
+            UseError::PolicyNameTaken { .. } => code!("policy-name-taken"),
         }
     }
 
@@ -81,6 +90,11 @@ impl Diagnostic for UseError {
                 found,
             } => texts![path, message, expected, found],
             E::ScaffoldNoComponent { component } => texts![component],
+            E::PolicyNameTaken {
+                name,
+                first,
+                second,
+            } => texts![name, first, second],
         }
     }
 }
@@ -115,6 +129,11 @@ pub(super) fn samples() -> Vec<UseError> {
         },
         E::ScaffoldNoComponent {
             component: text("component"),
+        },
+        E::PolicyNameTaken {
+            name: text("name"),
+            first: text("first"),
+            second: text("second"),
         },
     ]
 }

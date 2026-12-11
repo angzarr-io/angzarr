@@ -7,7 +7,7 @@
 //! is generated here, and nothing is skipped: an end the descriptor set
 //! does not hold fails the generation.
 
-use crate::error::{CodegenError, MarkupError};
+use crate::error::{CodegenError, MarkupError, UseError};
 use crate::model::{self, ALL_KINDS, Component, ComponentKind};
 
 /// A wiring crate's whole generated layer, each file as source.
@@ -38,10 +38,11 @@ pub struct PolicyLayer {
 /// process managers and projectors in `files` are not generated, and draw
 /// no warning.
 ///
-/// Refused: a policy whose target or source no aggregate or process
-/// manager of the descriptor set owns ([`MarkupError::UnownedAggregate`]);
-/// an end whose package `domain` names no path for
-/// ([`crate::UseError::NoDomainPath`]).
+/// Refused: two policies of one name, which the one wiring layer cannot
+/// hold both of ([`UseError::PolicyNameTaken`]); a policy whose target or
+/// source no aggregate or process manager of the descriptor set owns
+/// ([`MarkupError::UnownedAggregate`]); an end whose package `domain` names
+/// no path for ([`UseError::NoDomainPath`]).
 pub fn policies(
     descriptor_set: &[u8],
     files: &[&str],
@@ -53,6 +54,7 @@ pub fn policies(
     let policies: Vec<&Component> = (declared.iter())
         .filter(|c| c.kind == ComponentKind::Policy)
         .collect();
+    one_of_each_name(&policies)?;
     for policy in &policies {
         owned_ends(policy, &pool)?;
     }
@@ -75,4 +77,20 @@ fn owned_ends(policy: &Component, pool: &[Component]) -> Result<(), MarkupError>
         }),
         None => Ok(()),
     }
+}
+
+/// `policies` each of its own name: the wiring layer is one flat
+/// `crate::domain`, so two policies of one name, from two packages, would
+/// declare its items twice. Refused, naming the first two.
+fn one_of_each_name(policies: &[&Component]) -> Result<(), UseError> {
+    for (at, second) in policies.iter().enumerate() {
+        if let Some(first) = policies[..at].iter().find(|p| p.name == second.name) {
+            return Err(UseError::PolicyNameTaken {
+                name: second.name.clone(),
+                first: first.anchor.full_name().to_string(),
+                second: second.anchor.full_name().to_string(),
+            });
+        }
+    }
+    Ok(())
 }
