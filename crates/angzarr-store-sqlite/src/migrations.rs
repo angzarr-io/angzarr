@@ -26,9 +26,9 @@ use sqlx::migrate::{Migrate, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool};
 use sqlx::{ConnectOptions, Connection};
 
-use crate::connect::{Journal, Settings};
+use crate::connect::{Journal, Migrate as Migrating, Settings};
 use crate::connections::{Backups, SqliteConnections};
-use crate::error::{backup_uncreatable, unavailable};
+use crate::error::{backup_uncreatable, migrations_pending, unavailable};
 use crate::sqlite::{backfill, empty, into_wal, opening, SqliteStore};
 
 /// The migration that adds what the backfill fills: once it is applied,
@@ -366,10 +366,21 @@ pub(crate) async fn undo_to(
 
 /// Whether the ledger has anything `migrator` would apply, after the
 /// port's `validate`: read without a lock, so an open of a current store
-/// takes none.
-fn pending(migrator: &Migrator, ledger: &[AppliedMigration]) -> Result<bool, StoreError> {
+/// takes none. Settings that refuse migrations refuse a store with any
+/// pending (`migrations-pending`), its level and the build's.
+fn pending(
+    migrator: &Migrator,
+    ledger: &[AppliedMigration],
+    settings: &Settings,
+) -> Result<bool, StoreError> {
     let build = build(migrator);
-    Ok(!plan_run(&build, ledger, latest(&build))?.is_empty())
+    let latest = latest(&build);
+    let pending = !plan_run(&build, ledger, latest)?.is_empty();
+    if pending && settings.migrate == Migrating::Refuse {
+        let applied = ledger.iter().map(|r| r.version).max().unwrap_or(0);
+        return Err(migrations_pending(applied, latest));
+    }
+    Ok(pending)
 }
 
 /// The database at `path`, made if `create` and absent, in WAL, and
@@ -383,7 +394,7 @@ pub(crate) async fn open_writing(
 ) -> Result<SqliteConnections, StoreError> {
     let connections = crate::connect::file(
         writing_options(path, create, settings),
-        Backups::At(path.to_path_buf()),
+        settings.backups.of(path),
         settings,
     )
     .await?;
@@ -392,7 +403,7 @@ pub(crate) async fn open_writing(
     // and moving it there is a no-op that waits on no writer; and so a
     // store refused is refused before anything is changed.
     let found = ledger(&mut conn).await?;
-    let migrating = pending(migrator, &found)?;
+    let migrating = pending(migrator, &found, settings)?;
     if settings.journal == Journal::Wal {
         into_wal(&mut conn, settings.wal_attempts).await?;
     }
@@ -420,13 +431,13 @@ pub(crate) async fn open_reading(
     }
     let connections = crate::connect::file(
         reading_options(path, settings),
-        Backups::At(path.to_path_buf()),
+        settings.backups.of(path),
         settings,
     )
     .await?;
     let mut conn = connections.held().calls.acquire().await.map_err(opening)?;
     let found = ledger(&mut conn).await?;
-    if pending(migrator, &found)? {
+    if pending(migrator, &found, settings)? {
         open_writing(path, migrator, false, settings)
             .await?
             .close()

@@ -3337,6 +3337,69 @@ mod migrate_on_open_backup_to_read {
     );
 }
 
+/// Why: when migrations run is the host's (to ask its user first, say):
+/// an open told not to apply them refuses a store with some pending,
+/// naming its level and the build's, to write or to read, the store
+/// untouched and no backup taken; a current store opens all the same.
+#[tokio::test]
+async fn an_open_told_not_to_migrate_refuses_a_store_with_migrations_pending() {
+    use crate::connect::{to_read, to_write, Migrate, Settings};
+    use angzarr_ports::contract::OpenFixture;
+    let opens = Opens::new(&MIGRATOR, false);
+    let at = opens.older().await;
+    let before = raw_ledger(&at).await;
+    let refusing = Settings {
+        migrate: Migrate::Refuse,
+        ..Settings::default()
+    };
+    let written = to_write(&at, &refusing).await.map(drop);
+    let read = to_read(&at, &refusing).await.map(drop);
+    for refused in [written, read] {
+        assert_eq!(
+            refused.as_ref().map_err(code),
+            Err(Some(code!("migrations-pending"))),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(raw_ledger(&at).await, before, "nothing applied");
+    assert_eq!(backups_of(&at), Vec::<PathBuf>::new(), "no backup taken");
+    to_write(&at, &Settings::default())
+        .await
+        .unwrap()
+        .close()
+        .await;
+    to_write(&at, &refusing).await.unwrap().close().await;
+}
+
+/// Why: where the backup before a migration goes is the host's: into a
+/// directory of its own (its backup directory), or none at all; never
+/// beside the store unless it says so.
+#[tokio::test]
+async fn a_backup_before_a_migration_goes_where_the_host_says() {
+    use crate::connect::{to_write, Backup, Settings};
+    use angzarr_ports::contract::OpenFixture;
+    let opens = Opens::new(&MIGRATOR, false);
+    let elsewhere = database();
+    std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    let dir = elsewhere.parent().unwrap().to_path_buf();
+    let (into, skipped) = (opens.older().await, opens.older().await);
+    let into_dir = Settings {
+        backups: Backup::Into(dir.clone()),
+        ..Settings::default()
+    };
+    to_write(&into, &into_dir).await.unwrap().close().await;
+    assert_eq!(backups_of(&into), Vec::<PathBuf>::new(), "none beside it");
+    let moved = dir.join(into.file_name().unwrap());
+    assert_eq!(backups_of(&moved).len(), 1, "one in the host's directory");
+    let skipping = Settings {
+        backups: Backup::Skip,
+        ..Settings::default()
+    };
+    to_write(&skipped, &skipping).await.unwrap().close().await;
+    assert_eq!(backups_of(&skipped), Vec::<PathBuf>::new(), "none taken");
+    assert_eq!(backups_of(&moved).len(), 1, "and none in the directory");
+}
+
 /// This build's set is the migrator's, none with a down, so no undo past
 /// any of them goes through.
 #[tokio::test]

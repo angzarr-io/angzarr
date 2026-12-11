@@ -10,7 +10,7 @@
 //!
 //! [`SqliteStore::over`]: crate::SqliteStore::over
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(test)]
@@ -61,6 +61,12 @@ pub struct Settings {
     pub wal_attempts: usize,
     /// The journal mode a file is kept in ([`Journal::Wal`]).
     pub journal: Journal,
+    /// Whether an open applies the migrations a store has pending
+    /// ([`Migrate::Apply`]).
+    pub migrate: Migrate,
+    /// Where the backup before a migration or an undo is written
+    /// ([`Backup::Beside`]).
+    pub backups: Backup,
     /// What every connection to a file is made from: the host's pragmas
     /// on it (`synchronous`, `cache_size`, `mmap_size`, ...). The file, the
     /// busy timeout, read-only and creating the file are set over it.
@@ -75,6 +81,8 @@ impl Default for Settings {
             busy_timeout: BUSY_TIMEOUT,
             wal_attempts: WAL_ATTEMPTS,
             journal: Journal::Wal,
+            migrate: Migrate::Apply,
+            backups: Backup::Beside,
             options: SqliteConnectOptions::new(),
         }
     }
@@ -94,6 +102,44 @@ pub enum Journal {
     AsFound,
 }
 
+/// Whether an open applies the migrations a store has pending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Migrate {
+    /// Applied, backed up first as [`Settings::backups`] says (the owner's
+    /// ruling, 2026-10-31: every open migrates).
+    Apply,
+    /// Refused: a store with any pending is not opened
+    /// (`angzarr-store-sqlite-migrations-pending`, its level and the
+    /// build's), and is left as it was; the host migrates it when it
+    /// chooses, opening it with [`Migrate::Apply`].
+    Refuse,
+}
+
+/// Where the backup a store takes before a migration or an undo that
+/// changes what it holds is written, as `<file name>.pre-<applied
+/// level>-<UTC time>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Backup {
+    /// Beside the store's file (the owner's ruling, 2026-10-31).
+    Beside,
+    /// In this directory: the host's own place for backups.
+    Into(PathBuf),
+    /// None taken.
+    Skip,
+}
+
+impl Backup {
+    /// Where a store's connections write the backups of the store at
+    /// `path`.
+    pub(crate) fn of(&self, path: &Path) -> Backups {
+        match self {
+            Backup::Beside => Backups::At(path.to_path_buf()),
+            Backup::Into(dir) => Backups::At(dir.join(path.file_name().unwrap_or_default())),
+            Backup::Skip => Backups::Skip,
+        }
+    }
+}
+
 /// The database at `path`, created if absent, in WAL mode (unless
 /// `settings` keep its journal as found), and migrated to the build's
 /// latest, and every connection a store over it reads and writes with,
@@ -109,10 +155,12 @@ pub enum Journal {
 /// journal_mode` therefore cannot be added.
 ///
 /// A store holding anything, with migrations pending, is first backed
-/// up beside it, under the lock and before anything is applied: for
-/// `state.db`, to `state.db.pre-<applied level>-<UTC time>` (the
-/// owner's ruling, 2026-10-31). A store with nothing pending, and a new
-/// one, take no backup.
+/// up as `settings` say (beside it by default), under the lock and
+/// before anything is applied: for `state.db`, to `state.db.pre-<applied
+/// level>-<UTC time>` (the owner's ruling, 2026-10-31). A store with
+/// nothing pending, and a new one, take no backup. Settings that refuse
+/// migrations ([`Migrate::Refuse`]) refuse a store with any pending
+/// (`angzarr-store-sqlite-migrations-pending`), untouched.
 ///
 /// Refused, and left as it was: a store a newer build migrated
 /// (`angzarr-ports-store-newer-than-build`), one a migration failed in
