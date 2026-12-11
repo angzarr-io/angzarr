@@ -17,8 +17,8 @@ publish = false
 # angzarr core it builds on, whose angzarr-proto the wire types take
 # angzarr's UUID from.
 [dependencies]
-angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "66df97ceb80a2171d6586aede69cb1ede8633b25" }
-angzarr-proto = { git = "https://github.com/angzarr-io/angzarr", rev = "66df97ceb80a2171d6586aede69cb1ede8633b25" }
+angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "dacc1b957678b3224082d4876554de60241efb74" }
+angzarr-proto = { git = "https://github.com/angzarr-io/angzarr", rev = "dacc1b957678b3224082d4876554de60241efb74" }
 prost = "0.14"
 # google.protobuf.Duration, which the wire types and the domain layer both
 # hold as prost's type.
