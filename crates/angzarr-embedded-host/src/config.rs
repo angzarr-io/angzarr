@@ -231,7 +231,11 @@ pub struct Launch {
     pub program: String,
     pub args: Vec<String>,
     pub dir: Option<PathBuf>,
+    /// The child's environment, beside `ANGZARR_SOCKET`.
     pub env: BTreeMap<String, String>,
+    /// Whether the child also inherits the host process's environment
+    /// (`env` set over it); when not, `env` is all of it.
+    pub inherit_env: bool,
 }
 
 impl Language {
@@ -267,6 +271,7 @@ impl Language {
             args: words.collect(),
             dir: component.dir.clone(),
             env: component.env.clone(),
+            inherit_env: component.inherit_env,
         }))
     }
 }

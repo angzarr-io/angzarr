@@ -12,12 +12,16 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use angzarr_bus::coded_diagnostic::{Arg, Diagnostic};
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
 use angzarr_bus::contract::reference::{Live, ReferenceRun, Store};
-use angzarr_bus::contract::Wake;
+use angzarr_bus::contract::{Carry, Delivery, Failing, Harness, Sink, Wake};
+use angzarr_bus::{Bus, Credit, Report, Scope, Subscription};
 use angzarr_bus::{Patience, Publish};
 use angzarr_bus_nats::{NatsError, NatsTransport, Settings};
 use angzarr_ports::{BoxFuture, StoreError};
-use angzarr_proto::v1::{Cover, EventPage};
+use angzarr_proto::v1::{Cover, EventPage, Uuid};
 
 #[path = "contract/server.rs"]
 mod server;
@@ -35,6 +39,8 @@ struct NatsLive {
     transport: NatsTransport,
     runtime: Option<tokio::runtime::Runtime>,
     _server: NatsServer,
+    /// The server's client address.
+    url: String,
 }
 
 impl NatsLive {
@@ -49,7 +55,7 @@ impl NatsLive {
         let transport = std::thread::scope(|scope| {
             let connected = scope.spawn(|| {
                 runtime.block_on(async {
-                    let client = async_nats::connect(url).await.expect("connected");
+                    let client = async_nats::connect(&url).await.expect("connected");
                     let transport = NatsTransport::new(client, Settings::default());
                     transport.ensure_stream().await.expect("the stream");
                     transport
@@ -61,7 +67,18 @@ impl NatsLive {
             transport,
             runtime: Some(runtime),
             _server: server,
+            url,
         }
+    }
+
+    /// Every message of the stream gone from the server, as a retention
+    /// window passed or a broker wiped leaves it.
+    async fn expire_everything(&self) {
+        let client = async_nats::connect(&self.url).await.expect("connected");
+        let context = async_nats::jetstream::new(client);
+        let name = &self.transport.settings().stream;
+        let stream = context.get_stream(name).await.expect("the stream");
+        stream.purge().await.expect("purged");
     }
 }
 
@@ -165,4 +182,66 @@ mod transport {
     angzarr_bus::transport_contract!(#[tokio::test], run());
     #[cfg(feature = "purge")]
     angzarr_bus::transport_contract!(purge, #[tokio::test], run());
+}
+
+// ---------------------------------------------------------------- retention
+
+/// What the retention test's projector was handed, its stream and
+/// sequence, each a wake for the test.
+#[derive(Default)]
+struct Handed {
+    seen: std::sync::Mutex<Vec<(Cover, u64)>>,
+    woken: tokio::sync::Notify,
+}
+
+impl Sink for Handed {
+    fn handle(&self, delivery: Delivery) -> BoxFuture<'_, Result<(), Failing>> {
+        let Delivery::Event { stream, sequence } = delivery;
+        self.seen.lock().unwrap().push((stream, sequence));
+        self.woken.notify_one();
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+/// Why: a bounded stream (the defaults keep an hour, 256 MiB) drops what a
+/// subscriber behind it has not taken, and a wiped or replaced broker holds
+/// nothing; the subscriber still reaches every event, caught up from the
+/// store (angzarr-project's A23), the broker's copy only the live feed.
+#[tokio::test]
+async fn a_subscriber_behind_the_streams_retention_catches_up_from_the_store() {
+    let run = run();
+    let aggregate = run.aggregates().first;
+    let stream = Cover {
+        aggregate: aggregate.clone(),
+        root: Some(Uuid {
+            value: vec![7_u8; 16].into(),
+        }),
+        edition: None,
+    };
+    for _ in 0..3 {
+        run.append(&stream).await;
+    }
+    run.live().expire_everything().await;
+    let handed = Arc::new(Handed::default());
+    let mut bus = run.bus(Wake::Poll, Carry::Exact);
+    let projector = run.projector("behind", handed.clone());
+    let credit = Credit::new(NonZeroUsize::MIN);
+    let subscription = Subscription::projector(Scope::aggregate(&aggregate), credit, projector);
+    bus.subscribe(subscription).expect("subscribed");
+    let (handle, stop) = angzarr_bus::stop();
+    let all = async {
+        while handed.seen.lock().unwrap().len() < 3 {
+            handed.woken.notified().await;
+        }
+        handle.fire();
+    };
+    let serving = bus.serve(stop, |_: &Report<'_>| {});
+    let (served, ()) = tokio::time::timeout(DEADLINE, async { tokio::join!(serving, all) })
+        .await
+        .expect("caught up within the deadline");
+    served.expect("served");
+    let seen = handed.seen.lock().unwrap().clone();
+    let expected: Vec<_> = (0..3).map(|sequence| (stream.clone(), sequence)).collect();
+    assert_eq!(seen, expected, "every event, from the store");
+    assert_eq!(run.position("behind", &stream).await, 3);
 }

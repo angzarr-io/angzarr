@@ -72,6 +72,17 @@ fn nothing(_: &mut Registry) -> Result<(), Misconfigured> {
     Ok(())
 }
 
+/// Why: the default store path, `angzarr.db`, is relative to the working
+/// directory, which for a test is the crate's own: a test that ran the
+/// fixture's config as it is would create, or migrate in place, a store in
+/// the source tree. The fixture keeps its store in memory, and a test that
+/// wants a file names one under its own `TestDir`.
+#[test]
+fn the_fixtures_config_keeps_its_store_out_of_the_crates_directory() {
+    let config = player_config();
+    assert!(config.store.in_memory, "{:?}", config.store.path);
+}
+
 /// The whole application from its config: a command for the remote aggregate
 /// goes through the kernel and its event is in the store.
 #[tokio::test(flavor = "multi_thread")]
@@ -92,7 +103,7 @@ async fn run_handles_a_command_for_a_remote_aggregate() {
         .collect();
     assert_eq!(events, [Some(noted(0))]);
     assert_eq!(
-        app.shutdown().await,
+        app.shutdown().await.children,
         vec![("player".to_string(), ChildExit::Exited(Some(0)))]
     );
 }
@@ -152,6 +163,64 @@ async fn events_are_read_through_the_aggregates_upcaster() {
             ..noted(0)
         })]
     );
+    app.shutdown().await;
+}
+
+/// A read from a sequence on (a catch-up resuming from its watermark)
+/// starts AT `from`: the pages before it are never read nor upcast, so a
+/// resumed reader of a long stream pays for what it is handed, not for the
+/// stream's whole history. The upcaster counts what it is handed: three
+/// events read from 2 upcast one, read whole three.
+#[tokio::test(flavor = "multi_thread")]
+async fn events_from_a_sequence_upcast_only_the_pages_from_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let upcast = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&upcast);
+    let mut config = player_config();
+    config.store.in_memory = true;
+    let app = run_config(&config, move |registry: &mut Registry| {
+        registry.upcast_with(
+            "player",
+            Upcaster::new("player-upcaster", "player").on_event(
+                "test.player.v1.Noted",
+                move |old| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    Ok(Any {
+                        type_url: "/test.player.v1.NotedAgain".to_string(),
+                        value: old.value.clone(),
+                    })
+                },
+            ),
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("the app runs");
+    for n in 1..=3 {
+        app.handle(sit_down(n), &sampled(n)).await.unwrap();
+    }
+    let upcast_by = |before: usize| upcast.load(Ordering::SeqCst) - before;
+
+    let before = upcast.load(Ordering::SeqCst);
+    let read = app.events_from(&player(), 2).await.unwrap();
+    assert_eq!(upcast_by(before), 1, "only the page from 2 is upcast");
+    let sequences: Vec<u64> = read.iter().map(EventPage::plain_sequence).collect();
+    assert_eq!(sequences, [2]);
+    assert_eq!(
+        angzarr_embedded::angzarr_router::page_event(&read[0]).map(|a| a.type_url.as_str()),
+        Some("/test.player.v1.NotedAgain")
+    );
+
+    let before = upcast.load(Ordering::SeqCst);
+    let whole = app.events(&player()).await.unwrap();
+    assert_eq!(upcast_by(before), 3, "a whole read upcasts every page");
+    assert_eq!(whole[2..], read[..]);
+
+    let before = upcast.load(Ordering::SeqCst);
+    assert_eq!(app.events_from(&player(), 3).await.unwrap(), []);
+    assert_eq!(upcast_by(before), 0, "past the head: nothing read");
     app.shutdown().await;
 }
 
@@ -217,6 +286,7 @@ async fn the_store_is_the_configured_sqlite_file() {
     let dir = TestDir::new("angzarr-host-app");
     let mut config = player_config();
     config.store.path = dir.join("app.db");
+    config.store.in_memory = false;
     let app = run_config(&config, nothing).await.unwrap();
     app.handle(sit_down(1), &sampled(1)).await.unwrap();
     drop(app);
@@ -338,7 +408,7 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
         ),
         "{refused:?}"
     );
-    for text in ["[[aggregate]\n", "schema_version: 5\n"] {
+    for text in ["[[aggregate]\n", "schema_version: 6\n"] {
         std::fs::write(&path, text).unwrap();
         assert!(
             matches!(
@@ -406,6 +476,7 @@ async fn a_store_that_cannot_open_fails_the_run() {
     let dir = TestDir::new("angzarr-host-app");
     let mut config = player_config();
     config.store.path = dir.join("no/such/dir/app.db");
+    config.store.in_memory = false;
     let failed = run_config(&config, nothing).await.err();
     assert!(
         matches!(&failed, Some(HostError::Store { cause }) if cause != &Report::new("")),
@@ -830,6 +901,7 @@ mod exposure {
             entry: Vec::new(),
             dir: None,
             env: Default::default(),
+            inherit_env: false,
             expose,
             scaffold: Default::default(),
         }
@@ -913,6 +985,23 @@ mod exposure {
                 "{aggregate} from {arrived:?}"
             );
         }
+    }
+
+    /// Each component exposed to the listener is listed with its exposure
+    /// as configured, and one exposed none is not listed (none, as a name
+    /// never configured is): what a server in front of the App
+    /// (angzarr-embedded-serve) serves each aggregate at.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_exposure_is_each_components_as_configured() {
+        let app = app().await;
+        let exposure = app.exposure();
+        assert_eq!(
+            exposure
+                .iter()
+                .map(|(n, e)| (n.as_str(), *e))
+                .collect::<Vec<_>>(),
+            [("local", Expose::Loopback), ("open", Expose::Ip)]
+        );
     }
 
     /// A request for an aggregate not exposed to where it arrived from is
@@ -1004,6 +1093,7 @@ mod exposure_edges {
             entry: Vec::new(),
             dir: None,
             env: Default::default(),
+            inherit_env: false,
             expose,
             scaffold: Default::default(),
         }
@@ -1167,6 +1257,7 @@ mod listing {
             entry: Vec::new(),
             dir: None,
             env: Default::default(),
+            inherit_env: false,
             expose: Expose::None,
             scaffold: Default::default(),
         }
@@ -1420,6 +1511,7 @@ mod resume {
             entry: Vec::new(),
             dir: None,
             env: Default::default(),
+            inherit_env: false,
             expose: Expose::None,
             scaffold: Default::default(),
         }
@@ -1480,7 +1572,10 @@ mod resume {
 
         // The first process: `left`'s event committed, its step never run.
         {
-            let store = SqliteStore::open(&db).await.unwrap();
+            let store = angzarr_store_sqlite::connect::to_write(&db, &Default::default())
+                .await
+                .map(SqliteStore::over)
+                .unwrap();
             let mut registry = Registry::new();
             left(&mut registry);
             let log = MemoryDeadLetters::new();
@@ -1778,6 +1873,48 @@ mod parts {
         assert_eq!(*counted.0.lock().unwrap(), 2, "each call's step");
     }
 
+    /// SIMPLE for a command (angzarr's `HandleSync`, decision 14.121): the
+    /// App handles it as `handle` does and answers once each named
+    /// projector has projected its events, one projection per name; a
+    /// name listed twice is waited for once, and naming none is refused
+    /// before anything runs (decision 14.107).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn handle_sync_answers_the_named_projectors_projections() {
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        let counted = Counted::default();
+        registry
+            .handler_projector(&["left"], counted.clone())
+            .unwrap();
+        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+            .start()
+            .await;
+        let named = ["counted".to_string(), "counted".to_string()];
+        let answer = app.handle_sync(meet("left", 1), &named, &sampled(1)).await;
+        let synced = match answer.expect("handled") {
+            angzarr_embedded::Answer::Accepted(synced) => synced,
+            refused => panic!("accepted: {refused:?}"),
+        };
+        let projectors: Vec<_> = (synced.projections.iter())
+            .map(|p| p.projector.as_str())
+            .collect();
+        assert_eq!(projectors, ["counted"]);
+        assert_eq!(synced.handled.books().len(), 1, "left's event");
+        assert_eq!(*counted.0.lock().unwrap(), 1, "projected once");
+
+        let none = app.handle_sync(meet("left", 2), &[], &sampled(2)).await;
+        assert!(
+            matches!(
+                none,
+                Err(Failure::Kernel(
+                    angzarr_embedded::KernelError::SyncNoProjectors
+                ))
+            ),
+            "{none:?}"
+        );
+        assert!(app.events(&cover("left", 2)).await.unwrap().is_empty());
+    }
+
     /// At start, each store the resolver names is resumed: the policy work
     /// it owes is run, and a resume that fails is the application's to
     /// read, by its store's key, the start going on. The crash is forced:
@@ -1830,5 +1967,229 @@ mod parts {
             1,
             "its letter answered"
         );
+    }
+}
+
+/// The App built as a host that owns its runtime, store, output and
+/// ports builds it (ctxloom's daemon): from its config through
+/// [`App::from_config`], its store its own, each kernel seam given.
+mod hosted {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use angzarr_embedded::angzarr_ports::metrics::Recorder;
+    use angzarr_embedded::v1::{Cover, EventPage};
+    use angzarr_embedded::Publishes;
+    use angzarr_ports::memory::MemoryStore;
+    use test_dir::TestFile;
+
+    use super::*;
+    use crate::fake_child;
+    use crate::output::{ChildOutput, Route, Stream};
+
+    /// `body` stamped at the current version, read as a config.
+    fn configured(body: &str) -> HostConfig {
+        crate::config::parse(&crate::config::stamped(body), "angzarr.yaml").unwrap()
+    }
+
+    /// A [`Publishes`] that keeps each stream it was handed, in order.
+    #[derive(Default)]
+    struct Published(Mutex<Vec<Cover>>);
+
+    impl Publishes for Published {
+        fn publish_committed<'a>(
+            &'a self,
+            stream: &'a Cover,
+            _pages: &'a [EventPage],
+        ) -> angzarr_embedded::angzarr_ports::BoxFuture<'a, bool> {
+            self.0.lock().unwrap().push(stream.clone());
+            Box::pin(async { true })
+        }
+    }
+
+    /// Children whose output goes nowhere.
+    struct Silent;
+
+    impl ChildOutput for Silent {
+        fn route(&self, _component: &str, _stream: Stream) -> Route {
+            Route::Discard
+        }
+    }
+
+    /// F4: a host that brings its own store keeps the config's checks: an
+    /// in-process component listed and not registered is refused, as
+    /// `run_with` refuses it, and the config's kernel settings are the
+    /// App's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_bringing_its_own_store_keeps_the_configs_checks() {
+        let listed =
+            configured("component:\n  - name: table\n    kind: aggregate\n    language: rust\n");
+        let host = Host::start(listed.clone()).await.unwrap();
+        let refused = App::from_config(&listed, &Languages::builtin(), host, nothing).await;
+        assert_eq!(
+            refused.err().map(|e| e.to_string()),
+            Some(
+                HostError::NotRegistered {
+                    aggregate: "table".to_string(),
+                    kind: "aggregate".to_string(),
+                }
+                .to_string()
+            )
+        );
+        let retrying = configured("retry:\n  max_retries: 5\n");
+        let host = Host::start(retrying.clone()).await.unwrap();
+        let app = App::from_config(&retrying, &Languages::builtin(), host, nothing)
+            .await
+            .expect("the config holds")
+            .stores(OneStore::new(MemoryStore::new()))
+            .start()
+            .await;
+        assert_eq!(app.kernel().retryable().max_retries, 5);
+    }
+
+    /// F12: every kernel seam reaches the App's kernel: a command's
+    /// committed events are published to the host's bus, measured through
+    /// the host's metrics (not the global meter), and a SIMPLE call's
+    /// deadline is the host's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_kernel_seam_reaches_the_apps_kernel() {
+        let config = player_config();
+        let host = Host::start(config.clone()).await.unwrap();
+        let published = Arc::new(Published::default());
+        let metrics = Arc::new(Recorder::new());
+        let app = App::from_config(&config, &Languages::builtin(), host, nothing)
+            .await
+            .unwrap()
+            .stores(OneStore::new(MemoryStore::new()))
+            .publish_to(published.clone())
+            .metrics(metrics.clone())
+            .sync_within(Some(Duration::from_secs(7)))
+            .window_cap(3)
+            .start()
+            .await;
+        assert!(matches!(
+            app.handle(sit_down(1), &sampled(1)).await,
+            Ok(Answer::Accepted(_))
+        ));
+        assert_eq!(*published.0.lock().unwrap(), [player()]);
+        assert_eq!(metrics.depths("player"), [0]);
+        assert_eq!(app.kernel().sync_deadline(), Some(Duration::from_secs(7)));
+        assert_eq!(app.kernel().window_capped_at(), 3, "the window cap");
+        app.shutdown().await;
+    }
+
+    /// The process's threads named `name`.
+    fn threads_named(name: &str) -> usize {
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+            .filter(|comm| comm.trim() == name)
+            .count()
+    }
+
+    /// How many threads the host's one-worker runtime, named `name`, has
+    /// once an App whose business code `may_block` has handled a command
+    /// on a task of it.
+    fn threads_after_a_command(name: &'static str, may_block: bool) -> usize {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name(name)
+            .enable_all()
+            .build()
+            .unwrap();
+        let config = player_config();
+        let app = runtime.block_on(async {
+            let host = Host::launcher(config.clone())
+                .output(Arc::new(Silent))
+                .start()
+                .await
+                .unwrap();
+            App::from_config(&config, &Languages::builtin(), host, nothing)
+                .await
+                .unwrap()
+                .stores(OneStore::new(MemoryStore::new()))
+                .business_may_block(may_block)
+                .start()
+                .await
+        });
+        let app = Arc::new(app);
+        let handling = app.clone();
+        let answered = runtime
+            .block_on(runtime.spawn(async move { handling.handle(sit_down(1), &sampled(1)).await }))
+            .unwrap();
+        assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
+        let threads = threads_named(name);
+        let app = Arc::into_inner(app).expect("the app is ours again");
+        runtime.block_on(app.shutdown());
+        threads
+    }
+
+    /// F11: an application whose business code never blocks says so, and
+    /// its calls are polled as any future is: the host's runtime keeps its
+    /// one worker, where business code that may block has each poll hand
+    /// the worker on (`block_in_place`), which takes the runtime a thread
+    /// more.
+    #[test]
+    fn business_code_that_never_blocks_takes_no_thread() {
+        assert_eq!(threads_after_a_command("never-blocks", false), 1);
+        assert!(threads_after_a_command("may-block", true) > 1);
+    }
+
+    /// F18: the App stops in order, each step awaited: its children first,
+    /// then its store, closed (not dropped) once every child has exited.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_stops_the_children_then_closes_the_store() {
+        let mark = TestFile::new("angzarr-app-shutdown", "eof");
+        let mut player = aggregate("player", "PlayerAggregate", mode::SERVE);
+        player.env.insert(
+            fake_child::EOF_MARK_ENV.to_string(),
+            mark.display().to_string(),
+        );
+        let config = config(vec![player]);
+        let host = Host::start(config.clone()).await.unwrap();
+        let closed = Arc::new(AtomicBool::new(false));
+        let child_gone_first = Arc::new(AtomicBool::new(false));
+        let (closing, gone, eof) = (closed.clone(), child_gone_first.clone(), mark.to_path_buf());
+        let stores = OneStore::closing(MemoryStore::new(), move |_store: MemoryStore| async move {
+            gone.store(eof.exists(), Ordering::SeqCst);
+            closing.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        let app = App::from_config(&config, &Languages::builtin(), host, nothing)
+            .await
+            .unwrap()
+            .stores(stores)
+            .start()
+            .await;
+        let shutdown = app.shutdown().await;
+        assert_eq!(
+            shutdown.children,
+            [("player".to_string(), ChildExit::Exited(Some(0)))]
+        );
+        assert_eq!(shutdown.stores, Ok(()));
+        assert!(closed.load(Ordering::SeqCst), "the store was closed");
+        assert!(
+            child_gone_first.load(Ordering::SeqCst),
+            "the child had exited before the store closed"
+        );
+    }
+
+    /// F18: `run`'s SQLite store is closed by the shutdown, not dropped:
+    /// once it returns, the file is whole on its own, its write-ahead log
+    /// checkpointed and gone, for a host that goes on to back it up.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_closes_runs_sqlite_store() {
+        let dir = TestDir::new("angzarr-host-app");
+        let mut config = player_config();
+        config.store.path = dir.join("app.db");
+        config.store.in_memory = false;
+        config.store.in_memory = false;
+        let app = run_config(&config, nothing).await.unwrap();
+        app.handle(sit_down(1), &sampled(1)).await.unwrap();
+        assert!(dir.join("app.db-wal").exists(), "the store writes ahead");
+        let shutdown = app.shutdown().await;
+        assert_eq!(shutdown.stores, Ok(()));
+        assert!(!dir.join("app.db-wal").exists(), "the log is checkpointed");
     }
 }

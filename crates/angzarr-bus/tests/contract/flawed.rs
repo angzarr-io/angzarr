@@ -70,6 +70,8 @@ enum Flaw {
     // ---- the reads that recover
     /// A recovery invents the events it lacks.
     Fabricates,
+    /// No stream is listed to catch up from the store.
+    NoCatchUp,
     // ---- a transport, as a transport
     /// A delivery names the wrong sequence.
     WrongSequence,
@@ -155,6 +157,7 @@ impl Broken {
         let reads = Reads {
             inner: self.run.reads(),
             invents: self.is(Flaw::Fabricates),
+            lists: !self.is(Flaw::NoCatchUp),
         };
         let transport = Pushed {
             inner: Halting {
@@ -562,6 +565,8 @@ impl<K: BusSink> BusSink for Mangled<'_, K> {
 struct Reads<'h> {
     inner: Faulted<'h>,
     invents: bool,
+    /// Whether it lists the streams a subscription catches up.
+    lists: bool,
 }
 
 /// [`Reads`]'s recovery.
@@ -585,6 +590,14 @@ impl Recover for Reads<'_> {
             at: from,
             to,
             invents: self.invents,
+        }
+    }
+    /// None listed under [`Flaw::NoCatchUp`]: a bus that catches up
+    /// nothing from the store.
+    async fn heads(&self, aggregate: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
+        match self.lists {
+            true => self.inner.heads(aggregate).await,
+            false => Ok(Vec::new()),
         }
     }
 }
@@ -964,6 +977,18 @@ mod bus_checks {
     use super::{allows, catches, Flaw};
 
     #[tokio::test(start_paused = true)]
+    async fn the_catch_up_check_fails_a_bus_that_reads_nothing_from_the_store() {
+        let check = kit::a_subscription_catches_up_from_the_store_what_its_feed_never_carried;
+        catches(Flaw::NoCatchUp, "caught up: timed out", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_held_catch_up_check_fails_a_bus_that_swallows_the_failure() {
+        let check = kit::a_held_catch_up_event_is_handed_again_from_the_store;
+        catches(Flaw::Swallows, "handed again: timed out", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_fill_check_fails_a_bus_that_hands_back_a_read_it_could_not_make() {
         let check = kit::a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport;
         catches(
@@ -1045,9 +1070,12 @@ mod bus_checks {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_credit_check_fails_a_bus_that_takes_more_than_its_instances() {
+    async fn the_credit_check_allows_a_transport_that_delivers_past_its_instances() {
+        // The bus bounds its handler by the credit whatever handed the
+        // event (its feed, its catch-up): a greedy feed leaves more
+        // unsettled, which the transport suite's credit check fails.
         let check = kit::credit_bounds_what_is_in_flight;
-        catches(Flaw::Greedy, "two instances, two at once", check).await;
+        allows(Flaw::Greedy, check).await;
     }
 
     #[tokio::test(start_paused = true)]

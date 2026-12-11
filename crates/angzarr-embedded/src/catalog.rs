@@ -530,6 +530,18 @@ impl Catalog {
         })
     }
 
+    /// The aggregate handled here whose descriptor declares `input`, a
+    /// command's or a fact's full name, among its commands or its facts:
+    /// the aggregate an output of that type is addressed to (policies.md
+    /// §4). `None` when none does.
+    pub(crate) fn taker(&self, input: &str) -> Option<String> {
+        self.aggregates.iter().find_map(|(aggregate, listed)| {
+            let described = listed.described();
+            (described.commands.contains_key(input) || described.facts.contains_key(input))
+                .then(|| aggregate.clone())
+        })
+    }
+
     /// `aggregate`'s starting input types, by full name, if it is a process
     /// manager's: what the kernel's start rule admits with no instance.
     pub(crate) fn starting_types(&self, aggregate: &str) -> Option<BTreeSet<String>> {

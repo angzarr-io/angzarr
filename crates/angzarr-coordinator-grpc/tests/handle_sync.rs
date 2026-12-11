@@ -16,7 +16,7 @@ use angzarr_proto_transport_distributed::v1::{
 };
 use counter::{
     bearing, command, command_of, commands, counted, cover, events, from_sequence, presenting,
-    serve, AGGREGATE, LIMIT_REACHED, OVERFLOW, PROJECTED, READER, WRITER,
+    serve, LIMIT_REACHED, OVERFLOW, PROJECTED, READER, WRITER,
 };
 use test_dir::TestDir;
 use tonic::Code;
@@ -166,9 +166,9 @@ async fn handle_sync_without_a_valid_credential_is_unauthenticated_and_writes_no
 }
 
 /// Why: the allowlist is closed for HandleSync as for Handle: a body kind or
-/// a command type the principal may not send is answered as the endpoint
-/// answers an aggregate it does not serve, the real reason audited, and nothing
-/// is written.
+/// a command type the principal may not send is refused PERMISSION_DENIED
+/// naming the operation (decision 14.143), the real reason audited, and
+/// nothing is written.
 #[tokio::test]
 async fn handle_sync_of_a_body_the_allowlist_forbids_is_refused_and_writes_nothing() {
     let dir = TestDir::new("sync-forbidden");
@@ -184,12 +184,12 @@ async fn handle_sync_of_a_body_the_allowlist_forbids_is_refused_and_writes_nothi
             .handle_sync(bearing(sync(book, &["totals"]), token))
             .await
             .expect_err("refused");
-        assert_eq!(status.code(), Code::NotFound);
-        assert_eq!(status.message(), "counter-unknown-aggregate");
+        assert_eq!(status.code(), Code::PermissionDenied);
         let info = error_info(&status).expect("keyed");
+        assert_eq!(info.reason, "angzarr-coordinator-permission-denied");
         assert_eq!(
-            info.metadata.get("aggregate").map(String::as_str),
-            Some(AGGREGATE)
+            info.metadata.get("operation").map(String::as_str),
+            Some("handle_sync")
         );
     }
 

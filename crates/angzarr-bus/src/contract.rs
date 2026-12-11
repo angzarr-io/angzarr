@@ -46,6 +46,8 @@
 //! | [`deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked`] | credit, not a nack, bounds what waits ahead |
 //! | [`a_handlers_failure_is_the_one_hold_the_transport_sees`] | only a handler's failure raises an attempt |
 //! | [`a_held_delivery_never_comes_back_at_once`] | no zero-delay hold |
+//! | [`a_subscription_catches_up_from_the_store_what_its_feed_never_carried`] | catch-up from the store, the feed live only (A23) |
+//! | [`a_held_catch_up_event_is_handed_again_from_the_store`] | a held catch-up event retried by the bus, from the store |
 //!
 //! **Broker-like.** [`bus_contract!`](crate::bus_contract) runs every check
 //! twice: exact, and with the harness [`Brokered`]: its transports redeliver
@@ -248,6 +250,37 @@ pub fn hang(idle: impl Future<Output = ()> + 'static) -> Pin<Box<dyn Future<Outp
     }))
 }
 
+/// The stream a check commits to before its serve, when what it scripts
+/// must be the feed's alone: once the sentinel is handed, the subscription
+/// has listed the store for its catch-up (angzarr-project's A23), so what
+/// is committed after is delivered by the feed only.
+fn sentinel(aggregates: &Aggregates) -> Cover {
+    stream(&aggregates.first, 9)
+}
+
+/// Once `probe` was handed `sentinel`'s first event, `stream`'s next event
+/// committed, and `script` delivering it: a commit made while the feed is
+/// attached, after the catch-up listed the store.
+async fn committed_live<H: Harness>(
+    harness: &H,
+    probe: &Probe,
+    sentinel: &Cover,
+    script: &Scripted,
+    stream: &Cover,
+) {
+    until(|| async { probe.handed().contains(&event(sentinel, 0)) }).await;
+    let at = harness.landed(stream).await.len() as u64;
+    harness.append(stream).await;
+    script.push(stream.clone(), at);
+}
+
+/// What of `deliveries` is `stream`'s, in order.
+fn of(deliveries: Vec<Delivery>, stream: &Cover) -> Vec<Delivery> {
+    (deliveries.into_iter())
+        .filter(|delivery| stream_of(delivery) == stream)
+        .collect()
+}
+
 /// The suite's projector's name.
 const PROBE: &str = "probe";
 /// Another projector's.
@@ -431,11 +464,23 @@ pub async fn credit_bounds_what_is_in_flight<H: Harness>(harness: H) {
     for s in &streams {
         append(&harness, s, 2).await;
     }
-    let probe = Probe::meeting(INSTANCES);
+    let probe = Probe::new();
     let mut bus = bus_of(&harness, Wake::Poll);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(INSTANCES), &probe);
-    serve(&harness, &mut bus, "two instances", |t| t.handled >= 8).await;
+    // Half caught up from the store, then half carried live by the feed,
+    // its first two meeting in the handler: the credit bounds the handler
+    // whichever handed the event, and the feed takes as many as it allows.
+    let live = async {
+        until(|| async { probe.done().len() >= 8 }).await;
+        probe.meet_after(8, INSTANCES);
+        for s in &streams {
+            append(&harness, s, 2).await;
+        }
+    };
+    let tally = Shared::default();
+    let all = |t: &Tally| t.handled >= 16;
+    serve_beside(&harness, &mut bus, "two instances", &tally, all, live).await;
     let state = probe.lock();
     assert_eq!(state.most, 2, "two instances, two at once");
     assert_eq!(state.most_of_one, 1, "one of a stream at once");
@@ -596,16 +641,27 @@ pub async fn a_serve_with_nothing_to_serve_ends_only_when_it_is_stopped<H: Harne
 pub async fn a_stop_settles_what_is_in_flight_and_takes_nothing_new<H: Harness>(harness: H) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 3).await;
-    let probe = Probe::gated(1);
+    let s = sentinel(&aggregates);
+    append(&harness, &s, 1).await;
+    let probe = Probe::new();
+    probe.lock().gated_on.push(event(&a, 0));
     let mut bus = bus_of(&harness, Wake::Poll);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let (handle, stop) = stop();
     let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
     let mut run = Driven::new(&harness, serving.as_mut());
+    // Caught up first, then three committed live: the first of them, the
+    // feed's, is in the handler when the stop fires.
+    let caught = run
+        .until("caught up", || probe.done().contains(&event(&s, 0)))
+        .await;
+    assert!(caught.is_none(), "it ended before it caught up");
+    append(&harness, &a, 3).await;
     let early = run
-        .until("the first is in its handler", || probe.handed().len() == 1)
+        .until("the first is in its handler", || {
+            probe.handed().contains(&event(&a, 0))
+        })
         .await;
     assert!(early.is_none(), "it ended with a delivery to come");
     handle.fire();
@@ -619,9 +675,10 @@ pub async fn a_stop_settles_what_is_in_flight_and_takes_nothing_new<H: Harness>(
         Some(Err(error)) => panic!("drained: the bus stopped: {}", Cause::of(&error)),
         None => panic!("drained: it did not end"),
     };
-    assert_eq!(probe.handed(), [event(&a, 0)], "nothing new was taken");
-    assert_eq!(probe.done(), [event(&a, 0)], "what was in flight finished");
-    assert_eq!(served.handled(), 1, "and was served");
+    let both = [event(&s, 0), event(&a, 0)];
+    assert_eq!(probe.handed(), both, "nothing new was taken");
+    assert_eq!(probe.done(), both, "what was in flight finished");
+    assert_eq!(served.handled(), 2, "and was served");
     assert_eq!(
         harness.position(PROBE, &a).await,
         1,
@@ -753,19 +810,25 @@ pub async fn a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport
 ) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 3).await;
-    let script = Scripted::new([(a.clone(), 2, Body::Reference)]);
+    let s = sentinel(&aggregates);
+    append(&harness, &s, 1).await;
+    let script = Scripted::new([]);
     let probe = Probe::new();
-    harness.fail_reads(3);
     let mut bus = bus_over(&harness, script.clone());
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    // Three committed live, the feed carrying the last: the fill of the
+    // first two from the store fails three times.
+    let live = async {
+        until(|| async { probe.done().contains(&event(&s, 0)) }).await;
+        append(&harness, &a, 3).await;
+        harness.fail_reads(3);
+        script.push(a.clone(), 2);
+    };
     let all = script.clone();
-    serve(&harness, &mut bus, "a failed fill", move |_| {
-        !all.settled().is_empty()
-    })
-    .await;
-    assert_eq!(probe.handed(), events(&a, 0..3), "in order, once each");
+    let tally = Shared::default();
+    let done = move |_: &Tally| !all.settled().is_empty();
+    serve_beside(&harness, &mut bus, "a failed fill", &tally, done, live).await;
     let settled: Vec<_> = (script.settled().into_iter())
         .map(|(_, sequence, attempt, settle)| (sequence, attempt, settle))
         .collect();
@@ -774,6 +837,8 @@ pub async fn a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport
         [(2, 0, Settle::Handled)],
         "settled once, no hold, no attempt counted"
     );
+    let of_a = of(probe.handed(), &a);
+    assert_eq!(of_a, events(&a, 0..3), "in order, once each");
     assert_eq!(harness.position(PROBE, &a).await, 3);
 }
 
@@ -882,8 +947,9 @@ pub async fn a_handlers_failure_is_the_one_hold_the_transport_sees<H: Harness>(h
 pub async fn a_held_delivery_never_comes_back_at_once<H: Harness>(harness: H) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 1).await;
-    let script = Scripted::new([(a.clone(), 0, Body::Reference)]);
+    let s = sentinel(&aggregates);
+    append(&harness, &s, 1).await;
+    let script = Scripted::new([]);
     let probe = Probe::new();
     for _ in 0..2 {
         probe.lock().failing.push((event(&a, 0), false));
@@ -892,10 +958,10 @@ pub async fn a_held_delivery_never_comes_back_at_once<H: Harness>(harness: H) {
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
-    serve(&harness, &mut bus, "two holds", move |_| {
-        all.settled().len() >= 3
-    })
-    .await;
+    let live = committed_live(&harness, &probe, &s, &script, &a);
+    let tally = Shared::default();
+    let done = move |_: &Tally| all.settled().len() >= 3;
+    serve_beside(&harness, &mut bus, "two holds", &tally, done, live).await;
     let holds: Vec<_> = (script.settled().into_iter())
         .filter_map(|(_, _, _, settle)| match settle {
             Settle::Held { after } => Some(after),
@@ -910,6 +976,77 @@ pub async fn a_held_delivery_never_comes_back_at_once<H: Harness>(harness: H) {
             "a hold carries a delay of at least a moment: {after:?}"
         );
     }
+}
+
+/// A subscription whose feed carries nothing from before it attached (a
+/// broker opened at [`Start::Now`](crate::Start::Now), or one whose
+/// retention dropped the history) is caught up from the store: every
+/// stream of its scope, in order, from its mark (angzarr-project's A23).
+pub async fn a_subscription_catches_up_from_the_store_what_its_feed_never_carried<H: Harness>(
+    harness: H,
+) {
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
+    let b = stream(&aggregates.first, 2);
+    let other = stream(&aggregates.second, 3);
+    append(&harness, &a, 3).await;
+    append(&harness, &b, 2).await;
+    append(&harness, &other, 1).await;
+    let script = Scripted::new([]);
+    let probe = Probe::new();
+    let mut bus = bus_over(&harness, script);
+    let scope = Scope::aggregate(&aggregates.first);
+    project(&harness, &mut bus, PROBE, scope, credit(2), &probe);
+    let caught = probe.clone();
+    serve(&harness, &mut bus, "caught up", move |_| {
+        caught.done().len() >= 5
+    })
+    .await;
+    let mut expected = events(&a, 0..3);
+    expected.extend(events(&b, 0..2));
+    assert_eq!(
+        sorted(probe.handed()),
+        sorted(expected),
+        "its scope, once each"
+    );
+    for s in [&a, &b] {
+        let of: Vec<_> = (probe.handed().into_iter())
+            .filter(|d| stream_of(d) == s)
+            .collect();
+        assert_eq!(sorted(of.clone()), of, "{s:?} in stream order");
+    }
+    assert_eq!(harness.position(PROBE, &a).await, 3);
+    assert_eq!(harness.position(PROBE, &b).await, 2);
+}
+
+/// An event caught up from the store that its handler fails retryably is
+/// held and handed again by the bus itself, after its delay, read again
+/// from the store at the subscription's position: no feed delivered it, so
+/// none can redeliver it (Axon and EventStoreDB retry from the checkpoint).
+pub async fn a_held_catch_up_event_is_handed_again_from_the_store<H: Harness>(harness: H) {
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
+    append(&harness, &a, 3).await;
+    let script = Scripted::new([]);
+    let probe = Probe::new();
+    probe.lock().failing.push((event(&a, 1), false));
+    let mut bus = bus_over(&harness, script.clone());
+    let scope = Scope::aggregate(&aggregates.first);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    let caught = probe.clone();
+    let tally = serve(&harness, &mut bus, "handed again", move |_| {
+        caught.done().len() >= 3
+    })
+    .await;
+    assert_eq!(
+        probe.handed(),
+        [event(&a, 0), event(&a, 1), event(&a, 1), event(&a, 2)],
+        "the held event again, then what follows"
+    );
+    assert_eq!(tally.failures.len(), 1, "{:?}", tally.failures);
+    assert!(script.settled().is_empty(), "nothing the feed carried");
+    assert_eq!(harness.position(PROBE, &a).await, 3);
+    assert_eq!(harness.dead_letters().await, 0, "nothing dead-lettered");
 }
 
 #[cfg(feature = "purge")]
@@ -1038,18 +1175,19 @@ pub async fn a_policys_out_of_order_triggers_are_reacted_to_in_stream_order<H: H
 pub async fn a_held_delivery_is_settled_held_and_delivered_again<H: Harness>(harness: H) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 1).await;
-    let script = Scripted::new([(a.clone(), 0, Body::Reference)]);
+    let s = sentinel(&aggregates);
+    append(&harness, &s, 1).await;
+    let script = Scripted::new([]);
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
     let mut bus = bus_over(&harness, script.clone());
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
-    serve(&harness, &mut bus, "held", move |_| {
-        all.settled().len() >= 2
-    })
-    .await;
+    let live = committed_live(&harness, &probe, &s, &script, &a);
+    let tally = Shared::default();
+    let done = move |_: &Tally| all.settled().len() >= 2;
+    serve_beside(&harness, &mut bus, "held", &tally, done, live).await;
     let settled: Vec<_> = (script.settled().into_iter())
         .map(|(_, sequence, attempt, settle)| (sequence, attempt, settle))
         .collect();
@@ -1108,7 +1246,10 @@ pub async fn a_missing_predecessor_holds_and_is_never_skipped<H: Harness>(harnes
             .any(|settle| settle == Settle::DeadLettered)
     };
     serve(&harness, &mut bus, "a missing predecessor", dead).await;
-    assert!(probe.handed().is_empty(), "never handed past its gap");
+    let of_b: Vec<_> = (probe.handed().into_iter())
+        .filter(|delivery| stream_of(delivery) == &b)
+        .collect();
+    assert!(of_b.is_empty(), "never handed past its gap: {of_b:?}");
     let held = (script.settled().into_iter())
         .filter(|(_, _, _, settle)| matches!(settle, Settle::Held { .. }))
         .count();
@@ -1185,18 +1326,19 @@ pub async fn a_long_gap_is_recovered_within_credit<H: Harness>(harness: H) {
 pub async fn a_held_delivery_carries_its_delay<H: Harness>(harness: H) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 1).await;
-    let script = Scripted::new([(a.clone(), 0, Body::Reference)]);
+    let s = sentinel(&aggregates);
+    append(&harness, &s, 1).await;
+    let script = Scripted::new([]);
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
     let mut bus = bus_over(&harness, script.clone());
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
-    serve(&harness, &mut bus, "held", move |_| {
-        all.settled().len() >= 2
-    })
-    .await;
+    let live = committed_live(&harness, &probe, &s, &script, &a);
+    let tally = Shared::default();
+    let done = move |_: &Tally| all.settled().len() >= 2;
+    serve_beside(&harness, &mut bus, "held", &tally, done, live).await;
     let first = script
         .settled()
         .into_iter()
@@ -1585,6 +1727,8 @@ macro_rules! bus_contract {
             deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked,
             a_handlers_failure_is_the_one_hold_the_transport_sees,
             a_held_delivery_never_comes_back_at_once,
+            a_subscription_catches_up_from_the_store_what_its_feed_never_carried,
+            a_held_catch_up_event_is_handed_again_from_the_store,
         );
     };
     (purge, $(#[$t:meta])+, $f:expr) => {
@@ -1657,6 +1801,8 @@ pub const CHECKS: &[&str] = &[
     "deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked",
     "a_handlers_failure_is_the_one_hold_the_transport_sees",
     "a_held_delivery_never_comes_back_at_once",
+    "a_subscription_catches_up_from_the_store_what_its_feed_never_carried",
+    "a_held_catch_up_event_is_handed_again_from_the_store",
 ];
 
 // ---------------------------------------------------------------- scripted
@@ -1709,6 +1855,15 @@ impl Scripted {
     pub fn declaring_ack_wait(self, ack_wait: std::time::Duration) -> Scripted {
         self.lock().ack_wait = Some(ack_wait);
         self
+    }
+
+    /// Delivering `stream`'s `sequence` by reference after what it was
+    /// given: what a broker carries of a commit made while it is attached.
+    pub fn push(&self, stream: Cover, sequence: u64) {
+        self.lock()
+            .queue
+            .push_back((stream, sequence, Body::Reference, 0));
+        self.0.signal.notify();
     }
 
     /// Every settlement, in order: the stream, sequence, attempt, and how.
@@ -1814,11 +1969,12 @@ struct ProbeState {
     meet: usize,
     /// `meet` were in the handler at once.
     met: bool,
-    /// The first this many deliveries stay in the handler until
-    /// [`Probe::release`].
-    gate: usize,
     /// The gate is open.
     released: bool,
+    /// These stay in the handler until [`Probe::release`], whenever handed.
+    gated_on: Vec<Delivery>,
+    /// How many were handed before the meeting's first.
+    meet_after: usize,
 }
 
 impl Probe {
@@ -1826,19 +1982,13 @@ impl Probe {
         Arc::default()
     }
 
-    /// A probe whose first `n` deliveries wait for each other.
-    fn meeting(n: usize) -> Arc<Probe> {
-        let probe = Probe::new();
-        probe.lock().meet = n;
-        probe
-    }
-
-    /// A probe whose first `n` deliveries wait in the handler until
-    /// [`Probe::release`].
-    fn gated(n: usize) -> Arc<Probe> {
-        let probe = Probe::new();
-        probe.lock().gate = n;
-        probe
+    /// From now on, the `n` deliveries after the first `after` wait for
+    /// each other.
+    fn meet_after(&self, after: usize, n: usize) {
+        let mut state = self.lock();
+        state.meet_after = after;
+        state.meet = n;
+        state.met = false;
     }
 
     /// Let the gated deliveries answer.
@@ -1870,8 +2020,9 @@ impl Probe {
     /// fails (a bug, or retryably), and whether it waits to meet the others.
     fn enter(&self, delivery: &Delivery, key: &str) -> (bool, Option<bool>, bool, bool) {
         let mut state = self.lock();
-        let meets = state.handed.len() < state.meet;
-        let gated = state.handed.len() < state.gate;
+        let at = state.handed.len();
+        let meets = at >= state.meet_after && at < state.meet_after + state.meet;
+        let gated = state.gated_on.contains(delivery);
         state.handed.push(delivery.clone());
         state.now += 1;
         let of_one = state.running.entry(key.to_string()).or_default();

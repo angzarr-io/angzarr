@@ -134,9 +134,12 @@ pub enum HostError {
     Register { cause: Report },
     /// The store could not be opened (the kernel's store error).
     Store { cause: Report },
-    /// The host's own runtime could not be built. `kind` is the I/O error's
-    /// `std::io::ErrorKind`, by name.
-    Runtime { kind: String },
+    /// The host was started with no tokio runtime given and none to be
+    /// awaited on: it has none of its own to spawn its supervisors on.
+    NoRuntime,
+    /// The runtime the host's supervisors run on shut down while the host
+    /// was starting.
+    RuntimeGone,
 }
 
 impl fmt::Display for HostError {
@@ -170,7 +173,8 @@ impl Diagnostic for HostError {
             HostError::NotListed { .. } => code!("not-listed"),
             HostError::Register { .. } => code!("register"),
             HostError::Store { .. } => code!("store"),
-            HostError::Runtime { .. } => code!("runtime"),
+            HostError::NoRuntime => code!("no-runtime"),
+            HostError::RuntimeGone => code!("runtime-gone"),
         }
     }
 
@@ -267,7 +271,7 @@ impl Diagnostic for HostError {
             HostError::Register { cause } | HostError::Store { cause } => {
                 vec![("cause", Arg::nested(cause))]
             }
-            HostError::Runtime { kind } => vec![("kind", kind.as_str().into())],
+            HostError::NoRuntime | HostError::RuntimeGone => Vec::new(),
         }
     }
 }
@@ -372,10 +376,9 @@ fn host_samples() -> Vec<HostError> {
             cause: Report::new(code!("duplicate-aggregate")).arg("aggregate", "player"),
         },
         HostError::Store {
-            cause: Report::new(code!("runtime")).arg("kind", "Other"),
+            cause: Report::new(code!("no-runtime")),
         },
-        HostError::Runtime {
-            kind: "Other".to_string(),
-        },
+        HostError::NoRuntime,
+        HostError::RuntimeGone,
     ]
 }

@@ -1014,11 +1014,12 @@ fn sent_reserve_stock() -> pb::CommandBook {
 
 /// ReactToRefusal's request: the trigger book, the ReserveStock as sent, and the
 /// typed refusal `refusal`.
-fn react_to_refusal_request(refusal: prost_types::Any) -> cpb::ReactToRefusalRequest {
-    cpb::ReactToRefusalRequest {
+fn react_to_refusal_request(refusal: prost_types::Any) -> angzarr_router::pb::RefusedCommand {
+    angzarr_router::pb::RefusedCommand {
         trigger: Some(conf::order_placed_book(&[3])),
         command: Some(sent_reserve_stock()),
         refusal: Some(refusal),
+        instance: None,
     }
 }
 
@@ -1486,7 +1487,7 @@ async fn react_to_refusal(w: &mut HandlingWorld, typed: prost_types::Any) {
     let policy = match w.callback {
         Callback::None => PolicyDispatch::new(name, output),
         Callback::StockShortToStockUnavailable => {
-            PolicyDispatch::new(name, output).on_refused(move |command, refusal, _ctx| {
+            PolicyDispatch::new(name, output).on_refused(move |command, refusal, ctx| {
                 translated
                     .lock()
                     .unwrap()
@@ -1497,9 +1498,10 @@ async fn react_to_refusal(w: &mut HandlingWorld, typed: prost_types::Any) {
                 }
                 let short = conf::orders::v1::StockShort::decode(refusal.value.as_slice())
                     .map_err(|e| HandlerError::Other(e.to_string()))?;
-                Ok(conf::any_of(&conf::orders::v1::StockUnavailable {
-                    item: short.item,
-                }))
+                let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
+                let unavailable =
+                    conf::any_of(&conf::orders::v1::StockUnavailable { item: short.item });
+                Ok(vec![policy::fact(root, unavailable)])
             })
         }
     };

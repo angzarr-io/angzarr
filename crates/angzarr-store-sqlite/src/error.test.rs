@@ -180,6 +180,7 @@ fn every_cause_has_this_crates_code_once() {
             code!("damaged-file"),
             code!("no-data-version"),
             code!("connection-lost"),
+            code!("migrations-pending"),
             code!("bad-root"),
             code!("bad-dead-letter-place"),
         ]

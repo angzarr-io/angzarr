@@ -254,7 +254,7 @@ impl<S> ProcessManagerDispatch<S> {
         &self,
         req: &cpb::ProcessManagerReactToRefusalRequest,
     ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        let unrefused = cpb::ReactToRefusalRequest::default();
+        let unrefused = crate::pb::RefusedCommand::default();
         let refused = req.refused.as_ref().unwrap_or(&unrefused);
         let unsent = pb::CommandBook::default();
         let sent = refused.command.as_ref().unwrap_or(&unsent);

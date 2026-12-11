@@ -36,3 +36,29 @@ fn an_aggregate_handles_command_is_handed_its_window() {
         );
     }
 }
+
+/// An AGGREGATE_HANDLES handler is pure: a test hands it the window it
+/// means, built by `testing::window`, and reads what it resolved, with no
+/// kernel or store (the owner's ruling R8). Its answer here names how many
+/// events the window held, so a window built empty or short shows.
+#[test]
+fn a_test_calls_an_aggregate_handles_handler_with_a_window_of_its_own() {
+    let staked = |cents| PotEvent::from(Staked { cents, window: 0 });
+    let window = angzarr_embedded::testing::window(vec![staked(1), staked(2)]);
+    let ctx = Context::new(angzarr_embedded::Timestamp::default());
+    let resolved = super::DefaultPot::default()
+        .settle(&Settle {}, window, &ctx)
+        .unwrap_or_else(|_| panic!("settled"));
+    let mut answered = None;
+    let _ = resolved.map(|answer| answered = Some(answer));
+    assert!(
+        matches!(
+            answered,
+            Some(SettleEmits::Staked(Staked {
+                cents: 0,
+                window: 2
+            }))
+        ),
+        "{answered:?}"
+    );
+}

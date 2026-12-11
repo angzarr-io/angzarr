@@ -568,6 +568,199 @@ async fn an_aggregate_subscription_in_an_edition_reads_only_its_forked_streams()
     quiet(&mut books, "a stream not forked into the edition").await;
 }
 
+/// Stream `stream` of the counter in `edition` (`None`: main), as a
+/// store's reference.
+fn stream_in(stream: u8, edition: Option<&'static str>) -> angzarr_ports::StreamRef<'static> {
+    let root = angzarr_proto::uuid::Uuid::try_from(&cover(stream).root.unwrap()).unwrap();
+    angzarr_ports::StreamRef {
+        aggregate: AGGREGATE,
+        root,
+        edition,
+    }
+}
+
+/// Fork stream `stream` into `edition` from `parent` (`None`: main) at
+/// `at`, then append `own` events of its own after the fork.
+async fn fork_with_own(
+    store: &MemoryStore,
+    stream: u8,
+    parent: Option<&str>,
+    edition: &'static str,
+    at: u64,
+    own: u64,
+) {
+    use angzarr_ports::contract;
+    let forked = stream_in(stream, Some(edition));
+    let fork = match parent {
+        Some(parent) => contract::created_from(at, parent),
+        None => contract::created_page(at),
+    };
+    let pages: Vec<EventPage> = std::iter::once(fork)
+        .chain((1..=own).map(|n| contract::page(at + n, 0xA0 + n as u8)))
+        .collect();
+    contract::append(store, forked, at, &pages)
+        .await
+        .expect("forked");
+}
+
+/// A subscription to every stream of the counter's aggregate in every
+/// edition: no `OneEdition`.
+fn every_edition() -> SubscribeRequest {
+    let mut request = aggregate(&[], None);
+    if let Some(subscribe_request::Target::Aggregate(from)) = request.target.as_mut() {
+        from.edition = None;
+    }
+    request
+}
+
+/// The next `count` pages, keyed by their stream's root byte and the
+/// edition their book's cover names, each stream's in the order they
+/// came.
+async fn by_timeline(
+    books: &mut Streaming<EventBook>,
+    count: usize,
+) -> BTreeMap<(u8, Option<String>), Vec<u64>> {
+    let mut got: BTreeMap<(u8, Option<String>), Vec<u64>> = BTreeMap::new();
+    let mut seen = 0;
+    while seen < count {
+        let book = tokio::time::timeout(PATIENCE, books.message())
+            .await
+            .unwrap_or_else(|_| panic!("only {got:?} came in time"))
+            .expect("no error")
+            .expect("the stream is still open");
+        let cover = book.cover.expect("a cover");
+        let root = cover.root.as_ref().expect("a root").value[0];
+        let pages = got.entry((root, cover.edition)).or_default();
+        pages.extend(book.pages.iter().map(EventPage::plain_sequence));
+        seen += book.pages.len();
+    }
+    got
+}
+
+/// A read half that, the first time it lists the aggregate's streams,
+/// forks stream 1 into edition "later" with an event of its own, AFTER
+/// the listing was read: the subscription's catch-up has armed its push
+/// and listed, so the new edition's stream is in no listing that
+/// subscription has made, and only the push can bring it in. The fork
+/// lands in the one moment a subscription that lists before arming would
+/// miss for good.
+struct ForkingOnList<R> {
+    reads: R,
+    store: Arc<std::sync::Mutex<Option<Arc<MemoryStore>>>>,
+}
+
+impl<R: Served> Served for ForkingOnList<R> {
+    fn reach(&self, aggregate: &str) -> Reach {
+        self.reads.reach(aggregate)
+    }
+}
+
+impl<R: Queries> Queries for ForkingOnList<R> {
+    fn streams<'a>(
+        &'a self,
+        aggregate: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+        Box::pin(async move {
+            let listed = self.reads.streams(aggregate).await;
+            let store = self.store.lock().unwrap().take();
+            if let Some(store) = store {
+                let at = angzarr_ports::EventStore::head(&*store, stream_in(1, None))
+                    .await
+                    .unwrap()
+                    .next_sequence;
+                fork_with_own(&store, 1, None, "later", at, 1).await;
+            }
+            listed
+        })
+    }
+
+    fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
+        self.reads.edition_known(name)
+    }
+
+    fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
+        self.reads.events(query)
+    }
+}
+
+impl<R: Follows> Follows for ForkingOnList<R> {
+    fn next_commit(&self) -> Option<CommitWait> {
+        self.reads.next_commit()
+    }
+
+    fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
+        self.reads.change_token()
+    }
+}
+
+/// C-1081 (decision 14.142): an aggregate subscription naming no edition
+/// covers every edition: main's streams under main's cover, each edition
+/// stream's own pages (its fork and after) under its edition's, an
+/// edition forked while the subscription is live included, once each and
+/// with no main page sent again under an edition's cover. The fork of
+/// "later" is forced into the gap between the catch-up's listing and its
+/// read, so it is found by the push armed before the listing.
+#[tokio::test]
+async fn an_aggregate_subscription_with_no_edition_reads_every_edition_one_forked_live_included() {
+    let store = Arc::new(std::sync::Mutex::new(None));
+    let wrapped = Arc::clone(&store);
+    let served = serve_wrapped("sub-every-edition", pushed(), move |reads| ForkingOnList {
+        reads,
+        store: wrapped,
+    })
+    .await;
+    served.write(1, 3, "one").await;
+    fork_with_own(&served.store, 1, None, "what-if", 3, 1).await;
+    *store.lock().unwrap() = Some(Arc::clone(&served.store));
+
+    let mut books = served.subscribe(WRITER, every_edition()).await.unwrap();
+    let what_if = Some("what-if".to_string());
+    let later = Some("later".to_string());
+    assert_eq!(
+        by_timeline(&mut books, 7).await,
+        BTreeMap::from([
+            ((1, None), vec![0, 1, 2]),
+            ((1, what_if.clone()), vec![3, 4]),
+            ((1, later.clone()), vec![3, 4]),
+        ])
+    );
+    assert!(store.lock().unwrap().is_none(), "forked after the listing");
+    quiet(&mut books, "a page sent twice").await;
+    served.write(1, 1, "one-more").await;
+    assert_eq!(
+        by_timeline(&mut books, 1).await,
+        BTreeMap::from([((1, None), vec![3])]),
+        "main's later event reaches no edition"
+    );
+}
+
+/// C-1082 (decision 14.142): a subscription to one edition forked from an
+/// edition is sent its timeline as it reads: main's pages below the
+/// parent's fork, the parent's below its own fork, then its own, every
+/// book under its cover, and none of the parent's later events.
+#[tokio::test]
+async fn a_subscription_to_an_edition_forked_from_an_edition_walks_back_through_its_ancestors() {
+    let served = serve("sub-deeper", pushed()).await;
+    served.write(1, 3, "one").await;
+    fork_with_own(&served.store, 1, None, "what-if", 3, 2).await;
+    fork_with_own(&served.store, 1, Some("what-if"), "deeper", 5, 1).await;
+    let more = angzarr_ports::contract::page(6, 0xB0);
+    angzarr_ports::contract::append(&*served.store, stream_in(1, Some("what-if")), 6, &[more])
+        .await
+        .expect("the parent's later event");
+
+    let mut books = served
+        .subscribe(WRITER, aggregate(&[], Some("deeper")))
+        .await
+        .unwrap();
+    let got = by_timeline(&mut books, 7).await;
+    assert_eq!(
+        got,
+        BTreeMap::from([((1, Some("deeper".to_string())), (0..7).collect())])
+    );
+    quiet(&mut books, "the parent's later event").await;
+}
+
 /// C-0831, C-0830: an aggregate subscription naming an edition nothing is
 /// forked into is NOT_FOUND; one whose cursor is of another aggregate is
 /// INVALID_ARGUMENT; neither delivers anything.
@@ -710,46 +903,53 @@ async fn an_unknown_credential_cannot_subscribe() {
     assert_eq!(status.code(), Code::Unauthenticated);
 }
 
-/// Why: a stream the caller may not follow (no follow read allowed, or a
-/// stream it does not own) is indistinguishable from an absent stream that
-/// never grows: the call is accepted and nothing is delivered, and the
-/// real reason is the audit's alone.
+/// Why: a subscription the caller may not have (no follow read allowed, a
+/// stream it does not own, or an aggregate cursor naming one) is refused
+/// PERMISSION_DENIED at the call (decision 14.143; the owner's ruling
+/// 2026-12-10), never accepted as an absent stream that never grows; the
+/// real reason is the audit's. Its own stream it follows, and an aggregate
+/// subscription that names no stream is sent only the streams it owns.
 #[tokio::test]
-async fn a_stream_the_caller_may_not_follow_answers_as_an_absent_one() {
-    let served = serve("sub-denied", policy(Duration::from_millis(20), 1, 16)).await;
+async fn a_subscription_the_caller_may_not_have_is_permission_denied() {
+    let served = serve("sub-denied", pushed()).await;
     served.write(1, 2, "hidden").await;
-    let mut unfollowable = served.subscribe(READER, from(1, 0)).await.unwrap();
-    let mut unowned = served.subscribe(SEVEN, from(1, 0)).await.unwrap();
-    served.write(1, 1, "still-hidden").await;
-    quiet(&mut unfollowable, "a reader with no follow read").await;
-    quiet(&mut unowned, "a stream not owned").await;
+    let denied_with = |status: Status| {
+        assert_eq!(status.code(), Code::PermissionDenied, "{status:?}");
+        let info = error_info(&status).expect("keyed");
+        assert_eq!(info.reason, "angzarr-coordinator-permission-denied");
+        assert_eq!(
+            info.metadata.get("operation").map(String::as_str),
+            Some("subscribe")
+        );
+    };
+    denied_with(served.subscribe(READER, from(1, 0)).await.unwrap_err());
+    denied_with(served.subscribe(SEVEN, from(1, 0)).await.unwrap_err());
+    denied_with(
+        served
+            .subscribe(SEVEN, aggregate(&[(1, 0)], None))
+            .await
+            .unwrap_err(),
+    );
     let denied = served.tokens.denied();
     assert!(
         denied.iter().any(|d| d.contains("SelectionNotAllowed")),
         "{denied:?}"
     );
     assert!(denied.iter().any(|d| d.contains("NotOwner")), "{denied:?}");
-    // Its own stream it follows.
+    // Its own stream it follows; an aggregate's, only those it owns.
     let mut owned = served.subscribe(SEVEN, from(7, 0)).await.unwrap();
+    let mut its_own = served.subscribe(SEVEN, aggregate(&[], None)).await.unwrap();
     commands(&served.channel)
         .record(bearing(counted(7, "owned"), SEVEN))
         .await
         .unwrap();
     assert_eq!(sequences(&mut owned, 1).await, vec![0]);
-}
-
-/// Why: an unfollowable subscription is still the gate's: revoked, it ends
-/// as any other does.
-#[tokio::test]
-async fn an_unfollowable_subscription_is_still_cut_when_revoked() {
-    let served = serve(
-        "sub-denied-revoked",
-        policy(Duration::from_millis(20), 1, 16),
-    )
-    .await;
-    let mut books = served.subscribe(SEVEN, from(1, 0)).await.unwrap();
-    served.tokens.revoke("seven");
-    assert_eq!(ended_with(&mut books).await.code(), Code::Unauthenticated);
+    assert_eq!(
+        by_stream(&mut its_own, 1).await,
+        BTreeMap::from([(7, vec![0])])
+    );
+    served.write(1, 1, "still-not-seven's").await;
+    quiet(&mut its_own, "a stream not owned").await;
 }
 
 // ------------------------------------------------------------ refusals

@@ -457,8 +457,6 @@ fn a_malformed_kernel_books_letter_is_keyed_where_the_spec_has_a_key() {
             reason(code!("malformed-no-provenance"), &[]),
         ),
     ] {
-        let letter = letter_for(Cause::Malformed(&malformed));
-        assert_eq!(letter.why, Some(why.clone()), "{malformed:?}");
         let wrapped = KernelError::Malformed(malformed.clone());
         assert_eq!(
             letter_for(Cause::Kernel(&wrapped)).why,
@@ -493,7 +491,7 @@ fn a_malformed_books_letter_names_its_payloads_type() {
     let letter = super::letter(
         angzarr_dead_letter::Payload::RejectedCommand(produced),
         Component::policy("bookkeeping"),
-        Cause::Malformed(&Malformed::NoRoot),
+        Cause::Kernel(&crate::KernelError::Malformed(Malformed::NoRoot)),
     );
     assert_eq!(
         letter.why,
@@ -511,7 +509,11 @@ fn a_malformed_books_letter_names_its_payloads_type() {
             ..crate::v1::EventBook::default()
         })
     };
-    let letter = super::letter(events(), ACCOUNT, Cause::Malformed(&Malformed::NoRoot));
+    let letter = super::letter(
+        events(),
+        ACCOUNT,
+        Cause::Kernel(&crate::KernelError::Malformed(Malformed::NoRoot)),
+    );
     assert_eq!(
         letter.why,
         Some(reason(
@@ -547,4 +549,39 @@ fn a_line_shows_no_retry_count_for_a_letter_never_retried() {
     };
     let line = dead_letter_line(&letter_for(Cause::Kernel(&error)));
     assert!(!line.contains("retry_count"), "{line}");
+}
+
+/// A failing refusal callback's letter (rejected_refusal; decision 14.151)
+/// is about its trigger's stream, as dead-letters.md names it, and its line
+/// names the refused command's id: an operator finds both the stream that
+/// caused the command and the command the callback was handed.
+#[test]
+fn a_refusal_letters_line_names_the_refused_command_and_its_triggers_stream() {
+    let trigger = crate::v1::EventBook {
+        cover: Some(cover("ledger", 1)),
+        ..crate::v1::EventBook::default()
+    };
+    let letter = AngzarrDeadLetter {
+        payload: Some(angzarr_dead_letter::Payload::RejectedRefusal(Box::new(
+            crate::v1::RefusedCommand {
+                trigger: Some(trigger),
+                command: Some(deposit_book()),
+                refusal: Some(pack(&account::cmd::Deposit { cents: 2 })),
+                instance: None,
+            },
+        ))),
+        why: Some(reason("ANGZARR_REASON_NO_REFUSAL_HANDLER", &[])),
+        source_component: "bookkeeping".to_string(),
+        source_component_kind: ComponentKind::Policy as i32,
+        ..AngzarrDeadLetter::default()
+    };
+    let line = dead_letter_line(&letter);
+    assert!(
+        line.contains(&format!("command_id={}", crate::toys::command_id(5))),
+        "{line}"
+    );
+    assert!(
+        line.contains("stream=ledger/0a000000-0000-0000-0000-000000000001"),
+        "{line}"
+    );
 }

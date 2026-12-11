@@ -222,6 +222,8 @@ dependencies = [
  "angzarr-coordinator",
  "angzarr-coordinator-grpc",
  "angzarr-embedded",
+ "angzarr-embedded-host",
+ "angzarr-embedded-serve",
  "angzarr-project",
  "angzarr-proto-transport-distributed",
  "angzarr-reads",
@@ -240,12 +242,12 @@ dependencies = [
  "angzarr-embedded",
  "angzarr-embedded-host",
  "angzarr-embedded-host-config",
+ "angzarr-embedded-serve",
  "angzarr-ports",
  "angzarr-proto",
  "angzarr-proto-component",
  "angzarr-proto-transport-distributed",
  "angzarr-proto-transport-embedded",
- "angzarr-reads",
  "angzarr-router",
  "angzarr-store-sqlite",
  "coded-diagnostic",
@@ -283,6 +285,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-embedded-serve"
+version = "0.1.0"
+dependencies = [
+ "angzarr-coordinator",
+ "angzarr-coordinator-grpc",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
+ "angzarr-proto-transport-distributed",
+ "angzarr-reads",
+ "tokio",
+ "tonic",
+]
+
+[[package]]
 name = "angzarr-ports"
 version = "0.1.0"
 dependencies = [
@@ -299,7 +315,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=be05cae0260f116624daa4145dd84dcfd1b3bf54#be05cae0260f116624daa4145dd84dcfd1b3bf54"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=8a942104cb30c8fc720844a830f9b367bde36d2b#8a942104cb30c8fc720844a830f9b367bde36d2b"
 
 [[package]]
 name = "angzarr-proto"
@@ -322,6 +338,7 @@ version = "0.1.0"
 dependencies = [
  "angzarr-project",
  "angzarr-proto",
+ "angzarr-proto-component",
  "bytes",
  "prost",
  "prost-build",
@@ -434,7 +451,6 @@ dependencies = [
  "angzarr-ports",
  "angzarr-reads",
  "coded-diagnostic",
- "futures-executor",
  "prost",
  "prost-types",
  "sea-query",

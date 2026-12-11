@@ -410,13 +410,27 @@ impl KernelError {
     }
 
     /// The store's and the upcaster sidecar's failures the coordinator
-    /// answers under its own keys, UNAVAILABLE: their own codes are
-    /// angzarr-ports' and the kernel's, a level below the condition the
-    /// coordinator reports.
+    /// answers under its own keys: their own codes are angzarr-ports' and
+    /// the kernel's, a level below the condition the coordinator reports.
+    /// The store and the sidecar unavailable are UNAVAILABLE; a write to a
+    /// stream its edition does not hold (a fork whose parent holds no fork
+    /// of the stream, decision 14.142) is the not-forked rule's key,
+    /// FAILED_PRECONDITION, naming the stream and its edition.
     fn forwarded(&self) -> Option<angzarr_router::error::CodedError> {
         use angzarr_proto::v1::reason_args as args;
         use angzarr_proto::v1::AngzarrReason;
         let (reason, extras) = match self {
+            KernelError::Store(StoreError::EditionNotForked { stream }) => (
+                AngzarrReason::EditionNotForked,
+                [
+                    (args::STREAM.to_string(), cover_text(stream)),
+                    (
+                        args::EDITION.to_string(),
+                        stream.edition.clone().unwrap_or_default(),
+                    ),
+                ]
+                .into(),
+            ),
             KernelError::Store(error @ StoreError::Unavailable(_)) => (
                 AngzarrReason::StoreUnavailable,
                 super::route::flat_args(&store_report(error)),

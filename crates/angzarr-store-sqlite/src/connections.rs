@@ -1,0 +1,151 @@
+//! What a store reads and writes with: connections the host made and
+//! holds, handed in as sqlx pools ([`SqliteConnections`]). A store never
+//! opens a connection: every call and every read unit takes one of these
+//! and gives it back. [`crate::open`] is the host's way to make them as
+//! the store's guarantees want them; a host may make its own instead.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use angzarr_ports::CommitSignal;
+use sqlx::sqlite::SqlitePool;
+
+use crate::sqlite::{close_all, settle};
+
+/// The connections one store, or several sharing them, reads and writes
+/// with: pools the host made, and holds as long as it likes. Cloned, the
+/// clones are the same connections and the same commit signal: every
+/// store over them wakes the others' followers ([`CommitNotify`]).
+///
+/// What a store needs of them, on a file:
+///
+/// - `calls`: the connections its reads and writes run on, side by side.
+///   A write is `BEGIN IMMEDIATE`, so they must be able to write (a store
+///   over read-only ones refuses every write, `unavailable`).
+/// - `reads`: the connections its read units read on, one held by each
+///   unit while it is open. Kept apart from `calls`, so units open at once
+///   never leave the store without a connection to write on; read-only, so
+///   a unit cannot write.
+/// - `watch`: exactly one connection, never replaced, that change tokens
+///   are read on ([`Watch`]): its `PRAGMA data_version` and
+///   `total_changes()` are its own counts, so a second connection's could
+///   repeat a token given out across a commit. It must write nothing.
+///
+/// In memory, one pool of exactly one connection is all three: every
+/// connection to `:memory:` is a database of its own.
+///
+/// A connection a call took goes back outside any transaction: the store
+/// rolls back whatever a connection still holds open before it uses it,
+/// and [`crate::open`]'s pools roll back as each connection comes back.
+///
+/// [`CommitNotify`]: angzarr_ports::CommitNotify
+/// [`Watch`]: angzarr_ports::Watch
+#[derive(Clone)]
+pub struct SqliteConnections {
+    held: Arc<Held>,
+}
+
+/// The pools, and what goes with them.
+pub(crate) struct Held {
+    pub(crate) calls: SqlitePool,
+    pub(crate) reads: SqlitePool,
+    pub(crate) watch: SqlitePool,
+    /// Whether the one connection is the database itself.
+    pub(crate) in_memory: bool,
+    /// Notified after each commit through any store over these.
+    pub(crate) signal: CommitSignal,
+    /// Where a backup before a migration is written: see [`Backups`].
+    pub(crate) backups: Backups,
+    /// How many connections [`crate::connect`] opened for these.
+    #[cfg(test)]
+    pub(crate) opened: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// Where a store writes the backup it takes before a migration or an undo
+/// that changes what it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Backups {
+    /// At `<path>.pre-<applied level>-<UTC time>`: for a database
+    /// `state.db`, `path` is that file's to back up beside it (the owner's
+    /// ruling, 2026-10-31), or one in the host's own backup directory.
+    At(PathBuf),
+    /// None taken.
+    Skip,
+}
+
+impl SqliteConnections {
+    /// The connections to a file: `calls`, `reads` and `watch` as
+    /// [`SqliteConnections`] says; backups written as `backups` says.
+    pub fn on_file(
+        calls: SqlitePool,
+        reads: SqlitePool,
+        watch: SqlitePool,
+        backups: Backups,
+    ) -> SqliteConnections {
+        SqliteConnections::of(calls, reads, watch, false, backups)
+    }
+
+    /// The one connection to a database in memory, the pool of it: a pool
+    /// of exactly one connection, never replaced.
+    pub fn in_memory(only: SqlitePool) -> SqliteConnections {
+        SqliteConnections::of(only.clone(), only.clone(), only, true, Backups::Skip)
+    }
+
+    /// The pools, as [`on_file`](SqliteConnections::on_file) and
+    /// [`in_memory`](SqliteConnections::in_memory) give them.
+    pub(crate) fn of(
+        calls: SqlitePool,
+        reads: SqlitePool,
+        watch: SqlitePool,
+        in_memory: bool,
+        backups: Backups,
+    ) -> SqliteConnections {
+        SqliteConnections {
+            held: Arc::new(Held {
+                calls,
+                reads,
+                watch,
+                in_memory,
+                signal: CommitSignal::new(),
+                backups,
+                #[cfg(test)]
+                opened: Arc::default(),
+            }),
+        }
+    }
+
+    /// These, counting the connections opened for them on `opened`.
+    #[cfg(test)]
+    pub(crate) fn counted(mut self, opened: Arc<std::sync::atomic::AtomicU64>) -> Self {
+        Arc::get_mut(&mut self.held)
+            .expect("counted as they are made")
+            .opened = opened;
+        self
+    }
+
+    /// The pools and what goes with them.
+    pub(crate) fn held(&self) -> &Held {
+        &self.held
+    }
+
+    /// Close every connection, the watch's first, then the read units',
+    /// waiting until each is closed: the calls' connections, the ones that
+    /// write, close last, so the last close of the file checkpoints the WAL
+    /// and removes it. Every store over these, and every clone of them, is
+    /// closed with them.
+    pub async fn close(&self) {
+        let held = &self.held;
+        close_all(&held.watch).await;
+        close_all(&held.reads).await;
+        close_all(&held.calls).await;
+    }
+
+    /// Wait until every connection a call has let go of is back in its
+    /// pool (see [`settle`]).
+    pub(crate) async fn settled(&self) {
+        let held = &self.held;
+        settle(&held.watch).await;
+        settle(&held.reads).await;
+        settle(&held.calls).await;
+    }
+}

@@ -105,7 +105,7 @@ impl PolicyComponent for Reacting {
 
     async fn react_to_refusal(
         &self,
-        _: &cpb::ReactToRefusalRequest,
+        _: &angzarr_router::pb::RefusedCommand,
     ) -> Result<cpb::ReactResponse, CodedError> {
         Err(CodedError::bug("toy-relay-translates-nothing", []))
     }

@@ -355,3 +355,53 @@ fn every_catalog_message_has_a_sample_and_the_samples_name_their_stream() {
         "{streams:?}: the sampled stream is the account's what-if root 7"
     );
 }
+
+/// A store's refusal of a write to a stream its edition does not hold (a
+/// fork whose parent edition holds no fork of the stream, decision 14.142,
+/// as an application's ForkStream meets it) is answered under the
+/// not-forked rule's key, FAILED_PRECONDITION, naming the stream and its
+/// edition: never the store's own code.
+#[test]
+fn a_store_refusing_an_unforked_stream_is_the_not_forked_key() {
+    use std::collections::BTreeMap;
+
+    use angzarr_proto::v1::AngzarrReason;
+    use angzarr_router::error::GrpcCode;
+
+    use super::KernelError;
+    let coded = |error: KernelError| {
+        error
+            .as_coded()
+            .map(|c| (c.code, c.extras, c.grpc))
+            .expect("one of the coordinator's answers")
+    };
+    let extras = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    let forked_from = angzarr_proto::v1::Cover {
+        aggregate: "shelf".to_string(),
+        root: Some(angzarr_proto::v1::Uuid::from_bytes([7; 16])),
+        edition: Some("what-if".to_string()),
+    };
+    assert_eq!(
+        coded(KernelError::Store(
+            angzarr_ports::StoreError::EditionNotForked {
+                stream: Box::new(forked_from),
+            }
+        )),
+        (
+            AngzarrReason::EditionNotForked.as_str_name().to_string(),
+            extras(&[
+                ("edition", "what-if"),
+                (
+                    "stream",
+                    "shelf/07070707-0707-0707-0707-070707070707@what-if"
+                ),
+            ]),
+            GrpcCode::FailedPrecondition
+        )
+    );
+}

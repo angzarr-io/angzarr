@@ -1356,6 +1356,12 @@ pub struct Window<E> {
 pub type WindowOf<A> = Window<<A as Aggregate>::Event>;
 
 impl<E> Window<E> {
+    /// The window of `events`, oldest first: the kernel's ([`windowed`]),
+    /// and a test's through [`crate::testing::window`], never a handler's.
+    pub(crate) fn of(events: Vec<E>) -> Window<E> {
+        Window { events }
+    }
+
     /// The window's events, oldest first.
     pub fn events(&self) -> &[E] {
         &self.events
@@ -1407,7 +1413,7 @@ where
         .map(|any| A::Event::from_any(any).map_err(|error| unreadable(any, Some(error))))
         .collect::<Result<Vec<_>, _>>()
         .map_err(HandlerError::Coded)?;
-    let window = Window { events };
+    let window = Window::of(events);
     Ok(move |state: &A, command: C, ctx: &Context| {
         handler(state, command, window, ctx).map(|resolved| resolved.answer)
     })

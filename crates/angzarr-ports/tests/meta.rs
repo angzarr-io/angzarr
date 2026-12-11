@@ -187,6 +187,8 @@ enum Bug {
     ForkMovedToHead,
     /// A fork stated above main's head is taken, moved down to the head.
     ForkAboveHeadAccepted,
+    /// A fork's parent is dropped: every stream is forked from main.
+    ForkIgnoresParent,
     // ---- editions (the administration)
     /// `ListEditions` lists one fork per edition, its first stream's.
     ListsOneForkPerEdition,
@@ -202,8 +204,8 @@ enum Bug {
     /// A write of marks on an ended stream is refused too.
     EndedRefusesMarks,
     #[cfg(feature = "purge")]
-    /// A purge of an ended stream answers as if it purged.
-    EndedPurged,
+    /// A purge of an ended stream is refused `EditionEnded`.
+    EndedRefusesPurge,
     /// A position on a stream of an edition no stream is forked in is
     /// taken (and lost).
     PositionInNoEditionAccepted,
@@ -241,6 +243,10 @@ enum Bug {
     CorrelationIgnoresAggregate,
     /// `read_by_correlation` ignores its edition.
     CorrelationIgnoresEdition,
+    /// `read_by_correlation` in an edition finds a stream only by a
+    /// correlated event in main's rows or its own, missing one whose
+    /// correlated events lie in a parent edition's rows.
+    CorrelationMissesAncestors,
     /// `list_streams` orders by root first.
     ListStreamsByRoot,
     /// `list_streams` lists every aggregate's streams, whatever aggregate it is
@@ -624,6 +630,9 @@ impl Broken {
         expected: u64,
         pages: &mut [EventPage],
     ) -> Result<u64, StoreError> {
+        if self.is(Bug::ForkIgnoresParent) {
+            pages[0] = contract::created_page(pages[0].plain_sequence());
+        }
         let head = self.inner.head(stream).await?.next_sequence;
         let moved = match self.bug {
             Bug::ForkOnlyAtHead if expected < head => {
@@ -1157,12 +1166,17 @@ impl Purge for Broken {
             Bug::PurgeTakesPositions => self.positions_on(stream).await?,
             _ => Vec::new(),
         };
+        if self.is(Bug::EndedRefusesPurge) {
+            let read = self.inner.read(stream, 0, None).await?;
+            if read.pages.iter().any(angzarr_ports::is_ended) {
+                return Err(StoreError::edition_ended(stream));
+            }
+        }
         let deleted = match self.inner.purge(stream, expected).await {
             Err(refused @ StoreError::Conflict { actual, .. }) => {
                 self.taken_despite_refusal(stream, actual).await?;
                 return Err(refused);
             }
-            Err(StoreError::EditionEnded { .. }) if self.is(Bug::EndedPurged) => return Ok(0),
             deleted => deleted?,
         };
         self.shared
@@ -1510,9 +1524,50 @@ impl ReadByCorrelation for Broken {
         } else {
             edition
         };
-        self.inner
+        let books = self
+            .inner
             .read_by_correlation(aggregate, edition, correlation_id)
-            .await
+            .await?;
+        if !self.is(Bug::CorrelationMissesAncestors) {
+            return Ok(books);
+        }
+        let mut found = Vec::new();
+        for book in books {
+            if self.in_main_or_own(&book).await? {
+                found.push(book);
+            }
+        }
+        Ok(found)
+    }
+}
+
+impl Broken {
+    /// Whether one of `book`'s pages is in its stream's main rows or its
+    /// own (at or above its own fork): what a store that looks for a
+    /// correlation there alone would find.
+    async fn in_main_or_own(&self, book: &EventBook) -> Result<bool, StoreError> {
+        let cover = book.cover.clone().expect("a cover");
+        let root = angzarr_proto::uuid::Uuid::try_from(cover.root.as_ref().expect("a root"))
+            .expect("a root of 16 bytes");
+        let stream = StreamRef {
+            aggregate: &cover.aggregate,
+            root,
+            edition: cover.edition.as_deref(),
+        };
+        let main = StreamRef {
+            edition: None,
+            ..stream
+        };
+        let mains = self.inner.read(main, 0, None).await?.pages;
+        let timeline = self.inner.read(stream, 0, None).await?.pages;
+        let own_from = timeline
+            .iter()
+            .rposition(angzarr_ports::is_fork)
+            .map_or(0, |at| timeline[at].plain_sequence());
+        Ok(book
+            .pages
+            .iter()
+            .any(|page| mains.contains(page) || page.plain_sequence() >= own_from))
     }
 }
 
@@ -2290,6 +2345,22 @@ fn the_fork_point_checks_catch_a_store_that_moves_or_refuses_a_stated_fork() {
 }
 
 #[test]
+fn the_fork_from_an_edition_checks_catch_a_store_that_forks_from_main_alone() {
+    catches!(
+        a_stream_forked_from_an_edition_reads_through_its_ancestors,
+        broken,
+        ForkIgnoresParent,
+        ForkSeesMainsLater,
+    );
+    catches!(
+        a_fork_from_an_edition_needs_the_parent_to_hold_the_stream,
+        broken,
+        ForkIgnoresParent,
+        AcceptsUnforkedInput,
+    );
+}
+
+#[test]
 fn the_edition_checks_catch_a_wrong_list_or_end() {
     catches!(
         list_editions_derives_each_edition_from_its_fork_events,
@@ -2329,7 +2400,12 @@ fn the_edition_checks_catch_a_wrong_list_or_end() {
         EndWritesNothing,
     );
     #[cfg(feature = "purge")]
-    catches!(an_ended_stream_is_not_purged, broken, EndedPurged);
+    catches!(
+        an_ended_stream_is_purged_and_stays_ended,
+        broken,
+        EndedRefusesPurge,
+        EndedTakesEvents,
+    );
 }
 
 #[test]
@@ -2507,6 +2583,8 @@ fn an_honest_broken_store_passes_every_check() {
         a_forked_stream_reads_main_below_its_fork_then_its_own,
         a_fork_below_mains_head_lands_at_its_stated_sequence,
         a_fork_above_mains_head_is_a_conflict,
+        a_stream_forked_from_an_edition_reads_through_its_ancestors,
+        a_fork_from_an_edition_needs_the_parent_to_hold_the_stream,
         find_command_finds_a_commands_events_on_its_stream,
         find_command_finds_a_retried_facts_events_by_its_id,
         find_command_finds_a_refusal_fact_on_the_trigger_stream_by_the_refused_id,
@@ -2575,7 +2653,7 @@ fn an_honest_broken_store_passes_every_check() {
         a_second_purge_keeps_the_first_tombstone,
         a_handlers_record_outlives_a_purge_until_forgotten,
         a_purge_removes_the_dead_letters_about_its_stream,
-        an_ended_stream_is_not_purged,
+        an_ended_stream_is_purged_and_stays_ended,
     );
     passes!(broken_pair;
         export_is_one_moment_while_a_writer_writes,
@@ -3696,4 +3774,18 @@ fn every_change_feed_check_has_a_broken_feed_that_fails_it() {
             "{check} has no broken feed"
         );
     }
+}
+
+/// Why: a correlation read in an edition forked from an edition is
+/// checked to find a correlated event in the parent's rows, which a store
+/// looking in main's rows and the edition's own alone misses.
+#[test]
+fn the_correlation_ancestor_check_catches_a_store_that_looks_in_main_and_its_own_rows() {
+    catches!(
+        read_by_correlation_walks_an_editions_ancestors,
+        broken,
+        CorrelationMissesAncestors,
+        CorrelationIgnoresEdition,
+    );
+    passes!(broken; read_by_correlation_walks_an_editions_ancestors);
 }

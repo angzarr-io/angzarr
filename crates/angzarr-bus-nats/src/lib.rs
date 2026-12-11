@@ -52,6 +52,7 @@ use std::time::Duration;
 use angzarr_bus::{Opening, Publish, PullTransport, Start};
 use angzarr_proto::v1::{Cover, EventPage};
 use async_nats::jetstream::consumer::{pull, AckPolicy, DeliverPolicy};
+pub use async_nats::jetstream::stream::StorageType;
 use async_nats::jetstream::stream::{self, DiscardPolicy};
 use async_nats::jetstream::{self, message::PublishMessage};
 use prost::Message as _;
@@ -65,6 +66,13 @@ pub const EN_US: (&str, &str) = (
     env!("CARGO_PKG_NAME"),
     include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
 );
+
+/// How long the stream keeps a message by default: the feed is live, and
+/// a subscriber behind it catches up from the store.
+const MAX_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// The stream's size by default.
+const MAX_BYTES: i64 = 256 * 1024 * 1024;
 
 /// Where the adapter keeps events on the server, and how a session
 /// consumes them.
@@ -82,14 +90,23 @@ pub struct Settings {
     /// holds back behind them.
     pub window: usize,
     /// The stream's size limit in bytes, `-1` for none: at it, a publish is
-    /// refused.
+    /// refused (the event stays committed, and is caught up from the
+    /// store). 256 MiB by default.
     pub max_bytes: i64,
     /// The stream's limit in messages, `-1` for none: at it, a publish is
     /// refused.
     pub max_messages: i64,
     /// How long a message is kept, zero for ever: older ones are removed,
-    /// and reached by catch-up from the store.
+    /// and reached by catch-up from the store. An hour by default: the
+    /// stream is the live feed, not the log.
     pub max_age: Duration,
+    /// How many servers of a cluster keep each message (at most 5).
+    pub replicas: usize,
+    /// Where the server keeps the stream: files, or memory.
+    pub storage: StorageType,
+    /// How long a publish's message id is remembered to drop a repeat;
+    /// zero for the server's default.
+    pub duplicate_window: Duration,
 }
 
 impl Default for Settings {
@@ -99,9 +116,12 @@ impl Default for Settings {
             prefix: "angzarr".to_string(),
             ack_wait: Duration::from_secs(30),
             window: 64,
-            max_bytes: -1,
+            max_bytes: MAX_BYTES,
             max_messages: -1,
-            max_age: Duration::ZERO,
+            max_age: MAX_AGE,
+            replicas: 1,
+            storage: StorageType::File,
+            duplicate_window: Duration::ZERO,
         }
     }
 }
@@ -118,10 +138,14 @@ impl NatsTransport {
     /// Over `client`'s JetStream, as `settings` say. The stream is made or
     /// brought to them by [`NatsTransport::ensure_stream`].
     pub fn new(client: async_nats::Client, settings: Settings) -> NatsTransport {
-        NatsTransport {
-            context: jetstream::new(client),
-            settings,
-        }
+        NatsTransport::with_context(jetstream::new(client), settings)
+    }
+
+    /// Over the JetStream `context` the host built (its domain or API
+    /// prefix, for a leaf node or an account's JetStream), as `settings`
+    /// say.
+    pub fn with_context(context: jetstream::Context, settings: Settings) -> NatsTransport {
+        NatsTransport { context, settings }
     }
 
     /// Its settings.
@@ -129,8 +153,9 @@ impl NatsTransport {
         &self.settings
     }
 
-    /// Create the stream, or bring it to the settings: its subjects, limits
-    /// and `discard: new`.
+    /// Create the stream, or bring it to the settings: its subjects, limits,
+    /// replicas, storage, duplicate window and `discard: new`. Opt-in: a
+    /// host that configures the stream itself does not call it.
     pub async fn ensure_stream(&self) -> Result<(), NatsError> {
         let settings = &self.settings;
         let config = stream::Config {
@@ -140,6 +165,9 @@ impl NatsTransport {
             max_bytes: settings.max_bytes,
             max_messages: settings.max_messages,
             max_age: settings.max_age,
+            num_replicas: settings.replicas,
+            storage: settings.storage,
+            duplicate_window: settings.duplicate_window,
             ..stream::Config::default()
         };
         let made = self.context.create_or_update_stream(config).await;
@@ -261,3 +289,7 @@ impl Publish for NatsTransport {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "lib.test.rs"]
+mod tests;

@@ -932,7 +932,7 @@ fn refused_into(error: CodedError) -> (Registry, MemoryStore) {
     registry
         .dispatch_policy(
             PolicyDispatch::new("account-ledger", "ledger")
-                .sending([record_type()])
+                .sending([record_type(), payment_type()])
                 .on_event("account", "toy.account.v1.Opened", |_, _| {
                     Ok(vec![crate::angzarr_router::policy::command(
                         Some(ledger_root()),
@@ -942,10 +942,22 @@ fn refused_into(error: CodedError) -> (Registry, MemoryStore) {
                         }),
                     )])
                 })
-                .on_refused(|_, _, _| Ok(AccountFact::PaymentReceived(0).to_any())),
+                // Its refusal callback answers the refusal with a fact of
+                // the account's, to the trigger's root.
+                .on_refused(|_, _, ctx| {
+                    let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
+                    let fact = AccountFact::PaymentReceived(0).to_any();
+                    Ok(vec![crate::angzarr_router::policy::fact(root, fact)])
+                }),
         )
         .unwrap();
     (registry, MemoryStore::new())
+}
+
+/// The full name of the account's payment fact, the refusal callback's
+/// answer, which the policy sends beside its record.
+fn payment_type() -> String {
+    crate::type_name(&AccountFact::PaymentReceived(0).to_any().type_url).to_string()
 }
 
 /// Account 1's opening, the policy's trigger.
@@ -974,13 +986,13 @@ fn source_failed(failure: Failure<Infallible>) -> String {
     }
 }
 
-/// A refusal fact its source fails on with a bug is a fact, never
-/// dead-lettered (decision 14.120): the call is answered the source's
-/// failure, the policy's position holds the trigger under either
-/// policy-bug setting (the fact is not the policy's bug), and a resume
-/// sends the fact again.
+/// A refusal fact its source fails on with its own bug is parked there
+/// at the retry cap (decision 14.147): dead-lettered as rejected_fact at
+/// the source, the source's reason as answered, and the policy's position
+/// moves on under either policy-bug setting (the fact is not the policy's
+/// bug), so a resume sends nothing again.
 #[test]
-fn a_refusal_fact_its_source_fails_on_holds_the_policy_and_is_never_dead_lettered() {
+fn a_refusal_fact_its_source_fails_on_with_its_bug_is_parked_there() {
     for setting in [OnPolicyBug::MovePast, OnPolicyBug::Stay] {
         let (registry, store) = refused_into(CodedError::bug("TOY_ACCOUNT_FACT_BROKE", []));
         let log = MemoryDeadLetters::new();
@@ -988,33 +1000,31 @@ fn a_refusal_fact_its_source_fails_on_holds_the_policy_and_is_never_dead_lettere
             .log_with(&log)
             .on_retryable(no_retries())
             .on_policy_bug(setting);
-        let failure = kernel
-            .handle_any(&store, open(), &at(9))
-            .ready()
-            .expect_err("the source fails the refusal fact");
-        assert_eq!(
-            source_failed(failure),
-            "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR TOY_ACCOUNT_FACT_BROKE",
-            "{setting:?}"
+        let _ = kernel.handle_any(&store, open(), &at(9)).ready();
+        let letters = log.letters();
+        let [letter] = letters.as_slice() else {
+            panic!("{setting:?}: one letter: {letters:?}");
+        };
+        assert!(
+            matches!(
+                &letter.payload,
+                Some(crate::v1::angzarr_dead_letter::Payload::RejectedFact(_))
+            ),
+            "{setting:?}: the fact parked: {letter:?}"
         );
-        assert!(log.lines().is_empty(), "{setting:?}: {:?}", log.lines());
-        assert_eq!(
-            position(&store, "account-ledger", &cover("account", 1)),
-            0,
-            "{setting:?}: held at the trigger"
+        assert_eq!(letter.source_component, "account", "{setting:?}");
+        assert!(
+            format!("{:?}", letter.why).contains("TOY_ACCOUNT_FACT_BROKE"),
+            "{setting:?}: {letter:?}"
         );
 
-        let resumed = kernel
-            .resume(&store, &at(9))
-            .ready()
-            .err()
-            .expect("the position held the trigger: the fact is sent again");
-        assert_eq!(
-            source_failed(resumed),
-            "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR TOY_ACCOUNT_FACT_BROKE",
-            "{setting:?}"
+        let resumed = kernel.resume(&store, &at(9)).ready();
+        assert!(
+            resumed.is_ok(),
+            "{setting:?}: moved on: {:?}",
+            resumed.err()
         );
-        assert!(log.lines().is_empty(), "{setting:?}: {:?}", log.lines());
+        assert_eq!(log.letters().len(), 1, "{setting:?}: parked once");
     }
 }
 

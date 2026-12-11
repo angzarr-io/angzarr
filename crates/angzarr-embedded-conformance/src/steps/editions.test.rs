@@ -1,6 +1,7 @@
 //! Editions as the kernel meets them (decisions 14.32, 14.106 and 14.107):
-//! every stream of an edition is forked explicitly, a fork an empty
-//! `EditionCreated` in its page's meta-event arm at its fork sequence, and
+//! every stream of an edition is forked explicitly, a fork an
+//! `EditionCreated` naming its parent (main or an edition, decision
+//! 14.142) in its page's meta-event arm at its fork sequence, and
 //! an input (a client's or a policy's) to a stream not forked in its
 //! edition is refused `ANGZARR_REASON_EDITION_NOT_FORKED` before business
 //! code; a source event's edition is stamped on what a policy sends, and a
@@ -103,8 +104,10 @@ fn pm_forked(w: &mut Coordinator, edition: String) {
 #[given(
     regex = r"^the policy answers a refusal of (\w+) with an? (\w+) fact (\w+) for the trigger's root$"
 )]
-fn translates_into(w: &mut Coordinator, command: String, _aggregate: String, fact: String) {
+fn translates_into(w: &mut Coordinator, command: String, aggregate: String, fact: String) {
     let header = last_policy(w);
+    // A compensation is an output its sends lists (decision 14.140).
+    crate::tests::policies::also_sends(w, &header.name, &aggregate, &fact);
     let script = w.policy(&header.name, &header.input, &header.output);
     let mut script = locked(&script);
     if !script.reactions.iter().any(|r| r.command == command) {
@@ -293,6 +296,98 @@ async fn was_refused(
 )]
 fn fork_stream(w: &mut Coordinator, aggregate: String, name: String, edition: String, at: String) {
     forked_into(w, aggregate, name, edition, at);
+}
+
+/// ForkStream from a parent edition (decision 14.142): the store writes
+/// the fork naming its parent, or refuses it; what it came to is kept.
+#[when(
+    regex = r#"^ForkStream forks "([\w-]+)" "([\w-]+)" from edition "([\w-]+)" into edition "([\w-]+)" at fork_sequence (\d+)$"#
+)]
+fn fork_from_edition(
+    w: &mut Coordinator,
+    aggregate: String,
+    name: String,
+    parent: String,
+    edition: String,
+    at: u64,
+) {
+    w.begin();
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
+    let forked = w.fork_from(&cover, Some(&parent), at);
+    w.forked = Some((cover, forked));
+}
+
+#[given(regex = r#"^"([\w-]+)" "([\w-]+)" is not forked into edition "([\w-]+)"$"#)]
+fn not_forked_into(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
+    has_no_fork(w, aggregate, name, edition);
+}
+
+/// The store's refusal of the fork, as ForkStream answers it: the
+/// kernel's status and reason for a store error.
+#[then(regex = r#"^the request is refused (\w+) with reason (\w+), naming edition "([\w-]+)"$"#)]
+fn fork_refused(w: &mut Coordinator, grpc: String, reason: String, edition: String) {
+    let (cover, forked) = w.forked.clone().expect("a ForkStream");
+    let refused = match forked {
+        Err(refused) => refused,
+        Ok(()) => panic!("the fork was written"),
+    };
+    let answer = Answered::of_kernel(&angzarr_embedded::KernelError::Store(refused));
+    assert_eq!(answer.status(), Some(status(&grpc)), "{answer:?}");
+    assert_eq!(answer.reason(), Some(reason.as_str()), "{answer:?}");
+    assert_eq!(answer.arg("edition"), Some(edition.as_str()), "{answer:?}");
+    let editions = w.store.list_editions().ready().expect("the editions list");
+    assert!(
+        editions
+            .iter()
+            .all(|e| cover.edition.as_ref() != Some(&e.name)),
+        "no fork written: {editions:?}"
+    );
+}
+
+#[then(
+    regex = r"^the loaded history is main's events 0 to (\d+), edition \x22([\w-]+)\x22's fork event at (\d+) and its event at (\d+), then edition \x22[\w-]+\x22's fork event at (\d+) and its own event at (\d+)$"
+)]
+fn loaded_through_ancestors(
+    w: &mut Coordinator,
+    last_main: u64,
+    parent: String,
+    parent_fork: u64,
+    parent_event: u64,
+    fork: u64,
+    own: u64,
+) {
+    // The edition loaded is the stream spoken of last.
+    let cover = w.order();
+    let pages = w.pages(&cover);
+    let sequences: Vec<u64> = pages.iter().map(|p| p.plain_sequence()).collect();
+    assert_eq!(sequences, (0..=own).collect::<Vec<_>>());
+    let main = w.pages(&in_edition(&cover, None));
+    assert_eq!(&pages[..=last_main as usize], &main[..=last_main as usize]);
+    let parents = w.pages(&in_edition(&cover, Some(&parent)));
+    let at = |n: u64| &pages[n as usize];
+    assert_eq!(at(parent_fork), &parents[parent_fork as usize]);
+    assert!(!is_event(at(parent_fork)), "{:?}", at(parent_fork));
+    assert_eq!(at(parent_event), &parents[parent_event as usize]);
+    assert!(is_event(at(parent_event)));
+    assert!(!is_event(at(fork)), "{:?}", at(fork));
+    assert!(is_event(at(own)));
+    assert_ne!(
+        at(fork),
+        &parents[fork as usize],
+        "not the parent's later event"
+    );
+}
+
+#[then(regex = r#"^the fork event at (\d+) names its parent, edition "([\w-]+)"$"#)]
+fn fork_names_parent(w: &mut Coordinator, at: u64, parent: String) {
+    let pages = w.pages(&w.order());
+    let named = match &pages[at as usize].body {
+        Some(event_page::Body::MetaEvent(MetaEvent {
+            kind: Some(meta_event::Kind::Created(created)),
+        })) => created.parent.clone(),
+        other => panic!("no fork at {at}: {other:?}"),
+    };
+    assert_eq!(named, Some(parent));
 }
 
 #[given(regex = r#"^ForkStream has forked "([\w-]+)" "([^"]+)" into edition "([\w-]+)"$"#)]
@@ -549,7 +644,9 @@ fn refused_not_forked(
 fn nothing_written(w: &mut Coordinator, _edition: String) {
     for aggregate in w.aggregates.keys().cloned().collect::<Vec<_>>() {
         for cover in w.store_covers(&aggregate) {
-            let own: Vec<_> = w.persisted(&cover).into_iter().filter(is_event).collect();
+            let own: Vec<_> = (w.persisted(&cover).into_iter())
+                .filter(|page| is_event(page) || is_ended(page))
+                .collect();
             assert!(own.is_empty(), "{cover:?}: {own:?}");
         }
     }
@@ -679,6 +776,13 @@ fn gains(w: &mut Coordinator, aggregate: String, name: String, edition: String, 
         None => "Happened",
     };
     w.write(&cover, &vec![event; count]);
+}
+
+/// [`gains`], as a scenario's action (C-1083: the forked stream gains
+/// its own event after the fork).
+#[when(regex = r#"^"([\w-]+)" "([\w-]+)" in edition "([\w-]+)" gains (\d+) events? of its own$"#)]
+fn gains_now(w: &mut Coordinator, aggregate: String, name: String, edition: String, count: usize) {
+    gains(w, aggregate, name, edition, count);
 }
 
 #[when(regex = r#"^"([\w-]+)" "([\w-]+)" is loaded in edition "([\w-]+)"$"#)]

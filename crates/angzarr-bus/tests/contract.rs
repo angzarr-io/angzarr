@@ -87,19 +87,24 @@ fn transport_of<'h>(run: &'h Run, timer: &'static dyn Timer) -> StoreTransport<'
     store_transport(run.store(), timer, run.live().incremental)
 }
 
-/// A timer that fires as soon as the runtime has run everything else, for
-/// any wait up to the poll's (`EVERY`): a longer one (a held delivery's
-/// hour) never passes.
+/// A timer that fires a moment of the paused clock later, for any wait up
+/// to the poll's (`EVERY`): a longer one (a held delivery's hour) never
+/// passes. A moment, not a yield: a poll that only yields keeps the runtime
+/// busy, so the paused clock never moves and the hub's own timer (a held
+/// catch-up event's delay) never fires.
 struct Soon;
 
 impl Timer for Soon {
     fn after(&self, after: Duration) -> BoxFuture<'_, ()> {
         match after <= EVERY {
-            true => Box::pin(tokio::task::yield_now()),
+            true => Box::pin(tokio::time::sleep(MOMENT)),
             false => Box::pin(std::future::pending()),
         }
     }
 }
+
+/// How soon [`Soon`] fires: the paused clock's least step.
+const MOMENT: Duration = Duration::from_millis(1);
 
 /// A timer that never fires.
 struct Never;

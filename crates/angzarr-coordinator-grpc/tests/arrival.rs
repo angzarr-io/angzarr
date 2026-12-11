@@ -5,7 +5,9 @@ mod support;
 
 use std::net::SocketAddr;
 
-use angzarr_coordinator_grpc::{Arrival, BoundEndpoint, ListenError, Listener, Reach, Server};
+use angzarr_coordinator_grpc::{
+    Arrival, BoundEndpoint, DeclareArrival, ListenError, Listener, Reach, Server,
+};
 use test_dir::TestDir;
 
 fn local() -> SocketAddr {
@@ -131,4 +133,48 @@ async fn each_listener_of_a_server_declares_its_own_arrival() {
     assert_eq!(support::arrival(support::uds(&b).await).await, "ip");
     let arrival = support::arrival(support::tcp(tcp_addr(&running, 2)).await).await;
     assert_eq!(arrival, "loopback");
+}
+
+/// Why: the host owns its sockets (finding F15): it binds them itself
+/// (socket activation, a descriptor passed in, a policy of its own for a
+/// Unix socket) and hands the server the connections it accepts. They are
+/// served with the arrival the host declares for them, reported as bound.
+#[tokio::test]
+async fn a_listener_the_host_bound_is_served_with_the_arrival_it_declares() {
+    let bound = tokio::net::TcpListener::bind(local()).await.unwrap();
+    let addr = bound.local_addr().unwrap();
+    let incoming = tokio_stream::wrappers::TcpListenerStream::new(bound);
+    let running = serve(Listener::incoming(incoming, Arrival::Ip))
+        .await
+        .expect("serves what the host bound");
+    assert_eq!(
+        running.bound().endpoints(),
+        [BoundEndpoint::Incoming {
+            arrival: Arrival::Ip
+        }]
+    );
+    assert_eq!(support::arrival(support::tcp(addr).await).await, "ip");
+    running.shutdown().await.unwrap();
+}
+
+/// Why: a host that builds its own tonic server and mounts angzarr's
+/// services in it (finding F15) declares each request's arrival with the
+/// same service angzarr's own listeners use; without it every request
+/// arrives as ip, the arrival that reaches least.
+#[tokio::test]
+async fn a_hosts_own_tonic_server_declares_the_arrival_of_angzarrs_services() {
+    let bound = tokio::net::TcpListener::bind(local()).await.unwrap();
+    let addr = bound.local_addr().unwrap();
+    let incoming = tokio_stream::wrappers::TcpListenerStream::new(bound);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let served = tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_service(DeclareArrival::new(support::Probe, Arrival::Loopback))
+            .serve_with_incoming_shutdown(incoming, async {
+                let _ = stopped.await;
+            }),
+    );
+    assert_eq!(support::arrival(support::tcp(addr).await).await, "loopback");
+    stop.send(()).unwrap();
+    served.await.unwrap().unwrap();
 }

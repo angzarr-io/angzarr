@@ -303,7 +303,7 @@ fn a_router_refuses_dispatch_of_another_kind() {
             ),
             (
                 "policy",
-                now(router.dispatch_react_to_refusal(&cpb::ReactToRefusalRequest::default())).err(),
+                now(router.dispatch_react_to_refusal(&crate::pb::RefusedCommand::default())).err(),
             ),
             (
                 "process manager",
@@ -549,7 +549,7 @@ impl PolicyComponent for Relay {
     }
     async fn react_to_refusal(
         &self,
-        req: &cpb::ReactToRefusalRequest,
+        req: &crate::pb::RefusedCommand,
     ) -> Result<cpb::ReactResponse, CodedError> {
         let refused = req
             .command
@@ -568,14 +568,15 @@ impl PolicyComponent for Relay {
 }
 
 /// A refusal of a `test.Reserve` command, triggered by an `order` event.
-fn reserve_refused() -> cpb::ReactToRefusalRequest {
-    cpb::ReactToRefusalRequest {
+fn reserve_refused() -> crate::pb::RefusedCommand {
+    crate::pb::RefusedCommand {
         trigger: trigger("order").events,
         command: Some(pb::CommandBook {
             page: Some(command_page(any_of_type("test.Reserve"))),
             ..Default::default()
         }),
         refusal: Some(any_of_type("test.Short")),
+        instance: None,
     }
 }
 
@@ -612,7 +613,12 @@ fn a_policy_dispatch_answers_through_policy_component() {
     let dispatch = PolicyDispatch::new("s", "inventory")
         .sending(["test.Reserve"])
         .on_event("order", "test.Created", |_, _| Ok(vec![reserve()]))
-        .on_refused(|_, _, _| Ok(any_of_type("test.ReserveFailed")));
+        .on_refused(|_, _, _| {
+            Ok(vec![crate::policy::fact(
+                None,
+                any_of_type("test.ReserveFailed"),
+            )])
+        });
     let policy: &dyn DynPolicyComponent = &dispatch;
     assert_eq!(PolicyComponent::name(policy), "s");
     assert_eq!(PolicyComponent::input_aggregates(policy), ["order"]);

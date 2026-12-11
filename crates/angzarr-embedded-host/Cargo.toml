@@ -37,7 +37,7 @@ coded-diagnostic = { workspace = true }
 # The store `run` opens: SQLite, at the config's [store] path or in memory.
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
 angzarr-proto = { path = "../angzarr-proto" }
-angzarr-proto-component = { path = "../angzarr-proto-component" }
+angzarr-proto-component = { path = "../angzarr-proto-component", features = ["services"] }
 angzarr-proto-transport-embedded = { path = "../angzarr-proto-transport-embedded" }
 # `CommandHandlerCoordinatorService`'s client stub (group C), which
 # `RemoteCoordinator` calls: an aggregate whose streams a coordinator elsewhere
@@ -68,16 +68,22 @@ angzarr-embedded-host = { path = ".", features = ["purge"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory"] }
 tonic = { version = "0.14", default-features = false, features = ["router"] }
 tokio-stream = { version = "0.1", features = ["net"] }
+# A paused clock the tests move themselves (`test-util`): the App's timer is
+# the host runtime's, so its waits are timed on it, never on the wall clock.
+tokio = { version = "1", features = ["test-util"] }
 # The tests' scratch directories and files: angzarr core's one guard. std
 # alone and no shared type, so it is pinned at the first core rev that has
 # it, ahead of the rev the router and the rest of core are pinned at.
 test-dir.workspace = true
-# The coordinator `RemoteCoordinator` is tested against: core's gRPC server,
-# its edge and gate in front of an `App` (src/served.test.rs). Group A, so
-# dev-dependencies only: nothing of them is linked into the crate.
+# The coordinator `RemoteCoordinator` is tested against: an `App` served
+# by angzarr-embedded-serve (src/served.test.rs), behind core's gRPC server
+# and a gate. Group A, so dev-dependencies only: nothing of them is linked
+# into the crate. angzarr-embedded-serve links this crate built as a
+# library (a dev-dependency cycle Cargo allows), so the served App is that
+# build's, named through its re-export.
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc" }
-angzarr-reads = { path = "../angzarr-reads" }
+angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
 # The benchmark harness (benches/embedded): criterion measures command
 # latency, write throughput and rehydration over a file-backed SQLite store.
 # Dev-dependency only, so nothing of it is linked into the crate. Without
@@ -88,6 +94,12 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.
 [features]
+default = ["opentelemetry"]
+# The App's kernel measures through the global OpenTelemetry meter provider
+# by default (angzarr-embedded's `opentelemetry` feature). ON by default, so
+# an application's metrics reach the provider it installs; a host that hands
+# its own measures turns default features off.
+opentelemetry = ["angzarr-embedded/opentelemetry"]
 # The application's purge: `App::purge_in` over the kernel's announced purge
 # (angzarr-embedded's `Kernel::purge`). OFF by default, as the ports' is.
 purge = ["angzarr-embedded/purge", "angzarr-store-sqlite/purge"]

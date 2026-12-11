@@ -310,6 +310,19 @@ pub fn created_page(sequence: u64) -> EventPage {
     page
 }
 
+/// A stream's fork into its edition at `sequence` from edition `parent`
+/// (decision 14.142): the `EditionCreated` naming its parent, as ForkStream
+/// appends it.
+pub fn created_from(sequence: u64, parent: &str) -> EventPage {
+    let mut page = created_page(sequence);
+    page.body = Some(event_page::Body::MetaEvent(MetaEvent {
+        kind: Some(meta_event::Kind::Created(EditionCreated {
+            parent: Some(parent.to_string()),
+        })),
+    }));
+    page
+}
+
 /// What `EndEdition` stamps each stream's `EditionEnded` with: the meta of
 /// one administrative write (decision 14.129).
 pub fn ended_meta() -> EventMeta {
@@ -859,6 +872,121 @@ pub async fn a_fork_above_mains_head_is_a_conflict<S: Store>(store: S) {
         append(&store, e, 2, &[created_page(2)]).await,
         Ok(3),
         "at main's head it is taken"
+    );
+}
+
+/// Decision 14.142 (the owner's ruling R4 addendum): a stream forked
+/// from an edition reads its parent's timeline below its fork point, then
+/// its own; the parent's timeline is read the same way, so the stream
+/// reads its ancestors' history up to each fork point, walked back to
+/// main. Neither main's nor the parent's later events reach it, dedup sees
+/// what it reads, and a fork below its parent's own fork reads main alone
+/// below it.
+pub async fn a_stream_forked_from_an_edition_reads_through_its_ancestors<S: Store>(store: S) {
+    let main = main_stream("account", 1);
+    let what_if = edition_stream("account", 1, "what-if");
+    let deeper = edition_stream("account", 1, "deeper");
+    let early = edition_stream("account", 1, "early");
+    let mains = [page(0, 1), page(1, 1), page(2, 1)];
+    append(&store, main, 0, &mains).await.unwrap();
+    assert_eq!(fork(&store, what_if).await, 3);
+    append(&store, what_if, 4, &[page(4, 2)]).await.unwrap();
+    assert_eq!(
+        append(&store, deeper, 5, &[created_from(5, "what-if")]).await,
+        Ok(6),
+        "forked at its parent's head, above main's"
+    );
+    append(&store, deeper, 6, &[page(6, 3)]).await.unwrap();
+    append(&store, main, 3, &[page(3, 4)]).await.unwrap();
+    append(&store, what_if, 5, &[page(5, 5)]).await.unwrap();
+    let timeline = [
+        page(0, 1),
+        page(1, 1),
+        page(2, 1),
+        created_page(3),
+        page(4, 2),
+        created_from(5, "what-if"),
+        page(6, 3),
+    ];
+    let history = store.read(deeper, 0, None).await.unwrap();
+    assert_eq!(history.pages, timeline);
+    assert_eq!(history.next_sequence, 7);
+    assert_eq!(store.head(deeper).await.unwrap().next_sequence, 7);
+    assert_eq!(
+        store.read(deeper, 2, Some(6)).await.unwrap().pages,
+        timeline[2..6],
+        "a bounded read walks the same timeline"
+    );
+    dedup_walks_the_ancestors(&store, deeper).await;
+    assert_eq!(
+        append(&store, early, 2, &[created_from(2, "what-if")]).await,
+        Ok(3),
+        "forked below its parent's own fork"
+    );
+    assert_eq!(
+        store.read(early, 0, None).await.unwrap().pages,
+        [page(0, 1), page(1, 1), created_from(2, "what-if")]
+    );
+}
+
+/// [`a_stream_forked_from_an_edition_reads_through_its_ancestors`]'s
+/// dedup: `deeper` finds its parent's event, never its parent's or main's
+/// later ones.
+async fn dedup_walks_the_ancestors<S: Store>(store: &S, deeper: StreamRef<'_>) {
+    assert_eq!(
+        store.find_command(deeper, command(2)).await,
+        Ok(vec![page(4, 2)]),
+        "dedup sees its parent's events"
+    );
+    assert_eq!(
+        store.find_command(deeper, command(5)).await,
+        Ok(vec![]),
+        "not its parent's later"
+    );
+    assert_eq!(
+        store.find_command(deeper, command(4)).await,
+        Ok(vec![]),
+        "nor main's later"
+    );
+}
+
+/// Decision 14.142: a stream is forked from a parent that holds it. A fork
+/// naming a parent edition the stream has no fork in is refused
+/// `EditionNotForked`, naming the parent's stream, and writes nothing; one
+/// naming its own edition is refused alike (it holds no fork yet); one
+/// above the parent's head is a conflict at the parent's head; one at the
+/// parent's head lands, above main's.
+pub async fn a_fork_from_an_edition_needs_the_parent_to_hold_the_stream<S: Store>(store: S) {
+    let main = main_stream("account", 1);
+    let what_if = edition_stream("account", 1, "what-if");
+    let deeper = edition_stream("account", 1, "deeper");
+    append(&store, main, 0, &[page(0, 1)]).await.unwrap();
+    assert_eq!(
+        append(&store, deeper, 0, &[created_from(0, "what-if")]).await,
+        Err(StoreError::edition_not_forked(what_if)),
+        "a parent with no fork of the stream"
+    );
+    assert_eq!(
+        append(&store, deeper, 0, &[created_from(0, "deeper")]).await,
+        Err(StoreError::edition_not_forked(deeper)),
+        "its own edition as its parent"
+    );
+    assert_eq!(
+        store.covers("account").await,
+        Ok(covers(&[main])),
+        "nothing written"
+    );
+    assert_eq!(fork(&store, what_if).await, 1);
+    append(&store, what_if, 2, &[page(2, 2)]).await.unwrap();
+    assert_eq!(
+        append(&store, deeper, 4, &[created_from(4, "what-if")]).await,
+        Err(conflict(deeper, 4, 3)),
+        "above the parent's head"
+    );
+    assert_eq!(
+        append(&store, deeper, 3, &[created_from(3, "what-if")]).await,
+        Ok(4),
+        "at the parent's head"
     );
 }
 
@@ -1604,22 +1732,49 @@ where
     assert_eq!(store.read(main, 0, None).await.unwrap().pages, [page(0, 1)]);
 }
 
-/// An ended stream takes no tombstone, as it takes no event (decision
-/// 14.129): its purge is refused `EditionEnded`, removing nothing.
+/// Decision 14.144 (the owner's ruling R6): an ended stream is purged as
+/// any stream is, its `EditionEnded` no bar. Its own events after its fork
+/// are deleted and a tombstone follows them; its fork and its end stay, so
+/// the stream is still ended and takes no event after the purge either.
 #[cfg(feature = "purge")]
-pub async fn an_ended_stream_is_not_purged<S>(store: S)
+pub async fn an_ended_stream_is_purged_and_stays_ended<S>(store: S)
 where
     S: Store + Editions + Purge,
 {
     let e = edition_stream("account", 1, "what-if");
     let own = forked_with_rows(&store, e).await;
     store.end_edition("what-if", &ended_meta()).await.unwrap();
-    let before = rows(&store, e, key("h", e)).await;
+    let head = store.head(e).await.unwrap().next_sequence;
+    assert_eq!(head, own + 2, "its own event, then its end");
+    assert_eq!(store.purge(e, head).await, Ok(1), "its own event alone");
+    let pages = store.read(e, 0, None).await.unwrap().pages;
+    let last = pages.last().expect("a tombstone");
+    assert!(tombstone::is(last), "ends with a tombstone: {pages:?}");
+    assert_eq!(last.plain_sequence(), head);
     assert_eq!(
-        store.purge(e, own + 2).await,
-        Err(StoreError::edition_ended(e))
+        pages.iter().filter(|p| crate::is_fork(p)).count(),
+        1,
+        "its fork stays"
     );
-    assert_rows(&store, e, key("h", e), &before, "nothing removed").await;
+    assert_eq!(
+        pages.iter().filter(|p| crate::is_ended(p)).count(),
+        1,
+        "its end stays"
+    );
+    assert!(
+        pages.iter().all(|p| p.plain_sequence() != own),
+        "its event is gone"
+    );
+    assert_eq!(
+        append(&store, e, head + 1, &[page(head + 1, 9)]).await,
+        Err(StoreError::edition_ended(e)),
+        "still ended"
+    );
+    assert_eq!(
+        store.purge(e, head + 1).await,
+        Ok(0),
+        "a repeat purge removes nothing"
+    );
 }
 
 // --------------------------------------------------------- editions (opt-in)
@@ -2497,6 +2652,51 @@ where
     assert_eq!(
         store.read_by_correlation(None, None, command(9)).await,
         Ok(vec![])
+    );
+}
+
+/// Decision 14.142: a correlation read in an edition forked from an
+/// edition reads each stream as the edition reads it, so a correlated event
+/// that lies in the parent edition's rows, below the stream's own fork,
+/// is the edition's too; the parent's correlated event above the fork is
+/// not, nor is anything in an edition the stream was never forked from.
+pub async fn read_by_correlation_walks_an_editions_ancestors<S>(store: S)
+where
+    S: Store + ReadByCorrelation,
+{
+    let main = main_stream("account", 1);
+    let what_if = edition_stream("account", 1, "what-if");
+    let deeper = edition_stream("account", 1, "deeper");
+    let other = edition_stream("account", 1, "other");
+    append(&store, main, 0, &[correlated(0, 1, 8)])
+        .await
+        .unwrap();
+    assert_eq!(fork(&store, what_if).await, 1);
+    append(&store, what_if, 2, &[correlated(2, 2, 7)])
+        .await
+        .unwrap();
+    append(&store, deeper, 3, &[created_from(3, "what-if")])
+        .await
+        .unwrap();
+    append(&store, what_if, 3, &[correlated(3, 3, 7)])
+        .await
+        .unwrap();
+    assert_eq!(fork(&store, other).await, 1);
+    append(&store, other, 2, &[correlated(2, 4, 7)])
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .read_by_correlation(None, Some("deeper"), command(7))
+            .await,
+        Ok(vec![EventBook {
+            cover: Some(deeper.to_cover()),
+            pages: vec![correlated(2, 2, 7)],
+            next_sequence: Some(Sequence::at(4)),
+            ..EventBook::default()
+        }]),
+        "the parent's correlated event below the fork, never its later one \
+         nor another edition's"
     );
 }
 
@@ -4310,7 +4510,7 @@ macro_rules! store_contract {
     };
     (editions_purge, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            an_ended_stream_is_not_purged,
+            an_ended_stream_is_purged_and_stays_ended,
         );
     };
     (read, $(#[$t:meta])+, $f:expr) => {
@@ -4358,6 +4558,7 @@ macro_rules! store_contract {
     (correlation, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             read_by_correlation_gives_one_book_per_stream,
+            read_by_correlation_walks_an_editions_ancestors,
         );
     };
     (list_streams, $(#[$t:meta])+, $f:expr) => {
@@ -4495,6 +4696,8 @@ macro_rules! store_contract {
             a_forked_stream_reads_main_below_its_fork_then_its_own,
             a_fork_below_mains_head_lands_at_its_stated_sequence,
             a_fork_above_mains_head_is_a_conflict,
+            a_stream_forked_from_an_edition_reads_through_its_ancestors,
+            a_fork_from_an_edition_needs_the_parent_to_hold_the_stream,
             find_command_finds_a_commands_events_on_its_stream,
             find_command_finds_a_retried_facts_events_by_its_id,
             find_command_finds_a_refusal_fact_on_the_trigger_stream_by_the_refused_id,

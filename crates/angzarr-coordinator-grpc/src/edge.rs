@@ -71,6 +71,22 @@ impl Presented {
     }
 }
 
+/// A read `denied` by the gate, as its caller is answered
+/// ([`angzarr_coordinator::Denied::answered`]): a caller not allowed it is
+/// PERMISSION_DENIED naming `op`, `Err`; a stream beyond the arrival's
+/// reach is no caller's permission, `Ok`, for the read to answer as an
+/// absent stream.
+#[cfg(feature = "reads")]
+pub(crate) fn read_denied(
+    denied: &angzarr_coordinator::Denied,
+    op: angzarr_coordinator::ReadOp,
+) -> Result<(), Status> {
+    match denied.answered(op.as_str()) {
+        Some(permission) => Err(status(&permission.coded())),
+        None => Ok(()),
+    }
+}
+
 /// The RPC this crate does not serve, as a typed status.
 pub(crate) fn unimplemented(operation: &'static str) -> Status {
     status(&Unimplemented { operation }.coded())

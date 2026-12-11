@@ -104,11 +104,34 @@ fn sends_with_no_root(w: &mut Coordinator, header: Header, command: String, on: 
 }
 
 #[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") that builds (?:a )?(\w+)(?: command)? from (\w+)(?:, setting its root to the trigger's correlation)?(?:, whose sends lists \w+ and the "[\w-]+" fact \w+)?$"#
+    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") that builds (?:a )?(\w+)(?: command)? from (\w+)(?:, setting its root to the trigger's correlation)?(?:, whose sends lists \w+ and the "([\w-]+)" fact (\w+))?$"#
 )]
-fn builds(w: &mut Coordinator, header: Header, command: String, on: String) {
+fn builds(
+    w: &mut Coordinator,
+    header: Header,
+    command: String,
+    on: String,
+    fact_of: String,
+    fact: String,
+) {
     let reaction = reaction(&on, &header.output, &command, Root::TriggerCorrelation);
     reacts(w, &header, reaction);
+    if !fact.is_empty() {
+        also_sends(w, &header.name, &fact_of, &fact);
+    }
+}
+
+/// The policy `name` lists `aggregate`'s fact `fact` in its sends beside
+/// the commands it sends its destination, a compensation its refusal
+/// callback answers (decision 14.140), and `aggregate` takes the fact.
+pub(crate) fn also_sends(w: &mut Coordinator, name: &str, aggregate: &str, fact: &str) {
+    w.business(aggregate).declare_fact(fact);
+    let def = (w.policies.iter())
+        .find(|p| p.name == name)
+        .expect("the policy");
+    locked(&def.script)
+        .also_sends
+        .push((aggregate.to_string(), fact.to_string()));
 }
 
 #[given(

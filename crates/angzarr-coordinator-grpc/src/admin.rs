@@ -1,6 +1,6 @@
 //! `EditionAdminService` through the gate: `EndEdition` (an administration
-//! the principal's allowlist must list) to the command half's
-//! `end_edition`; `ForkStream` and `ListEditions` are UNIMPLEMENTED with a
+//! the principal's allowlist must list, else PERMISSION_DENIED) to the
+//! command half's `end_edition`; `ForkStream` and `ListEditions` are UNIMPLEMENTED with a
 //! typed status.
 
 use angzarr_coordinator::{Commands, Gate, Served};

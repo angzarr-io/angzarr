@@ -41,7 +41,7 @@ use angzarr_proto::v1::angzarr_dead_letter::Payload as Letter;
 use angzarr_proto::v1::{
     command_page, event_meta, fact_page, CommandBook, CommandPage, ComponentDescriptor,
     ComponentKind, Cover, EventBook, EventMeta, EventPage, EventRef, FactPage, Produced,
-    ReferenceBook, Uuid,
+    ReferenceBook, Sequence, Uuid,
 };
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
@@ -170,6 +170,59 @@ pub(crate) fn check_outputs(
     Ok(addressed)
 }
 
+/// A policy's ReactToRefusal outputs for one refusal (decision 14.140),
+/// checked and addressed as React's are ([`check_outputs`]): each with a
+/// body and a root, its type one the policy's `sends` lists; but each for
+/// any aggregate, the one handled here whose descriptor declares its type
+/// ([`Catalog::taker`]), else the trigger's own (a compensation back to the
+/// source), and the trigger's own stream allowed: a compensation goes
+/// there. An output whose payload names no type is not the policy's
+/// declaration's to judge: it goes to the trigger's aggregate, which
+/// refuses it as a fact no handler takes (C-1076). Each in the `trigger`
+/// stream's edition.
+pub(crate) fn check_refusal_outputs(
+    declared: Declared<'_>,
+    catalog: &Catalog,
+    trigger: &Cover,
+    outputs: Vec<cpb::Output>,
+) -> Result<Vec<(Cover, OutputBody)>, CodedError> {
+    use angzarr_proto::v1::reason_args as args;
+    let mut addressed = Vec::with_capacity(outputs.len());
+    for output in outputs {
+        let body = match output.body {
+            Some(cpb::output::Body::Command(any)) => OutputBody::Command(any),
+            Some(cpb::output::Body::Fact(any)) => OutputBody::Fact(any),
+            None => return Err(output_no_body()),
+        };
+        let output_type = type_name(&body.payload().type_url).to_string();
+        let aggregate = catalog
+            .taker(&output_type)
+            .unwrap_or_else(|| trigger.aggregate.clone());
+        let root = (output.root)
+            .filter(|root| root.is_well_formed())
+            .ok_or_else(|| {
+                super::route::spec_coded(
+                    AngzarrReason::PolicyCommandNoRoot,
+                    [
+                        (args::AGGREGATE.to_string(), aggregate.clone()),
+                        (args::COMMAND_TYPE.to_string(), output_type.clone()),
+                    ],
+                )
+            })?;
+        if !output_type.is_empty() && !declared.sends.contains(&output_type) {
+            return Err(super::route::spec_coded(
+                AngzarrReason::UndeclaredOutput,
+                [
+                    (args::COMPONENT.to_string(), declared.name.to_string()),
+                    (args::OUTPUT_TYPE.to_string(), output_type),
+                ],
+            ));
+        }
+        addressed.push((cover_in(&aggregate, trigger, &root), body));
+    }
+    Ok(addressed)
+}
+
 /// One output's payload, in the arm of its kind: a command for its
 /// destination's Handle, a fact for its Record.
 #[derive(Clone, PartialEq, Debug)]
@@ -268,6 +321,13 @@ pub trait EventSource: 'static {
     /// The full names (`"pkg.v1.MoveDecided"`) of the events it records:
     /// each handed to a policy reading it.
     fn event_types() -> Vec<String>;
+
+    /// The full names of the facts it records: what a policy's refusal
+    /// callback may answer back to it, so what the policy sends beside its
+    /// `SENDS`. None unless given.
+    fn fact_types() -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// The aggregates a policy reads events of ([`Policy::Sources`]): one
@@ -276,11 +336,18 @@ pub trait EventSources: 'static {
     /// Each source's aggregate and the full names of the events it records,
     /// in order.
     fn sources() -> Vec<(&'static str, Vec<String>)>;
+
+    /// The full names of the facts every source records, in order.
+    fn facts() -> Vec<String>;
 }
 
 impl<S: EventSource> EventSources for S {
     fn sources() -> Vec<(&'static str, Vec<String>)> {
         vec![(S::AGGREGATE, S::event_types())]
+    }
+
+    fn facts() -> Vec<String> {
+        S::fact_types()
     }
 }
 
@@ -290,6 +357,10 @@ macro_rules! sources {
         impl<$($source: EventSource),+> EventSources for ($($source,)+) {
             fn sources() -> Vec<(&'static str, Vec<String>)> {
                 vec![$(($source::AGGREGATE, $source::event_types())),+]
+            }
+
+            fn facts() -> Vec<String> {
+                [$($source::fact_types()),+].concat()
             }
         }
     };
@@ -310,6 +381,13 @@ impl<D: Aggregate> EventSource for D {
             .map(|url| type_name(url).to_string())
             .collect()
     }
+
+    fn fact_types() -> Vec<String> {
+        <D::Fact as Payload>::type_urls()
+            .iter()
+            .map(|url| type_name(url).to_string())
+            .collect()
+    }
 }
 
 /// A refusal of a command a policy sent, as its ONE ReactToRefusal callback
@@ -317,7 +395,7 @@ impl<D: Aggregate> EventSource for D {
 /// as it was sent (its cover, its produced provenance and the id the
 /// kernel derived), the target's typed refusal, and the trigger the
 /// command was the policy's reaction to, with its metadata
-/// (`io.angzarr.component.v1.ReactToRefusalRequest`).
+/// (`io.angzarr.v1.RefusedCommand`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Refused {
     command: CommandBook,
@@ -424,9 +502,10 @@ pub fn no_refusal_handler(refused: &Refused) -> Report {
 /// dead-lettered there, and its step is done. Each command is decided by
 /// its target and may be refused with a typed refusal: the policy's ONE
 /// ReactToRefusal callback ([`Policy::on_refused`]) turns it into a fact of its
-/// source, which the kernel delivers to the trigger's stream; a policy that
-/// does not translate answers a bug, and the refused command is
-/// dead-lettered.
+/// source, which the kernel delivers to the trigger's root as the
+/// callback's one output; a policy that does not answer one answers a bug,
+/// and the request the callback was handed is dead-lettered whole
+/// (rejected_refusal; decision 14.151).
 ///
 /// What it is declared as is its generated descriptor's, never its Rust's
 /// (ruling R9): its name, the `component` its commands' ids are derived
@@ -466,9 +545,9 @@ pub trait Policy: Send + Sync + 'static {
 
     /// angzarr's `PolicyService.ReactToRefusal`, the policy's ONE refusal
     /// callback (decision 14.89): a fact of the policy's source aggregate,
-    /// packed, for the refusal of a command it sent, which the kernel
-    /// addresses to the trigger's exact stream and identifies with the
-    /// refused command's id. There is no pass-through: by default a policy
+    /// packed, for the refusal of a command it sent, which it sends to the
+    /// trigger's root as its one output (decision 14.140), the kernel
+    /// identifying it from the refused command's id (decision 14.145). There is no pass-through: by default a policy
     /// translates nothing, a bug ([`no_refusal_handler`],
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`), and the refused command is
     /// dead-lettered. A refusal the callback does not handle is its bug,
@@ -629,26 +708,57 @@ pub(crate) fn depth_of(meta: &EventMeta) -> u32 {
     produced.map_or(0, |produced| produced.depth)
 }
 
-/// `outputs` of a policy's answer to `event` (one stored event: its page,
-/// or a split's parts), grouped by the page each names as its cause
-/// (`Output.cause`; decision 14.118), in page order: each output's trigger
-/// is that page, so a split's parts' outputs derive distinct ids (decision
-/// 14.123). An output naming no page of the book is the first page's.
-pub(crate) fn by_cause(
-    event: &EventBook,
+/// `outputs` of `component`'s answer to `event` (one stored event: its
+/// page, or a split's parts), grouped by the page each names as its cause
+/// (`Output.cause`; decisions 14.118 and 14.141), in page order: each
+/// output's trigger is that page, so a split's parts' outputs derive
+/// distinct ids (decision 14.123). An output whose cause is unset or names
+/// no page of the book is the component's bug ([`cause_not_in_book`]).
+pub(crate) fn by_cause<'e>(
+    component: &str,
+    event: &'e EventBook,
     outputs: Vec<cpb::Output>,
-) -> Vec<(&EventPage, Vec<cpb::Output>)> {
+) -> Result<Vec<(&'e EventPage, Vec<cpb::Output>)>, CodedError> {
     let mut grouped: Vec<(&EventPage, Vec<cpb::Output>)> =
         event.pages.iter().map(|page| (page, Vec::new())).collect();
     for output in outputs {
-        let named = (grouped.iter())
-            .position(|(page, _)| output.cause.is_some() && page.sequence == output.cause);
-        if let Some((_, outputs)) = grouped.get_mut(named.unwrap_or(0)) {
-            outputs.push(output);
-        }
+        let named = page_of(event, output.cause.as_ref())
+            .ok_or_else(|| cause_not_in_book(component, event, output.cause.as_ref()))?;
+        grouped[named].1.push(output);
     }
     grouped.retain(|(_, outputs)| !outputs.is_empty());
-    grouped
+    Ok(grouped)
+}
+
+/// The index of the page of `event` that `cause` names, if it names one.
+pub(crate) fn page_of(event: &EventBook, cause: Option<&Sequence>) -> Option<usize> {
+    let cause = cause?;
+    (event.pages.iter()).position(|page| page.sequence.as_ref() == Some(cause))
+}
+
+/// `component`'s answer to `event` refused: an output (or a process
+/// manager's event) whose `cause` is unset or names no page of the book,
+/// INTERNAL `ANGZARR_REASON_CAUSE_NOT_IN_BOOK` naming the component, the
+/// book's stream and the sequence named, empty when unset (decision 14.141).
+pub(crate) fn cause_not_in_book(
+    component: &str,
+    event: &EventBook,
+    cause: Option<&Sequence>,
+) -> CodedError {
+    use angzarr_proto::v1::reason_args as args;
+    let sequence = cause.map_or_else(String::new, |at| match at.sub {
+        0 => at.sequence.to_string(),
+        sub => format!("{}.{sub}", at.sequence),
+    });
+    let stream = event.cover.as_ref().map(super::error::cover_text);
+    super::route::spec_coded(
+        AngzarrReason::CauseNotInBook,
+        [
+            (args::COMPONENT.to_string(), component.to_string()),
+            (args::STREAM.to_string(), stream.unwrap_or_default()),
+            (args::SEQUENCE.to_string(), sequence),
+        ],
+    )
 }
 
 /// The orders policy `policy` owes for `trigger` (recorded with
@@ -663,6 +773,19 @@ pub(crate) fn answered(
     trigger_meta: &EventMeta,
     outputs: Vec<(Cover, OutputBody)>,
 ) -> Vec<Order> {
+    let id = |index| super::ids::reaction_id(trigger, policy, index).ok();
+    stamped(policy, (trigger, trigger_meta), outputs, id)
+}
+
+/// `outputs`, each stamped with produced provenance naming `trigger` and
+/// `policy` at the trigger's depth + 1, the trigger's correlation, and its
+/// id `id(index)`, commands and facts in one index space.
+fn stamped(
+    policy: &str,
+    (trigger, trigger_meta): (&EventRef, &EventMeta),
+    outputs: Vec<(Cover, OutputBody)>,
+    id: impl Fn(u32) -> Option<Uuid>,
+) -> Vec<Order> {
     let correlation_id = trigger_meta.correlation_id.clone().unwrap_or_default();
     let produced = Produced {
         causation: Some(trigger.clone()),
@@ -672,7 +795,7 @@ pub(crate) fn answered(
     (0..)
         .zip(outputs)
         .map(|(index, (cover, body))| {
-            let id = super::ids::reaction_id(trigger, policy, index).ok();
+            let id = id(index);
             let correlation_id = Some(correlation_id.clone());
             let input = match body {
                 OutputBody::Command(payload) => Input::Command(CommandBook {
@@ -703,6 +826,23 @@ pub(crate) fn answered(
         .collect()
 }
 
+/// The orders `component`'s refusal callback owes for the refusal of
+/// `refused` (its id), the reaction to `trigger` (recorded with
+/// `trigger_meta`): each addressed output, in order, stamped as
+/// [`answered`] stamps React's, produced provenance naming the trigger, but
+/// its id [`ids::refusal_output_id`](super::ids::refusal_output_id) of
+/// (the refused command's id, component, index) (decision 14.145), so it
+/// never shares an id with React's output of the same index.
+pub(crate) fn refusal_answered(
+    component: &str,
+    refused: &Uuid,
+    (trigger, trigger_meta): (&EventRef, &EventMeta),
+    outputs: Vec<(Cover, OutputBody)>,
+) -> Vec<Order> {
+    let id = |index| super::ids::refusal_output_id(refused, component, index).ok();
+    stamped(component, (trigger, trigger_meta), outputs, id)
+}
+
 /// The aggregate and full name of each event of each of `P`'s sources.
 fn sourced_events<P: Policy>() -> Vec<(&'static str, String)> {
     let sources = <P::Sources as EventSources>::sources();
@@ -718,13 +858,24 @@ fn sourced_events<P: Policy>() -> Vec<(&'static str, String)> {
 /// a policy's ([`Misconfigured::DescriptorOfAnotherKind`]) and for one
 /// naming another target or a source `P` does not read
 /// ([`Misconfigured::DescriptorNoAggregate`]): the descriptor of another
-/// policy.
+/// policy. Its sends are the descriptor's and its sources' facts: its
+/// refusal callback answers one fact of the trigger's source (decision
+/// 14.140), which the generator does not yet list in `sends`.
 pub(crate) fn described<P: Policy>(
-    descriptor: ComponentDescriptor,
+    mut descriptor: ComponentDescriptor,
     policy: P,
 ) -> Result<(DescribedPolicy<PolicyDispatch>, String), Misconfigured> {
     let target = <P::Target as CommandTarget>::AGGREGATE;
     let sources = <P::Sources as EventSources>::sources();
+    if let Some(angzarr_proto::v1::component_descriptor::Kind::Policy(declared)) =
+        descriptor.kind.as_mut()
+    {
+        for fact in <P::Sources as EventSources>::facts() {
+            if !declared.sends.contains(&fact) {
+                declared.sends.push(fact);
+            }
+        }
+    }
     let (described, output_aggregate) = DescribedPolicy::new(descriptor, dispatch(policy, target))?;
     let unread = described
         .input_aggregates()
@@ -771,16 +922,21 @@ fn dispatch<P: Policy>(policy: P, target: &str) -> PolicyDispatch {
     let translating = Arc::clone(&policy);
     table.on_refused(move |_command, refusal, ctx| {
         let refused = Refused::of(refusal, ctx);
-        translating.on_refused(&refused).map_err(|failure| {
-            use coded_diagnostic::Diagnostic;
-            match failure.code() == AngzarrReason::NoRefusalHandler.as_str_name() {
-                true => angzarr_router::error::HandlerError::Coded(super::route::spec_coded(
-                    AngzarrReason::NoRefusalHandler,
-                    super::route::flat_args(&failure),
-                )),
-                false => super::route::bug(&failure),
-            }
-        })
+        let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
+        let fact = |payload| vec![angzarr_router::policy::fact(root, payload)];
+        translating
+            .on_refused(&refused)
+            .map(fact)
+            .map_err(|failure| {
+                use coded_diagnostic::Diagnostic;
+                match failure.code() == AngzarrReason::NoRefusalHandler.as_str_name() {
+                    true => angzarr_router::error::HandlerError::Coded(super::route::spec_coded(
+                        AngzarrReason::NoRefusalHandler,
+                        super::route::flat_args(&failure),
+                    )),
+                    false => super::route::bug(&failure),
+                }
+            })
     })
 }
 

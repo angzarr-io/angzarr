@@ -1,0 +1,77 @@
+//! Serves an embedded kernel over the coordinator edges: angzarr-coordinator-grpc's
+//! `CommandHandlerCoordinatorService` (`Handle`, `HandleSync`, `Record`,
+//! `RecordSync`; not `HandleAsync`),
+//! `EditionAdminService` (`EndEdition`), `EventQueryService` (`GetEvents`,
+//! `ListStreams`) and `EventStreamService` (`Subscribe`), behind the
+//! application's [`Gate`], over angzarr-embedded's kernel and its store.
+//!
+//! - [`ServedApp`]: the edge's command half, an embedded application
+//!   (angzarr-embedded-host's `App`) of one store: a command is its
+//!   `handle` (`HandleSync` its `handle_sync`), a fact its `record`
+//!   (`RecordSync` its `record_sync`), `EndEdition` its `end_edition`, each
+//!   sampled afresh by the application's sampler, under the App's own
+//!   retries and wait. Each aggregate is served at its exposure
+//!   ([`reach_of`]).
+//! - [`reads`]: the edge's read half, angzarr-reads' engine over the same
+//!   store, serving each aggregate at the [`Reach`] the application exposes
+//!   it at ([`exposed`]).
+//! - [`coded`]: a kernel failure as the edge answers it.
+//! - [`edge`] puts the halves behind a gate, and [`serve`] adds the
+//!   command-handler, edition-admin, event-query and event-stream services
+//!   to a [`Server`].
+//!
+//! Group A (licences.tsv): it links the coordinators' edge, so no crate of
+//! group B or C may depend on it. Its dependencies, each with why, are in
+//! its Cargo.toml: angzarr-coordinator (the edge's halves, gate and
+//! `Coded`), angzarr-coordinator-grpc (the edge and its server),
+//! angzarr-embedded (the kernel's vocabulary), angzarr-embedded-host (the
+//! application served, group B) and angzarr-reads (the read engine).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use angzarr_coordinator::{Coordinator, Gate, Reach};
+use angzarr_coordinator_grpc::{Edge, ServedReads, Server};
+use angzarr_reads::{ReadPorts, Reads};
+
+mod answer;
+mod served;
+
+/// The App [`ServedApp`] serves, so a dependent names the one this crate
+/// links.
+pub use angzarr_embedded_host;
+pub use answer::coded;
+pub use served::{exposed, reach_of, ServedApp};
+
+/// The edge over an application of stores `R`: its inputs and EndEdition
+/// ([`ServedApp`]), the reads `Q` (usually [`ServedReads`], from
+/// [`reads`]), behind gate `G`.
+pub type AppEdge<R, Q, G> = Edge<ServedApp<R>, Q, G>;
+
+/// The read half over `store`, serving each aggregate in `served` at its
+/// reach (an application's, [`exposed`]); any other is served nowhere.
+pub fn reads<S: ReadPorts>(store: S, served: BTreeMap<String, Reach>) -> ServedReads<S> {
+    ServedReads::new(Reads::new(store), served)
+}
+
+/// The command half `commands` and the reads `reads` behind `gate`: the
+/// edge [`serve`] serves.
+pub fn edge<C, Q, G: Gate>(commands: C, reads: Q, gate: G) -> Edge<C, Q, G> {
+    Edge::new(Arc::new(Coordinator::new(commands, reads, gate)))
+}
+
+/// `server`, serving `edge` as the command-handler, edition-admin,
+/// event-query and event-stream services on every listener.
+pub fn serve<C, Q, G>(server: Server, edge: Edge<C, Q, G>) -> Server
+where
+    C: angzarr_coordinator::Commands + angzarr_coordinator::Served + 'static,
+    Q: angzarr_coordinator_grpc::Follows + 'static,
+    G: Gate + 'static,
+    G::Identity: 'static,
+{
+    server.add_edge(edge.clone()).add_event_stream(edge)
+}
+
+#[cfg(test)]
+#[path = "lib.test.rs"]
+mod tests;

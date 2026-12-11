@@ -6,7 +6,7 @@
 # registration of the in-process components it lists from it;
 # src/main.rs is written once and is yours. `angzarr lint app` checks
 # it against the protos. Its shape is versioned by `schema_version`.
-schema_version: 4
+schema_version: 5
 component:
   - name: table
     kind: aggregate

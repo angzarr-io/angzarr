@@ -17,6 +17,7 @@
 //! upcaster sidecar is not described and takes no input: those two steps
 //! are not run for it.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::KernelError;
@@ -28,6 +29,7 @@ use coded_diagnostic::Report;
 use crate::config::{ComponentConfig, ComponentKindConfig, Languages, Placement, Supervision};
 use crate::error::HostError;
 use crate::host::{socket_dir, ChildExit, Hooks, Supervisor, Up};
+use crate::output::ChildOutput;
 use crate::remote::{Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler};
 
 /// One step of the child protocol, as the probe takes it.
@@ -153,89 +155,80 @@ const STEPS: [Step; 5] = [
 
 /// Probe `component`, launched as its language in `languages` launches it
 /// (its `launch`, else its language's default and its `entry`), under
-/// `supervision`'s time limits, handing it `input`. It blocks until the
-/// child has ended, on a runtime of its own.
-pub fn probe(
+/// `supervision`'s time limits (its sockets in its `socket_dir`, else
+/// [`DEFAULT_SOCKET_DIR`](crate::host::DEFAULT_SOCKET_DIR)), its output
+/// routed by `output`, handing it `input`. Awaited on the
+/// caller's tokio runtime, with its timer, until the child has ended: it
+/// starts no runtime and no thread of its own.
+pub async fn probe(
     component: &ComponentConfig,
     languages: &Languages,
     supervision: &Supervision,
+    output: Arc<dyn ChildOutput>,
     input: Input,
 ) -> Probed {
     let mut steps = Vec::new();
     let mut ran = |step: Step, outcome: Result<(), Report>| {
         steps.push((step, outcome.err().map_or(Outcome::Passed, Outcome::Failed)));
     };
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(e) => {
-            let refused = HostError::Runtime {
-                kind: format!("{:?}", e.kind()),
-            };
-            ran(Step::Launch, Err(Report::of(&refused)));
-            return not_run_after(steps);
-        }
-    };
-    let supervisor = match supervisor(component, languages, supervision) {
+    let supervisor = match supervisor(component, languages, supervision, output) {
         Ok(supervisor) => supervisor,
         Err(refused) => {
             ran(Step::Launch, Err(Report::of(&refused)));
             return not_run_after(steps);
         }
     };
-    runtime.block_on(async {
-        let mut up = match supervisor.come_up().await {
-            Ok(up) => up,
-            Err(refused) => {
-                let failed = failed_at(&refused);
-                for step in STEPS.into_iter().take_while(|step| *step != failed) {
-                    ran(step, Ok(()));
-                }
-                ran(failed, Err(Report::of(&refused)));
-                return;
+    let mut up = match supervisor.come_up().await {
+        Ok(up) => up,
+        Err(refused) => {
+            let failed = failed_at(&refused);
+            for step in STEPS.into_iter().take_while(|step| *step != failed) {
+                ran(step, Ok(()));
             }
-        };
-        for step in [Step::Launch, Step::Serving] {
-            ran(step, Ok(()));
+            ran(failed, Err(Report::of(&refused)));
+            return not_run_after(steps);
         }
-        let call_timeout = Duration::from_millis(supervision.call_timeout_ms);
-        let handled = match component.kind {
-            ComponentKindConfig::Upcaster => None,
-            kind => {
-                ran(Step::Describe, Ok(()));
-                Some(handle(kind, &component.name, &up, call_timeout, input).await)
-            }
-        };
-        match handled {
-            Some(Err(failure)) => {
-                ran(Step::Handle, Err(failure));
-                supervisor.stop_child(&mut up).await;
-                return;
-            }
-            Some(Ok(())) => ran(Step::Handle, Ok(())),
-            None => {}
+    };
+    for step in [Step::Launch, Step::Serving] {
+        ran(step, Ok(()));
+    }
+    let call_timeout = Duration::from_millis(supervision.call_timeout_ms);
+    let handled = match component.kind {
+        ComponentKindConfig::Upcaster => None,
+        kind => {
+            ran(Step::Describe, Ok(()));
+            Some(handle(kind, &component.name, &up, call_timeout, input).await)
         }
-        let exit = supervisor.stop_child(&mut up).await;
-        drop(up);
-        ran(
-            Step::Shutdown,
-            match exit {
-                ChildExit::Exited(Some(0)) => Ok(()),
-                ChildExit::Exited(Some(exit_code)) => Err(Report::of(&HostError::ExitStatus {
-                    component: component.name.clone(),
-                    exit_code,
-                })),
-                exit => Err(Report::of(&HostError::NotExited {
-                    component: component.name.clone(),
-                    ended: exit.ended().to_string(),
-                })),
-            },
-        );
-    });
+    };
+    match handled {
+        Some(Err(failure)) => {
+            ran(Step::Handle, Err(failure));
+            supervisor.stop_child(&mut up).await;
+            return not_run_after(steps);
+        }
+        Some(Ok(())) => ran(Step::Handle, Ok(())),
+        None => {}
+    }
+    let exit = supervisor.stop_child(&mut up).await;
+    drop(up);
+    ran(Step::Shutdown, shut_down(&component.name, exit));
     not_run_after(steps)
+}
+
+/// The shutdown step's outcome, the child `component` having ended as
+/// `exit`: passed only when it exited by itself with status 0.
+fn shut_down(component: &str, exit: ChildExit) -> Result<(), Report> {
+    match exit {
+        ChildExit::Exited(Some(0)) => Ok(()),
+        ChildExit::Exited(Some(exit_code)) => Err(Report::of(&HostError::ExitStatus {
+            component: component.to_string(),
+            exit_code,
+        })),
+        exit => Err(Report::of(&HostError::NotExited {
+            component: component.to_string(),
+            ended: exit.ended().to_string(),
+        })),
+    }
 }
 
 /// `steps`, with every step not among them not run, in order.
@@ -264,6 +257,7 @@ fn supervisor(
     component: &ComponentConfig,
     languages: &Languages,
     supervision: &Supervision,
+    output: Arc<dyn ChildOutput>,
 ) -> Result<Supervisor, HostError> {
     let language =
         languages
@@ -279,10 +273,7 @@ fn supervisor(
             language: component.language.clone(),
         });
     };
-    let socket_dir = socket_dir(
-        supervision.socket_dir.as_deref(),
-        std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from),
-    )?;
+    let socket_dir = socket_dir(supervision.socket_dir.as_deref())?;
     Ok(Supervisor {
         aggregate: component.name.clone(),
         kind: component.kind,
@@ -290,6 +281,7 @@ fn supervisor(
         supervision: supervision.clone(),
         socket_dir,
         link: Default::default(),
+        output,
         hooks: Hooks::default(),
     })
 }

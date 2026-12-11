@@ -1,11 +1,14 @@
 //! Places and opens a project's SQLite event store under a caller-chosen
-//! file name: angzarr-store-sqlite's [`SqliteStore`] at a path the caller
-//! names (a project's directory, from the shared `project-dir` crate, with
-//! the opener's file name: [`Opener::file_in`]).
+//! file name: the connections angzarr-store-sqlite's [`SqliteStore`] reads
+//! and writes with ([`SqliteConnections`], made by the store crate's
+//! `connect`), at a path the caller names (a project's directory, from the
+//! shared `project-dir` crate, with the opener's file name:
+//! [`Opener::file_in`]). The caller, the host, holds the connections and
+//! puts a store over them ([`SqliteStore::over`]).
 //!
 //! The file name and the directory are the caller's arguments; this crate
-//! names neither. It holds nothing open: the caller keeps the store it is
-//! lent, as it likes.
+//! names neither. It holds nothing open: the caller keeps the connections
+//! it is given, as it likes.
 //!
 //! - The path is the caller's, on the [`Fs`] the opener is given: its
 //!   directory is made through the seam, and SQLite opens the file where the
@@ -23,7 +26,7 @@
 //!   [`OpenError::PredatesEmbedded`] with its `path` and the `backup` to move
 //!   it to (`<path>.pre-embedded`), and left exactly as it was: never
 //!   migrated in place. Its ledger is read before either open
-//!   ([`SqliteStore::ledger_at`]), which migrates nothing.
+//!   ([`connect::ledger_at`]), which migrates nothing.
 //! - A store is its owner's alone: its directory 0700 (each one the open
 //!   makes, and the store's own made so if it was not) and the file, with
 //!   the `-wal` and `-shm` SQLite keeps beside it, 0600, set on every open,
@@ -47,7 +50,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use angzarr_ports::{self, StoreError};
-use angzarr_store_sqlite::{Integrity, SqlError, SqliteStore};
+use angzarr_store_sqlite::connect::{self, Settings};
+use angzarr_store_sqlite::{Integrity, SqlError, SqliteConnections, SqliteStore};
 use coded_diagnostic::Report;
 use file_system::Fs;
 use os::Mode;
@@ -79,15 +83,27 @@ pub enum Checked {
 pub struct Opener {
     fs: Arc<dyn Fs>,
     file_name: String,
+    settings: Settings,
 }
 
 impl Opener {
-    /// An opener of stores called `file_name`, on `fs`.
+    /// An opener of stores called `file_name`, on `fs`, making their
+    /// connections as [`Settings::default`] says: 8 connections for a
+    /// store's calls and 8 read-only ones for its read units, a 5 s busy
+    /// timeout, the file kept in WAL.
     pub fn new(fs: Arc<dyn Fs>, file_name: impl Into<String>) -> Opener {
         Opener {
             fs,
             file_name: file_name.into(),
+            settings: Settings::default(),
         }
+    }
+
+    /// This opener, making connections as `settings` say: the host's pool
+    /// sizes, busy timeout, journal and pragmas.
+    pub fn with_settings(mut self, settings: Settings) -> Opener {
+        self.settings = settings;
+        self
     }
 
     /// Where the store is in `dir` (a project's directory): the opener's
@@ -96,9 +112,9 @@ impl Opener {
         dir.join(&self.file_name)
     }
 
-    /// The store at `path`, opened to write: its directory and file created
-    /// and migrated if need be.
-    pub async fn open_for_write(&self, path: &Path) -> Result<SqliteStore, OpenError> {
+    /// The connections to the store at `path`, opened to write: its
+    /// directory and file created and migrated if need be.
+    pub async fn open_for_write(&self, path: &Path) -> Result<SqliteConnections, OpenError> {
         if let Some(dir) = path.parent() {
             self.fs
                 .create_dir_all(dir, PRIVATE_DIR)
@@ -108,37 +124,44 @@ impl Opener {
                 })?;
         }
         let real = self.real(path)?;
-        refuse_if_predates_embedded(&real, path).await?;
-        let store = SqliteStore::open(&real).await.map_err(OpenError::Store)?;
-        self.private(path, store).await
+        refuse_if_predates_embedded(&real, path, &self.settings).await?;
+        let held = connect::to_write(&real, &self.settings)
+            .await
+            .map_err(OpenError::Store)?;
+        self.private(path, held).await
     }
 
-    /// The store at `path`, opened read-only (and migrated if need be);
-    /// `None` if there is no file there, and nothing is made.
-    pub async fn open_existing(&self, path: &Path) -> Result<Option<SqliteStore>, OpenError> {
+    /// The connections to the store at `path`, opened read-only (and
+    /// migrated if need be); `None` if there is no file there, and nothing
+    /// is made.
+    pub async fn open_existing(&self, path: &Path) -> Result<Option<SqliteConnections>, OpenError> {
         let real = self.real(path)?;
-        refuse_if_predates_embedded(&real, path).await?;
-        match SqliteStore::open_existing(&real)
+        refuse_if_predates_embedded(&real, path, &self.settings).await?;
+        match connect::to_read(&real, &self.settings)
             .await
             .map_err(OpenError::Store)?
         {
-            Some(store) => self.private(path, store).await.map(Some),
+            Some(held) => self.private(path, held).await.map(Some),
             None => Ok(None),
         }
     }
 
-    /// `store`, opened at `path`, once its directory is 0700 and its file,
+    /// `held`, opened at `path`, once its directory is 0700 and its file,
     /// log and shared memory 0600; closed, and the failure, if a mode
     /// cannot be set. A log or shared memory that is not there is none to
     /// set.
-    async fn private(&self, path: &Path, store: SqliteStore) -> Result<SqliteStore, OpenError> {
+    async fn private(
+        &self,
+        path: &Path,
+        held: SqliteConnections,
+    ) -> Result<SqliteConnections, OpenError> {
         let restricted = self.restrict(path);
         match restricted {
-            Ok(()) => Ok(store),
+            Ok(()) => Ok(held),
             Err(error) => {
                 // The failure to make it private is the one said; the
-                // store is closed, never dropped, either way.
-                let _closed = store.close().await;
+                // connections are closed, never dropped, either way.
+                held.close().await;
                 Err(error)
             }
         }
@@ -180,8 +203,8 @@ impl Opener {
             detail: String::new(),
         }
         .code();
-        let mut store = match SqliteStore::open_existing(&real).await {
-            Ok(Some(store)) => store,
+        let mut store = match connect::to_read(&real, &self.settings).await {
+            Ok(Some(held)) => SqliteStore::over(held),
             Ok(None) => return Ok(Checked::Absent),
             Err(StoreError::Unavailable(cause)) if cause.code == damaged_file => {
                 return Ok(Checked::Damaged(ported(&cause)));
@@ -219,8 +242,12 @@ fn restrict_failed(path: &Path, error: &io::Error) -> OpenError {
 /// earlier event store's, naming its backup: its ledger, read without
 /// opening it, holds only the first migration, which that store's first is
 /// blob-identical to.
-async fn refuse_if_predates_embedded(real: &Path, path: &Path) -> Result<(), OpenError> {
-    let ledger = SqliteStore::ledger_at(real)
+async fn refuse_if_predates_embedded(
+    real: &Path,
+    path: &Path,
+    settings: &Settings,
+) -> Result<(), OpenError> {
+    let ledger = connect::ledger_at(real, settings)
         .await
         .map_err(OpenError::Store)?;
     let predates = ledger.is_some_and(|ledger| ledger.iter().map(|r| r.version).eq([1]));

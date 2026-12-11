@@ -1,15 +1,15 @@
-//! A refused policy command becoming one fact for the policy's own source
-//! (policy_refusal.feature; decision 46 #5): the target's typed refusal,
-//! the policy's one ReactToRefusal callback (decision 14.89), and the fact the
-//! coordinator addresses to the trigger's exact stream and identifies with
-//! the refused command's id. A failure of any other class never reaches
-//! ReactToRefusal.
+//! A refused policy command answered by the policy's one ReactToRefusal
+//! callback (policy_refusal.feature; decisions 46 #5, 14.89, 14.140): the
+//! target's typed refusal, and the callback's outputs, to any aggregate the
+//! policy's sends lists, which the coordinator checks, addresses and stamps
+//! as React's, their ids derived from the refused command's (decision
+//! 14.145). A failure of any other class never reaches ReactToRefusal.
 
 use cucumber::{given, then, when};
 
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
-use angzarr_embedded::v1::{AngzarrDeadLetter, ComponentKind, Cover};
+use angzarr_embedded::v1::{event_page, AngzarrDeadLetter, ComponentKind, Cover, RefusedCommand};
 use angzarr_embedded::{Any, Failure, Input};
 
 use crate::tests::answer::{status, Answered};
@@ -196,7 +196,7 @@ fn buy_in_forked(w: &mut Coordinator, correlation: String, edition: String, _wal
 }
 
 #[when(
-    regex = r#"^"([\w-]+)" records (BuyInStarted|BuyInCancelled) (?:for \d+ from|for) wallet "([\w-]+)"(?: in edition "([\w-]+)")?(?: under correlation "([^"]+)")?$"#
+    regex = r#"^"([\w-]+)" records (BuyInStarted|BuyInCancelled) (?:for \d+ from|for|from) wallet "([\w-]+)"(?: in edition "([\w-]+)")?(?: under correlation "([^"]+)")?$"#
 )]
 async fn records_buy_in(
     w: &mut Coordinator,
@@ -229,10 +229,7 @@ async fn records_buy_in(
 }
 
 /// The one ReactToRefusal request the policy was handed.
-fn the_translation(
-    w: &Coordinator,
-    name: &str,
-) -> angzarr_embedded::angzarr_router::cpb::ReactToRefusalRequest {
+fn the_translation(w: &Coordinator, name: &str) -> RefusedCommand {
     let script = locked(&named_policy(w, name).script);
     assert_eq!(script.refusals.len(), 1, "{:?}", script.refusals);
     script.refusals[0].clone()
@@ -354,12 +351,126 @@ fn the_hold(w: &mut Coordinator) -> Delivered {
         .expect("HoldFunds delivered")
 }
 
-#[then("the refusal fact's fact_id is the refused HoldFunds' command_id")]
-fn same_command_id(w: &mut Coordinator) {
-    let fact = the_refusal_fact(w).id();
-    let hold = the_hold(w).id();
-    assert!(fact.is_some());
-    assert_eq!(fact, hold);
+#[then(
+    regex = r#"^the (\w+) fact's fact_id is derived from the refused (\w+) command's id, the component "(\w+)" and its index$"#
+)]
+fn id_from_refused(w: &mut Coordinator, _fact: String, _command: String, component: String) {
+    let fact = the_refusal_fact(w).id().expect("its id");
+    let hold = the_hold(w).id().expect("the refused command's id");
+    let derived = angzarr_embedded::ids::refusal_output_id(&hold, &component, 0);
+    assert_eq!(Some(fact), derived.ok(), "decision 14.145");
+}
+
+#[given(
+    regex = r#"^"(\w+)" answers (\w+) with two outputs to wallet "([\w-]+)": (\w+) for the stake, then (\w+) for the fee$"#
+)]
+fn stake_then_fee(
+    w: &mut Coordinator,
+    name: String,
+    on: String,
+    wallet: String,
+    stake: String,
+    fee: String,
+) {
+    let mut script = locked(&named_policy(w, &name).script);
+    script.reactions.clear();
+    for command in [stake, fee] {
+        script.reactions.push(reaction(
+            &on,
+            "wallet",
+            &command,
+            Root::Named(wallet.clone()),
+        ));
+    }
+}
+
+#[given(
+    regex = r#"^its sends lists the "([\w-]+)" fact (\w+), and its refusal callback answers a refusal of the fee's \w+ with \w+ of the stake's hold, for wallet "([\w-]+)"$"#
+)]
+fn releases_the_stake(w: &mut Coordinator, aggregate: String, fact: String, wallet: String) {
+    let name = holds_funds(w).name.clone();
+    crate::tests::policies::also_sends(w, &name, &aggregate, &fact);
+    let release = crate::tests::policy::Reaction {
+        on: String::new(),
+        aggregate,
+        command: fact,
+        arm: crate::tests::policy::Arm::Fact,
+        root: Root::Named(wallet),
+    };
+    locked(&named_policy(w, &name).script).translation = Some(Translation::Outputs(vec![release]));
+}
+
+#[given(
+    regex = r#"^wallet "([\w-]+)" has enough available to hold the stake and too little left to hold the fee$"#
+)]
+fn stake_but_not_fee(w: &mut Coordinator, _wallet: String) {
+    // The wallet's second delivery, the fee's hold, is refused.
+    let wallet = w.business("wallet");
+    wallet.declare_refusal("HoldFunds", "InsufficientFunds");
+    wallet.nth(2, |answer| {
+        answer.refuse = Some(Refusal::Typed(insufficient_funds(0, 10)));
+    });
+}
+
+#[then(
+    regex = r#"^wallet "([\w-]+)" records the stake's hold and refuses the fee's HoldFunds with InsufficientFunds$"#
+)]
+fn stake_held_fee_refused(w: &mut Coordinator, wallet: String) {
+    let script = locked(&holds_funds(w).script);
+    let [refused] = script.refusals.as_slice() else {
+        panic!("one refusal: {:?}", script.refusals);
+    };
+    assert_eq!(
+        refused.refusal.as_ref().map(bare),
+        Some("InsufficientFunds".to_string())
+    );
+    drop(script);
+    let cover = w.cover("wallet", &wallet);
+    let held: Vec<String> = (w.persisted(&cover).iter())
+        .filter_map(angzarr_embedded::angzarr_router::page_event)
+        .map(bare)
+        .collect();
+    assert_eq!(
+        held.first().map(String::as_str),
+        Some("HoldFunds"),
+        "{held:?}"
+    );
+}
+
+#[then(
+    regex = r#"^ReactToRefusal answers one output, (\w+) for wallet "([\w-]+)", its cause the \w+ event$"#
+)]
+fn answers_release(w: &mut Coordinator, fact: String, wallet: String) {
+    let delivered = facts(w, "wallet", &fact);
+    assert_eq!(delivered.len(), 1, "{delivered:?}");
+    assert_eq!(delivered[0].cover(), Some(w.cover("wallet", &wallet)));
+    let trigger = delivered[0].causation().expect("caused by the trigger");
+    let source = trigger.stream.expect("the trigger's stream");
+    assert_eq!(source.aggregate, holds_funds(w).inputs[0]);
+}
+
+#[then(regex = r#"^wallet "([\w-]+)" records (\w+), answered APPLIED, not DUPLICATE$"#)]
+fn release_applied(w: &mut Coordinator, wallet: String, fact: String) {
+    let cover = w.cover("wallet", &wallet);
+    let recorded: Vec<String> = (w.persisted(&cover).iter())
+        .filter_map(angzarr_embedded::angzarr_router::page_event)
+        .map(bare)
+        .collect();
+    assert_eq!(
+        recorded,
+        ["HoldFunds".to_string(), fact],
+        "recorded, never DUPLICATE"
+    );
+}
+
+#[then("the stake's hold is released")]
+fn stake_released(w: &mut Coordinator) {
+    let delivered = facts(w, "wallet", "HoldReleased");
+    let release = delivered[0].id().expect("its id");
+    let stake = (w.business("wallet").delivered().into_iter())
+        .find_map(|d| d.command().and(d.id()))
+        .expect("the stake's hold");
+    assert_ne!(release, stake, "never the stake's id (decision 14.145)");
 }
 
 #[then(regex = r#"^its provenance is produced, naming the (\w+) event and the component "(\w+)"$"#)]
@@ -376,6 +487,17 @@ fn provenance_names_trigger(w: &mut Coordinator, event: String, component: Strin
     let named = angzarr_embedded::angzarr_router::page_event(&page).map(bare);
     assert_eq!(named, Some(event));
     assert_eq!(produced.component, component);
+}
+
+#[then(regex = r"^its edition is the (\w+) event's$")]
+fn its_edition(w: &mut Coordinator, _event: String) {
+    let fact = the_refusal_fact(w);
+    let trigger = fact
+        .causation()
+        .and_then(|c| c.stream)
+        .expect("its trigger");
+    let cover = fact.cover().expect("its stream");
+    assert_eq!(cover.edition, trigger.edition);
 }
 
 #[then(regex = r#"^its correlation_id is "([^"]+)"$"#)]
@@ -521,6 +643,75 @@ fn step_dead_lettered(w: &mut Coordinator) {
         "{letters:?}"
     );
     assert!(!w.alerts().is_empty(), "alerted");
+}
+
+/// The one letter of a failing refusal callback (rejected_refusal; decision
+/// 14.151), the request it was handed.
+fn refusal_letter(w: &Coordinator) -> (AngzarrDeadLetter, RefusedCommand) {
+    let letters = w.log.letters();
+    let mut held = letters.iter().filter_map(|letter| match &letter.payload {
+        Some(Payload::RejectedRefusal(request)) => Some((letter.clone(), (**request).clone())),
+        _ => None,
+    });
+    let found = held
+        .next()
+        .unwrap_or_else(|| panic!("a rejected_refusal: {letters:?}"));
+    assert!(held.next().is_none(), "one rejected_refusal: {letters:?}");
+    found
+}
+
+#[then(
+    regex = r#"^the policy step is dead-lettered as rejected_refusal, its source_component "(\w+)", a policy$"#
+)]
+fn dead_lettered_as_refusal(w: &mut Coordinator, name: String) {
+    let (letter, _) = refusal_letter(w);
+    assert_eq!(letter.source_component, name, "{letter:?}");
+    assert_eq!(letter.source_component_kind(), ComponentKind::Policy);
+    assert!(!w.alerts().is_empty(), "alerted");
+}
+
+#[then(
+    regex = r"^the letter holds the book of the (\w+) event, the (\w+) command as it was sent and the (\w+) refusal$"
+)]
+fn letter_holds_request(w: &mut Coordinator, event: String, command: String, refusal: String) {
+    let (letter, request) = refusal_letter(w);
+    let trigger = request.trigger.as_ref().expect("the trigger's book");
+    assert!(
+        trigger.pages.iter().any(|page| matches!(
+            &page.body,
+            Some(event_page::Body::Event(any)) if bare(any) == event
+        )),
+        "the {event} event: {letter:?}"
+    );
+    let sent = (request.command.as_ref())
+        .and_then(|book| book.page.as_ref())
+        .and_then(|page| page.payload.as_ref())
+        .expect("the refused command");
+    assert_eq!(bare(sent), command, "{letter:?}");
+    assert_eq!(
+        bare(request.refusal.as_ref().expect("the refusal")),
+        refusal
+    );
+    assert_eq!(request.instance, None, "a policy's: no instance");
+    // Whole: the letter is what the callback was handed.
+    let handed = locked(&named_policy(w, &letter.source_component).script)
+        .refusals
+        .clone();
+    assert_eq!(handed, [request], "the request as handed");
+}
+
+#[then(
+    regex = r"^no dead letter holds the (\w+) command as rejected_command or the (\w+) book as rejected_events$"
+)]
+fn no_command_or_events_letter(w: &mut Coordinator, _command: String, _event: String) {
+    let letters = w.log.letters();
+    assert!(
+        !letters.iter().any(|letter| matches!(
+            letter.payload,
+            Some(Payload::RejectedCommand(_) | Payload::RejectedEvents(_))
+        )),
+        "{letters:?}"
+    );
 }
 
 /// Decoded varint fields 1 and 2 of an InsufficientFunds.

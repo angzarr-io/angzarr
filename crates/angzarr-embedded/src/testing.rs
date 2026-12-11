@@ -40,6 +40,16 @@ use crate::{
     Registry, Rejected, Sampled, Stream, StreamRef, Timestamp, Write,
 };
 
+/// An AGGREGATE_HANDLES handler's window of `events`, oldest first, as the
+/// kernel hands it ([`crate::markup::Window`]): so a test calls the pure
+/// handler itself, with the window it means, and no kernel (the owner's
+/// ruling R8). A handler still answers only through [`Window::resolve`].
+///
+/// [`Window::resolve`]: crate::markup::Window::resolve
+pub fn window<E>(events: Vec<E>) -> crate::markup::Window<E> {
+    crate::markup::Window::of(events)
+}
+
 /// Move `handler`'s position on `stream` to `next` from where it stands:
 /// its own write, conditional on the position read just before (a test's
 /// way to set where a handler is).

@@ -52,6 +52,7 @@ the `LICENSE-*` files, `deny.toml` and this table to it.
 | `angzarr-store-sqlite` | C | `Apache-2.0 OR BSD-3-Clause` | SQLite adapter of the storage ports |
 | `sqlite-store-opener` | C | `Apache-2.0 OR BSD-3-Clause` | places and opens a project's SQLite event store under a caller-chosen file name |
 | `angzarr-embedded` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the in-process runtime (kernel) |
+| `angzarr-embedded-serve` | A | `AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission` | serves an embedded kernel over the coordinator edges |
 | `angzarr-embedded-host` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | hosts remote components as child processes |
 | `angzarr-embedded-host-config` | C | `Apache-2.0 OR BSD-3-Clause` | the schema and loader of angzarr.yaml |
 | `angzarr-embedded-runner` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | an application's use cases' way to run a command |

@@ -37,8 +37,8 @@ use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Connection, Sqlite, TransactionManager};
 
-use super::{into_wal, pause, Conn, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
-use crate::test_database::{database, database_in, Database};
+use super::{into_wal, pause, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
+use crate::test_database::{database, database_in, open, open_existing, open_in_memory, Database};
 use crate::{Damage, Integrity};
 use angzarr_ports::coded_diagnostic::code;
 
@@ -53,7 +53,7 @@ async fn a_database_path_never_lands_on_a_leftover() {
     let root = database();
     std::fs::create_dir(&root).unwrap();
     let leftover = database_in(&root, || "taken".to_string());
-    drop(SqliteStore::open(&leftover).await.unwrap());
+    drop(open(&leftover).await.unwrap());
     assert_eq!(journal_mode(&leftover).await, "wal");
     std::mem::forget(leftover);
     let mut names = ["taken", "free"].into_iter().map(str::to_string);
@@ -91,8 +91,8 @@ async fn pages(store: &SqliteStore, stream: StreamRef<'_>) -> Vec<EventPage> {
 /// statement, the guard is a temporary of that statement, so it drops, and
 /// removes the file, once the check is done with the stores.
 async fn pair(path: &Path) -> (SqliteStore, SqliteStore) {
-    let a = SqliteStore::open(path).await.unwrap();
-    let b = SqliteStore::open(path).await.unwrap();
+    let a = open(path).await.unwrap();
+    let b = open(path).await.unwrap();
     (a, b)
 }
 
@@ -102,7 +102,7 @@ mod base {
     angzarr_ports::store_contract!(
         base,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -117,7 +117,7 @@ mod purge {
     angzarr_ports::store_contract!(
         purge,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -126,7 +126,7 @@ mod editions {
     angzarr_ports::store_contract!(
         editions,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -135,7 +135,7 @@ mod editions_on_a_file {
     angzarr_ports::store_contract!(
         editions,
         #[tokio::test],
-        SqliteStore::open(&database()).await.unwrap()
+        open(&database()).await.unwrap()
     );
 }
 
@@ -145,7 +145,7 @@ mod editions_purge {
     angzarr_ports::store_contract!(
         editions_purge,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -160,7 +160,7 @@ mod read_one_handle {
     angzarr_ports::store_contract!(
         read_one_handle,
         #[tokio::test],
-        SqliteStore::open(&database()).await.unwrap()
+        open(&database()).await.unwrap()
     );
 }
 
@@ -170,7 +170,7 @@ mod read_one_handle_purge {
     angzarr_ports::store_contract!(
         read_one_handle_purge,
         #[tokio::test],
-        SqliteStore::open(&database()).await.unwrap()
+        open(&database()).await.unwrap()
     );
 }
 
@@ -185,7 +185,7 @@ mod read_forks {
     angzarr_ports::store_contract!(
         read_forks,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -194,7 +194,7 @@ mod watch {
     angzarr_ports::store_contract!(
         watch,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -208,7 +208,7 @@ mod until_time {
     angzarr_ports::store_contract!(
         until_time,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -217,7 +217,7 @@ mod correlation {
     angzarr_ports::store_contract!(
         correlation,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -226,7 +226,7 @@ mod list_streams {
     angzarr_ports::store_contract!(
         list_streams,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -235,7 +235,7 @@ mod processed {
     angzarr_ports::store_contract!(
         processed,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -245,7 +245,7 @@ mod processed_purge {
     angzarr_ports::store_contract!(
         processed_purge,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -254,7 +254,7 @@ mod outbox {
     angzarr_ports::store_contract!(
         outbox,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -263,7 +263,7 @@ mod outbox_watch {
     angzarr_ports::store_contract!(
         outbox_watch,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -272,7 +272,7 @@ mod dead_letters {
     angzarr_ports::store_contract!(
         dead_letters,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -281,7 +281,7 @@ mod dead_letters_watch {
     angzarr_ports::store_contract!(
         dead_letters_watch,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -291,7 +291,7 @@ mod dead_letters_purge {
     angzarr_ports::store_contract!(
         dead_letters_purge,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -300,7 +300,7 @@ mod export {
     angzarr_ports::store_contract!(
         export,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -314,7 +314,7 @@ mod export_dead_letters {
     angzarr_ports::store_contract!(
         export_dead_letters,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -323,7 +323,7 @@ mod export_every_kind {
     angzarr_ports::store_contract!(
         export_every_kind,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -332,7 +332,7 @@ mod notify {
     angzarr_ports::store_contract!(
         notify,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -341,13 +341,26 @@ mod notify_on_a_file {
     angzarr_ports::store_contract!(
         notify,
         #[tokio::test],
-        SqliteStore::open(&database()).await.unwrap()
+        open(&database()).await.unwrap()
     );
 }
 
 mod shared_handles_notify {
     use super::*;
-    angzarr_ports::store_contract!(shared_handles_notify, #[tokio::test], pair(&database()).await);
+    angzarr_ports::store_contract!(
+        shared_handles_notify,
+        #[tokio::test],
+        sharing(&database()).await
+    );
+}
+
+/// Two stores over the same connections to one new file at `path`, as a
+/// host shares them between the stores it wants woken together.
+async fn sharing(path: &Path) -> (SqliteStore, SqliteStore) {
+    let held = crate::connect::to_write(path, &crate::connect::Settings::default())
+        .await
+        .unwrap();
+    (SqliteStore::over(held.clone()), SqliteStore::over(held))
 }
 
 // ------------------------------------------------------- the push, the close
@@ -359,43 +372,36 @@ fn resolved(wait: &mut CommitWait) -> bool {
     std::pin::Pin::new(wait).poll(&mut Context::from_waker(Waker::noop())) == Poll::Ready(())
 }
 
-/// Why: the push is per file: a commit to one database never wakes a
-/// follower of another, and two databases in memory are two databases.
+/// Why: the push is the connections': a store wakes the followers of
+/// every store over the same connections, and of no other, so stores a
+/// host opened apart (on one file, on two, or in memory) are independent,
+/// with no registry of files the process shares between them; a commit
+/// over other connections is the change token's to see.
 #[tokio::test]
-async fn a_commit_wakes_only_its_own_files_followers() {
+async fn a_commit_wakes_only_the_followers_of_its_connections() {
     let (one, two) = (database(), database());
-    let a = SqliteStore::open(&one).await.unwrap();
-    let b = SqliteStore::open(&two).await.unwrap();
-    let mut on_b = b.next_commit();
+    let a = open(&one).await.unwrap();
+    let apart = open(&one).await.unwrap();
+    let b = open(&two).await.unwrap();
+    let shared = SqliteStore::over(a.conn().connections().clone());
+    let (mut on_apart, mut on_b, mut on_shared) =
+        (apart.next_commit(), b.next_commit(), shared.next_commit());
     append(&a, stream(1), 0, &[page(0, 1)]).await.unwrap();
+    assert!(
+        resolved(&mut on_shared),
+        "a store over the same connections"
+    );
+    assert!(!resolved(&mut on_apart), "the same file, other connections");
     assert!(!resolved(&mut on_b), "another file's commit");
     let (m, n) = (
-        SqliteStore::open_in_memory().await.unwrap(),
-        SqliteStore::open_in_memory().await.unwrap(),
+        open_in_memory().await.unwrap(),
+        open_in_memory().await.unwrap(),
     );
     let mut on_n = n.next_commit();
     append(&m, stream(1), 0, &[page(0, 1)]).await.unwrap();
     assert!(!resolved(&mut on_n), "another database in memory");
     append(&b, stream(1), 0, &[page(0, 1)]).await.unwrap();
-    assert!(resolved(&mut on_b), "its own file's commit");
-}
-
-/// Why: a file's handles share its signal only while one is open: once
-/// the last is dropped, the file is forgotten, and a handle opened later
-/// starts a signal of its own.
-#[tokio::test]
-async fn a_file_no_handle_holds_is_forgotten() {
-    let path = database();
-    let first = SqliteStore::open(&path).await.unwrap();
-    let second = SqliteStore::open(&path).await.unwrap();
-    assert!(super::signalled(&path), "held while a handle is open");
-    drop(first);
-    assert!(super::signalled(&path), "held by the other handle");
-    drop(second);
-    assert!(!super::signalled(&path), "forgotten with its last handle");
-    let again = SqliteStore::open(&path).await.unwrap();
-    assert!(super::signalled(&path));
-    drop(again);
+    assert!(resolved(&mut on_b), "its own connections' commit");
 }
 
 #[cfg(feature = "purge")]
@@ -404,7 +410,7 @@ async fn a_file_no_handle_holds_is_forgotten() {
 /// cleared, each wakes a wait armed before it.
 #[tokio::test]
 async fn every_kind_of_commit_is_pushed() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let s = stream(1);
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     let mut wait = store.next_commit();
@@ -441,7 +447,7 @@ fn beside(path: &Path, suffix: &str) -> u64 {
 #[tokio::test]
 async fn a_cursor_of_another_feed_overflows_and_this_feeds_own_is_served() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     let mine = store.changes_cursor().await.unwrap();
     append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
     let Changed::Streams { changes, .. } = store.changed_since(&mine, 10).await.unwrap() else {
@@ -475,7 +481,7 @@ async fn a_cursor_of_another_feed_overflows_and_this_feeds_own_is_served() {
 async fn a_read_unit_ended_before_close_leaves_no_wal_behind() {
     for round in 0..300 {
         let path = database();
-        let store = SqliteStore::open(&path).await.unwrap();
+        let store = open(&path).await.unwrap();
         append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
         let mut unit = store.begin_read().await.unwrap();
         unit.read(stream(1), 0, None).await.unwrap();
@@ -509,7 +515,7 @@ fn on_a_runtime_of_its_own<F: std::future::Future>(future: F) -> F::Output {
 #[test]
 fn a_store_in_memory_opened_on_a_runtime_that_ends_keeps_its_database() {
     let s = stream(1);
-    let store = on_a_runtime_of_its_own(SqliteStore::open_in_memory()).unwrap();
+    let store = on_a_runtime_of_its_own(open_in_memory()).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         assert_eq!(append(&store, s, 0, &[page(0, 1)]).await, Ok(1));
@@ -524,12 +530,12 @@ fn a_store_in_memory_opened_on_a_runtime_that_ends_keeps_its_database() {
 #[test]
 fn a_store_opened_on_a_runtime_that_ends_keeps_its_connection_and_its_log() {
     let path = database();
-    let store = on_a_runtime_of_its_own(SqliteStore::open(&path)).unwrap();
-    let pool = &store.conn().pool.pool;
+    let store = on_a_runtime_of_its_own(open(&path)).unwrap();
+    let pool = &store.conn().connections().held().calls;
     assert_eq!(
         (pool.size(), pool.num_idle()),
-        (1, 1),
-        "the opening connection is the store's"
+        (8, 8),
+        "every connection the store opened is the store's"
     );
     // The new file's migrations are in its log, not yet checkpointed.
     assert!(beside(&path, "-wal") > 0, "the log is beside it");
@@ -545,9 +551,9 @@ fn a_store_opened_on_a_runtime_that_ends_keeps_its_connection_and_its_log() {
 #[tokio::test]
 async fn close_closes_nothing_while_a_connection_is_still_out() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
-    let pool = store.conn().pool.pool.clone();
+    let pool = store.conn().connections().held().calls.clone();
     let out = store.connection().await.unwrap();
     let closing = tokio::spawn(store.close());
     for _ in 0..50 {
@@ -571,7 +577,7 @@ async fn close_closes_nothing_while_a_connection_is_still_out() {
 #[tokio::test]
 async fn a_closed_store_has_checkpointed_its_wal_when_close_returns() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     append(&store, stream(1), 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
@@ -581,7 +587,7 @@ async fn a_closed_store_has_checkpointed_its_wal_when_close_returns() {
     let copy = database();
     std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
     std::fs::copy(&path, &*copy).unwrap();
-    let reopened = SqliteStore::open(&copy).await.unwrap();
+    let reopened = open(&copy).await.unwrap();
     assert_eq!(
         pages(&reopened, stream(1)).await.len(),
         2,
@@ -594,20 +600,10 @@ async fn a_closed_store_has_checkpointed_its_wal_when_close_returns() {
 /// again at once.
 #[tokio::test]
 async fn a_store_in_memory_or_reopened_closes() {
-    SqliteStore::open_in_memory()
-        .await
-        .unwrap()
-        .close()
-        .await
-        .unwrap();
+    open_in_memory().await.unwrap().close().await.unwrap();
     let path = database();
-    SqliteStore::open(&path)
-        .await
-        .unwrap()
-        .close()
-        .await
-        .unwrap();
-    let again = SqliteStore::open(&path).await.unwrap();
+    open(&path).await.unwrap().close().await.unwrap();
+    let again = open(&path).await.unwrap();
     append(&again, stream(1), 0, &[page(0, 1)]).await.unwrap();
     again.close().await.unwrap();
 }
@@ -619,13 +615,13 @@ async fn what_was_written_survives_reopening_the_file() {
     let path = database();
     let s = stream(1);
     {
-        let store = SqliteStore::open(&path).await.unwrap();
+        let store = open(&path).await.unwrap();
         append(&store, s, 0, &[page(0, 1), page(1, 2)])
             .await
             .unwrap();
         store.write_snapshot(s, &snapshot(1, "v1")).await.unwrap();
     }
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     assert_eq!(pages(&store, s).await, [page(0, 1), page(1, 2)]);
     assert_eq!(store.read_snapshot(s).await, Ok(Some(snapshot(1, "v1"))));
     assert_eq!(store.covers("tasks").await, Ok(covers(&[s])));
@@ -635,8 +631,8 @@ async fn what_was_written_survives_reopening_the_file() {
 #[tokio::test]
 async fn reopening_a_migrated_file_migrates_nothing_twice() {
     let path = database();
-    drop(SqliteStore::open(&path).await.unwrap());
-    let store = SqliteStore::open(&path).await.unwrap();
+    drop(open(&path).await.unwrap());
+    let store = open(&path).await.unwrap();
     assert_eq!(store.covers("tasks").await, Ok(vec![]));
     drop(store);
 }
@@ -648,23 +644,23 @@ async fn stores_opening_a_new_file_at_once_all_open_it_migrated() {
     // process's is. Every one must open it, migrated once.
     for _ in 0..5 {
         let path = database();
-        let open = || async { SqliteStore::open(&path).await.map(drop) };
+        let opening = || async { open(&path).await.map(drop) };
         let opened = tokio::join!(
-            open(),
-            open(),
-            open(),
-            open(),
-            open(),
-            open(),
-            open(),
-            open()
+            opening(),
+            opening(),
+            opening(),
+            opening(),
+            opening(),
+            opening(),
+            opening(),
+            opening()
         );
         let opened = [
             opened.0, opened.1, opened.2, opened.3, opened.4, opened.5, opened.6, opened.7,
         ];
         assert_eq!(opened, [const { Ok(()) }; 8]);
         assert_eq!(journal_mode(&path).await, "wal");
-        let store = SqliteStore::open(&path).await.unwrap();
+        let store = open(&path).await.unwrap();
         assert_eq!(store.covers("tasks").await, Ok(vec![]));
         drop(store);
     }
@@ -679,7 +675,7 @@ async fn stores_opening_a_new_file_at_once_all_open_it_migrated() {
 async fn a_write_holds_no_transaction_open_after_it_returns() {
     let path = database();
     let s = stream(1);
-    let a = SqliteStore::open(&path).await.unwrap();
+    let a = open(&path).await.unwrap();
     let b = impatient(&path).await;
     append(&a, s, 0, &[page(0, 1)]).await.unwrap();
     // `b` waits on no lock: one held against it fails the write at once,
@@ -712,7 +708,7 @@ async fn orphan(store: &SqliteStore) {
 /// The store on `path`, one of its connections given back holding an
 /// orphaned `BEGIN IMMEDIATE` (and with it the file's write lock).
 async fn orphaned(path: &Path) -> SqliteStore {
-    let store = SqliteStore::open(path).await.unwrap();
+    let store = open(path).await.unwrap();
     orphan(&store).await;
     store
 }
@@ -730,7 +726,7 @@ async fn a_write_after_an_orphaned_transaction_lands() {
     let store = orphaned(&path).await;
     assert_eq!(append(&store, s, 0, &[page(0, 1)]).await, Ok(1));
     drop(store);
-    let reopened = SqliteStore::open(&path).await.unwrap();
+    let reopened = open(&path).await.unwrap();
     assert_eq!(pages(&reopened, s).await, [page(0, 1)]);
     drop(reopened);
 }
@@ -741,7 +737,7 @@ async fn a_write_after_an_orphaned_transaction_lands() {
 #[tokio::test]
 async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     let mut next = 0u8;
     let mut finished = false;
     for polls in 0..200 {
@@ -786,7 +782,7 @@ async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
 #[tokio::test]
 async fn a_connection_given_back_inside_a_transaction_is_rolled_back_before_reuse() {
     let s = stream(1);
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     orphan(&store).await;
     let conn = store.connection().await.unwrap();
     assert_eq!(
@@ -806,7 +802,7 @@ async fn a_connection_given_back_inside_a_transaction_is_rolled_back_before_reus
 #[tokio::test]
 async fn a_store_in_memory_that_loses_its_connection_refuses_rather_than_reconnect() {
     let s = stream(1);
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     store.connection().await.unwrap().close().await.unwrap();
     let refused = store.read(s, 0, None).await;
@@ -840,7 +836,7 @@ fn a_store_in_memory_keeps_its_data_when_a_calls_runtime_ends_with_the_call() {
             .unwrap()
     }
     let s = stream(1);
-    let store = runtime().block_on(SqliteStore::open_in_memory()).unwrap();
+    let store = runtime().block_on(open_in_memory()).unwrap();
     let written = runtime().block_on(append(&store, s, 0, &[page(0, 1)]));
     assert_eq!(written, Ok(1));
     let read = runtime().block_on(store.read(s, 0, None));
@@ -859,7 +855,7 @@ fn a_store_in_memory_keeps_its_data_when_a_calls_runtime_ends_with_the_call() {
 async fn a_watch_that_loses_its_connection_refuses_rather_than_reconnect() {
     let path = database();
     let s = stream(1);
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     store.change_token().await.unwrap();
     store.conn.watching().await.unwrap().close().await.unwrap();
     let token = store.change_token().await;
@@ -878,7 +874,7 @@ async fn a_watch_that_loses_its_connection_refuses_rather_than_reconnect() {
 #[tokio::test]
 async fn a_watch_that_loses_its_first_connection_refuses_rather_than_reconnect() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     store.conn.watching().await.unwrap().close().await.unwrap();
     let token = store.change_token().await;
     assert_eq!(
@@ -895,8 +891,8 @@ async fn a_watch_that_loses_its_first_connection_refuses_rather_than_reconnect()
 async fn two_handles_writing_one_stream_at_once_land_one_and_refuse_the_other() {
     let path = database();
     let s = stream(1);
-    let a = SqliteStore::open(&path).await.unwrap();
-    let b = SqliteStore::open(&path).await.unwrap();
+    let a = open(&path).await.unwrap();
+    let b = open(&path).await.unwrap();
     let (one, two) = ([page(0, 1)], [page(0, 2)]);
     let (first, second) = tokio::join!(append(&a, s, 0, &one), append(&b, s, 0, &two));
     let outcomes = [&first, &second];
@@ -919,7 +915,7 @@ async fn two_handles_writing_one_stream_at_once_land_one_and_refuse_the_other() 
 /// written, in the edition or in main.
 #[tokio::test]
 async fn a_write_to_an_edition_stream_is_refused_not_forked() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let main = stream(1);
     let what_if = edition_stream("tasks", 1, "what-if");
     assert_eq!(
@@ -935,7 +931,7 @@ async fn a_write_to_an_edition_stream_is_refused_not_forked() {
 /// An unforked edition stream reads as main's: its events, its head.
 #[tokio::test]
 async fn an_edition_stream_reads_as_main() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let main = stream(1);
     let what_if = edition_stream("tasks", 1, "what-if");
     append(&store, main, 0, &[page(0, 1), page(1, 2)])
@@ -975,7 +971,7 @@ async fn plan_of(path: &Path, sql: &str, args: usize) -> Vec<String> {
 #[tokio::test]
 async fn a_read_of_one_stream_searches_that_stream_alone() {
     let database = database();
-    drop(SqliteStore::open(&database).await.unwrap());
+    drop(open(&database).await.unwrap());
     let reads = [
         ("LAST", crate::statements::LAST, 3),
         ("PAGES", crate::statements::PAGES, 5),
@@ -1007,7 +1003,7 @@ async fn a_read_of_one_stream_searches_that_stream_alone() {
 /// What a reader that answers empty for a store never written does: `list`
 /// on a project with no database.
 async fn tasks_in(path: &Path) -> Result<Vec<Cover>, StoreError> {
-    match SqliteStore::open_existing(path).await? {
+    match open_existing(path).await? {
         None => Ok(vec![]),
         Some(store) => store.covers("tasks").await,
     }
@@ -1076,7 +1072,7 @@ async fn end(mut conn: SqliteConnection, commit: bool) {
 async fn an_export_gives_a_page_as_stored_byte_for_byte() {
     let path = database();
     let s = stream(1);
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     let mut conn = raw(&path).await;
     sqlx::query("UPDATE events SET page = page || x'980601'")
@@ -1104,7 +1100,7 @@ async fn an_export_gives_a_page_as_stored_byte_for_byte() {
 #[tokio::test]
 async fn an_export_never_writes_the_source() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     append(&store, stream(1), 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
@@ -1123,7 +1119,7 @@ async fn an_export_never_writes_the_source() {
     let before = std::fs::read(&copy).unwrap();
     let modified = std::fs::metadata(&copy).unwrap().modified().unwrap();
     {
-        let source = SqliteStore::open_existing(&copy).await.unwrap().unwrap();
+        let source = open_existing(&copy).await.unwrap().unwrap();
         let rows = source.export().await.unwrap();
         assert_eq!(rows.len(), 3, "two pages and a snapshot: {rows:?}");
     }
@@ -1139,7 +1135,7 @@ async fn an_export_never_writes_the_source() {
 /// applies, and the ledger an opened store holds.
 #[tokio::test]
 async fn the_builds_migration_set_is_what_an_open_applies() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let build = SqliteStore::build_migrations();
     assert_eq!(build, store.migrations());
     assert_eq!(
@@ -1162,7 +1158,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
 /// An export says what it was taken from: this crate's package.
 #[tokio::test]
 async fn a_sqlite_store_names_its_backend_by_its_package() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     assert_eq!(store.backend(), "angzarr-store-sqlite");
 }
 
@@ -1191,21 +1187,18 @@ async fn migrated_in_rollback_mode(path: &Path) {
 #[tokio::test]
 async fn reading_a_store_never_written_finds_nothing_and_creates_nothing() {
     let path = database();
-    assert!(matches!(SqliteStore::open_existing(&path).await, Ok(None)));
+    assert!(matches!(open_existing(&path).await, Ok(None)));
     assert_eq!(tasks_in(&path).await, Ok(vec![]));
     assert!(!path.exists());
     let nested = database().join("no-such-directory").join("state.db");
-    assert!(matches!(
-        SqliteStore::open_existing(&nested).await,
-        Ok(None)
-    ));
+    assert!(matches!(open_existing(&nested).await, Ok(None)));
 }
 
 #[tokio::test]
 async fn reading_what_is_there_but_no_database_fails() {
     let dir = database();
     std::fs::create_dir(&dir).unwrap();
-    let opened = SqliteStore::open_existing(&dir).await.map(drop);
+    let opened = open_existing(&dir).await.map(drop);
     assert_eq!(
         opened.map_err(|e| code(&e)),
         Err(Some(code!("unavailable")))
@@ -1217,7 +1210,7 @@ async fn reading_finds_what_was_written() {
     let path = database();
     let s = stream(1);
     {
-        let store = SqliteStore::open(&path).await.unwrap();
+        let store = open(&path).await.unwrap();
         append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     }
     assert_eq!(tasks_in(&path).await, Ok(covers(&[s])));
@@ -1237,14 +1230,14 @@ async fn a_read_only_file_in_a_read_only_directory_opens_for_reading() {
     // cannot read a WAL file in a directory it cannot write. Dropped
     // here, it would close on sqlx's worker thread in its own time,
     // deleting them, racing the read.
-    let writer = SqliteStore::open(&path).await.unwrap();
+    let writer = open(&path).await.unwrap();
     append(&writer, s, 0, &[page(0, 1)]).await.unwrap();
     let mode = |path: &Path, mode| {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
     };
     mode(&path, 0o444);
     mode(&dir, 0o555);
-    let store = SqliteStore::open_existing(&path).await.unwrap().unwrap();
+    let store = open_existing(&path).await.unwrap().unwrap();
     let read = store.read(s, 0, None).await;
     let written = append(&store, s, 1, &[page(1, 2)]).await;
     drop(store);
@@ -1274,7 +1267,7 @@ async fn reading_a_database_with_no_ledger_migrates_it_backing_it_up_first() {
         .await
         .unwrap();
     conn.close().await.unwrap();
-    let store = SqliteStore::open_existing(&path).await.unwrap().unwrap();
+    let store = open_existing(&path).await.unwrap().unwrap();
     assert_eq!(store.covers("tasks").await, Ok(vec![]));
     assert_eq!(versions(&store.applied().await.unwrap()), build_versions());
     drop(store);
@@ -1315,10 +1308,10 @@ async fn created(path: &Path) -> SqliteConnection {
 async fn reading_a_file_created_but_not_yet_migrated_migrates_it() {
     let path = database();
     let maker = created(&path).await;
-    let store = SqliteStore::open_existing(&path).await.unwrap().unwrap();
+    let store = open_existing(&path).await.unwrap().unwrap();
     assert_eq!(store.covers("tasks").await, Ok(vec![]));
     maker.close().await.unwrap();
-    let writer = SqliteStore::open(&path).await.unwrap();
+    let writer = open(&path).await.unwrap();
     assert_eq!(versions(&writer.applied().await.unwrap()), build_versions());
     drop((store, writer));
     assert_eq!(
@@ -1334,10 +1327,12 @@ async fn reading_a_file_created_but_not_yet_migrated_migrates_it() {
 async fn reading_a_file_its_writer_is_migrating_waits_for_the_commit() {
     let path = database();
     let mut writer = created(&path).await;
-    into_wal(&mut writer).await.unwrap();
+    into_wal(&mut writer, crate::connect::WAL_ATTEMPTS)
+        .await
+        .unwrap();
     let mut tx = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
     MIGRATOR.run_direct(&mut *tx).await.unwrap();
-    let (read, ()) = tokio::join!(SqliteStore::open_existing(&path), async {
+    let (read, ()) = tokio::join!(open_existing(&path), async {
         pause(Duration::from_millis(50)).await;
         tx.commit().await.unwrap();
     });
@@ -1372,13 +1367,13 @@ async fn a_database_whose_migrations_disagree_opens_neither_way() {
         ),
     ] {
         let path = database();
-        drop(SqliteStore::open(&path).await.unwrap());
+        drop(open(&path).await.unwrap());
         let mut conn = raw(&path).await;
         sqlx::query(tamper).execute(&mut conn).await.unwrap();
         conn.close().await.unwrap();
         let before = raw_ledger(&path).await;
-        let written = SqliteStore::open(&path).await.map(drop);
-        let read = SqliteStore::open_existing(&path).await.map(drop);
+        let written = open(&path).await.map(drop);
+        let read = open_existing(&path).await.map(drop);
         assert_eq!(written, Err(refusal.clone()), "{tamper}: to write");
         assert_eq!(read, Err(refusal), "{tamper}: to read");
         assert_eq!(raw_ledger(&path).await, before, "{tamper}: left as it was");
@@ -1391,12 +1386,12 @@ async fn a_store_opens_and_reads_while_another_holds_the_write_lock() {
     // waits on a writer; WAL lets both read past its uncommitted write.
     let path = database();
     let s = stream(1);
-    drop(SqliteStore::open(&path).await.unwrap());
+    drop(open(&path).await.unwrap());
     let writing = inserting(&path, &page(0, 1)).await;
 
-    let reader = SqliteStore::open(&path).await.unwrap();
+    let reader = open(&path).await.unwrap();
     assert_eq!(reader.read(s, 0, None).await, Ok(Slice::default()));
-    let read_only = SqliteStore::open_existing(&path).await.unwrap().unwrap();
+    let read_only = open_existing(&path).await.unwrap().unwrap();
     assert_eq!(read_only.read(s, 0, None).await, Ok(Slice::default()));
 
     end(writing, true).await;
@@ -1410,7 +1405,7 @@ async fn a_store_opens_and_reads_while_another_holds_the_write_lock() {
 #[tokio::test]
 async fn an_opened_file_is_in_wal_mode() {
     let path = database();
-    drop(SqliteStore::open(&path).await.unwrap());
+    drop(open(&path).await.unwrap());
     assert_eq!(journal_mode(&path).await, "wal");
 }
 
@@ -1418,7 +1413,7 @@ async fn an_opened_file_is_in_wal_mode() {
 async fn opening_a_migrated_file_in_rollback_mode_moves_it_to_wal() {
     let path = database();
     migrated_in_rollback_mode(&path).await;
-    drop(SqliteStore::open(&path).await.unwrap());
+    drop(open(&path).await.unwrap());
     assert_eq!(journal_mode(&path).await, "wal");
 }
 
@@ -1430,7 +1425,7 @@ async fn moving_into_wal_waits_for_a_writer_to_let_go() {
     migrated_in_rollback_mode(&path).await;
     let mut writer = raw(&path).await;
     let write = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    let (opened, ()) = tokio::join!(SqliteStore::open(&path), async {
+    let (opened, ()) = tokio::join!(open(&path), async {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         write.rollback().await.unwrap();
     });
@@ -1454,16 +1449,16 @@ async fn stores_opening_a_file_in_rollback_mode_at_once_all_move_it_to_wal() {
     for _ in 0..5 {
         let path = database();
         migrated_in_rollback_mode(&path).await;
-        let open = || async { SqliteStore::open(&path).await.map(drop) };
+        let opening = || async { open(&path).await.map(drop) };
         let opened = tokio::join!(
-            open(),
-            open(),
-            open(),
-            open(),
-            open(),
-            open(),
-            open(),
-            open()
+            opening(),
+            opening(),
+            opening(),
+            opening(),
+            opening(),
+            opening(),
+            opening(),
+            opening()
         );
         let opened = [
             opened.0, opened.1, opened.2, opened.3, opened.4, opened.5, opened.6, opened.7,
@@ -1551,7 +1546,7 @@ fn assert_no_store_wide_position((tables, columns): &(Vec<String>, Vec<String>))
 #[tokio::test]
 async fn a_migrated_database_keeps_no_store_wide_position() {
     let path = database();
-    drop(SqliteStore::open(&path).await.unwrap());
+    drop(open(&path).await.unwrap());
     let found = schema(&path).await;
     assert_no_store_wide_position(&found);
     assert_eq!(
@@ -1562,6 +1557,7 @@ async fn a_migrated_database_keeps_no_store_wide_position() {
             "domain",
             "edition",
             "page",
+            "parent",
             "recorded_at",
             "root",
             "sequence",
@@ -1569,6 +1565,24 @@ async fn a_migrated_database_keeps_no_store_wide_position() {
         ],
         "the events columns"
     );
+}
+
+/// The owner's ruling R3 (2026-12-10): an outbox entry is a component's
+/// own and is cleared by its writes, so no table follows the edition
+/// streams a write of one touched. A migrated database holds no
+/// `outbox_edition_streams`, nor its index or trigger.
+#[tokio::test]
+async fn a_migrated_database_keeps_no_outbox_edition_streams() {
+    let path = database();
+    drop(open(&path).await.unwrap());
+    let mut conn = raw(&path).await;
+    let named: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE name LIKE 'outbox_edition%'")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    conn.close().await.unwrap();
+    assert_eq!(named, Vec::<String>::new());
 }
 
 /// The released schema: migrations 0001 and 0002, as the released adapter
@@ -1659,7 +1673,7 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
     let path = database();
     let written = released_database(&path).await;
     let s = stream(1);
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     assert_eq!(pages(&store, s).await, written, "the pages as written");
     let books = store
         .read_by_correlation(Some("tasks"), None, command(0xC1))
@@ -1693,7 +1707,7 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
     drop(store);
     assert_no_store_wide_position(&schema(&path).await);
     // Reopened, nothing is migrated or filled again, and all of it holds.
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     assert_eq!(
         store
             .read_by_correlation(Some("tasks"), None, command(0xC1))
@@ -1715,7 +1729,7 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
 async fn a_database_read_at_the_released_schema_is_migrated_backed_up_first() {
     let path = database();
     let written = released_database(&path).await;
-    let store = SqliteStore::open_existing(&path).await.unwrap().unwrap();
+    let store = open_existing(&path).await.unwrap().unwrap();
     assert_eq!(pages(&store, stream(1)).await, written);
     assert_eq!(versions(&store.applied().await.unwrap()), build_versions());
     drop(store);
@@ -1736,14 +1750,14 @@ async fn a_database_read_at_the_released_schema_is_migrated_backed_up_first() {
 async fn a_healthy_database_is_intact_however_it_is_opened() {
     let path = database();
     let s = stream(1);
-    let mut store = SqliteStore::open(&path).await.unwrap();
+    let mut store = open(&path).await.unwrap();
     append(&store, s, 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
     assert_eq!(store.integrity_check().await, Ok(Integrity::Intact));
-    let mut read_only = SqliteStore::open_existing(&path).await.unwrap().unwrap();
+    let mut read_only = open_existing(&path).await.unwrap().unwrap();
     assert_eq!(read_only.integrity_check().await, Ok(Integrity::Intact));
-    let mut memory = SqliteStore::open_in_memory().await.unwrap();
+    let mut memory = open_in_memory().await.unwrap();
     assert_eq!(memory.integrity_check().await, Ok(Integrity::Intact));
     drop((store, read_only));
 }
@@ -1754,7 +1768,7 @@ async fn checking_a_read_only_store_waits_on_no_writer() {
     // would wait the busy timeout and fail.
     let path = database();
     let s = stream(1);
-    let writer = SqliteStore::open(&path).await.unwrap();
+    let writer = open(&path).await.unwrap();
     append(&writer, s, 0, &[page(0, 1)]).await.unwrap();
     let writing = inserting(&path, &page(1, 2)).await;
 
@@ -1764,8 +1778,16 @@ async fn checking_a_read_only_store_waits_on_no_writer() {
         .filename(&path)
         .busy_timeout(Duration::ZERO)
         .read_only(true);
-    let mut read_only =
-        SqliteStore::on(Conn::on_file(options), Some(path.to_path_buf()), &MIGRATOR);
+    let mut read_only = SqliteStore::on(
+        crate::connect::file(
+            options,
+            crate::Backups::At(path.to_path_buf()),
+            &crate::connect::Settings::default(),
+        )
+        .await
+        .unwrap(),
+        &MIGRATOR,
+    );
     assert_eq!(read_only.integrity_check().await, Ok(Integrity::Intact));
 
     end(writing, true).await;
@@ -1804,7 +1826,7 @@ async fn damage_index(path: &Path, index: &str, tamper: impl FnOnce(&mut [u8])) 
 async fn check_damaged(tamper: impl FnOnce(&mut [u8])) -> Vec<Damage> {
     let path = database();
     {
-        let store = SqliteStore::open(&path).await.unwrap();
+        let store = open(&path).await.unwrap();
         append(&store, stream(1), 0, &[page(0, 1), page(1, 2)])
             .await
             .unwrap();
@@ -1812,8 +1834,8 @@ async fn check_damaged(tamper: impl FnOnce(&mut [u8])) -> Vec<Damage> {
     damage_index(&path, "events_by_command", tamper).await;
     let mut found = Vec::new();
     for mut store in [
-        SqliteStore::open_existing(&path).await.unwrap().unwrap(),
-        SqliteStore::open(&path).await.unwrap(),
+        open_existing(&path).await.unwrap().unwrap(),
+        open(&path).await.unwrap(),
     ] {
         match store.integrity_check().await {
             Ok(Integrity::Damaged(damage)) => found.push(damage),
@@ -1866,9 +1888,16 @@ async fn a_check_that_cannot_run_is_a_failure_not_damage() {
         .filename(&path)
         .busy_timeout(Duration::ZERO)
         .read_only(true);
-    let checked = SqliteStore::on(Conn::on_file(options), None, &MIGRATOR)
-        .integrity_check()
-        .await;
+    let checked = match crate::connect::file(
+        options,
+        crate::Backups::Skip,
+        &crate::connect::Settings::default(),
+    )
+    .await
+    {
+        Ok(held) => SqliteStore::on(held, &MIGRATOR).integrity_check().await,
+        Err(refused) => Err(refused),
+    };
     assert_eq!(
         checked.as_ref().map_err(code),
         Err(Some(code!("unavailable"))),
@@ -1886,7 +1915,7 @@ async fn a_check_that_cannot_run_is_a_failure_not_damage() {
 async fn damaged_copy(tamper: impl FnOnce(&mut Vec<u8>)) -> Database {
     let original = database();
     {
-        let store = SqliteStore::open(&original).await.unwrap();
+        let store = open(&original).await.unwrap();
         append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
     }
     let mut conn = raw(&original).await;
@@ -1921,8 +1950,8 @@ async fn open_damaged(
     let before = std::fs::read(&path).unwrap();
     let mut found = Vec::new();
     for opened in [
-        SqliteStore::open_existing(&path).await.map(drop),
-        SqliteStore::open(&path).await.map(drop),
+        open_existing(&path).await.map(drop),
+        open(&path).await.map(drop),
     ] {
         let error = opened.expect_err("a damaged file opened");
         let args = match &error {
@@ -1989,7 +2018,7 @@ async fn a_database_whose_schema_is_beyond_reading_is_damaged_however_it_is_open
 /// trigger refusing to delete any snapshot: a purge's second statement
 /// fails after its first has deleted the events.
 async fn refusing_to_delete_snapshots(path: &Path, s: StreamRef<'_>) -> SqliteStore {
-    let store = SqliteStore::open(path).await.unwrap();
+    let store = open(path).await.unwrap();
     append(&store, s, 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
@@ -2046,7 +2075,16 @@ async fn impatient(path: &Path) -> SqliteStore {
     let options = SqliteConnectOptions::new()
         .filename(path)
         .busy_timeout(Duration::ZERO);
-    SqliteStore::on(Conn::on_file(options), Some(path.to_path_buf()), &MIGRATOR)
+    SqliteStore::on(
+        crate::connect::file(
+            options,
+            crate::Backups::At(path.to_path_buf()),
+            &crate::connect::Settings::default(),
+        )
+        .await
+        .unwrap(),
+        &MIGRATOR,
+    )
 }
 
 #[cfg(feature = "purge")]
@@ -2059,9 +2097,9 @@ async fn a_purge_racing_an_append_waits_for_it_then_is_refused() {
     // transaction, not before it.
     let path = database();
     let s = stream(1);
-    let writer = SqliteStore::open(&path).await.unwrap();
+    let writer = open(&path).await.unwrap();
     append(&writer, s, 0, &[page(0, 1)]).await.unwrap();
-    let purger = SqliteStore::open(&path).await.unwrap();
+    let purger = open(&path).await.unwrap();
     let read = purger.head(s).await.unwrap().next_sequence;
     let writing = inserting(&path, &page(1, 2)).await;
 
@@ -2102,11 +2140,11 @@ async fn an_append_racing_a_purge_lands_after_it_on_a_new_stream() {
     // sequence 0.
     let path = database();
     let s = stream(1);
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     append(&store, s, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    let writer = SqliteStore::open(&path).await.unwrap();
+    let writer = open(&path).await.unwrap();
     let purging = deleting(&path).await;
 
     let hasty = impatient(&path).await;
@@ -2165,8 +2203,8 @@ async fn read_while_churning<F>(path: &Path, churn: fn(SqliteStore) -> F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    let writer = SqliteStore::open(path).await.unwrap();
-    let reader = SqliteStore::open_existing(path).await.unwrap().unwrap();
+    let writer = open(path).await.unwrap();
+    let reader = open_existing(path).await.unwrap().unwrap();
     let churning = tokio::spawn(churn(writer));
     for _ in 0..300 {
         holds_together(&reader.read(stream(1), 0, None).await.unwrap());
@@ -2186,7 +2224,7 @@ where
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_outside_a_unit_is_one_moment_across_a_purge() {
     let path = database();
-    drop(SqliteStore::open(&path).await.unwrap());
+    drop(open(&path).await.unwrap());
     read_while_churning(&path, |writer| async move {
         for head in (0..).step_by(3) {
             append(
@@ -2209,7 +2247,7 @@ async fn a_read_outside_a_unit_is_one_moment_across_a_purge() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_outside_a_unit_is_one_moment_across_an_append() {
     let path = database();
-    drop(SqliteStore::open(&path).await.unwrap());
+    drop(open(&path).await.unwrap());
     read_while_churning(&path, |writer| async move {
         for sequence in 0.. {
             append(&writer, stream(1), sequence, &[page(sequence, 1)])
@@ -2231,17 +2269,17 @@ async fn on_file<F>(
     F: std::future::Future<Output = ()>,
 {
     let path = database();
-    let writer = SqliteStore::open(&path).await.unwrap();
+    let writer = open(&path).await.unwrap();
     let reader = open_reader(&path).await;
     check((reader, writer)).await;
 }
 
 async fn writable(path: &Path) -> SqliteStore {
-    SqliteStore::open(path).await.unwrap()
+    open(path).await.unwrap()
 }
 
 async fn read_only_store(path: &Path) -> SqliteStore {
-    SqliteStore::open_existing(path).await.unwrap().unwrap()
+    open_existing(path).await.unwrap().unwrap()
 }
 
 #[cfg(feature = "purge")]
@@ -2321,8 +2359,8 @@ async fn a_writer_waits_on_no_open_read_unit() {
     // write lock, its write would fail at once.
     let path = database();
     let s = stream(1);
-    let writable_reader = SqliteStore::open(&path).await.unwrap();
-    let read_only_reader = SqliteStore::open_existing(&path).await.unwrap().unwrap();
+    let writable_reader = open(&path).await.unwrap();
+    let read_only_reader = open_existing(&path).await.unwrap().unwrap();
     let hasty = impatient(&path).await;
     {
         let mut first = writable_reader.begin_read().await.unwrap();
@@ -2341,7 +2379,7 @@ async fn a_writer_waits_on_no_open_read_unit() {
 /// even one a read would not show.
 #[tokio::test]
 async fn a_refused_write_leaves_no_event_row() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let refused = append(&store, main_stream("account", 1), 3, &[page(3, 1)]).await;
     assert!(
         matches!(refused, Err(StoreError::Conflict { .. })),
@@ -2361,7 +2399,7 @@ async fn a_refused_write_leaves_no_event_row() {
 mod watch_on_file {
     use angzarr_ports::contract as checks;
 
-    use super::{database, on_file, read_only_store, writable, SqliteStore};
+    use super::{database, on_file, open, read_only_store, writable};
 
     #[tokio::test]
     async fn a_change_token_changes_when_another_handle_commits() {
@@ -2384,10 +2422,7 @@ mod watch_on_file {
     #[tokio::test]
     async fn a_change_token_on_a_file_changes_when_its_own_store_commits() {
         let path = database();
-        checks::a_change_token_changes_when_its_own_store_commits(
-            SqliteStore::open(&path).await.unwrap(),
-        )
-        .await;
+        checks::a_change_token_changes_when_its_own_store_commits(open(&path).await.unwrap()).await;
     }
 }
 
@@ -2397,9 +2432,9 @@ async fn a_change_token_waits_on_no_writer() {
     // or waited on the write holding it, it would fail at once.
     let path = database();
     let s = stream(1);
-    let writer = SqliteStore::open(&path).await.unwrap();
+    let writer = open(&path).await.unwrap();
     let hasty = impatient(&path).await;
-    let read_only = SqliteStore::open_existing(&path).await.unwrap().unwrap();
+    let read_only = open_existing(&path).await.unwrap().unwrap();
     let hasty_before = hasty.change_token().await.unwrap();
     let read_only_before = read_only.change_token().await.unwrap();
     let writing = inserting(&path, &page(0, 1)).await;
@@ -2415,7 +2450,7 @@ async fn a_change_token_waits_on_no_writer() {
 #[tokio::test]
 async fn a_change_token_holds_across_a_write_rolled_back_elsewhere() {
     let path = database();
-    let watcher = SqliteStore::open(&path).await.unwrap();
+    let watcher = open(&path).await.unwrap();
     let before = watcher.change_token().await.unwrap();
     end(inserting(&path, &page(0, 1)).await, false).await;
     assert_eq!(watcher.change_token().await, Ok(before));
@@ -2424,7 +2459,7 @@ async fn a_change_token_holds_across_a_write_rolled_back_elsewhere() {
 
 #[tokio::test]
 async fn a_change_token_changes_when_a_snapshot_is_written() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let before = store.change_token().await.unwrap();
     store
         .write_snapshot(stream(1), &snapshot(0, "v1"))
@@ -2439,7 +2474,7 @@ async fn a_change_token_changes_when_a_snapshot_is_written() {
 /// cache (events, positions) is the record and must survive.
 #[tokio::test]
 async fn purging_snapshots_removes_every_one_and_counts_them() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     for n in 1..=3 {
         append(&store, stream(n), 0, &[page(0, n)]).await.unwrap();
         store
@@ -2464,13 +2499,13 @@ async fn purging_snapshots_removes_every_one_and_counts_them() {
 
 #[tokio::test]
 async fn purging_an_empty_snapshot_table_removes_none() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     assert_eq!(store.purge_snapshots().await, Ok(0));
 }
 
 #[tokio::test]
 async fn a_stream_snapshots_again_after_a_purge() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let kept = snapshot(0, "v1");
     store.write_snapshot(stream(1), &kept).await.unwrap();
     store.purge_snapshots().await.unwrap();
@@ -2489,11 +2524,11 @@ fn send<F: std::future::Future + Send>(future: F) -> F {
 #[test]
 fn every_open_is_a_send_future() {
     let path = database();
-    drop(send(SqliteStore::open(&path)));
-    drop(send(SqliteStore::open_existing(&path)));
-    drop(send(SqliteStore::open_in_memory()));
+    drop(send(open(&path)));
+    drop(send(open_existing(&path)));
+    drop(send(open_in_memory()));
     drop(send(async {
-        let mut store = SqliteStore::open_in_memory().await?;
+        let mut store = open_in_memory().await?;
         store.integrity_check().await
     }));
 }
@@ -2502,7 +2537,7 @@ fn every_open_is_a_send_future() {
 #[test]
 fn every_purge_is_a_send_future() {
     drop(send(async {
-        let store = SqliteStore::open_in_memory().await?;
+        let store = open_in_memory().await?;
         store.purge(stream(1), 0).await
     }));
 }
@@ -2511,13 +2546,13 @@ fn every_purge_is_a_send_future() {
 fn every_read_unit_is_a_send_future() {
     let path = database();
     drop(send(async {
-        let store = SqliteStore::open_in_memory().await?;
+        let store = open_in_memory().await?;
         let mut reads = store.begin_read().await?;
         reads.covers("tasks").await?;
         reads.read(stream(1), 0, None).await
     }));
     drop(send(async {
-        let Some(store) = SqliteStore::open_existing(&path).await? else {
+        let Some(store) = open_existing(&path).await? else {
             return Ok(Slice::default());
         };
         let mut reads = store.begin_read().await?;
@@ -2529,11 +2564,11 @@ fn every_read_unit_is_a_send_future() {
 fn every_change_token_is_a_send_future() {
     let path = database();
     drop(send(async {
-        let store = SqliteStore::open_in_memory().await?;
+        let store = open_in_memory().await?;
         store.change_token().await
     }));
     drop(send(async {
-        let Some(store) = SqliteStore::open_existing(&path).await? else {
+        let Some(store) = open_existing(&path).await? else {
             return Ok(None);
         };
         store.change_token().await.map(Some)
@@ -2549,7 +2584,7 @@ fn every_change_token_is_a_send_future() {
 #[tokio::test]
 async fn a_fork_lands_at_or_below_mains_head_once() {
     use angzarr_ports::contract::created_page;
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let main = stream(1);
     append(&store, main, 0, &[page(0, 1), page(1, 2)])
         .await
@@ -2595,7 +2630,7 @@ async fn a_fork_lands_at_or_below_mains_head_once() {
 /// store-wide position to raise (decision 14.35).
 #[tokio::test]
 async fn a_handle_counts_the_statements_it_sends() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     assert_eq!(store.round_trips(), 0);
     append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
     assert_eq!(store.round_trips(), 6);
@@ -2610,7 +2645,7 @@ async fn a_handle_counts_the_statements_it_sends() {
 /// read is one statement, and answers no pages with the head.
 #[tokio::test]
 async fn a_read_to_the_end_is_one_statement_from_anywhere() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     append(&store, stream(1), 0, &[page(0, 1), page(1, 1), page(2, 1)])
         .await
         .unwrap();
@@ -2630,7 +2665,7 @@ async fn a_read_to_the_end_is_one_statement_from_anywhere() {
 /// Why: a stream that holds nothing has head 0 whatever is asked of it.
 #[tokio::test]
 async fn a_read_to_the_end_of_an_empty_stream_has_head_zero() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     for from in [0, 4] {
         let slice = store.read(stream(1), from, None).await.unwrap();
         assert!(slice.pages.is_empty());
@@ -2677,7 +2712,7 @@ async fn outbox_schema(path: &Path) -> (Vec<String>, bool) {
 #[tokio::test]
 async fn the_outbox_keeps_no_sequence_of_its_own() {
     let path = database();
-    drop(SqliteStore::open(&path).await.unwrap());
+    drop(open(&path).await.unwrap());
     let (columns, counted) = outbox_schema(&path).await;
     assert!(!columns.iter().any(|c| c == "seq"), "{columns:?}");
     assert!(!counted, "no AUTOINCREMENT counter");
@@ -2719,7 +2754,7 @@ async fn pending_entries_survive_the_outbox_rekeying() {
             .unwrap();
     }
     conn.close().await.unwrap();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     assert_eq!(store.pending(10).await, Ok(entries.to_vec()));
     drop(store);
     assert!(
@@ -2738,7 +2773,7 @@ async fn pending_entries_survive_the_outbox_rekeying() {
 async fn a_policy_steps_entries_order_on_its_triggers_stream() {
     use angzarr_ports::contract::entry;
     use angzarr_ports::{Mark, OutboxEntry, Write};
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let a = main_stream("a", 1);
     let appended = |at: u64, entries: &'static [u8]| {
         let entries: Vec<OutboxEntry> = entries.iter().map(|n| entry(*n, "a", 1)).collect();
@@ -2816,7 +2851,9 @@ async fn a_database_before_dead_letters_opens_migrated_and_keeps_them() {
         .connect()
         .await
         .unwrap();
-    into_wal(&mut conn).await.unwrap();
+    into_wal(&mut conn, crate::connect::WAL_ATTEMPTS)
+        .await
+        .unwrap();
     Migrator {
         migrations: Cow::Owned(MIGRATOR.iter().take(5).cloned().collect()),
         ..Migrator::DEFAULT
@@ -2827,10 +2864,10 @@ async fn a_database_before_dead_letters_opens_migrated_and_keeps_them() {
     conn.close().await.unwrap();
     let s = stream(1);
     {
-        let store = SqliteStore::open(&path).await.unwrap();
+        let store = open(&path).await.unwrap();
         append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     }
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     assert_eq!(versions(&store.applied().await.unwrap()), build_versions());
     let letter = dead_letter(s, DeadLetterAt::Command(command(9)), "wallet", 3);
     let key = PositionKey {
@@ -2851,7 +2888,7 @@ async fn a_database_before_dead_letters_opens_migrated_and_keeps_them() {
         .await
         .unwrap();
     drop(store);
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     assert_eq!(
         store.dead_letters(s).await,
         Ok(vec![letter]),
@@ -2869,7 +2906,7 @@ async fn an_undecodable_dead_letter_is_unreadable() {
     let path = database();
     let s = stream(1);
     {
-        let store = SqliteStore::open(&path).await.unwrap();
+        let store = open(&path).await.unwrap();
         let letter = dead_letter(s, DeadLetterAt::Sequence(0), "wallet", 1);
         store
             .write(Write {
@@ -2885,7 +2922,7 @@ async fn an_undecodable_dead_letter_is_unreadable() {
         .await
         .unwrap();
     conn.close().await.unwrap();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     let refused = store.dead_letters(s).await.unwrap_err();
     assert!(
         matches!(refused, StoreError::DeadLetterUnreadable { .. }),
@@ -2904,7 +2941,7 @@ async fn a_bad_dead_letter_place_is_unreadable() {
     let path = database();
     let s = stream(1);
     {
-        let store = SqliteStore::open(&path).await.unwrap();
+        let store = open(&path).await.unwrap();
         let letter = dead_letter(s, DeadLetterAt::Sequence(0), "wallet", 1);
         store
             .write(Write {
@@ -2920,7 +2957,7 @@ async fn a_bad_dead_letter_place_is_unreadable() {
         .await
         .unwrap();
     conn.close().await.unwrap();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     let StoreError::DeadLetterUnreadable { reason, .. } = store.dead_letters(s).await.unwrap_err()
     else {
         panic!("not unreadable");
@@ -2956,7 +2993,9 @@ fn build_versions() -> Vec<u64> {
 
 /// The ledger at `path`, read on a connection of the test's own.
 async fn raw_ledger(path: &Path) -> Vec<angzarr_ports::AppliedMigration> {
-    let mut conn = crate::migrations::reading(path).await.unwrap();
+    let mut conn = crate::connect::reading(path, &Default::default())
+        .await
+        .unwrap();
     let ledger = crate::migrations::ledger(&mut conn).await.unwrap();
     conn.close().await.unwrap();
     ledger
@@ -3026,9 +3065,12 @@ impl Places {
 /// Write the suite's content to the store at `path`, opened under
 /// `migrator`, and close it.
 async fn with_content(path: &Path, migrator: &'static Migrator) {
-    let store = crate::migrations::open_writing(path, migrator, true)
-        .await
-        .unwrap();
+    let store = SqliteStore::on(
+        crate::migrations::open_writing(path, migrator, true, &crate::connect::Settings::default())
+            .await
+            .unwrap(),
+        migrator,
+    );
     let (stream, pages) = angzarr_ports::contract::migration_content();
     append(&store, stream, 0, &pages).await.unwrap();
     store.close().await.unwrap();
@@ -3136,11 +3178,18 @@ impl angzarr_ports::contract::OpenFixture for Opens {
 
     async fn open(&self, at: &PathBuf) -> Result<SqliteStore, StoreError> {
         if self.reading {
-            crate::migrations::open_reading(at, self.migrator)
+            crate::migrations::open_reading(at, self.migrator, &crate::connect::Settings::default())
                 .await
-                .map(|store| store.expect("the store is there"))
+                .map(|held| SqliteStore::on(held.expect("the store is there"), self.migrator))
         } else {
-            crate::migrations::open_writing(at, self.migrator, true).await
+            crate::migrations::open_writing(
+                at,
+                self.migrator,
+                true,
+                &crate::connect::Settings::default(),
+            )
+            .await
+            .map(|held| SqliteStore::on(held, self.migrator))
         }
     }
 
@@ -3168,7 +3217,7 @@ impl angzarr_ports::contract::BackupFixture for Backups {
     async fn store(&self) -> SqliteStore {
         let path = self.places.next();
         with_content(&path, &MIGRATOR).await;
-        SqliteStore::open(&path).await.unwrap()
+        open(&path).await.unwrap()
     }
 
     fn vacant(&self) -> PathBuf {
@@ -3186,14 +3235,14 @@ impl angzarr_ports::contract::BackupFixture for Backups {
     }
 
     async fn open_backup(&self, target: &PathBuf) -> Result<SqliteStore, StoreError> {
-        SqliteStore::open(target).await
+        open(target).await
     }
 }
 
 /// A store at a fresh place, opened to read: made, then read.
 async fn read_fresh(path: &Path) -> SqliteStore {
-    drop(SqliteStore::open(path).await.unwrap());
-    SqliteStore::open_existing(path).await.unwrap().unwrap()
+    drop(open(path).await.unwrap());
+    open_existing(path).await.unwrap().unwrap()
 }
 
 mod migrations_to_write {
@@ -3201,7 +3250,7 @@ mod migrations_to_write {
     angzarr_ports::store_contract!(
         migrations,
         #[tokio::test],
-        SqliteStore::open(&database()).await.unwrap()
+        open(&database()).await.unwrap()
     );
 }
 
@@ -3215,7 +3264,7 @@ mod migrations_in_memory {
     angzarr_ports::store_contract!(
         migrations,
         #[tokio::test],
-        SqliteStore::open_in_memory().await.unwrap()
+        open_in_memory().await.unwrap()
     );
 }
 
@@ -3248,9 +3297,26 @@ mod migrate_to_to_write {
     angzarr_ports::store_contract!(migrate_to, #[tokio::test], Opens::new(reversible_build(), false));
 }
 
-mod migrate_to_to_read {
-    use super::*;
-    angzarr_ports::store_contract!(migrate_to, #[tokio::test], Opens::new(reversible_build(), true));
+/// Why: a store opens no connection of its own, so one over read-only
+/// connections has none to migrate on: an undo it would apply is refused
+/// as every write of it is (`unavailable`), the store as it was, and a run
+/// with nothing to do still answers, taking no lock.
+#[tokio::test]
+async fn a_store_over_read_only_connections_refuses_a_migration_and_changes_nothing() {
+    use angzarr_ports::contract::OpenFixture;
+    let opens = Opens::new(reversible_build(), true);
+    let at = opens.older().await;
+    let store = opens.open(&at).await.unwrap();
+    let before = raw_ledger(&at).await;
+    let latest = before.iter().map(|r| r.version).max().unwrap();
+    assert_eq!(store.run_to(latest).await, Ok(vec![]), "nothing to do");
+    let refused = store.undo_to(latest - 1).await;
+    assert_eq!(
+        refused.as_ref().map_err(code),
+        Err(Some(code!("unavailable"))),
+        "{refused:?}"
+    );
+    assert_eq!(raw_ledger(&at).await, before, "nothing undone");
 }
 
 mod migrate_on_open_backup_to_write {
@@ -3262,20 +3328,85 @@ mod migrate_on_open_backup_to_write {
     );
 }
 
+/// The open-time backups, on stores opened to read. An undo through the
+/// port is a write, which a store over read-only connections refuses (see
+/// `a_store_over_read_only_connections_refuses_a_migration_and_changes_nothing`).
 mod migrate_on_open_backup_to_read {
     use super::*;
-    angzarr_ports::store_contract!(
-        migrate_on_open_backup,
-        #[tokio::test],
-        Opens::new(reversible_build(), true)
+    angzarr_ports::store_contract!(@each [#[tokio::test]], Opens::new(reversible_build(), true);
+        opening_a_store_with_migrations_pending_backs_it_up_first,
+        an_open_with_nothing_pending_or_refused_takes_no_backup,
     );
+}
+
+/// Why: when migrations run is the host's (to ask its user first, say):
+/// an open told not to apply them refuses a store with some pending,
+/// naming its level and the build's, to write or to read, the store
+/// untouched and no backup taken; a current store opens all the same.
+#[tokio::test]
+async fn an_open_told_not_to_migrate_refuses_a_store_with_migrations_pending() {
+    use crate::connect::{to_read, to_write, Migrate, Settings};
+    use angzarr_ports::contract::OpenFixture;
+    let opens = Opens::new(&MIGRATOR, false);
+    let at = opens.older().await;
+    let before = raw_ledger(&at).await;
+    let refusing = Settings {
+        migrate: Migrate::Refuse,
+        ..Settings::default()
+    };
+    let written = to_write(&at, &refusing).await.map(drop);
+    let read = to_read(&at, &refusing).await.map(drop);
+    for refused in [written, read] {
+        assert_eq!(
+            refused.as_ref().map_err(code),
+            Err(Some(code!("migrations-pending"))),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(raw_ledger(&at).await, before, "nothing applied");
+    assert_eq!(backups_of(&at), Vec::<PathBuf>::new(), "no backup taken");
+    to_write(&at, &Settings::default())
+        .await
+        .unwrap()
+        .close()
+        .await;
+    to_write(&at, &refusing).await.unwrap().close().await;
+}
+
+/// Why: where the backup before a migration goes is the host's: into a
+/// directory of its own (its backup directory), or none at all; never
+/// beside the store unless it says so.
+#[tokio::test]
+async fn a_backup_before_a_migration_goes_where_the_host_says() {
+    use crate::connect::{to_write, Backup, Settings};
+    use angzarr_ports::contract::OpenFixture;
+    let opens = Opens::new(&MIGRATOR, false);
+    let elsewhere = database();
+    std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    let dir = elsewhere.parent().unwrap().to_path_buf();
+    let (into, skipped) = (opens.older().await, opens.older().await);
+    let into_dir = Settings {
+        backups: Backup::Into(dir.clone()),
+        ..Settings::default()
+    };
+    to_write(&into, &into_dir).await.unwrap().close().await;
+    assert_eq!(backups_of(&into), Vec::<PathBuf>::new(), "none beside it");
+    let moved = dir.join(into.file_name().unwrap());
+    assert_eq!(backups_of(&moved).len(), 1, "one in the host's directory");
+    let skipping = Settings {
+        backups: Backup::Skip,
+        ..Settings::default()
+    };
+    to_write(&skipped, &skipping).await.unwrap().close().await;
+    assert_eq!(backups_of(&skipped), Vec::<PathBuf>::new(), "none taken");
+    assert_eq!(backups_of(&moved).len(), 1, "and none in the directory");
 }
 
 /// This build's set is the migrator's, none with a down, so no undo past
 /// any of them goes through.
 #[tokio::test]
 async fn the_builds_set_is_the_migrators_and_none_is_reversible() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let set = store.migrations();
     let expected: Vec<(u64, String, Vec<u8>, bool)> = MIGRATOR
         .iter()
@@ -3305,7 +3436,7 @@ async fn the_builds_set_is_the_migrators_and_none_is_reversible() {
 #[tokio::test]
 async fn the_ledger_is_sqlxs_record_read_whole() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     let ledger = store.applied().await.unwrap();
     assert_eq!(versions(&ledger), build_versions());
     let now = SystemTime::now()
@@ -3336,7 +3467,7 @@ async fn a_backup_runs_on_a_read_only_store() {
         std::fs::set_permissions(path, permissions).unwrap()
     };
     read_only(&path, true);
-    let store = SqliteStore::open_existing(&path).await.unwrap().unwrap();
+    let store = open_existing(&path).await.unwrap().unwrap();
     let dest = path.with_file_name("copy.db");
     let backed = store.backup(&dest).await;
     drop(store);
@@ -3350,7 +3481,7 @@ async fn a_backup_runs_on_a_read_only_store() {
 #[tokio::test]
 async fn a_backup_whose_destination_cannot_be_made_is_refused_with_the_systems_words() {
     use angzarr_ports::Backup;
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let dest = database().join("no-such-directory").join("copy.db");
     let StoreError::Unavailable(cause) = store.backup(&dest).await.unwrap_err() else {
         panic!("not the store's own failure");
@@ -3368,10 +3499,16 @@ async fn a_backup_whose_destination_cannot_be_made_is_refused_with_the_systems_w
 #[tokio::test]
 async fn a_ledger_is_read_at_a_path_migrating_nothing() {
     let path = database();
-    assert_eq!(SqliteStore::ledger_at(&path).await, Ok(None));
+    assert_eq!(
+        crate::connect::ledger_at(&path, &Default::default()).await,
+        Ok(None)
+    );
     assert!(!path.exists());
     released_database(&path).await;
-    let ledger = SqliteStore::ledger_at(&path).await.unwrap().unwrap();
+    let ledger = crate::connect::ledger_at(&path, &Default::default())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(versions(&ledger), [1, 2]);
     assert_eq!(raw_ledger(&path).await, ledger, "migrated by nothing");
     assert_eq!(
@@ -3414,9 +3551,7 @@ mod changes {
         type Store = SqliteStore;
 
         async fn handle(&self) -> SqliteStore {
-            SqliteStore::open(&self.at())
-                .await
-                .expect("the database opens")
+            open(&self.at()).await.expect("the database opens")
         }
 
         async fn expire(&self) -> bool {
@@ -3449,7 +3584,7 @@ mod changes {
 #[tokio::test]
 async fn a_working_store_is_healthy() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     assert_eq!(store.health().await, Ok(()));
 }
 
@@ -3459,7 +3594,7 @@ async fn a_working_store_is_healthy() {
 #[tokio::test]
 async fn a_store_whose_database_is_broken_is_unavailable() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     tamper(&path, "DROP TABLE events").await;
     assert!(
         matches!(store.health().await, Err(StoreError::Unavailable(_))),

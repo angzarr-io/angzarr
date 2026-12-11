@@ -176,8 +176,11 @@ pub struct Written {
 ///   (D, R), and is not listed by [`covers`](EventStore::covers).
 /// - Its first own event must be its FORK, written with `expected` = its
 ///   fork sequence, the page's own sequence (decision 14.86): any at or
-///   below main's head for that stream (main's next sequence) is taken, one
-///   above it is a [`StoreError::Conflict`]. A store never moves a fork to
+///   below its parent's head for that stream (the parent's next sequence)
+///   is taken, one above it is a [`StoreError::Conflict`]. The parent is
+///   the edition its `EditionCreated.parent` names, main when unset
+///   (decision 14.142); a parent edition with no fork of the stream is
+///   refused [`StoreError::EditionNotForked`], naming the parent's stream. A store never moves a fork to
 ///   the head: a fork lands where it says even if main has grown since its
 ///   writer read the head. The fork point is per stream; nothing relates two
 ///   streams' fork points. Any other first write is refused
@@ -185,8 +188,9 @@ pub struct Written {
 ///   edition is forked by ForkStream), a second fork
 ///   [`StoreError::EditionAlreadyForked`], and a fork of main
 ///   [`StoreError::EditionNameRequired`].
-/// - A forked stream reads main's events below its own fork sequence,
-///   then its own, numbered on; main's later events never reach it. Every
+/// - A forked stream reads its parent's timeline below its own fork
+///   sequence, then its own, numbered on; the parent's timeline is read the
+///   same way, back to main, and no ancestor's later events reach it. Every
 ///   read, lookup and write sees that history. Snapshots and positions
 ///   never fall through.
 /// - An edition exists once a stream is forked in it. Editions END, and
@@ -387,8 +391,10 @@ impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
 ///   from its default state there, and what the edition writes after it
 ///   continues past it. An edition stream with no row of its own reads as
 ///   main's: a purge of it removes nothing and appends nothing.
-///   An ended edition stream takes no tombstone, as it takes no event: its
-///   purge is refused [`StoreError::EditionEnded`], removing nothing.
+///   An ended edition stream is purged as any stream is (decision
+///   14.144): its own events are deleted, its fork and its `EditionEnded`
+///   stay, and the tombstone follows its end, so it is still ended and
+///   takes no event after the purge.
 /// - A head is a length and sequences never restart, so a stream purged
 ///   and written again can never pass the guard or a position for the
 ///   stream it was.
@@ -688,8 +694,9 @@ pub trait Outbox: MaybeSend + MaybeSync {
 // ============================================================ dead letters
 
 /// Where on its stream a dead letter is: the event it is about, by its
-/// sequence (a policy's trigger, a projector's events), or the command to
-/// the stream it is about, by its id.
+/// sequence (a policy's trigger, a projector's events), or the input to
+/// the stream it is about, by its id (`Command`: a command's id, or a
+/// parked fact's).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum DeadLetterAt {
     Sequence(u64),

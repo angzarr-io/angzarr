@@ -64,12 +64,16 @@ fn buyin_wallet() -> PolicyDispatch {
                 }),
             )])
         })
-        .on_refused(|_command, refusal, _ctx| {
+        .on_refused(|_command, refusal, ctx| {
             let insufficient =
                 InsufficientFunds::decode(refusal.value.as_slice()).expect("InsufficientFunds");
-            Ok(any_of(&FundsUnavailable {
-                available: insufficient.available,
-            }))
+            let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
+            Ok(vec![policy::fact(
+                root,
+                any_of(&FundsUnavailable {
+                    available: insufficient.available,
+                }),
+            )])
         })
 }
 
@@ -162,10 +166,11 @@ fn run(policy: PolicyDispatch, edition: Option<&str>) -> prost_types::Any {
     //    payload; the runtime addresses it to the trigger's exact stream.
     let command = delivery.command.clone().expect("the command");
     let fact = policy
-        .react_to_refusal(&cpb::ReactToRefusalRequest {
+        .react_to_refusal(&crate::pb::RefusedCommand {
             trigger: Some(trigger),
             command: Some(command.clone()),
             refusal: Some(refusal),
+            instance: None,
         })
         .expect("translated")
         .outputs

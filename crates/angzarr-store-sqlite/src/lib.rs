@@ -11,8 +11,8 @@
 //! `Purge` (angzarr_ports; only with the `purge` feature),
 //! [`ReadStore`](angzarr_ports::ReadStore), [`Watch`](angzarr_ports::Watch),
 //! [`CommitNotify`](angzarr_ports::CommitNotify) (a push after every commit,
-//! shared by every handle on one file in this process; another process's
-//! commit is seen by `Watch` alone),
+//! shared by every store over the same connections; a commit over other
+//! connections is seen by `Watch` alone),
 //! [`ReadUntilTime`](angzarr_ports::ReadUntilTime),
 //! [`ReadByCorrelation`](angzarr_ports::ReadByCorrelation),
 //! [`ListStreams`](angzarr_ports::ListStreams),
@@ -30,20 +30,28 @@
 //! [`Migrations`](angzarr_ports::Migrations) (through sqlx's migrator; every
 //! open, to read or to write, runs what is pending) and
 //! [`Backup`](angzarr_ports::Backup) (`VACUUM INTO`, and before every
-//! migration and undo, beside the store). The handle's connections are an
-//! sqlx pool (one connection for a store in memory), so every port takes
+//! migration and undo, where the connections say: beside the store, as
+//! [`connect`] makes them). A store opens no connection: it reads and
+//! writes with the host's ([`SqliteConnections`], sqlx pools, one
+//! connection for a store in memory), which [`connect`] makes for a host
+//! that wants them made as the store's guarantees want, every one at
+//! once and held until the host closes them; [`SqliteStore::over`] puts
+//! a store over them. Every port takes
 //! `&self` and calls run side by side; write ordering is the database's:
 //! SQLite's write lock, the expected sequence checked under it, and
 //! migration 0010's trigger, which refuses an event row that does not
 //! continue its stream by one. A transaction
 //! rolls back however its call ends short of its commit. The pool runs on
 //! tokio: a store is used inside a tokio runtime with its timer enabled.
-//! [`SqliteStore::close`] closes a handle and waits for its connections to
-//! close, so the last one's WAL checkpoint is done when it returns.
+//! [`SqliteConnections::close`] (or [`SqliteStore::close`]) closes the
+//! connections and waits for each, so the last one's WAL checkpoint is
+//! done when it returns.
 //!
 //! Editions are per-stream forks: an edition stream's first own event is its
-//! fork (an `EditionCreated` meta-event, at main's head or below it), and it
-//! reads main's events below that, then its own; an edition stream with none
+//! fork (an `EditionCreated` meta-event, at its parent's head or below it;
+//! the parent is main or an edition holding the stream, decision 14.142),
+//! and it reads its parent's timeline below that, walked back to main, then
+//! its own; an edition stream with none
 //! of its own reads as main's, and anything else written to it first is
 //! refused (`StoreError::EditionNotForked`). An edition exists once a
 //! stream is forked in it: no table names one,
@@ -59,7 +67,7 @@
 //!
 //! Every page and snapshot row records the wire package that wrote it
 //! (`wire`, decision 14.113) and the store a stamp of the oldest and newest
-//! ([`SqliteStore::wire_stamp_at`], [`SqliteStore::detect_wire_at`],
+//! ([`connect::wire_stamp_at`], [`connect::detect_wire_at`],
 //! [`SqliteStore::rewrite_to_current`]): a row is decoded as its own version
 //! and mapped to the current types, and every write is current (migration
 //! 0009, `stamp.rs`).
@@ -75,8 +83,11 @@
 // the helpers here exist to be returned through those methods.
 #![allow(clippy::result_large_err)]
 
+pub mod connect;
+mod connections;
 mod error;
 mod migrations;
+pub mod probe;
 mod rows;
 mod schema;
 mod stamp;
@@ -88,8 +99,12 @@ pub use stamp::{ShapeCounts, WireDetected, WireRewritten};
 
 use angzarr_ports::angzarr_proto::v1::Cover;
 
+pub use connections::{Backups, SqliteConnections};
 pub use error::{causes, damage_sample, errors, Damage, Integrity, SqlError};
 pub use sqlite::{SqliteRead, SqliteStore, BUSY_TIMEOUT};
+/// The sqlx a host makes a store's pools with ([`SqliteConnections`]):
+/// this crate's, so the pools are the types the store takes.
+pub use sqlx;
 
 /// This crate's en-US Fluent catalog, its name first: what a dependent
 /// embeds to render this crate's errors. The text of

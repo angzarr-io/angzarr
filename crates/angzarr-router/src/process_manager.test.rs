@@ -188,7 +188,7 @@ fn react_with_no_book_answers_the_rebuilt_state_alone() {
 /// A refusal of the command produced by the event at `cause` of `source()`.
 fn refused(cause: u64) -> cpb::ProcessManagerReactToRefusalRequest {
     cpb::ProcessManagerReactToRefusalRequest {
-        refused: Some(cpb::ReactToRefusalRequest {
+        refused: Some(crate::pb::RefusedCommand {
             trigger: Some(source()),
             command: Some(pb::CommandBook {
                 cover: Some(stream("wallet", None, 1)),
@@ -209,6 +209,8 @@ fn refused(cause: u64) -> cpb::ProcessManagerReactToRefusalRequest {
                 available: 1,
                 requested: 2,
             })),
+            // The process manager instance's own stream (decision 14.151).
+            instance: Some(stream("buyin", None, 3)),
         }),
         history: Some(history()),
         recorded_at: None,

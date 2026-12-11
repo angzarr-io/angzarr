@@ -15,7 +15,7 @@ use angzarr_proto_transport_distributed::v1::{query, CorrelationQuery, ListStrea
 use angzarr_reads::{Query as ReadQuery, ReadError, ReadPorts, Reads, Select};
 use tonic::{Request, Response, Status};
 
-use crate::edge::{unimplemented, Presented};
+use crate::edge::{read_denied, unimplemented, Presented};
 use crate::{status_of, Edge};
 
 /// The read half a coordinator serves: the aggregates it reaches and the
@@ -150,12 +150,16 @@ where
                 .events(&query)
                 .await
                 .map_err(|failure| status_of(&failure))?,
-            // A stream the caller may not read is an absent one: empty at 0.
-            Err(_denied) => vec![EventBook {
-                cover: Some(query.cover),
-                next_sequence: Some(Sequence::at(0)),
-                ..EventBook::default()
-            }],
+            // A stream the caller may not read is PERMISSION_DENIED; one
+            // beyond the arrival's reach is an absent one: empty at 0.
+            Err(denied) => {
+                read_denied(&denied, ReadOp::Events)?;
+                vec![EventBook {
+                    cover: Some(query.cover),
+                    next_sequence: Some(Sequence::at(0)),
+                    ..EventBook::default()
+                }]
+            }
         };
         Ok(Response::new(Box::pin(tokio_stream::iter(
             books.into_iter().map(Ok),
@@ -174,9 +178,10 @@ where
     type ListStreamsStream = Covers;
 
     /// One cover per stream of the request's aggregate (every aggregate when
-    /// unset; C-0832, C-0957), each one the caller may list. A read is a
-    /// filter, never an error: a caller that may not list, or owns none,
-    /// is answered no stream.
+    /// unset; C-0832, C-0957), each one the caller may list: a stream is a
+    /// filter, so a caller that owns none is answered no stream. A caller
+    /// that may not list at all is refused PERMISSION_DENIED, never
+    /// answered an empty list (C-1086, decision 14.143).
     async fn list_streams(
         &self,
         request: Request<ListStreamsRequest>,
@@ -194,7 +199,10 @@ where
                 .streams(aggregate.as_deref())
                 .await
                 .map_err(|failure| status_of(&failure))?,
-            Err(_denied) => Vec::new(),
+            Err(denied) => {
+                read_denied(&denied, ReadOp::ListStreams)?;
+                Vec::new()
+            }
         };
         covers.retain(|cover| {
             session

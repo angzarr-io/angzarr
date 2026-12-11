@@ -69,17 +69,20 @@ const NO_OUTBOX: Tag = Tag {
 /// ends an edition, `Kernel::end_edition`), but ForkStream and ListEditions
 /// are the distributed transport's (docs/design/edition-meta-events.md):
 /// angzarr-embedded serves neither. An application forks a stream, and
-/// lists its editions, through its store.
+/// lists its editions, through its store. EndEdition is served by
+/// angzarr-embedded-serve, through angzarr-coordinator-grpc's edge, over
+/// the kernel's (C-1085).
 const NO_EDITION_ADMIN: Tag = Tag {
     name: "unsupported_edition_admin",
-    why: "the edition administration RPCs ForkStream and ListEditions are the distributed transport's: angzarr-embedded serves neither (EndEdition is Kernel::end_edition)",
+    why: "the edition administration RPCs ForkStream and ListEditions are the distributed transport's: angzarr-embedded serves neither (EndEdition is Kernel::end_edition, served by angzarr-embedded-serve)",
 };
 
 /// No query interface. angzarr-embedded serves no query RPC
 /// (EventQueryService, ListStreams, a TemporalQuery) and no Subscribe: an
 /// application reads its streams through its store, and the kernel loads
 /// them for itself. An application that serves its reads does it through
-/// angzarr-coordinator-grpc; the slow subscriber (C-0956) is bound that
+/// angzarr-coordinator-grpc; the slow subscriber (C-0956) and the
+/// aggregate subscriptions across editions (C-1081, C-1082) are bound that
 /// way (`steps/subscriptions.test.rs`); the rest stay tagged here, some
 /// covered by that crate's own tests, cited by ID.
 const NO_QUERY: Tag = Tag {
@@ -124,15 +127,6 @@ const UNBOUND_FOLD: Tag = Tag {
     why: "the fold is business code's (angzarr-router's); no typed aggregate binds it here",
 };
 
-/// HandleSync is the kernel's `Kernel::handle_sync`, held to these
-/// scenarios by its own tests (angzarr-embedded's `sync.test.rs`). The
-/// world drives it (`Coordinator::handle_sync`), but these scenarios'
-/// steps are not bound yet.
-const UNBOUND_SYNC: Tag = Tag {
-    name: "unbound_sync",
-    why: "Kernel::handle_sync serves it, tested in the kernel's sync.test.rs; the world drives HandleSync, but these scenarios' steps are not bound yet",
-};
-
 const UNBOUND: Tag = Tag {
     name: "unbound",
     why: "no step binding drives it yet",
@@ -155,49 +149,22 @@ const UNBOUND_PM_EVENTS: Tag = Tag {
     why: "slice 7b: process managers taking events: the kernel hands a process manager commands and facts, and writes no EventCause",
 };
 
-/// A stream forked from an edition (`ForkStreamRequest.parent`,
-/// `EditionCreated.parent`): the kernel forks from main only, and reads an
-/// edition over main.
-const UNBOUND_FORK_FROM_EDITION: Tag = Tag {
-    name: "unbound_fork_from_edition",
-    why: "slice 7b: forking from an edition and reading through its ancestors; the kernel forks from main only",
-};
-
-/// The caller's permission to end editions or list streams: no caller
-/// identity reaches EndEdition or ListStreams.
-const UNBOUND_PERMISSION: Tag = Tag {
-    name: "unbound_permission_denied",
-    why: "slice 7b: PERMISSION_DENIED for EndEdition and ListStreams; no caller identity reaches either",
-};
-
 /// An output or a process manager event naming a cause outside the book it
 /// answered (ANGZARR_REASON_CAUSE_NOT_IN_BOOK): the kernel does not check
 /// the cause against the book.
 const UNBOUND_CAUSE_NOT_IN_BOOK: Tag = Tag {
     name: "unbound_cause_not_in_book",
-    why: "slice 7b: CAUSE_NOT_IN_BOOK enforcement; the kernel does not check an answer's cause against its book",
+    why: "slice 7d-kernel: a process manager answering events is not run yet (it is an aggregate), so its events' causes are not checked against its book; a policy's are",
 };
 
-/// A policy's refusal callback answering outputs over its sends (decision
-/// 14.140), stamped as React's: the kernel records the callback's first
-/// fact on the trigger's stream, its id the refused command's.
-const UNBOUND_REFUSAL_OUTPUTS: Tag = Tag {
-    name: "unbound_refusal_outputs",
-    why: "slice 7b: a policy's ReactToRefusal outputs stamped as React's; the kernel records one fact, its id the refused command's",
-};
-
-/// The purge of an ended edition's stream.
-const UNBOUND_ENDED_PURGE: Tag = Tag {
-    name: "unbound_ended_edition_purge",
-    why: "slice 7b: purging an ended edition's stream; no binding ends an edition before its purge",
-};
-
-/// An aggregate subscription across every edition, or to one edition
-/// through its ancestors (`AggregateFrom.edition`, `OneEdition`): a
-/// subscription with no edition is taken as main.
-const UNBOUND_EDITION_SUBSCRIPTIONS: Tag = Tag {
-    name: "unbound_edition_subscriptions",
-    why: "slice 7b: an aggregate subscription to every edition, and one edition's through its ancestors; a subscription with no edition is taken as main",
+/// A fact failing for a transient cause, retried within the longer bound,
+/// then dead-lettered as `rejected_fact` (decisions 14.148 and 14.149):
+/// the kernel parks a fact its destination's bug fails at the retry cap
+/// (decision 14.147); the transient bound is built with policies on their
+/// own tasks (task gloomy-widget).
+const SLICE_7D_FACT_STALL: Tag = Tag {
+    name: "unbound_fact_stall",
+    why: "transient bound built with policies on their own tasks (gloomy-widget)",
 };
 
 /// angzarr-embedded takes no event book from outside: every book it hands
@@ -210,37 +177,18 @@ const NO_BOOK_INPUT: Tag = Tag {
     why: "no surface takes an event book from outside: every book is built by the kernel's own upcast splice, which refuses a split not answered whole as the upcaster's rule bug",
 };
 
-/// A process manager's own events checked against its descriptor
-/// (decision 14.146): the kernel checks them, but a process manager here
-/// still takes commands and facts, not the events this scenario hands it.
-const UNBOUND_PM_EVENT_DECLARATIONS: Tag = Tag {
-    name: "unbound_pm_event_declarations",
-    why: "slice 7d: a process manager answering an event it does not declare; the kernel checks a process manager's own events, but hands it commands and facts, not events",
-};
-
-/// A rooted output sent with no root (decision 14.150): its root derived
-/// from its field by the generated sender.
-const UNBOUND_ROOT_FIELDS: Tag = Tag {
-    name: "unbound_root_fields",
+/// A policy's rooted output (decision 14.150): the generated sender
+/// derives its root from its field, which this business-blind tier never
+/// runs.
+const UNBOUND_ROOT_FIELD: Tag = Tag {
+    name: "unbound_root_field",
     why: "R9: a generated policy derives a rooted output's root from its field (markup::Outputs::send over the generated Rooted, bound in angzarr-codegen as C-1100); this business-blind tier scripts its policies' outputs on the wire, so no generated sender runs here",
-};
-
-/// A fact its destination cannot record: bounded retries, then parked as a
-/// dead letter, the sender moving on (decisions 14.147, 14.148).
-const UNBOUND_FACT_STALL: Tag = Tag {
-    name: "unbound_fact_stall",
-    why: "slice 7d: the fact stall; the kernel retries an unrecordable fact without bound and parks none",
-};
-
-/// A refusal callback's outputs taking their ids from the refused command
-/// (decision 14.145).
-const UNBOUND_REFUSAL_OUTPUT_IDS: Tag = Tag {
-    name: "unbound_refusal_output_ids",
-    why: "slice 7d: refusal output ids derived from the refused command; the kernel records the callback's one fact",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
+    // answer_declarations.feature
+    ("C-1092", UNBOUND_PM_EVENTS),
     // component_discovery.feature
     ("C-0561", UNBOUND_HOST),
     ("C-0562", UNBOUND_HOST),
@@ -271,9 +219,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1031", NO_DLQ_ADMIN),
     ("C-1032", NO_DLQ_ADMIN),
     // edition_forks.feature
+    ("C-1051", SLICE_7D_FACT_STALL),
     ("C-0628", NO_EDITION_ADMIN),
-    ("C-1083", UNBOUND_FORK_FROM_EDITION),
-    ("C-1084", UNBOUND_FORK_FROM_EDITION),
     ("C-0631", NO_EDITION_ADMIN),
     ("C-0812", NO_EDITION_ADMIN),
     ("C-0634", NO_QUERY),
@@ -283,19 +230,21 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0661", NO_EDITION_ADMIN),
     ("C-0662", NO_EDITION_ADMIN),
     ("C-0639", UNBOUND_PM_EVENTS),
-    ("C-1085", UNBOUND_PERMISSION),
     ("C-1057", NO_EDITION_ADMIN),
     // edition_propagation.feature
     ("C-0144", UNBOUND_PM_EVENTS),
     // fact_flow.feature
     // policy_addressing.feature
     // policy_facts.feature
-    ("C-1080", UNBOUND_CAUSE_NOT_IN_BOOK),
+    ("C-0977", SLICE_7D_FACT_STALL),
+    ("C-1097", NO_DLQ_ADMIN),
+    ("C-1098", SLICE_7D_FACT_STALL),
+    ("C-1099", SLICE_7D_FACT_STALL),
     // policy_refusal.feature
-    ("C-0980", UNBOUND_REFUSAL_OUTPUTS),
     ("C-0616", NO_OUTBOX),
     ("C-0983", UNBOUND_PM_EVENTS),
     ("C-1062", UNBOUND_PM_EVENTS),
+    ("C-1109", UNBOUND_PM_EVENTS),
     // process_manager_delivery.feature
     ("C-0997", UNBOUND_PM_EVENTS),
     ("C-0998", UNBOUND_PM_EVENTS),
@@ -310,7 +259,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0599", UNBOUND_PM_EVENTS),
     ("C-0603", UNBOUND_PM_EVENTS),
     // processed_state.feature
-    ("C-1087", UNBOUND_ENDED_PURGE),
     // projector_delivery.feature
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
@@ -318,6 +266,9 @@ const TAGGED: &[(&str, Tag)] = &[
     // query_server.feature
     ("C-0588", NO_QUERY),
     ("C-0589", NO_QUERY),
+    // root_fields.feature
+    ("C-1104", UNBOUND_ROOT_FIELD),
+    ("C-1107", IN_PROCESS_CHAIN),
     // rules_version.feature
     ("C-0521", UNBOUND_PM_EVENTS),
     ("C-0554", NO_QUERY),
@@ -360,22 +311,14 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0830", NO_QUERY),
     ("C-0831", NO_QUERY),
     ("C-0832", NO_QUERY),
-    ("C-1086", UNBOUND_PERMISSION),
     ("C-0953", NO_QUERY),
     ("C-0954", NO_QUERY),
     ("C-0955", NO_QUERY),
-    ("C-1081", UNBOUND_EDITION_SUBSCRIPTIONS),
-    ("C-1082", UNBOUND_EDITION_SUBSCRIPTIONS),
     ("C-0957", NO_QUERY),
     // sync_modes.feature
     ("C-0425", IN_PROCESS_CHAIN),
     ("C-0427", IN_PROCESS_CHAIN),
     ("C-0429", IN_PROCESS_CHAIN),
-    ("C-0808", UNBOUND_SYNC),
-    ("C-0809", UNBOUND_SYNC),
-    ("C-0810", UNBOUND_SYNC),
-    ("C-0677", UNBOUND_SYNC),
-    ("C-0811", UNBOUND_SYNC),
     // temporal_query.feature
     ("C-0402", NO_QUERY),
     ("C-0403", NO_QUERY),
@@ -402,21 +345,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0891", UNBOUND_WIRE_VERSIONING),
     ("C-0892", UNBOUND_WIRE_VERSIONING),
     ("C-0893", UNBOUND_WIRE_VERSIONING),
-    // answer_declarations.feature
-    ("C-1092", UNBOUND_PM_EVENT_DECLARATIONS),
-    // root_fields.feature
-    ("C-1104", UNBOUND_ROOT_FIELDS),
-    ("C-1107", IN_PROCESS_CHAIN),
-    // policy_facts.feature, dead_letter_queue.feature, edition_forks.feature
-    ("C-0977", UNBOUND_FACT_STALL),
-    ("C-1051", UNBOUND_FACT_STALL),
-    ("C-1095", UNBOUND_FACT_STALL),
-    ("C-1096", UNBOUND_FACT_STALL),
-    ("C-1097", UNBOUND_FACT_STALL),
-    ("C-1098", UNBOUND_FACT_STALL),
-    ("C-1099", UNBOUND_FACT_STALL),
-    // policy_refusal.feature
-    ("C-1088", UNBOUND_REFUSAL_OUTPUT_IDS),
 ];
 
 /// The scenario's ID, its one `@C-NNNN` tag.

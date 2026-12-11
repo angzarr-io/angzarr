@@ -23,7 +23,7 @@ use sqlx::{ConnectOptions, Connection};
 
 use super::{into_wal, SqliteStore, MIGRATOR};
 use crate::statements;
-use crate::test_database::database;
+use crate::test_database::{database, open, open_in_memory};
 
 fn key<'a>(handler: &'a str, stream: StreamRef<'a>) -> PositionKey<'a> {
     PositionKey { handler, stream }
@@ -35,7 +35,7 @@ fn key<'a>(handler: &'a str, stream: StreamRef<'a>) -> PositionKey<'a> {
 /// in-memory store refuses it.
 #[tokio::test]
 async fn a_fork_page_beyond_the_first_is_refused_and_writes_nothing() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let (main, e) = (main_stream("tasks", 1), edition_stream("tasks", 1, "x"));
     append(&store, main, 0, &[page(0, 1)]).await.unwrap();
     assert_eq!(
@@ -68,7 +68,7 @@ async fn a_fork_page_beyond_the_first_is_refused_and_writes_nothing() {
 /// `Discontinuous`, a fork's included, and nothing lands.
 #[tokio::test]
 async fn pages_that_do_not_run_on_from_a_fork_are_discontinuous_and_land_nothing() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let e = edition_stream("tasks", 1, "x");
     assert_eq!(
         append(&store, e, 0, &[created_page(1)]).await,
@@ -83,7 +83,7 @@ async fn pages_that_do_not_run_on_from_a_fork_are_discontinuous_and_land_nothing
 /// any fork of the edition remains, it lands.
 #[tokio::test]
 async fn a_position_on_a_stream_of_a_missing_edition_is_refused_with_its_write() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let (main, e) = (main_stream("tasks", 1), edition_stream("tasks", 1, "x"));
     let other = edition_stream("tasks", 2, "x");
     let missing = StoreError::EditionNotFound {
@@ -114,7 +114,7 @@ async fn a_position_on_a_stream_of_a_missing_edition_is_refused_with_its_write()
 /// edition, which the fork has not yet made exist.
 #[tokio::test]
 async fn a_fork_in_the_write_vouches_for_its_own_streams_position_alone() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let (e, other) = (
         edition_stream("tasks", 1, "x"),
         edition_stream("tasks", 2, "x"),
@@ -150,7 +150,7 @@ async fn a_fork_in_the_write_vouches_for_its_own_streams_position_alone() {
 /// stream is never asked about an edition.
 #[tokio::test]
 async fn a_position_on_a_forked_or_a_main_stream_lands() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let (main, e) = (main_stream("tasks", 1), edition_stream("tasks", 1, "x"));
     put(&store, key("a", main), 4).await.unwrap();
     fork(&store, e).await;
@@ -165,7 +165,7 @@ async fn a_position_on_a_forked_or_a_main_stream_lands() {
 /// empty name) does neither.
 #[tokio::test]
 async fn an_end_is_a_write_to_the_feed_and_a_commit_to_the_push() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let main = main_stream("tasks", 1);
     append(&store, main, 0, &[page(0, 1), page(1, 1)])
         .await
@@ -202,7 +202,7 @@ async fn an_end_is_a_write_to_the_feed_and_a_commit_to_the_push() {
 /// (events, snapshot, positions).
 #[tokio::test]
 async fn an_end_keeps_the_neighbours_of_its_edition() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let (e, sibling) = (
         edition_stream("tasks", 1, "x"),
         edition_stream("notes", 1, "x"),
@@ -243,7 +243,7 @@ async fn an_end_keeps_the_neighbours_of_its_edition() {
 /// its first row (its fork sequence), whatever else the streams hold.
 #[tokio::test]
 async fn a_listing_gives_each_streams_fork_sequence_and_orders_by_aggregate_and_root() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let main = main_stream("a", 1);
     append(&store, main, 0, &[page(0, 1), page(1, 1)])
         .await
@@ -271,7 +271,7 @@ async fn a_listing_gives_each_streams_fork_sequence_and_orders_by_aggregate_and_
 /// still once it has ended (decision 14.129: editions end, never deleted).
 #[tokio::test]
 async fn an_edition_is_known_while_a_fork_of_it_remains() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let e = edition_stream("tasks", 1, "x");
     assert_eq!(store.edition_known("x").await, Ok(false));
     fork(&store, e).await;
@@ -288,8 +288,8 @@ async fn an_edition_is_known_while_a_fork_of_it_remains() {
 #[tokio::test]
 async fn a_read_unit_judges_an_edition_as_of_its_moment() {
     let path = database();
-    let reader = SqliteStore::open(&path).await.unwrap();
-    let writer = SqliteStore::open(&path).await.unwrap();
+    let reader = open(&path).await.unwrap();
+    let writer = open(&path).await.unwrap();
     let e = edition_stream("tasks", 1, "x");
     let mut unit = reader.begin_read().await.unwrap();
     fork(&writer, e).await;
@@ -319,7 +319,7 @@ async fn plan_of(store: &SqliteStore, sql: &str, args: &[&str]) -> Vec<String> {
 /// by the partial index of the edition streams' rows, whatever main holds.
 #[tokio::test]
 async fn the_edition_lookups_use_the_index_of_edition_rows() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     for (name, sql, args) in [
         ("LIST_EDITIONS", statements::LIST_EDITIONS, &[][..]),
         ("EDITION_EXISTS", statements::EDITION_EXISTS, &["x"][..]),
@@ -354,7 +354,9 @@ async fn a_database_before_the_edition_tables_opens_migrated_and_keeps_its_editi
         .connect()
         .await
         .unwrap();
-    into_wal(&mut conn).await.unwrap();
+    into_wal(&mut conn, crate::connect::WAL_ATTEMPTS)
+        .await
+        .unwrap();
     Migrator {
         migrations: Cow::Owned(MIGRATOR.iter().take(7).cloned().collect()),
         ..Migrator::DEFAULT
@@ -389,7 +391,7 @@ async fn a_database_before_the_edition_tables_opens_migrated_and_keeps_its_editi
         .unwrap();
     }
     conn.close().await.unwrap();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     let e = edition_stream("tasks", 1, "x");
     let e = StreamRef {
         root: angzarr_ports::Uuid::from_bytes([1; 16]),
@@ -413,7 +415,7 @@ async fn a_database_before_the_edition_tables_opens_migrated_and_keeps_its_editi
 /// of it was a purge. `next` is where the window ended.
 #[tokio::test]
 async fn a_streams_repeated_writes_fold_into_one_unpurged_change() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let (first, second) = (main_stream("tasks", 1), main_stream("tasks", 2));
     let cursor = store.changes_cursor().await.unwrap();
     append(&store, first, 0, &[page(0, 1)]).await.unwrap();
@@ -446,7 +448,7 @@ async fn a_streams_repeated_writes_fold_into_one_unpurged_change() {
 #[tokio::test]
 async fn a_write_then_a_purge_in_one_window_is_one_purged_change() {
     use angzarr_ports::Purge;
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let s = main_stream("tasks", 1);
     let cursor = store.changes_cursor().await.unwrap();
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
@@ -472,7 +474,7 @@ async fn a_write_then_a_purge_in_one_window_is_one_purged_change() {
 #[tokio::test]
 async fn a_purge_is_told_to_the_feed_only_when_it_deleted_events() {
     use angzarr_ports::Purge;
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let (empty, held) = (main_stream("tasks", 1), main_stream("tasks", 2));
     let cursor = store.changes_cursor().await.unwrap();
     assert_eq!(store.purge(empty, 0).await, Ok(0), "nothing to delete");

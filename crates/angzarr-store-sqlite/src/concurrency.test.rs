@@ -17,7 +17,7 @@ use angzarr_ports::{EventStore, StoreError, StreamRef, Watch};
 
 use super::stall::{Point, Then};
 use super::SqliteStore;
-use crate::test_database::database;
+use crate::test_database::{database, open};
 
 /// The `tasks` stream `n`, on the main timeline.
 fn stream(n: u8) -> StreamRef<'static> {
@@ -53,7 +53,7 @@ fn spawn_append(
 #[tokio::test]
 async fn a_write_dropped_inside_its_transaction_lands_nothing_and_the_next_lands() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     let s = stream(1);
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     let held = store.stall.arm(Point::Write, Then::Continue);
@@ -71,7 +71,7 @@ async fn a_write_dropped_inside_its_transaction_lands_nothing_and_the_next_lands
         [0],
         "the dropped write landed nothing"
     );
-    let other = SqliteStore::open(&path).await.unwrap();
+    let other = open(&path).await.unwrap();
     assert_eq!(append(&other, s, 1, &[page(1, 3)]).await, Ok(2));
     assert_eq!(append(&store, s, 2, &[page(2, 4)]).await, Ok(3));
     assert_eq!(
@@ -88,7 +88,7 @@ async fn a_write_dropped_inside_its_transaction_lands_nothing_and_the_next_lands
 #[tokio::test]
 async fn a_write_that_panics_inside_its_transaction_lands_nothing_and_the_next_lands() {
     let path = database();
-    let store = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let store = Arc::new(open(&path).await.unwrap());
     let s = stream(1);
     append(&*store, s, 0, &[page(0, 1)]).await.unwrap();
     let held = store.stall.arm(Point::Write, Then::Panic);
@@ -110,7 +110,7 @@ async fn a_write_that_panics_inside_its_transaction_lands_nothing_and_the_next_l
 #[tokio::test]
 async fn a_write_aborted_inside_its_transaction_lands_nothing_and_the_next_lands() {
     let path = database();
-    let store = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let store = Arc::new(open(&path).await.unwrap());
     let s = stream(1);
     let held = store.stall.arm(Point::Write, Then::Continue);
     let task = spawn_append(&store, 1, 0, vec![page(0, 1)]);
@@ -129,7 +129,7 @@ async fn a_write_aborted_inside_its_transaction_lands_nothing_and_the_next_lands
 async fn a_purge_dropped_inside_its_transaction_deletes_nothing() {
     use angzarr_ports::Purge;
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     let s = stream(1);
     append(&store, s, 0, &[page(0, 1), page(1, 2)])
         .await
@@ -155,7 +155,7 @@ async fn a_purge_dropped_inside_its_transaction_deletes_nothing() {
 #[tokio::test]
 async fn a_read_waits_on_no_write_in_flight_on_its_handle() {
     let path = database();
-    let store = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let store = Arc::new(open(&path).await.unwrap());
     let (s, t) = (stream(1), stream(2));
     append(&*store, t, 0, &[page(0, 1)]).await.unwrap();
     let held = store.stall.arm(Point::Write, Then::Continue);
@@ -188,7 +188,7 @@ async fn a_read_waits_on_no_write_in_flight_on_its_handle() {
 #[tokio::test]
 async fn a_write_waits_on_no_read_in_flight_on_its_handle() {
     let path = database();
-    let store = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let store = Arc::new(open(&path).await.unwrap());
     let (s, t) = (stream(1), stream(2));
     append(&*store, s, 0, &[page(0, 1), page(1, 1)])
         .await
@@ -214,8 +214,8 @@ async fn a_write_waits_on_no_read_in_flight_on_its_handle() {
 async fn writers_to_different_streams_all_land_through_one_handle_or_two() {
     const WRITES: u64 = 20;
     let path = database();
-    let a = Arc::new(SqliteStore::open(&path).await.unwrap());
-    let b = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let a = Arc::new(open(&path).await.unwrap());
+    let b = Arc::new(open(&path).await.unwrap());
     let writers: Vec<_> = (1..=8u8)
         .map(|n| {
             let store = Arc::clone(if n % 2 == 0 { &a } else { &b });
@@ -245,8 +245,8 @@ async fn writers_to_different_streams_all_land_through_one_handle_or_two() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn writers_racing_at_one_sequence_land_exactly_one() {
     let path = database();
-    let a = Arc::new(SqliteStore::open(&path).await.unwrap());
-    let b = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let a = Arc::new(open(&path).await.unwrap());
+    let b = Arc::new(open(&path).await.unwrap());
     let racers: Vec<_> = (1..=8u8)
         .map(|c| spawn_append(if c % 2 == 0 { &a } else { &b }, 1, 0, vec![page(0, c)]))
         .collect();
@@ -277,8 +277,8 @@ async fn writers_racing_at_one_sequence_land_exactly_one() {
 async fn a_stress_of_writers_on_one_stream_leaves_it_contiguous() {
     const ATTEMPTS: u64 = 25;
     let path = database();
-    let a = Arc::new(SqliteStore::open(&path).await.unwrap());
-    let b = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let a = Arc::new(open(&path).await.unwrap());
+    let b = Arc::new(open(&path).await.unwrap());
     let s = stream(1);
     let writers: Vec<_> = (1..=6u8)
         .map(|c| {
@@ -315,8 +315,8 @@ async fn a_stress_of_writers_on_one_stream_leaves_it_contiguous() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_change_token_holds_across_concurrent_reads_and_moves_with_every_commit() {
     let path = database();
-    let store = Arc::new(SqliteStore::open(&path).await.unwrap());
-    let other = SqliteStore::open(&path).await.unwrap();
+    let store = Arc::new(open(&path).await.unwrap());
+    let other = open(&path).await.unwrap();
     append(&*store, stream(1), 0, &[page(0, 1)]).await.unwrap();
     let before = store.change_token().await.unwrap();
     let readers: Vec<_> = (0..16)

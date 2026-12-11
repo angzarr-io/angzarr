@@ -36,6 +36,15 @@ runtime is retired and to be brought back (README, "Retired").
   copyleft fails the gate. Changing `deny.toml` needs a stated reason.
 - **Crates know no application.** Anything specific to one application belongs in
   that application's repository.
+- **angzarr is a library; the host is in control (IoC).** A crate never opens its
+  own connections or clients, reads env vars, config files or well-known paths,
+  starts a runtime or threads, installs global state (subscriber, panic hook,
+  signal handler), or binds a socket. It takes them from the host (a NATS client,
+  a tonic channel or listener, held-open DB connections, a `Wait`, a meter), and
+  every default is overridable. Opt-in launching (the child host) is allowed.
+  Tests build a component the way a host does, passing in what it uses, and
+  where a resource is the contract (connections opened, threads started) a test
+  counts it: results alone never show a per-call connection.
 - A crate that touches files does it through rust-support's `file_system::Fs`
   (as `sqlite-store-opener` does), and a test's files live under a
   `file_system::Rooted::temp` filesystem or a `test_dir::TestDir`, never a bare
@@ -85,7 +94,7 @@ Use `just`, never plain cargo for the gates; `just --list`. Each gate prints one
 `ok` line, or `FAIL`, the extract and a log in `target/logs/<gate>.log`
 (`VERBOSE=1` shows all). `just test` runs cargo-nextest (targets with
 `harness = false` run by `cargo test`); `just test-pkg <crate>...` is the quick
-loop; purging is the cargo feature `purge` (off by default; the default build is append-only, no `Purge` API), and `just check` lints and tests in BOTH flavours (`lint-purge`, `test-purge` beside `lint`, `test`); the embedded crates' own tests dev-depend on themselves with `purge`, so `just plain-purge` (`scripts/plain-purge-check.sh`, a probe crate on their default features) is what proves `Purge`, `Kernel::purge`, `App::purge` and `App::purge_in` absent from the plain build; `just selftest` tests the gates; `just test-ignored` runs the `#[ignore]`d tests, weekly in CI (`ignored-tests.yml`), never in `check` or a hook; core's own recipes (images,
+loop; purging is the cargo feature `purge` (off by default; the default build is append-only, no `Purge` API), and `just check` lints and tests in BOTH flavours (`lint-purge`, `test-purge` beside `lint`, `test`); the embedded crates' own tests dev-depend on themselves with `purge`, so `just plain-purge` (`scripts/plain-purge-check.sh`, a probe crate on their default features) is what proves `Purge`, `Kernel::purge`, `App::purge` and `App::purge_in` absent from the plain build; `just router-no-grpc` (`scripts/router-no-grpc-check.sh`) proves angzarr-router's dependency graph free of tonic and the service stubs (R10); `just selftest` tests the gates; `just test-ignored` runs the `#[ignore]`d tests, weekly in CI (`ignored-tests.yml`), never in `check` or a hook; core's own recipes (images,
 per-crate justfiles) are the `core` module: `just core::check-shared-crates`.
 
 - Hooks are lefthook's (`just hooks-install`, once per clone). Pre-commit: fmt of

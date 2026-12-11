@@ -1,37 +1,30 @@
-//! A coordinator served over gRPC, as a remote writer reaches one: core's
-//! server (angzarr-coordinator-grpc), its edge behind a bearer gate, in
-//! front of an [`App`] whose one aggregate, `table`, is a hand-written
-//! aggregate. Its command half is the App's exposure seam ([`App::serve`]),
-//! the path a host's listener takes, a refusal answered as the refused
-//! answer and a kernel failure as its router error's key, args and status.
-//! Its fact half is [`App::record`].
+//! A coordinator served over gRPC, as a remote writer reaches one: an
+//! application whose one aggregate, `table`, is a hand-written aggregate,
+//! served by angzarr-embedded-serve (its `ServedApp` behind core's server
+//! and a bearer gate), as an embedded application is served.
 
-use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use angzarr_coordinator::angzarr_coordinator_base::{Answer, Answered, Code, Coded};
 use angzarr_coordinator::{
-    Allowlist, Arrival as GateArrival, BodyKind, Commands, Coordinator, Credential, Gate,
-    Principal, Reach, Served as ServedAggregates, Unauthenticated,
+    Allowlist, Arrival as GateArrival, BodyKind, Credential, Gate, Principal, Unauthenticated,
 };
-use angzarr_coordinator_grpc::{BoundEndpoint, Edge, Listener, Running, ServedReads, Server};
+use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::router::CommandHandler;
 use angzarr_embedded::v1::{
-    component_descriptor, AggregateDescriptor, CommandBook, CommandDescriptor, ComponentDescriptor,
-    Cover, EventBook, EventPage, FactDescriptor, ReferenceBook, StateDescriptor, Uuid,
+    component_descriptor, AggregateDescriptor, CommandDescriptor, ComponentDescriptor, Cover,
+    EventPage, FactDescriptor, StateDescriptor, Uuid,
 };
-use angzarr_embedded::{Any, Failure, Registry, Sampled, Timestamp};
+use angzarr_embedded::{Any, Registry, Sampled, Timestamp};
+/// The App as angzarr-embedded-serve links it: this crate built as a
+/// library, not the copy under test, whose `App` is another type.
+use angzarr_embedded_serve::angzarr_embedded_host as served_host;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::BoxFuture;
-use angzarr_reads::Reads;
 use tonic::transport::{Channel, Endpoint};
-
-use crate::{App, Arrival, Expose, OneStore};
 
 /// The one aggregate served.
 pub const AGGREGATE: &str = "table";
@@ -139,107 +132,18 @@ fn table_descriptor() -> ComponentDescriptor {
 }
 
 /// The application served: the table on a memory store.
-pub type TableApp = App<OneStore<MemoryStore>>;
+pub type TableApp = served_host::App<served_host::OneStore<MemoryStore>>;
 
-/// The App as the coordinator's command half, as a host's listener puts
-/// it in front of the edge.
-struct Served {
-    app: Arc<TableApp>,
-    minted: AtomicU64,
-}
-
-impl Served {
-    /// The moment and a fresh command id for one request.
-    fn sampled(&self) -> Sampled {
-        let n = self.minted.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut id = [0x70; 16];
-        id[8..].copy_from_slice(&n.to_be_bytes());
-        Sampled {
-            now: Timestamp {
-                seconds: n as i64,
-                nanos: 0,
-            },
-            command_id: Uuid::from_bytes(id),
-        }
-    }
-}
-
-impl ServedAggregates for Served {
-    fn reach(&self, aggregate: &str) -> Reach {
-        match aggregate == AGGREGATE {
-            true => Reach::Loopback,
-            false => Reach::None,
-        }
-    }
-}
-
-/// The kernel's failure as the coordinator answers it: the router's error
-/// (a kernel failure's spec key) as its key, args and status; anything
-/// else INTERNAL under the fixture's own key.
-fn coded_of(failure: &Failure<Infallible>) -> Coded {
-    let router = match failure {
-        Failure::Kernel(kernel) => kernel.as_coded(),
-        _ => None,
-    };
-    let Some(router) = router else {
-        return Coded::new(
-            Code::Internal,
-            "served-kernel-failure",
-            [("cause".to_string(), failure.to_string())],
-        );
-    };
-    Coded::new(
-        Code::from_number(router.grpc as i32).unwrap_or(Code::Internal),
-        router.code,
-        router.extras,
-    )
-}
-
-impl Commands for Served {
-    type Failure = Coded;
-
-    fn unknown_aggregate(&self, aggregate: &str) -> Coded {
-        Coded::new(
-            Code::NotFound,
-            "served-unknown-aggregate",
-            [("aggregate".to_string(), aggregate.to_string())],
-        )
-    }
-
-    fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Coded>> {
-        Box::pin(async move {
-            let sampled = self.sampled();
-            let answered = self
-                .app
-                .serve(book, Arrival::Loopback, &sampled)
-                .await
-                .map_err(|unserved| coded_of(unserved.answer()))?;
-            Ok(match answered {
-                angzarr_embedded::Answered::Accepted { events, delivery } => {
-                    Answer::Accepted(Answered { events, delivery })
-                }
-                angzarr_embedded::Answered::Refused(refusal) => Answer::Refused(refusal),
-            })
-        })
-    }
-
-    fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, Coded>> {
-        Box::pin(async move {
-            let sampled = self.sampled();
-            let cover = book.cover.clone();
-            let handled =
-                (self.app.record(book, &sampled).await).map_err(|failure| coded_of(&failure))?;
-            let events = (handled.books().into_iter())
-                .find(|book| book.cover == cover)
-                .unwrap_or(EventBook {
-                    cover,
-                    ..EventBook::default()
-                });
-            Ok(Answered {
-                events: Some(events),
-                delivery: handled.delivery(),
-            })
-        })
+/// The moment and a fresh command id for request `n` (from 1).
+fn sampled(n: u64) -> Sampled {
+    let mut id = [0x70; 16];
+    id[8..].copy_from_slice(&n.to_be_bytes());
+    Sampled {
+        now: Timestamp {
+            seconds: n as i64,
+            nanos: 0,
+        },
+        command_id: Uuid::from_bytes(id),
     }
 }
 
@@ -308,22 +212,24 @@ pub fn table_registry() -> Registry {
     registry
 }
 
-/// The table, served on a loopback TCP port behind the bearer gate.
+/// The table, served on a loopback TCP port behind the bearer gate, as
+/// angzarr-embedded-serve serves an embedded application.
 pub async fn serve() -> Coordinated {
-    let app = App::builder(OneStore::new(MemoryStore::new()), table_registry())
+    use served_host::{App, Expose, OneStore};
+    let store = MemoryStore::new();
+    let app = App::builder(OneStore::new(store.clone()), table_registry())
         .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())
         .start()
         .await;
     let app = Arc::new(app);
-    let commands = Served {
-        app: Arc::clone(&app),
-        minted: AtomicU64::new(0),
-    };
-    let reads = ServedReads::new(Reads::new(Arc::new(MemoryStore::new())), BTreeMap::new());
-    let edge = Edge::new(Arc::new(Coordinator::new(commands, reads, Runner)));
-    let running = Server::builder()
-        .add_edge(edge)
-        .listen(Listener::tcp("127.0.0.1:0".parse().unwrap()))
+    let minted = AtomicU64::new(0);
+    let commands = angzarr_embedded_serve::ServedApp::new(Arc::clone(&app), move || {
+        sampled(minted.fetch_add(1, Ordering::SeqCst) + 1)
+    });
+    let reads = angzarr_embedded_serve::reads(store, angzarr_embedded_serve::exposed(&app));
+    let edge = angzarr_embedded_serve::edge(commands, reads, Runner);
+    let listener = Listener::tcp("127.0.0.1:0".parse().unwrap());
+    let running = angzarr_embedded_serve::serve(Server::builder().listen(listener), edge)
         .bind()
         .await
         .expect("binds");

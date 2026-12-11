@@ -1,10 +1,10 @@
 //! PolicyDispatch's ReactToRefusal: the one refusal path through the policy's
 //! ONE refusal callback (decision 14.89), handed the refused command as it
 //! was sent, the destination's typed refusal, packed, and the full context
-//! (decision 14.126), and answering in React's shape: the domestic fact
-//! as one output for the trigger's root, caused by the trigger event
-//! (decision 14.140), or a bug; a policy written by hand with no callback
-//! answers ANGZARR_REASON_NO_REFUSAL_HANDLER.
+//! (decision 14.126), and answering in React's shape (decision 14.140):
+//! outputs, commands or facts, to any aggregate its sends lists, each
+//! caused by the trigger event, or a bug; a policy written by hand with no
+//! callback answers ANGZARR_REASON_NO_REFUSAL_HANDLER.
 
 use std::sync::{Arc, Mutex};
 
@@ -74,11 +74,12 @@ fn trigger_book() -> pb::EventBook {
     }
 }
 
-fn request() -> cpb::ReactToRefusalRequest {
-    cpb::ReactToRefusalRequest {
+fn request() -> crate::pb::RefusedCommand {
+    crate::pb::RefusedCommand {
         trigger: Some(trigger_book()),
         command: Some(sent(3, 0)),
         refusal: Some(insufficient()),
+        instance: None,
     }
 }
 
@@ -97,9 +98,10 @@ type Seen = Arc<
     >,
 >;
 
-/// The buy-in's policy to the wallet, its one callback translating an
-/// InsufficientFunds into the buy-in fact FundsUnavailable, and every other
-/// refusal a Bug.
+/// The buy-in's policy to the wallet, its one callback answering an
+/// InsufficientFunds with two outputs, the buy-in fact FundsUnavailable for
+/// the trigger's root and a ReleaseFunds command for wallet 4, and every
+/// other refusal a Bug.
 fn buyin_wallet(seen: Seen) -> PolicyDispatch {
     PolicyDispatch::new("buyin-wallet", "wallet").on_refused(move |command, refusal, ctx| {
         seen.lock().unwrap().push((
@@ -114,29 +116,51 @@ fn buyin_wallet(seen: Seen) -> PolicyDispatch {
             return Err(CodedError::bug("UNHANDLED_REFUSAL", []).into());
         }
         let funds = InsufficientFunds::decode(refusal.value.as_slice()).expect("decodes");
-        Ok(any_of(&FundsUnavailable {
-            available: funds.available,
-        }))
+        let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
+        Ok(vec![
+            crate::policy::fact(
+                root,
+                any_of(&FundsUnavailable {
+                    available: funds.available,
+                }),
+            ),
+            crate::policy::command(
+                Some(uuid_of(4)),
+                any_of(&ReleaseFunds {
+                    amount: funds.requested,
+                }),
+            ),
+        ])
     })
 }
 
-// The callback's answer is React's shape (decision 14.140): its fact, one
-// output for the trigger's root, naming the trigger event as its cause.
+// The callback's answer is React's shape (decision 14.140): every output it
+// answers, in order, commands and facts alike, each naming the trigger
+// event as its cause; the router addresses none of them.
 #[test]
-fn react_to_refusal_answers_the_callbacks_fact_for_the_trigger_caused_by_it() {
+fn react_to_refusal_answers_the_callbacks_outputs_caused_by_the_trigger() {
     let answer = buyin_wallet(Seen::default())
         .react_to_refusal(&request())
         .expect("translated");
     assert_eq!(
         answer,
         cpb::ReactResponse {
-            outputs: vec![cpb::Output {
-                root: Some(uuid_of(7)),
-                body: Some(cpb::output::Body::Fact(any_of(&FundsUnavailable {
-                    available: 100
-                }))),
-                cause: Some(pb::Sequence::at(3)),
-            }],
+            outputs: vec![
+                cpb::Output {
+                    root: Some(uuid_of(7)),
+                    body: Some(cpb::output::Body::Fact(any_of(&FundsUnavailable {
+                        available: 100
+                    }))),
+                    cause: Some(pb::Sequence::at(3)),
+                },
+                cpb::Output {
+                    root: Some(uuid_of(4)),
+                    body: Some(cpb::output::Body::Command(any_of(&ReleaseFunds {
+                        amount: 150
+                    }))),
+                    cause: Some(pb::Sequence::at(3)),
+                },
+            ],
         }
     );
 }
@@ -221,7 +245,7 @@ fn with_no_callback_translate_is_no_refusal_handler() {
     assert_eq!(err.extras.get("command_type"), Some(&hold_funds().type_url));
     assert_eq!(err.grpc, crate::error::GrpcCode::Internal);
     let err = PolicyDispatch::new("p", "wallet")
-        .react_to_refusal(&cpb::ReactToRefusalRequest::default())
+        .react_to_refusal(&crate::pb::RefusedCommand::default())
         .expect_err("no callback");
     assert_eq!(err.extras.get("command_type"), Some(&String::new()));
 }
@@ -240,10 +264,10 @@ fn an_empty_request_reaches_the_callback_as_empty_parts() {
             ctx.trigger.sequence,
             ctx.trigger.meta.cloned(),
         ));
-        Ok(Any::default())
+        Ok(vec![crate::policy::fact(None, Any::default())])
     });
     assert_eq!(
-        policy.react_to_refusal(&cpb::ReactToRefusalRequest::default()),
+        policy.react_to_refusal(&crate::pb::RefusedCommand::default()),
         Ok(cpb::ReactResponse {
             outputs: crate::policy::caused_by(
                 vec![crate::policy::fact(None, Any::default())],
@@ -268,8 +292,18 @@ fn an_empty_request_reaches_the_callback_as_empty_parts() {
 #[test]
 fn there_is_one_callback_per_policy() {
     let policy = PolicyDispatch::new("p", "wallet")
-        .on_refused(|_c, _r, _x| Ok(any_of(&BuyInFailed { requested: 1 })))
-        .on_refused(|_c, _r, _x| Ok(any_of(&BuyInFailed { requested: 2 })));
+        .on_refused(|_c, _r, _x| {
+            Ok(vec![crate::policy::fact(
+                None,
+                any_of(&BuyInFailed { requested: 1 }),
+            )])
+        })
+        .on_refused(|_c, _r, _x| {
+            Ok(vec![crate::policy::fact(
+                None,
+                any_of(&BuyInFailed { requested: 2 }),
+            )])
+        });
     assert_eq!(
         facts_of(policy.react_to_refusal(&request()).expect("translated")),
         [any_of(&BuyInFailed { requested: 2 })]

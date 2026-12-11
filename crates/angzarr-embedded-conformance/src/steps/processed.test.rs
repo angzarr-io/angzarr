@@ -347,10 +347,22 @@ fn edition_purged(w: &mut Coordinator, edition: String, order: String) {
     futures_ready(w.store.purge(stream, head));
 }
 
+/// Edition `edition` ended through the kernel's EndEdition (decision
+/// 14.129), as an application ends one.
+#[given(regex = r#"^edition "([\w-]+)" is ended$"#)]
+async fn edition_is_ended(w: &mut Coordinator, edition: String) {
+    let store = w.store.clone();
+    w.end_edition(store, &edition).await;
+    let ended = w.ended.last().expect("EndEdition answered");
+    assert!(matches!(ended, Ok(n) if *n > 0), "{ended:?}");
+}
+
+/// The purge succeeded: the When step's purge panics on a refusal. An
+/// ended stream's end stays, before its tombstone (decision 14.144).
 #[then(
-    regex = r#"^the edition "([\w-]+)" of order "([\w-]+)" ends with a tombstone at sequence (\d+)$"#
+    regex = r#"^(?:the purge succeeds, and )?the edition "([\w-]+)" of order "([\w-]+)" ends with a tombstone(?: at sequence (\d+))?$"#
 )]
-fn edition_ends(w: &mut Coordinator, edition: String, order: String, n: u64) {
+fn edition_ends(w: &mut Coordinator, edition: String, order: String, n: String) {
     let cover = in_edition(w, &order, &edition);
     let pages = stored(w, &cover);
     let last = pages.last().expect("a stream");
@@ -358,7 +370,9 @@ fn edition_ends(w: &mut Coordinator, edition: String, order: String, n: u64) {
         angzarr_embedded::angzarr_ports::tombstone::is(last),
         "{last:?}"
     );
-    assert_eq!(last.plain_sequence(), n);
+    if let Ok(n) = n.parse::<u64>() {
+        assert_eq!(last.plain_sequence(), n);
+    }
     assert!(
         pages.iter().any(angzarr_embedded::angzarr_ports::is_fork),
         "its fork is kept"

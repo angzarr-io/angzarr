@@ -4,10 +4,15 @@
 //! Every request is evaluated in one order: identify; the operation is
 //! allowed (the principal's [`Allowlist`](crate::Allowlist)); reach admits
 //! every aggregate named; the gate owns every stream named; stamp; handle. Any
-//! failure after identify is [`Denied`]: the audit sink gets the real reason
-//! and the caller is answered exactly as the endpoint answers an aggregate it
-//! does not serve. Only a bad credential ([`Unauthenticated`]) is shown,
-//! and, once the gate has admitted it, a malformed input
+//! failure after identify is [`Denied`]: the audit sink gets the real reason,
+//! and the caller is answered as [`Denied::answered`] says: a caller not
+//! allowed the request (its operation, its body or type, a stream it names)
+//! PERMISSION_DENIED naming the operation
+//! ([`PermissionDenied`](crate::PermissionDenied), decision 14.143; the
+//! owner's ruling 2026-12-10, everywhere), an aggregate not served as far as
+//! the request arrived from exactly as the endpoint answers an aggregate it
+//! does not serve. A bad credential ([`Unauthenticated`]) is shown, and,
+//! once the gate has admitted it, a malformed input
 //! ([`NoProvenance`](crate::NoProvenance)).
 
 use std::sync::Arc;
@@ -133,7 +138,7 @@ impl<C, R, G: Gate> Session<'_, C, R, G> {
     }
 
     /// The real reason `denied` goes to the audit sink, and back, for the
-    /// caller to answer as a missing aggregate.
+    /// caller to be answered as [`Denied::answered`] says.
     pub(crate) fn refuse(&self, denied: Denied) -> Denied {
         if let Some(sink) = &self.coordinator.audit {
             sink.denied(self.principal.identity(), self.arrival, &denied);
@@ -193,19 +198,19 @@ mod commands {
     use angzarr_proto::v1::{CommandBook, Cover, ReferenceBook};
 
     use super::Session;
-    use crate::{AdminOp, Commands, Denied, Gate, NoProvenance, Served, Synced, Unimplemented};
+    use crate::{AdminOp, Commands, Denied, Gate, NoProvenance, PermissionDenied, Served, Synced};
 
     impl<C: Commands + Served, R, G: Gate> Session<'_, C, R, G> {
         /// DECISION: the command, through the gate, to the endpoint's
         /// `handle`.
         pub async fn handle(&self, book: CommandBook) -> Result<Answer, C::Failure> {
-            let book = self.admit(book).await?;
+            let book = self.admit("handle", book).await?;
             self.coordinator.commands.handle(book).await
         }
 
         /// ASYNC: as `handle`, to the endpoint's `handle_async`.
         pub async fn handle_async(&self, book: CommandBook) -> Result<(), C::Failure> {
-            let book = self.admit(book).await?;
+            let book = self.admit("handle_async", book).await?;
             self.coordinator.commands.handle_async(book).await
         }
 
@@ -215,7 +220,7 @@ mod commands {
             book: CommandBook,
             projectors: Vec<String>,
         ) -> Result<Answer<Synced>, C::Failure> {
-            let book = self.admit(book).await?;
+            let book = self.admit("handle_sync", book).await?;
             self.coordinator
                 .commands
                 .handle_sync(book, projectors)
@@ -224,7 +229,7 @@ mod commands {
 
         /// The fact, through the gate, to the endpoint's `record`.
         pub async fn record(&self, book: ReferenceBook) -> Result<Answered, C::Failure> {
-            let book = self.admit_fact(book).await?;
+            let book = self.admit_fact("record", book).await?;
             self.coordinator.commands.record(book).await
         }
 
@@ -234,7 +239,7 @@ mod commands {
             book: ReferenceBook,
             projectors: Vec<String>,
         ) -> Result<Synced, C::Failure> {
-            let book = self.admit_fact(book).await?;
+            let book = self.admit_fact("record_sync", book).await?;
             self.coordinator
                 .commands
                 .record_sync(book, projectors)
@@ -242,14 +247,13 @@ mod commands {
         }
 
         /// `EndEdition`: an administration the principal's allowlist must
-        /// list. Refused, it is answered exactly as an endpoint that does
-        /// not implement it (the real reason audited), so nothing about the
-        /// endpoint can be learned by a caller who may not use it.
+        /// list. Refused, it is PERMISSION_DENIED with the operation (the
+        /// real reason audited; decision 14.143), and nothing is written.
         pub async fn end_edition(&self, name: String) -> Result<(), C::Failure> {
             self.ensure_valid().await?;
             if let Err(denied) = self.allowlist().permits_admin(AdminOp::EndEdition) {
                 self.refuse(denied);
-                return Err(Unimplemented {
+                return Err(PermissionDenied {
                     operation: AdminOp::EndEdition.as_str(),
                 }
                 .coded()
@@ -268,17 +272,22 @@ mod commands {
             }
         }
 
-        /// The gate's order for a command: still valid; the body allowed;
-        /// reach; ownership; stamp; the stamped book checked again; then
-        /// its provenance (malformed, shown: the gate admitted the aggregate).
-        async fn admit(&self, book: CommandBook) -> Result<CommandBook, C::Failure> {
+        /// The gate's order for a command sent by `operation`: still
+        /// valid; the body allowed; reach; ownership; stamp; the stamped
+        /// book checked again; then its provenance (malformed, shown: the
+        /// gate admitted the aggregate).
+        async fn admit(
+            &self,
+            operation: &'static str,
+            book: CommandBook,
+        ) -> Result<CommandBook, C::Failure> {
             self.ensure_valid().await?;
             let aggregate = aggregate_of(book.cover.as_ref());
             let check = |book: &CommandBook| {
                 self.allowlist()
                     .permits(book)
                     .and_then(|()| self.check_cover(book.cover.as_ref()))
-                    .map_err(|denied| self.unserved(&aggregate, denied))
+                    .map_err(|denied| self.unserved(operation, &aggregate, denied))
             };
             check(&book)?;
             let stamped = self.coordinator.gate.stamp(self.principal.identity(), book);
@@ -289,14 +298,18 @@ mod commands {
 
         /// The gate's order for a fact, as [`admit`](Session::admit) a
         /// command's.
-        async fn admit_fact(&self, book: ReferenceBook) -> Result<ReferenceBook, C::Failure> {
+        async fn admit_fact(
+            &self,
+            operation: &'static str,
+            book: ReferenceBook,
+        ) -> Result<ReferenceBook, C::Failure> {
             self.ensure_valid().await?;
             let aggregate = aggregate_of(book.cover.as_ref());
             let check = |book: &ReferenceBook| {
                 self.allowlist()
                     .permits_fact(book)
                     .and_then(|()| self.check_cover(book.cover.as_ref()))
-                    .map_err(|denied| self.unserved(&aggregate, denied))
+                    .map_err(|denied| self.unserved(operation, &aggregate, denied))
             };
             check(&book)?;
             let stamped = self
@@ -324,11 +337,15 @@ mod commands {
             }
         }
 
-        /// `denied` audited, and the caller answered as the endpoint answers
-        /// an aggregate it does not serve.
-        fn unserved(&self, aggregate: &str, denied: Denied) -> C::Failure {
-            self.refuse(denied);
-            self.coordinator.commands.unknown_aggregate(aggregate)
+        /// `denied` audited, and the caller of `operation` answered as
+        /// [`Denied::answered`] says: PERMISSION_DENIED, or, for an
+        /// aggregate not served where the request arrived from, as the
+        /// endpoint answers an aggregate it does not serve.
+        fn unserved(&self, operation: &'static str, aggregate: &str, denied: Denied) -> C::Failure {
+            match self.refuse(denied).answered(operation) {
+                Some(permission) => permission.coded().into(),
+                None => self.coordinator.commands.unknown_aggregate(aggregate),
+            }
         }
     }
 

@@ -832,15 +832,16 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   the step again.
 - **A refusal is Translated into a fact** (decision 14.89). A command its
   target refuses with a typed refusal reaches its policy's ONE ReactToRefusal
-  callback (`Policy::on_refused`, the router's `ReactToRefusalRequest`: the
+  callback (`Policy::on_refused`, handed core's `RefusedCommand`: the
   trigger, the refused `CommandBook` as sent and the typed refusal;
   `Refused` in Rust). The fact it answers (`ReactResponse.fact`, a
   payload) goes to the stream of the triggering event as a step of its
   own, a `ReferenceBook` whose `fact_id` and correlation are the refused
   command's and whose produced provenance names the trigger and the
   policy. A policy that does not translate answers a
-  bug (`ANGZARR_REASON_NO_REFUSAL_HANDLER`), and the refused command is
-  dead-lettered with its refusal. The target recorded nothing. A reaction
+  bug (`ANGZARR_REASON_NO_REFUSAL_HANDLER`), and the request its callback
+  was handed (the trigger's book, the refused command and the refusal) is
+  dead-lettered whole, `rejected_refusal` (decision 14.151). The target recorded nothing. A reaction
   the framework refuses (its edition stream not forked, a process manager
   with no instance) is dead-lettered and never translated.
 - **Resumed by position.** A policy's position on a source stream is the
@@ -1247,9 +1248,12 @@ pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String;   // prefix, comp
 ```
 
 A letter's payload is what could not be taken, exactly one of: a
-command, `rejected_command` (a client's or a policy's, as sent), or the
-`rejected_events` that set off a failed policy step or projector. A fact
-is never a payload. Its why (`AngzarrDeadLetter.why`, decision 14.101) is
+command, `rejected_command` (a client's or a policy's, as sent); the
+`rejected_events` that set off a failed policy step or projector; a
+policy's fact parked at its destination's retry cap, `rejected_fact`
+(decision 14.147); or a failing refusal callback's request,
+`rejected_refusal` (the trigger's book, the refused command and the
+refusal; decision 14.151). Its why (`AngzarrDeadLetter.why`, decision 14.101) is
 exactly one of:
 
 - `refusal`: a policy's command its destination refused with a typed

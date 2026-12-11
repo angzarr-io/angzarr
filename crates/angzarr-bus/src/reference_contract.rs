@@ -348,6 +348,11 @@ impl<R: Recover<Error = StoreError>> Recover for Faulted<'_, R> {
             down: self.down,
         }
     }
+    /// Never faulted: the faults are a gap's fill and a reference's
+    /// resolution ([`Harness::fail_reads`](super::Harness::fail_reads)).
+    async fn heads(&self, aggregate: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.inner.heads(aggregate).await
+    }
 }
 
 impl<P: crate::Pages<Error = StoreError>> crate::Pages for FaultedPages<'_, P> {

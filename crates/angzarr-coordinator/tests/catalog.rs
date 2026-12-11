@@ -25,6 +25,7 @@ fn coordinator_errors_have_catalog_messages() {
         "angzarr-coordinator-hidden",
         "angzarr-coordinator-unimplemented",
         "angzarr-coordinator-unauthenticated",
+        "angzarr-coordinator-permission-denied",
         "angzarr-coordinator-no-provenance",
         "angzarr-coordinator-denied-not-exposed",
         "angzarr-coordinator-denied-type-not-allowed",

@@ -22,11 +22,10 @@ prost-types = "0.14"
 # angzarr's shared storage contract (one async trait set, its errors and
 # codes): angzarr-embedded's store ports are these, pinned with angzarr-proto at the
 # same rev of angzarr core (both crates moved there from angzarr-project), so
-# both share one set of wire types. Its `opentelemetry` feature is the
-# metrics port's default implementation (the OpenTelemetry metrics API, no
-# SDK, no exporter: the application installs its provider), the kernel's
-# default measure; the one dependency it adds is `opentelemetry`.
-angzarr-ports = { path = "../angzarr-ports", features = ["opentelemetry"] }
+# both share one set of wire types. Its `opentelemetry` feature (this
+# crate's `opentelemetry`, off by default) is the metrics port's
+# OpenTelemetry implementation.
+angzarr-ports = { path = "../angzarr-ports" }
 # angzarr's bus interface (angzarr core's angzarr-bus): the trait a bus
 # hosted on a kernel implements, with projector and policy subscriptions.
 angzarr-bus = { path = "../angzarr-bus" }
@@ -52,6 +51,14 @@ angzarr-store-sqlite = { path = "../angzarr-store-sqlite", optional = true }
 [features]
 # Re-export angzarr-store-sqlite.
 sqlite = ["dep:angzarr-store-sqlite"]
+# The kernel's default measure is the global OpenTelemetry meter provider's
+# (angzarr-ports' `opentelemetry` feature: the OpenTelemetry metrics API, no
+# SDK, no exporter; the application installs its provider); the one
+# dependency it adds is `opentelemetry`. OFF by default: the host opts in,
+# and without it the kernel measures through what the host hands it
+# (`Kernel::metrics`), else nothing, so a host that brings its own measures
+# (a browser's) links no metrics API.
+opentelemetry = ["angzarr-ports/opentelemetry"]
 # The kernel's test support (`angzarr_embedded::testing`), for an
 # application's tests: angzarr-ports' MemoryStore and FaultyStore (its
 # `memory` and `faulty` features), and the pipeline on one stream in memory,

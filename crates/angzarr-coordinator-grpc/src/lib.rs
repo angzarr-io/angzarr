@@ -8,20 +8,28 @@
 //!   input of either provenance, through the gate; a business refusal is an
 //!   OK answer carrying the typed refusal, never a status) and an
 //!   `EditionAdminService` (`EndEdition`, for a principal whose allowlist
-//!   names it; `ForkStream` and `ListEditions` are UNIMPLEMENTED, keyed);
-//!   with `reads`, an `EventQueryService` (`GetEvents`, and `ListStreams`
-//!   with its aggregate filter, each stream one the caller may list; the
-//!   other RPCs are UNIMPLEMENTED, keyed). On every request the arrival is
+//!   names it, anyone else refused PERMISSION_DENIED; `ForkStream` and
+//!   `ListEditions` are UNIMPLEMENTED, keyed); with `reads`, an
+//!   `EventQueryService` (`GetEvents`, and `ListStreams` with its aggregate
+//!   filter, each stream one the caller may list, a caller that may not
+//!   list refused PERMISSION_DENIED; the other RPCs are UNIMPLEMENTED,
+//!   keyed). On every request the arrival is
 //!   the one its listener declared ([`arrival_of`]) and the credential is
 //!   the `authorization` bearer ([`bearer`]), handed to the gate's
 //!   `identify`; a refused request is the status the gate's contract names
-//!   (UNAUTHENTICATED for a bad or revoked credential, the endpoint's own
-//!   unknown-aggregate for anything else the gate forbids). [`Server::add_edge`]
+//!   (UNAUTHENTICATED for a bad or revoked credential; PERMISSION_DENIED,
+//!   naming the operation, for a request the caller is not allowed, a
+//!   denied read of a stream included; the endpoint's own unknown-aggregate,
+//!   or for a read an absent stream, for an aggregate beyond the arrival's
+//!   reach). [`Server::add_edge`]
 //!   adds the services.
 //! - With `subscribe` (off by default; it needs `reads`), an
 //!   `EventStreamService`: `Subscribe` to one stream (`StreamFrom`) or to
-//!   every stream of one aggregate on one timeline (`AggregateFrom`, each listed
-//!   stream from its cursor, any other from its start), served by
+//!   every stream of one aggregate (`AggregateFrom`, each listed stream
+//!   from its cursor, any other from its start) in every edition, an
+//!   edition stream its own pages under its edition's cover, or, with
+//!   `OneEdition`, on that one timeline, each stream as the edition reads
+//!   it (decision 14.142), served by
 //!   [`Server::add_event_stream`] for a read half that [`Follows`]. The
 //!   gate is asked as for a subscribe read (`ReadOp::Subscribe`); each
 //!   stream's pages from its resume point (inclusive; a position is the
@@ -30,16 +38,18 @@
 //!   committed after (live), with no gap and no duplicate: the subscription
 //!   keeps the next sequence it owes each stream, reads from it, and drops
 //!   what it has delivered. An aggregate subscription lists its aggregate's
-//!   streams at every read, so a stream that starts later is read from its
-//!   start. It goes live on the store's commit push
+//!   streams at every read, so a stream that starts later, or is forked
+//!   later into an edition it reads, is read from its start. It goes live on the store's commit push
 //!   (`angzarr_ports::CommitNotify`, armed before every read) and polls the
 //!   store's change token as the fallback for commits the push cannot see
 //!   (another process's), every [`Follow::poll`]. The gate's `still_valid`
 //!   is asked again every [`Follow::revalidate_every`] wakes, and a revoked
-//!   caller's stream ends UNAUTHENTICATED. A stream the caller may not
-//!   subscribe to is answered as an absent one that never grows: the call
-//!   is accepted, nothing of it is delivered, and the stream stays open
-//!   until the caller leaves or is revoked. Each subscriber's server-side
+//!   caller's stream ends UNAUTHENTICATED. A subscription the caller may
+//!   not have (the operation, or a stream it names) is refused
+//!   PERMISSION_DENIED at the call; a stream beyond the arrival's reach is
+//!   an absent one that never grows (the call accepted, nothing of it
+//!   delivered, the stream open until the caller leaves or is revoked); an
+//!   aggregate subscription is sent only the streams the caller may follow. Each subscriber's server-side
 //!   buffer holds at most [`Follow::buffer`] books; when it is full the
 //!   subscription reads no further until the subscriber takes one
 //!   (backpressure; a commit push is a flag, never queued). A buffer that
@@ -67,7 +77,11 @@
 //!   0700 that we own (created if missing); a stale socket file is replaced,
 //!   a live one refused, a file that is not a socket never touched; the
 //!   socket is removed on shutdown and on drop. TCP listens where it is
-//!   told. The [`Arrival`] is declared per listener: loopback by default
+//!   told. A listener the host bound itself is served through
+//!   [`Listener::incoming`] (its connections, the arrival it declares): the
+//!   server binds nothing for it and its socket policy is the host's. A
+//!   host that serves the services from a tonic server of its own declares
+//!   their arrival with [`DeclareArrival`]. The [`Arrival`] is declared per listener: loopback by default
 //!   for a Unix socket, from the bind address for TCP (loopback bind:
 //!   loopback, wider: ip); declaring loopback on a wider bind is a
 //!   [`ListenError`] at bind, declaring wider than the bind is allowed (the
@@ -130,7 +144,7 @@ mod query;
 #[cfg(feature = "subscribe")]
 mod subscribe;
 
-pub use arrival::{arrival_for_bind, arrival_of, Arrival, Reach};
+pub use arrival::{arrival_for_bind, arrival_of, Arrival, DeclareArrival, Reach};
 pub use bearer::{bearer, AuthorizationError, Bearer};
 pub use edge::Edge;
 pub use error::ListenError;

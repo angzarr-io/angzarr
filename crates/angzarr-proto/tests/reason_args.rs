@@ -118,6 +118,7 @@ fn every_declared_name_has_its_constant() {
         reason_args::EXT_ERR_TXT,
         reason_args::FIELD,
         reason_args::FIRST_SEQUENCE,
+        reason_args::EVENT_TYPE,
         reason_args::ID,
         reason_args::INPUT_TYPE,
         reason_args::KEY,

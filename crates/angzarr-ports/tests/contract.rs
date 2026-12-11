@@ -68,6 +68,12 @@
 //!   head; one above main's head is a conflict
 //!   (`a_fork_below_mains_head_lands_at_its_stated_sequence`,
 //!   `a_fork_above_mains_head_is_a_conflict`).
+//! - **RULED(14.142) A fork names its parent:** main, or an edition that
+//!   holds the stream; the forked stream reads its parent's timeline below
+//!   its fork, walked back to main
+//!   (`a_stream_forked_from_an_edition_reads_through_its_ancestors`), and
+//!   a parent edition with no fork of it is refused `EditionNotForked`
+//!   (`a_fork_from_an_edition_needs_the_parent_to_hold_the_stream`).
 //! - **RULED(14.129) Editions end, never deleted:** `EndEdition` lists an
 //!   edition's forked streams by their forks and appends one
 //!   `EditionEnded` meta-event (`is_ended`) to each not yet ended
@@ -75,9 +81,10 @@
 //!   no-op per stream
 //!   (`ending_an_edition_appends_an_edition_ended_to_each_forked_stream`,
 //!   `ending_an_edition_again_ends_only_what_has_not_ended`). An ended
-//!   stream takes no more events, a tombstone included
-//!   (`an_ended_stream_takes_no_more_events`,
-//!   `an_ended_stream_is_not_purged`). Only a fork makes an edition: a
+//!   stream takes no more events (`an_ended_stream_takes_no_more_events`);
+//!   in the purge build it is purged as any stream is, keeping its fork
+//!   and its end, so it stays ended (decision 14.144,
+//!   `an_ended_stream_is_purged_and_stays_ended`). Only a fork makes an edition: a
 //!   step's position on a stream of an edition no stream is forked in is
 //!   refused `EditionNotFound` (`only_a_fork_makes_an_edition`).
 //! - **RULED(12) One trait set,** `Send` except on `wasm32`

@@ -5,6 +5,7 @@
 
 hidden = a request for "{ $aggregate }" from { $arrival } was answered as an unknown aggregate: its reach is { $reach }
 unimplemented = this endpoint does not implement { $operation }
+permission-denied = the caller is not allowed { $operation }
 unauthenticated = the credential is missing, stale or revoked
 no-provenance = the { $input } names neither provenance arm
 denied-not-exposed = the request for "{ $aggregate }" from { $arrival } was refused: its reach is { $reach }

@@ -59,7 +59,9 @@
 //! transport, the coordinator's role whether in process or distributed:
 //! positions, dedup by the mark, order and gaps recovered through a
 //! [`Recover`] (the event store's, [`StoreRead`], unless the transport
-//! re-sends), references resolved through a [`Resolve`], attempts and the
+//! re-sends), the catch-up from it of what came before the live feed
+//! attached ([`Recover::heads`]; the feed is opened at
+//! [`Start::Now`]), references resolved through a [`Resolve`], attempts and the
 //! [`RetryPolicy`], its own retries ([`Patience`]), credit, and the stop and drain of a serve; its
 //! handlers are reached through a [`Dispatch`]. A transport is assembled from shared components: the
 //! [`CreditGate`], [`Delayed`] for held deliveries, and the recovery and

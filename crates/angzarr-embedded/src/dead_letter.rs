@@ -3,8 +3,10 @@
 //!
 //! angzarr dead-letters what it cannot deliver and has no caller to
 //! answer: a policy's command given up on, a reactor's malformed output, a
-//! projector's or a policy's own failure. A fact never is (decision
-//! 14.120): its sender is answered, and retries. angzarr-embedded is in
+//! projector's or a policy's own failure, and a policy's fact its
+//! destination's own bug keeps from being recorded, parked at the retry
+//! cap (decision 14.147). Any other fact is not: its sender is answered,
+//! and retries (decision 14.120). angzarr-embedded is in
 //! process, so there is no queue and no relay. Every letter goes three
 //! ways:
 //!
@@ -107,7 +109,8 @@ pub trait DeadLetterLog: Send + Sync {
 /// as `name=value` in name order, a value quoted where it would not parse
 /// back, `coded_diagnostic::quote`; a typed refusal's type name), then a
 /// retried step's `retry_count`, and the command's
-/// `command_id` and `stream`, or the events' first `sequence` and
+/// `command_id` and `stream`, the events' first `sequence` and `stream`,
+/// or a refusal callback's refused `command_id` and its trigger's
 /// `stream`, as the letter holds. Built from angzarr's own
 /// `AngzarrDeadLetter`, so a line and an angzarr DLQ entry say the same
 /// things.
@@ -147,11 +150,22 @@ pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String {
                 fields.push(("stream".to_string(), cover_text(cover)));
             }
         }
+        // A policy's fact parked at its destination (decision 14.147).
         Some(Payload::RejectedFact(book)) => {
             if let Some(id) = book.page.as_ref().and_then(|p| p.fact_id.as_ref()) {
                 fields.push(("fact_id".to_string(), id.to_string()));
             }
             if let Some(cover) = &book.cover {
+                fields.push(("stream".to_string(), cover_text(cover)));
+            }
+        }
+        // A failing refusal callback's request (decision 14.151): the
+        // refused command's id, on its trigger's stream.
+        Some(Payload::RejectedRefusal(request)) => {
+            if let Some(id) = refused_id(request) {
+                fields.push(("command_id".to_string(), id.to_string()));
+            }
+            if let Some(cover) = request.trigger.as_ref().and_then(|t| t.cover.as_ref()) {
                 fields.push(("stream".to_string(), cover_text(cover)));
             }
         }
@@ -206,10 +220,6 @@ impl<'a> Component<'a> {
 pub(crate) enum Cause<'a> {
     /// A kernel error: a bug, a conflict, a cap.
     Kernel(&'a KernelError),
-    /// A reaction the kernel stamped (a policy's output, a refusal fact)
-    /// that its own check refused: a bug. Its letter's payload is the
-    /// reaction.
-    Malformed(&'a Malformed),
     /// A policy's output its check refused, the answer refused with it: a
     /// bug, whose letter's payload is the event it answered
     /// (`rejected_events`), the output never delivered (C-0736): `named`,
@@ -227,8 +237,8 @@ pub(crate) fn write(log: &dyn DeadLetterLog, payload: Payload, component: Compon
 }
 
 /// Write the dead letter for `command`, which its aggregate could not take
-/// for the kernel's `error`: none for a fact, which is never dead-lettered
-/// (decision 14.120).
+/// for the kernel's `error`: none for a fact, which is parked only at its
+/// retry cap ([`write_at_cap`]; decisions 14.120 and 14.147).
 pub(crate) fn write_command(
     log: &dyn DeadLetterLog,
     catalog: &Catalog,
@@ -253,9 +263,9 @@ pub(crate) fn rejected(command: &Identified) -> Option<Payload> {
     command.to_command().map(Payload::RejectedCommand)
 }
 
-/// Write the dead letter for `payload` (a command, or a projector's
-/// events), whose step at `component` failed for the retryable `cause`
-/// after `retries` retries ([`at_cap`]).
+/// Write the dead letter for `payload` (a command, a projector's events,
+/// or a parked fact), whose step at `component` failed for the retried
+/// `cause` after `retries` retries ([`at_cap`]).
 pub(crate) fn write_at_cap(
     log: &dyn DeadLetterLog,
     payload: Payload,
@@ -287,9 +297,9 @@ pub(crate) fn letter(payload: Payload, component: Component, cause: Cause) -> An
     }
 }
 
-/// The dead letter for `payload` (a command, or a projector's events),
-/// whose step at `component` failed for the retryable `cause` after
-/// `retries` retries: its reason the failure's own key and args as last
+/// The dead letter for `payload` (a command, a projector's events, or a
+/// parked fact), whose step at `component` failed for the retried `cause`
+/// after `retries` retries: its reason the failure's own key and args as last
 /// answered, never the retry cap's (decision 14.48, as amended), with its
 /// retry count. It names `component` and its kind.
 pub(crate) fn at_cap(
@@ -320,7 +330,6 @@ pub(crate) fn why(cause: &Cause, payload: &Payload) -> Why {
         Cause::Kernel(KernelError::Malformed(malformed)) => {
             malformed_reason(malformed, named(payload))
         }
-        Cause::Malformed(malformed) => malformed_reason(malformed, named(payload)),
         Cause::MalformedReaction { malformed, named } => malformed_reason(malformed, *named),
         Cause::Kernel(KernelError::Router(error)) => coded(error),
         Cause::Kernel(error) => error
@@ -520,7 +529,8 @@ impl DeadLetterLog for CallLetters<'_> {
 
 /// `letter`, keyed as the store keeps it: about the stream and place its
 /// payload names (events: their stream and first sequence; a command: its
-/// stream and id), or else `trigger`'s, the event its step ran on (a
+/// stream and id; a refusal callback's request: its trigger's stream and
+/// the refused command's id), or else `trigger`'s, the event its step ran on (a
 /// policy's command the kernel booked malformed has neither stream nor
 /// id). `None` for one about nothing it can name, which only the log
 /// keeps.
@@ -538,9 +548,26 @@ fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<De
                 .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
                 .map(DeadLetterAt::Command),
         ),
-        // The kernel parks no fact: a fact it cannot record is retried
-        // (docs/design/command-handling.md §3), so it is only logged.
-        Some(Payload::RejectedFact(_)) | None => None,
+        // A parked fact, by its id on the stream it was sent to.
+        Some(Payload::RejectedFact(book)) => book.cover.clone().zip(
+            book.page
+                .as_ref()
+                .and_then(|p| p.fact_id.as_ref())
+                .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
+                .map(DeadLetterAt::Command),
+        ),
+        // A failing refusal callback's request, on its trigger's stream
+        // (dead-letters.md: the stream concerned is the trigger's) at the
+        // refused command's id: each refused command of one trigger keeps
+        // its own letter.
+        Some(Payload::RejectedRefusal(request)) => (request.trigger.as_ref())
+            .and_then(|trigger| trigger.cover.clone())
+            .zip(
+                refused_id(request)
+                    .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
+                    .map(DeadLetterAt::Command),
+            ),
+        None => None,
     };
     let (stream, at) = named
         .filter(|(cover, _)| StreamRef::try_from(cover).is_ok())
@@ -548,6 +575,19 @@ fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<De
             trigger.map(|(cover, sequence)| (cover.clone(), DeadLetterAt::Sequence(sequence)))
         })?;
     Some(DeadLetter { stream, at, letter })
+}
+
+/// A failing refusal callback's payload: the request it was handed, whole
+/// (rejected_refusal; decision 14.151), so a redrive re-runs that callback.
+pub(crate) fn refusal(request: angzarr_proto::v1::RefusedCommand) -> Payload {
+    Payload::RejectedRefusal(Box::new(request))
+}
+
+/// The id of the command a refusal callback's request holds.
+fn refused_id(request: &angzarr_proto::v1::RefusedCommand) -> Option<&angzarr_proto::v1::Uuid> {
+    (request.command.as_ref())
+        .and_then(|book| book.page.as_ref())
+        .and_then(|page| page.command_id.as_ref())
 }
 
 #[cfg(test)]

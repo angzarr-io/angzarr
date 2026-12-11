@@ -13,7 +13,7 @@ use angzarr_proto::v1::{
     ClientProvenance, CommandBook, CommandCause, CommandDescriptor, CommandOptions, CommandPage,
     ComponentDescriptor, ComponentKind, ConflictMode, Cover, DeliveryOutcome, Diagnostic,
     EditionCreated, EditionEnded, EventDescriptor, EventMeta, EventPage, EventRef, FactCause,
-    FactOptions, FactOrigin, FactPage, Handling, MetaEvent, PolicyDescriptor,
+    FactDescriptor, FactOptions, FactOrigin, FactPage, Handling, MetaEvent, PolicyDescriptor,
     ProcessManagerDescriptor, Produced, ProjectorDescriptor, ReferenceBook, Sequence, Snapshot,
     StateDescriptor, Uuid,
 };
@@ -478,17 +478,18 @@ fn a_component_descriptor_names_its_kind_by_arm() {
         .encode_to_vec(),
         [ld(1), 1, b'a']
     );
-    // AggregateDescriptor: aggregate 1, state 2, commands 3, events 4;
-    // CommandDescriptor: type_name 1, conflict 2 (a varint), refuses 3.
+    // AggregateDescriptor: aggregate 1, state 2, commands 3, events 4,
+    // facts 5; CommandDescriptor: type_name 1, conflict 2 (a varint),
+    // refuses 3, emits 4.
     assert_eq!(
         tags(&AggregateDescriptor {
             aggregate: "d".into(),
             state: Some(StateDescriptor::default()),
             commands: vec![CommandDescriptor::default()],
             events: vec![EventDescriptor::default()],
-            ..Default::default()
+            facts: vec![FactDescriptor::default()],
         }),
-        [ld(1), ld(2), ld(3), ld(4)]
+        [ld(1), ld(2), ld(3), ld(4), ld(5)]
     );
     assert_eq!(
         CommandDescriptor {

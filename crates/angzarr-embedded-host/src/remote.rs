@@ -345,7 +345,7 @@ impl PolicyComponent for RemotePolicyHandler {
     /// kernel addresses and identifies (decisions 14.42 and 14.89).
     async fn react_to_refusal(
         &self,
-        req: &cpb::ReactToRefusalRequest,
+        req: &angzarr_router::pb::RefusedCommand,
     ) -> Result<cpb::ReactResponse, CodedError> {
         let req = req.clone();
         self.inner

@@ -121,7 +121,7 @@ impl<P: PolicyComponent> PolicyComponent for DescribedPolicy<P> {
 
     fn react_to_refusal(
         &self,
-        req: &cpb::ReactToRefusalRequest,
+        req: &angzarr_router::pb::RefusedCommand,
     ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
         self.policy.react_to_refusal(req)
     }

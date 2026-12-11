@@ -1,6 +1,7 @@
-# fixtures/v2-documented.yaml at version 4: the steps add no key, so
-# the reset window, the scaffold and the snapshots are their defaults.
-schema_version: 4
+# fixtures/v2-documented.yaml at version 5: the steps add no key, so
+# the reset window, the scaffold, the snapshots, the environment's
+# inheritance and the start's polling and backoff are their defaults.
+schema_version: 5
 
 component:
   - name: table

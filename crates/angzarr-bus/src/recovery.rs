@@ -49,6 +49,15 @@ pub trait Recover: MaybeSend + MaybeSync {
     /// the first absent one; an error mid-way is a hold, and the next
     /// recovery starts again from the mark.
     fn recover<'a>(&'a self, stream: &'a Cover, from: u64, to: u64) -> Self::Pages<'a>;
+
+    /// Every stream of `aggregate` the source holds, each with its head
+    /// (the next sequence it will record): where a subscription catches up
+    /// from (angzarr-project's A23; the store's `covers` and `head`,
+    /// `EventQueryService.ListStreams` with its aggregate filter over gRPC).
+    fn heads(
+        &self,
+        aggregate: &str,
+    ) -> impl Future<Output = Result<Vec<(Cover, u64)>, Self::Error>> + MaybeSend;
 }
 
 /// Resolution: a reference (or a claim check) to its event.
@@ -96,6 +105,15 @@ impl<S: EventRead> Recover for StoreRead<'_, S> {
             read: VecDeque::new(),
             ended: false,
         }
+    }
+
+    async fn heads(&self, aggregate: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
+        let mut heads = Vec::new();
+        for cover in self.store.covers(aggregate).await? {
+            let head = self.store.head(StreamRef::try_from(&cover)?).await?;
+            heads.push((cover, head.next_sequence));
+        }
+        Ok(heads)
     }
 }
 

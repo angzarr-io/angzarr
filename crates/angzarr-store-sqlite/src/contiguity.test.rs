@@ -13,8 +13,7 @@ use prost::Message;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Connection};
 
-use super::SqliteStore;
-use crate::test_database::database;
+use crate::test_database::{database, open};
 
 /// SQLite's extended result code for a constraint a trigger raised: told
 /// from a key's (`SQLITE_CONSTRAINT_PRIMARYKEY`, 1555), so a refusal is the
@@ -24,12 +23,7 @@ const SQLITE_CONSTRAINT_TRIGGER: &str = "1811";
 /// A migrated store's file at `path`, and a connection of the test's own
 /// to it, under the store's feet.
 async fn migrated(path: &Path) -> SqliteConnection {
-    SqliteStore::open(path)
-        .await
-        .unwrap()
-        .close()
-        .await
-        .unwrap();
+    open(path).await.unwrap().close().await.unwrap();
     SqliteConnectOptions::new()
         .filename(path)
         .connect()
@@ -181,7 +175,7 @@ async fn an_editions_first_row_lands_at_mains_next_sequence_or_below() {
 #[tokio::test]
 async fn the_stores_own_writes_run_on_under_the_rule() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     let s = main_stream("tasks", 1);
     assert_eq!(append(&store, s, 0, &[page(0, 1), page(1, 2)]).await, Ok(2));
     assert_eq!(append(&store, s, 2, &[page(2, 3)]).await, Ok(3));
@@ -202,7 +196,7 @@ async fn the_stores_own_writes_run_on_under_the_rule() {
 async fn a_purges_tombstone_lands_at_the_head_and_the_stream_runs_on() {
     use angzarr_ports::{tombstone, Purge};
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     let s = main_stream("tasks", 1);
     append(&store, s, 0, &[page(0, 1), page(1, 2), page(2, 3)])
         .await

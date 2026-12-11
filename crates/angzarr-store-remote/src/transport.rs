@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -23,14 +24,41 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tonic::codegen::tokio_stream::{self, Stream, StreamExt, StreamMap};
 use tonic::Status;
 
-/// How many received events a run holds unhandled before it stops reading
-/// its subscriptions: the transport's own flow control then closes, and the
-/// writer drops the subscriber as too slow, which resubscribes from its
-/// cursors losing nothing (queries-and-subscriptions.md section 5).
-const HOLD: usize = 64;
+/// How a [`SubscribeTransport`] paces its reads: each a host's to set,
+/// each at its documented default until set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubscribeSettings {
+    /// How many received events a run holds unhandled before it stops
+    /// reading its subscriptions: the transport's own flow control then
+    /// closes, and the writer drops the subscriber as too slow, which
+    /// resubscribes from its cursors losing nothing
+    /// (queries-and-subscriptions.md section 5). More holds more memory and
+    /// rides out a longer stall without a resubscribe. Default
+    /// [`SubscribeSettings::DEFAULT_HOLD`].
+    pub hold: NonZeroUsize,
+    /// How long a delivery held without a delay of its own waits before it
+    /// is offered again. Default [`SubscribeSettings::DEFAULT_HELD`].
+    pub held: Duration,
+}
 
-/// How long a delivery held without a delay waits before it is offered again.
-const HELD: Duration = Duration::from_millis(50);
+impl SubscribeSettings {
+    /// The hold by default: 64 events.
+    pub const DEFAULT_HOLD: NonZeroUsize = match NonZeroUsize::new(64) {
+        Some(hold) => hold,
+        None => NonZeroUsize::MIN,
+    };
+    /// The wait of a delivery held without a delay, by default: 50 ms.
+    pub const DEFAULT_HELD: Duration = Duration::from_millis(50);
+}
+
+impl Default for SubscribeSettings {
+    fn default() -> SubscribeSettings {
+        SubscribeSettings {
+            hold: SubscribeSettings::DEFAULT_HOLD,
+            held: SubscribeSettings::DEFAULT_HELD,
+        }
+    }
+}
 
 /// Subscribes to the writer's events. A run lists the streams of each
 /// aggregate of its scope (`ListStreams`, its aggregate filter), then subscribes
@@ -51,11 +79,19 @@ pub struct SubscribeTransport {
 }
 
 impl SubscribeTransport {
-    /// A transport over `store` (where the bus reads, too).
+    /// A transport over `store` (where the bus reads, too), on the default
+    /// [`SubscribeSettings`].
     pub fn new(store: &RemoteStore) -> SubscribeTransport {
+        SubscribeTransport::with(store, SubscribeSettings::default())
+    }
+
+    /// A transport over `store` (where the bus reads, too), paced as
+    /// `settings` say.
+    pub fn with(store: &RemoteStore, settings: SubscribeSettings) -> SubscribeTransport {
         SubscribeTransport {
             pumped: Pumped::new(Subscribed {
                 store: store.clone(),
+                settings,
             }),
         }
     }
@@ -77,6 +113,7 @@ impl Transport for SubscribeTransport {
 /// The subscriptions as a pull transport: opens a [`Books`] feed per run.
 struct Subscribed {
     store: RemoteStore,
+    settings: SubscribeSettings,
 }
 
 impl PullTransport for Subscribed {
@@ -115,6 +152,7 @@ impl PullTransport for Subscribed {
             calls: AsyncMutex::new(StreamMap::new()),
             state: Mutex::new(state),
             changed: Notify::new(),
+            settings: self.settings,
         };
         for at in 0..feed.timelines.len() {
             feed.join(at).await?;
@@ -167,6 +205,7 @@ struct Books<'s> {
     state: Mutex<State>,
     /// A settlement freed a stream or returned a delivery.
     changed: Notify,
+    settings: SubscribeSettings,
 }
 
 /// A delivery of `page` of `stream`.
@@ -241,10 +280,10 @@ impl Books<'_> {
         Ok(next)
     }
 
-    /// Whether [`HOLD`] received events wait to be handed out: the run
+    /// Whether the settings' hold of received events wait to be handed out: the run
     /// reads its subscriptions no further until a delivery is handed out.
     fn holds_enough(&self) -> bool {
-        self.state().queue.len() >= HOLD
+        self.state().queue.len() >= self.settings.hold.get()
     }
 
     /// Queue the events of a received `book` not received before, each
@@ -317,7 +356,7 @@ impl Feed for Books<'_> {
             // Offered again once it has waited, its stream kept in order so
             // nothing of the stream overtakes it. The wait is its own, never
             // the settlement's: a stop is not made to wait for it.
-            let when = Instant::now() + after.unwrap_or(HELD);
+            let when = Instant::now() + after.unwrap_or(self.settings.held);
             state.queue.push_front((token.clone(), Some(when)));
         }
         state.out.remove(&token.key);
