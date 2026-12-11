@@ -1553,7 +1553,10 @@ mod resume {
 
         // The first process: `left`'s event committed, its step never run.
         {
-            let store = SqliteStore::open(&db).await.unwrap();
+            let store = angzarr_store_sqlite::connect::to_write(&db, &Default::default())
+                .await
+                .map(SqliteStore::over)
+                .unwrap();
             let mut registry = Registry::new();
             left(&mut registry);
             let log = MemoryDeadLetters::new();

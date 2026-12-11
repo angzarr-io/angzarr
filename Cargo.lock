@@ -425,7 +425,6 @@ dependencies = [
  "angzarr-ports",
  "angzarr-reads",
  "coded-diagnostic",
- "futures-executor",
  "prost",
  "prost-types",
  "sea-query",

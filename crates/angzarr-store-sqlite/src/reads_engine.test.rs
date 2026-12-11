@@ -11,6 +11,7 @@ use angzarr_ports::contract::{
 use angzarr_reads::angzarr_coordinator_base::{Code, Refusal};
 use angzarr_reads::{Query, Reads, Select};
 
+use crate::test_database::open_in_memory;
 use crate::SqliteStore;
 
 fn cover(aggregate: &str, n: u8, edition: Option<&str>) -> Cover {
@@ -37,7 +38,7 @@ fn sequences(book: &EventBook) -> Vec<u64> {
 
 /// A store with `player` 1 holding two events on main.
 async fn player() -> Reads<SqliteStore> {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     append(
         &store,
         main_stream("player", 1),

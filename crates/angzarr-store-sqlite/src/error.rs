@@ -41,11 +41,14 @@ pub enum SqlError {
     /// SQLite answered no row to `PRAGMA data_version`, which always has
     /// one.
     NoDataVersion,
-    /// The one connection of a store that holds exactly one (a store in
-    /// memory, or a store's watch) was lost: connecting again would give a
-    /// new database in memory, or a change token that could miss a commit,
+    /// A connection the store held was lost, and its pool connects no
+    /// more: connecting again would give a new database in memory, a
+    /// change token that could miss a commit, or an open a call pays for,
     /// so it is refused.
     ConnectionLost,
+    /// A store opened by a host that refuses migrations at the open, with
+    /// some pending: `applied` is its level, `latest` the build's.
+    MigrationsPending { applied: u64, latest: u64 },
     /// A stored root of `length` bytes, not a UUID's 16.
     BadRoot { length: usize },
     /// A dead letter's stored place, of `kind` and `length` bytes: neither
@@ -63,6 +66,7 @@ impl SqlError {
             SqlError::DamagedFile { .. } => code!("damaged-file"),
             SqlError::NoDataVersion => code!("no-data-version"),
             SqlError::ConnectionLost => code!("connection-lost"),
+            SqlError::MigrationsPending { .. } => code!("migrations-pending"),
             SqlError::BadRoot { .. } => code!("bad-root"),
             SqlError::BadDeadLetterPlace { .. } => code!("bad-dead-letter-place"),
         }
@@ -85,6 +89,10 @@ impl SqlError {
                 vec![("errno", Arg::Uint(*errno)), text(detail)]
             }
             SqlError::NoDataVersion | SqlError::ConnectionLost => Vec::new(),
+            SqlError::MigrationsPending { applied, latest } => vec![
+                ("applied", Arg::Uint(*applied)),
+                ("latest", Arg::Uint(*latest)),
+            ],
             SqlError::BadRoot { length } => vec![("length", Arg::Uint(*length as u64))],
             SqlError::BadDeadLetterPlace { kind, length } => vec![
                 ("kind", Arg::Uint(*kind)),
@@ -215,6 +223,10 @@ pub fn errors() -> Vec<SqlError> {
         },
         SqlError::NoDataVersion,
         SqlError::ConnectionLost,
+        SqlError::MigrationsPending {
+            applied: 2,
+            latest: 9,
+        },
         SqlError::BadRoot { length: 3 },
         SqlError::BadDeadLetterPlace { kind: 0, length: 2 },
     ])
@@ -307,6 +319,12 @@ pub(crate) fn bad_root(length: usize) -> StoreError {
 /// SQLite answered no row to `PRAGMA data_version`.
 pub(crate) fn no_data_version() -> StoreError {
     StoreError::Unavailable(SqlError::NoDataVersion.cause())
+}
+
+/// A store with migrations pending, opened by settings that refuse them:
+/// its level, `applied`, and the build's, `latest`.
+pub(crate) fn migrations_pending(applied: u64, latest: u64) -> StoreError {
+    StoreError::Unavailable(SqlError::MigrationsPending { applied, latest }.cause())
 }
 
 /// A backup's destination that could not be created, with the operating

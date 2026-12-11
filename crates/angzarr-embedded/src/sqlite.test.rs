@@ -307,7 +307,7 @@ async fn a_database_path_never_lands_on_a_leftover() {
     std::fs::create_dir(&*root).unwrap();
     let leftover = database_in(&root, || "taken".to_string());
     {
-        let store = SqliteStore::open(&leftover).await.unwrap();
+        let store = open(&leftover).await.unwrap();
         handle::<toys::Account>(&store, &toys::registry(), open_account())
             .await
             .unwrap();
@@ -315,7 +315,7 @@ async fn a_database_path_never_lands_on_a_leftover() {
     std::mem::forget(leftover);
     let mut names = ["taken", "free"].into_iter().map(str::to_string);
     let path = database_in(&root, || names.next().unwrap());
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     assert_eq!(pages(&store, &cover("account", 1)).await.len(), 0);
 }
 
@@ -346,7 +346,7 @@ async fn a_snapshot_at_or_past_the_head_is_not_used() {
     let registry = registry();
     let stream = cover("tally", 1);
     for sequence in [2, 5] {
-        let store = SqliteStore::open_in_memory().await.unwrap();
+        let store = open_in_memory().await.unwrap();
         for id in [1, 2] {
             handle::<Tally>(&store, &registry, add(stream.clone(), id, 1))
                 .await
@@ -378,7 +378,7 @@ async fn a_snapshot_at_or_past_the_head_is_not_used() {
 #[tokio::test]
 async fn a_command_to_an_edition_is_refused_and_writes_nothing() {
     let registry = registry();
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let stream = cover_in("tally", 1, "what-if");
     let failure = handle::<Tally>(&store, &registry, add(stream.clone(), 1, 1))
         .await
@@ -407,14 +407,14 @@ async fn a_command_and_its_policy_step_each_commit_and_survive_reopening() {
     registry.policy(Bookkeeping).unwrap();
     let path = database();
     {
-        let store = SqliteStore::open(&path).await.unwrap();
+        let store = open(&path).await.unwrap();
         for book in [open_account(), deposit(2, 25)] {
             handle::<toys::Account>(&store, &registry, book)
                 .await
                 .unwrap();
         }
     }
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     assert_eq!(pages(&store, &cover("account", 1)).await.len(), 2);
     assert_eq!(pages(&store, &ledger_cover()).await.len(), 2);
     let account = cover("account", 1);
@@ -434,7 +434,7 @@ async fn a_rejected_policy_step_on_a_file_keeps_the_commands_commit() {
     registry.policy(Bookkeeping).unwrap();
     let path = database();
     {
-        let store = SqliteStore::open(&path).await.unwrap();
+        let store = open(&path).await.unwrap();
         handle::<toys::Account>(&store, &registry, open_account())
             .await
             .unwrap();
@@ -445,7 +445,7 @@ async fn a_rejected_policy_step_on_a_file_keeps_the_commands_commit() {
                 .unwrap();
         assert_eq!(failure.recovery(), Recovery::Bug);
     }
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     assert_eq!(pages(&store, &cover("account", 1)).await.len(), 2);
     assert_eq!(
         pages(&store, &ledger_cover()).await.len(),
@@ -462,7 +462,7 @@ async fn resume_after_reopening_runs_what_a_crash_left_owed() {
     registry.policy(Bookkeeping).unwrap();
     let path = database();
     {
-        let store = SqliteStore::open(&path).await.unwrap();
+        let store = open(&path).await.unwrap();
         let plain = toys::registry();
         for book in [open_account(), deposit(2, 25)] {
             handle::<toys::Account>(&store, &plain, book).await.unwrap();
@@ -471,12 +471,12 @@ async fn resume_after_reopening_runs_what_a_crash_left_owed() {
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     for (round, expected) in [(0, 2), (1, 0)] {
-        let store = SqliteStore::open(&path).await.unwrap();
+        let store = open(&path).await.unwrap();
         let resumed = kernel.resume(&store, &sampled(20 + round)).await.unwrap();
         let landed: usize = resumed.books().iter().map(|b| b.pages.len()).sum();
         assert_eq!(landed, expected, "round {round}");
     }
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     let book = crate::v1::EventBook {
         pages: pages(&store, &ledger_cover()).await,
         ..Default::default()
@@ -498,7 +498,7 @@ async fn resume_after_reopening_runs_what_a_crash_left_owed() {
 /// command (no transaction left open, no lock held).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_panicking_decide_writes_nothing_and_frees_the_handle() {
-    let store = Arc::new(SqliteStore::open_in_memory().await.unwrap());
+    let store = Arc::new(open_in_memory().await.unwrap());
     let stream = cover("tally", 1);
     let registry = registry();
     let refused = handle::<Tally>(&store, &registry, add(stream.clone(), 1, -1))
@@ -527,8 +527,8 @@ async fn a_panicking_decide_writes_nothing_and_frees_the_handle() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_same_command_through_two_handles_on_one_file_applies_once() {
     let path = database();
-    let one = SqliteStore::open(&path).await.unwrap();
-    let two = SqliteStore::open(&path).await.unwrap();
+    let one = open(&path).await.unwrap();
+    let two = open(&path).await.unwrap();
     let registry = registry();
     let book = add(cover("tally", 1), 1, 5);
     let (a, b) = tokio::join!(
@@ -576,7 +576,7 @@ async fn the_same_command_through_two_handles_on_one_file_applies_once() {
 #[ignore = "a measurement: run with --ignored to print a command's round trips"]
 async fn measure_a_commands_round_trips() {
     let registry = registry();
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let stream = cover("tally", 1);
     let mut spent = Vec::new();
     for id in 1..=40 {
@@ -623,7 +623,7 @@ impl crate::angzarr_router::router::ProjectorHandler for Quiet {
 #[tokio::test]
 async fn a_caught_up_catch_up_reads_each_stream_once() {
     let registry = registry();
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let mut spent = Vec::new();
     let mut had = 0u8;
     for streams in [5u8, 10] {
@@ -663,7 +663,7 @@ async fn a_caught_up_catch_up_reads_each_stream_once() {
 async fn a_resumes_round_trips_grow_with_its_streams_linearly() {
     let mut registry = toys::registry();
     registry.policy(Bookkeeping).unwrap();
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let mut spent = Vec::new();
@@ -700,7 +700,7 @@ async fn a_resume_over_a_purged_stream_calls_no_policy_and_keeps_every_position(
     use crate::Purge;
     let mut registry = toys::registry();
     registry.policy(Bookkeeping).unwrap();
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let [kept, purged] = [cover("account", 1), cover("account", 2)];
@@ -727,4 +727,19 @@ async fn a_resume_over_a_purged_stream_calls_no_policy_and_keeps_every_position(
         };
         assert_eq!(store.position(key).await, Ok(2));
     }
+}
+
+/// A store over connections the store crate's `connect` made to the file
+/// at `path`, as a host opens one to write.
+async fn open(path: &Path) -> Result<SqliteStore, StoreError> {
+    Ok(SqliteStore::over(
+        angzarr_store_sqlite::connect::to_write(path, &Default::default()).await?,
+    ))
+}
+
+/// A store over a database in memory's one connection.
+async fn open_in_memory() -> Result<SqliteStore, StoreError> {
+    Ok(SqliteStore::over(
+        angzarr_store_sqlite::connect::in_memory(&Default::default()).await?,
+    ))
 }
