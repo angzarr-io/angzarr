@@ -1,14 +1,8 @@
-angzarr is licensed per crate. There is no single licence for this repository.
+angzarr is licensed under either of
 
-Each crate directory holds the licence files of its group (LICENSE-AGPL,
-LICENSE-EXCEPTION, LICENSE-APACHE, LICENSE-BSD), and the table in README.md
-says which crate is in which group. The texts are at the root:
+  LICENSE-APACHE  Apache License 2.0
+  LICENSE-BSD     BSD 3-Clause License
 
-  LICENSE-AGPL             GNU Affero General Public License, version 3
-  LICENSE-EXCEPTION        the runtime exception, for crates of group B
-  LICENSE-GRPC-PERMISSION  the AGPL section 7 permission for programs that only
-                           use the published gRPC API
-  LICENSE-APACHE           Apache License 2.0
-  LICENSE-BSD              BSD 3-Clause License
-
-Files outside crates/ are Apache-2.0 OR BSD-3-Clause unless a file says otherwise.
+at your option (SPDX: Apache-2.0 OR BSD-3-Clause). Every crate carries both
+files beside its Cargo.toml. Files outside crates/ are under the same terms
+unless a file says otherwise.
