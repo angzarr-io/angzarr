@@ -153,7 +153,11 @@ fn tally_handlers(
 fn registry() -> Registry {
     let mut registry = Registry::new();
     registry
-        .register::<Tally>(Upcaster::new("tally-up", "tally"), tally_handlers)
+        .register::<Tally>(
+            crate::toys::generated::<Tally>(),
+            Upcaster::new("tally-up", "tally"),
+            tally_handlers,
+        )
         .unwrap();
     registry
 }

@@ -128,10 +128,12 @@ pub trait Aggregate: Sized + 'static {
     /// The full version of the build the aggregate is (types.proto,
     /// `EventMeta.rules_version`): its crate's `CARGO_PKG_VERSION`, the
     /// version angzarr-build writes into its descriptor, never a label
-    /// chosen by hand (`#[aggregate]` and `#[process_manager]` give
-    /// `env!("CARGO_PKG_VERSION")`). The aggregate is registered at it, and its
-    /// answers report it; the kernel reads it only to choose which
-    /// snapshots to offer ([`Catalog::snapshot_usable`](super::Catalog::snapshot_usable)).
+    /// chosen by hand. A generated aggregate is registered at it
+    /// ([`Registry::aggregate`](super::Registry::aggregate)); one written by
+    /// hand is registered at its descriptor's
+    /// ([`Registry::register`](super::Registry::register)). The kernel reads
+    /// the registered one to choose which snapshots to offer
+    /// ([`Catalog::snapshot_usable`](super::Catalog::snapshot_usable)).
     const RULES_VERSION: &'static str;
 
     /// Fold one event into the state, given where it sits: `page`, the
@@ -152,8 +154,11 @@ pub trait Aggregate: Sized + 'static {
     /// The kernel judges a stale command by its mode, and a refusal its
     /// command does not declare is the handler's bug,
     /// `ANGZARR_REASON_UNDECLARED_REFUSAL` (decision 14.124). A command not
-    /// listed is STRICT and cannot refuse. `#[aggregate]` and angzarr-build
-    /// generate it from the declarations; none by default.
+    /// listed is STRICT and cannot refuse. Generated from the proto, and
+    /// read only where a generated aggregate is registered
+    /// ([`Registry::aggregate`](super::Registry::aggregate)): one written by
+    /// hand declares nothing in Rust, its descriptor does
+    /// ([`Registry::register`](super::Registry::register)). None by default.
     fn commands() -> Vec<angzarr_proto::v1::CommandDescriptor> {
         Vec::new()
     }
@@ -161,7 +166,8 @@ pub trait Aggregate: Sized + 'static {
     /// The events the aggregate stores, as its descriptor lists them
     /// (`AggregateDescriptor.events`): each one's full name and the events
     /// it commutes with, which a stale COMMUTATIVE command is judged by
-    /// (pipeline.md §5). None by default.
+    /// (pipeline.md §5). Read as [`Aggregate::commands`] is. None by
+    /// default.
     fn events() -> Vec<angzarr_proto::v1::EventDescriptor> {
         Vec::new()
     }
@@ -171,7 +177,7 @@ pub trait Aggregate: Sized + 'static {
     /// and the events it emits. A fact's answer holding an event its emits
     /// does not list is the handler's bug,
     /// `ANGZARR_REASON_UNDECLARED_EVENT`; a fact not listed emits none.
-    /// None by default.
+    /// Read as [`Aggregate::commands`] is. None by default.
     fn facts() -> Vec<angzarr_proto::v1::FactDescriptor> {
         Vec::new()
     }

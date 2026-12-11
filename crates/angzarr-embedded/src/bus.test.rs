@@ -1586,12 +1586,16 @@ fn failing_ledger(how: fn() -> angzarr_router::error::HandlerError) -> Registry 
     .unwrap();
     let upcaster = crate::Upcaster::new("ledger-upcaster", "ledger");
     registry
-        .register::<Ledger>(upcaster, move |mut table| {
-            for url in <crate::toys::ledger::Record as crate::Payload>::type_urls() {
-                table = table.on_command(crate::type_name(&url), move |_, _, _| Err(how()));
-            }
-            table
-        })
+        .register::<Ledger>(
+            crate::toys::generated::<Ledger>(),
+            upcaster,
+            move |mut table| {
+                for url in <crate::toys::ledger::Record as crate::Payload>::type_urls() {
+                    table = table.on_command(crate::type_name(&url), move |_, _, _| Err(how()));
+                }
+                table
+            },
+        )
         .unwrap();
     registry
 }

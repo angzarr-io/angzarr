@@ -29,6 +29,7 @@ fn misconfiguration_is_refused_at_registration() {
     assert_eq!(
         registry
             .register::<Account>(
+                crate::toys::generated::<Account>(),
                 Upcaster::new("u", "account"),
                 crate::toys::handlers::<crate::toys::Account>()
             )
@@ -42,6 +43,7 @@ fn misconfiguration_is_refused_at_registration() {
     assert_eq!(
         fresh
             .register::<Account>(
+                crate::toys::generated::<Account>(),
                 Upcaster::new("u", "ledger"),
                 crate::toys::handlers::<crate::toys::Account>()
             )
@@ -65,7 +67,11 @@ fn misconfiguration_is_refused_at_registration() {
     }
     assert_eq!(
         fresh
-            .register::<Unversioned>(Upcaster::new("u", "unversioned"), |t| t)
+            .register::<Unversioned>(
+                crate::toys::generated::<Unversioned>(),
+                Upcaster::new("u", "unversioned"),
+                |t| t
+            )
             .err(),
         Some(Misconfigured::MissingRulesVersion {
             component: "unversioned".to_string()

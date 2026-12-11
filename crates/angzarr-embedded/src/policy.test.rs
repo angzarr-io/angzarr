@@ -327,7 +327,8 @@ fn an_order_unpacks_as_it_was_packed() {
 }
 
 /// A refusal hands the policy's ReactToRefusal the refused command whole, its
-/// typed refusal and the trigger: what it needs to answer the refusal fact
+/// typed refusal and the trigger, the command and the refusal each read back
+/// as its domain type: what it needs to answer the refusal fact
 /// (policies.md §4). It carries no status (decision 14.124). With no
 /// translation of its own, a policy answers as the router answers one with
 /// no callback.
@@ -354,6 +355,26 @@ fn a_refusal_reads_back_its_command_and_its_typed_object() {
     assert_eq!(refused.command_book(), &command);
     assert_eq!(refused.refusal_object(), &refusal);
     assert_eq!(refused.trigger(), &trigger);
+    assert_eq!(
+        refused.command::<crate::toys::domain::Record>(),
+        Some(crate::toys::domain::Record {
+            source_sequence: 0,
+            cents: 1,
+        }),
+        "the command read back as its domain type"
+    );
+    assert_eq!(
+        refused.refusal::<crate::toys::domain::Refusal>(),
+        Some(crate::toys::domain::Refusal {
+            code: "toy-ledger-too-large".to_string(),
+        }),
+        "the refusal read back as its typed object"
+    );
+    assert_eq!(
+        refused.command::<crate::toys::domain::Refusal>(),
+        None,
+        "and as no other type"
+    );
     let report = super::no_refusal_handler(&refused);
     assert_eq!(
         coded_diagnostic::Diagnostic::code(&report),

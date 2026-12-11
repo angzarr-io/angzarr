@@ -71,7 +71,9 @@
 //! marked-up aggregate, process manager, policy or projector runs in
 //! angzarr-embedded's process or as its own service, with no change to its code.
 //!
-//! angzarr-embedded's `src/decorated.test.rs` runs all of it.
+//! Its types are tested on their own (`markup.test.rs`) and under
+//! components written by hand (`hand_written.test.rs`); generated
+//! components on them, in angzarr-build's local test apps.
 
 use std::fmt;
 
@@ -1252,7 +1254,8 @@ where
     S: Fn(&A, &CommandContext) -> Result<FactEmit<A>, Bug>,
 {
     let seed = instance.clone();
-    let table = super::route::table::<A>(std::sync::Arc::new(move || seed.clone()));
+    let table =
+        super::route::table::<A>(std::sync::Arc::new(move || seed.clone()), A::RULES_VERSION);
     if let Err(why) = table.check_fact_step_idempotent(instance, ctx, step) {
         panic!("the fact step is not idempotent: {why:?}");
     }

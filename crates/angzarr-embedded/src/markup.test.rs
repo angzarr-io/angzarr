@@ -1,6 +1,9 @@
-//! A marked-up projector's one instance on the projector port
-//! ([`Projected`]): taken out while a dispatch runs it, it must always come
-//! back, and a dispatch waiting for it must sleep until it does.
+//! The markup library's types, used directly: a projector's one instance
+//! on the projector port ([`Projected`]), taken out while a dispatch runs
+//! it, which must always come back, a dispatch waiting for it sleeping
+//! until it does; the contexts a handler, a policy and a projector read;
+//! a handler's failure ([`Failed`]); and the typed readers of a payload
+//! ([`decode_message`], [`TypedRefusal`]).
 
 use std::future::Future;
 use std::pin::pin;
@@ -10,8 +13,12 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use angzarr_router::router::ProjectorHandler as _;
 
-use super::{AsyncProjector, Projected, Projecting, ProjectionContext, TypeName};
-use crate::toys::AccountEvent;
+use super::{
+    decode_message, pack_message, AsyncProjector, CommandContext, Failed, PolicyContext, Projected,
+    Projecting, ProjectionContext, Report, RetryableStatus, TypeName, TypedRefusal,
+};
+use crate::toys::domain::Refusal;
+use crate::toys::{correlation, instant, AccountEvent, NegativeTotal, Refused, ToyRefusal};
 use crate::v1::{event_page, EventBook, EventPage};
 use crate::Payload as _;
 
@@ -130,4 +137,230 @@ fn a_dispatch_waiting_for_the_instance_sleeps_until_it_is_back() {
         Poll::Ready(Ok(_))
     ));
     assert_eq!(projected.load(Ordering::SeqCst), 2);
+}
+
+// ---------------------------------------------------------------- contexts
+
+/// A full event metadata: a fact's cause with its origin, a correlation, an
+/// instant and a rules version.
+fn full_meta() -> crate::v1::EventMeta {
+    crate::v1::EventMeta {
+        causation: Some(crate::v1::event_meta::Causation::Fact(
+            crate::v1::FactCause {
+                fact_id: Some(correlation(7)),
+                provenance: Some(crate::v1::fact_cause::Provenance::External(
+                    crate::v1::FactOrigin {
+                        external_id: "pi_1234".to_string(),
+                        ..crate::v1::FactOrigin::default()
+                    },
+                )),
+            },
+        )),
+        correlation_id: Some(correlation(8)),
+        recorded_at: Some(instant(1_700_000_000)),
+        rules_version: "1.4.2+build.7".to_string(),
+    }
+}
+
+/// Account 1's first event, as a policy's trigger.
+fn trigger() -> crate::v1::EventRef {
+    crate::v1::EventRef {
+        stream: Some(crate::toys::cover("account", 1)),
+        sequence: Some(crate::v1::Sequence::at(0)),
+    }
+}
+
+/// A handler's instant is the router's, `ctx.command.recorded_at`: the
+/// `HandleRequest.recorded_at` the kernel stamped (decision 14.37). The
+/// context keeps no instant of its own beside it, so the two never
+/// disagree.
+#[test]
+fn a_contexts_instant_is_the_routers() {
+    let ctx = super::Context::new(instant(5));
+    assert_eq!(
+        ctx.command.recorded_at,
+        Some(instant(5)),
+        "a unit test's instant is the router's field"
+    );
+    let ctx = ctx.with_command(CommandContext {
+        recorded_at: Some(instant(9)),
+        ..CommandContext::default()
+    });
+    assert_eq!(ctx.recorded_at(), instant(9));
+}
+
+/// A handler's context names its stream's root, and none without one.
+#[test]
+fn a_handlers_context_names_its_root() {
+    let cover = crate::toys::cover("account", 1);
+    let ctx = super::Context::new(instant(1)).with_command(CommandContext {
+        cover: Some(cover.clone()),
+        ..CommandContext::default()
+    });
+    assert_eq!(ctx.root(), cover.root.as_ref());
+    assert_eq!(super::Context::new(instant(1)).root(), None);
+}
+
+/// A policy's context is its trigger and the trigger's whole metadata.
+#[test]
+fn a_policys_context_holds_the_whole_metadata() {
+    let ctx = PolicyContext::of(trigger(), full_meta());
+    assert_eq!(ctx.meta(), &full_meta());
+    assert_eq!(ctx.command_id(), Some(&correlation(7)));
+    assert_eq!(ctx.correlation_id(), &correlation(8));
+    assert_eq!(
+        ctx.fact_origin().map(|f| f.external_id.as_str()),
+        Some("pi_1234")
+    );
+    assert_eq!(ctx.rules_version(), "1.4.2+build.7");
+    assert_eq!(ctx.recorded_at(), instant(1_700_000_000));
+    let small = PolicyContext::new(trigger(), correlation(2), instant(3));
+    assert_eq!(small.command_id(), None);
+    assert_eq!(small.correlation_id(), &correlation(2));
+    assert_eq!(small.recorded_at(), instant(3));
+}
+
+/// A context whose trigger names no stream (one only a test builds) has
+/// the empty root.
+#[test]
+fn a_trigger_with_no_stream_has_the_empty_root() {
+    let ctx = PolicyContext::new(crate::v1::EventRef::default(), correlation(1), instant(1));
+    assert_eq!(ctx.source_root(), &crate::v1::Uuid::default());
+}
+
+/// A projector's context is its stream, sequence and the event's whole
+/// metadata.
+#[test]
+fn a_projectors_context_holds_the_whole_metadata() {
+    let stream = crate::toys::cover("account", 1);
+    let ctx = ProjectionContext::of(stream.clone(), 4, full_meta());
+    assert_eq!((ctx.stream(), ctx.sequence()), (&stream, 4));
+    assert_eq!(ctx.meta(), &full_meta());
+    assert_eq!(ctx.command_id(), Some(&correlation(7)));
+    assert_eq!(ctx.correlation_id(), Some(&correlation(8)));
+    assert_eq!(
+        ctx.fact_origin().map(|f| f.external_id.as_str()),
+        Some("pi_1234")
+    );
+    assert_eq!(ctx.rules_version(), "1.4.2+build.7");
+    assert_eq!(ctx.recorded_at(), instant(1_700_000_000));
+    let small = ProjectionContext::new(stream, 4, instant(3));
+    assert_eq!((small.command_id(), small.correlation_id()), (None, None));
+    assert_eq!(small.recorded_at(), instant(3));
+}
+
+/// A projector keeping the metadata of each event it is handed.
+struct Witness(Arc<std::sync::Mutex<Vec<crate::v1::EventMeta>>>);
+
+impl AsyncProjector for Witness {
+    const NAME: &'static str = "witness";
+    const SOURCES: &'static [&'static str] = &["account"];
+    const PROJECTS: &'static [TypeName] = &[];
+
+    fn project<'a>(
+        &'a mut self,
+        _: &'a prost_types::Any,
+        ctx: &'a ProjectionContext,
+    ) -> Option<Projecting<'a>> {
+        self.0.lock().unwrap().push(ctx.meta().clone());
+        Some(Box::pin(std::future::ready(Ok(()))))
+    }
+}
+
+/// The port hands a projector each event's whole metadata, as stored.
+#[test]
+fn a_projector_is_handed_each_events_whole_metadata() {
+    let seen = Arc::default();
+    let witness = Projected::new(Witness(Arc::clone(&seen)));
+    let mut request = request();
+    let book = request.events.as_mut().unwrap();
+    book.pages[0].meta = Some(full_meta());
+    crate::testing::block_on_ready(witness.dispatch(&request)).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [full_meta()]);
+}
+
+// ---------------------------------------------------------------- failures
+
+/// A failure reads as its refusal's code and args, or its bug's: never
+/// English.
+#[test]
+fn a_failure_reads_as_its_refusal_or_its_bug() {
+    let refused: Failed<Refused> = Failed::from(Refused::Overdrawn { short: 2 });
+    let open: Failed<Refused> = Failed::from(Refused::AlreadyOpen);
+    let broke: Failed<Refused> = Failed::bug(&NegativeTotal { total: -4 });
+
+    assert_eq!(refused.to_string(), "toy-account-overdrawn short=2");
+    assert_eq!(open.to_string(), "toy-account-already-open");
+    assert_eq!(broke.to_string(), "toy-ledger-negative-total total=-4");
+}
+
+/// A retryable bug reads as its report's code and args, whatever its
+/// status, and `widen` keeps it as it is, status and report.
+#[test]
+fn a_retryable_bug_reads_as_its_report() {
+    let offline: Failed<Refused> = Failed::retryable_bug(
+        RetryableStatus::ResourceExhausted,
+        &NegativeTotal { total: -4 },
+    );
+
+    assert_eq!(offline.to_string(), "toy-ledger-negative-total total=-4");
+    assert_eq!(
+        offline.widen::<Refused>(),
+        Failed::RetryableBug {
+            status: RetryableStatus::ResourceExhausted,
+            report: Report::of(&NegativeTotal { total: -4 }),
+        }
+    );
+}
+
+// ---------------------------------------------------------------- typed payloads
+
+/// A payload of the type a reader decodes whose bytes do not decode is its
+/// error, naming the type URL: what a policy's or a projector's handler
+/// meets in an event it marks, a bug, never skipped as an event it does
+/// not handle. One of another type is none of its; one that decodes to no
+/// valid value is invalid.
+#[test]
+fn a_marked_payload_that_does_not_decode_is_its_error() {
+    use coded_diagnostic::{Arg, Diagnostic as _};
+
+    let mut corrupt = crate::pack(&ToyRefusal {
+        code: "toy-account-not-open".to_string(),
+    });
+    corrupt.value = vec![0xff, 0xff, 0xff];
+    let error = decode_message::<Refusal>(&corrupt)
+        .expect_err("a payload of its type that does not decode fails it");
+    assert_eq!(error.code(), coded_diagnostic::code!("payload-decode"));
+    assert!(
+        error.args().iter().any(|(name, arg)| *name == "type_url"
+            && matches!(arg, Arg::Str(url) if *url == corrupt.type_url)),
+        "{:?}",
+        error.args()
+    );
+    let other = decode_message::<Refusal>(&AccountEvent::Opened.to_any());
+    assert!(matches!(other, Ok(None)), "{other:?}");
+    let empty = crate::pack(&ToyRefusal::default());
+    let invalid = decode_message::<Refusal>(&empty);
+    assert!(
+        matches!(invalid, Err(crate::PayloadError::Invalid { .. })),
+        "{invalid:?}"
+    );
+}
+
+/// A typed refusal is keyed by its object's full type name, with no args:
+/// a refusal is the business's answer, not a reason (decision 14.124), and
+/// displays that key.
+#[test]
+fn a_typed_refusal_is_keyed_by_its_type() {
+    use coded_diagnostic::Diagnostic as _;
+
+    let object = Refusal {
+        code: "toy-account-not-open".to_string(),
+    };
+    let typed = TypedRefusal::of(&object);
+    assert_eq!(typed.code(), "toy.v1.ToyRefusal");
+    assert!(typed.args().is_empty(), "{:?}", typed.args());
+    assert_eq!(typed.to_string(), "toy.v1.ToyRefusal");
+    assert_eq!(typed.object::<Refusal>(), Some(object.clone()));
+    assert_eq!(typed.packed(), &pack_message(&object));
 }

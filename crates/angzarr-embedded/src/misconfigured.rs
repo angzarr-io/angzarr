@@ -66,6 +66,26 @@ pub enum Misconfigured {
     /// outputs in the store's one write, which a position in memory cannot.
     /// `angzarr-embedded-ephemeral-policy`.
     EphemeralPolicy { component: String },
+    /// A hand-written component registered by a name its generated
+    /// descriptors do not hold ([`GeneratedDescriptors`](super::GeneratedDescriptors)):
+    /// its proto declares no component of that name.
+    /// `angzarr-embedded-unknown-component`.
+    UnknownComponent { component: String },
+    /// The generated descriptor of `component` does not decode as a
+    /// `ComponentDescriptor`: prost's error is `ext_err_txt`.
+    /// `angzarr-embedded-descriptor-undecodable`.
+    DescriptorUndecodable {
+        component: String,
+        ext_err_txt: String,
+    },
+    /// A hand-written component registered by a descriptor of another kind
+    /// (`kind`) than its own (`expected`): a policy by an aggregate's, say.
+    /// `angzarr-embedded-descriptor-of-another-kind`.
+    DescriptorOfAnotherKind {
+        component: String,
+        kind: String,
+        expected: String,
+    },
 }
 
 impl fmt::Display for Misconfigured {
@@ -94,6 +114,13 @@ impl Diagnostic for Misconfigured {
             M::RemoteSource { .. } => AngzarrReason::RemoteSource,
             M::EphemeralPolicy { .. } => return "angzarr-embedded-ephemeral-policy",
             M::UnsourcedEvent { .. } => return coded_diagnostic::code!("unsourced-event"),
+            M::UnknownComponent { .. } => return coded_diagnostic::code!("unknown-component"),
+            M::DescriptorUndecodable { .. } => {
+                return coded_diagnostic::code!("descriptor-undecodable")
+            }
+            M::DescriptorOfAnotherKind { .. } => {
+                return coded_diagnostic::code!("descriptor-of-another-kind")
+            }
         };
         key.as_str_name()
     }
@@ -134,7 +161,25 @@ impl Diagnostic for Misconfigured {
                     text(args::AGGREGATE, aggregate),
                 ]
             }
-            M::EphemeralPolicy { component } => vec![text(args::COMPONENT, component)],
+            M::EphemeralPolicy { component } | M::UnknownComponent { component } => {
+                vec![text(args::COMPONENT, component)]
+            }
+            M::DescriptorUndecodable {
+                component,
+                ext_err_txt,
+            } => vec![
+                text(args::COMPONENT, component),
+                text("ext_err_txt", ext_err_txt),
+            ],
+            M::DescriptorOfAnotherKind {
+                component,
+                kind,
+                expected,
+            } => vec![
+                text(args::COMPONENT, component),
+                text(args::COMPONENT_KIND, kind),
+                text("expected", expected),
+            ],
             M::UnsourcedEvent {
                 component,
                 event_type,

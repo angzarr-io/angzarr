@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+// The tally: declared here, implemented by hand on the untyped kernel
+// traits, and registered by its component name with its generated
+// descriptor.
+package surface.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message TallyState {
+  option (io.angzarr.v1.component) = {
+    component_name: "tally"
+    aggregate: {aggregate: "tally"}
+  };
+
+  uint64 count = 1;
+}
+
+message Count {
+  option (io.angzarr.v1.command) = {
+    component: "surface.v1.TallyState"
+    emits: "surface.v1.Counted"
+  };
+}
+
+message Counted {
+  option (io.angzarr.v1.event) = {component: "surface.v1.TallyState"};
+}

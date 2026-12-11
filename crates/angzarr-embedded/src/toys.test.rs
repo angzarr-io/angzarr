@@ -249,6 +249,10 @@ pub struct ToyCtx<'a, D: Aggregate> {
     pub aggregate: std::marker::PhantomData<fn() -> D>,
     /// The stream's next sequence.
     pub head: u64,
+    /// Whether the stream had history.
+    pub had_prior_events: bool,
+    /// The expected sequence a client's command was sent with.
+    pub expected_sequence: Option<u64>,
 }
 
 /// A toy aggregate's handlers, written against the state: its command
@@ -286,6 +290,15 @@ fn toy_ctx<'a, D: Aggregate>(cctx: &CommandContext) -> ToyCtx<'a, D> {
         rules_version: D::RULES_VERSION,
         aggregate: std::marker::PhantomData,
         head: cctx.next_sequence,
+        had_prior_events: cctx.had_prior_events,
+        expected_sequence: match &cctx.arm {
+            InputArm::Command {
+                provenance: Some(command_page::Provenance::Client(client)),
+            } => (client.handling.as_ref())
+                .and_then(|handling| handling.expected_sequence.as_ref())
+                .map(|sequence| sequence.sequence),
+            _ => None,
+        },
     }
 }
 
@@ -386,7 +399,9 @@ pub fn handlers<D: Toy>() -> impl FnOnce(AggregateDispatch<D::State>) -> Aggrega
 
 /// Register toy `D` with `upcaster`, its handlers [`handlers`].
 pub fn register<D: Toy>(registry: &mut Registry, upcaster: Upcaster) -> Result<(), Misconfigured> {
-    registry.register::<D>(upcaster, handlers::<D>()).map(drop)
+    registry
+        .register::<D>(crate::toys::generated::<D>(), upcaster, handlers::<D>())
+        .map(drop)
 }
 
 /// The descriptor angzarr-build generates for typed aggregate `D` when a
@@ -426,6 +441,14 @@ pub fn descriptor_of<D: Aggregate>(
     }
 }
 
+/// The descriptor angzarr-build generates for aggregate `D` from its
+/// proto, at its rules version: what registers a toy, a component written
+/// by hand ([`Registry::register`]). (A fixture standing in for the
+/// generated descriptor: the toy's declarations, as its Rust lists them.)
+pub fn generated<D: Aggregate>() -> crate::v1::ComponentDescriptor {
+    descriptor_of::<D>(crate::v1::ComponentKind::Aggregate, D::RULES_VERSION, &[])
+}
+
 /// The registry every test runs: the three toys, each with an upcaster
 /// that has no rules (registering the account's v0 rules is
 /// [`registry_with_upcasters`]'s).
@@ -444,6 +467,89 @@ pub fn registry_with_upcasters() -> Registry {
     register::<Shelf>(&mut registry, Upcaster::new("shelf-upcaster", "shelf")).unwrap();
     register::<Ledger>(&mut registry, Upcaster::new("ledger-upcaster", "ledger")).unwrap();
     registry
+}
+
+/// Register the account on `registry` as a process manager written by
+/// hand (the escape hatch, [`Registry::register`]): its descriptor a
+/// process manager's, started only by `Open`, its handlers the toy's own
+/// ([`handlers`]).
+pub fn register_account_process_manager(registry: &mut Registry) {
+    let descriptor = descriptor_of::<Account>(
+        crate::v1::ComponentKind::ProcessManager,
+        Account::RULES_VERSION,
+        &["toy.account.cmd.v1.Open"],
+    );
+    registry
+        .register::<Account>(
+            descriptor,
+            Upcaster::new("account-upcaster", "account"),
+            handlers::<Account>(),
+        )
+        .unwrap();
+}
+
+// ---------------------------------------------------------------- domain types
+
+/// The ledger's command and the toys' refusal as domain types, each beside
+/// the wire message it travels as ([`crate::markup::DomainMessage`]): what
+/// markup's typed readers (a refused policy's command and refusal, a typed
+/// refusal's object, `decode_message`) take. (A fixture standing in for
+/// angzarr-codegen's domain layer.)
+pub mod domain {
+    use crate::markup::DomainMessage;
+    use crate::WireError;
+
+    /// The ledger's `Record`, as a domain type.
+    #[derive(Clone, PartialEq, Debug)]
+    pub struct Record {
+        pub source_sequence: u64,
+        pub cents: i64,
+    }
+
+    impl DomainMessage for Record {
+        type Wire = super::ledger::Record;
+
+        fn to_wire(&self) -> super::ledger::Record {
+            super::ledger::Record {
+                source_sequence: self.source_sequence,
+                cents: self.cents,
+            }
+        }
+
+        fn from_wire(wire: super::ledger::Record) -> Result<Self, WireError> {
+            Ok(Record {
+                source_sequence: wire.source_sequence,
+                cents: wire.cents,
+            })
+        }
+    }
+
+    /// The toys' refusal, as a domain type: one with no code is no
+    /// refusal, so a wire value without one is refused.
+    #[derive(Clone, PartialEq, Debug)]
+    pub struct Refusal {
+        pub code: String,
+    }
+
+    impl DomainMessage for Refusal {
+        type Wire = super::ToyRefusal;
+
+        fn to_wire(&self) -> super::ToyRefusal {
+            super::ToyRefusal {
+                code: self.code.clone(),
+            }
+        }
+
+        fn from_wire(wire: super::ToyRefusal) -> Result<Self, WireError> {
+            match wire.code.is_empty() {
+                true => Err(WireError::Missing {
+                    message: "toy.v1.ToyRefusal",
+                    field: "code",
+                }),
+                false => Ok(Refusal { code: wire.code }),
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- the account

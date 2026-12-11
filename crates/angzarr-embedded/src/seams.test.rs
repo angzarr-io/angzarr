@@ -389,6 +389,7 @@ fn a_business_status_with_no_typed_refusal_is_no_refusal() {
     let mut registry = crate::Registry::new();
     registry
         .register::<Account>(
+            crate::toys::generated::<Account>(),
             crate::Upcaster::new("account-upcaster", "account"),
             |table| {
                 table.on_command("toy.account.cmd.v1.Open", |_, _, _| {

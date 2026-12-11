@@ -170,7 +170,7 @@ pub struct Runner<'a, C, D> {
 }
 
 impl<C: Clock, D: Delay + Jitter + Send> Runner<'_, C, D> {
-    /// Run `book`, a command to a stream of the marked-up aggregate `A`,
+    /// Run `book`, a command to a stream of the aggregate `A`,
     /// under `command_id` on `store`, the kernel retrying it: what it came
     /// to, committed (or a duplicate of what did) or refused with a typed
     /// refusal, read as `R`; or why it was not decided, a retryable failure

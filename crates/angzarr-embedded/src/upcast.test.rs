@@ -333,7 +333,11 @@ fn an_upcaster_is_checked_whole() {
     let problems = |upcaster: Upcaster| -> Vec<ChainProblem> {
         let mut registry = Registry::new();
         registry
-            .register::<Account>(upcaster, crate::toys::handlers::<crate::toys::Account>())
+            .register::<Account>(
+                crate::toys::generated::<Account>(),
+                upcaster,
+                crate::toys::handlers::<crate::toys::Account>(),
+            )
             .unwrap();
         registry
             .check()
@@ -375,7 +379,11 @@ fn an_upcaster_is_checked_for_order_and_untyped_rules_are_not_followed() {
     let problems = |upcaster: Upcaster| -> Vec<ChainProblem> {
         let mut registry = Registry::new();
         registry
-            .register::<Account>(upcaster, crate::toys::handlers::<crate::toys::Account>())
+            .register::<Account>(
+                crate::toys::generated::<Account>(),
+                upcaster,
+                crate::toys::handlers::<crate::toys::Account>(),
+            )
             .unwrap();
         registry
             .check()
@@ -453,7 +461,11 @@ fn an_upcast_rule_reports_its_own_failure_and_bytes_it_cannot_read() {
     let registry = {
         let mut registry = Registry::new();
         registry
-            .register::<Account>(refusing, crate::toys::handlers::<crate::toys::Account>())
+            .register::<Account>(
+                crate::toys::generated::<Account>(),
+                refusing,
+                crate::toys::handlers::<crate::toys::Account>(),
+            )
             .unwrap();
         registry
     };
@@ -495,7 +507,11 @@ fn an_upcaster_names_itself_and_each_problem_once() {
     let problems = |upcaster: Upcaster| -> Vec<ChainProblem> {
         let mut registry = Registry::new();
         registry
-            .register::<Account>(upcaster, crate::toys::handlers::<crate::toys::Account>())
+            .register::<Account>(
+                crate::toys::generated::<Account>(),
+                upcaster,
+                crate::toys::handlers::<crate::toys::Account>(),
+            )
             .unwrap();
         registry
             .check()

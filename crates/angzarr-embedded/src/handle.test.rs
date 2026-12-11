@@ -1152,6 +1152,7 @@ fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
     registry.policy(Bookkeeping).unwrap();
     registry
         .register::<Account>(
+            crate::toys::generated::<Account>(),
             crate::Upcaster::new("u", "account"),
             crate::toys::handlers::<crate::toys::Account>(),
         )
@@ -2416,9 +2417,12 @@ fn a_policys_output_it_does_not_list_in_its_sends_refuses_its_whole_answer() {
 
 /// An output addressing its trigger's own stream refuses the whole answer
 /// (decision 14.71): ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER, naming the
-/// stream and the output's type.
+/// stream and the output's type. A refusal only the kernel makes reaches
+/// the caller unchanged, in the router's shape: its metadata are the
+/// kernel error's args, each as text.
 #[test]
 fn a_policys_output_to_its_triggers_own_stream_refuses_its_whole_answer() {
+    use coded_diagnostic::{Arg, Diagnostic as _};
     let refused = unchecked_refusal("account", |source| {
         vec![crate::angzarr_router::policy::fact(
             source.cover.as_ref().and_then(|c| c.root.clone()),
@@ -2426,10 +2430,23 @@ fn a_policys_output_to_its_triggers_own_stream_refuses_its_whole_answer() {
         )]
     });
     assert_eq!(refused.code, "ANGZARR_REASON_POLICY_TARGETS_ITS_TRIGGER");
+    let stream = crate::error::cover_text(&cover("account", 1));
     assert_eq!(
         refused.extras.get("stream").map(String::as_str),
-        Some(crate::error::cover_text(&cover("account", 1)).as_str())
+        Some(stream.as_str())
     );
+    let routed = KernelError::Router(refused);
+    let args = routed.args();
+    for (name, value) in [
+        ("command_type", "toy.account.fact.v1.PaymentReceived"),
+        ("stream", stream.as_str()),
+    ] {
+        assert!(
+            args.iter()
+                .any(|(n, arg)| *n == name && matches!(arg, Arg::Str(t) if t == value)),
+            "the metadata {name}, as an arg: {args:?}"
+        );
+    }
 }
 
 /// Each output is delivered stamped by the kernel (decision 14.79): to the
@@ -2839,11 +2856,12 @@ fn a_clients_fact_answered_with_a_status_is_answered_and_never_dead_lettered() {
 }
 
 /// An account whose business process records an `Opened` for every
-/// command, and answers every fact, a refusal fact included, with a
-/// business status.
-struct RejectsFacts;
+/// command, and fails every fact, a refusal fact included, with its error
+/// (a business status here; a bug or a retryable one in
+/// handler_failures.test.rs).
+pub(super) struct FailsFacts(pub(super) CodedError);
 
-impl crate::angzarr_router::router::CommandHandler for RejectsFacts {
+impl crate::angzarr_router::router::CommandHandler for FailsFacts {
     fn name(&self) -> &str {
         "account"
     }
@@ -2860,7 +2878,7 @@ impl crate::angzarr_router::router::CommandHandler for RejectsFacts {
         })
     }
     async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Err(toy_refused())
+        Err(self.0.clone())
     }
 }
 
@@ -2875,7 +2893,7 @@ fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
     registry
         .command_handler(
             "account",
-            RejectsFacts,
+            FailsFacts(toy_refused()),
             crate::toys::descriptor_of::<Account>(crate::v1::ComponentKind::Aggregate, "v2", &[]),
         )
         .unwrap();

@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+// The buy-in: a process manager, started by StartBuyIn, whose facts are
+// what a policy sourced from it translates a refusal into.
+package surface.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message BuyInState {
+  option (io.angzarr.v1.component) = {
+    component_name: "pmg-buyin"
+    process_manager: {aggregate: "buyin", starting_types: ["surface.v1.StartBuyIn"]}
+  };
+
+  bool started = 1;
+  bool failed = 2;
+}
+
+message StartBuyIn {
+  option (io.angzarr.v1.command) = {
+    component: "surface.v1.BuyInState"
+    emits: "surface.v1.BuyInStarted"
+    refuses: "surface.v1.AlreadyStarted"
+  };
+
+  bytes wallet = 1;
+  int64 cents = 2;
+}
+
+message AlreadyStarted {}
+
+// The wallet refused the hold: short by `short`.
+message HoldLost {
+  option (io.angzarr.v1.fact) = {
+    component: "surface.v1.BuyInState"
+    emits: "surface.v1.BuyInFailed"
+  };
+
+  int64 short = 1;
+}
+
+// The buy-in ran out of time.
+message BuyInExpired {
+  option (io.angzarr.v1.fact) = {
+    component: "surface.v1.BuyInState"
+    emits: "surface.v1.BuyInFailed"
+  };
+}
+
+message BuyInStarted {
+  option (io.angzarr.v1.event) = {component: "surface.v1.BuyInState"};
+  option (io.angzarr.v1.event) = {component: "surface.v1.BuyInWalletPolicy"};
+
+  bytes wallet = 1;
+  int64 cents = 2;
+}
+
+message BuyInFailed {
+  option (io.angzarr.v1.event) = {component: "surface.v1.BuyInState"};
+
+  int64 short = 1;
+}

@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+// The pot: an AGGREGATE_HANDLES command, handed the window of events after
+// its expected sequence, beside a STRICT one.
+package surface.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message PotState {
+  option (io.angzarr.v1.component) = {
+    component_name: "pot"
+    aggregate: {aggregate: "pot"}
+  };
+
+  int64 cents = 1;
+}
+
+message Stake {
+  option (io.angzarr.v1.command) = {
+    component: "surface.v1.PotState"
+    emits: "surface.v1.Staked"
+  };
+
+  int64 cents = 1;
+}
+
+// Decided at the head, answered through its window: a stake of nothing,
+// naming how many events the window held.
+message Settle {
+  option (io.angzarr.v1.command) = {
+    component: "surface.v1.PotState"
+    emits: "surface.v1.Staked"
+    conflict: CONFLICT_MODE_AGGREGATE_HANDLES
+  };
+}
+
+message Staked {
+  option (io.angzarr.v1.event) = {component: "surface.v1.PotState"};
+
+  int64 cents = 1;
+  uint32 window = 2;
+}

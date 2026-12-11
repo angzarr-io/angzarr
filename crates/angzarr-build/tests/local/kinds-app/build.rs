@@ -1,5 +1,5 @@
-//! The wire types, the markup domain layer, the adapters, register() and
-//! the components' names, generated from the kinds fixture proto into
+//! The wire types, the markup domain layer, the adapters, the descriptors,
+//! register() and the components' names, generated from the kinds fixture proto into
 //! OUT_DIR.
 
 const PROTOS: &[&str] = &["kinds/v1/kinds.proto"];
@@ -35,5 +35,6 @@ fn main() -> Result<(), angzarr_build::BuildError> {
     angzarr_build::wire(PROTOS, includes)?;
     angzarr_build::markup_domain(PROTOS, includes, &[("kinds.v1", "crate::wire")])?;
     angzarr_build::adapters(PROTOS, includes, &[])?;
+    angzarr_build::descriptors(PROTOS, includes, &[])?;
     angzarr_build::register(PROTOS, includes, &[])
 }

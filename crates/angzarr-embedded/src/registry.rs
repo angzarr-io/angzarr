@@ -27,6 +27,7 @@ use angzarr_router::router::{
 use super::aggregate::{Aggregate, State};
 use super::catalog::{aggregate_of, Catalog, Description};
 use super::error::UpcastChainError;
+use super::hatch::{DescribedPolicy, DescribedProjector};
 use super::markup::{self, AsyncProjector};
 use super::misconfigured::Misconfigured;
 use super::payload::Payload;
@@ -124,40 +125,34 @@ impl Registry {
         &self.catalog
     }
 
-    /// Register `D` under `D::NAME`, at its rules version
-    /// (`D::RULES_VERSION`, stamped on every event), its upcaster (for
-    /// events and, discouraged, commands), and its handlers: `handlers`
-    /// registers them on the router's table for `D` (`AggregateDispatch`,
-    /// over `D::State`, already folding through `D`, and offering and
-    /// restoring snapshots through `D::State`), with `on_command` and `on_fact`. Listed by the descriptor `D`
-    /// generates (its state its anchor's, `D::State::Anchor`), and refused as a
-    /// child's descriptor is.
+    /// Register `D`, an aggregate or process manager written by hand on the
+    /// untyped traits (the escape hatch, [`GeneratedDescriptors`](super::GeneratedDescriptors)),
+    /// as `descriptor`, its generated descriptor (found by its proto
+    /// component name), declares it: its kind, its rules version (stamped on
+    /// every event), its commands' and facts' `emits` and `refuses`, a
+    /// process manager's starting types. Nothing `D` says of itself is
+    /// declared: its descriptor parts ([`Aggregate::commands`] and the rest)
+    /// are not read. Its upcaster reads its old events (and, discouraged,
+    /// commands), and `handlers` registers its handlers on the router's
+    /// table for `D` (`AggregateDispatch`, over `D::State`, already folding
+    /// through `D` and offering and restoring snapshots through `D::State`),
+    /// with `on_command` and `on_fact`. Refused as a child's descriptor is,
+    /// and for a descriptor of another aggregate than `D::NAME`
+    /// ([`Misconfigured::DescriptorNoAggregate`]).
     pub fn register<D: Aggregate>(
         &mut self,
+        descriptor: ComponentDescriptor,
         upcaster: Upcaster,
         handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>,
     ) -> Result<&mut Self, Misconfigured> {
         let fresh: Factory<D::State> = Arc::new(D::State::default);
-        self.typed::<D>(upcaster, fresh, None, handlers)
+        self.typed::<D>(descriptor, upcaster, fresh, handlers)
     }
 
-    /// Register typed `D`, built fresh by `fresh`, a process manager if it
-    /// has `starting` types (its descriptor's), its handlers registered by
-    /// `handlers`.
-    fn typed<D: Aggregate>(
-        &mut self,
-        upcaster: Upcaster,
-        fresh: Factory<D::State>,
-        starting: Option<BTreeSet<String>>,
-        handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>,
-    ) -> Result<&mut Self, Misconfigured> {
+    /// The descriptor of marked-up `D`, as its markup declares it: a
+    /// process manager if it has `starting` types.
+    fn marked_up<D: Aggregate>(starting: Option<BTreeSet<String>>) -> ComponentDescriptor {
         let aggregate = D::NAME.to_string();
-        if upcaster.aggregate() != aggregate {
-            return Err(Misconfigured::UpcasterForAnotherAggregate {
-                aggregate,
-                upcaster: upcaster.aggregate().to_string(),
-            });
-        }
         let state = markup::state_descriptor::<<D::State as State>::Anchor>();
         let kind = match starting {
             Some(starting) => {
@@ -177,15 +172,42 @@ impl Registry {
                 facts: D::facts(),
             }),
         };
-        let descriptor = ComponentDescriptor {
-            name: aggregate.clone(),
+        ComponentDescriptor {
+            name: aggregate,
             rules_version: D::RULES_VERSION.to_string(),
             kind: Some(kind),
-        };
+        }
+    }
+
+    /// Register typed `D` as `descriptor` declares it, built fresh by
+    /// `fresh`, its handlers registered by `handlers`.
+    fn typed<D: Aggregate>(
+        &mut self,
+        descriptor: ComponentDescriptor,
+        upcaster: Upcaster,
+        fresh: Factory<D::State>,
+        handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>,
+    ) -> Result<&mut Self, Misconfigured> {
+        let aggregate = D::NAME.to_string();
+        if upcaster.aggregate() != aggregate {
+            return Err(Misconfigured::UpcasterForAnotherAggregate {
+                aggregate,
+                upcaster: upcaster.aggregate().to_string(),
+            });
+        }
+        if aggregate_of(&descriptor).is_some_and(|named| named != aggregate) {
+            return Err(Misconfigured::DescriptorNoAggregate {
+                component: descriptor.name.clone(),
+                kind: super::misconfigured::kind_of(&descriptor)
+                    .as_str_name()
+                    .to_string(),
+            });
+        }
+        let rules_version = descriptor.rules_version.clone();
         let upcaster = Arc::new(upcaster);
         let port: Arc<dyn UpcastPort> = upcaster.clone();
         self.catalog.list_aggregate(descriptor, Some(port))?;
-        let table = route::table::<D>(Arc::clone(&fresh));
+        let table = route::table::<D>(Arc::clone(&fresh), &rules_version);
         let probe = Arc::clone(&fresh);
         let restores = move |any: &prost_types::Any| {
             use prost::Message;
@@ -310,7 +332,12 @@ impl Registry {
     where
         D: Aggregate<State = D> + markup::Routed,
     {
-        self.typed::<D>(upcaster, Arc::new(factory), None, D::route)
+        self.typed::<D>(
+            Self::marked_up::<D>(None),
+            upcaster,
+            Arc::new(factory),
+            D::route,
+        )
     }
 
     /// Register the marked-up process manager `P` (`#[process_manager]`)
@@ -330,9 +357,9 @@ impl Registry {
         // as its generated descriptor lists them.
         let starting = P::STARTS.iter().map(|t| t.full_name()).collect();
         self.typed::<P>(
+            Self::marked_up::<P>(Some(starting)),
             Upcaster::new(P::NAME, P::NAME),
             Arc::new(factory),
-            Some(starting),
             P::route,
         )
     }
@@ -373,6 +400,26 @@ impl Registry {
         output_aggregate: &str,
     ) -> Result<&mut Self, Misconfigured> {
         self.push_policy(Box::new(policy), output_aggregate.to_string())
+    }
+
+    /// Register `policy`, a policy written by hand as angzarr-router's
+    /// `PolicyComponent` (the escape hatch: a hand-built `PolicyDispatch`,
+    /// say), as `descriptor`, its generated descriptor (found by its proto
+    /// component name), declares it: its name, its sources, its output
+    /// aggregate and its `sends`. What the component says of itself
+    /// (`name`, `input_aggregates`, `sends`) is not read; the kernel holds
+    /// its outputs to the descriptor at run time
+    /// (`ANGZARR_REASON_UNDECLARED_OUTPUT`). In the ONE list, as
+    /// [`Registry::policy`] registers one, and refused as it is, and for a
+    /// descriptor that is not a policy's
+    /// ([`Misconfigured::DescriptorOfAnotherKind`]).
+    pub fn described_policy(
+        &mut self,
+        descriptor: ComponentDescriptor,
+        policy: impl router::PolicyComponent + 'static,
+    ) -> Result<&mut Self, Misconfigured> {
+        let (described, output_aggregate) = DescribedPolicy::new(descriptor, policy)?;
+        self.push_policy(Box::new(described), output_aggregate)
     }
 
     fn push_policy(
@@ -457,6 +504,22 @@ impl Registry {
             handler: Box::new(projector),
         });
         Ok(self)
+    }
+
+    /// Register `projector`, written by hand as angzarr-router's
+    /// `ProjectorHandler` (the escape hatch), as `descriptor`, its generated
+    /// descriptor (found by its proto component name), declares it: its
+    /// name and its sources. Run as [`Registry::projector_handler`] runs
+    /// one, refused as it is, and for a descriptor that is not a
+    /// projector's ([`Misconfigured::DescriptorOfAnotherKind`]).
+    pub fn described_projector(
+        &mut self,
+        descriptor: ComponentDescriptor,
+        projector: impl router::ProjectorHandler + 'static,
+    ) -> Result<&mut Self, Misconfigured> {
+        let (described, sources) = DescribedProjector::new(descriptor, projector)?;
+        let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+        self.projector_handler(&sources, described)
     }
 
     /// A fresh `D` state: the registered factory's, else the default.
