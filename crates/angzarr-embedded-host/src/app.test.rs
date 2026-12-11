@@ -72,6 +72,17 @@ fn nothing(_: &mut Registry) -> Result<(), Misconfigured> {
     Ok(())
 }
 
+/// Why: the default store path, `angzarr.db`, is relative to the working
+/// directory, which for a test is the crate's own: a test that ran the
+/// fixture's config as it is would create, or migrate in place, a store in
+/// the source tree. The fixture keeps its store in memory, and a test that
+/// wants a file names one under its own `TestDir`.
+#[test]
+fn the_fixtures_config_keeps_its_store_out_of_the_crates_directory() {
+    let config = player_config();
+    assert!(config.store.in_memory, "{:?}", config.store.path);
+}
+
 /// The whole application from its config: a command for the remote aggregate
 /// goes through the kernel and its event is in the store.
 #[tokio::test(flavor = "multi_thread")]
@@ -275,6 +286,7 @@ async fn the_store_is_the_configured_sqlite_file() {
     let dir = TestDir::new("angzarr-host-app");
     let mut config = player_config();
     config.store.path = dir.join("app.db");
+    config.store.in_memory = false;
     let app = run_config(&config, nothing).await.unwrap();
     app.handle(sit_down(1), &sampled(1)).await.unwrap();
     drop(app);
@@ -464,6 +476,7 @@ async fn a_store_that_cannot_open_fails_the_run() {
     let dir = TestDir::new("angzarr-host-app");
     let mut config = player_config();
     config.store.path = dir.join("no/such/dir/app.db");
+    config.store.in_memory = false;
     let failed = run_config(&config, nothing).await.err();
     assert!(
         matches!(&failed, Some(HostError::Store { cause }) if cause != &Report::new("")),
@@ -2166,6 +2179,8 @@ mod hosted {
         let dir = TestDir::new("angzarr-host-app");
         let mut config = player_config();
         config.store.path = dir.join("app.db");
+        config.store.in_memory = false;
+        config.store.in_memory = false;
         let app = run_config(&config, nothing).await.unwrap();
         app.handle(sit_down(1), &sampled(1)).await.unwrap();
         assert!(dir.join("app.db-wal").exists(), "the store writes ahead");

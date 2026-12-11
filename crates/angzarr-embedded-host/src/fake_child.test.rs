@@ -398,10 +398,16 @@ pub(crate) fn eventually(limit: std::time::Duration, holds: impl Fn() -> bool) -
     true
 }
 
-/// A config of `aggregates`, with short waits so the tests are quick.
+/// A config of `aggregates`, with short waits so the tests are quick, its
+/// store in memory: the default path is relative to the working directory,
+/// the crate's own for a test, so a test that wants a file names one under
+/// its `TestDir`.
 pub(crate) fn config(aggregates: Vec<ComponentConfig>) -> HostConfig {
     HostConfig {
-        store: Default::default(),
+        store: angzarr_embedded_host_config::StoreConfig {
+            in_memory: true,
+            ..Default::default()
+        },
         policy: Default::default(),
         retry: Default::default(),
         components: aggregates,
