@@ -210,3 +210,43 @@ async fn a_purges_tombstone_lands_at_the_head_and_the_stream_runs_on() {
     assert_eq!(store.read(s, 0, None).await.unwrap().next_sequence, 6);
     store.close().await.unwrap();
 }
+
+/// The rows of `bulk_load`, migration 0011's import mark.
+async fn marks(conn: &mut SqliteConnection) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM bulk_load")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap()
+}
+
+/// Why: migration 0011 lets an import's rows past the trigger only while
+/// its transaction holds the bulk-load mark. A mark left behind, by an
+/// import that landed or one refused halfway, would let any later write
+/// leave a hole: no import leaves it, and the trigger refuses a gap after.
+#[tokio::test]
+async fn no_import_leaves_its_mark_and_a_gap_is_refused_after_one() {
+    use angzarr_ports::{Import, ImportRow};
+    let path = database();
+    let store = open(&path).await.unwrap();
+    let stream = main_stream("tasks", 1);
+    let rows = |pages: &[u64]| -> Vec<ImportRow> {
+        (pages.iter())
+            .map(|at| ImportRow::Page {
+                stream: stream.to_cover(),
+                page: angzarr_ports::tombstone::page(*at),
+            })
+            .collect()
+    };
+    store.import(&rows(&[3, 4])).await.unwrap();
+    assert_eq!(
+        store.import(&rows(&[0])).await,
+        Err(StoreError::ImportTargetNotEmpty),
+        "refused inside its transaction, after the mark would be set"
+    );
+    store.close().await.unwrap();
+    let mut conn = migrated(&path).await;
+    assert_eq!(marks(&mut conn).await, 0, "no mark outlives an import");
+    refused(insert(&mut conn, "", 1, &[6]).await, "a gap after 4");
+    assert_eq!(held(&mut conn, "", 1).await, [3, 4]);
+    conn.close().await.unwrap();
+}

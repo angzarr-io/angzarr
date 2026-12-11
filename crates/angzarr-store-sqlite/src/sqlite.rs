@@ -30,14 +30,16 @@ use angzarr_ports::angzarr_proto::v1::{
     Cover, EditionSummary, EventBook, EventMeta, EventPage, EventRef, Sequence, Snapshot,
 };
 use angzarr_ports::angzarr_proto::wire::{self, WireVersion};
+use angzarr_ports::import::ImportPlan;
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
 use angzarr_ports::{
     edition_ended, is_ended, is_fork, Append, ChangeCursor, ChangeToken, Changed, Changes,
     CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions,
-    EventStore, Export, ExportRow, Head, ListStreams, Mark, Outbox, OutboxEntry, PositionKey,
-    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice,
-    SnapshotStore, StoreError, StreamChange, StreamRef, Uuid, Watch, WireStamp, Write, Written,
+    EventStore, Export, ExportRow, Head, Import, ImportRow, Imported, ListStreams, Mark, Outbox,
+    OutboxEntry, PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit,
+    ReadUntilTime, Slice, SnapshotStore, StoreError, StreamChange, StreamRef, Uuid, Watch,
+    WireStamp, Write, Written,
 };
 use prost::Message;
 #[cfg(feature = "purge")]
@@ -2129,6 +2131,76 @@ impl Gathered {
             self.0.entry(key).or_default().push(exported);
         }
         Ok(())
+    }
+}
+
+/// How many pages one insert statement takes: each binds ten values, well
+/// under SQLite's limit on a statement's variables.
+const IMPORT_CHUNK: usize = 256;
+
+impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
+    /// Land a checked import plan into this transaction: refused
+    /// [`StoreError::ImportTargetNotEmpty`] if the store holds a row; its
+    /// streams' pages under migration 0011's bulk-load mark, each stream
+    /// touched once; then its snapshots, positions and dead letters.
+    async fn land_import(&mut self, plan: &ImportPlan) -> Result<(), StoreError> {
+        if !self.rows(statements::HOLDS_ANY_ROW, []).await?.is_empty() {
+            return Err(StoreError::ImportTargetNotEmpty);
+        }
+        self.execute(statements::BULK_LOAD_BEGIN, []).await?;
+        for planned in &plan.streams {
+            for chunk in planned.pages.chunks(IMPORT_CHUNK) {
+                let insert = statements::insert_pages::<SqliteDialect>(&planned.stream, chunk)?;
+                self.built_execute(insert).await?;
+            }
+            self.touch(StreamRef::try_from(&planned.stream)?, false)
+                .await?;
+        }
+        self.execute(statements::BULK_LOAD_END, []).await?;
+        for (stream, snapshot) in &plan.snapshots {
+            let upsert = statements::upsert_snapshot::<SqliteDialect>(stream, snapshot)?;
+            self.built_execute(upsert).await?;
+        }
+        for (stream, handler, next) in &plan.positions {
+            let [aggregate, root, edition] = view_of(StreamRef::try_from(stream)?);
+            let values = [
+                aggregate,
+                edition,
+                root,
+                Value::Text(handler.clone()),
+                Value::Int(statements::sequence_column(*next)),
+            ];
+            self.execute(statements::IMPORT_POSITION, values).await?;
+        }
+        for letter in &plan.dead_letters {
+            self.put_dead_letter(letter).await?;
+        }
+        Ok(())
+    }
+}
+
+impl Import for SqliteStore {
+    /// The rows judged whole ([`angzarr_ports::import::plan`]), then one
+    /// `BEGIN IMMEDIATE` transaction, as a write's: the store found empty
+    /// and every row landed, or nothing is.
+    async fn import(&self, rows: &[ImportRow]) -> Result<Imported, StoreError> {
+        let plan = angzarr_ports::import::plan(rows)?;
+        self.conn
+            .settling(async {
+                let Exec { mut conn, sent } = self.conn.exec().await?;
+                sent.fetch_add(1, Ordering::Relaxed);
+                let tx = conn
+                    .begin_with("BEGIN IMMEDIATE")
+                    .await
+                    .map_err(unavailable)?;
+                let mut ex = Exec { conn: tx, sent };
+                ex.land_import(&plan).await?;
+                ex.count();
+                ex.conn.commit().await.map_err(unavailable)?;
+                self.signal().notify();
+                Ok(plan.imported)
+            })
+            .await
     }
 }
 

@@ -327,6 +327,43 @@ mod export_every_kind {
     );
 }
 
+mod import {
+    use super::*;
+    angzarr_ports::store_contract!(import, #[tokio::test], open_in_memory().await.unwrap());
+}
+
+mod import_on_a_file {
+    use super::*;
+    angzarr_ports::store_contract!(import, #[tokio::test], open(&database()).await.unwrap());
+}
+
+mod import_dead_letters {
+    use super::*;
+    angzarr_ports::store_contract!(
+        import_dead_letters,
+        #[tokio::test],
+        open_in_memory().await.unwrap()
+    );
+}
+
+mod import_watch {
+    use super::*;
+    angzarr_ports::store_contract!(
+        import_watch,
+        #[tokio::test],
+        open_in_memory().await.unwrap()
+    );
+}
+
+mod export_import {
+    use super::*;
+    angzarr_ports::store_contract!(
+        export_import,
+        #[tokio::test],
+        open_in_memory().await.unwrap()
+    );
+}
+
 mod notify {
     use super::*;
     angzarr_ports::store_contract!(
@@ -1140,7 +1177,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
     assert_eq!(build, store.migrations());
     assert_eq!(
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     );
     let ledger = store.applied().await.unwrap();
     assert_eq!(

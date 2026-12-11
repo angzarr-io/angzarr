@@ -50,6 +50,7 @@ fn status(error: &StoreError) -> Code {
         | StoreError::WireUnknownVersion { .. } => Code::DataLoss,
         StoreError::NewerThanBuild { .. }
         | StoreError::BackupExists { .. }
+        | StoreError::ImportTargetNotEmpty
         | StoreError::WireNewerThanBuild { .. }
         | StoreError::WireLegacyTransient { .. } => Code::FailedPrecondition,
         _ => Code::Internal,

@@ -209,6 +209,12 @@ fn migration_rows() -> Vec<Row> {
             [("target", "state.db.bak")],
         ),
         row(
+            StoreError::ImportTargetNotEmpty,
+            "angzarr-ports-store-import-target-not-empty",
+            Code::FailedPrecondition,
+            [],
+        ),
+        row(
             StoreError::WireNewerThanBuild {
                 stamped: 2,
                 build: 1,
