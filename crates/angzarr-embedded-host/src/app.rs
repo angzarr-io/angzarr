@@ -67,6 +67,7 @@ use crate::error::HostError;
 use crate::exposure::{Arrival, NotExposed, Unserved};
 use crate::host::{ChildExit, Host};
 use crate::stores::{OneStore, Stores};
+use crate::wait::TokioWait;
 
 /// Runs the application the config at `config` describes: reads it
 /// (`angzarr.yaml`, strictly: [`crate::config::parse`]), starts its remote
@@ -357,7 +358,8 @@ async fn stopped(host: Host, error: HostError) -> HostError {
 
 /// An [`App`] being built from its parts: its registry, its [`Stores`],
 /// and the kernel's settings, each the kernel's default until set, as
-/// [`Kernel`]'s are. [`AppBuilder::start`] starts it.
+/// [`Kernel`]'s are, but its timer: [`TokioWait`], the host runtime's.
+/// [`AppBuilder::start`] starts it.
 pub struct AppBuilder<R: Stores> {
     host: Host,
     registry: Registry,
@@ -385,7 +387,8 @@ impl<R: Stores> AppBuilder<R> {
     }
 
     /// How the kernel waits out a backoff and draws its jitter
-    /// ([`Kernel::wait_with`]): the kernel's own until given.
+    /// ([`Kernel::wait_with`]): until given, [`TokioWait`], on the timer
+    /// of the host's tokio runtime, with no thread of its own.
     pub fn wait_with(mut self, wait: Arc<dyn Wait>) -> AppBuilder<R> {
         self.wait = Some(wait);
         self
@@ -474,7 +477,7 @@ pub struct App<R: Stores = OneStore<SqliteStore>> {
 
 impl<R: Stores> App<R> {
     /// An application from its parts: `registry` and `stores`, the kernel's
-    /// settings its defaults, no remote components, no
+    /// settings its defaults (its timer [`TokioWait`]), no remote components, no
     /// dead-letter log (the store keeps the letters), until the builder is
     /// told otherwise.
     pub fn builder(stores: R, registry: Registry) -> AppBuilder<R> {
@@ -483,7 +486,7 @@ impl<R: Stores> App<R> {
             registry,
             stores,
             log: None,
-            wait: None,
+            wait: Some(Arc::new(TokioWait::new())),
             policy_bug: OnPolicyBug::default(),
             retry: OnRetryable::default(),
             snapshots: SnapshotPolicy::default(),

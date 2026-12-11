@@ -35,11 +35,10 @@
 //! A command is stamped by the application's [`Clock`] port.
 
 use std::convert::Infallible;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
 use angzarr_embedded::{
@@ -112,7 +111,7 @@ impl<'d, D> Ported<'d, D> {
 impl<D: Delay + Jitter + Send> Wait for Ported<'_, D> {
     /// Sleeps `backoff` on the port. The kernel waits one backoff at a
     /// time; a second wait begun during the first waits not at all.
-    fn wait(&self, backoff: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+    fn wait(&self, backoff: Duration) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let taken = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(delay) = taken {

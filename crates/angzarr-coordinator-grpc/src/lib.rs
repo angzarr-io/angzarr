@@ -77,7 +77,11 @@
 //!   0700 that we own (created if missing); a stale socket file is replaced,
 //!   a live one refused, a file that is not a socket never touched; the
 //!   socket is removed on shutdown and on drop. TCP listens where it is
-//!   told. The [`Arrival`] is declared per listener: loopback by default
+//!   told. A listener the host bound itself is served through
+//!   [`Listener::incoming`] (its connections, the arrival it declares): the
+//!   server binds nothing for it and its socket policy is the host's. A
+//!   host that serves the services from a tonic server of its own declares
+//!   their arrival with [`DeclareArrival`]. The [`Arrival`] is declared per listener: loopback by default
 //!   for a Unix socket, from the bind address for TCP (loopback bind:
 //!   loopback, wider: ip); declaring loopback on a wider bind is a
 //!   [`ListenError`] at bind, declaring wider than the bind is allowed (the
@@ -140,7 +144,7 @@ mod query;
 #[cfg(feature = "subscribe")]
 mod subscribe;
 
-pub use arrival::{arrival_for_bind, arrival_of, Arrival, Reach};
+pub use arrival::{arrival_for_bind, arrival_of, Arrival, DeclareArrival, Reach};
 pub use bearer::{bearer, AuthorizationError, Bearer};
 pub use edge::Edge;
 pub use error::ListenError;

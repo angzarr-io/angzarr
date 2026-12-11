@@ -1,0 +1,239 @@
+//! The App's default [`Wait`]: on the host's tokio timer, with no thread of
+//! its own, its randomness the host's when handed.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+
+use angzarr_embedded::angzarr_ports::memory::MemoryStore;
+use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::angzarr_router::router::{CommandHandler, ProjectorHandler};
+use angzarr_embedded::v1::{
+    command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
+    CommandPage, ComponentDescriptor, Cover, StateDescriptor, Uuid,
+};
+use angzarr_embedded::{Any, Failure, KernelError, Registry, Sampled, Timestamp, Wait};
+
+use super::TokioWait;
+use crate::stores::OneStore;
+use crate::App;
+
+/// The threads this process runs now, as the kernel sees them
+/// (`/proc/self/task`): the seam a wait that starts a thread shows in.
+fn threads() -> usize {
+    std::fs::read_dir("/proc/self/task")
+        .expect("procfs lists this process's threads")
+        .count()
+}
+
+/// Poll `future` once, with a waker that does nothing.
+fn poll_once<F: Future + ?Sized>(future: Pin<&mut F>) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// A runtime as a host builds one: one thread, its clock paused, so the
+/// tests move time themselves and never wait on the wall clock.
+fn paused() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap()
+}
+
+/// Why: the kernel waits on every HandleSync that a projector does not
+/// answer at once (up to 30 s) and on every retry's backoff; a wait that
+/// started an OS thread each would leave a host under load with hundreds of
+/// sleeping threads (findings F8, F9). A hundred waits pending at once start
+/// no thread, and each completes once the host's clock has passed it.
+#[cfg(target_os = "linux")]
+#[test]
+fn waits_pending_together_start_no_thread_and_end_on_the_hosts_clock() {
+    let runtime = paused();
+    let wait = TokioWait::new();
+    runtime.block_on(async {
+        let before = threads();
+        let mut waits: Vec<_> = (0..100)
+            .map(|_| wait.wait(Duration::from_secs(30)))
+            .collect();
+        for pending in &mut waits {
+            assert!(poll_once(pending.as_mut()).is_pending(), "not yet due");
+        }
+        assert_eq!(threads(), before, "no thread was started for a wait");
+        tokio::time::advance(Duration::from_secs(30)).await;
+        for done in &mut waits {
+            assert!(
+                poll_once(done.as_mut()).is_ready(),
+                "due on the host's clock"
+            );
+        }
+    });
+}
+
+/// Why: jitter keeps many failed calls from retrying together, so its
+/// randomness must be real on every host; a host whose own (or whose
+/// platform's) the default cannot draw hands its own (finding F28), and
+/// the kernel's draws are then the host's.
+#[test]
+fn a_hosts_randomness_is_what_the_wait_draws() {
+    let draws = [0.25, 0.75];
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let wait = TokioWait::drawing(Arc::new(move || {
+        draws[next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) % 2]
+    }));
+    assert_eq!([wait.draw(), wait.draw(), wait.draw()], [0.25, 0.75, 0.25]);
+}
+
+/// Why: without the host's randomness the default draws std's keyed
+/// hasher, uniform in `[0, 1)` and not one value over and over.
+#[test]
+fn by_default_the_wait_draws_uniform_values_in_the_unit_interval() {
+    let wait = TokioWait::default();
+    let draws: Vec<f64> = (0..500).map(|_| wait.draw()).collect();
+    assert!(draws.iter().all(|d| (0.0..1.0).contains(d)), "{draws:?}");
+    let distinct: std::collections::BTreeSet<u64> = draws.iter().map(|d| d.to_bits()).collect();
+    assert!(distinct.len() > 450, "{}", distinct.len());
+}
+
+const MET: &str = "/test.meet.v1.Met";
+
+fn cover() -> Cover {
+    Cover {
+        aggregate: "meeting".to_string(),
+        root: Some(Uuid::from_bytes([1; 16])),
+        edition: None,
+    }
+}
+
+fn meet() -> CommandBook {
+    CommandBook {
+        cover: Some(cover()),
+        page: Some(CommandPage {
+            payload: Some(Any {
+                type_url: "/test.meet.v1.Meet".to_string(),
+                value: Vec::new(),
+            }),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance {
+                handling: None,
+            })),
+            command_id: Some(Uuid::from_bytes([1; 16])),
+            ..CommandPage::default()
+        }),
+    }
+}
+
+fn sampled() -> Sampled {
+    Sampled {
+        now: Timestamp {
+            seconds: 1,
+            nanos: 0,
+        },
+        command_id: Uuid::from_bytes([0x71; 16]),
+    }
+}
+
+/// An aggregate deciding [`MET`] for every command.
+struct Meeting;
+
+impl CommandHandler for Meeting {
+    fn name(&self) -> &str {
+        "meeting"
+    }
+
+    fn command_types(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        Ok(cpb::HandleResponse {
+            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                events: vec![Any {
+                    type_url: MET.to_string(),
+                    value: Vec::new(),
+                }],
+                state: None,
+            })),
+            rules_version: "1.0.0".to_string(),
+        })
+    }
+
+    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        unreachable!("the meeting takes no facts")
+    }
+}
+
+fn meeting_descriptor() -> ComponentDescriptor {
+    ComponentDescriptor {
+        name: "meeting".to_string(),
+        rules_version: "1.0.0".to_string(),
+        kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
+            aggregate: "meeting".to_string(),
+            state: Some(StateDescriptor {
+                type_name: "test.meeting.v1.State".to_string(),
+            }),
+            ..AggregateDescriptor::default()
+        })),
+    }
+}
+
+/// A projector that never answers: what a remote one still working is.
+struct Silent;
+
+impl ProjectorHandler for Silent {
+    fn name(&self) -> &str {
+        "silent"
+    }
+
+    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
+        std::future::pending().await
+    }
+}
+
+/// Why: the App is the host's convenience layer, and its default timer must
+/// be the host's runtime's (finding F9): a HandleSync whose projector has not
+/// answered is failed once the SIMPLE deadline (30 s) has passed on the
+/// host's clock, started no thread, and is never held past it. The host's
+/// clock here is paused, so only a wait on its timer can see 30 s pass; one
+/// on a thread of its own is still sleeping when the host's clock reaches a
+/// minute.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_apps_simple_call_is_timed_on_the_hosts_clock_with_no_thread() {
+    let runtime = paused();
+    runtime.block_on(async {
+        let mut registry = Registry::new();
+        registry
+            .command_handler("meeting", Meeting, meeting_descriptor())
+            .unwrap();
+        registry.projector_handler(&["meeting"], Silent).unwrap();
+        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+            .start()
+            .await;
+        let before = threads();
+        let projectors = ["silent".to_string()];
+        let at = sampled();
+        let mut call = std::pin::pin!(app.handle_sync(meet(), &projectors, &at));
+        assert!(
+            poll_once(call.as_mut()).is_pending(),
+            "the projector is silent"
+        );
+        assert_eq!(threads(), before, "no thread was started for the deadline");
+        let handled = tokio::select! {
+            handled = call => handled,
+            () = tokio::time::sleep(Duration::from_secs(60)) => {
+                panic!("the deadline was not timed on the host's clock")
+            }
+        };
+        assert!(
+            matches!(
+                handled,
+                Err(Failure::Kernel(KernelError::SyncProjectionFailed { .. }))
+            ),
+            "the deadline passed: {:?}",
+            handled.err()
+        );
+    });
+}

@@ -27,9 +27,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -209,7 +207,7 @@ pub(crate) struct Waited<'w> {
     deadline: Option<Duration>,
     wait: &'w dyn Wait,
     /// Started the first time a named projector does not answer at once.
-    timer: Option<Pin<Box<dyn Future<Output = ()> + Send + 'w>>>,
+    timer: Option<BoxFuture<'w, ()>>,
     answered: BTreeMap<String, Projection>,
     failed: Option<KernelError>,
 }

@@ -68,6 +68,9 @@ angzarr-embedded-host = { path = ".", features = ["purge"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory"] }
 tonic = { version = "0.14", default-features = false, features = ["router"] }
 tokio-stream = { version = "0.1", features = ["net"] }
+# A paused clock the tests move themselves (`test-util`): the App's timer is
+# the host runtime's, so its waits are timed on it, never on the wall clock.
+tokio = { version = "1", features = ["test-util"] }
 # The tests' scratch directories and files: angzarr core's one guard. std
 # alone and no shared type, so it is pinned at the first core rev that has
 # it, ahead of the rev the router and the rest of core are pinned at.
@@ -91,6 +94,12 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.
 [features]
+default = ["opentelemetry"]
+# The App's kernel measures through the global OpenTelemetry meter provider
+# by default (angzarr-embedded's `opentelemetry` feature). ON by default, so
+# an application's metrics reach the provider it installs; a host that hands
+# its own measures turns default features off.
+opentelemetry = ["angzarr-embedded/opentelemetry"]
 # The application's purge: `App::purge_in` over the kernel's announced purge
 # (angzarr-embedded's `Kernel::purge`). OFF by default, as the ports' is.
 purge = ["angzarr-embedded/purge", "angzarr-store-sqlite/purge"]

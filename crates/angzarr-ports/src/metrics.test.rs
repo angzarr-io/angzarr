@@ -161,4 +161,49 @@ mod opentelemetry_api {
             ]
         );
     }
+
+    /// Why: an application may install its provider after angzarr's first
+    /// measure (a command handled before telemetry is set up), or replace
+    /// it; opentelemetry's global meter does not follow a later provider
+    /// (`global::meter`'s own docs), so instruments made once would keep
+    /// measuring into the provider of the first measure for the process's
+    /// life. The global default measures through the provider installed
+    /// when it measures.
+    #[test]
+    fn the_global_default_follows_a_provider_installed_after_its_first_measure() {
+        let first = Taking::default();
+        opentelemetry::global::set_meter_provider(first.clone());
+        GlobalOpenTelemetry.refused("a.v1.C", "a.v1.R");
+        let later = Taking::default();
+        opentelemetry::global::set_meter_provider(later.clone());
+        GlobalOpenTelemetry.causation_depth("a", 7);
+        GlobalOpenTelemetry.causation_depth("a", 8);
+        let values = |taking: &Taking| -> Vec<u64> {
+            (taking.taken().into_iter())
+                .map(|(_, value, _)| value)
+                .collect()
+        };
+        assert_eq!(values(&first), [1], "the first provider keeps its own");
+        assert_eq!(values(&later), [7, 8], "the later one takes what follows");
+        assert_eq!(
+            *later.scopes.lock().unwrap(),
+            ["angzarr"],
+            "its instruments are made once, on its meter `angzarr`"
+        );
+    }
+
+    /// Why: a host that holds its own meter provider (not the global one)
+    /// hands it to angzarr; the instruments are made on that provider's
+    /// meter [`METER`], under the documented names.
+    #[test]
+    fn a_hosts_provider_measures_on_its_meter_named_angzarr() {
+        let taking = Taking::default();
+        let metrics = OpenTelemetry::of(&taking);
+        metrics.refused("a.v1.C", "a.v1.R");
+        assert_eq!(*taking.scopes.lock().unwrap(), ["angzarr"]);
+        let names: Vec<String> = (taking.taken().into_iter())
+            .map(|(name, _, _)| name)
+            .collect();
+        assert_eq!(names, ["angzarr.refusals"]);
+    }
 }

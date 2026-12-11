@@ -110,8 +110,12 @@ use super::stream::{Envelope, Stream};
 use super::sync::Waited;
 use super::target::Target;
 use super::upcast::upcast_pages;
-use angzarr_ports::metrics::{GlobalOpenTelemetry, Metrics};
-use angzarr_ports::{tombstone, Editions};
+#[cfg(feature = "opentelemetry")]
+use angzarr_ports::metrics::GlobalOpenTelemetry;
+use angzarr_ports::metrics::Metrics;
+#[cfg(not(feature = "opentelemetry"))]
+use angzarr_ports::metrics::Unmeasured;
+use angzarr_ports::{tombstone, BoxFuture, Editions, MaybeSend, MaybeSync};
 use angzarr_router::router::DynProjectorHandler;
 use coded_diagnostic::Report;
 
@@ -208,21 +212,40 @@ impl Default for OnRetryable {
 
 /// How the kernel waits out a backoff, and draws its jitter: the
 /// application's timer and randomness. The kernel's own
-/// ([`Kernel::new`]'s) sleeps on a thread of its own and draws from the
-/// standard library's hasher seeds; on wasm32, which has no threads, it
-/// waits not at all, so a retry runs at once, and an application there
-/// that wants the backoff injects its timer ([`Kernel::wait_with`]); a
+/// ([`Kernel::new`]'s) sleeps on a thread of its own and draws
+/// [`hasher_draw`]; on wasm32, which has no threads, it waits not at all,
+/// so a retry runs at once, and an application there that wants the
+/// backoff injects its timer and its randomness ([`Kernel::wait_with`]); a
 /// test injects its own, so its waits are exact.
-pub trait Wait: Send + Sync {
+///
+/// `Send` and `Sync`, and its wait's future `Send`, on every target but
+/// wasm32 ([`MaybeSend`], [`MaybeSync`], [`BoxFuture`]), where a browser's
+/// timer (a promise, a `setTimeout` callback) is neither.
+pub trait Wait: MaybeSend + MaybeSync {
     /// A future that completes once `backoff` has passed.
-    fn wait(
-        &self,
-        backoff: std::time::Duration,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>;
+    fn wait(&self, backoff: std::time::Duration) -> BoxFuture<'_, ()>;
 
     /// A draw uniform in `[0, 1)`: the jitter's randomness.
     fn draw(&self) -> f64;
 }
+
+/// A draw uniform in `[0, 1)` from the standard library's randomly keyed
+/// hasher: the kernel's own jitter randomness. Its keys come from the
+/// system's entropy where it has one; on `wasm32-unknown-unknown`, which
+/// has none, std keys it from memory addresses, so there an application
+/// draws its own ([`Wait::draw`]).
+pub fn hasher_draw() -> f64 {
+    use std::hash::{BuildHasher, Hasher};
+    let bits = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    // The top 53 bits, as a fraction: uniform in [0, 1).
+    (bits >> 11) as f64 / (1u64 << 53) as f64
+}
+
+#[cfg(target_arch = "wasm32")]
+#[path = "handle_wasm.test.rs"]
+mod wasm_contract;
 
 impl OnRetryable {
     /// The wait before retry `retry` (from 0), its jitter `draw` (in
@@ -265,33 +288,27 @@ pub(crate) fn default_sync_deadline(threads: bool) -> Option<std::time::Duration
 /// at once, whatever its backoff, so a retry runs straight after the
 /// failure, never panicking on a thread's spawn. An application there
 /// that wants the backoff waited out injects its own timer
-/// ([`Kernel::wait_with`]). It draws as [`ThreadWait`] does.
+/// ([`Kernel::wait_with`]). It draws [`hasher_draw`].
 struct NoWait;
 
 impl Wait for NoWait {
-    fn wait(
-        &self,
-        _backoff: std::time::Duration,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+    fn wait(&self, _backoff: std::time::Duration) -> BoxFuture<'_, ()> {
         Box::pin(std::future::ready(()))
     }
 
     fn draw(&self) -> f64 {
-        ThreadWait.draw()
+        hasher_draw()
     }
 }
 
 /// The kernel's own [`Wait`]: each wait on a thread of its own, which
 /// wakes the waiting task when the backoff has passed (no runtime of the
 /// kernel's own; not on `wasm32-unknown-unknown`, which has no threads), and
-/// draws from the standard library's randomly keyed hasher.
+/// draws [`hasher_draw`].
 struct ThreadWait;
 
 impl Wait for ThreadWait {
-    fn wait(
-        &self,
-        backoff: std::time::Duration,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+    fn wait(&self, backoff: std::time::Duration) -> BoxFuture<'_, ()> {
         Box::pin(Sleep {
             backoff,
             shared: None,
@@ -299,12 +316,7 @@ impl Wait for ThreadWait {
     }
 
     fn draw(&self) -> f64 {
-        use std::hash::{BuildHasher, Hasher};
-        let bits = std::collections::hash_map::RandomState::new()
-            .build_hasher()
-            .finish();
-        // The top 53 bits, as a fraction: uniform in [0, 1).
-        (bits >> 11) as f64 / (1u64 << 53) as f64
+        hasher_draw()
     }
 }
 
@@ -542,6 +554,13 @@ impl DeadLetterLog for Unlogged {
     fn letter(&self, _letter: &angzarr_proto::v1::AngzarrDeadLetter) {}
 }
 
+/// What the kernel measures through until told: the global OpenTelemetry
+/// meter provider's with the `opentelemetry` feature, else nothing.
+#[cfg(feature = "opentelemetry")]
+const DEFAULT_METRICS: &dyn Metrics = &GlobalOpenTelemetry;
+#[cfg(not(feature = "opentelemetry"))]
+const DEFAULT_METRICS: &dyn Metrics = &Unmeasured;
+
 impl<'k> Kernel<'k> {
     /// With no dead-letter log: each letter
     /// is kept by the store and answered by the call that wrote it
@@ -557,16 +576,19 @@ impl<'k> Kernel<'k> {
             snapshots: &EVERY_WRITE,
             publish: None,
             window_cap: DEFAULT_WINDOW_CAP,
-            metrics: &GlobalOpenTelemetry,
+            metrics: DEFAULT_METRICS,
         }
     }
 
     /// Measures through `metrics` (angzarr-ports' metrics port): each
     /// input's causation depth for the aggregate that takes it, and each
-    /// refusal per command and refusal type. By default the global
-    /// OpenTelemetry meter provider's ([`GlobalOpenTelemetry`]): an
-    /// application installs its provider (and so its exporter), or every
-    /// measure is a no-op.
+    /// refusal per command and refusal type. By default, with the
+    /// `opentelemetry` feature, the global OpenTelemetry meter provider's
+    /// (`angzarr_ports::metrics::GlobalOpenTelemetry`): an application
+    /// installs its provider (and so its exporter), or every measure is a
+    /// no-op; without the feature, nothing
+    /// (`angzarr_ports::metrics::Unmeasured`). A host holding its own
+    /// provider hands `angzarr_ports::metrics::OpenTelemetry::of(&provider)`.
     pub fn metrics(mut self, metrics: &'k dyn Metrics) -> Kernel<'k> {
         self.metrics = metrics;
         self

@@ -59,6 +59,7 @@ pub mod remote;
 pub mod rpc;
 pub mod stores;
 pub(crate) mod vitals;
+pub mod wait;
 #[cfg(not(unix))]
 mod without_unix;
 
@@ -78,6 +79,7 @@ pub use remote::{
     is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler, RemoteUpcaster,
 };
 pub use stores::{OneStore, Stores};
+pub use wait::{Draw, TokioWait};
 
 /// This crate's en-US Fluent catalog, its name first: what a dependent
 /// embeds to render this crate's diagnostics. The text of

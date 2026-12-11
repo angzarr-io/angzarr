@@ -59,8 +59,14 @@ fn subscriptions(writer: &Writer) -> Vec<Asked> {
         .collect()
 }
 
-/// A feed over a store never dialled, with `queue` waiting.
+/// A feed over a store never dialled, with `queue` waiting, on the
+/// default settings.
 fn books(queue: Vec<Delivery>) -> Books<'static> {
+    books_with(queue, SubscribeSettings::default())
+}
+
+/// A feed over a store never dialled, with `queue` waiting, on `settings`.
+fn books_with(queue: Vec<Delivery>, settings: SubscribeSettings) -> Books<'static> {
     let channel = Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
     // The test owns the store for the feed's whole life, so it is leaked
     // into a static.
@@ -75,6 +81,7 @@ fn books(queue: Vec<Delivery>) -> Books<'static> {
         calls: AsyncMutex::new(StreamMap::new()),
         state: Mutex::new(state),
         changed: Notify::new(),
+        settings,
     }
 }
 
@@ -100,10 +107,13 @@ async fn a_run_subscribes_each_aggregate_on_each_timeline_from_its_own_marks() {
     let store = writer.serve(None).await;
     let scope = Scope::of("a", &["b"]);
     let marks = [(a.clone(), 3), (ax.clone(), 1)];
-    Subscribed { store }
-        .open(opening(&scope, &marks, Start::Beginning))
-        .await
-        .unwrap();
+    Subscribed {
+        store,
+        settings: SubscribeSettings::default(),
+    }
+    .open(opening(&scope, &marks, Start::Beginning))
+    .await
+    .unwrap();
     assert_eq!(
         writer.asked(),
         [
@@ -128,10 +138,13 @@ async fn opened_now_an_unmarked_stream_is_subscribed_from_its_head() {
     let store = writer.serve(None).await;
     let scope = Scope::aggregate("a");
     let marks = [(one.clone(), 1)];
-    Subscribed { store }
-        .open(opening(&scope, &marks, Start::Now))
-        .await
-        .unwrap();
+    Subscribed {
+        store,
+        settings: SubscribeSettings::default(),
+    }
+    .open(opening(&scope, &marks, Start::Now))
+    .await
+    .unwrap();
     assert_eq!(
         subscriptions(&writer),
         [subscribed("a", &[(&one, 1), (&two, 1)], None)]
@@ -148,7 +161,10 @@ async fn received_events_are_delivered_in_order_and_a_repeat_is_dropped() {
     writer.answers(vec![book(&a, 0..2)], Then::Hold);
     let store = writer.serve(None).await;
     let scope = Scope::aggregate("a");
-    let transport = Subscribed { store };
+    let transport = Subscribed {
+        store,
+        settings: SubscribeSettings::default(),
+    };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
         .await
@@ -176,7 +192,10 @@ async fn an_ended_subscription_resubscribes_from_what_was_received() {
     writer.answers(vec![book(&a, 0..2)], Then::End);
     let store = writer.serve(None).await;
     let scope = Scope::aggregate("a");
-    let transport = Subscribed { store };
+    let transport = Subscribed {
+        store,
+        settings: SubscribeSettings::default(),
+    };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
         .await
@@ -208,7 +227,10 @@ async fn a_subscription_dropped_too_slow_resubscribes_from_its_cursors() {
     writer.answers(vec![book(&a, 3..4)], Then::Hold);
     let store = writer.serve(None).await;
     let scope = Scope::aggregate("a");
-    let transport = Subscribed { store };
+    let transport = Subscribed {
+        store,
+        settings: SubscribeSettings::default(),
+    };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
         .await
@@ -239,7 +261,10 @@ async fn a_refused_resubscription_ends_the_run_in_an_error() {
     writer.answers(Vec::new(), Then::Refuse);
     let store = writer.serve(None).await;
     let scope = Scope::aggregate("a");
-    let transport = Subscribed { store };
+    let transport = Subscribed {
+        store,
+        settings: SubscribeSettings::default(),
+    };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
         .await
@@ -305,19 +330,68 @@ async fn a_held_delivery_is_offered_again_first_once_due() {
 }
 
 /// Why: a subscriber that kept reading while its handler is stuck would
-/// queue received events without bound; at HOLD unhandled it must stop
+/// queue received events without bound; at its hold unhandled it must stop
 /// reading (so the transport's flow control closes and the writer drops it
 /// as too slow), and read again once a delivery has been handed out.
 #[tokio::test]
 async fn a_run_holding_enough_unhandled_events_reads_no_further() {
-    let feed = books((0..HOLD as u64 - 1).map(|n| received("a", n)).collect());
-    feed.state().received.insert(
-        OrderingKey::of(&cover("a", 1)),
-        (cover("a", 1), HOLD as u64 - 1),
-    );
+    let hold = SubscribeSettings::default().hold.get() as u64;
+    let feed = books((0..hold - 1).map(|n| received("a", n)).collect());
+    feed.state()
+        .received
+        .insert(OrderingKey::of(&cover("a", 1)), (cover("a", 1), hold - 1));
     assert!(!feed.holds_enough(), "one place left");
-    feed.received(book(&cover("a", 1), HOLD as u64 - 1..HOLD as u64));
+    feed.received(book(&cover("a", 1), hold - 1..hold));
     assert!(feed.holds_enough(), "enough waits");
     feed.ready().expect("a delivery is handed out");
     assert!(!feed.holds_enough(), "a place was freed");
+}
+
+/// Why: the settings a host does not set are the transport's documented
+/// defaults, so a host that sets none sees the flow it always had: 64
+/// events held unhandled, a held delivery offered again after 50 ms.
+#[test]
+fn the_default_settings_hold_64_and_offer_a_held_delivery_after_50ms() {
+    let settings = SubscribeSettings::default();
+    assert_eq!(settings.hold.get(), 64);
+    assert_eq!(settings.held, Duration::from_millis(50));
+}
+
+/// Why: how much a subscriber holds before the writer drops it as too
+/// slow is the host's trade of memory against resubscribes (finding F24):
+/// a run on the host's settings stops reading at the hold it was given.
+#[tokio::test]
+async fn a_run_stops_reading_at_the_hold_its_host_set() {
+    let settings = SubscribeSettings {
+        hold: std::num::NonZeroUsize::new(2).unwrap(),
+        ..SubscribeSettings::default()
+    };
+    let feed = books_with(vec![received("a", 0)], settings);
+    feed.state()
+        .received
+        .insert(OrderingKey::of(&cover("a", 1)), (cover("a", 1), 1));
+    assert!(!feed.holds_enough(), "one place left");
+    feed.received(book(&cover("a", 1), 1..2));
+    assert!(feed.holds_enough(), "two wait: the host's hold");
+}
+
+/// Why: how soon a delivery held without a delay of its own comes back is
+/// the host's to set (finding F24): it is offered again no sooner than the
+/// host's `held` after its settlement.
+#[tokio::test]
+async fn a_delivery_held_without_a_delay_waits_the_hosts_held() {
+    let held = Duration::from_secs(3600);
+    let settings = SubscribeSettings {
+        held,
+        ..SubscribeSettings::default()
+    };
+    let feed = books_with(Vec::new(), settings);
+    let token = received("a", 1);
+    feed.state().out.insert(token.key.clone());
+    let settled = Instant::now();
+    feed.settle(token, Settle::Held { after: None })
+        .await
+        .unwrap();
+    let due = feed.ready().unwrap_err().expect("held until due");
+    assert!(due >= settled + held, "held for the host's held");
 }

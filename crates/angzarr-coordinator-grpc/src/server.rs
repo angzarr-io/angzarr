@@ -25,17 +25,36 @@ use crate::limits::Limits;
 use crate::severance::{Lease, Leased, Severable, Severance};
 #[cfg(unix)]
 use crate::uds::{self, OwnedSocket};
-use crate::{Arrival, ListenError};
+use crate::{Arrival, DeclareArrival, ListenError};
 
 /// Where a listener listens.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum Address {
     Uds(PathBuf),
     Tcp(SocketAddr),
+    /// The connections a listener the host bound accepts.
+    Incoming(Incoming),
 }
 
-/// One listener: a Unix socket or a TCP address, and the [`Arrival`] its
-/// requests are declared to have.
+/// How a listener the host bound is served: its connections, handed to
+/// [`Running::serve`] with the server's services, TLS and limits.
+type ServeIncoming = Box<
+    dyn FnOnce(&mut Running, Declared<Routes>, Option<&Tls>, &Limits) -> Result<(), ListenError>
+        + Send,
+>;
+
+/// The connections of a listener the host bound ([`Listener::incoming`]).
+struct Incoming(ServeIncoming);
+
+impl std::fmt::Debug for Incoming {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Incoming")
+    }
+}
+
+/// One listener: a Unix socket or a TCP address the server binds, or the
+/// connections of one the host bound ([`Listener::incoming`]), and the
+/// [`Arrival`] its requests are declared to have.
 ///
 /// A Unix socket declares loopback unless told otherwise; a TCP listener
 /// declares what its bind address is (loopback for a loopback address,
@@ -52,7 +71,7 @@ enum Address {
 /// request may take ([`Listener::request_timeout`], none by default) and
 /// how many streams one connection may have open
 /// ([`Listener::max_concurrent_streams`]).
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Listener {
     address: Address,
     declared: Option<Arrival>,
@@ -82,6 +101,35 @@ impl Listener {
         Listener {
             address: Address::Tcp(addr),
             declared: None,
+            limits: Limits::default(),
+            #[cfg(feature = "tls")]
+            tls: None,
+        }
+    }
+
+    /// The connections `incoming` yields, from a listener the host bound
+    /// itself (systemd or launchd socket activation, a descriptor passed
+    /// in, a Unix socket under a policy of its own), its requests declared
+    /// `arrival`: tonic's `serve_with_incoming`, the server binding
+    /// nothing. The host's listener is its own to close; the server stops
+    /// taking its connections at shutdown, and holds none past it.
+    pub fn incoming<I, IO, IE>(incoming: I, arrival: Arrival) -> Listener
+    where
+        I: tokio_stream::Stream<Item = Result<IO, IE>> + Send + 'static,
+        IO: tokio::io::AsyncRead
+            + tokio::io::AsyncWrite
+            + tonic::transport::server::Connected
+            + Unpin
+            + Send
+            + 'static,
+        IE: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
+    {
+        let serve: ServeIncoming = Box::new(move |running, service, tls, limits| {
+            running.serve(service, incoming, tls, limits)
+        });
+        Listener {
+            address: Address::Incoming(Incoming(serve)),
+            declared: Some(arrival),
             limits: Limits::default(),
             #[cfg(feature = "tls")]
             tls: None,
@@ -197,11 +245,12 @@ impl Listener {
     }
 
     /// The arrival this listener declares: as told, else by the default of
-    /// its kind.
+    /// its kind (a host's listener is always told).
     fn arrival(&self) -> Arrival {
         self.declared.unwrap_or(match self.address {
             Address::Uds(_) => Arrival::Loopback,
             Address::Tcp(addr) => arrival_for_bind(addr),
+            Address::Incoming(_) => Arrival::Ip,
         })
     }
 
@@ -220,7 +269,7 @@ impl Listener {
                         path: path.display().to_string(),
                     })
                 }
-                Address::Tcp(_) => {
+                Address::Tcp(_) | Address::Incoming(_) => {
                     tls_builder(config)?;
                 }
             }
@@ -275,13 +324,18 @@ pub enum BoundEndpoint {
     /// A TCP listener, its address the one the system gave (a port 0 is
     /// the real port here).
     Tcp { addr: SocketAddr, arrival: Arrival },
+    /// A listener the host bound ([`Listener::incoming`]): where, the host
+    /// knows.
+    Incoming { arrival: Arrival },
 }
 
 impl BoundEndpoint {
     /// The arrival its requests are declared to have.
     pub fn arrival(&self) -> Arrival {
         match self {
-            BoundEndpoint::Uds { arrival, .. } | BoundEndpoint::Tcp { arrival, .. } => *arrival,
+            BoundEndpoint::Uds { arrival, .. }
+            | BoundEndpoint::Tcp { arrival, .. }
+            | BoundEndpoint::Incoming { arrival } => *arrival,
         }
     }
 }
@@ -301,14 +355,13 @@ impl Bound {
 }
 
 /// The server's services behind its listeners: every request carries its
-/// listener's declared [`Arrival`] as an extension ([`arrival_of`](crate::arrival_of)).
+/// listener's declared [`Arrival`] as an extension ([`DeclareArrival`]).
 /// Every copy of it, every request's future and every response's body holds
 /// a lease of the server's [`Severance`], so the server knows when the last
 /// of them is gone.
 #[derive(Clone)]
 struct Declared<S> {
-    inner: S,
-    arrival: Arrival,
+    inner: DeclareArrival<S>,
     // Last, so it is dropped after the services.
     lease: Lease,
 }
@@ -325,8 +378,7 @@ where
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, mut request: http::Request<B>) -> Self::Future {
-        request.extensions_mut().insert(self.arrival);
+    fn call(&mut self, request: http::Request<B>) -> Self::Future {
         Leased::new(self.inner.call(request), self.lease.clone())
     }
 }
@@ -402,21 +454,20 @@ impl Server {
             #[cfg(not(feature = "tls"))]
             let tls = None;
             let service = Declared {
-                inner: routes.clone(),
-                arrival,
+                inner: DeclareArrival::new(routes.clone(), arrival),
                 lease: running.severance.lease(),
             };
-            match &listener.address {
+            match listener.address {
                 #[cfg(unix)]
                 Address::Uds(path) => {
-                    let (bound, socket) = uds::bind(path)?;
+                    let (bound, socket) = uds::bind(&path)?;
                     running.sockets.push(socket);
                     let incoming = UnixListenerStream::new(bound);
                     running.serve(service, incoming, tls, &listener.limits)?;
-                    running.bound.endpoints.push(BoundEndpoint::Uds {
-                        path: path.clone(),
-                        arrival,
-                    });
+                    running
+                        .bound
+                        .endpoints
+                        .push(BoundEndpoint::Uds { path, arrival });
                 }
                 // No Unix socket to bind: refused, and what is already
                 // bound is let go with `running`.
@@ -440,6 +491,13 @@ impl Server {
                         .bound
                         .endpoints
                         .push(BoundEndpoint::Tcp { addr, arrival });
+                }
+                Address::Incoming(Incoming(serve)) => {
+                    serve(&mut running, service, tls, &listener.limits)?;
+                    running
+                        .bound
+                        .endpoints
+                        .push(BoundEndpoint::Incoming { arrival });
                 }
             }
         }
@@ -512,7 +570,7 @@ pub struct Running {
 impl Running {
     /// Serve `service` on `incoming` until [`Running::stop`] fires, within
     /// `limits`.
-    fn serve<S, I, IO>(
+    fn serve<S, I, IO, IE>(
         &mut self,
         service: S,
         incoming: I,
@@ -528,13 +586,14 @@ impl Running {
             + Send
             + 'static,
         S::Future: Send + 'static,
-        I: tokio_stream::Stream<Item = std::io::Result<IO>> + Send + 'static,
+        I: tokio_stream::Stream<Item = Result<IO, IE>> + Send + 'static,
         IO: tokio::io::AsyncRead
             + tokio::io::AsyncWrite
             + tonic::transport::server::Connected
             + Unpin
             + Send
             + 'static,
+        IE: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
     {
         let mut stop = self.stop.subscribe();
         let signal = async move {

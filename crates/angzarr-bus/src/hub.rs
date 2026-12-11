@@ -233,8 +233,14 @@ impl<P, Q> Pool<P, Q> {
     }
 }
 
+/// A jitter draw: `Send` and `Sync` on every target but wasm32, where the
+/// application's randomness (a browser's) need be neither.
+trait DrawFn: Fn() -> f64 + MaybeSend + MaybeSync {}
+
+impl<F: Fn() -> f64 + MaybeSend + MaybeSync> DrawFn for F {}
+
 /// The jitter draw.
-type Draw<'h> = Box<dyn Fn() -> f64 + Send + Sync + 'h>;
+type Draw<'h> = Box<dyn DrawFn + 'h>;
 
 /// The generic bus over `T`, its positions in `P`, its events read through
 /// `R`. See the module.
@@ -296,7 +302,7 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
     pub fn retrying(
         mut self,
         retry: RetryPolicy,
-        draw: impl Fn() -> f64 + Send + Sync + 'h,
+        draw: impl Fn() -> f64 + MaybeSend + MaybeSync + 'h,
     ) -> Self {
         self.retry = retry;
         self.draw = Box::new(draw);
@@ -528,7 +534,7 @@ struct Shared<'s, P, D, R> {
     dispatch: &'s D,
     reads: &'s R,
     retry: RetryPolicy,
-    draw: &'s (dyn Fn() -> f64 + Send + Sync),
+    draw: &'s dyn DrawFn,
     /// What the hub waits on where it retries its own problems.
     timer: &'s dyn Timer,
     patience: Patience,

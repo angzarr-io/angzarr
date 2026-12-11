@@ -12,12 +12,13 @@
 //!   without a dead letter reaches the application's own subscriber; the
 //!   router logs through it already, and it builds for
 //!   `wasm32-unknown-unknown`.
-//! - `opentelemetry` (its metrics API only, through angzarr-ports'
-//!   `opentelemetry` feature): the metrics port's default implementation
-//!   ([`Kernel::metrics`]), the owner's choice of metrics API, so refusal
-//!   counts and causation depths reach whatever exporter the application
-//!   installs; no SDK and no exporter is linked, and it builds for
-//!   `wasm32-unknown-unknown`.
+//! - `opentelemetry`, with the `opentelemetry` feature (off by default; its
+//!   metrics API only, through angzarr-ports' `opentelemetry` feature): the
+//!   kernel's default measure ([`Kernel::metrics`]), the owner's choice of
+//!   metrics API, so refusal counts and causation depths reach whatever
+//!   exporter the application installs; no SDK and no exporter is linked,
+//!   and it builds for `wasm32-unknown-unknown`. Without it the kernel
+//!   measures through what the host hands it, else nothing.
 //!
 //! Each module's tests are in its `*.test.rs`, over the toy aggregates of
 //! `toys.test.rs`.
@@ -213,8 +214,8 @@ pub use error::{
 };
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::{
-    Answer, Handled, Kernel, OnPolicyBug, OnRetryable, Recorded, Wait, DEFAULT_RACE_RUNS,
-    DEFAULT_WINDOW_CAP,
+    hasher_draw, Answer, Handled, Kernel, OnPolicyBug, OnRetryable, Recorded, Wait,
+    DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
