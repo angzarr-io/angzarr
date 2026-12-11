@@ -295,7 +295,7 @@ fn process_manager(starting: &str) -> Host {
         aggregate("audit", "AuditProcess", mode::SERVE),
         &[(KIND_ENV, kind::PROCESS_MANAGER), (STARTING_ENV, starting)],
     );
-    Host::start(config(vec![pm])).expect("the host starts")
+    Host::start_blocking(config(vec![pm])).expect("the host starts")
 }
 
 /// A non-starting COMMAND for a root with no instance is refused before
@@ -328,7 +328,7 @@ fn a_remote_process_managers_non_starting_command_with_no_instance_is_refused() 
     assert_eq!(rejected.code, PM_NO_INSTANCE);
     assert_eq!(rejected.grpc, GrpcCode::FailedPrecondition);
     assert!(log.lines().is_empty(), "{:?}", log.lines());
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// A non-starting FACT for a root with no instance is answered
@@ -363,7 +363,7 @@ fn a_remote_process_managers_non_starting_fact_with_no_instance_is_answered() {
         answered.err()
     );
     assert!(log.letters().is_empty(), "{:?}", log.letters());
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// A starting command starts the instance (the child decides), and once it
@@ -394,7 +394,7 @@ fn a_remote_process_managers_starting_command_starts_an_instance_that_then_takes
         payloads(&store, &cover("audit")),
         [Some(noted(0)), Some(noted(1))]
     );
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// The start rule matches by type NAME: a descriptor may list a starting
@@ -428,7 +428,7 @@ fn a_remote_process_managers_start_rule_matches_by_type_name_whatever_the_prefix
             .unwrap_or_else(|e| panic!("{starting} starts an instance: {e:?}"));
         assert_eq!(payloads(&store, &cover("audit")), [Some(noted(0))]);
     }
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 // ---------------------------------------------------------------------
@@ -457,7 +457,7 @@ fn policy_aggregate(log: &Path) -> ComponentConfig {
 #[test]
 fn a_policy_child_comes_up_as_a_policy_not_an_aggregate() {
     let log = log_file("policy-comes-up");
-    let host = Host::start(config(vec![policy_aggregate(&log)])).expect("the host starts");
+    let host = Host::start_blocking(config(vec![policy_aggregate(&log)])).expect("the host starts");
 
     let policy = host
         .policy("table-wallet")
@@ -480,7 +480,7 @@ fn a_policy_child_comes_up_as_a_policy_not_an_aggregate() {
         host.handler("table-wallet").is_none(),
         "a policy is not an aggregate"
     );
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// The kernel runs the remote policy on its source's events: the table's
@@ -488,7 +488,8 @@ fn a_policy_child_comes_up_as_a_policy_not_an_aggregate() {
 #[test]
 fn a_remote_policy_turns_its_sources_events_into_commands_through_the_kernel() {
     let log_path = log_file("policy-commands");
-    let host = Host::start(config(vec![policy_aggregate(&log_path)])).expect("the host starts");
+    let host =
+        Host::start_blocking(config(vec![policy_aggregate(&log_path)])).expect("the host starts");
     let mut registry = Registry::new();
     registry
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
@@ -516,7 +517,7 @@ fn a_remote_policy_turns_its_sources_events_into_commands_through_the_kernel() {
     );
     assert_eq!(payloads(&store, &cover("wallet")), [Some(any(HELD))]);
     assert!(log.lines().is_empty(), "{:?}", log.lines());
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// The wallet refuses the remote policy's command: the kernel calls the
@@ -526,7 +527,8 @@ fn a_remote_policy_turns_its_sources_events_into_commands_through_the_kernel() {
 #[test]
 fn a_refusal_of_a_remote_policys_command_is_answered_by_its_on_refused() {
     let log_path = log_file("policy-refused");
-    let host = Host::start(config(vec![policy_aggregate(&log_path)])).expect("the host starts");
+    let host =
+        Host::start_blocking(config(vec![policy_aggregate(&log_path)])).expect("the host starts");
     let mut registry = Registry::new();
     registry
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
@@ -565,7 +567,7 @@ fn a_refusal_of_a_remote_policys_command_is_answered_by_its_on_refused() {
         "the refusal was answered: {:?}",
         handled.err()
     );
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 // ---------------------------------------------------------------------
@@ -589,7 +591,8 @@ fn projector_aggregate(log: &Path) -> ComponentConfig {
 
 /// The host, the in-process table and the remote projector, registered.
 fn projected(log_path: &Path) -> (Host, Registry) {
-    let host = Host::start(config(vec![projector_aggregate(log_path)])).expect("the host starts");
+    let host =
+        Host::start_blocking(config(vec![projector_aggregate(log_path)])).expect("the host starts");
     let mut registry = Registry::new();
     registry
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
@@ -616,7 +619,8 @@ fn quick() -> OnRetryable {
 #[test]
 fn a_projector_child_comes_up_as_a_projector_not_an_aggregate() {
     let log = log_file("projector-comes-up");
-    let host = Host::start(config(vec![projector_aggregate(&log)])).expect("the host starts");
+    let host =
+        Host::start_blocking(config(vec![projector_aggregate(&log)])).expect("the host starts");
 
     let projector = host
         .projector("table-view")
@@ -632,7 +636,7 @@ fn a_projector_child_comes_up_as_a_projector_not_an_aggregate() {
         host.handler("table-view").is_none(),
         "a projector is not an aggregate"
     );
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// The kernel runs the remote projector after the commit, on its source's
@@ -653,7 +657,7 @@ fn a_remote_projector_receives_its_sources_committed_events() {
     .expect("handled");
 
     assert_eq!(log_lines(&log_path), ["handle /test.table.v1.Seated"]);
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// A projector's bug (INTERNAL: bug, fatal) is never retried: the call
@@ -698,7 +702,7 @@ fn a_remote_projectors_bug_is_fatal_not_retried_and_dead_lettered() {
     assert_eq!(lines.len(), 1, "dead-lettered: {lines:?}");
     assert!(lines[0].contains("PROJECTOR_BROKE"), "{}", lines[0]);
     processing_failed(&log, "PROJECTOR_BROKE", 0);
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// A projector has no business refusal (decision 14.41): a business
@@ -735,7 +739,7 @@ fn a_remote_projectors_business_status_is_its_bug() {
     assert_eq!(lines.len(), 1, "dead-lettered: {lines:?}");
     assert!(lines[0].contains("VIEW_REFUSED"), "{}", lines[0]);
     processing_failed(&log, "VIEW_REFUSED", 0);
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// A retryable failure that keeps failing is retried up to the cap, then
@@ -769,7 +773,7 @@ fn a_remote_projectors_retryable_failure_is_dead_lettered_at_the_cap() {
     assert!(lines[0].contains("VIEW_DB_DOWN"), "{}", lines[0]);
     assert!(lines[0].contains("retry_count=3"), "{}", lines[0]);
     processing_failed(&log, "VIEW_DB_DOWN", 3);
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// `log`'s one letter is the projector's failure under the child's own
@@ -824,7 +828,7 @@ fn a_remote_projectors_retryable_failure_with_retrying_off_is_returned() {
         failed.err()
     );
     assert!(log.lines().is_empty(), "{:?}", log.lines());
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 // ---------------------------------------------------------------------
@@ -837,7 +841,7 @@ fn a_remote_projectors_retryable_failure_with_retrying_off_is_returned() {
 fn a_child_of_another_kind_than_configured_is_refused() {
     let mut policy = aggregate("table-wallet", "TableWalletPolicy", mode::SERVE);
     policy.kind = ComponentKindConfig::Policy;
-    let refused = Host::start(config(vec![policy])).err();
+    let refused = Host::start_blocking(config(vec![policy])).err();
     assert_eq!(
         refused,
         Some(HostError::KindMismatch {
@@ -864,7 +868,7 @@ fn a_reader_child_with_no_input_is_refused_under_its_key() {
         (policy, "table-wallet", "COMPONENT_KIND_POLICY"),
         (projector, "table-view", "COMPONENT_KIND_PROJECTOR"),
     ] {
-        let refused = Host::start(config(vec![child])).err();
+        let refused = Host::start_blocking(config(vec![child])).err();
         let Some(HostError::Descriptor { aggregate, cause }) = &refused else {
             panic!("refused for its descriptor: {refused:?}");
         };
@@ -905,7 +909,7 @@ fn a_remote_projectors_retryable_status_is_retried() {
     assert_eq!(log_lines(&log_path), [line.clone(), line], "retried once");
     assert!(handled.is_ok(), "{:?}", handled.err());
     assert!(log.lines().is_empty(), "{:?}", log.lines());
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// ABORTED is the coordinator's alone (the owner's ruling Q1): a remote
@@ -934,7 +938,7 @@ fn a_remote_projectors_own_aborted_is_its_bug_never_retried() {
         lines[0].contains("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"),
         "{lines:?}"
     );
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// The host validates a child's descriptor at start (decision 14.42,
@@ -946,7 +950,7 @@ fn a_policy_child_with_no_output_aggregate_is_refused_at_start() {
     let log = log_file("policy-no-output");
     let mut policy = policy_aggregate(&log);
     policy.env.remove(TARGET_ENV);
-    let refused = Host::start(config(vec![policy])).err();
+    let refused = Host::start_blocking(config(vec![policy])).err();
     assert_eq!(
         refused,
         Some(HostError::Descriptor {
@@ -973,7 +977,7 @@ fn upcaster_aggregate() -> ComponentConfig {
 /// The host, the in-process table and the table's remote upcaster,
 /// registered.
 fn upcast() -> (Host, Registry) {
-    let host = Host::start(config(vec![upcaster_aggregate()])).expect("the host starts");
+    let host = Host::start_blocking(config(vec![upcaster_aggregate()])).expect("the host starts");
     let mut registry = Registry::new();
     registry
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
@@ -987,7 +991,7 @@ fn upcast() -> (Host, Registry) {
 /// its aggregate's sidecar, never as an aggregate.
 #[test]
 fn an_upcaster_child_comes_up_as_its_aggregates_sidecar() {
-    let host = Host::start(config(vec![upcaster_aggregate()])).expect("the host starts");
+    let host = Host::start_blocking(config(vec![upcaster_aggregate()])).expect("the host starts");
     let upcaster = host
         .upcaster("table-upcaster")
         .expect("handed back as an upcaster");
@@ -1106,7 +1110,7 @@ fn an_upcaster_naming_no_aggregate_is_refused() {
     let mut upcaster = upcaster_aggregate();
     upcaster.upcasts = None;
     assert_eq!(
-        Host::start(config(vec![upcaster])).err(),
+        Host::start_blocking(config(vec![upcaster])).err(),
         Some(HostError::UpcasterNoAggregate {
             aggregate: "table-upcaster".to_string(),
         })
@@ -1255,7 +1259,7 @@ fn a_sidecar_serving_no_health_is_refused_at_start() {
     let mut config = config(vec![sidecar]);
     config.supervision.handshake_timeout_ms = 300;
     assert_eq!(
-        Host::start(config).err(),
+        Host::start_blocking(config).err(),
         Some(HostError::NotServing {
             component: "table-upcaster".to_string(),
             status: "none".to_string(),

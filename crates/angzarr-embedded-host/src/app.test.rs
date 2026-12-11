@@ -92,7 +92,7 @@ async fn run_handles_a_command_for_a_remote_aggregate() {
         .collect();
     assert_eq!(events, [Some(noted(0))]);
     assert_eq!(
-        app.shutdown().await,
+        app.shutdown().await.children,
         vec![("player".to_string(), ChildExit::Exited(Some(0)))]
     );
 }
@@ -396,7 +396,7 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
         ),
         "{refused:?}"
     );
-    for text in ["[[aggregate]\n", "schema_version: 5\n"] {
+    for text in ["[[aggregate]\n", "schema_version: 6\n"] {
         std::fs::write(&path, text).unwrap();
         assert!(
             matches!(
@@ -888,6 +888,7 @@ mod exposure {
             entry: Vec::new(),
             dir: None,
             env: Default::default(),
+            inherit_env: false,
             expose,
             scaffold: Default::default(),
         }
@@ -1079,6 +1080,7 @@ mod exposure_edges {
             entry: Vec::new(),
             dir: None,
             env: Default::default(),
+            inherit_env: false,
             expose,
             scaffold: Default::default(),
         }
@@ -1241,6 +1243,7 @@ mod listing {
             entry: Vec::new(),
             dir: None,
             env: Default::default(),
+            inherit_env: false,
             expose: Expose::None,
             scaffold: Default::default(),
         }
@@ -1493,6 +1496,7 @@ mod resume {
             entry: Vec::new(),
             dir: None,
             env: Default::default(),
+            inherit_env: false,
             expose: Expose::None,
             scaffold: Default::default(),
         }
@@ -1947,5 +1951,226 @@ mod parts {
             1,
             "its letter answered"
         );
+    }
+}
+
+/// The App built as a host that owns its runtime, store, output and
+/// ports builds it (ctxloom's daemon): from its config through
+/// [`App::from_config`], its store its own, each kernel seam given.
+mod hosted {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use angzarr_embedded::angzarr_ports::metrics::Recorder;
+    use angzarr_embedded::v1::{Cover, EventPage};
+    use angzarr_embedded::Publishes;
+    use angzarr_ports::memory::MemoryStore;
+    use test_dir::TestFile;
+
+    use super::*;
+    use crate::fake_child;
+    use crate::output::{ChildOutput, Route, Stream};
+
+    /// `body` stamped at the current version, read as a config.
+    fn configured(body: &str) -> HostConfig {
+        crate::config::parse(&crate::config::stamped(body), "angzarr.yaml").unwrap()
+    }
+
+    /// A [`Publishes`] that keeps each stream it was handed, in order.
+    #[derive(Default)]
+    struct Published(Mutex<Vec<Cover>>);
+
+    impl Publishes for Published {
+        fn publish_committed<'a>(
+            &'a self,
+            stream: &'a Cover,
+            _pages: &'a [EventPage],
+        ) -> angzarr_embedded::angzarr_ports::BoxFuture<'a, bool> {
+            self.0.lock().unwrap().push(stream.clone());
+            Box::pin(async { true })
+        }
+    }
+
+    /// Children whose output goes nowhere.
+    struct Silent;
+
+    impl ChildOutput for Silent {
+        fn route(&self, _component: &str, _stream: Stream) -> Route {
+            Route::Discard
+        }
+    }
+
+    /// F4: a host that brings its own store keeps the config's checks: an
+    /// in-process component listed and not registered is refused, as
+    /// `run_with` refuses it, and the config's kernel settings are the
+    /// App's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_bringing_its_own_store_keeps_the_configs_checks() {
+        let listed =
+            configured("component:\n  - name: table\n    kind: aggregate\n    language: rust\n");
+        let host = Host::start(listed.clone()).await.unwrap();
+        let refused = App::from_config(&listed, &Languages::builtin(), host, nothing).await;
+        assert_eq!(
+            refused.err().map(|e| e.to_string()),
+            Some(
+                HostError::NotRegistered {
+                    aggregate: "table".to_string(),
+                    kind: "aggregate".to_string(),
+                }
+                .to_string()
+            )
+        );
+        let retrying = configured("retry:\n  max_retries: 5\n");
+        let host = Host::start(retrying.clone()).await.unwrap();
+        let app = App::from_config(&retrying, &Languages::builtin(), host, nothing)
+            .await
+            .expect("the config holds")
+            .stores(OneStore::new(MemoryStore::new()))
+            .start()
+            .await;
+        assert_eq!(app.kernel().retryable().max_retries, 5);
+    }
+
+    /// F12: every kernel seam reaches the App's kernel: a command's
+    /// committed events are published to the host's bus, measured through
+    /// the host's metrics (not the global meter), and a SIMPLE call's
+    /// deadline is the host's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_kernel_seam_reaches_the_apps_kernel() {
+        let config = player_config();
+        let host = Host::start(config.clone()).await.unwrap();
+        let published = Arc::new(Published::default());
+        let metrics = Arc::new(Recorder::new());
+        let app = App::from_config(&config, &Languages::builtin(), host, nothing)
+            .await
+            .unwrap()
+            .stores(OneStore::new(MemoryStore::new()))
+            .publish_to(published.clone())
+            .metrics(metrics.clone())
+            .sync_within(Some(Duration::from_secs(7)))
+            .window_cap(3)
+            .start()
+            .await;
+        assert!(matches!(
+            app.handle(sit_down(1), &sampled(1)).await,
+            Ok(Answer::Accepted(_))
+        ));
+        assert_eq!(*published.0.lock().unwrap(), [player()]);
+        assert_eq!(metrics.depths("player"), [0]);
+        assert_eq!(app.kernel().sync_deadline(), Some(Duration::from_secs(7)));
+        app.shutdown().await;
+    }
+
+    /// The process's threads named `name`.
+    fn threads_named(name: &str) -> usize {
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+            .filter(|comm| comm.trim() == name)
+            .count()
+    }
+
+    /// How many threads the host's one-worker runtime, named `name`, has
+    /// once an App whose business code `may_block` has handled a command
+    /// on a task of it.
+    fn threads_after_a_command(name: &'static str, may_block: bool) -> usize {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name(name)
+            .enable_all()
+            .build()
+            .unwrap();
+        let config = player_config();
+        let app = runtime.block_on(async {
+            let host = Host::launcher(config.clone())
+                .output(Arc::new(Silent))
+                .start()
+                .await
+                .unwrap();
+            App::from_config(&config, &Languages::builtin(), host, nothing)
+                .await
+                .unwrap()
+                .stores(OneStore::new(MemoryStore::new()))
+                .business_may_block(may_block)
+                .start()
+                .await
+        });
+        let app = Arc::new(app);
+        let handling = app.clone();
+        let answered = runtime
+            .block_on(runtime.spawn(async move { handling.handle(sit_down(1), &sampled(1)).await }))
+            .unwrap();
+        assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
+        let threads = threads_named(name);
+        let app = Arc::into_inner(app).expect("the app is ours again");
+        runtime.block_on(app.shutdown());
+        threads
+    }
+
+    /// F11: an application whose business code never blocks says so, and
+    /// its calls are polled as any future is: the host's runtime keeps its
+    /// one worker, where business code that may block has each poll hand
+    /// the worker on (`block_in_place`), which takes the runtime a thread
+    /// more.
+    #[test]
+    fn business_code_that_never_blocks_takes_no_thread() {
+        assert_eq!(threads_after_a_command("never-blocks", false), 1);
+        assert!(threads_after_a_command("may-block", true) > 1);
+    }
+
+    /// F18: the App stops in order, each step awaited: its children first,
+    /// then its store, closed (not dropped) once every child has exited.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_stops_the_children_then_closes_the_store() {
+        let mark = TestFile::new("angzarr-app-shutdown", "eof");
+        let mut player = aggregate("player", "PlayerAggregate", mode::SERVE);
+        player.env.insert(
+            fake_child::EOF_MARK_ENV.to_string(),
+            mark.display().to_string(),
+        );
+        let config = config(vec![player]);
+        let host = Host::start(config.clone()).await.unwrap();
+        let closed = Arc::new(AtomicBool::new(false));
+        let child_gone_first = Arc::new(AtomicBool::new(false));
+        let (closing, gone, eof) = (closed.clone(), child_gone_first.clone(), mark.to_path_buf());
+        let stores = OneStore::closing(MemoryStore::new(), move |_store: MemoryStore| async move {
+            gone.store(eof.exists(), Ordering::SeqCst);
+            closing.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        let app = App::from_config(&config, &Languages::builtin(), host, nothing)
+            .await
+            .unwrap()
+            .stores(stores)
+            .start()
+            .await;
+        let shutdown = app.shutdown().await;
+        assert_eq!(
+            shutdown.children,
+            [("player".to_string(), ChildExit::Exited(Some(0)))]
+        );
+        assert_eq!(shutdown.stores, Ok(()));
+        assert!(closed.load(Ordering::SeqCst), "the store was closed");
+        assert!(
+            child_gone_first.load(Ordering::SeqCst),
+            "the child had exited before the store closed"
+        );
+    }
+
+    /// F18: `run`'s SQLite store is closed by the shutdown, not dropped:
+    /// once it returns, the file is whole on its own, its write-ahead log
+    /// checkpointed and gone, for a host that goes on to back it up.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_closes_runs_sqlite_store() {
+        let dir = TestDir::new("angzarr-host-app");
+        let mut config = player_config();
+        config.store.path = dir.join("app.db");
+        let app = run_config(&config, nothing).await.unwrap();
+        app.handle(sit_down(1), &sampled(1)).await.unwrap();
+        assert!(dir.join("app.db-wal").exists(), "the store writes ahead");
+        let shutdown = app.shutdown().await;
+        assert_eq!(shutdown.stores, Ok(()));
+        assert!(!dir.join("app.db-wal").exists(), "the log is checkpointed");
     }
 }

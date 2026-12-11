@@ -7,7 +7,7 @@
 //! generated code to it. Both read it here, through one [`loader`].
 //!
 //! ```yaml
-//! schema_version: 4
+//! schema_version: 5
 //! component:
 //!   - name: table
 //!     kind: aggregate              # required: aggregate, policy, projector or upcaster
@@ -26,6 +26,8 @@
 //!     language: python          # launched as `uv run --locked -m player.serve`
 //!     entry: [-m, player.serve]
 //!     dir: aggregates/player
+//!     inherit_env: true         # the host's environment beneath `env`
+//!                               # (false, the default: `env` alone)
 //!   - name: table-player
 //!     kind: policy              # a PolicyService child
 //!     language: python
@@ -48,6 +50,10 @@
 //!   unhealthy_restart_limit: 3      # at most this often, then left down,
 //!   unhealthy_reset_ms: 600000      # the count clearing once a child is
 //!                                   # healthy this long, unbroken
+//!   start_poll_ms: 20               # a starting child's socket tried this
+//!                                   # often while nothing listens there
+//!   restart_backoff_multiplier: 2   # each failed restart's wait this many
+//!                                   # times the last
 //! store:
 //!   path: angzarr.db            # SQLite; `in_memory: true` for none on disk
 //!   snapshots:                  # the snapshot role's storage policy
@@ -118,7 +124,7 @@ pub const KIND: &str = "angzarr-host-config";
 pub const KEY: &str = angzarr_yaml::versioned::DEFAULT_KEY;
 
 /// The version this build reads and writes.
-pub const CURRENT: u32 = 4;
+pub const CURRENT: u32 = 5;
 
 /// The config's loader: kind [`KIND`], stamped under [`KEY`], at version
 /// [`CURRENT`], with a step from every older version it still reads:
@@ -140,12 +146,18 @@ pub const CURRENT: u32 = 4;
 ///   scaffold rust` writes its implementation taking snapshots), and
 ///   `store` gains `snapshots` (how often an aggregate's snapshots are
 ///   stored), each left at its default.
+/// - **4 to 5**: a `component` entry gains `inherit_env` (whether its child
+///   inherits the host's environment; false, so a version-4 file's
+///   children get their `env` alone), and `supervision` gains
+///   `start_poll_ms` and `restart_backoff_multiplier`, each left at its
+///   default.
 pub fn loader() -> Loader {
     Migrations::new(KIND, CURRENT)
         .step(0, same_shape)
         .step(1, same_shape)
         .step(2, same_shape)
         .step(3, same_shape)
+        .step(4, same_shape)
         .build()
         .expect("the host config's migration chain is whole")
 }
@@ -198,11 +210,21 @@ pub const FIXTURES: &[Fixture<'static>] = &[
     Fixture {
         name: "fixtures/v4-documented.yaml",
         input: include_str!("../fixtures/v4-documented.yaml"),
-        expected: None,
+        expected: Some(include_str!("../fixtures/v4-documented.expected.yaml")),
     },
     Fixture {
         name: "fixtures/v4-minimal.yaml",
         input: include_str!("../fixtures/v4-minimal.yaml"),
+        expected: Some(include_str!("../fixtures/v4-minimal.expected.yaml")),
+    },
+    Fixture {
+        name: "fixtures/v5-documented.yaml",
+        input: include_str!("../fixtures/v5-documented.yaml"),
+        expected: None,
+    },
+    Fixture {
+        name: "fixtures/v5-minimal.yaml",
+        input: include_str!("../fixtures/v5-minimal.yaml"),
         expected: None,
     },
 ];
@@ -414,10 +436,17 @@ pub struct ComponentConfig {
     /// The child's working directory; the application's when absent.
     #[serde(default)]
     pub dir: Option<PathBuf>,
-    /// Environment variables set for the child, beside the host's own and
-    /// `ANGZARR_SOCKET`.
+    /// Environment variables set for the child, beside `ANGZARR_SOCKET`:
+    /// all of its environment unless `inherit_env` is set.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Whether the child inherits the host process's whole environment,
+    /// `env` set over it: false by default, so no credential the host
+    /// holds reaches a child unless the config passes it. A child that
+    /// needs `PATH` or `HOME` (one launched through `uv` does) is given
+    /// them in `env`, or inherits.
+    #[serde(default)]
+    pub inherit_env: bool,
     /// Who may send it commands from outside the application, through the
     /// host's one listener (`CommandHandlerCoordinatorService`, routed by
     /// `cover.aggregate`, this component's `name`): nobody (`none`, the
@@ -511,8 +540,8 @@ pub struct Supervision {
     /// socket's health service.
     pub handshake_timeout_ms: u64,
     /// The wait before the first restart of a child that exited; each
-    /// restart that fails doubles it, up to `max_backoff_ms`, and a child
-    /// that comes up resets it.
+    /// restart that fails multiplies it by `restart_backoff_multiplier`, up
+    /// to `max_backoff_ms`, and a child that comes up resets it.
     pub initial_backoff_ms: u64,
     /// The longest wait between restarts.
     pub max_backoff_ms: u64,
@@ -547,11 +576,18 @@ pub struct Supervision {
     /// `unhealthy_restart_limit` (the count clears; decision 14.67).
     pub unhealthy_reset_ms: u64,
     /// The directory the host puts the children's sockets in. When absent,
-    /// `$XDG_RUNTIME_DIR` if it is set, absolute and short enough, else
-    /// `/tmp`: never `$TMPDIR`, which may be deep. A Unix socket's path is
-    /// at most 107 bytes, so the host refuses a directory too long to hold
-    /// its socket names.
+    /// `/tmp`, and for an application started from its config (`run`)
+    /// `$XDG_RUNTIME_DIR` if it is set, absolute and short enough: never
+    /// `$TMPDIR`, which may be deep. A Unix socket's path is at most 107
+    /// bytes, so the host refuses a directory too long to hold its socket
+    /// names.
     pub socket_dir: Option<PathBuf>,
+    /// How often a starting child's socket is tried, beside its check
+    /// interval, while nothing listens there.
+    pub start_poll_ms: u64,
+    /// What each restart that fails multiplies the wait before the next
+    /// by (`initial_backoff_ms`, up to `max_backoff_ms`).
+    pub restart_backoff_multiplier: u32,
 }
 
 impl Default for Supervision {
@@ -569,6 +605,8 @@ impl Default for Supervision {
             unhealthy_restart_limit: 3,
             unhealthy_reset_ms: 600_000,
             socket_dir: None,
+            start_poll_ms: 20,
+            restart_backoff_multiplier: 2,
         }
     }
 }

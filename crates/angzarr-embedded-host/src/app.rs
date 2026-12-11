@@ -1,7 +1,8 @@
 //! The application: an [`App`] built from its parts ([`App::builder`]: a
 //! registry, where its streams are kept ([`Stores`]), and the kernel's
-//! settings), or [`run`] from its config, what the CLI's generated
-//! `main.rs` calls.
+//! settings and ports), from its config with the host's own store
+//! ([`App::from_config`]), or [`run`] from its config, what the CLI's
+//! generated `main.rs` calls.
 //!
 //! ```ignore
 //! #[tokio::main]
@@ -9,17 +10,27 @@
 //!     let app = std::sync::Arc::new(angzarr_embedded_host::run("angzarr.yaml", register).await?);
 //!     // app.handle(book, &sampled).await from any task, concurrently;
 //!     // app.events(&cover).await, app.kernel(), ...
-//!     app.shutdown().await; // or drop it: the children stop
+//!     app.shutdown().await; // or drop it: the children are told to stop
 //!     Ok(())
 //! }
 //!
-//! // From its parts: a store per project, a log of the dead letters' lines.
-//! let app = App::builder(projects, registry)   // projects: impl Stores<Key = Project>
-//!     .dead_letter_log(log)
-//!     .on_retryable(retry)
+//! // A host that owns its runtime, store, bus and output: the config's
+//! // checks and settings, everything else its own.
+//! let host = Host::launcher(config.clone())
+//!     .on(runtime.clone())                      // its tokio runtime
+//!     .output(Arc::new(MyLog))                  // its children's output
+//!     .start()
+//!     .await?;
+//! let app = App::from_config(&config, &languages, host, register)
+//!     .await?                                   // listed, exposable
+//!     .stores(OneStore::closing(store, |s: SqliteStore| s.close()))
+//!     .publish_to(bus)
+//!     .metrics(meter)
+//!     .wait_with(timer)
 //!     .start()
 //!     .await;                                   // each store at_start names, resumed
-//! app.handle_in(&project, book, &sampled).await;
+//! app.handle(book, &sampled).await;
+//! let stopped = app.shutdown().await;           // children, then the store
 //! ```
 //!
 //! The [`App`] is `Send + Sync` and its methods are async, on the caller's
@@ -28,7 +39,8 @@
 //! race optimistically: both decide, the store takes one write, and the
 //! loser is decided again on the new head, unless it set an expected
 //! sequence, which makes the loss its business failure. [`run`]'s store is
-//! ONE SQLite connection, which serializes the I/O and nothing else.
+//! the SQLite store its config names, whose writes take turns on its one
+//! writer and whose reads do not wait on them.
 //!
 //! Dead letters are durable (owner ruling Q5, 2026-10-31): a store that
 //! keeps them (an angzarr-ports `DeadLetterStore`, as SQLite's is) holds
@@ -36,11 +48,14 @@
 //! every call answers the letters it wrote; and a log the application
 //! supplies ([`AppBuilder::dead_letter_log`]) also gets each as its line.
 //! The host writes to no terminal: what it would say goes back to its
-//! caller ([`App::resumed`], [`Unserved`]).
+//! caller ([`App::resumed`], [`Unserved`]), and its children's output goes
+//! where the application routes it ([`crate::ChildOutput`]).
 //!
-//! The host's children are started and stopped off the caller's workers
-//! (`tokio::task::spawn_blocking`): the App has no runtime of its own, and
-//! the caller's runtime is tokio's, with its timer.
+//! The App has no runtime and no thread of its own: the host's children
+//! are supervised on the caller's runtime, which is tokio's, with its
+//! timer. [`App::shutdown`] stops the children, then closes the stores,
+//! each awaited; dropping the App tells the children to stop and drops the
+//! stores.
 
 // The kernel's own Failure, as Kernel::handle_any returns it, is what
 // every call of the App answers.
@@ -51,12 +66,15 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
+use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::v1::{CommandBook, Cover, EventBook, EventPage, ReferenceBook};
 use angzarr_embedded::{Answer, Answered, Catalog, HandledSync, Misconfigured};
 use angzarr_embedded::{
     DeadLetterLog, EventStore, Failure, Handled, Kernel, KernelError, Malformed, OnPolicyBug,
-    OnRetryable, Recorded, Registry, Sampled, SnapshotPolicy, StreamRef, Wait,
+    OnRetryable, Publishes, Recorded, Registry, Sampled, SnapshotPolicy, StoreError, StreamRef,
+    Wait,
 };
 use angzarr_proto::v1::ComponentKind;
 use angzarr_store_sqlite::SqliteStore;
@@ -77,11 +95,14 @@ use crate::wait::TokioWait;
 /// to the in-process `component` entries, by name and kind (one listed and
 /// not registered, [`HostError::NotRegistered`]; one registered and not
 /// listed, [`HostError::NotListed`]), opens
-/// its store (SQLite, `store`) on the caller's runtime, and starts the
-/// [`App`] on it ([`AppBuilder::start`]: resuming the policy work the store
-/// still owes) before it returns. The [`App`] is
+/// its store (SQLite, `store`; a relative `store.path`, as the default
+/// `angzarr.db` is, resolves against the process's working directory, so a
+/// daemon whose working directory is `/` sets it absolute or brings its own
+/// store through [`App::from_config`]) on the caller's runtime, and starts
+/// the [`App`] on it ([`AppBuilder::start`]: resuming the policy work the
+/// store still owes) before it returns. The [`App`] is
 /// how the application sends commands and reads its streams; dropping it
-/// stops the children. Its kernel's settings are the config's: `policy`,
+/// tells the children to stop. Its kernel's settings are the config's: `policy`,
 /// `retry` and `store.snapshots`. A component exposed (`expose`) that is registered
 /// as a process manager is refused ([`HostError::NotExposable`]): only an
 /// aggregate is served through the host's listener. On any refusal the
@@ -113,48 +134,28 @@ pub async fn run_with_languages(
 
 /// [`run_with_languages`] on `config`, a config already in hand rather
 /// than a file: built in code, or read by the caller
-/// ([`crate::config::parse`]).
+/// ([`crate::config::parse`]). A `supervision.socket_dir` left unset is
+/// `$XDG_RUNTIME_DIR` when it is absolute and short enough
+/// ([`crate::host::runtime_socket_dir`]), else the host's default: the
+/// one environment variable it reads. Its host is started on the
+/// caller's runtime with its defaults, and its store opened after the
+/// config's checks pass ([`App::from_config`]): a host that brings its
+/// own store, runtime or children's output calls those itself.
 pub async fn run_with(
     config: HostConfig,
     languages: Languages,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<App, HostError> {
-    let (config, host, languages) = blocking(move || {
-        let host = Host::start_with_languages(config.clone(), &languages)?;
-        Ok((config, host, languages))
-    })
-    .await?;
-    let mut registry = Registry::new();
-    let refused = |e: Misconfigured| HostError::Register {
-        cause: Report::of(&e),
-    };
-    if let Err(error) = host.register(&mut registry).map_err(refused) {
-        return Err(stopped(host, error).await);
+    let mut config = config;
+    if config.supervision.socket_dir.is_none() {
+        let xdg_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+        config.supervision.socket_dir = crate::host::runtime_socket_dir(xdg_runtime_dir);
     }
-    let hosted = Registered::of(registry.catalog());
-    if let Err(error) = register(&mut registry).map_err(refused) {
-        return Err(stopped(host, error).await);
-    }
-    let local = Registered::of(registry.catalog()).since(&hosted);
-    if let Err(error) = listed(&config, &languages, &local, registry.catalog()) {
-        return Err(stopped(host, error).await);
-    }
-    let exposed: BTreeMap<String, Expose> = config
-        .components
-        .iter()
-        .filter(|c| c.expose != Expose::None)
-        .map(|c| (c.name.clone(), c.expose))
-        .collect();
-    if let Some(name) = exposed
-        .keys()
-        .find(|name| process_manager(registry.catalog(), name))
-    {
-        let error = HostError::NotExposable {
-            aggregate: name.clone(),
-            kind: PROCESS_MANAGER.to_string(),
-        };
-        return Err(stopped(host, error).await);
-    }
+    let host = Host::launcher(config.clone())
+        .languages(languages.clone())
+        .start()
+        .await?;
+    let configured = App::from_config(&config, &languages, host, register).await?;
     let opened = match config.store.in_memory {
         true => angzarr_store_sqlite::connect::in_memory(&Default::default()).await,
         false => {
@@ -168,18 +169,44 @@ pub async fn run_with(
             let error = HostError::Store {
                 cause: Report::of(&KernelError::Store(e)),
             };
-            return Err(stopped(host, error).await);
+            configured.shutdown().await;
+            return Err(error);
         }
     };
-    let app = App::builder(OneStore::new(store), registry)
-        .host(host)
-        .exposed(exposed)
-        .on_policy_bug(on_policy_bug(config.policy.on_bug))
-        .on_retryable(on_retryable(&config.retry))
-        .snapshot_policy(snapshot_policy(&config.store.snapshots))
-        .start()
-        .await;
-    Ok(app)
+    let stores = OneStore::closing(store, |store: SqliteStore| store.close());
+    Ok(configured.stores(stores).start().await)
+}
+
+/// An application's parts its config gives, held to it ([`App::from_config`]):
+/// its started host, its registry, which components are exposed, and its
+/// kernel's settings. [`Configured::stores`] makes the [`AppBuilder`] of it.
+pub struct Configured {
+    host: Host,
+    registry: Registry,
+    exposed: BTreeMap<String, Expose>,
+    policy_bug: OnPolicyBug,
+    retry: OnRetryable,
+    snapshots: SnapshotPolicy,
+}
+
+impl Configured {
+    /// The application of these parts, its streams kept in `stores`,
+    /// every other setting the builder's default until set.
+    pub fn stores<R: Stores>(self, stores: R) -> AppBuilder<R> {
+        App::builder(stores, self.registry)
+            .host(self.host)
+            .exposed(self.exposed)
+            .on_policy_bug(self.policy_bug)
+            .on_retryable(self.retry)
+            .snapshot_policy(self.snapshots)
+    }
+
+    /// Its host's children stopped ([`Host::shutdown`]), for a caller
+    /// that cannot go on to start the application (its store would not
+    /// open).
+    pub async fn shutdown(self) -> Vec<(String, ChildExit)> {
+        self.host.shutdown().await
+    }
 }
 
 /// What a resume at start is sampled at: the wall clock, and a UUIDv7 of
@@ -322,8 +349,8 @@ fn listed(
     }
 }
 
-/// `work`, which blocks (starting or stopping the host's children), run
-/// off the caller's async workers. A panic in it is the caller's.
+/// `work`, which blocks (reading the config's file), run off the caller's
+/// async workers. A panic in it is the caller's.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     match tokio::task::spawn_blocking(work).await {
         Ok(done) => done,
@@ -331,17 +358,19 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     }
 }
 
-/// `work` awaited, each poll of it on a multi-threaded runtime's worker
-/// made with the worker's other tasks handed on
-/// (`tokio::task::block_in_place`). The kernel runs business code (an
-/// aggregate's decide, a policy) synchronously as it is polled, and business
-/// code may block; a task the worker held next (in its slot that no other
-/// worker takes) would wait out the block, so commands for other streams,
-/// which share nothing, would not run at once. On a current-thread
-/// runtime, which has no other worker to hand on to, it is polled as is.
-async fn off_worker<F: Future>(work: F) -> F::Output {
-    let threaded = tokio::runtime::Handle::try_current()
-        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+/// `work` awaited, each poll of it, when business code `may_block`, on a
+/// multi-threaded runtime's worker made with the worker's other tasks
+/// handed on (`tokio::task::block_in_place`). The kernel runs business
+/// code (an aggregate's decide, a policy) synchronously as it is polled,
+/// and business code may block; a task the worker held next (in its slot
+/// that no other worker takes) would wait out the block, so commands for
+/// other streams, which share nothing, would not run at once. On a
+/// current-thread runtime, which has no other worker to hand on to, or
+/// when business code never blocks, it is polled as is.
+async fn off_worker<F: Future>(may_block: bool, work: F) -> F::Output {
+    let threaded = may_block
+        && tokio::runtime::Handle::try_current()
+            .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
     let mut work = std::pin::pin!(work);
     std::future::poll_fn(|cx| match threaded {
         true => tokio::task::block_in_place(|| work.as_mut().poll(cx)),
@@ -352,7 +381,7 @@ async fn off_worker<F: Future>(work: F) -> F::Output {
 
 /// `error`, once `host`'s children are stopped.
 async fn stopped(host: Host, error: HostError) -> HostError {
-    blocking(move || host.shutdown()).await;
+    host.shutdown().await;
     error
 }
 
@@ -364,12 +393,38 @@ pub struct AppBuilder<R: Stores> {
     host: Host,
     registry: Registry,
     stores: R,
-    log: Option<Arc<dyn DeadLetterLog>>,
-    wait: Option<Arc<dyn Wait>>,
+    seams: Seams,
     policy_bug: OnPolicyBug,
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
     exposed: BTreeMap<String, Expose>,
+}
+
+/// The kernel's ports and settings an [`App`] passes it, each the kernel's
+/// own until set ([`AppBuilder`]), but its timer: [`TokioWait`].
+#[derive(Clone)]
+struct Seams {
+    log: Option<Arc<dyn DeadLetterLog>>,
+    wait: Option<Arc<dyn Wait>>,
+    metrics: Option<Arc<dyn Metrics>>,
+    publish: Option<Arc<dyn Publishes + Send + Sync>>,
+    sync_deadline: Option<Option<Duration>>,
+    window_cap: Option<u64>,
+    may_block: bool,
+}
+
+impl Default for Seams {
+    fn default() -> Seams {
+        Seams {
+            log: None,
+            wait: Some(Arc::new(TokioWait::new())),
+            metrics: None,
+            publish: None,
+            sync_deadline: None,
+            window_cap: None,
+            may_block: true,
+        }
+    }
 }
 
 impl<R: Stores> AppBuilder<R> {
@@ -382,7 +437,7 @@ impl<R: Stores> AppBuilder<R> {
     /// Where each dead letter's line goes, beside the store, which keeps
     /// the letters when it can: nowhere until given.
     pub fn dead_letter_log(mut self, log: Arc<dyn DeadLetterLog>) -> AppBuilder<R> {
-        self.log = Some(log);
+        self.seams.log = Some(log);
         self
     }
 
@@ -390,7 +445,49 @@ impl<R: Stores> AppBuilder<R> {
     /// ([`Kernel::wait_with`]): until given, [`TokioWait`], on the timer
     /// of the host's tokio runtime, with no thread of its own.
     pub fn wait_with(mut self, wait: Arc<dyn Wait>) -> AppBuilder<R> {
-        self.wait = Some(wait);
+        self.seams.wait = Some(wait);
+        self
+    }
+
+    /// What the kernel measures through ([`Kernel::metrics`]): the global
+    /// OpenTelemetry meter provider's until given.
+    pub fn metrics(mut self, metrics: Arc<dyn Metrics>) -> AppBuilder<R> {
+        self.seams.metrics = Some(metrics);
+        self
+    }
+
+    /// Where each step's committed events are published, right after its
+    /// write lands ([`Kernel::publish_to`]): a bus's transport, say.
+    /// Nowhere until given.
+    pub fn publish_to(mut self, publish: Arc<dyn Publishes + Send + Sync>) -> AppBuilder<R> {
+        self.seams.publish = Some(publish);
+        self
+    }
+
+    /// How long a SIMPLE call waits for the projectors it names
+    /// ([`Kernel::sync_within`]; `None`, as long as they take): the
+    /// kernel's default until given.
+    pub fn sync_within(mut self, deadline: Option<Duration>) -> AppBuilder<R> {
+        self.seams.sync_deadline = Some(deadline);
+        self
+    }
+
+    /// The longest window a stale command is judged against
+    /// ([`Kernel::window_cap`]): the kernel's default until given.
+    pub fn window_cap(mut self, cap: u64) -> AppBuilder<R> {
+        self.seams.window_cap = Some(cap);
+        self
+    }
+
+    /// Whether the application's business code (an aggregate's decide, a
+    /// policy) may block its thread: true until told otherwise. While it
+    /// may, each poll of a call on a multi-threaded runtime hands the
+    /// worker's other tasks on first (`tokio::task::block_in_place`), so a
+    /// block stalls no other stream's command; an application whose
+    /// business code never blocks says `false`, and its calls are polled
+    /// as any future is, with no thread handed work.
+    pub fn business_may_block(mut self, may_block: bool) -> AppBuilder<R> {
+        self.seams.may_block = may_block;
         self
     }
 
@@ -433,8 +530,7 @@ impl<R: Stores> AppBuilder<R> {
         let mut app = App {
             host: self.host,
             registry: self.registry,
-            log: self.log,
-            wait: self.wait,
+            seams: self.seams,
             policy_bug: self.policy_bug,
             retry: self.retry,
             snapshots: self.snapshots,
@@ -462,8 +558,7 @@ pub struct App<R: Stores = OneStore<SqliteStore>> {
     // Dropped in this order: the children stopped first.
     host: Host,
     registry: Registry,
-    log: Option<Arc<dyn DeadLetterLog>>,
-    wait: Option<Arc<dyn Wait>>,
+    seams: Seams,
     policy_bug: OnPolicyBug,
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
@@ -473,6 +568,76 @@ pub struct App<R: Stores = OneStore<SqliteStore>> {
     exposed: BTreeMap<String, Expose>,
     /// The resumes at start that failed, by store.
     resumed: Vec<(R::Key, Failure<Infallible>)>,
+}
+
+impl App {
+    /// The parts of the application `config` describes, held to it, from
+    /// `host`, started of `config` in `languages` ([`Host::launcher`]),
+    /// and `register`, which registers the in-process components (a
+    /// registration it refuses is [`HostError::Register`]): the host's
+    /// remote components registered by kind, then the in-process ones,
+    /// held to the in-process `component` entries by name and kind (one
+    /// listed and not registered, [`HostError::NotRegistered`]; one
+    /// registered and not listed, [`HostError::NotListed`]); a component
+    /// exposed (`expose`) that is registered as a process manager refused
+    /// ([`HostError::NotExposable`]: only an aggregate is served through
+    /// the host's listener); the kernel's settings the config's (`policy`,
+    /// `retry` and `store.snapshots`). On a refusal the host's children are
+    /// stopped. The store is the caller's: [`Configured::stores`].
+    pub async fn from_config(
+        config: &HostConfig,
+        languages: &Languages,
+        host: Host,
+        register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
+    ) -> Result<Configured, HostError> {
+        match registered(config, languages, &host, register) {
+            Ok((registry, exposed)) => Ok(Configured {
+                host,
+                registry,
+                exposed,
+                policy_bug: on_policy_bug(config.policy.on_bug),
+                retry: on_retryable(&config.retry),
+                snapshots: snapshot_policy(&config.store.snapshots),
+            }),
+            Err(error) => Err(stopped(host, error).await),
+        }
+    }
+}
+
+/// The registry of `config`'s application: `host`'s remote components and
+/// those `register` registers, held to the config; and its components
+/// exposed, by name.
+fn registered(
+    config: &HostConfig,
+    languages: &Languages,
+    host: &Host,
+    register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
+) -> Result<(Registry, BTreeMap<String, Expose>), HostError> {
+    let mut registry = Registry::new();
+    let refused = |e: Misconfigured| HostError::Register {
+        cause: Report::of(&e),
+    };
+    host.register(&mut registry).map_err(refused)?;
+    let hosted = Registered::of(registry.catalog());
+    register(&mut registry).map_err(refused)?;
+    let local = Registered::of(registry.catalog()).since(&hosted);
+    listed(config, languages, &local, registry.catalog())?;
+    let exposed: BTreeMap<String, Expose> = config
+        .components
+        .iter()
+        .filter(|c| c.expose != Expose::None)
+        .map(|c| (c.name.clone(), c.expose))
+        .collect();
+    if let Some(name) = exposed
+        .keys()
+        .find(|name| process_manager(registry.catalog(), name))
+    {
+        return Err(HostError::NotExposable {
+            aggregate: name.clone(),
+            kind: PROCESS_MANAGER.to_string(),
+        });
+    }
+    Ok((registry, exposed))
 }
 
 impl<R: Stores> App<R> {
@@ -485,8 +650,7 @@ impl<R: Stores> App<R> {
             host: Host::none(),
             registry,
             stores,
-            log: None,
-            wait: Some(Arc::new(TokioWait::new())),
+            seams: Seams::default(),
             policy_bug: OnPolicyBug::default(),
             retry: OnRetryable::default(),
             snapshots: SnapshotPolicy::default(),
@@ -494,21 +658,33 @@ impl<R: Stores> App<R> {
         }
     }
 
-    /// The kernel over this application's registry and dead-letter log,
-    /// with its settings.
+    /// The kernel over this application's registry, with its settings
+    /// and every port it was given ([`AppBuilder`]).
     pub fn kernel(&self) -> Kernel<'_> {
-        let kernel = Kernel::new(&self.registry)
+        let seams = &self.seams;
+        let mut kernel = Kernel::new(&self.registry)
             .on_policy_bug(self.policy_bug)
             .on_retryable(self.retry)
             .snapshot_policy(&self.snapshots);
-        let kernel = match &self.log {
-            Some(log) => kernel.log_with(&**log),
-            None => kernel,
-        };
-        match &self.wait {
-            Some(wait) => kernel.wait_with(&**wait),
-            None => kernel,
+        if let Some(log) = &seams.log {
+            kernel = kernel.log_with(&**log);
         }
+        if let Some(wait) = &seams.wait {
+            kernel = kernel.wait_with(&**wait);
+        }
+        if let Some(metrics) = &seams.metrics {
+            kernel = kernel.metrics(&**metrics);
+        }
+        if let Some(publish) = &seams.publish {
+            kernel = kernel.publish_to(&**publish);
+        }
+        if let Some(deadline) = seams.sync_deadline {
+            kernel = kernel.sync_within(deadline);
+        }
+        if let Some(cap) = seams.window_cap {
+            kernel = kernel.window_cap(cap);
+        }
+        kernel
     }
 
     /// The store of `key`, as [`Stores::store`] opens it; refused, the
@@ -528,7 +704,7 @@ impl<R: Stores> App<R> {
     ) -> Result<Recorded, Failure<Infallible>> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel();
-        off_worker(kernel.resume(&store, sampled)).await
+        off_worker(self.seams.may_block, kernel.resume(&store, sampled)).await
     }
 
     /// The resumes at start that failed, by the key of their store
@@ -571,7 +747,11 @@ impl<R: Stores> App<R> {
     ) -> Result<Answer, Failure<Infallible>> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel();
-        off_worker(kernel.handle_any(&store, book, sampled)).await
+        off_worker(
+            self.seams.may_block,
+            kernel.handle_any(&store, book, sampled),
+        )
+        .await
     }
 
     /// Records one fact in the store of `key`, for any aggregate, and every
@@ -585,7 +765,11 @@ impl<R: Stores> App<R> {
     ) -> Result<Handled, Failure<Infallible>> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel();
-        off_worker(kernel.record_any(&store, book, sampled)).await
+        off_worker(
+            self.seams.may_block,
+            kernel.record_any(&store, book, sampled),
+        )
+        .await
     }
 
     /// [`App::handle_in`], answered once each projector `projectors` names
@@ -600,7 +784,11 @@ impl<R: Stores> App<R> {
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel();
-        off_worker(kernel.handle_sync(&store, book, projectors, sampled)).await
+        off_worker(
+            self.seams.may_block,
+            kernel.handle_sync(&store, book, projectors, sampled),
+        )
+        .await
     }
 
     /// [`App::record_in`], answered once each projector `projectors` names
@@ -614,7 +802,11 @@ impl<R: Stores> App<R> {
     ) -> Result<HandledSync, Failure<Infallible>> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel();
-        off_worker(kernel.record_sync(&store, book, projectors, sampled)).await
+        off_worker(
+            self.seams.may_block,
+            kernel.record_sync(&store, book, projectors, sampled),
+        )
+        .await
     }
 
     /// Purges the stream `cover` names in the store of `key` of the events
@@ -638,7 +830,11 @@ impl<R: Stores> App<R> {
             StreamRef::try_from(cover).map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel();
-        off_worker(kernel.purge(&store, stream, expected, sampled)).await
+        off_worker(
+            self.seams.may_block,
+            kernel.purge(&store, stream, expected, sampled),
+        )
+        .await
     }
 
     /// `EndEdition` in the store of `key` (decision 14.129): one
@@ -658,7 +854,11 @@ impl<R: Stores> App<R> {
     {
         let store = self.stores.store(key).await?;
         let kernel = self.kernel();
-        off_worker(kernel.end_edition(&*store, name, sampled)).await
+        off_worker(
+            self.seams.may_block,
+            kernel.end_edition(&*store, name, sampled),
+        )
+        .await
     }
 
     /// Every event of the stream `cover` names in the store of `key`, in
@@ -760,14 +960,25 @@ impl<R: Stores> App<R> {
         })
     }
 
-    /// Stops the remote components' children ([`Host::shutdown`], off the
-    /// caller's workers) and closes the stores.
-    pub async fn shutdown(self) -> Vec<(String, ChildExit)> {
+    /// Stops the application in order: the remote components' children
+    /// first ([`Host::shutdown`], each awaited), then its stores, closed
+    /// and awaited ([`Stores::close`]), so a caller that goes on (to
+    /// checkpoint the database, stop its broker) finds both done. How each
+    /// child ended, and whether the stores closed.
+    pub async fn shutdown(self) -> Shutdown {
         let App { host, stores, .. } = self;
-        let exits = blocking(move || host.shutdown()).await;
-        drop(stores);
-        exits
+        let children = host.shutdown().await;
+        let stores = stores.close().await;
+        Shutdown { children, stores }
     }
+}
+
+/// How an application stopped ([`App::shutdown`]): how each child ended, by
+/// `component` name in the config's order, and whether its stores closed.
+#[derive(Debug)]
+pub struct Shutdown {
+    pub children: Vec<(String, ChildExit)>,
+    pub stores: Result<(), StoreError>,
 }
 
 /// An application of one store: every call is the store's, by key `()`.

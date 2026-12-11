@@ -1,9 +1,11 @@
 //! Where an [`App`](crate::App)'s streams are kept: one store, or one per
 //! tenant or project, resolved per call. The application supplies it; the
 //! host opens none of its own but [`run`](crate::run)'s, a
-//! [`OneStore`] of the config's SQLite file.
+//! [`OneStore`] of the config's SQLite file. [`App::shutdown`](crate::App::shutdown)
+//! closes them, once its children have stopped ([`Stores::close`]).
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use angzarr_embedded::{ListStreams, Processed, Store, StoreError};
@@ -37,19 +39,57 @@ pub trait Stores: Send + Sync {
     /// work each still owes. A store opened later is resumed by the
     /// application ([`App::resume_in`](crate::App::resume_in)).
     fn at_start(&self) -> Vec<Self::Key>;
+
+    /// Closes every store, awaited by [`App::shutdown`](crate::App::shutdown)
+    /// once the application's children have stopped, so a caller that goes
+    /// on finds them closed: by default each is dropped.
+    fn close(self) -> impl Future<Output = Result<(), StoreError>> + Send
+    where
+        Self: Sized,
+    {
+        std::future::ready(Ok(()))
+    }
 }
 
+/// How a [`OneStore`] closes its store: the store in, its close's outcome
+/// out.
+type Closer<S> = Box<
+    dyn FnOnce(S) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send>> + Send + Sync,
+>;
+
 /// One store for every call: its key is `()`, and it is resumed at start.
-pub struct OneStore<S>(Arc<S>);
+pub struct OneStore<S> {
+    store: Arc<S>,
+    close: Option<Closer<S>>,
+}
 
 impl<S> OneStore<S> {
+    /// `store`, dropped when it is closed.
     pub fn new(store: S) -> OneStore<S> {
-        OneStore(Arc::new(store))
+        OneStore {
+            store: Arc::new(store),
+            close: None,
+        }
+    }
+
+    /// `store`, closed by `close` when it is closed ([`Stores::close`]):
+    /// `|store: SqliteStore| store.close()` for SQLite's graceful close.
+    /// A store still held elsewhere then (a handle a caller kept) is not
+    /// closed, and goes with its last holder.
+    pub fn closing<F, C>(store: S, close: C) -> OneStore<S>
+    where
+        C: FnOnce(S) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<(), StoreError>> + Send + 'static,
+    {
+        OneStore {
+            store: Arc::new(store),
+            close: Some(Box::new(move |store| Box::pin(close(store)))),
+        }
     }
 
     /// The store.
     pub fn get(&self) -> &S {
-        &self.0
+        &self.store
     }
 }
 
@@ -58,10 +98,17 @@ impl<S: Store + Processed + ListStreams + Send + Sync> Stores for OneStore<S> {
     type Store = Arc<S>;
 
     async fn store(&self, _key: &()) -> Result<Arc<S>, StoreError> {
-        Ok(Arc::clone(&self.0))
+        Ok(Arc::clone(&self.store))
     }
 
     fn at_start(&self) -> Vec<()> {
         vec![()]
+    }
+
+    async fn close(self) -> Result<(), StoreError> {
+        match (self.close, Arc::into_inner(self.store)) {
+            (Some(close), Some(store)) => close(store).await,
+            _ => Ok(()),
+        }
     }
 }

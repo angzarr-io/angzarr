@@ -16,6 +16,7 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
         entry: Vec::new(),
         dir: None,
         env: BTreeMap::new(),
+        inherit_env: false,
         expose: Expose::None,
         scaffold: ComponentScaffold::default(),
     }
@@ -62,19 +63,19 @@ fn refused_at(body: &str) -> (String, String) {
 }
 
 /// The file is `angzarr.yaml`, of kind `angzarr-host-config`, stamped
-/// `schema_version`, at version 4 (owner rulings, 2026-10-31: one reader,
+/// `schema_version`, at version 5 (owner rulings, 2026-10-31: one reader,
 /// `schema_version` an unsigned integer; 2026-11-01: supervision's health
 /// keys, then its reset window; then a component's scaffold and the
 /// store's snapshots), reading every older version: 3, 2, 1, and 0, a file
 /// with no stamp.
 #[test]
-fn the_file_is_angzarr_yaml_stamped_schema_version_at_version_4() {
+fn the_file_is_angzarr_yaml_stamped_schema_version_at_version_5() {
     assert_eq!(FILE_NAME, "angzarr.yaml");
     let loader = loader();
     assert_eq!(loader.kind(), "angzarr-host-config");
     assert_eq!(loader.key(), "schema_version");
-    assert_eq!((loader.oldest(), loader.current()), (0, 4));
-    assert_eq!(CURRENT, 4);
+    assert_eq!((loader.oldest(), loader.current()), (0, 5));
+    assert_eq!(CURRENT, 5);
     assert_eq!(loader.legacy_key(), None);
 }
 
@@ -99,13 +100,13 @@ fn the_fixtures_load() {
             loader().version_of(&doc).unwrap()
         })
         .collect();
-    assert_eq!(versions, [0, 1, 2, 3, 4].into());
+    assert_eq!(versions, [0, 1, 2, 3, 4, 5].into());
 }
 
 /// A current file loads, every key read as its comment says.
 #[test]
 fn a_current_file_loads() {
-    let documented = fixture("fixtures/v4-documented.yaml");
+    let documented = fixture("fixtures/v5-documented.yaml");
     let config = HostConfig::from_yaml(documented.input, documented.name).unwrap();
     let mut table = aggregate("table", "rust");
     table.expose = Expose::Loopback;
@@ -116,6 +117,7 @@ fn a_current_file_loads() {
     player.entry = strings(&["-m", "player.serve"]);
     player.dir = Some(PathBuf::from("aggregates/player"));
     player.env = BTreeMap::from([("PLAYER_SEATS".to_string(), "6".to_string())]);
+    player.inherit_env = true;
     let mut table_player = aggregate("table-player", "python");
     table_player.kind = ComponentKindConfig::Policy;
     table_player.entry = strings(&["-m", "table_player.serve"]);
@@ -137,6 +139,8 @@ fn a_current_file_loads() {
                 unhealthy_restart_limit: 5,
                 unhealthy_reset_ms: 300_000,
                 socket_dir: Some(PathBuf::from("/run/user/1000")),
+                start_poll_ms: 50,
+                restart_backoff_multiplier: 3,
                 ..Supervision::default()
             },
             store: StoreConfig {
@@ -162,12 +166,12 @@ fn a_current_file_loads() {
 /// The least a file holds is its stamp: every mapping has its defaults.
 #[test]
 fn a_file_of_only_its_stamp_is_every_default() {
-    let minimal = fixture("fixtures/v4-minimal.yaml");
+    let minimal = fixture("fixtures/v5-minimal.yaml");
     assert_eq!(
         HostConfig::from_yaml(minimal.input, minimal.name),
         Ok(HostConfig::default())
     );
-    assert_eq!(stamped(""), "schema_version: 4\n");
+    assert_eq!(stamped(""), "schema_version: 5\n");
     assert_eq!(read(""), Ok(HostConfig::default()));
 }
 
@@ -213,6 +217,8 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
             unhealthy_restart_limit: 3,
             unhealthy_reset_ms: 600_000,
             socket_dir: None,
+            start_poll_ms: 20,
+            restart_backoff_multiplier: 2,
         }
     );
 }
@@ -221,12 +227,12 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
 /// reader's code.
 #[test]
 fn a_newer_file_is_refused_with_the_readers_code() {
-    let problem = refused("schema_version: 5\ncomponent: []\n");
+    let problem = refused("schema_version: 6\ncomponent: []\n");
     assert_eq!(
         problem,
         LoadProblem::TooNew {
-            found: 5,
-            current: 4
+            found: 6,
+            current: 5
         }
     );
     assert_eq!(problem.code(), "angzarr-yaml-too-new");
@@ -620,4 +626,46 @@ fn a_version_3_file_loads_with_the_scaffold_and_the_snapshots_defaulted() {
         (old.supervision, old.policy, old.retry, old.store.path),
         (new.supervision, new.policy, new.retry, new.store.path)
     );
+}
+
+/// A version-4 file loads as version 5 with its children's environment
+/// their `env` alone (F7: no host secret reaches a child the config does
+/// not pass), and the start's polling and backoff at their defaults: the
+/// step writes no key, and every other key reads as it did.
+#[test]
+fn a_version_4_file_loads_with_its_children_inheriting_nothing() {
+    let v4 = fixture("fixtures/v4-documented.yaml");
+    let v5 = fixture("fixtures/v5-documented.yaml");
+    let old = HostConfig::from_yaml(v4.input, v4.name).unwrap();
+    let new = HostConfig::from_yaml(v5.input, v5.name).unwrap();
+    assert!(old.components.iter().all(|c| !c.inherit_env));
+    let mut components = new.components.clone();
+    components.iter_mut().for_each(|c| c.inherit_env = false);
+    assert_eq!(old.components, components);
+    assert_eq!(
+        old.supervision,
+        Supervision {
+            start_poll_ms: 20,
+            restart_backoff_multiplier: 2,
+            ..new.supervision.clone()
+        }
+    );
+    assert_eq!(
+        (old.policy, old.retry, old.store),
+        (new.policy, new.retry, new.store)
+    );
+}
+
+/// A component's `inherit_env` is a boolean, false when left out; a value
+/// of another type is refused at its key path.
+#[test]
+fn a_components_inherit_env_is_false_unless_set() {
+    let entry = "component:\n  - name: player\n    kind: aggregate\n    language: python\n";
+    assert_eq!(read(entry).map(|c| c.components[0].inherit_env), Ok(false));
+    assert_eq!(
+        read(&format!("{entry}    inherit_env: true\n")).map(|c| c.components[0].inherit_env),
+        Ok(true)
+    );
+    let (_, path) = refused_at(&format!("{entry}    inherit_env: everything\n"));
+    assert!(path.starts_with("component[0].inherit_env"), "{path}");
 }
