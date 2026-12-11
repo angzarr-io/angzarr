@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+// An application split into one crate per aggregate: approvals here,
+// scheduler beside it, and the policies between them in a wiring crate of
+// their own (decision 14.153), which reads both as references. Each event a
+// policy reacts to names it, a consumer outside its aggregate's generation.
+package wiring.approvals.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message ApprovalsState {
+  option (io.angzarr.v1.component) = {
+    component_name: "approvals"
+    aggregate: {aggregate: "approvals"}
+  };
+
+  int32 slot = 1;
+  bool fired = 2;
+  string refused = 3;
+}
+
+message RequestApproval {
+  option (io.angzarr.v1.command) = {
+    component: "wiring.approvals.v1.ApprovalsState"
+    emits: ["wiring.approvals.v1.ApprovalRequested"]
+  };
+
+  int32 slot = 1;
+}
+
+// What the scheduler's Fired becomes on approvals: a fact, never refused.
+message RecordFired {
+  option (io.angzarr.v1.fact) = {
+    component: "wiring.approvals.v1.ApprovalsState"
+    emits: ["wiring.approvals.v1.FireRecorded"]
+  };
+
+  int32 slot = 1;
+}
+
+// The compensation a refused Schedule is answered with, back on the
+// approval that asked for it: a fact of the policy's source.
+message RecordScheduleRefused {
+  option (io.angzarr.v1.fact) = {
+    component: "wiring.approvals.v1.ApprovalsState"
+    emits: ["wiring.approvals.v1.ScheduleRefusalRecorded"]
+  };
+
+  string reason = 1;
+}
+
+// Folded by approvals, and translated into the scheduler's Schedule by
+// ApprovalsSchedulerPolicy, which another crate generates.
+message ApprovalRequested {
+  option (io.angzarr.v1.event) = {component: "wiring.approvals.v1.ApprovalsState"};
+  option (io.angzarr.v1.event) = {component: "wiring.policies.v1.ApprovalsSchedulerPolicy"};
+
+  int32 slot = 1;
+}
+
+message FireRecorded {
+  option (io.angzarr.v1.event) = {component: "wiring.approvals.v1.ApprovalsState"};
+
+  int32 slot = 1;
+}
+
+message ScheduleRefusalRecorded {
+  option (io.angzarr.v1.event) = {component: "wiring.approvals.v1.ApprovalsState"};
+
+  string reason = 1;
+}

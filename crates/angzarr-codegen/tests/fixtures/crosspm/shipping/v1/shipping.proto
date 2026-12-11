@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+// A process manager in a package of its own, handling an event of another
+// package's aggregate (orders/v1), both in one generation.
+package crosspm.shipping.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message ShippingState {
+  option (io.angzarr.v1.component) = {
+    component_name: "pmg-shipping"
+    process_manager: {
+      aggregate: "shipping"
+      starting_types: ["crosspm.orders.v1.OrderPlaced"]
+    }
+  };
+
+  bool started = 1;
+}
+
+message ShipmentStarted {
+  option (io.angzarr.v1.event) = {component: "crosspm.shipping.v1.ShippingState"};
+}

@@ -946,10 +946,10 @@ fn all_sends_marker(
     })
 }
 
-/// `message`'s domain type as the layer of `home` names it: its name in
-/// that package's own layer, else at its package's domain path in `paths`,
-/// refused where `paths` gives none.
-fn at_home(
+/// `message`'s domain type as the layer of the package `home` names it:
+/// its name in that package's own layer, else at its package's domain path
+/// in `paths`, refused where `paths` gives none.
+pub(crate) fn at_home(
     message: &MessageDescriptor,
     home: &str,
     paths: &crate::Paths,
@@ -967,6 +967,15 @@ fn at_home(
             message: message.full_name().to_string(),
         })?;
     Ok(quote!(#path::#name))
+}
+
+/// [`at_home`] as the text a signature carries: the path without spacing.
+pub(crate) fn at_home_text(
+    message: &MessageDescriptor,
+    home: &str,
+    paths: &crate::Paths,
+) -> Result<String, crate::CodegenError> {
+    Ok(at_home(message, home, paths)?.to_string().replace(' ', ""))
 }
 
 /// A process manager's choices, as source for its own layer (decisions

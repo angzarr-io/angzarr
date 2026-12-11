@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+// The scheduler, in a crate of its own that neither depends on approvals
+// nor is depended on by it: the policies each way between them are the
+// wiring crate's (decision 14.153).
+package wiring.scheduler.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message SchedulerState {
+  option (io.angzarr.v1.component) = {
+    component_name: "scheduler"
+    aggregate: {aggregate: "scheduler"}
+  };
+
+  int32 slot = 1;
+}
+
+// A slot is scheduled and fires at once; slot 0 is no slot, refused.
+message Schedule {
+  option (io.angzarr.v1.command) = {
+    component: "wiring.scheduler.v1.SchedulerState"
+    emits: ["wiring.scheduler.v1.Scheduled", "wiring.scheduler.v1.Fired"]
+    refuses: ["wiring.scheduler.v1.ScheduleRefused"]
+  };
+
+  int32 slot = 1;
+}
+
+// Schedule's typed refusal.
+message ScheduleRefused {
+  string reason = 1;
+}
+
+message Scheduled {
+  option (io.angzarr.v1.event) = {component: "wiring.scheduler.v1.SchedulerState"};
+
+  int32 slot = 1;
+}
+
+// Folded by the scheduler, and translated into approvals' RecordFired by
+// SchedulerApprovalsPolicy, which another crate generates.
+message Fired {
+  option (io.angzarr.v1.event) = {component: "wiring.scheduler.v1.SchedulerState"};
+  option (io.angzarr.v1.event) = {component: "wiring.policies.v1.SchedulerApprovalsPolicy"};
+
+  int32 slot = 1;
+}

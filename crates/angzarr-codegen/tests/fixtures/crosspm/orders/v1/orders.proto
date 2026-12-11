@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+// Orders, whose OrderPlaced a process manager of another package of the
+// same generation handles (shipping/v1).
+package crosspm.orders.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message OrdersState {
+  option (io.angzarr.v1.component) = {
+    component_name: "orders"
+    aggregate: {aggregate: "orders"}
+  };
+
+  int32 placed = 1;
+}
+
+message PlaceOrder {
+  option (io.angzarr.v1.command) = {
+    component: "crosspm.orders.v1.OrdersState"
+    emits: ["crosspm.orders.v1.OrderPlaced"]
+  };
+}
+
+// Folded by orders, and the shipping process manager's start.
+message OrderPlaced {
+  option (io.angzarr.v1.event) = {component: "crosspm.orders.v1.OrdersState"};
+  option (io.angzarr.v1.event) = {component: "crosspm.shipping.v1.ShippingState"};
+}

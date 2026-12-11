@@ -179,6 +179,7 @@ pub fn scaffold_with(
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
     let pool = model::pool_components(descriptor_set)?;
+    let paths = crate::Paths::of(wire, domain);
     if let Some(stateless) = components
         .iter()
         .find(|c| !c.kind.is_stateful() && config.snapshots.contains(&c.component_name))
@@ -195,7 +196,7 @@ pub fn scaffold_with(
         }
         let obsolete = snake(component.anchor.name());
         let anchor = component.anchor.full_name().to_string();
-        let methods = interface_methods(component, &pool)?;
+        let methods = interface_methods(component, &pool, &paths)?;
         let selected =
             component.kind.is_stateful() && config.snapshots.contains(&component.component_name);
         let stubs: Vec<&Method> = methods
@@ -326,15 +327,18 @@ fn param(name: &str, ty: impl Into<String>) -> (String, String) {
     (name.to_string(), ty.into())
 }
 
-/// A component's interface, by kind, required methods first.
+/// A component's interface, by kind, required methods first: a type of a
+/// package other than its layer's named at that package's layer in
+/// `paths`.
 fn interface_methods(
     component: &Component,
     pool: &[Component],
+    paths: &crate::Paths,
 ) -> Result<Vec<Method>, CodegenError> {
     match component.kind {
         ComponentKind::Projector => Ok(projector_methods(component)),
-        ComponentKind::Policy => policy_methods(component, pool),
-        ComponentKind::ProcessManager => Ok(process_manager_methods(component, pool)),
+        ComponentKind::Policy => policy_methods(component, pool, paths),
+        ComponentKind::ProcessManager => process_manager_methods(component, pool, paths),
         ComponentKind::Aggregate => Ok(aggregate_methods(component)),
     }
 }
@@ -367,25 +371,36 @@ fn projector_methods(component: &Component) -> Vec<Method> {
 /// `Outputs` of anything its `sends` lists, of any aggregate (a
 /// compensation to its source among them), possibly none, or a `Bug`; it
 /// cannot decline (decisions 14.89, 14.126, 14.140). A policy sending no
-/// command that can refuse needs none.
-fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Method>, CodegenError> {
+/// command that can refuse needs none. Its interface is in its target's
+/// layer: an event of its source's package, when that is another, is named
+/// at that package's layer in `paths`.
+fn policy_methods(
+    component: &Component,
+    pool: &[Component],
+    paths: &crate::Paths,
+) -> Result<Vec<Method>, CodegenError> {
     let target = component.target(pool)?;
-    let reactions = component.events.iter().map(|event| Method {
-        name: method(event.name()),
-        receiver: "&self",
-        params: vec![
-            param("event", format!("&{}", event.name())),
-            param("ctx", "&PolicyContext"),
-        ],
-        returns: Some(format!(
-            "Result<Outputs<{}>, Bug>",
-            crate::rust::sends_marker_name(component)
-        )),
-        asynchronous: false,
-        refused: false,
-        body: None,
-        default: None,
-    });
+    let home = target.anchor.package_name();
+    let mut reactions = Vec::with_capacity(component.events.len());
+    for event in &component.events {
+        let ty = crate::rust::at_home_text(event, home, paths)?;
+        reactions.push(Method {
+            name: method(event.name()),
+            receiver: "&self",
+            params: vec![
+                param("event", format!("&{ty}")),
+                param("ctx", "&PolicyContext"),
+            ],
+            returns: Some(format!(
+                "Result<Outputs<{}>, Bug>",
+                crate::rust::sends_marker_name(component)
+            )),
+            asynchronous: false,
+            refused: false,
+            body: None,
+            default: None,
+        });
+    }
     let callback = refusal_choice(component, target).map(|refusal| Method {
         name: "refused".to_string(),
         receiver: "&self",
@@ -403,7 +418,7 @@ fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Metho
         body: None,
         default: None,
     });
-    Ok(reactions.chain(callback).collect())
+    Ok(reactions.into_iter().chain(callback).collect())
 }
 
 /// A process manager's interface (decisions 14.118, 14.136): a handler per
@@ -415,25 +430,36 @@ fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Metho
 /// handed the command refused, the refusal and the refused answer, and
 /// answering the same way; a pure fold per own event (`apply_*`, handed
 /// its page: [`fold_params`]); then its snapshots ([`snapshot_methods`]).
-fn process_manager_methods(component: &Component, pool: &[Component]) -> Vec<Method> {
+/// A handled event of another package is named at that package's layer in
+/// `paths`.
+fn process_manager_methods(
+    component: &Component,
+    pool: &[Component],
+    paths: &crate::Paths,
+) -> Result<Vec<Method>, CodegenError> {
     let answer = format!(
         "Result<Managed<{}Event, {}>, Bug>",
         component.name,
         crate::rust::sends_marker_name(component)
     );
-    let handlers = component.handles.iter().map(|event| Method {
-        name: method(event.name()),
-        receiver: "&self",
-        params: vec![
-            param("event", format!("&{}", event.name())),
-            param("ctx", "&PolicyContext"),
-        ],
-        returns: Some(answer.clone()),
-        asynchronous: false,
-        refused: false,
-        body: None,
-        default: None,
-    });
+    let home = component.anchor.package_name();
+    let mut handlers = Vec::with_capacity(component.handles.len());
+    for event in &component.handles {
+        let ty = crate::rust::at_home_text(event, home, paths)?;
+        handlers.push(Method {
+            name: method(event.name()),
+            receiver: "&self",
+            params: vec![
+                param("event", format!("&{ty}")),
+                param("ctx", "&PolicyContext"),
+            ],
+            returns: Some(answer.clone()),
+            asynchronous: false,
+            refused: false,
+            body: None,
+            default: None,
+        });
+    }
     let callback = managed_refusal_choice(component, pool).map(|refusal| Method {
         name: "refused".to_string(),
         receiver: "&self",
@@ -458,11 +484,12 @@ fn process_manager_methods(component: &Component, pool: &[Component]) -> Vec<Met
         body: None,
         default: None,
     });
-    handlers
+    Ok(handlers
+        .into_iter()
         .chain(callback)
         .chain(folds)
         .chain(snapshot_methods(component))
-        .collect()
+        .collect())
 }
 
 /// A fold's parameters: its event, and the page it is on (the router's
@@ -1195,6 +1222,7 @@ pub fn adapters_with(
     domain: &[(&str, &str)],
 ) -> Result<String, CodegenError> {
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
+    let paths = crate::Paths::of(&[], domain);
     let root = root();
     // Each package's adapters, in the order their components come.
     let mut packages: Vec<(String, TokenStream)> = Vec::new();
@@ -1211,19 +1239,19 @@ pub fn adapters_with(
             }
             ComponentKind::Policy => {
                 markup.extend(["Commands", "PolicyContext", "Report"]);
-                let methods = policy_methods(component, &components)?;
+                let methods = policy_methods(component, &components, &paths)?;
                 let refused = methods.iter().any(|m| m.refused);
                 if refused {
                     markup.push("Refused");
                 }
-                policy_adapter(component, &components, refused, domain)
+                policy_adapter(component, &components, refused, &paths, domain)?
             }
             ComponentKind::ProcessManager if !is_remote => {
                 markup.push("Managed");
                 if managed_refusal_choice(component, &components).is_some() {
                     markup.push("Refused");
                 }
-                process_manager_adapter(component, &components, domain)
+                process_manager_adapter(component, &components, &paths, domain)?
             }
             _ if is_remote => {
                 markup.extend(["CommandTarget", "EventSource"]);
@@ -1511,8 +1539,9 @@ fn aggregate_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
 fn process_manager_adapter(
     component: &Component,
     components: &[Component],
+    paths: &crate::Paths,
     domain: &[(&str, &str)],
-) -> TokenStream {
+) -> Result<TokenStream, CodegenError> {
     let adapter = Adapter::of(component, domain);
     let snapshots = snapshots(component, &adapter, domain);
     let declaration = adapter.declaration(component);
@@ -1523,8 +1552,12 @@ fn process_manager_adapter(
         .map(|aggregate| owner(components, aggregate).map(|source| ident(&source.name)))
         .collect();
     let Some(sources) = sources else {
-        return quote!();
+        return Ok(quote!());
     };
+    let home = component.anchor.package_name();
+    let handled = (component.handles.iter())
+        .map(|event| crate::rust::at_home(event, home, paths))
+        .collect::<Result<Vec<_>, _>>()?;
     let callback = managed_refusal_choice(component, components).map(|refusal| {
         let refusal = format_ident!("{refusal}");
         let event = format_ident!("{}Event", component.name);
@@ -1539,8 +1572,13 @@ fn process_manager_adapter(
             }
         }
     });
-    let kernel =
-        crate::kernel::process_manager(component, head, interface, &sources, callback.is_some());
+    let kernel = crate::kernel::process_manager(
+        component,
+        head,
+        interface,
+        (&sources, &handled),
+        callback.is_some(),
+    );
     let deref = head.implement(
         quote!(std::ops::Deref),
         quote! {
@@ -1552,7 +1590,7 @@ fn process_manager_adapter(
         },
     );
     let inherent = callback.map(|callback| head.inherent(callback));
-    quote! {
+    Ok(quote! {
         #declaration
 
         #deref
@@ -1562,7 +1600,7 @@ fn process_manager_adapter(
         #kernel
 
         #snapshots
-    }
+    })
 }
 
 /// An aggregate adapter's `markup::Snapshots`: its anchor's domain type (its
@@ -1769,8 +1807,9 @@ fn policy_adapter(
     component: &Component,
     components: &[Component],
     refused: bool,
+    paths: &crate::Paths,
     domain: &[(&str, &str)],
-) -> TokenStream {
+) -> Result<TokenStream, CodegenError> {
     let adapter = Adapter::of(component, domain);
     let declaration = adapter.declaration(component);
     let Adapter {
@@ -1783,12 +1822,16 @@ fn policy_adapter(
         .collect();
     let (Some(sources), Some(target)) = (sources, owner(components, &component.output_aggregate))
     else {
-        return quote!();
+        return Ok(quote!());
     };
     let source_tys: Vec<syn::Ident> = sources.iter().map(|source| ident(&source.name)).collect();
     let target_ty = ident(&target.name);
-    let methods = component.events.iter().map(|event| {
-        let ty = ident(event.name());
+    // Its events, each named from its target's layer, its interface's.
+    let home = target.anchor.package_name();
+    let events = (component.events.iter())
+        .map(|event| crate::rust::at_home(event, home, paths))
+        .collect::<Result<Vec<_>, _>>()?;
+    let methods = component.events.iter().zip(&events).map(|(event, ty)| {
         let m = format_ident!("{}", method(event.name()));
         quote! {
             fn #m(
@@ -1818,19 +1861,24 @@ fn policy_adapter(
             })
         })
         .flatten();
-    let kernel =
-        crate::kernel::policy(component, head, &source_tys, &target_ty, callback.is_some());
+    let kernel = crate::kernel::policy(
+        component,
+        head,
+        (&source_tys, &target_ty),
+        &events,
+        callback.is_some(),
+    );
     let inherent = head.inherent(quote! {
         #(#methods)*
         #callback
     });
-    quote! {
+    Ok(quote! {
         #declaration
 
         #inherent
 
         #kernel
-    }
+    })
 }
 
 fn projector_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStream {
@@ -1904,7 +1952,7 @@ pub fn markup_domain_with(
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
     let paths = crate::Paths::of(wire, domain);
     for component in application(&components) {
-        let methods = interface_methods(component, &components)?;
+        let methods = interface_methods(component, &components, &paths)?;
         let home = match component.kind {
             ComponentKind::Policy => component.target(&components)?,
             _ => component,

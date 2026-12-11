@@ -161,14 +161,15 @@ fn fold(component: &Component, arms: impl Iterator<Item = TokenStream>) -> Token
 /// (decisions 14.118, 14.136): `State` as an aggregate's, its
 /// `markup::ProcessManager` (its aggregate, own events and `sources`, each
 /// own event folded by `interface`'s `apply_*`, each handled event decoded
-/// and handed to `interface`'s handler, and its one refusal callback, when
+/// as its type in `handled` (as its layer names it) and handed to
+/// `interface`'s handler, and its one refusal callback, when
 /// it has one, `refused`), and its event set (`EventSource`), so a policy
 /// names it as its source.
 pub(crate) fn process_manager(
     component: &Component,
     head: &Head,
     interface: &TokenStream,
-    sources: &[syn::Ident],
+    (sources, handled): (&[syn::Ident], &[TokenStream]),
     refused: bool,
 ) -> TokenStream {
     let (root, m) = (root(), markup());
@@ -184,8 +185,7 @@ pub(crate) fn process_manager(
         quote!(#event::#v(event) => #interface::#apply(&mut state.0, event, page),)
     });
     let apply = fold(component, arms);
-    let handlers = component.handles.iter().map(|e| {
-        let ty = ident(e.name());
+    let handlers = component.handles.iter().zip(handled).map(|(e, ty)| {
         let method = format_ident!("{}", crate::scaffold::method(e.name()));
         quote! {
             match #m::decode_message::<#ty>(event) {
@@ -292,13 +292,14 @@ fn route(input: &Input) -> TokenStream {
 }
 
 /// A policy adapter's (`head`'s) `markup::Policy`: its sources and target,
-/// each event it reacts to decoded and handed to its inherent reaction, and
-/// its one refusal callback, when it has one.
+/// each event it reacts to decoded as its type in `events` (as its layer
+/// names it) and handed to its inherent reaction, and its one refusal
+/// callback, when it has one.
 pub(crate) fn policy(
     component: &Component,
     head: &Head,
-    sources: &[syn::Ident],
-    target: &syn::Ident,
+    (sources, target): (&[syn::Ident], &syn::Ident),
+    events: &[TokenStream],
     refused: bool,
 ) -> TokenStream {
     let (root, m) = (root(), markup());
@@ -306,8 +307,7 @@ pub(crate) fn policy(
         [one] => quote!(#one),
         several => quote!((#(#several,)*)),
     };
-    let reactions = component.events.iter().map(|e| {
-        let ty = ident(e.name());
+    let reactions = component.events.iter().zip(events).map(|(e, ty)| {
         let method = format_ident!("{}", crate::scaffold::method(e.name()));
         quote! {
             match #m::decode_message::<#ty>(event) {
