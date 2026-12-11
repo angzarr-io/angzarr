@@ -222,19 +222,21 @@ impl Registry {
         &self.catalog
     }
 
-    /// Register `D`, an aggregate or process manager written by hand on the
-    /// untyped traits (the escape hatch, [`GeneratedDescriptors`](super::GeneratedDescriptors)),
+    /// Register `D`, an aggregate written by hand on the untyped traits (the
+    /// escape hatch, [`GeneratedDescriptors`](super::GeneratedDescriptors)),
     /// as `descriptor`, its generated descriptor (found by its proto
-    /// component name), declares it: its kind, its rules version (stamped on
-    /// every event), its commands' and facts' `emits` and `refuses`, a
-    /// process manager's starting types: `D` declares nothing of itself
-    /// (ruling R9). Its upcaster reads its old events (and, discouraged,
+    /// component name), declares it: its rules version (stamped on every
+    /// event), its commands' and facts' `emits` and `refuses`: `D` declares
+    /// nothing of itself (ruling R9). Its upcaster reads its old events (and, discouraged,
     /// commands), and `handlers` registers its handlers on the router's
     /// table for `D` (`AggregateDispatch`, over `D::State`, already folding
     /// through `D` and offering and restoring snapshots through `D::State`),
     /// with `on_command` and `on_fact`. Refused as a child's descriptor is,
-    /// and for a descriptor of another aggregate than `D::NAME`
-    /// ([`Misconfigured::DescriptorNoAggregate`]).
+    /// for a descriptor of another aggregate than `D::NAME`
+    /// ([`Misconfigured::DescriptorNoAggregate`]), and for a process
+    /// manager's, which takes no command and no fact (decision 14.118;
+    /// [`Misconfigured::DescriptorOfAnotherKind`]): it registers by
+    /// [`Registry::process_manager`].
     pub fn register<D: Aggregate>(
         &mut self,
         descriptor: ComponentDescriptor,
@@ -254,6 +256,7 @@ impl Registry {
         fresh: Factory<D::State>,
         handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>,
     ) -> Result<&mut Self, Misconfigured> {
+        an_aggregates(&descriptor)?;
         let aggregate = D::NAME.to_string();
         if upcaster.aggregate() != aggregate {
             return Err(Misconfigured::UpcasterForAnotherAggregate {
@@ -308,8 +311,11 @@ impl Registry {
     /// with). The kernel knows only what the descriptor says: its state's
     /// descriptor and its rules version, which its events are stamped
     /// with. Refused as [`validate_descriptor`](super::validate_descriptor)
-    /// refuses it, and for a descriptor of another aggregate than
-    /// `aggregate`. Its streams are dispatched like any
+    /// refuses it, for a descriptor of another aggregate than `aggregate`,
+    /// and for a process manager's, which takes no command and no fact
+    /// (decision 14.118; [`Misconfigured::DescriptorOfAnotherKind`]): one
+    /// registers by [`Registry::described_process_manager`]. Its streams
+    /// are dispatched like any
     /// aggregate's; with no typed [`Aggregate`] behind it, what a chain recorded
     /// of it is its pages alone ([`Recorded::events`](super::Recorded::events)
     /// decodes a typed aggregate's).
@@ -333,6 +339,7 @@ impl Registry {
         handler: impl router::CommandHandler + 'static,
         descriptor: ComponentDescriptor,
     ) -> Result<Description, Misconfigured> {
+        an_aggregates(&descriptor)?;
         if aggregate_of(&descriptor).is_some_and(|named| named != aggregate) {
             return Err(Misconfigured::DescriptorNoAggregate {
                 component: descriptor.name.clone(),
@@ -363,21 +370,19 @@ impl Registry {
         Ok(self)
     }
 
-    /// Register the generated aggregate or process manager `D`
-    /// (angzarr-codegen's adapter) as `descriptor`, its generated
-    /// descriptor, declares it, with `factory`, which builds every fresh
-    /// instance: `D::default` for one with no configuration, or a closure
+    /// Register the generated aggregate `D` (angzarr-codegen's adapter) as
+    /// `descriptor`, its generated descriptor, declares it, with `factory`,
+    /// which builds every fresh instance: `D::default` for one with no
+    /// configuration, or a closure
     /// over immutable reference configuration. Replay starts from its
     /// output, and resuming from a snapshot builds from it, then
     /// [restores](super::State::restore), so the configuration survives.
     /// The factory is called once per stream and reads nothing that
     /// changes.
     ///
-    /// Its kind, rules version, commands' and facts' `emits`, `refuses`,
-    /// conflict modes and roots, its events' commuting, and a process
-    /// manager's starting types (only a starting input type may start an
-    /// instance) are the descriptor's (ruling R9: the proto is the only
-    /// declaration). Its handlers are its adapter's table
+    /// Its rules version, commands' and facts' `emits`, `refuses`, conflict
+    /// modes and roots, and its events' commuting are the descriptor's
+    /// (ruling R9: the proto is the only declaration). Its handlers are its adapter's table
     /// ([`Routed`](super::markup::Routed)), and its upcaster an empty one: its
     /// old events are upcast through a port ([`Registry::upcast_with`]).
     /// Refused as [`Registry::register`] refuses an aggregate.
@@ -690,6 +695,21 @@ impl Registry {
                 .map(|port| Target::Remote(&**port)),
         }
     }
+}
+
+/// Refused when `descriptor` is a process manager's: one takes no command
+/// and no fact (decision 14.118), so it registers as a process manager,
+/// never as an aggregate.
+fn an_aggregates(descriptor: &ComponentDescriptor) -> Result<(), Misconfigured> {
+    let kind = super::misconfigured::kind_of(descriptor);
+    if kind != ComponentKind::ProcessManager {
+        return Ok(());
+    }
+    Err(Misconfigured::DescriptorOfAnotherKind {
+        component: descriptor.name.clone(),
+        kind: kind.as_str_name().to_string(),
+        expected: ComponentKind::Aggregate.as_str_name().to_string(),
+    })
 }
 
 #[cfg(test)]

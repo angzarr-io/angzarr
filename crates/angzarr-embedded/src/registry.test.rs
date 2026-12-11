@@ -260,6 +260,61 @@ fn a_command_handler_registers_by_its_descriptor() {
     );
 }
 
+/// A process manager takes no command and no fact (decision 14.118): one
+/// is registered as a process manager ([`crate::Registry::process_manager`],
+/// [`crate::Registry::described_process_manager`]), never as an aggregate.
+/// A command handler handed a process manager's descriptor, typed or not,
+/// is refused as a descriptor of another kind, and nothing is listed.
+#[test]
+fn a_process_managers_descriptor_registers_no_aggregate() {
+    let another_kind = |component: &str| Misconfigured::DescriptorOfAnotherKind {
+        component: component.to_string(),
+        kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
+        expected: "COMPONENT_KIND_AGGREGATE".to_string(),
+    };
+    let manager = || {
+        named(
+            "hello",
+            process_manager_of("hello", Some(base_state()), &["toy.Started"]),
+        )
+    };
+    let mut registry = crate::Registry::new();
+    assert_eq!(
+        registry.command_handler("hello", Hello, manager()).err(),
+        Some(another_kind("hello"))
+    );
+    assert_eq!(
+        registry.described_handler("hello", Hello, manager()).err(),
+        Some(another_kind("hello"))
+    );
+    let account = crate::toys::generated::<Account>();
+    let as_manager = angzarr_proto::v1::ComponentDescriptor {
+        kind: Some(process_manager_of(
+            "account",
+            account.kind.as_ref().and_then(|k| match k {
+                angzarr_proto::v1::component_descriptor::Kind::Aggregate(a) => a.state.clone(),
+                _ => None,
+            }),
+            &["toy.Started"],
+        )),
+        ..account
+    };
+    assert_eq!(
+        registry
+            .register::<Account>(
+                as_manager,
+                Upcaster::new("u", "account"),
+                crate::toys::handlers::<Account>()
+            )
+            .err(),
+        Some(another_kind("account"))
+    );
+    assert!(
+        registry.catalog().aggregates().next().is_none(),
+        "nothing listed"
+    );
+}
+
 /// C-0563: an aggregate registered by its descriptor is described again
 /// through its [`Description`](crate::Description): the new
 /// descriptor replaces the old whole (its rules version, its state), and
