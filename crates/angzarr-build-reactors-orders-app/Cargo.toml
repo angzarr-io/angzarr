@@ -1,0 +1,26 @@
+# A test-only member: the reactors fixture's orders aggregate, an
+# application's crate of one aggregate, its wire types, domain layer,
+# adapters, descriptors and registration generated from its own proto
+# alone. It depends on no other component's crate; the process manager's
+# (angzarr-build-reactors-fulfillment-app) and the projector's
+# (angzarr-build-reactors-app) depend on it and read its public wire
+# types and domain layer.
+[package]
+name = "angzarr-build-reactors-orders-app"
+version = "0.0.0"
+description = "Test-only: the reactors fixture's orders aggregate, a crate of its own."
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish = false
+rust-version = "1.96"
+
+[dependencies]
+angzarr-embedded = { path = "../angzarr-embedded" }
+prost.workspace = true
+
+[build-dependencies]
+angzarr-build.workspace = true
+
+[lints]
+workspace = true

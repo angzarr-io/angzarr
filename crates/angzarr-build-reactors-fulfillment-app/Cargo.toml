@@ -1,0 +1,28 @@
+# A test-only member: the reactors fixture's fulfillment process manager,
+# generated alone in a crate of its own by the ordinary calls over its own
+# proto, which imports the two aggregates' protos: their components are
+# references (decision 14.50), read at their crates' public wire types and
+# domain layers (angzarr-build-reactors-orders-app, -payments-app). Nothing
+# sends to a process manager (decision 14.136), so neither aggregate crate
+# depends on this one: that it builds is the proof none needs to.
+[package]
+name = "angzarr-build-reactors-fulfillment-app"
+version = "0.0.0"
+description = "Test-only: the reactors fixture's process manager, generated alone in a crate of its own."
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish = false
+rust-version = "1.96"
+
+[dependencies]
+angzarr-build-reactors-orders-app = { path = "../angzarr-build-reactors-orders-app" }
+angzarr-build-reactors-payments-app = { path = "../angzarr-build-reactors-payments-app" }
+angzarr-embedded = { path = "../angzarr-embedded" }
+prost.workspace = true
+
+[build-dependencies]
+angzarr-build.workspace = true
+
+[lints]
+workspace = true

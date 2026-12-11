@@ -145,6 +145,18 @@ pub fn markup_domain_into(
 /// whose types another holds is generated too, a package of types alone
 /// included, and refused without a path here
 /// (`angzarr-codegen-no-domain-path`).
+///
+/// A process manager or a projector generated alone, in a crate of its
+/// own, reads the aggregates of its sources (and a process manager those
+/// its `sends` names) from their own crates: its proto imports theirs, so
+/// they are in the descriptor set but not in `protos`, references. Each
+/// reference's package is named here at its crate's public domain layer
+/// (`("orders.v1", "::orders::domain")`), and its prost types are taken
+/// from that crate's public wire module by [`wire_with`]'s extern paths;
+/// nothing of it is generated again. Nothing sends to a process manager or
+/// a projector, so their crates depend on the aggregates' and none depends
+/// on them. A process manager is skipped, with a warning, only when a
+/// source has no owner anywhere in the descriptor set ([`adapters_with`]).
 pub fn markup_domain_with(
     protos: &[&str],
     includes: &Includes<'_>,
