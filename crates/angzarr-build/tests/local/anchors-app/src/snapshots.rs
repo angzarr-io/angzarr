@@ -7,7 +7,7 @@
 #[cfg(test)]
 mod tests {
     use angzarr_embedded::markup::DomainMessage;
-    use angzarr_embedded::v1::{Snapshot, Uuid};
+    use angzarr_embedded::v1::{Sequence, Snapshot, Uuid};
     use angzarr_embedded::{NotSnapshotted, Registry, State, pack};
 
     use crate::adapters;
@@ -125,7 +125,10 @@ mod tests {
         let registry = registered();
         let catalog = registry.catalog();
         let snapshot = |state| Snapshot {
-            sequence: 1,
+            sequence: Some(Sequence {
+                sequence: 1,
+                ..Sequence::default()
+            }),
             state: Some(state),
             rules_version: catalog.rules_version("orders").expect("registered"),
         };
