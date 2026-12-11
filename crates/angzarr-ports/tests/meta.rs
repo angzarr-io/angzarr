@@ -345,6 +345,9 @@ enum Bug {
     // ---- import
     /// An import into a store holding rows answers as if it landed.
     ImportOverNonEmpty,
+    /// An import's empty-target fence looks at events only: over a store
+    /// holding no event it answers as if it landed.
+    ImportFenceEventsOnly,
     /// A refused import lands what came before the refused stream.
     ImportLandsPartly,
     /// An import numbers main's pages itself, so a hole is accepted.
@@ -2146,6 +2149,13 @@ impl Broken {
     }
 }
 
+impl Broken {
+    /// Whether the store under it holds any event.
+    async fn holds_an_event(&self) -> bool {
+        (self.inner.export().await.unwrap().iter()).any(|row| matches!(row, ExportRow::Page { .. }))
+    }
+}
+
 /// The parent edition a fork page names.
 fn fork_parent(page: &EventPage) -> Option<&str> {
     use angzarr_ports::angzarr_proto::v1::{event_page, meta_event, MetaEvent};
@@ -2162,6 +2172,11 @@ impl Import for Broken {
         let rows = self.bent_import(rows)?;
         match self.inner.import(&rows).await {
             Err(StoreError::ImportTargetNotEmpty) if self.is(Bug::ImportOverNonEmpty) => {
+                Ok(Imported::default())
+            }
+            Err(StoreError::ImportTargetNotEmpty)
+                if self.is(Bug::ImportFenceEventsOnly) && !self.holds_an_event().await =>
+            {
                 Ok(Imported::default())
             }
             Err(refused) if self.is(Bug::ImportLandsPartly) => {
@@ -3837,6 +3852,30 @@ fn the_empty_target_check_catches_an_import_over_rows() {
         an_import_into_a_store_holding_a_row_is_refused_and_lands_nothing,
         broken,
         ImportOverNonEmpty,
+    );
+}
+
+#[test]
+fn the_empty_target_checks_of_each_kind_catch_a_fence_on_events_only() {
+    catches!(
+        an_import_into_a_store_holding_only_a_snapshot_is_refused,
+        broken,
+        ImportFenceEventsOnly,
+    );
+    catches!(
+        an_import_into_a_store_holding_only_a_position_is_refused,
+        broken,
+        ImportFenceEventsOnly,
+    );
+    catches!(
+        an_import_into_a_store_holding_only_an_outbox_entry_is_refused,
+        broken,
+        ImportFenceEventsOnly,
+    );
+    catches!(
+        an_import_into_a_store_holding_only_a_dead_letter_is_refused,
+        broken,
+        ImportFenceEventsOnly,
     );
 }
 

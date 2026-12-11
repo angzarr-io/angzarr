@@ -4480,6 +4480,58 @@ where
     );
 }
 
+/// The import of one page into `store`, which holds one row of `what`
+/// and no event: refused, landing nothing.
+async fn refused_over<S: Store + Import>(store: &S, what: &str) {
+    let s = main_stream("ledger", 9);
+    assert_eq!(
+        store.import(&page_rows(s, &[page(0, 1)])).await,
+        Err(StoreError::ImportTargetNotEmpty),
+        "an import into a store holding {what} is refused"
+    );
+    assert_eq!(pages_read(store, s).await, [], "nothing of it landed");
+}
+
+/// I1b: a snapshot alone makes a store not empty.
+pub async fn an_import_into_a_store_holding_only_a_snapshot_is_refused<S>(store: S)
+where
+    S: Store + Import,
+{
+    let s = main_stream("account", 1);
+    store.write_snapshot(s, &snapshot(0, "v1")).await.unwrap();
+    refused_over(&store, "a snapshot").await;
+}
+
+/// I1c: a position alone makes a store not empty.
+pub async fn an_import_into_a_store_holding_only_a_position_is_refused<S>(store: S)
+where
+    S: Store + Import,
+{
+    put(&store, key("h", main_stream("account", 1)), 1)
+        .await
+        .unwrap();
+    refused_over(&store, "a position").await;
+}
+
+/// I1d: a pending outbox entry alone makes a store not empty.
+pub async fn an_import_into_a_store_holding_only_an_outbox_entry_is_refused<S>(store: S)
+where
+    S: Store + Import,
+{
+    put_outbox(&store, &[entry(1, "p", 1)]).await;
+    refused_over(&store, "an outbox entry").await;
+}
+
+/// I1e: a dead letter alone makes a store not empty.
+pub async fn an_import_into_a_store_holding_only_a_dead_letter_is_refused<S>(store: S)
+where
+    S: Store + Import,
+{
+    let s = main_stream("refused", 1);
+    put_dead_letters(&store, &[dead_letter(s, DeadLetterAt::Sequence(0), "c", 1)]).await;
+    refused_over(&store, "a dead letter").await;
+}
+
 /// I2: an import lands whole or not at all: a stream with a hole refuses
 /// the whole import, its other streams included.
 pub async fn an_import_lands_whole_or_not_at_all<S>(store: S)
@@ -4986,6 +5038,10 @@ macro_rules! store_contract {
     (import, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             an_import_into_a_store_holding_a_row_is_refused_and_lands_nothing,
+            an_import_into_a_store_holding_only_a_snapshot_is_refused,
+            an_import_into_a_store_holding_only_a_position_is_refused,
+            an_import_into_a_store_holding_only_an_outbox_entry_is_refused,
+            an_import_into_a_store_holding_only_a_dead_letter_is_refused,
             an_import_lands_whole_or_not_at_all,
             an_import_keeps_each_pages_sequence_and_meta,
             an_import_takes_a_purged_stream_as_purges_leave_it,
