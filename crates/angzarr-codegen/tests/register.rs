@@ -17,7 +17,7 @@ const GOLDEN: &str = concat!(
 );
 
 fn buyin_register() -> String {
-    register(&descriptors(BUYIN), BUYIN, &[]).unwrap()
+    register(&descriptors(BUYIN), BUYIN, &[], "1.0.0").unwrap()
 }
 
 #[test]
@@ -31,7 +31,8 @@ fn test_register_matches_the_golden_file() {
     assert_eq!(actual, std::fs::read_to_string(GOLDEN).unwrap());
 }
 
-/// Each registration in `register`'s body, as text without spacing.
+/// Each registration in `register`'s body, as text without spacing or
+/// trailing commas: its descriptor table left out.
 fn registrations(source: &str) -> Vec<String> {
     let file = syn::parse_file(source).expect("register parses");
     let body = file
@@ -47,7 +48,13 @@ fn registrations(source: &str) -> Vec<String> {
         format!("{}{}", text(&body.vis), text(&body.sig)),
         "pubfnregister(registry:&mut::angzarr_embedded::Registry,)->::core::result::Result<(),::angzarr_embedded::Misconfigured>"
     );
-    let mut stmts: Vec<String> = body.block.stmts.iter().map(text).collect();
+    let mut stmts: Vec<String> = body
+        .block
+        .stmts
+        .iter()
+        .map(|stmt| text(stmt).replace(",)", ")").replace(",>", ">"))
+        .filter(|stmt| !stmt.starts_with("constDESCRIPTORS:"))
+        .collect();
     assert_eq!(
         stmts.pop().as_deref(),
         Some("::core::result::Result::Ok(())"),
@@ -56,15 +63,19 @@ fn registrations(source: &str) -> Vec<String> {
     stmts
 }
 
+/// Each component is registered once, by its kind, with its generated
+/// descriptor (ruling R9: the proto is the only declaration): an
+/// aggregate's and a process manager's by `aggregate`, the descriptor's
+/// kind telling them apart.
 #[test]
 fn test_register_registers_every_component_once_by_its_kind() {
     assert_eq!(
         registrations(&buyin_register()),
         [
-            "registry.aggregate::<crate::adapters::WalletState,>(crate::adapters::WalletState::default)?;",
-            "registry.process_manager::<crate::adapters::BuyInState,>(crate::adapters::BuyInState::default)?;",
-            "registry.policy(crate::adapters::BuyInWalletPolicy::default())?;",
-            "registry.policy(crate::adapters::WalletBuyInPolicy::default())?;",
+            "registry.aggregate::<crate::adapters::WalletState>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"wallet\")?,crate::adapters::WalletState::default)?;",
+            "registry.aggregate::<crate::adapters::BuyInState>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"pmg-buyin\")?,crate::adapters::BuyInState::default)?;",
+            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-buyin-wallet\")?,crate::adapters::BuyInWalletPolicy::default())?;",
+            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-wallet-buyin\")?,crate::adapters::WalletBuyInPolicy::default())?;",
         ]
     );
 }
@@ -72,22 +83,24 @@ fn test_register_registers_every_component_once_by_its_kind() {
 #[test]
 fn test_register_of_one_aggregate_registers_it_alone() {
     const SHOP: &str = "shop/v1/shop.proto";
-    let source = register(&descriptors(&[SHOP]), &[SHOP], &[]).unwrap();
+    let source = register(&descriptors(&[SHOP]), &[SHOP], &[], "1.0.0").unwrap();
     assert_eq!(
         registrations(&source),
-        ["registry.aggregate::<crate::adapters::CartState>(crate::adapters::CartState::default)?;"]
+        [
+            "registry.aggregate::<crate::adapters::CartState>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"carts\")?,crate::adapters::CartState::default)?;"
+        ]
     );
 }
 
 #[test]
 fn test_register_leaves_a_remote_aggregate_to_the_host_and_keeps_its_policies() {
-    let source = register(&descriptors(BUYIN), BUYIN, &["buyin"]).unwrap();
+    let source = register(&descriptors(BUYIN), BUYIN, &["buyin"], "1.0.0").unwrap();
     assert_eq!(
         registrations(&source),
         [
-            "registry.aggregate::<crate::adapters::WalletState,>(crate::adapters::WalletState::default)?;",
-            "registry.policy(crate::adapters::BuyInWalletPolicy::default())?;",
-            "registry.policy(crate::adapters::WalletBuyInPolicy::default())?;",
+            "registry.aggregate::<crate::adapters::WalletState>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"wallet\")?,crate::adapters::WalletState::default)?;",
+            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-buyin-wallet\")?,crate::adapters::BuyInWalletPolicy::default())?;",
+            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-wallet-buyin\")?,crate::adapters::WalletBuyInPolicy::default())?;",
         ]
     );
 }
@@ -102,13 +115,13 @@ fn test_register_leaves_out_a_policy_whose_aggregate_is_not_in_the_files() {
         "io/angzarr/examples/v1/player.proto",
         "io/angzarr/examples/v1/policies.proto",
     ];
-    let source = register(&descriptors(BLACKJACK), FILES, &["player"]).unwrap();
+    let source = register(&descriptors(BLACKJACK), FILES, &["player"], "1.0.0").unwrap();
     assert_eq!(
         registrations(&source),
         [
-            "registry.aggregate::<crate::adapters::TableState>(crate::adapters::TableState::default)?;",
-            "registry.policy(crate::adapters::TablePlayerPolicy::default())?;",
-            "registry.policy(crate::adapters::PlayerTablePolicy::default())?;",
+            "registry.aggregate::<crate::adapters::TableState>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"table\")?,crate::adapters::TableState::default)?;",
+            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-table-player\")?,crate::adapters::TablePlayerPolicy::default())?;",
+            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-player-table\")?,crate::adapters::PlayerTablePolicy::default())?;",
         ]
     );
 }
@@ -157,7 +170,7 @@ fn compile_denying_warnings(source: &str) -> Result<(), String> {
 fn test_register_with_every_aggregate_remote_compiles_with_warnings_denied() {
     // The one aggregate, carts, is remote: nothing is registered in-process.
     const SHOP: &str = "shop/v1/shop.proto";
-    let source = register(&descriptors(&[SHOP]), &[SHOP], &["carts"]).unwrap();
+    let source = register(&descriptors(&[SHOP]), &[SHOP], &["carts"], "1.0.0").unwrap();
     if let Err(diagnostics) = compile_denying_warnings(&source) {
         panic!("{source}\n{diagnostics}");
     }

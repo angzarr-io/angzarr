@@ -4,6 +4,7 @@
 //! not stop the others, and each is handed the books of the aggregates it
 //! is registered for, and of no other.
 
+use crate::toys::Declares as _;
 use std::sync::{Arc, Mutex};
 
 use coded_diagnostic::Diagnostic as _;
@@ -99,7 +100,7 @@ fn open() -> CommandBook {
 fn a_failure_is_the_callers_error_and_the_events_stay_committed() {
     let mut registry = registry();
     registry
-        .projector_handler(&["account"], Books::failing("balances"))
+        .handler_projector(&["account"], Books::failing("balances"))
         .unwrap();
     let store = MemoryStore::new();
     let failure = handled::<Account>(&store, &registry, open(), 1)
@@ -138,11 +139,11 @@ fn a_projectors_failure_does_not_stop_the_others() {
     let trail = Books::named("trail");
     let mut registry = registry();
     registry
-        .projector_handler(&["account"], Books::failing("balances"))
+        .handler_projector(&["account"], Books::failing("balances"))
         .unwrap()
-        .projector_handler(&["account"], Books::failing("audit"))
+        .handler_projector(&["account"], Books::failing("audit"))
         .unwrap()
-        .projector_handler(&["account"], trail.clone())
+        .handler_projector(&["account"], trail.clone())
         .unwrap();
     let store = MemoryStore::new();
     let failure = handled::<Account>(&store, &registry, open(), 1)
@@ -156,14 +157,14 @@ fn a_projectors_failure_does_not_stop_the_others() {
 }
 
 /// A hand-written projector registered for several source aggregates
-/// (`Registry::projector_handler`) is handed each committed book of every
+/// (`Registry::described_projector`) is handed each committed book of every
 /// one of them, and of no other.
 #[test]
 fn a_hand_written_projector_projects_the_aggregates_it_is_registered_for() {
     let books = Books::named("books");
     let mut registry = registry();
     registry
-        .projector_handler(&["account", "ledger"], books.clone())
+        .handler_projector(&["account", "ledger"], books.clone())
         .unwrap();
     let store = MemoryStore::new();
     handled::<Account>(&store, &registry, open(), 1).unwrap();

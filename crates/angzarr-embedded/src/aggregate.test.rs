@@ -236,7 +236,6 @@ mod tx {
         type Fact = Infallible;
         type Event = ProbeEvent;
         type Rejection = Infallible;
-        const RULES_VERSION: &'static str = "p7";
 
         const NAME: &'static str = "probe";
 
@@ -245,7 +244,10 @@ mod tx {
                 s.bumps += 1;
             }
         }
+    }
 
+    impl crate::toys::Declared for ProbeAggregate {
+        const RULES_VERSION: &'static str = "p7";
         fn commands() -> Vec<crate::v1::CommandDescriptor> {
             crate::toys::toy_commands::<Self>()
         }
@@ -289,10 +291,8 @@ mod tx {
     struct Probing;
 
     impl Policy for Probing {
-        const NAME: &'static str = "probing";
         type Sources = Account;
         type Target = ProbeAggregate;
-        const SENDS: &'static [crate::markup::TypeName] = &[crate::markup::TypeName::of::<Probe>()];
 
         fn on_event(
             &self,
@@ -304,6 +304,11 @@ mod tx {
                 crate::markup::Commands::none().send(probe_root(), &Probe {}),
             ))
         }
+    }
+
+    impl crate::toys::DeclaredPolicy for Probing {
+        const NAME: &'static str = "probing";
+        const SENDS: &'static [crate::markup::TypeName] = &[crate::markup::TypeName::of::<Probe>()];
     }
 
     fn registry() -> Registry {
@@ -344,7 +349,7 @@ mod tx {
     fn decide_reads_the_rules_version_the_stream_the_instant_and_the_ids() {
         let plain = registry();
         let mut registry = registry();
-        registry.policy(Probing).unwrap();
+        registry.declared_policy(Probing).unwrap();
         let log = MemoryDeadLetters::new();
         let kernel = Kernel::new(&registry).log_with(&log);
         let store = MemoryStore::new();
@@ -469,11 +474,8 @@ mod tx {
     struct ProbeToLedger(i64);
 
     impl Policy for ProbeToLedger {
-        const NAME: &'static str = "probe-to-ledger";
         type Sources = ProbeAggregate;
         type Target = crate::toys::Ledger;
-        const SENDS: &'static [crate::markup::TypeName] =
-            &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
         fn on_event(
             &self,
@@ -491,12 +493,18 @@ mod tx {
         }
     }
 
+    impl crate::toys::DeclaredPolicy for ProbeToLedger {
+        const NAME: &'static str = "probe-to-ledger";
+        const SENDS: &'static [crate::markup::TypeName] =
+            &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+    }
+
     /// The registry of a chain two steps deep: the account, the probe,
     /// then the ledger, `cents` each.
     fn two_deep(cents: i64) -> crate::Registry {
         let mut registry = registry();
-        registry.policy(Probing).unwrap();
-        registry.policy(ProbeToLedger(cents)).unwrap();
+        registry.declared_policy(Probing).unwrap();
+        registry.declared_policy(ProbeToLedger(cents)).unwrap();
         registry
             .register::<crate::toys::Ledger>(
                 crate::toys::generated::<crate::toys::Ledger>(),
@@ -669,12 +677,14 @@ mod applier {
         type Rejection = Infallible;
 
         const NAME: &'static str = "badge";
-        const RULES_VERSION: &'static str = "b1";
 
         fn apply(seen: &mut Seen, _: &Issued, page: &crate::PageContext<'_>) {
             seen.0.push((page.sequence.sequence, page.meta.cloned()));
         }
+    }
 
+    impl crate::toys::Declared for Badge {
+        const RULES_VERSION: &'static str = "b1";
         fn commands() -> Vec<crate::v1::CommandDescriptor> {
             crate::toys::toy_commands::<Self>()
         }

@@ -1139,6 +1139,7 @@ mod exposure_edges {
 /// listed one nobody registered is refused, and so is one registered and
 /// listed nowhere; the children started are stopped.
 mod listing {
+    use crate::described::Described as _;
     use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
     use angzarr_embedded::angzarr_router::error::CodedError;
     use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
@@ -1209,10 +1210,10 @@ mod listing {
                 registry.command_handler("right", rendezvous(), descriptor("right"))?;
             }
             if with.policy {
-                registry.policy_dispatch(idle_policy("left-right"))?;
+                registry.dispatch_policy(idle_policy("left-right"))?;
             }
             if with.projector {
-                registry.projector_handler(&["left"], Still)?;
+                registry.handler_projector(&["left"], Still)?;
             }
             Ok(())
         })
@@ -1362,7 +1363,7 @@ mod listing {
                     descriptor(aggregate),
                 )?;
             }
-            registry.policy_dispatch(idle_policy("right"))?;
+            registry.dispatch_policy(idle_policy("right"))?;
             Ok(())
         })
         .await
@@ -1401,6 +1402,7 @@ mod listing {
 /// registry has no policy); the next starts with the policy registered and,
 /// before any command, has run the step `left`'s event owes into `right`.
 mod resume {
+    use crate::described::Described as _;
     use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
     use angzarr_embedded::{EventStore, MemoryDeadLetters, StreamRef};
 
@@ -1515,7 +1517,7 @@ mod resume {
                 Meeting(std::sync::Arc::new(Rendezvous::of(1))),
                 descriptor("right"),
             )?;
-            registry.policy_dispatch(left_right())?;
+            registry.dispatch_policy(left_right())?;
             Ok(())
         })
         .await
@@ -1536,6 +1538,7 @@ mod resume {
 /// store per key, its dead letters kept by the store and answered, its
 /// projectors run on every call, and its stores resumed at start.
 mod parts {
+    use crate::described::Described as _;
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
@@ -1718,7 +1721,7 @@ mod parts {
     async fn the_store_keeps_a_policys_dead_letter_and_the_call_answers_it() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
-        registry.policy_dispatch(buggy()).unwrap();
+        registry.dispatch_policy(buggy()).unwrap();
         let log = Arc::new(MemoryDeadLetters::new());
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .dead_letter_log(log.clone())
@@ -1764,7 +1767,7 @@ mod parts {
         meeting(&mut registry, "left");
         let counted = Counted::default();
         registry
-            .projector_handler(&["left"], counted.clone())
+            .handler_projector(&["left"], counted.clone())
             .unwrap();
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .start()
@@ -1802,7 +1805,7 @@ mod parts {
         meeting(&mut registry, "right");
         // Root 2's step is a bug; root 1's sends right a Meet.
         registry
-            .policy_dispatch(
+            .dispatch_policy(
                 PolicyDispatch::new("left-right", "right")
                     .sending(["test.meet.v1.Meet"])
                     .on_event("left", MET.trim_start_matches('/'), |_, source| {

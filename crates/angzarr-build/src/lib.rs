@@ -198,26 +198,36 @@ pub fn json_into(
 
 /// The generated `register(&mut Registry)` for every component in
 /// `protos` (`angzarr-register.rs` in `OUT_DIR`), for the crate root to
-/// `include!`.
+/// `include!`: each registered with its generated descriptor, at the
+/// crate's version.
 pub fn register(
     protos: &[&str],
     includes: &Includes<'_>,
     remote: &[&str],
 ) -> Result<(), BuildError> {
-    register_into(&host_fs()?, &out_dir()?, protos, includes, remote)
+    register_into(
+        &host_fs()?,
+        &out_dir()?,
+        protos,
+        includes,
+        remote,
+        &rules_version(),
+    )
 }
 
 /// [`register`], into `out`, the `remote` aggregates (served by a child
-/// process) left to the host.
+/// process) left to the host, its descriptors at `rules_version`.
 pub fn register_into(
     fs: &dyn Fs,
     out: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
     remote: &[&str],
+    rules_version: &str,
 ) -> Result<(), BuildError> {
     let bytes = build_descriptors(fs, out, protos, includes)?;
-    let source = angzarr_codegen::register(&bytes, protos, remote).map_err(BuildError::Codegen)?;
+    let source = angzarr_codegen::register(&bytes, protos, remote, rules_version)
+        .map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-register.rs");
     write(fs, &path, source)
 }
@@ -468,8 +478,8 @@ fn app_layer_into(
     }
     adapters_into(fs, out, protos, includes, &remote)?;
     descriptors_into(fs, out, protos, includes, &remote, &rules_version())?;
-    let source =
-        angzarr_codegen::register_only(&bytes, protos, &listed).map_err(BuildError::Codegen)?;
+    let source = angzarr_codegen::register_only(&bytes, protos, &listed, &rules_version())
+        .map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-register.rs");
     write(fs, &path, source)?;
     let crate_domain = if domain {

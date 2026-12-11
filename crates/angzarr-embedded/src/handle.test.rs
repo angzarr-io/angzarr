@@ -5,6 +5,7 @@
 //! undone (a crash, a failed store) is resumed by position, deduplicated by
 //! its derived command id. The call waits for the chain to settle.
 
+use crate::toys::Declares as _;
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
 
@@ -63,7 +64,7 @@ fn ledger_cover() -> crate::v1::Cover {
 fn a_policys_events_carry_the_derived_command_id_as_causation_and_no_trigger() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
@@ -117,7 +118,7 @@ fn a_policys_events_carry_the_derived_command_id_as_causation_and_no_trigger() {
 fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is_dead_lettered() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
@@ -207,11 +208,8 @@ struct Deeper;
 const DEEP: i64 = 12;
 
 impl crate::Policy for Deeper {
-    const NAME: &'static str = "deeper";
     type Sources = Ledger;
     type Target = Ledger;
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -234,6 +232,12 @@ impl crate::Policy for Deeper {
     }
 }
 
+impl crate::toys::DeclaredPolicy for Deeper {
+    const NAME: &'static str = "deeper";
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+}
+
 /// No step cap and no depth limit (rule A21, C-1059): a chain of
 /// reactions runs as deep as its business code takes it, each step one
 /// deeper in its provenance, and nothing is dead-lettered for its depth.
@@ -242,8 +246,8 @@ impl crate::Policy for Deeper {
 fn a_deep_chain_is_never_stopped_by_its_depth() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
-    registry.policy(Deeper).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
+    registry.declared_policy(Deeper).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
@@ -291,7 +295,7 @@ fn a_deep_chain_is_never_stopped_by_its_depth() {
 fn the_kernel_measures_each_inputs_depth_and_each_refusal() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let metrics = angzarr_ports::metrics::Recorder::new();
     let kernel = Kernel::new(&registry).metrics(&metrics);
     let store = MemoryStore::new();
@@ -318,7 +322,7 @@ fn the_kernel_measures_each_inputs_depth_and_each_refusal() {
 #[test]
 fn a_command_to_an_edition_not_forked_is_refused_and_writes_nothing() {
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
@@ -487,7 +491,7 @@ fn a_book_for_another_aggregate_is_refused() {
 fn each_step_loads_what_the_steps_before_it_committed() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
@@ -577,10 +581,10 @@ impl angzarr_router::router::ProjectorHandler for Deposits {
 fn a_failing_policy_step_still_hands_the_committed_events_to_the_projectors() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let deposits = Deposits::default();
     registry
-        .projector_handler(&["account"], deposits.clone())
+        .handler_projector(&["account"], deposits.clone())
         .unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
@@ -627,9 +631,9 @@ fn a_panicking_projector_is_reported_and_the_projectors_after_it_still_run() {
     let plain = registry();
     let mut registry = registry();
     let deposits = Deposits::default();
-    registry.projector_handler(&["account"], Panicking).unwrap();
+    registry.handler_projector(&["account"], Panicking).unwrap();
     registry
-        .projector_handler(&["account"], deposits.clone())
+        .handler_projector(&["account"], deposits.clone())
         .unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
@@ -701,7 +705,7 @@ fn a_purge_through_the_kernel_hands_its_tombstone_to_the_projectors() {
     let mut registry = registry();
     let seen = Tombstones::default();
     registry
-        .projector_handler(&["account"], seen.clone())
+        .handler_projector(&["account"], seen.clone())
         .unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
@@ -728,7 +732,7 @@ fn a_purge_that_changes_nothing_announces_nothing() {
     let mut registry = registry();
     let seen = Tombstones::default();
     registry
-        .projector_handler(&["account"], seen.clone())
+        .handler_projector(&["account"], seen.clone())
         .unwrap();
     let kernel = Kernel::new(&registry);
     let store = MemoryStore::new();
@@ -764,10 +768,10 @@ fn a_purge_that_changes_nothing_announces_nothing() {
 fn projectors_run_after_commit_over_their_sources_streams() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let deposits = Deposits::default();
     registry
-        .projector_handler(&["account"], deposits.clone())
+        .handler_projector(&["account"], deposits.clone())
         .unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
@@ -814,7 +818,7 @@ fn a_duplicate_runs_no_projector_and_commits_nothing() {
     let mut registry = registry();
     let deposits = Deposits::default();
     registry
-        .projector_handler(&["account"], deposits.clone())
+        .handler_projector(&["account"], deposits.clone())
         .unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
@@ -838,7 +842,7 @@ fn handle_is_a_send_future_over_a_send_store() {
     }
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
@@ -862,11 +866,8 @@ fn account_stream(store: &MemoryStore, registry: &crate::Registry) -> crate::Str
 struct DepositsOnly;
 
 impl crate::Policy for DepositsOnly {
-    const NAME: &'static str = "deposits-only";
     type Sources = Account;
     type Target = Ledger;
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -888,6 +889,12 @@ impl crate::Policy for DepositsOnly {
     }
 }
 
+impl crate::toys::DeclaredPolicy for DepositsOnly {
+    const NAME: &'static str = "deposits-only";
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+}
+
 /// A policy's error is a bug its step cannot run past: the step is
 /// dead-lettered with the error's code as its reason and its args, never
 /// its English, the call fails downstream with it as
@@ -899,7 +906,7 @@ impl crate::Policy for DepositsOnly {
 fn a_policys_error_dead_letters_its_step_and_moves_its_position_past_it() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Unlucky).unwrap();
+    registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
@@ -1021,7 +1028,7 @@ fn a_kernel_moves_a_policys_position_past_its_bug_by_default() {
 fn under_stay_a_policys_error_holds_its_position() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Unlucky).unwrap();
+    registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
@@ -1074,7 +1081,7 @@ fn under_stay_a_policys_error_holds_its_position() {
 fn under_stay_a_policys_refusal_answer_error_holds_its_position() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(UnansweringBookkeeping).unwrap();
+    registry.declared_policy(UnansweringBookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
@@ -1108,7 +1115,7 @@ fn under_stay_a_policys_refusal_answer_error_holds_its_position() {
 #[test]
 fn a_filtered_policy_reaches_its_target_only_for_the_events_it_targets() {
     let mut registry = registry();
-    registry.policy(DepositsOnly).unwrap();
+    registry.declared_policy(DepositsOnly).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
@@ -1149,7 +1156,7 @@ fn a_filtered_policy_reaches_its_target_only_for_the_events_it_targets() {
 #[test]
 fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
     let mut registry = crate::Registry::new();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     registry
         .register::<Account>(
             crate::toys::generated::<Account>(),
@@ -1231,7 +1238,7 @@ fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
 fn a_commands_chain_reacts_to_everything_its_policies_still_owe_in_order() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = Recording::default();
@@ -1280,9 +1287,9 @@ fn a_chain_on_a_stream_loaded_from_a_snapshot_records_only_its_events() {
     let mut registry = registry();
     let (one, two) = (Deposits::named("first"), Deposits::named("second"));
     registry
-        .projector_handler(&["account"], one.clone())
+        .handler_projector(&["account"], one.clone())
         .unwrap()
-        .projector_handler(&["account"], two.clone())
+        .handler_projector(&["account"], two.clone())
         .unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
@@ -1316,11 +1323,8 @@ fn a_chain_on_a_stream_loaded_from_a_snapshot_records_only_its_events() {
 struct TwoLedgers;
 
 impl crate::Policy for TwoLedgers {
-    const NAME: &'static str = "two-ledgers";
     type Sources = Account;
     type Target = Ledger;
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -1338,6 +1342,12 @@ impl crate::Policy for TwoLedgers {
     }
 }
 
+impl crate::toys::DeclaredPolicy for TwoLedgers {
+    const NAME: &'static str = "two-ledgers";
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+}
+
 /// The root of the `n`th of [`TwoLedgers`]' ledgers.
 fn two_ledgers_root(n: u8) -> crate::v1::Uuid {
     ids::compute_root("ledger", &n.to_string()).unwrap()
@@ -1347,7 +1357,7 @@ fn two_ledgers_root(n: u8) -> crate::v1::Uuid {
 fn a_triggers_commands_are_indexed_in_target_order() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(TwoLedgers).unwrap();
+    registry.declared_policy(TwoLedgers).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
@@ -1385,8 +1395,8 @@ fn two_ledgers(n: u8) -> crate::v1::Cover {
 #[test]
 fn every_policy_on_a_source_runs_for_each_of_its_events_in_registration_order() {
     let mut registry = registry();
-    registry.policy(TwoLedgers).unwrap();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(TwoLedgers).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = Recording::default();
@@ -1435,8 +1445,8 @@ fn every_policy_on_a_source_runs_for_each_of_its_events_in_registration_order() 
 fn a_policy_step_moves_its_position_in_its_own_write_after_its_events() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(TwoLedgers).unwrap();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(TwoLedgers).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = Recording::default();
@@ -1482,7 +1492,7 @@ fn a_policy_step_moves_its_position_in_its_own_write_after_its_events() {
 #[test]
 fn a_step_the_store_failed_is_resumed_by_position() {
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
@@ -1556,12 +1566,8 @@ fn a_step_the_store_failed_is_resumed_by_position() {
 struct SweepNine;
 
 impl crate::Policy for SweepNine {
-    const NAME: &'static str = "sweep-nine";
     type Sources = Account;
     type Target = Account;
-    const SENDS: &'static [crate::markup::TypeName] = &[crate::markup::TypeName::of::<
-        crate::toys::account::cmd::Sweep,
-    >()];
 
     fn on_event(
         &self,
@@ -1575,13 +1581,20 @@ impl crate::Policy for SweepNine {
     }
 }
 
+impl crate::toys::DeclaredPolicy for SweepNine {
+    const NAME: &'static str = "sweep-nine";
+    const SENDS: &'static [crate::markup::TypeName] = &[crate::markup::TypeName::of::<
+        crate::toys::account::cmd::Sweep,
+    >()];
+}
+
 /// A policy step whose target decides no event writes no event, but still
 /// puts its policy's position past the trigger, alone: the trigger is
 /// handled, and nothing is owed.
 #[test]
 fn a_policy_step_that_decides_no_event_still_moves_its_position() {
     let mut registry = registry();
-    registry.policy(SweepNine).unwrap();
+    registry.declared_policy(SweepNine).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = Recording::default();
@@ -1630,11 +1643,8 @@ type Answered = std::sync::Arc<std::sync::Mutex<Vec<crate::Refused>>>;
 struct AnsweringBookkeeping(Answered);
 
 impl crate::Policy for AnsweringBookkeeping {
-    const NAME: &'static str = "answering-bookkeeping";
     type Sources = Account;
     type Target = Ledger;
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -1650,16 +1660,19 @@ impl crate::Policy for AnsweringBookkeeping {
     }
 }
 
+impl crate::toys::DeclaredPolicy for AnsweringBookkeeping {
+    const NAME: &'static str = "answering-bookkeeping";
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+}
+
 /// As [`Bookkeeping`], translating refusals; but a refusal of a record for
 /// more than its limit cannot happen, so its answer is its error, a bug.
 struct UnansweringBookkeeping;
 
 impl crate::Policy for UnansweringBookkeeping {
-    const NAME: &'static str = "unanswering-bookkeeping";
     type Sources = Account;
     type Target = Ledger;
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -1681,6 +1694,12 @@ impl crate::Policy for UnansweringBookkeeping {
     }
 }
 
+impl crate::toys::DeclaredPolicy for UnansweringBookkeeping {
+    const NAME: &'static str = "unanswering-bookkeeping";
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+}
+
 /// A policy's ReactToRefusal callback reads the refused command whole, as it
 /// was delivered (its target's stream, its derived id, the trigger's
 /// correlation, its produced provenance: the trigger as its causation, the
@@ -1692,7 +1711,7 @@ fn a_policys_translate_reads_the_refused_command_and_its_refusal() {
     let mut registry = registry();
     let refusals = Answered::default();
     registry
-        .policy(AnsweringBookkeeping(std::sync::Arc::clone(&refusals)))
+        .declared_policy(AnsweringBookkeeping(std::sync::Arc::clone(&refusals)))
         .unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
@@ -1754,7 +1773,7 @@ fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
     let plain = registry();
     let mut registry = registry();
     registry
-        .policy(AnsweringBookkeeping(Answered::default()))
+        .declared_policy(AnsweringBookkeeping(Answered::default()))
         .unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
@@ -1823,7 +1842,7 @@ fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
 fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(UnansweringBookkeeping).unwrap();
+    registry.declared_policy(UnansweringBookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
@@ -1905,7 +1924,7 @@ fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
 fn a_retry_after_a_crash_settles_what_its_stream_still_owes() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
@@ -1940,7 +1959,7 @@ fn a_retry_after_a_crash_settles_what_its_stream_still_owes() {
 fn resume_runs_a_new_policy_over_its_sources_history() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
@@ -1967,7 +1986,7 @@ fn resume_runs_a_new_policy_over_its_sources_history() {
 fn a_resumed_step_that_already_landed_is_a_duplicate() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
@@ -2033,7 +2052,7 @@ impl crate::Wait for Waits {
 /// run again after one backoff: it lands, and nothing is dead-lettered.
 fn a_policy_step_failing_once_lands_on_its_retry(error: crate::StoreError) {
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
     let kernel = Kernel::new(&registry).log_with(&log).wait_with(&waits);
@@ -2301,7 +2320,7 @@ fn unchecked_refusal(
 ) -> CodedError {
     let mut registry = registry();
     registry
-        .policy_component(Unchecked::answering(answer), output_aggregate)
+        .component_policy(Unchecked::answering(answer), output_aggregate)
         .unwrap();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
@@ -2458,7 +2477,7 @@ fn a_policys_output_to_its_triggers_own_stream_refuses_its_whole_answer() {
 fn a_policys_outputs_are_delivered_stamped_each_by_its_index() {
     let mut registry = registry();
     registry
-        .policy_component(
+        .component_policy(
             Unchecked::answering(|_| {
                 vec![
                     record_at(two_ledgers_root(0)),
@@ -2505,7 +2524,7 @@ fn a_policys_outputs_are_delivered_stamped_each_by_its_index() {
 fn a_policys_fact_whose_handler_fails_holds_the_policy_and_is_never_dead_lettered() {
     let mut registry = registry();
     registry
-        .policy_component(
+        .component_policy(
             Unchecked::answering(|source| {
                 let from_one = source.cover.as_ref() == Some(&cover("account", 1));
                 // A negative payment: the toy's ingest panics, a bug.
@@ -2563,7 +2582,7 @@ fn a_fact_of_no_handlers_type(
 ) {
     let mut registry = registry();
     registry
-        .policy_component(
+        .component_policy(
             Unchecked::answering(|source| {
                 let fact = crate::angzarr_router::policy::fact(
                     cover("account", 2).root,
@@ -2681,7 +2700,7 @@ fn a_policys_fact_rejected_as_malformed_is_the_policys_bug() {
         )
         .unwrap();
     registry
-        .policy_component(
+        .component_policy(
             Unchecked::answering(|_| {
                 vec![crate::angzarr_router::policy::fact(
                     Some(ledger_root()),
@@ -2779,7 +2798,7 @@ fn refusing_ledger() -> crate::Registry {
 fn a_policys_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_lettered() {
     let mut registry = refusing_ledger();
     registry
-        .policy_component(
+        .component_policy(
             Unchecked::answering(|_| {
                 vec![crate::angzarr_router::policy::fact(
                     Some(ledger_root()),
@@ -2903,7 +2922,7 @@ fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
     )
     .unwrap();
     registry
-        .policy_component(
+        .component_policy(
             Unchecked {
                 answer: |_| {
                     vec![crate::angzarr_router::policy::command(
@@ -3007,7 +3026,7 @@ fn a_refusal_has_no_class_to_run_again() {
 #[test]
 fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
     let mut registry = registry();
-    registry.policy(Unlucky).unwrap();
+    registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
@@ -3041,7 +3060,7 @@ fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
 #[test]
 fn a_step_the_store_failed_is_still_owed_after_a_later_commands_chain() {
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
@@ -3085,7 +3104,7 @@ fn a_step_the_store_failed_is_still_owed_after_a_later_commands_chain() {
 fn two_commands_settling_one_stream_at_once_book_every_event_once() {
     use angzarr_ports::faulty::At;
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
@@ -3098,7 +3117,7 @@ fn two_commands_settling_one_stream_at_once_book_every_event_once() {
     store.before(At::Write, move |_| {
         armed.before(At::Position, |inner: &MemoryStore| {
             let mut registry = crate::toys::registry();
-            registry.policy(Bookkeeping).unwrap();
+            registry.declared_policy(Bookkeeping).unwrap();
             Kernel::new(&registry)
                 .on_retryable(crate::toys::no_retries())
                 .handle::<Account, _>(inner, deposit(4, 5), &at(31))
@@ -3133,7 +3152,7 @@ fn two_commands_settling_one_stream_at_once_book_every_event_once() {
 /// event of the stream it owes and marks the position past them all.
 fn second_chain(inner: &MemoryStore) {
     let mut registry = crate::toys::registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     Kernel::new(&registry)
         .on_retryable(crate::toys::no_retries())
         .handle::<Account, _>(inner, deposit(4, 5), &at(31))
@@ -3154,7 +3173,7 @@ fn second_chain(inner: &MemoryStore) {
 fn a_mark_another_chain_covered_before_it_landed_does_not_fail_the_call() {
     use angzarr_ports::faulty::At;
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
@@ -3189,7 +3208,7 @@ fn a_mark_another_chain_covered_before_it_landed_does_not_fail_the_call() {
 fn a_duplicates_mark_never_moves_a_position_back_over_what_another_chain_settled() {
     use angzarr_ports::faulty::At;
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
@@ -3289,7 +3308,7 @@ fn first_of_two_outputs_faults(on_bug: OnPolicyBug) -> (MemoryStore, MemoryDeadL
         )
         .unwrap();
     registry
-        .policy_component(
+        .component_policy(
             Unchecked::answering(|_| {
                 vec![
                     record_at(two_ledgers_root(0)),
@@ -3383,7 +3402,7 @@ fn under_stay_a_faulting_output_holds_the_position_and_the_rest_are_delivered() 
 fn a_held_output_holds_the_position_and_the_rest_are_delivered() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(TwoLedgers).unwrap();
+    registry.declared_policy(TwoLedgers).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)

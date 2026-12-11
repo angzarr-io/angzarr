@@ -109,9 +109,6 @@ pub(crate) struct Input {
     pub emits: Vec<MessageDescriptor>,
     /// Its typed refusals; always empty for a fact.
     pub refuses: Vec<MessageDescriptor>,
-    /// Whether its component lists it among its `starting_types`
-    /// (derived: the declaration is the component's, not the input's).
-    pub starts: bool,
     pub fact: bool,
     /// How the coordinator judges a client's stale command
     /// (`CommandOptions.conflict`, decision 14.122); STRICT for a fact.
@@ -940,10 +937,6 @@ fn command_input(
         message: message.clone(),
         emits,
         refuses,
-        starts: component
-            .starting_types
-            .iter()
-            .any(|t| t == message.full_name()),
         fact,
         conflict: conflict_mode(declared),
         root: None,

@@ -16,7 +16,8 @@ use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
     ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
     EditionCreated, EventMeta, EventPage, FactOrigin, FactPage, Handling, MetaEvent,
-    ProcessManagerDescriptor, ReferenceBook, Sequence, Snapshot, StateDescriptor, Uuid,
+    PolicyDescriptor, ProcessManagerDescriptor, ProjectorDescriptor, ReferenceBook, Sequence,
+    Snapshot, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
     Answer, Answered as PortAnswer, Any, Coordinated, CoordinatorPort, EventStore, Failure, Input,
@@ -682,6 +683,15 @@ impl Coordinator {
         }
         for def in &self.policies {
             let sends = crate::tests::policy::locked(&def.script).sends(&def.output);
+            let descriptor = ComponentDescriptor {
+                name: def.name.clone(),
+                rules_version: "conformance".to_string(),
+                kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
+                    input_aggregates: def.inputs.clone(),
+                    output_aggregate: def.output.clone(),
+                    sends: sends.clone(),
+                })),
+            };
             let policy = Policy {
                 name: def.name.clone(),
                 inputs: def.inputs.clone(),
@@ -689,7 +699,7 @@ impl Coordinator {
                 script: Arc::clone(&def.script),
             };
             registry
-                .policy_component(policy, &def.output)
+                .described_policy(descriptor, policy)
                 .unwrap_or_else(|e| panic!("{} registers: {e}", def.name));
         }
         registry
@@ -761,9 +771,15 @@ impl Coordinator {
         let input = input.into();
         let mut registry = self.registry();
         for (name, projected) in &self.projectors {
-            let sources: Vec<&str> = projected.aggregates.iter().map(String::as_str).collect();
+            let descriptor = ComponentDescriptor {
+                name: name.clone(),
+                rules_version: "conformance".to_string(),
+                kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
+                    input_aggregates: projected.aggregates.clone(),
+                })),
+            };
             registry
-                .projector_handler(&sources, projected.recording(name))
+                .described_projector(descriptor, projected.recording(name))
                 .unwrap_or_else(|e| panic!("{name} registers: {e}"));
         }
         let sampled = self.samples.next_sample();

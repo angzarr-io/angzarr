@@ -1,8 +1,8 @@
 //! Prints each typed refusal's diagnostic as the generated domain layer
 //! has it, one line each, `code arg=value ..`; then runs the app from its
-//! angzarr.yaml (the generated register() and a projector written by hand)
-//! and sends a command to each aggregate: the generated projector projects
-//! both, the hand-written one the ledger's.
+//! angzarr.yaml (the generated register()) and sends a command to each
+//! aggregate: the view projects both, the tally the ledger's; then again
+//! with the policy and the tally swapped for ones written by hand.
 
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic};
 use angzarr_embedded::markup::DomainMessage;
@@ -105,8 +105,9 @@ async fn main() {
     }
     drop(app);
 
-    // The policy swapped for the hand-written one of the same name: the
-    // same trigger derives the same command id.
+    // The policy and the tally swapped for the hand-written ones, by the
+    // generated ones' descriptors: the same trigger derives the same
+    // command id.
     println!("swapped");
     let app = angzarr_embedded_host::run(config, kinds_app::register_swapped)
         .await

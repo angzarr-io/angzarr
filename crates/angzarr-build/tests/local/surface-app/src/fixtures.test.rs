@@ -33,22 +33,24 @@ pub fn any<M: DomainMessage>(message: M) -> Any {
     markup::pack_message(&message)
 }
 
-/// The generated components, the wallet built with `config` by its
-/// factory, and the tally, written by hand, by its proto name.
+/// The generated aggregates, each by its generated descriptor, the wallet
+/// built with `config` by its factory, and the tally, written by hand, by
+/// its proto name.
 pub fn configured(config: WalletConfig) -> Registry {
     use angzarr_embedded::GeneratedDescriptors as _;
     let mut registry = Registry::new();
+    let described = |name: &str| crate::descriptors::DESCRIPTORS.descriptor(name).unwrap();
     registry
-        .aggregate::<adapters::WalletState>(move || {
+        .aggregate::<adapters::WalletState>(described("wallet"), move || {
             adapters::WalletState(WalletStateImpl::with(config.clone()))
         })
         .unwrap()
-        .aggregate::<adapters::LampState>(adapters::LampState::default)
+        .aggregate::<adapters::LampState>(described("lamp"), adapters::LampState::default)
         .unwrap()
-        .aggregate::<adapters::PotState>(adapters::PotState::default)
+        .aggregate::<adapters::PotState>(described("pot"), adapters::PotState::default)
         .unwrap()
         .register::<crate::tally::Tally>(
-            crate::descriptors::DESCRIPTORS.descriptor("tally").unwrap(),
+            described("tally"),
             Upcaster::new("tally-upcaster", "tally"),
             crate::tally::handlers,
         )

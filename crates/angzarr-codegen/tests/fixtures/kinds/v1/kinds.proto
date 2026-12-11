@@ -1,6 +1,6 @@
 // Typed refusals of every field kind, a command refusing several of them,
-// inputs of several emits, a projector of two source aggregates, and
-// a policy between the two aggregates (decision 14.50). Each field set is
+// inputs of several emits, a projector of two source aggregates, one of
+// one, and a policy between the two aggregates (decision 14.50). Each field set is
 // an arg (an integer its number,
 // a string itself, an enum its value's name without the enum's prefix,
 // bytes their hex, a bool or a float its text), a message, list or map
@@ -32,11 +32,13 @@ message Post {
 message Posted {
   option (io.angzarr.v1.event) = {component: "kinds.v1.LedgerState"};
   option (io.angzarr.v1.event) = {component: "kinds.v1.LedgerView"};
+  option (io.angzarr.v1.event) = {component: "kinds.v1.Tally"};
 }
 
 message Noted {
   option (io.angzarr.v1.event) = {component: "kinds.v1.LedgerState"};
   option (io.angzarr.v1.event) = {component: "kinds.v1.LedgerAuditPolicy"};
+  option (io.angzarr.v1.event) = {component: "kinds.v1.Tally"};
 }
 
 // Two emits types (every handling a list, decision 14.75).
@@ -204,6 +206,15 @@ message LedgerView {
     projector: {}
   };
   int64 seen = 1;
+}
+
+// A second projector of the ledger, which an application may write by hand
+// (the escape hatch): its proto is still its only declaration.
+message Tally {
+  option (io.angzarr.v1.component) = {
+    component_name: "projector-tally"
+    projector: {}
+  };
 }
 
 // Each Noted on the ledger audits the same root.

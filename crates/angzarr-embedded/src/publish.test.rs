@@ -2,6 +2,7 @@
 //! commit order; a broker that will not take a publish never undoes or
 //! fails the commit, since catch-up from the store reaches it.
 
+use crate::toys::Declares as _;
 use std::convert::Infallible;
 use std::sync::Mutex;
 
@@ -71,7 +72,7 @@ fn ledger() -> Cover {
 #[test]
 fn every_step_is_published_after_its_commit_in_commit_order() {
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let recorder = Recorder::new(&store, false);

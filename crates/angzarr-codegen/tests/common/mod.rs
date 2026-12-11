@@ -51,6 +51,47 @@ pub fn descriptors(files: &[&str]) -> Vec<u8> {
     std::fs::read(&out).unwrap()
 }
 
+/// The generated `ComponentDescriptor` of the component named `name` in
+/// `files`, decoded: where a component's declarations live (ruling R9),
+/// never its adapter.
+pub fn described(files: &[&str], name: &str) -> angzarr_proto::v1::ComponentDescriptor {
+    described_in(files, files, name)
+}
+
+/// [`described`], of a component of `files` in the descriptor set of
+/// `set`, which holds what `files` reads.
+pub fn described_in(
+    set: &[&str],
+    files: &[&str],
+    name: &str,
+) -> angzarr_proto::v1::ComponentDescriptor {
+    use prost::Message;
+    let all = angzarr_codegen::descriptors(&descriptors(set), files, "1.0.0").unwrap();
+    let found = all
+        .iter()
+        .find(|d| d.name == name)
+        .unwrap_or_else(|| panic!("no descriptor of {name}"));
+    angzarr_proto::v1::ComponentDescriptor::decode(found.encoded.as_slice()).unwrap()
+}
+
+/// What an adapter must not say of itself: a declaration is the proto's,
+/// carried by the generated descriptor (ruling R9).
+pub const DECLARATIONS: &[&str] = &[
+    "const NAME: &'static str = \"policy",
+    "const NAME: &'static str = \"projector",
+    "RULES_VERSION",
+    "fn commands()",
+    "fn events()",
+    "fn facts()",
+    "const STARTS",
+    "const EVENTS",
+    "const SENDS",
+    "const SOURCES",
+    "const PROJECTS",
+    "CommandDescriptor",
+    "ProcessManager for",
+];
+
 /// Tokens as text without spacing.
 pub fn text(tokens: impl ToTokens) -> String {
     tokens.to_token_stream().to_string().replace(' ', "")

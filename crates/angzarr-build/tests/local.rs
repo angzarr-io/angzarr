@@ -8,7 +8,8 @@
 //!   refusal answered by a policy.
 //! - `kinds-app`: the kinds fixture (a typed refusal of each field kind, a
 //!   command refusing several, several emits, a projector of two aggregates),
-//!   built and run, a policy swapped for one written by hand.
+//!   built and run, a policy and a projector swapped for ones written by
+//!   hand, each registered by its generated descriptor.
 //! - `shapes-app`: the shapes fixtures, three packages each referencing
 //!   another's types (one of types alone), angzarr's UUID and id newtypes,
 //!   Duration, oneofs, nested types and anchors: wire types and
@@ -74,6 +75,7 @@ const KINDS_COMPONENTS: &[&str] = &[
     "ledger_audit_policy_impl.rs",
     "ledger_state_impl.rs",
     "ledger_view_impl.rs",
+    "tally_impl.rs",
 ];
 /// The blackjack example, in the order its `build.rs` names them.
 const BLACKJACK: &[&str] = &[
@@ -241,13 +243,12 @@ fn test_the_generated_register_runs_a_command_a_policy_step_and_a_refusal() {
 /// of each field kind and a command refusing several, inputs of several
 /// emits, each returning a list, and a projector of two aggregates, with their adapters, built
 /// against angzarr-embedded and run: each refusal's code and args, then
-/// commands whose events the generated projector and one written by hand
-/// (registered through angzarr-embedded's public API beside the generated
-/// register()) project and a generated policy reacts to, translating a
-/// refusal of a command refusing two types as their choice, and a refusal
-/// refused under its code's status; then the policy
-/// swapped for one written by hand under the generated one's name
-/// (`angzarr_build::component_names`): the same derived command id.
+/// commands whose events the generated projectors project and a generated
+/// policy reacts to, translating a refusal of a command refusing two types
+/// as their choice, and a refusal refused under its code's status; then
+/// the policy and the tally swapped for ones written by hand, registered by
+/// the generated ones' descriptors (`angzarr_build::component_names`): the
+/// same derived command id, and the tally handed each committed book.
 #[test]
 #[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
 fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
@@ -271,21 +272,24 @@ fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
             // sets the policy off, whose Audit the view projects too.
             "view: Posted from ledger (1)",
             "view: Audited from audit (2)",
-            "tally: 2 events from ledger",
+            "tally: Posted from ledger",
+            "tally: Noted from ledger",
             "generated policy: 49bd00eef2815f39bc2a91179c4619f9",
             // Batch: Noted then Posted, one step each. The audit refuses
             // root 2 with one of Audit's two refusal types, and the
             // policy's callback is handed it as their choice, typed.
             "audit refused: Unreasoned(Unreasoned { reason: Loud })",
             "view: Posted from ledger (3)",
-            "tally: 2 events from ledger",
+            "tally: Noted from ledger",
+            "tally: Posted from ledger",
             // Audit, the view's other source.
             "view: Audited from audit (4)",
             // Post refuses OVER_LIMIT: the answer's body is the typed
             // refusal (decision 14.95).
             "post refused: /kinds.v1.PostRefused",
-            // The policy swapped for one written by hand under the
-            // generated one's name: the same command id.
+            // The policy and the tally swapped for ones written by hand,
+            // by the generated ones' descriptors: the same command id, and
+            // the tally handed the ledger's committed book whole.
             "swapped",
             "view: Posted from ledger (1)",
             "view: Audited from audit (2)",

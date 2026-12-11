@@ -2,6 +2,7 @@
 //! descriptor; every registration fallible the one way, a refused one
 //! listing and keeping nothing.
 
+use crate::toys::Declares as _;
 use angzarr_router::policy::PolicyDispatch;
 use coded_diagnostic::Diagnostic;
 
@@ -45,18 +46,18 @@ impl crate::CoordinatorPort for Elsewhere {
 fn a_policy_or_projector_registered_twice_is_refused() {
     let mut registry = Registry::new();
     registry
-        .policy_dispatch(
+        .dispatch_policy(
             PolicyDispatch::new("audit", "y").on_event("x", "x.v1.Noted", |_, _| Ok(vec![])),
         )
         .unwrap()
-        .projector_handler(&["x"], Named("view"))
+        .handler_projector(&["x"], Named("view"))
         .unwrap();
     let twice = || Misconfigured::ComponentRegistered {
         component: "audit".to_string(),
     };
     assert_eq!(
         registry
-            .policy_dispatch(PolicyDispatch::new("audit", "y").on_event(
+            .dispatch_policy(PolicyDispatch::new("audit", "y").on_event(
                 "z",
                 "z.v1.Noted",
                 |_, _| Ok(vec![])
@@ -65,7 +66,7 @@ fn a_policy_or_projector_registered_twice_is_refused() {
         Some(twice())
     );
     assert_eq!(
-        registry.projector_handler(&["z"], Named("view")).err(),
+        registry.handler_projector(&["z"], Named("view")).err(),
         Some(Misconfigured::ComponentRegistered {
             component: "view".to_string()
         })
@@ -88,7 +89,7 @@ fn a_policy_or_projector_registered_twice_is_refused() {
 #[test]
 fn a_projector_with_no_source_is_refused_under_the_spec_key() {
     let mut registry = Registry::new();
-    let refused = registry.projector_handler(&[], Named("no-view")).err();
+    let refused = registry.handler_projector(&[], Named("no-view")).err();
     assert_eq!(
         refused,
         Some(Misconfigured::NoInputAggregate {
@@ -147,7 +148,7 @@ fn a_remote_aggregate_is_listed_apart_and_keeps_its_readers_out() {
     });
     assert_eq!(
         registry
-            .policy_dispatch(PolicyDispatch::new("till", "account").on_event(
+            .dispatch_policy(PolicyDispatch::new("till", "account").on_event(
                 "bank",
                 "bank.v1.Rang",
                 |_, _| Ok(vec![])
@@ -157,7 +158,7 @@ fn a_remote_aggregate_is_listed_apart_and_keeps_its_readers_out() {
     );
     assert_eq!(
         registry
-            .projector_handler(&["account", "bank"], Named("till"))
+            .handler_projector(&["account", "bank"], Named("till"))
             .err(),
         remote_source
     );
@@ -221,7 +222,7 @@ fn every_misconfiguration_is_a_spec_key_with_its_declared_args() {
 fn a_policy_is_listed_with_its_output_aggregate_and_sends() {
     let mut registry = Registry::new();
     registry
-        .policy_dispatch(
+        .dispatch_policy(
             PolicyDispatch::new("audit", "y")
                 .on_event("x", "x.v1.Noted", |_, _| Ok(vec![]))
                 .on_event("w", "w.v1.Noted", |_, _| Ok(vec![]))
@@ -246,7 +247,7 @@ fn a_policy_naming_no_event_has_no_input_aggregate_and_is_refused() {
     let mut registry = Registry::new();
     assert_eq!(
         registry
-            .policy_dispatch(PolicyDispatch::new("idle", "y"))
+            .dispatch_policy(PolicyDispatch::new("idle", "y"))
             .err(),
         Some(Misconfigured::NoInputAggregate {
             component: "idle".to_string(),

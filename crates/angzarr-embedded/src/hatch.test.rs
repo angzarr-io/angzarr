@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// The rules version angzarr-build writes into the descriptors here: never
-/// the Rust's (`Ledger::RULES_VERSION` is "v1").
+/// the toy fixture's (`Ledger`'s is "v1").
 const GENERATED: &str = "2.0.0+generated";
 
 fn names<'a>(types: impl IntoIterator<Item = &'a str>) -> Vec<String> {

@@ -290,7 +290,6 @@ impl Aggregate for Note {
     type Event = NoteEvent;
     type Rejection = NoteRejection;
     const NAME: &'static str = NOTE_AGGREGATE;
-    const RULES_VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     fn apply(state: &mut Note, event: &NoteEvent, _: &PageContext<'_>) {
         match event {
@@ -323,7 +322,7 @@ fn descriptor() -> ComponentDescriptor {
     ];
     ComponentDescriptor {
         name: NOTE_AGGREGATE.to_string(),
-        rules_version: Note::RULES_VERSION.to_string(),
+        rules_version: env!("CARGO_PKG_VERSION").to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: NOTE_AGGREGATE.to_string(),
             state: Some(StateDescriptor {

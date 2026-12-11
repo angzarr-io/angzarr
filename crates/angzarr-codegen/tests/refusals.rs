@@ -48,18 +48,21 @@ fn test_the_kinds_adapters_match_the_golden_file() {
     golden("kinds.adapters.rs", &source);
 }
 
-/// A policy's adapter declares what its declaration's `sends` lists
-/// (decision 14.126), so the embedded runtime holds its outputs to it.
+/// A policy's generated descriptor declares what its declaration's
+/// `sends` lists (decision 14.126), so the embedded runtime holds its
+/// outputs to it; its adapter names its source and target types alone.
 #[test]
 fn test_a_policys_adapter_declares_its_sends() {
     let source = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
-    let flat = squash(&source);
-    let declaration = "const NAME: &'static str = \"policy-ledger-audit\"; type Sources = LedgerState; type Target = AuditState;";
-    let sends = "const SENDS: &'static [::angzarr_embedded::markup::TypeName] = &[::angzarr_embedded::markup::TypeName { package: \"kinds.v1\", name: \"Audit\", }];";
-    for expected in [declaration, sends] {
-        let expected = squash(expected);
-        assert!(flat.contains(&expected), "{expected}:\n{source}");
-    }
+    let declaration = squash("type Sources = LedgerState; type Target = AuditState;");
+    assert!(squash(&source).contains(&declaration), "{source}");
+    let Some(angzarr_proto::v1::component_descriptor::Kind::Policy(policy)) =
+        described(&[KINDS], "policy-ledger-audit").kind
+    else {
+        panic!("policy-ledger-audit is a policy");
+    };
+    assert_eq!(policy.sends, ["kinds.v1.Audit"]);
+    assert_eq!(policy.output_aggregate, "audit");
 }
 
 #[test]

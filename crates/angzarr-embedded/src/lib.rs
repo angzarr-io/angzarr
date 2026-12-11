@@ -87,7 +87,7 @@
 //! fails keeps every write before it ([`Failure`], with the path to the
 //! failing [`Step`]), and what is owed is resumed by position
 //! ([`Kernel::resume`]). Projectors run on written events only, inline
-//! ([`Registry::projector_handler`]), caught up from the store
+//! ([`Registry::described_projector`]), caught up from the store
 //! ([`CatchUp`]), or served from it an event at a time by a pool of
 //! instances ([`Bus`]); a policy may be served by a bus instead of inline
 //! ([`BusPolicy`]: [`Bus`] is angzarr core's bus interface). A reaction's trigger edge, which no event records, is the
@@ -179,7 +179,7 @@ pub use angzarr_ports;
 pub use angzarr_proto;
 /// angzarr's shared client router, which the kernel dispatches through.
 pub use angzarr_router;
-/// The projector port, angzarr-router's: what [`Registry::projector_handler`]
+/// The projector port, angzarr-router's: what [`Registry::described_projector`]
 /// registers and a [`CatchUp`] catches up.
 pub use angzarr_router::router::ProjectorHandler;
 /// Where a folded event sits, angzarr-router's: its stream's cover, its
@@ -298,12 +298,6 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         anchor: "toy.wallet.v1.WalletState".to_string(),
     }));
     samples.push(Box::new(policy::OutputNoBody));
-    // A misconfiguration under the crate's own code, no spec key: the
-    // spec's generator refuses it before anything runs.
-    samples.push(Box::new(Misconfigured::UnsourcedEvent {
-        component: "bookkeeping".to_string(),
-        event_type: "toy.ledger.v1.Recorded".to_string(),
-    }));
     // The escape hatch's own refusals, under the crate's codes: a
     // hand-written component's descriptor not found, undecodable, or of
     // another kind.

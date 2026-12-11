@@ -4,6 +4,7 @@
 //! retrying off, it is returned at once. A failure's class decides which
 //! are retryable; what a call dead-letters it answers.
 
+use crate::toys::Declares as _;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -120,7 +121,7 @@ fn through_projector(
     let mut registry = registry();
     let calls = Arc::new(AtomicUsize::new(0));
     registry
-        .projector_handler(
+        .handler_projector(
             &["account"],
             FlakyProjector {
                 fail_first,
@@ -241,7 +242,7 @@ fn through_policy(
     let mut registry = registry();
     let calls = Arc::new(AtomicUsize::new(0));
     registry
-        .policy_component(
+        .component_policy(
             FlakyPolicy {
                 fail_first,
                 calls: calls.clone(),
@@ -434,7 +435,7 @@ fn a_policys_fact_its_destination_fails_holds_the_policy_and_is_never_dead_lette
     let plain = registry();
     let mut registry = registry();
     registry
-        .policy_component(NegativePayment, "account")
+        .component_policy(NegativePayment, "account")
         .unwrap();
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
@@ -510,7 +511,7 @@ fn against_ledger_answering(
         .unwrap();
     let translates = Arc::new(AtomicUsize::new(0));
     registry
-        .policy_component(
+        .component_policy(
             FlakyPolicy {
                 fail_first: 0,
                 calls: Arc::default(),

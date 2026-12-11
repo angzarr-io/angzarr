@@ -306,7 +306,6 @@ pub mod adapters {
         type Event = LedgerStateEvent;
         type Rejection = ::angzarr_embedded::markup::TypedRefusal;
         const NAME: &'static str = "ledger";
-        const RULES_VERSION: &'static str = ::core::env!("CARGO_PKG_VERSION");
         fn apply(
             state: &mut Self,
             event: &LedgerStateEvent,
@@ -336,72 +335,6 @@ pub mod adapters {
                     )
                 }
             }
-        }
-        fn commands() -> ::std::vec::Vec<::angzarr_embedded::v1::CommandDescriptor> {
-            ::std::vec![
-                ::angzarr_embedded::v1::CommandDescriptor { type_name : "kinds.v1.Post"
-                .to_string(), conflict :
-                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
-                ::std::vec!["kinds.v1.PostRefused".to_string(), "kinds.v1.Unreasoned"
-                .to_string(), "kinds.v1.Listed".to_string(), "kinds.v1.Elsewhere"
-                .to_string(), "kinds.v1.Mislabeled".to_string()], emits :
-                ::std::vec!["kinds.v1.Posted".to_string()], root :
-                ::core::option::Option::None, },
-                ::angzarr_embedded::v1::CommandDescriptor { type_name : "kinds.v1.Open"
-                .to_string(), conflict :
-                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
-                ::std::vec![], emits : ::std::vec!["kinds.v1.Posted".to_string(),
-                "kinds.v1.Noted".to_string()], root : ::core::option::Option::None, },
-                ::angzarr_embedded::v1::CommandDescriptor { type_name : "kinds.v1.Four"
-                .to_string(), conflict :
-                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
-                ::std::vec![], emits : ::std::vec!["kinds.v1.Posted".to_string(),
-                "kinds.v1.Noted".to_string(), "kinds.v1.Cleared".to_string(),
-                "kinds.v1.Closed".to_string()], root : ::core::option::Option::None, },
-                ::angzarr_embedded::v1::CommandDescriptor { type_name : "kinds.v1.Maybe"
-                .to_string(), conflict :
-                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
-                ::std::vec![], emits : ::std::vec!["kinds.v1.Posted".to_string()], root :
-                ::core::option::Option::None, },
-                ::angzarr_embedded::v1::CommandDescriptor { type_name :
-                "kinds.v1.MaybeBoth".to_string(), conflict :
-                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
-                ::std::vec![], emits : ::std::vec!["kinds.v1.Posted".to_string(),
-                "kinds.v1.Noted".to_string()], root : ::core::option::Option::None, },
-                ::angzarr_embedded::v1::CommandDescriptor { type_name : "kinds.v1.Batch"
-                .to_string(), conflict :
-                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
-                ::std::vec!["kinds.v1.PostRefused".to_string()], emits :
-                ::std::vec!["kinds.v1.Posted".to_string(), "kinds.v1.Noted".to_string()],
-                root : ::core::option::Option::None, },
-                ::angzarr_embedded::v1::CommandDescriptor { type_name : "kinds.v1.Raw"
-                .to_string(), conflict :
-                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
-                ::std::vec![], emits : ::std::vec![], root :
-                ::core::option::Option::None, }
-            ]
-        }
-        fn events() -> ::std::vec::Vec<::angzarr_embedded::v1::EventDescriptor> {
-            ::std::vec![
-                ::angzarr_embedded::v1::EventDescriptor { type_name : "kinds.v1.Posted"
-                .to_string(), commutes_with : ::std::vec![], },
-                ::angzarr_embedded::v1::EventDescriptor { type_name : "kinds.v1.Noted"
-                .to_string(), commutes_with : ::std::vec![], },
-                ::angzarr_embedded::v1::EventDescriptor { type_name : "kinds.v1.Cleared"
-                .to_string(), commutes_with : ::std::vec![], },
-                ::angzarr_embedded::v1::EventDescriptor { type_name : "kinds.v1.Closed"
-                .to_string(), commutes_with : ::std::vec![], }
-            ]
-        }
-        fn facts() -> ::std::vec::Vec<::angzarr_embedded::v1::FactDescriptor> {
-            ::std::vec![
-                ::angzarr_embedded::v1::FactDescriptor { type_name : "kinds.v1.Arrived"
-                .to_string(), emits : ::std::vec!["kinds.v1.Posted".to_string(),
-                "kinds.v1.Noted".to_string()], root : ::core::option::Option::None, },
-                ::angzarr_embedded::v1::FactDescriptor { type_name : "kinds.v1.Swept"
-                .to_string(), emits : ::std::vec!["kinds.v1.Posted".to_string(),
-                "kinds.v1.Noted".to_string()], root : ::core::option::Option::None, }
-            ]
         }
     }
     impl ::angzarr_embedded::markup::Routed for LedgerState {
@@ -591,7 +524,6 @@ pub mod adapters {
         type Event = AuditStateEvent;
         type Rejection = ::angzarr_embedded::markup::TypedRefusal;
         const NAME: &'static str = "audit";
-        const RULES_VERSION: &'static str = ::core::env!("CARGO_PKG_VERSION");
         fn apply(
             state: &mut Self,
             event: &AuditStateEvent,
@@ -606,25 +538,6 @@ pub mod adapters {
                     )
                 }
             }
-        }
-        fn commands() -> ::std::vec::Vec<::angzarr_embedded::v1::CommandDescriptor> {
-            ::std::vec![
-                ::angzarr_embedded::v1::CommandDescriptor { type_name : "kinds.v1.Audit"
-                .to_string(), conflict :
-                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
-                ::std::vec!["kinds.v1.PostRefused".to_string(), "kinds.v1.Unreasoned"
-                .to_string()], emits : ::std::vec!["kinds.v1.Audited".to_string()], root
-                : ::core::option::Option::None, }
-            ]
-        }
-        fn events() -> ::std::vec::Vec<::angzarr_embedded::v1::EventDescriptor> {
-            ::std::vec![
-                ::angzarr_embedded::v1::EventDescriptor { type_name : "kinds.v1.Audited"
-                .to_string(), commutes_with : ::std::vec![], }
-            ]
-        }
-        fn facts() -> ::std::vec::Vec<::angzarr_embedded::v1::FactDescriptor> {
-            ::std::vec![]
         }
     }
     impl ::angzarr_embedded::markup::Routed for AuditState {
@@ -695,18 +608,6 @@ pub mod adapters {
         }
     }
     impl ::angzarr_embedded::markup::AsyncProjector for LedgerView {
-        const NAME: &'static str = "projector-ledger-view";
-        const SOURCES: &'static [&'static str] = &["ledger", "audit"];
-        const PROJECTS: &'static [::angzarr_embedded::markup::TypeName] = &[
-            ::angzarr_embedded::markup::TypeName {
-                package: "kinds.v1",
-                name: "Posted",
-            },
-            ::angzarr_embedded::markup::TypeName {
-                package: "kinds.v1",
-                name: "Audited",
-            },
-        ];
         fn project<'a>(
             &'a mut self,
             event: &'a ::angzarr_embedded::Any,
@@ -736,6 +637,77 @@ pub mod adapters {
                     return ::core::option::Option::Some(
                         ::angzarr_embedded::markup::projecting(async move {
                             <LedgerView>::audited(self, &event, ctx).await
+                        }),
+                    );
+                }
+                ::core::result::Result::Err(error) => {
+                    return ::core::option::Option::Some(
+                        ::angzarr_embedded::markup::projecting(async move {
+                            ::core::result::Result::Err(
+                                ::angzarr_embedded::markup::Report::of(&error),
+                            )
+                        }),
+                    );
+                }
+                ::core::result::Result::Ok(::core::option::Option::None) => {}
+            }
+            let _ = (event, ctx);
+            ::core::option::Option::None
+        }
+    }
+    /// `kinds.v1.Tally`, delegating to `crate::domain::TallyInterface`.
+    #[derive(Clone, Debug, Default)]
+    pub struct Tally(pub crate::tally_impl::TallyImpl);
+    impl Tally {
+        async fn posted(
+            &mut self,
+            event: &Posted,
+            ctx: &ProjectionContext,
+        ) -> Result<(), Report> {
+            crate::domain::TallyInterface::posted(&mut self.0, event, ctx)
+                .await
+                .map_err(|bug| Report::of(&bug))
+        }
+        async fn noted(
+            &mut self,
+            event: &Noted,
+            ctx: &ProjectionContext,
+        ) -> Result<(), Report> {
+            crate::domain::TallyInterface::noted(&mut self.0, event, ctx)
+                .await
+                .map_err(|bug| Report::of(&bug))
+        }
+    }
+    impl ::angzarr_embedded::markup::AsyncProjector for Tally {
+        fn project<'a>(
+            &'a mut self,
+            event: &'a ::angzarr_embedded::Any,
+            ctx: &'a ::angzarr_embedded::markup::ProjectionContext,
+        ) -> ::core::option::Option<::angzarr_embedded::markup::Projecting<'a>> {
+            match ::angzarr_embedded::markup::decode_message::<Posted>(event) {
+                ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
+                    return ::core::option::Option::Some(
+                        ::angzarr_embedded::markup::projecting(async move {
+                            <Tally>::posted(self, &event, ctx).await
+                        }),
+                    );
+                }
+                ::core::result::Result::Err(error) => {
+                    return ::core::option::Option::Some(
+                        ::angzarr_embedded::markup::projecting(async move {
+                            ::core::result::Result::Err(
+                                ::angzarr_embedded::markup::Report::of(&error),
+                            )
+                        }),
+                    );
+                }
+                ::core::result::Result::Ok(::core::option::Option::None) => {}
+            }
+            match ::angzarr_embedded::markup::decode_message::<Noted>(event) {
+                ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
+                    return ::core::option::Option::Some(
+                        ::angzarr_embedded::markup::projecting(async move {
+                            <Tally>::noted(self, &event, ctx).await
                         }),
                     );
                 }
@@ -788,21 +760,8 @@ pub mod adapters {
         }
     }
     impl ::angzarr_embedded::markup::Policy for LedgerAuditPolicy {
-        const NAME: &'static str = "policy-ledger-audit";
         type Sources = LedgerState;
         type Target = AuditState;
-        const EVENTS: &'static [::angzarr_embedded::markup::TypeName] = &[
-            ::angzarr_embedded::markup::TypeName {
-                package: "kinds.v1",
-                name: "Noted",
-            },
-        ];
-        const SENDS: &'static [::angzarr_embedded::markup::TypeName] = &[
-            ::angzarr_embedded::markup::TypeName {
-                package: "kinds.v1",
-                name: "Audit",
-            },
-        ];
         fn on_refused(
             &self,
             refused: &::angzarr_embedded::markup::Refused,

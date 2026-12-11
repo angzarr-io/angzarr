@@ -769,7 +769,6 @@ mod snapshot {
         type Event = crate::toys::AccountEvent;
         type Rejection = crate::toys::Refused;
         const NAME: &'static str = "account";
-        const RULES_VERSION: &'static str = "v2";
 
         fn apply(
             state: &mut Unsnapshotted,
@@ -778,11 +777,13 @@ mod snapshot {
         ) {
             <Account as crate::Aggregate>::apply(&mut state.0, event, page);
         }
+    }
 
+    impl crate::toys::Declared for UnsnapshottedAccount {
+        const RULES_VERSION: &'static str = "v2";
         fn commands() -> Vec<crate::v1::CommandDescriptor> {
             crate::toys::toy_commands::<Self>()
         }
-
         fn facts() -> Vec<crate::v1::FactDescriptor> {
             crate::toys::toy_facts::<Self>()
         }
@@ -1394,7 +1395,7 @@ mod upcasting {
     fn a_policy_reads_a_handlers_stored_events_as_the_current_types() {
         use crate::toys::{ledger, ledger_root, no_retries, Bookkeeping};
         let (mut registry, _) = handled_account(account_upcaster());
-        registry.policy(Bookkeeping).unwrap();
+        registry.declared_policy(Bookkeeping).unwrap();
         let store = MemoryStore::new();
         old_history(&store);
         let log = crate::MemoryDeadLetters::new();

@@ -18,6 +18,7 @@ use proc_macro2::{TokenStream, TokenTree};
 const ALLOWED: &[&str] = &[
     "angzarr_embedded::Aggregate",
     "angzarr_embedded::Any",
+    "angzarr_embedded::GeneratedDescriptors::descriptor",
     "angzarr_embedded::Misconfigured",
     "angzarr_embedded::NotSnapshotted::of",
     "angzarr_embedded::Payload",
@@ -29,10 +30,6 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::WireError",
     "angzarr_embedded::WireError::Missing",
     "angzarr_embedded::WireError::UnknownEnum",
-    "angzarr_embedded::v1::CommandDescriptor",
-    "angzarr_embedded::v1::ConflictMode::Unspecified",
-    "angzarr_embedded::v1::EventDescriptor",
-    "angzarr_embedded::v1::FactDescriptor",
     "angzarr_embedded::v1::Uuid",
     "angzarr_embedded::v1::Uuid::from",
     "angzarr_embedded::ids::UuidError",
@@ -64,7 +61,6 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::markup::Policy",
     "angzarr_embedded::markup::policy_answer",
     "angzarr_embedded::markup::PolicyContext",
-    "angzarr_embedded::markup::ProcessManager",
     "angzarr_embedded::markup::Projecting",
     "angzarr_embedded::markup::projecting",
     "angzarr_embedded::markup::ProjectionContext",
@@ -79,7 +75,6 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::markup::translated_fact",
     "angzarr_embedded::markup::TypedRefusal",
     "angzarr_embedded::markup::TypedRefusal::of",
-    "angzarr_embedded::markup::TypeName",
     "angzarr_embedded::markup::Rooted",
     "angzarr_embedded::markup::Sendable",
     "angzarr_embedded::markup::Sends",
@@ -179,7 +174,7 @@ fn generated_with(
         .map(|g| g.source)
         .collect();
     sources.push(adapters(&set, files, remote).unwrap());
-    sources.push(register(&set, files, remote).unwrap());
+    sources.push(register(&set, files, remote, "1.0.0").unwrap());
     sources.push(descriptors_rs(&set, files, remote, "1").unwrap());
     sources
 }

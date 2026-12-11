@@ -34,8 +34,7 @@
 //!   status it picks).
 //! - [`Refused`]: a refusal of a command a policy sent, as its ONE
 //!   ReactToRefusal callback reads it (decision 14.89).
-//! - [`ProcessManager`]: what sets a process manager, an aggregate, apart: its
-//!   starting inputs. [`Compensation`] its rollback (angzarr decision
+//! - [`Compensation`]: a process manager's rollback (angzarr decision
 //!   14.74): each step paired in code with its undo, the failed event and
 //!   the completed steps' undos to send, newest first ([`Compensated`]), a
 //!   step completed late undone at once, and an undo that is a command
@@ -390,43 +389,6 @@ impl<A: Aggregate, T: DomainMessage + Into<A::Event>> Emits<A> for Vec<T> {
     fn into_emit(self) -> Emit<A> {
         emitted(self.into_iter().map(Into::into).collect())
     }
-}
-
-/// A generated process manager. A
-/// process manager IS AN AGGREGATE: its inputs are commands (which policies send
-/// it, and which it may refuse) and facts (timeouts, webhooks, refusal
-/// facts, which it never refuses); its only output is its own events. It
-/// subscribes to nothing: the policy for (another aggregate, the PM's aggregate)
-/// turns that aggregate's events into commands to it. Its adapter has the
-/// same `Aggregate` and `State` impls an aggregate's has; this trait adds
-/// the two things that set a PM apart. Registered with
-/// [`Registry::process_manager`](super::Registry::process_manager).
-///
-/// - **Its root is the one its input names.** A command or fact addressed
-///   to it names the instance in its cover, whatever its correlation (one
-///   instance may take inputs of several correlations); a `correlation_id`
-///   left unset is given the root.
-/// - **The start rule**, the kernel's. Only an input type it declares
-///   as starting (its descriptor's `starting_types`)
-///   may start an instance. Any other input for a stream with no instance is
-///   not delivered, decided before the handler by the type after
-///   upcasting, FAILED_PRECONDITION `ANGZARR_REASON_PM_NO_INSTANCE`,
-///   recording nothing: a COMMAND or a FACT is answered so (a fact is
-///   never dead-lettered, decision 14.120). It is the framework's key,
-///   never a typed refusal, so a policy's command so refused is
-///   dead-lettered, never translated.
-///
-/// A process manager whose `STARTS` is empty can never start an instance;
-/// angzarr-embedded does not refuse one (no compile error, no check): the warning is
-/// angzarr-cli's.
-///
-/// The kernel registers it on the router's process-manager table, and
-/// applies the start rule by `STARTS`: the descriptor's starting types,
-/// which the markup generates (decision 14.42).
-pub trait ProcessManager: Aggregate<State = Self> {
-    /// The input types (commands and facts) that may start an instance,
-    /// in marker order: angzarr's `ComponentDescriptor.starting_types`.
-    const STARTS: &'static [TypeName];
 }
 
 /// That `A` decides command `C`: generated for each command of its
@@ -887,17 +849,12 @@ fn fact_origin_of(meta: &EventMeta) -> Option<&FactOrigin> {
 /// against blocking on a synchronous one. Several
 /// projectors on one aggregate each receive every committed event of it they
 /// mark; one's failure does not stop the others.
+///
+/// Its name and the aggregates whose events it projects (at least one, each
+/// stream's events in their order; [`ProjectionContext::stream`] says which
+/// stream an event is from) are its generated descriptor's, never its
+/// Rust's (ruling R9).
 pub trait AsyncProjector: Send + 'static {
-    /// Named in the error a failure raises.
-    const NAME: &'static str;
-    /// The aggregates whose events it projects, by name, in marker order:
-    /// at least one. Its one instance receives the committed events of
-    /// each, every stream's in its order;
-    /// [`ProjectionContext::stream`] says which stream an event is from.
-    const SOURCES: &'static [&'static str];
-    /// The projected events, in marker order.
-    const PROJECTS: &'static [TypeName];
-
     /// Project `event` (an event of one of its sources, packed), from its
     /// handler for the event's type; `None` for a type it
     /// does not mark. Generated.
@@ -916,6 +873,7 @@ pub trait AsyncProjector: Send + 'static {
 /// projector's is: [`Registry::projector`](super::Registry::projector)
 /// registers one, and [`CatchUp`](super::CatchUp) catches one up.
 pub struct Projected<P> {
+    name: String,
     held: std::sync::Mutex<Held<P>>,
 }
 
@@ -927,9 +885,10 @@ struct Held<P> {
 }
 
 impl<P: AsyncProjector> Projected<P> {
-    /// `projector` on the port.
-    pub fn new(projector: P) -> Projected<P> {
+    /// `projector` on the port, under `name`, its descriptor's.
+    pub fn new(name: impl Into<String>, projector: P) -> Projected<P> {
         Projected {
+            name: name.into(),
             held: std::sync::Mutex::new(Held {
                 instance: Some(projector),
                 waiting: Vec::new(),
@@ -940,7 +899,7 @@ impl<P: AsyncProjector> Projected<P> {
 
 impl<P: AsyncProjector> angzarr_router::router::ProjectorHandler for Projected<P> {
     fn name(&self) -> &str {
-        P::NAME
+        &self.name
     }
 
     async fn dispatch(
@@ -1186,19 +1145,24 @@ where
     S: Fn(&A, &CommandContext) -> Result<FactEmit<A>, Bug>,
 {
     let seed = instance.clone();
-    let table =
-        super::route::table::<A>(std::sync::Arc::new(move || seed.clone()), A::RULES_VERSION);
+    let table = super::route::table::<A>(std::sync::Arc::new(move || seed.clone()), UNIT_RULES);
     if let Err(why) = table.check_fact_step_idempotent(instance, ctx, step) {
         panic!("the fact step is not idempotent: {why:?}");
     }
 }
 
+/// The rules version the step helpers fold a handler's own events with:
+/// none. A handler's unit test runs outside any registry, so no descriptor
+/// names one; the kernel stamps the descriptor's.
+const UNIT_RULES: &str = "";
+
 /// Fold `event`, the decision's `index`th, into `working`: on the stream
 /// `ctx` is for, at the sequence it will be given, with the metadata the
-/// kernel will stamp it with ([`CommandContext::event_meta`] of `ctx`
-/// under `A`'s rules version), so the state decided is the state replayed.
+/// kernel will stamp it with ([`CommandContext::event_meta`] of `ctx`),
+/// under no rules version ([`UNIT_RULES`]), so the state decided is the
+/// state replayed.
 fn decided<A: Aggregate>(working: &mut A::State, event: &A::Event, ctx: &Context, index: usize) {
-    let meta = ctx.command.event_meta(A::RULES_VERSION);
+    let meta = ctx.command.event_meta(UNIT_RULES);
     let page = PageContext {
         cover: ctx.command.cover.as_ref(),
         sequence: angzarr_proto::v1::Sequence::at(ctx.command.next_sequence + index as u64),

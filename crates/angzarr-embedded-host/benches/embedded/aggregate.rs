@@ -123,7 +123,6 @@ impl Aggregate for Tally {
     type Fact = Infallible;
     type Event = Added;
     type Rejection = Never;
-    const RULES_VERSION: &'static str = "v1";
     const NAME: &'static str = AGGREGATE;
 
     fn apply(state: &mut Count, event: &Added, _: &PageContext<'_>) {

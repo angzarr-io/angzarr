@@ -128,16 +128,25 @@ fn test_scaffold_writes_the_ledger_projectors_interface_and_implementation() {
 }
 
 /// The adapter implements angzarr-embedded's `AsyncProjector` for each
-/// ledger projector, over its one source aggregate, named by its
-/// component_name, delegating to the user's implementation.
+/// ledger projector, delegating to the user's implementation; its name and
+/// its one source aggregate are its generated descriptor's (ruling R9).
 #[test]
 fn test_adapters_mark_up_the_ledger_projectors_each_for_its_source_aggregate() {
     let source = adapters(&descriptors(BLACKJACK), &[LEDGER], &[]).unwrap();
     let flat: String = source.split_whitespace().collect();
     assert_eq!(source.matches("AsyncProjector for").count(), 2, "{source}");
+    for (name, source) in [
+        ("projector-wallet-ledger", "wallet"),
+        ("projector-table-ledger", "table"),
+    ] {
+        let Some(angzarr_proto::v1::component_descriptor::Kind::Projector(projector)) =
+            common::described_in(BLACKJACK, &[LEDGER], name).kind
+        else {
+            panic!("{name} is a projector");
+        };
+        assert_eq!(projector.input_aggregates, [source]);
+    }
     for projector in [
-        "const NAME: &'static str = \"projector-wallet-ledger\"; const SOURCES: &'static [&'static str] = &[\"wallet\"];",
-        "const NAME: &'static str = \"projector-table-ledger\"; const SOURCES: &'static [&'static str] = &[\"table\"];",
         "decode_message::<RoundSettled>(event)",
         "decode_message::<FundsHeld>(event)",
     ] {
@@ -149,8 +158,9 @@ fn test_adapters_mark_up_the_ledger_projectors_each_for_its_source_aggregate() {
 /// `register` registers the projector, as every other kind.
 #[test]
 fn test_register_registers_the_ledger_projector() {
-    let source = register(&descriptors(BLACKJACK), BLACKJACK, &[]).unwrap();
-    assert!(source.contains("registry.projector("), "{source}");
+    let source = register(&descriptors(BLACKJACK), BLACKJACK, &[], "1.0.0").unwrap();
+    let flat: String = source.split_whitespace().collect();
+    assert_eq!(flat.matches(".projector(").count(), 2, "{source}");
 }
 
 // --------------------------------------------------------- refusal codes
@@ -216,9 +226,9 @@ fn test_policy_adapters_read_the_trigger_root_from_the_context() {
     assert!(flat.contains("(&self.0,event,ctx)"), "{source}");
 }
 
-/// A policy is named for its spec name, policy-<source>-<target>,
+/// A policy is registered by its spec name, policy-<source>-<target>,
 /// with no hand edit (examples-rust's two HAND-EDITs went with the split
-/// scaffold).
+/// scaffold): its generated descriptor's, as `register` holds it.
 #[test]
 fn test_policy_adapters_carry_the_spec_names() {
     let files = &[
@@ -226,7 +236,7 @@ fn test_policy_adapters_carry_the_spec_names() {
         "io/angzarr/examples/v1/player.proto",
         "io/angzarr/examples/v1/policies.proto",
     ];
-    let source = adapters(&descriptors(BLACKJACK), files, &["player"]).unwrap();
+    let source = register(&descriptors(BLACKJACK), files, &["player"], "1.0.0").unwrap();
     for name in ["\"policy-table-player\"", "\"policy-player-table\""] {
         assert!(source.contains(name), "{name}:\n{source}");
     }
@@ -237,14 +247,15 @@ fn test_policy_adapters_carry_the_spec_names() {
 /// The escape hatch: the generated `register` is a plain
 /// public function the application composes with components it writes by
 /// hand, registered through angzarr-embedded's own public API
-/// (`Registry::projector_handler`, which takes its source aggregates),
-/// nothing of the generator's. Compiled with warnings denied against a stub
+/// (`Registry::described_projector`, which takes the descriptor its proto
+/// generates: ruling R9, the proto is the only declaration), nothing of the
+/// generator's. Compiled with warnings denied against a stub
 /// of that API; angzarr-build's kinds-app does the same on the real
 /// angzarr-embedded.
 #[test]
 fn test_generated_register_composes_with_a_hand_written_component() {
     const SHOP: &str = "shop/v1/shop.proto";
-    let generated = register(&descriptors(&[SHOP]), &[SHOP], &["carts"]).unwrap();
+    let generated = register(&descriptors(&[SHOP]), &[SHOP], &["carts"], "1.0.0").unwrap();
     let app = format!(
         "{generated}\n\
          pub struct HandWrittenLedger;\n\
@@ -252,16 +263,18 @@ fn test_generated_register_composes_with_a_hand_written_component() {
          /// The application's registration: the generated, then its own.\n\
          pub fn register_all(\n\
              registry: &mut ::angzarr_embedded::Registry,\n\
+             descriptor: ::angzarr_embedded::v1::ComponentDescriptor,\n\
          ) -> Result<(), ::angzarr_embedded::Misconfigured> {{\n\
              register(registry)?;\n\
-             registry.projector_handler(&[\"carts\"], HandWrittenLedger)?;\n\
+             registry.described_projector(descriptor, HandWrittenLedger)?;\n\
              Ok(())\n\
          }}\n"
     );
     let stub = "pub mod router { pub trait ProjectorHandler {} }\n\
+                pub mod v1 { pub struct ComponentDescriptor; }\n\
                 pub struct Misconfigured;\n\
                 pub struct Registry; impl Registry {\n\
-                    pub fn projector_handler(&mut self, _sources: &[&str], _p: impl crate::router::ProjectorHandler + 'static) -> Result<&mut Self, Misconfigured> { Ok(self) }\n\
+                    pub fn described_projector(&mut self, _descriptor: crate::v1::ComponentDescriptor, _p: impl crate::router::ProjectorHandler + 'static) -> Result<&mut Self, Misconfigured> { Ok(self) }\n\
                 }";
     if let Err(diagnostics) = compile_with_stub(stub, &app) {
         panic!("{app}\n{diagnostics}");

@@ -1,7 +1,8 @@
 //! The kinds fixture on angzarr-embedded: its wire types, domain layer,
 //! adapters and register() generated, its components the scaffold's
-//! interfaces and implementations, bodies written, and one projector
-//! written by hand.
+//! interfaces and implementations, bodies written; and a policy and a
+//! projector written by hand, registered in place of the generated ones by
+//! their generated descriptors.
 
 pub mod wire {
     include!(concat!(env!("OUT_DIR"), "/kinds.v1.rs"));
@@ -27,31 +28,43 @@ pub mod hand_written;
 pub mod ledger_audit_policy_impl;
 pub mod ledger_state_impl;
 pub mod ledger_view_impl;
+pub mod tally_impl;
 
-/// The application's registration: the generated components, then the
-/// projector written by hand, through angzarr-embedded's public API only.
+/// The application's registration: the generated components, through
+/// angzarr-embedded's public API only.
 pub fn register_all(
     registry: &mut angzarr_embedded::Registry,
 ) -> Result<(), angzarr_embedded::Misconfigured> {
-    register(registry)?;
-    registry.projector_handler(&["ledger"], hand_written::Tally)?;
-    Ok(())
+    register(registry)
 }
 
-/// The same application with the generated policy swapped for the one
-/// written by hand, registered by the generated one's name: its name,
-/// sources, target and sends are its generated descriptor's. The generated
-/// components registered one by one, then the hand-written ones.
+/// The same application with the generated policy and tally swapped for
+/// ones written by hand, each registered by the generated one's
+/// descriptor, found by its name: its name, sources (and a policy's target
+/// and sends) are the descriptor's. The generated components registered
+/// one by one, each by its own descriptor, then the hand-written ones.
 pub fn register_swapped(
     registry: &mut angzarr_embedded::Registry,
 ) -> Result<(), angzarr_embedded::Misconfigured> {
     use angzarr_embedded::GeneratedDescriptors as _;
-    let ledger_audit = descriptors::DESCRIPTORS.descriptor(names::LEDGERAUDITPOLICY)?;
+    let described = |name: &str| descriptors::DESCRIPTORS.descriptor(name);
     registry
-        .aggregate::<adapters::LedgerState>(adapters::LedgerState::default)?
-        .aggregate::<adapters::AuditState>(adapters::AuditState::default)?
-        .projector(adapters::LedgerView::default())?
-        .described_policy(ledger_audit, hand_written::ledger_audit())?
-        .projector_handler(&["ledger"], hand_written::Tally)?;
+        .aggregate::<adapters::LedgerState>(
+            described(names::LEDGERSTATE)?,
+            adapters::LedgerState::default,
+        )?
+        .aggregate::<adapters::AuditState>(
+            described(names::AUDITSTATE)?,
+            adapters::AuditState::default,
+        )?
+        .projector(
+            described(names::LEDGERVIEW)?,
+            adapters::LedgerView::default(),
+        )?
+        .described_policy(
+            described(names::LEDGERAUDITPOLICY)?,
+            hand_written::ledger_audit(),
+        )?
+        .described_projector(described(names::TALLY)?, hand_written::Tally)?;
     Ok(())
 }

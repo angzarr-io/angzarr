@@ -42,13 +42,6 @@ pub enum Misconfigured {
     /// A policy or a projector that names no aggregate it reads: there is no
     /// wildcard aggregate (decision 14.53). `ANGZARR_REASON_NO_INPUT_AGGREGATE`.
     NoInputAggregate { component: String, kind: String },
-    /// A policy `component` handling an event (`event_type`, its full name)
-    /// that none of its sources records: its input aggregates are those of
-    /// the events it names (decision 14.118), and this one has none.
-    UnsourcedEvent {
-        component: String,
-        event_type: String,
-    },
     /// A policy with no output aggregate:
     /// `ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE`.
     PolicyNoOutputAggregate { component: String },
@@ -113,7 +106,6 @@ impl Diagnostic for Misconfigured {
             M::PolicyNoOutputAggregate { .. } => AngzarrReason::PolicyNoOutputAggregate,
             M::RemoteSource { .. } => AngzarrReason::RemoteSource,
             M::EphemeralPolicy { .. } => return "angzarr-embedded-ephemeral-policy",
-            M::UnsourcedEvent { .. } => return coded_diagnostic::code!("unsourced-event"),
             M::UnknownComponent { .. } => return coded_diagnostic::code!("unknown-component"),
             M::DescriptorUndecodable { .. } => {
                 return coded_diagnostic::code!("descriptor-undecodable")
@@ -179,13 +171,6 @@ impl Diagnostic for Misconfigured {
                 text(args::COMPONENT, component),
                 text(args::COMPONENT_KIND, kind),
                 text("expected", expected),
-            ],
-            M::UnsourcedEvent {
-                component,
-                event_type,
-            } => vec![
-                text(args::COMPONENT, component),
-                text("event_type", event_type),
             ],
         }
     }

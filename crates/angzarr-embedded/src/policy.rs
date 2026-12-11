@@ -19,7 +19,7 @@
 //! addresses it (the policy's one output aggregate, at the root, in the
 //! trigger's edition) and stamps it with produced provenance (decision
 //! 14.119), either arm alike: its id [`ids::reaction_id`](super::ids::reaction_id)(trigger,
-//! [`Policy::NAME`], index), commands and facts counted in one index
+//! the policy's name, index), commands and facts counted in one index
 //! space, the trigger's correlation, the trigger as its cause, the policy
 //! as its component and the trigger's depth + 1; a command goes in a
 //! `CommandBook`, a fact in a `ReferenceBook`, each checked like any
@@ -39,12 +39,14 @@ use std::sync::Arc;
 
 use angzarr_proto::v1::angzarr_dead_letter::Payload as Letter;
 use angzarr_proto::v1::{
-    command_page, event_meta, fact_page, CommandBook, CommandPage, Cover, EventBook, EventMeta,
-    EventPage, EventRef, FactPage, Produced, ReferenceBook, Uuid,
+    command_page, event_meta, fact_page, CommandBook, CommandPage, ComponentDescriptor,
+    ComponentKind, Cover, EventBook, EventMeta, EventPage, EventRef, FactPage, Produced,
+    ReferenceBook, Uuid,
 };
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_router::policy::{PolicyDispatch, RefusalContext};
+use angzarr_router::router::PolicyComponent as _;
 use coded_diagnostic::Report;
 use prost_types::Any;
 
@@ -52,7 +54,8 @@ use super::aggregate::Aggregate;
 use super::catalog::Catalog;
 use super::check::{check, Arm, Checked, Input, Malformed};
 use super::dead_letter::{self, Cause, Component, DeadLetterLog};
-use super::markup::{Commands, DomainMessage, PolicyContext, TypeName};
+use super::hatch::DescribedPolicy;
+use super::markup::{Commands, DomainMessage, PolicyContext};
 use super::misconfigured::Misconfigured;
 use super::payload::{type_name, Payload};
 
@@ -263,7 +266,7 @@ pub trait EventSource: 'static {
     const AGGREGATE: &'static str;
 
     /// The full names (`"pkg.v1.MoveDecided"`) of the events it records:
-    /// the events a policy that names no [`Policy::EVENTS`] reads.
+    /// each handed to a policy reading it.
     fn event_types() -> Vec<String>;
 }
 
@@ -424,37 +427,26 @@ pub fn no_refusal_handler(refused: &Refused) -> Report {
 /// source, which the kernel delivers to the trigger's stream; a policy that
 /// does not translate answers a bug, and the refused command is
 /// dead-lettered.
+///
+/// What it is declared as is its generated descriptor's, never its Rust's
+/// (ruling R9): its name, the `component` its commands' ids are derived
+/// from and its position's handler; its input aggregates; its target; and
+/// its `sends` (decision 14.126), any other output its bug, refused before
+/// anything is delivered (`ANGZARR_REASON_UNDECLARED_OUTPUT`). It is
+/// registered with that descriptor
+/// ([`Registry::policy`](super::Registry::policy)).
 pub trait Policy: Send + Sync + 'static {
-    /// The policy's name, stable across releases and never empty: the
-    /// `component` its commands' ids are derived from, and its position's
-    /// handler. Changing it changes every derived command id.
-    ///
-    /// The ids name nothing else of the policy: not a rules version, not
-    /// its code. A re-run over a trigger it already handled (a redelivery,
-    /// a resume) re-derives the same ids and deduplicates, even if the
-    /// policy now decides differently. Repairs are new commands with new
-    /// ids, appended after what the old code wrote; history is never
-    /// rewritten (angzarr decision 13.4).
-    const NAME: &'static str;
-    /// The aggregates whose events it handles ([`EventSources`]): one
+    /// The aggregates whose events it reads ([`EventSources`]): one
     /// [`EventSource`] (an aggregate here, by its own type, or a child-hosted
-    /// one's event set) or several, as a tuple. Its input aggregates are those
-    /// of the events it names ([`Policy::EVENTS`]), each found among them
-    /// (decision 14.118); a refusal's fact goes to the stream of the event
-    /// that caused the refused command.
+    /// one's event set) or several, as a tuple. Each event of each is handed
+    /// to [`Policy::on_event`], which answers `None` for one it does not
+    /// handle; a refusal's fact goes to the stream of the event that caused
+    /// the refused command.
     type Sources: EventSources;
     /// The one aggregate it sends commands and facts to, known by its name
     /// ([`CommandTarget`]): an aggregate here, by its own type, or a remote
-    /// one's command set.
+    /// one's command set. Its descriptor's output aggregate.
     type Target: CommandTarget;
-    /// The events it handles, in marker order (a generated policy's); empty
-    /// for a hand-written one, which reads every event of its sources.
-    const EVENTS: &'static [TypeName] = &[];
-    /// The commands and facts of its target it sends: its descriptor's
-    /// `sends` (decision 14.126). Any other output is its bug, refused
-    /// before anything is delivered
-    /// (`ANGZARR_REASON_UNDECLARED_OUTPUT`).
-    const SENDS: &'static [TypeName];
 
     /// The commands and facts this policy sends for `event` (an event of
     /// its source, packed, the one trigger it is called for: decision 46,
@@ -711,40 +703,43 @@ pub(crate) fn answered(
         .collect()
 }
 
-/// The aggregate and full name of each event `P` handles: each of its
-/// `EVENTS` with the first of its sources that records it, or, for a
-/// hand-written policy naming none, every event of every source. An event
-/// none of its sources records is refused
-/// ([`Misconfigured::UnsourcedEvent`]).
-fn sourced_events<P: Policy>() -> Result<Vec<(&'static str, String)>, Misconfigured> {
+/// The aggregate and full name of each event of each of `P`'s sources.
+fn sourced_events<P: Policy>() -> Vec<(&'static str, String)> {
     let sources = <P::Sources as EventSources>::sources();
-    if P::EVENTS.is_empty() {
-        let every = sources.into_iter().flat_map(|(aggregate, events)| {
-            events.into_iter().map(move |event| (aggregate, event))
-        });
-        return Ok(every.collect());
-    }
-    P::EVENTS
-        .iter()
-        .map(|named| {
-            let event = named.full_name();
-            let aggregate = sources
-                .iter()
-                .find(|(_, events)| events.contains(&event))
-                .map(|(aggregate, _)| *aggregate);
-            match aggregate {
-                Some(aggregate) => Ok((aggregate, event)),
-                None => Err(Misconfigured::UnsourcedEvent {
-                    component: P::NAME.to_string(),
-                    event_type: event,
-                }),
-            }
-        })
-        .collect()
+    let every = sources
+        .into_iter()
+        .flat_map(|(aggregate, events)| events.into_iter().map(move |event| (aggregate, event)));
+    every.collect()
 }
 
-/// `policy` as angzarr-router's table: each event type it handles (its
-/// `EVENTS`, or every event of its sources for a hand-written one), with
+/// `policy` as `descriptor`, its generated descriptor, declares it: a
+/// policy's, whose output aggregate is `P`'s target and whose input
+/// aggregates are among `P`'s sources. Refused for a descriptor that is not
+/// a policy's ([`Misconfigured::DescriptorOfAnotherKind`]) and for one
+/// naming another target or a source `P` does not read
+/// ([`Misconfigured::DescriptorNoAggregate`]): the descriptor of another
+/// policy.
+pub(crate) fn described<P: Policy>(
+    descriptor: ComponentDescriptor,
+    policy: P,
+) -> Result<(DescribedPolicy<PolicyDispatch>, String), Misconfigured> {
+    let target = <P::Target as CommandTarget>::AGGREGATE;
+    let sources = <P::Sources as EventSources>::sources();
+    let (described, output_aggregate) = DescribedPolicy::new(descriptor, dispatch(policy, target))?;
+    let unread = described
+        .input_aggregates()
+        .iter()
+        .any(|input| !sources.iter().any(|(source, _)| source == input));
+    if output_aggregate != target || unread {
+        return Err(Misconfigured::DescriptorNoAggregate {
+            component: described.name().to_string(),
+            kind: ComponentKind::Policy.as_str_name().to_string(),
+        });
+    }
+    Ok((described, output_aggregate))
+}
+
+/// `policy` as angzarr-router's table: each event of its sources, with
 /// the aggregate recording it ([`sourced_events`]), runs
 /// [`Policy::on_event`] with the trigger's place and its whole metadata,
 /// each output for the target's stream at the root it names; and its one
@@ -754,12 +749,11 @@ fn sourced_events<P: Policy>() -> Result<Vec<(&'static str, String)>, Misconfigu
 /// answered as the router answers a policy with no callback,
 /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`. The kernel addresses and checks the
 /// outputs ([`check_outputs`]).
-pub(crate) fn dispatch<P: Policy>(policy: P) -> Result<PolicyDispatch, Misconfigured> {
+/// Its name and sends are its descriptor's ([`described`]).
+fn dispatch<P: Policy>(policy: P, target: &str) -> PolicyDispatch {
     let policy = Arc::new(policy);
-    let target = <P::Target as CommandTarget>::AGGREGATE;
-    let mut table =
-        PolicyDispatch::new(P::NAME, target).sending(P::SENDS.iter().map(TypeName::full_name));
-    for (aggregate, event_type) in sourced_events::<P>()? {
+    let mut table = PolicyDispatch::new("", target);
+    for (aggregate, event_type) in sourced_events::<P>() {
         let policy = Arc::clone(&policy);
         table = table.on_event(aggregate, &event_type, move |event, page| {
             let trigger = EventRef {
@@ -775,7 +769,7 @@ pub(crate) fn dispatch<P: Policy>(policy: P) -> Result<PolicyDispatch, Misconfig
         });
     }
     let translating = Arc::clone(&policy);
-    Ok(table.on_refused(move |_command, refusal, ctx| {
+    table.on_refused(move |_command, refusal, ctx| {
         let refused = Refused::of(refusal, ctx);
         translating.on_refused(&refused).map_err(|failure| {
             use coded_diagnostic::Diagnostic;
@@ -787,7 +781,7 @@ pub(crate) fn dispatch<P: Policy>(policy: P) -> Result<PolicyDispatch, Misconfig
                 false => super::route::bug(&failure),
             }
         })
-    }))
+    })
 }
 
 #[cfg(test)]

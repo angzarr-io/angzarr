@@ -420,8 +420,17 @@ mod conflict {
         let stale = send("wallet", 3, any(Note {}), None).at(opened);
         let answer = handle::<adapters::WalletState>(&store, &registry, &log, 3, stale);
         assert!(matches!(answer, Ok(Answer::Accepted(_))), "{answer:?}");
-        let declared = <adapters::WalletState as Aggregate>::events();
-        let noted = declared
+        use angzarr_embedded::GeneratedDescriptors as _;
+        let descriptor = crate::descriptors::DESCRIPTORS
+            .descriptor("wallet")
+            .unwrap();
+        let Some(angzarr_embedded::v1::component_descriptor::Kind::Aggregate(wallet)) =
+            descriptor.kind
+        else {
+            panic!("the wallet is an aggregate");
+        };
+        let noted = wallet
+            .events
             .iter()
             .find(|event| event.type_name == "surface.v1.Noted")
             .expect("Noted is described");

@@ -69,7 +69,6 @@ pub mod adapters {
             type Event = CatalogStateEvent;
             type Rejection = ::angzarr_embedded::markup::TypedRefusal;
             const NAME: &'static str = "catalog";
-            const RULES_VERSION: &'static str = ::core::env!("CARGO_PKG_VERSION");
             fn apply(
                 state: &mut Self,
                 event: &CatalogStateEvent,
@@ -84,26 +83,6 @@ pub mod adapters {
                         )
                     }
                 }
-            }
-            fn commands() -> ::std::vec::Vec<::angzarr_embedded::v1::CommandDescriptor> {
-                ::std::vec![
-                    ::angzarr_embedded::v1::CommandDescriptor { type_name :
-                    "shapes.catalog.v1.ListItem".to_string(), conflict :
-                    ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
-                    ::std::vec!["shapes.catalog.v1.ItemRefused".to_string()], emits :
-                    ::std::vec!["shapes.catalog.v1.ItemListed".to_string()], root :
-                    ::core::option::Option::None, }
-                ]
-            }
-            fn events() -> ::std::vec::Vec<::angzarr_embedded::v1::EventDescriptor> {
-                ::std::vec![
-                    ::angzarr_embedded::v1::EventDescriptor { type_name :
-                    "shapes.catalog.v1.ItemListed".to_string(), commutes_with :
-                    ::std::vec![], }
-                ]
-            }
-            fn facts() -> ::std::vec::Vec<::angzarr_embedded::v1::FactDescriptor> {
-                ::std::vec![]
             }
         }
         impl ::angzarr_embedded::markup::Routed for CatalogState {
@@ -216,7 +195,6 @@ pub mod adapters {
             type Event = OrderStateEvent;
             type Rejection = ::angzarr_embedded::markup::TypedRefusal;
             const NAME: &'static str = "orders";
-            const RULES_VERSION: &'static str = ::core::env!("CARGO_PKG_VERSION");
             fn apply(
                 state: &mut Self,
                 event: &OrderStateEvent,
@@ -231,26 +209,6 @@ pub mod adapters {
                         )
                     }
                 }
-            }
-            fn commands() -> ::std::vec::Vec<::angzarr_embedded::v1::CommandDescriptor> {
-                ::std::vec![
-                    ::angzarr_embedded::v1::CommandDescriptor { type_name :
-                    "shapes.order.v1.PlaceOrder".to_string(), conflict :
-                    ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
-                    ::std::vec!["shapes.order.v1.OrderRefused".to_string()], emits :
-                    ::std::vec!["shapes.order.v1.OrderPlaced".to_string()], root :
-                    ::core::option::Option::None, }
-                ]
-            }
-            fn events() -> ::std::vec::Vec<::angzarr_embedded::v1::EventDescriptor> {
-                ::std::vec![
-                    ::angzarr_embedded::v1::EventDescriptor { type_name :
-                    "shapes.order.v1.OrderPlaced".to_string(), commutes_with :
-                    ::std::vec![], }
-                ]
-            }
-            fn facts() -> ::std::vec::Vec<::angzarr_embedded::v1::FactDescriptor> {
-                ::std::vec![]
             }
         }
         impl ::angzarr_embedded::markup::Routed for OrderState {

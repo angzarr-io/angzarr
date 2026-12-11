@@ -1677,14 +1677,16 @@ fn projector_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
 }
 
 /// The generated `register(&mut Registry)`: every adapter of the
-/// application declared in `files` registered with the runtime, the
-/// `remote` aggregates (served by a child process) left to the host.
+/// application declared in `files` registered with the runtime, each with
+/// its generated descriptor at `rules_version`, the `remote` aggregates
+/// (served by a child process) left to the host.
 pub fn register(
     descriptor_set: &[u8],
     files: &[&str],
     remote: &[&str],
+    rules_version: &str,
 ) -> Result<String, CodegenError> {
-    registration(descriptor_set, files, &|c: &Component| {
+    registration(descriptor_set, files, rules_version, &|c: &Component| {
         c.kind == ComponentKind::Policy || !remote.contains(&c.aggregate.as_str())
     })
 }
@@ -1696,46 +1698,78 @@ pub fn register_only(
     descriptor_set: &[u8],
     files: &[&str],
     names: &[&str],
+    rules_version: &str,
 ) -> Result<String, CodegenError> {
-    registration(descriptor_set, files, &|c: &Component| {
+    registration(descriptor_set, files, rules_version, &|c: &Component| {
         names.contains(&c.component_name.as_str())
     })
 }
 
+/// Each kept component of the application registered with its generated
+/// descriptor (ruling R9: the proto is the only declaration), held in a
+/// table local to `register`, so it needs nothing else included and names
+/// nothing beside it.
 fn registration(
     descriptor_set: &[u8],
     files: &[&str],
+    rules_version: &str,
     keep: &dyn Fn(&Component) -> bool,
 ) -> Result<String, CodegenError> {
-    let components = model::components(descriptor_set, files, ALL_KINDS)?;
-    let registrations = application(&components)
+    let (components, descriptors): (Vec<Component>, Vec<crate::descriptor::Descriptor>) =
+        crate::descriptor::build(descriptor_set, files, rules_version)?
+            .into_iter()
+            .unzip();
+    let kept: Vec<&Component> = application(&components)
         .into_iter()
         .filter(|c| keep(c))
+        .collect();
+    let root = root();
+    let entries = descriptors
+        .iter()
+        .filter(|d| kept.iter().any(|c| c.component_name == d.name))
+        .map(|d| {
+            let name = &d.name;
+            let bytes = proc_macro2::Literal::byte_string(&d.encoded);
+            quote!((#name, #bytes))
+        });
+    let registrations = kept
+        .iter()
         .map(|component| {
             let name = ident(&component.name);
             let ty = quote!(crate::adapters::#name);
+            let component_name = &component.component_name;
+            let descriptor =
+                quote!(#root::GeneratedDescriptors::descriptor(DESCRIPTORS, #component_name)?);
             match component.kind {
-                ComponentKind::Aggregate => quote!(registry.aggregate::<#ty>(#ty::default)?;),
-                ComponentKind::ProcessManager => {
-                    quote!(registry.process_manager::<#ty>(#ty::default)?;)
+                ComponentKind::Aggregate | ComponentKind::ProcessManager => {
+                    quote!(registry.aggregate::<#ty>(#descriptor, #ty::default)?;)
                 }
-                ComponentKind::Policy => quote!(registry.policy(#ty::default())?;),
-                ComponentKind::Projector => quote!(registry.projector(#ty::default())?;),
+                ComponentKind::Policy => quote!(registry.policy(#descriptor, #ty::default())?;),
+                ComponentKind::Projector => {
+                    quote!(registry.projector(#descriptor, #ty::default())?;)
+                }
             }
         })
         .collect::<Vec<_>>();
     // Every aggregate remote leaves the body empty: the registry is still
     // taken, for one signature, and bound so the build warns of nothing.
     let unused = registrations.is_empty().then(|| quote!(let _ = registry;));
-    let root = root();
+    let table = (!registrations.is_empty()).then(|| {
+        quote! {
+            const DESCRIPTORS: &[(&str, &[u8])] = &[#(#entries),*];
+        }
+    });
     let doc = [
         format!(" Registers every component of the project with {RUNTIME}, which dispatches"),
         " each through angzarr-router: an application calls this once, at startup.".to_string(),
+        " Each is registered with its generated descriptor, built from its protos at".to_string(),
+        format!(" this build's version, {rules_version:?}: the proto is its only declaration."),
         " Refused as the registry refuses a component: one registered twice, say.".to_string(),
     ];
     let source = file(quote! {
         #(#[doc = #doc])*
         pub fn register(registry: &mut #root::Registry) -> ::core::result::Result<(), #root::Misconfigured> {
+            #table
             #unused
             #(#registrations)*
             ::core::result::Result::Ok(())

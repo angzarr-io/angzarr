@@ -420,20 +420,34 @@ fn test_adapters_match_the_golden_file() {
     golden("buyin.adapters.rs", &source);
 }
 
-/// Each policy's adapter is its kernel `Policy`: its name, its source and
-/// target aggregates, and what it sends (decision 14.126), by full name.
+/// Each policy's adapter is its kernel `Policy` over its source and target
+/// types; its name, aggregates and what it sends (decision 14.126), by full
+/// name, are its generated descriptor's (ruling R9).
 #[test]
 fn test_adapters_name_each_policy_by_its_aggregates() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
     let flat = squash(&source);
     for name in [
-        "Policy for BuyInWalletPolicy { const NAME: &'static str = \"policy-buyin-wallet\"; type Sources = BuyInState; type Target = WalletState;",
-        "const SENDS: &'static [::angzarr_embedded::markup::TypeName] = &[ ::angzarr_embedded::markup::TypeName { package: \"buyin.v1\", name: \"Hold\", }, ::angzarr_embedded::markup::TypeName { package: \"buyin.v1\", name: \"RecordBuyInRefused\", }, ];",
-        "Policy for WalletBuyInPolicy { const NAME: &'static str = \"policy-wallet-buyin\"; type Sources = WalletState; type Target = BuyInState;",
+        "Policy for BuyInWalletPolicy { type Sources = BuyInState; type Target = WalletState;",
+        "Policy for WalletBuyInPolicy { type Sources = WalletState; type Target = BuyInState;",
     ] {
         let name = squash(name);
         assert!(flat.contains(&name), "{name}:\n{source}");
     }
+    let policy = |name: &str| match described(BUYIN, name).kind {
+        Some(angzarr_proto::v1::component_descriptor::Kind::Policy(policy)) => policy,
+        other => panic!("{name} is no policy: {other:?}"),
+    };
+    let buyin_wallet = policy("policy-buyin-wallet");
+    assert_eq!(buyin_wallet.input_aggregates, ["buyin"]);
+    assert_eq!(buyin_wallet.output_aggregate, "wallet");
+    assert_eq!(
+        buyin_wallet.sends,
+        ["buyin.v1.Hold", "buyin.v1.RecordBuyInRefused"]
+    );
+    let wallet_buyin = policy("policy-wallet-buyin");
+    assert_eq!(wallet_buyin.input_aggregates, ["wallet"]);
+    assert_eq!(wallet_buyin.output_aggregate, "buyin");
 }
 
 /// An AGGREGATE_HANDLES command's handler is handed the window and answers
@@ -456,13 +470,25 @@ fn test_only_an_aggregate_handles_handler_takes_the_window() {
     for wanted in [
         "Resolved,WindowOf",
         "::angzarr_embedded::markup::windowed::<OrderState,AddItem,_,_>(cctx,<OrderState>::add_item)?",
-        "conflict:::angzarr_embedded::v1::ConflictMode::AggregateHandlesasi32,refuses:::std::vec![\"window.v1.OrderClosed\".to_string()]",
         "window:WindowOf<Self>,ctx:&Context)->Result<Resolved<Emit<Self>>,Failed<OrderClosed>>",
         "crate::domain::OrderStateInterface::add_item(&self.0,&cmd,window,ctx).map(|resolved|resolved.map(Self::add_item_emits))}",
         "fnadd_note(&self,cmd:AddNote,ctx:&Context)->Result<Emit<Self>,Failed<Unrefusable>>",
     ] {
         assert!(adapters.contains(wanted), "{wanted}:\n{adapters}");
     }
+    let Some(angzarr_proto::v1::component_descriptor::Kind::Aggregate(order)) =
+        described(WINDOW, "order").kind
+    else {
+        panic!("the order is an aggregate");
+    };
+    let add_item = (order.commands.iter())
+        .find(|c| c.type_name == "window.v1.AddItem")
+        .expect("AddItem");
+    assert_eq!(
+        add_item.conflict(),
+        angzarr_proto::v1::ConflictMode::AggregateHandles
+    );
+    assert_eq!(add_item.refuses, ["window.v1.OrderClosed"]);
 }
 
 /// A policy of several sources (decision 14.118) reads the events of each:
@@ -697,10 +723,10 @@ fn test_adapters_allow_an_aggregates_large_failure() {
 #[test]
 fn test_adapters_leave_a_child_policy_to_its_process() {
     let all = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
-    assert!(all.contains("policy-buyin-wallet"), "{all}");
+    assert!(all.contains("for BuyInWalletPolicy"), "{all}");
     let source = adapters(&descriptors(BUYIN), BUYIN, &["policy-buyin-wallet"]).unwrap();
-    assert!(!source.contains("policy-buyin-wallet"), "{source}");
-    assert!(source.contains("policy-wallet-buyin"), "{source}");
+    assert!(!source.contains("BuyInWalletPolicy"), "{source}");
+    assert!(source.contains("for WalletBuyInPolicy"), "{source}");
 }
 
 /// An aggregate served by a child process is no aggregate here: a policy
@@ -1019,20 +1045,32 @@ fn test_complete_of_a_manifest_reports_its_pins_that_drift() {
     );
 }
 
-/// The adapters carry an aggregate's conflict declarations into its
-/// kernel descriptors (decision 14.122), so the descriptor the application
-/// registers judges a stale command as the generated descriptor does: a
-/// command's conflict mode, and each event's commuting events.
+/// The generated descriptor carries an aggregate's conflict declarations
+/// (decision 14.122), so the descriptor the application registers judges a
+/// stale command as the coordinator does: a command's conflict mode, and
+/// each event's commuting events.
 #[test]
 fn test_the_adapters_carry_conflict_modes_and_commuting_pairs() {
+    use angzarr_proto::v1::ConflictMode;
     const FILES: &[&str] = &["commuting/v1/tally.proto"];
-    let source = squash(&adapters(&descriptors(FILES), FILES, &[]).unwrap());
-    for expected in [
-        "type_name:\"commuting.v1.Add\".to_string(),conflict:::angzarr_embedded::v1::ConflictMode::Commutativeasi32",
-        "type_name:\"commuting.v1.Note\".to_string(),conflict:::angzarr_embedded::v1::ConflictMode::Unspecifiedasi32",
-        "type_name:\"commuting.v1.Added\".to_string(),commutes_with:::std::vec![\"commuting.v1.Noted\".to_string()]",
-        "type_name:\"commuting.v1.Noted\".to_string(),commutes_with:::std::vec![\"commuting.v1.Added\".to_string()]",
-    ] {
-        assert!(source.contains(expected), "{expected}:\n{source}");
-    }
+    let name = angzarr_codegen::descriptors(&descriptors(FILES), FILES, "1.0.0").unwrap()[0]
+        .name
+        .clone();
+    let Some(angzarr_proto::v1::component_descriptor::Kind::Aggregate(tally)) =
+        described(FILES, &name).kind
+    else {
+        panic!("the tally is an aggregate");
+    };
+    let conflict = |command: &str| {
+        let found = tally.commands.iter().find(|c| c.type_name == command);
+        found.map(|c| c.conflict()).expect(command)
+    };
+    assert_eq!(conflict("commuting.v1.Add"), ConflictMode::Commutative);
+    assert_eq!(conflict("commuting.v1.Note"), ConflictMode::Unspecified);
+    let commutes = |event: &str| {
+        let found = tally.events.iter().find(|e| e.type_name == event);
+        found.map(|e| e.commutes_with.clone()).expect(event)
+    };
+    assert_eq!(commutes("commuting.v1.Added"), ["commuting.v1.Noted"]);
+    assert_eq!(commutes("commuting.v1.Noted"), ["commuting.v1.Added"]);
 }

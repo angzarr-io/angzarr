@@ -47,7 +47,6 @@ downstream = a policy command down the chain failed, at depth { $depth }: { $err
 sync-deadline-passed = the projector was still running when the call's deadline of { $deadline_ms } ms passed
 projector-panicked = the projector { $name } panicked: { $message }
 policy-output-no-body = a policy's output holds neither a command nor a fact
-unsourced-event = policy "{ $component }" handles { $event_type }, which none of its sources records
 unknown-component = no generated descriptor names the component "{ $component }"
 descriptor-undecodable = the generated descriptor of "{ $component }" does not decode: { $ext_err_txt }
 descriptor-of-another-kind = "{ $component }" is registered as a { $expected }, but its descriptor is a { $component_kind }

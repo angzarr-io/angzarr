@@ -4,6 +4,7 @@
 //! is refused before anything runs; a named projector that fails or
 //! outlasts the deadline fails the call, its decision committed.
 
+use crate::toys::Declares as _;
 use std::future::Future;
 use std::pin::{pin, Pin};
 use std::sync::{Arc, Mutex};
@@ -160,7 +161,7 @@ fn with_views(views: &[&View]) -> Registry {
     let mut registry = registry();
     for view in views {
         registry
-            .projector_handler(&["account"], (*view).clone())
+            .handler_projector(&["account"], (*view).clone())
             .unwrap();
     }
     registry
@@ -431,7 +432,7 @@ fn naming_a_projector_not_subscribed_to_the_aggregate_is_refused_before_anything
     let mut registry = with_views(&[&view]);
     let ledger_view = View::named("ledger-totals");
     registry
-        .projector_handler(&["ledger"], ledger_view.clone())
+        .handler_projector(&["ledger"], ledger_view.clone())
         .unwrap();
     let kernel = Kernel::new(&registry);
     let store = store();
@@ -559,7 +560,7 @@ fn a_named_projector_that_fails_is_tried_once() {
         calls: calls.clone(),
     };
     let mut registry = registry();
-    registry.projector_handler(&["account"], counting).unwrap();
+    registry.handler_projector(&["account"], counting).unwrap();
     let timer = Timer::firing();
     let kernel = Kernel::new(&registry).wait_with(&timer);
     let store = store();
@@ -780,7 +781,7 @@ impl angzarr_router::router::ProjectorHandler for Panicking {
 #[test]
 fn a_named_projector_that_panics_fails_the_call_its_decision_committed() {
     let mut registry = registry();
-    registry.projector_handler(&["account"], Panicking).unwrap();
+    registry.handler_projector(&["account"], Panicking).unwrap();
     let kernel = Kernel::new(&registry);
     let store = store();
 

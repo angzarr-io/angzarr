@@ -66,7 +66,6 @@ impl Aggregate for Tally {
     type Rejection = Infallible;
 
     const NAME: &'static str = "tally";
-    const RULES_VERSION: &'static str = "hand-written";
 
     fn apply(state: &mut TallyState, _event: &Counted, _page: &PageContext<'_>) {
         state.count += 1;

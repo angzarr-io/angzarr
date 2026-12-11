@@ -200,6 +200,7 @@ fn test_register_into_writes_the_generated_register() {
         BUYIN,
         &Includes::embedded(&[&fixtures()]),
         &[],
+        "1.0.0",
     )
     .unwrap();
     let source = std::fs::read_to_string(out.join("angzarr-register.rs")).expect("register");

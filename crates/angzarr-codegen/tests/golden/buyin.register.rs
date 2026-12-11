@@ -3,19 +3,62 @@
 
 /// Registers every component of the project with angzarr_embedded, which dispatches
 /// each through angzarr-router: an application calls this once, at startup.
+/// Each is registered with its generated descriptor, built from its protos at
+/// this build's version, "1.0.0": the proto is its only declaration.
 /// Refused as the registry refuses a component: one registered twice, say.
 pub fn register(
     registry: &mut ::angzarr_embedded::Registry,
 ) -> ::core::result::Result<(), ::angzarr_embedded::Misconfigured> {
+    const DESCRIPTORS: &[(&str, &[u8])] = &[
+        (
+            "wallet",
+            b"\n\x06wallet\x12\x051.0.0\x1A\xA3\x02\n\x06wallet\x12\x16\n\x14buyin.v1.WalletState\x1A?\n\x10buyin.v1.Deposit\x1A\x17buyin.v1.DepositRefused\"\x12buyin.v1.Deposited\x1A:\n\rbuyin.v1.Hold\x1A\x1Abuyin.v1.InsufficientFunds\"\rbuyin.v1.Held\"\x1F\n\x1Dbuyin.v1.BuyInRefusalRecorded\"\x14\n\x12buyin.v1.Deposited\"\x0F\n\rbuyin.v1.Held*<\n\x1Bbuyin.v1.RecordBuyInRefused\x12\x1Dbuyin.v1.BuyInRefusalRecorded",
+        ),
+        (
+            "pmg-buyin",
+            b"\n\tpmg-buyin\x12\x051.0.0\"t\n\x05buyin\x12\x15\n\x13buyin.v1.BuyInState\"\x13buyin.v1.StartBuyIn2\x15buyin.v1.BuyInStarted2\x12buyin.v1.BuyInHeld2\x14buyin.v1.BuyInFailed",
+        ),
+        (
+            "policy-buyin-wallet",
+            b"\n\x13policy-buyin-wallet\x12\x051.0.0*;\n\x05buyin\x12\x06wallet\x1A\rbuyin.v1.Hold\x1A\x1Bbuyin.v1.RecordBuyInRefused",
+        ),
+        (
+            "policy-wallet-buyin",
+            b"\n\x13policy-wallet-buyin\x12\x051.0.0*$\n\x06wallet\x12\x05buyin\x1A\x13buyin.v1.RecordHeld",
+        ),
+    ];
     registry
         .aggregate::<
             crate::adapters::WalletState,
-        >(crate::adapters::WalletState::default)?;
+        >(
+            ::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS, "wallet")?,
+            crate::adapters::WalletState::default,
+        )?;
     registry
-        .process_manager::<
+        .aggregate::<
             crate::adapters::BuyInState,
-        >(crate::adapters::BuyInState::default)?;
-    registry.policy(crate::adapters::BuyInWalletPolicy::default())?;
-    registry.policy(crate::adapters::WalletBuyInPolicy::default())?;
+        >(
+            ::angzarr_embedded::GeneratedDescriptors::descriptor(
+                DESCRIPTORS,
+                "pmg-buyin",
+            )?,
+            crate::adapters::BuyInState::default,
+        )?;
+    registry
+        .policy(
+            ::angzarr_embedded::GeneratedDescriptors::descriptor(
+                DESCRIPTORS,
+                "policy-buyin-wallet",
+            )?,
+            crate::adapters::BuyInWalletPolicy::default(),
+        )?;
+    registry
+        .policy(
+            ::angzarr_embedded::GeneratedDescriptors::descriptor(
+                DESCRIPTORS,
+                "policy-wallet-buyin",
+            )?,
+            crate::adapters::WalletBuyInPolicy::default(),
+        )?;
     ::core::result::Result::Ok(())
 }

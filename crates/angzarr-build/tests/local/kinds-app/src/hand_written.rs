@@ -1,9 +1,9 @@
-//! Components written by hand beside the generated ones, naming nothing of
+//! Components written by hand in place of generated ones, naming nothing of
 //! the generator's but the domain layer's types and the names
-//! (`crate::names`): a projector, angzarr-router's `ProjectorHandler`
-//! registered with `Registry::projector_handler`, and a policy on
-//! angzarr-router's `PolicyDispatch` standing in for the generated one
-//! under its name.
+//! (`crate::names`): the tally, angzarr-router's `ProjectorHandler`, and a
+//! policy on angzarr-router's `PolicyDispatch`, each registered by the
+//! generated one's descriptor (`Registry::described_projector`,
+//! `Registry::described_policy`): the proto stays their only declaration.
 
 use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
@@ -11,12 +11,13 @@ use angzarr_router::policy::{self, PolicyDispatch};
 use angzarr_router::router::ProjectorHandler;
 use prost::Name as _;
 
-/// Counts the ledger's events, a committed book at a time.
+/// Counts the ledger's events, a committed book at a time. Its name is its
+/// descriptor's once registered.
 pub struct Tally;
 
 impl ProjectorHandler for Tally {
     fn name(&self) -> &str {
-        "projector-tally"
+        crate::names::TALLY
     }
 
     async fn dispatch(

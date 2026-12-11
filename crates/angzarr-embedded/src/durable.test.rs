@@ -5,6 +5,7 @@
 //! caller waits for is the caller's: its failure is answered, its line
 //! logged, and nothing kept.
 
+use crate::toys::Declares as _;
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
 
@@ -57,7 +58,7 @@ fn kept(store: &Recording, stream: &Cover) -> Vec<crate::DeadLetter> {
 fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Unlucky).unwrap();
+    registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = Recording::default();
@@ -120,7 +121,7 @@ fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
 fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = Recording::default();
@@ -167,7 +168,7 @@ fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
 fn under_stay_a_policys_bug_is_kept_alone_and_once_across_resumes() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Unlucky).unwrap();
+    registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
@@ -301,7 +302,7 @@ impl angzarr_router::router::ProjectorHandler for Broken {
 fn a_projectors_bug_is_kept_and_answered() {
     let plain = registry();
     let mut registry = registry();
-    registry.projector_handler(&["account"], Broken).unwrap();
+    registry.handler_projector(&["account"], Broken).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = Recording::default();
@@ -408,7 +409,7 @@ fn memory_dead_letters_drain_takes_what_was_written_once() {
 fn a_dead_letter_occurs_at_the_calls_sampled_instant() {
     let plain = registry();
     let mut registry = registry();
-    registry.policy(Unlucky).unwrap();
+    registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = Recording::default();

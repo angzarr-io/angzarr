@@ -2310,6 +2310,28 @@ pub trait LedgerViewInterface {
     ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;
 }
 
+/// TallyInterface: the interface of `kinds.v1.Tally`, generated from its
+/// protos: its implementation, `TallyImpl`, is yours (`angzarr scaffold rust`
+/// writes it once), and the generated adapter (`adapters::Tally`) carries the
+/// markup and calls it.
+///
+/// One async method per projected event, of any of its source aggregates
+/// (`ctx.stream()` says which), returning its `Bug` when the projection fails.
+#[allow(clippy::result_large_err)]
+pub trait TallyInterface {
+    fn posted(
+        &mut self,
+        event: &Posted,
+        ctx: &ProjectionContext,
+    ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;
+
+    fn noted(
+        &mut self,
+        event: &Noted,
+        ctx: &ProjectionContext,
+    ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;
+}
+
 /// A command LedgerAuditPolicy sends that can refuse: what its refusal callback is handed refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerAuditPolicyCommand {

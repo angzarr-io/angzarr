@@ -6,6 +6,7 @@
 //! name with the correlation; the start rule, the correlation it is given,
 //! and a reaction refused for want of an instance.
 
+use crate::toys::Declares as _;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 
@@ -54,10 +55,8 @@ impl Welcome {
 }
 
 impl Policy for Welcome {
-    const NAME: &'static str = "welcome";
     type Sources = Ledger;
     type Target = Account;
-    const SENDS: &'static [TypeName] = &[TypeName::of::<crate::toys::account::cmd::Deposit>()];
 
     fn on_event(
         &self,
@@ -80,6 +79,11 @@ impl Policy for Welcome {
         self.refusals.fetch_add(1, SeqCst);
         Err(crate::no_refusal_handler(refused))
     }
+}
+
+impl crate::toys::DeclaredPolicy for Welcome {
+    const NAME: &'static str = "welcome";
+    const SENDS: &'static [TypeName] = &[TypeName::of::<crate::toys::account::cmd::Deposit>()];
 }
 
 /// The account as a process manager, and the ledger.
@@ -284,8 +288,8 @@ fn a_policy_names_a_process_managers_root_with_the_correlation() {
 #[test]
 fn an_accepted_command_flows_through_both_policies_step_by_step() {
     let mut registry = accounts();
-    registry.policy(Bookkeeping).unwrap();
-    registry.policy(Welcome::by_correlation()).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
+    registry.declared_policy(Welcome::by_correlation()).unwrap();
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
     let recorded = settled(&store, &registry, &log, open(1, 1), 2);
@@ -314,7 +318,7 @@ fn a_reaction_the_framework_refuses_is_dead_lettered() {
     let mut registry = accounts();
     let welcome = Welcome::by_correlation();
     let refusals = Arc::clone(&welcome.refusals);
-    registry.policy(welcome).unwrap();
+    registry.declared_policy(welcome).unwrap();
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
     let answer = handled(&store, &registry, &log, nothing_recorded(5, 2), 2);
@@ -360,7 +364,9 @@ fn a_process_manager_input_in_another_correlation_is_admitted() {
 fn several_correlations_reach_one_process_manager_instance() {
     let shared = correlation(9);
     let mut registry = accounts();
-    registry.policy(Welcome::to(shared.clone())).unwrap();
+    registry
+        .declared_policy(Welcome::to(shared.clone()))
+        .unwrap();
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
     handled(&store, &registry, &log, open(9, 1), 1).unwrap();

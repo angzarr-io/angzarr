@@ -15,7 +15,7 @@ use angzarr_router::router::ProjectorHandler as _;
 
 use super::{
     decode_message, pack_message, AsyncProjector, CommandContext, Failed, PolicyContext, Projected,
-    Projecting, ProjectionContext, Report, RetryableStatus, TypeName, TypedRefusal,
+    Projecting, ProjectionContext, Report, RetryableStatus, TypedRefusal,
 };
 use crate::toys::domain::Refusal;
 use crate::toys::{correlation, instant, AccountEvent, NegativeTotal, Refused, ToyRefusal};
@@ -30,10 +30,6 @@ struct Gated {
 }
 
 impl AsyncProjector for Gated {
-    const NAME: &'static str = "gated";
-    const SOURCES: &'static [&'static str] = &["account"];
-    const PROJECTS: &'static [TypeName] = &[];
-
     fn project<'a>(
         &'a mut self,
         _: &'a prost_types::Any,
@@ -67,7 +63,7 @@ fn gated() -> (Projected<Gated>, Arc<AtomicBool>, Arc<AtomicUsize>) {
         open: Arc::clone(&open),
         projected: Arc::clone(&projected),
     };
-    (Projected::new(projector), open, projected)
+    (Projected::new("gated", projector), open, projected)
 }
 
 /// One account event, as a dispatch hands it.
@@ -253,10 +249,6 @@ fn a_projectors_context_holds_the_whole_metadata() {
 struct Witness(Arc<std::sync::Mutex<Vec<crate::v1::EventMeta>>>);
 
 impl AsyncProjector for Witness {
-    const NAME: &'static str = "witness";
-    const SOURCES: &'static [&'static str] = &["account"];
-    const PROJECTS: &'static [TypeName] = &[];
-
     fn project<'a>(
         &'a mut self,
         _: &'a prost_types::Any,
@@ -271,7 +263,7 @@ impl AsyncProjector for Witness {
 #[test]
 fn a_projector_is_handed_each_events_whole_metadata() {
     let seen = Arc::default();
-    let witness = Projected::new(Witness(Arc::clone(&seen)));
+    let witness = Projected::new("witness", Witness(Arc::clone(&seen)));
     let mut request = request();
     let book = request.events.as_mut().unwrap();
     book.pages[0].meta = Some(full_meta());

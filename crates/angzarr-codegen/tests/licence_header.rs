@@ -109,8 +109,8 @@ fn every_build_output_is_headed() {
     let line = format!("// {HEADER}");
     for source in [
         adapters(&set, BUYIN, &[]).unwrap(),
-        register(&set, BUYIN, &[]).unwrap(),
-        register_only(&set, BUYIN, &[]).unwrap(),
+        register(&set, BUYIN, &[], "1.0.0").unwrap(),
+        register_only(&set, BUYIN, &[], "1.0.0").unwrap(),
         descriptors_rs(&set, BUYIN, &[], "1.0.0").unwrap(),
     ] {
         assert_eq!(first_line(&source), line);

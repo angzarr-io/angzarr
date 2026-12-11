@@ -3,6 +3,7 @@
 //! the trigger's own stream; and each stamped with produced provenance
 //! (decision 14.119).
 
+use crate::toys::Declares as _;
 use angzarr_router::cpb;
 
 use crate::check::Input;
@@ -390,11 +391,8 @@ static WITNESSED: std::sync::Mutex<Vec<crate::v1::EventMeta>> = std::sync::Mutex
 struct Witness;
 
 impl crate::Policy for Witness {
-    const NAME: &'static str = "witness";
     type Sources = crate::toys::Account;
     type Target = crate::toys::Ledger;
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -406,12 +404,18 @@ impl crate::Policy for Witness {
     }
 }
 
+impl crate::toys::DeclaredPolicy for Witness {
+    const NAME: &'static str = "witness";
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+}
+
 #[test]
 fn a_policy_is_handed_its_triggers_whole_metadata() {
     use crate::testing::Harness;
     use crate::toys::{cover, Account, AccountCmd, AccountEvent};
     let mut registry = crate::toys::registry();
-    registry.policy(Witness).unwrap();
+    registry.declared_policy(Witness).unwrap();
     let mut account = Harness::<Account>::new(registry, cover("account", 9));
     account.given([AccountEvent::Opened]);
     account.when(AccountCmd::Deposit(5)).events();
@@ -420,26 +424,12 @@ fn a_policy_is_handed_its_triggers_whole_metadata() {
     assert!(WITNESSED.lock().unwrap().contains(&stored), "{stored:?}");
 }
 
-/// A policy over the account's and the ledger's events, naming `EVENTS`.
-struct Both<const NAMED: usize>;
+/// A policy over the account's and the ledger's events.
+struct Both;
 
-/// What [`Both`] names: a ledger event, an account event, and, with the
-/// third, an event neither records.
-const BOTH_EVENTS: [crate::markup::TypeName; 3] = [
-    crate::markup::TypeName::of::<ledger::Recorded>(),
-    crate::markup::TypeName::of::<crate::toys::account::Opened>(),
-    crate::markup::TypeName {
-        package: "toy.elsewhere.v1",
-        name: "Rang",
-    },
-];
-
-impl<const NAMED: usize> crate::Policy for Both<NAMED> {
-    const NAME: &'static str = "both";
+impl crate::Policy for Both {
     type Sources = (crate::toys::Account, crate::toys::Ledger);
     type Target = crate::toys::Ledger;
-    const EVENTS: &'static [crate::markup::TypeName] = BOTH_EVENTS.split_at(NAMED).0;
-    const SENDS: &'static [crate::markup::TypeName] = &[];
 
     fn on_event(
         &self,
@@ -450,33 +440,39 @@ impl<const NAMED: usize> crate::Policy for Both<NAMED> {
     }
 }
 
-/// A policy's sources are the aggregates of the events it names (decision
-/// 14.118, C-0994): each found among its sources, each once, in the order
-/// first named; a hand-written policy naming none reads every event of
-/// every source.
-#[test]
-fn a_policys_input_aggregates_are_those_of_the_events_it_names() {
-    let named = super::dispatch(Both::<2>).expect("both are sourced");
-    assert_eq!(named.input_aggregates(), ["ledger", "account"]);
-    let ledger_only = super::dispatch(Both::<1>).expect("sourced");
-    assert_eq!(ledger_only.input_aggregates(), ["ledger"]);
-    let every = super::dispatch(Both::<0>).expect("every event");
-    assert_eq!(every.input_aggregates(), ["account", "ledger"]);
+/// [`Both`]'s descriptor, reading `inputs` and sending to `output`.
+fn both(inputs: &[&str], output: &str) -> crate::v1::ComponentDescriptor {
+    crate::toys::policy_descriptor("both", inputs, output, &[])
 }
 
-/// An event none of a policy's sources records has no aggregate to read it
-/// from: the policy is refused, naming it.
+/// A policy's input aggregates are its descriptor's, never its Rust's
+/// (ruling R9; decision 14.118: those of the events its proto names), so
+/// one whose descriptor names only the ledger reads only the ledger, though
+/// its Rust could read both.
 #[test]
-fn a_policy_naming_an_event_none_of_its_sources_records_is_refused() {
-    let refused = super::dispatch(Both::<3>).err();
-    assert_eq!(
-        refused,
-        Some(crate::Misconfigured::UnsourcedEvent {
-            component: "both".to_string(),
-            event_type: "toy.elsewhere.v1.Rang".to_string(),
-        })
-    );
+fn a_policys_input_aggregates_are_its_descriptors() {
     let mut registry = crate::toys::registry();
-    assert_eq!(registry.policy(Both::<3>).err(), refused);
-    assert_eq!(registry.all_policies().count(), 0);
+    registry.policy(both(&["ledger"], "ledger"), Both).unwrap();
+    let registered = registry.all_policies().next().expect("both registered");
+    assert_eq!(registered.sources(), ["ledger"]);
+    assert_eq!(registry.policies("account").count(), 0);
+}
+
+/// A descriptor naming a target or a source the policy's Rust cannot
+/// serve is another policy's: registering by it is refused, naming the
+/// descriptor's component, and nothing is listed.
+#[test]
+fn a_policy_by_another_policys_descriptor_is_refused() {
+    let refused = |descriptor| {
+        let mut registry = crate::toys::registry();
+        let error = registry.policy(descriptor, Both).err();
+        assert_eq!(registry.all_policies().count(), 0);
+        error
+    };
+    let another = Some(crate::Misconfigured::DescriptorNoAggregate {
+        component: "both".to_string(),
+        kind: "COMPONENT_KIND_POLICY".to_string(),
+    });
+    assert_eq!(refused(both(&["ledger"], "account")), another);
+    assert_eq!(refused(both(&["shelf"], "ledger")), another);
 }

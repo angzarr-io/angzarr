@@ -4,6 +4,7 @@ use crate::angzarr_router::cpb::{
     self, upcast_request, upcasted, UpcastRequest, UpcastResponse, Upcasted,
 };
 use crate::toys::prelude::*;
+use crate::toys::Declares as _;
 use crate::v1::{event_page, EventMeta, EventPage};
 use crate::{
     pack, ChainProblem, EventStore, Failure, KernelError, Registry, Stream, UpcastChainError,
@@ -758,7 +759,7 @@ fn a_policy_reacts_to_each_part_of_a_split_event_and_passes_it_once() {
     let mut registry = Registry::new();
     crate::toys::register::<Account>(&mut registry, splitting_account_upcaster()).unwrap();
     crate::toys::register::<Ledger>(&mut registry, Upcaster::new("l", "ledger")).unwrap();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let store = MemoryStore::new();
     let account = cover("account", 1);
     opened(&store, &plain, 1, 0);

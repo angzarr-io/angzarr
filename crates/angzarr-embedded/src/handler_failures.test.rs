@@ -6,6 +6,7 @@
 //! backoff, handed back to a waiting caller or dead-lettered, and where a
 //! policy's position is left.
 
+use crate::toys::Declares as _;
 use std::convert::Infallible;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -306,7 +307,7 @@ fn remote_registry(remote: Boxed) -> Registry {
         .command_handler("ledger", remote, remote_descriptor())
         .unwrap();
     registry
-        .policy_dispatch(
+        .dispatch_policy(
             PolicyDispatch::new("account-ledger", "ledger")
                 .sending([record_type()])
                 .on_event("account", "toy.account.v1.Deposited", |_, _| {
@@ -929,7 +930,7 @@ fn refused_into(error: CodedError) -> (Registry, MemoryStore) {
     crate::toys::register::<Ledger>(&mut registry, Upcaster::new("ledger-upcaster", "ledger"))
         .unwrap();
     registry
-        .policy_dispatch(
+        .dispatch_policy(
             PolicyDispatch::new("account-ledger", "ledger")
                 .sending([record_type()])
                 .on_event("account", "toy.account.v1.Opened", |_, _| {

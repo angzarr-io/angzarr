@@ -8,7 +8,7 @@
 //!
 //! - **inline**, registered in the [`Registry`](super::Registry)
 //!   ([`Registry::projector`](super::Registry::projector),
-//!   [`Registry::projector_handler`](super::Registry::projector_handler)):
+//!   [`Registry::described_projector`](super::Registry::described_projector)):
 //!   the kernel hands it each step's
 //!   committed book of its sources and awaits it before the call returns
 //!   ([`Kernel::handle`](super::Kernel::handle));

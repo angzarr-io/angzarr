@@ -438,16 +438,17 @@ pub trait Aggregate: Sized + 'static {
     type Event: Payload + Clone + Send + Sync + 'static;
     type Rejection: Diagnostic + Send + Sync + 'static;  // what its handlers refuse with
     const NAME: &'static str;                      // the Cover.aggregate; the registry key
-    const RULES_VERSION: &'static str;             // the build's version: env!("CARGO_PKG_VERSION")
     // The event, and where it sits: its cover, sequence and whole EventMeta
     // (for the decision's own event, the event_meta it will be stamped with).
     fn apply(state: &mut Self::State, event: &Self::Event, page: &PageContext<'_>);
 }
 
 impl Registry {
-    pub fn register<D: Aggregate>(&mut self, upcaster: Upcaster,
+    pub fn aggregate<D: Aggregate<State = D> + Routed>(&mut self, descriptor: ComponentDescriptor,
+        factory: impl Fn() -> D + Send + Sync + 'static) -> Result<&mut Self, Misconfigured>;  // generated
+    pub fn register<D: Aggregate>(&mut self, descriptor: ComponentDescriptor, upcaster: Upcaster,
         handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>)
-        -> Result<&mut Self, Misconfigured>;
+        -> Result<&mut Self, Misconfigured>;  // written by hand
     pub fn command_handler(&mut self, aggregate: &str, handler: impl CommandHandler + 'static,
         descriptor: ComponentDescriptor) -> Result<&mut Self, Misconfigured>;
     pub fn remote(&mut self, aggregate: &str, coordinator: impl CoordinatorPort + 'static)
@@ -515,8 +516,8 @@ the edition-not-forked refusal.
 
 **An aggregate is a router table.** `Registry::register` builds angzarr-router's
 `AggregateDispatch` over `D::State`: it folds each event, upcast by the kernel
-before it is handed over, through `D::apply`, and answers
-`D::RULES_VERSION` with every decision, with the state's codec
+before it is handed over, through `D::apply`, and answers its
+descriptor's rules version with every decision, with the state's codec
 (`with_state_codec`: a delivered starting state restored onto a fresh
 state, and the state every answer carries, as `State::snapshot` offers it:
 an answer whose state offers none carries none). The aggregate's
@@ -531,15 +532,17 @@ process behind one) with its `ComponentDescriptor`. `Kernel::handle_any`
 handles books for such an aggregate.
 
 **Where a descriptor comes from** (decision 14.42: no component carries
-one; they are generated). A generated process manager's starting types are
-its proto's: the generated adapter's `markup::ProcessManager::STARTS` lists
-the inputs its proto marks starting, the same list angzarr-build writes
-into its descriptor, and `Registry::process_manager` reads it. A typed aggregate's
-state descriptor is its anchor's (`State::Anchor`) and its rules version
-`D::RULES_VERSION`, which the generated adapter gives as its crate's
-`CARGO_PKG_VERSION`: the version angzarr-build writes into its
-descriptor. An aggregate registered by `Registry::command_handler` is given
-its descriptor: an application's, decoded from the `angzarr-descriptors.rs`
+one; they are generated; ruling R9: the proto is the only declaration).
+Every component is registered with its generated descriptor, and nothing
+its Rust says is read: its kind, rules version (its crate's
+`CARGO_PKG_VERSION`, which angzarr-build writes into it), commands' and
+facts' emits, refusals, conflict modes and roots, a process manager's
+starting types, a policy's sources, target and sends, a projector's
+sources. The generated `register()` holds each component's descriptor and
+registers it by it (`Registry::aggregate` for an aggregate or a process
+manager, by the descriptor's kind; `Registry::policy`;
+`Registry::projector`); a component written by hand is registered by the
+descriptor its proto generates, from the `angzarr-descriptors.rs`
 angzarr-build generates, or, for a child, the one it answers `Describe`
 with (angzarr-embedded-host). The kernel does not read
 `angzarr-descriptors.rs` itself: that would make angzarr-build (angzarr-cli's)
@@ -747,8 +750,8 @@ is given the root.
 
 A rules version is the full version of the build that decides
 (`"1.4.2+build.7"`), never a label chosen by hand: an in-process Rust
-aggregate's is its crate's `CARGO_PKG_VERSION` (`Aggregate::RULES_VERSION`), the
-same value angzarr-build writes into its descriptor, and a child's is its
+aggregate's is its crate's `CARGO_PKG_VERSION`, the value angzarr-build
+writes into its descriptor, and a child's is its
 descriptor's. The aggregate is registered at it; a child restarted on a new
 build is described again and registered at its new version before it gets
 work (C-0563). Every answer reports it, and an answer reporting another
@@ -910,8 +913,8 @@ failure retried under `OnRetryable`, then dead-lettered; its own ABORTED
 is its bug). It
 runs two ways, and a third on [the bus](#the-bus):
 
-- **Inline**, registered (`Registry::projector_handler`, or
-  `Registry::projector` for a generated one): after each step, it is handed
+- **Inline**, registered (`Registry::described_projector`, or
+  `Registry::projector` for a generated one), by its descriptor: after each step, it is handed
   the step's committed book of each of its sources, and awaited before the
   call returns; a failure is the caller's `Failure::Projection`, and the
   commit stands.
@@ -1485,18 +1488,24 @@ impl<'h, S> Bus<'h, S> {
 }
 impl<S: ReadStore + Store + Processed + Watch> angzarr_bus::Bus for Bus<'_, S> {
     type Projector = Box<dyn DynProjectorHandler>;
-    type Policy = BusPolicy;   // BusPolicy::new(policy), ::dispatch, ::component
+    type Policy = BusPolicy;   // BusPolicy::new(descriptor, policy), ::described(descriptor, component)
     type Refused = Misconfigured;
     type Error = KernelError;
 }
 // registration
 impl Registry {
-    pub fn register<D: Aggregate>(&mut self, upcaster: Upcaster,
+    pub fn aggregate<D: Aggregate<State = D> + Routed>(&mut self, descriptor: ComponentDescriptor,
+        factory: impl Fn() -> D + Send + Sync + 'static) -> Result<&mut Self, Misconfigured>;
+    pub fn register<D: Aggregate>(&mut self, descriptor: ComponentDescriptor, upcaster: Upcaster,
         handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>) -> Result<&mut Self, Misconfigured>;
     pub fn command_handler(&mut self, aggregate: &str, handler: impl CommandHandler + 'static,
         descriptor: ComponentDescriptor) -> Result<&mut Self, Misconfigured>;
-    pub fn policy<P: Policy>(&mut self, policy: P) -> Result<&mut Self, Misconfigured>;  // one list, run in registration order
-    pub fn policy_dispatch(&mut self, dispatch: PolicyDispatch) -> Result<&mut Self, Misconfigured>;
+    pub fn policy<P: Policy>(&mut self, descriptor: ComponentDescriptor, policy: P) -> Result<&mut Self, Misconfigured>;  // one list, run in registration order
+    pub fn described_policy(&mut self, descriptor: ComponentDescriptor,
+        policy: impl PolicyComponent + 'static) -> Result<&mut Self, Misconfigured>;
+    pub fn projector<P: AsyncProjector>(&mut self, descriptor: ComponentDescriptor, projector: P) -> Result<&mut Self, Misconfigured>;
+    pub fn described_projector(&mut self, descriptor: ComponentDescriptor,
+        projector: impl ProjectorHandler + 'static) -> Result<&mut Self, Misconfigured>;
     pub fn catalog(&self) -> &Catalog;
 }
 // what is registered, read-only

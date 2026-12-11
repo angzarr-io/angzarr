@@ -122,7 +122,6 @@ pub mod adapters {
         type Event = WalletStateEvent;
         type Rejection = ::angzarr_embedded::markup::TypedRefusal;
         const NAME: &'static str = "wallet";
-        const RULES_VERSION: &'static str = ::core::env!("CARGO_PKG_VERSION");
         fn apply(
             state: &mut Self,
             event: &WalletStateEvent,
@@ -146,40 +145,6 @@ pub mod adapters {
                     crate::domain::WalletStateInterface::apply_held(&mut state.0, event)
                 }
             }
-        }
-        fn commands() -> ::std::vec::Vec<::angzarr_embedded::v1::CommandDescriptor> {
-            ::std::vec![
-                ::angzarr_embedded::v1::CommandDescriptor { type_name :
-                "buyin.v1.Deposit".to_string(), conflict :
-                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
-                ::std::vec!["buyin.v1.DepositRefused".to_string()], emits :
-                ::std::vec!["buyin.v1.Deposited".to_string()], root :
-                ::core::option::Option::None, },
-                ::angzarr_embedded::v1::CommandDescriptor { type_name : "buyin.v1.Hold"
-                .to_string(), conflict :
-                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
-                ::std::vec!["buyin.v1.InsufficientFunds".to_string()], emits :
-                ::std::vec!["buyin.v1.Held".to_string()], root :
-                ::core::option::Option::None, }
-            ]
-        }
-        fn events() -> ::std::vec::Vec<::angzarr_embedded::v1::EventDescriptor> {
-            ::std::vec![
-                ::angzarr_embedded::v1::EventDescriptor { type_name :
-                "buyin.v1.BuyInRefusalRecorded".to_string(), commutes_with :
-                ::std::vec![], }, ::angzarr_embedded::v1::EventDescriptor { type_name :
-                "buyin.v1.Deposited".to_string(), commutes_with : ::std::vec![], },
-                ::angzarr_embedded::v1::EventDescriptor { type_name : "buyin.v1.Held"
-                .to_string(), commutes_with : ::std::vec![], }
-            ]
-        }
-        fn facts() -> ::std::vec::Vec<::angzarr_embedded::v1::FactDescriptor> {
-            ::std::vec![
-                ::angzarr_embedded::v1::FactDescriptor { type_name :
-                "buyin.v1.RecordBuyInRefused".to_string(), emits :
-                ::std::vec!["buyin.v1.BuyInRefusalRecorded".to_string()], root :
-                ::core::option::Option::None, }
-            ]
         }
     }
     impl ::angzarr_embedded::markup::Routed for WalletState {
@@ -353,7 +318,6 @@ pub mod adapters {
         type Event = BuyInStateEvent;
         type Rejection = ::angzarr_embedded::markup::TypedRefusal;
         const NAME: &'static str = "buyin";
-        const RULES_VERSION: &'static str = ::core::env!("CARGO_PKG_VERSION");
         fn apply(
             state: &mut Self,
             event: &BuyInStateEvent,
@@ -380,39 +344,6 @@ pub mod adapters {
                     )
                 }
             }
-        }
-        fn commands() -> ::std::vec::Vec<::angzarr_embedded::v1::CommandDescriptor> {
-            ::std::vec![
-                ::angzarr_embedded::v1::CommandDescriptor { type_name :
-                "buyin.v1.StartBuyIn".to_string(), conflict :
-                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
-                ::std::vec!["buyin.v1.BuyInRefused".to_string()], emits :
-                ::std::vec!["buyin.v1.BuyInStarted".to_string()], root :
-                ::core::option::Option::None, },
-                ::angzarr_embedded::v1::CommandDescriptor { type_name :
-                "buyin.v1.RecordHeld".to_string(), conflict :
-                ::angzarr_embedded::v1::ConflictMode::Unspecified as i32, refuses :
-                ::std::vec!["buyin.v1.BuyInRefused".to_string()], emits :
-                ::std::vec!["buyin.v1.BuyInHeld".to_string()], root :
-                ::core::option::Option::None, }
-            ]
-        }
-        fn events() -> ::std::vec::Vec<::angzarr_embedded::v1::EventDescriptor> {
-            ::std::vec![
-                ::angzarr_embedded::v1::EventDescriptor { type_name :
-                "buyin.v1.BuyInStarted".to_string(), commutes_with : ::std::vec![], },
-                ::angzarr_embedded::v1::EventDescriptor { type_name :
-                "buyin.v1.BuyInHeld".to_string(), commutes_with : ::std::vec![], },
-                ::angzarr_embedded::v1::EventDescriptor { type_name :
-                "buyin.v1.BuyInFailed".to_string(), commutes_with : ::std::vec![], }
-            ]
-        }
-        fn facts() -> ::std::vec::Vec<::angzarr_embedded::v1::FactDescriptor> {
-            ::std::vec![
-                ::angzarr_embedded::v1::FactDescriptor { type_name : "buyin.v1.HoldLost"
-                .to_string(), emits : ::std::vec!["buyin.v1.BuyInFailed".to_string()],
-                root : ::core::option::Option::None, }
-            ]
         }
     }
     impl ::angzarr_embedded::markup::Routed for BuyInState {
@@ -468,14 +399,6 @@ pub mod adapters {
     impl ::angzarr_embedded::markup::Decides<StartBuyIn> for BuyInState {}
     impl ::angzarr_embedded::markup::Decides<RecordHeld> for BuyInState {}
     impl ::angzarr_embedded::markup::Ingests<HoldLost> for BuyInState {}
-    impl ::angzarr_embedded::markup::ProcessManager for BuyInState {
-        const STARTS: &'static [::angzarr_embedded::markup::TypeName] = &[
-            ::angzarr_embedded::markup::TypeName {
-                package: "buyin.v1",
-                name: "StartBuyIn",
-            },
-        ];
-    }
     /// Its snapshots: the implementation's, as its interface takes them.
     impl ::angzarr_embedded::markup::Snapshots for BuyInState {
         type Anchor = crate::domain::BuyInState;
@@ -529,25 +452,8 @@ pub mod adapters {
         }
     }
     impl ::angzarr_embedded::markup::Policy for BuyInWalletPolicy {
-        const NAME: &'static str = "policy-buyin-wallet";
         type Sources = BuyInState;
         type Target = WalletState;
-        const EVENTS: &'static [::angzarr_embedded::markup::TypeName] = &[
-            ::angzarr_embedded::markup::TypeName {
-                package: "buyin.v1",
-                name: "BuyInStarted",
-            },
-        ];
-        const SENDS: &'static [::angzarr_embedded::markup::TypeName] = &[
-            ::angzarr_embedded::markup::TypeName {
-                package: "buyin.v1",
-                name: "Hold",
-            },
-            ::angzarr_embedded::markup::TypeName {
-                package: "buyin.v1",
-                name: "RecordBuyInRefused",
-            },
-        ];
         fn on_refused(
             &self,
             refused: &::angzarr_embedded::markup::Refused,
@@ -625,21 +531,8 @@ pub mod adapters {
         }
     }
     impl ::angzarr_embedded::markup::Policy for WalletBuyInPolicy {
-        const NAME: &'static str = "policy-wallet-buyin";
         type Sources = WalletState;
         type Target = BuyInState;
-        const EVENTS: &'static [::angzarr_embedded::markup::TypeName] = &[
-            ::angzarr_embedded::markup::TypeName {
-                package: "buyin.v1",
-                name: "Held",
-            },
-        ];
-        const SENDS: &'static [::angzarr_embedded::markup::TypeName] = &[
-            ::angzarr_embedded::markup::TypeName {
-                package: "buyin.v1",
-                name: "RecordHeld",
-            },
-        ];
         fn on_refused(
             &self,
             refused: &::angzarr_embedded::markup::Refused,

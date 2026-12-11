@@ -3,6 +3,7 @@
 //! written to the store; and a policy step from an in-process aggregate into
 //! the remote one.
 
+use crate::described::Described as _;
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
@@ -205,7 +206,7 @@ fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
         .unwrap();
     host.register(&mut registry).unwrap();
     registry
-        .policy_dispatch(
+        .dispatch_policy(
             PolicyDispatch::new("table-player", "player")
                 .sending(["test.player.v1.SitDown"])
                 .on_event("table", SEATED, |_, page| {

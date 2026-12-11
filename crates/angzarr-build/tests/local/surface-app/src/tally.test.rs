@@ -1,6 +1,6 @@
 //! The tally, written by hand, beside the generated components.
 
-use angzarr_embedded::{Aggregate, Registry, pack};
+use angzarr_embedded::{Registry, pack};
 
 use super::*;
 use crate::adapters;
@@ -41,5 +41,4 @@ fn a_hand_written_aggregate_works_beside_a_generated_one() {
         registry.catalog().rules_version("tally").as_deref(),
         Some(env!("CARGO_PKG_VERSION"))
     );
-    assert_ne!(Tally::RULES_VERSION, env!("CARGO_PKG_VERSION"));
 }

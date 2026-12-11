@@ -45,20 +45,34 @@ fn test_generated_adapters_use_no_markup_macro() {
     }
 }
 
+/// No adapter declares anything: a name, rules version, descriptor part,
+/// starting type, source list or sends in Rust would be a second
+/// declaration beside the proto's (ruling R9), and the kernel reads the
+/// generated descriptor the adapter is registered with.
+#[test]
+fn test_no_adapter_declares_what_its_descriptor_declares() {
+    for files in FIXTURES {
+        let source = adapters(&descriptors(files), files, &[]).unwrap();
+        for declaration in DECLARATIONS {
+            assert!(!source.contains(declaration), "{declaration}:\n{source}");
+        }
+    }
+}
+
 /// Each command's descriptor is its proto's: exactly its emits, not every
-/// event of the aggregate, and its root field.
+/// event of the aggregate.
 #[test]
 fn test_a_generated_command_descriptor_carries_its_exact_emits() {
     let files = &["kinds/v1/kinds.proto"];
-    let source = adapters(&descriptors(files), files, &[]).unwrap();
-    let flat = source.replace([' ', '\n'], "");
-    assert!(!flat.contains("every_event"), "{source}");
-    assert!(
-        flat.contains("type_name:\"kinds.v1.Maybe\".to_string(),"),
-        "{source}"
-    );
-    assert!(
-        flat.contains("emits:::std::vec![\"kinds.v1.Posted\".to_string()],"),
-        "{source}"
-    );
+    let Some(angzarr_proto::v1::component_descriptor::Kind::Aggregate(ledger)) =
+        described(files, "ledger").kind
+    else {
+        panic!("the ledger is an aggregate");
+    };
+    let maybe = ledger
+        .commands
+        .iter()
+        .find(|c| c.type_name == "kinds.v1.Maybe")
+        .expect("the ledger's Maybe");
+    assert_eq!(maybe.emits, ["kinds.v1.Posted"]);
 }
