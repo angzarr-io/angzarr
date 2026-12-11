@@ -305,11 +305,11 @@ impl Registry {
     /// another process behind one), described by `descriptor`, its
     /// generated `ComponentDescriptor` (decision 14.42: angzarr-build's
     /// `angzarr-descriptors.rs`, or the one a child answers `Describe`
-    /// with). The kernel knows only what the descriptor says: its kind,
-    /// its state's descriptor, its rules version, which its events are
-    /// stamped with, and a process manager's starting types. Refused as
-    /// [`validate_descriptor`](super::validate_descriptor) refuses it, and
-    /// for a descriptor of another aggregate than `aggregate`. Its streams are dispatched like any
+    /// with). The kernel knows only what the descriptor says: its state's
+    /// descriptor and its rules version, which its events are stamped
+    /// with. Refused as [`validate_descriptor`](super::validate_descriptor)
+    /// refuses it, and for a descriptor of another aggregate than
+    /// `aggregate`. Its streams are dispatched like any
     /// aggregate's; with no typed [`Aggregate`] behind it, what a chain recorded
     /// of it is its pages alone ([`Recorded::events`](super::Recorded::events)
     /// decodes a typed aggregate's).

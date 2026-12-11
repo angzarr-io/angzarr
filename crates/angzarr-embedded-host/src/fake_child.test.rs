@@ -25,8 +25,11 @@
 //!
 //! `ANGZARR_FAKE_KIND` makes it another kind (unset: an aggregate):
 //!
-//! - `process_manager`: a process manager whose starting types are
-//!   `ANGZARR_FAKE_STARTING`'s, comma-separated, handling as above;
+//! - `process_manager`: a `ProcessManagerService` of `ANGZARR_FAKE_INPUT`'s
+//!   events whose starting types are `ANGZARR_FAKE_STARTING`'s,
+//!   comma-separated, answering each event it is handed with one own
+//!   [`noted`] event (its value the instance's next sequence) caused by
+//!   it, and a refusal with nothing;
 //! - `policy`: a `PolicyService` from `ANGZARR_FAKE_INPUT` to
 //!   `ANGZARR_FAKE_TARGET`, reacting to a `...Seated` event with
 //!   [`HOLD`] and a `...SeatedBig` one with [`HOLD_TOO_MUCH`], each to the
@@ -40,8 +43,9 @@
 //!   and the first time only, `...Flaky` UNAVAILABLE (`VIEW_DB_DOWN`) and
 //!   `...Stale` ABORTED (`VIEW_STALE`).
 //!
-//! A policy or projector appends a line to `ANGZARR_FAKE_LOG` for each
-//! call: `handle <type>` per event, `refused <typed refusal type URL>`.
+//! A policy, projector or process manager appends a line to
+//! `ANGZARR_FAKE_LOG` for each call: `handle <type>` per event, `refused
+//! <typed refusal type URL>`.
 //!
 //! - `upcaster`: an upcaster sidecar (decision 14.39), serving
 //!   `UpcasterService` and gRPC health (no descriptor), answering each
@@ -87,6 +91,9 @@ use angzarr_proto_component::v1::component_service_server::{
     ComponentService, ComponentServiceServer,
 };
 use angzarr_proto_component::v1::policy_service_server::{PolicyService, PolicyServiceServer};
+use angzarr_proto_component::v1::process_manager_service_server::{
+    ProcessManagerService, ProcessManagerServiceServer,
+};
 use angzarr_proto_component::v1::projector_service_server::{
     ProjectorService, ProjectorServiceServer,
 };
@@ -215,9 +222,6 @@ const ANSWERED: &[&str] = &[
     "examples.blackjack.SitDown",
     "examples.blackjack.Hang",
     "examples.blackjack.Die",
-    "test.pm.v1.Open",
-    "test.pm.v1.Reopen",
-    "test.pm.v1.Close",
 ];
 
 /// The fake's command descriptors: [`REFUSING`], declaring [`refusal`]'s
@@ -562,6 +566,9 @@ fn serve(name: String, close_stdout: bool, flood: bool) -> ! {
             kind::PROJECTOR => server
                 .add_service(ComponentServiceServer::new(fake.clone()))
                 .add_service(ProjectorServiceServer::new(fake)),
+            kind::PROCESS_MANAGER => server
+                .add_service(ComponentServiceServer::new(fake.clone()))
+                .add_service(ProcessManagerServiceServer::new(fake)),
             _ => server
                 .add_service(ComponentServiceServer::new(fake.clone()))
                 .add_service(CommandHandlerServiceServer::new(fake)),
@@ -742,6 +749,10 @@ impl ComponentService for Fake {
             kind::PROCESS_MANAGER => Kind::ProcessManager(pb::ProcessManagerDescriptor {
                 aggregate: aggregate.clone(),
                 state,
+                input_aggregates: [env(INPUT_ENV)]
+                    .into_iter()
+                    .filter(|d| !d.is_empty())
+                    .collect(),
                 starting_types: env(STARTING_ENV)
                     .split(',')
                     .filter(|t| !t.is_empty())
@@ -938,6 +949,45 @@ impl ProjectorService for Fake {
             }
         }
         Ok(Response::new(cpb::ProjectResponse { projection: None }))
+    }
+}
+
+#[tonic::async_trait]
+impl ProcessManagerService for Fake {
+    async fn react(
+        &self,
+        request: Request<cpb::ProcessManagerRequest>,
+    ) -> Result<Response<cpb::ProcessManagerResponse>, Status> {
+        let request = request.into_inner();
+        let book = request.events.unwrap_or_default();
+        let next = request.history.as_ref().map_or(0, pb::EventBook::head);
+        let mut events = Vec::new();
+        for (page, next) in book.pages.iter().zip(next..) {
+            let type_url = angzarr_router::page_event(page).map_or("", |a| a.type_url.as_str());
+            log(&format!("handle {type_url}"));
+            events.push(cpb::ProcessManagerEvent {
+                event: Some(noted(next)),
+                cause: page.sequence,
+            });
+        }
+        Ok(Response::new(cpb::ProcessManagerResponse {
+            events,
+            rules_version: rules_version(),
+            ..cpb::ProcessManagerResponse::default()
+        }))
+    }
+
+    async fn react_to_refusal(
+        &self,
+        request: Request<cpb::ProcessManagerReactToRefusalRequest>,
+    ) -> Result<Response<cpb::ProcessManagerResponse>, Status> {
+        let refused = request.into_inner().refused.unwrap_or_default();
+        let typed = (refused.refusal.as_ref()).map_or(String::new(), |any| any.type_url.clone());
+        log(&format!("refused {typed}"));
+        Ok(Response::new(cpb::ProcessManagerResponse {
+            rules_version: rules_version(),
+            ..cpb::ProcessManagerResponse::default()
+        }))
     }
 }
 

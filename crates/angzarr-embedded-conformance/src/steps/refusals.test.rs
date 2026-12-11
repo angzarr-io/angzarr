@@ -221,10 +221,6 @@ async fn records_buy_in(
     }
     w.begin();
     let aggregate = w.aggregate_of(&name);
-    // BuyIn's handler records its event as it starts an instance.
-    w.aggregate(&aggregate)
-        .starting
-        .push(format!("Record{event}"));
     let cover = Cover {
         edition: (!edition.is_empty()).then_some(edition),
         ..w.cover(&aggregate, &correlation)

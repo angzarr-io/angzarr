@@ -53,7 +53,7 @@
 //!    first; an input to an edition stream not forked there is refused
 //!    (decision 14.107); then the command id is looked up on the addressed
 //!    stream, and the kernel admits the input (deduplication by the events
-//!    found, a process manager's start rule by its type after upcasting).
+//!    found, a marked `(root)` on its own stream).
 //!    Events found are answered [`Handled::Duplicate`], and nothing below
 //!    runs. (Loading first closes the race in which a retry's lookup misses
 //!    an original that commits before the retry loads.)

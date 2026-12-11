@@ -550,11 +550,7 @@ fn a_policys_fact_its_unreachable_destination_fails_holds_the_policy() {
         .command_handler(
             "ledger",
             Answering(down()),
-            crate::toys::descriptor_of::<crate::toys::Ledger>(
-                crate::v1::ComponentKind::Aggregate,
-                "v2",
-                &[],
-            ),
+            crate::toys::descriptor_of::<crate::toys::Ledger>("v2"),
         )
         .unwrap();
     registry.component_policy(FactToLedger, "ledger").unwrap();
@@ -631,11 +627,7 @@ fn against_ledger_answering(
         .command_handler(
             "ledger",
             Answering(answer),
-            crate::toys::descriptor_of::<crate::toys::Ledger>(
-                crate::v1::ComponentKind::Aggregate,
-                "v2",
-                &[],
-            ),
+            crate::toys::descriptor_of::<crate::toys::Ledger>("v2"),
         )
         .unwrap();
     let translates = Arc::new(AtomicUsize::new(0));

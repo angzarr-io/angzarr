@@ -17,8 +17,8 @@
 //!    the head, then the events after it), refuse an input to an edition
 //!    stream not forked there (the not-forked rule, decision 14.107),
 //!    **then** look the command id up (the store's `find_command`), and
-//!    [`admit`] the input (deduplication by the events found, a process
-//!    manager's start rule). Events found are answered
+//!    [`admit`] the input (deduplication by the events found, a marked
+//!    `(root)` on its own stream). Events found are answered
 //!    [`Deduplicated::Duplicate`], and nothing below runs. The load comes
 //!    first so that a concurrent commit of the same command (a retry
 //!    racing its original) can never slip between the two reads unseen.
@@ -240,13 +240,7 @@ pub(crate) async fn deduplicate<P: Port>(
         .find_command(command.cover(), command.command_id())
         .await
         .map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
-    match admit(
-        registry,
-        &command,
-        &loaded.current,
-        recorded,
-        loaded.head > 0,
-    )? {
+    match admit(registry, &command, &loaded.current, recorded)? {
         Admitted::Duplicate(pages) => Ok(Deduplicated::Duplicate {
             events: Box::new(EventBook {
                 cover: Some(command.cover().clone()),
@@ -303,24 +297,19 @@ pub(crate) enum Admitted {
 
 /// Admission, the kernel's own (decision 14.42; the router admits
 /// nothing): what an input meets before its handler runs, from what
-/// step 3 read (`recorded`, the events found under its id; whether its
-/// stream `exists`), in order:
+/// step 3 read (`recorded`, the events found under its id), in order:
 /// 1. events found under its id are [`Admitted::Duplicate`];
 /// 2. an input whose type marks a `(root)` field, upcast, must be on the
 ///    stream the field names, else INVALID_ARGUMENT
-///    `ANGZARR_REASON_NOT_ITS_STREAM` (decision 14.150; `root::its_stream`);
-/// 3. a process manager's start rule: with no instance, an input whose type
-///    after upcasting (`current`) is not one of its starting types is not
-///    delivered, FAILED_PRECONDITION `ANGZARR_REASON_PM_NO_INSTANCE`, naming
-///    its stream and type: a command is refused, and a fact, which is never
-///    refused, fails so too, its chain dead-lettering it (C-0593). Its
-///    upcast's failure is [`KernelError::Upcast`].
+///    `ANGZARR_REASON_NOT_ITS_STREAM` (decision 14.150; `root::its_stream`).
+///
+/// A payload whose upcast failed is not read here: its dispatch is the
+/// upcast's failure.
 pub(crate) fn admit(
     registry: &Registry,
     command: &Identified,
     current: &Result<Any, UpcastError>,
     recorded: Vec<EventPage>,
-    exists: bool,
 ) -> Result<Admitted, Failure<Rejected>> {
     if !recorded.is_empty() {
         return Ok(Admitted::Duplicate(recorded));
@@ -333,31 +322,7 @@ pub(crate) fn admit(
             super::root::its_stream(command.cover(), current, &root)?;
         }
     }
-    let Some(starting) = registry.catalog().starting_types(command.aggregate()) else {
-        return Ok(Admitted::Dispatch);
-    };
-    if exists {
-        return Ok(Admitted::Dispatch);
-    }
-    let current = current.as_ref().map_err(|error| {
-        Failure::Kernel(KernelError::Upcast {
-            stream: command.cover().clone(),
-            error: error.clone(),
-        })
-    })?;
-    if starting.contains(type_name(&current.type_url)) {
-        return Ok(Admitted::Dispatch);
-    }
-    Err(Failure::Kernel(KernelError::Router(route::spec_coded(
-        AngzarrReason::PmNoInstance,
-        [
-            (args::STREAM.to_string(), cover_text(command.cover())),
-            (
-                args::TYPE_URL.to_string(),
-                command.payload().type_url.clone(),
-            ),
-        ],
-    ))))
+    Ok(Admitted::Dispatch)
 }
 
 /// `command`'s payload upcast through its aggregate's port (decision 14.39),

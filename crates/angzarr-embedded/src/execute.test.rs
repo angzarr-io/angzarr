@@ -64,7 +64,7 @@ impl<D: Aggregate> Stream<D> {
             .map(Envelope::page)
             .collect();
         let current = upcast(registry, &command).await;
-        match admit(registry, &command, &current, recorded, head > 0)? {
+        match admit(registry, &command, &current, recorded)? {
             Admitted::Duplicate(_) => return Ok(Executed::Duplicate(&self.events[found])),
             Admitted::Dispatch => {}
         }

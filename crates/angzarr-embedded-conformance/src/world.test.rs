@@ -14,10 +14,9 @@ use std::time::Duration;
 use angzarr_embedded::testing::{Logged, MemoryStore, Ready as _, Samples};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
-    ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
-    EditionCreated, EventMeta, EventPage, FactOrigin, FactPage, Handling, MetaEvent,
-    PolicyDescriptor, ProcessManagerDescriptor, ProjectorDescriptor, ReferenceBook, Sequence,
-    Snapshot, StateDescriptor, Uuid,
+    ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, Cover, EditionCreated,
+    EventMeta, EventPage, FactOrigin, FactPage, Handling, MetaEvent, PolicyDescriptor,
+    ProjectorDescriptor, ReferenceBook, Sequence, Snapshot, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
     Answer, Answered as PortAnswer, Any, Coordinated, CoordinatorPort, EventStore, Failure, Input,
@@ -33,12 +32,9 @@ use crate::tests::upcasting::{Port, Sidecar};
 /// An aggregate as its descriptor registers it, and the business process
 /// behind it.
 pub(crate) struct Aggregate {
-    pub(crate) kind: ComponentKind,
     pub(crate) rules_version: String,
     /// The state message's full name, no type URL prefix (decision 14.101).
     pub(crate) state_type: String,
-    /// A process manager's starting input types, by bare name.
-    pub(crate) starting: Vec<String>,
     pub(crate) business: Arc<Business>,
 }
 
@@ -360,7 +356,6 @@ impl Coordinator {
             let state_type = format!("{package}{}State", camel(name));
             let rules_version = "1.4.2+build.7";
             Aggregate {
-                kind: ComponentKind::Aggregate,
                 rules_version: rules_version.to_string(),
                 business: Arc::new(Business::new(
                     &package,
@@ -369,7 +364,6 @@ impl Coordinator {
                     &store,
                 )),
                 state_type,
-                starting: Vec::new(),
             }
         })
     }
@@ -652,30 +646,16 @@ impl Coordinator {
             .filter(|(name, _)| !self.absent.contains(*name))
             .filter(|(name, _)| !self.remotes.contains_key(*name));
         for (name, aggregate) in present {
-            let package = package(name);
             let state = Some(StateDescriptor {
                 type_name: aggregate.state_type.clone(),
             });
-            let kind = match aggregate.kind {
-                ComponentKind::ProcessManager => {
-                    component_descriptor::Kind::ProcessManager(ProcessManagerDescriptor {
-                        aggregate: name.clone(),
-                        state,
-                        starting_types: (aggregate.starting.iter())
-                            .map(|s| format!("{package}{s}"))
-                            .collect(),
-                        events: aggregate.business.own_events(),
-                        ..ProcessManagerDescriptor::default()
-                    })
-                }
-                _ => component_descriptor::Kind::Aggregate(AggregateDescriptor {
-                    aggregate: name.clone(),
-                    state,
-                    commands: aggregate.business.command_descriptors(),
-                    events: aggregate.business.event_descriptors(),
-                    facts: aggregate.business.fact_descriptors(),
-                }),
-            };
+            let kind = component_descriptor::Kind::Aggregate(AggregateDescriptor {
+                aggregate: name.clone(),
+                state,
+                commands: aggregate.business.command_descriptors(),
+                events: aggregate.business.event_descriptors(),
+                facts: aggregate.business.fact_descriptors(),
+            });
             let descriptor = ComponentDescriptor {
                 name: name.clone(),
                 rules_version: aggregate.rules_version.clone(),

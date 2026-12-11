@@ -1117,11 +1117,7 @@ mod upcasting {
                     inner: Box::new(inner),
                     seen: Arc::clone(&seen),
                 },
-                crate::toys::descriptor_of::<Account>(
-                    crate::v1::ComponentKind::Aggregate,
-                    "v2",
-                    &[],
-                ),
+                crate::toys::descriptor_of::<Account>("v2"),
             )
             .unwrap();
         registry.upcast_with("account", upcaster).unwrap();
@@ -1315,11 +1311,7 @@ mod upcasting {
                     inner: Box::new(inner),
                     seen: Arc::clone(&seen),
                 },
-                crate::toys::descriptor_of::<Account>(
-                    crate::v1::ComponentKind::Aggregate,
-                    "v2",
-                    &[],
-                ),
+                crate::toys::descriptor_of::<Account>("v2"),
             )
             .unwrap();
         registry.upcast_with("account", upcaster).unwrap();
@@ -1424,164 +1416,23 @@ mod upcasting {
 }
 
 mod admission {
-    //! Admission is the kernel's own (decision 14.42): deduplication and a
-    //! process manager's start rule, by the input's type name after
-    //! upcasting against the descriptor's `starting_types`.
-    use std::sync::Arc;
-
-    use crate::angzarr_router::error::CodedError;
-    use crate::angzarr_router::router::CommandHandler;
-    use crate::toys::prelude::*;
-    use crate::toys::{
-        at, command, cover, fact, handlers, payloads, Account, AccountCmd, AccountEvent,
-        AccountFact, Edit,
-    };
-    use crate::v1::DeliveryOutcome;
-    use crate::{DeadLetterStore, Failure, Handled, KernelError, Payload, Registry};
-    use angzarr_proto::v1 as pb;
-
-    /// The account's table, as a process manager: its descriptor (in
-    /// [`registry`]) has it started only by `Open`.
-    struct AsProcessManager(Box<dyn crate::angzarr_router::router::DynCommandHandler>);
-
-    impl CommandHandler for AsProcessManager {
-        fn name(&self) -> &str {
-            self.0.name()
-        }
-        fn command_types(&self) -> Vec<String> {
-            self.0.command_types()
-        }
-        async fn handle(
-            &self,
-            req: &crate::angzarr_router::cpb::HandleRequest,
-        ) -> Result<crate::angzarr_router::cpb::HandleResponse, CodedError> {
-            self.0.handle(req).await
-        }
-        async fn record(
-            &self,
-            req: &crate::angzarr_router::cpb::RecordRequest,
-        ) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
-            self.0.record(req).await
-        }
-    }
-
-    fn registry() -> Registry {
-        let table = crate::route::table::<Account>(
-            Arc::new(crate::toys::account::AccountState::default),
-            "v2",
-        );
-        let inner = handlers::<Account>()(table);
-        let mut registry = Registry::new();
-        registry
-            .command_handler(
-                "account",
-                AsProcessManager(Box::new(inner)),
-                crate::toys::descriptor_of::<Account>(
-                    pb::ComponentKind::ProcessManager,
-                    "v2",
-                    &["toy.account.cmd.v1.Open"],
-                ),
-            )
-            .unwrap();
-        registry
-    }
-
-    /// `book` handled at `seconds`, with no retries: what an accepted
-    /// command came to. No command these tests send is refused by its
-    /// aggregate, so a refusal panics.
-    fn any(
-        store: &MemoryStore,
-        registry: &Registry,
-        book: crate::v1::CommandBook,
-        seconds: i64,
-    ) -> Result<Handled, Failure<std::convert::Infallible>> {
-        let log = crate::MemoryDeadLetters::new();
-        let answer = crate::Kernel::new(registry)
-            .log_with(&log)
-            .on_retryable(crate::toys::no_retries())
-            .handle_any(store, book, &at(seconds))
-            .ready()?;
-        Ok(crate::toys::accepted(answer))
-    }
-
-    /// `book`, a fact, recorded at `seconds`, with no retries.
-    fn recorded(
-        store: &MemoryStore,
-        registry: &Registry,
-        book: crate::v1::ReferenceBook,
-        seconds: i64,
-    ) -> Result<Handled, Failure<std::convert::Infallible>> {
-        let log = crate::MemoryDeadLetters::new();
-        crate::Kernel::new(registry)
-            .log_with(&log)
-            .on_retryable(crate::toys::no_retries())
-            .record_any(store, book, &at(seconds))
-            .ready()
-    }
-
-    #[test]
-    fn a_non_starting_command_for_a_pm_with_no_instance_is_refused_by_the_kernel() {
-        let registry = registry();
-        let store = MemoryStore::new();
-        let stream = cover("account", 1);
-
-        let deposit = command(stream.clone(), AccountCmd::Deposit(5).to_any()).id(2);
-        let refused = any(&store, &registry, deposit, 10).err().unwrap();
-        let Failure::Kernel(KernelError::Router(error)) = &refused else {
-            panic!("the framework's key, never a typed refusal: {refused:?}");
-        };
-        assert_eq!(error.code, "ANGZARR_REASON_PM_NO_INSTANCE");
-        assert_eq!(
-            error.grpc,
-            crate::angzarr_router::error::GrpcCode::FailedPrecondition
-        );
-        assert_eq!(refused.recovery(), crate::Recovery::Business);
-        assert!(pages(&store, &stream).is_empty(), "nothing written");
-
-        // A non-starting fact is never dead-lettered (decision 14.120):
-        // its sender is answered the same key, and retries; no letter is
-        // kept.
-        let paid = fact(
-            stream.clone(),
-            AccountFact::PaymentReceived(5).to_any(),
-            "pi_1",
-        );
-        let failure = recorded(&store, &registry, paid, 11).err().unwrap();
-        let Failure::Kernel(KernelError::Router(error)) = &failure else {
-            panic!("the framework's key: {failure:?}");
-        };
-        assert_eq!(error.code, "ANGZARR_REASON_PM_NO_INSTANCE");
-        let kept = store.dead_letters(sref(&stream)).ready().unwrap();
-        assert!(kept.is_empty(), "no fact is dead-lettered: {kept:?}");
-        assert!(pages(&store, &stream).is_empty(), "nothing written");
-
-        // A starting type starts it; then any input is dispatched.
-        let open = || command(stream.clone(), AccountCmd::Open.to_any()).id(1);
-        any(&store, &registry, open(), 12).unwrap();
-        let deposit = command(stream.clone(), AccountCmd::Deposit(5).to_any()).id(3);
-        let handled = any(&store, &registry, deposit, 13).unwrap();
-        assert_eq!(
-            payloads::<AccountEvent>(&handled.books()),
-            [AccountEvent::Deposited(5)]
-        );
-
-        // The kernel deduplicates.
-        let retry = any(&store, &registry, open(), 14).unwrap();
-        assert_eq!(retry.delivery(), DeliveryOutcome::Duplicate);
-    }
+    //! Admission is the kernel's own (decision 14.42): deduplication, and
+    //! an input marking its `(root)` on the stream it names.
+    use crate::toys::{at, cover, AccountFact};
+    use crate::Payload;
 
     /// A fact's causation is not admission's to read (decision 14.69): a
     /// policy's fact names its trigger in another stream, and is admitted
-    /// as any input is, by the start rule alone.
+    /// as any input is.
     #[test]
     fn a_reactions_fact_is_admitted_whatever_stream_its_causation_names() {
         use super::super::{admit, Admitted};
         use crate::v1::{fact_page, FactPage, Produced, ReferenceBook};
-        let registry = registry();
+        let registry = crate::toys::registry();
         for trigger in [1, 2] {
             let trigger = crate::v1::EventRef {
                 stream: Some(cover("account", trigger)),
-                sequence: Some(pb::Sequence::at(0)),
+                sequence: Some(crate::v1::Sequence::at(0)),
             };
             let book = ReferenceBook {
                 cover: Some(cover("account", 1)),
@@ -1601,47 +1452,10 @@ mod admission {
                 .identify(&at(1));
             let current = Ok(fact.payload().clone());
             assert_eq!(
-                admit(&registry, &fact, &current, Vec::new(), true).unwrap(),
+                admit(&registry, &fact, &current, Vec::new()).unwrap(),
                 Admitted::Dispatch
             );
         }
-    }
-
-    #[test]
-    fn a_start_rule_on_a_payload_that_did_not_upcast_is_the_upcasts_failure() {
-        use super::super::{admit, Admitted};
-        use crate::{check, KernelError, UpcastError};
-        let registry = registry();
-        let deposit = command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(2);
-        let identified = check(deposit, registry.catalog()).unwrap().identify(&at(1));
-        let failed: Result<crate::Any, UpcastError> = Err(UpcastError::Rule {
-            source: "toy.account.cmd.v1.Deposit".to_string(),
-            error: coded_diagnostic::Report::new("toy-broken"),
-        });
-        let refused = admit(&registry, &identified, &failed, Vec::new(), false)
-            .err()
-            .unwrap();
-        assert!(
-            matches!(refused, Failure::Kernel(KernelError::Upcast { .. })),
-            "{refused:?}"
-        );
-        // An instance exists: no start rule, so the type is not read here.
-        assert_eq!(
-            admit(&registry, &identified, &failed, Vec::new(), true).unwrap(),
-            Admitted::Dispatch
-        );
-        // An aggregate has no start rule.
-        let aggregate = crate::toys::registry();
-        let identified = check(
-            command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(2),
-            aggregate.catalog(),
-        )
-        .unwrap()
-        .identify(&at(1));
-        assert_eq!(
-            admit(&aggregate, &identified, &failed, Vec::new(), false).unwrap(),
-            Admitted::Dispatch
-        );
     }
 }
 

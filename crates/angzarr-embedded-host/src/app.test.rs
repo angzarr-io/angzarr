@@ -1143,11 +1143,44 @@ mod exposure_edges {
         };
         config.store.in_memory = true;
         run_config(&config, move |registry: &mut Registry| {
-            let described = descriptor_of("quiet", kind, &["test.meet.v1.Meet"]);
-            registry.command_handler("quiet", Quiet, described)?;
+            let mut described = descriptor_of("quiet", kind, &["test.meet.v1.Met"]);
+            match &mut described.kind {
+                Some(angzarr_embedded::v1::component_descriptor::Kind::ProcessManager(pm)) => {
+                    pm.input_aggregates = vec!["meeting".to_string()];
+                    registry.process_manager(described, QuietManager)?;
+                }
+                _ => {
+                    registry.command_handler("quiet", Quiet, described)?;
+                }
+            }
             Ok(())
         })
         .await
+    }
+
+    /// A process manager answering every event with nothing.
+    struct QuietManager;
+
+    impl angzarr_embedded::angzarr_router::router::ProcessManagerHandler for QuietManager {
+        fn name(&self) -> &str {
+            "QuietManager"
+        }
+
+        async fn react(
+            &self,
+            _: &angzarr_embedded::angzarr_router::cpb::ProcessManagerRequest,
+        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProcessManagerResponse, CodedError>
+        {
+            Ok(Default::default())
+        }
+
+        async fn react_to_refusal(
+            &self,
+            _: &angzarr_embedded::angzarr_router::cpb::ProcessManagerReactToRefusalRequest,
+        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProcessManagerResponse, CodedError>
+        {
+            Ok(Default::default())
+        }
     }
 
     /// Only an aggregate is served through the listener: an aggregate exposed

@@ -2732,9 +2732,6 @@ mod handler_failures_tests;
 
 // A process manager registered as an aggregate: its start rule, its
 // correlation, and the policies that name its instance.
-#[cfg(test)]
-#[path = "process_manager_aggregate.test.rs"]
-mod process_manager_aggregate_tests;
 
 // Projectors run after the commit: their failures, and the aggregates
 // each is handed the books of.
