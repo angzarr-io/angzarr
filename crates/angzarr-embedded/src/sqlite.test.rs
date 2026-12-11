@@ -125,6 +125,14 @@ impl Aggregate for Tally {
     fn apply(state: &mut Count, event: &Added, _: &crate::PageContext<'_>) {
         state.n += event.n;
     }
+
+    fn commands() -> Vec<crate::v1::CommandDescriptor> {
+        crate::toys::toy_commands::<Self>()
+    }
+
+    fn facts() -> Vec<crate::v1::FactDescriptor> {
+        crate::toys::toy_facts::<Self>()
+    }
 }
 
 /// The tally's handler, on the router's table. A negative `n` is a bug

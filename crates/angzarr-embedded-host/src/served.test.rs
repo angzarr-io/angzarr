@@ -16,7 +16,7 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::router::CommandHandler;
 use angzarr_embedded::v1::{
     component_descriptor, AggregateDescriptor, CommandDescriptor, ComponentDescriptor, Cover,
-    EventPage, StateDescriptor, Uuid,
+    EventPage, FactDescriptor, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{Any, Registry, Sampled, Timestamp};
 /// The App as angzarr-embedded-serve links it: this crate built as a
@@ -109,13 +109,23 @@ fn table_descriptor() -> ComponentDescriptor {
             state: Some(StateDescriptor {
                 type_name: "test.table.v1.State".to_string(),
             }),
-            commands: vec![CommandDescriptor {
-                type_name: OVERFILL.to_string(),
-                refuses: vec![TABLE_FULL.to_string()],
-                ..CommandDescriptor::default()
+            commands: vec![
+                CommandDescriptor {
+                    type_name: OVERFILL.to_string(),
+                    refuses: vec![TABLE_FULL.to_string()],
+                    ..CommandDescriptor::default()
+                },
+                CommandDescriptor {
+                    type_name: SEAT.to_string(),
+                    emits: vec![SEATED.to_string()],
+                    ..CommandDescriptor::default()
+                },
+            ],
+            facts: vec![FactDescriptor {
+                type_name: ARRIVE.to_string(),
+                emits: vec![ARRIVED.to_string()],
             }],
             events: Vec::new(),
-            facts: Vec::new(),
         })),
     }
 }

@@ -157,16 +157,6 @@ const UNBOUND_CAUSE_NOT_IN_BOOK: Tag = Tag {
     why: "slice 7d-kernel: a process manager answering events is not run yet (it is an aggregate), so its events' causes are not checked against its book; a policy's are",
 };
 
-/// Every answer checked against its component's declarations (decision
-/// 14.146, ANGZARR_REASON_UNDECLARED_EVENT): the kernel checks no answered
-/// event against an input's `emits`. C-1095 and C-1096 park a fact its
-/// destination fails with that key: parking at the retry cap is the
-/// kernel's (decision 14.147), the cause they name is not.
-const SLICE_7D_DECLARATIONS: Tag = Tag {
-    name: "unbound_answer_declarations",
-    why: "slice 7d: every answer checked against its declarations (UNDECLARED_EVENT); the kernel checks no answered event against an input's emits",
-};
-
 /// A fact failing for a transient cause, retried within the longer bound,
 /// then dead-lettered as `rejected_fact` (decision 14.148): the kernel
 /// parks a fact its destination's bug fails at the retry cap (decision
@@ -189,11 +179,7 @@ const NO_BOOK_INPUT: Tag = Tag {
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // answer_declarations.feature
-    ("C-1089", SLICE_7D_DECLARATIONS),
-    ("C-1090", SLICE_7D_DECLARATIONS),
-    ("C-1091", SLICE_7D_DECLARATIONS),
-    ("C-1092", SLICE_7D_DECLARATIONS),
-    ("C-1093", SLICE_7D_DECLARATIONS),
+    ("C-1092", UNBOUND_PM_EVENTS),
     // component_discovery.feature
     ("C-0561", UNBOUND_HOST),
     ("C-0562", UNBOUND_HOST),
@@ -242,8 +228,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // policy_addressing.feature
     // policy_facts.feature
     ("C-0977", SLICE_7D_FACT_STALL),
-    ("C-1095", SLICE_7D_DECLARATIONS),
-    ("C-1096", SLICE_7D_DECLARATIONS),
     ("C-1097", NO_DLQ_ADMIN),
     ("C-1098", SLICE_7D_FACT_STALL),
     ("C-1099", SLICE_7D_FACT_STALL),

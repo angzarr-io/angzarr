@@ -5,21 +5,21 @@
 
 use std::collections::BTreeMap;
 
-use cucumber::{given, then};
+use cucumber::{given, then, when};
 
 use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_embedded::ids::reaction_id;
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{
-    command_page, event_meta, fact_cause, fact_page, AngzarrDeadLetter, EventPage, EventRef,
-    Produced, Sequence, Uuid,
+    command_page, event_meta, fact_cause, fact_page, AngzarrDeadLetter, ComponentKind, EventPage,
+    EventRef, Produced, Sequence, Uuid,
 };
 use angzarr_embedded::{Failure, Input, Recovery};
 
-use crate::tests::business::{Delivered, Refusal, Rule};
+use crate::tests::business::{recorded, Delivered, Refusal, Rule};
 use crate::tests::outcomes::reason_of;
 use crate::tests::policies::{arm_of, reaction, reacts, Address, Header};
-use crate::tests::policy::{bare, Root};
+use crate::tests::policy::{bare, locked, Root};
 use crate::tests::world::{cause_of, origin_of, root, Coordinator};
 
 /// The input a delivery carried, with its causation when a component
@@ -376,4 +376,148 @@ fn answers_miscaused(
 fn nothing_sent_to(w: &mut Coordinator, aggregate: String) {
     let delivered = w.business(&aggregate).delivered();
     assert!(delivered.is_empty(), "{delivered:?}");
+}
+
+// ------------------------------------------------- a fact its destination's bug fails
+
+/// The event a destination answers a fact with that the fact's emits does
+/// not list (decision 14.146): its own name, so no descriptor lists it.
+const UNDECLARED: &str = "UndeclaredByItsFact";
+
+/// C-1095, C-1096: the destination's business process has a handler for
+/// `fact`, whose descriptor lists the one event it records, and answers
+/// every delivery with another, the destination's own bug, so the kernel
+/// answers Record ANGZARR_REASON_UNDECLARED_EVENT every time.
+#[given(
+    regex = r#"^"([\w-]+)"'s business process answers every (\w+) fact with an event its emits does not list$"#
+)]
+fn answers_with_undeclared(w: &mut Coordinator, aggregate: String, fact: String) {
+    let business = w.business(&aggregate);
+    business.declare_fact(&fact);
+    business.declare_emits(&fact, &[recorded(&fact)]);
+    business.every(|a| a.events = Some(vec![UNDECLARED.to_string()]));
+}
+
+/// The bug's short bound is the retry policy's cap: sent once and retried
+/// `max_retries` times, a wait before each retry.
+#[then("the policy sends the fact again under its retry policy, up to the configured cap")]
+fn sent_again_up_to_the_cap(w: &mut Coordinator) {
+    let output = w.policies.last().expect("a policy").output.clone();
+    assert_eq!(facts_to(w, &output), w.retry.max_retries as usize + 1);
+    assert_eq!(w.waits.waited().len(), w.retry.max_retries as usize);
+}
+
+/// The one letter holding a fact (rejected_fact).
+fn the_fact_letter(w: &Coordinator) -> AngzarrDeadLetter {
+    let held: Vec<AngzarrDeadLetter> = letters(w)
+        .into_iter()
+        .filter(|l| matches!(l.payload, Some(Payload::RejectedFact(_))))
+        .collect();
+    assert_eq!(held.len(), 1, "one parked fact: {:?}", letters(w));
+    held[0].clone()
+}
+
+/// The fact is parked on the destination's side, as it was sent: the
+/// redrive (C-1097) sends this very fact again, its identity unchanged.
+#[then(
+    regex = r#"^at the cap a dead letter is published to "angzarr\.dlq\.([\w-]+)", holding the (\w+) fact as rejected_fact with its fact_id and provenance as sent$"#
+)]
+fn parked_as_sent(w: &mut Coordinator, aggregate: String, fact: String) {
+    let Some(Payload::RejectedFact(book)) = the_fact_letter(w).payload else {
+        unreachable!("the_fact_letter holds a fact");
+    };
+    assert_eq!(
+        book.cover.as_ref().map(|c| c.aggregate.as_str()),
+        Some(aggregate.as_str())
+    );
+    // Sent once and again under the retry policy, the same fact each time.
+    let sent = (w.business(&aggregate).delivered().iter())
+        .find_map(|d| match d.input() {
+            Some(Input::Fact(book)) => Some(book),
+            _ => None,
+        })
+        .expect("the fact was sent");
+    let (parked, sent) = (book.page.expect("a page"), sent.page.expect("a page"));
+    assert_eq!(parked.payload.as_ref().map(bare), Some(fact));
+    assert_eq!(parked.fact_id, sent.fact_id, "its fact_id as sent");
+    assert_eq!(parked.provenance, sent.provenance, "its provenance as sent");
+}
+
+/// The letter names the destination's bug, the last answer, and how often
+/// the fact was retried before it was parked.
+#[then(
+    regex = r#"^its reason is (\w+) as last answered, its retry_count the retries made, and its source_component "([\w-]+)", an aggregate$"#
+)]
+fn parked_why(w: &mut Coordinator, reason: String, component: String) {
+    let letter = the_fact_letter(w);
+    assert_eq!(
+        reason_of(&letter).map(|r| r.code.as_str()),
+        Some(reason.as_str())
+    );
+    assert_eq!(letter.retry_count, w.retry.max_retries);
+    assert_eq!(letter.source_component, component);
+    assert_eq!(letter.source_component_kind(), ComponentKind::Aggregate);
+}
+
+#[then("an alert is raised")]
+fn alerted(w: &mut Coordinator) {
+    assert!(!w.alerts().is_empty(), "an alert");
+}
+
+/// C-1096: the source's events, recorded one after the other, each through
+/// the whole chain, so the first one's fact is parked before the second
+/// is recorded.
+#[given(regex = r#"^order "([\w-]+)" records (\w+) and then (\w+)$"#)]
+async fn records_two(w: &mut Coordinator, order: String, first: String, second: String) {
+    w.begin();
+    let cover = w.cover("order", &order);
+    let correlation = w.order_correlation.clone();
+    w.record(&cover, &first, correlation.as_deref()).await;
+    w.record(&cover, &second, correlation.as_deref()).await;
+}
+
+/// The chain runs in process, so the fact was parked as its trigger was
+/// recorded: this is that outcome, the letter of the one fact.
+#[when(regex = r"^the (\w+) fact is dead-lettered at the cap$")]
+fn parked_at_the_cap(w: &mut Coordinator, fact: String) {
+    let Some(Payload::RejectedFact(book)) = the_fact_letter(w).payload else {
+        unreachable!("the_fact_letter holds a fact");
+    };
+    let parked = book.page.and_then(|p| p.payload);
+    assert_eq!(parked.as_ref().map(bare), Some(fact));
+}
+
+/// The sender did nothing wrong: its position moves past the trigger whose
+/// fact was parked.
+#[then(regex = r#"^the policy "(\w+)"'s position on order "[\w-]+" passes the (\w+) event$"#)]
+fn passes_the_trigger(w: &mut Coordinator, policy: String, event: String) {
+    let (position, at) = crate::tests::logs::position_at(w, &policy, &event);
+    assert!(position > at, "past its trigger at {at}: {position}");
+}
+
+/// What follows the trigger is handed to the policy: the stream is not held.
+#[then(regex = r"^the policy is handed the (\w+) event$")]
+fn handed(w: &mut Coordinator, event: String) {
+    let def = w.policies.last().expect("a policy");
+    let handed = locked(&def.script).sources.iter().any(|book| {
+        book.pages
+            .iter()
+            .filter_map(angzarr_embedded::angzarr_router::page_event)
+            .any(|any| bare(any) == event)
+    });
+    assert!(handed, "the policy was handed {event}");
+}
+
+/// The trigger is not the bug, so it is never dead-lettered: only the fact is.
+#[then(regex = r"^the (\w+) event is not dead-lettered$")]
+fn trigger_not_lettered(w: &mut Coordinator, event: String) {
+    for letter in letters(w) {
+        let Some(Payload::RejectedEvents(book)) = &letter.payload else {
+            continue;
+        };
+        let held = (book.pages.iter())
+            .filter_map(angzarr_embedded::angzarr_router::page_event)
+            .any(|any| bare(any) == event);
+        assert!(!held, "{event} dead-lettered: {letter:?}");
+    }
 }

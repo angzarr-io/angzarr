@@ -312,6 +312,7 @@ version = "0.1.0"
 dependencies = [
  "angzarr-project",
  "angzarr-proto",
+ "angzarr-proto-component",
  "bytes",
  "prost",
  "prost-build",

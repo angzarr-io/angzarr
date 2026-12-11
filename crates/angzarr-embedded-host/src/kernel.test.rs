@@ -133,6 +133,11 @@ fn descriptor_in(aggregate: &str) -> ComponentDescriptor {
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: aggregate.to_string(),
             state: state("test.table.v1.State"),
+            commands: vec![angzarr_embedded::v1::CommandDescriptor {
+                type_name: "test.table.v1.Seat".to_string(),
+                emits: vec![SEATED.to_string()],
+                ..Default::default()
+            }],
             ..AggregateDescriptor::default()
         })),
     }

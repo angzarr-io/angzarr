@@ -213,7 +213,7 @@ fn unavailable_until_recovered(w: &mut Coordinator, aggregate: String, _fact: St
 
 /// The policy's position on the first stream of its source holding an
 /// event of type `event`, and that event's sequence.
-fn position_at(w: &Coordinator, policy: &str, event: &str) -> (u64, u64) {
+pub(crate) fn position_at(w: &Coordinator, policy: &str, event: &str) -> (u64, u64) {
     let def = w
         .policies
         .iter()

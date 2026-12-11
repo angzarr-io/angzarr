@@ -125,6 +125,16 @@ impl Aggregate for Tally {
     fn apply(state: &mut Count, event: &Added, _: &PageContext<'_>) {
         state.n += event.n;
     }
+
+    /// Add, emitting Added: the run-time check holds every answer to it.
+    fn commands() -> Vec<angzarr_embedded::v1::CommandDescriptor> {
+        use angzarr_embedded::Payload as _;
+        vec![angzarr_embedded::v1::CommandDescriptor {
+            type_name: angzarr_embedded::type_name(&Add::type_urls()[0]).to_string(),
+            emits: angzarr_embedded::markup::every_event::<Tally>(),
+            ..Default::default()
+        }]
+    }
 }
 
 /// A registry holding the tally.

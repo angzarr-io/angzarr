@@ -486,28 +486,49 @@ pub trait Refusing<C: DomainMessage>: Aggregate {
 }
 
 /// Command `C` of `A` as `A`'s descriptor lists it
-/// ([`Aggregate::commands`]): its full name and the refusals it declares
-/// ([`Refusing::REFUSES`]), its conflict mode STRICT. What `#[aggregate]`
-/// emits for a command marked `refuses(..)`.
+/// ([`Aggregate::commands`]): its full name, the refusals it declares
+/// ([`Refusing::REFUSES`]) and every event of `A` as its emits
+/// ([`every_event`]), its conflict mode STRICT. What `#[aggregate]` emits
+/// for a command marked `refuses(..)`.
 pub fn refusing<A: Refusing<C>, C: DomainMessage>() -> angzarr_proto::v1::CommandDescriptor {
     angzarr_proto::v1::CommandDescriptor {
         type_name: TypeName::of::<C::Wire>().full_name(),
         conflict: angzarr_proto::v1::ConflictMode::Unspecified as i32,
         refuses: A::REFUSES.iter().map(TypeName::full_name).collect(),
-        emits: Vec::new(),
+        emits: every_event::<A>(),
     }
 }
 
-/// Command `C` as its aggregate's descriptor lists it when it declares no
-/// refusal: its full name, STRICT, refusing nothing. What `#[aggregate]`
-/// emits for a command marked without `refuses(..)`.
-pub fn unrefusing<C: DomainMessage>() -> angzarr_proto::v1::CommandDescriptor {
+/// Command `C` of `A` as its descriptor lists it when it declares no
+/// refusal: its full name, STRICT, refusing nothing, emitting every event
+/// of `A`. What `#[aggregate]` emits for a command marked without
+/// `refuses(..)`.
+pub fn unrefusing<A: Aggregate, C: DomainMessage>() -> angzarr_proto::v1::CommandDescriptor {
     angzarr_proto::v1::CommandDescriptor {
         type_name: TypeName::of::<C::Wire>().full_name(),
         conflict: angzarr_proto::v1::ConflictMode::Unspecified as i32,
-        refuses: Vec::new(),
-        emits: Vec::new(),
+        emits: every_event::<A>(),
+        ..angzarr_proto::v1::CommandDescriptor::default()
     }
+}
+
+/// Fact `F` of `A` as `A`'s descriptor lists it ([`Aggregate::facts`]):
+/// its full name, emitting every event of `A`. What `#[aggregate]` emits
+/// for a `#[handles_fact]`.
+pub fn recording<A: Aggregate, F: DomainMessage>() -> angzarr_proto::v1::FactDescriptor {
+    angzarr_proto::v1::FactDescriptor {
+        type_name: TypeName::of::<F::Wire>().full_name(),
+        emits: every_event::<A>(),
+    }
+}
+
+/// The full names of every event of `A` (its `Event`'s types): the emits
+/// the markup declares for each of its inputs, which carry no per-input
+/// declaration of their own.
+pub fn every_event<A: Aggregate>() -> Vec<String> {
+    (<A::Event as super::Payload>::type_urls().iter())
+        .map(|url| super::payload::type_name(url).to_string())
+        .collect()
 }
 
 /// What a handler with `refuses(..)` returns as its `Err`:
@@ -1475,6 +1496,12 @@ pub struct Window<E> {
 pub type WindowOf<A> = Window<<A as Aggregate>::Event>;
 
 impl<E> Window<E> {
+    /// The window of `events`, oldest first: the kernel's ([`windowed`]),
+    /// and a test's through [`crate::testing::window`], never a handler's.
+    pub(crate) fn of(events: Vec<E>) -> Window<E> {
+        Window { events }
+    }
+
     /// The window's events, oldest first.
     pub fn events(&self) -> &[E] {
         &self.events
@@ -1526,7 +1553,7 @@ where
         .map(|any| A::Event::from_any(any).map_err(|error| unreadable(any, Some(error))))
         .collect::<Result<Vec<_>, _>>()
         .map_err(HandlerError::Coded)?;
-    let window = Window { events };
+    let window = Window::of(events);
     Ok(move |state: &A, command: C, ctx: &Context| {
         handler(state, command, window, ctx).map(|resolved| resolved.answer)
     })

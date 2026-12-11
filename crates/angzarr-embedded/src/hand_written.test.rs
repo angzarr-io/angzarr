@@ -424,7 +424,7 @@ impl Aggregate for Counter {
     fn commands() -> Vec<::angzarr_embedded::v1::CommandDescriptor> {
         vec![
             markup::refusing::<Counter, Bump>(),
-            markup::unrefusing::<Note>(),
+            markup::unrefusing::<Counter, Note>(),
         ]
     }
 }
@@ -844,6 +844,10 @@ fn player_descriptor() -> ComponentDescriptor {
             state: Some(StateDescriptor {
                 type_name: "toy.player.v1.State".to_string(),
             }),
+            commands: vec![crate::toys::emitting(
+                "toy.player.v1.Decide",
+                &[MOVE_DECIDED],
+            )],
             ..AggregateDescriptor::default()
         })),
     }

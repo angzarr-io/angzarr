@@ -15,8 +15,8 @@ use angzarr_embedded::testing::{MemoryStore, Samples};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
     ClientProvenance, CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover,
-    DeliveryOutcome, EditionCreated, EventPage, FactOrigin, FactPage, MetaEvent, ReferenceBook,
-    Sequence, StateDescriptor, Uuid,
+    DeliveryOutcome, EditionCreated, EventPage, FactDescriptor, FactOrigin, FactPage, MetaEvent,
+    ReferenceBook, Sequence, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{Any, Failure, KernelError, Malformed, Registry, StepError};
 use angzarr_embedded_host::{App, Arrival, Expose, OneStore};
@@ -104,13 +104,25 @@ fn descriptor() -> ComponentDescriptor {
             state: Some(StateDescriptor {
                 type_name: "test.table.v1.State".to_string(),
             }),
-            commands: vec![CommandDescriptor {
-                type_name: OVERFILL.to_string(),
-                refuses: vec![TABLE_FULL.to_string()],
-                ..CommandDescriptor::default()
-            }],
+            // Each input lists what it records: an empty emits records
+            // nothing (decision 14.146).
+            commands: vec![
+                CommandDescriptor {
+                    type_name: OVERFILL.to_string(),
+                    refuses: vec![TABLE_FULL.to_string()],
+                    ..CommandDescriptor::default()
+                },
+                CommandDescriptor {
+                    type_name: SEAT.to_string(),
+                    emits: vec![SEATED.to_string()],
+                    ..CommandDescriptor::default()
+                },
+            ],
             events: Vec::new(),
-            facts: Vec::new(),
+            facts: vec![FactDescriptor {
+                type_name: ARRIVE.to_string(),
+                emits: vec![ARRIVED.to_string()],
+            }],
         })),
     }
 }

@@ -734,6 +734,7 @@ fn interleaved_dispatches_each_keep_their_own_refusal() {
             commands: vec![CommandDescriptor {
                 type_name: "toy.till.v1.Ring".to_string(),
                 refuses: vec!["toy.v1.ToyRefusal".to_string()],
+                emits: vec!["toy.till.v1.Rung".to_string()],
                 ..CommandDescriptor::default()
             }],
             ..AggregateDescriptor::default()
