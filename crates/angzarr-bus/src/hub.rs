@@ -76,6 +76,9 @@
 //! - **Reports**: each delivery's outcome is reported as it settles
 //!   ([`Report`]): handled with its position recorded, or failed with what
 //!   became of it. The totals are returned at the end.
+//! - **Caught up**: a subscription whose catch-up pass has finished is
+//!   marked [`CaughtUp`] ([`Hub::caught_up`]), on its own, while its serve
+//!   goes on; the serve ending, returned or dropped, unmarks every one.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::{poll_fn, Future};
@@ -91,6 +94,7 @@ use angzarr_ports::{
 use angzarr_proto::v1::{Cover, EventPage};
 use coded_diagnostic::{Diagnostic, Report as Cause};
 
+use super::caught_up::CaughtUp;
 use super::positions::{DurablePositions, Positions};
 use super::recovery::{Pages, Recover, Recovered, Resolve, StoreRead};
 use super::retry::{Patience, RetryPolicy};
@@ -254,6 +258,7 @@ pub struct Hub<'h, T, P, D: Dispatch, R = StoreRead<'h, P>> {
     timer: Box<dyn Timer + 'h>,
     patience: Patience,
     pools: Vec<Pool<D::Projector, D::Policy>>,
+    caught_up: CaughtUp,
 }
 
 impl<'h, T, P: EventRead, D: Dispatch> Hub<'h, T, P, D> {
@@ -294,6 +299,7 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
             timer: Box::new(timer),
             patience: Patience::default(),
             pools: Vec::new(),
+            caught_up: CaughtUp::new(),
         }
     }
 
@@ -339,6 +345,13 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
     /// Its transport.
     pub fn transport(&self) -> &T {
         &self.transport
+    }
+
+    /// Which of its subscriptions are caught up, by name: a handle the host
+    /// keeps (taken before it serves, which borrows the hub) and reads as
+    /// its readiness. See [`CaughtUp`].
+    pub fn caught_up(&self) -> CaughtUp {
+        self.caught_up.clone()
     }
 }
 
@@ -397,6 +410,7 @@ where
             patience: self.patience,
             budget: self.patience.budget(self.transport.ack_wait()),
             stop: stop.clone(),
+            caught_up: &self.caught_up,
         };
         serve(&self.transport, shared, &self.pools, stop, report)
     }
@@ -547,6 +561,8 @@ struct Shared<'s, P, D, R> {
     budget: Option<Duration>,
     /// The serve's stop: it cuts a wait short.
     stop: Stop,
+    /// Where each subscription's finished catch-up is marked.
+    caught_up: &'s CaughtUp,
 }
 
 impl<P: EventStore + Processed, D, R> Shared<'_, P, D, R> {
@@ -592,6 +608,10 @@ where
     D: Dispatch,
     R: Recover + Resolve<Error = <R as Recover>::Error>,
 {
+    let _serving = Serving {
+        caught_up: shared.caught_up,
+        names: pools.iter().map(|pool| pool.name.as_str()).collect(),
+    };
     for pool in pools {
         shared.tracker(pool).begin();
         shared.dispatch.opened(&pool.handler, &pool.name).await?;
@@ -627,6 +647,19 @@ where
     Ok(served)
 }
 
+/// The subscriptions of one serve: none is caught up once it ends, whether
+/// it returned or was dropped.
+struct Serving<'s> {
+    caught_up: &'s CaughtUp,
+    names: Vec<&'s str>,
+}
+
+impl Drop for Serving<'_> {
+    fn drop(&mut self) {
+        self.caught_up.clear(self.names.iter().copied());
+    }
+}
+
 /// Run `sink`'s subscription on `transport`: its marks read first (retried
 /// in place until they are, or the serve is stopped, which starts nothing),
 /// then the transport opened at them, every stream it holds no mark for
@@ -635,6 +668,7 @@ where
 /// the store through its lane (angzarr-project's A23: the feed first, then
 /// the store, so nothing committed falls between them, and the lane drops
 /// what both carry). A broker's retention never bounds what it reaches.
+/// Its catch-up finished, it is marked caught up.
 async fn started<'s, T, P, D, R, F>(
     transport: &'s T,
     sink: &Subscribed<'_, 's, P, D, R, F>,
@@ -667,7 +701,10 @@ where
     // as a delivery does. The transport's error ends it at once.
     poll_fn(|cx| {
         if !caught {
-            caught = catching.as_mut().poll(cx).is_ready();
+            if let Poll::Ready(whole) = catching.as_mut().poll(cx) {
+                caught = true;
+                sink.serve.finished(sink.at, whole);
+            }
         }
         if !ran {
             match run.as_mut().poll(cx) {
@@ -687,6 +724,23 @@ where
         }
     })
     .await
+}
+
+/// Poll each stream `catching` is catching up, dropping those done: whether
+/// every one done reached its head (none was cut short by a stop).
+fn settle_streams(
+    catching: &mut Vec<BoxFuture<'_, bool>>,
+    cx: &mut std::task::Context<'_>,
+) -> bool {
+    let mut whole = true;
+    catching.retain_mut(|caught| match caught.as_mut().poll(cx) {
+        Poll::Ready(reached) => {
+            whole &= reached;
+            false
+        }
+        Poll::Pending => true,
+    });
+    whole
 }
 
 /// Poll `running` until every transport has drained and returned, or one
@@ -1447,23 +1501,27 @@ where
     /// As many streams are caught up at once as the subscription has
     /// instances; once the serve stops, no stream is started and none
     /// placed again.
-    async fn catch_up(&self, at: usize) {
+    ///
+    /// Whether the pass finished: every stream reached its head (or was
+    /// given up at the retry cap), the serve not stopped first.
+    async fn catch_up(&self, at: usize) -> bool {
         if !self.attached(at).await {
-            return;
+            return false;
         }
         let run = &self.runs[at];
         let mut owed = VecDeque::new();
         for aggregate in run.pool.scope.aggregates() {
             let reads = self.shared.reads;
             let Some(heads) = self.read_store(|| reads.heads(aggregate)).await else {
-                return;
+                return false;
             };
             owed.extend(heads.into_iter().filter(|(c, _)| run.pool.scope.holds(c)));
         }
         let at_once = run.pool.credit.instances().get();
         let mut catching: Vec<BoxFuture<'_, bool>> = Vec::new();
+        let mut whole = true;
         poll_fn(|cx| loop {
-            catching.retain_mut(|caught| caught.as_mut().poll(cx).is_pending());
+            whole &= settle_streams(&mut catching, cx);
             let room = catching.len() < at_once && !self.closing(at);
             match room.then(|| owed.pop_front()).flatten() {
                 Some((stream, head)) => catching.push(Box::pin(self.caught_up(at, stream, head))),
@@ -1472,6 +1530,15 @@ where
             }
         })
         .await;
+        whole && owed.is_empty()
+    }
+
+    /// Subscription `at`'s catch-up pass ended: marked caught up if it
+    /// finished (`whole`).
+    fn finished(&self, at: usize, whole: bool) {
+        if whole {
+            self.shared.caught_up.mark(&self.runs[at].pool.name);
+        }
     }
 
     /// One of subscription `at`'s instances, waited for until one is free:
