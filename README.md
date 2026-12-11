@@ -35,56 +35,54 @@ here.
 
 ### Crates and licences
 
-Each crate carries its own licence files beside its `Cargo.toml`. Groups: **A**
-is the service side (plain AGPL), **B** is shared runtime code (AGPL with a
-runtime exception, so an application that links it keeps its own licence), **C**
-is client-linked code (permissive). `licences.tsv` is the source of this table,
-and `just licence-check` (part of `just lint`) holds the Cargo `license` fields,
-the `LICENSE-*` files, `deny.toml` and this table to it.
+Every crate is `Apache-2.0 OR BSD-3-Clause` and carries `LICENSE-APACHE` and
+`LICENSE-BSD` beside its `Cargo.toml`. `licences.tsv` is the source of this
+table, and `just licence-check` (part of `just lint`) holds the Cargo `license`
+fields, the `LICENSE-*` files and this table to it.
 
 <!-- BEGIN licences.sh (generated from licences.tsv) -->
-| Crate | Group | Licence (SPDX) | What it is |
-|-------|-------|----------------|------------|
-| `angzarr-coordinator` | A | `AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission` | the coordinators' edge and gate, transport-free |
-| `angzarr-coordinator-base` | A | `AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission` | the coordinators' shared vocabulary |
-| `angzarr-coordinator-grpc` | A | `AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission` | the coordinators' tonic server |
-| `angzarr-reads` | A | `AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission` | the coordinators' read engine |
-| `angzarr-store-sqlite` | C | `Apache-2.0 OR BSD-3-Clause` | SQLite adapter of the storage ports |
-| `sqlite-store-opener` | C | `Apache-2.0 OR BSD-3-Clause` | places and opens a project's SQLite event store under a caller-chosen file name |
-| `angzarr-embedded` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the in-process runtime (kernel) |
-| `angzarr-embedded-serve` | A | `AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission` | serves an embedded kernel over the coordinator edges |
-| `angzarr-embedded-host` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | hosts remote components as child processes |
-| `angzarr-embedded-host-config` | C | `Apache-2.0 OR BSD-3-Clause` | the schema and loader of angzarr.yaml |
-| `angzarr-embedded-runner` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | an application's use cases' way to run a command |
-| `angzarr-embedded-catalog-check` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | test-only: error codes against Fluent catalogs |
-| `angzarr-embedded-conformance` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | test-only: the coordinator-contract tier on the kernel |
-| `angzarr-ports` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the shared storage contract and its conformance suite |
-| `angzarr-bus` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the bus interface and its conformance kit |
-| `angzarr-sealed` | C | `Apache-2.0 OR BSD-3-Clause` | a Sealed protobuf message and its HPKE seal/open and data-key wrap helpers |
-| `angzarr-yaml` | C | `Apache-2.0 OR BSD-3-Clause` | a strict YAML subset |
-| `angzarr-store-transfer` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | a store carried across a proto generation |
-| `angzarr-proto` | C | `Apache-2.0 OR BSD-3-Clause` | prost types of the wire contract |
-| `angzarr-proto-component` | C | `Apache-2.0 OR BSD-3-Clause` | the component contract's tonic stubs |
-| `angzarr-proto-transport-embedded` | C | `Apache-2.0 OR BSD-3-Clause` | the local-process transport's constants and keys |
-| `angzarr-proto-transport-distributed` | C | `Apache-2.0 OR BSD-3-Clause` | the distributed transport's stubs and envelopes |
-| `angzarr-router` | C | `Apache-2.0 OR BSD-3-Clause` | the shared client router |
-| `angzarr-router-conformance` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the router's conformance features |
-| `angzarr-build` | C | `Apache-2.0 OR BSD-3-Clause` | build.rs helpers |
-| `angzarr-codegen` | C | `Apache-2.0 OR BSD-3-Clause` | the generator core |
-| `angzarr-build-buyin-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the buy-in fixture app, generated and run by angzarr-embedded-host |
-| `angzarr-build-kinds-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the kinds fixture app, generated and run, with components written by hand |
-| `angzarr-build-surface-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the authoring surface, components declared in the app's own protos |
-| `angzarr-build-wiring-approvals-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the wiring fixture's approvals aggregate, a crate of its own |
-| `angzarr-build-wiring-scheduler-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the wiring fixture's scheduler aggregate, a crate of its own |
-| `angzarr-build-wiring-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the wiring fixture's policies, generated alone in a wiring crate, and run |
-| `angzarr-build-reactors-orders-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the reactors fixture's orders aggregate, a crate of its own |
-| `angzarr-build-reactors-payments-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the reactors fixture's payments aggregate, a crate of its own |
-| `angzarr-build-reactors-fulfillment-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the reactors fixture's process manager, generated alone in a crate of its own |
-| `angzarr-build-reactors-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of four crates, run |
-| `archlint` | C | `Apache-2.0 OR BSD-3-Clause` | module-level architecture rules for a workspace |
-| `angzarr-store-remote` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams |
-| `angzarr-bus-nats` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the NATS JetStream adapter of the bus transport port (native only) |
-| `angzarr-coordination` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the pipeline rules: conflict modes, caps, declaration checks, the edition-ended skip |
+| Crate | What it is |
+|-------|------------|
+| `angzarr-coordinator` | the coordinators' edge and gate, transport-free |
+| `angzarr-coordinator-base` | the coordinators' shared vocabulary |
+| `angzarr-coordinator-grpc` | the coordinators' tonic server |
+| `angzarr-reads` | the coordinators' read engine |
+| `angzarr-store-sqlite` | SQLite adapter of the storage ports |
+| `sqlite-store-opener` | places and opens a project's SQLite event store under a caller-chosen file name |
+| `angzarr-embedded` | the in-process runtime (kernel) |
+| `angzarr-embedded-serve` | serves an embedded kernel over the coordinator edges |
+| `angzarr-embedded-host` | hosts remote components as child processes |
+| `angzarr-embedded-host-config` | the schema and loader of angzarr.yaml |
+| `angzarr-embedded-runner` | an application's use cases' way to run a command |
+| `angzarr-embedded-catalog-check` | test-only: error codes against Fluent catalogs |
+| `angzarr-embedded-conformance` | test-only: the coordinator-contract tier on the kernel |
+| `angzarr-ports` | the shared storage contract and its conformance suite |
+| `angzarr-bus` | the bus interface and its conformance kit |
+| `angzarr-sealed` | a Sealed protobuf message and its HPKE seal/open and data-key wrap helpers |
+| `angzarr-yaml` | a strict YAML subset |
+| `angzarr-store-transfer` | a store carried across a proto generation |
+| `angzarr-proto` | prost types of the wire contract |
+| `angzarr-proto-component` | the component contract's tonic stubs |
+| `angzarr-proto-transport-embedded` | the local-process transport's constants and keys |
+| `angzarr-proto-transport-distributed` | the distributed transport's stubs and envelopes |
+| `angzarr-router` | the shared client router |
+| `angzarr-router-conformance` | test-only: the router's conformance features |
+| `angzarr-build` | build.rs helpers |
+| `angzarr-codegen` | the generator core |
+| `angzarr-build-buyin-app` | test-only: the buy-in fixture app, generated and run by angzarr-embedded-host |
+| `angzarr-build-kinds-app` | test-only: the kinds fixture app, generated and run, with components written by hand |
+| `angzarr-build-surface-app` | test-only: the authoring surface, components declared in the app's own protos |
+| `angzarr-build-wiring-approvals-app` | test-only: the wiring fixture's approvals aggregate, a crate of its own |
+| `angzarr-build-wiring-scheduler-app` | test-only: the wiring fixture's scheduler aggregate, a crate of its own |
+| `angzarr-build-wiring-app` | test-only: the wiring fixture's policies, generated alone in a wiring crate, and run |
+| `angzarr-build-reactors-orders-app` | test-only: the reactors fixture's orders aggregate, a crate of its own |
+| `angzarr-build-reactors-payments-app` | test-only: the reactors fixture's payments aggregate, a crate of its own |
+| `angzarr-build-reactors-fulfillment-app` | test-only: the reactors fixture's process manager, generated alone in a crate of its own |
+| `angzarr-build-reactors-app` | test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of four crates, run |
+| `archlint` | module-level architecture rules for a workspace |
+| `angzarr-store-remote` | the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams |
+| `angzarr-bus-nats` | the NATS JetStream adapter of the bus transport port (native only) |
+| `angzarr-coordination` | the pipeline rules: conflict modes, caps, declaration checks, the edition-ended skip |
 <!-- END licences.sh -->
 
 ## Building
@@ -180,40 +178,16 @@ Client libraries are provided for the top TIOBE languages:
 
 ## Licence
 
-This repository is multi-licensed, **per crate**. The table above says which crate
-is under which licence, and each crate directory holds the files of its group:
+angzarr is licensed under either of
 
-| Group | Files beside `Cargo.toml` | `license` field |
-|-------|---------------------------|-----------------|
-| A | `LICENSE-AGPL`, `LICENSE-GRPC-PERMISSION` | `AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission` |
-| B | `LICENSE-AGPL`, `LICENSE-EXCEPTION` | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` |
-| C | `LICENSE-APACHE`, `LICENSE-BSD` | `Apache-2.0 OR BSD-3-Clause` (at your option) |
+- Apache License, Version 2.0 (`LICENSE-APACHE`), or
+- BSD 3-Clause License (`LICENSE-BSD`),
 
-The root holds the licence texts: `LICENSE-AGPL`, `LICENSE-EXCEPTION`,
-`LICENSE-GRPC-PERMISSION` (which also covers group B), `LICENSE-APACHE` and `LICENSE-BSD`.
-
-- **AGPL-3.0 (A and B).** The aim of the AGPL here is to close the managed-service
-  loophole: anyone who modifies angzarr and serves people with it shares the
-  changes. Unmodified commercial use is fine.
-- **Runtime exception (B).** Shared runtime code can end up in an application's
-  own process, and a Classpath-style exception (`LICENSE-EXCEPTION`) lets an
-  application link it without becoming AGPL itself, provided the application's
-  other modules are independent of it. Modifications to the exempted crates
-  themselves stay under the AGPL.
-- **gRPC API permission (A, and B by the same repo-wide grant).** `LICENSE-GRPC-PERMISSION` is an additional
-  permission under AGPL section 7: a program that only uses the published gRPC API
-  (the `angzarr-project` protos), however rich its data structures, is not a work
-  based on an AGPL angzarr program and may be licensed as its author likes. It does
-  not cover a program that links or copies an AGPL crate.
-- **Permissive (C).** Client-linked code (the protos' Rust types, the router, the
-  generator and its fixture apps, the SQLite store and its opener) is Apache-2.0 or BSD-3-Clause, at your option.
-- **Everything else.** Files outside `crates/` and `tools/` (documentation, scripts,
-  CI, the justfile) are Apache-2.0 OR BSD-3-Clause, at your option, unless a file says otherwise. The vendored
-  protos under `proto/` keep their own licences (their headers), and the `angzarr-project`
-  package (the spec) has its own licences.
-
-A commercial licence is potentially available for the distributed runtime, for
-those who want to keep their modifications to it private. Contact Benjamin Abbitt.
+at your option. This holds for every crate (each carries both files beside its
+`Cargo.toml`) and for the files outside `crates/` and `tools/` (documentation,
+scripts, CI, the justfile), unless a file says otherwise. The vendored protos
+under `proto/` keep their own licences (their headers), and the
+`angzarr-project` package (the spec) has its own licences.
 
 These texts have not been reviewed by counsel. Truncating this repository's
 history does not revoke the licence under which earlier copies were obtained.

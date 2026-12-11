@@ -20,12 +20,11 @@
 //!   command-handler, edition-admin, event-query and event-stream services
 //!   to a [`Server`].
 //!
-//! Group A (licences.tsv): it links the coordinators' edge, so no crate of
-//! group B or C may depend on it. Its dependencies, each with why, are in
-//! its Cargo.toml: angzarr-coordinator (the edge's halves, gate and
-//! `Coded`), angzarr-coordinator-grpc (the edge and its server),
-//! angzarr-embedded (the kernel's vocabulary), angzarr-embedded-host (the
-//! application served, group B) and angzarr-reads (the read engine).
+//! Its dependencies, each with why, are in its Cargo.toml:
+//! angzarr-coordinator (the edge's halves, gate and `Coded`),
+//! angzarr-coordinator-grpc (the edge and its server), angzarr-embedded (the
+//! kernel's vocabulary), angzarr-embedded-host (the application served) and
+//! angzarr-reads (the read engine).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

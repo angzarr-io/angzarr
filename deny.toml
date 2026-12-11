@@ -36,11 +36,10 @@ ignore = [
 
 [licenses]
 version = 2
-# Third-party dependencies must be permissive: angzarr's runtime exception and its
-# permissive crates are linked by applications under other licences, and a
-# copyleft dependency would impose its terms on them. Copyleft is not on this
-# list. angzarr's own AGPL crates are allowed one by one, by the exceptions at
-# the end of this file, which scripts/licences.sh writes from licences.tsv.
+# Third-party dependencies must be permissive: angzarr's crates are linked by
+# applications under other licences, and a copyleft dependency would impose
+# its terms on them. Copyleft is not on this list. angzarr's own crates are
+# Apache-2.0 OR BSD-3-Clause (licences.tsv), which this list admits.
 allow = [
   "Apache-2.0",
   "Apache-2.0 WITH LLVM-exception",
@@ -83,70 +82,3 @@ allow-git = [
     "https://github.com/benjaminabbitt/tagma",
     "https://github.com/angzarr-io/angzarr-project",
 ]
-
-# BEGIN licences.sh (generated from licences.tsv)
-[[licenses.exceptions]]
-crate = "angzarr-coordinator"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission"]
-
-[[licenses.exceptions]]
-crate = "angzarr-coordinator-base"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission"]
-
-[[licenses.exceptions]]
-crate = "angzarr-coordinator-grpc"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission"]
-
-[[licenses.exceptions]]
-crate = "angzarr-reads"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission"]
-
-[[licenses.exceptions]]
-crate = "angzarr-embedded"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"]
-
-[[licenses.exceptions]]
-crate = "angzarr-embedded-serve"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission"]
-
-[[licenses.exceptions]]
-crate = "angzarr-embedded-host"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"]
-
-[[licenses.exceptions]]
-crate = "angzarr-embedded-runner"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"]
-
-[[licenses.exceptions]]
-crate = "angzarr-embedded-catalog-check"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"]
-
-[[licenses.exceptions]]
-crate = "angzarr-embedded-conformance"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"]
-
-[[licenses.exceptions]]
-crate = "angzarr-ports"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"]
-
-[[licenses.exceptions]]
-crate = "angzarr-bus"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"]
-
-[[licenses.exceptions]]
-crate = "angzarr-store-transfer"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"]
-
-[[licenses.exceptions]]
-crate = "angzarr-store-remote"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"]
-
-[[licenses.exceptions]]
-crate = "angzarr-bus-nats"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"]
-
-[[licenses.exceptions]]
-crate = "angzarr-coordination"
-allow = ["AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"]
-
-# END licences.sh

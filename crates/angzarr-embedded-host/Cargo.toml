@@ -3,7 +3,7 @@ name = "angzarr-embedded-host"
 version = "0.1.0"
 description = "Hosts an angzarr-embedded application's remote components (aggregates, policies, projectors): launches each as a child process, waits for its gRPC health to report SERVING on a Unix socket, describes and supervises it, and hands each back to the kernel by its kind. Part of angzarr-embedded, angzarr's in-app runtime; for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
 edition = "2021"
-license = "AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"
+license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
 # uuid 1.28 (through angzarr-proto) needs 1.89; tonic 0.14.8 and its
 # companions (tonic-prost, tonic-types, tonic-health) need 1.88.
@@ -39,7 +39,7 @@ angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
 angzarr-proto = { path = "../angzarr-proto" }
 angzarr-proto-component = { path = "../angzarr-proto-component", features = ["services"] }
 angzarr-proto-transport-embedded = { path = "../angzarr-proto-transport-embedded" }
-# `CommandHandlerCoordinatorService`'s client stub (group C), which
+# `CommandHandlerCoordinatorService`'s client stub, which
 # `RemoteCoordinator` calls: an aggregate whose streams a coordinator elsewhere
 # owns (`Registry::remote`), reached by `Handle` and `Deliver`.
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
@@ -77,8 +77,8 @@ tokio = { version = "1", features = ["test-util"] }
 test-dir.workspace = true
 # The coordinator `RemoteCoordinator` is tested against: an `App` served
 # by angzarr-embedded-serve (src/served.test.rs), behind core's gRPC server
-# and a gate. Group A, so dev-dependencies only: nothing of them is linked
-# into the crate. angzarr-embedded-serve links this crate built as a
+# and a gate. Dev-dependencies only: nothing of them is linked into the
+# crate. angzarr-embedded-serve links this crate built as a
 # library (a dev-dependency cycle Cargo allows), so the served App is that
 # build's, named through its re-export.
 angzarr-coordinator = { path = "../angzarr-coordinator" }

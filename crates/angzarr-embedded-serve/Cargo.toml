@@ -3,13 +3,10 @@ name = "angzarr-embedded-serve"
 version = "0.1.0"
 description = "Serves an embedded kernel over the coordinator edges: angzarr-coordinator-grpc's EditionAdminService, EventQueryService and EventStreamService over angzarr-embedded's kernel and store. Part of angzarr-embedded, angzarr's in-app runtime (embedded in your application, not a microcontroller); for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
 edition = "2021"
-license = "AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission"
+license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
 # It runs angzarr-embedded's kernel, so it needs what angzarr-embedded needs.
 rust-version = "1.89"
-
-# Group A (licences.tsv): it links the coordinators' edge. No crate of
-# group B or C may depend on it.
 
 # Each dependency, with why:
 [dependencies]
