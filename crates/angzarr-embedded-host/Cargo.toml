@@ -37,7 +37,7 @@ coded-diagnostic = { workspace = true }
 # The store `run` opens: SQLite, at the config's [store] path or in memory.
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
 angzarr-proto = { path = "../angzarr-proto" }
-angzarr-proto-component = { path = "../angzarr-proto-component" }
+angzarr-proto-component = { path = "../angzarr-proto-component", features = ["services"] }
 angzarr-proto-transport-embedded = { path = "../angzarr-proto-transport-embedded" }
 # `CommandHandlerCoordinatorService`'s client stub (group C), which
 # `RemoteCoordinator` calls: an aggregate whose streams a coordinator elsewhere

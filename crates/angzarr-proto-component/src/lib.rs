@@ -17,9 +17,10 @@
 //! - **Projector**: `Project`. **Upcaster**: `Upcast`. **Component**:
 //!   `Describe`, answering core's `ComponentDescriptor`.
 //!
-//! `v1::command_handler_service_server::{CommandHandlerService,
+//! With feature `services`: `v1::command_handler_service_server::{CommandHandlerService,
 //! CommandHandlerServiceServer}` and its client, and so on for every
-//! service. Every message carries core's books read-only
+//! service. Without it, the messages alone, as angzarr-router, the
+//! business-side dispatcher, takes them. Every message carries core's books read-only
 //! (`angzarr_proto::v1`, re-exported as [`angzarr_proto`]). So one set of
 //! types serves the kernel in process and a child or a coordinator over
 //! gRPC. angzarr-embedded's host
