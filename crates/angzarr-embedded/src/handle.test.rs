@@ -2367,6 +2367,17 @@ fn unchecked_refusal(
     output_aggregate: &str,
     answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>,
 ) -> CodedError {
+    unchecked_refusal_under(OnPolicyBug::MovePast, output_aggregate, answer)
+}
+
+/// [`unchecked_refusal`] under `policy_bug`: the position past the
+/// trigger under [`OnPolicyBug::MovePast`], at it under
+/// [`OnPolicyBug::Stay`].
+fn unchecked_refusal_under(
+    policy_bug: OnPolicyBug,
+    output_aggregate: &str,
+    answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>,
+) -> CodedError {
     let mut registry = registry();
     registry
         .component_policy(Unchecked::answering(answer), output_aggregate)
@@ -2375,6 +2386,7 @@ fn unchecked_refusal(
     let store = MemoryStore::new();
     let failure = Kernel::new(&registry)
         .log_with(&log)
+        .on_policy_bug(policy_bug)
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -2405,10 +2417,14 @@ fn unchecked_refusal(
         ),
         "the trigger: {letter:?}"
     );
+    let expected = match policy_bug {
+        OnPolicyBug::MovePast => 1,
+        OnPolicyBug::Stay => 0,
+    };
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
-        1,
-        "past the trigger, as the default bug setting says"
+        expected,
+        "the position follows the bug setting, {policy_bug:?}"
     );
     error
 }
@@ -2582,6 +2598,31 @@ fn a_policys_output_it_does_not_list_in_its_sends_refuses_its_whole_answer() {
         refused.grpc,
         crate::angzarr_router::error::GrpcCode::Internal
     );
+}
+
+/// An undeclared output is the policy's bug (policies.md section 2, the
+/// UNDECLARED_OUTPUT reason key), so its trigger's position follows
+/// `on_policy_bug` as every policy bug's does: past the trigger by
+/// default, at it under `Stay`. Neither setting leaves the position held
+/// regardless, which would re-run a bug on every resume.
+#[test]
+fn an_undeclared_outputs_position_follows_the_bug_setting() {
+    for policy_bug in [OnPolicyBug::MovePast, OnPolicyBug::Stay] {
+        let refused = unchecked_refusal_under(policy_bug, "ledger", |_| {
+            let recorded = crate::pack(&ledger::Recorded {
+                source_sequence: 0,
+                cents: 1,
+            });
+            vec![crate::angzarr_router::policy::command(
+                Some(ledger_root()),
+                recorded,
+            )]
+        });
+        assert_eq!(
+            refused.code, "ANGZARR_REASON_UNDECLARED_OUTPUT",
+            "{policy_bug:?}"
+        );
+    }
 }
 
 /// An output addressing its trigger's own stream refuses the whole answer

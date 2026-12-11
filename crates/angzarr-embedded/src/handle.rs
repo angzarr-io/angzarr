@@ -26,11 +26,11 @@
 //!   ([`Failure::Downstream`]). A policy's own error
 //!   ([`StepError::PolicyFailed`], a defect, dead-lettered by its code and
 //!   args) and a handler's bug in the step (a [`KernelError::Router`]
-//!   dead-lettered by its code and args) move the position past the trigger,
-//!   unless the kernel keeps it there ([`OnPolicyBug::Stay`]); any other
-//!   bug (a malformed reaction) or a store failure holds
-//!   the position, so [`Kernel::resume`] runs the step again, deduplicated
-//!   by its derived command id.
+//!   dead-lettered by its code and args), and the kernel's refusal of its
+//!   answer (a malformed or undeclared output), move the position past the
+//!   trigger, unless the kernel keeps it there ([`OnPolicyBug::Stay`]); a
+//!   store failure holds the position, so [`Kernel::resume`] runs the step
+//!   again, deduplicated by its derived command id.
 //! - **Dead letters are durable** (owner ruling Q5): a step with no caller
 //!   left keeps each letter it raises in the store, in its component's
 //!   write: a policy's in the same write as the position it moves past (or
@@ -1897,12 +1897,11 @@ impl<'k> Run<'k> {
     }
 
     /// [`Run::run_policy`]'s step itself. The kernel's refusal of the
-    /// policy's answer ([`check_outputs`]) and a malformed reaction are the
-    /// policy's bugs: dead-lettered, and the position stays. The policy's
-    /// own error ([`StepError::PolicyFailed`]) and a handler's bug in one
-    /// of its steps are dead-lettered by their code and args, and the
-    /// position moves past the event (or stays, under
-    /// [`OnPolicyBug::Stay`]); a fact its destination dead-lettered is its
+    /// policy's answer ([`check_outputs`]: a malformed or undeclared
+    /// output), the policy's own error ([`StepError::PolicyFailed`]) and a
+    /// handler's bug in one of its steps are the policy's bugs,
+    /// dead-lettered by their code and args, and the position moves past
+    /// the event (or stays, under [`OnPolicyBug::Stay`]); a fact its destination dead-lettered is its
     /// step done; a command refused with a typed refusal goes to the
     /// policy's ReactToRefusal ([`Run::refusal_step`]); one the framework
     /// refuses is dead-lettered, never translated, and a destination's own
@@ -2073,7 +2072,8 @@ impl<'k> Run<'k> {
     /// the bug setting ([`Run::past_bug`]); a retryable failure is run again
     /// under the retry policy ([`Run::retried`], C-0444) and at its retries
     /// dead-lettered with them, `position` doing what a bug's does; a
-    /// refused answer is dead-lettered and the position stays.
+    /// refused answer (an undeclared output among them) is a bug too,
+    /// dead-lettered, `position` following the bug setting.
     async fn orders<P: Port>(
         &self,
         port: &mut P,
