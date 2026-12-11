@@ -201,7 +201,7 @@ impl angzarr_router::router::PolicyComponent for FlakyPolicy {
 
     async fn react_to_refusal(
         &self,
-        _: &cpb::ReactToRefusalRequest,
+        _: &angzarr_router::pb::RefusedCommand,
     ) -> Result<cpb::ReactResponse, CodedError> {
         self.translates.fetch_add(1, SeqCst);
         Err(CodedError::bug("toy-translates-nothing", []))
@@ -398,7 +398,7 @@ impl angzarr_router::router::PolicyComponent for NegativePayment {
 
     async fn react_to_refusal(
         &self,
-        _: &cpb::ReactToRefusalRequest,
+        _: &angzarr_router::pb::RefusedCommand,
     ) -> Result<cpb::ReactResponse, CodedError> {
         Err(CodedError::bug("toy-translates-nothing", []))
     }
@@ -506,7 +506,7 @@ impl angzarr_router::router::PolicyComponent for FactToLedger {
 
     async fn react_to_refusal(
         &self,
-        _: &cpb::ReactToRefusalRequest,
+        _: &angzarr_router::pb::RefusedCommand,
     ) -> Result<cpb::ReactResponse, CodedError> {
         Err(CodedError::bug("toy-translates-nothing", []))
     }

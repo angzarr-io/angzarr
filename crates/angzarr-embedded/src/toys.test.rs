@@ -296,6 +296,7 @@ pub fn toy_commands<D: Aggregate>() -> Vec<crate::v1::CommandDescriptor> {
             conflict: crate::v1::ConflictMode::Unspecified as i32,
             refuses: vec![ToyRefusal::full_name()],
             emits: crate::markup::every_event::<D>(),
+            root: None,
         })
         .collect()
 }
@@ -317,6 +318,7 @@ pub fn recording(fact: &str, events: &[&str]) -> crate::v1::FactDescriptor {
     crate::v1::FactDescriptor {
         type_name: fact.to_string(),
         emits: events.iter().map(|e| e.to_string()).collect(),
+        root: None,
     }
 }
 
@@ -327,6 +329,7 @@ pub fn toy_facts<D: Aggregate>() -> Vec<crate::v1::FactDescriptor> {
         .map(|url| crate::v1::FactDescriptor {
             type_name: crate::type_name(url).to_string(),
             emits: crate::markup::every_event::<D>(),
+            root: None,
         })
         .collect()
 }

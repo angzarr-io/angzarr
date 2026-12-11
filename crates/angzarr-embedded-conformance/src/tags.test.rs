@@ -158,12 +158,13 @@ const UNBOUND_CAUSE_NOT_IN_BOOK: Tag = Tag {
 };
 
 /// A fact failing for a transient cause, retried within the longer bound,
-/// then dead-lettered as `rejected_fact` (decision 14.148): the kernel
-/// parks a fact its destination's bug fails at the retry cap (decision
-/// 14.147), but holds one failing for a transient cause with no bound.
+/// then dead-lettered as `rejected_fact` (decisions 14.148 and 14.149):
+/// the kernel parks a fact its destination's bug fails at the retry cap
+/// (decision 14.147); the transient bound is built with policies on their
+/// own tasks (task gloomy-widget).
 const SLICE_7D_FACT_STALL: Tag = Tag {
     name: "unbound_fact_stall",
-    why: "slice 7d: a transient cause's longer bound (the fact retry window) is not kept: a fact failing for one is held with no bound; where the window's clock lives in an in-process kernel is escalated",
+    why: "transient bound built with policies on their own tasks (gloomy-widget)",
 };
 
 /// angzarr-embedded takes no event book from outside: every book it hands
@@ -174,6 +175,14 @@ const SLICE_7D_FACT_STALL: Tag = Tag {
 const NO_BOOK_INPUT: Tag = Tag {
     name: "unsupported_book_input",
     why: "no surface takes an event book from outside: every book is built by the kernel's own upcast splice, which refuses a split not answered whole as the upcaster's rule bug",
+};
+
+/// A command's or fact's (root) field (decision 14.150): no descriptor
+/// names an input's root field, so the kernel checks no input against the
+/// stream its field names before business code.
+const UNBOUND_ROOT_FIELD: Tag = Tag {
+    name: "unbound_root_field",
+    why: "decision 14.150: no descriptor names an input's (root) field, so the kernel checks no input against it (ANGZARR_REASON_NOT_ITS_STREAM) and no generated sender derives a root from it (R9)",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
@@ -235,6 +244,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0616", NO_OUTBOX),
     ("C-0983", UNBOUND_PM_EVENTS),
     ("C-1062", UNBOUND_PM_EVENTS),
+    ("C-1109", UNBOUND_PM_EVENTS),
     // process_manager_delivery.feature
     ("C-0997", UNBOUND_PM_EVENTS),
     ("C-0998", UNBOUND_PM_EVENTS),
@@ -256,6 +266,11 @@ const TAGGED: &[(&str, Tag)] = &[
     // query_server.feature
     ("C-0588", NO_QUERY),
     ("C-0589", NO_QUERY),
+    // root_fields.feature
+    ("C-1104", UNBOUND_ROOT_FIELD),
+    ("C-1105", UNBOUND_ROOT_FIELD),
+    ("C-1106", UNBOUND_ROOT_FIELD),
+    ("C-1107", UNBOUND_ROOT_FIELD),
     // rules_version.feature
     ("C-0521", UNBOUND_PM_EVENTS),
     ("C-0554", NO_QUERY),

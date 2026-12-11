@@ -1014,11 +1014,12 @@ fn sent_reserve_stock() -> pb::CommandBook {
 
 /// ReactToRefusal's request: the trigger book, the ReserveStock as sent, and the
 /// typed refusal `refusal`.
-fn react_to_refusal_request(refusal: prost_types::Any) -> cpb::ReactToRefusalRequest {
-    cpb::ReactToRefusalRequest {
+fn react_to_refusal_request(refusal: prost_types::Any) -> angzarr_router::pb::RefusedCommand {
+    angzarr_router::pb::RefusedCommand {
         trigger: Some(conf::order_placed_book(&[3])),
         command: Some(sent_reserve_stock()),
         refusal: Some(refusal),
+        instance: None,
     }
 }
 

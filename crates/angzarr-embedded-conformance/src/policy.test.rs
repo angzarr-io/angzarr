@@ -10,10 +10,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use angzarr_embedded::angzarr_router::cpb::{
-    self, ReactRequest, ReactResponse, ReactToRefusalRequest,
-};
+use angzarr_embedded::angzarr_router::cpb::{self, ReactRequest, ReactResponse};
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, CodedError, GrpcCode};
+use angzarr_embedded::angzarr_router::pb::RefusedCommand;
 use angzarr_embedded::angzarr_router::policy;
 use angzarr_embedded::angzarr_router::router::PolicyComponent;
 use angzarr_embedded::v1::{command_page, EventBook};
@@ -89,7 +88,7 @@ pub(crate) struct Script {
     /// Every trigger it was handed, one event each.
     pub(crate) sources: Vec<EventBook>,
     /// Every refusal it was handed.
-    pub(crate) refusals: Vec<ReactToRefusalRequest>,
+    pub(crate) refusals: Vec<RefusedCommand>,
     /// The cause every output of its React names in place of the page that
     /// caused it: unset (`Some(None)`) or another sequence (C-1080).
     pub(crate) cause: Option<Option<angzarr_embedded::v1::Sequence>>,
@@ -218,7 +217,7 @@ impl PolicyComponent for Policy {
 
     async fn react_to_refusal(
         &self,
-        request: &ReactToRefusalRequest,
+        request: &RefusedCommand,
     ) -> Result<ReactResponse, CodedError> {
         let mut script = locked(&self.script);
         script.refusals.push(request.clone());

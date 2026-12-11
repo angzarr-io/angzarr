@@ -148,7 +148,10 @@ fn the_rpcs_take_and_answer_the_packages_own_messages() {
         ),
         (
             "PolicyService.ReactToRefusal".to_string(),
-            (h("ReactToRefusalRequest"), h("ReactResponse")),
+            (
+                ".io.angzarr.v1.RefusedCommand".to_string(),
+                h("ReactResponse"),
+            ),
         ),
         (
             "ProjectorService.Project".to_string(),

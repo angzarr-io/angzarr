@@ -338,6 +338,7 @@ impl Business {
             .map(|name| FactDescriptor {
                 type_name: format!("{}{name}", self.package),
                 emits: self.emits_of(&name),
+                root: None,
             })
             .collect()
     }
@@ -419,6 +420,7 @@ impl Business {
                     conflict: conflict.into(),
                     refuses: refuses.difference(&undeclared).cloned().collect(),
                     emits: self.emits_of(&name),
+                    root: None,
                 }
             })
             .collect()

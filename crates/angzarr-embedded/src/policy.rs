@@ -392,7 +392,7 @@ impl<D: Aggregate> EventSource for D {
 /// as it was sent (its cover, its produced provenance and the id the
 /// kernel derived), the target's typed refusal, and the trigger the
 /// command was the policy's reaction to, with its metadata
-/// (`io.angzarr.component.v1.ReactToRefusalRequest`).
+/// (`io.angzarr.v1.RefusedCommand`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Refused {
     command: CommandBook,
@@ -501,7 +501,8 @@ pub fn no_refusal_handler(refused: &Refused) -> Report {
 /// ReactToRefusal callback ([`Policy::on_refused`]) turns it into a fact of its
 /// source, which the kernel delivers to the trigger's root as the
 /// callback's one output; a policy that does not answer one answers a bug,
-/// and the refused command is dead-lettered.
+/// and the request the callback was handed is dead-lettered whole
+/// (rejected_refusal; decision 14.151).
 pub trait Policy: Send + Sync + 'static {
     /// The policy's name, stable across releases and never empty: the
     /// `component` its commands' ids are derived from, and its position's

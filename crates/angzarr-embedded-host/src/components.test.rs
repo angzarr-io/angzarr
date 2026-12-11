@@ -135,6 +135,7 @@ fn descriptor(name: &str, state_type: &str) -> ComponentDescriptor {
             facts: vec![FactDescriptor {
                 type_name: SEAT_RELEASED[1..].to_string(),
                 emits: vec![SEAT_RELEASED[1..].to_string()],
+                root: None,
             }],
             ..AggregateDescriptor::default()
         })),

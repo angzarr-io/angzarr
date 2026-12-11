@@ -4687,8 +4687,9 @@ mod typed_refusals {
     }
 
     /// A typed refusal of a policy's command that its policy does not
-    /// translate is the policy's bug (decision 14.89): the refused hold is
-    /// dead-lettered as it was sent, produced by the policy, under
+    /// translate is the policy's bug (decision 14.89): the callback's
+    /// request is dead-lettered (rejected_refusal; decision 14.151), the
+    /// refused hold in it as it was sent, produced by the policy, under
     /// ANGZARR_REASON_NO_REFUSAL_HANDLER naming the command's type (C-0618).
     #[test]
     fn an_untranslated_typed_refusal_is_the_policys_bug_and_dead_lettered() {
@@ -4718,9 +4719,10 @@ mod typed_refusals {
             0,
         );
         assert_eq!(letter.source_component, "quiet-buyin-wallet");
-        let Some(Letter::RejectedCommand(book)) = &letter.payload else {
-            panic!("the refused command: {letter:?}");
+        let Some(Letter::RejectedRefusal(request)) = &letter.payload else {
+            panic!("the refusal callback's request: {letter:?}");
         };
+        let book = request.command.as_ref().expect("the refused hold");
         let provenance = book.page.as_ref().and_then(|page| page.provenance.clone());
         assert!(
             matches!(&provenance, Some(command_page::Provenance::Produced(produced))
@@ -4743,7 +4745,7 @@ mod typed_refusals {
     }
 
     /// A refusal as a refused policy's ReactToRefusal is handed it
-    /// (`ReactToRefusalRequest.refusal`): its typed object alone, packed, with
+    /// (`RefusedCommand.refusal`): its typed object alone, packed, with
     /// no status (decision 14.124), never English.
     #[test]
     fn a_refusal_reaches_translate_as_its_object() {

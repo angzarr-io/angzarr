@@ -496,6 +496,7 @@ pub fn refusing<A: Refusing<C>, C: DomainMessage>() -> angzarr_proto::v1::Comman
         conflict: angzarr_proto::v1::ConflictMode::Unspecified as i32,
         refuses: A::REFUSES.iter().map(TypeName::full_name).collect(),
         emits: every_event::<A>(),
+        root: None,
     }
 }
 
@@ -519,6 +520,7 @@ pub fn recording<A: Aggregate, F: DomainMessage>() -> angzarr_proto::v1::FactDes
     angzarr_proto::v1::FactDescriptor {
         type_name: TypeName::of::<F::Wire>().full_name(),
         emits: every_event::<A>(),
+        root: None,
     }
 }
 

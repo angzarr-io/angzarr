@@ -150,6 +150,7 @@ fn aggregate_descriptor() -> ComponentDescriptor {
             facts: vec![FactDescriptor {
                 type_name: PAYMENT_NOTED.to_string(),
                 emits: names(&[PAYMENT_RECORDED]),
+                root: None,
             }],
             ..AggregateDescriptor::default()
         })),

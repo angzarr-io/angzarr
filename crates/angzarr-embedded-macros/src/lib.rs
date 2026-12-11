@@ -4699,6 +4699,7 @@ impl<'a> Decorated<'a> {
                             .full_name(),)*
                     ],
                     emits: #m::every_event::<Self>(),
+                    root: ::core::option::Option::None,
                 }
             }
         });

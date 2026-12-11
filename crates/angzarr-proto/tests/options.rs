@@ -3,8 +3,10 @@
 //! off the raw descriptor bytes, decoding each payload with the generated
 //! message (`ComponentOptions`, `CommandOptions`, `FactOptions`,
 //! `EventConsumer`, `ReasonOptions`) or as the scalar it is
-//! (`commutes_with`, a repeated string). The extensions are numbered
-//! contiguously from 50100 (decision 14.100). A refusal carries no status:
+//! (`commutes_with`, a repeated string; `root`, a bool on a field). The
+//! extensions are numbered from 50100 (decision 14.100): 50100 to 50105
+//! here, 50107 to 50111 the codegen's own, and `root` 50112 (decision
+//! 14.150). A refusal carries no status:
 //! it is an OK answer (decision 14.124), and an event names the events it
 //! commutes with (decision 14.122).
 
@@ -83,6 +85,15 @@ fn the_extensions_are_numbered_from_50100() {
             ".io.angzarr.v1.EventConsumer",
         ),
         ("commutes_with", 50104, message, Type::String, ""),
+        // A command's or fact's field naming its stream (decision 14.150),
+        // after the codegen's own 50107 to 50111.
+        (
+            "root",
+            50112,
+            ".google.protobuf.FieldOptions",
+            Type::Bool,
+            "",
+        ),
         (
             "reason",
             50105,

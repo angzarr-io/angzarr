@@ -98,7 +98,7 @@ impl PolicyComponent for RcPolicy {
     }
     async fn react_to_refusal(
         &self,
-        _req: &cpb::ReactToRefusalRequest,
+        _req: &crate::pb::RefusedCommand,
     ) -> Result<cpb::ReactResponse, CodedError> {
         across_an_await(Rc::clone(&self.0)).await;
         Ok(cpb::ReactResponse::default())
