@@ -78,7 +78,13 @@ impl Lamp for Flickering {
         Ok(SwitchedOn {}.into())
     }
 
+    fn aim(&self, cmd: &Aim, _ctx: &Context) -> Result<AimEmits<Self>, Failed<Unrefusable>> {
+        Ok(Aimed { at: cmd.at.clone() }.into())
+    }
+
     fn apply_switched_on(_state: &mut Self, _event: &SwitchedOn) {}
+
+    fn apply_aimed(_state: &mut Self, _event: &Aimed) {}
 }
 
 /// The generated adapter is generic over its implementation, its first
@@ -102,4 +108,30 @@ fn another_implementation_registers_through_the_generic_adapter() {
         let recorded = run(&mut first, &default, n, any(SwitchOn {})).unwrap();
         assert_eq!(recorded.len(), usize::from(n == 1), "{recorded:?}");
     }
+}
+
+/// A component addressing another stream holds angzarr's own `Cover` (as
+/// the spec's scheduler does): the command's cover reaches the decision,
+/// is recorded in the event on the wire as angzarr-proto's `Cover`, and is
+/// folded into the state.
+#[test]
+fn a_cover_field_crosses_the_wire_as_angzarrs_own_type() {
+    let registry = registry();
+    let mut lamp = stream::<adapters::Lamp>();
+    let at = angzarr_embedded::v1::Cover {
+        aggregate: "wallet".to_string(),
+        root: Some(angzarr_embedded::v1::Uuid::from_bytes([0x07; 16])),
+        edition: Some("trial".to_string()),
+    };
+
+    let aimed = run(&mut lamp, &registry, 1, any(Aim { at: at.clone() }));
+
+    assert_eq!(aimed, Ok(vec![any(Aimed { at: at.clone() })]));
+    let wire: wire::Aimed = Aimed { at: at.clone() }.into();
+    assert_eq!(
+        wire.at,
+        Some(at.clone()),
+        "the wire holds angzarr-proto's Cover"
+    );
+    assert_eq!(lamp.state().0.aimed_at, Some(at));
 }

@@ -9,8 +9,8 @@
 //! Enums convert by number, so nothing here depends on how prost names
 //! variants. A oneof is a required choice of its arms (`<Message><Oneof>`),
 //! a nested type is named after its enclosing messages, `Timestamp`,
-//! `Duration` and angzarr's `UUID` are their own types on both sides (a
-//! UUID declaring `id_type` its newtype), and another package's type is
+//! `Duration` and angzarr's `UUID` and `Cover` are their own types on both
+//! sides (a UUID declaring `id_type` its newtype), and another package's type is
 //! that package's domain type, at its layer's path. A type derives
 //! `Default` where every field has one.
 
@@ -24,7 +24,7 @@ use crate::common::{
     choice_name, enum_name, message_name, output_name, refusal_choice_name, refusal_key,
     refusal_reason, screaming, snake, upper_camel, wire_name,
 };
-use crate::model::{DURATION, Package, TIMESTAMP, UUID};
+use crate::model::{COVER, DURATION, Package, TIMESTAMP, UUID};
 
 /// The runtime crate the generated code targets, as its Rust identifier:
 /// every path into it and the prose naming it in generated docs are built
@@ -1297,7 +1297,7 @@ fn defaultable(message: &MessageDescriptor, visiting: &mut Vec<String>) -> bool 
         }
         match f.kind() {
             Kind::Enum(_) => false,
-            // Timestamp, Duration and UUID, held as they are, are scalars
+            // Timestamp, Duration, UUID and Cover, held as they are, are scalars
             // all through: defaultable, as every other message of such
             // fields is.
             Kind::Message(m) => defaultable(&m, visiting),
@@ -1453,7 +1453,7 @@ enum Elem {
     /// A scalar: the same Rust type on both sides.
     Scalar(TokenStream),
     /// A message held as its own type on both sides: angzarr-embedded's
-    /// `Timestamp`, prost's `Duration` or angzarr-proto's `Uuid`.
+    /// `Timestamp`, prost's `Duration`, or angzarr-proto's `Uuid` or `Cover`.
     AsIs(TokenStream),
     /// An id newtype of angzarr-proto's `Uuid` (`id_type`).
     Id(TokenStream),
@@ -1475,6 +1475,7 @@ impl Elem {
                 Some(id) => Elem::Id(at.domain(field.parent_message().package_name(), &id)),
                 None => Elem::AsIs(quote!(#root::v1::Uuid)),
             },
+            Kind::Message(m) if m.full_name() == COVER => Elem::AsIs(quote!(#root::v1::Cover)),
             Kind::Message(m) => Elem::Message(
                 at.domain(m.package_name(), &message_name(&m)),
                 at.wire_type(&m),
