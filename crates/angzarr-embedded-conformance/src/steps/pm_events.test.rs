@@ -604,3 +604,78 @@ async fn handed_to_pm(w: &mut Coordinator, event: String) {
     w.begin();
     w.record(&cover, &event, Some(PROPAGATED)).await;
 }
+
+/// The correlation of the instance a crash leaves owing an output.
+const CRASHED: &str = "0192a6b0-0000-7000-8000-00000000001d";
+
+/// The output of type `command` some process manager answers with.
+fn managed_output(w: &Coordinator, command: &str) -> Reaction {
+    (w.managers.iter())
+        .flat_map(|def| locked(&def.script).reactions.clone())
+        .flat_map(|answering| answering.outputs)
+        .find(|output| output.command == command)
+        .unwrap_or_else(|| panic!("no process manager sends {command}"))
+}
+
+/// A crash between the process manager's write and its send: the
+/// destination's first delivery fails UNAVAILABLE with retries off, so the
+/// write (events, position and outbox entry) has landed and the output is
+/// still owed, as a crash leaves it.
+#[given(
+    regex = r"^the coordinator records (\w+) and the (\w+) output in one write, then crashes before sending it$"
+)]
+async fn crashes_before_sending(w: &mut Coordinator, _event: String, command: String) {
+    let output = managed_output(w, &command);
+    let down = angzarr_embedded::angzarr_router::error::CodedError::retryable_bug(
+        angzarr_embedded::angzarr_router::error::RetryableStatus::Unavailable,
+        "PROCESS_DOWN",
+        [],
+    );
+    w.business(&output.aggregate).nth(1, |answer| {
+        answer.refuse = Some(crate::tests::business::Refusal::Error(down));
+    });
+    let retry = w.retry;
+    w.retry = angzarr_embedded::OnRetryable {
+        max_retries: 0,
+        ..retry
+    };
+    let cover = w.cover("order", "order-1");
+    w.record(&cover, "OrderPlaced", Some(CRASHED)).await;
+    w.retry = retry;
+    let target = w.cover(&output.aggregate, &root_name(&output));
+    assert!(w.pages(&target).is_empty(), "the output is not sent yet");
+}
+
+/// The name of the root `output` is addressed to.
+fn root_name(output: &Reaction) -> String {
+    match &output.root {
+        Root::Named(name) => name.clone(),
+        other => panic!("a named root: {other:?}"),
+    }
+}
+
+#[when("the coordinator restarts")]
+async fn restarts(w: &mut Coordinator) {
+    w.begin();
+    w.resume().await.expect("the restart resumes");
+}
+
+#[then(regex = r#"^the (\w+) command is sent to "([\w-]+)" "([\w-]+)" once$"#)]
+fn sent_once(w: &mut Coordinator, _command: String, aggregate: String, root: String) {
+    let target = w.cover(&aggregate, &root);
+    assert_eq!(
+        w.pages(&target).len(),
+        1,
+        "landed once on {aggregate} {root}"
+    );
+}
+
+#[then(regex = r#"^stream "([\w-]+)" holds (\w+) once$"#)]
+fn stream_holds_once(w: &mut Coordinator, aggregate: String, event: String) {
+    let held = (w.store_covers(&aggregate).iter())
+        .flat_map(|cover| w.pages(cover))
+        .filter_map(|page| angzarr_embedded::angzarr_router::page_event(&page).map(bare))
+        .filter(|name| *name == event)
+        .count();
+    assert_eq!(held, 1, "{event} on {aggregate}");
+}

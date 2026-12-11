@@ -37,6 +37,40 @@ struct Managed {
 }
 
 impl Run<'_> {
+    /// Send each output a process manager left in the outbox (its write
+    /// landed, its send did not: a crash, or a failure run again), as its
+    /// step sends one, its entry cleared once done (decision 14.118); the
+    /// first failure. An entry whose trigger is no longer read is left.
+    pub(super) async fn relay_owed<P: Port>(&mut self, port: &mut P) -> Result<(), Failed> {
+        let registry = self.registry;
+        let store = |e| (Vec::new(), StepError::Kernel(KernelError::Store(e)));
+        let mut failed = None;
+        for manager in registry.all_managers() {
+            for entry in port.owed(&manager.name).await.map_err(store)? {
+                let Some(order) = Order::unpacked(&entry.message) else {
+                    continue;
+                };
+                let source = order.trigger().stream.clone().unwrap_or_default();
+                let at = order.trigger().sequence.unwrap_or_default().sequence;
+                let slice = port.read_from(&source, at).await.map_err(store)?;
+                let Some(page) = slice.pages.into_iter().next() else {
+                    continue;
+                };
+                let book = EventBook {
+                    cover: Some(source),
+                    pages: vec![page],
+                    ..EventBook::default()
+                };
+                let entries = std::slice::from_ref(&entry);
+                let relayed = self.relay_managed(port, manager, &book, vec![order], entries, &[]);
+                if let Err(error) = relayed.await {
+                    failed.get_or_insert(error);
+                }
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
     /// Run `source`'s process managers on its events, each from its own
     /// position on, in stream order: as a policy's, a framework meta-event
     /// is never a trigger, and a step that fails holds the position at its

@@ -63,6 +63,7 @@ replay-wrong-aggregate = a { $found } log was given to the { $expected } aggrega
 
 unreadable = event { $sequence } of stream { $stream } cannot be replayed: { $reason }
 predecessor-missing = event { $sequence } of stream { $stream } waits on event { $missing }, which no source has
+process-manager-without-outbox = process manager { $process_manager } is registered over a store that keeps no outbox
 
 payload-unknown-type = no decoder for the type { $type_url }
 payload-decode = a payload of type { $type_url } does not decode

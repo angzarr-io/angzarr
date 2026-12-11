@@ -1061,12 +1061,26 @@ impl<'k> Kernel<'k> {
         sampled: &Sampled,
         waited: Option<&mut Waited<'_>>,
     ) -> Result<Handled, Failure<Rejected>> {
+        self.outbox_kept(store).map_err(Failure::Kernel)?;
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = StorePort::new(store, &letters, self.publish);
         let handled = self
             .chain(&mut port, &letters, checked, sampled, waited)
             .await;
         lettered(handled, letters.take())
+    }
+
+    /// Refuses a call over `store` while the registry holds a process
+    /// manager and the store keeps no outbox
+    /// ([`KernelError::ProcessManagerWithoutOutbox`]): its outputs are
+    /// written there with its events and position (decision 14.118).
+    fn outbox_kept<S: Store>(&self, store: &S) -> Result<(), KernelError> {
+        match (self.registry.all_managers().next(), store.outbox()) {
+            (Some(manager), None) => Err(KernelError::ProcessManagerWithoutOutbox {
+                process_manager: manager.name.clone(),
+            }),
+            _ => Ok(()),
+        }
     }
 
     /// The command's step, then the chain it sets off and the projectors.
@@ -1153,13 +1167,17 @@ impl<'k> Kernel<'k> {
         }
     }
 
-    /// Run every policy step still owed, by position: for each stream of
-    /// each policy's source aggregate, the events from the lowest of its
-    /// policies' positions on, each policy for each event it has yet to
+    /// Run every policy and process manager step still owed, by position:
+    /// for each stream of each one's source aggregate, the events from the
+    /// lowest of their positions on, each for each event it has yet to
     /// handle, each step as [`Kernel::handle`] runs them (deduplicated, so
     /// a step that landed before a crash is not repeated; one write each,
-    /// its policy's position in the policy's write after it). What an application runs at start,
-    /// after a crash, or after adding a policy to an aggregate with history.
+    /// its position in its own write). First, each output a process
+    /// manager's write left in the outbox is sent, its entry cleared
+    /// (decision 14.118). What an application runs at start, after a
+    /// crash, or after adding a policy to an aggregate with history. Over a
+    /// store that keeps no outbox, a registry holding a process manager is
+    /// refused ([`KernelError::ProcessManagerWithoutOutbox`]).
     /// A purged stream is resumed like any: its tombstone is no event a
     /// policy is called for, and its position moves past it with the next.
     /// Returns what the steps recorded, and the dead letters they wrote.
@@ -1168,6 +1186,7 @@ impl<'k> Kernel<'k> {
         store: &S,
         sampled: &Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
+        self.outbox_kept(store).map_err(Failure::Kernel)?;
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = StorePort::new(store, &letters, self.publish);
         let resumed = self.resume_on(&mut port, &letters, sampled).await;
@@ -1236,7 +1255,11 @@ impl<'k> Kernel<'k> {
     ) -> Result<Recorded, Failure<Infallible>> {
         let mut run = Run::new(self, sampled, letters);
         let mut sources: Vec<&str> = Vec::new();
-        for source in self.registry.all_policies().flat_map(PolicyEntry::sources) {
+        let managed = (self.registry.all_managers()).flat_map(|manager| manager.sources.iter());
+        for source in (self.registry.all_policies())
+            .flat_map(PolicyEntry::sources)
+            .chain(managed)
+        {
             if !sources.contains(&source.as_str()) {
                 sources.push(source);
             }
@@ -1250,7 +1273,8 @@ impl<'k> Kernel<'k> {
                 run.queue.push_back((cover, Vec::new()));
             }
         }
-        let settled = run.settle(port).await.map_err(downstream);
+        let owed = run.relay_owed(port).await.map_err(downstream);
+        let settled = owed.and(run.settle(port).await.map_err(downstream));
         let recorded = run.recorded;
         let folded = self
             .finish(Handled::Applied(recorded), port, letters, None)

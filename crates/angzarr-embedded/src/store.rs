@@ -167,6 +167,10 @@ pub(crate) trait Port {
         id: &angzarr_ports::Uuid,
         trigger: Option<(&Cover, u64)>,
     ) -> impl Future<Output = Result<(), StoreError>>;
+
+    /// `owner`'s entries pending in the store's outbox: written, not yet
+    /// cleared. None from a store that keeps no outbox.
+    fn owed(&mut self, owner: &str) -> impl Future<Output = Result<Vec<OutboxEntry>, StoreError>>;
 }
 
 /// Write `letters` as their components' own: one write per component,
@@ -391,5 +395,15 @@ impl<S: Store> Port for StorePort<'_, S> {
             ..Write::by(owner)
         };
         self.store.write(write).await.map(drop)
+    }
+
+    async fn owed(&mut self, owner: &str) -> Result<Vec<OutboxEntry>, StoreError> {
+        let Some(outbox) = self.store.outbox() else {
+            return Ok(Vec::new());
+        };
+        let pending = outbox.pending(usize::MAX).await?;
+        Ok((pending.into_iter())
+            .filter(|entry| entry.origin == owner)
+            .collect())
     }
 }

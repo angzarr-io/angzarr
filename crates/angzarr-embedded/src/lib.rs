@@ -440,6 +440,9 @@ fn kernel_samples() -> Vec<KernelError> {
             missing: 4,
         },
         KernelError::SyncNoProjectors,
+        KernelError::ProcessManagerWithoutOutbox {
+            process_manager: "onboarding".to_string(),
+        },
         KernelError::SyncProjectorNotSubscribed {
             aggregate: sample_aggregate(),
             projector: "balances".to_string(),

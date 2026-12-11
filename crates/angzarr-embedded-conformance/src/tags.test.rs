@@ -249,7 +249,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1109", UNBOUND_PM_EVENTS),
     // process_manager_delivery.feature
     ("C-1077", UNBOUND_PM_EVENTS),
-    ("C-1000", UNBOUND_PM_EVENTS),
     ("C-1001", UNBOUND_PM_EVENTS),
     ("C-0603", UNBOUND_PM_EVENTS),
     // processed_state.feature

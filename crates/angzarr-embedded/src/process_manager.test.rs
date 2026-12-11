@@ -386,3 +386,154 @@ fn an_instance_not_forked_in_the_edition_holds_the_position() {
     assert!(pages(&store, &instance(Some("what-if"))).is_empty());
     assert_eq!(position(&store, NAME, &account), 0);
 }
+
+/// A store that keeps no outbox: [`MemoryStore`]'s streams, snapshots
+/// and positions, and none of its outbox.
+struct Unkept(MemoryStore);
+
+impl crate::EventStore for Unkept {
+    async fn write(
+        &self,
+        write: angzarr_ports::Write<'_>,
+    ) -> Result<angzarr_ports::Written, angzarr_ports::StoreError> {
+        self.0.write(write).await
+    }
+
+    async fn read(
+        &self,
+        stream: angzarr_ports::StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<angzarr_ports::Slice, angzarr_ports::StoreError> {
+        self.0.read(stream, from, to).await
+    }
+
+    async fn find_command(
+        &self,
+        stream: angzarr_ports::StreamRef<'_>,
+        command_id: angzarr_ports::Uuid,
+    ) -> Result<Vec<crate::v1::EventPage>, angzarr_ports::StoreError> {
+        self.0.find_command(stream, command_id).await
+    }
+
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, angzarr_ports::StoreError> {
+        self.0.covers(aggregate).await
+    }
+}
+
+impl angzarr_ports::SnapshotStore for Unkept {
+    async fn read_snapshot(
+        &self,
+        stream: angzarr_ports::StreamRef<'_>,
+    ) -> Result<Option<crate::v1::Snapshot>, angzarr_ports::StoreError> {
+        self.0.read_snapshot(stream).await
+    }
+
+    async fn write_snapshot(
+        &self,
+        stream: angzarr_ports::StreamRef<'_>,
+        snapshot: &crate::v1::Snapshot,
+    ) -> Result<(), angzarr_ports::StoreError> {
+        self.0.write_snapshot(stream, snapshot).await
+    }
+}
+
+impl angzarr_ports::PositionStore for Unkept {
+    async fn position(
+        &self,
+        key: angzarr_ports::PositionKey<'_>,
+    ) -> Result<u64, angzarr_ports::StoreError> {
+        self.0.position(key).await
+    }
+}
+
+/// A process manager's outputs go through the outbox, written with its
+/// events and position, so a crash before they are sent loses none
+/// (decision 14.118); over a store that keeps none, a kernel with a
+/// process manager registered refuses the call, before anything is
+/// written, under its own code, never a run without one.
+#[test]
+fn a_process_manager_over_a_store_with_no_outbox_is_refused() {
+    let (registry, handed) = registered(OPENED, Answers::default());
+    let (store, log) = (Unkept(MemoryStore::new()), MemoryDeadLetters::new());
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+    let answered = kernel
+        .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
+        .ready();
+    let Err(crate::Failure::Kernel(error)) = answered else {
+        panic!("refused: {answered:?}");
+    };
+    assert_eq!(
+        coded_diagnostic::Diagnostic::code(&error),
+        "angzarr-embedded-process-manager-without-outbox"
+    );
+    assert!(pages(&store.0, &cover("account", 1)).is_empty());
+    assert!(handed.lock().unwrap().is_empty());
+    let resumed = kernel.resume(&store, &at(2)).ready();
+    assert!(resumed.is_err(), "a resume is refused alike");
+}
+
+/// An output whose send failed after the process manager's write landed
+/// stays in the outbox (the write holds it with the position): a resume
+/// sends it and clears its entry, so a crash between the write and the
+/// send loses no output and sends none twice (decision 14.118, C-1000).
+#[test]
+fn an_output_left_in_the_outbox_is_sent_on_resume() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let (registry, _handed) = registered(OPENED, Answers::default());
+    let (store, log) = (
+        FaultyStore::new(MemoryStore::new()),
+        MemoryDeadLetters::new(),
+    );
+    let ledger = Cover {
+        aggregate: "ledger".to_string(),
+        root: Some(ledger_root()),
+        edition: None,
+    };
+    store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+    let _answered = kernel
+        .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
+        .ready();
+    let wrote: Vec<_> = store.writes().into_iter().map(|w| w.wrote).collect();
+    assert_eq!(pages(store.inner(), &instance(None)).len(), 1, "{wrote:?}");
+    assert!(pages(store.inner(), &ledger).is_empty(), "{wrote:?}");
+    let owed = crate::Outbox::pending(store.inner(), usize::MAX)
+        .ready()
+        .unwrap();
+    assert_eq!(owed.len(), 1, "the output is owed");
+    kernel.resume(&store, &at(2)).ready().unwrap();
+    assert_eq!(pages(store.inner(), &ledger).len(), 1, "sent once");
+    let owed = crate::Outbox::pending(store.inner(), usize::MAX)
+        .ready()
+        .unwrap();
+    assert!(owed.is_empty(), "its entry is cleared");
+    kernel.resume(&store, &at(3)).ready().unwrap();
+    assert_eq!(pages(store.inner(), &ledger).len(), 1, "never sent twice");
+}
+
+/// A process manager's step owed by position (its write never landed: a
+/// crash before it) is run by a resume, as a policy's is: the account's
+/// stream is resumed for the process manager alone.
+#[test]
+fn a_resume_runs_a_step_owed_by_position() {
+    let (registry, handed) = registered(OPENED, Answers::default());
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let bare = crate::toys::registry();
+    let kernel = Kernel::new(&bare).on_retryable(no_retries());
+    let _answered = kernel
+        .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
+        .ready();
+    assert!(handed.lock().unwrap().is_empty());
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+    kernel.resume(&store, &at(2)).ready().unwrap();
+    assert_eq!(handed.lock().unwrap().len(), 1, "the owed step ran");
+    assert_eq!(pages(&store, &instance(None)).len(), 1);
+    assert_eq!(position(&store, NAME, &cover("account", 1)), 1);
+}

@@ -489,6 +489,11 @@ impl Registry {
             .filter(move |entry| entry.sources.iter().any(|d| d == source))
     }
 
+    /// Every registered process manager, in registration order.
+    pub(crate) fn all_managers(&self) -> impl Iterator<Item = &ProcessManagerEntry> {
+        self.managers.iter()
+    }
+
     /// The policies of `source`'s events (one of its sources), in
     /// registration order.
     pub(crate) fn policies<'r>(
