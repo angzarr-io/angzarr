@@ -410,10 +410,14 @@ name = "angzarr-store-remote"
 version = "0.1.0"
 dependencies = [
  "angzarr-bus",
+ "angzarr-coordinator",
+ "angzarr-coordinator-grpc",
  "angzarr-ports",
  "angzarr-proto",
  "angzarr-proto-transport-distributed",
+ "angzarr-reads",
  "mutants",
+ "prost-types",
  "tokio",
  "tonic",
 ]

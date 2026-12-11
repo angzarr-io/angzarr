@@ -24,7 +24,18 @@ tonic = { version = "0.14", default-features = false, features = ["channel", "co
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
-angzarr-ports = { path = "../angzarr-ports", features = ["contract", "memory"] }
+# The transport suite (tests/contract.rs), `purge` on: the suite's harness
+# gains `purge` whenever angzarr-bus's purge is on anywhere in the build, so
+# the tests always build it, and run its purge check.
+angzarr-bus = { path = "../angzarr-bus", features = ["contract", "purge"] }
+# The writer the suite subscribes to: the coordinators' own edge
+# (`ListStreams`, `GetEvents`, `Subscribe`) over an in-memory store. Group A,
+# a dev-dependency only: nothing of it is linked into this crate.
+angzarr-coordinator = { path = "../angzarr-coordinator" }
+angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", features = ["subscribe"] }
+angzarr-reads = { path = "../angzarr-reads" }
+prost-types = "0.14"
+angzarr-ports = { path = "../angzarr-ports", features = ["contract", "memory", "purge"] }
 mutants.workspace = true
 # The writer a test subscribes to: the services' tonic stubs served on
 # loopback TCP by tonic's own server (its `server` and `router` features,
