@@ -67,6 +67,13 @@ pub const EN_US: (&str, &str) = (
     include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
 );
 
+/// How long the stream keeps a message by default: the feed is live, and
+/// a subscriber behind it catches up from the store.
+const MAX_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// The stream's size by default.
+const MAX_BYTES: i64 = 256 * 1024 * 1024;
+
 /// Where the adapter keeps events on the server, and how a session
 /// consumes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,13 +90,15 @@ pub struct Settings {
     /// holds back behind them.
     pub window: usize,
     /// The stream's size limit in bytes, `-1` for none: at it, a publish is
-    /// refused.
+    /// refused (the event stays committed, and is caught up from the
+    /// store). 256 MiB by default.
     pub max_bytes: i64,
     /// The stream's limit in messages, `-1` for none: at it, a publish is
     /// refused.
     pub max_messages: i64,
     /// How long a message is kept, zero for ever: older ones are removed,
-    /// and reached by catch-up from the store.
+    /// and reached by catch-up from the store. An hour by default: the
+    /// stream is the live feed, not the log.
     pub max_age: Duration,
     /// How many servers of a cluster keep each message (at most 5).
     pub replicas: usize,
@@ -107,9 +116,9 @@ impl Default for Settings {
             prefix: "angzarr".to_string(),
             ack_wait: Duration::from_secs(30),
             window: 64,
-            max_bytes: -1,
+            max_bytes: MAX_BYTES,
             max_messages: -1,
-            max_age: Duration::ZERO,
+            max_age: MAX_AGE,
             replicas: 1,
             storage: StorageType::File,
             duplicate_window: Duration::ZERO,
@@ -280,3 +289,7 @@ impl Publish for NatsTransport {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "lib.test.rs"]
+mod tests;
