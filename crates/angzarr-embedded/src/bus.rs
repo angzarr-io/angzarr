@@ -338,6 +338,14 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
             hub: hub.retrying(policy, move || wait.draw()),
         }
     }
+
+    /// Which of its subscriptions are caught up from the store, by name:
+    /// the handle a host keeps (taken before it serves) and reports its
+    /// readiness from (its `grpc.health.v1` SERVING). See
+    /// [`angzarr_bus::CaughtUp`].
+    pub fn caught_up(&self) -> angzarr_bus::CaughtUp {
+        self.hub.caught_up()
+    }
 }
 
 impl<S, T> angzarr_bus::Bus for Bus<'_, S, T>
