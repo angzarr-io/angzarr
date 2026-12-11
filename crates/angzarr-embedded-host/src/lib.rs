@@ -12,8 +12,9 @@
 //!    to the socket path the host chose (at most 103 bytes), its stdout
 //!    and stderr routed where the application says ([`ChildOutput`]: by
 //!    default its stdout copied to the host's stderr, its stderr the
-//!    host's own), and its environment its config's `env` alone unless
-//!    the config has it inherit the host's (`inherit_env`);
+//!    host's own), and its environment the host's with its config's `env`
+//!    set over it, or that `env` alone where its entry has `inherit_env:
+//!    false`;
 //! 2. waits for it to be ready: its gRPC health (`grpc.health.v1`, the
 //!    server's) reporting SERVING on that socket within the start limit,
 //!    there being no handshake line (decision 14.80), else

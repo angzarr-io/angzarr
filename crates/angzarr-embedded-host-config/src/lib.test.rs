@@ -16,7 +16,7 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
         entry: Vec::new(),
         dir: None,
         env: BTreeMap::new(),
-        inherit_env: false,
+        inherit_env: true,
         expose: Expose::None,
         scaffold: ComponentScaffold::default(),
     }
@@ -117,7 +117,7 @@ fn a_current_file_loads() {
     player.entry = strings(&["-m", "player.serve"]);
     player.dir = Some(PathBuf::from("aggregates/player"));
     player.env = BTreeMap::from([("PLAYER_SEATS".to_string(), "6".to_string())]);
-    player.inherit_env = true;
+    player.inherit_env = false;
     let mut table_player = aggregate("table-player", "python");
     table_player.kind = ComponentKindConfig::Policy;
     table_player.entry = strings(&["-m", "table_player.serve"]);
@@ -628,19 +628,19 @@ fn a_version_3_file_loads_with_the_scaffold_and_the_snapshots_defaulted() {
     );
 }
 
-/// A version-4 file loads as version 5 with its children's environment
-/// their `env` alone (F7: no host secret reaches a child the config does
-/// not pass), and the start's polling and backoff at their defaults: the
-/// step writes no key, and every other key reads as it did.
+/// A version-4 file loads as version 5 with its children inheriting the
+/// host's environment, as version 4's did, and the start's polling and
+/// backoff at their defaults: the step writes no key, and every other key
+/// reads as it did.
 #[test]
-fn a_version_4_file_loads_with_its_children_inheriting_nothing() {
+fn a_version_4_file_loads_with_its_children_inheriting_the_hosts_environment() {
     let v4 = fixture("fixtures/v4-documented.yaml");
     let v5 = fixture("fixtures/v5-documented.yaml");
     let old = HostConfig::from_yaml(v4.input, v4.name).unwrap();
     let new = HostConfig::from_yaml(v5.input, v5.name).unwrap();
-    assert!(old.components.iter().all(|c| !c.inherit_env));
+    assert!(old.components.iter().all(|c| c.inherit_env));
     let mut components = new.components.clone();
-    components.iter_mut().for_each(|c| c.inherit_env = false);
+    components.iter_mut().for_each(|c| c.inherit_env = true);
     assert_eq!(old.components, components);
     assert_eq!(
         old.supervision,
@@ -656,15 +656,16 @@ fn a_version_4_file_loads_with_its_children_inheriting_nothing() {
     );
 }
 
-/// A component's `inherit_env` is a boolean, false when left out; a value
-/// of another type is refused at its key path.
+/// A component's `inherit_env` is a boolean, true when left out (owner
+/// ruling: children inherit the host's environment); a value of another
+/// type is refused at its key path.
 #[test]
-fn a_components_inherit_env_is_false_unless_set() {
+fn a_components_inherit_env_is_true_unless_set() {
     let entry = "component:\n  - name: player\n    kind: aggregate\n    language: python\n";
-    assert_eq!(read(entry).map(|c| c.components[0].inherit_env), Ok(false));
+    assert_eq!(read(entry).map(|c| c.components[0].inherit_env), Ok(true));
     assert_eq!(
-        read(&format!("{entry}    inherit_env: true\n")).map(|c| c.components[0].inherit_env),
-        Ok(true)
+        read(&format!("{entry}    inherit_env: false\n")).map(|c| c.components[0].inherit_env),
+        Ok(false)
     );
     let (_, path) = refused_at(&format!("{entry}    inherit_env: everything\n"));
     assert!(path.starts_with("component[0].inherit_env"), "{path}");

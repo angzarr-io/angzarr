@@ -13,9 +13,9 @@
 mod common;
 
 use angzarr_codegen::{
-    ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, AppError, AppLint, AppSeed, CodegenError, DomainCrate,
-    Exposure, Owner, RetrySeed, ScaffoldFile, Warning, app, app_layer, child_components,
-    in_process_components, lint_app, remote_aggregates,
+    ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_GIT, ANGZARR_EMBEDDED_REV, AppError,
+    AppLint, AppSeed, CodegenError, DomainCrate, Exposure, Owner, RetrySeed, ScaffoldFile, Warning,
+    app, app_layer, child_components, in_process_components, lint_app, remote_aggregates,
 };
 use common::*;
 
@@ -163,6 +163,21 @@ fn an_app_over_a_domain_crate_reuses_its_domain_layer_and_generates_none() {
         ),
         "{manifest}"
     );
+}
+
+/// Why: an app's wire types name io.angzarr.v1's messages (a `UUID` root
+/// field, say) as angzarr-proto's, so a generated app whose protos use them
+/// builds only when it depends on that crate directly (R9 found it in
+/// surface-app). Every generated manifest depends on it, at the rev of the
+/// angzarr-embedded crates it already takes, so it is never a second copy.
+#[test]
+fn a_generated_manifest_depends_on_angzarr_proto_at_the_embedded_rev() {
+    let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None).unwrap();
+    let manifest = &file(&files, "Cargo.toml").source;
+    let line = format!(
+        "\nangzarr-proto = {{ git = \"{ANGZARR_EMBEDDED_GIT}\", rev = \"{ANGZARR_EMBEDDED_REV}\" }}\n"
+    );
+    assert!(manifest.contains(&line), "{manifest}");
 }
 
 #[test]

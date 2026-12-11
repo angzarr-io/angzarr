@@ -26,8 +26,8 @@
 //!     language: python          # launched as `uv run --locked -m player.serve`
 //!     entry: [-m, player.serve]
 //!     dir: aggregates/player
-//!     inherit_env: true         # the host's environment beneath `env`
-//!                               # (false, the default: `env` alone)
+//!     inherit_env: false        # `env` alone (true, the default: the
+//!                               # host's environment beneath `env`)
 //!   - name: table-player
 //!     kind: policy              # a PolicyService child
 //!     language: python
@@ -147,8 +147,8 @@ pub const CURRENT: u32 = 5;
 ///   `store` gains `snapshots` (how often an aggregate's snapshots are
 ///   stored), each left at its default.
 /// - **4 to 5**: a `component` entry gains `inherit_env` (whether its child
-///   inherits the host's environment; false, so a version-4 file's
-///   children get their `env` alone), and `supervision` gains
+///   inherits the host's environment; true, as a version-4 file's children
+///   did), and `supervision` gains
 ///   `start_poll_ms` and `restart_backoff_multiplier`, each left at its
 ///   default.
 pub fn loader() -> Loader {
@@ -402,6 +402,12 @@ pub struct AggregateSnapshots {
     pub every: NonZeroU64,
 }
 
+/// A component's `inherit_env` when its entry leaves it out: the host's
+/// environment is inherited.
+fn inherits() -> bool {
+    true
+}
+
 /// One `component` entry.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -436,16 +442,17 @@ pub struct ComponentConfig {
     /// The child's working directory; the application's when absent.
     #[serde(default)]
     pub dir: Option<PathBuf>,
-    /// Environment variables set for the child, beside `ANGZARR_SOCKET`:
-    /// all of its environment unless `inherit_env` is set.
+    /// Environment variables set for the child, beside `ANGZARR_SOCKET`,
+    /// over the host's environment it inherits; all of its environment
+    /// when `inherit_env` is false.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     /// Whether the child inherits the host process's whole environment,
-    /// `env` set over it: false by default, so no credential the host
-    /// holds reaches a child unless the config passes it. A child that
-    /// needs `PATH` or `HOME` (one launched through `uv` does) is given
-    /// them in `env`, or inherits.
-    #[serde(default)]
+    /// `env` set over it: true by default. False passes it its `env` and
+    /// `ANGZARR_SOCKET` alone, so no credential the host holds reaches it
+    /// unless the config passes it; such a child that needs `PATH` or
+    /// `HOME` (one launched through `uv` does) is given them in `env`.
+    #[serde(default = "inherits")]
     pub inherit_env: bool,
     /// Who may send it commands from outside the application, through the
     /// host's one listener (`CommandHandlerCoordinatorService`, routed by
