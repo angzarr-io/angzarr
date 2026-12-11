@@ -52,7 +52,7 @@ default:
 # Tests and lint run in BOTH flavours: the default (append-only, no purge
 # capability) and the `purge` feature (the owner's rule: both are built and
 # released, and CI runs every suite in both).
-check: fmt-check lint lint-purge archlint lint-deps plain-purge test test-purge selftest
+check: fmt-check lint lint-purge archlint lint-deps plain-purge router-no-grpc test test-purge selftest
 
 # The default build has no purge: angzarr-embedded and angzarr-embedded-host
 # built without dev-dependencies (a probe crate on their default features)
@@ -61,6 +61,13 @@ check: fmt-check lint lint-purge archlint lint-deps plain-purge test test-purge 
 [no-exit-message]
 plain-purge:
     @just _run plain-purge workspace cargo {{justfile_directory()}}/scripts/plain-purge-check.sh
+
+# The router builds no gRPC service stub (the owner's ruling R10): its
+# normal and build dependencies, on every target, have no tonic or
+# tonic-prost, so angzarr-proto-component's feature `services` is off for it.
+[no-exit-message]
+router-no-grpc:
+    @just _run router-no-grpc angzarr-router cargo {{justfile_directory()}}/scripts/router-no-grpc-check.sh
 
 # Build everything, tests included.
 [no-exit-message]
@@ -166,6 +173,7 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/cherenkov-outcomes.selftest.sh
     @{{justfile_directory()}}/gates/selftest/pre-push.selftest.sh
     @{{justfile_directory()}}/gates/selftest/plain-purge-check.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/router-no-grpc-check.selftest.sh
     @{{justfile_directory()}}/gates/selftest/nats-server-fetch.selftest.sh
 
 # Wire lefthook's git hooks into the repository's .git/hooks. Worktrees share

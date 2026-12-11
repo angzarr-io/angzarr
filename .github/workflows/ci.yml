@@ -61,6 +61,7 @@ jobs:
       - run: just lint-purge
       - run: just archlint
       - run: just lint-deps
+      - run: just router-no-grpc
       # The pinned nats-server the NATS adapter's tests spawn (into target/).
       - run: just nats-server
       - run: just test
