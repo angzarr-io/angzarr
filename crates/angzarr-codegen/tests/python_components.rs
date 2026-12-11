@@ -1,6 +1,6 @@
 //! The Python scaffold of every component kind (decision 14.50): a
 //! projector over several source aggregates with an async logic, a policy with
-//! its one refusal callback, a process manager with a fact, typed refusals
+//! its one refusal callback, a process manager refused, typed refusals
 //! (several to a command, each an OK answer whose body is the refusal, the
 //! aggregate's rejection codes as a Reason enum) and each emits cardinality,
 //! the component's name from the proto (`component_name`, no default). Each generated file sits behind
@@ -234,35 +234,35 @@ fn table_player() -> Vec<ScaffoldFile> {
 }
 
 /// A policy's reaction answers exactly what it declares it sends
-/// (decision 14.126): the buy-in's policy to the wallet sends a Hold and
-/// the RecordBuyInRefused fact, never a Deposit, the wallet's other
-/// command.
+/// (decision 14.126): the wallet's policy to the table sends a SeatPlayer,
+/// never a JoinTable, the table's other command, nor the wallet's own
+/// RefundCaptured, which only its refusal callback answers.
 #[test]
 fn test_a_policys_logic_reacts_to_each_event_with_its_sends() {
-    let files = buyin_python("policy-buyin-wallet");
+    let files = buyin_python("policy-wallet-table");
     let logic = source(&files, "/logic.py");
     assert_has(
         logic,
         &[
-            "class BuyInWalletPolicy(ABC):",
-            "def buy_in_started(self, event: BuyInStarted, source: bytes, ctx: PageContext) \
-             -> list[tuple[bytes, Hold | RecordBuyInRefused]]: ...",
+            "class WalletTablePolicy(ABC):",
+            "def captured(self, event: Captured, source: bytes, ctx: PageContext) \
+             -> list[tuple[bytes, SeatPlayer]]: ...",
         ],
     );
-    for import in ["    Hold,\n", "    PageContext,\n", "    BuyInStarted,\n"] {
+    for import in ["    SeatPlayer,\n", "    PageContext,\n", "    Captured,\n"] {
         assert!(logic.contains(import), "{import}:\n{logic}");
     }
-    assert!(!logic.contains("Deposit"), "{logic}");
-    assert!(!logic.contains("BuyInWalletPolicy,"), "{logic}");
+    assert!(!logic.contains("JoinTable"), "{logic}");
+    assert!(!logic.contains("WalletTablePolicy,"), "{logic}");
     let domain = source(&files, "/domain.py");
     assert_has(
         domain,
         &[
-            "@dataclass(frozen=True) class Hold:",
+            "@dataclass(frozen=True) class SeatPlayer:",
             "from angzarr_client.router import PageContext as PageContext",
         ],
     );
-    assert!(!domain.contains("class Deposit:"), "{domain}");
+    assert!(!domain.contains("class JoinTable:"), "{domain}");
 }
 
 /// A type its events and its target's commands both reach (`Card`, its
@@ -287,87 +287,66 @@ fn test_a_policys_shared_types_are_declared_and_converted_once() {
 
 /// A policy's dispatch addresses each output it sends to its target's
 /// root, a command as a command and a fact as a fact (decision 14.69),
-/// and knows no output it does not send (decision 14.126).
+/// and knows no output it does not send (decision 14.126): the wallet's
+/// policy to the table sends a command, the buy-in's to the wallet a fact.
 #[test]
 fn test_a_policys_dispatch_addresses_each_output_to_its_target() {
-    let files = buyin_python("policy-buyin-wallet");
-    let dispatch = source(&files, "buy_in_wallet_policy_angzarr.py");
+    let files = buyin_python("policy-wallet-table");
+    let dispatch = source(&files, "wallet_table_policy_angzarr.py");
     assert!(
         dispatch.contains(
-            "def new_buy_in_wallet_policy_dispatch(logic: BuyInWalletPolicy) -> _az.PolicyDispatch:\n"
+            "def new_wallet_table_policy_dispatch(logic: WalletTablePolicy) -> _az.PolicyDispatch:\n"
         ),
         "{dispatch}"
     );
     assert_has(
         dispatch,
         &[
-            "dispatch = _az.PolicyDispatch(\"policy-buyin-wallet\", \"buyin\", \"wallet\")",
-            "book = _t.CommandBook(cover=_t.Cover(aggregate=\"wallet\"))",
+            "dispatch = _az.PolicyDispatch(\"policy-wallet-table\", \"wallet\", \"table\")",
+            "book = _t.CommandBook(cover=_t.Cover(aggregate=\"table\"))",
             "book.cover.root.value = root",
-            "return _outputs(logic.buy_in_started(event, source, ctx))",
-            "_COMMANDS = {_d.Hold: _from_hold,}",
-            "_SENT_FACTS = {_d.RecordBuyInRefused: _from_record_buy_in_refused,}",
+            "return _outputs(logic.captured(event, source, ctx))",
+            "_COMMANDS = {_d.SeatPlayer: _from_seat_player,}",
             "book.page.command.payload.CopyFrom(_az.pack(to_wire(output)))",
-            "dispatch.on_event(\"buyin.v1.BuyInStarted\", _buy_in_started)",
+            "dispatch.on_event(\"buyin.v1.Captured\", _captured)",
         ],
     );
-    assert!(!dispatch.contains("Deposit"), "{dispatch}");
+    assert!(!dispatch.contains("JoinTable"), "{dispatch}");
     let main = source(&files, "/main.py");
     assert_has(
         main,
-        &["host.add_policy(new_buy_in_wallet_policy_dispatch(buy_in_wallet_policy), DESCRIPTOR)"],
+        &["host.add_policy(new_wallet_table_policy_dispatch(wallet_table_policy), DESCRIPTOR)"],
     );
+    let files = buyin_python("policy-buyin-wallet");
+    let dispatch = source(&files, "buy_in_wallet_policy_angzarr.py");
+    assert_has(
+        dispatch,
+        &[
+            "dispatch = _az.PolicyDispatch(\"policy-buyin-wallet\", \"buyin\", \"wallet\")",
+            "return _outputs(logic.buy_in_held(event, source, ctx))",
+            "_SENT_FACTS = {_d.CaptureHeld: _from_capture_held,}",
+            "dispatch.on_event(\"buyin.v1.BuyInHeld\", _buy_in_held)",
+        ],
+    );
+    for unsent in ["Deposit", "_d.Hold:"] {
+        assert!(!dispatch.contains(unsent), "{unsent}:\n{dispatch}");
+    }
 }
 
 // ------------------------------------------------------ process manager
 
-fn buy_in() -> Vec<ScaffoldFile> {
-    blackjack(BUY_IN, "buy-in")
-}
-
-/// The process manager is an aggregate: decisions and folds as an
-/// aggregate's, its fact recorded as received and flagged by what it
-/// emits, served as the client's `ProcessManagerDispatch`.
+/// A process manager takes events only (decision 14.118), and the Python
+/// client has no events-only process manager dispatch yet: the scaffold
+/// refuses it, naming it, rather than write one the client cannot serve.
 #[test]
-fn test_a_process_manager_is_scaffolded_with_its_fact() {
-    let files = buy_in();
-    let logic = source(&files, "/logic.py");
-    assert_has(
-        logic,
-        &[
-            "class BuyIn(ABC):",
-            // A fact the table's policy sends (ruling 9, decision 14.69).
-            "def start_buy_in(self, fact: StartBuyIn, state: BuyInState, ctx: CommandContext) \
-             -> list[BuyInStarted]: ...",
-            "def seat_confirmation_refused(self, fact: SeatConfirmationRefused, state: BuyInState, \
-             ctx: CommandContext) -> list[BuyInSeatLost | HoldReleaseDue | SeatReleaseDue]: ...",
-        ],
-    );
-    let dispatch = source(&files, "buy_in_angzarr.py");
-    assert_has(
-        dispatch,
-        &[
-            "dispatch = _az.ProcessManagerDispatch(\"pmg-buy-in\", \"buy-in\", rebuilder)",
-            "return _az.FactRecord(wire, tuple(_wire(flags)))",
-            "dispatch.on_fact(\"io.angzarr.examples.v1.SeatConfirmationRefused\", _on_seat_confirmation_refused)",
-        ],
-    );
-    let main = source(&files, "/main.py");
-    assert_has(
-        main,
-        &["host.add_process_manager(new_buy_in_dispatch(buy_in), DESCRIPTOR)"],
-    );
-    let domain = source(&files, "/domain.py");
-    assert_has(domain, &["class BuyInStatePhase(enum.IntEnum):"]);
-    // Its starting types are in its descriptor, beside its aggregate.
-    let descriptor = source(&files, "/_descriptor.py");
-    let hex: String = descriptor
-        .lines()
-        .filter_map(|l| l.strip_prefix("        \"")?.strip_suffix('"'))
-        .collect();
-    assert!(
-        hex.contains(&hex_of("io.angzarr.examples.v1.StartBuyIn")),
-        "{hex}"
+fn test_a_process_manager_is_refused() {
+    assert_eq!(
+        scaffold_python(&descriptors(BLACKJACK), &[BUY_IN], &app("buy-in")),
+        Err(CodegenError::Use(
+            angzarr_codegen::UseError::PythonProcessManager {
+                component: "pmg-buy-in".to_string(),
+            }
+        ))
     );
 }
 
@@ -571,7 +550,6 @@ fn test_each_component_takes_its_name_from_the_proto() {
             "table_player_policy_angzarr.py",
             "policy-table-player",
         ),
-        (buy_in(), "buy_in_angzarr.py", "pmg-buy-in"),
         (till(), "till_angzarr.py", "till"),
     ] {
         let source_ = source(&files, dispatch);
@@ -676,9 +654,9 @@ fn test_the_generated_code_uses_only_the_clients_public_api() {
         ledger(),
         view(),
         table_player(),
-        buy_in(),
         till(),
         buyin_python("policy-buyin-wallet"),
+        buyin_python("policy-wallet-table"),
     ] {
         for f in files.iter().filter(|f| f.path.ends_with(".py")) {
             for line in f.source.lines() {
@@ -712,9 +690,9 @@ fn test_the_users_files_of_every_kind_name_nothing_of_the_harness() {
         ledger(),
         view(),
         table_player(),
-        buy_in(),
         till(),
         buyin_python("policy-buyin-wallet"),
+        buyin_python("policy-wallet-table"),
     ] {
         for f in files
             .iter()
@@ -757,13 +735,14 @@ fn run_domain(domain: &str, script: &str) -> std::process::Output {
 }
 
 /// buf generates every proto the reached ones import, used or not: a
-/// pb2 module imports each of its file's imports (buy_in.proto imports
-/// wallet.proto, none of whose messages the buy-in reaches).
+/// pb2 module imports each of its file's imports (lone.proto imports
+/// unused.proto, none of whose messages the aggregate reaches).
 #[test]
 fn test_buf_generates_every_import_of_a_reached_proto() {
-    let files = buy_in();
+    const LONE: &str = "pyimport/v1/lone.proto";
+    let files = scaffold_python(&descriptors(&[LONE]), &[LONE], &app("lone")).unwrap();
     let buf = source(&files, "buf.gen.yaml");
-    for proto in [BUY_IN, "io/angzarr/examples/v1/wallet.proto"] {
+    for proto in [LONE, "pyimport/v1/unused.proto"] {
         assert!(
             buf.contains(&format!("      - proto/{proto}\n")),
             "{proto}:\n{buf}"
@@ -894,13 +873,14 @@ fn assert_parses(path: &str, source: &str) {
 
 #[test]
 fn test_an_aggregate_is_handed_no_pass_through_refusal() {
-    let files = buyin_python("buyin");
+    let files = buyin_python("wallet");
     let logic = source(&files, "/logic.py");
     // Retired (C-0613): the refusal of a command a policy sends goes to
-    // that policy's one callback, never to the source aggregate: no
-    // `on_refused_<command>`, no reference protocol, no optional method,
-    // and none of the target's types in the source's plain types.
-    for gone in ["on_refused", "Protocol", "BuyInRefusals", "refused("] {
+    // that policy's one callback, never to the source aggregate (the
+    // wallet, WalletTable's): no `on_refused_<command>`, no reference
+    // protocol, no optional method, and none of the target's types in the
+    // source's plain types.
+    for gone in ["on_refused", "Protocol", "WalletRefusals", "def refused("] {
         assert!(!logic.contains(gone), "{gone}:\n{logic}");
     }
     let implementation = implementation(&files);
@@ -909,31 +889,31 @@ fn test_an_aggregate_is_handed_no_pass_through_refusal() {
     assert!(implementation.optional.is_empty());
     assert!(implementation.selected.is_empty());
     let domain = source(&files, "/domain.py");
-    for foreign in ["class Hold:", "class Deposit:", "class InsufficientFunds:"] {
+    for foreign in ["class SeatPlayer:", "class JoinTable:", "class TableFull:"] {
         assert!(!domain.contains(foreign), "{foreign}:\n{domain}");
     }
-    let dispatch = source(&files, "buy_in_angzarr.py");
+    let dispatch = source(&files, "wallet_angzarr.py");
     for gone in ["on_refused", "_typed_refusal", "_TYPED_REFUSALS", "hasattr"] {
         assert!(!dispatch.contains(gone), "{gone}:\n{dispatch}");
     }
-    assert_parses("buy_in_angzarr.py", dispatch);
+    assert_parses("wallet_angzarr.py", dispatch);
     assert_parses("logic.py", logic);
 }
 
 #[test]
 fn test_a_policy_must_translate_each_refused_command() {
-    let files = buyin_python("policy-buyin-wallet");
+    let files = buyin_python("policy-wallet-table");
     let logic = source(&files, "/logic.py");
     assert!(!logic.contains("(Protocol):"), "{logic}");
     // One callback, an abstract method: the command refused and the
     // refusal, each a choice (a union a type checker holds exhaustive) of
-    // the commands it sends that can refuse (a Hold, never the unsent
-    // Deposit) and of their refusal messages, each once, and
-    // one of the source's facts out. It cannot decline: no None.
+    // the commands it sends that can refuse (a SeatPlayer, never the
+    // unsent JoinTable) and of their refusal messages, each once, and
+    // one of the source's facts out (a choice of each the wallet takes). It cannot decline: no None.
     assert_has(
         logic,
         &[
-            "@abstractmethod def refused(self, command: Hold, refusal: InsufficientFunds, ctx: CommandContext) -> HoldLost: ...",
+            "@abstractmethod def refused(self, command: SeatPlayer, refusal: TableFull, ctx: CommandContext) -> RecordBuyInRefused | CaptureHeld | RefundCaptured: ...",
         ],
     );
     assert_eq!(logic.matches("def refused(").count(), 1, "{logic}");
@@ -943,7 +923,7 @@ fn test_a_policy_must_translate_each_refused_command() {
     assert_has(
         implementation,
         &[
-            "def refused(self, command: Hold, refusal: InsufficientFunds, ctx: CommandContext) -> HoldLost: \
+            "def refused(self, command: SeatPlayer, refusal: TableFull, ctx: CommandContext) -> RecordBuyInRefused | CaptureHeld | RefundCaptured: \
              raise NotImplementedError # TODO: translate the refusal",
         ],
     );
@@ -953,17 +933,17 @@ fn test_a_policy_must_translate_each_refused_command() {
         domain.contains("from angzarr_client.router import CommandContext as CommandContext"),
         "{domain}"
     );
-    let dispatch = source(&files, "buy_in_wallet_policy_angzarr.py");
+    let dispatch = source(&files, "wallet_table_policy_angzarr.py");
     assert_has(
         dispatch,
         &[
-            "_FACTS = {_d.HoldLost: _from_hold_lost,}",
-            "_TARGET_COMMANDS = {\"buyin.v1.Hold\": (_wallet.Hold, _to_hold),}",
+            "_FACTS = {_d.RecordBuyInRefused: _from_record_buy_in_refused, _d.CaptureHeld: _from_capture_held, _d.RefundCaptured: _from_refund_captured,}",
+            "_TARGET_COMMANDS = {\"buyin.v1.SeatPlayer\": (_buy_in.SeatPlayer, _to_seat_player),}",
             "def _refused(refusal, ctx):",
             "command = _target_command(refusal.command.page.command.payload)",
             "typed = _typed_refusal(refusal.response.refusal)",
             "return _fact(logic.refused(command, typed, ctx))",
-            "dispatch.on_refused(\"buyin.v1.Hold\", _refused)",
+            "dispatch.on_refused(\"buyin.v1.SeatPlayer\", _refused)",
             // A refusal that is not a typed one of the target is a bug, never
             // a declined translation.
             "raise _az.Bug(\"refused-command-unknown\")",
@@ -976,7 +956,7 @@ fn test_a_policy_must_translate_each_refused_command() {
         dispatch,
         &["the refusal of a command it sent into its one callback's arguments"],
     );
-    assert_parses("buy_in_wallet_policy_angzarr.py", dispatch);
+    assert_parses("wallet_table_policy_angzarr.py", dispatch);
     assert_parses("logic.py", logic);
 }
 
@@ -985,22 +965,25 @@ fn test_a_policy_must_translate_each_refused_command() {
 /// refuse, never for one it does not send (decision 14.126).
 #[test]
 fn test_a_policy_translates_into_its_sources_fact() {
-    let files = buyin_python("policy-buyin-wallet");
+    let files = buyin_python("policy-wallet-table");
     let domain = source(&files, "/domain.py");
     assert!(domain.contains("CommandContext"), "{domain}");
     let logic = source(&files, "/logic.py");
     assert_eq!(logic.matches("def refused(").count(), 1, "{logic}");
-    assert_has(logic, &["-> HoldLost: ..."]);
-    let dispatch = source(&files, "buy_in_wallet_policy_angzarr.py");
+    assert_has(
+        logic,
+        &["-> RecordBuyInRefused | CaptureHeld | RefundCaptured: ..."],
+    );
+    let dispatch = source(&files, "wallet_table_policy_angzarr.py");
     assert_has(
         dispatch,
         &[
-            "_FACTS = {_d.HoldLost: _from_hold_lost,}",
-            "dispatch.on_refused(\"buyin.v1.Hold\", _refused)",
+            "_FACTS = {_d.RecordBuyInRefused: _from_record_buy_in_refused, _d.CaptureHeld: _from_capture_held, _d.RefundCaptured: _from_refund_captured,}",
+            "dispatch.on_refused(\"buyin.v1.SeatPlayer\", _refused)",
         ],
     );
     assert!(
-        !dispatch.contains("on_refused(\"buyin.v1.Deposit\""),
+        !dispatch.contains("on_refused(\"buyin.v1.JoinTable\""),
         "{dispatch}"
     );
     assert_eq!(dispatch.matches("def _refused(").count(), 1);
@@ -1051,8 +1034,8 @@ fn test_a_callback_returns_a_choice_of_the_sources_facts() {
 /// neither added again nor reported obsolete.
 #[test]
 fn test_complete_finds_a_policys_refusal_callback_by_its_name() {
-    let fresh = implementation(&buyin_python("policy-buyin-wallet")).clone();
-    let callback = "    def refused(\n        self, command: Hold, refusal: InsufficientFunds, ctx: CommandContext\n    ) -> HoldLost:\n        raise NotImplementedError  # TODO: translate the refusal\n";
+    let fresh = implementation(&buyin_python("policy-wallet-table")).clone();
+    let callback = "    def refused(\n        self, command: SeatPlayer, refusal: TableFull, ctx: CommandContext\n    ) -> RecordBuyInRefused | CaptureHeld | RefundCaptured:\n        raise NotImplementedError  # TODO: translate the refusal\n";
     assert!(fresh.source.contains(callback), "{}", fresh.source);
     let without = fresh.source.replace(&format!("\n{callback}"), "");
     assert_ne!(without, fresh.source);
@@ -1063,8 +1046,8 @@ fn test_complete_finds_a_policys_refusal_callback_by_its_name() {
         "{without}"
     );
     let aliased = fresh.source.replace(
-        "command: Hold, refusal: InsufficientFunds,",
-        "command: WalletCommand, refusal: WalletRefusal,",
+        "command: SeatPlayer, refusal: TableFull,",
+        "command: TableCommand, refusal: TableRefusal,",
     );
     assert_ne!(aliased, fresh.source);
     let kept = complete(&fresh, &aliased, Existing::Complete).unwrap();

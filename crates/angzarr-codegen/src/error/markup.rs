@@ -43,8 +43,9 @@ pub enum MarkupError {
     /// A command's `refuses` naming a message of another package, another
     /// aggregate's: a command refuses with its own aggregate's types (C-0626).
     ForeignRefusal { command: String, refusal: String },
-    /// A policy or projector naming no event: its sources are derived from
-    /// the events it names, so it would react to or fold nothing (C-0855).
+    /// An event handler (a policy, projector or process manager) naming no
+    /// event: its sources are derived from the events it names, so it would
+    /// handle nothing (C-0855).
     NoEvent { component: String },
     /// An `(event)` entry's `aggregate` override on an event whose owner is in
     /// the set: it is for an owner outside the set only (C-0857).
@@ -53,8 +54,9 @@ pub enum MarkupError {
         component: String,
         aggregate: String,
     },
-    /// An event folded by two stateful components: a process manager
-    /// subscribing to another aggregate's event, for one (C-0604).
+    /// An event folded by two stateful components: two aggregates naming it,
+    /// or, when no aggregate does, two process managers each naming it as
+    /// its own (C-0604).
     EventFoldedTwice {
         event: String,
         first: String,
@@ -64,11 +66,19 @@ pub enum MarkupError {
     /// `aggregate` override on its entry: its source is unknown (the failure
     /// list of component-options.md section 4).
     EventWithoutSource { component: String, event: String },
-    /// A process manager's `starting_types` naming a type that is none of
-    /// its own commands or facts (C-0860).
-    StartingTypeNotInput {
+    /// A process manager's `starting_types` naming a type that is no event
+    /// it handles: it takes events only, so it starts from one (C-1040).
+    StartingTypeNotHandled {
         component: String,
         starting_type: String,
+    },
+    /// A `(command)` or `(fact)` naming a process manager, which takes
+    /// events only (C-1041, decision 14.118); `kind` is `command` or
+    /// `fact`.
+    InputToProcessManager {
+        message: String,
+        component: String,
+        kind: String,
     },
     /// A message carrying both `(command)` and `(fact)` (C-0865).
     CommandAndFact { message: String },
@@ -122,7 +132,8 @@ impl Diagnostic for MarkupError {
             MarkupError::OverrideOnOwned { .. } => code!("override-on-owned"),
             MarkupError::EventFoldedTwice { .. } => code!("event-folded-twice"),
             MarkupError::EventWithoutSource { .. } => code!("event-without-source"),
-            MarkupError::StartingTypeNotInput { .. } => code!("starting-type-not-input"),
+            MarkupError::StartingTypeNotHandled { .. } => code!("starting-type-not-handled"),
+            MarkupError::InputToProcessManager { .. } => code!("input-to-process-manager"),
             MarkupError::CommandAndFact { .. } => code!("command-and-fact"),
             MarkupError::NoOutputAggregate { .. } => code!("no-output-aggregate"),
             MarkupError::ForeignRefusal { .. } => code!("foreign-refusal"),
@@ -170,10 +181,15 @@ impl Diagnostic for MarkupError {
                 second,
             } => texts![event, first, second],
             E::EventWithoutSource { component, event } => texts![component, event],
-            E::StartingTypeNotInput {
+            E::StartingTypeNotHandled {
                 component,
                 starting_type,
             } => texts![component, starting_type],
+            E::InputToProcessManager {
+                message,
+                component,
+                kind,
+            } => texts![message, component, kind],
             E::CommandAndFact { message } => texts![message],
             E::NoOutputAggregate { component } => texts![component],
             E::ForeignRefusal { command, refusal } => texts![command, refusal],
@@ -252,9 +268,14 @@ pub(super) fn samples() -> Vec<MarkupError> {
             component: text("component"),
             event: text("event"),
         },
-        E::StartingTypeNotInput {
+        E::StartingTypeNotHandled {
             component: text("component"),
             starting_type: text("starting_type"),
+        },
+        E::InputToProcessManager {
+            message: text("message"),
+            component: text("component"),
+            kind: text("kind"),
         },
         E::CommandAndFact {
             message: text("message"),

@@ -138,6 +138,10 @@ fn no_callback(w: &mut Coordinator, name: String) {
 #[given(regex = r#"^"(\w+)"'s refusal callback fails with INTERNAL$"#)]
 fn callback_fails(w: &mut Coordinator, name: String) {
     let code = internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    if let Some(def) = w.managers.iter().find(|def| def.name == name) {
+        locked(&def.script).refusal_fails = Some(code);
+        return;
+    }
     locked(&named_policy(w, &name).script).translation = Some(Translation::Fails(code));
 }
 
@@ -217,10 +221,6 @@ async fn records_buy_in(
     }
     w.begin();
     let aggregate = w.aggregate_of(&name);
-    // BuyIn's handler records its event as it starts an instance.
-    w.aggregate(&aggregate)
-        .starting
-        .push(format!("Record{event}"));
     let cover = Cover {
         edition: (!edition.is_empty()).then_some(edition),
         ..w.cover(&aggregate, &correlation)
@@ -228,8 +228,14 @@ async fn records_buy_in(
     w.record(&cover, &event, Some(&correlation)).await;
 }
 
-/// The one ReactToRefusal request the policy was handed.
+/// The one ReactToRefusal request the policy (or process manager) was
+/// handed: the refused command.
 fn the_translation(w: &Coordinator, name: &str) -> RefusedCommand {
+    if let Some(def) = w.managers.iter().find(|def| def.name == name) {
+        let script = locked(&def.script);
+        assert_eq!(script.refusals.len(), 1, "{:?}", script.refusals);
+        return (script.refusals[0].refused.clone()).expect("the refused command");
+    }
     let script = locked(&named_policy(w, name).script);
     assert_eq!(script.refusals.len(), 1, "{:?}", script.refusals);
     script.refusals[0].clone()
@@ -647,7 +653,7 @@ fn step_dead_lettered(w: &mut Coordinator) {
 
 /// The one letter of a failing refusal callback (rejected_refusal; decision
 /// 14.151), the request it was handed.
-fn refusal_letter(w: &Coordinator) -> (AngzarrDeadLetter, RefusedCommand) {
+pub(crate) fn refusal_letter(w: &Coordinator) -> (AngzarrDeadLetter, RefusedCommand) {
     let letters = w.log.letters();
     let mut held = letters.iter().filter_map(|letter| match &letter.payload {
         Some(Payload::RejectedRefusal(request)) => Some((letter.clone(), (**request).clone())),

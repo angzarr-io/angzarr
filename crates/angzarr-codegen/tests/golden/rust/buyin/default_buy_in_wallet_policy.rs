@@ -9,20 +9,11 @@ use crate::domain::*;
 pub struct DefaultBuyInWalletPolicy;
 
 impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
-    fn buy_in_started(
+    fn buy_in_held(
         &self,
-        _event: &BuyInStarted,
+        _event: &BuyInHeld,
         _ctx: &PolicyContext,
     ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
-        todo!()
-    }
-
-    fn refused(
-        &self,
-        _command: BuyInWalletPolicyCommand,
-        _refusal: BuyInWalletPolicyRefusal,
-        _ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug> {
         todo!()
     }
 }

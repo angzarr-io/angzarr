@@ -888,17 +888,26 @@ fn dispatch<P: Policy>(policy: P, target: &str) -> PolicyDispatch {
     let translating = Arc::clone(&policy);
     table.on_refused(move |_command, refusal, ctx| {
         let refused = Refused::of(refusal, ctx);
-        translating.on_refused(&refused).map_err(|failure| {
-            use coded_diagnostic::Diagnostic;
-            match failure.code() == AngzarrReason::NoRefusalHandler.as_str_name() {
-                true => angzarr_router::error::HandlerError::Coded(super::route::spec_coded(
-                    AngzarrReason::NoRefusalHandler,
-                    super::route::flat_args(&failure),
-                )),
-                false => super::route::bug(&failure),
-            }
-        })
+        translating
+            .on_refused(&refused)
+            .map_err(|failure| refusal_failure(&failure))
     })
+}
+
+/// A refusal callback's `failure`, a policy's or a typed process
+/// manager's, as the router carries it: a handler's bug
+/// (`ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, its code and args the cause),
+/// but for the default callback's, which is answered as the router answers
+/// a handler with no callback, `ANGZARR_REASON_NO_REFUSAL_HANDLER`.
+pub(crate) fn refusal_failure(failure: &Report) -> angzarr_router::error::HandlerError {
+    use coded_diagnostic::Diagnostic;
+    match failure.code() == AngzarrReason::NoRefusalHandler.as_str_name() {
+        true => angzarr_router::error::HandlerError::Coded(super::route::spec_coded(
+            AngzarrReason::NoRefusalHandler,
+            super::route::flat_args(failure),
+        )),
+        false => super::route::bug(failure),
+    }
 }
 
 #[cfg(test)]

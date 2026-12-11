@@ -25,6 +25,7 @@ message Deposit {
   int64 cents = 1;
 }
 
+// What the buy-in sends the wallet its seat request names.
 message Hold {
   option (io.angzarr.v1.command) = {
     component: "buyin.v1.WalletState"
@@ -33,33 +34,51 @@ message Hold {
   };
 
   int64 cents = 1;
-  // The buy-in holding: a policy names its target root from a field of
-  // the source event (decision 14.36).
-  bytes buy_in = 2;
 }
 
-// Deposit's typed refusal: every command a policy may send names one
-// (decision 14.76).
+// Deposit's typed refusal.
 message DepositRefused {
   string reason = 1;
 }
 
-// The domestic fact WalletBuyIn's refusal callback hands the wallet when the
-// buy-in refuses one of its commands (decision 14.76): a fact, recorded,
-// never refused.
+// The compensation the buy-in's refusal callback sends the wallet when the
+// wallet refuses its Hold: a fact, recorded, never refused.
 message RecordBuyInRefused {
   option (io.angzarr.v1.fact) = {
     component: "buyin.v1.WalletState"
     emits: ["buyin.v1.BuyInRefusalRecorded"]
   };
 
-  string reason = 1;
+  int64 short = 1;
+}
+
+// What BuyInWallet sends the wallet once the buy-in holds its stake: a
+// fact, the held funds taken for the table it names.
+message CaptureHeld {
+  option (io.angzarr.v1.fact) = {
+    component: "buyin.v1.WalletState"
+    emits: ["buyin.v1.Captured"]
+  };
+
+  int64 cents = 1;
+  bytes table = 2;
+}
+
+// What WalletTable's refusal callback sends the wallet when the table
+// refuses its seat: a fact, the captured funds returned.
+message RefundCaptured {
+  option (io.angzarr.v1.fact) = {
+    component: "buyin.v1.WalletState"
+    emits: ["buyin.v1.Refunded"]
+  };
+
+  int64 cents = 1;
 }
 
 message BuyInRefusalRecorded {
   option (io.angzarr.v1.event) = {component: "buyin.v1.WalletState"};
 
-  string reason = 1;
+  int64 short = 1;
 }
 
 // Hold's typed refusal: a message of the wallet's aggregate, never an event.
@@ -73,11 +92,26 @@ message Deposited {
   int64 cents = 1;
 }
 
-// Folded by the wallet, and translated into the buy-in by WalletBuyIn.
+// Folded by the wallet, and handled by the buy-in.
 message Held {
   option (io.angzarr.v1.event) = {component: "buyin.v1.WalletState"};
-  option (io.angzarr.v1.event) = {component: "buyin.v1.WalletBuyInPolicy"};
+  option (io.angzarr.v1.event) = {component: "buyin.v1.BuyInState"};
 
   int64 cents = 1;
-  bytes buy_in = 2;
+}
+
+// Folded by the wallet, and translated into the table's SeatPlayer by
+// WalletTable.
+message Captured {
+  option (io.angzarr.v1.event) = {component: "buyin.v1.WalletState"};
+  option (io.angzarr.v1.event) = {component: "buyin.v1.WalletTablePolicy"};
+
+  int64 cents = 1;
+  bytes table = 2;
+}
+
+message Refunded {
+  option (io.angzarr.v1.event) = {component: "buyin.v1.WalletState"};
+
+  int64 cents = 1;
 }

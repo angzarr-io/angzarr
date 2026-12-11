@@ -146,7 +146,7 @@ fn as_recorded(
 /// [`Remote`]'s descriptor, as angzarr-build generates it (decision
 /// 14.42): what every remote ledger here registers by.
 fn remote_descriptor() -> crate::v1::ComponentDescriptor {
-    crate::toys::descriptor_of::<Ledger>(ComponentKind::Aggregate, REMOTE_RULES, &[])
+    crate::toys::descriptor_of::<Ledger>(REMOTE_RULES)
 }
 
 /// A hand-written `CommandHandler`, boxed as `dyn`, registers as an
@@ -924,7 +924,7 @@ fn refused_into(error: CodedError) -> (Registry, MemoryStore) {
         .command_handler(
             "account",
             FailsFacts(error),
-            crate::toys::descriptor_of::<Account>(ComponentKind::Aggregate, "v2", &[]),
+            crate::toys::descriptor_of::<Account>("v2"),
         )
         .unwrap();
     crate::toys::register::<Ledger>(&mut registry, Upcaster::new("ledger-upcaster", "ledger"))

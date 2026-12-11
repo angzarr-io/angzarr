@@ -320,21 +320,36 @@ pub(crate) fn report(error: &CodedError) -> Report {
 // ------------------------------------------------------------- the table
 
 /// The router's table for typed aggregate `D`, before its handlers: named
-/// `D::NAME`, folding each
-/// event, upcast by the kernel before it is handed over, through
-/// `D::apply`, answering `rules_version` (its descriptor's), its state's type its anchor,
-/// with the state's codec: a delivered starting state restored onto a fresh
-/// state from `fresh`, and the state every answer carries, as its
-/// [`State::snapshot`] offers it ([`Offering`] drops the answer's state
-/// when it offers none).
+/// `D::NAME`, folding through `D::apply` ([`rebuilder`]), answering
+/// `rules_version` (its descriptor's) ([`Offering`] drops the answer's
+/// state when it offers none).
 pub(crate) fn table<D: Aggregate>(
     fresh: Arc<dyn Fn() -> D::State + Send + Sync>,
     rules_version: &str,
 ) -> AggregateDispatch<D::State> {
-    let anchor = <<D::State as State>::Anchor as prost::Name>::full_name();
+    AggregateDispatch::new(
+        D::NAME,
+        D::NAME,
+        rebuilder::<D::State, D::Event>(fresh, D::apply),
+    )
+    .with_rules_version(rules_version)
+}
+
+/// The rebuilder of a typed state `S` whose stream stores `E`, an
+/// aggregate's or a typed process manager's: folding each event, upcast by
+/// the kernel before it is handed over, through `apply` (a tombstone puts
+/// the state back to a fresh one from `fresh`), its state's type its
+/// anchor, with the state's codec: a delivered starting state restored
+/// onto a fresh state, and the state every answer carries, as its
+/// [`State::snapshot`] offers it.
+pub(crate) fn rebuilder<S: State, E: Payload + 'static>(
+    fresh: Arc<dyn Fn() -> S + Send + Sync>,
+    apply: fn(&mut S, &E, &PageContext<'_>),
+) -> Rebuilder<S> {
+    let anchor = <S::Anchor as prost::Name>::full_name();
     let restore_fresh = Arc::clone(&fresh);
     let reset = Arc::clone(&fresh);
-    let rebuilder = Rebuilder::new(move || fresh())
+    Rebuilder::new(move || fresh())
         .with_fold(move |state, pages, cover| {
             for (index, page) in pages.iter().enumerate() {
                 // A tombstone puts the state back to the default.
@@ -349,8 +364,8 @@ pub(crate) fn table<D: Aggregate>(
                     page_index: Some(index),
                     cause: Some(cause.to_wire()),
                 };
-                let event = D::Event::from_any(any).map_err(|e| failed(&e))?;
-                D::apply(state, &event, &PageContext::of(cover, page));
+                let event = E::from_any(any).map_err(|e| failed(&e))?;
+                apply(state, &event, &PageContext::of(cover, page));
             }
             Ok(())
         })
@@ -363,23 +378,20 @@ pub(crate) fn table<D: Aggregate>(
                     }));
                 }
                 let wire =
-                    <D::State as State>::Anchor::decode(&any.value[..]).map_err(|error| {
-                        PayloadError::Decode {
-                            type_url: any.type_url.clone(),
-                            error,
-                        }
+                    S::Anchor::decode(&any.value[..]).map_err(|error| PayloadError::Decode {
+                        type_url: any.type_url.clone(),
+                        error,
                     })?;
                 let mut restored = restore_fresh();
                 restored.restore(wire).map_err(Box::new)?;
                 Ok(restored)
             },
-            |state: &D::State| {
+            |state: &S| {
                 state
                     .snapshot()
                     .map_or_else(Any::default, |anchor| super::payload::pack(&anchor))
             },
-        );
-    AggregateDispatch::new(D::NAME, D::NAME, rebuilder).with_rules_version(rules_version)
+        )
 }
 
 /// A typed aggregate's table, as the registry dispatches it: its answers as

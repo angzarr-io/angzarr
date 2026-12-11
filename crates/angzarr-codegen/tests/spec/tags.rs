@@ -40,14 +40,6 @@ const UNBOUND_HANDWRITTEN: Tag = Tag {
     why: "a hand-written attribute contradicting the option: no entry point reads a user's markup against the protos",
 };
 
-/// A process manager taking events only (decision 14.118): the embedded
-/// runtime's `#[process_manager]` still decides commands and facts, so the
-/// generator keeps a process manager's inputs until it handles events.
-const PENDING_PM_EVENTS: Tag = Tag {
-    name: "pending_process_manager_events",
-    why: "a process manager handling events only: the embedded runtime's process manager still takes commands and facts",
-};
-
 /// A client's answer, accepted or one of a per-command refusal union
 /// (decision 14.124). angzarr-codegen generates the component side only
 /// (wire types, domain layers, adapters, register(), the Python dispatch,
@@ -63,17 +55,11 @@ const PENDING_CLIENT_ANSWER: Tag = Tag {
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_options.feature
-    ("C-1036", PENDING_PM_EVENTS),
-    ("C-0855#3", PENDING_PM_EVENTS),
-    ("C-1040", PENDING_PM_EVENTS),
-    ("C-1041", PENDING_PM_EVENTS),
     ("C-1047", PENDING_CLIENT_ANSWER),
     ("C-0876", UNBOUND_BUILT),
     ("C-0877", UNBOUND_HANDWRITTEN),
     // descriptor.feature
     ("C-0565", UNBOUND_BUILT),
-    ("C-0716#2", PENDING_PM_EVENTS),
-    ("C-1034", PENDING_PM_EVENTS),
 ];
 
 /// The scenario's ID, its one `@C-NNNN` tag.

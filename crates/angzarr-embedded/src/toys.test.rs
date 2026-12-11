@@ -599,39 +599,20 @@ pub fn register<D: Toy>(registry: &mut Registry, upcaster: Upcaster) -> Result<(
 }
 
 /// The descriptor angzarr-build generates for typed aggregate `D` when a
-/// handler the kernel does not build serves it: of `kind`, under
-/// `rules_version`, a process manager's instance started by the `starting`
-/// types (full names).
-pub fn descriptor_of<D: Declared>(
-    kind: crate::v1::ComponentKind,
-    rules_version: &str,
-    starting: &[&str],
-) -> crate::v1::ComponentDescriptor {
+/// handler the kernel does not build serves it, under `rules_version`.
+pub fn descriptor_of<D: Declared>(rules_version: &str) -> crate::v1::ComponentDescriptor {
     use crate::v1::component_descriptor::Kind;
     let state = Some(crate::markup::state_descriptor::<<D::State as State>::Anchor>());
-    let aggregate = D::NAME.to_string();
-    let kind = match kind {
-        crate::v1::ComponentKind::ProcessManager => {
-            Kind::ProcessManager(crate::v1::ProcessManagerDescriptor {
-                aggregate,
-                state,
-                starting_types: starting.iter().map(|t| t.to_string()).collect(),
-                events: every_event::<D>(),
-                ..Default::default()
-            })
-        }
-        _ => Kind::Aggregate(crate::v1::AggregateDescriptor {
-            aggregate,
+    crate::v1::ComponentDescriptor {
+        name: D::NAME.to_string(),
+        rules_version: rules_version.to_string(),
+        kind: Some(Kind::Aggregate(crate::v1::AggregateDescriptor {
+            aggregate: D::NAME.to_string(),
             state,
             commands: D::commands(),
             events: D::events(),
             facts: D::facts(),
-        }),
-    };
-    crate::v1::ComponentDescriptor {
-        name: D::NAME.to_string(),
-        rules_version: rules_version.to_string(),
-        kind: Some(kind),
+        })),
     }
 }
 
@@ -640,7 +621,7 @@ pub fn descriptor_of<D: Declared>(
 /// by hand ([`Registry::register`]). (A fixture standing in for the
 /// generated descriptor: the toy's declarations, as its Rust lists them.)
 pub fn generated<D: Declared>() -> crate::v1::ComponentDescriptor {
-    descriptor_of::<D>(crate::v1::ComponentKind::Aggregate, D::RULES_VERSION, &[])
+    descriptor_of::<D>(D::RULES_VERSION)
 }
 
 /// The registry every test runs: the three toys, each with an upcaster
@@ -661,25 +642,6 @@ pub fn registry_with_upcasters() -> Registry {
     register::<Shelf>(&mut registry, Upcaster::new("shelf-upcaster", "shelf")).unwrap();
     register::<Ledger>(&mut registry, Upcaster::new("ledger-upcaster", "ledger")).unwrap();
     registry
-}
-
-/// Register the account on `registry` as a process manager written by
-/// hand (the escape hatch, [`Registry::register`]): its descriptor a
-/// process manager's, started only by `Open`, its handlers the toy's own
-/// ([`handlers`]).
-pub fn register_account_process_manager(registry: &mut Registry) {
-    let descriptor = descriptor_of::<Account>(
-        crate::v1::ComponentKind::ProcessManager,
-        Account::RULES_VERSION,
-        &["toy.account.cmd.v1.Open"],
-    );
-    registry
-        .register::<Account>(
-            descriptor,
-            Upcaster::new("account-upcaster", "account"),
-            handlers::<Account>(),
-        )
-        .unwrap();
 }
 
 // ---------------------------------------------------------------- domain types

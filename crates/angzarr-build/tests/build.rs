@@ -339,8 +339,9 @@ fn test_component_names_are_the_protos_with_their_application_names() {
         [
             s("buyin.v1.WalletState", "wallet"),
             s("buyin.v1.BuyInState", "pmg-buyin"),
+            s("buyin.v1.TableState", "table"),
             s("buyin.v1.BuyInWalletPolicy", "policy-buyin-wallet"),
-            s("buyin.v1.WalletBuyInPolicy", "policy-wallet-buyin"),
+            s("buyin.v1.WalletTablePolicy", "policy-wallet-table"),
         ]
     );
 }

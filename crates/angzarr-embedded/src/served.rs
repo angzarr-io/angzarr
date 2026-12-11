@@ -4,12 +4,15 @@
 //! distributed coordinator takes one (angzarr-project's
 //! `docs/design/policies.md` §5): the stamped outputs written to the outbox
 //! with the policy's position past the trigger in one write, then relayed
-//! (each a step in its target), each cleared once its step is done.
+//! (each a step in its target), each cleared once its step is done. A
+//! served process manager's step is an inline one's, its events, position
+//! and outbox entries written in one write.
 
 use angzarr_ports::{tombstone, Mark, Outbox, OutboxEntry};
 
 use super::*;
 use crate::policy::Order;
+use crate::registry::ProcessManagerEntry;
 
 impl<'k> Kernel<'k> {
     /// One policy a bus serves (`policy`, never one of the registry's) on
@@ -91,7 +94,9 @@ impl<'k> Kernel<'k> {
         let book = self.upcast_trigger(source, page).await?;
         let orders = (run.orders(port, policy, &book, &position).await)
             .map_err(|error| downstream((Vec::new(), error)))?;
-        let entries: Vec<OutboxEntry> = orders.iter().map(|order| entry(policy, order)).collect();
+        let entries: Vec<OutboxEntry> = (orders.iter())
+            .map(|order| process_manager::entry(policy.name(), order))
+            .collect();
         let write = Write {
             marks: &marks,
             outbox: &entries,
@@ -260,14 +265,83 @@ impl<'k> Kernel<'k> {
         }
     }
 
-    /// Keep the dead letter of subscription `name`'s delivery at `sequence`
-    /// of `stream`, waiting on `missing`, which no source has
+    /// One process manager a bus serves (`manager`, never one of the
+    /// registry's) on one event of `source` (`page`, as stored, the
+    /// position held at `recorded`): its step as an inline one's
+    /// ([`Run::run_manager`]: upcast, its instance read, its answer checked
+    /// and written with its position past the event and its outputs in the
+    /// outbox, in one write, then each output sent and its entry cleared),
+    /// then what it wrote settled, as after [`Kernel::handle`]. A framework
+    /// meta-event is never a trigger: its position is written alone. A
+    /// write another instance covered is the step done.
+    pub(crate) async fn manage_served<S: Store + Outbox>(
+        &self,
+        store: &S,
+        manager: &ProcessManagerEntry,
+        (source, recorded): (&Cover, u64),
+        page: &EventPage,
+        now: prost_types::Timestamp,
+    ) -> Result<Recorded, Failure<Infallible>> {
+        let sampled = sampled(now);
+        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let mut port = StorePort::new(store, &letters, self.publish);
+        let mut run = Run::new(self, &sampled, &letters);
+        if angzarr_router::page_event(page).is_none() {
+            let next = page.plain_sequence() + 1;
+            let store_failed = |e| Failure::Kernel(KernelError::Store(e));
+            let marks = [Mark {
+                stream: StreamRef::try_from(source).map_err(store_failed)?,
+                expected: recorded,
+                next,
+            }];
+            return match store.write(Write::marks(&manager.name, &marks)).await {
+                // Another instance moved the position there or past.
+                Err(moved) if moved.covers_mark(next) => Ok(Recorded::default()),
+                written => written.map(|_| Recorded::default()).map_err(store_failed),
+            };
+        }
+        let stepped = match run.parts(source, page, &[]).await {
+            Ok(parts) => {
+                let step = run.run_manager(&mut port, manager, source, (recorded, &parts), &[]);
+                step.await
+            }
+            Err(failed) => Err(failed),
+        };
+        self.settled(run, &mut port, stepped).await
+    }
+
+    /// Send every output `manager`, a process manager a bus serves, left
+    /// owed in the outbox, each as [`Kernel::manage_served`] sends one, at
+    /// `now`, then settle what they wrote. Only a store failure is
+    /// answered: a step's own failure is the kernel's, dead-lettered or
+    /// left owed.
+    pub(crate) async fn relay_owed_served<S: Store + Outbox>(
+        &self,
+        store: &S,
+        manager: &ProcessManagerEntry,
+        now: prost_types::Timestamp,
+    ) -> Result<(), KernelError> {
+        let sampled = sampled(now);
+        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let mut port = StorePort::new(store, &letters, self.publish);
+        let mut run = Run::new(self, &sampled, &letters);
+        let relayed = run.relay_owed_of(&mut port, manager).await;
+        match self.settled(run, &mut port, relayed).await {
+            Err(Failure::Kernel(error @ KernelError::Store(_))) => Err(error),
+            _ => {
+                let _unkept = port.write_letters(None).await;
+                Ok(())
+            }
+        }
+    }
+
+    /// Keep the dead letter of `component`'s (a subscription's) delivery at
+    /// `sequence` of `stream`, waiting on `missing`, which no source has
     /// ([`KernelError::PredecessorMissing`]), placed at the delivery.
     pub(crate) async fn missing_served<S: Store>(
         &self,
         store: &S,
-        name: &str,
-        policy: bool,
+        component: Component<'_>,
         (stream, sequence, missing): (&Cover, u64, u64),
         now: prost_types::Timestamp,
     ) -> Result<(), StoreError> {
@@ -281,10 +355,6 @@ impl<'k> Kernel<'k> {
             cover: Some(stream.clone()),
             ..EventBook::default()
         });
-        let component = match policy {
-            true => Component::policy(name),
-            false => Component::projector(name),
-        };
         dead_letter::write(&letters, payload, component, Cause::Kernel(&error));
         let mut port = StorePort::new(store, &letters, self.publish);
         port.write_letters(Some((stream, sequence))).await
@@ -458,7 +528,7 @@ impl Run<'_> {
         };
         let replacing: Vec<OutboxEntry> = orders
             .iter()
-            .map(|order| self::entry(policy, order))
+            .map(|order| process_manager::entry(policy.name(), order))
             .collect();
         let swap = Write {
             outbox: &replacing,
@@ -490,19 +560,5 @@ fn sampled(now: prost_types::Timestamp) -> Sampled {
     Sampled {
         now,
         command_id: angzarr_proto::v1::Uuid::default(),
-    }
-}
-
-/// `order` as `policy`'s outbox entry: its id the receiver's dedup key,
-/// its stamped book its message, in its trigger's edition.
-fn entry(policy: &PolicyEntry, order: &Order) -> OutboxEntry {
-    let id = (order.id())
-        .and_then(|id| id.to_bytes().ok())
-        .unwrap_or_default();
-    OutboxEntry {
-        id: angzarr_ports::Uuid::from_bytes(id),
-        origin: policy.name().to_string(),
-        message: order.packed(),
-        edition: order.cover().edition.clone(),
     }
 }

@@ -85,14 +85,21 @@ pub fn component_name_of(name: &str) -> String {
 
 impl Generator {
     /// A component `name` of `kind` in the package of `aggregate`, declared
-    /// by its anchor message, named as the scenario's name stands for.
+    /// by its anchor message, named as the scenario's name stands for. A
+    /// process manager's anchor is its state, `<Name>State`, so that its
+    /// generated interface is the name the scenario gives it (`Fulfillment`)
+    /// and no domain type takes that name too.
     pub fn component(
         &mut self,
         name: &str,
         kind: &str,
         aggregate: &str,
     ) -> &mut crate::protos::Component {
-        let full = format!("{}.{}", package(aggregate), anchor_of(name));
+        let mut anchor = anchor_of(name);
+        if kind == "PROCESS_MANAGER" && !anchor.ends_with("State") {
+            anchor.push_str("State");
+        }
+        let full = format!("{}.{anchor}", package(aggregate));
         self.declare(name, &full, kind)
     }
 

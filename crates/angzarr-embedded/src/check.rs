@@ -314,14 +314,10 @@ pub struct Checked {
     body: Body,
     command_id: Option<Uuid>,
     correlation_id: Option<Uuid>,
-    /// Whether the cover is a process manager's: an absent correlation is
-    /// its root.
-    process_manager: bool,
 }
 
 /// Validate `input`: step 1. Aggregate-blind; the catalog answers only
-/// whether `cover.aggregate` is registered (here or remote) and whether it is
-/// a process manager. Refuses, in [`Malformed`]'s order, every case
+/// whether `cover.aggregate` is registered (here or remote). Refuses, in [`Malformed`]'s order, every case
 /// docs/design/pipeline.md §3 lists as malformed.
 pub fn check(input: impl Into<Input>, catalog: &Catalog) -> Result<Checked, Malformed> {
     let ((cover, root), (body, command_id, correlation_id)) = match input.into() {
@@ -339,17 +335,13 @@ pub fn check(input: impl Into<Input>, catalog: &Catalog) -> Result<Checked, Malf
         len,
     })?;
     identity_checked(&body, command_id.as_ref())?;
-    // An input to a process manager whose correlation is unset is given
-    // its cover's root (decision 14.31); a set one is kept, whatever it is
-    // (decision 14.36).
-    let process_manager = catalog.is_process_manager(&cover.aggregate);
+    // A set correlation is kept, whatever it is (decision 14.36).
     Ok(Checked {
         cover,
         root,
         body,
         command_id,
         correlation_id,
-        process_manager,
     })
 }
 
@@ -501,10 +493,10 @@ impl Checked {
     ///
     /// - A client's command: `command_id` as sent, else `sampled.command_id`
     ///   (the application's UUIDv7); correlation as sent, else the command
-    ///   id (a process manager's root).
+    ///   id.
     /// - An external fact: its id [`ids::external_fact_id`] of its external
     ///   id (a sent one was checked equal); correlation as sent, else
-    ///   [`ids::external_fact_correlation`] (a process manager's root).
+    ///   [`ids::external_fact_correlation`].
     /// - A produced input: its id as its sender's coordinator derived it;
     ///   correlation as sent (its cause's), else its id.
     ///
@@ -517,13 +509,8 @@ impl Checked {
             body,
             command_id,
             correlation_id,
-            process_manager,
         } = self;
         let correlation_sent = correlation_id.is_some();
-        let default_correlation = |id: &Uuid| match process_manager {
-            true => root.clone(),
-            false => id.clone(),
-        };
         let id = match (&body, command_id) {
             (
                 Body::Fact {
@@ -537,10 +524,8 @@ impl Checked {
         };
         let correlation_id = match (correlation_id, body.source()) {
             (Some(correlation), _) => correlation,
-            (None, Some(origin)) if !process_manager => {
-                ids::external_fact_correlation(&origin.external_id)
-            }
-            (None, _) => default_correlation(&id),
+            (None, Some(origin)) => ids::external_fact_correlation(&origin.external_id),
+            (None, None) => id.clone(),
         };
         Identified {
             cover,

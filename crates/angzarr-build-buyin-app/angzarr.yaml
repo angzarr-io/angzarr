@@ -7,13 +7,16 @@ component:
   - name: wallet
     language: rust
     kind: aggregate
+  - name: table
+    language: rust
+    kind: aggregate
   - name: pmg-buyin
     language: rust
     kind: aggregate
   - name: policy-buyin-wallet
     language: rust
     kind: policy
-  - name: policy-wallet-buyin
+  - name: policy-wallet-table
     language: rust
     kind: policy
 store:

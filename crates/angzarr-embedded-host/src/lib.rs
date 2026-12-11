@@ -25,13 +25,13 @@
 //!    the rules a Rust registration meets too); an upcaster sidecar is not
 //!    described, and may come up not serving;
 //! 4. hands back, by its kind, a [`RemoteCommandHandler`] over
-//!    `CommandHandlerService`, a [`RemotePolicyHandler`] over
+//!    `CommandHandlerService`, a [`RemoteProcessManagerHandler`] over
+//!    `ProcessManagerService` (a `kind = "aggregate"` entry whose
+//!    descriptor is a process manager's), a [`RemotePolicyHandler`] over
 //!    `PolicyService`, a [`RemoteProjectorHandler`] over
 //!    `ProjectorService` or a [`RemoteUpcaster`] over `UpcasterService`
 //!    (an upcaster sidecar), which
-//!    [`Host::register`] registers with the kernel; a remote process
-//!    manager's start rule is the kernel's, from its descriptor's starting
-//!    types;
+//!    [`Host::register`] registers with the kernel;
 //! 5. supervises it: a child that exits is restarted with backoff; its
 //!    health is watched, and checked every interval within a deadline, and
 //!    a child unhealthy past its grace is restarted, up to a restart limit
@@ -89,7 +89,8 @@ pub use host::{ChildExit, Host, Launcher};
 pub use output::{ChildOutput, Route, Stream, ToStderr};
 pub use probe::{probe, Input, Outcome, Probed, Step, PROBE_ROOT};
 pub use remote::{
-    is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler, RemoteUpcaster,
+    is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProcessManagerHandler,
+    RemoteProjectorHandler, RemoteUpcaster,
 };
 pub use stores::{OneStore, Stores};
 pub use wait::{Draw, TokioWait};

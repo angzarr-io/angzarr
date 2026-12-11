@@ -323,6 +323,27 @@ fn cannot_decline(w: &mut Generator) {
     );
 }
 
+/// A process manager's interface: a handler for another aggregate's event
+/// it names, and an applier for its own (C-1036, decision 14.118).
+#[then(regex = r#"^"([\w-]+)" has a handler for "([^"]+)" and an applier for "([^"]+)"$"#)]
+fn handler_and_applier(w: &mut Generator, name: String, handled: String, folded: String) {
+    let anchor = w.named(&name);
+    let file = domain(w);
+    let interface = interface(&file, short(&anchor));
+    let methods: Vec<String> = trait_methods(&interface)
+        .iter()
+        .map(|f| f.sig.ident.to_string())
+        .collect();
+    let handler = snake(short(&handled));
+    let applier = format!("apply_{}", snake(short(&folded)));
+    assert!(methods.contains(&handler), "no {handler} in {methods:?}");
+    assert!(methods.contains(&applier), "no {applier} in {methods:?}");
+    assert!(
+        !methods.contains(&format!("apply_{handler}")),
+        "{name} folds {handled}: {methods:?}"
+    );
+}
+
 #[then(regex = r#"^"([\w-]+)" is generated with no refusal callback$"#)]
 fn no_callback(w: &mut Generator, policy: String) {
     assert!(callbacks(w, &policy).is_empty());

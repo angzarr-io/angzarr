@@ -358,17 +358,6 @@ impl Business {
             .collect()
     }
 
-    /// Its own events, as a process manager's descriptor lists them: every
-    /// event its inputs' emits list.
-    pub(crate) fn own_events(&self) -> Vec<String> {
-        let mut names = locked(&self.commands).clone();
-        names.extend(locked(&self.facts).iter().cloned());
-        names.extend(locked(&self.sent_facts).iter().cloned());
-        names.extend(locked(&self.rules).iter().map(|rule| rule.input.clone()));
-        let events: BTreeSet<String> = names.iter().flat_map(|n| self.emits_of(n)).collect();
-        events.into_iter().collect()
-    }
-
     /// Its command `name`'s descriptor names conflict mode `mode`.
     pub(crate) fn conflict(&self, name: &str, mode: ConflictMode) {
         locked(&self.commands).insert(name.to_string());
@@ -477,11 +466,6 @@ impl Business {
     /// Its handler for the fact `name` (a bare name: `ShipmentDispatched`).
     pub(crate) fn declare_fact(&self, name: &str) {
         locked(&self.facts).insert(name.to_string());
-    }
-
-    /// Its handler for every fact.
-    pub(crate) fn takes_every_fact(&self) {
-        *locked(&self.every_fact) = true;
     }
 
     /// Every delivery answered as `edit` makes `answer`.

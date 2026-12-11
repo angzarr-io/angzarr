@@ -820,6 +820,11 @@ impl MemoryStore {
 }
 
 impl EventStore for MemoryStore {
+    /// It keeps an outbox ([`Outbox`]), and offers it.
+    fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
+        Some(self)
+    }
+
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         write.foreign_row()?;
         let mut state = self.lock();

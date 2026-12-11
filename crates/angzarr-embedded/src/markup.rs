@@ -61,6 +61,7 @@
 //!   one decision ([`run_command`], [`run_rooted_command`], [`run_fact`];
 //!   an AGGREGATE_HANDLES command's handler through [`windowed`]);
 //!   a policy's answers ([`policy_answer`], [`refusal_answer`]); a
+//!   process manager's ([`managed_answer`], [`managed_refusal_answer`]); a
 //!   projector's run ([`projecting`]); a state's descriptor
 //!   ([`state_descriptor`]); and its snapshot as its anchor's wire type
 //!   ([`snapshot_wire`], [`restore_wire`]).
@@ -618,6 +619,13 @@ impl<A: Aggregate, X: Into<TypedRefusal>> Fails<A> for Failed<X> {
 /// [`StepError::PolicyFailed`](super::StepError::PolicyFailed).
 pub use super::policy::{no_refusal_handler, CommandTarget, EventSource, Policy, Refused};
 
+/// A typed process manager: the kernel's one
+/// [`ProcessManager`](super::ProcessManager) trait, which a generated
+/// process manager's adapter implements, and what its handlers answer the
+/// router, its own events packed and its outputs ([`Managed::into_reaction`]).
+pub use super::managed::ProcessManager;
+pub use angzarr_router::process_manager::Reaction;
+
 /// A process manager's compensation (angzarr decision 14.74): its steps,
 /// each paired in code with its undo, and the rollback built from them.
 pub use super::compensation::{Compensated, Compensation, UndoTargetsCommand};
@@ -630,8 +638,8 @@ pub use angzarr_router::cpb::Output;
 /// What a generated policy's reaction answers, and what generated code
 /// implements for it: see [`outputs`](super::outputs).
 pub use super::outputs::{
-    natural_root, AggregateRoot, Continuation, Outputs, Rooted, Sendable, Sends, UnderivedRoot,
-    Unrooted, Unsendable,
+    natural_root, AggregateRoot, Continuation, Managed, Outputs, Rooted, Sendable, Sends,
+    UnderivedRoot, Unrooted, Unsendable,
 };
 
 /// What a policy's reaction to an event returns as its `Ok` (its `Err`
@@ -1491,6 +1499,30 @@ pub fn refusal_answer<M, E: coded_diagnostic::Diagnostic>(
     answer: Result<Outputs<M>, E>,
 ) -> Result<Vec<cpb::Output>, Report> {
     answer.map_err(|error| Report::of(&error))?.into_outputs()
+}
+
+/// A process manager's event handler's answer as
+/// [`ProcessManager::on_event`](super::ProcessManager::on_event) returns
+/// it: its events and outputs, as handled (`Some`); or its error, or a root
+/// it could not derive, as a [`Report`], whose code and args are the dead
+/// letter's `cause`.
+pub fn managed_answer<E: super::Payload, M, X: coded_diagnostic::Diagnostic>(
+    answer: Result<Managed<E, M>, X>,
+) -> Result<Option<Reaction>, Report> {
+    answer
+        .map_err(|error| Report::of(&error))?
+        .into_reaction()
+        .map(Some)
+}
+
+/// A process manager's refusal callback's answer as
+/// [`ProcessManager::on_refused`](super::ProcessManager::on_refused)
+/// returns it: its events and outputs, possibly none (the owner's ruling
+/// Q3); or its error, or a root it could not derive, as a [`Report`].
+pub fn managed_refusal_answer<E: super::Payload, M, X: coded_diagnostic::Diagnostic>(
+    answer: Result<Managed<E, M>, X>,
+) -> Result<Reaction, Report> {
+    answer.map_err(|error| Report::of(&error))?.into_reaction()
 }
 
 /// A policy's event handler's answer as

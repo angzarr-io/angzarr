@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+// An aggregate whose file imports one it never uses (unused.proto).
+// tests/python_components.rs.
+package pyimport.v1;
+
+import "io/angzarr/v1/options.proto";
+import "pyimport/v1/unused.proto";
+
+message LoneState {
+  option (io.angzarr.v1.component) = {
+    component_name: "lone"
+    aggregate: {aggregate: "lone"}
+  };
+
+  uint32 count = 1;
+}
+
+message Touch {
+  option (io.angzarr.v1.command) = {
+    component: "pyimport.v1.LoneState"
+    emits: ["pyimport.v1.Touched"]
+    refuses: ["pyimport.v1.TouchRefused"]
+  };
+}
+
+message TouchRefused {
+  string reason = 1;
+}
+
+message Touched {
+  option (io.angzarr.v1.event) = {component: "pyimport.v1.LoneState"};
+}

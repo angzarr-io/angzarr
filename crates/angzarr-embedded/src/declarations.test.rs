@@ -1,8 +1,7 @@
 //! Every answer is checked against what its component declares, always
 //! (angzarr-project decision 14.146; `features/coordinator-contract/
 //! answer_declarations.feature`): a command's or a fact's `emits` bounds
-//! the events it records (empty means none), a process manager's own
-//! events what it records on its own stream, and a command's `refuses` its
+//! the events it records (empty means none), and a command's `refuses` its
 //! refusals. An undeclared event is the component's bug, INTERNAL
 //! `ANGZARR_REASON_UNDECLARED_EVENT`, and nothing of the answer is kept:
 //! the store would keep it forever, where refusing it sacrifices the one
@@ -13,8 +12,6 @@
 //! answering what each test scripts, against a descriptor each test writes
 //! as angzarr-build would generate it.
 
-use std::sync::Mutex;
-
 use angzarr_router::cpb::{self, HandleRequest, HandleResponse, RecordRequest, RecordResponse};
 use angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_router::router::CommandHandler;
@@ -23,7 +20,7 @@ use crate::toys::prelude::*;
 use crate::toys::{at, coded, command, cover, fact, Edit};
 use crate::v1::{
     component_descriptor, reason_args, AggregateDescriptor, AngzarrReason, CommandDescriptor,
-    ComponentDescriptor, Cover, FactDescriptor, ProcessManagerDescriptor, StateDescriptor,
+    ComponentDescriptor, Cover, FactDescriptor, StateDescriptor,
 };
 use crate::{Any, Failure, Kernel, KernelError, MemoryDeadLetters, Registry};
 
@@ -53,25 +50,16 @@ enum Scripted {
     Refusal(&'static str),
 }
 
-/// The `order` aggregate (or process manager), hand-written: every input
+/// The `order` aggregate, hand-written: every input
 /// answered as scripted, reporting `version`.
 struct Order {
     answer: Scripted,
     version: &'static str,
-    delivered: Mutex<usize>,
 }
 
 impl Order {
     fn answering(answer: Scripted, version: &'static str) -> &'static Order {
-        Box::leak(Box::new(Order {
-            answer,
-            version,
-            delivered: Mutex::new(0),
-        }))
-    }
-
-    fn delivered(&self) -> usize {
-        *self.delivered.lock().unwrap()
+        Box::leak(Box::new(Order { answer, version }))
     }
 
     fn accepted(&self) -> cpb::Accepted {
@@ -99,7 +87,6 @@ impl CommandHandler for &'static Order {
     }
 
     async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        *self.delivered.lock().unwrap() += 1;
         let answer = match &self.answer {
             Scripted::Refusal(refusal) => cpb::handle_response::Answer::Refused(any(refusal)),
             Scripted::Events(_) => cpb::handle_response::Answer::Accepted(self.accepted()),
@@ -111,7 +98,6 @@ impl CommandHandler for &'static Order {
     }
 
     async fn record(&self, _: &RecordRequest) -> Result<RecordResponse, CodedError> {
-        *self.delivered.lock().unwrap() += 1;
         Ok(RecordResponse {
             accepted: Some(self.accepted()),
             rules_version: self.version.to_string(),
@@ -154,26 +140,6 @@ fn aggregate_descriptor() -> ComponentDescriptor {
             }],
             ..AggregateDescriptor::default()
         })),
-    }
-}
-
-/// The order aggregate as a process manager whose own events are
-/// ItemAdded and OrderClosed, started by AddItem.
-fn process_manager_descriptor() -> ComponentDescriptor {
-    ComponentDescriptor {
-        name: "pmg-order".to_string(),
-        rules_version: REGISTERED.to_string(),
-        kind: Some(component_descriptor::Kind::ProcessManager(
-            ProcessManagerDescriptor {
-                aggregate: "order".to_string(),
-                state: Some(StateDescriptor {
-                    type_name: "toy.order.v1.State".to_string(),
-                }),
-                starting_types: names(&[ADD_ITEM]),
-                events: names(&[ITEM_ADDED, ORDER_CLOSED]),
-                ..ProcessManagerDescriptor::default()
-            },
-        )),
     }
 }
 
@@ -329,42 +295,4 @@ fn an_answer_from_another_build_is_a_version_mismatch_not_an_undeclared_answer()
         }
         assert!(pages(&store, &stream()).is_empty());
     }
-}
-
-/// A process manager's own events (its descriptor's `events`, the events
-/// it folds) bound what it records on its own stream: another is its bug.
-#[test]
-fn a_process_manager_answered_with_an_event_of_its_own_it_does_not_declare_is_a_bug() {
-    let order = Order::answering(
-        Scripted::Events(vec![ITEM_ADDED, ORDER_CANCELLED]),
-        REGISTERED,
-    );
-    let registry = registry_of(order, process_manager_descriptor());
-    let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
-    let book = command(stream(), any(ADD_ITEM)).id(1);
-    let failure = kernel
-        .handle_any(&store, book, &at(10))
-        .ready()
-        .expect_err("a failure");
-    assert_undeclared_event(coded(&failure), "pmg-order", ADD_ITEM, ORDER_CANCELLED);
-    assert!(pages(&store, &stream()).is_empty());
-    assert_eq!(order.delivered(), 1);
-}
-
-/// The process manager's declared events are recorded.
-#[test]
-fn a_process_manager_answered_with_its_own_events_records_them() {
-    let order = Order::answering(Scripted::Events(vec![ITEM_ADDED, ORDER_CLOSED]), REGISTERED);
-    let registry = registry_of(order, process_manager_descriptor());
-    let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
-    let book = command(stream(), any(ADD_ITEM)).id(1);
-    kernel
-        .handle_any(&store, book, &at(10))
-        .ready()
-        .expect("accepted");
-    assert_eq!(pages(&store, &stream()).len(), 2);
 }

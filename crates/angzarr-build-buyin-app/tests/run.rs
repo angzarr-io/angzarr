@@ -12,10 +12,14 @@ fn run() -> Output {
 }
 
 /// The generated register() is what angzarr_embedded_host::run takes: the
-/// app, run from its angzarr.yaml, handles one command, a policy step each
-/// way, and a refusal its policy answers with a fact.
+/// app, run from its angzarr.yaml, handles one command, an events-only
+/// process manager started by another aggregate's event, sending a command and
+/// recording its own events, a policy reading that process manager's
+/// events, a refusal its refusal callback answers with its failure and a
+/// compensation, and a policy's refusal compensated on its source
+/// (decisions 14.118, 14.136, 14.140).
 #[test]
-fn test_the_generated_register_runs_a_command_a_policy_step_and_a_refusal() {
+fn test_the_generated_register_runs_a_process_manager_policies_and_refusals() {
     let out = run();
     assert!(
         out.status.success(),
@@ -27,12 +31,20 @@ fn test_the_generated_register_runs_a_command_a_policy_step_and_a_refusal() {
         [
             // One command.
             "wallet balance=100 held=0",
-            // BuyInStarted -> Hold (BuyInWallet); Held -> RecordHeld (WalletBuyIn).
-            "wallet balance=100 held=30",
+            // SeatRequested -> the buy-in's BuyInStarted and Hold; Held ->
+            // its BuyInHeld -> CaptureHeld (BuyInWallet): the stake taken.
+            // Captured -> SeatPlayer (WalletTable): the player seated.
+            "wallet balance=70 held=0",
+            "table seated=1",
             "buyin held=30 failed=false",
-            // Hold refused, recording nothing; answered with HoldLost.
-            "wallet balance=100 held=30",
+            // Hold refused, recording nothing; the buy-in's callback records
+            // its failure and the wallet the refusal.
+            "wallet balance=70 held=0 refusals=1",
             "buyin held=0 failed=true",
+            // A second buy-in of 40, captured; the full table refuses its
+            // seat and WalletTable's callback refunds the wallet.
+            "wallet balance=170 held=0",
+            "table seated=1",
             "",
         ]
         .join("\n")

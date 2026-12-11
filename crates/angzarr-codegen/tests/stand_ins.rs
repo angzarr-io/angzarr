@@ -57,27 +57,27 @@ fn test_a_stand_in_is_its_aggregates_command_and_event_sets_from_its_proto() {
     );
 }
 
-/// Each aggregate and process manager of the files gets one, its facts
-/// as `Ingests`; a policy or a projector gets none.
+/// Each aggregate of the files gets one, its commands as `Decides` and
+/// its facts as `Ingests`; a process manager, which takes no input
+/// (decision 14.118), gets its event set alone; a policy or a projector
+/// gets none.
 #[test]
 fn test_every_aggregate_of_the_files_gets_a_stand_in_and_nothing_else_does() {
     let source = stand_ins(&descriptors(BUYIN), BUYIN).unwrap();
-    let buy_in: Vec<String> = impls(&source, "BuyIn")
-        .into_iter()
-        .map(|(t, _)| t)
-        .collect();
+    let traits =
+        |ty: &str| -> Vec<String> { impls(&source, ty).into_iter().map(|(t, _)| t).collect() };
     assert_eq!(
-        buy_in,
+        traits("Table"),
         [
             "CommandTarget",
-            "Decides<StartBuyIn>",
-            "Decides<RecordHeld>",
-            "EventSource",
-            "Ingests<HoldLost>"
+            "Decides<JoinTable>",
+            "Decides<SeatPlayer>",
+            "EventSource"
         ]
     );
+    assert_eq!(traits("BuyIn"), ["EventSource"], "{source}");
     assert!(!impls(&source, "Wallet").is_empty(), "{source}");
-    for policy in ["BuyInWalletPolicy", "WalletBuyInPolicy"] {
+    for policy in ["BuyInWalletPolicy", "WalletTablePolicy"] {
         assert!(impls(&source, policy).is_empty(), "{policy}:\n{source}");
         assert!(!source.contains(&format!("struct {policy}")), "{source}");
     }
@@ -156,13 +156,13 @@ fn test_a_stand_in_compiles_and_is_a_policys_target_and_source() {
 fn test_a_stand_in_takes_a_policys_fact() {
     let source = stand_ins(&descriptors(BUYIN), BUYIN).unwrap();
     let messages = [
-        "StartBuyIn",
-        "RecordHeld",
-        "HoldLost",
         "Deposit",
         "Hold",
-        "InsufficientFunds",
         "RecordBuyInRefused",
+        "CaptureHeld",
+        "RefundCaptured",
+        "JoinTable",
+        "SeatPlayer",
     ];
     let domain: String = messages
         .iter()
@@ -177,8 +177,8 @@ fn test_a_stand_in_takes_a_policys_fact() {
         "#![allow(dead_code)]\n\
          pub mod domain {{\n{domain}}}\n\
          pub mod stand_ins {{\n{source}\n}}\n\
-         fn fact_target<T: ::angzarr_embedded::markup::Ingests<domain::HoldLost>>() -> &'static str {{\n\
+         fn fact_target<T: ::angzarr_embedded::markup::Ingests<domain::RefundCaptured>>() -> &'static str {{\n\
          <T as ::angzarr_embedded::markup::EventSource>::AGGREGATE\n}}\n\
-         pub fn check() -> &'static str {{ fact_target::<stand_ins::BuyIn>() }}\n"
+         pub fn check() -> &'static str {{ fact_target::<stand_ins::Wallet>() }}\n"
     ));
 }

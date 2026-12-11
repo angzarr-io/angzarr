@@ -143,6 +143,35 @@ pub(crate) trait Port {
 
     /// Every stream of `aggregate` holding an event.
     fn covers(&mut self, aggregate: &str) -> impl Future<Output = Result<Vec<Cover>, StoreError>>;
+    /// A process manager's step's one write (decision 14.118): `owner`'s
+    /// events `pages` appended to its instance's stream at `expected`, its
+    /// position moved as `mark` says (conditional on the position its run
+    /// holds; none for its refusal callback's answer, whose trigger it is
+    /// already past) and its outputs put in the outbox, all of it or none;
+    /// once it lands, the pages published (when the kernel publishes).
+    fn write_managed(
+        &mut self,
+        owner: &str,
+        events: (&Cover, u64, &[EventPage]),
+        mark: Option<&Advance<'_>>,
+        outbox: &[OutboxEntry],
+    ) -> impl Future<Output = Result<(), StoreError>>;
+
+    /// Clear `owner`'s outbox entry `id`, its step done, with the dead
+    /// letters the step raised, placed at `trigger` where a letter names no
+    /// place of its own: another component's each in its own write first,
+    /// so a crash between leaves the entry pending, never a step cleared
+    /// without its letter.
+    fn clear_entry(
+        &mut self,
+        owner: &str,
+        id: &angzarr_ports::Uuid,
+        trigger: Option<(&Cover, u64)>,
+    ) -> impl Future<Output = Result<(), StoreError>>;
+
+    /// `owner`'s entries pending in the store's outbox: written, not yet
+    /// cleared. None from a store that keeps no outbox.
+    fn owed(&mut self, owner: &str) -> impl Future<Output = Result<Vec<OutboxEntry>, StoreError>>;
 }
 
 /// Write `letters` as their components' own: one write per component,
@@ -316,5 +345,69 @@ impl<S: Store> Port for StorePort<'_, S> {
 
     async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.store.covers(aggregate).await
+    }
+    async fn write_managed(
+        &mut self,
+        owner: &str,
+        (stream, expected, pages): (&Cover, u64, &[EventPage]),
+        mark: Option<&Advance<'_>>,
+        outbox: &[OutboxEntry],
+    ) -> Result<(), StoreError> {
+        let marks = match mark {
+            Some(mark) => vec![Mark {
+                stream: StreamRef::try_from(mark.stream)?,
+                expected: mark.held,
+                next: mark.next,
+            }],
+            None => Vec::new(),
+        };
+        let events = match pages.is_empty() {
+            true => None,
+            false => Some(Append {
+                stream: StreamRef::try_from(stream)?,
+                expected,
+                pages,
+            }),
+        };
+        let write = Write {
+            events,
+            marks: &marks,
+            outbox,
+            ..Write::by(owner)
+        };
+        self.store.write(write).await?;
+        if let (Some(publish), false) = (self.publish, pages.is_empty()) {
+            // Committed: a publish that fails loses nothing (crate::publish).
+            let _taken = publish.publish_committed(stream, pages).await;
+        }
+        Ok(())
+    }
+
+    async fn clear_entry(
+        &mut self,
+        owner: &str,
+        id: &angzarr_ports::Uuid,
+        trigger: Option<(&Cover, u64)>,
+    ) -> Result<(), StoreError> {
+        let letters = self.letters.place(trigger);
+        let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) =
+            (letters.into_iter()).partition(|letter| letter.letter.source_component == owner);
+        write_owned_letters(self.store, &others).await?;
+        let write = Write {
+            cleared: std::slice::from_ref(id),
+            dead_letters: &own,
+            ..Write::by(owner)
+        };
+        self.store.write(write).await.map(drop)
+    }
+
+    async fn owed(&mut self, owner: &str) -> Result<Vec<OutboxEntry>, StoreError> {
+        let Some(outbox) = self.store.outbox() else {
+            return Ok(Vec::new());
+        };
+        let pending = outbox.pending(usize::MAX).await?;
+        Ok((pending.into_iter())
+            .filter(|entry| entry.origin == owner)
+            .collect())
     }
 }

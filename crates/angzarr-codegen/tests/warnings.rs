@@ -61,3 +61,21 @@ fn a_policy_missing_an_end_of_its_generation_is_named_as_skipped() {
     );
     assert_eq!(skipped(&[WALLET, BUY_IN, POLICIES]), Vec::<Warning>::new());
 }
+
+/// A process manager's adapter names each of its sources by its type, so
+/// one handling an event of an aggregate no component of this generation
+/// owns is left out of it as such a policy is, and `skipped` names it and
+/// each source it is missing: the fulfillment handles the payment's and
+/// the inventory's events, generated elsewhere.
+#[test]
+fn a_process_manager_missing_a_source_of_its_generation_is_named_as_skipped() {
+    const FULFILLMENT: &str = "fulfillment/fulfillment.proto";
+    let skipped_of = |aggregate: &str| Warning::ProcessManagerSkipped {
+        process_manager: "fulfillment.FulfillmentState".to_string(),
+        aggregate: aggregate.to_string(),
+    };
+    assert_eq!(
+        skipped(&[FULFILLMENT]),
+        [skipped_of("payment"), skipped_of("inventory")]
+    );
+}

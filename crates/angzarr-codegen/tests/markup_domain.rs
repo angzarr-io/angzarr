@@ -103,19 +103,25 @@ fn test_markup_domain_implements_domain_message_for_every_anchor_input_event_and
             "BuyInFailed",
             "BuyInHeld",
             "BuyInRefusalRecorded",
-            "BuyInRefused",
             "BuyInStarted",
             "BuyInState",
+            "CaptureHeld",
+            "Captured",
             "Deposit",
             "DepositRefused",
             "Deposited",
             "Held",
             "Hold",
-            "HoldLost",
             "InsufficientFunds",
+            "JoinTable",
             "RecordBuyInRefused",
-            "RecordHeld",
-            "StartBuyIn",
+            "RefundCaptured",
+            "Refunded",
+            "SeatPlayer",
+            "SeatRequested",
+            "Seated",
+            "TableFull",
+            "TableState",
             "WalletState",
         ]
     );
@@ -269,31 +275,37 @@ fn items(file: &syn::File) -> Vec<String> {
 /// refuse, its choices of that command and its refusal (decision 14.126).
 /// What a policy sends is no choice: its `Outputs` hold it (the owner's
 /// ruling "R9 generated API"). An aggregate has no refusal choice of its
-/// own: no policy is handed one.
+/// own: no policy is handed one. A process manager takes no input
+/// (decision 14.118): its event choice, and, as a policy's, the choices of
+/// what it sends that can refuse; no root type, its instance being its
+/// trigger's correlation.
 #[test]
 fn test_markup_domain_has_each_components_command_event_and_refusal_enums() {
     let names = items(&buyin());
     for name in [
         "WalletCommand",
         "WalletEvent",
-        "BuyInCommand",
         "BuyInEvent",
+        "BuyInCommand",
+        "BuyInRefusal",
         "DepositEmits",
         "RecordBuyInRefusedEmits",
-        "StartBuyInEmits",
         "WalletRoot",
-        "BuyInRoot",
-        "BuyInWalletPolicyCommand",
-        "BuyInWalletPolicyRefusal",
-        "WalletBuyInPolicyRefusal",
+        "TableRoot",
+        "WalletTablePolicyCommand",
+        "WalletTablePolicyRefusal",
     ] {
         assert!(names.contains(&name.to_string()), "{name}: {names:?}");
     }
     for name in [
         "WalletStateRefusal",
         "BuyInStateRefusal",
+        "BuyInRoot",
+        "BuyInOutput",
+        "BuyInFact",
+        "BuyInWalletPolicyCommand",
         "BuyInWalletPolicyOutput",
-        "WalletBuyInPolicyOutput",
+        "WalletTablePolicyOutput",
     ] {
         assert!(!names.contains(&name.to_string()), "{name}: {names:?}");
     }
@@ -412,14 +424,13 @@ fn test_markup_domain_command_enum_holds_the_commands_not_the_facts() {
         .items
         .iter()
         .find_map(|i| match i {
-            syn::Item::Enum(e) if e.ident == "BuyInCommand" => {
+            syn::Item::Enum(e) if e.ident == "WalletCommand" => {
                 Some(e.variants.iter().map(|v| v.ident.to_string()).collect())
             }
             _ => None,
         })
-        .expect("BuyInCommand");
-    assert!(variants.contains(&"StartBuyIn".to_string()), "{variants:?}");
-    assert!(!variants.contains(&"HoldLost".to_string()), "{variants:?}");
+        .expect("WalletCommand");
+    assert_eq!(variants, ["Deposit", "Hold"]);
 }
 
 #[test]

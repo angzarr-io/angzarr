@@ -1,11 +1,10 @@
-//! Red tests (feat/host-admit-policies, the owner's rulings of 2026-10-29):
-//! the host's remote process managers apply their start rule, and the host
-//! carries policy and projector children beside its aggregates.
+//! The host carries process manager, policy and projector children beside
+//! its aggregates.
 //!
-//! - A remote process manager's start rule is the kernel's, from the
-//!   child's descriptor (`ComponentDescriptor.starting_types`), with no
-//!   call to the child: admit is coordinator work (decisions 14.39, 14.41,
-//!   14.42). There is no admit RPC.
+//! - A `kind: aggregate` child describing a process manager is a
+//!   `ProcessManagerService` child, handed its sources' events by the
+//!   kernel (decision 14.136), its start rule the kernel's, from its
+//!   descriptor's `starting_types`.
 //! - A `component` entry of `kind: policy` is a `PolicyService` child, run
 //!   by the kernel as any policy of its source; one of `kind: projector`
 //!   a `ProjectorService` child, run after each commit of its source's
@@ -16,12 +15,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_router::cpb;
-use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::router::{CommandHandler, PolicyComponent, ProjectorHandler};
 use angzarr_embedded::v1::{
-    command_page, component_descriptor, fact_page, AggregateDescriptor, ClientProvenance,
-    CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover, FactDescriptor,
-    FactOrigin, FactPage, ReferenceBook, StateDescriptor, Uuid,
+    command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
+    CommandDescriptor, CommandPage, ComponentDescriptor, Cover, FactDescriptor, StateDescriptor,
+    Uuid,
 };
 use angzarr_embedded::{
     Any, EventStore, Failure, Kernel, MemoryDeadLetters, OnRetryable, Registry, Sampled, StreamRef,
@@ -38,9 +37,6 @@ use crate::fake_child::{
     INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, STARTING_ENV, TARGET_ENV,
 };
 use test_dir::TestFile;
-
-/// The kernel's key for a process manager with no instance for an input.
-const PM_NO_INSTANCE: &str = "ANGZARR_REASON_PM_NO_INSTANCE";
 
 fn root() -> Uuid {
     Uuid::from_bytes([0x0b; 16])
@@ -72,21 +68,6 @@ fn send(aggregate: &str, n: u8, payload: Any) -> CommandBook {
             })),
             command_id: Some(Uuid::from_bytes([n; 16])),
             ..CommandPage::default()
-        }),
-    }
-}
-
-/// Fact `n` to `aggregate`'s stream, from an outside source.
-fn tell(aggregate: &str, n: u8, payload: Any) -> ReferenceBook {
-    ReferenceBook {
-        cover: Some(cover(aggregate)),
-        page: Some(FactPage {
-            payload: Some(payload),
-            provenance: Some(fact_page::Provenance::External(FactOrigin {
-                external_id: format!("outside-{n}"),
-                description: "a test's fact".to_string(),
-            })),
-            ..FactPage::default()
         }),
     }
 }
@@ -285,149 +266,85 @@ fn with_env(mut aggregate: ComponentConfig, env: &[(&str, &str)]) -> ComponentCo
 }
 
 // ---------------------------------------------------------------------
-// A remote process manager's start rule.
+// A remote process manager.
 // ---------------------------------------------------------------------
 
-/// A remote process manager `audit` whose child lists `starting` as its
-/// starting types.
-fn process_manager(starting: &str) -> Host {
+/// A remote process manager `audit` of the table's events, started by
+/// `Seated`, logging its calls to `log`.
+fn process_manager(log: &Path) -> Host {
     let pm = with_env(
         aggregate("audit", "AuditProcess", mode::SERVE),
-        &[(KIND_ENV, kind::PROCESS_MANAGER), (STARTING_ENV, starting)],
+        &[
+            (KIND_ENV, kind::PROCESS_MANAGER),
+            (INPUT_ENV, "table"),
+            (STARTING_ENV, "test.table.v1.Seated"),
+            (LOG_ENV, log.to_str().unwrap()),
+        ],
     );
     Host::start_blocking(config(vec![pm])).expect("the host starts")
 }
 
-/// A non-starting COMMAND for a root with no instance is refused before
-/// the child decides: FAILED_PRECONDITION, ANGZARR_REASON_PM_NO_INSTANCE,
-/// the framework's refusal (never a typed one), nothing recorded (C-0595).
-/// The child would have answered `Noted`.
+/// A `kind: aggregate` child that describes a process manager is handed
+/// back as a process manager over `ProcessManagerService` (decision
+/// 14.136), never as an aggregate taking commands.
 #[test]
-fn a_remote_process_managers_non_starting_command_with_no_instance_is_refused() {
-    let host = process_manager("test.pm.v1.Open");
-    let mut registry = Registry::new();
-    host.register(&mut registry).unwrap();
-    let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
-
-    let refused = block_on(kernel.handle_any(
-        &store,
-        send("audit", 1, any("/test.pm.v1.Close")),
-        &sampled(1),
-    ));
-
-    let written = payloads(&store, &cover("audit"));
-    assert!(
-        written.is_empty(),
-        "no instance is started by a non-starting command: {written:?}"
+fn a_process_manager_child_comes_up_as_a_process_manager() {
+    let log = log_file("pm-comes-up");
+    let host = process_manager(&log);
+    let manager = host
+        .process_manager("audit")
+        .expect("handed back as a process manager");
+    assert_eq!(
+        angzarr_embedded::angzarr_router::router::ProcessManagerHandler::name(&manager),
+        "AuditProcess"
     );
-    let Err(Failure::Kernel(angzarr_embedded::KernelError::Router(rejected))) = &refused else {
-        panic!("refused ANGZARR_REASON_PM_NO_INSTANCE: {:?}", refused.err());
-    };
-    assert_eq!(rejected.code, PM_NO_INSTANCE);
-    assert_eq!(rejected.grpc, GrpcCode::FailedPrecondition);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(manager.configured(), "audit");
+    assert!(format!("{manager:?}").contains("audit"), "{manager:?}");
+    assert!(
+        host.handler("audit").is_none(),
+        "a process manager takes no command"
+    );
     host.shutdown_blocking();
 }
 
-/// A non-starting FACT for a root with no instance is answered
-/// ANGZARR_REASON_PM_NO_INSTANCE, no events, and never dead-lettered: a
-/// fact's sender is answered, and retries (decision 14.120).
+/// The kernel hands the remote process manager its source's events
+/// through `ProcessManagerService.React`: the table's `Seated` reaches the
+/// child, and its own event lands on its instance's stream, rooted at the
+/// event's correlation.
 #[test]
-fn a_remote_process_managers_non_starting_fact_with_no_instance_is_answered() {
-    let host = process_manager("test.pm.v1.Open");
+fn a_remote_process_manager_is_handed_its_sources_events() {
+    let log_path = log_file("pm-handed");
+    let host = process_manager(&log_path);
     let mut registry = Registry::new();
-    host.register(&mut registry).unwrap();
-    let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
-
-    let answered = block_on(kernel.record_any(
-        &store,
-        tell("audit", 1, any("/test.pm.v1.Closed")),
-        &sampled(1),
-    ));
-
-    let written = payloads(&store, &cover("audit"));
-    assert!(
-        written.is_empty(),
-        "a non-starting fact starts no instance: {written:?}"
-    );
-    assert!(
-        matches!(
-            &answered,
-            Err(Failure::Kernel(angzarr_embedded::KernelError::Router(r))) if r.code == PM_NO_INSTANCE
-        ),
-        "{:?}",
-        answered.err()
-    );
-    assert!(log.letters().is_empty(), "{:?}", log.letters());
-    host.shutdown_blocking();
-}
-
-/// A starting command starts the instance (the child decides), and once it
-/// exists any input reaches the child.
-#[test]
-fn a_remote_process_managers_starting_command_starts_an_instance_that_then_takes_any_input() {
-    let host = process_manager("test.pm.v1.Open");
-    let mut registry = Registry::new();
-    host.register(&mut registry).unwrap();
+    registry
+        .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
+        .unwrap();
+    host.register(&mut registry)
+        .expect("a process manager child registers as a process manager");
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
 
     block_on(kernel.handle_any(
         &store,
-        send("audit", 1, any("/test.pm.v1.Open")),
+        send("table", 1, any("/test.table.v1.Seat")),
         &sampled(1),
     ))
-    .expect("a starting command is delivered");
-    block_on(kernel.handle_any(
-        &store,
-        send("audit", 2, any("/test.pm.v1.Close")),
-        &sampled(2),
-    ))
-    .expect("the instance exists: any command is delivered");
+    .expect("handled");
 
     assert_eq!(
-        payloads(&store, &cover("audit")),
-        [Some(noted(0)), Some(noted(1))]
+        log_lines(&log_path),
+        ["handle /test.table.v1.Seated"],
+        "the child saw the event"
     );
-    host.shutdown_blocking();
-}
-
-/// The start rule matches by type NAME: a descriptor may list a starting
-/// type as a full type URL (`type.googleapis.com/...`, as
-/// component.proto calls them) or as a bare name (as angzarr-router's
-/// `AggregateDispatch` advertises them), and a payload under `/...` (angzarr's
-/// canonical prefix) matches either. Nothing else starts an instance.
-#[test]
-fn a_remote_process_managers_start_rule_matches_by_type_name_whatever_the_prefix() {
-    let host = process_manager("type.googleapis.com/test.pm.v1.Open,test.pm.v1.Reopen");
-    let mut registry = Registry::new();
-    host.register(&mut registry).unwrap();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
-
-    let closed = MemoryStore::new();
-    let refused = block_on(kernel.handle_any(
-        &closed,
-        send("audit", 1, any("/test.pm.v1.Close")),
-        &sampled(1),
-    ));
-    assert!(
-        matches!(&refused, Err(Failure::Kernel(angzarr_embedded::KernelError::Router(r))) if r.code == PM_NO_INSTANCE),
-        "an unlisted type does not start one: {:?}",
-        refused.err()
-    );
-
-    for (n, starting) in [(2, "/test.pm.v1.Open"), (3, "/test.pm.v1.Reopen")] {
-        let store = MemoryStore::new();
-        block_on(kernel.handle_any(&store, send("audit", n, any(starting)), &sampled(n)))
-            .unwrap_or_else(|e| panic!("{starting} starts an instance: {e:?}"));
-        assert_eq!(payloads(&store, &cover("audit")), [Some(noted(0))]);
-    }
+    // A client's command with no correlation is correlated by its id.
+    let instance = Cover {
+        aggregate: "audit".to_string(),
+        root: Some(Uuid::from_bytes([1; 16])),
+        edition: None,
+    };
+    assert_eq!(payloads(&store, &instance), [Some(noted(0))]);
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
     host.shutdown_blocking();
 }
 

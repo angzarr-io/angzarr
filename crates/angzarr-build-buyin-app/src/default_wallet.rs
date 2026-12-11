@@ -6,6 +6,8 @@ use crate::domain::*;
 #[derive(Clone, Debug, Default)]
 pub struct DefaultWallet {
     pub state: crate::wire::WalletState,
+    /// The buy-in refusals it recorded.
+    pub refusals: u32,
 }
 
 impl Wallet for DefaultWallet {
@@ -29,11 +31,7 @@ impl Wallet for DefaultWallet {
             }
             .into());
         }
-        Ok(Held {
-            cents: cmd.cents,
-            buy_in: cmd.buy_in.clone(),
-        }
-        .into())
+        Ok(Held { cents: cmd.cents }.into())
     }
 
     fn record_buy_in_refused(
@@ -41,13 +39,28 @@ impl Wallet for DefaultWallet {
         fact: &RecordBuyInRefused,
         _ctx: &Context,
     ) -> Result<RecordBuyInRefusedEmits, Bug> {
-        Ok(BuyInRefusalRecorded {
-            reason: fact.reason.clone(),
+        Ok(BuyInRefusalRecorded { short: fact.short }.into())
+    }
+
+    fn capture_held(&self, fact: &CaptureHeld, _ctx: &Context) -> Result<CaptureHeldEmits, Bug> {
+        Ok(Captured {
+            cents: fact.cents,
+            table: fact.table.clone(),
         }
         .into())
     }
 
-    fn apply_buy_in_refusal_recorded(_state: &mut Self, _event: &BuyInRefusalRecorded) {}
+    fn refund_captured(
+        &self,
+        fact: &RefundCaptured,
+        _ctx: &Context,
+    ) -> Result<RefundCapturedEmits, Bug> {
+        Ok(Refunded { cents: fact.cents }.into())
+    }
+
+    fn apply_buy_in_refusal_recorded(state: &mut Self, _event: &BuyInRefusalRecorded) {
+        state.refusals += 1;
+    }
 
     fn apply_deposited(state: &mut Self, event: &Deposited) {
         state.state.balance += event.cents;
@@ -55,6 +68,15 @@ impl Wallet for DefaultWallet {
 
     fn apply_held(state: &mut Self, event: &Held) {
         state.state.held += event.cents;
+    }
+
+    fn apply_captured(state: &mut Self, event: &Captured) {
+        state.state.balance -= event.cents;
+        state.state.held -= event.cents;
+    }
+
+    fn apply_refunded(state: &mut Self, event: &Refunded) {
+        state.state.balance += event.cents;
     }
 }
 
@@ -65,5 +87,9 @@ impl DefaultWallet {
 
     pub fn held(&self) -> i64 {
         self.state.held
+    }
+
+    pub fn refusals(&self) -> u32 {
+        self.refusals
     }
 }

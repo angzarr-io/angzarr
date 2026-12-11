@@ -1,6 +1,11 @@
 syntax = "proto3";
 
-// The buy-in: a process manager (an aggregate), started by StartBuyIn only.
+// The buy-in: a process manager (decision 14.118), handling other
+// aggregates' events only. A table's SeatRequested starts it: it records its
+// start and sends the wallet the request names a Hold; the wallet's Held is
+// the stake held. A refused Hold comes back to its refusal callback, which
+// records the failure and sends the wallet RecordBuyInRefused, the
+// compensation its sends lists.
 package buyin.v1;
 
 import "io/angzarr/v1/options.proto";
@@ -8,70 +13,97 @@ import "io/angzarr/v1/options.proto";
 message BuyInState {
   option (io.angzarr.v1.component) = {
     component_name: "pmg-buyin"
-    process_manager: {aggregate: "buyin", starting_types: ["buyin.v1.StartBuyIn"]}
+    process_manager: {
+      aggregate: "buyin"
+      starting_types: ["buyin.v1.SeatRequested"]
+      sends: ["buyin.v1.Hold", "buyin.v1.RecordBuyInRefused"]
+    }
   };
 
   bool started = 1;
   int64 held = 2;
   bool failed = 3;
+  // The wallet its seat request names: where it sends.
+  bytes wallet = 4;
+  // The table it started from.
+  bytes table = 5;
 }
 
-// The starting input.
-message StartBuyIn {
-  option (io.angzarr.v1.command) = {
-    component: "buyin.v1.BuyInState"
-    emits: ["buyin.v1.BuyInStarted"]
-    refuses: ["buyin.v1.BuyInRefused"]
-  };
+// Its own events, folded into its state.
+message BuyInStarted {
+  option (io.angzarr.v1.event) = {component: "buyin.v1.BuyInState"};
 
   bytes wallet = 1;
   int64 cents = 2;
+  bytes table = 3;
 }
 
-message RecordHeld {
-  option (io.angzarr.v1.command) = {
-    component: "buyin.v1.BuyInState"
-    emits: ["buyin.v1.BuyInHeld"]
-    refuses: ["buyin.v1.BuyInRefused"]
-  };
-
-  int64 cents = 1;
-}
-
-// The buy-in's typed refusal of its commands: every command a policy
-// may send names one (decision 14.76).
-message BuyInRefused {
-  string reason = 1;
-}
-
-// The domestic fact BuyInWallet's refusal callback hands the buy-in when
-// the wallet refuses a Hold: a fact, recorded, never refused.
-message HoldLost {
-  option (io.angzarr.v1.fact) = {
-    component: "buyin.v1.BuyInState"
-    emits: ["buyin.v1.BuyInFailed"]
-  };
-
-  int64 short = 1;
-}
-
-// Folded by the buy-in, and translated into a Hold by BuyInWallet.
-message BuyInStarted {
+// Folded by the buy-in, and translated into a CaptureHeld by BuyInWallet.
+message BuyInHeld {
   option (io.angzarr.v1.event) = {component: "buyin.v1.BuyInState"};
   option (io.angzarr.v1.event) = {component: "buyin.v1.BuyInWalletPolicy"};
 
   bytes wallet = 1;
   int64 cents = 2;
-}
-
-message BuyInHeld {
-  option (io.angzarr.v1.event) = {component: "buyin.v1.BuyInState"};
-
-  int64 cents = 1;
+  bytes table = 3;
 }
 
 message BuyInFailed {
   option (io.angzarr.v1.event) = {component: "buyin.v1.BuyInState"};
 
   int64 short = 1;
+}
+
+// The table a player asks for a seat at, naming the wallet that funds it.
+message TableState {
+  option (io.angzarr.v1.component) = {
+    component_name: "table"
+    aggregate: {aggregate: "table"}
+  };
+
+  uint32 requests = 1;
+  uint32 seated = 2;
+}
+
+message JoinTable {
+  option (io.angzarr.v1.command) = {
+    component: "buyin.v1.TableState"
+    emits: ["buyin.v1.SeatRequested"]
+    refuses: ["buyin.v1.TableFull"]
+  };
+
+  bytes wallet = 1;
+  int64 cents = 2;
+}
+
+// What WalletTable sends the table once the wallet captures the stake:
+// refused when the table is full.
+message SeatPlayer {
+  option (io.angzarr.v1.command) = {
+    component: "buyin.v1.TableState"
+    emits: ["buyin.v1.Seated"]
+    refuses: ["buyin.v1.TableFull"]
+  };
+
+  int64 cents = 1;
+}
+
+// JoinTable's and SeatPlayer's typed refusal.
+message TableFull {
+  uint32 seats = 1;
+}
+
+// Folded by the table, and the buy-in's start: the buy-in handles it.
+message SeatRequested {
+  option (io.angzarr.v1.event) = {component: "buyin.v1.TableState"};
+  option (io.angzarr.v1.event) = {component: "buyin.v1.BuyInState"};
+
+  bytes wallet = 1;
+  int64 cents = 2;
+}
+
+message Seated {
+  option (io.angzarr.v1.event) = {component: "buyin.v1.TableState"};
+
+  int64 cents = 1;
 }

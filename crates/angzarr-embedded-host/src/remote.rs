@@ -1,11 +1,10 @@
-//! A remote component as angzarr-router sees one: an aggregate (an aggregate
-//! or a process manager) as a [`CommandHandler`] over
-//! `CommandHandlerService`, a policy as a [`PolicyComponent`] over
+//! A remote component as angzarr-router sees one: an aggregate as a
+//! [`CommandHandler`] over `CommandHandlerService`, a process manager as a
+//! [`ProcessManagerHandler`] over `ProcessManagerService` (handed events
+//! only, decision 14.136), a policy as a [`PolicyComponent`] over
 //! `PolicyService`, a projector as a [`ProjectorHandler`] over
 //! `ProjectorService`, each on its child's socket, its descriptor the one
-//! its current child's `ComponentService.Describe` gave. A remote process
-//! manager's start rule is the kernel's, from that descriptor's starting
-//! types (decisions 14.41, 14.42): no call reaches the child.
+//! its current child's `ComponentService.Describe` gave.
 //!
 //! What comes back is in the router's terms:
 //!
@@ -33,7 +32,9 @@ use std::time::Duration;
 use angzarr_proto::v1 as pb;
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError, GrpcCode};
-use angzarr_router::router::{CommandHandler, PolicyComponent, ProjectorHandler};
+use angzarr_router::router::{
+    CommandHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler,
+};
 use angzarr_router::send::BoxFuture;
 use prost::Message;
 use tonic::transport::Channel;
@@ -44,6 +45,7 @@ use angzarr_embedded::{Description, KernelError, UpcastError, UpcastPort};
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto_component::v1::command_handler_service_client::CommandHandlerServiceClient;
 use angzarr_proto_component::v1::policy_service_client::PolicyServiceClient;
+use angzarr_proto_component::v1::process_manager_service_client::ProcessManagerServiceClient;
 use angzarr_proto_component::v1::projector_service_client::ProjectorServiceClient;
 use angzarr_proto_component::v1::upcaster_service_client::UpcasterServiceClient;
 use coded_diagnostic::Report;
@@ -179,9 +181,8 @@ impl Remote {
     }
 }
 
-/// A remote aggregate's handler (an aggregate or a process manager). Cloning
-/// it is cheap; every clone reaches the same supervised child, whichever
-/// process it currently is.
+/// A remote aggregate's handler. Cloning it is cheap; every clone reaches
+/// the same supervised child, whichever process it currently is.
 #[derive(Clone)]
 pub struct RemoteCommandHandler {
     inner: Arc<Remote>,
@@ -363,6 +364,91 @@ impl RemotePolicyHandler {
     /// last, while it is down).
     pub fn descriptor(&self) -> pb::ComponentDescriptor {
         self.inner.current()
+    }
+}
+
+/// A remote process manager's handler (decision 14.136): its child serves
+/// `ProcessManagerService`, and the kernel hands it the events of its
+/// sources (its descriptor's inputs), never a command or a fact. Cloning
+/// it is cheap.
+#[derive(Clone)]
+pub struct RemoteProcessManagerHandler {
+    inner: Arc<Remote>,
+}
+
+impl RemoteProcessManagerHandler {
+    pub(crate) fn new(
+        name: String,
+        descriptor: pb::ComponentDescriptor,
+        link: Arc<Link>,
+        call_timeout: Duration,
+    ) -> Self {
+        RemoteProcessManagerHandler {
+            inner: Arc::new(Remote {
+                name,
+                descriptor,
+                link,
+                call_timeout,
+            }),
+        }
+    }
+
+    /// The `component` entry name it is configured as.
+    pub fn configured(&self) -> &str {
+        &self.inner.name
+    }
+
+    /// The descriptor its current child answered `Describe` with (its
+    /// last, while it is down): what the kernel registers it by.
+    pub fn descriptor(&self) -> pb::ComponentDescriptor {
+        self.inner.current()
+    }
+}
+
+impl std::fmt::Debug for RemoteProcessManagerHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteProcessManagerHandler")
+            .field("component", &self.inner.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProcessManagerHandler for RemoteProcessManagerHandler {
+    /// The component's name, as its descriptor gives it.
+    fn name(&self) -> &str {
+        &self.inner.descriptor.name
+    }
+
+    /// `ProcessManagerService.React` on the child: its own events and its
+    /// outputs for the book, with its instance's history, which the kernel
+    /// checks, stamps and writes in one write.
+    async fn react(
+        &self,
+        req: &cpb::ProcessManagerRequest,
+    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        let req = req.clone();
+        self.inner
+            .call(move |channel| async move {
+                ProcessManagerServiceClient::new(channel).react(req).await
+            })
+            .await
+    }
+
+    /// `ProcessManagerService.ReactToRefusal` on the child: the refused
+    /// command (its instance set), with the instance's history, answered
+    /// as React is.
+    async fn react_to_refusal(
+        &self,
+        req: &cpb::ProcessManagerReactToRefusalRequest,
+    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        let req = req.clone();
+        self.inner
+            .call(move |channel| async move {
+                ProcessManagerServiceClient::new(channel)
+                    .react_to_refusal(req)
+                    .await
+            })
+            .await
     }
 }
 

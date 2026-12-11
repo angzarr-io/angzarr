@@ -75,7 +75,7 @@ fn ledger_descriptor(emits: &[&str], refuses: &[&str]) -> ComponentDescriptor {
 
 /// The account's generated descriptor, as the toy declares it.
 fn account_descriptor() -> ComponentDescriptor {
-    crate::toys::descriptor_of::<Account>(crate::v1::ComponentKind::Aggregate, "v2", &[])
+    crate::toys::descriptor_of::<Account>("v2")
 }
 
 /// The generated descriptor of policy `name`, reading the account,

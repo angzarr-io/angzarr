@@ -413,6 +413,11 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.inner.covers(aggregate).await
     }
+
+    /// The outbox underneath's, whose entries fail as the store's writes do.
+    fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
+        self.inner.outbox()
+    }
 }
 
 impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {

@@ -140,21 +140,24 @@ const UNBOUND_WIRE_VERSIONING: Tag = Tag {
     why: "store version stamping, legacy detection and the frozen-package gates are not implemented yet",
 };
 
-/// Process managers taking events: the kernel hands a process manager
-/// commands and facts and starts one on them, and records no event-caused
-/// process manager event (`EventMeta.causation`'s `event` arm, decision
-/// 14.136).
-const UNBOUND_PM_EVENTS: Tag = Tag {
-    name: "unbound_pm_events",
-    why: "slice 7b: process managers taking events: the kernel hands a process manager commands and facts, and writes no EventCause",
+/// A process manager is handed one stored event per step: the kernel runs
+/// one step per trigger (its instance read, its answer written with the
+/// trigger's position), so a book of several events never reaches one.
+/// Each event's own cause is bound by C-0559 and C-1079.
+const DIVERGENCE_PM_ONE_EVENT: Tag = Tag {
+    name: "divergence_pm_one_event_per_step",
+    why: "the kernel hands a process manager one stored event per step, never a book of several; each event's own cause is bound (C-0559, C-1079)",
 };
 
-/// An output or a process manager event naming a cause outside the book it
-/// answered (ANGZARR_REASON_CAUSE_NOT_IN_BOOK): the kernel does not check
-/// the cause against the book.
-const UNBOUND_CAUSE_NOT_IN_BOOK: Tag = Tag {
-    name: "unbound_cause_not_in_book",
-    why: "slice 7d-kernel: a process manager answering events is not run yet (it is an aggregate), so its events' causes are not checked against its book; a policy's are",
+/// A process manager's step held for a transient cause: its instance's
+/// stream not forked in the trigger's edition (decision 14.152). The
+/// kernel refuses the step before business code and holds the position,
+/// as it holds a fact's sender; the longer, transient bound at which the
+/// trigger is dead-lettered and the position moves on is built with
+/// policies on their own tasks (task gloomy-widget).
+const UNBOUND_PM_TRANSIENT: Tag = Tag {
+    name: "unbound_pm_transient",
+    why: "the transient bound is built with policies on their own tasks (gloomy-widget): a process manager's step whose instance is not forked in the edition holds its position and is never dead-lettered yet",
 };
 
 /// A fact failing for a transient cause, retried within the longer bound,
@@ -188,7 +191,6 @@ const UNBOUND_ROOT_FIELD: Tag = Tag {
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // answer_declarations.feature
-    ("C-1092", UNBOUND_PM_EVENTS),
     // component_discovery.feature
     ("C-0561", UNBOUND_HOST),
     ("C-0562", UNBOUND_HOST),
@@ -199,7 +201,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     ("C-0567", UNBOUND_HOST),
     // catch_up.feature
-    ("C-0961", UNBOUND_PM_EVENTS),
     // concurrency.feature
     ("C-1009", IN_PROCESS_CHAIN),
     ("C-0460", UNBOUND),
@@ -220,6 +221,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1032", NO_DLQ_ADMIN),
     // edition_forks.feature
     ("C-1051", SLICE_7D_FACT_STALL),
+    ("C-1110", UNBOUND_PM_TRANSIENT),
     ("C-0628", NO_EDITION_ADMIN),
     ("C-0631", NO_EDITION_ADMIN),
     ("C-0812", NO_EDITION_ADMIN),
@@ -229,10 +231,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0636", NO_EDITION_ADMIN),
     ("C-0661", NO_EDITION_ADMIN),
     ("C-0662", NO_EDITION_ADMIN),
-    ("C-0639", UNBOUND_PM_EVENTS),
     ("C-1057", NO_EDITION_ADMIN),
     // edition_propagation.feature
-    ("C-0144", UNBOUND_PM_EVENTS),
     // fact_flow.feature
     // policy_addressing.feature
     // policy_facts.feature
@@ -242,22 +242,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1099", SLICE_7D_FACT_STALL),
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
-    ("C-0983", UNBOUND_PM_EVENTS),
-    ("C-1062", UNBOUND_PM_EVENTS),
-    ("C-1109", UNBOUND_PM_EVENTS),
     // process_manager_delivery.feature
-    ("C-0997", UNBOUND_PM_EVENTS),
-    ("C-0998", UNBOUND_PM_EVENTS),
-    ("C-1061", UNBOUND_PM_EVENTS),
-    ("C-0578", UNBOUND_PM_EVENTS),
-    ("C-0999", UNBOUND_PM_EVENTS),
-    ("C-1077", UNBOUND_PM_EVENTS),
-    ("C-1079", UNBOUND_CAUSE_NOT_IN_BOOK),
-    ("C-1000", UNBOUND_PM_EVENTS),
-    ("C-1001", UNBOUND_PM_EVENTS),
-    ("C-1002", UNBOUND_PM_EVENTS),
-    ("C-0599", UNBOUND_PM_EVENTS),
-    ("C-0603", UNBOUND_PM_EVENTS),
+    ("C-1077", DIVERGENCE_PM_ONE_EVENT),
     // processed_state.feature
     // projector_delivery.feature
     ("C-0838", UNBOUND),
@@ -270,13 +256,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1104", UNBOUND_ROOT_FIELD),
     ("C-1107", IN_PROCESS_CHAIN),
     // rules_version.feature
-    ("C-0521", UNBOUND_PM_EVENTS),
     ("C-0554", NO_QUERY),
     ("C-0555", NO_QUERY),
     ("C-0556", NO_QUERY),
     ("C-0560", NO_QUERY),
     ("C-0558#4", IN_PROCESS_CHAIN),
-    ("C-0559", UNBOUND_PM_EVENTS),
     // state_building.feature
     ("C-0281", UNBOUND_FOLD),
     ("C-0282", UNBOUND_FOLD),
@@ -329,7 +313,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // upcasting.feature
     ("C-0585", NO_QUERY),
     ("C-0586", UNBOUND),
-    ("C-0680", UNBOUND_PM_EVENTS),
     ("C-0681", UNBOUND_HOST),
     ("C-1004", NO_QUERY),
     ("C-1007", NO_BOOK_INPUT),

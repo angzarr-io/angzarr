@@ -14,6 +14,12 @@
 //!   policy's fact held and sent again, and one refused because its
 //!   edition ended, skipped (the owner's ruling Q4).
 //!
+//! - an event a process manager skipped for want of an instance (the
+//!   owner's ruling Q2, 2026-12-09): never dead-lettered, logged at debug
+//!   under [`PROCESS_MANAGER`] with the reason
+//!   `ANGZARR_REASON_PM_NO_INSTANCE`, naming the process manager, the
+//!   instance's stream and the event's type.
+//!
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
@@ -28,6 +34,8 @@ use super::payload::type_name;
 pub const CONFLICT: &str = "angzarr_embedded::conflict";
 /// The target of a fact not recorded.
 pub const FACT: &str = "angzarr_embedded::fact";
+/// The target of an event a process manager skipped.
+pub const PROCESS_MANAGER: &str = "angzarr_embedded::process_manager";
 
 /// The field naming a stream: `aggregate/root`, `@edition` after it in an
 /// edition.
@@ -47,6 +55,10 @@ pub const FACT_TYPE: &str = "fact_type";
 pub const FACT_ID: &str = "fact_id";
 /// The field naming why: the failure's code.
 pub const REASON: &str = "reason";
+/// The field naming a process manager.
+pub const COMPONENT: &str = "component";
+/// The field naming an event's full type name.
+pub const EVENT_TYPE: &str = "event_type";
 
 /// A stale COMMUTATIVE command on `stream`, expecting `expected`, accepted
 /// at `head` because each of `pairs` (a window event's type and an
@@ -78,5 +90,19 @@ pub(crate) fn fact_not_recorded(fact: &Identified, failure: &dyn Diagnostic) {
         fact_id = %fact.command_id(),
         reason = %failure.code(),
         "a fact not recorded",
+    );
+}
+
+/// An event of `event_type` that `process_manager` skipped: the instance
+/// `stream` its correlation names has no event, and the type may not
+/// start one.
+pub(crate) fn pm_no_instance(process_manager: &str, stream: &Cover, event_type: &str) {
+    tracing::debug!(
+        target: PROCESS_MANAGER,
+        component = %process_manager,
+        stream = %cover_text(stream),
+        event_type = %event_type,
+        reason = "ANGZARR_REASON_PM_NO_INSTANCE",
+        "an event skipped for want of an instance",
     );
 }

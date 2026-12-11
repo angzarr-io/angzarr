@@ -53,7 +53,7 @@
 //!    first; an input to an edition stream not forked there is refused
 //!    (decision 14.107); then the command id is looked up on the addressed
 //!    stream, and the kernel admits the input (deduplication by the events
-//!    found, a process manager's start rule by its type after upcasting).
+//!    found, a marked `(root)` on its own stream).
 //!    Events found are answered [`Handled::Duplicate`], and nothing below
 //!    runs. (Loading first closes the race in which a retry's lookup misses
 //!    an original that commits before the retry loads.)
@@ -90,8 +90,9 @@
 //! ([`Kernel::resume`]). Projectors run on written events only, inline
 //! ([`Registry::described_projector`]), caught up from the store
 //! ([`CatchUp`]), or served from it an event at a time by a pool of
-//! instances ([`Bus`]); a policy may be served by a bus instead of inline
-//! ([`BusPolicy`]: [`Bus`] is angzarr core's bus interface). A reaction's trigger edge, which no event records, is the
+//! instances ([`Bus`]); a policy or a process manager may be served by a
+//! bus instead of inline ([`BusPolicy`]: [`Bus`] is angzarr core's bus
+//! interface). A reaction's trigger edge, which no event records, is the
 //! reaction's own causation, for tracing.
 
 // A failure names the path to the step that failed and carries reports, so
@@ -114,6 +115,7 @@ mod fixture;
 mod handle;
 mod hatch;
 pub mod log;
+mod managed;
 pub mod markup;
 mod misconfigured;
 mod outputs;
@@ -214,6 +216,7 @@ pub use handle::{
     DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 pub use hatch::GeneratedDescriptors;
+pub use managed::ProcessManager;
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
 pub use policy::{
@@ -440,6 +443,9 @@ fn kernel_samples() -> Vec<KernelError> {
             missing: 4,
         },
         KernelError::SyncNoProjectors,
+        KernelError::ProcessManagerWithoutOutbox {
+            process_manager: "onboarding".to_string(),
+        },
         KernelError::SyncProjectorNotSubscribed {
             aggregate: sample_aggregate(),
             projector: "balances".to_string(),

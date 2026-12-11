@@ -570,7 +570,7 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
             _ => {}
         }
     }
-    for component in components.iter().filter(|c| c.kind.is_aggregate()) {
+    for component in components.iter().filter(|c| c.kind.is_stateful()) {
         let listed = config
             .components
             .iter()

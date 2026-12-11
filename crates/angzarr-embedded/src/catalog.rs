@@ -41,9 +41,9 @@ struct Described {
     state: StateDescriptor,
     /// The registered rules version.
     rules_version: String,
-    /// A process manager's starting input types, by full name, as its
-    /// descriptor lists them (`ComponentDescriptor.starting_types`): the
-    /// kernel's start rule. `None` for an aggregate.
+    /// A process manager's starting event types, by full name, as its
+    /// descriptor lists them (`ComponentDescriptor.starting_types`): what
+    /// marks the listing a process manager's. `None` for an aggregate.
     starting: Option<BTreeSet<String>>,
     /// An aggregate's commands, by full name, as its descriptor lists
     /// them: each one's conflict mode and the refusals it declares.
@@ -436,11 +436,6 @@ impl Catalog {
         self.remotes.contains(aggregate)
     }
 
-    /// Whether `aggregate` is a process manager's.
-    pub(crate) fn is_process_manager(&self, aggregate: &str) -> bool {
-        self.kind(aggregate) == ComponentKind::ProcessManager
-    }
-
     /// `aggregate`'s kind: a process manager's or an aggregate's, as
     /// listed here; `UNSPECIFIED` for an aggregate handled elsewhere (its
     /// descriptor is its coordinator's) or not registered.
@@ -540,12 +535,6 @@ impl Catalog {
             (described.commands.contains_key(input) || described.facts.contains_key(input))
                 .then(|| aggregate.clone())
         })
-    }
-
-    /// `aggregate`'s starting input types, by full name, if it is a process
-    /// manager's: what the kernel's start rule admits with no instance.
-    pub(crate) fn starting_types(&self, aggregate: &str) -> Option<BTreeSet<String>> {
-        self.aggregates.get(aggregate)?.described().starting.clone()
     }
 
     /// The `(root)` field `aggregate`'s input type `input` (a full name)

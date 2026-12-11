@@ -83,6 +83,21 @@ pub(crate) fn sent_refusals<'a>(
     sent(policy, target).filter(|i| !i.fact && !i.refuses.is_empty())
 }
 
+/// The commands of the aggregates of `pool` a process manager sends whose
+/// refusal reaches its one callback (decision 14.140): each sent command
+/// that declares a `refuses` type, in the order its `sends` lists them.
+pub(crate) fn managed_refusals<'a>(
+    manager: &'a crate::model::Component,
+    pool: &'a [crate::model::Component],
+) -> impl Iterator<Item = &'a crate::model::Input> {
+    manager.sends.iter().filter_map(move |sends| {
+        (pool.iter())
+            .filter(|c| c.kind == crate::model::ComponentKind::Aggregate)
+            .flat_map(|c| &c.inputs)
+            .find(|i| i.message.full_name() == sends && !i.fact && !i.refuses.is_empty())
+    })
+}
+
 /// The refusal messages the commands `policy` sends name, each once, in
 /// the order first named: the arms of its refusal choice (decisions 14.95,
 /// 14.126).

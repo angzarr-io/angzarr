@@ -721,6 +721,9 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
                  \n  - name: wallet\
                  \n    kind: aggregate\
                  \n    language: rust\
+                 \n  - name: table\
+                 \n    kind: aggregate\
+                 \n    language: rust\
                  \n  - name: pmg-buyin\
                  \n    kind: aggregate\
                  \n    language: rust\

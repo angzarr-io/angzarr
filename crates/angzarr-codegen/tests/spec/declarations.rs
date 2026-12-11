@@ -45,6 +45,7 @@ pub(crate) fn stateful(
     emits: String,
     folded: String,
 ) {
+    let bare = kind.is_empty() && input.is_empty() && folded.is_empty();
     w.component(&name, kind_of(&words), &aggregate).aggregate = Some(aggregate.clone());
     let component = w.named(&name);
     match kind.as_str() {
@@ -81,7 +82,16 @@ pub(crate) fn stateful(
             .events
             .push((component, None));
     }
+    // A process manager declared bare handles an event the scenario leaves
+    // implied: one naming no event fails generation (C-0855).
+    if bare && kind_of(&words) == "PROCESS_MANAGER" && !w.protos.messages.contains_key(IMPLIED) {
+        w.consumed(IMPLIED, &name);
+    }
 }
+
+/// The event a process manager declared bare handles, of a source outside
+/// the scenario's set.
+const IMPLIED: &str = "source.SourceRecorded";
 
 /// A stateful component with an input, and the option the input carries.
 #[given(
@@ -351,9 +361,10 @@ fn projector(w: &mut Generator, name: String, first: String, second: String) {
     w.consumed(&second, &name);
 }
 
-/// The component declared by `name` has `declared` starting types.
-#[given(regex = r#"^"([\w-]+)" declares starting_types "([^"]+)"$"#)]
-fn starting_types(w: &mut Generator, name: String, listed: String) {
+/// The component declared by `name` has `declared` starting types, and
+/// sends what the scenario says.
+#[given(regex = r#"^"([\w-]+)" declares starting_types "([^"]+)"(?: and sends "([^"]+)")?$"#)]
+fn starting_types(w: &mut Generator, name: String, listed: String, sends: String) {
     let anchor = w.named(&name);
     let listed = full(&listed);
     w.protos
@@ -363,6 +374,9 @@ fn starting_types(w: &mut Generator, name: String, listed: String) {
         .expect("a component")
         .starting_types
         .push(listed);
+    if !sends.is_empty() {
+        w.sends(&name, &sends);
+    }
 }
 
 #[given(regex = r#"^"([\w-]+)" declares no starting_types$"#)]
@@ -467,18 +481,49 @@ fn built_as(w: &mut Generator, version: String) {
     w.version = Some(version);
 }
 
-/// A policy or projector, in a package of its own, that no `(event)` entry
-/// names.
+/// A policy or projector, in a package of its own, or a process manager in
+/// its aggregate's, that no `(event)` entry names.
 #[given(
-    regex = r#"^(a policy with output_aggregate "([\w-]+)"|a projector) "([\w-]+)" that no \(event\) entry names$"#
+    regex = r#"^(a policy with output_aggregate "([\w-]+)"|a projector|a process manager owning aggregate "([\w-]+)") "([\w-]+)" that no \(event\) entry names$"#
 )]
-fn names_no_event(w: &mut Generator, _words: String, output: String, name: String) {
+fn names_no_event(w: &mut Generator, _words: String, output: String, owned: String, name: String) {
+    if !owned.is_empty() {
+        w.component(&name, "PROCESS_MANAGER", &owned).aggregate = Some(owned.clone());
+        return;
+    }
     let (kind, package) = if output.is_empty() {
         ("PROJECTOR", "projectors")
     } else {
         ("POLICY", "policies")
     };
     w.component(&name, kind, package).output_aggregate = Some(output).filter(|o| !o.is_empty());
+}
+
+/// A process manager naming another aggregate's event: the event it
+/// handles. The scenario declares the event's owner after, or not at all:
+/// the entry names the event's package's aggregate as its source, as for an
+/// owner outside the set ([`Generator::consumed`]).
+#[given(
+    regex = r#"^a process manager(?: component)? "([\w-]+)"(?: owning aggregate "([\w-]+)")? whose \(event\) entries name "([^"]+)"$"#
+)]
+fn process_manager_handling(w: &mut Generator, name: String, aggregate: String, event: String) {
+    let aggregate = Some(aggregate)
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| name.clone());
+    w.component(&name, "PROCESS_MANAGER", &aggregate).aggregate = Some(aggregate.clone());
+    w.consumed(&event, &name);
+}
+
+/// A process manager's own event: an entry naming it on an event no
+/// aggregate folds, so it folds it (component-options.md section 4).
+#[given(
+    regex = r#"^an \(event\) entry for "([^"]+)", which no aggregate folds, naming "([\w-]+)"$"#
+)]
+fn own_event_entry(w: &mut Generator, event: String, component: String) {
+    let component = w.named(&component);
+    let message = w.protos.message(&full(&event));
+    assert!(message.events.is_empty(), "{event} is folded");
+    message.events.push((component, None));
 }
 
 /// `component` names each of `events`, whose owners are the aggregates of

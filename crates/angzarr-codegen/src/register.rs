@@ -179,7 +179,14 @@ fn one(component: &Component, domain: &[(&str, &str)], rules_version: &str) -> T
     let (parameter, registration, built) = match component.kind {
         ComponentKind::Aggregate | ComponentKind::ProcessManager => (
             quote!(implementation: impl Fn() -> I + ::core::marker::Send + ::core::marker::Sync + 'static),
-            quote!(registry.aggregate::<#adapter<I>>(#descriptor, move || #adapter(implementation()))?;),
+            match component.kind {
+                ComponentKind::Aggregate => quote!(
+                    registry.aggregate::<#adapter<I>>(#descriptor, move || #adapter(implementation()))?;
+                ),
+                _ => quote!(
+                    registry.process_manager::<#adapter<I>>(#descriptor, move || #adapter(implementation()))?;
+                ),
+            },
             [
                 format!(" adapter over an implementation of `{interface}`, which"),
                 " `implementation` builds for each stream, with whatever it depends on."

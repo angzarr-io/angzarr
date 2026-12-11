@@ -39,7 +39,7 @@ pub(super) fn check(
     let owners = markup.owners(declaring);
     for d in declared {
         names_an_event(d)?;
-        starts_from_its_inputs(d)?;
+        starts_from_its_triggers(d)?;
         has_a_source(&owners, d)?;
         sends_inputs(markup, d)?;
         commuting(d)?;
@@ -47,10 +47,10 @@ pub(super) fn check(
     Ok(())
 }
 
-/// An event folded by two stateful components, and an aggregate override on an
-/// event whose owner is in the set.
+/// An event folded by two stateful components ([`Markup::folders`]), and
+/// an aggregate override on an event whose owner is in the set.
 fn folding(markup: &Markup<'_>, declaring: &[MessageDescriptor]) -> Result<(), MarkupError> {
-    let stateful = markup.aggregates();
+    let stateful = markup.stateful();
     for message in declaring {
         let consumers: Vec<(String, String)> = markup
             .consumers(message)
@@ -62,13 +62,8 @@ fn folding(markup: &Markup<'_>, declaring: &[MessageDescriptor]) -> Result<(), M
                 )
             })
             .collect();
-        let mut folders: Vec<&str> = Vec::new();
-        for (component, _) in &consumers {
-            if stateful.contains_key(component) && !folders.contains(&component.as_str()) {
-                folders.push(component);
-            }
-        }
-        if let [first, second, ..] = folders[..] {
+        let folders = markup.folders(&stateful, message);
+        if let [first, second, ..] = &folders[..] {
             return Err(MarkupError::EventFoldedTwice {
                 event: message.full_name().to_string(),
                 first: first.to_string(),
@@ -103,11 +98,11 @@ fn one_name_each(declared: &[Declared]) -> Result<(), MarkupError> {
     Ok(())
 }
 
-/// A policy or projector reacts to or folds the events it names: with none
-/// it would do nothing.
+/// An event handler (a policy, projector or process manager) handles the
+/// events it names: naming none, it would do nothing (C-0855).
 fn names_an_event(d: &Declared) -> Result<(), MarkupError> {
     let c = &d.component;
-    if matches!(c.kind, ComponentKind::Policy | ComponentKind::Projector) && c.events.is_empty() {
+    if c.kind != ComponentKind::Aggregate && c.events.is_empty() && c.handles.is_empty() {
         return Err(MarkupError::NoEvent {
             component: c.anchor.full_name().to_string(),
         });
@@ -115,13 +110,13 @@ fn names_an_event(d: &Declared) -> Result<(), MarkupError> {
     Ok(())
 }
 
-/// Each starting type of a process manager is one of its own commands or
-/// facts.
-fn starts_from_its_inputs(d: &Declared) -> Result<(), MarkupError> {
+/// Each starting type of a process manager is an event it handles: it
+/// takes events only, so it starts from one (C-1040, decision 14.118).
+fn starts_from_its_triggers(d: &Declared) -> Result<(), MarkupError> {
     let c = &d.component;
     for starting in &c.starting_types {
-        if c.input(starting).is_none() {
-            return Err(MarkupError::StartingTypeNotInput {
+        if !c.handles.iter().any(|e| e.full_name() == starting) {
+            return Err(MarkupError::StartingTypeNotHandled {
                 component: c.anchor.full_name().to_string(),
                 starting_type: starting.clone(),
             });
@@ -130,10 +125,10 @@ fn starts_from_its_inputs(d: &Declared) -> Result<(), MarkupError> {
     Ok(())
 }
 
-/// Each event a policy or projector names has a source: an owner in the
-/// set, else the aggregate its entry gives.
+/// Each event an event handler handles has a source: an owner in the set,
+/// else the aggregate its entry gives.
 fn has_a_source(owners: &BTreeMap<String, String>, d: &Declared) -> Result<(), MarkupError> {
-    if d.component.kind.is_aggregate() {
+    if d.component.kind == ComponentKind::Aggregate {
         return Ok(());
     }
     for (event, aggregate) in &d.entries {
@@ -147,21 +142,18 @@ fn has_a_source(owners: &BTreeMap<String, String>, d: &Declared) -> Result<(), M
     Ok(())
 }
 
-/// Each `sends` entry of a process manager is a command or fact of an
-/// aggregate, and a policy's a command or fact of any component taking
-/// inputs: its reaction sends those of its output aggregate, its refusal
+/// Each `sends` entry of a policy or a process manager is a command or
+/// fact of an aggregate, the one kind taking inputs (decision 14.118): a
+/// policy's reaction sends those of its output aggregate, its refusal
 /// callback any of them, a compensation to its source among them (decision
-/// 14.140; component-options.md section 10). While a process manager takes
-/// commands and facts (C-1041, held open by the codegen tier's
-/// PENDING_PM_EVENTS), a policy's sends may name that manager's inputs.
+/// 14.140; component-options.md section 10).
 fn sends_inputs(markup: &Markup<'_>, d: &Declared) -> Result<(), MarkupError> {
     let c = &d.component;
     for sends in &c.sends {
-        let fits = match (markup.input_owner(sends), c.kind) {
-            (Some(_), ComponentKind::Policy) => true,
-            (Some((kind, _)), _) => kind == ComponentKind::Aggregate,
-            (None, _) => false,
-        };
+        let fits = matches!(
+            markup.input_owner(sends),
+            Some((ComponentKind::Aggregate, _))
+        );
         if !fits {
             return Err(MarkupError::SendsNotInput {
                 component: c.anchor.full_name().to_string(),

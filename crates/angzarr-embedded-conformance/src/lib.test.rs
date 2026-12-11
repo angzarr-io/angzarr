@@ -24,6 +24,8 @@ mod answer;
 mod business;
 #[path = "compensation.test.rs"]
 mod compensation;
+#[path = "manager.test.rs"]
+mod manager;
 #[path = "policy.test.rs"]
 mod policy;
 #[path = "tags.test.rs"]
@@ -34,7 +36,7 @@ mod world;
 #[path = "steps/answer_declarations.test.rs"]
 mod answer_declarations;
 #[path = "steps/catch_up.test.rs"]
-mod catch_up;
+pub(crate) mod catch_up;
 #[path = "steps/conflict.test.rs"]
 mod conflict;
 #[path = "steps/dead_letters.test.rs"]
@@ -59,6 +61,8 @@ mod logs;
 mod metrics;
 #[path = "steps/outcomes.test.rs"]
 mod outcomes;
+#[path = "steps/pm_events.test.rs"]
+pub(crate) mod pm_events;
 #[path = "steps/policies.test.rs"]
 pub(crate) mod policies;
 #[path = "steps/policy_facts.test.rs"]
@@ -68,7 +72,7 @@ mod process_managers;
 #[path = "steps/processed.test.rs"]
 pub(crate) mod processed;
 #[path = "steps/refusals.test.rs"]
-mod refusals;
+pub(crate) mod refusals;
 #[path = "steps/root_fields.test.rs"]
 mod root_fields;
 #[path = "steps/script.test.rs"]

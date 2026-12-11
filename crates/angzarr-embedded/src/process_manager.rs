@@ -1,0 +1,725 @@
+//! A process manager's step through the kernel (angzarr-project's
+//! `docs/design/process-managers.md`; decisions 14.118 and 14.136): an
+//! event handler with its own state and its own stream, handed events
+//! only. For each event of a source stream past its position, the kernel
+//! finds the instance the trigger's correlation names, in the trigger's
+//! edition, which must be forked there (decision 14.152); skips an event
+//! that may not start one when there is none
+//! (`ANGZARR_REASON_PM_NO_INSTANCE`, logged and counted, never
+//! dead-lettered); hands the rest over with the instance's history;
+//! checks the answer (its rules version, each event one of its own and
+//! each output one it sends, each naming a page of the handed book);
+//! stamps its events with the event that caused each and its outputs as a
+//! policy's; writes its events, its position past the trigger and its
+//! outputs in the outbox in one write; then sends each output as a step of
+//! its own and clears its entry once the step is done.
+
+use angzarr_ports::{is_fork, OutboxEntry};
+use angzarr_proto::v1::{event_meta, EventCause, EventMeta, Produced};
+
+use super::*;
+use crate::error::cover_text;
+use crate::payload::type_name;
+use crate::policy::{
+    answered, by_cause, cause_not_in_book, check_outputs, check_refusal_outputs, cover_in,
+    depth_of, page_of, refusal_answered, Order, OutputBody,
+};
+use crate::registry::ProcessManagerEntry;
+use angzarr_proto::v1::reason_args as args;
+use angzarr_proto::v1::AngzarrReason;
+
+/// What a process manager's answer to one book came to once checked: its
+/// events, stamped for its instance's stream from `head` on, and its
+/// outputs, addressed and stamped.
+struct Managed {
+    pages: Vec<EventPage>,
+    orders: Vec<Order>,
+}
+
+impl Run<'_> {
+    /// Send each output a process manager left in the outbox (its write
+    /// landed, its send did not: a crash, or a failure run again), as its
+    /// step sends one, its entry cleared once done (decision 14.118); the
+    /// first failure. An entry whose trigger is no longer read is left.
+    pub(super) async fn relay_owed<P: Port>(&mut self, port: &mut P) -> Result<(), Failed> {
+        let registry = self.registry;
+        let mut failed = None;
+        for manager in registry.all_managers() {
+            if let Err(error) = self.relay_owed_of(port, manager).await {
+                failed.get_or_insert(error);
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// [`Run::relay_owed`] for `manager` alone, the registry's or a bus's.
+    pub(super) async fn relay_owed_of<P: Port>(
+        &mut self,
+        port: &mut P,
+        manager: &ProcessManagerEntry,
+    ) -> Result<(), Failed> {
+        let store = |e| (Vec::new(), StepError::Kernel(KernelError::Store(e)));
+        let mut failed = None;
+        for entry in port.owed(&manager.name).await.map_err(store)? {
+            let Some(order) = Order::unpacked(&entry.message) else {
+                continue;
+            };
+            let source = order.trigger().stream.clone().unwrap_or_default();
+            let at = order.trigger().sequence.unwrap_or_default().sequence;
+            let slice = port.read_from(&source, at).await.map_err(store)?;
+            let Some(page) = slice.pages.into_iter().next() else {
+                continue;
+            };
+            let book = EventBook {
+                cover: Some(source),
+                pages: vec![page],
+                ..EventBook::default()
+            };
+            let entries = std::slice::from_ref(&entry);
+            let relayed = self.relay_managed(port, manager, &book, vec![order], entries, &[]);
+            if let Err(error) = relayed.await {
+                failed.get_or_insert(error);
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Run `source`'s process managers on its events, each from its own
+    /// position on, in stream order: as a policy's, a framework meta-event
+    /// is never a trigger, an edition's run starts at its fork (below it is
+    /// its parent's timeline, handled there; decision 14.107), and a step
+    /// that fails holds the position at its trigger.
+    pub(super) async fn settle_managers<P: Port>(
+        &mut self,
+        port: &mut P,
+        source: &Cover,
+        path: &[Step],
+    ) -> Result<(), Failed> {
+        let registry = self.registry;
+        let store = |e| (path.to_vec(), StepError::Kernel(KernelError::Store(e)));
+        for manager in registry.process_managers(&source.aggregate) {
+            let mut held = port.position(&manager.name, source).await.map_err(store)?;
+            let slice = port.read_from(source, held).await.map_err(store)?;
+            // The stream's own fork is the highest read (a stream forked
+            // from an edition reads its ancestors' below it). The position
+            // stays as read: each mark is conditional on it.
+            let fork = (slice.pages.iter().filter(|p| is_fork(p)))
+                .map(EventPage::plain_sequence)
+                .max()
+                .unwrap_or_default();
+            for page in &slice.pages {
+                let event = angzarr_router::page_event(page).is_some();
+                if !event || tombstone::is(page) || page.plain_sequence() < fork {
+                    continue;
+                }
+                let parts = self.parts(source, page, path).await?;
+                self.run_manager(port, manager, source, (held, &parts), path)
+                    .await?;
+                held = page.plain_sequence() + 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// `manager`'s step on one stored event of `source` (`parts`, upcast),
+    /// then the dead letters it raised kept, placed at the trigger.
+    pub(super) async fn run_manager<P: Port>(
+        &mut self,
+        port: &mut P,
+        manager: &ProcessManagerEntry,
+        source: &Cover,
+        (held, parts): (u64, &[EventPage]),
+        path: &[Step],
+    ) -> Result<(), Failed> {
+        let ran = self
+            .manage(port, manager, source, (held, parts), path)
+            .await;
+        let at = parts.first().map_or(0, EventPage::plain_sequence);
+        let kept = port.write_letters(Some((source, at))).await;
+        match (ran, kept) {
+            (Ok(()), Err(e)) => Err((path.to_vec(), StepError::Kernel(KernelError::Store(e)))),
+            (ran, _) => ran,
+        }
+    }
+
+    /// [`Run::run_manager`]'s step itself, run again on the instance's new
+    /// head while its write loses the race to another write of the
+    /// instance's stream, up to the race re-run cap. A write another
+    /// instance of the kernel covered (it moved the position past the
+    /// trigger) is the step done, with nothing of its own sent.
+    async fn manage<P: Port>(
+        &mut self,
+        port: &mut P,
+        manager: &ProcessManagerEntry,
+        source: &Cover,
+        (held, parts): (u64, &[EventPage]),
+        path: &[Step],
+    ) -> Result<(), Failed> {
+        let failed = |error| (path.to_vec(), error);
+        let store = |e| failed(StepError::Kernel(KernelError::Store(e)));
+        let Some(trigger) = parts.first() else {
+            return Ok(());
+        };
+        let next = trigger.plain_sequence() + 1;
+        let position = [Advance {
+            handler: &manager.name,
+            stream: source,
+            held,
+            next,
+        }];
+        let book = EventBook {
+            cover: Some(source.clone()),
+            pages: parts.to_vec(),
+            ..EventBook::default()
+        };
+        let mut races = 1;
+        loop {
+            let Some(instance) = instance_of(manager, source, trigger) else {
+                no_instance(manager, source, trigger, self.metrics);
+                return port.write_positions(&position).await.map_err(store);
+            };
+            let history = port.read_from(&instance, 0).await.map_err(store)?;
+            if !forked_in(&instance, &history.pages) {
+                return Err(failed(StepError::Kernel(not_forked(&instance))));
+            }
+            let started = history
+                .pages
+                .iter()
+                .any(|page| angzarr_router::page_event(page).is_some());
+            if !started && !manager.starts(event_type(trigger)) {
+                no_instance(manager, &instance, trigger, self.metrics);
+                return port.write_positions(&position).await.map_err(store);
+            }
+            let head = history.head().next_sequence;
+            let request = cpb::ProcessManagerRequest {
+                events: Some(book.clone()),
+                history: Some(EventBook {
+                    cover: Some(instance.clone()),
+                    next_sequence: Some(Sequence::at(head)),
+                    pages: history.pages,
+                    ..EventBook::default()
+                }),
+                recorded_at: Some(self.sampled.now),
+            };
+            let managed = (self
+                .reacted(port, manager, &book, &request, &position)
+                .await)
+                .map_err(failed)?;
+            let managed = match self.checked(manager, &book, (&instance, head), managed, None) {
+                Ok(managed) => managed,
+                Err(error) => {
+                    self.manager_bug(manager, &book, &error);
+                    self.past_bug(port, &position).await.map_err(failed)?;
+                    return Err(failed(StepError::Kernel(error)));
+                }
+            };
+            let entries: Vec<OutboxEntry> = (managed.orders.iter())
+                .map(|order| entry(&manager.name, order))
+                .collect();
+            let wrote = port
+                .write_managed(
+                    &manager.name,
+                    (&instance, head, &managed.pages),
+                    Some(&position[0]),
+                    &entries,
+                )
+                .await;
+            match wrote {
+                Ok(()) => {}
+                Err(moved) if moved.covers_mark(next) => return Ok(()),
+                Err(StoreError::Conflict { .. }) if races < self.retry.max_race_runs.get() => {
+                    let backoff = self.retry.backoff(races - 1, self.wait.draw());
+                    self.wait.wait(backoff).await;
+                    races += 1;
+                    continue;
+                }
+                Err(e) => return Err(store(e)),
+            }
+            if !managed.pages.is_empty() {
+                self.record(instance.clone(), head, managed.pages);
+                self.queue.push_back((instance, path.to_vec()));
+            }
+            return self
+                .relay_managed(port, manager, &book, managed.orders, &entries, path)
+                .await;
+        }
+    }
+
+    /// `manager`'s React for `request`, retried as a policy's is
+    /// ([`Run::policy_retried`]). Its failure dead-letters the handed book as
+    /// rejected_events, at its retries when it was retried, the position
+    /// following the bug setting.
+    async fn reacted<P: Port>(
+        &self,
+        port: &mut P,
+        manager: &ProcessManagerEntry,
+        book: &EventBook,
+        request: &cpb::ProcessManagerRequest,
+        position: &[Advance<'_>],
+    ) -> Result<cpb::ProcessManagerResponse, StepError> {
+        let mut retries = 0;
+        let reacted = loop {
+            let reacted = (manager.handler.react(request).await).map_err(route::from_handler);
+            match &reacted {
+                Err(error) if self.policy_retried(error) && retries < self.retry.max_retries => {
+                    let backoff = self.retry.backoff(retries, self.wait.draw());
+                    self.wait.wait(backoff).await;
+                    retries += 1;
+                }
+                _ => break reacted,
+            }
+        };
+        let error = match reacted {
+            Ok(response) => return Ok(response),
+            Err(error) => error,
+        };
+        let retried = self.policy_retried(&error);
+        let failure = route::report(&error);
+        let error = KernelError::Router(error);
+        let (payload, component) = (Payload::RejectedEvents(book.clone()), manager.component());
+        match retried {
+            true => write_at_cap(
+                self.letters,
+                payload,
+                component,
+                Cause::Kernel(&error),
+                retries,
+            ),
+            false => dead_letter::write(self.letters, payload, component, Cause::Kernel(&error)),
+        }
+        self.past_bug(port, position).await?;
+        Err(match retried {
+            true => StepError::Kernel(error),
+            false => StepError::PolicyFailed(failure),
+        })
+    }
+
+    /// `response`, `manager`'s answer to `book`, checked and stamped: its
+    /// rules version the registered one (decision 14.146), each event one
+    /// of its own (`ANGZARR_REASON_UNDECLARED_EVENT`) naming a page of the
+    /// book (`ANGZARR_REASON_CAUSE_NOT_IN_BOOK`; decision 14.141), each
+    /// output one it sends, to the aggregate whose declaration takes its
+    /// type, and naming a page of the book. Each event is stamped for
+    /// `instance` from `head` on, caused by the page it names: produced
+    /// provenance naming that page, the process manager and the page's
+    /// depth + 1, the page's correlation (decision 14.136); each output as
+    /// a policy's ([`answered`]), or, answering the refusal of the command
+    /// `refused`, as a policy's refusal callback's, its id from the refused
+    /// command's ([`refusal_answered`]; decision 14.145).
+    fn checked(
+        &self,
+        manager: &ProcessManagerEntry,
+        book: &EventBook,
+        (instance, head): (&Cover, u64),
+        response: cpb::ProcessManagerResponse,
+        refused: Option<&angzarr_proto::v1::Uuid>,
+    ) -> Result<Managed, KernelError> {
+        if response.rules_version != manager.rules_version {
+            return Err(KernelError::RulesVersionMismatch {
+                stream: instance.clone(),
+                registered: manager.rules_version.clone(),
+                reported: response.rules_version,
+            });
+        }
+        let source = book.cover.clone().unwrap_or_default();
+        let mut pages = Vec::with_capacity(response.events.len());
+        for (sequence, answered_event) in (head..).zip(response.events) {
+            let cause = page_of(book, answered_event.cause.as_ref())
+                .map(|index| &book.pages[index])
+                .ok_or_else(|| {
+                    KernelError::Router(cause_not_in_book(
+                        &manager.name,
+                        book,
+                        answered_event.cause.as_ref(),
+                    ))
+                })?;
+            let event = answered_event.event.unwrap_or_default();
+            manager
+                .owns(event_type(cause), &event)
+                .map_err(KernelError::Router)?;
+            let meta = caused_meta(manager, &source, cause, self.sampled.now);
+            pages.push(EventPage {
+                body: Some(angzarr_proto::v1::event_page::Body::Event(event)),
+                meta: Some(meta),
+                sequence: Some(Sequence::at(sequence)),
+            });
+        }
+        let mut orders = Vec::new();
+        for (page, outputs) in
+            by_cause(&manager.name, book, response.outputs).map_err(KernelError::Router)?
+        {
+            let addressed = self
+                .addressed(manager, &source, outputs, refused.is_some())
+                .map_err(KernelError::Router)?;
+            let trigger = EventRef {
+                stream: Some(source.clone()),
+                sequence: page.sequence,
+            };
+            let meta = page.meta.clone().unwrap_or_default();
+            orders.extend(match refused {
+                Some(refused) => {
+                    refusal_answered(&manager.name, refused, (&trigger, &meta), addressed)
+                }
+                None => answered(&manager.name, &trigger, &meta, addressed),
+            });
+        }
+        Ok(Managed { pages, orders })
+    }
+
+    /// `outputs`, `manager`'s for one page of `source`, checked and
+    /// addressed: React's as a policy's React outputs are, each to the
+    /// aggregate whose declaration takes its type ([`check_outputs`]); its
+    /// refusal callback's (`refusal`) as a policy's refusal callback's, a
+    /// compensation to the trigger's own stream allowed
+    /// ([`check_refusal_outputs`]; decision 14.140).
+    fn addressed(
+        &self,
+        manager: &ProcessManagerEntry,
+        source: &Cover,
+        outputs: Vec<cpb::Output>,
+        refusal: bool,
+    ) -> Result<Vec<(Cover, OutputBody)>, angzarr_router::error::CodedError> {
+        if refusal {
+            let catalog = self.registry.catalog();
+            return check_refusal_outputs(manager.declared(""), catalog, source, outputs);
+        }
+        let mut addressed = Vec::with_capacity(outputs.len());
+        for output in outputs {
+            let destination = self.destination(&output);
+            let checked = check_outputs(manager.declared(&destination), source, vec![output]);
+            addressed.extend(checked?);
+        }
+        Ok(addressed)
+    }
+
+    /// The aggregate whose declaration takes `output`'s type, as a command
+    /// or a fact; none when no aggregate here declares it (the order is
+    /// then refused as malformed when it is sent).
+    fn destination(&self, output: &cpb::Output) -> String {
+        let payload = match &output.body {
+            Some(cpb::output::Body::Command(any) | cpb::output::Body::Fact(any)) => any,
+            None => return String::new(),
+        };
+        let name = super::super::payload::type_name(&payload.type_url);
+        self.registry.catalog().taker(name).unwrap_or_default()
+    }
+
+    /// Dead-letter `book`, handed to `manager`, whose answer is its bug
+    /// `error`.
+    fn manager_bug(&self, manager: &ProcessManagerEntry, book: &EventBook, error: &KernelError) {
+        dead_letter::write(
+            self.letters,
+            Payload::RejectedEvents(book.clone()),
+            manager.component(),
+            Cause::Kernel(error),
+        );
+    }
+
+    /// Send `orders`, `manager`'s outputs for `book`, each its outbox
+    /// entry of `entries`, each a step of its own whatever came of those
+    /// before it; the first failure.
+    async fn relay_managed<P: Port>(
+        &mut self,
+        port: &mut P,
+        manager: &ProcessManagerEntry,
+        book: &EventBook,
+        orders: Vec<Order>,
+        entries: &[OutboxEntry],
+        path: &[Step],
+    ) -> Result<(), Failed> {
+        let mut failed = None;
+        for (order, entry) in orders.into_iter().zip(entries) {
+            let mut path = path.to_vec();
+            path.push(Step {
+                stream: order.cover().clone(),
+                cause: order.trigger().clone(),
+            });
+            let (done, error) = Box::pin(self.send_managed(port, manager, book, &order)).await;
+            if done {
+                let at = (order.trigger().stream.as_ref()).map(|stream| {
+                    (
+                        stream,
+                        order.trigger().sequence.unwrap_or_default().sequence,
+                    )
+                });
+                let cleared = port.clear_entry(&manager.name, &entry.id, at).await;
+                if let Err(e) = cleared {
+                    failed.get_or_insert((path.clone(), StepError::Kernel(KernelError::Store(e))));
+                }
+            }
+            if let Some(error) = error {
+                failed.get_or_insert((path, error));
+            }
+        }
+        match failed {
+            Some(failed) => Err(failed),
+            None => Ok(()),
+        }
+    }
+
+    /// `order`'s step, and what came of it: whether its outbox entry is
+    /// done (landed, settled by its dead letter, a handler's bug
+    /// dead-lettered, a failure given up at its cap), and its failure. A
+    /// fact not recorded, and a failure the kernel would run again, leave
+    /// the entry pending.
+    async fn send_managed<P: Port>(
+        &mut self,
+        port: &mut P,
+        manager: &ProcessManagerEntry,
+        book: &EventBook,
+        order: &Order,
+    ) -> (bool, Option<StepError>) {
+        let checked = match order.check_logged(self.registry.catalog(), self.letters, book) {
+            Ok(checked) => checked,
+            Err(m) => return (true, Some(StepError::Kernel(KernelError::Malformed(m)))),
+        };
+        let delivered = checked.identify(self.sampled);
+        let raised = self.letters.count();
+        let failure = match self.step(port, delivered.clone(), &[]).await {
+            Ok(stepped) => {
+                self.enqueue(stepped, Vec::new());
+                return (true, None);
+            }
+            Err(failure) => failure,
+        };
+        if self.settled_by_letter(&delivered, &failure, raised) {
+            return (true, None);
+        }
+        match failure {
+            failure if delivered.arm() == Arm::Fact => (false, Some(step_error(failure))),
+            Failure::Rejected(rejected) => {
+                let refused = (&rejected, &delivered);
+                Box::pin(self.refused_managed(port, manager, book, refused)).await
+            }
+            Failure::Kernel(KernelError::Router(error)) if route::is_handler_fault(&error) => {
+                let error = KernelError::Router(error);
+                if self.letters.count() == raised {
+                    dead_letter::write_command(
+                        self.letters,
+                        self.registry.catalog(),
+                        &delivered,
+                        &error,
+                    );
+                }
+                (true, Some(StepError::Kernel(error)))
+            }
+            failure => {
+                let done = self.retried(&failure, Caller::Kernel) || given_up(&failure);
+                (done, Some(step_error(failure)))
+            }
+        }
+    }
+}
+
+impl Run<'_> {
+    /// `delivered`, a command `manager` sent for `book`, refused with
+    /// `rejected`, back to its ReactToRefusal (decision 14.136): handed the
+    /// refused command with its instance's stream set, the instance's
+    /// history as loaded now and the time, its answer checked and stamped
+    /// as React's ([`Run::checked`]), its outputs' ids the refused
+    /// command's (decision 14.145); its events and outputs in one write,
+    /// run again on the new head while it loses the race, then its outputs
+    /// sent. Its failure, an answer failing its checks included, is its
+    /// bug: the refused command dead-lettered rejected_refusal, its
+    /// instance named (decision 14.151). What came of it: whether the
+    /// refused command's entry is done (a store's failure leaves it
+    /// pending), and its failure.
+    async fn refused_managed<P: Port>(
+        &mut self,
+        port: &mut P,
+        manager: &ProcessManagerEntry,
+        book: &EventBook,
+        (rejected, delivered): (&Rejected, &Identified),
+    ) -> (bool, Option<StepError>) {
+        let store = |e| (false, Some(StepError::Kernel(KernelError::Store(e))));
+        let trigger = delivered.causation().cloned().unwrap_or_default();
+        let source = trigger.stream.clone().unwrap_or_default();
+        let page = (book.pages.iter()).find(|page| page.sequence == trigger.sequence);
+        let Some(instance) = page.and_then(|page| instance_of(manager, &source, page)) else {
+            return (true, None);
+        };
+        let refused = angzarr_router::pb::RefusedCommand {
+            trigger: Some(book.clone()),
+            command: delivered.to_command(),
+            refusal: Some(rejected.refusal_object().clone()),
+            instance: Some(instance.clone()),
+        };
+        let mut races = 1;
+        loop {
+            let history = match port.read_from(&instance, 0).await {
+                Ok(history) => history,
+                Err(e) => return store(e),
+            };
+            let head = history.head().next_sequence;
+            let request = cpb::ProcessManagerReactToRefusalRequest {
+                refused: Some(refused.clone()),
+                history: Some(EventBook {
+                    cover: Some(instance.clone()),
+                    pages: history.pages,
+                    ..EventBook::default()
+                }),
+                recorded_at: Some(self.sampled.now),
+            };
+            let answered = (manager.handler.react_to_refusal(&request).await)
+                .map_err(|error| KernelError::Router(route::from_handler(error)));
+            let checked = answered.and_then(|response| {
+                let refused_id = Some(delivered.command_id());
+                self.checked(manager, book, (&instance, head), response, refused_id)
+            });
+            let managed = match checked {
+                Ok(managed) => managed,
+                Err(error) => return (true, Some(self.refusal_bug(manager, refused, error))),
+            };
+            let entries: Vec<OutboxEntry> = (managed.orders.iter())
+                .map(|order| entry(&manager.name, order))
+                .collect();
+            let events = (&instance, head, managed.pages.as_slice());
+            match port
+                .write_managed(&manager.name, events, None, &entries)
+                .await
+            {
+                Ok(()) => {}
+                Err(StoreError::Conflict { .. }) if races < self.retry.max_race_runs.get() => {
+                    let backoff = self.retry.backoff(races - 1, self.wait.draw());
+                    self.wait.wait(backoff).await;
+                    races += 1;
+                    continue;
+                }
+                Err(e) => return store(e),
+            }
+            if !managed.pages.is_empty() {
+                self.record(instance.clone(), head, managed.pages);
+                self.queue.push_back((instance, Vec::new()));
+            }
+            let relayed = self
+                .relay_managed(port, manager, book, managed.orders, &entries, &[])
+                .await;
+            return (true, relayed.err().map(|(_, error)| error));
+        }
+    }
+
+    /// `manager`'s refusal callback's bug, `error`: `refused`, the request
+    /// it was handed, dead-lettered rejected_refusal (decision 14.151).
+    fn refusal_bug(
+        &self,
+        manager: &ProcessManagerEntry,
+        refused: angzarr_router::pb::RefusedCommand,
+        error: KernelError,
+    ) -> StepError {
+        dead_letter::write(
+            self.letters,
+            dead_letter::refusal(refused),
+            manager.component(),
+            Cause::Kernel(&error),
+        );
+        match error {
+            KernelError::Router(coded) => StepError::PolicyFailed(route::report(&coded)),
+            error => StepError::Kernel(error),
+        }
+    }
+}
+
+/// The instance `trigger` of `source` belongs to: `manager`'s aggregate,
+/// in the trigger's edition, rooted at its correlation (process-managers.md
+/// §3). None for a trigger with no well-formed correlation, which no
+/// instance can be keyed by.
+fn instance_of(
+    manager: &ProcessManagerEntry,
+    source: &Cover,
+    trigger: &EventPage,
+) -> Option<Cover> {
+    let correlation = trigger.meta.as_ref()?.correlation_id.as_ref()?;
+    correlation
+        .is_well_formed()
+        .then(|| cover_in(&manager.aggregate, source, correlation))
+}
+
+/// Whether `pages`, the whole of `instance`'s stream as read in its
+/// edition, hold its fork there: always on main.
+fn forked_in(instance: &Cover, pages: &[EventPage]) -> bool {
+    instance.edition.as_deref().is_none_or(str::is_empty) || pages.iter().any(is_fork)
+}
+
+/// The step for an instance not forked in the trigger's edition, refused
+/// before business code, FAILED_PRECONDITION
+/// `ANGZARR_REASON_EDITION_NOT_FORKED` naming the instance's stream and
+/// the edition (decision 14.152): nothing is appended or sent, and the
+/// position holds.
+fn not_forked(instance: &Cover) -> KernelError {
+    KernelError::Router(route::spec_coded(
+        AngzarrReason::EditionNotForked,
+        [
+            (args::STREAM.to_string(), cover_text(instance)),
+            (
+                args::EDITION.to_string(),
+                instance.edition.clone().unwrap_or_default(),
+            ),
+        ],
+    ))
+}
+
+/// `trigger`'s event's full type name, as upcast.
+fn event_type(trigger: &EventPage) -> &str {
+    angzarr_router::page_event(trigger).map_or("", |event| type_name(&event.type_url))
+}
+
+/// `trigger` of `stream`, skipped by `manager` for want of an instance it
+/// may not start: logged at debug and counted, never dead-lettered (the
+/// owner's ruling Q2, 2026-12-09).
+fn no_instance(
+    manager: &ProcessManagerEntry,
+    stream: &Cover,
+    trigger: &EventPage,
+    metrics: &dyn Metrics,
+) {
+    let event_type = event_type(trigger);
+    log::pm_no_instance(&manager.name, stream, event_type);
+    metrics.pm_skipped(&manager.name, event_type);
+}
+
+/// The meta of an event `manager` answered, caused by `cause`, a page of
+/// `source`: produced provenance naming that page, the process manager
+/// and the page's depth + 1, the page's correlation, recorded `now` under
+/// the registered rules version (decision 14.136).
+fn caused_meta(
+    manager: &ProcessManagerEntry,
+    source: &Cover,
+    cause: &EventPage,
+    now: prost_types::Timestamp,
+) -> EventMeta {
+    let cause_meta = cause.meta.clone().unwrap_or_default();
+    let produced = Produced {
+        causation: Some(EventRef {
+            stream: Some(source.clone()),
+            sequence: cause.sequence,
+        }),
+        component: manager.name.clone(),
+        depth: depth_of(&cause_meta) + 1,
+    };
+    EventMeta {
+        causation: Some(event_meta::Causation::Event(EventCause {
+            produced: Some(produced),
+        })),
+        correlation_id: cause_meta.correlation_id,
+        recorded_at: Some(now),
+        rules_version: manager.rules_version.clone(),
+    }
+}
+
+/// `order` as `origin`'s outbox entry: its id the receiver's dedup key,
+/// its stamped book its message, in its trigger's edition.
+pub(super) fn entry(origin: &str, order: &Order) -> OutboxEntry {
+    let id = (order.id())
+        .and_then(|id| id.to_bytes().ok())
+        .unwrap_or_default();
+    OutboxEntry {
+        id: angzarr_ports::Uuid::from_bytes(id),
+        origin: origin.to_string(),
+        message: order.packed(),
+        edition: order.cover().edition.clone(),
+    }
+}
+
+#[cfg(test)]
+#[path = "process_manager.test.rs"]
+mod tests;

@@ -199,8 +199,8 @@ fn base_state() -> crate::v1::StateDescriptor {
 }
 
 /// A handler registers on what its descriptor says: refused without a
-/// rules version or a state type, or for a descriptor of another aggregate
-/// than the one it is registered as; a process manager's kind kept.
+/// rules version or a state type, and for a descriptor of another
+/// aggregate than the one it is registered as.
 #[test]
 fn a_command_handler_registers_by_its_descriptor() {
     use angzarr_proto::v1::ComponentKind;
@@ -245,55 +245,85 @@ fn a_command_handler_registers_by_its_descriptor() {
         "a descriptor of another aggregate"
     );
 
-    let mut registry = crate::Registry::new();
-    registry
-        .command_handler(
-            "hello",
-            Hello,
-            named(
-                "hello",
-                process_manager_of("hello", Some(base_state()), &[]),
-            ),
-        )
-        .unwrap();
-    assert!(registry.catalog().is_process_manager("hello"));
-    assert_eq!(
-        registry.catalog().kind("hello"),
-        ComponentKind::ProcessManager
-    );
-    assert_eq!(
-        registry.catalog().kind("nowhere"),
-        ComponentKind::Unspecified
-    );
-    assert_eq!(
-        registry.catalog().rules_version("hello").as_deref(),
-        Some("h1")
-    );
     let mut aggregate = crate::Registry::new();
     aggregate
         .command_handler("hello", Hello, hello(Some(base_state())))
         .unwrap();
-    assert!(!aggregate.catalog().is_process_manager("hello"));
     assert_eq!(aggregate.catalog().kind("hello"), ComponentKind::Aggregate);
+    assert_eq!(
+        aggregate.catalog().kind("nowhere"),
+        ComponentKind::Unspecified
+    );
+    assert_eq!(
+        aggregate.catalog().rules_version("hello").as_deref(),
+        Some("h1")
+    );
+}
+
+/// A process manager takes no command and no fact (decision 14.118): one
+/// is registered as a process manager ([`crate::Registry::process_manager`],
+/// [`crate::Registry::described_process_manager`]), never as an aggregate.
+/// A command handler handed a process manager's descriptor, typed or not,
+/// is refused as a descriptor of another kind, and nothing is listed.
+#[test]
+fn a_process_managers_descriptor_registers_no_aggregate() {
+    let another_kind = |component: &str| Misconfigured::DescriptorOfAnotherKind {
+        component: component.to_string(),
+        kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
+        expected: "COMPONENT_KIND_AGGREGATE".to_string(),
+    };
+    let manager = || {
+        named(
+            "hello",
+            process_manager_of("hello", Some(base_state()), &["toy.Started"]),
+        )
+    };
+    let mut registry = crate::Registry::new();
+    assert_eq!(
+        registry.command_handler("hello", Hello, manager()).err(),
+        Some(another_kind("hello"))
+    );
+    assert_eq!(
+        registry.described_handler("hello", Hello, manager()).err(),
+        Some(another_kind("hello"))
+    );
+    let account = crate::toys::generated::<Account>();
+    let as_manager = angzarr_proto::v1::ComponentDescriptor {
+        kind: Some(process_manager_of(
+            "account",
+            account.kind.as_ref().and_then(|k| match k {
+                angzarr_proto::v1::component_descriptor::Kind::Aggregate(a) => a.state.clone(),
+                _ => None,
+            }),
+            &["toy.Started"],
+        )),
+        ..account
+    };
+    assert_eq!(
+        registry
+            .register::<Account>(
+                as_manager,
+                Upcaster::new("u", "account"),
+                crate::toys::handlers::<Account>()
+            )
+            .err(),
+        Some(another_kind("account"))
+    );
+    assert!(
+        registry.catalog().aggregates().next().is_none(),
+        "nothing listed"
+    );
 }
 
 /// C-0563: an aggregate registered by its descriptor is described again
 /// through its [`Description`](crate::Description): the new
-/// descriptor replaces the old whole (its rules version, its state, a
-/// process manager's starting types), and one the registry refuses
-/// leaves the old in place.
+/// descriptor replaces the old whole (its rules version, its state), and
+/// one the registry refuses leaves the old in place.
 #[test]
 fn a_described_aggregate_is_replaced_whole_by_its_new_descriptor() {
     let mut registry = crate::Registry::new();
     let description = registry
-        .described_handler(
-            "hello",
-            Hello,
-            named(
-                "hello",
-                process_manager_of("hello", Some(base_state()), &["toy.hello.v1.Start"]),
-            ),
-        )
+        .described_handler("hello", Hello, hello(Some(base_state())))
         .unwrap();
     assert_eq!(
         format!("{description:?}"),
@@ -305,10 +335,7 @@ fn a_described_aggregate_is_replaced_whole_by_its_new_descriptor() {
     description
         .replace(angzarr_proto::v1::ComponentDescriptor {
             rules_version: "h2".to_string(),
-            ..named(
-                "hello",
-                process_manager_of("hello", Some(next.clone()), &["toy.hello.v1.Begin"]),
-            )
+            ..hello(Some(next.clone()))
         })
         .unwrap();
     assert_eq!(
@@ -316,17 +343,10 @@ fn a_described_aggregate_is_replaced_whole_by_its_new_descriptor() {
         Some("h2")
     );
     assert_eq!(registry.catalog().state("hello"), Some(next));
-    assert_eq!(
-        registry.catalog().starting_types("hello"),
-        Some(["toy.hello.v1.Begin".to_string()].into())
-    );
 
     let refused = description.replace(angzarr_proto::v1::ComponentDescriptor {
         rules_version: String::new(),
-        ..named(
-            "hello",
-            process_manager_of("hello", Some(base_state()), &[]),
-        )
+        ..hello(Some(base_state()))
     });
     assert_eq!(
         refused,
@@ -335,7 +355,12 @@ fn a_described_aggregate_is_replaced_whole_by_its_new_descriptor() {
         })
     );
     assert!(
-        description.replace(hello(Some(base_state()))).is_err(),
+        description
+            .replace(named(
+                "hello",
+                process_manager_of("hello", Some(base_state()), &[])
+            ))
+            .is_err(),
         "another kind is no description of it again"
     );
     assert_eq!(
@@ -353,24 +378,55 @@ fn a_described_aggregate_is_replaced_whole_by_its_new_descriptor() {
 /// its aggregate; an aggregate not registered here has none.
 #[test]
 fn an_aggregate_is_named_as_a_component_by_its_kind() {
-    let names = |kind| {
-        let mut registry = crate::Registry::new();
-        registry
-            .command_handler("hello", Hello, named("hello", kind))
-            .unwrap();
+    let names = |registry: crate::Registry| {
         (
             registry.catalog().component_name("hello"),
             registry.catalog().component_name("nowhere"),
         )
     };
-    assert_eq!(
-        names(aggregate_of("hello", Some(base_state()))),
-        (Some("hello".to_string()), None)
+    let mut aggregate = crate::Registry::new();
+    aggregate
+        .command_handler("hello", Hello, hello(Some(base_state())))
+        .unwrap();
+    assert_eq!(names(aggregate), (Some("hello".to_string()), None));
+    let mut manager = crate::Registry::new();
+    let mut descriptor = named(
+        "hello",
+        process_manager_of("hello", Some(base_state()), &[]),
     );
-    assert_eq!(
-        names(process_manager_of("hello", Some(base_state()), &[])),
-        (Some("pmg-hello".to_string()), None)
-    );
+    if let Some(angzarr_proto::v1::component_descriptor::Kind::ProcessManager(pm)) =
+        &mut descriptor.kind
+    {
+        pm.input_aggregates = vec!["source".to_string()];
+    }
+    manager.described_process_manager(descriptor, Idle).unwrap();
+    assert_eq!(names(manager), (Some("pmg-hello".to_string()), None));
+}
+
+/// A process manager, as the router's `ProcessManagerHandler`, that
+/// answers nothing.
+struct Idle;
+
+impl angzarr_router::router::ProcessManagerHandler for Idle {
+    fn name(&self) -> &str {
+        "hello"
+    }
+
+    async fn react(
+        &self,
+        _: &angzarr_router::cpb::ProcessManagerRequest,
+    ) -> Result<angzarr_router::cpb::ProcessManagerResponse, angzarr_router::error::CodedError>
+    {
+        Ok(angzarr_router::cpb::ProcessManagerResponse::default())
+    }
+
+    async fn react_to_refusal(
+        &self,
+        _: &angzarr_router::cpb::ProcessManagerReactToRefusalRequest,
+    ) -> Result<angzarr_router::cpb::ProcessManagerResponse, angzarr_router::error::CodedError>
+    {
+        Ok(angzarr_router::cpb::ProcessManagerResponse::default())
+    }
 }
 
 /// A projector, as the router's `ProjectorHandler`, named `name`, that

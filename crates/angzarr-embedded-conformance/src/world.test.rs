@@ -14,10 +14,9 @@ use std::time::Duration;
 use angzarr_embedded::testing::{Logged, MemoryStore, Ready as _, Samples};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
-    ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
-    EditionCreated, EventMeta, EventPage, FactOrigin, FactPage, Handling, MetaEvent,
-    PolicyDescriptor, ProcessManagerDescriptor, ProjectorDescriptor, ReferenceBook, Sequence,
-    Snapshot, StateDescriptor, Uuid,
+    ClientProvenance, CommandBook, CommandPage, ComponentDescriptor, Cover, EditionCreated,
+    EventMeta, EventPage, FactOrigin, FactPage, Handling, MetaEvent, PolicyDescriptor,
+    ProjectorDescriptor, ReferenceBook, Sequence, Snapshot, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
     Answer, Answered as PortAnswer, Any, Coordinated, CoordinatorPort, EventStore, Failure, Input,
@@ -33,12 +32,9 @@ use crate::tests::upcasting::{Port, Sidecar};
 /// An aggregate as its descriptor registers it, and the business process
 /// behind it.
 pub(crate) struct Aggregate {
-    pub(crate) kind: ComponentKind,
     pub(crate) rules_version: String,
     /// The state message's full name, no type URL prefix (decision 14.101).
     pub(crate) state_type: String,
-    /// A process manager's starting input types, by bare name.
-    pub(crate) starting: Vec<String>,
     pub(crate) business: Arc<Business>,
 }
 
@@ -97,6 +93,8 @@ pub(crate) struct Coordinator {
     /// The scenario's outline row, its values by their header.
     pub(crate) row: BTreeMap<String, String>,
     pub(crate) policies: Vec<PolicyDef>,
+    /// The process managers, handed events only (decision 14.136).
+    pub(crate) managers: Vec<crate::tests::manager::ManagerDef>,
     /// Aggregates spoken of that no component of is registered.
     pub(crate) absent: BTreeSet<String>,
     /// The window cap, if not the kernel's default.
@@ -279,6 +277,7 @@ impl Coordinator {
             inputs: 0,
             row: BTreeMap::new(),
             policies: Vec::new(),
+            managers: Vec::new(),
             absent: BTreeSet::new(),
             window_cap: None,
             names: BTreeMap::new(),
@@ -357,7 +356,6 @@ impl Coordinator {
             let state_type = format!("{package}{}State", camel(name));
             let rules_version = "1.4.2+build.7";
             Aggregate {
-                kind: ComponentKind::Aggregate,
                 rules_version: rules_version.to_string(),
                 business: Arc::new(Business::new(
                     &package,
@@ -366,7 +364,6 @@ impl Coordinator {
                     &store,
                 )),
                 state_type,
-                starting: Vec::new(),
             }
         })
     }
@@ -382,18 +379,6 @@ impl Coordinator {
             once: None,
             refusal: error.into(),
         });
-    }
-
-    /// `name`, a process manager's aggregate, starting from the inputs
-    /// `starting`, as [`Coordinator::aggregate`] registers an aggregate.
-    pub(crate) fn process_manager(&mut self, name: &str, starting: &[&str]) -> &mut Aggregate {
-        let aggregate = self.aggregate(name);
-        aggregate.kind = ComponentKind::ProcessManager;
-        aggregate.business.takes_every_fact();
-        aggregate
-            .starting
-            .extend(starting.iter().map(|s| s.to_string()));
-        aggregate
     }
 
     /// `name` registered at, and its business process built at, `version`.
@@ -476,6 +461,12 @@ impl Coordinator {
             meta: Some(meta),
         };
         self.append(cover, head, &[page]);
+    }
+
+    /// `pages` appended to `cover` at its head, as a given's are.
+    pub(crate) fn append_pages(&mut self, cover: &Cover, pages: &[EventPage]) {
+        let head = futures_head(&self.store, cover);
+        self.append(cover, head, pages);
     }
 
     fn append(&mut self, cover: &Cover, head: u64, pages: &[EventPage]) {
@@ -641,36 +632,30 @@ impl Coordinator {
                 }
             }
         }
+        for def in &self.managers {
+            let reactions = crate::tests::policy::locked(&def.script).reactions.clone();
+            for output in reactions.iter().flat_map(|r| r.outputs.iter()) {
+                if let Some(aggregate) = self.aggregates.get(&output.aggregate) {
+                    aggregate.business.sent_by_policy(&output.command);
+                }
+            }
+        }
         let present = self
             .aggregates
             .iter()
             .filter(|(name, _)| !self.absent.contains(*name))
             .filter(|(name, _)| !self.remotes.contains_key(*name));
         for (name, aggregate) in present {
-            let package = package(name);
             let state = Some(StateDescriptor {
                 type_name: aggregate.state_type.clone(),
             });
-            let kind = match aggregate.kind {
-                ComponentKind::ProcessManager => {
-                    component_descriptor::Kind::ProcessManager(ProcessManagerDescriptor {
-                        aggregate: name.clone(),
-                        state,
-                        starting_types: (aggregate.starting.iter())
-                            .map(|s| format!("{package}{s}"))
-                            .collect(),
-                        events: aggregate.business.own_events(),
-                        ..ProcessManagerDescriptor::default()
-                    })
-                }
-                _ => component_descriptor::Kind::Aggregate(AggregateDescriptor {
-                    aggregate: name.clone(),
-                    state,
-                    commands: aggregate.business.command_descriptors(),
-                    events: aggregate.business.event_descriptors(),
-                    facts: aggregate.business.fact_descriptors(),
-                }),
-            };
+            let kind = component_descriptor::Kind::Aggregate(AggregateDescriptor {
+                aggregate: name.clone(),
+                state,
+                commands: aggregate.business.command_descriptors(),
+                events: aggregate.business.event_descriptors(),
+                facts: aggregate.business.fact_descriptors(),
+            });
             let descriptor = ComponentDescriptor {
                 name: name.clone(),
                 rules_version: aggregate.rules_version.clone(),
@@ -692,6 +677,11 @@ impl Coordinator {
             registry
                 .upcast_with(aggregate, Port(Arc::clone(sidecar)))
                 .unwrap_or_else(|e| panic!("{aggregate}'s sidecar registers: {e}"));
+        }
+        for def in &self.managers {
+            registry
+                .described_process_manager(def.descriptor(), def.handler())
+                .unwrap_or_else(|e| panic!("{} registers: {e}", def.name));
         }
         for def in &self.policies {
             let sends = crate::tests::policy::locked(&def.script).sends(&def.output);

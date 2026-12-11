@@ -36,6 +36,18 @@ impl Wallet for DefaultWallet {
         todo!()
     }
 
+    fn capture_held(&self, _fact: &CaptureHeld, _ctx: &Context) -> Result<CaptureHeldEmits, Bug> {
+        todo!()
+    }
+
+    fn refund_captured(
+        &self,
+        _fact: &RefundCaptured,
+        _ctx: &Context,
+    ) -> Result<RefundCapturedEmits, Bug> {
+        todo!()
+    }
+
     fn apply_buy_in_refusal_recorded(_state: &mut Self, _event: &BuyInRefusalRecorded) {
         todo!()
     }
@@ -45,6 +57,14 @@ impl Wallet for DefaultWallet {
     }
 
     fn apply_held(_state: &mut Self, _event: &Held) {
+        todo!()
+    }
+
+    fn apply_captured(_state: &mut Self, _event: &Captured) {
+        todo!()
+    }
+
+    fn apply_refunded(_state: &mut Self, _event: &Refunded) {
         todo!()
     }
 }

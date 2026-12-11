@@ -1,0 +1,348 @@
+//! A typed process manager through the kernel (decisions 14.118 and
+//! 14.136): `tracking`, written on [`ProcessManager`] as a generated
+//! adapter is, follows the account. Each test says which rule it holds the
+//! typed side to; the kernel's own rules are process_manager.test.rs's.
+
+use std::sync::{Arc, Mutex};
+
+use crate::angzarr_router::process_manager::Reaction;
+use crate::markup::{PolicyContext, Refused};
+use crate::toys::prelude::*;
+use crate::toys::{
+    at, command, cover, ledger, ledger_root, no_retries, Account, AccountCmd, AccountEvent,
+};
+use crate::v1::angzarr_dead_letter::{Payload as Letter, Why};
+use crate::v1::{
+    component_descriptor, ComponentDescriptor, Cover, ProcessManagerDescriptor, StateDescriptor,
+    Uuid,
+};
+use crate::{Kernel, MemoryDeadLetters, Misconfigured, Payload, ProcessManager, Registry, State};
+
+const NAME: &str = "tracking";
+const OPENED: &str = "toy.account.v1.Opened";
+const RECORDED: &str = "toy.ledger.v1.Recorded";
+const RECORD: &str = "toy.ledger.cmd.v1.Record";
+
+/// The source sequence of the event its refusal callback records.
+const REFUSED: u64 = 99;
+
+/// The process manager, its own state: the next account sequence it is
+/// owed and how many of its own events it has folded; the cents of each
+/// `Record` it sends (above the ledger's limit, the ledger refuses it);
+/// and every refusal its callback was handed, with the count folded then.
+#[derive(Clone, Default)]
+struct Tracking {
+    next_source: u64,
+    folded: i64,
+    cents: i64,
+    refusals: Arc<Mutex<Vec<(Refused, i64)>>>,
+}
+
+impl State for Tracking {
+    type Anchor = ledger::LedgerSnapshot;
+}
+
+/// Its own event, `Recorded`, naming `at` and carrying the count folded
+/// so far as its cents.
+fn recorded(at: u64, folded: i64) -> prost_types::Any {
+    crate::pack(&ledger::Recorded {
+        source_sequence: at,
+        cents: folded,
+    })
+}
+
+impl ProcessManager for Tracking {
+    const AGGREGATE: &'static str = NAME;
+    type Event = ledger::Recorded;
+    type Sources = Account;
+
+    fn apply(state: &mut Self, event: &ledger::Recorded, _: &crate::PageContext<'_>) {
+        state.next_source = event.source_sequence + 1;
+        state.folded += 1;
+    }
+
+    /// An `Opened` records its event and sends the ledger a `Record`; a
+    /// `Deposited` records its event alone; any other event is not
+    /// handled.
+    fn on_event(
+        &self,
+        event: &prost_types::Any,
+        ctx: &PolicyContext,
+    ) -> Result<Option<Reaction>, crate::markup::Report> {
+        let at = ctx.trigger().sequence.unwrap_or_default().sequence;
+        let mut reaction = Reaction {
+            events: vec![recorded(at, self.folded)],
+            outputs: Vec::new(),
+        };
+        match AccountEvent::from_any(event) {
+            Ok(AccountEvent::Opened) => {
+                let record = ledger::Record {
+                    source_sequence: at,
+                    cents: self.cents,
+                };
+                let output = crate::angzarr_router::policy::command(
+                    Some(ledger_root()),
+                    crate::pack(&record),
+                );
+                reaction.outputs.push(output);
+                Ok(Some(reaction))
+            }
+            Ok(AccountEvent::Deposited(_)) => Ok(Some(reaction)),
+            _ => Ok(None),
+        }
+    }
+
+    fn on_refused(&self, refused: &Refused) -> Result<Reaction, crate::markup::Report> {
+        let mut refusals = self.refusals.lock().unwrap();
+        refusals.push((refused.clone(), self.folded));
+        Ok(Reaction {
+            events: vec![recorded(REFUSED, self.folded)],
+            outputs: Vec::new(),
+        })
+    }
+}
+
+/// `tracking` without a refusal callback: the trait's default.
+#[derive(Clone, Default)]
+struct Untranslating(Tracking);
+
+impl State for Untranslating {
+    type Anchor = ledger::LedgerSnapshot;
+}
+
+impl ProcessManager for Untranslating {
+    const AGGREGATE: &'static str = NAME;
+    type Event = ledger::Recorded;
+    type Sources = Account;
+
+    fn apply(state: &mut Self, event: &ledger::Recorded, page: &crate::PageContext<'_>) {
+        Tracking::apply(&mut state.0, event, page);
+    }
+
+    fn on_event(
+        &self,
+        event: &prost_types::Any,
+        ctx: &PolicyContext,
+    ) -> Result<Option<Reaction>, crate::markup::Report> {
+        self.0.on_event(event, ctx)
+    }
+}
+
+/// `tracking`'s descriptor, of `aggregate`, reading `sources`, started by
+/// an `Opened`.
+fn descriptor(aggregate: &str, sources: &[&str]) -> ComponentDescriptor {
+    ComponentDescriptor {
+        name: NAME.to_string(),
+        rules_version: "1.0.0".to_string(),
+        kind: Some(component_descriptor::Kind::ProcessManager(
+            ProcessManagerDescriptor {
+                aggregate: aggregate.to_string(),
+                state: Some(StateDescriptor {
+                    type_name: "toy.ledger.v1.LedgerSnapshot".to_string(),
+                }),
+                input_aggregates: sources.iter().map(|s| s.to_string()).collect(),
+                starting_types: vec![OPENED.to_string()],
+                sends: vec![RECORD.to_string()],
+                events: vec![RECORDED.to_string()],
+            },
+        )),
+    }
+}
+
+/// The toys with `P`, built by `fresh`, registered by its descriptor.
+fn registered<P: ProcessManager>(fresh: impl Fn() -> P + Send + Sync + 'static) -> Registry {
+    let mut registry = crate::toys::registry();
+    registry
+        .process_manager(descriptor(NAME, &["account"]), fresh)
+        .unwrap();
+    registry
+}
+
+/// The correlation every command carries: the instance's root.
+fn correlation() -> Uuid {
+    crate::toys::correlation(7)
+}
+
+/// The instance's stream.
+fn instance() -> Cover {
+    Cover {
+        aggregate: NAME.to_string(),
+        root: Some(correlation()),
+        edition: None,
+    }
+}
+
+/// `payload` to account 1 under [`correlation`], id `n`, handled through a
+/// kernel over `store` logging to `log`.
+fn run(
+    store: &MemoryStore,
+    registry: &Registry,
+    log: &MemoryDeadLetters,
+    payload: AccountCmd,
+    n: u128,
+) {
+    let mut book = command(cover("account", 1), payload.to_any());
+    let page = book.page.as_mut().unwrap();
+    page.correlation_id = Some(correlation());
+    page.command_id = Some(crate::toys::command_id(n));
+    let kernel = Kernel::new(registry)
+        .log_with(log)
+        .on_retryable(no_retries());
+    let _answered = kernel
+        .handle::<Account, _>(store, book, &at(n as i64))
+        .ready();
+}
+
+/// Each own event the instance's stream holds, decoded.
+fn own(store: &MemoryStore) -> Vec<ledger::Recorded> {
+    pages(store, &instance())
+        .iter()
+        .map(|page| {
+            let event = crate::angzarr_router::page_event(page).expect("an event");
+            ledger::Recorded::from_any(event).expect("its own event")
+        })
+        .collect()
+}
+
+/// A typed process manager handed an event answers on its state as folded
+/// from its instance's stream: its own events land there, each folded
+/// through its `apply` before the next event is handed over, and its
+/// output reaches the destination (decision 14.118).
+#[test]
+fn a_typed_process_manager_answers_on_its_state_folded_from_its_stream() {
+    let registry = registered(Tracking::default);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    run(&store, &registry, &log, AccountCmd::Deposit(5), 2);
+    assert_eq!(
+        own(&store),
+        vec![
+            ledger::Recorded {
+                source_sequence: 0,
+                cents: 0,
+            },
+            ledger::Recorded {
+                source_sequence: 1,
+                cents: 1,
+            },
+        ],
+        "the second answer saw the first event folded"
+    );
+    let ledger = pages(
+        &store,
+        &Cover {
+            aggregate: "ledger".to_string(),
+            root: Some(ledger_root()),
+            edition: None,
+        },
+    );
+    assert_eq!(ledger.len(), 1, "the Record it sent was recorded");
+    assert!(log.letters().is_empty(), "{:?}", log.letters());
+}
+
+/// A refusal of a command it sent comes back to its one refusal callback,
+/// handed the refused command and the refusal on its state as folded, and
+/// what the callback answers lands on its instance's stream (the owner's
+/// ruling Q3).
+#[test]
+fn a_refused_command_comes_back_to_its_refusal_callback_on_its_state() {
+    let refusals = Arc::default();
+    let tracking = Tracking {
+        cents: crate::toys::LEDGER_LIMIT + 1,
+        refusals: Arc::clone(&refusals),
+        ..Tracking::default()
+    };
+    let registry = registered(move || tracking.clone());
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    let refusals = refusals.lock().unwrap();
+    assert_eq!(refusals.len(), 1, "called once");
+    let (refused, folded) = &refusals[0];
+    assert_eq!(*folded, 1, "React's event folded first");
+    let sent = refused.command::<crate::toys::domain::Record>().unwrap();
+    assert_eq!(sent.cents, crate::toys::LEDGER_LIMIT + 1);
+    assert_eq!(refused.trigger().stream, Some(cover("account", 1)));
+    assert_eq!(
+        own(&store).last(),
+        Some(&ledger::Recorded {
+            source_sequence: REFUSED,
+            cents: 1,
+        })
+    );
+    assert!(log.letters().is_empty(), "{:?}", log.letters());
+}
+
+/// One with no refusal callback answers a refusal as a bug, the router's
+/// ANGZARR_REASON_NO_REFUSAL_HANDLER, and the refused command is
+/// dead-lettered rejected_refusal (decisions 14.89 and 14.151).
+#[test]
+fn one_with_no_refusal_callback_dead_letters_the_refusal() {
+    let tracking = Tracking {
+        cents: crate::toys::LEDGER_LIMIT + 1,
+        ..Tracking::default()
+    };
+    let registry = registered(move || Untranslating(tracking.clone()));
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    let letters = log.letters();
+    assert_eq!(letters.len(), 1, "{letters:?}");
+    let Some(Why::Reason(reason)) = &letters[0].why else {
+        panic!("a reason: {:?}", letters[0]);
+    };
+    assert_eq!(reason.code, "ANGZARR_REASON_NO_REFUSAL_HANDLER");
+    assert!(
+        matches!(letters[0].payload, Some(Letter::RejectedRefusal(_))),
+        "{:?}",
+        letters[0].payload
+    );
+}
+
+/// A typed process manager registers on what its descriptor says: refused
+/// for another kind's descriptor, and for one of another aggregate or
+/// reading a source it does not, which is another process manager's
+/// (ruling R9: the descriptor is the declaration, held to the Rust).
+#[test]
+fn a_typed_process_manager_registers_by_its_descriptor() {
+    let refused = |descriptor| {
+        Registry::new()
+            .process_manager(descriptor, Tracking::default)
+            .err()
+    };
+    let no_aggregate = Some(Misconfigured::DescriptorNoAggregate {
+        component: NAME.to_string(),
+        kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
+    });
+    assert_eq!(refused(descriptor("elsewhere", &["account"])), no_aggregate);
+    assert_eq!(refused(descriptor(NAME, &["shelf"])), no_aggregate);
+    let aggregate = crate::toys::generated::<crate::toys::Ledger>();
+    assert_eq!(
+        refused(aggregate),
+        Some(Misconfigured::DescriptorOfAnotherKind {
+            component: "ledger".to_string(),
+            kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+            expected: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
+        })
+    );
+}
+
+/// A typed process manager is served by a bus as the registry takes one:
+/// by its descriptor, its name and sources the descriptor's, and refused
+/// as [`Registry::process_manager`] refuses a descriptor that is not its
+/// own (ruling R9).
+#[test]
+fn a_typed_process_manager_is_served_by_a_bus_by_its_descriptor() {
+    let served = crate::BusPolicy::managed(descriptor(NAME, &["account"]), Tracking::default)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(served.name(), NAME);
+    assert_eq!(served.sources(), ["account"]);
+    let refused = crate::BusPolicy::managed(descriptor("elsewhere", &["account"]), || {
+        Tracking::default()
+    });
+    assert_eq!(
+        refused.err(),
+        Some(Misconfigured::DescriptorNoAggregate {
+            component: NAME.to_string(),
+            kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
+        })
+    );
+}

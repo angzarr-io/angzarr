@@ -4,7 +4,7 @@
 //! starting types, sources, target, sends) is its generated descriptor's,
 //! which `register` hands the kernel, never these impls. They carry only
 //! what runs: angzarr-embedded's `Aggregate`, `Routed`, `State`, `Decides`,
-//! `Ingests`, `Policy` and `AsyncProjector`.
+//! `Ingests`, `Policy`, `ProcessManager`, `EventSource` and `AsyncProjector`.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -144,6 +144,117 @@ pub(crate) fn aggregate(
         #state
         #(#decides)*
         #(#ingests)*
+    }
+}
+
+/// What a process manager's adapter (`head`) implements of the kernel
+/// (decisions 14.118, 14.136): `State` as an aggregate's, its
+/// `markup::ProcessManager` (its aggregate, own events and `sources`, each
+/// own event folded by `interface`'s `apply_*`, each handled event decoded
+/// and handed to `interface`'s handler, and its one refusal callback, when
+/// it has one, `refused`), and its event set (`EventSource`), so a policy
+/// names it as its source.
+pub(crate) fn process_manager(
+    component: &Component,
+    head: &Head,
+    interface: &TokenStream,
+    sources: &[syn::Ident],
+    refused: bool,
+) -> TokenStream {
+    let (root, m) = (root(), markup());
+    let event = format_ident!("{}Event", component.name);
+    let aggregate = &component.aggregate;
+    let sources = match sources {
+        [one] => quote!(#one),
+        several => quote!((#(#several,)*)),
+    };
+    let arms = component.events.iter().map(|e| {
+        let v = ident(e.name());
+        let apply = format_ident!("apply_{}", crate::common::snake(e.name()));
+        quote!(#event::#v(event) => #interface::#apply(&mut state.0, event),)
+    });
+    let apply = match component.events.is_empty() {
+        true => quote!(match *event {}),
+        false => quote!(match event { #(#arms)* }),
+    };
+    let handlers = component.handles.iter().map(|e| {
+        let ty = ident(e.name());
+        let method = format_ident!("{}", crate::scaffold::method(e.name()));
+        quote! {
+            match #m::decode_message::<#ty>(event) {
+                ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
+                    return #m::managed_answer(#interface::#method(&self.0, &event, ctx));
+                }
+                ::core::result::Result::Ok(::core::option::Option::None) => {}
+                ::core::result::Result::Err(error) => {
+                    return ::core::result::Result::Err(#m::Report::of(&error));
+                }
+            }
+        }
+    });
+    let callback = refused.then(|| {
+        quote! {
+            fn on_refused(&self, refused: &#m::Refused) -> ::core::result::Result<#m::Reaction, #m::Report> {
+                #m::managed_refusal_answer(Self::refused(self, refused))
+            }
+        }
+    });
+    let manager = head.implement(
+        quote!(#m::ProcessManager),
+        quote! {
+            const AGGREGATE: &'static str = #aggregate;
+            type Event = #event;
+            type Sources = #sources;
+
+            fn apply(state: &mut Self, event: &#event, page: &#m::PageContext<'_>) {
+                let _ = page;
+                #apply
+            }
+
+            fn on_event(
+                &self,
+                event: &#root::Any,
+                ctx: &#m::PolicyContext,
+            ) -> ::core::result::Result<::core::option::Option<#m::Reaction>, #m::Report> {
+                #(#handlers)*
+                let _ = (event, ctx);
+                ::core::result::Result::Ok(::core::option::Option::None)
+            }
+
+            #callback
+        },
+    );
+    let state = head.implement(
+        quote!(#root::State),
+        quote! {
+            type Anchor = <<Self as #m::Snapshots>::Anchor as #m::DomainMessage>::Wire;
+
+            fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
+                #m::snapshot_wire(self)
+            }
+
+            fn restore(&mut self, anchor: Self::Anchor) -> ::core::result::Result<(), #m::Report> {
+                #m::restore_wire(self, anchor)
+            }
+        },
+    );
+    let source = head.implement(
+        quote!(#m::EventSource),
+        quote! {
+            const AGGREGATE: &'static str = #aggregate;
+
+            fn event_types() -> ::std::vec::Vec<::std::string::String> {
+                <#event as #root::Payload>::type_urls()
+                    .iter()
+                    .map(|url| #root::type_name(url).to_string())
+                    .collect()
+            }
+        },
+    );
+    quote! {
+        #state
+        #manager
+        #source
     }
 }
 

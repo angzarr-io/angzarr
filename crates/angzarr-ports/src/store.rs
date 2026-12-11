@@ -263,6 +263,15 @@ pub trait EventStore: MaybeSend + MaybeSync {
                 .map(|_| ())
         }
     }
+
+    /// The store's transactional outbox, when it keeps one ([`Outbox`]):
+    /// what a coordinator holding the store as a plain [`Store`] relays a
+    /// process manager's outputs through, and refuses to run one without
+    /// (decision 14.118). By default none; a store that keeps an outbox
+    /// offers it (the `outbox` contract holds it to).
+    fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
+        None
+    }
 }
 
 /// The aggregate of the stream [`EventStore::health`] reads by default. A
@@ -883,6 +892,9 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
     }
     fn health(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
         (**self).health()
+    }
+    fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
+        (**self).outbox()
     }
 }
 

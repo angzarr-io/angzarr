@@ -197,6 +197,13 @@ pub enum KernelError {
         sequence: u64,
         missing: u64,
     },
+    /// The registry holds `process_manager`, whose outputs go through the
+    /// store's outbox, written with its events and position (decision
+    /// 14.118), and the store keeps none: the call is refused before
+    /// anything runs. A misconfiguration, never run without one.
+    ProcessManagerWithoutOutbox {
+        process_manager: String,
+    },
     Replay(ReplayError),
     /// The store's own error, angzarr-ports' (codes `angzarr-ports-*`). On
     /// the wire ([`KernelError::as_coded`]) a store that could not answer
@@ -205,9 +212,8 @@ pub enum KernelError {
     /// angzarr-router refused the input or a policy's answer: its
     /// `CodedError`, whose `code` (SCREAMING_SNAKE, angzarr's `ErrorInfo`
     /// reason) is this error's `reason`; or one of the kernel's own spec
-    /// keys answered in the router's shape (a process manager with no
-    /// instance, `ANGZARR_REASON_PM_NO_INSTANCE`; an edition stream not
-    /// forked, `ANGZARR_REASON_EDITION_NOT_FORKED`). A typed refusal is
+    /// keys answered in the router's shape (an edition stream not forked,
+    /// `ANGZARR_REASON_EDITION_NOT_FORKED`). A typed refusal is
     /// never this ([`Failure::Rejected`]); under a business status it is
     /// the framework's refusal, answered to a client and never a policy's
     /// ReactToRefusal; under INTERNAL a bug; under ABORTED the coordinator's
@@ -472,6 +478,9 @@ impl KernelError {
             KernelError::UnregisteredAggregate { .. } => Own(code!("unregistered-aggregate")),
             KernelError::Unreadable { .. } => Own(code!("unreadable")),
             KernelError::PredecessorMissing { .. } => Own(code!("predecessor-missing")),
+            KernelError::ProcessManagerWithoutOutbox { .. } => {
+                Own(code!("process-manager-without-outbox"))
+            }
             KernelError::Malformed(m) => Wrapped(m.code()),
             KernelError::Replay(error) => Wrapped(error.code()),
             KernelError::Store(error) => Wrapped(error.code()),
@@ -505,6 +514,7 @@ impl KernelError {
             | KernelError::UnregisteredAggregate { .. }
             | KernelError::Unreadable { .. }
             | KernelError::PredecessorMissing { .. }
+            | KernelError::ProcessManagerWithoutOutbox { .. }
             | KernelError::Replay(_) => Recovery::Bug,
         }
     }
@@ -653,6 +663,7 @@ impl KernelError {
             | KernelError::SyncNoProjectors
             | KernelError::SyncProjectorNotSubscribed { .. }
             | KernelError::UnregisteredAggregate { .. }
+            | KernelError::ProcessManagerWithoutOutbox { .. }
             | KernelError::Replay(_)
             | KernelError::Store(_)
             | KernelError::Router(_) => None,
@@ -716,6 +727,9 @@ impl KernelError {
                 ("sequence", (*sequence).into()),
                 ("missing", (*missing).into()),
             ],
+            KernelError::ProcessManagerWithoutOutbox { process_manager } => {
+                vec![("process_manager", process_manager.as_str().into())]
+            }
             KernelError::Store(error) => store_args(error),
             KernelError::Router(error) => error
                 .extras

@@ -2874,7 +2874,7 @@ fn a_policys_fact_rejected_as_malformed_is_the_policys_bug() {
         .command_handler(
             "ledger",
             RejectsMalformed,
-            crate::toys::descriptor_of::<Ledger>(crate::v1::ComponentKind::Aggregate, "v2", &[]),
+            crate::toys::descriptor_of::<Ledger>("v2"),
         )
         .unwrap();
     registry
@@ -2961,7 +2961,7 @@ fn refusing_ledger() -> crate::Registry {
         .command_handler(
             "ledger",
             RefusesAll,
-            crate::toys::descriptor_of::<Ledger>(crate::v1::ComponentKind::Aggregate, "v2", &[]),
+            crate::toys::descriptor_of::<Ledger>("v2"),
         )
         .unwrap();
     registry
@@ -3161,7 +3161,7 @@ fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
         .command_handler(
             "account",
             FailsFacts(toy_refused()),
-            crate::toys::descriptor_of::<Account>(crate::v1::ComponentKind::Aggregate, "v2", &[]),
+            crate::toys::descriptor_of::<Account>("v2"),
         )
         .unwrap();
     crate::toys::register::<Ledger>(
@@ -3552,7 +3552,7 @@ fn first_of_two_outputs_faults(on_bug: OnPolicyBug) -> (MemoryStore, MemoryDeadL
         .command_handler(
             "ledger",
             FaultsFirstLedger,
-            crate::toys::descriptor_of::<Ledger>(crate::v1::ComponentKind::Aggregate, "v2", &[]),
+            crate::toys::descriptor_of::<Ledger>("v2"),
         )
         .unwrap();
     registry

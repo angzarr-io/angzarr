@@ -5,6 +5,7 @@
 //! |---|---|---|---|
 //! | [`Metrics::refused`] | counter [`REFUSALS`] | [`COMMAND_TYPE`], [`REFUSAL_TYPE`] | a refusal is an OK answer (rule A13, decision 14.124), so status metrics no longer show it |
 //! | [`Metrics::causation_depth`] | histogram [`CAUSATION_DEPTH`] | [`AGGREGATE`] | no chain is capped (rule A21): a runaway shows in the depth of the inputs it sets off, alertable |
+//! | [`Metrics::pm_skipped`] | counter [`PM_SKIPPED`] | [`PROCESS_MANAGER`], [`EVENT_TYPE`] | an event a process manager skips for want of an instance is never dead-lettered (the owner's ruling Q2, 2026-12-09), so only this count shows it |
 //!
 //! A type is named by its full protobuf name (`orders.v1.CancelOrder`).
 //!
@@ -34,6 +35,13 @@ pub const COMMAND_TYPE: &str = "command_type";
 pub const REFUSAL_TYPE: &str = "refusal_type";
 /// The aggregate that took the input, a [`CAUSATION_DEPTH`] attribute.
 pub const AGGREGATE: &str = "aggregate";
+/// The counter of events a process manager skipped: one per event of a
+/// type that may not start an instance, for a correlation with none.
+pub const PM_SKIPPED: &str = "angzarr.pm_skipped";
+/// The process manager that skipped the event, a [`PM_SKIPPED`] attribute.
+pub const PROCESS_MANAGER: &str = "process_manager";
+/// The skipped event's type, a [`PM_SKIPPED`] attribute.
+pub const EVENT_TYPE: &str = "event_type";
 
 /// What a runtime measures. Each method records and returns: a measure is
 /// never an error, and never holds up what it measures.
@@ -46,6 +54,11 @@ pub trait Metrics: Send + Sync {
     /// names causation depth `depth`: 0 for a client's or an external
     /// one, one more than its trigger's for a produced one.
     fn causation_depth(&self, aggregate: &str, depth: u32);
+
+    /// `process_manager` skipped an event of `event_type`: its
+    /// correlation has no instance, and the type may not start one
+    /// (`ANGZARR_REASON_PM_NO_INSTANCE`).
+    fn pm_skipped(&self, process_manager: &str, event_type: &str);
 }
 
 /// One measure, as a [`Recorder`] keeps it.
@@ -58,6 +71,10 @@ pub enum Measure {
     CausationDepth {
         aggregate: String,
         depth: u32,
+    },
+    PmSkipped {
+        process_manager: String,
+        event_type: String,
     },
 }
 
@@ -102,6 +119,16 @@ impl Recorder {
         depths.collect()
     }
 
+    /// How many events of `event_type` `process_manager` skipped.
+    pub fn skipped(&self, process_manager: &str, event_type: &str) -> u64 {
+        let held = self.held();
+        let counted = held.iter().filter(|measure| {
+            matches!(measure, Measure::PmSkipped { process_manager: p, event_type: e }
+                if p == process_manager && e == event_type)
+        });
+        counted.count() as u64
+    }
+
     fn held(&self) -> std::sync::MutexGuard<'_, Vec<Measure>> {
         self.measures.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -125,6 +152,13 @@ impl Metrics for Recorder {
             depth,
         });
     }
+
+    fn pm_skipped(&self, process_manager: &str, event_type: &str) {
+        self.keep(Measure::PmSkipped {
+            process_manager: process_manager.to_string(),
+            event_type: event_type.to_string(),
+        });
+    }
 }
 
 /// Measures nothing: what a runtime measures through when the application
@@ -136,6 +170,8 @@ impl Metrics for Unmeasured {
     fn refused(&self, _command_type: &str, _refusal_type: &str) {}
 
     fn causation_depth(&self, _aggregate: &str, _depth: u32) {}
+
+    fn pm_skipped(&self, _process_manager: &str, _event_type: &str) {}
 }
 
 #[cfg(feature = "opentelemetry")]
@@ -148,7 +184,10 @@ mod otel {
     use opentelemetry::metrics::{Counter, Histogram, Meter, MeterProvider};
     use opentelemetry::KeyValue;
 
-    use super::{Metrics, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, REFUSALS, REFUSAL_TYPE};
+    use super::{
+        Metrics, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, EVENT_TYPE, PM_SKIPPED, PROCESS_MANAGER,
+        REFUSALS, REFUSAL_TYPE,
+    };
 
     /// The name of the meter [`GlobalOpenTelemetry`] takes from the
     /// global provider.
@@ -160,6 +199,7 @@ mod otel {
     pub struct OpenTelemetry {
         refusals: Counter<u64>,
         depth: Histogram<u64>,
+        skipped: Counter<u64>,
     }
 
     impl OpenTelemetry {
@@ -173,6 +213,12 @@ mod otel {
                 depth: meter
                     .u64_histogram(CAUSATION_DEPTH)
                     .with_description("the causation depth of each input taken, per aggregate")
+                    .build(),
+                skipped: meter
+                    .u64_counter(PM_SKIPPED)
+                    .with_description(
+                        "events a process manager skipped for want of an instance, per process manager and event type",
+                    )
                     .build(),
             }
         }
@@ -196,6 +242,14 @@ mod otel {
         fn causation_depth(&self, aggregate: &str, depth: u32) {
             let attributes = [KeyValue::new(AGGREGATE, aggregate.to_string())];
             self.depth.record(u64::from(depth), &attributes);
+        }
+
+        fn pm_skipped(&self, process_manager: &str, event_type: &str) {
+            let attributes = [
+                KeyValue::new(PROCESS_MANAGER, process_manager.to_string()),
+                KeyValue::new(EVENT_TYPE, event_type.to_string()),
+            ];
+            self.skipped.add(1, &attributes);
         }
     }
 
@@ -244,6 +298,10 @@ mod otel {
 
         fn causation_depth(&self, aggregate: &str, depth: u32) {
             GlobalOpenTelemetry::measure(|on| on.causation_depth(aggregate, depth));
+        }
+
+        fn pm_skipped(&self, process_manager: &str, event_type: &str) {
+            GlobalOpenTelemetry::measure(|on| on.pm_skipped(process_manager, event_type));
         }
     }
 }

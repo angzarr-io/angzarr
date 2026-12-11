@@ -77,8 +77,9 @@ fn test_register_registers_every_component_once_over_its_first_implementation() 
         [
             "register_wallet(registry,<crate::default_wallet::DefaultWallet>::default)?;",
             "register_buy_in(registry,<crate::default_buy_in::DefaultBuyIn>::default)?;",
+            "register_table(registry,<crate::default_table::DefaultTable>::default)?;",
             "register_buy_in_wallet_policy::<crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy>(registry,::core::default::Default::default())?;",
-            "register_wallet_buy_in_policy::<crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy>(registry,::core::default::Default::default())?;",
+            "register_wallet_table_policy::<crate::default_wallet_table_policy::DefaultWalletTablePolicy>(registry,::core::default::Default::default())?;",
         ]
     );
 }
@@ -176,17 +177,18 @@ fn test_register_of_one_aggregate_registers_it_alone() {
 
 #[test]
 fn test_register_leaves_a_remote_aggregate_to_the_host_and_keeps_its_policies() {
-    let source = register(&descriptors(BUYIN), BUYIN, &["buyin"], "1.0.0").unwrap();
+    let source = register(&descriptors(BUYIN), BUYIN, &["table"], "1.0.0").unwrap();
     assert_eq!(
         registrations(&source),
         [
             "register_wallet(registry,<crate::default_wallet::DefaultWallet>::default)?;",
+            "register_buy_in(registry,<crate::default_buy_in::DefaultBuyIn>::default)?;",
             "register_buy_in_wallet_policy::<crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy>(registry,::core::default::Default::default())?;",
-            "register_wallet_buy_in_policy::<crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy>(registry,::core::default::Default::default())?;",
+            "register_wallet_table_policy::<crate::default_wallet_table_policy::DefaultWalletTablePolicy>(registry,::core::default::Default::default())?;",
         ]
     );
     assert!(
-        !source.contains("fn register_buy_in<"),
+        !source.contains("fn register_table<"),
         "a remote aggregate has no function: {source}"
     );
 }
@@ -210,6 +212,19 @@ fn test_register_leaves_out_a_policy_whose_aggregate_is_not_in_the_files() {
             "register_player_table_policy::<crate::default_player_table_policy::DefaultPlayerTablePolicy>(registry,::core::default::Default::default())?;",
         ]
     );
+}
+
+/// A process manager handling an event of an aggregate no component of
+/// the files owns has no adapter to register (its adapter names each
+/// source by its type): it is left out, as a policy missing an end is,
+/// and the build warns of it.
+#[test]
+fn test_register_leaves_out_a_process_manager_whose_source_is_not_in_the_files() {
+    const FULFILLMENT: &[&str] = &["fulfillment/fulfillment.proto"];
+    let source = register(&descriptors(FULFILLMENT), FULFILLMENT, &[], "1.0.0").unwrap();
+    // Nothing to register: the registry handed in, unused.
+    assert_eq!(registrations(&source), ["let_=registry;"]);
+    assert!(!source.contains("pmg-fulfillment"), "{source}");
 }
 
 /// rustc with warnings denied on `source` as a library, `::angzarr_embedded`

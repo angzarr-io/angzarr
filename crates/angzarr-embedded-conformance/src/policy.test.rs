@@ -152,7 +152,11 @@ pub(crate) fn payload(aggregate: &str, name: &str) -> Any {
 
 impl Reaction {
     /// The output business code returns for `page` of `source`.
-    fn output(&self, source: &EventBook, page: &angzarr_embedded::v1::EventPage) -> cpb::Output {
+    pub(crate) fn output(
+        &self,
+        source: &EventBook,
+        page: &angzarr_embedded::v1::EventPage,
+    ) -> cpb::Output {
         let meta = page.meta.clone().unwrap_or_default();
         let root = match &self.root {
             Root::Named(name) => Some(root_of(name)),
