@@ -75,7 +75,10 @@ impl Policy for Welcome {
         ))
     }
 
-    fn on_refused(&self, refused: &crate::Refused) -> Result<crate::Any, Report> {
+    fn on_refused(
+        &self,
+        refused: &crate::Refused,
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, Report> {
         self.refusals.fetch_add(1, SeqCst);
         Err(crate::no_refusal_handler(refused))
     }

@@ -61,7 +61,9 @@ fn test_a_policys_adapter_declares_its_sends() {
     else {
         panic!("policy-ledger-audit is a policy");
     };
-    assert_eq!(policy.sends, ["kinds.v1.RunAudit"]);
+    // Its source's fact too: what its refusal callback answers back to the
+    // ledger (decision 14.140).
+    assert_eq!(policy.sends, ["kinds.v1.RunAudit", "kinds.v1.Arrived"]);
     assert_eq!(policy.output_aggregate, "audit");
 }
 

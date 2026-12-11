@@ -1236,7 +1236,7 @@ impl ::angzarr_embedded::markup::Sendable for Swept {
 impl ::angzarr_embedded::markup::Unrooted for Swept {
     type Root = LedgerRoot;
 }
-/// A fact of Ledger: what a policy sourced from it translates a refusal into, and the facts the kernel decodes for it.
+/// A fact of Ledger: the facts the kernel decodes for it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerFact {
     Arrived(Arrived),
@@ -1280,20 +1280,6 @@ impl ::angzarr_embedded::Payload for LedgerFact {
             ::angzarr_embedded::markup::type_url_of::<Swept>(),
         ]
             .to_vec()
-    }
-}
-impl<S> ::angzarr_embedded::markup::Translation<S> for LedgerFact
-where
-    S: ::angzarr_embedded::markup::Ingests<Arrived>
-        + ::angzarr_embedded::markup::Ingests<Swept>,
-{
-    fn fact(self) -> ::angzarr_embedded::Any {
-        match self {
-            LedgerFact::Arrived(value) => {
-                ::angzarr_embedded::markup::pack_message(&value)
-            }
-            LedgerFact::Swept(value) => ::angzarr_embedded::markup::pack_message(&value),
-        }
     }
 }
 /// An event of Ledger, for a decision recording any number of them.
@@ -2335,6 +2321,12 @@ pub enum LedgerAuditPolicySends {}
 impl ::angzarr_embedded::markup::Sends<RunAudit> for LedgerAuditPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
 for LedgerAuditPolicySends {}
+/// What LedgerAuditPolicy's refusal callback answers, as its `sends` in the proto declares: the marker its `Outputs` carry.
+pub enum LedgerAuditPolicyRefusalSends {}
+impl ::angzarr_embedded::markup::Sends<RunAudit> for LedgerAuditPolicyRefusalSends {}
+impl ::angzarr_embedded::markup::Sends<Arrived> for LedgerAuditPolicyRefusalSends {}
+impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
+for LedgerAuditPolicyRefusalSends {}
 /// A command LedgerAuditPolicy sends that can refuse: what its refusal callback is handed refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerAuditPolicyCommand {
@@ -2472,5 +2464,5 @@ pub trait LedgerAuditPolicy: Sized + ::core::marker::Send + ::core::marker::Sync
         command: LedgerAuditPolicyCommand,
         refusal: LedgerAuditPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<LedgerFact, Bug>;
+    ) -> Result<Outputs<LedgerAuditPolicyRefusalSends>, Bug>;
 }

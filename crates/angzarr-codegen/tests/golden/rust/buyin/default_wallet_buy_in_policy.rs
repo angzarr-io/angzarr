@@ -22,7 +22,7 @@ impl WalletBuyInPolicy for DefaultWalletBuyInPolicy {
         _command: WalletBuyInPolicyCommand,
         _refusal: WalletBuyInPolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<WalletFact, Bug> {
+    ) -> Result<Outputs<WalletBuyInPolicyRefusalSends>, Bug> {
         todo!()
     }
 }

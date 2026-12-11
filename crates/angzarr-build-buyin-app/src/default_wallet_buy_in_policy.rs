@@ -1,6 +1,6 @@
 //! DefaultWalletBuyInPolicy: the scaffold of `WalletBuyInPolicy`'s implementation,
 //! bodies written. The buy-in's root is the one the Hold carried; a refused
-//! RecordHeld is answered with RecordBuyInRefused.
+//! RecordHeld is answered with RecordBuyInRefused, to the wallet it came from.
 
 use angzarr_embedded::v1::Uuid;
 
@@ -25,13 +25,14 @@ impl WalletBuyInPolicy for DefaultWalletBuyInPolicy {
         &self,
         command: WalletBuyInPolicyCommand,
         refusal: WalletBuyInPolicyRefusal,
-        _ctx: &Refused,
-    ) -> Result<WalletFact, Bug> {
+        ctx: &Refused,
+    ) -> Result<Outputs<WalletBuyInPolicyRefusalSends>, Bug> {
         let WalletBuyInPolicyCommand::RecordHeld(_) = command;
         let WalletBuyInPolicyRefusal::BuyInRefused(refusal) = refusal;
-        Ok(RecordBuyInRefused {
+        let wallet = WalletRoot::of(ctx.source_root());
+        let refused = RecordBuyInRefused {
             reason: refusal.reason,
-        }
-        .into())
+        };
+        Ok(Outputs::new().send_to(wallet, refused))
     }
 }

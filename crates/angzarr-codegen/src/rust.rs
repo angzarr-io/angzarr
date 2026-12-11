@@ -775,10 +775,7 @@ fn output_enum(component: &crate::model::Component) -> TokenStream {
 }
 
 /// An aggregate's facts as one choice (`<Aggregate>Fact`), when it takes any: one
-/// variant per fact, each `From` its type; what a policy's translating
-/// callback answers this aggregate, its source, with. It is a
-/// `markup::Translation` for any source ingesting each of its facts, so the
-/// markup packs whichever it holds; and, a `Payload`, the adapters'
+/// variant per fact, each `From` its type; a `Payload`, the adapters'
 /// `Aggregate`'s `Fact`, which the kernel decodes.
 fn fact_enum(component: &crate::model::Component) -> TokenStream {
     let Some(name) = crate::scaffold::fact_choice(component) else {
@@ -791,11 +788,8 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
         .filter(|i| i.fact)
         .map(|i| ident(i.message.name()))
         .collect();
-    let root = root();
-    let m = quote!(#root::markup);
     let doc = format!(
-        " A fact of {}: what a policy sourced from it translates a refusal into, \
-         and the facts the kernel decodes for it.",
+        " A fact of {}: the facts the kernel decodes for it.",
         component.name
     );
     let payload = payload(&name, &facts);
@@ -813,17 +807,6 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
         )*
 
         #payload
-
-        impl<S> #m::Translation<S> for #name
-        where
-            S: #(#m::Ingests<#facts>)+*,
-        {
-            fn fact(self) -> #root::Any {
-                match self {
-                    #(#name::#facts(value) => #m::pack_message(&value),)*
-                }
-            }
-        }
     }
 }
 
@@ -833,23 +816,93 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
 /// refuse, and `<Policy>Refusal`, exactly their refusal messages, each
 /// once, with `read`, which reads both from the refused answer. Matching
 /// either is exhaustive, so an arm missing from the callback does not
-/// compile. What its reactions send is held by `markup::Sends`.
+/// compile. What its reactions send is held by `markup::Sends` over
+/// `<Policy>Sends`, what its callback answers over `<Policy>RefusalSends`
+/// ([`refusal_sends_marker`]); a type of another package's layer is named
+/// at that layer's path in `paths`.
 pub(crate) fn policy_choices(
     policy: &crate::model::Component,
     target: &crate::model::Component,
-) -> String {
+    pool: &[crate::model::Component],
+    paths: &crate::Paths,
+) -> Result<String, crate::CodegenError> {
     let marker = sends_marker(policy, target);
+    let refusal_marker = crate::scaffold::refusal_choice(policy, target)
+        .map(|_| refusal_sends_marker(policy, target, pool, paths))
+        .transpose()?;
     let choices = sent_refusal_choices(policy, target);
     let items = quote! {
         #marker
 
+        #refusal_marker
+
         #choices
     };
     if items.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
     let file: syn::File = syn::parse2(items).expect("the emitter writes valid Rust");
-    prettyplease::unparse(&file)
+    Ok(prettyplease::unparse(&file))
+}
+
+/// The name of `policy`'s refusal marker, `<Policy>RefusalSends`: the
+/// type its refusal callback's `Outputs` carry.
+pub(crate) fn refusal_sends_marker_name(policy: &crate::model::Component) -> String {
+    format!("{}RefusalSends", policy.name)
+}
+
+/// What `policy`'s refusal callback answers (decision 14.140), the marker
+/// its `Outputs` carry: `Sends<C>` for each command or fact its `sends`
+/// lists, of any aggregate in `pool`, its source's facts (a compensation)
+/// among them, and for `Unsendable`. A type of a package other than
+/// `target`'s, whose layer this is, is named at that package's domain path,
+/// which `paths` must give.
+fn refusal_sends_marker(
+    policy: &crate::model::Component,
+    target: &crate::model::Component,
+    pool: &[crate::model::Component],
+    paths: &crate::Paths,
+) -> Result<TokenStream, crate::CodegenError> {
+    let marker = format_ident!("{}", refusal_sends_marker_name(policy));
+    let root = root();
+    let home = target.anchor.package_name();
+    let mut sent: Vec<TokenStream> = Vec::new();
+    for sends in &policy.sends {
+        let Some(input) = (pool.iter())
+            .filter(|c| c.kind.is_aggregate())
+            .flat_map(|c| &c.inputs)
+            .find(|i| i.message.full_name() == sends)
+        else {
+            continue;
+        };
+        let name = ident(input.message.name());
+        let package = input.message.package_name();
+        if package == home {
+            sent.push(quote!(#name));
+            continue;
+        }
+        let path =
+            paths
+                .domain
+                .get(package)
+                .ok_or_else(|| crate::error::UseError::NoDomainPath {
+                    package: package.to_string(),
+                    message: sends.clone(),
+                })?;
+        sent.push(quote!(#path::#name));
+    }
+    let doc = format!(
+        " What {}'s refusal callback answers, as its `sends` in the proto declares: \
+         the marker its `Outputs` carry.",
+        policy.name
+    );
+    Ok(quote! {
+        #[doc = #doc]
+        pub enum #marker {}
+
+        #(impl #root::markup::Sends<#sent> for #marker {})*
+        impl #root::markup::Sends<#root::markup::Unsendable> for #marker {}
+    })
 }
 
 /// The name of `policy`'s sends marker, `<Policy>Sends`: the type its

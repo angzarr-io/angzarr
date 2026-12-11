@@ -116,10 +116,10 @@ const REGISTER_DESCRIPTORS: &[(&str, &[u8])] = &[
     ),
     (
         "policy-buyin-wallet",
-        b"\n\x13policy-buyin-wallet\x12\x051.0.0*;\n\x05buyin\x12\x06wallet\x1A\rbuyin.v1.Hold\x1A\x1Bbuyin.v1.RecordBuyInRefused",
+        b"\n\x13policy-buyin-wallet\x12\x051.0.0*N\n\x05buyin\x12\x06wallet\x1A\rbuyin.v1.Hold\x1A\x1Bbuyin.v1.RecordBuyInRefused\x1A\x11buyin.v1.HoldLost",
     ),
     (
         "policy-wallet-buyin",
-        b"\n\x13policy-wallet-buyin\x12\x051.0.0*$\n\x06wallet\x12\x05buyin\x1A\x13buyin.v1.RecordHeld",
+        b"\n\x13policy-wallet-buyin\x12\x051.0.0*A\n\x06wallet\x12\x05buyin\x1A\x13buyin.v1.RecordHeld\x1A\x1Bbuyin.v1.RecordBuyInRefused",
     ),
 ];
