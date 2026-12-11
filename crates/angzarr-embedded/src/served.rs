@@ -91,7 +91,9 @@ impl<'k> Kernel<'k> {
         let book = self.upcast_trigger(source, page).await?;
         let orders = (run.orders(port, policy, &book, &position).await)
             .map_err(|error| downstream((Vec::new(), error)))?;
-        let entries: Vec<OutboxEntry> = orders.iter().map(|order| entry(policy, order)).collect();
+        let entries: Vec<OutboxEntry> = (orders.iter())
+            .map(|order| process_manager::entry(policy.name(), order))
+            .collect();
         let write = Write {
             marks: &marks,
             outbox: &entries,
@@ -458,7 +460,7 @@ impl Run<'_> {
         };
         let replacing: Vec<OutboxEntry> = orders
             .iter()
-            .map(|order| self::entry(policy, order))
+            .map(|order| process_manager::entry(policy.name(), order))
             .collect();
         let swap = Write {
             outbox: &replacing,
@@ -490,19 +492,5 @@ fn sampled(now: prost_types::Timestamp) -> Sampled {
     Sampled {
         now,
         command_id: angzarr_proto::v1::Uuid::default(),
-    }
-}
-
-/// `order` as `policy`'s outbox entry: its id the receiver's dedup key,
-/// its stamped book its message, in its trigger's edition.
-fn entry(policy: &PolicyEntry, order: &Order) -> OutboxEntry {
-    let id = (order.id())
-        .and_then(|id| id.to_bytes().ok())
-        .unwrap_or_default();
-    OutboxEntry {
-        id: angzarr_ports::Uuid::from_bytes(id),
-        origin: policy.name().to_string(),
-        message: order.packed(),
-        edition: order.cover().edition.clone(),
     }
 }

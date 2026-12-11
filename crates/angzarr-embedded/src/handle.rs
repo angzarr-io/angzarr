@@ -1802,12 +1802,13 @@ impl<'k> Run<'k> {
         Ok(Origin::Wrote)
     }
 
-    /// Settle every queued stream, in order: each runs its policies on
-    /// every event they have yet to handle; a stream a step writes to is
-    /// queued in its turn.
+    /// Settle every queued stream, in order: each runs its policies, then
+    /// its process managers, on every event they have yet to handle; a
+    /// stream a step writes to is queued in its turn.
     async fn settle<P: Port>(&mut self, port: &mut P) -> Result<(), Failed> {
         while let Some((source, path)) = self.queue.pop_front() {
             self.settle_stream(port, &source, &path).await?;
+            self.settle_managers(port, &source, &path).await?;
         }
         Ok(())
     }
@@ -1839,25 +1840,11 @@ impl<'k> Run<'k> {
         }
         let owed = positions.iter().copied().min().unwrap_or_default();
         let slice = port.read_from(source, owed).await.map_err(store)?;
-        let sidecar = registry.catalog().upcast_port(&source.aggregate);
         for page in &slice.pages {
             if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
                 continue;
             }
-            let parts = match sidecar {
-                Some(sidecar) => {
-                    upcast_pages(sidecar, &source.aggregate, std::slice::from_ref(page))
-                        .await
-                        .map_err(|error| {
-                            let error = KernelError::Upcast {
-                                stream: source.clone(),
-                                error,
-                            };
-                            (path.to_vec(), StepError::Kernel(error))
-                        })?
-                }
-                None => vec![page.clone()],
-            };
+            let parts = self.parts(source, page, path).await?;
             for (k, policy) in policies.iter().enumerate() {
                 if page.plain_sequence() < positions[k] {
                     continue;
@@ -1869,6 +1856,29 @@ impl<'k> Run<'k> {
             }
         }
         Ok(())
+    }
+
+    /// `page` of `source` as its aggregate's upcaster has it now: the
+    /// event, or its split's parts (decision 14.123); as stored when the
+    /// aggregate has no upcaster.
+    async fn parts(
+        &self,
+        source: &Cover,
+        page: &EventPage,
+        path: &[Step],
+    ) -> Result<Vec<EventPage>, Failed> {
+        let Some(sidecar) = self.registry.catalog().upcast_port(&source.aggregate) else {
+            return Ok(vec![page.clone()]);
+        };
+        upcast_pages(sidecar, &source.aggregate, std::slice::from_ref(page))
+            .await
+            .map_err(|error| {
+                let error = KernelError::Upcast {
+                    stream: source.clone(),
+                    error,
+                };
+                (path.to_vec(), StepError::Kernel(error))
+            })
     }
 
     /// One policy on one stored event of `source` (`parts`, upcast: the
@@ -2651,6 +2661,11 @@ impl Recorded {
 #[path = "served.rs"]
 mod served;
 
+// A process manager's step: events only, its instance's stream, its
+// outputs through the outbox.
+#[path = "process_manager.rs"]
+mod process_manager;
+
 #[cfg(test)]
 #[path = "end_edition.test.rs"]
 mod end_edition_tests;
@@ -2691,11 +2706,11 @@ mod retries_tests;
 #[path = "handler_failures.test.rs"]
 mod handler_failures_tests;
 
-// A process manager: its start rule, its correlation, and the policies
-// that name its instance.
+// A process manager registered as an aggregate: its start rule, its
+// correlation, and the policies that name its instance.
 #[cfg(test)]
-#[path = "process_manager.test.rs"]
-mod process_manager_tests;
+#[path = "process_manager_aggregate.test.rs"]
+mod process_manager_aggregate_tests;
 
 // Projectors run after the commit: their failures, and the aggregates
 // each is handed the books of.

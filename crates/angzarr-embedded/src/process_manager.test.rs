@@ -1,394 +1,388 @@
-//! A process manager through the kernel, on untyped pieces: the account,
-//! registered by hand (the escape hatch) as its descriptor declares it, a
-//! process manager started only by `Open`, beside the ledger, the
-//! bookkeeping policy into it, and a hand-written policy back from it
-//! ([`Welcome`]). Its instance is keyed by its root, which its policies
-//! name with the correlation; the start rule, the correlation it is given,
-//! and a reaction refused for want of an instance.
+//! A process manager through the kernel, events only (decision 14.136):
+//! `onboarding`, written by hand on angzarr-router's
+//! `ProcessManagerHandler`, follows the account. Each test says which rule
+//! of `docs/design/process-managers.md` it holds the kernel to.
 
-use crate::toys::Declares as _;
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use crate::angzarr_router::error::GrpcCode;
-use crate::markup::{Commands, PolicyContext, Report, TypeName};
+use crate::angzarr_router::error::CodedError;
+use crate::angzarr_router::router::ProcessManagerHandler;
 use crate::toys::prelude::*;
 use crate::toys::{
-    at, coded, command, correlation, fact, ledger, ledger_root, no_retries,
-    register_account_process_manager, Account, AccountCmd, AccountFact, Bookkeeping, Edit, Ledger,
+    at, command, cover, cover_in, fork, ledger, ledger_root, no_retries, Account, AccountCmd,
 };
-use crate::v1::{CommandBook, Cover, EventRef, Sequence, Uuid};
-use crate::{
-    Answer, Failure, Handled, Kernel, MemoryDeadLetters, Payload, Policy, Recorded, Recovery,
-    Registry, Stream, Upcaster,
+use crate::v1::{
+    component_descriptor, event_meta, ComponentDescriptor, Cover, ProcessManagerDescriptor,
+    Sequence, StateDescriptor, Uuid,
 };
+use crate::{Kernel, MemoryDeadLetters, Payload, Registry};
+use angzarr_router::cpb;
 
-/// The deposit [`Welcome`] makes.
-const WELCOME: i64 = 5;
+const NAME: &str = "onboarding";
+const VERSION: &str = "1.0.0";
+const OPENED: &str = "toy.account.v1.Opened";
+const DEPOSITED: &str = "toy.account.v1.Deposited";
+const RECORDED: &str = "toy.ledger.v1.Recorded";
+const RECORD: &str = "toy.ledger.cmd.v1.Record";
 
-/// A ledger entry of no money (what bookkeeping books for an account's
-/// opening) welcomes an account with a deposit of [`WELCOME`]: the account
-/// its trigger's correlation names, as a policy addressing a process
-/// manager names its instance, or, given `to`, the one account it names
-/// whatever the correlation. It counts the refusals it is handed.
-struct Welcome {
-    to: Option<Uuid>,
-    refusals: Arc<AtomicUsize>,
+/// What `onboarding` answers each page it is handed: its own `Recorded`
+/// event naming the page, and, for an `Opened`, a `Record` command for
+/// the ledger; reporting `reported` as its rules version.
+#[derive(Clone)]
+struct Answers {
+    reported: &'static str,
+    /// Its own event's type, in place of `Recorded`.
+    event: Option<prost_types::Any>,
+    /// The cause every event and output names in place of its page.
+    cause: Option<Option<Sequence>>,
+    fails: Option<CodedError>,
 }
 
-impl Welcome {
-    /// Welcoming the account of the trigger's correlation.
-    fn by_correlation() -> Welcome {
-        Welcome {
-            to: None,
-            refusals: Arc::default(),
-        }
-    }
-
-    /// Welcoming the one account at `root`.
-    fn to(root: Uuid) -> Welcome {
-        Welcome {
-            to: Some(root),
-            refusals: Arc::default(),
+impl Default for Answers {
+    fn default() -> Self {
+        Answers {
+            reported: VERSION,
+            event: None,
+            cause: None,
+            fails: None,
         }
     }
 }
 
-impl Policy for Welcome {
-    type Sources = Ledger;
-    type Target = Account;
+/// The process manager: its answers, and every request it was handed.
+struct Onboarding {
+    answers: Answers,
+    handed: Arc<Mutex<Vec<cpb::ProcessManagerRequest>>>,
+}
 
-    fn on_event(
+impl ProcessManagerHandler for Onboarding {
+    fn name(&self) -> &str {
+        NAME
+    }
+
+    async fn react(
         &self,
-        event: &crate::Any,
-        ctx: &PolicyContext,
-    ) -> Result<Option<Commands<Account>>, Report> {
-        let Ok(recorded) = ledger::Recorded::from_any(event) else {
-            return Ok(None);
-        };
-        if recorded.cents != 0 {
-            return Ok(None);
+        req: &cpb::ProcessManagerRequest,
+    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        self.handed.lock().unwrap().push(req.clone());
+        if let Some(error) = &self.answers.fails {
+            return Err(error.clone());
         }
-        let root = (self.to.clone()).unwrap_or_else(|| ctx.correlation_id().clone());
-        Ok(Some(
-            Commands::none().send(root, &AccountCmd::Deposit(WELCOME)),
-        ))
+        let mut response = cpb::ProcessManagerResponse {
+            rules_version: self.answers.reported.to_string(),
+            ..cpb::ProcessManagerResponse::default()
+        };
+        for page in &req.events.clone().unwrap_or_default().pages {
+            let at = page.sequence.unwrap_or_default();
+            let cause = self.answers.cause.unwrap_or(Some(at));
+            let recorded = ledger::Recorded {
+                source_sequence: at.sequence,
+                cents: 0,
+            };
+            let event = (self.answers.event.clone()).unwrap_or_else(|| crate::pack(&recorded));
+            response.events.push(cpb::ProcessManagerEvent {
+                event: Some(event),
+                cause,
+            });
+            let opened = crate::angzarr_router::page_event(page)
+                .is_some_and(|event| event.type_url.ends_with(OPENED));
+            if opened {
+                let record = ledger::Record {
+                    source_sequence: at.sequence,
+                    cents: 0,
+                };
+                response.outputs.push(cpb::Output {
+                    root: Some(ledger_root()),
+                    body: Some(cpb::output::Body::Command(crate::pack(&record))),
+                    cause,
+                });
+            }
+        }
+        Ok(response)
     }
 
-    fn on_refused(&self, refused: &crate::Refused) -> Result<crate::Any, Report> {
-        self.refusals.fetch_add(1, SeqCst);
-        Err(crate::no_refusal_handler(refused))
-    }
-}
-
-impl crate::toys::DeclaredPolicy for Welcome {
-    const NAME: &'static str = "welcome";
-    const SENDS: &'static [TypeName] = &[TypeName::of::<crate::toys::account::cmd::Deposit>()];
-}
-
-/// The account as a process manager, and the ledger.
-fn accounts() -> Registry {
-    let mut registry = Registry::new();
-    register_account_process_manager(&mut registry);
-    crate::toys::register::<Ledger>(&mut registry, Upcaster::new("ledger-upcaster", "ledger"))
-        .unwrap();
-    registry
-}
-
-/// The account instance whose root is correlation `n`.
-fn instance(n: u128) -> Cover {
-    Cover {
-        aggregate: "account".to_string(),
-        root: Some(correlation(n)),
-        edition: None,
-    }
-}
-
-/// The ledger's one stream.
-fn ledger_cover() -> Cover {
-    Cover {
-        aggregate: "ledger".to_string(),
-        root: Some(ledger_root()),
-        edition: None,
+    async fn react_to_refusal(
+        &self,
+        _req: &cpb::ProcessManagerReactToRefusalRequest,
+    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        Ok(cpb::ProcessManagerResponse::default())
     }
 }
 
-/// `Open`, command `id`, to the instance at correlation `n`, in that
-/// correlation.
-fn open(n: u128, id: u128) -> CommandBook {
-    command(instance(n), AccountCmd::Open.to_any())
-        .id(id)
-        .correlated(n)
+/// `onboarding`'s descriptor: of the account, started by `starting`.
+fn descriptor(starting: &str) -> ComponentDescriptor {
+    ComponentDescriptor {
+        name: NAME.to_string(),
+        rules_version: VERSION.to_string(),
+        kind: Some(component_descriptor::Kind::ProcessManager(
+            ProcessManagerDescriptor {
+                aggregate: NAME.to_string(),
+                state: Some(StateDescriptor {
+                    type_name: "toy.ledger.v1.LedgerSnapshot".to_string(),
+                }),
+                input_aggregates: vec!["account".to_string()],
+                starting_types: vec![starting.to_string()],
+                sends: vec![RECORD.to_string()],
+                events: vec![RECORDED.to_string()],
+            },
+        )),
+    }
 }
 
-/// A client's record of nothing on the ledger, command `id`, in
-/// correlation `n`.
-fn nothing_recorded(n: u128, id: u128) -> CommandBook {
-    let record = ledger::Record {
-        source_sequence: 0,
-        cents: 0,
+/// The toys with `onboarding` answering `answers`, started by `starting`:
+/// the registry and what the process manager was handed.
+fn registered(
+    starting: &str,
+    answers: Answers,
+) -> (Registry, Arc<Mutex<Vec<cpb::ProcessManagerRequest>>>) {
+    let handed = Arc::default();
+    let mut registry = crate::toys::registry();
+    let onboarding = Onboarding {
+        answers,
+        handed: Arc::clone(&handed),
     };
-    command(ledger_cover(), record.to_any())
-        .id(id)
-        .correlated(n)
+    registry
+        .process_manager(descriptor(starting), onboarding)
+        .unwrap();
+    (registry, handed)
 }
 
-/// `book` handled at `seconds` through the kernel and `store`, with no
-/// retries, its dead letters to `log`.
-fn handled(
-    store: &MemoryStore,
-    registry: &Registry,
-    log: &MemoryDeadLetters,
-    book: CommandBook,
-    seconds: i64,
-) -> Result<Answer, Failure<std::convert::Infallible>> {
-    Kernel::new(registry)
-        .log_with(log)
-        .on_retryable(no_retries())
-        .handle_any(store, book, &at(seconds))
-        .ready()
+/// The correlation every test's commands carry: the instance's root.
+fn correlation() -> Uuid {
+    crate::toys::correlation(7)
 }
 
-/// What `book`'s chain recorded, settled. Panics on a refusal or a
-/// duplicate.
-#[track_caller]
-fn settled(
-    store: &MemoryStore,
-    registry: &Registry,
-    log: &MemoryDeadLetters,
-    book: CommandBook,
-    seconds: i64,
-) -> Recorded {
-    match handled(store, registry, log, book, seconds) {
-        Ok(Answer::Accepted(Handled::Applied(recorded))) => recorded,
-        other => panic!("applied, not {other:?}"),
+/// `payload` to account 1 (in `edition`, when given) under
+/// [`correlation`], id `n`.
+fn to_account(payload: AccountCmd, n: u128, edition: Option<&str>) -> crate::v1::CommandBook {
+    let to = match edition {
+        Some(edition) => cover_in("account", 1, edition),
+        None => cover("account", 1),
+    };
+    let mut book = command(to, payload.to_any());
+    let page = book.page.as_mut().unwrap();
+    page.correlation_id = Some(correlation());
+    page.command_id = Some(crate::toys::command_id(n));
+    book
+}
+
+/// The instance's stream, in `edition` when given.
+fn instance(edition: Option<&str>) -> Cover {
+    Cover {
+        aggregate: NAME.to_string(),
+        root: Some(correlation()),
+        edition: edition.map(str::to_string),
     }
 }
 
-/// The aggregates of the steps `recorded` committed, in commit order,
-/// each with the type names of its events.
-fn steps(recorded: &Recorded) -> Vec<(String, Vec<String>)> {
-    (recorded.steps().iter())
-        .map(|book| {
-            let names = (book.pages.iter())
-                .map(|page| {
-                    let event = crate::angzarr_router::page_event(page).expect("an event");
-                    crate::type_name(&event.type_url).to_string()
-                })
-                .collect();
-            (book.cover.clone().unwrap_or_default().aggregate, names)
-        })
-        .collect()
+/// `payload` handled through a kernel over `store` logging to `log`.
+fn run(
+    store: &MemoryStore,
+    registry: &Registry,
+    log: &MemoryDeadLetters,
+    payload: AccountCmd,
+    n: u128,
+) {
+    let kernel = Kernel::new(registry)
+        .log_with(log)
+        .on_retryable(no_retries());
+    let _answered = kernel
+        .handle::<Account, _>(store, to_account(payload, n, None), &at(n as i64))
+        .ready();
 }
 
-/// The correlation each of `stream`'s pages carries, in order.
-fn correlations(store: &MemoryStore, stream: &Cover) -> Vec<Option<Uuid>> {
-    (pages(store, stream).iter())
-        .map(|page| page.meta.as_ref().and_then(|m| m.correlation_id.clone()))
-        .collect()
-}
-
-/// A fact that is not a starting one, for a correlation with no instance,
-/// is never dead-lettered (decision 14.120): its sender is answered the
-/// start rule's key, and retries; nothing recorded, no letter.
+/// A starting event for a correlation with no instance starts one: the
+/// process manager is handed it with an empty history, and its event is
+/// appended to its own stream, rooted at the correlation (C-0998). Its
+/// event names the handed event as its cause, with produced provenance
+/// (C-1077), and its command goes to the ledger produced, with no
+/// expected sequence (C-0999).
 #[test]
-fn a_non_starting_fact_for_no_instance_is_answered_and_never_dead_lettered() {
-    let registry = accounts();
-    let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let paid = fact(
-        instance(3),
-        AccountFact::PaymentReceived(5).to_any(),
-        "timeout-3",
+fn a_starting_event_starts_an_instance_and_its_answer_lands() {
+    let (registry, handed) = registered(OPENED, Answers::default());
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    let handed = handed.lock().unwrap().clone();
+    assert_eq!(handed.len(), 1);
+    assert!(handed[0].history.as_ref().unwrap().pages.is_empty());
+    let own = pages(&store, &instance(None));
+    assert_eq!(own.len(), 1);
+    let meta = own[0].meta.clone().unwrap();
+    let Some(event_meta::Causation::Event(cause)) = meta.causation else {
+        panic!("caused by an event: {meta:?}");
+    };
+    let produced = cause.produced.unwrap();
+    assert_eq!(produced.component, NAME);
+    assert_eq!(produced.depth, 1);
+    let trigger = produced.causation.unwrap();
+    assert_eq!(trigger.stream, Some(cover("account", 1)));
+    assert_eq!(trigger.sequence, Some(Sequence::at(0)));
+    assert_eq!(meta.correlation_id, Some(correlation()));
+    let ledger = pages(
+        &store,
+        &crate::v1::Cover {
+            aggregate: "ledger".to_string(),
+            root: Some(ledger_root()),
+            edition: None,
+        },
     );
-    let answered = Kernel::new(&registry)
+    assert_eq!(
+        ledger.len(),
+        1,
+        "the ledger records the command it was sent"
+    );
+    assert_eq!(position(&store, NAME, &cover("account", 1)), 1);
+    assert!(log.letters().is_empty());
+}
+
+/// An event for an instance that exists is handed over whatever its type,
+/// with the instance's history (C-0997).
+#[test]
+fn an_event_of_an_instance_is_handed_its_history() {
+    let (registry, handed) = registered(OPENED, Answers::default());
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    run(&store, &registry, &log, AccountCmd::Deposit(5), 2);
+    let handed = handed.lock().unwrap().clone();
+    assert_eq!(handed.len(), 2);
+    assert_eq!(handed[1].history.as_ref().unwrap().pages.len(), 1);
+    assert_eq!(pages(&store, &instance(None)).len(), 2);
+}
+
+/// A non-starting event for a correlation with no instance is skipped:
+/// never handed over, nothing appended or dead-lettered, counted per
+/// process manager and event type, and the position moves past it
+/// (C-1061; the owner's ruling Q2).
+#[test]
+fn a_non_starting_event_with_no_instance_is_skipped() {
+    let (registry, handed) = registered(DEPOSITED, Answers::default());
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let metrics = angzarr_ports::metrics::Recorder::new();
+    let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(no_retries())
-        .record_any(&store, paid, &at(2))
-        .ready()
-        .err()
-        .expect("no instance to record it");
-    assert_eq!(coded(&answered).code, "ANGZARR_REASON_PM_NO_INSTANCE");
-    assert!(pages(&store, &instance(3)).is_empty(), "nothing recorded");
-    assert!(log.letters().is_empty(), "{:?}", log.letters());
+        .metrics(&metrics);
+    let _answered = kernel
+        .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
+        .ready();
+    assert_eq!(metrics.skipped(NAME, OPENED), 1);
+    assert!(handed.lock().unwrap().is_empty());
+    assert!(pages(&store, &instance(None)).is_empty());
+    assert!(log.letters().is_empty());
+    assert_eq!(position(&store, NAME, &cover("account", 1)), 1);
 }
 
-/// In memory, the kernel's start rule reads whether the stream holds an
-/// instance: a non-starting command is refused on an empty stream, and
-/// decided once a starting one made the instance.
+/// An answer that fails a check is the process manager's bug: nothing is
+/// appended or sent, the handed book is dead-lettered as rejected_events
+/// under the check's reason, and the position moves past it (the bug
+/// setting's default): an event not of its own (C-1092), a cause naming
+/// no page of the book (C-1079), and another rules version (C-0559).
 #[test]
-fn a_streams_instance_is_what_the_start_rule_reads() {
-    let registry = accounts();
-    let log = MemoryDeadLetters::new();
-    let mut account = Stream::<Account>::new(correlation(11), None).unwrap();
-    let deposit = |id| {
-        command(instance(11), AccountCmd::Deposit(5).to_any())
-            .id(id)
-            .correlated(11)
-    };
-    let refused = account
-        .execute(deposit(2), &registry, &at(3), &log)
-        .ready()
-        .expect_err("no instance");
-    assert_eq!(coded(&refused).code, "ANGZARR_REASON_PM_NO_INSTANCE");
-    assert_eq!(coded(&refused).grpc, GrpcCode::FailedPrecondition);
-    assert_eq!(refused.recovery(), Recovery::Business);
-    account
-        .execute(open(11, 3), &registry, &at(3), &log)
-        .ready()
-        .unwrap();
-    assert!(account
-        .execute(deposit(4), &registry, &at(3), &log)
-        .ready()
-        .is_ok());
-    assert_eq!(account.len(), 2);
-}
-
-/// A correlation left unset is given the instance's root: its events
-/// carry it (an aggregate's would carry the command's id).
-#[test]
-fn an_unset_correlation_is_given_the_root() {
-    let registry = accounts();
-    let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let unset = command(instance(6), AccountCmd::Open.to_any()).id(2);
-    handled(&store, &registry, &log, unset, 2).unwrap();
-    assert_eq!(correlations(&store, &instance(6)), [Some(correlation(6))]);
-}
-
-/// A policy addressing a process manager names the instance by the
-/// event's correlation, its root.
-#[test]
-fn a_policy_names_a_process_managers_root_with_the_correlation() {
-    let trigger = EventRef {
-        stream: Some(ledger_cover()),
-        sequence: Some(Sequence::at(0)),
-    };
-    let ctx = PolicyContext::new(trigger, correlation(7), crate::toys::instant(1));
-    let recorded = ledger::Recorded {
+fn an_answer_failing_a_check_dead_letters_the_book() {
+    let foreign = crate::pack(&ledger::Record {
         source_sequence: 0,
         cents: 0,
-    };
-    let commands = Welcome::by_correlation()
-        .on_event(&recorded.to_any(), &ctx)
-        .unwrap()
-        .expect("the policy handles a record of nothing");
-    assert_eq!(
-        commands.orders(),
-        [(correlation(7), AccountCmd::Deposit(WELCOME).to_any())]
-    );
-}
-
-/// A policy's command the target accepts flows on, each step committed on
-/// its own, in order: the account's opening; the record bookkeeping sends
-/// the ledger; the welcome the ledger's policy sends back to the account
-/// of its correlation (naming the instance's root with the correlation);
-/// then that deposit's own record. Bookkeeping books every account event,
-/// so the chain ends on the ledger's second record, which welcomes no one.
-#[test]
-fn an_accepted_command_flows_through_both_policies_step_by_step() {
-    let mut registry = accounts();
-    registry.declared_policy(Bookkeeping).unwrap();
-    registry.declared_policy(Welcome::by_correlation()).unwrap();
-    let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let recorded = settled(&store, &registry, &log, open(1, 1), 2);
-    let step = |aggregate: &str, event: &str| (aggregate.to_string(), vec![event.to_string()]);
-    assert_eq!(
-        steps(&recorded),
-        [
-            step("account", "toy.account.v1.Opened"),
-            step("ledger", "toy.ledger.v1.Recorded"),
-            step("account", "toy.account.v1.Deposited"),
-            step("ledger", "toy.ledger.v1.Recorded"),
-        ]
-    );
-    assert_eq!(pages(&store, &instance(1)).len(), 2, "opened, welcomed");
-    assert!(log.letters().is_empty(), "{:?}", log.letters());
-}
-
-/// A reaction to a process manager with no instance is refused by the
-/// framework (`ANGZARR_REASON_PM_NO_INSTANCE`), not with a typed refusal,
-/// so it never reaches the policy's ReactToRefusal: it is dead-lettered by
-/// the account, under that key, never English; its letter is its record,
-/// so the step is done and the chain settles, and the trigger stays
-/// committed.
-#[test]
-fn a_reaction_the_framework_refuses_is_dead_lettered() {
-    let mut registry = accounts();
-    let welcome = Welcome::by_correlation();
-    let refusals = Arc::clone(&welcome.refusals);
-    registry.declared_policy(welcome).unwrap();
-    let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let answer = handled(&store, &registry, &log, nothing_recorded(5, 2), 2);
-    assert!(
-        matches!(answer, Ok(Answer::Accepted(_))),
-        "the letter is the step's record: {answer:?}"
-    );
-    assert_eq!(pages(&store, &ledger_cover()).len(), 1, "the trigger stays");
-    assert!(pages(&store, &instance(5)).is_empty(), "no instance made");
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(
-        lines[0].contains("account: ANGZARR_REASON_PM_NO_INSTANCE"),
-        "the key as the spec spells it: {lines:?}"
-    );
-    assert!(lines[0].contains(" stream=account/"), "{lines:?}");
-    assert_eq!(refusals.load(SeqCst), 0, "never the policy's refusal");
-}
-
-/// A process manager's input whose correlation is not its root is
-/// delivered to the root its cover names, keeping its correlation.
-#[test]
-fn a_process_manager_input_in_another_correlation_is_admitted() {
-    let registry = accounts();
-    let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let elsewhere = command(instance(4), AccountCmd::Open.to_any())
-        .id(2)
-        .correlated(5);
-    let admitted = handled(&store, &registry, &log, elsewhere, 2);
-    assert!(admitted.is_ok(), "{admitted:?}");
-    assert_eq!(
-        correlations(&store, &instance(4)),
-        [Some(correlation(5))],
-        "its events carry its correlation"
-    );
-}
-
-/// One process-manager instance takes the inputs of several correlations:
-/// each record, in its own correlation, welcomes the one account its
-/// policy names, and each event carries its input's correlation.
-#[test]
-fn several_correlations_reach_one_process_manager_instance() {
-    let shared = correlation(9);
-    let mut registry = accounts();
-    registry
-        .declared_policy(Welcome::to(shared.clone()))
-        .unwrap();
-    let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    handled(&store, &registry, &log, open(9, 1), 1).unwrap();
-    for (n, id) in [(1, 2), (2, 3)] {
-        settled(&store, &registry, &log, nothing_recorded(n, id), 2);
+    });
+    let cases = [
+        (
+            Answers {
+                event: Some(foreign),
+                ..Answers::default()
+            },
+            "ANGZARR_REASON_UNDECLARED_EVENT",
+        ),
+        (
+            Answers {
+                cause: Some(Some(Sequence::at(7))),
+                ..Answers::default()
+            },
+            "ANGZARR_REASON_CAUSE_NOT_IN_BOOK",
+        ),
+        (
+            Answers {
+                reported: "1.0.1",
+                ..Answers::default()
+            },
+            "ANGZARR_REASON_RULES_VERSION_MISMATCH",
+        ),
+    ];
+    for (answers, reason) in cases {
+        let (registry, _) = registered(OPENED, answers);
+        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+        run(&store, &registry, &log, AccountCmd::Open, 1);
+        assert!(pages(&store, &instance(None)).is_empty(), "{reason}");
+        assert!(
+            streams(&store).iter().all(|s| s.aggregate != "ledger"),
+            "{reason}"
+        );
+        let letters = log.letters();
+        assert_eq!(letters.len(), 1, "{reason}");
+        let letter = &letters[0];
+        assert_eq!(letter.source_component, NAME);
+        assert!(
+            matches!(
+                letter.payload,
+                Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(_))
+            ),
+            "{reason}"
+        );
+        assert!(
+            format!("{:?}", letter.why).contains(reason),
+            "{reason}: {:?}",
+            letter.why
+        );
+        assert_eq!(position(&store, NAME, &cover("account", 1)), 1, "{reason}");
     }
+}
+
+/// A process manager whose handler fails has the book it could not handle
+/// dead-lettered as rejected_events, its kind a process manager's, and
+/// nothing appended (C-0599).
+#[test]
+fn a_failing_handler_dead_letters_the_book() {
+    let answers = Answers {
+        fails: Some(CodedError::bug("toy-broken", [])),
+        ..Answers::default()
+    };
+    let (registry, _) = registered(OPENED, answers);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    assert!(pages(&store, &instance(None)).is_empty());
+    let letters = log.letters();
+    assert_eq!(letters.len(), 1);
     assert_eq!(
-        correlations(&store, &instance(9)),
-        [Some(shared), Some(correlation(1)), Some(correlation(2))]
+        letters[0].source_component_kind,
+        crate::v1::ComponentKind::ProcessManager as i32
     );
-    let events: Vec<_> = (pages(&store, &instance(9)).iter())
-        .map(|page| {
-            let event = crate::angzarr_router::page_event(page).expect("an event");
-            crate::toys::AccountEvent::from_any(event).unwrap()
-        })
-        .collect();
-    assert_eq!(
-        events,
-        [
-            crate::toys::AccountEvent::Opened,
-            crate::toys::AccountEvent::Deposited(WELCOME),
-            crate::toys::AccountEvent::Deposited(WELCOME),
-        ]
+}
+
+/// An instance stream not forked in the trigger's edition is refused
+/// ANGZARR_REASON_EDITION_NOT_FORKED before business code: nothing is
+/// handed over, appended or sent, and the position holds at the trigger,
+/// as a fact to an unforked stream holds its sender (decision 14.152,
+/// C-1110).
+#[test]
+fn an_instance_not_forked_in_the_edition_holds_the_position() {
+    let (registry, handed) = registered(OPENED, Answers::default());
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let account = cover_in("account", 1, "what-if");
+    fork(&store, &account);
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+    let answered = kernel
+        .handle::<Account, _>(
+            &store,
+            to_account(AccountCmd::Open, 1, Some("what-if")),
+            &at(1),
+        )
+        .ready();
+    let failure = format!("{answered:?}");
+    assert!(
+        failure.contains("ANGZARR_REASON_EDITION_NOT_FORKED"),
+        "{failure}"
     );
+    assert!(handed.lock().unwrap().is_empty());
+    assert!(pages(&store, &instance(Some("what-if"))).is_empty());
+    assert_eq!(position(&store, NAME, &account), 0);
 }

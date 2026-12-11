@@ -16,9 +16,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use angzarr_proto::v1::ComponentDescriptor;
+use angzarr_proto::v1::{component_descriptor, ComponentKind};
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::router::{
-    self as router, DynCommandHandler, DynPolicyComponent, DynProjectorHandler,
+    self as router, DynCommandHandler, DynPolicyComponent, DynProcessManagerHandler,
+    DynProjectorHandler,
 };
 
 use super::aggregate::{Aggregate, State};
@@ -96,6 +98,92 @@ impl PolicyEntry {
     }
 }
 
+/// A registered process manager (decision 14.136), as its descriptor
+/// declares it, with the handler angzarr-router dispatches it through.
+pub(crate) struct ProcessManagerEntry {
+    /// Its name: its outputs' component, its position's handler.
+    pub(crate) name: String,
+    /// The aggregate its instances' streams are of.
+    pub(crate) aggregate: String,
+    /// The aggregates whose events it handles.
+    pub(crate) sources: Vec<String>,
+    /// The full names of the event types that may start an instance.
+    starting: Vec<String>,
+    /// The full names of the commands and facts it may send.
+    pub(crate) sends: Vec<String>,
+    /// The full names of its own events.
+    events: Vec<String>,
+    /// The rules version it is registered at: its answers must report it.
+    pub(crate) rules_version: String,
+    pub(crate) handler: Box<dyn DynProcessManagerHandler>,
+}
+
+impl ProcessManagerEntry {
+    /// `handler` as `descriptor`, a process manager's, declares it.
+    fn new(
+        descriptor: &ComponentDescriptor,
+        handler: Box<dyn DynProcessManagerHandler>,
+    ) -> Result<ProcessManagerEntry, Misconfigured> {
+        super::misconfigured::validate_descriptor(descriptor)?;
+        let Some(component_descriptor::Kind::ProcessManager(declared)) = &descriptor.kind else {
+            return Err(Misconfigured::DescriptorOfAnotherKind {
+                component: descriptor.name.clone(),
+                kind: super::misconfigured::kind_of(descriptor)
+                    .as_str_name()
+                    .to_string(),
+                expected: ComponentKind::ProcessManager.as_str_name().to_string(),
+            });
+        };
+        Ok(ProcessManagerEntry {
+            name: descriptor.name.clone(),
+            aggregate: declared.aggregate.clone(),
+            sources: declared.input_aggregates.clone(),
+            starting: declared.starting_types.clone(),
+            sends: declared.sends.clone(),
+            events: declared.events.clone(),
+            rules_version: descriptor.rules_version.clone(),
+            handler,
+        })
+    }
+
+    /// Whether an event of `event_type` (its full name) may start an
+    /// instance.
+    pub(crate) fn starts(&self, event_type: &str) -> bool {
+        self.starting.iter().any(|starting| starting == event_type)
+    }
+
+    /// `event`, answered for an `input_type` event, when it is one of its
+    /// own; else its bug, INTERNAL `ANGZARR_REASON_UNDECLARED_EVENT` naming
+    /// it, the input and the event (decision 14.146).
+    pub(crate) fn owns(
+        &self,
+        input_type: &str,
+        event: &prost_types::Any,
+    ) -> Result<(), angzarr_router::error::CodedError> {
+        use angzarr_proto::v1::reason_args as args;
+        let event_type = super::payload::type_name(&event.type_url);
+        if self.events.iter().any(|own| own == event_type) {
+            return Ok(());
+        }
+        Err(route::spec_coded(
+            angzarr_proto::v1::AngzarrReason::UndeclaredEvent,
+            [
+                (args::COMPONENT.to_string(), self.name.clone()),
+                (args::INPUT_TYPE.to_string(), input_type.to_string()),
+                (args::EVENT_TYPE.to_string(), event_type.to_string()),
+            ],
+        ))
+    }
+
+    /// It, as a dead letter's source.
+    pub(crate) fn component(&self) -> super::dead_letter::Component<'_> {
+        super::dead_letter::Component {
+            name: &self.name,
+            kind: ComponentKind::ProcessManager,
+        }
+    }
+}
+
 /// Every component an application runs: the [`Catalog`] of what each is,
 /// and the handlers behind them.
 #[derive(Default)]
@@ -108,6 +196,8 @@ pub struct Registry {
     remotes: BTreeMap<String, Box<dyn CoordinatorPort>>,
     /// The registered policies, in registration order: the one list.
     policies: Vec<PolicyEntry>,
+    /// The registered process managers, in registration order.
+    managers: Vec<ProcessManagerEntry>,
     projectors: Vec<ProjectorEntry>,
 }
 
@@ -354,6 +444,49 @@ impl Registry {
             output_aggregate,
         });
         Ok(self)
+    }
+
+    /// Register `handler`, a process manager (decision 14.136), as
+    /// `descriptor`, its generated descriptor, declares it: its name, the
+    /// aggregate its instances' streams are of, the aggregates whose events
+    /// it handles, the event types that may start an instance, the
+    /// commands and facts it sends and its own events. Its aggregate is
+    /// listed as the process manager's, taking no command and no fact.
+    /// Refused as [`validate_descriptor`](super::validate_descriptor)
+    /// refuses the descriptor, for a descriptor of another kind, a process
+    /// manager reading no aggregate or a remote one, and an aggregate
+    /// taken already.
+    pub fn process_manager(
+        &mut self,
+        descriptor: ComponentDescriptor,
+        handler: impl router::ProcessManagerHandler + 'static,
+    ) -> Result<&mut Self, Misconfigured> {
+        let entry = ProcessManagerEntry::new(&descriptor, Box::new(handler))?;
+        if entry.sources.is_empty() {
+            return Err(Misconfigured::NoInputAggregate {
+                component: entry.name,
+                kind: ComponentKind::ProcessManager.as_str_name().to_string(),
+            });
+        }
+        if let Some(remote) = (entry.sources.iter()).find(|source| self.catalog.is_remote(source)) {
+            return Err(Misconfigured::RemoteSource {
+                aggregate: remote.clone(),
+                component: entry.name,
+            });
+        }
+        self.catalog.list_aggregate(descriptor, None)?;
+        self.managers.push(entry);
+        Ok(self)
+    }
+
+    /// The process managers of `source`'s events, in registration order.
+    pub(crate) fn process_managers<'r>(
+        &'r self,
+        source: &'r str,
+    ) -> impl Iterator<Item = &'r ProcessManagerEntry> + 'r {
+        self.managers
+            .iter()
+            .filter(move |entry| entry.sources.iter().any(|d| d == source))
     }
 
     /// The policies of `source`'s events (one of its sources), in
