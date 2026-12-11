@@ -153,9 +153,10 @@ const STEPS: [Step; 5] = [
 
 /// Probe `component`, launched as its language in `languages` launches it
 /// (its `launch`, else its language's default and its `entry`), under
-/// `supervision`'s time limits, handing it `input`. It blocks until the
-/// child has ended, on a runtime of its own.
-pub fn probe(
+/// `supervision`'s time limits, handing it `input`. Awaited on the
+/// caller's tokio runtime, with its timer, until the child has ended: it
+/// starts no runtime and no thread of its own.
+pub async fn probe(
     component: &ComponentConfig,
     languages: &Languages,
     supervision: &Supervision,
@@ -165,20 +166,6 @@ pub fn probe(
     let mut ran = |step: Step, outcome: Result<(), Report>| {
         steps.push((step, outcome.err().map_or(Outcome::Passed, Outcome::Failed)));
     };
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(e) => {
-            let refused = HostError::Runtime {
-                kind: format!("{:?}", e.kind()),
-            };
-            ran(Step::Launch, Err(Report::of(&refused)));
-            return not_run_after(steps);
-        }
-    };
     let supervisor = match supervisor(component, languages, supervision) {
         Ok(supervisor) => supervisor,
         Err(refused) => {
@@ -186,56 +173,57 @@ pub fn probe(
             return not_run_after(steps);
         }
     };
-    runtime.block_on(async {
-        let mut up = match supervisor.come_up().await {
-            Ok(up) => up,
-            Err(refused) => {
-                let failed = failed_at(&refused);
-                for step in STEPS.into_iter().take_while(|step| *step != failed) {
-                    ran(step, Ok(()));
-                }
-                ran(failed, Err(Report::of(&refused)));
-                return;
+    let mut up = match supervisor.come_up().await {
+        Ok(up) => up,
+        Err(refused) => {
+            let failed = failed_at(&refused);
+            for step in STEPS.into_iter().take_while(|step| *step != failed) {
+                ran(step, Ok(()));
             }
-        };
-        for step in [Step::Launch, Step::Serving] {
-            ran(step, Ok(()));
+            ran(failed, Err(Report::of(&refused)));
+            return not_run_after(steps);
         }
-        let call_timeout = Duration::from_millis(supervision.call_timeout_ms);
-        let handled = match component.kind {
-            ComponentKindConfig::Upcaster => None,
-            kind => {
-                ran(Step::Describe, Ok(()));
-                Some(handle(kind, &component.name, &up, call_timeout, input).await)
-            }
-        };
-        match handled {
-            Some(Err(failure)) => {
-                ran(Step::Handle, Err(failure));
-                supervisor.stop_child(&mut up).await;
-                return;
-            }
-            Some(Ok(())) => ran(Step::Handle, Ok(())),
-            None => {}
+    };
+    for step in [Step::Launch, Step::Serving] {
+        ran(step, Ok(()));
+    }
+    let call_timeout = Duration::from_millis(supervision.call_timeout_ms);
+    let handled = match component.kind {
+        ComponentKindConfig::Upcaster => None,
+        kind => {
+            ran(Step::Describe, Ok(()));
+            Some(handle(kind, &component.name, &up, call_timeout, input).await)
         }
-        let exit = supervisor.stop_child(&mut up).await;
-        drop(up);
-        ran(
-            Step::Shutdown,
-            match exit {
-                ChildExit::Exited(Some(0)) => Ok(()),
-                ChildExit::Exited(Some(exit_code)) => Err(Report::of(&HostError::ExitStatus {
-                    component: component.name.clone(),
-                    exit_code,
-                })),
-                exit => Err(Report::of(&HostError::NotExited {
-                    component: component.name.clone(),
-                    ended: exit.ended().to_string(),
-                })),
-            },
-        );
-    });
+    };
+    match handled {
+        Some(Err(failure)) => {
+            ran(Step::Handle, Err(failure));
+            supervisor.stop_child(&mut up).await;
+            return not_run_after(steps);
+        }
+        Some(Ok(())) => ran(Step::Handle, Ok(())),
+        None => {}
+    }
+    let exit = supervisor.stop_child(&mut up).await;
+    drop(up);
+    ran(Step::Shutdown, shut_down(&component.name, exit));
     not_run_after(steps)
+}
+
+/// The shutdown step's outcome, the child `component` having ended as
+/// `exit`: passed only when it exited by itself with status 0.
+fn shut_down(component: &str, exit: ChildExit) -> Result<(), Report> {
+    match exit {
+        ChildExit::Exited(Some(0)) => Ok(()),
+        ChildExit::Exited(Some(exit_code)) => Err(Report::of(&HostError::ExitStatus {
+            component: component.to_string(),
+            exit_code,
+        })),
+        exit => Err(Report::of(&HostError::NotExited {
+            component: component.to_string(),
+            ended: exit.ended().to_string(),
+        })),
+    }
 }
 
 /// `steps`, with every step not among them not run, in order.

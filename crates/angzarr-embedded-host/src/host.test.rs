@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use angzarr_proto::v1 as pb;
@@ -70,7 +71,7 @@ fn player(mode: &str) -> ComponentConfig {
 }
 
 fn started(aggregates: Vec<ComponentConfig>) -> Host {
-    Host::start(config(aggregates)).expect("the host starts")
+    Host::start_blocking(config(aggregates)).expect("the host starts")
 }
 
 /// The fake's `pid-<n>` rules version, from its descriptor.
@@ -109,7 +110,7 @@ fn start_describes_each_remote_aggregate() {
     );
     assert_eq!(host.handler("player").unwrap().name(), "player");
     assert!(host.handler("table").is_none());
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// Every aggregate the config names, each with its own child, in order; the
@@ -144,7 +145,7 @@ fn in_process_aggregates_are_left_to_the_caller() {
         host.handler("dealer").unwrap(),
     );
     assert_ne!(pid_of(&player), pid_of(&dealer));
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// `Handle` on the wire: the command reaches the child and its answer comes
@@ -159,7 +160,7 @@ fn a_command_round_trips_through_the_child() {
         .expect("dispatched");
     assert_eq!(accepted_events(&response), [fake_child::noted(0)]);
     assert_eq!(response.rules_version, pid_of(&handler));
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// The kernel may dispatch from inside its own tokio runtime: the call must
@@ -178,7 +179,7 @@ fn dispatch_works_inside_a_tokio_runtime() {
             .await
     });
     assert!(response.is_ok(), "{response:?}");
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// A child's refusal is its OK answer, the typed refusal whole in the
@@ -196,7 +197,7 @@ fn a_refusal_comes_back_as_the_refused_answer() {
         Some(cpb::handle_response::Answer::Refused(fake_child::refusal()))
     );
     assert_eq!(refused.rules_version, pid_of(&handler));
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// The handler start hands back reaches its child the moment start
@@ -217,7 +218,7 @@ fn a_handler_reaches_its_child_as_soon_as_start_returns() {
         .awaited();
     hold.notify_one();
     assert!(answered.is_ok(), "{answered:?}");
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// A child that dies is unreachable, which is retryable; it is restarted,
@@ -263,7 +264,7 @@ fn a_dead_child_is_retryable_then_restarted() {
     assert!(answered.rules_version.starts_with("pid-"));
     assert_ne!(answered.rules_version, first, "a new child answered");
     assert!(!alive(&first));
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// A child that never answers fails the call retryably once the call
@@ -273,7 +274,7 @@ fn a_dead_child_is_retryable_then_restarted() {
 fn a_hung_child_times_out_retryably() {
     let mut config = config(vec![player(mode::SERVE)]);
     config.supervision.call_timeout_ms = 300;
-    let host = Host::start(config).unwrap();
+    let host = Host::start_blocking(config).unwrap();
     let handler = host.handler("player").unwrap();
     let started = Instant::now();
     let hung = handler
@@ -292,7 +293,7 @@ fn a_hung_child_times_out_retryably() {
         .handle(&command("player", "/examples.blackjack.SitDown"))
         .awaited()
         .is_ok());
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// A restart that fails waits twice as long before the next, up to the
@@ -320,7 +321,7 @@ fn stdout_ending_is_not_the_child_ending() {
         assert_eq!(response.rules_version, pid_of(&handler));
     }
     assert_eq!(
-        host.shutdown(),
+        host.shutdown_blocking(),
         vec![("player".to_string(), ChildExit::Exited(Some(0)))]
     );
 }
@@ -368,7 +369,7 @@ fn start_refuses_a_socket_dir_too_long() {
     let long = PathBuf::from(format!("/{}", "d".repeat(100)));
     config.supervision.socket_dir = Some(long.clone());
     assert_eq!(
-        Host::start(config).err(),
+        Host::start_blocking(config).err(),
         Some(HostError::SocketDirTooLong {
             dir: long.display().to_string(),
             max_bytes: (MAX_SOCKET_PATH - MAX_SOCKET_NAME) as u64,
@@ -405,7 +406,7 @@ fn the_python_player_comes_up_by_its_default_launch() {
     };
     let mut config = config(vec![player]);
     config.supervision.handshake_timeout_ms = 120_000;
-    let host = Host::start(config).expect("the player comes up");
+    let host = Host::start_blocking(config).expect("the player comes up");
     let handler = host.handler("player").unwrap();
     assert_eq!(
         angzarr_embedded::kind_of(&handler.descriptor()),
@@ -413,7 +414,7 @@ fn the_python_player_comes_up_by_its_default_launch() {
     );
     assert!(!handler.name().is_empty());
     assert_eq!(
-        host.shutdown(),
+        host.shutdown_blocking(),
         vec![("player".to_string(), ChildExit::Exited(Some(0)))]
     );
 }
@@ -429,7 +430,7 @@ fn stdout_is_never_read() {
         .handle(&command("player", "/examples.blackjack.SitDown"))
         .awaited()
         .is_ok());
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// The config's launch is what runs: a program that does not exist fails
@@ -439,7 +440,7 @@ fn the_configured_launch_is_what_runs() {
     let mut player = player(mode::SERVE);
     player.launch = Some(vec!["/nonexistent/angzarr-player".to_string()]);
     assert_eq!(
-        Host::start(config(vec![player])).err(),
+        Host::start_blocking(config(vec![player])).err(),
         Some(HostError::Spawn {
             aggregate: "player".to_string(),
             program: "/nonexistent/angzarr-player".to_string(),
@@ -459,7 +460,7 @@ fn a_handler_is_named_by_its_component_and_found_by_its_aggregate() {
     assert_eq!(handler.aggregate(), "player");
     assert!(host.handler("PlayerAggregate").is_none());
     assert_eq!(
-        host.shutdown(),
+        host.shutdown_blocking(),
         vec![("player".to_string(), ChildExit::Exited(Some(0)))]
     );
 }
@@ -467,7 +468,7 @@ fn a_handler_is_named_by_its_component_and_found_by_its_aggregate() {
 #[test]
 fn an_aggregate_configured_twice_is_refused() {
     assert_eq!(
-        Host::start(config(vec![player(mode::SERVE), player(mode::SERVE)])).err(),
+        Host::start_blocking(config(vec![player(mode::SERVE), player(mode::SERVE)])).err(),
         Some(HostError::DuplicateAggregate {
             aggregate: "player".to_string(),
         })
@@ -486,7 +487,7 @@ fn a_failed_start_stops_the_children_it_started() {
     for aggregate in &mut config.components {
         aggregate.env.insert(TAG_ENV.to_string(), tag.clone());
     }
-    assert!(Host::start(config).is_err());
+    assert!(Host::start_blocking(config).is_err());
     assert_eq!(
         running_with_tag(&tag),
         0,
@@ -502,10 +503,10 @@ fn shutdown_closes_stdin_and_the_child_exits() {
     // the machine runs the test.
     let mut config = config(vec![player(mode::SERVE)]);
     config.supervision.shutdown_grace_ms = 600_000;
-    let host = Host::start(config).expect("the host starts");
+    let host = Host::start_blocking(config).expect("the host starts");
     let pid = pid_of(&host.handler("player").unwrap());
     assert_eq!(
-        host.shutdown(),
+        host.shutdown_blocking(),
         vec![("player".to_string(), ChildExit::Exited(Some(0)))]
     );
     assert!(!alive(&pid));
@@ -517,10 +518,10 @@ fn shutdown_closes_stdin_and_the_child_exits() {
 fn a_child_ignoring_stdin_eof_is_terminated_after_the_grace() {
     let mut config = config(vec![player(mode::STUBBORN)]);
     config.supervision.shutdown_grace_ms = 300;
-    let host = Host::start(config).unwrap();
+    let host = Host::start_blocking(config).unwrap();
     let pid = pid_of(&host.handler("player").unwrap());
     assert_eq!(
-        host.shutdown(),
+        host.shutdown_blocking(),
         vec![("player".to_string(), ChildExit::Terminated)]
     );
     assert!(!alive(&pid));
@@ -532,18 +533,20 @@ fn a_child_ignoring_sigterm_is_killed_after_its_grace() {
     let mut config = config(vec![player(mode::DEAF)]);
     config.supervision.shutdown_grace_ms = 200;
     config.supervision.terminate_grace_ms = 300;
-    let host = Host::start(config).unwrap();
+    let host = Host::start_blocking(config).unwrap();
     let pid = pid_of(&host.handler("player").unwrap());
     let started = Instant::now();
     assert_eq!(
-        host.shutdown(),
+        host.shutdown_blocking(),
         vec![("player".to_string(), ChildExit::Killed)]
     );
     assert!(started.elapsed() >= Duration::from_millis(500));
     assert!(!alive(&pid));
 }
 
-/// Dropping the host stops its children as shutdown does.
+/// Dropping the host stops its children as shutdown does, on the
+/// supervisors' runtime once the drop has returned: each by its stdin's
+/// end, not killed, as a dropped runtime would have it (kill_on_drop).
 #[test]
 fn dropping_the_host_stops_its_children() {
     let mark = TestFile::new("angzarr-host-drop", "eof");
@@ -555,10 +558,121 @@ fn dropping_the_host_stops_its_children() {
     let host = started(vec![player]);
     let pid = pid_of(&host.handler("player").unwrap());
     drop(host);
-    assert!(!alive(&pid));
-    // Stopped by its stdin's end, and waited for: not killed, as a
-    // dropped runtime would have it (kill_on_drop).
+    let stopped = fake_child::eventually(Duration::from_secs(20), || !alive(&pid));
+    assert!(stopped, "the child is stopped");
     assert!(mark.exists(), "the child exited on stdin's end");
+}
+
+/// F19: a host's drop never waits for its children: it tells each
+/// supervisor to stop its child and returns, so a host dropped on a
+/// current-thread runtime (the host's own executor, ctxloom's daemon) does
+/// not stall that runtime for a child's grace. The child, which outlives
+/// its stdin's end, is still stopped, by SIGTERM past its grace, on the
+/// runtime its supervisor runs on.
+#[test]
+fn dropping_the_host_does_not_wait_for_its_children() {
+    let mut config = config(vec![player(mode::STUBBORN)]);
+    config.supervision.shutdown_grace_ms = 3_000;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = runtime
+        .block_on(Host::start(config))
+        .expect("the host starts");
+    let pid = pid_of(&host.handler("player").unwrap());
+    let dropping = Instant::now();
+    runtime.block_on(async move { drop(host) });
+    assert!(
+        dropping.elapsed() < Duration::from_millis(1_000),
+        "the drop returned before the child's grace: {:?}",
+        dropping.elapsed()
+    );
+    assert!(
+        alive(&pid),
+        "the child is stopped after the drop, not in it"
+    );
+    let stopped = runtime.block_on(async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while alive(&pid) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        !alive(&pid)
+    });
+    assert!(stopped, "the supervisor stopped the child on its runtime");
+}
+
+/// F10: the host brings no runtime and no thread of its own: started on
+/// the caller's current-thread runtime, every supervisor runs there, and
+/// every thread the process gains is that runtime's (its blocking pool,
+/// named as the caller named it), none the host's. Its child is reached
+/// from that runtime, and stopped there.
+#[test]
+fn the_host_runs_on_the_callers_runtime() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .thread_name("the-caller")
+        .enable_all()
+        .build()
+        .unwrap();
+    let threads_before = threads();
+    let exits = runtime.block_on(async {
+        let host = Host::launcher(config(vec![player(mode::SERVE)]))
+            .on(tokio::runtime::Handle::current())
+            .start()
+            .await
+            .expect("the host starts on the caller's runtime");
+        let answered = host
+            .handler("player")
+            .unwrap()
+            .handle(&command("player", "/examples.blackjack.SitDown"))
+            .await;
+        assert!(answered.is_ok(), "{answered:?}");
+        let gained: Vec<String> = threads().difference(&threads_before).cloned().collect();
+        assert!(
+            gained.iter().all(|thread| thread.ends_with(":the-caller")),
+            "the host started no thread: {gained:?}"
+        );
+        host.shutdown().await
+    });
+    assert_eq!(exits, [("player".to_string(), ChildExit::Exited(Some(0)))]);
+}
+
+/// A host awaited outside any tokio runtime and given none has nowhere
+/// to run its supervisors: refused, before any child starts.
+#[test]
+fn a_host_with_no_runtime_is_refused() {
+    let refused = polled_outside_tokio(Host::start(config(vec![player(mode::SERVE)])));
+    assert_eq!(refused.err(), Some(HostError::NoRuntime));
+}
+
+/// `future` run to its end on this thread, with no tokio runtime around it.
+fn polled_outside_tokio<F: std::future::Future>(future: F) -> F::Output {
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let std::task::Poll::Ready(done) = future.as_mut().poll(&mut cx) {
+            return done;
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// The names of this process's threads, each with its id: what a host
+/// that spawned a thread would add.
+fn threads() -> std::collections::BTreeSet<String> {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .filter_map(|task| {
+            let task = task.ok()?;
+            let comm = std::fs::read_to_string(task.path().join("comm")).ok()?;
+            Some(format!(
+                "{}:{}",
+                task.file_name().to_string_lossy(),
+                comm.trim()
+            ))
+        })
+        .collect()
 }
 
 /// How many files `dir` holds.
@@ -782,8 +896,8 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
 }
 
 /// A host dropped inside a current-thread runtime stops its children
-/// there, as it does anywhere: that runtime has no worker to hand off, so
-/// nothing is asked of it.
+/// there, as it does anywhere: its drop asks nothing of the runtime it is
+/// dropped on, and its supervisors stop the children on theirs.
 #[test]
 fn a_host_dropped_on_a_current_thread_runtime_stops_its_children() {
     let host = started(vec![player(mode::SERVE)]);
@@ -793,7 +907,9 @@ fn a_host_dropped_on_a_current_thread_runtime_stops_its_children() {
         .build()
         .unwrap()
         .block_on(async move { drop(host) });
-    assert!(!alive(&pid));
+    assert!(fake_child::eventually(Duration::from_secs(20), || !alive(
+        &pid
+    )));
 }
 
 /// A restarted child is registered by its new descriptor only if it is
@@ -954,7 +1070,7 @@ fn stdout_is_drained_from_the_launch() {
     config.supervision.call_timeout_ms = 5_000;
     let (started, start) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = started.send(Host::start(config).map(|host| host.shutdown()));
+        let _ = started.send(Host::start_blocking(config).map(|host| host.shutdown_blocking()));
     });
     let exits = start
         .recv_timeout(Duration::from_secs(30))
@@ -1018,7 +1134,7 @@ fn a_described_child_is_up_only_while_its_health_reports_serving() {
     assert_eq!(turned(b"1"), Ok(true), "turned SERVING");
     assert!(sit().is_ok());
     assert_eq!(pid_of(&handler), pid, "the same child");
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// Stopping a child ends the host's own health watch first: a child that
@@ -1029,7 +1145,7 @@ fn a_described_child_is_up_only_while_its_health_reports_serving() {
 fn a_graceful_child_is_not_held_up_by_the_hosts_health_watch() {
     let host = started(vec![player(mode::GRACEFUL)]);
     assert_eq!(
-        host.shutdown(),
+        host.shutdown_blocking(),
         [("player".to_string(), ChildExit::Exited(Some(0)))]
     );
 }
@@ -1165,7 +1281,7 @@ fn a_healthy_child_is_checked_every_interval() {
     }
     let answered = supervised.sit().expect("the child answers");
     assert_eq!(answered.rules_version, pid, "the same child");
-    supervised.host.shutdown();
+    supervised.host.shutdown_blocking();
 }
 
 /// A child that answers no check, its health watch still SERVING, is down
@@ -1196,7 +1312,7 @@ fn a_wedged_child_is_restarted_once_its_grace_has_passed() {
     let answered = supervised.sit().expect("the new child answers");
     assert_ne!(answered.rules_version, first, "a new child answered");
     assert!(!alive(&first));
-    supervised.host.shutdown();
+    supervised.host.shutdown_blocking();
 }
 
 /// A child whose health reports NOT_SERVING past its grace is restarted,
@@ -1224,7 +1340,7 @@ fn a_child_not_serving_past_its_grace_is_restarted() {
     let _ = std::fs::remove_file(&socket);
     assert_ne!(pid_of(&supervised.handler()), first);
     assert!(!alive(&first));
-    supervised.host.shutdown();
+    supervised.host.shutdown_blocking();
 }
 
 /// A child that answers its checks again within its grace is up again,
@@ -1249,7 +1365,7 @@ fn a_child_healthy_again_within_its_grace_is_not_restarted() {
     }
     let answered = supervised.sit().expect("the child answers again");
     assert_eq!(answered.rules_version, pid, "the same child");
-    supervised.host.shutdown();
+    supervised.host.shutdown_blocking();
 }
 
 /// A component restarted for its health as often as its limit stays down
@@ -1287,7 +1403,7 @@ fn past_its_restart_limit_a_child_stays_down() {
     std::fs::remove_file(&wedge).unwrap();
     assert!(!alive(&first) && !alive(&second));
     assert_eq!(
-        supervised.host.shutdown(),
+        supervised.host.shutdown_blocking(),
         [("player".to_string(), ChildExit::NotRunning)]
     );
 }
@@ -1322,7 +1438,7 @@ fn a_child_healthy_for_the_reset_window_clears_the_restart_count() {
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Restart);
     std::fs::remove_file(&wedge).unwrap();
-    drop(supervised.host.shutdown());
+    drop(supervised.host.shutdown_blocking());
 }
 
 /// A command in flight on a child that is restarted fails retryably, and
@@ -1383,7 +1499,7 @@ fn a_command_in_flight_on_a_restarted_child_fails_retryably_once() {
         "sent once, to the first child: {logged}"
     );
     assert!(logged.contains(&format!("handle /examples.blackjack.SitDown {second}")));
-    supervised.host.shutdown();
+    supervised.host.shutdown_blocking();
 }
 
 // ---------------------------------------------------------------------
@@ -1526,5 +1642,5 @@ fn a_child_serving_within_the_start_limit_comes_up() {
     let _fake = accepting.join().unwrap();
     let host = started.expect("the child came up");
     assert!(host.handler("player").is_some());
-    host.shutdown();
+    host.shutdown_blocking();
 }

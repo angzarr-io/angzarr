@@ -9,7 +9,7 @@
 //!     let app = std::sync::Arc::new(angzarr_embedded_host::run("angzarr.yaml", register).await?);
 //!     // app.handle(book, &sampled).await from any task, concurrently;
 //!     // app.events(&cover).await, app.kernel(), ...
-//!     app.shutdown().await; // or drop it: the children stop
+//!     app.shutdown().await; // or drop it: the children are told to stop
 //!     Ok(())
 //! }
 //!
@@ -38,9 +38,9 @@
 //! The host writes to no terminal: what it would say goes back to its
 //! caller ([`App::resumed`], [`Unserved`]).
 //!
-//! The host's children are started and stopped off the caller's workers
-//! (`tokio::task::spawn_blocking`): the App has no runtime of its own, and
-//! the caller's runtime is tokio's, with its timer.
+//! The App has no runtime and no thread of its own: the host's children
+//! are supervised on the caller's runtime, which is tokio's, with its
+//! timer.
 
 // The kernel's own Failure, as Kernel::handle_any returns it, is what
 // every call of the App answers.
@@ -118,11 +118,10 @@ pub async fn run_with(
     languages: Languages,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<App, HostError> {
-    let (config, host, languages) = blocking(move || {
-        let host = Host::start_with_languages(config.clone(), &languages)?;
-        Ok((config, host, languages))
-    })
-    .await?;
+    let host = Host::launcher(config.clone())
+        .languages(languages.clone())
+        .start()
+        .await?;
     let mut registry = Registry::new();
     let refused = |e: Misconfigured| HostError::Register {
         cause: Report::of(&e),
@@ -318,8 +317,8 @@ fn listed(
     }
 }
 
-/// `work`, which blocks (starting or stopping the host's children), run
-/// off the caller's async workers. A panic in it is the caller's.
+/// `work`, which blocks (reading the config's file), run off the caller's
+/// async workers. A panic in it is the caller's.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     match tokio::task::spawn_blocking(work).await {
         Ok(done) => done,
@@ -348,7 +347,7 @@ async fn off_worker<F: Future>(work: F) -> F::Output {
 
 /// `error`, once `host`'s children are stopped.
 async fn stopped(host: Host, error: HostError) -> HostError {
-    blocking(move || host.shutdown()).await;
+    host.shutdown().await;
     error
 }
 
@@ -754,11 +753,11 @@ impl<R: Stores> App<R> {
         })
     }
 
-    /// Stops the remote components' children ([`Host::shutdown`], off the
-    /// caller's workers) and closes the stores.
+    /// Stops the remote components' children ([`Host::shutdown`]) and
+    /// drops the stores.
     pub async fn shutdown(self) -> Vec<(String, ChildExit)> {
         let App { host, stores, .. } = self;
-        let exits = blocking(move || host.shutdown()).await;
+        let exits = host.shutdown().await;
         drop(stores);
         exits
     }

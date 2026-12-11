@@ -254,6 +254,59 @@ pub(crate) fn aggregate(name: &str, described: &str, mode: &str) -> ComponentCon
     }
 }
 
+/// The tokio runtime the tests' hosts run on, as an application's own
+/// runtime is: built once per test process, and running until it ends.
+pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("the tests' runtime builds")
+    })
+}
+
+/// A host started and stopped from a test's own thread, on the tests'
+/// [`runtime`].
+impl crate::host::Host {
+    /// [`Host::start`](crate::host::Host::start), awaited on the tests'
+    /// runtime.
+    pub(crate) fn start_blocking(
+        config: HostConfig,
+    ) -> Result<crate::host::Host, crate::error::HostError> {
+        runtime().block_on(crate::host::Host::start(config))
+    }
+
+    /// [`Host::start_blocking`], its supervisors held at `hooks`' points.
+    pub(crate) fn start_with(
+        config: HostConfig,
+        hooks: crate::host::Hooks,
+    ) -> Result<crate::host::Host, crate::error::HostError> {
+        runtime().block_on(crate::host::Host::launcher(config).hooks(hooks).start())
+    }
+
+    /// [`Host::shutdown`](crate::host::Host::shutdown), awaited on the
+    /// tests' runtime.
+    pub(crate) fn shutdown_blocking(self) -> Vec<(String, crate::host::ChildExit)> {
+        runtime().block_on(self.shutdown())
+    }
+}
+
+/// Whether `holds` comes to hold within `limit`, asked every 10 ms: for
+/// what a host's supervisors do on their runtime after a call has
+/// returned (a dropped host's children stopping).
+pub(crate) fn eventually(limit: std::time::Duration, holds: impl Fn() -> bool) -> bool {
+    let started = std::time::Instant::now();
+    while !holds() {
+        if started.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    true
+}
+
 /// A config of `aggregates`, with short waits so the tests are quick.
 pub(crate) fn config(aggregates: Vec<ComponentConfig>) -> HostConfig {
     HostConfig {

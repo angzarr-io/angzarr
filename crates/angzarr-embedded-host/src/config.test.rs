@@ -209,7 +209,7 @@ fn exposing_anything_but_an_aggregate_is_refused_at_start() {
                 ..HostConfig::default()
             };
             assert_eq!(
-                crate::Host::start(config).err(),
+                crate::Host::start_blocking(config).err(),
                 Some(HostError::NotExposable {
                     aggregate: "table-player".to_string(),
                     kind: kind.as_str().to_string(),
@@ -220,7 +220,7 @@ fn exposing_anything_but_an_aggregate_is_refused_at_start() {
     }
     let mut table = aggregate("table", "rust");
     table.expose = Expose::Ip;
-    let host = crate::Host::start(HostConfig {
+    let host = crate::Host::start_blocking(HostConfig {
         components: vec![table],
         ..HostConfig::default()
     });

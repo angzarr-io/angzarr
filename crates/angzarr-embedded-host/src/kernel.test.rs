@@ -139,7 +139,7 @@ fn descriptor_in(aggregate: &str) -> ComponentDescriptor {
 }
 
 fn host() -> Host {
-    Host::start(config(vec![aggregate(
+    Host::start_blocking(config(vec![aggregate(
         "player",
         "PlayerAggregate",
         mode::SERVE,
@@ -185,7 +185,7 @@ fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
         written[0].meta.as_ref().map(|m| m.rules_version.as_str()),
         Some(rules_version.as_str())
     );
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// A policy from the in-process `table` into the remote `player`: the
@@ -234,7 +234,7 @@ fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
         [Some(any(&format!("/{SEATED}")))]
     );
     assert_eq!(events(&pages(&store, &cover("player"))), [Some(noted(0))]);
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// A child's refusal is the aggregate's answer, through the kernel: refused
@@ -267,7 +267,7 @@ fn a_remote_refusal_is_the_refused_answer() {
         "nothing written"
     );
     assert!(log.lines().is_empty(), "{:?}", log.lines());
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// A child's INTERNAL under a code of its own, one the router does not
@@ -323,7 +323,7 @@ fn a_remote_internal_failure_under_its_own_code_is_a_dead_lettered_bug() {
         "the command: {}",
         lines[0]
     );
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// Registering is by aggregate, refused as the registry refuses: an aggregate
@@ -341,7 +341,7 @@ fn register_is_refused_for_an_aggregate_registered_already() {
             aggregate: "player".to_string(),
         })
     );
-    host.shutdown();
+    host.shutdown_blocking();
 }
 
 /// C-0563: a child that restarts is described again, and its new
@@ -409,5 +409,5 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
         registered,
         "the handler's descriptor is the new child's"
     );
-    host.shutdown();
+    host.shutdown_blocking();
 }

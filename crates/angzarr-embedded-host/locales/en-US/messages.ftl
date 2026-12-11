@@ -18,7 +18,8 @@ not-exposable = component "{ $aggregate }" is a { $kind }: only an aggregate may
 not-exposed = a request for "{ $aggregate }" from { $arrival } was answered as an unknown aggregate: its component is exposed { $expose }
 descriptor = component "{ $aggregate }": its descriptor is refused: { $cause }
 descriptor-changed = component "{ $aggregate }" restarted describing another component than it is registered as: restart the host to take the change
-runtime = the host's runtime could not be built ({ $kind })
+no-runtime = the host was given no tokio runtime and was not started on one
+runtime-gone = the runtime the host's supervisors run on shut down while it started
 socket-dir-too-long = socket_dir "{ $dir }" is too long for a Unix socket path: at most { $max_bytes ->
         [one] { $max_bytes } byte
        *[other] { $max_bytes } bytes

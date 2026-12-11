@@ -48,7 +48,12 @@ fn probed(component: ComponentConfig, input: Input) -> Probed {
     supervision.handshake_timeout_ms = START_LIMIT_MS;
     supervision.shutdown_grace_ms = 500;
     supervision.terminate_grace_ms = 500;
-    probe(&component, &Languages::builtin(), &supervision, input)
+    crate::fake_child::runtime().block_on(probe(
+        &component,
+        &Languages::builtin(),
+        &supervision,
+        input,
+    ))
 }
 
 /// The probe's start limit, in milliseconds.
@@ -98,6 +103,23 @@ fn a_conforming_child_passes_every_step() {
     );
     assert_eq!(outcomes(&probed), expect(6, None));
     assert!(probed.passed());
+}
+
+/// F14: the probe is awaited on its caller's runtime, a tool's async
+/// main among them: it builds no runtime of its own, which would panic
+/// inside one.
+#[tokio::test]
+async fn the_probe_runs_on_the_callers_runtime() {
+    let mut supervision = config(vec![]).supervision;
+    supervision.handshake_timeout_ms = START_LIMIT_MS * 50;
+    let probed = probe(
+        &aggregate("player", "player", mode::SERVE),
+        &Languages::builtin(),
+        &supervision,
+        command("player", any("/examples.blackjack.SitDown")),
+    )
+    .await;
+    assert!(probed.passed(), "{probed:?}");
 }
 
 /// A policy and a projector are handed a book of events, and pass the
@@ -295,7 +317,7 @@ fn client_pythons_child_shim_passes_every_step() {
     };
     let mut supervision = config(vec![]).supervision;
     supervision.handshake_timeout_ms = 120_000;
-    let probed = probe(
+    let probed = crate::fake_child::runtime().block_on(probe(
         &player,
         &Languages::builtin(),
         &supervision,
@@ -303,7 +325,7 @@ fn client_pythons_child_shim_passes_every_step() {
             "player",
             any("type.googleapis.com/io.angzarr.examples.v1.DecideMove"),
         ),
-    );
+    ));
     assert_eq!(outcomes(&probed), expect(5, None), "{probed:?}");
 }
 
