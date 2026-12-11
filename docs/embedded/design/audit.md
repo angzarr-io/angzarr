@@ -60,9 +60,9 @@ places:
 flowchart TB
   subgraph angzarr-project
     P["io.angzarr.v1 protos<br/>(Cover, CommandBook, Handling, EventPage,<br/>EventMeta, EventRef, Snapshot, StateDescriptor, ReferenceBook)"]
-    AP["angzarr-proto<br/>(prost types, prost::Name, ids)"]
-    P --> AP
   end
+  AP["angzarr-proto<br/>(prost types, prost::Name, ids)"]
+  P --> AP
   subgraph angzarr-embedded
     K["angzarr_embedded<br/>(kernel: check, coordinator, chain, upcaster, registry)"]
   end
@@ -96,9 +96,9 @@ flowchart TB
 - **angzarr-embedded is the in-process runtime**, embedded in hatpick's server. Each
   step of a chain is one atomic write: one stream's events with the step's
   policy positions.
-  hatpick calls angzarr-embedded directly, in process: there is no HTTP or gRPC layer
-  into angzarr-embedded, so no caller outside the process can claim produced
-  provenance.
+  hatpick calls angzarr-embedded directly, in process; a caller outside the
+  process reaches the kernel only through angzarr-embedded-serve's
+  coordinator edges, behind the application's `Gate`.
 - **angzarr-embedded is not angzarr.** They share the protos, some code and their
   intents. Where the execution models differ, angzarr-embedded's choice is deliberate,
   and tagged on the contract scenario that shows it
@@ -247,7 +247,7 @@ impl Identified {
 | an outside system's fact | `ids::external_fact_id(external_id)` (UUIDv5; a sent one must equal it) | as sent, else `ids::external_fact_correlation` (a process manager's root) | external, its `FactOrigin` |
 | a reaction (command or fact) | `ids::reaction_id(trigger, component, index)` (UUIDv5), stamped by the chain | the trigger's | produced: the trigger's `EventRef`, the component, the trigger's depth + 1 |
 
-`component` is `Policy::NAME`; `index` is the output's place among those
+`component` is the policy's component name, its descriptor's; `index` is the output's place among those
 the trigger set off for that policy. A refusal fact's id is the refused
 command's. Its events' causation copies the input's id and provenance.
 Identification is infallible: the check
@@ -414,8 +414,8 @@ pub trait State: Default + Clone + Send + 'static {
 ```
 
 The anchor's full name is the state type the component registers:
-`Registry::register::<D>` lists it in the catalog by the descriptor `D`
-generates, as angzarr's `registry.register::<D>()` fills
+`Registry::register::<D>` lists it in the catalog by the descriptor it is
+handed, the one its proto generates, as angzarr's `registry.register::<D>()` fills
 `ComponentDescriptor.state`. A state opts into snapshots by overriding
 both methods; one keeping the defaults offers none and restores none, so
 its streams are always replayed, a snapshot an earlier build stored
@@ -765,18 +765,17 @@ never needs a snapshot migration: the next load replays.
 
 ```rust
 pub trait Policy: Send + Sync + 'static {
-    const NAME: &'static str;            // its outputs' component; its position's handler
     type Sources: EventSources;          // one EventSource (an Aggregate, or a child-hosted aggregate's
                                          // name and events) or a tuple of them; its input aggregates
                                          // are those of the events it names
-    const SENDS: &'static [TypeName];    // the commands and facts it may answer
     type Target: CommandTarget;          // an Aggregate, or a remote aggregate's name and commands
     fn on_event(&self, event: &Any, ctx: &PolicyContext)
         -> Result<Option<Commands<Self::Target>>, Report>;
     fn on_refused(&self, refused: &Refused) -> Result<Any, Report>   // its ONE ReactToRefusal callback
         { /* ANGZARR_REASON_NO_REFUSAL_HANDLER: a bug */ }
 }
-registry.policy(ListToDrawSystems);                          // ONE list, in registration order
+registry.policy(descriptor, ListToDrawSystems)?;             // ONE list, in registration order;
+                                                              // its name and sends are its generated descriptor's
 let kernel = Kernel::new(&registry);                          // .log_with(&log)
 kernel.handle::<List, _>(&store, book, &sampled).await?;     // -> Answer: Accepted(Handled) | Refused(Rejected)
 kernel.resume(&store, &sampled).await?;                      // -> Recorded
@@ -1038,7 +1037,7 @@ reads the predecessors from the store and hands them first.
 ### Re-runs
 
 There is no switch (angzarr decision 13.4). A policy's command id is
-UUIDv5(trigger, `Policy::NAME`, index) and names nothing else: not a rules
+UUIDv5(trigger, the policy's component name, index) and names nothing else: not a rules
 version, not the policy's code. So:
 
 - **A re-run deduplicates.** Running a trigger again (a resume, a retry)
@@ -1335,8 +1334,8 @@ injects its own. The host reads `angzarr.yaml`'s `retry` (`max_retries`,
 to the reaction it set off as an event of its own (angzarr decision 13.3;
 angzarr sends it to OpenTelemetry, its backlog PS-6). The edge is the
 reaction's produced provenance (`Identified::causation`), copied onto its
-events' cause, and its derived id names the trigger; angzarr-embedded has
-no tracing dependency and reports it nowhere.
+events' cause, and its derived id names the trigger; angzarr-embedded logs
+no edge of its own: it is in the store, on its events' causation.
 
 ## Errors and recovery
 
@@ -1484,7 +1483,7 @@ impl<P: ProjectorHandler> CatchUp<P> {
 // angzarr core's angzarr_bus::Bus (subscribe, serve), and nothing beside it
 impl<'h, S> Host<'h, S> {
     pub fn new(store: &'h S, kernel: &'h Kernel<'h>, clock: &'h Clock, wait: &'h dyn Wait,
-        every: Duration) -> Host<'h, S>;
+        every: Duration, following: angzarr_bus::Following<'h>) -> Host<'h, S>;
     pub fn pushed_by(self, notify: &'h dyn CommitNotify) -> Host<'h, S>;
 }
 impl<'h, S> Bus<'h, S> {
