@@ -396,7 +396,7 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
         ),
         "{refused:?}"
     );
-    for text in ["[[aggregate]\n", "schema_version: 5\n"] {
+    for text in ["[[aggregate]\n", "schema_version: 6\n"] {
         std::fs::write(&path, text).unwrap();
         assert!(
             matches!(
@@ -880,6 +880,7 @@ mod exposure {
             entry: Vec::new(),
             dir: None,
             env: Default::default(),
+            inherit_env: false,
             expose,
             scaffold: Default::default(),
         }
@@ -1071,6 +1072,7 @@ mod exposure_edges {
             entry: Vec::new(),
             dir: None,
             env: Default::default(),
+            inherit_env: false,
             expose,
             scaffold: Default::default(),
         }
@@ -1233,6 +1235,7 @@ mod listing {
             entry: Vec::new(),
             dir: None,
             env: Default::default(),
+            inherit_env: false,
             expose: Expose::None,
             scaffold: Default::default(),
         }
@@ -1485,6 +1488,7 @@ mod resume {
             entry: Vec::new(),
             dir: None,
             env: Default::default(),
+            inherit_env: false,
             expose: Expose::None,
             scaffold: Default::default(),
         }

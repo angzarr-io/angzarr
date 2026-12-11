@@ -17,8 +17,8 @@ use test_dir::{OnPanic, TestDir, TestFile};
 /// directory (`$XDG_RUNTIME_DIR`, else `/tmp`), not the temporary one, so it
 /// is short enough to hold the host's socket names whatever `$TMPDIR` is.
 fn for_sockets(prefix: &str) -> TestDir {
-    let base = socket_dir(None, std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
-        .expect("the default socket directory is short");
+    let base = runtime_socket_dir(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET_DIR));
     TestDir::under(&base, prefix, OnPanic::from_env())
 }
 
@@ -126,6 +126,7 @@ fn in_process_aggregates_are_left_to_the_caller() {
         entry: Vec::new(),
         dir: None,
         env: Default::default(),
+        inherit_env: false,
         expose: Default::default(),
         scaffold: Default::default(),
     };
@@ -296,14 +297,20 @@ fn a_hung_child_times_out_retryably() {
     host.shutdown_blocking();
 }
 
-/// A restart that fails waits twice as long before the next, up to the
-/// configured most.
+/// A restart that fails waits its multiplier's times as long before the
+/// next, twice by default, up to the configured most (F25: the shape is
+/// the host's to set, not only its bounds).
 #[test]
-fn the_backoff_doubles_up_to_its_most() {
+fn the_backoff_multiplies_up_to_its_most() {
     let ms = Duration::from_millis;
-    assert_eq!(next_backoff(ms(100), ms(5_000)), ms(200));
-    assert_eq!(next_backoff(ms(3_000), ms(5_000)), ms(5_000));
-    assert_eq!(next_backoff(ms(5_000), ms(5_000)), ms(5_000));
+    let twice = Supervision::default().restart_backoff_multiplier;
+    assert_eq!(twice, 2);
+    assert_eq!(next_backoff(ms(100), twice, ms(5_000)), ms(200));
+    assert_eq!(next_backoff(ms(3_000), twice, ms(5_000)), ms(5_000));
+    assert_eq!(next_backoff(ms(5_000), twice, ms(5_000)), ms(5_000));
+    assert_eq!(next_backoff(ms(100), 3, ms(5_000)), ms(300));
+    assert_eq!(next_backoff(ms(100), 1, ms(5_000)), ms(100));
+    assert_eq!(next_backoff(Duration::MAX, 3, ms(5_000)), ms(5_000));
 }
 
 /// Stdout ending is not the child ending: it keeps serving, the same
@@ -326,19 +333,23 @@ fn stdout_ending_is_not_the_child_ending() {
     );
 }
 
-/// The default socket directory is short: `$XDG_RUNTIME_DIR` when it is
-/// absolute and fits, else `/tmp`; never a deep `$TMPDIR`.
+/// F5: the host reads no environment for its sockets: with none
+/// configured they go in `/tmp`, short whatever `$TMPDIR` is. The runtime
+/// directory a caller reads (`$XDG_RUNTIME_DIR`, which `run` fills an
+/// unset directory with) is taken when it is absolute and fits.
 #[test]
 fn the_default_socket_dir_is_short() {
+    assert_eq!(socket_dir(None), Ok(PathBuf::from("/tmp")));
+    assert_eq!(DEFAULT_SOCKET_DIR, "/tmp");
     let xdg = PathBuf::from("/run/user/1000");
-    assert_eq!(socket_dir(None, Some(xdg.clone())), Ok(xdg));
-    assert_eq!(socket_dir(None, None), Ok(PathBuf::from("/tmp")));
+    assert_eq!(runtime_socket_dir(Some(xdg.clone())), Some(xdg));
+    assert_eq!(runtime_socket_dir(None), None);
     assert_eq!(
-        socket_dir(None, Some(PathBuf::from("run/user/1000"))),
-        Ok(PathBuf::from("/tmp"))
+        runtime_socket_dir(Some(PathBuf::from("run/user/1000"))),
+        None
     );
     let deep = PathBuf::from(format!("/{}", "d".repeat(80)));
-    assert_eq!(socket_dir(None, Some(deep)), Ok(PathBuf::from("/tmp")));
+    assert_eq!(runtime_socket_dir(Some(deep)), None);
     let path = SocketFile::fresh(Path::new("/tmp"));
     assert!(path.as_os_str().len() <= MAX_SOCKET_PATH);
 }
@@ -349,12 +360,12 @@ fn the_default_socket_dir_is_short() {
 fn a_configured_socket_dir_too_long_is_refused() {
     let max = MAX_SOCKET_PATH - MAX_SOCKET_NAME;
     let fits = PathBuf::from(format!("/{}", "d".repeat(max - 1)));
-    assert_eq!(socket_dir(Some(&fits), None), Ok(fits.clone()));
+    assert_eq!(socket_dir(Some(&fits)), Ok(fits.clone()));
     let worst = fits.join(format!("angzarr-{}-{}.sock", 4_194_304, u64::MAX));
     assert!(worst.as_os_str().len() <= MAX_SOCKET_PATH);
     let long = PathBuf::from(format!("/{}", "d".repeat(max)));
     assert_eq!(
-        socket_dir(Some(&long), None),
+        socket_dir(Some(&long)),
         Err(HostError::SocketDirTooLong {
             dir: long.display().to_string(),
             max_bytes: max as u64,
@@ -401,6 +412,7 @@ fn the_python_player_comes_up_by_its_default_launch() {
         entry: vec!["angzarr-player".to_string()],
         dir: Some(dir),
         env: Default::default(),
+        inherit_env: false,
         expose: Default::default(),
         scaffold: Default::default(),
     };
@@ -675,6 +687,62 @@ fn threads() -> std::collections::BTreeSet<String> {
         .collect()
 }
 
+/// F13: each child's stdout and stderr go where the host's
+/// [`ChildOutput`] routes them, by component and stream: a daemon whose
+/// own stderr goes nowhere still gets its children's output, labelled.
+/// The fake writes lines on both before it serves.
+#[test]
+fn a_childs_output_goes_where_the_host_routes_it() {
+    let output = fake_child::Captured::default();
+    let host = fake_child::runtime()
+        .block_on(
+            Host::launcher(config(vec![player(mode::NOISY)]))
+                .output(Arc::new(output.clone()))
+                .start(),
+        )
+        .expect("the host starts");
+    host.shutdown_blocking();
+    let has = |stream, line: &str| {
+        let line = line.to_string();
+        let output = output.clone();
+        fake_child::eventually(Duration::from_secs(20), move || {
+            output.text("player", stream).contains(&line)
+        })
+    };
+    assert!(has(Stream::Stdout, "Loading player..."), "{output:?}");
+    assert!(has(Stream::Stderr, fake_child::NOISY_STDERR), "{output:?}");
+    assert!(!output
+        .text("player", Stream::Stdout)
+        .contains(fake_child::NOISY_STDERR));
+}
+
+/// F7: a child's environment is its `env` (and `ANGZARR_SOCKET`) alone
+/// unless its entry inherits the host's: a credential the host process
+/// holds (any variable it has, `PATH` here) reaches no child the config
+/// does not pass it to.
+#[test]
+fn a_child_inherits_the_hosts_environment_only_when_configured() {
+    assert!(
+        std::env::var_os("PATH").is_some(),
+        "the test process has a PATH"
+    );
+    for inherit_env in [false, true] {
+        let names = TestFile::new("angzarr-child-env", "names");
+        let mut child = with(
+            player(mode::SERVE),
+            &[(fake_child::ENV_LOG_ENV, &names.display().to_string())],
+        );
+        child.inherit_env = inherit_env;
+        let host = started(vec![child]);
+        host.shutdown_blocking();
+        let seen = std::fs::read_to_string(&*names).expect("the child listed its environment");
+        let seen: Vec<&str> = seen.lines().collect();
+        assert!(seen.contains(&SOCKET_ENV), "{seen:?}");
+        assert!(seen.contains(&fake_child::MODE_ENV), "{seen:?}");
+        assert_eq!(seen.contains(&"PATH"), inherit_env, "{seen:?}");
+    }
+}
+
 /// How many files `dir` holds.
 fn files_in(dir: &Path) -> usize {
     std::fs::read_dir(dir).unwrap().count()
@@ -695,10 +763,12 @@ fn fake_supervisor(sockets: &Path) -> Supervisor {
                 (fake_child::NAME_ENV.to_string(), "player".to_string()),
             ]),
             dir: None,
+            inherit_env: false,
         },
         supervision: config(Vec::new()).supervision,
         socket_dir: sockets.to_path_buf(),
         link: Arc::new(crate::remote::Link::default()),
+        output: Arc::new(ToStderr),
         hooks: Hooks::default(),
     }
 }
@@ -985,10 +1055,12 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
             args: Vec::new(),
             env: Default::default(),
             dir: None,
+            inherit_env: false,
         },
         supervision: Supervision::default(),
         socket_dir: PathBuf::from("/tmp"),
         link: Arc::new(crate::remote::Link::default()),
+        output: Arc::new(ToStderr),
         hooks: Hooks::default(),
     };
     let order = supervisor(ComponentKindConfig::Aggregate);

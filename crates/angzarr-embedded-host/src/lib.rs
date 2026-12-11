@@ -10,7 +10,10 @@
 //! 1. launches the child with its launch command (the config's, or its
 //!    language's default: [`Language::launched_by`]), `ANGZARR_SOCKET` set
 //!    to the socket path the host chose (at most 103 bytes), its stdout
-//!    drained to the host's stderr;
+//!    and stderr routed where the application says ([`ChildOutput`]: by
+//!    default its stdout copied to the host's stderr, its stderr the
+//!    host's own), and its environment its config's `env` alone unless
+//!    the config has it inherit the host's (`inherit_env`);
 //! 2. waits for it to be ready: its gRPC health (`grpc.health.v1`, the
 //!    server's) reporting SERVING on that socket within the start limit,
 //!    there being no handshake line (decision 14.80), else
@@ -54,6 +57,7 @@ pub mod coordinator;
 pub mod error;
 pub mod exposure;
 pub mod host;
+pub mod output;
 pub mod probe;
 pub mod remote;
 pub mod rpc;
@@ -72,7 +76,8 @@ pub use config::{
 pub use coordinator::{BearerNotText, RemoteCoordinator};
 pub use error::{Embedded, HostError};
 pub use exposure::{Arrival, NotExposed, Unserved};
-pub use host::{ChildExit, Host};
+pub use host::{ChildExit, Host, Launcher};
+pub use output::{ChildOutput, Route, Stream, ToStderr};
 pub use probe::{probe, Input, Outcome, Probed, Step, PROBE_ROOT};
 pub use remote::{
     is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler, RemoteUpcaster,

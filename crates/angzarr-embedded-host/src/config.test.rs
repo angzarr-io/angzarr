@@ -15,6 +15,7 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
         entry: Vec::new(),
         dir: None,
         env: BTreeMap::new(),
+        inherit_env: false,
         expose: Default::default(),
         scaffold: Default::default(),
     }
@@ -60,6 +61,7 @@ fn python_defaults_to_uv_run_locked_then_its_entry() {
     player.entry = strings(&["-m", "player.serve"]);
     player.dir = Some(PathBuf::from("aggregates/player"));
     player.env = BTreeMap::from([("K".to_string(), "v".to_string())]);
+    player.inherit_env = true;
     assert_eq!(
         placed(&player),
         Ok(Placement::Remote(Launch {
@@ -67,6 +69,7 @@ fn python_defaults_to_uv_run_locked_then_its_entry() {
             args: strings(&["run", "--locked", "-m", "player.serve"]),
             dir: Some(PathBuf::from("aggregates/player")),
             env: BTreeMap::from([("K".to_string(), "v".to_string())]),
+            inherit_env: true,
         }))
     );
 }
@@ -84,6 +87,7 @@ fn a_configured_launch_overrides_the_default() {
             args: strings(&["serve.py", "--fast"]),
             dir: None,
             env: BTreeMap::new(),
+            inherit_env: false,
         }))
     );
 }
@@ -108,6 +112,7 @@ fn a_rust_aggregate_with_a_launch_is_remote() {
             args: Vec::new(),
             dir: None,
             env: BTreeMap::new(),
+            inherit_env: false,
         }))
     );
 }
@@ -143,6 +148,7 @@ fn a_loaded_language_launches_by_its_default() {
             args: strings(&["dealer.js"]),
             dir: None,
             env: BTreeMap::new(),
+            inherit_env: false,
         }))
     );
 }
@@ -295,7 +301,7 @@ mod strict {
     #[test]
     fn a_newer_file_is_refused_and_an_unstamped_one_reads() {
         assert_eq!(
-            problem(&refused("schema_version: 5\n")).0,
+            problem(&refused("schema_version: 6\n")).0,
             "angzarr-yaml-too-new"
         );
         assert_eq!(

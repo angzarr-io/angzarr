@@ -112,12 +112,20 @@ pub async fn run_with_languages(
 
 /// [`run_with_languages`] on `config`, a config already in hand rather
 /// than a file: built in code, or read by the caller
-/// ([`crate::config::parse`]).
+/// ([`crate::config::parse`]). A `supervision.socket_dir` left unset is
+/// `$XDG_RUNTIME_DIR` when it is absolute and short enough
+/// ([`crate::host::runtime_socket_dir`]), else the host's default: the
+/// one environment variable it reads.
 pub async fn run_with(
     config: HostConfig,
     languages: Languages,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<App, HostError> {
+    let mut config = config;
+    if config.supervision.socket_dir.is_none() {
+        let xdg_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+        config.supervision.socket_dir = crate::host::runtime_socket_dir(xdg_runtime_dir);
+    }
     let host = Host::launcher(config.clone())
         .languages(languages.clone())
         .start()

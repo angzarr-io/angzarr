@@ -17,6 +17,7 @@
 //! upcaster sidecar is not described and takes no input: those two steps
 //! are not run for it.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::KernelError;
@@ -28,6 +29,7 @@ use coded_diagnostic::Report;
 use crate::config::{ComponentConfig, ComponentKindConfig, Languages, Placement, Supervision};
 use crate::error::HostError;
 use crate::host::{socket_dir, ChildExit, Hooks, Supervisor, Up};
+use crate::output::ChildOutput;
 use crate::remote::{Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler};
 
 /// One step of the child protocol, as the probe takes it.
@@ -153,20 +155,23 @@ const STEPS: [Step; 5] = [
 
 /// Probe `component`, launched as its language in `languages` launches it
 /// (its `launch`, else its language's default and its `entry`), under
-/// `supervision`'s time limits, handing it `input`. Awaited on the
+/// `supervision`'s time limits (its sockets in its `socket_dir`, else
+/// [`DEFAULT_SOCKET_DIR`](crate::host::DEFAULT_SOCKET_DIR)), its output
+/// routed by `output`, handing it `input`. Awaited on the
 /// caller's tokio runtime, with its timer, until the child has ended: it
 /// starts no runtime and no thread of its own.
 pub async fn probe(
     component: &ComponentConfig,
     languages: &Languages,
     supervision: &Supervision,
+    output: Arc<dyn ChildOutput>,
     input: Input,
 ) -> Probed {
     let mut steps = Vec::new();
     let mut ran = |step: Step, outcome: Result<(), Report>| {
         steps.push((step, outcome.err().map_or(Outcome::Passed, Outcome::Failed)));
     };
-    let supervisor = match supervisor(component, languages, supervision) {
+    let supervisor = match supervisor(component, languages, supervision, output) {
         Ok(supervisor) => supervisor,
         Err(refused) => {
             ran(Step::Launch, Err(Report::of(&refused)));
@@ -252,6 +257,7 @@ fn supervisor(
     component: &ComponentConfig,
     languages: &Languages,
     supervision: &Supervision,
+    output: Arc<dyn ChildOutput>,
 ) -> Result<Supervisor, HostError> {
     let language =
         languages
@@ -267,10 +273,7 @@ fn supervisor(
             language: component.language.clone(),
         });
     };
-    let socket_dir = socket_dir(
-        supervision.socket_dir.as_deref(),
-        std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from),
-    )?;
+    let socket_dir = socket_dir(supervision.socket_dir.as_deref())?;
     Ok(Supervisor {
         aggregate: component.name.clone(),
         kind: component.kind,
@@ -278,6 +281,7 @@ fn supervisor(
         supervision: supervision.clone(),
         socket_dir,
         link: Default::default(),
+        output,
         hooks: Hooks::default(),
     })
 }

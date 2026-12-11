@@ -76,6 +76,7 @@ use crate::config::{
     ComponentKindConfig, Expose, HostConfig, Languages, Launch, Placement, Supervision,
 };
 use crate::error::HostError;
+use crate::output::{copied, stdio, ChildOutput, Stream, ToStderr};
 use crate::remote::{
     causes, Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler, RemoteUpcaster,
 };
@@ -138,6 +139,7 @@ pub struct Launcher {
     config: HostConfig,
     languages: Languages,
     runtime: Option<tokio::runtime::Handle>,
+    output: Arc<dyn ChildOutput>,
     hooks: Hooks,
 }
 
@@ -159,6 +161,13 @@ impl Launcher {
         self
     }
 
+    /// Where its children's output goes, by component and stream:
+    /// [`ToStderr`] until given.
+    pub fn output(mut self, output: Arc<dyn ChildOutput>) -> Launcher {
+        self.output = output;
+        self
+    }
+
     /// Its supervisors held at `hooks`' points.
     #[cfg(test)]
     pub(crate) fn hooks(mut self, hooks: Hooks) -> Launcher {
@@ -174,7 +183,12 @@ impl Launcher {
             Some(runtime) => runtime,
             None => tokio::runtime::Handle::try_current().map_err(|_| HostError::NoRuntime)?,
         };
-        Host::started(self.config, &self.languages, runtime, self.hooks).await
+        let launched = Launched {
+            runtime,
+            output: self.output,
+            hooks: self.hooks,
+        };
+        Host::started(self.config, &self.languages, launched).await
     }
 }
 
@@ -225,6 +239,13 @@ fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<R
         }
     }
     Ok(remote)
+}
+
+/// What a [`Launcher`] starts its host with, beside the config.
+struct Launched {
+    runtime: tokio::runtime::Handle,
+    output: Arc<dyn ChildOutput>,
+    hooks: Hooks,
 }
 
 /// What a remote component is handed back as, by its kind.
@@ -279,6 +300,7 @@ impl Host {
             config,
             languages: Languages::builtin(),
             runtime: None,
+            output: Arc::new(ToStderr),
             hooks: Hooks::default(),
         }
     }
@@ -292,18 +314,20 @@ impl Host {
     }
 
     /// The host of `config`'s remote components, each supervisor spawned on
-    /// `runtime` and held at `hooks`' points.
+    /// `launched`'s runtime, its child's output routed by its output, and
+    /// held at its hooks' points.
     async fn started(
         config: HostConfig,
         languages: &Languages,
-        runtime: tokio::runtime::Handle,
-        hooks: Hooks,
+        launched: Launched,
     ) -> Result<Host, HostError> {
+        let Launched {
+            runtime,
+            output,
+            hooks,
+        } = launched;
         let remote = remote_components(&config, languages)?;
-        let socket_dir = socket_dir(
-            config.supervision.socket_dir.as_deref(),
-            std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
-        )?;
+        let socket_dir = socket_dir(config.supervision.socket_dir.as_deref())?;
         // Dropped part-way (its caller gone), the host tells every
         // supervisor it has to stop, and one it has not taken yet sees its
         // stop dropped: either way every child started is stopped.
@@ -326,6 +350,7 @@ impl Host {
                 supervision: config.supervision.clone(),
                 socket_dir: socket_dir.clone(),
                 link: link.clone(),
+                output: output.clone(),
                 hooks: hooks.clone(),
             };
             runtime.spawn(async move {
@@ -616,10 +641,10 @@ fn spawn(command: &mut Command) -> std::io::Result<Child> {
     command.spawn()
 }
 
-/// The wait after `backoff` when a restart fails again: twice as long, up
-/// to `max`.
-fn next_backoff(backoff: Duration, max: Duration) -> Duration {
-    (backoff * 2).min(max)
+/// The wait after `backoff` when a restart fails again: `multiplier`
+/// times as long, up to `max`.
+fn next_backoff(backoff: Duration, multiplier: u32, max: Duration) -> Duration {
+    backoff.saturating_mul(multiplier).min(max)
 }
 
 /// The longest Unix socket path, in bytes: the portable minimum of
@@ -632,25 +657,33 @@ pub const MAX_SOCKET_PATH: usize =
 /// (at most 7 digits on Linux) and a counter (at most 20).
 const MAX_SOCKET_NAME: usize = "/angzarr--.sock".len() + 7 + 20;
 
+/// The directory the host puts its sockets in when its config names none
+/// (`supervision.socket_dir`): the host reads no environment for it.
+pub const DEFAULT_SOCKET_DIR: &str = "/tmp";
+
+/// The longest socket directory the host takes: one that holds its socket
+/// names within [`MAX_SOCKET_PATH`].
+const MAX_SOCKET_DIR: usize = MAX_SOCKET_PATH - MAX_SOCKET_NAME;
+
 /// Where the host puts its sockets: `configured`, refused when too long to
-/// hold the socket names; else `xdg_runtime_dir` when it is absolute and
-/// short enough; else `/tmp`.
-pub(crate) fn socket_dir(
-    configured: Option<&Path>,
-    xdg_runtime_dir: Option<PathBuf>,
-) -> Result<PathBuf, HostError> {
-    let max = MAX_SOCKET_PATH - MAX_SOCKET_NAME;
-    let fits = |dir: &Path| dir.as_os_str().len() <= max;
+/// hold the socket names; else [`DEFAULT_SOCKET_DIR`].
+pub(crate) fn socket_dir(configured: Option<&Path>) -> Result<PathBuf, HostError> {
     match configured {
-        Some(dir) if fits(dir) => Ok(dir.to_path_buf()),
+        Some(dir) if dir.as_os_str().len() <= MAX_SOCKET_DIR => Ok(dir.to_path_buf()),
         Some(dir) => Err(HostError::SocketDirTooLong {
             dir: dir.display().to_string(),
-            max_bytes: max as u64,
+            max_bytes: MAX_SOCKET_DIR as u64,
         }),
-        None => Ok(xdg_runtime_dir
-            .filter(|dir| dir.is_absolute() && fits(dir))
-            .unwrap_or_else(|| PathBuf::from("/tmp"))),
+        None => Ok(PathBuf::from(DEFAULT_SOCKET_DIR)),
     }
+}
+
+/// The runtime directory as a socket directory, from `xdg_runtime_dir`
+/// (`$XDG_RUNTIME_DIR`, which the caller reads): taken when it is absolute
+/// and short enough to hold the host's socket names. What [`crate::run`]
+/// fills an unset `supervision.socket_dir` with.
+pub fn runtime_socket_dir(xdg_runtime_dir: Option<PathBuf>) -> Option<PathBuf> {
+    xdg_runtime_dir.filter(|dir| dir.is_absolute() && dir.as_os_str().len() <= MAX_SOCKET_DIR)
 }
 
 /// The socket a child is told to serve on, its file removed when this
@@ -720,10 +753,6 @@ async fn next_health(health: &mut Option<tonic::Streaming<HealthCheckResponse>>)
     }
 }
 
-/// How often a starting child's socket is tried, beside its check
-/// interval, while nothing listens there.
-const START_POLL: Duration = Duration::from_millis(20);
-
 /// A child's health watch: its channel, and its statuses.
 type Watched = (
     tonic::transport::Channel,
@@ -768,6 +797,7 @@ async fn ready(
     let limit = Duration::from_millis(supervision.handshake_timeout_ms);
     let interval = Duration::from_millis(supervision.health_check_interval_ms);
     let deadline = Duration::from_millis(supervision.health_check_deadline_ms);
+    let start_poll = Duration::from_millis(supervision.start_poll_ms);
     let started = clock.now();
     let mut seen: Option<ServingStatus> = None;
     let not_serving = |seen: Option<ServingStatus>| HostError::NotServing {
@@ -816,7 +846,7 @@ async fn ready(
                 tokio::select! {
                     _ = child.wait() => return Err(not_serving(seen)),
                     _ = clock.sleep(pause) => {}
-                    _ = tokio::time::sleep(START_POLL) => {}
+                    _ = tokio::time::sleep(start_poll) => {}
                 }
             }
         }
@@ -915,6 +945,7 @@ pub(crate) struct Supervisor {
     pub(crate) supervision: Supervision,
     pub(crate) socket_dir: PathBuf,
     pub(crate) link: Arc<Link>,
+    pub(crate) output: Arc<dyn ChildOutput>,
     pub(crate) hooks: Hooks,
 }
 
@@ -978,7 +1009,8 @@ impl Supervisor {
                         let _ = up.send(Err(error));
                         return ChildExit::NotRunning;
                     }
-                    backoff = next_backoff(backoff, max);
+                    let multiplier = self.supervision.restart_backoff_multiplier;
+                    backoff = next_backoff(backoff, multiplier, max);
                 }
             }
             tokio::select! {
@@ -1136,22 +1168,30 @@ impl Supervisor {
 
     /// Launches the child and brings it up: [`ready`] on the socket the
     /// host chose, then its health watched and, but for a sidecar, the
-    /// child described and its descriptor checked. Its stdout is its own
-    /// output, never parsed: passed to the host's stderr from its start,
-    /// and drained so the child never blocks on a full pipe. On a failure
-    /// the child, if one started, is killed and reaped, and its socket file
-    /// removed, before the error is returned.
+    /// child described and its descriptor checked. Its stdout and stderr
+    /// are its own output, never parsed: each routed where the host's
+    /// [`ChildOutput`] says from its start, a copied one drained so the
+    /// child never blocks on a full pipe. Its environment is its launch's
+    /// `env` and `ANGZARR_SOCKET`, beside the host's own only when its
+    /// launch inherits it. On a failure the child, if one started, is
+    /// killed and reaped, and its socket file removed, before the error is
+    /// returned.
     pub(crate) async fn come_up(&self) -> Result<Up, HostError> {
         let aggregate = || self.aggregate.clone();
         let socket = SocketFile::fresh(&self.socket_dir);
+        let (stdout, stdout_into) = stdio(self.output.route(&self.aggregate, Stream::Stdout));
+        let (stderr, stderr_into) = stdio(self.output.route(&self.aggregate, Stream::Stderr));
         let mut command = Command::new(&self.launch.program);
+        if !self.launch.inherit_env {
+            command.env_clear();
+        }
         command
             .args(&self.launch.args)
             .envs(&self.launch.env)
             .env(SOCKET_ENV, &*socket)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stdout(stdout)
+            .stderr(stderr)
             .kill_on_drop(true);
         if let Some(dir) = &self.launch.dir {
             command.current_dir(dir);
@@ -1162,10 +1202,8 @@ impl Supervisor {
             kind: format!("{:?}", e.kind()),
         })?;
         let stdin = child.stdin.take();
-        let mut stdout = child.stdout.take().expect("stdout is piped");
-        tokio::spawn(async move {
-            let _ = tokio::io::copy(&mut stdout, &mut tokio::io::stderr()).await;
-        });
+        copied(child.stdout.take(), stdout_into);
+        copied(child.stderr.take(), stderr_into);
         let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms);
         let clock = self.hooks.clock();
         let sidecar = self.kind == ComponentKindConfig::Upcaster;

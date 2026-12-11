@@ -52,6 +52,7 @@ fn probed(component: ComponentConfig, input: Input) -> Probed {
         &component,
         &Languages::builtin(),
         &supervision,
+        std::sync::Arc::new(crate::ToStderr),
         input,
     ))
 }
@@ -116,6 +117,7 @@ async fn the_probe_runs_on_the_callers_runtime() {
         &aggregate("player", "player", mode::SERVE),
         &Languages::builtin(),
         &supervision,
+        std::sync::Arc::new(crate::ToStderr),
         command("player", any("/examples.blackjack.SitDown")),
     )
     .await;
@@ -312,6 +314,8 @@ fn client_pythons_child_shim_passes_every_step() {
         entry: vec!["angzarr-player".to_string()],
         dir: Some(dir),
         env: BTreeMap::new(),
+        // uv needs the host's PATH and HOME.
+        inherit_env: true,
         expose: Default::default(),
         scaffold: Default::default(),
     };
@@ -321,6 +325,7 @@ fn client_pythons_child_shim_passes_every_step() {
         &player,
         &Languages::builtin(),
         &supervision,
+        std::sync::Arc::new(crate::ToStderr),
         command(
             "player",
             any("type.googleapis.com/io.angzarr.examples.v1.DecideMove"),

@@ -117,6 +117,11 @@ pub(crate) const INPUT_ENV: &str = "ANGZARR_FAKE_INPUT";
 pub(crate) const TARGET_ENV: &str = "ANGZARR_FAKE_TARGET";
 /// The file a policy or projector logs its calls to.
 pub(crate) const LOG_ENV: &str = "ANGZARR_FAKE_LOG";
+/// A file the fake writes its environment's names to, one a line, as it
+/// starts.
+pub(crate) const ENV_LOG_ENV: &str = "ANGZARR_FAKE_ENV_LOG";
+/// The line the noisy fake writes on stderr.
+pub(crate) const NOISY_STDERR: &str = "player: noise on stderr";
 /// Its health as it starts: [`health`]'s; SERVING when unset.
 pub(crate) const HEALTH_ENV: &str = "ANGZARR_FAKE_HEALTH";
 /// The Unix socket a child reads its health from, byte by byte.
@@ -167,7 +172,8 @@ pub(crate) const SEAT_RELEASED: &str = "/test.table.v1.SeatReleased";
 pub(crate) mod mode {
     /// Serve on the socket the host chose.
     pub(crate) const SERVE: &str = "serve";
-    /// Lines of chatter on stdout, then serve.
+    /// Lines of chatter on stdout and one on stderr
+    /// ([`NOISY_STDERR`](super::NOISY_STDERR)), then serve.
     pub(crate) const NOISY: &str = "noisy";
     /// Never listen on the path; wait for stdin's end.
     pub(crate) const SILENT: &str = "silent";
@@ -249,6 +255,7 @@ pub(crate) fn aggregate(name: &str, described: &str, mode: &str) -> ComponentCon
             (NAME_ENV.to_string(), described.to_string()),
             (AGGREGATE_ENV.to_string(), name.to_string()),
         ]),
+        inherit_env: false,
         expose: Default::default(),
         scaffold: Default::default(),
     }
@@ -293,6 +300,66 @@ impl crate::host::Host {
     }
 }
 
+/// A [`ChildOutput`](crate::output::ChildOutput) that keeps what each
+/// child writes, by component and stream, as a daemon's log would.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Captured(Kept);
+
+/// What each child wrote, by component and stream.
+type Kept = std::sync::Arc<std::sync::Mutex<BTreeMap<(String, crate::output::Stream), Vec<u8>>>>;
+
+impl Captured {
+    /// What `component`'s child has written on `stream` so far.
+    pub(crate) fn text(&self, component: &str, stream: crate::output::Stream) -> String {
+        let kept = self.0.lock().unwrap();
+        let bytes = kept.get(&(component.to_string(), stream));
+        String::from_utf8_lossy(bytes.map_or(&[][..], Vec::as_slice)).into_owned()
+    }
+}
+
+impl crate::output::ChildOutput for Captured {
+    fn route(&self, component: &str, stream: crate::output::Stream) -> crate::output::Route {
+        crate::output::Route::Into(Box::pin(Keeping {
+            kept: self.0.clone(),
+            key: (component.to_string(), stream),
+        }))
+    }
+}
+
+/// A writer into one stream's place in a [`Captured`].
+struct Keeping {
+    kept: Kept,
+    key: (String, crate::output::Stream),
+}
+
+impl tokio::io::AsyncWrite for Keeping {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let mut kept = self.kept.lock().unwrap();
+        kept.entry(self.key.clone())
+            .or_default()
+            .extend_from_slice(buf);
+        std::task::Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
 /// Whether `holds` comes to hold within `limit`, asked every 10 ms: for
 /// what a host's supervisors do on their runtime after a call has
 /// returned (a dropped host's children stopping).
@@ -329,6 +396,7 @@ pub(crate) fn config(aggregates: Vec<ComponentConfig>) -> HostConfig {
             unhealthy_restart_limit: 3,
             unhealthy_reset_ms: 3_600_000,
             socket_dir: None,
+            ..Supervision::default()
         },
     }
 }
@@ -340,6 +408,12 @@ fn entry() {
         return;
     };
     let name = std::env::var(NAME_ENV).unwrap_or_default();
+    if let Some(log) = std::env::var_os(ENV_LOG_ENV) {
+        let names: Vec<String> = std::env::vars_os()
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        std::fs::write(log, names.join("\n")).unwrap();
+    }
     if mode == mode::DEAF {
         // SAFETY: setting a signal's disposition to SIG_IGN installs no
         // handler code; nothing else here touches SIGTERM.
@@ -368,6 +442,7 @@ fn entry() {
         mode::NOISY => {
             say("Loading player...");
             say("");
+            eprintln!("{NOISY_STDERR}");
             serve(name, false, false)
         }
         mode::CLOSES_STDOUT => serve(name, true, false),
