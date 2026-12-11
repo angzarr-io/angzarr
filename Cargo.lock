@@ -204,6 +204,7 @@ dependencies = [
  "angzarr-proto",
  "angzarr-router",
  "angzarr-store-sqlite",
+ "angzarr-store-transfer",
  "coded-diagnostic",
  "prost",
  "prost-types",

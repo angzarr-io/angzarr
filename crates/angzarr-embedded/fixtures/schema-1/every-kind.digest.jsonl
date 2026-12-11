@@ -1,0 +1,3 @@
+{"cover":{"domain":"account","root":{"value":"CgoKCgoKCgoKCgoKCgoKAQ=="}},"head":"4","state":{"@type":"/toy.account.v1.AccountState","cents":"649","open":true}}
+{"cover":{"domain":"account","root":{"value":"CgoKCgoKCgoKCgoKCgoKAg=="}},"head":"4","state":{"@type":"/toy.account.v1.AccountState","cents":"5"}}
+{"cover":{"domain":"account","edition":"what-if","root":{"value":"CgoKCgoKCgoKCgoKCgoKAQ=="}},"head":"6","state":{"@type":"/toy.account.v1.AccountState","cents":"689","open":true}}
