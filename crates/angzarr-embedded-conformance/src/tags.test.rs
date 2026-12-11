@@ -157,6 +157,17 @@ const UNBOUND_CAUSE_NOT_IN_BOOK: Tag = Tag {
     why: "slice 7d-kernel: a process manager answering events is not run yet (it is an aggregate), so its events' causes are not checked against its book; a policy's are",
 };
 
+/// A process manager's step held for a transient cause: its instance's
+/// stream not forked in the trigger's edition (decision 14.152). The
+/// kernel refuses the step before business code and holds the position,
+/// as it holds a fact's sender; the longer, transient bound at which the
+/// trigger is dead-lettered and the position moves on is built with
+/// policies on their own tasks (task gloomy-widget).
+const UNBOUND_PM_TRANSIENT: Tag = Tag {
+    name: "unbound_pm_transient",
+    why: "the transient bound is built with policies on their own tasks (gloomy-widget): a process manager's step whose instance is not forked in the edition holds its position and is never dead-lettered yet",
+};
+
 /// A fact failing for a transient cause, retried within the longer bound,
 /// then dead-lettered as `rejected_fact` (decisions 14.148 and 14.149):
 /// the kernel parks a fact its destination's bug fails at the retry cap
@@ -220,6 +231,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1032", NO_DLQ_ADMIN),
     // edition_forks.feature
     ("C-1051", SLICE_7D_FACT_STALL),
+    ("C-1110", UNBOUND_PM_TRANSIENT),
     ("C-0628", NO_EDITION_ADMIN),
     ("C-0631", NO_EDITION_ADMIN),
     ("C-0812", NO_EDITION_ADMIN),
