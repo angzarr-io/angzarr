@@ -52,7 +52,7 @@
 //!   step is done and the chain goes on, as for a fact dead-lettered at its
 //!   destination.
 //! - **Projectors run inline** on what each step wrote, each the
-//!   projector port ([`Registry::projector_handler`]; a marked-up one,
+//!   projector port ([`Registry::projector_handler`]; a generated one,
 //!   [`Registry::projector`]; one in another process): its failures, by
 //!   their class (retried, then dead-lettered, or dead-lettered at once),
 //!   are the caller's [`Failure::Projection`]. A failing projection never

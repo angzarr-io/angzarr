@@ -41,8 +41,8 @@ use super::payload::{type_name, Payload};
 /// report is its key (the refusal's fully-qualified type) with no args.
 /// The refusing aggregate recorded nothing.
 ///
-/// An aggregate's handler in this process refused with a value (a marked-up
-/// aggregate's `Refuses` choice, a hand-written aggregate's own), which is kept
+/// An aggregate's handler in this process refused with a value (a generated
+/// aggregate's refusal or choice of refusals, a hand-written aggregate's own), which is kept
 /// beside the object, to match as a value ([`Rejected::rejection`]); a
 /// refusal from another process is its object alone. Two rejections are
 /// equal when their objects are.

@@ -32,7 +32,7 @@ use ::angzarr_embedded::angzarr_router::error::CodedError;
 use ::angzarr_embedded::angzarr_router::router::CommandHandler;
 use ::angzarr_embedded::markup::{
     self, CommandTarget, Commands, Context, Decides, DomainMessage, EventSource, Failed, Ingests,
-    Policy, PolicyContext, Refusing, Routed, TypeName, TypedRefusal, Unrefusable,
+    Policy, PolicyContext, Routed, TypeName, TypedRefusal, Unrefusable,
 };
 use ::angzarr_embedded::v1::{
     command_page, ClientProvenance, CommandBook, CommandPage, Cover, DeliveryOutcome, EventBook,
@@ -373,11 +373,6 @@ impl markup::Fails<Counter> for BumpRefuses {
     }
 }
 
-impl Refusing<Bump> for Counter {
-    type Refuses = BumpRefuses;
-    const REFUSES: &'static [TypeName] = &[TypeName::of::<wire::NotPositive>()];
-}
-
 /// A running total, written by hand.
 #[derive(Clone, Debug, Default)]
 pub struct Counter {
@@ -420,11 +415,24 @@ impl Aggregate for Counter {
         }
     }
 
-    /// As `#[aggregate]` emits it: Bump declares its refusal, Note none.
+    /// Bump declares its refusal, Note none; each emits every event.
     fn commands() -> Vec<::angzarr_embedded::v1::CommandDescriptor> {
+        let command =
+            |name: TypeName, refuses: Vec<String>| ::angzarr_embedded::v1::CommandDescriptor {
+                type_name: name.full_name(),
+                refuses,
+                emits: vec![
+                    TypeName::of::<wire::Bumped>().full_name(),
+                    TypeName::of::<wire::Noted>().full_name(),
+                ],
+                ..Default::default()
+            };
         vec![
-            markup::refusing::<Counter, Bump>(),
-            markup::unrefusing::<Counter, Note>(),
+            command(
+                TypeName::of::<wire::Bump>(),
+                vec![TypeName::of::<wire::NotPositive>().full_name()],
+            ),
+            command(TypeName::of::<wire::Note>(), Vec::new()),
         ]
     }
 }

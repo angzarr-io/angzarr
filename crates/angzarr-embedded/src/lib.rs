@@ -138,7 +138,7 @@ mod wire;
 #[path = "toys.test.rs"]
 pub(crate) mod toys;
 
-// An aggregate and a policy written by hand, with no macro, through
+// An aggregate and a policy written by hand, through
 // markup's public functions alone, on angzarr-embedded as a dependent sees it.
 #[cfg(test)]
 #[path = "hand_written.test.rs"]

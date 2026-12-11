@@ -17,7 +17,6 @@ members = [
     "crates/angzarr-embedded-conformance",
     "crates/angzarr-embedded-host",
     "crates/angzarr-embedded-host-config",
-    "crates/angzarr-embedded-macros",
     "crates/angzarr-embedded-runner",
     "crates/angzarr-ports",
     "crates/angzarr-proto",

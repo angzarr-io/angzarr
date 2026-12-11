@@ -61,7 +61,7 @@ struct Handler {
 }
 
 /// A registered projector: the projector port, angzarr-router's
-/// `ProjectorHandler` (a marked-up one through [`markup::Projected`]),
+/// `ProjectorHandler` (a generated one through [`markup::Projected`]),
 /// with the aggregates whose committed events it is run for.
 pub(crate) struct ProjectorEntry {
     pub(crate) name: String,
@@ -149,7 +149,7 @@ impl Registry {
         self.typed::<D>(descriptor, upcaster, fresh, handlers)
     }
 
-    /// The descriptor of marked-up `D`, as its markup declares it: a
+    /// The descriptor of generated `D`, as its markup declares it: a
     /// process manager if it has `starting` types.
     fn marked_up<D: Aggregate>(starting: Option<BTreeSet<String>>) -> ComponentDescriptor {
         let aggregate = D::NAME.to_string();
@@ -160,7 +160,7 @@ impl Registry {
                     aggregate: aggregate.clone(),
                     state: Some(state),
                     starting_types: starting.into_iter().collect(),
-                    events: markup::every_event::<D>(),
+                    events: D::events().into_iter().map(|e| e.type_name).collect(),
                     ..ProcessManagerDescriptor::default()
                 })
             }
@@ -297,7 +297,7 @@ impl Registry {
         Ok(self)
     }
 
-    /// Register the marked-up aggregate `D` (angzarr-embedded-macros' `#[aggregate]`)
+    /// Register the generated aggregate `D` (angzarr-codegen's adapter)
     /// with `factory`, which builds every fresh instance: `D::default` for
     /// one with no configuration, or a closure over immutable reference
     /// configuration (`registry.aggregate::<Wallet>(move || Wallet::with(config.clone()))`).
@@ -340,7 +340,7 @@ impl Registry {
         )
     }
 
-    /// Register the marked-up process manager `P` (`#[process_manager]`)
+    /// Register the generated process manager `P` (angzarr-codegen's adapter)
     /// with `factory`, which builds every fresh instance. A process manager
     /// is an aggregate, registered as [`Registry::aggregate`] registers one
     /// (its crate's build version, an empty upcaster), on the router's
@@ -364,7 +364,7 @@ impl Registry {
         )
     }
 
-    /// Register `policy`, written by hand or marked up (`#[policy]`), as the
+    /// Register `policy`, written by hand or generated, as the
     /// router's table for it ([`PolicyDispatch`]): ONE list, in
     /// registration order, which is the order the kernel runs every policy
     /// of a source in, for each of its events. Refused for a name
@@ -462,8 +462,8 @@ impl Registry {
         self.handlers.get(aggregate).map(|h| &*h.dispatch)
     }
 
-    /// Register `projector`, the ONE instance of a marked-up projector
-    /// (`#[projector]`) this process runs, holding its ports, on the
+    /// Register `projector`, the ONE instance of a generated projector
+    /// this process runs, holding its ports, on the
     /// projector port ([`markup::Projected`]), for its sources
     /// ([`AsyncProjector::SOURCES`]): as [`Registry::projector_handler`]
     /// registers any projector.
@@ -477,7 +477,7 @@ impl Registry {
     /// Register `projector`, on the projector port, angzarr-router's
     /// `ProjectorHandler` (one in another process, behind its
     /// `ProjectorService`: the host's remote projector; one written by
-    /// hand; a marked-up one, [`Registry::projector`]), projecting the
+    /// hand; a generated one, [`Registry::projector`]), projecting the
     /// events of every aggregate of `sources`, at least one. The kernel runs
     /// it inline: after each commit that records events of any of them, it
     /// hands it each committed book of them, a stream's book at a time, and

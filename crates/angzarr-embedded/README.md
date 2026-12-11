@@ -37,8 +37,8 @@ policies (`BusPolicy`) from the store, over its own transport or any other
   book at a time: ONE port (angzarr-router's `ProjectorHandler`), run
   inline on each commit or caught up from the store (`CatchUp`), its
   positions per stream, held in memory or stored.
-- Markup (angzarr-embedded-macros) generates an aggregate's, policy's or projector's glue
-  from a hand-written impl.
+- angzarr-codegen's adapters implement the kernel traits for each
+  component declared in its proto, over `markup`'s public functions.
 
 One input (a command, `Kernel::handle`, or a fact, `Kernel::record`),
 end to end, in angzarr's normative order: validate (`check`, its

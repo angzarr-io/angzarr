@@ -1,5 +1,5 @@
 //! Helpers for `build.rs`: angzarr's settings for prost types ([`wire`]),
-//! and the generated domain layer for marked-up components
+//! and the generated domain layer for generated components
 //! ([`markup_domain`]), adapters ([`adapters`]), descriptors
 //! ([`descriptors`]) and component registration ([`register`]), written
 //! to `OUT_DIR`, never into the source tree. And the one thing written into

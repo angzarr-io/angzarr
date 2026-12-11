@@ -69,7 +69,6 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::markup::projecting",
     "angzarr_embedded::markup::ProjectionContext",
     "angzarr_embedded::markup::Refused",
-    "angzarr_embedded::markup::Refuses",
     "angzarr_embedded::markup::Report",
     "angzarr_embedded::markup::Report::of",
     "angzarr_embedded::markup::restore_wire",

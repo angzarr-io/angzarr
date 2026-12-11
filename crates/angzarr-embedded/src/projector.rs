@@ -2,7 +2,7 @@
 //!
 //! A projector is angzarr-router's [`ProjectorHandler`]: handed a book of
 //! one stream's events, it answers a `Projection`. A hand-written one, a
-//! marked-up one (`#[projector]`, through [`markup::Projected`](super::markup::Projected)) and a
+//! generated one (through [`markup::Projected`](super::markup::Projected)) and a
 //! remote one (a child's `ProjectorService`, the host's) are the same
 //! port, and run any of these ways:
 //!

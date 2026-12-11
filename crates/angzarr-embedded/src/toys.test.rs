@@ -311,6 +311,14 @@ named!(
     }
 );
 
+/// The full names of every event of `D` (its `Event`'s types): what a toy
+/// declares each of its inputs may emit.
+fn every_event<D: Aggregate>() -> Vec<String> {
+    (<D::Event as Payload>::type_urls().iter())
+        .map(|url| crate::type_name(url).to_string())
+        .collect()
+}
+
 /// Every command of toy `D`, as its descriptor lists it: STRICT, declaring
 /// the toy refusal every toy refuses with.
 pub fn toy_commands<D: Aggregate>() -> Vec<crate::v1::CommandDescriptor> {
@@ -320,7 +328,7 @@ pub fn toy_commands<D: Aggregate>() -> Vec<crate::v1::CommandDescriptor> {
             type_name: crate::type_name(url).to_string(),
             conflict: crate::v1::ConflictMode::Unspecified as i32,
             refuses: vec![ToyRefusal::full_name()],
-            emits: crate::markup::every_event::<D>(),
+            emits: every_event::<D>(),
             ..Default::default()
         })
         .collect()
@@ -353,7 +361,7 @@ pub fn toy_facts<D: Aggregate>() -> Vec<crate::v1::FactDescriptor> {
     (<D::Fact as Payload>::type_urls().iter())
         .map(|url| crate::v1::FactDescriptor {
             type_name: crate::type_name(url).to_string(),
-            emits: crate::markup::every_event::<D>(),
+            emits: every_event::<D>(),
             ..Default::default()
         })
         .collect()
@@ -422,7 +430,7 @@ pub fn descriptor_of<D: Aggregate>(
                 aggregate,
                 state,
                 starting_types: starting.iter().map(|t| t.to_string()).collect(),
-                events: crate::markup::every_event::<D>(),
+                events: every_event::<D>(),
                 ..Default::default()
             })
         }

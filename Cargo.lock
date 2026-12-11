@@ -234,18 +234,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "angzarr-embedded-macros"
-version = "0.1.0"
-dependencies = [
- "angzarr-embedded",
- "coded-diagnostic",
- "proc-macro2",
- "prost",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "angzarr-embedded-runner"
 version = "0.1.0"
 dependencies = [

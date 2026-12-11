@@ -423,7 +423,7 @@ ignored. The state is a domain type and the anchor the prost message: a
 snapshot that decodes but is not a valid state (`restore` refuses it) is
 not offered, and the stream is replayed (`Stream::resume`, handed one
 directly, reports it unreadable, `PayloadError::Invalid`). A state that is itself
-a prost message is its own anchor. A marked-up aggregate implements
+a prost message is its own anchor. A generated aggregate implements
 `markup::Snapshots` (the same two methods over the anchor's domain type),
 and the markup writes its `State`; the test fixtures write it by hand
 (`src/toys.test.rs`).
@@ -520,8 +520,8 @@ before it is handed over, through `D::apply`, and answers
 (`with_state_codec`: a delivered starting state restored onto a fresh
 state, and the state every answer carries, as `State::snapshot` offers it:
 an answer whose state offers none carries none). The aggregate's
-handlers are registered on it: `#[aggregate]` and `#[process_manager]`
-generate them (`markup::Routed`); a hand-written aggregate registers its own
+handlers are registered on it: a generated adapter's `markup::Routed`
+registers them; a hand-written aggregate registers its own
 (`on_command`, whose handler answers an `Emit` or a refusal, and
 `on_fact`, whose handler answers the router's `Result<FactEmit, Bug>`: a
 fact is never refused, its one failure a classified bug).
@@ -531,12 +531,12 @@ process behind one) with its `ComponentDescriptor`. `Kernel::handle_any`
 handles books for such an aggregate.
 
 **Where a descriptor comes from** (decision 14.42: no component carries
-one; they are generated). A marked-up process manager's starting types are
-its markup's: the macro generates `markup::ProcessManager::STARTS` from the
-inputs marked `starts`, the same list angzarr-build writes into its
-descriptor, and `Registry::process_manager` reads it. A typed aggregate's
+one; they are generated). A generated process manager's starting types are
+its proto's: the generated adapter's `markup::ProcessManager::STARTS` lists
+the inputs its proto marks starting, the same list angzarr-build writes
+into its descriptor, and `Registry::process_manager` reads it. A typed aggregate's
 state descriptor is its anchor's (`State::Anchor`) and its rules version
-`D::RULES_VERSION`, which the markup gives as its crate's
+`D::RULES_VERSION`, which the generated adapter gives as its crate's
 `CARGO_PKG_VERSION`: the version angzarr-build writes into its
 descriptor. An aggregate registered by `Registry::command_handler` is given
 its descriptor: an application's, decoded from the `angzarr-descriptors.rs`
@@ -614,7 +614,7 @@ being polled alone, so concurrent dispatches never see each other's. A
 failure under a status is not a refusal: it is `KernelError::Router`,
 keeping its code, status and args.
 
-A marked-up command handler or continuation step fails with
+A generated command handler or continuation step fails with
 `markup::Failed`, one variant per class:
 
 - `Failed::Rejected`: a typed refusal, the answer's refused arm. A
@@ -662,7 +662,7 @@ origin, or a reaction's `Produced`), its id and correlation, an
 AGGREGATE_HANDLES command's window, and the instant the
 input was accepted at, its `recorded_at` (`max(Sampled::now, the stream's
 last)`): the kernel stamps it on the `HandleRequest`, the events are
-recorded at it, and a marked-up handler's `Context` reads it there.
+recorded at it, and a generated handler's `Context` reads it there.
 
 **Facts** are recorded, never refused (`Kernel::record`, a
 `RecordRequest` through the handler's `Record`): a fact handler returns
@@ -780,7 +780,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
 ```
 
 - **One policy trait, one list.** A hand-written policy implements
-  `Policy`; `#[policy]` generates the same impl. Every policy is registered
+  `Policy`; a generated adapter implements the same trait. Every policy is registered
   in the registry's one list, and for each event of a source, every policy
   of that source runs in the order registered.
 - **React once per trigger.** The kernel calls a policy once per triggering
@@ -866,7 +866,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   trigger and correlation, so a policy may forward only some events.
 - **A policy's error is a bug.** Policies should not fail for business
   reasons: they react to events the application's own aggregates created, so
-  an `Err` is a bug. `on_event`'s error (a marked-up policy's handler's, or
+  an `Err` is a bug. `on_event`'s error (a generated policy's handler's, or
   a marked event that does not decode) and `on_refused`'s (its ReactToRefusal
   callback's) fail the step as `StepError::PolicyFailed`, a defect
   (`Recovery::Bug`), never a business `Rejected`: the step is dead-lettered
@@ -902,7 +902,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
 
 A projector is ONE port, angzarr-router's `ProjectorHandler`: handed a
 book of one stream's events (`ProjectRequest`), it answers a
-`Projection`. A hand-written one, a marked-up one (`#[projector]`, through
+`Projection`. A hand-written one, a generated one (through
 `markup::Projected`, its one instance handed each page it marks) and a
 remote one (a child's `ProjectorService`) are the same port, with one rule
 for failures (decision 14.41: a bug dead-lettered at once; a retryable
@@ -911,7 +911,7 @@ is its bug). It
 runs two ways, and a third on [the bus](#the-bus):
 
 - **Inline**, registered (`Registry::projector_handler`, or
-  `Registry::projector` for a marked-up one): after each step, it is handed
+  `Registry::projector` for a generated one): after each step, it is handed
   the step's committed book of each of its sources, and awaited before the
   call returns; a failure is the caller's `Failure::Projection`, and the
   commit stands.

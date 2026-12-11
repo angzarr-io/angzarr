@@ -59,7 +59,7 @@ use super::store::{
     Watch, Write,
 };
 
-/// A policy a bus serves, never the registry: written by hand or marked up
+/// A policy a bus serves, never the registry: written by hand or generated
 /// ([`BusPolicy::new`]), as angzarr-router's dispatch table
 /// ([`BusPolicy::dispatch`]) or its `PolicyComponent`
 /// ([`BusPolicy::component`]), as [`Registry::policy`](super::Registry::policy)

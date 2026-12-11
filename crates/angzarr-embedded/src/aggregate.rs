@@ -21,8 +21,8 @@ use angzarr_router::PageContext;
 /// passes it and the state restores it. A state that keeps both defaults
 /// offers none and restores none, so its streams are always replayed from
 /// the start, a snapshot an earlier build of it stored ignored. angzarr's generator
-/// (`angzarr_build`) and the markup (`#[aggregate]`, through
-/// [`markup::Snapshots`](super::markup::Snapshots)) write the impl.
+/// (`angzarr_build`) writes the impl, through
+/// [`markup::Snapshots`](super::markup::Snapshots).
 pub trait State: Default + Clone + Send + 'static {
     /// The component's anchor, the prost message the state is registered
     /// and snapshotted as.
@@ -36,7 +36,7 @@ pub trait State: Default + Clone + Send + 'static {
     }
 
     /// Overwrite this instance's state with what `anchor`, a snapshot's,
-    /// holds, keeping whatever it does not (a marked-up aggregate's
+    /// holds, keeping whatever it does not (a generated aggregate's
     /// immutable configuration, from the registry's factory): resuming
     /// builds a fresh instance, then restores it. A wire value need not be
     /// a valid state (a required field absent, an enum value the aggregate
@@ -95,8 +95,8 @@ impl Diagnostic for NotSnapshotted {
 /// handlers are angzarr-router's: an aggregate is dispatched by the router's
 /// `AggregateDispatch` over its state, built by the kernel from this
 /// description ([`Registry::register`](super::Registry::register)), its
-/// command and fact handlers registered on it (`#[aggregate]` and
-/// `#[process_manager]` generate them).
+/// command and fact handlers registered on it (a generated adapter's
+/// [`Routed`](super::markup::Routed) registers them).
 ///
 /// - **Payloads are prost messages.** Commands, facts and events are
 ///   [`Payload`]s, packed as `Any` by type URL; the state is a [`State`].
