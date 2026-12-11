@@ -57,6 +57,7 @@ map-not-a-mapping = map over "{ $key }": not a mapping
 map-not-a-sequence = map over "{ $key }": not a sequence
 map-item = { $key }[{ $index }]: { $error }
 step-root-not-a-mapping = the step left the root not a mapping
+retired = { $at }: "{ $was }" is no longer read; write "{ $now }" in its place
 
 ## Migration chains.
 

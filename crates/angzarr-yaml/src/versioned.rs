@@ -97,6 +97,13 @@ pub enum MigrationError {
     },
     /// The step left the root something other than a mapping.
     RootNotAMapping,
+    /// `was`, at `at`, is a shape the current version no longer reads,
+    /// and is not translated: the file is edited to write `now` instead.
+    Retired {
+        at: String,
+        was: String,
+        now: String,
+    },
     /// The caller's own error, with the caller's own code: see
     /// [`MigrationError::game`].
     Game(Report),
@@ -140,6 +147,7 @@ impl Diagnostic for MigrationError {
             MigrationError::MapNotASequence { .. } => code!("map-not-a-sequence"),
             MigrationError::Item { .. } => code!("map-item"),
             MigrationError::RootNotAMapping => code!("step-root-not-a-mapping"),
+            MigrationError::Retired { .. } => code!("retired"),
             MigrationError::Game(report) => report.code(),
         }
     }
@@ -171,6 +179,9 @@ impl Diagnostic for MigrationError {
                 ]
             }
             MigrationError::RootNotAMapping => vec![],
+            MigrationError::Retired { at, was, now } => {
+                vec![("at", s(at)), ("was", s(was)), ("now", s(now))]
+            }
             MigrationError::Game(report) => report.args(),
         }
     }
@@ -1093,6 +1104,11 @@ fn migration_samples() -> Vec<MigrationError> {
             error: Box::new(MigrationError::DefaultNotAMapping { key: s("hp") }),
         },
         MigrationError::RootNotAMapping,
+        MigrationError::Retired {
+            at: s("units[0].kind"),
+            was: s("tank"),
+            now: s("vehicle"),
+        },
     ]
 }
 
