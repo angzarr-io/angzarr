@@ -13,7 +13,7 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::router::{CommandHandler, ProjectorHandler};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
-    CommandPage, ComponentDescriptor, Cover, StateDescriptor, Uuid,
+    CommandDescriptor, CommandPage, ComponentDescriptor, Cover, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{Any, Failure, KernelError, Registry, Sampled, Timestamp, Wait};
 
@@ -165,6 +165,8 @@ impl CommandHandler for Meeting {
     }
 }
 
+/// The meeting as its descriptor lists it: `Meet`, emitting [`MET`], so
+/// the kernel's declaration check accepts what it decides.
 fn meeting_descriptor() -> ComponentDescriptor {
     ComponentDescriptor {
         name: "meeting".to_string(),
@@ -174,6 +176,11 @@ fn meeting_descriptor() -> ComponentDescriptor {
             state: Some(StateDescriptor {
                 type_name: "test.meeting.v1.State".to_string(),
             }),
+            commands: vec![CommandDescriptor {
+                type_name: "test.meet.v1.Meet".to_string(),
+                emits: vec![MET[1..].to_string()],
+                ..CommandDescriptor::default()
+            }],
             ..AggregateDescriptor::default()
         })),
     }
