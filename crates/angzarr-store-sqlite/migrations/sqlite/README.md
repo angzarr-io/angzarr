@@ -49,3 +49,13 @@ read walks an edition stream back through its ancestors in SQL. A purge appends 
 tombstone at the head before deleting the events below it, so a stream is
 dense from 0 or from its latest tombstone. It touches no row, so the
 backfills and the wire stamp do not know of it.
+
+Migration 0011 lets an import (angzarr-ports' `Import`) land a stream as
+purges left it, which 0010's trigger refuses: one starting at its tombstone,
+or an ended edition stream holding its fork, a hole, its end and its
+tombstone. It adds the one-row table `bulk_load` and re-creates
+`events_run_on` with the same check, skipped while `bulk_load` holds a row.
+The import checks every stream's shape before inserting any row
+(`angzarr_ports::import::plan`), sets the mark inside its own transaction,
+inserts the pages, and deletes the mark before it commits, so no other
+write or reader ever sees it.

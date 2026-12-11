@@ -226,6 +226,24 @@ pub(crate) const EXPORT_DEAD_LETTERS: &str =
     "SELECT domain, edition, root, at_kind, at, component, letter FROM dead_letters \
      ORDER BY domain, edition, root, at_kind, at, component";
 
+/// One row if the store holds anything an import refuses to land over: an
+/// event, a snapshot, a position above 0, a pending outbox entry or a dead
+/// letter.
+pub(crate) const HOLDS_ANY_ROW: &str = "SELECT 1 WHERE EXISTS (SELECT 1 FROM events) \
+     OR EXISTS (SELECT 1 FROM snapshots) OR EXISTS (SELECT 1 FROM positions WHERE next > 0) \
+     OR EXISTS (SELECT 1 FROM outbox) OR EXISTS (SELECT 1 FROM dead_letters)";
+
+/// Mark the import's transaction as a bulk load: migration 0011's trigger
+/// lets its rows through, their shape checked before any is inserted.
+pub(crate) const BULK_LOAD_BEGIN: &str = "INSERT INTO bulk_load (id) VALUES (1)";
+
+/// The import's mark, removed before it commits.
+pub(crate) const BULK_LOAD_END: &str = "DELETE FROM bulk_load";
+
+/// An imported position, into a store with none.
+pub(crate) const IMPORT_POSITION: &str =
+    "INSERT INTO positions (domain, edition, root, handler, next) VALUES (?1, ?2, ?3, ?4, ?5)";
+
 /// Clear one pending entry by its id, if its origin is `?2`.
 pub(crate) const CLEAR: &str = "DELETE FROM outbox WHERE id = ?1 AND origin = ?2";
 

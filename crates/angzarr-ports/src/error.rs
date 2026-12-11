@@ -136,6 +136,27 @@ pub enum StoreError {
     /// as the adapter names it: a backup never overwrites. Nothing was
     /// written.
     BackupExists { target: String },
+    /// An import ([`Import`](crate::Import)) into a store that holds a
+    /// row: an import lands only into an empty store. Nothing was written.
+    ImportTargetNotEmpty,
+    /// An import holding a second row of one key on `stream`: a second
+    /// snapshot, a second position of one handler (`place`, the
+    /// handler), or a second dead letter of one key (`place`, its place
+    /// and component). An import is one file into an empty store, so a
+    /// duplicate is a bad file. Nothing was written.
+    ImportDuplicateRow {
+        stream: Box<Cover>,
+        kind: String,
+        place: String,
+    },
+    /// An import's snapshot of `stream` at `sequence`, at or past the
+    /// stream's head as imported (`head`): it holds events the import does
+    /// not. Nothing was written.
+    ImportSnapshotPastHead {
+        stream: Box<Cover>,
+        sequence: u64,
+        head: u64,
+    },
     /// A store a newer wire package wrote (decision 14.113): its stamp's
     /// newest version, `stamped`, is beyond the newest this build decodes,
     /// `build`. Refused at open, untouched: run a build at least as new.
@@ -250,6 +271,16 @@ impl StoreError {
         }
     }
 
+    /// A second `kind` row (`snapshot`, `position`, `dead-letter`) of one
+    /// key on `stream`, `place` naming it within the stream.
+    pub fn import_duplicate_row(stream: impl Into<Cover>, kind: &str, place: &str) -> StoreError {
+        StoreError::ImportDuplicateRow {
+            stream: Box::new(stream.into()),
+            kind: kind.to_string(),
+            place: place.to_string(),
+        }
+    }
+
     pub fn edition_ended(stream: impl Into<Cover>) -> StoreError {
         StoreError::EditionEnded {
             stream: Box::new(stream.into()),
@@ -268,7 +299,9 @@ impl StoreError {
             | StoreError::UnknownEdition { stream }
             | StoreError::EditionNotForked { stream }
             | StoreError::EditionAlreadyForked { stream }
-            | StoreError::EditionEnded { stream } => Some(stream),
+            | StoreError::EditionEnded { stream }
+            | StoreError::ImportDuplicateRow { stream, .. }
+            | StoreError::ImportSnapshotPastHead { stream, .. } => Some(stream),
             StoreError::Unavailable(_)
             | StoreError::ForeignRow { .. }
             | StoreError::EditionNameRequired
@@ -280,6 +313,7 @@ impl StoreError {
             | StoreError::MigrationUnknown { .. }
             | StoreError::MigrationIrreversible { .. }
             | StoreError::BackupExists { .. }
+            | StoreError::ImportTargetNotEmpty
             | StoreError::WireNewerThanBuild { .. }
             | StoreError::WireUnknownVersion { .. }
             | StoreError::WireLegacyTransient { .. } => None,
@@ -396,6 +430,9 @@ impl StoreError {
                 code!("store-migration-irreversible")
             }
             StoreError::BackupExists { .. } => code!("store-backup-exists"),
+            StoreError::ImportTargetNotEmpty => code!("store-import-target-not-empty"),
+            StoreError::ImportDuplicateRow { .. } => code!("store-import-duplicate-row"),
+            StoreError::ImportSnapshotPastHead { .. } => code!("store-import-snapshot-past-head"),
             StoreError::WireNewerThanBuild { .. } => code!("store-wire-newer-than-build"),
             StoreError::WireUnrecognised { .. } => code!("store-wire-unrecognised"),
             StoreError::WireUnknownVersion { .. } => code!("store-wire-unknown-version"),
@@ -477,6 +514,10 @@ impl StoreError {
                 vec![("version", Arg::Uint(*version))]
             }
             StoreError::BackupExists { target } => vec![("target", Arg::Str(target.clone()))],
+            StoreError::ImportTargetNotEmpty => Vec::new(),
+            StoreError::ImportDuplicateRow { .. } | StoreError::ImportSnapshotPastHead { .. } => {
+                self.import_args()
+            }
             StoreError::WireNewerThanBuild { stamped, build } => vec![
                 ("stamped", Arg::Uint(u64::from(*stamped))),
                 ("build", Arg::Uint(u64::from(*build))),
@@ -503,6 +544,31 @@ impl StoreError {
         }
     }
 
+    /// The args of an import's refusals of a bad file.
+    fn import_args(&self) -> Vec<(&'static str, Arg)> {
+        match self {
+            StoreError::ImportDuplicateRow {
+                stream,
+                kind,
+                place,
+            } => vec![
+                ("stream", stream_arg(stream)),
+                ("kind", Arg::Str(kind.clone())),
+                ("place", Arg::Str(place.clone())),
+            ],
+            StoreError::ImportSnapshotPastHead {
+                stream,
+                sequence,
+                head,
+            } => vec![
+                ("stream", stream_arg(stream)),
+                ("sequence", Arg::Uint(*sequence)),
+                ("head", Arg::Uint(*head)),
+            ],
+            _ => Vec::new(),
+        }
+    }
+
     /// What the caller does about it.
     pub fn recovery(&self) -> Recovery {
         match self {
@@ -519,9 +585,12 @@ impl StoreError {
             | StoreError::EditionNotFound { .. } => Recovery::Invalid,
             StoreError::EditionNotForked { .. }
             | StoreError::EditionAlreadyForked { .. }
-            | StoreError::EditionEnded { .. } => Recovery::Invalid,
+            | StoreError::EditionEnded { .. }
+            | StoreError::ImportDuplicateRow { .. }
+            | StoreError::ImportSnapshotPastHead { .. } => Recovery::Invalid,
             StoreError::NewerThanBuild { .. }
             | StoreError::BackupExists { .. }
+            | StoreError::ImportTargetNotEmpty
             | StoreError::MigrationUnknown { .. }
             | StoreError::MigrationIrreversible { .. }
             | StoreError::WireNewerThanBuild { .. }
@@ -628,6 +697,13 @@ pub(crate) fn samples() -> Vec<StoreError> {
         StoreError::MigrationIrreversible { version: 4 },
         StoreError::BackupExists {
             target: "state.db.pre-3-20261031T000000Z".to_string(),
+        },
+        StoreError::ImportTargetNotEmpty,
+        StoreError::import_duplicate_row(stream(), "position", "h"),
+        StoreError::ImportSnapshotPastHead {
+            stream: Box::new(stream()),
+            sequence: 2,
+            head: 2,
         },
         StoreError::WireNewerThanBuild {
             stamped: 2,

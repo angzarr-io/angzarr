@@ -1,0 +1,347 @@
+//! The versions and their steps, record by record.
+
+use serde_json::{json, Value};
+use tidemark::{MigrateError, Migrated};
+
+use super::*;
+use crate::SCHEMA_VERSION;
+
+/// `lines`, records of version 1, each at line 2 on.
+fn v1_file(lines: &[Value]) -> v1::Export {
+    v1::Export {
+        records: (2u64..)
+            .zip(lines)
+            .map(|(line, record)| Lined {
+                line,
+                record: serde_json::from_value(record.clone()).expect("a version 1 record"),
+            })
+            .collect(),
+    }
+}
+
+/// `file`, carried to the current version.
+fn current(file: v1::Export) -> Migrated<v3::Export> {
+    registry()
+        .migrate_from(file, 1)
+        .expect("version 1 migrates")
+}
+
+/// The current records as JSON.
+fn json_of(export: &v3::Export) -> Vec<Value> {
+    (export.records.iter())
+        .map(|r| serde_json::to_value(&r.record).unwrap())
+        .collect()
+}
+
+fn uuid(n: u8) -> Value {
+    json!({"value": format!("{n:02}{n:02}")})
+}
+
+fn v1_cover() -> Value {
+    json!({"domain": "tasks", "root": uuid(1)})
+}
+
+fn v1_letter(letter: Value) -> Value {
+    json!({"deadLetter": {"cover": v1_cover(), "at": {"sequence": "1"}, "letter": letter}})
+}
+
+/// WHY: a version added without its step must fail where the chain is
+/// built, never at a reader's import.
+#[test]
+fn the_registry_runs_from_one_to_the_current_version_in_contiguous_steps() {
+    let registry = registry();
+    assert_eq!(registry.oldest(), 1);
+    assert_eq!(registry.current(), SCHEMA_VERSION);
+    assert_eq!(SCHEMA_VERSION, 3);
+}
+
+/// WHY: the files written before `schema_version` say their version by
+/// their generation's date; the date is mapped, never read as a number.
+#[test]
+fn a_legacy_header_is_read_by_its_generation() {
+    let header = |v: Value| v.as_object().unwrap().clone();
+    for (date, version) in [("20261019", 1), ("20261209", 2), ("20261210", 3)] {
+        let h = header(
+            json!({"format": "angzarr-store-jsonl", "formatVersion": 1, "generation": date}),
+        );
+        assert_eq!(version_of(&h), Ok(version), "{date}");
+    }
+    assert_eq!(
+        version_of(&header(json!({"generation": "20991231"}))),
+        Err(MigrateError::BadVersion {
+            key: "generation".to_string(),
+            found: "\"20991231\"".to_string()
+        }),
+        "an unknown date is corrupt"
+    );
+}
+
+/// WHY: the persisted-format rule: a header with no version at all is of
+/// the oldest generation, so every step applies (owner ruling
+/// 2026-12-11), not tidemark's unstamped 0, which the floor would refuse.
+#[test]
+fn a_header_with_no_version_is_the_oldest_version() {
+    let header = json!({"format": "angzarr-store-jsonl"});
+    assert_eq!(version_of(header.as_object().unwrap()), Ok(OLDEST));
+    assert_eq!(OLDEST, 1);
+}
+
+/// WHY: a version that is no integer is corrupt, refused before anything
+/// else of the file is read; a newer one is refused naming both versions.
+#[test]
+fn a_schema_version_is_an_integer_and_a_newer_one_is_refused() {
+    let header = |v: Value| v.as_object().unwrap().clone();
+    assert_eq!(version_of(&header(json!({"schema_version": 3}))), Ok(3));
+    for bad in [json!("3"), json!(-1), json!(2.5), json!([3])] {
+        assert_eq!(
+            version_of(&header(json!({"schema_version": bad.clone()}))),
+            Err(MigrateError::BadVersion {
+                key: "schema_version".to_string(),
+                found: bad.to_string()
+            })
+        );
+    }
+    assert_eq!(
+        registry().readable(4),
+        Err(MigrateError::TooNew {
+            found: 4,
+            current: 3
+        })
+    );
+}
+
+/// WHY: proto3 omits a `uint64` at 0, so version 1's page and snapshot at
+/// 0 have no sequence; the current code treats an absent `Sequence` as
+/// malformed, so the step makes it present.
+#[test]
+fn a_page_and_snapshot_at_zero_get_a_present_sequence() {
+    let file = v1_file(&[
+        json!({"page": {"cover": v1_cover(), "page": {"event": {"@type": "/app.E"}}}}),
+        json!({"page": {"cover": v1_cover(), "page": {"event": {"@type": "/app.E"}, "sequence": "1"}}}),
+        json!({"snapshot": {"cover": v1_cover(), "snapshot": {"state": {"@type": "/app.S"}}}}),
+    ]);
+    let migrated = current(file);
+    assert_eq!(migrated.applied, [1, 2]);
+    let records = json_of(&migrated.object);
+    assert_eq!(records[0]["page"]["page"]["sequence"], json!({}));
+    assert_eq!(
+        records[1]["page"]["page"]["sequence"],
+        json!({"sequence": "1"})
+    );
+    assert_eq!(records[2]["snapshot"]["snapshot"]["sequence"], json!({}));
+}
+
+/// WHY: the fact cause's rename lives inside a oneof: a missed arm would
+/// lose the fact's id or its origin silently.
+#[test]
+fn a_fact_cause_becomes_fact_id_and_external() {
+    let origin = json!({"externalId": "pi_1", "description": "stripe"});
+    let file = v1_file(&[
+        json!({"page": {"cover": v1_cover(), "page": {"event": {"@type": "/app.E"},
+            "meta": {"fact": {"commandId": uuid(7), "origin": origin.clone()}}}}}),
+        json!({"page": {"cover": v1_cover(), "page": {"event": {"@type": "/app.E"}, "sequence": "1",
+            "meta": {"command": {"commandId": uuid(8)}, "correlationId": uuid(9), "rulesVersion": "r1"}}}}),
+    ]);
+    let records = json_of(&current(file).object);
+    assert_eq!(
+        records[0]["page"]["page"]["meta"],
+        json!({"fact": {"factId": uuid(7), "external": origin}, "rulesVersion": ""})
+    );
+    assert_eq!(
+        records[1]["page"]["page"]["meta"],
+        json!({"command": {"commandId": uuid(8)}, "correlationId": uuid(9), "rulesVersion": "r1"}),
+        "a command's provenance was never recorded: unset"
+    );
+}
+
+/// WHY: a cover's `domain` is its `aggregate` at every cover the records
+/// hold; a `domain` key inside a business payload is the application's
+/// and must come through untouched.
+#[test]
+fn cover_domain_becomes_aggregate_at_every_cover_path_and_nowhere_else() {
+    let payload = json!({"@type": "/app.Moved", "domain": "kept"});
+    let file = v1_file(&[
+        json!({"page": {"cover": v1_cover(), "page": {"event": payload.clone()}}}),
+        json!({"snapshot": {"cover": v1_cover(), "snapshot": {"sequence": "1"}}}),
+        json!({"position": {"cover": v1_cover(), "handler": "h", "next": "1"}}),
+        v1_letter(
+            json!({"rejectedReaction": {"cover": v1_cover(), "command": payload.clone(),
+            "causation": {"stream": v1_cover(), "sequence": "4"}, "component": "p"},
+            "sourceComponent": "p"}),
+        ),
+        v1_letter(
+            json!({"rejectedEvents": {"cover": v1_cover(), "pages": [{"event": payload.clone()}]},
+            "sourceComponent": "q"}),
+        ),
+        json!({"end": {"records": "5", "streams": [{"cover": v1_cover(), "pages": "1", "head": "1",
+            "snapshot": "1", "positions": "1", "deadLetters": "2"}]}}),
+    ]);
+    let records = json_of(&current(file).object);
+    let cover = json!({"aggregate": "tasks", "root": uuid(1)});
+    assert_eq!(records[0]["page"]["cover"], cover);
+    assert_eq!(
+        records[0]["page"]["page"]["event"], payload,
+        "a payload is untouched"
+    );
+    assert_eq!(records[1]["snapshot"]["cover"], cover);
+    assert_eq!(records[2]["position"]["cover"], cover);
+    let reaction = &records[3]["deadLetter"];
+    assert_eq!(reaction["cover"], cover);
+    let rejected = &reaction["letter"]["rejectedCommand"];
+    assert_eq!(rejected["cover"], cover);
+    assert_eq!(rejected["page"]["payload"], payload);
+    assert_eq!(rejected["page"]["produced"]["component"], "p");
+    assert_eq!(
+        rejected["page"]["produced"]["causation"],
+        json!({"stream": cover, "sequence": {"sequence": "4"}})
+    );
+    let events = &records[4]["deadLetter"]["letter"]["rejectedEvents"];
+    assert_eq!(events["cover"], cover);
+    assert_eq!(events["pages"][0]["event"], payload);
+    assert_eq!(records[5]["end"]["streams"][0]["cover"], cover);
+}
+
+/// WHY: a client's command keeps the sequence it expected, as its
+/// provenance; one with no handling has none recorded.
+#[test]
+fn a_rejected_command_keeps_its_handling_as_its_client_provenance() {
+    let file = v1_file(&[
+        v1_letter(json!({"rejectedCommand": {"cover": v1_cover(), "page": {
+            "command": {"payload": {"@type": "/app.C"}, "handling": {"expectedSequence": "3"}},
+            "commandId": uuid(2), "correlationId": uuid(3)}},
+            "reason": {"code": "X"}, "sourceComponent": "agg-tasks"})),
+        v1_letter(json!({"rejectedCommand": {"cover": v1_cover(), "page": {
+            "command": {"payload": {"@type": "/app.C"}}, "commandId": uuid(4)}},
+            "sourceComponent": "agg-tasks"})),
+    ]);
+    let records = json_of(&current(file).object);
+    let page = &records[0]["deadLetter"]["letter"]["rejectedCommand"]["page"];
+    assert_eq!(
+        page,
+        &json!({"payload": {"@type": "/app.C"},
+            "client": {"handling": {"expectedSequence": {"sequence": "3"}}},
+            "commandId": uuid(2), "correlationId": uuid(3)})
+    );
+    assert_eq!(
+        records[0]["deadLetter"]["letter"]["reason"],
+        json!({"code": "X"})
+    );
+    let bare = &records[1]["deadLetter"]["letter"]["rejectedCommand"]["page"];
+    assert_eq!(
+        bare,
+        &json!({"payload": {"@type": "/app.C"}, "commandId": uuid(4)})
+    );
+}
+
+/// WHY (owner ruling 2026-12-11): a version 1 letter with no counterpart
+/// is left out and named by its line, never refusing the import, and the
+/// end's counts lose it so the file still checks whole.
+#[test]
+fn a_letter_with_no_counterpart_is_left_out_by_its_line_and_uncounted() {
+    let fact = json!({"rejectedCommand": {"cover": v1_cover(), "page": {
+        "fact": {"payload": {"@type": "/app.F"}, "origin": {"externalId": "e"}}}}, "sourceComponent": "a"});
+    let reaction_fact = json!({"rejectedReaction": {"cover": v1_cover(),
+        "fact": {"@type": "/app.F"}, "component": "p"}, "sourceComponent": "p"});
+    let removal = json!({"failedEditionRemoval": v1_cover(), "sourceComponent": "x"});
+    let notices = json!({"rejectedEvents": {"notices": [{"up": {}}]}, "sourceComponent": "y"});
+    let kept = json!({"rejectedEvents": {"cover": v1_cover()}, "sourceComponent": "z"});
+    let file = v1_file(&[
+        v1_letter(fact),
+        v1_letter(reaction_fact),
+        v1_letter(removal),
+        v1_letter(notices),
+        v1_letter(kept),
+        json!({"end": {"records": "5", "streams": [{"cover": v1_cover(), "pages": "0", "head": "0",
+            "positions": "0", "deadLetters": "5"}]}}),
+    ]);
+    let migrated = current(file);
+    assert_eq!(
+        migrated.object.left_out,
+        [
+            LeftOut {
+                line: 2,
+                why: Omission::RejectedFact
+            },
+            LeftOut {
+                line: 3,
+                why: Omission::ReactionFact
+            },
+            LeftOut {
+                line: 4,
+                why: Omission::EditionRemoval
+            },
+            LeftOut {
+                line: 5,
+                why: Omission::PresenceNotices
+            },
+        ]
+    );
+    let records = json_of(&migrated.object);
+    assert_eq!(records.len(), 2, "the kept letter and the end");
+    assert_eq!(records[0]["deadLetter"]["letter"]["sourceComponent"], "z");
+    assert_eq!(records[1]["end"]["records"], "1");
+    assert_eq!(records[1]["end"]["streams"][0]["deadLetters"], "1");
+    assert_eq!(
+        migrated.object.records[0].line, 6,
+        "each record keeps its line"
+    );
+}
+
+/// WHY: a purge's tombstone written while angzarr-ports held its type is
+/// the framework's own event: it must name the spec's type to be one
+/// after the crossing. No other payload's type is touched.
+#[test]
+fn a_tombstone_of_the_ports_type_names_the_specs_type() {
+    let file = v1_file(&[
+        json!({"page": {"cover": v1_cover(), "page": {"sequence": "4",
+            "event": {"@type": "/angzarr.ports.v1.StreamClosed", "reason": "purged"}}}}),
+        json!({"page": {"cover": v1_cover(), "page": {"sequence": "5",
+            "event": {"@type": "/app.v1.StreamClosed"}}}}),
+    ]);
+    let records = json_of(&current(file).object);
+    assert_eq!(
+        records[0]["page"]["page"]["event"],
+        json!({"@type": "/io.angzarr.v1.StreamClosed", "reason": "purged"})
+    );
+    assert_eq!(
+        records[1]["page"]["page"]["event"]["@type"],
+        "/app.v1.StreamClosed"
+    );
+}
+
+/// WHY: each version refuses a key it did not write, so a step never
+/// passes on a field it did not model.
+#[test]
+fn an_unknown_key_in_an_old_record_is_refused() {
+    let unknown = json!({"page": {"cover": v1_cover(), "page": {"event": {}, "notAField": 1}}});
+    assert!(serde_json::from_value::<v1::Record>(unknown).is_err());
+    let renamed = json!({"page": {"cover": {"aggregate": "tasks"}, "page": {}}});
+    assert!(
+        serde_json::from_value::<v1::Record>(renamed).is_err(),
+        "version 1 has no `aggregate`"
+    );
+    let parent =
+        json!({"page": {"cover": v1_cover(), "page": {"metaEvent": {"created": {"parent": "a"}}}}});
+    assert!(
+        serde_json::from_value::<v2::Record>(parent).is_err(),
+        "version 2's fork has no parent"
+    );
+}
+
+/// WHY: the left-out report is rendered from the catalog, one code per
+/// reason.
+#[test]
+fn a_left_out_record_is_a_code_and_its_line() {
+    let left = LeftOut {
+        line: 9,
+        why: Omission::EditionRemoval,
+    };
+    assert_eq!(
+        left.code(),
+        "angzarr-store-transfer-left-out-edition-removal"
+    );
+    assert_eq!(
+        left.to_string(),
+        "angzarr-store-transfer-left-out-edition-removal line=9"
+    );
+}

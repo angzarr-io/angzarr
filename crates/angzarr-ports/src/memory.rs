@@ -47,9 +47,9 @@ use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, M
 use crate::notify::{CommitNotify, CommitSignal, CommitWait};
 use crate::store::{
     edition_ended, is_ended, is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, Editions, EventStore, Export, ExportRow, ListStreams, Outbox, OutboxEntry,
-    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, SnapshotStore,
-    Watch, Write, Written,
+    DeadLetterStore, Editions, EventStore, Export, ExportRow, Import, ImportRow, Imported,
+    ListStreams, Outbox, OutboxEntry, PositionStore, Processed, ReadByCorrelation, ReadStore,
+    ReadUnit, ReadUntilTime, SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
@@ -175,16 +175,21 @@ impl Log {
     }
 
     fn push(&mut self, page: EventPage) {
+        self.push_slot(Some(page));
+    }
+
+    /// Push a page, or a hole where a purge removed one.
+    fn push_slot(&mut self, page: Option<EventPage>) {
         if let Some((_, pages)) = self.chunks.last_mut() {
             if pages.len() < CHUNK {
                 if let Some(pages) = Arc::get_mut(pages) {
-                    pages.push(Some(page));
+                    pages.push(page);
                     self.len += 1;
                     return;
                 }
             }
         }
-        self.chunks.push((self.len, Arc::new(vec![Some(page)])));
+        self.chunks.push((self.len, Arc::new(vec![page])));
         self.len += 1;
     }
 
@@ -768,6 +773,39 @@ impl State {
             }
             log.push(page.clone());
         }
+    }
+
+    /// Land an import's stream `k`: its own log from `base` (main's 0, an
+    /// edition stream's fork), each page at its sequence and a hole where
+    /// a purge left one; its commands indexed; one touch of the feed.
+    fn land_imported(&mut self, k: Key, base: u64, pages: &[EventPage]) {
+        let data = Arc::make_mut(&mut self.data);
+        let log = Arc::make_mut(
+            Arc::make_mut(&mut data.streams)
+                .entry(k.clone())
+                .or_default(),
+        );
+        self.changes.record(cover(&k), false);
+        let by_id = self.commands.entry(k).or_default();
+        for page in pages {
+            while (log.len() as u64) + base < page.plain_sequence() {
+                log.push_slot(None);
+            }
+            if let Some(id) = cause(page) {
+                by_id.entry(id).or_default().push(log.len());
+            }
+            log.push(page.clone());
+        }
+    }
+
+    /// Whether the store holds any row an import refuses to land over.
+    fn holds_any_row(&self) -> bool {
+        let data = &self.data;
+        data.streams.values().any(|log| !log.is_empty())
+            || !data.snapshots.is_empty()
+            || data.positions.values().any(|next| *next > 0)
+            || !data.outbox.is_empty()
+            || !data.dead_letters.is_empty()
     }
 
     /// Purge stream `k` (see `Data::purge`), its commands with it.
@@ -1379,6 +1417,45 @@ impl Outbox for MemoryStore {
         data.commits += 1;
         self.signal.notify();
         Ok((before - data.outbox.len()) as u64)
+    }
+}
+
+impl Import for MemoryStore {
+    /// The rows judged whole ([`crate::import::plan`]), then landed under
+    /// the store's lock at once: one commit.
+    async fn import(&self, rows: &[ImportRow]) -> Result<Imported, StoreError> {
+        let plan = crate::import::plan(rows)?;
+        let mut state = self.lock();
+        if state.holds_any_row() {
+            return Err(StoreError::ImportTargetNotEmpty);
+        }
+        if plan.is_empty() {
+            return Ok(plan.imported);
+        }
+        for planned in &plan.streams {
+            let k = key(StreamRef::try_from(&planned.stream)?);
+            let base = match k.1 {
+                None => 0,
+                Some(_) => planned.pages[0].plain_sequence(),
+            };
+            state.land_imported(k, base, &planned.pages);
+        }
+        let data = Arc::make_mut(&mut state.data);
+        let snapshots = Arc::make_mut(&mut data.snapshots);
+        for (stream, snapshot) in &plan.snapshots {
+            snapshots.insert(key(StreamRef::try_from(stream)?), snapshot.clone());
+        }
+        let positions = Arc::make_mut(&mut data.positions);
+        for (stream, handler, next) in &plan.positions {
+            positions.insert((key(StreamRef::try_from(stream)?), handler.clone()), *next);
+        }
+        let letters = Arc::make_mut(&mut data.dead_letters);
+        for letter in &plan.dead_letters {
+            letters.insert(letter_place(letter.key()?), letter.clone());
+        }
+        data.commits += 1;
+        self.signal.notify();
+        Ok(plan.imported)
     }
 }
 

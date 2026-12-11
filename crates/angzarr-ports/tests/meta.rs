@@ -34,9 +34,9 @@ use angzarr_ports::Purge;
 use angzarr_ports::{
     Append, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitSignal, CommitWait,
     DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Head,
-    ListStreams, Mark, Outbox, OutboxEntry, PositionKey, PositionStore, Processed,
-    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, StoreError,
-    StreamChange, StreamRef, Uuid, Watch, Write, Written,
+    Import, ImportRow, Imported, ListStreams, Mark, Outbox, OutboxEntry, PositionKey,
+    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice,
+    SnapshotStore, StoreError, StreamChange, StreamRef, Uuid, Watch, Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -342,6 +342,43 @@ enum Bug {
     ExportLettersByComponent,
     /// The export reads its pages at one moment and the rest at another.
     ExportTwoMoments,
+    // ---- import
+    /// An import into a store holding rows answers as if it landed.
+    ImportOverNonEmpty,
+    /// An import's empty-target fence looks at events only: over a store
+    /// holding no event it answers as if it landed.
+    ImportFenceEventsOnly,
+    /// A refused import lands what came before the refused stream.
+    ImportLandsPartly,
+    /// An import numbers main's pages itself, so a hole is accepted.
+    ImportAcceptsAGap,
+    /// An import stamps every page's instant afresh (here: drops it).
+    ImportRestampsMeta,
+    /// An import refuses any hole, a purge's below its tombstone too.
+    ImportStrictlyDense,
+    /// An import numbers the pages after a stream's latest tombstone
+    /// itself, so a hole above it is accepted.
+    ImportAnyHoleAfterTombstone,
+    /// An import checks forks against the rows before them, in row order.
+    ImportInRowOrder,
+    /// An import drops an edition stream with no fork, answering as if it
+    /// landed.
+    ImportUnforkedEdition,
+    /// An import drops the events after an edition's end, answering as if
+    /// they landed.
+    ImportAfterEnd,
+    /// An import drops the positions.
+    ImportDropsPositions,
+    /// An import drops the snapshots.
+    ImportDropsSnapshots,
+    /// An import drops the dead letters.
+    ImportDropsLetters,
+    /// Its change token does not see an import.
+    ImportUnwatched,
+    /// An import takes the last of two rows of one key, as a write would.
+    ImportKeepsLastDuplicate,
+    /// An import drops a snapshot past its stream's head, landing the rest.
+    ImportDropsSnapshotPastHead,
 }
 
 /// One handle's own bookkeeping (a pair's two handles have one each).
@@ -1480,10 +1517,12 @@ impl Watch for Broken {
                 self.local.token_reads.fetch_add(1, Ordering::SeqCst),
                 0,
             ])),
-            Bug::OutboxUnwatched | Bug::LettersUnwatched => Ok(ChangeToken::new([
-                self.local.commits.load(Ordering::SeqCst),
-                0,
-            ])),
+            Bug::OutboxUnwatched | Bug::LettersUnwatched | Bug::ImportUnwatched => {
+                Ok(ChangeToken::new([
+                    self.local.commits.load(Ordering::SeqCst),
+                    0,
+                ]))
+            }
             Bug::TokenPerHandle => Ok(ChangeToken::new([
                 self.local.commits.load(Ordering::SeqCst),
                 0,
@@ -1968,6 +2007,228 @@ impl Export for Broken {
 
     async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
         self.bent_export().await
+    }
+}
+
+/// A page row's stream and page.
+fn page_row(row: &ImportRow) -> Option<(&Cover, &EventPage)> {
+    match row {
+        ImportRow::Page { stream, page } => Some((stream, page)),
+        _ => None,
+    }
+}
+
+/// `rows` with each stream's pages from `from(stream's pages)` on
+/// renumbered to run on, in row order.
+fn renumbered(mut rows: Vec<ImportRow>, from: fn(&[&EventPage]) -> usize) -> Vec<ImportRow> {
+    let streams: Vec<Cover> = rows
+        .iter()
+        .filter_map(|r| page_row(r).map(|(s, _)| s.clone()))
+        .collect();
+    for stream in streams {
+        let pages: Vec<&EventPage> = rows
+            .iter()
+            .filter_map(page_row)
+            .filter(|(s, _)| **s == stream)
+            .map(|(_, p)| p)
+            .collect();
+        let at = from(&pages);
+        let Some(start) = pages.get(at).map(|p| p.plain_sequence()) else {
+            continue;
+        };
+        let mut due = start;
+        let mut seen = 0;
+        for row in &mut rows {
+            if let ImportRow::Page { stream: s, page } = row {
+                if *s == stream {
+                    if seen >= at {
+                        page.sequence = Some(Sequence::at(due));
+                        due += 1;
+                    }
+                    seen += 1;
+                }
+            }
+        }
+    }
+    rows
+}
+
+/// Whether any stream's pages, by sequence, hold a hole.
+fn holed(rows: &[ImportRow]) -> Option<(Cover, u64, u64)> {
+    let mut by: Vec<(Cover, Vec<u64>)> = Vec::new();
+    for (stream, page) in rows.iter().filter_map(page_row) {
+        match by.iter_mut().find(|(s, _)| s == stream) {
+            Some((_, seqs)) => seqs.push(page.plain_sequence()),
+            None => by.push((stream.clone(), vec![page.plain_sequence()])),
+        }
+    }
+    by.into_iter().find_map(|(stream, mut seqs)| {
+        seqs.sort_unstable();
+        seqs.windows(2)
+            .find(|w| w[1] != w[0] + 1)
+            .map(|w| (stream.clone(), w[0] + 1, w[1]))
+    })
+}
+
+impl Broken {
+    /// The rows as the import bug bends them, or the bug's own refusal.
+    fn bent_import(&self, rows: &[ImportRow]) -> Result<Vec<ImportRow>, StoreError> {
+        let mut rows = rows.to_vec();
+        match self.bug {
+            Bug::ImportAcceptsAGap => {
+                rows = renumbered(rows, |pages| {
+                    if pages.iter().any(|p| angzarr_ports::tombstone::is(p)) {
+                        pages.len()
+                    } else {
+                        0
+                    }
+                })
+            }
+            Bug::ImportAnyHoleAfterTombstone => {
+                rows = renumbered(rows, |pages| {
+                    pages
+                        .iter()
+                        .rposition(|p| angzarr_ports::tombstone::is(p))
+                        .unwrap_or(pages.len())
+                })
+            }
+            Bug::ImportRestampsMeta => {
+                for row in &mut rows {
+                    if let ImportRow::Page { page, .. } = row {
+                        if let Some(meta) = page.meta.as_mut() {
+                            meta.recorded_at = None;
+                        }
+                    }
+                }
+            }
+            Bug::ImportStrictlyDense => {
+                if let Some((stream, due, found)) = holed(&rows) {
+                    return Err(StoreError::discontinuous(stream, due, found));
+                }
+            }
+            Bug::ImportInRowOrder => {
+                let mut seen: Vec<Cover> = Vec::new();
+                for (stream, page) in rows.iter().filter_map(page_row) {
+                    if let Some(parent) = fork_parent(page) {
+                        let parent = Cover {
+                            edition: Some(parent.to_string()),
+                            ..stream.clone()
+                        };
+                        if !seen.contains(&parent) {
+                            return Err(StoreError::edition_not_forked(parent));
+                        }
+                    }
+                    seen.push(stream.clone());
+                }
+            }
+            Bug::ImportUnforkedEdition => {
+                let forked: Vec<Cover> = (rows.iter().filter_map(page_row))
+                    .filter(|(_, p)| is_fork(p))
+                    .map(|(s, _)| s.clone())
+                    .collect();
+                rows.retain(|r| {
+                    page_row(r).is_none_or(|(s, _)| s.edition.is_none() || forked.contains(s))
+                });
+            }
+            Bug::ImportAfterEnd => {
+                let ends: Vec<(Cover, u64)> = (rows.iter().filter_map(page_row))
+                    .filter(|(_, p)| is_ended(p))
+                    .map(|(s, p)| (s.clone(), p.plain_sequence()))
+                    .collect();
+                rows.retain(|r| {
+                    page_row(r).is_none_or(|(s, p)| {
+                        angzarr_ports::tombstone::is(p)
+                            || !ends
+                                .iter()
+                                .any(|(e, at)| e == s && p.plain_sequence() > *at)
+                    })
+                });
+            }
+            Bug::ImportKeepsLastDuplicate => rows = last_of_each_key(rows),
+            Bug::ImportDropsSnapshotPastHead => {
+                let heads: Vec<(Cover, u64)> = (rows.iter().filter_map(page_row))
+                    .map(|(s, p)| (s.clone(), p.plain_sequence() + 1))
+                    .collect();
+                rows.retain(|r| match r {
+                    ImportRow::Snapshot { stream, snapshot } => {
+                        let head = (heads.iter().filter(|(s, _)| s == stream))
+                            .map(|(_, h)| *h)
+                            .max()
+                            .unwrap_or(0);
+                        snapshot.sequence.map_or(0, |s| s.sequence) < head
+                    }
+                    _ => true,
+                });
+            }
+            Bug::ImportDropsPositions => rows.retain(|r| !matches!(r, ImportRow::Position { .. })),
+            Bug::ImportDropsSnapshots => rows.retain(|r| !matches!(r, ImportRow::Snapshot { .. })),
+            Bug::ImportDropsLetters => rows.retain(|r| !matches!(r, ImportRow::DeadLetter(_))),
+            _ => {}
+        }
+        Ok(rows)
+    }
+}
+
+impl Broken {
+    /// Whether the store under it holds any event.
+    async fn holds_an_event(&self) -> bool {
+        (self.inner.export().await.unwrap().iter()).any(|row| matches!(row, ExportRow::Page { .. }))
+    }
+}
+
+/// `rows` with each snapshot, position and letter key's last row only.
+fn last_of_each_key(rows: Vec<ImportRow>) -> Vec<ImportRow> {
+    let key = |row: &ImportRow| match row {
+        ImportRow::Snapshot { stream, .. } => Some(format!("s{stream:?}")),
+        ImportRow::Position {
+            stream, handler, ..
+        } => Some(format!("p{stream:?}{handler}")),
+        ImportRow::DeadLetter(l) => Some(format!(
+            "d{:?}{:?}{}",
+            l.stream, l.at, l.letter.source_component
+        )),
+        ImportRow::Page { .. } => None,
+    };
+    let keys: Vec<Option<String>> = rows.iter().map(key).collect();
+    (rows.into_iter().enumerate())
+        .filter(|(i, _)| keys[*i].is_none() || !keys[i + 1..].contains(&keys[*i]))
+        .map(|(_, row)| row)
+        .collect()
+}
+
+/// The parent edition a fork page names.
+fn fork_parent(page: &EventPage) -> Option<&str> {
+    use angzarr_ports::angzarr_proto::v1::{event_page, meta_event, MetaEvent};
+    match &page.body {
+        Some(event_page::Body::MetaEvent(MetaEvent {
+            kind: Some(meta_event::Kind::Created(created)),
+        })) => created.parent.as_deref(),
+        _ => None,
+    }
+}
+
+impl Import for Broken {
+    async fn import(&self, rows: &[ImportRow]) -> Result<Imported, StoreError> {
+        let rows = self.bent_import(rows)?;
+        match self.inner.import(&rows).await {
+            Err(StoreError::ImportTargetNotEmpty) if self.is(Bug::ImportOverNonEmpty) => {
+                Ok(Imported::default())
+            }
+            Err(StoreError::ImportTargetNotEmpty)
+                if self.is(Bug::ImportFenceEventsOnly) && !self.holds_an_event().await =>
+            {
+                Ok(Imported::default())
+            }
+            Err(refused) if self.is(Bug::ImportLandsPartly) => {
+                let mut landed = rows.len();
+                while landed > 0 && MemoryStore::new().import(&rows[..landed]).await.is_err() {
+                    landed -= 1;
+                }
+                self.inner.import(&rows[..landed]).await?;
+                Err(refused)
+            }
+            done => done,
+        }
     }
 }
 
@@ -3620,6 +3881,139 @@ fn the_one_moment_export_check_catches_two_moments() {
         export_is_one_moment_while_a_writer_writes,
         broken_pair,
         ExportTwoMoments,
+    );
+}
+
+// ------------------------------------------------- import: each check catches
+
+#[test]
+fn the_empty_target_check_catches_an_import_over_rows() {
+    catches!(
+        an_import_into_a_store_holding_a_row_is_refused_and_lands_nothing,
+        broken,
+        ImportOverNonEmpty,
+    );
+}
+
+#[test]
+fn the_empty_target_checks_of_each_kind_catch_a_fence_on_events_only() {
+    catches!(
+        an_import_into_a_store_holding_only_a_snapshot_is_refused,
+        broken,
+        ImportFenceEventsOnly,
+    );
+    catches!(
+        an_import_into_a_store_holding_only_a_position_is_refused,
+        broken,
+        ImportFenceEventsOnly,
+    );
+    catches!(
+        an_import_into_a_store_holding_only_an_outbox_entry_is_refused,
+        broken,
+        ImportFenceEventsOnly,
+    );
+    catches!(
+        an_import_into_a_store_holding_only_a_dead_letter_is_refused,
+        broken,
+        ImportFenceEventsOnly,
+    );
+}
+
+#[test]
+fn the_duplicate_and_past_head_checks_catch_a_store_taking_either() {
+    catches!(
+        an_import_refuses_a_second_row_of_one_key,
+        broken,
+        ImportKeepsLastDuplicate,
+    );
+    catches!(
+        an_import_refuses_a_snapshot_past_its_streams_head,
+        broken,
+        ImportDropsSnapshotPastHead,
+    );
+}
+
+#[test]
+fn the_whole_or_nothing_check_catches_a_partial_landing_or_a_gap() {
+    catches!(
+        an_import_lands_whole_or_not_at_all,
+        broken,
+        ImportLandsPartly,
+        ImportAcceptsAGap,
+    );
+}
+
+#[test]
+fn the_as_given_check_catches_restamped_meta() {
+    catches!(
+        an_import_keeps_each_pages_sequence_and_meta,
+        broken,
+        ImportRestampsMeta,
+    );
+}
+
+#[test]
+fn the_purged_stream_check_catches_an_import_refusing_every_hole() {
+    catches!(
+        an_import_takes_a_purged_stream_as_purges_leave_it,
+        broken,
+        ImportStrictlyDense,
+    );
+}
+
+#[test]
+fn the_tombstone_hole_check_catches_any_hole_above_it() {
+    catches!(
+        an_import_refuses_a_hole_above_the_latest_tombstone,
+        broken,
+        ImportAnyHoleAfterTombstone,
+    );
+}
+
+#[test]
+fn the_parent_first_check_catches_forks_judged_in_row_order() {
+    catches!(
+        an_import_lands_a_child_edition_before_its_parent_in_row_order,
+        broken,
+        ImportInRowOrder,
+    );
+}
+
+#[test]
+fn the_edition_rules_check_catches_an_unforked_stream_or_events_after_an_end() {
+    catches!(
+        an_import_refuses_an_unforked_edition_stream_or_an_event_after_its_end,
+        broken,
+        ImportUnforkedEdition,
+        ImportAfterEnd,
+    );
+}
+
+#[test]
+fn the_imported_rows_checks_catch_rows_dropped() {
+    catches!(
+        an_imported_position_reads_back_and_a_handler_resumes_from_it,
+        broken,
+        ImportDropsPositions,
+    );
+    catches!(
+        an_imported_snapshot_reads_back,
+        broken,
+        ImportDropsSnapshots
+    );
+    catches!(
+        an_imported_dead_letter_reads_back_by_key,
+        broken,
+        ImportDropsLetters,
+    );
+    catches!(an_import_moves_the_change_token, broken, ImportUnwatched);
+    catches!(
+        export_of_an_import_is_its_rows,
+        broken,
+        ImportDropsSnapshots,
+        ImportDropsPositions,
+        ImportDropsLetters,
+        ImportRestampsMeta,
     );
 }
 

@@ -210,6 +210,25 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Invalid,
         ),
         (
+            StoreError::ImportTargetNotEmpty,
+            code!("store-import-target-not-empty"),
+            Invalid,
+        ),
+        (
+            StoreError::import_duplicate_row(stream(), "position", "h"),
+            code!("store-import-duplicate-row"),
+            Invalid,
+        ),
+        (
+            StoreError::ImportSnapshotPastHead {
+                stream: Box::new(stream()),
+                sequence: 2,
+                head: 2,
+            },
+            code!("store-import-snapshot-past-head"),
+            Invalid,
+        ),
+        (
             StoreError::WireNewerThanBuild {
                 stamped: 2,
                 build: 1,

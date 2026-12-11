@@ -1,10 +1,11 @@
-//! Why an export refuses: a code and its args (angzarr decision 14.37),
-//! each rendered from the crate's catalog.
+//! Why an export or an import refuses: a code and its args (angzarr
+//! decision 14.37), each rendered from the crate's catalog.
 
 use std::fmt;
 
 use angzarr_ports::StoreError;
 use coded_diagnostic::{code, Arg, Diagnostic};
+use tidemark::MigrateError;
 
 /// Which stored row a refusal is about: its kind, its stream and where on
 /// the stream (a page's sequence, a position's handler, a letter's
@@ -173,5 +174,170 @@ pub(crate) fn samples() -> Vec<ExportError> {
         ExportError::Write {
             kind: "BrokenPipe".to_string(),
         },
+    ]
+}
+
+/// Why an import, a check or an upgrade refuses. Nothing lands, and
+/// nothing is written, when one does. A line is the file's, from 1 (the
+/// header).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ImportError {
+    /// The input could not be read: the I/O error's kind.
+    Read { kind: String },
+    /// The first line is no header of this format.
+    NotAnExport { line: u64 },
+    /// The file's version is not one this build reads (newer, older than
+    /// its oldest, or no integer), told from the header (line 1) before
+    /// any record is parsed; or a step failed (line 0).
+    Migrate { line: u64, cause: MigrateError },
+    /// A line that is no JSON, or no record of the file's version: the
+    /// parser's text.
+    Unparsable { line: u64, ext_err_txt: String },
+    /// An `Any` whose type the descriptors cannot resolve.
+    UnresolvedType { line: u64, type_url: String },
+    /// A message the descriptors cannot decode as the build's type: a
+    /// field it does not know, a value of the wrong kind.
+    Undecodable {
+        line: u64,
+        message: String,
+        ext_err_txt: String,
+    },
+    /// The file does not end with the `end` record counting its records:
+    /// `expected` by its end (0 without one), `found` read.
+    Truncated { expected: u64, found: u64 },
+    /// A stream's records are not what the end counts of it (its cover,
+    /// as JSON).
+    CountsDiffer { stream: String },
+    /// The target's ledger is not this build's migration set: an import
+    /// lands only into a store this build made.
+    LedgerNotTheBuilds { applied: String, build: String },
+    /// The store refused, or the rows are not a store's shape.
+    Store(StoreError),
+    /// The descriptors lack a message the format holds.
+    MissingDescriptor { message: String },
+    /// The upgraded file could not be written.
+    Rewrite(ExportError),
+}
+
+impl fmt::Display for ImportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl std::error::Error for ImportError {}
+
+impl From<StoreError> for ImportError {
+    fn from(e: StoreError) -> ImportError {
+        ImportError::Store(e)
+    }
+}
+
+impl Diagnostic for ImportError {
+    fn code(&self) -> &str {
+        match self {
+            ImportError::Read { .. } => code!("import-read"),
+            ImportError::NotAnExport { .. } => code!("import-not-an-export"),
+            ImportError::Migrate { .. } => code!("import-version"),
+            ImportError::Unparsable { .. } => code!("import-unparsable"),
+            ImportError::UnresolvedType { .. } => code!("import-unresolved-type"),
+            ImportError::Undecodable { .. } => code!("import-undecodable"),
+            ImportError::Truncated { .. } => code!("import-truncated"),
+            ImportError::CountsDiffer { .. } => code!("import-counts-differ"),
+            ImportError::LedgerNotTheBuilds { .. } => code!("import-ledger-not-the-builds"),
+            ImportError::Store(_) => code!("import-store"),
+            ImportError::MissingDescriptor { .. } => code!("import-missing-descriptor"),
+            ImportError::Rewrite(_) => code!("import-rewrite"),
+        }
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        match self {
+            ImportError::Read { kind } => vec![("kind", Arg::from(kind.as_str()))],
+            ImportError::NotAnExport { line } => vec![("line", Arg::from(*line))],
+            ImportError::Migrate { line, cause } => {
+                vec![("line", Arg::from(*line)), ("cause", Arg::nested(cause))]
+            }
+            ImportError::Unparsable { line, ext_err_txt } => vec![
+                ("line", Arg::from(*line)),
+                ("ext_err_txt", Arg::from(ext_err_txt.as_str())),
+            ],
+            ImportError::UnresolvedType { line, type_url } => vec![
+                ("line", Arg::from(*line)),
+                ("type_url", Arg::from(type_url.as_str())),
+            ],
+            ImportError::Undecodable {
+                line,
+                message,
+                ext_err_txt,
+            } => vec![
+                ("line", Arg::from(*line)),
+                ("message", Arg::from(message.as_str())),
+                ("ext_err_txt", Arg::from(ext_err_txt.as_str())),
+            ],
+            ImportError::Truncated { expected, found } => vec![
+                ("expected", Arg::from(*expected)),
+                ("found", Arg::from(*found)),
+            ],
+            ImportError::CountsDiffer { stream } => vec![("stream", Arg::from(stream.as_str()))],
+            ImportError::LedgerNotTheBuilds { applied, build } => vec![
+                ("applied", Arg::from(applied.as_str())),
+                ("build", Arg::from(build.as_str())),
+            ],
+            ImportError::Store(e) => vec![("cause", Arg::nested(e))],
+            ImportError::MissingDescriptor { message } => {
+                vec![("message", Arg::from(message.as_str()))]
+            }
+            ImportError::Rewrite(e) => vec![("cause", Arg::nested(e))],
+        }
+    }
+}
+
+/// One value of every import variant, each once, for the catalog parity
+/// test.
+pub(crate) fn import_samples() -> Vec<ImportError> {
+    vec![
+        ImportError::Read {
+            kind: "UnexpectedEof".to_string(),
+        },
+        ImportError::NotAnExport { line: 1 },
+        ImportError::Migrate {
+            line: 1,
+            cause: MigrateError::TooNew {
+                found: 4,
+                current: 3,
+            },
+        },
+        ImportError::Unparsable {
+            line: 2,
+            ext_err_txt: "unknown field `domian`".to_string(),
+        },
+        ImportError::UnresolvedType {
+            line: 2,
+            type_url: "/nowhere.v1.Unknown".to_string(),
+        },
+        ImportError::Undecodable {
+            line: 2,
+            message: "io.angzarr.v1.EventPage".to_string(),
+            ext_err_txt: "unknown field".to_string(),
+        },
+        ImportError::Truncated {
+            expected: 4,
+            found: 3,
+        },
+        ImportError::CountsDiffer {
+            stream: "{\"aggregate\":\"tasks\"}".to_string(),
+        },
+        ImportError::LedgerNotTheBuilds {
+            applied: "1".to_string(),
+            build: "1,2".to_string(),
+        },
+        ImportError::Store(StoreError::ImportTargetNotEmpty),
+        ImportError::MissingDescriptor {
+            message: "io.angzarr.v1.Cover".to_string(),
+        },
+        ImportError::Rewrite(ExportError::Write {
+            kind: "BrokenPipe".to_string(),
+        }),
     ]
 }

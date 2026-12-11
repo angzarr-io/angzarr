@@ -1,0 +1,39 @@
+
+«
+toy/account/v1/account.prototoy.account.v1"õ
+AccountState
+open (Ropen
+cents (Rcents
+	unmatched (R	unmatchedF
+received (2*.toy.account.v1.AccountState.ReceivedEntryRreceivedU
+ReceivedEntry
+key (	Rkey.
+value (2.toy.account.v1.ReceivedRvalue:8"
+Opened"!
+	Deposited
+cents (Rcents" 
+Withdrew
+cents (Rcents"«
+Received
+cents (Rcents
+external_id (	R
+externalId)
+recorded_seconds (RrecordedSeconds#
+rules_version (	RrulesVersion
+matched (Rmatchedbproto3
+“
+!toy/account/cmd/v1/commands.prototoy.account.cmd.v1"
+Open"
+Deposit
+cents (Rcents" 
+Withdraw
+cents (Rcents"
+Sweepbproto3
+g
+toy/account/fact/v1/facts.prototoy.account.fact.v1"'
+PaymentReceived
+cents (Rcentsbproto3
+d
+ angzarr/ports/v1/tombstone.protoangzarr.ports.v1"&
+StreamClosed
+reason (	Rreasonbproto3

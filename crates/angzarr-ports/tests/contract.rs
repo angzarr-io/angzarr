@@ -404,6 +404,26 @@ mod export_every_kind {
     angzarr_ports::store_contract!(export_every_kind, #[tokio::test], MemoryStore::new());
 }
 
+mod import {
+    use super::*;
+    angzarr_ports::store_contract!(import, #[tokio::test], MemoryStore::new());
+}
+
+mod import_dead_letters {
+    use super::*;
+    angzarr_ports::store_contract!(import_dead_letters, #[tokio::test], MemoryStore::new());
+}
+
+mod import_watch {
+    use super::*;
+    angzarr_ports::store_contract!(import_watch, #[tokio::test], MemoryStore::new());
+}
+
+mod export_import {
+    use super::*;
+    angzarr_ports::store_contract!(export_import, #[tokio::test], MemoryStore::new());
+}
+
 /// An export says what it was taken from: `MemoryStore`'s package.
 #[test]
 fn a_memory_store_names_its_backend_by_its_package() {

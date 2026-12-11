@@ -1,0 +1,309 @@
+//! The import's judgement of a set of rows, on its own: the shape every
+//! store keeps, over the whole set and not by row order.
+
+use angzarr_proto::v1::{
+    event_page, meta_event, EditionCreated, EditionEnded, EventPage, MetaEvent, Sequence,
+};
+
+use super::*;
+
+fn uuid(n: u8) -> Uuid {
+    Uuid::from_bytes([n; 16])
+}
+
+fn main_cover() -> Cover {
+    StreamRef::main("tasks", uuid(1)).to_cover()
+}
+
+fn edition_cover(name: &'static str) -> Cover {
+    StreamRef::in_edition("tasks", name, uuid(1)).to_cover()
+}
+
+fn event(sequence: u64) -> EventPage {
+    EventPage {
+        sequence: Some(Sequence::at(sequence)),
+        body: Some(event_page::Body::Event(prost_types::Any {
+            type_url: "/app.E".to_string(),
+            value: vec![sequence as u8],
+        })),
+        meta: None,
+    }
+}
+
+fn meta(sequence: u64, kind: meta_event::Kind) -> EventPage {
+    EventPage {
+        sequence: Some(Sequence::at(sequence)),
+        body: Some(event_page::Body::MetaEvent(MetaEvent { kind: Some(kind) })),
+        meta: None,
+    }
+}
+
+fn fork(sequence: u64, parent: Option<&str>) -> EventPage {
+    meta(
+        sequence,
+        meta_event::Kind::Created(EditionCreated {
+            parent: parent.map(str::to_string),
+        }),
+    )
+}
+
+fn end(sequence: u64) -> EventPage {
+    meta(sequence, meta_event::Kind::Ended(EditionEnded {}))
+}
+
+fn rows(stream: &Cover, pages: Vec<EventPage>) -> Vec<ImportRow> {
+    pages
+        .into_iter()
+        .map(|page| ImportRow::Page {
+            stream: stream.clone(),
+            page,
+        })
+        .collect()
+}
+
+/// WHY: rows are judged as a set: a stream given out of order lands in
+/// sequence order, and the counts are what lands.
+#[test]
+fn a_streams_pages_land_in_sequence_order_whatever_the_rows_order() {
+    let mut given = rows(&main_cover(), vec![event(1), event(0), event(2)]);
+    given.push(ImportRow::Position {
+        stream: main_cover(),
+        handler: "h".to_string(),
+        next: 3,
+    });
+    let planned = plan(&given).unwrap();
+    let sequences: Vec<u64> = planned.streams[0]
+        .pages
+        .iter()
+        .map(|p| p.plain_sequence())
+        .collect();
+    assert_eq!(sequences, [0, 1, 2]);
+    assert_eq!(
+        planned.imported,
+        Imported {
+            streams: 1,
+            pages: 3,
+            positions: 1,
+            ..Imported::default()
+        }
+    );
+}
+
+/// WHY: an import is never a way round the store's continuity: a hole, a
+/// duplicate or a main stream not starting at 0 is refused.
+#[test]
+fn a_hole_a_duplicate_or_a_late_start_is_discontinuous() {
+    for pages in [
+        vec![event(0), event(2)],
+        vec![event(0), event(0)],
+        vec![event(1)],
+    ] {
+        assert!(
+            matches!(
+                plan(&rows(&main_cover(), pages.clone())),
+                Err(StoreError::Discontinuous { .. })
+            ),
+            "{pages:?}"
+        );
+    }
+}
+
+/// WHY: a purge leaves a stream that starts at its tombstone, and an
+/// ended edition stream with its fork, a hole, its end and its tombstone:
+/// what purges leave must land.
+#[test]
+fn a_purged_stream_lands_as_purges_leave_it() {
+    let mut given = rows(
+        &main_cover(),
+        vec![tombstone::page(5), tombstone::page(9), event(10)],
+    );
+    given.extend(rows(
+        &edition_cover("x"),
+        vec![fork(3, None), end(8), tombstone::page(9)],
+    ));
+    let planned = plan(&given).unwrap();
+    assert_eq!(planned.streams.len(), 2);
+    assert_eq!(planned.imported.pages, 6);
+}
+
+/// WHY: the purge's allowance is below the latest tombstone only, and
+/// only for what a purge keeps: an event below it, or a hole above it, is
+/// no purge's.
+#[test]
+fn a_hole_above_the_latest_tombstone_or_an_event_below_it_is_refused() {
+    for pages in [
+        vec![tombstone::page(5), event(7)],
+        vec![event(2), tombstone::page(5)],
+    ] {
+        assert!(
+            matches!(
+                plan(&rows(&main_cover(), pages.clone())),
+                Err(StoreError::Discontinuous { .. })
+            ),
+            "{pages:?}"
+        );
+    }
+}
+
+/// WHY: the edition rules hold on import as on a write.
+#[test]
+fn an_edition_stream_is_forked_once_and_ends_last() {
+    let unforked = rows(&edition_cover("x"), vec![event(0)]);
+    assert!(matches!(
+        plan(&unforked),
+        Err(StoreError::EditionNotForked { .. })
+    ));
+    let twice = rows(&edition_cover("x"), vec![fork(0, None), fork(1, None)]);
+    assert!(matches!(
+        plan(&twice),
+        Err(StoreError::EditionAlreadyForked { .. })
+    ));
+    let after_end = rows(&edition_cover("x"), vec![fork(0, None), end(1), event(2)]);
+    assert!(matches!(
+        plan(&after_end),
+        Err(StoreError::EditionEnded { .. })
+    ));
+    let on_main = rows(&main_cover(), vec![fork(0, None)]);
+    assert_eq!(plan(&on_main), Err(StoreError::EditionNameRequired));
+}
+
+/// WHY: a fork lands at or below its parent's head as imported, its
+/// parent an edition holding the stream; order across streams is the
+/// store's, so a child edition given before its parent lands after it.
+#[test]
+fn a_child_edition_lands_after_its_parent_whatever_the_rows_order() {
+    let mut given = rows(&edition_cover("b"), vec![fork(2, Some("a")), event(3)]);
+    given.extend(rows(&edition_cover("a"), vec![fork(1, None), event(2)]));
+    given.extend(rows(&main_cover(), vec![event(0), event(1)]));
+    let planned = plan(&given).unwrap();
+    let order: Vec<Option<&str>> = planned
+        .streams
+        .iter()
+        .map(|s| s.stream.edition.as_deref())
+        .collect();
+    assert_eq!(order, [None, Some("a"), Some("b")]);
+
+    let past_head = rows(&edition_cover("a"), vec![fork(1, None)]);
+    assert!(
+        matches!(plan(&past_head), Err(StoreError::Conflict { .. })),
+        "main is empty"
+    );
+    let orphan = rows(&edition_cover("b"), vec![fork(0, Some("a"))]);
+    assert_eq!(
+        plan(&orphan),
+        Err(StoreError::edition_not_forked(edition_cover("a")))
+    );
+    let mut cycle = rows(&edition_cover("a"), vec![fork(0, Some("b"))]);
+    cycle.extend(rows(&edition_cover("b"), vec![fork(0, Some("a"))]));
+    assert!(matches!(
+        plan(&cycle),
+        Err(StoreError::EditionNotForked { .. })
+    ));
+}
+
+/// WHY: a position needs its edition to exist, as a write's does; a
+/// position at 0 is none and lands nothing.
+#[test]
+fn a_position_needs_its_edition_and_zero_is_none() {
+    let lone = [ImportRow::Position {
+        stream: edition_cover("x"),
+        handler: "h".to_string(),
+        next: 1,
+    }];
+    assert_eq!(
+        plan(&lone),
+        Err(StoreError::EditionNotFound {
+            name: "x".to_string()
+        })
+    );
+    let zero = [ImportRow::Position {
+        stream: main_cover(),
+        handler: "h".to_string(),
+        next: 0,
+    }];
+    assert!(plan(&zero).unwrap().is_empty());
+}
+
+/// WHY: a cover that is no stream is refused, as a write refuses it.
+#[test]
+fn a_cover_that_is_no_stream_is_malformed() {
+    let bad = [ImportRow::Page {
+        stream: Cover::default(),
+        page: event(0),
+    }];
+    assert!(matches!(
+        plan(&bad),
+        Err(StoreError::MalformedStream { .. })
+    ));
+}
+
+fn snapshot_at(sequence: u64) -> ImportRow {
+    ImportRow::Snapshot {
+        stream: main_cover(),
+        snapshot: Snapshot {
+            sequence: Some(Sequence::at(sequence)),
+            ..Snapshot::default()
+        },
+    }
+}
+
+fn position(next: u64) -> ImportRow {
+    ImportRow::Position {
+        stream: main_cover(),
+        handler: "h".to_string(),
+        next,
+    }
+}
+
+fn letter(body: u8) -> ImportRow {
+    ImportRow::DeadLetter(DeadLetter {
+        stream: main_cover(),
+        at: crate::store::DeadLetterAt::Sequence(0),
+        letter: angzarr_proto::v1::AngzarrDeadLetter {
+            source_component: "c".to_string(),
+            retry_count: u32::from(body),
+            ..Default::default()
+        },
+    })
+}
+
+/// WHY: an import is one file into an empty store, so a second row of one
+/// snapshot, position or letter is a bad file; taking either silently
+/// would hide it. Refused, naming the row (owner ruling 2026-12-11, the
+/// design's 4c items 6 and 7).
+#[test]
+fn a_second_snapshot_position_or_letter_of_one_key_is_refused() {
+    let pages = rows(&main_cover(), vec![event(0), event(1)]);
+    for (twice, kind, place) in [
+        ([snapshot_at(0), snapshot_at(1)], "snapshot", ""),
+        ([position(1), position(2)], "position", "h"),
+        ([letter(1), letter(2)], "dead-letter", "0:c"),
+    ] {
+        let mut given = pages.clone();
+        given.extend(twice);
+        assert_eq!(
+            plan(&given),
+            Err(StoreError::import_duplicate_row(main_cover(), kind, place)),
+            "{kind}"
+        );
+    }
+}
+
+/// WHY: a snapshot is of the events up to its sequence; one at or past
+/// its stream's head as imported holds events the file does not.
+#[test]
+fn a_snapshot_at_or_past_its_streams_head_is_refused() {
+    let mut given = rows(&main_cover(), vec![event(0), event(1)]);
+    given.push(snapshot_at(1));
+    assert!(plan(&given).is_ok(), "at the last event");
+    given.pop();
+    given.push(snapshot_at(2));
+    assert_eq!(
+        plan(&given),
+        Err(StoreError::ImportSnapshotPastHead {
+            stream: Box::new(main_cover()),
+            sequence: 2,
+            head: 2,
+        })
+    );
+}

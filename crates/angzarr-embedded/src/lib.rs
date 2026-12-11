@@ -141,6 +141,10 @@ mod wire;
 #[path = "toys.test.rs"]
 pub(crate) mod toys;
 
+#[cfg(test)]
+#[path = "crossing.test.rs"]
+mod crossing;
+
 // An aggregate and a policy written by hand, through
 // markup's public functions alone, on angzarr-embedded as a dependent sees it.
 #[cfg(test)]

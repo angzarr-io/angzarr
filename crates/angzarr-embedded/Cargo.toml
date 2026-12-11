@@ -88,6 +88,10 @@ angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty"] }
 # The bus interface's conformance suite, run against the hosted bus.
 angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
+# The crossing's test (`crossing.test.rs`): a store an older build exported
+# (`fixtures/schema-1`), imported and folded by this kernel, its digest
+# compared with the older build's.
+angzarr-store-transfer = { path = "../angzarr-store-transfer" }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
 
 # The build writes the catalog's source under the crate's name

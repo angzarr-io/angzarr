@@ -1,0 +1,448 @@
+//! The schema 1 fixture's generator, run at angzarr 82f01b8 (spec 153e6aa)
+//! in a throwaway worktree, never compiled in angzarr's own workspace: a
+//! small synthetic SQLite store of the toy `account` aggregate, holding
+//! every kind of row this build can write, exported as JSONL with this
+//! build's angzarr-store-transfer, and its re-fold digest taken by this
+//! build's kernel. Every id, instant and value is fixed.
+//!
+//! Run: `FIXTURE_OUT=<dir> cargo test -p angzarr-embedded --lib
+//! fixture_gen -- --ignored`, in the 82f01b8 worktree with
+//! angzarr-store-transfer added to angzarr-embedded's dev-dependencies.
+
+use std::io::Write as _;
+
+use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::{Payload, Why};
+use angzarr_ports::angzarr_proto::v1::command_page::Body as CommandBody;
+use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
+use angzarr_ports::angzarr_proto::v1::event_page::Body;
+use angzarr_ports::angzarr_proto::v1::reaction_delivery::Body as ReactionBody;
+use angzarr_ports::angzarr_proto::v1::{
+    meta_event, AngzarrDeadLetter, Command, CommandBook, CommandCause, CommandPage, Cover,
+    Diagnostic, EditionCreated, EventBook, EventMeta, EventPage, EventRef, Fact, FactCause,
+    FactOrigin, Handling, MetaEvent, ReactionDelivery, Snapshot,
+};
+use angzarr_ports::{
+    DeadLetter, DeadLetterAt, EventStore, Mark, Purge, SnapshotStore, StreamRef, Uuid, Write,
+};
+use angzarr_store_sqlite::SqliteStore;
+use angzarr_store_transfer::{descriptor_pool, export, write_digest, Digested};
+use prost::Message;
+use prost_types::field_descriptor_proto::{Label, Type};
+use prost_types::{
+    DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet,
+    MessageOptions, Timestamp,
+};
+
+use crate::payload::pack;
+use crate::toys::account::{self, AccountState};
+use crate::toys::{registry, Account};
+use crate::Kernel;
+
+const RULES: &str = "v2";
+
+fn id(tag: u8, n: u8) -> Uuid {
+    let mut bytes = [tag; 16];
+    bytes[15] = n;
+    Uuid::from_bytes(bytes)
+}
+
+fn main_of(n: u8) -> StreamRef<'static> {
+    StreamRef::main("account", id(0x0a, n))
+}
+
+fn meta(causation: Causation, seconds: i64) -> Option<EventMeta> {
+    Some(EventMeta {
+        causation: Some(causation),
+        correlation_id: Some(id(0x43, 1).into()),
+        recorded_at: Some(Timestamp {
+            seconds: 1_760_000_000 + seconds,
+            nanos: 250_000_000,
+        }),
+        rules_version: RULES.to_string(),
+    })
+}
+
+fn by_command(n: u8) -> Causation {
+    Causation::Command(CommandCause {
+        command_id: Some(id(0xc1, n).into()),
+    })
+}
+
+fn by_fact(n: u8) -> Causation {
+    Causation::Fact(FactCause {
+        command_id: Some(id(0xfa, n).into()),
+        origin: Some(FactOrigin {
+            external_id: format!("pi_{n}"),
+            description: "payments webhook".to_string(),
+        }),
+    })
+}
+
+fn event<M: Message + prost::Name>(sequence: u64, message: &M, cause: Causation) -> EventPage {
+    EventPage {
+        body: Some(Body::Event(pack(message))),
+        meta: meta(cause, sequence as i64),
+        sequence,
+    }
+}
+
+fn reason(code: &str) -> Option<Why> {
+    Some(Why::Reason(Diagnostic {
+        code: code.to_string(),
+        ..Diagnostic::default()
+    }))
+}
+
+fn letter(payload: Payload, component: &str) -> AngzarrDeadLetter {
+    AngzarrDeadLetter {
+        payload: Some(payload),
+        why: reason("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"),
+        retry_count: 2,
+        occurred_at: Some(Timestamp {
+            seconds: 1_760_000_100,
+            nanos: 0,
+        }),
+        source_component: component.to_string(),
+        ..AngzarrDeadLetter::default()
+    }
+}
+
+// ------------------------------------------------------------ descriptors
+
+fn field(name: &str, json: &str, number: i32, kind: Type, type_name: Option<&str>) -> FieldDescriptorProto {
+    FieldDescriptorProto {
+        name: Some(name.to_string()),
+        json_name: Some(json.to_string()),
+        number: Some(number),
+        label: Some(Label::Optional as i32),
+        r#type: Some(kind as i32),
+        type_name: type_name.map(str::to_string),
+        ..FieldDescriptorProto::default()
+    }
+}
+
+fn message(name: &str, fields: Vec<FieldDescriptorProto>) -> DescriptorProto {
+    DescriptorProto {
+        name: Some(name.to_string()),
+        field: fields,
+        ..DescriptorProto::default()
+    }
+}
+
+fn cents() -> Vec<FieldDescriptorProto> {
+    vec![field("cents", "cents", 1, Type::Int64, None)]
+}
+
+fn file(name: &str, package: &str, messages: Vec<DescriptorProto>) -> FileDescriptorProto {
+    FileDescriptorProto {
+        name: Some(name.to_string()),
+        package: Some(package.to_string()),
+        message_type: messages,
+        syntax: Some("proto3".to_string()),
+        ..FileDescriptorProto::default()
+    }
+}
+
+/// The toy account's messages, as the protos it stands in for would
+/// declare them, and angzarr-ports' tombstone of this build.
+fn app_set() -> FileDescriptorSet {
+    let mut received = field("received", "received", 4, Type::Message, Some(".toy.account.v1.AccountState.ReceivedEntry"));
+    received.label = Some(Label::Repeated as i32);
+    let mut state = message(
+        "AccountState",
+        vec![
+            field("open", "open", 1, Type::Bool, None),
+            field("cents", "cents", 2, Type::Int64, None),
+            field("unmatched", "unmatched", 3, Type::Int64, None),
+            received,
+        ],
+    );
+    let mut entry = message(
+        "ReceivedEntry",
+        vec![
+            field("key", "key", 1, Type::String, None),
+            field("value", "value", 2, Type::Message, Some(".toy.account.v1.Received")),
+        ],
+    );
+    entry.options = Some(MessageOptions {
+        map_entry: Some(true),
+        ..MessageOptions::default()
+    });
+    state.nested_type = vec![entry];
+    FileDescriptorSet {
+        file: vec![
+            file(
+                "toy/account/v1/account.proto",
+                "toy.account.v1",
+                vec![
+                    state,
+                    message("Opened", vec![]),
+                    message("Deposited", cents()),
+                    message("Withdrew", cents()),
+                    message(
+                        "Received",
+                        vec![
+                            field("cents", "cents", 1, Type::Int64, None),
+                            field("external_id", "externalId", 2, Type::String, None),
+                            field("recorded_seconds", "recordedSeconds", 3, Type::Int64, None),
+                            field("rules_version", "rulesVersion", 4, Type::String, None),
+                            field("matched", "matched", 5, Type::Bool, None),
+                        ],
+                    ),
+                ],
+            ),
+            file(
+                "toy/account/cmd/v1/commands.proto",
+                "toy.account.cmd.v1",
+                vec![
+                    message("Open", vec![]),
+                    message("Deposit", cents()),
+                    message("Withdraw", cents()),
+                    message("Sweep", vec![]),
+                ],
+            ),
+            file(
+                "toy/account/fact/v1/facts.proto",
+                "toy.account.fact.v1",
+                vec![message("PaymentReceived", cents())],
+            ),
+            file(
+                "angzarr/ports/v1/tombstone.proto",
+                "angzarr.ports.v1",
+                vec![message(
+                    "StreamClosed",
+                    vec![field("reason", "reason", 1, Type::String, None)],
+                )],
+            ),
+        ],
+    }
+}
+
+// ---------------------------------------------------------------- store
+
+async fn write_events(store: &SqliteStore, stream: StreamRef<'_>, expected: u64, pages: &[EventPage]) {
+    store
+        .write(Write::append("agg-account", stream, expected, pages))
+        .await
+        .unwrap();
+}
+
+/// The store: account 1 opened, credited by a command and by a fact,
+/// debited, with a snapshot at 2 and an edition forked at 4 holding a
+/// deposit of its own; account 2 opened, credited, purged, and credited
+/// after its tombstone; a projector's positions on main and the edition;
+/// and one dead letter of each kind this build writes.
+async fn populated() -> SqliteStore {
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let one = main_of(1);
+    write_events(
+        &store,
+        one,
+        0,
+        &[
+            event(0, &account::Opened {}, by_command(1)),
+            event(1, &account::Deposited { cents: 500 }, by_command(2)),
+            event(2, &account::Deposited { cents: 250 }, by_fact(1)),
+            event(3, &account::Withdrew { cents: 100 }, by_command(3)),
+        ],
+    )
+    .await;
+    let state = AccountState {
+        open: true,
+        cents: 750,
+        unmatched: 0,
+        received: Default::default(),
+    };
+    let snapshot = Snapshot {
+        sequence: 2,
+        state: Some(pack(&state)),
+        rules_version: RULES.to_string(),
+    };
+    store.write_snapshot(one, &snapshot).await.unwrap();
+
+    let what_if = StreamRef::in_edition("account", "what-if", id(0x0a, 1));
+    let fork = EventPage {
+        body: Some(Body::MetaEvent(MetaEvent {
+            kind: Some(meta_event::Kind::Created(EditionCreated {})),
+        })),
+        meta: meta(by_command(4), 4),
+        sequence: 4,
+    };
+    write_events(
+        &store,
+        what_if,
+        4,
+        &[fork, event(5, &account::Deposited { cents: 40 }, by_command(5))],
+    )
+    .await;
+
+    let two = main_of(2);
+    write_events(
+        &store,
+        two,
+        0,
+        &[
+            event(0, &account::Opened {}, by_command(6)),
+            event(1, &account::Deposited { cents: 10 }, by_command(7)),
+        ],
+    )
+    .await;
+    store.purge(two, 2).await.unwrap();
+    write_events(
+        &store,
+        two,
+        3,
+        &[event(3, &account::Deposited { cents: 5 }, by_command(8))],
+    )
+    .await;
+
+    let marks = [
+        Mark {
+            stream: one,
+            expected: 0,
+            next: 4,
+        },
+        Mark {
+            stream: what_if,
+            expected: 0,
+            next: 6,
+        },
+    ];
+    store
+        .write(Write::marks("projector-account-ledger", &marks))
+        .await
+        .unwrap();
+
+    let cover = one.to_cover();
+    let command_page = |body: CommandBody, n: u8| CommandPage {
+        body: Some(body),
+        command_id: Some(id(0xc1, n).into()),
+        correlation_id: Some(id(0x43, 2).into()),
+    };
+    let rejected_command = CommandBook {
+        cover: Some(cover.clone()),
+        page: Some(command_page(
+            CommandBody::Command(Command {
+                payload: Some(pack(&account::cmd::Withdraw { cents: 10_000 })),
+                handling: Some(Handling {
+                    expected_sequence: Some(4),
+                }),
+            }),
+            9,
+        )),
+    };
+    let rejected_fact = CommandBook {
+        cover: Some(cover.clone()),
+        page: Some(command_page(
+            CommandBody::Fact(Fact {
+                payload: Some(pack(&account::fact::PaymentReceived { cents: 3 })),
+                origin: Some(FactOrigin {
+                    external_id: "pi_9".to_string(),
+                    description: "payments webhook".to_string(),
+                }),
+            }),
+            10,
+        )),
+    };
+    let reaction = |body: ReactionBody, n: u8| ReactionDelivery {
+        cover: Some(cover.clone()),
+        body: Some(body),
+        command_id: Some(id(0xc1, n).into()),
+        correlation_id: Some(id(0x43, 3).into()),
+        causation: Some(EventRef {
+            stream: Some(main_of(2).to_cover()),
+            sequence: 1,
+        }),
+        component: "saga-account-account".to_string(),
+    };
+    let rejected_events = EventBook {
+        cover: Some(cover.clone()),
+        pages: vec![event(1, &account::Deposited { cents: 500 }, by_command(2))],
+        ..EventBook::default()
+    };
+    let letters = [
+        (DeadLetterAt::Command(id(0xc1, 9)), letter(Payload::RejectedCommand(rejected_command), "agg-account")),
+        (DeadLetterAt::Command(id(0xc1, 10)), letter(Payload::RejectedCommand(rejected_fact), "agg-account")),
+        (
+            DeadLetterAt::Command(id(0xc1, 11)),
+            letter(
+                Payload::RejectedReaction(reaction(
+                    ReactionBody::Command(pack(&account::cmd::Deposit { cents: 7 })),
+                    11,
+                )),
+                "saga-account-account",
+            ),
+        ),
+        (
+            DeadLetterAt::Command(id(0xc1, 12)),
+            letter(
+                Payload::RejectedReaction(reaction(
+                    ReactionBody::Fact(pack(&account::fact::PaymentReceived { cents: 8 })),
+                    12,
+                )),
+                "saga-account-account",
+            ),
+        ),
+        (
+            DeadLetterAt::Sequence(1),
+            letter(Payload::RejectedEvents(rejected_events), "projector-account-ledger"),
+        ),
+        (
+            DeadLetterAt::Sequence(3),
+            letter(Payload::FailedEditionRemoval(cover.clone()), "agg-account"),
+        ),
+    ];
+    for (at, letter) in letters {
+        let owner = letter.source_component.clone();
+        let kept = [DeadLetter {
+            stream: cover.clone(),
+            at,
+            letter,
+        }];
+        store
+            .write(Write {
+                dead_letters: &kept,
+                ..Write::by(&owner)
+            })
+            .await
+            .unwrap();
+    }
+    store
+}
+
+#[tokio::test]
+#[ignore = "the fixture's generator: run on purpose, at 82f01b8"]
+async fn fixture_gen() {
+    let out = std::path::PathBuf::from(std::env::var("FIXTURE_OUT").expect("FIXTURE_OUT"));
+    let set = app_set().encode_to_vec();
+    let pool = descriptor_pool(&[&set]).unwrap();
+    let store = populated().await;
+
+    let mut jsonl = Vec::new();
+    export(&store, &pool, &mut jsonl).await.unwrap();
+
+    let registry = registry();
+    let folded = Kernel::new(&registry)
+        .fold_digest::<Account, _>(&store)
+        .await
+        .unwrap();
+    let digested: Vec<Digested> = (folded.into_iter())
+        .map(|f| Digested {
+            cover: f.cover,
+            head: f.head,
+            state: f.state,
+        })
+        .collect();
+    let mut digest = Vec::new();
+    write_digest(&digested, &pool, &mut digest).unwrap();
+
+    for (name, bytes) in [
+        ("every-kind.jsonl", &jsonl),
+        ("every-kind.digest.jsonl", &digest),
+        ("app.binpb", &set),
+    ] {
+        let mut f = std::fs::File::create(out.join(name)).unwrap();
+        f.write_all(bytes).unwrap();
+    }
+    let _: Cover = Cover::default();
+}

@@ -1,0 +1,16 @@
+Written by angzarr 82f01b8 (spec 153e6aa), the build ctxloom's store was
+written by, from a synthetic store of the toy account aggregate (no
+application's data): generator.rs.txt, run as a test of angzarr-embedded
+in a throwaway worktree of 82f01b8, with angzarr-store-transfer added to
+angzarr-embedded's dev-dependencies and the generator included from its
+lib.rs under cfg(test):
+
+  FIXTURE_OUT=<dir> cargo test -p angzarr-embedded --lib fixture_gen -- --ignored
+
+every-kind.jsonl        the store's export (schema version 1)
+every-kind.digest.jsonl the build's re-fold digest of the account streams
+app.binpb               the toy messages' FileDescriptorSet the export
+                        expanded payloads through
+
+Regenerated only on purpose. 82f01b8 writes no ended edition (its
+MetaEvent holds only `created`), so none is here.
