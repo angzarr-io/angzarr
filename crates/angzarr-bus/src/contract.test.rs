@@ -23,7 +23,8 @@ fn a_hang_over_a_timer_that_never_fires_resolves_at_its_wake_bound() {
 
 #[test]
 fn a_probe_makes_its_first_deliveries_meet_and_no_others() {
-    let probe = Probe::meeting(2);
+    let probe = Probe::new();
+    probe.meet_after(0, 2);
     let s = stream("first", 1);
     let meets: Vec<bool> = (0..4)
         .map(|n| probe.enter(&event(&s, n), "key").2)
@@ -40,7 +41,8 @@ fn a_probe_without_a_meeting_makes_none_wait() {
 
 #[test]
 fn a_meeting_stays_met_once_its_deliveries_were_together() {
-    let probe = Probe::meeting(2);
+    let probe = Probe::new();
+    probe.meet_after(0, 2);
     let s = stream("first", 1);
     probe.enter(&event(&s, 0), "a");
     assert!(!probe.met(), "one is not a meeting");

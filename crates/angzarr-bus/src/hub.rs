@@ -16,6 +16,18 @@
 //!   opened at them ([`Opening::marks`]) and the hub's lanes start at them.
 //!   Written after its handler answers (a projector's by the hub, a
 //!   policy's by its dispatch, with its outputs).
+//! - **Catch-up, then live** (angzarr-project's A23): the transport is
+//!   opened at the marks, every other stream from now ([`Start::Now`]), so
+//!   the feed is live only and a broker's retention never bounds what a
+//!   subscription reaches. Once it is attached, every stream of the scope
+//!   the store holds past its mark ([`Recover::heads`]) is placed in its
+//!   lane, as many at once as the credit's instances, and filled from the
+//!   store like any gap. A caught-up event held is placed again after its
+//!   delay, on the hub's own timer: no feed carried it to redeliver it.
+//!   Both sources pass one lane per stream, so what both carry is handed
+//!   once.
+//! - **Credit bounds the handler**, whatever handed the event (the feed,
+//!   the catch-up): at most the instances at once.
 //! - **One event of a stream in its handler at a time, in order.**
 //! - **Dedup by the mark**: a delivery below it is answered handled without
 //!   its handler.
@@ -65,8 +77,9 @@
 //!   ([`Report`]): handled with its position recorded, or failed with what
 //!   became of it. The totals are returned at the end.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::{poll_fn, Future};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
@@ -82,7 +95,9 @@ use super::positions::{DurablePositions, Positions};
 use super::recovery::{Pages, Recover, Recovered, Resolve, StoreRead};
 use super::retry::{Patience, RetryPolicy};
 use super::served::{Outcome, Unstarted};
-use super::transport::{Body, Delivery, Opening, Settle, Sink, Start, Timer, Transport};
+use super::transport::{
+    Body, Delivery, Opening, OrderingKey, Settle, Sink, Start, Timer, Transport,
+};
 use super::{Bus, Credit, Failed, Handler, Report, Scope, Served, Stop, Subscription};
 
 /// The code of a missing sequence's failure, as served.
@@ -448,6 +463,14 @@ impl<'p> Lane<'p> {
 struct Run<'p, P, Q> {
     pool: &'p Pool<P, Q>,
     state: Mutex<RunState<'p>>,
+    /// Its transport is attached ([`Sink::attached`]): what the store
+    /// holds from now on is caught up from it.
+    attached: AtomicBool,
+    /// Its transport's run returned: its catch-up takes nothing new.
+    over: AtomicBool,
+    /// How many of its events are in its handler now: never more than its
+    /// credit's instances, whatever handed them (its feed, its catch-up).
+    in_hand: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -567,6 +590,9 @@ where
         .map(|pool| Run {
             pool,
             state: Mutex::default(),
+            attached: AtomicBool::new(false),
+            over: AtomicBool::new(false),
+            in_hand: AtomicUsize::new(0),
         })
         .collect();
     let serve: Serve<'s, P, D, R, F> = Serve {
@@ -593,7 +619,12 @@ where
 
 /// Run `sink`'s subscription on `transport`: its marks read first (retried
 /// in place until they are, or the serve is stopped, which starts nothing),
-/// then the transport opened at them.
+/// then the transport opened at them, every stream it holds no mark for
+/// from now ([`Start::Now`]): the feed is live only. Once the transport is
+/// attached, every stream of the subscription's scope is caught up from
+/// the store through its lane (angzarr-project's A23: the feed first, then
+/// the store, so nothing committed falls between them, and the lane drops
+/// what both carry). A broker's retention never bounds what it reaches.
 async fn started<'s, T, P, D, R, F>(
     transport: &'s T,
     sink: &Subscribed<'_, 's, P, D, R, F>,
@@ -616,11 +647,36 @@ where
         scope: &pool.scope,
         credit: pool.credit,
         marks: &marks,
-        // Every stream from its start: the hub has no catch-up of its own
-        // to run once attached, so the feed carries all of it.
-        unmarked: Start::Beginning,
+        // What came before the attach is caught up from the store.
+        unmarked: Start::Now,
     };
-    transport.run(opening, sink, stop).await
+    let mut run = std::pin::pin!(transport.run(opening, sink, stop));
+    let mut catching = std::pin::pin!(sink.serve.catch_up(sink.at));
+    let (mut caught, mut ran) = (false, false);
+    // The serve drains both: what the catch-up has in its handler finishes
+    // as a delivery does. The transport's error ends it at once.
+    poll_fn(|cx| {
+        if !caught {
+            caught = catching.as_mut().poll(cx).is_ready();
+        }
+        if !ran {
+            match run.as_mut().poll(cx) {
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Ready(Ok(())) => {
+                    ran = true;
+                    let over = &sink.serve.runs[sink.at].over;
+                    over.store(true, Ordering::SeqCst);
+                    sink.serve.bell.notify();
+                }
+                Poll::Pending => {}
+            }
+        }
+        match caught && ran {
+            true => Poll::Ready(Ok(())),
+            false => Poll::Pending,
+        }
+    })
+    .await
 }
 
 /// Poll `running` until every transport has drained and returned, or one
@@ -660,6 +716,28 @@ where
         let settle = self.serve.place(self.at, delivery).await;
         self.serve.bell.notify();
         settle
+    }
+
+    fn attached(&self) {
+        let run = &self.serve.runs[self.at];
+        run.attached.store(true, Ordering::SeqCst);
+        self.serve.bell.notify();
+    }
+}
+
+/// An instance of a subscription taken ([`Serve::instance`]): given back
+/// when dropped, the handler's call done or abandoned.
+struct Instance<'v, 's, P, D: Dispatch, R, F> {
+    serve: &'v Serve<'s, P, D, R, F>,
+    at: usize,
+}
+
+impl<P, D: Dispatch, R, F> Drop for Instance<'_, '_, P, D, R, F> {
+    fn drop(&mut self) {
+        self.serve.runs[self.at]
+            .in_hand
+            .fetch_sub(1, Ordering::SeqCst);
+        self.serve.bell.notify();
     }
 }
 
@@ -930,6 +1008,12 @@ where
             let Some(page) = page else {
                 return self.missed(at, stream, expected, Vec::new()).await;
             };
+            // Stopped: what is in the handler finishes, nothing new is
+            // taken (the drain), and what waits is let go held.
+            if expected > from && self.closing(at) {
+                self.let_go_waiting(at, stream);
+                return Ok(());
+            }
             let waiters = run.with_lane(stream, |lane| {
                 lane.waiting.remove(&expected).unwrap_or_default()
             });
@@ -1102,7 +1186,10 @@ where
             last: self.shared.retry.last(attempt),
             page,
         };
-        let settle = match self.hand(at, item).await {
+        let slot = self.instance(at).await;
+        let answer = self.hand(at, item).await;
+        drop(slot);
+        let settle = match answer {
             Answer::Held(cause) => {
                 self.holds(at, stream, (sequence, attempt), cause, waiters);
                 return Ok(false);
@@ -1295,6 +1382,135 @@ where
         }
         self.bell.notify();
         Ok(())
+    }
+
+    /// Once subscription `at`'s transport is attached, every stream of its
+    /// scope the store holds past its lane's mark, caught up through the
+    /// lane: placed as a delivery of the stream's last event (a reference),
+    /// so the lane recovers what lies between from the store and hands it
+    /// in order, as it does any gap. A stream held is placed again after
+    /// its delay, read again from the store at the subscription's position:
+    /// the hub retries it on its own timer, for no feed carried it. A read
+    /// of the store that fails is retried at the serve's patience until it
+    /// lands or the serve stops.
+    ///
+    /// As many streams are caught up at once as the subscription has
+    /// instances; once the serve stops, no stream is started and none
+    /// placed again.
+    async fn catch_up(&self, at: usize) {
+        if !self.attached(at).await {
+            return;
+        }
+        let run = &self.runs[at];
+        let mut owed = VecDeque::new();
+        for aggregate in run.pool.scope.aggregates() {
+            let reads = self.shared.reads;
+            let Some(heads) = self.read_store(|| reads.heads(aggregate)).await else {
+                return;
+            };
+            owed.extend(heads.into_iter().filter(|(c, _)| run.pool.scope.holds(c)));
+        }
+        let at_once = run.pool.credit.instances().get();
+        let mut catching: Vec<BoxFuture<'_, bool>> = Vec::new();
+        poll_fn(|cx| loop {
+            catching.retain_mut(|caught| caught.as_mut().poll(cx).is_pending());
+            let room = catching.len() < at_once && !self.closing(at);
+            match room.then(|| owed.pop_front()).flatten() {
+                Some((stream, head)) => catching.push(Box::pin(self.caught_up(at, stream, head))),
+                None if catching.is_empty() => return Poll::Ready(()),
+                None => return Poll::Pending,
+            }
+        })
+        .await;
+    }
+
+    /// One of subscription `at`'s instances, waited for until one is free:
+    /// its feed's credit bounds what it delivers, and this bounds the
+    /// handler whatever handed the event (a catch-up beside the feed).
+    async fn instance(&self, at: usize) -> Instance<'_, 's, P, D, R, F> {
+        let run = &self.runs[at];
+        let most = run.pool.credit.instances().get();
+        loop {
+            let rung = self.bell.wait();
+            let taken = run
+                .in_hand
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
+                    (now < most).then_some(now + 1)
+                });
+            if taken.is_ok() {
+                return Instance { serve: self, at };
+            }
+            rung.await;
+        }
+    }
+
+    /// Whether subscription `at` takes nothing new: the serve is stopped, or
+    /// its transport's run returned.
+    fn closing(&self, at: usize) -> bool {
+        self.shared.stop.is_fired() || self.runs[at].over.load(Ordering::SeqCst)
+    }
+
+    /// Whether subscription `at`'s transport is attached: waited for until
+    /// it is, false if the serve stops first.
+    async fn attached(&self, at: usize) -> bool {
+        let run = &self.runs[at];
+        loop {
+            let rung = self.bell.wait();
+            if run.attached.load(Ordering::SeqCst) {
+                return true;
+            }
+            if self.closing(at) || !self.until(Box::pin(rung)).await {
+                return false;
+            }
+        }
+    }
+
+    /// `stream` caught up to `head` for subscription `at`: false once the
+    /// serve stops.
+    async fn caught_up(&self, at: usize, stream: Cover, head: u64) -> bool {
+        loop {
+            let mark = self.runs[at].with_lane(&stream, |lane| lane.mark);
+            if head <= mark {
+                return true;
+            }
+            if self.closing(at) {
+                return false;
+            }
+            let delivery = Delivery {
+                key: OrderingKey::of(&stream),
+                stream: stream.clone(),
+                sequence: head - 1,
+                attempt: None,
+                body: Body::Reference,
+            };
+            let settle = self.place(at, delivery).await;
+            self.bell.notify();
+            let Settle::Held { after } = settle else {
+                return true;
+            };
+            if !self.slept(after.unwrap_or(RetryPolicy::MIN_DELAY)).await {
+                return false;
+            }
+        }
+    }
+
+    /// `read`, retried at the serve's patience until it lands; `None` once
+    /// the serve stops.
+    async fn read_store<A, E, Fut>(&self, read: impl Fn() -> Fut) -> Option<A>
+    where
+        Fut: Future<Output = Result<A, E>>,
+    {
+        let mut tries = 0;
+        loop {
+            if let Ok(read) = read().await {
+                return Some(read);
+            }
+            let step = self.shared.patience.wait(tries);
+            tries = tries.saturating_add(1);
+            if !self.slept(step).await {
+                return None;
+            }
+        }
     }
 
     /// Subscription `at`'s marks, read from its tracker and seeded into its
