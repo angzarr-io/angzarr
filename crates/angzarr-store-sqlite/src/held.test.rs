@@ -13,8 +13,9 @@ use std::time::Duration;
 use angzarr_ports::contract::{append, main_stream, page};
 use angzarr_ports::{EventStore, ReadStore, ReadUnit, StreamRef, Watch};
 
-use super::{Conn, SqliteStore, MIGRATOR};
-use crate::test_database::database;
+use super::{SqliteStore, MIGRATOR};
+use crate::test_database::{database, open, open_existing, open_in_memory};
+use crate::Backups;
 
 /// The `tasks` stream `n`, on the main timeline.
 fn stream(n: u8) -> StreamRef<'static> {
@@ -71,7 +72,7 @@ async fn every_kind_of_call(store: &SqliteStore, writes: bool) {
 #[tokio::test]
 async fn a_store_on_a_file_opens_no_connection_after_its_open() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     let opened = store.conn().opened();
     every_kind_of_call(&store, true).await;
     assert_eq!(
@@ -87,8 +88,8 @@ async fn a_store_on_a_file_opens_no_connection_after_its_open() {
 #[tokio::test]
 async fn a_store_opened_to_read_opens_no_connection_after_its_open() {
     let path = database();
-    let writer = SqliteStore::open(&path).await.unwrap();
-    let reader = SqliteStore::open_existing(&path).await.unwrap().unwrap();
+    let writer = open(&path).await.unwrap();
+    let reader = open_existing(&path).await.unwrap().unwrap();
     let opened = reader.conn().opened();
     every_kind_of_call(&reader, false).await;
     assert_eq!(
@@ -104,7 +105,7 @@ async fn a_store_opened_to_read_opens_no_connection_after_its_open() {
 /// it opens; a second would be another, empty database.
 #[tokio::test]
 async fn a_store_in_memory_has_one_connection_and_opens_no_other() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     assert_eq!(store.conn().opened(), 1);
     one_after_another(&store, true).await;
     assert_eq!(store.conn().opened(), 1);
@@ -115,9 +116,9 @@ async fn a_store_in_memory_has_one_connection_and_opens_no_other() {
 /// for it.
 #[tokio::test]
 async fn a_read_unit_in_memory_holds_the_one_connection_until_it_ends() {
-    let store = SqliteStore::open_in_memory().await.unwrap();
+    let store = open_in_memory().await.unwrap();
     append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
-    let pool = store.conn().pool.pool.clone();
+    let pool = store.conn().connections().held().calls.clone();
     let mut unit = store.begin_read().await.unwrap();
     assert_eq!(
         unit.read(stream(1), 0, None).await.unwrap().next_sequence,
@@ -135,7 +136,7 @@ async fn a_read_unit_in_memory_holds_the_one_connection_until_it_ends() {
 #[tokio::test]
 async fn each_read_unit_on_one_handle_reads_the_moment_it_began() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     for n in 0..20u64 {
         let mut unit = store.begin_read().await.unwrap();
         assert_eq!(append(&store, stream(1), n, &[page(n, 1)]).await, Ok(n + 1));
@@ -162,7 +163,7 @@ async fn each_read_unit_on_one_handle_reads_the_moment_it_began() {
 #[tokio::test]
 async fn a_read_unit_dropped_after_any_poll_leaves_the_next_reading_the_present() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     let mut finished = false;
     for polls in 0..100u64 {
         {
@@ -204,7 +205,7 @@ async fn a_read_unit_dropped_after_any_poll_leaves_the_next_reading_the_present(
 #[tokio::test]
 async fn the_handle_writes_and_reads_while_its_units_are_open() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
     let mut units = Vec::new();
     for _ in 0..AT_ONCE {
@@ -231,7 +232,7 @@ async fn the_handle_writes_and_reads_while_its_units_are_open() {
 #[tokio::test]
 async fn an_open_read_unit_holds_no_lock_a_writer_waits_on() {
     let path = database();
-    let store = SqliteStore::open(&path).await.unwrap();
+    let store = open(&path).await.unwrap();
     let hasty = impatient(&path).await;
     for n in 0..3u64 {
         let mut unit = store.begin_read().await.unwrap();
@@ -249,8 +250,67 @@ async fn impatient(path: &std::path::Path) -> SqliteStore {
         .filename(path)
         .busy_timeout(Duration::ZERO);
     SqliteStore::on(
-        Conn::on_file(options).await.unwrap(),
-        Some(path.to_path_buf()),
+        crate::connect::file(options, Backups::At(path.to_path_buf()))
+            .await
+            .unwrap(),
         &MIGRATOR,
     )
+}
+
+/// A pool of `max` connections a host makes to `path` with sqlx, the
+/// connections it opens counted on `opened`, every one open when it
+/// returns.
+async fn hosts_pool(
+    path: &std::path::Path,
+    max: u32,
+    read_only: bool,
+    opened: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> crate::sqlx::SqlitePool {
+    let counter = std::sync::Arc::clone(opened);
+    let pool = crate::sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(max)
+        .min_connections(max)
+        .after_connect(move |_, _| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Box::pin(async { Ok(()) })
+        })
+        .connect_with(
+            crate::sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(path)
+                .read_only(read_only),
+        )
+        .await
+        .unwrap();
+    while pool.size() < max {
+        tokio::task::yield_now().await;
+    }
+    pool
+}
+
+/// Why: the connections are the host's (inversion of control): a store
+/// over pools the host made itself reads and writes with them alone, and
+/// across every kind of call opens none.
+#[tokio::test]
+async fn a_store_over_the_hosts_pools_opens_no_connection_of_its_own() {
+    let path = database();
+    crate::connect::to_write(&path).await.unwrap().close().await;
+    let opened = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let calls = hosts_pool(&path, 4, false, &opened).await;
+    let reads = hosts_pool(&path, 4, true, &opened).await;
+    let watch = hosts_pool(&path, 1, false, &opened).await;
+    let before = opened.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(before, 9, "the host's pools, open");
+    let store = SqliteStore::over(crate::SqliteConnections::on_file(
+        calls,
+        reads,
+        watch,
+        Backups::Skip,
+    ));
+    every_kind_of_call(&store, true).await;
+    assert_eq!(
+        opened.load(std::sync::atomic::Ordering::Relaxed),
+        before,
+        "connections opened by the store"
+    );
+    store.close().await.unwrap();
 }

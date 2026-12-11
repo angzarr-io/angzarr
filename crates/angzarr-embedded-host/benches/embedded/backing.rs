@@ -126,38 +126,45 @@ impl Via {
     }
 }
 
-/// A store at `path` and the way commands are sent to it.
+/// A store at `path` and the way commands are sent to it, each boxed: the
+/// two differ in size by more than an enum should carry.
 pub enum Entry {
-    App(App<OneStore<SqliteStore>>),
-    Kernel {
-        store: SqliteStore,
-        registry: Registry,
-        snapshots: SnapshotPolicy,
-    },
+    App(Box<App<OneStore<SqliteStore>>>),
+    Kernel(Box<Direct>),
+}
+
+/// Commands sent through the kernel to the store directly.
+pub struct Direct {
+    store: SqliteStore,
+    registry: Registry,
+    snapshots: SnapshotPolicy,
 }
 
 impl Entry {
     pub async fn open(path: &Path, via: Via, snapshots: SnapshotPolicy) -> Entry {
-        let store = SqliteStore::open(path).await.expect("the store opens");
+        let store = angzarr_store_sqlite::connect::to_write(path)
+            .await
+            .map(SqliteStore::over)
+            .expect("the store opens");
         match via {
-            Via::App => Entry::App(
+            Via::App => Entry::App(Box::new(
                 App::builder(OneStore::new(store), aggregate::registry())
                     .snapshot_policy(snapshots)
                     .start()
                     .await,
-            ),
-            Via::Kernel => Entry::Kernel {
+            )),
+            Via::Kernel => Entry::Kernel(Box::new(Direct {
                 store,
                 registry: aggregate::registry(),
                 snapshots,
-            },
+            })),
         }
     }
 
     pub fn store(&self) -> &SqliteStore {
         match self {
             Entry::App(app) => app.store(),
-            Entry::Kernel { store, .. } => store,
+            Entry::Kernel(direct) => &direct.store,
         }
     }
 
@@ -166,14 +173,10 @@ impl Entry {
         let sampled = aggregate::sampled();
         match self {
             Entry::App(app) => app.handle(book, &sampled).await,
-            Entry::Kernel {
-                store,
-                registry,
-                snapshots,
-            } => {
-                Kernel::new(registry)
-                    .snapshot_policy(snapshots)
-                    .handle::<Tally, _>(store, book, &sampled)
+            Entry::Kernel(direct) => {
+                Kernel::new(&direct.registry)
+                    .snapshot_policy(&direct.snapshots)
+                    .handle::<Tally, _>(&direct.store, book, &sampled)
                     .await
             }
         }

@@ -1,0 +1,236 @@
+//! The host's way to make a store's connections ([`SqliteConnections`])
+//! as the store's guarantees want them: every connection made now and held
+//! until the host closes them, none ever made again. A store never calls
+//! anything here; a host calls it (or sqlite-store-opener does for it),
+//! holds what it gives, and hands it to [`SqliteStore::over`].
+//!
+//! A host that makes its own pools hands them to
+//! [`SqliteConnections::on_file`] instead, and keeps to what that type
+//! says a store needs of them.
+//!
+//! [`SqliteStore::over`]: crate::SqliteStore::over
+
+use std::path::Path;
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(test)]
+use std::sync::Arc;
+
+use angzarr_ports::StoreError;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use sqlx::{Database, Sqlite, TransactionManager};
+
+use crate::connections::{Backups, SqliteConnections};
+use crate::sqlite::{opening, settle, BUSY_TIMEOUT, MIGRATOR};
+
+/// How many connections a store on a file holds for its calls: they run
+/// side by side on them (readers in parallel under WAL, writers taking
+/// turns at SQLite's write lock), and a call finding all of them busy waits
+/// its turn for one.
+const CONNECTIONS: u32 = 8;
+
+/// How many read-only connections a store on a file holds for its read
+/// units, decided as [`CONNECTIONS`] is: units read in parallel under WAL,
+/// so as many units are open at once as calls run side by side, each on a
+/// connection of its own for as long as it is open; a unit finding all of
+/// them busy waits its turn for one.
+const READERS: u32 = CONNECTIONS;
+
+/// The database at `path`, created if absent, in WAL mode, and migrated
+/// to the build's latest, and every connection a store over it reads and
+/// writes with, made now and held.
+///
+/// A database whose migrations are all applied is opened without the
+/// write lock, so an open waits on no writer. Otherwise the migrations
+/// run inside `BEGIN IMMEDIATE`: sqlx's migrator takes no lock on
+/// SQLite, so hosts opening a new file at once (one per process) would
+/// each apply the first migration. Under the lock they take turns, and
+/// each after the first finds nothing to apply. A migration that opts
+/// out of a transaction (`-- no-transaction`) or changes `PRAGMA
+/// journal_mode` therefore cannot be added.
+///
+/// A store holding anything, with migrations pending, is first backed
+/// up beside it, under the lock and before anything is applied: for
+/// `state.db`, to `state.db.pre-<applied level>-<UTC time>` (the
+/// owner's ruling, 2026-10-31). A store with nothing pending, and a new
+/// one, take no backup.
+///
+/// Refused, and left as it was: a store a newer build migrated
+/// (`angzarr-ports-store-newer-than-build`), one a migration failed in
+/// (`-migration-failed`), changed in (`-migration-changed`) or that has
+/// a migration this build no longer has (`-migration-missing`); and a
+/// file too damaged to open, one SQLite finds malformed or no database
+/// at all (`angzarr-store-sqlite-damaged-file`), its one problem
+/// SQLite's message.
+pub async fn to_write(path: &Path) -> Result<SqliteConnections, StoreError> {
+    crate::migrations::open_writing(path, &MIGRATOR, true).await
+}
+
+/// The database at `path`, every connection to it read-only, or `None`
+/// if there is no file there. Every write of a store over them fails
+/// (`angzarr-store-sqlite-unavailable`).
+///
+/// Reading migrates too (the owner, 2026-10-31): a store with
+/// migrations pending is backed up and migrated first, as
+/// [`to_write`] does, on connections of its own, and refused,
+/// untouched, as `to_write` refuses. A store a writer is still making is
+/// one with every migration pending: the read waits on the writer's lock
+/// ([`BUSY_TIMEOUT`]), and then finds nothing to apply. A store with
+/// nothing pending is opened without writing anything, so a read-only
+/// file opens; one with something pending needs a file this process can
+/// write.
+///
+/// A store's file is in WAL, so reading it needs a directory this
+/// process can write, even though nothing is written: SQLite reads a
+/// WAL file through its `-wal` and `-shm` files beside it, and makes
+/// them if they are not there. In a directory it cannot write, the file
+/// opens only while a writer holds it open, and so keeps those files
+/// there; once the last writer closes it, the open fails
+/// (`angzarr-store-sqlite-unavailable`). WAL is kept because without it a
+/// read of one moment, or a read-only unit of work, would wait on a
+/// writer and hold one up. A store on a read-only mount is the host's
+/// to arrange with its own tooling (copying the file somewhere
+/// writable, say): this store does not read one.
+///
+/// A file too damaged to open, one SQLite finds malformed
+/// (`SQLITE_CORRUPT`) or no database at all (`SQLITE_NOTADB`), is
+/// refused as damage (`angzarr-store-sqlite-damaged-file`), its one
+/// problem SQLite's message, told from every other failure to open.
+pub async fn to_read(path: &Path) -> Result<Option<SqliteConnections>, StoreError> {
+    crate::migrations::open_reading(path, &MIGRATOR).await
+}
+
+/// A database held only in memory, migrated: its one connection.
+pub async fn in_memory() -> Result<SqliteConnections, StoreError> {
+    crate::migrations::open_in_memory(&MIGRATOR).await
+}
+
+/// Every connection to the file `options` opens, made now: the calls'
+/// pool, the read units' read-only pool, and the watch's one; backups
+/// written as `backups` says.
+pub(crate) async fn file(
+    options: SqliteConnectOptions,
+    backups: Backups,
+) -> Result<SqliteConnections, StoreError> {
+    #[cfg(test)]
+    let opened = Arc::new(AtomicU64::new(0));
+    let make = |max, options| {
+        held(
+            max,
+            options,
+            #[cfg(test)]
+            Arc::clone(&opened),
+        )
+    };
+    let calls = make(CONNECTIONS, options.clone()).await?;
+    let reads = make(READERS, options.clone().read_only(true)).await?;
+    let watch = make(1, options).await?;
+    let connections = SqliteConnections::on_file(calls, reads, watch, backups);
+    #[cfg(test)]
+    let connections = connections.counted(opened);
+    Ok(connections)
+}
+
+/// The one connection to the database in memory `options` opens, made
+/// now.
+pub(crate) async fn memory(options: SqliteConnectOptions) -> Result<SqliteConnections, StoreError> {
+    #[cfg(test)]
+    let opened = Arc::new(AtomicU64::new(0));
+    let only = held(
+        1,
+        options,
+        #[cfg(test)]
+        Arc::clone(&opened),
+    )
+    .await?;
+    let connections = SqliteConnections::in_memory(only);
+    #[cfg(test)]
+    let connections = connections.counted(opened);
+    Ok(connections)
+}
+
+/// The SQLite VFS a pool connects through once its connections are made:
+/// none is registered by this name, so any later connect fails at once
+/// (`no such vfs`) instead of opening a connection a call would pay for,
+/// or reaching another database (in memory, a new empty one; for a watch,
+/// a new `data_version` that could equal a token already given out across
+/// a commit). A call needing a connection the pool lost is refused
+/// (`angzarr-store-sqlite-connection-lost`).
+const NO_VFS: &str = "angzarr-store-sqlite-connects-once";
+
+/// A pool of `max` connections that `options` makes, every one made now:
+/// each is taken and held until all `max` are, so none is left to a later
+/// call (or to sqlx's task keeping `min_connections`, which may make some
+/// of them at the same time), then given back. Its connections made, the
+/// pool is set to connect through [`NO_VFS`] from then on.
+async fn held(
+    max: u32,
+    options: SqliteConnectOptions,
+    #[cfg(test)] opened: Arc<AtomicU64>,
+) -> Result<SqlitePool, StoreError> {
+    let made = pool(max);
+    #[cfg(test)]
+    let made = counting(made, opened);
+    let pool = made.connect_lazy_with(options);
+    let mut taken = Vec::with_capacity(max as usize);
+    for _ in 0..max {
+        taken.push(pool.acquire().await.map_err(opening)?);
+    }
+    let never = (*pool.connect_options()).clone().vfs(NO_VFS);
+    pool.set_connect_options(never);
+    drop(taken);
+    settle(&pool).await;
+    Ok(pool)
+}
+
+/// A pool of `max` connections, each made by the options it is given,
+/// keeping each until the host closes it: `min_connections` is `max`, and
+/// there is no idle or lifetime expiry, so no connection is closed and
+/// opened again. Waiting for a connection, a call gives up after
+/// [`BUSY_TIMEOUT`], as it would waiting on SQLite's lock.
+///
+/// The load-bearing invariant: a connection goes back to the pool outside
+/// any transaction, so a transaction ends with the call that began it,
+/// whatever ends the call. A `Transaction` dropped uncommitted (an error
+/// returned with `?`, a panic unwinding, the call's future dropped between
+/// `BEGIN` and `COMMIT`) queues its `ROLLBACK` on the connection's driver
+/// thread as it drops (sqlx-core 0.8.6, `src/transaction.rs`, `impl Drop
+/// for Transaction`: `start_rollback` while it is open), and the
+/// connection goes back to the pool only once its return has run, in
+/// order, behind that: sqlx-core 0.8.6, `src/pool/connection.rs`,
+/// `Floating::return_to_pool` runs `after_release` and then a ping (to
+/// "flush anything time-sensitive like transaction rollbacks") before it
+/// releases the connection to the next caller. A future dropped inside
+/// `begin_with` itself, after its `BEGIN` ran and before the `Transaction`
+/// exists (it awaits a check that the `BEGIN` took), leaves a transaction
+/// nobody owns; `after_release` here rolls back whatever is open, so that
+/// one ends too before anyone takes the connection again (the store rolls
+/// back what a connection still holds as it takes it, too, for a host's
+/// pool without this). At depth 0 the driver answers the rollback without
+/// touching SQLite. A rollback that fails has the pool close the
+/// connection (`close_hard`), and closing a connection ends its
+/// transaction; the pool does not replace it (see [`held`]).
+fn pool(max: u32) -> SqlitePoolOptions {
+    SqlitePoolOptions::new()
+        .max_connections(max)
+        .min_connections(max)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .acquire_timeout(BUSY_TIMEOUT)
+        .test_before_acquire(false)
+        .after_release(|conn, _| {
+            Box::pin(async move {
+                <Sqlite as Database>::TransactionManager::rollback(conn).await?;
+                Ok(true)
+            })
+        })
+}
+
+/// `options`, counting each connection the pool opens on `opened`.
+#[cfg(test)]
+fn counting(options: SqlitePoolOptions, opened: Arc<AtomicU64>) -> SqlitePoolOptions {
+    options.after_connect(move |_, _| {
+        opened.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async { Ok(()) })
+    })
+}

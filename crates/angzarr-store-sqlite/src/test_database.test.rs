@@ -194,3 +194,26 @@ fn a_run_killed_before_its_guards_dropped_has_its_directories_swept() {
     assert!(unparsed.exists(), "a name with no pid was taken");
     assert_eq!(removed, 2);
 }
+
+/// A store over connections [`crate::connect::to_write`] made to the file
+/// at `path`, as a host opens one to write.
+pub(crate) async fn open(path: &Path) -> Result<crate::SqliteStore, angzarr_ports::StoreError> {
+    Ok(crate::SqliteStore::over(
+        crate::connect::to_write(path).await?,
+    ))
+}
+
+/// A store over connections [`crate::connect::to_read`] made to the file
+/// at `path`, as a host opens one to read; `None` if there is no file.
+pub(crate) async fn open_existing(
+    path: &Path,
+) -> Result<Option<crate::SqliteStore>, angzarr_ports::StoreError> {
+    Ok(crate::connect::to_read(path)
+        .await?
+        .map(crate::SqliteStore::over))
+}
+
+/// A store over a database in memory's one connection.
+pub(crate) async fn open_in_memory() -> Result<crate::SqliteStore, angzarr_ports::StoreError> {
+    Ok(crate::SqliteStore::over(crate::connect::in_memory().await?))
+}

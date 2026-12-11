@@ -72,7 +72,10 @@ fn load(c: &mut Criterion) {
                 let path = dir.path().join("state.db");
                 let root = next_root();
                 seed(&path, &[root], LOADED, snapshots);
-                let warm = runtime().block_on(SqliteStore::open(&path)).expect("opens");
+                let warm = runtime()
+                    .block_on(angzarr_store_sqlite::connect::to_write(&path))
+                    .map(SqliteStore::over)
+                    .expect("opens");
                 b.iter_custom(|iters| {
                     let mut total = Duration::ZERO;
                     for _ in 0..iters {
@@ -108,7 +111,10 @@ async fn load_once(
     let start = Instant::now();
     let opened;
     let store = if cold {
-        opened = SqliteStore::open(path).await.expect("opens");
+        opened = angzarr_store_sqlite::connect::to_write(path)
+            .await
+            .map(SqliteStore::over)
+            .expect("opens");
         &opened
     } else {
         warm
@@ -146,7 +152,12 @@ impl ProjectorHandler for Counting {
 async fn catch_up_once(path: &Path, registry: &Registry, stored: bool) -> (Duration, u64, u64) {
     let counting = Counting::default();
     let start = Instant::now();
-    let store = Arc::new(SqliteStore::open(path).await.expect("opens"));
+    let store = Arc::new(
+        angzarr_store_sqlite::connect::to_write(path)
+            .await
+            .map(SqliteStore::over)
+            .expect("opens"),
+    );
     let mut catch_up = match stored {
         true => CatchUp::tracked(
             &[aggregate::AGGREGATE],

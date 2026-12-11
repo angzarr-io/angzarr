@@ -1,7 +1,7 @@
 # SQLite migrations
 
-Every open of a store, to write (`SqliteStore::open`) or to read
-(`SqliteStore::open_existing`), runs what is pending, each migration applied by
+Every open of a store's connections, to write (`connect::to_write`) or to
+read (`connect::to_read`), runs what is pending, each migration applied by
 sqlx's `Migrate::apply` inside one `BEGIN IMMEDIATE` transaction, so stores
 opening a file at once take turns. A migration therefore cannot opt out of a
 transaction (`-- no-transaction`) or change `PRAGMA journal_mode` (the store

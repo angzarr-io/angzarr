@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use angzarr_ports::{ListStreams, StoreError};
-use angzarr_store_sqlite::{SqlError, SqliteStore};
+use angzarr_store_sqlite::{connect, SqlError, SqliteStore};
 use coded_diagnostic::{code, Arg, Diagnostic};
 use file_system::{Fs, Os, Perms, Rooted};
 use os::Mode;
@@ -96,7 +96,7 @@ impl Home {
 fn written(home: &Home, path: &Path) {
     home.mkdir(path.parent().unwrap());
     let real = home.real(path);
-    block_on(async { drop(SqliteStore::open(&real).await.unwrap()) });
+    block_on(async { drop(direct(&real).await.unwrap()) });
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
@@ -159,7 +159,7 @@ fn test_the_opener_places_its_file_name_in_a_directory() {
 fn test_a_fresh_store_is_created_where_the_path_policy_puts_it_and_migrated() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
-    block_on(home.opener().open_for_write(&path)).expect("opens");
+    block_on(to_write(&home.opener(), &path)).expect("opens");
     // The caller's top under the root: the root itself on unix, its `C`
     // directory on Windows (`C:\` re-rooted).
     let top = match os::host().flavor() {
@@ -173,7 +173,7 @@ fn test_a_fresh_store_is_created_where_the_path_policy_puts_it_and_migrated() {
     let os = Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
     assert!(os.exists(&real).unwrap(), "under the filesystem's root");
     // Migrated: a read-only open refuses a store with a migration pending.
-    let read = block_on(SqliteStore::open_existing(&real)).unwrap();
+    let read = block_on(direct_existing(&real)).unwrap();
     assert!(read.is_some(), "every migration applied");
 }
 
@@ -183,8 +183,8 @@ fn test_a_store_on_the_embedded_schema_reopens_to_write_and_to_read() {
     let path = store_in(home.path(), "jolly-mute-magma");
     written(&home, &path);
     let before = home.read(&path);
-    block_on(home.opener().open_for_write(&path)).expect("reopens to write");
-    let found = block_on(home.opener().open_existing(&path)).expect("reopens to read");
+    block_on(to_write(&home.opener(), &path)).expect("reopens to write");
+    let found = block_on(to_read(&home.opener(), &path)).expect("reopens to read");
     assert!(found.is_some());
     assert_eq!(home.read(&path).len(), before.len(), "no new file made");
 }
@@ -193,7 +193,7 @@ fn test_a_store_on_the_embedded_schema_reopens_to_write_and_to_read() {
 fn test_reading_a_project_with_no_database_finds_none_and_creates_nothing() {
     let home = Home::new();
     let path = store_in(home.path(), "tpyo");
-    let found = block_on(home.opener().open_existing(&path)).map(|s| s.is_some());
+    let found = block_on(to_read(&home.opener(), &path)).map(|s| s.is_some());
     assert_eq!(found, Ok(false));
     assert!(
         !home.exists(&home.path().join(APP)),
@@ -206,7 +206,7 @@ fn test_reading_with_the_directory_but_no_database_finds_none_and_makes_none() {
     let home = Home::new();
     let path = store_in(home.path(), "p");
     home.mkdir(path.parent().unwrap());
-    let found = block_on(home.opener().open_existing(&path)).map(|s| s.is_some());
+    let found = block_on(to_read(&home.opener(), &path)).map(|s| s.is_some());
     assert_eq!(found, Ok(false));
     assert!(!home.exists(&path));
 }
@@ -264,9 +264,9 @@ fn test_a_store_that_predates_the_embedded_store_is_refused_naming_its_backup() 
     };
 
     let opener = home.opener();
-    let written = block_on(opener.open_for_write(&path)).map(drop).err();
+    let written = block_on(to_write(&opener, &path)).map(drop).err();
     assert_eq!(refusal(written), expected, "to write");
-    let read = block_on(opener.open_existing(&path)).map(drop).err();
+    let read = block_on(to_read(&opener, &path)).map(drop).err();
     assert_eq!(refusal(read), expected, "to read");
     assert_eq!(home.read(&path), before, "the file as it was: not migrated");
 }
@@ -391,7 +391,7 @@ fn test_a_directory_that_cannot_be_made_fails_naming_it() {
     let blocker = home.path().join("projects");
     home.write(&blocker, b"a file where the directory goes");
     let path = blocker.join("jolly-mute-magma").join(FILE);
-    let error = block_on(home.opener().open_for_write(&path))
+    let error = block_on(to_write(&home.opener(), &path))
         .map(drop)
         .unwrap_err();
     assert_eq!(error.code(), code!("create-dir"));
@@ -411,7 +411,7 @@ fn test_a_database_that_does_not_open_fails_with_the_stores_error() {
     // A directory where the database file goes.
     let path = home.path().join(FILE);
     home.mkdir(&path);
-    let error = block_on(home.opener().open_for_write(&path))
+    let error = block_on(to_write(&home.opener(), &path))
         .map(drop)
         .unwrap_err();
     assert!(
@@ -432,12 +432,8 @@ fn test_a_store_the_filesystem_cannot_place_is_refused_naming_it() {
         assert_eq!(error.code(), code!("unplaced"));
         assert_eq!(args(&error), expected);
     };
-    unplaced(
-        block_on(opener.open_for_write(&path))
-            .map(drop)
-            .unwrap_err(),
-    );
-    unplaced(block_on(opener.open_existing(&path)).map(drop).unwrap_err());
+    unplaced(block_on(to_write(&opener, &path)).map(drop).unwrap_err());
+    unplaced(block_on(to_read(&opener, &path)).map(drop).unwrap_err());
     unplaced(block_on(opener.check(&path)).map(drop).unwrap_err());
 }
 
@@ -445,8 +441,8 @@ fn test_a_store_the_filesystem_cannot_place_is_refused_naming_it() {
 fn test_reading_an_existing_database_opens_it_read_only() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
-    block_on(home.opener().open_for_write(&path)).unwrap();
-    let store = block_on(home.opener().open_existing(&path))
+    block_on(to_write(&home.opener(), &path)).unwrap();
+    let store = block_on(to_read(&home.opener(), &path))
         .unwrap()
         .expect("found");
     let streams = block_on(store.list_streams(None)).unwrap();
@@ -533,7 +529,7 @@ fn test_reading_a_store_with_a_migration_pending_migrates_it_and_reads_it() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
     seeded(&home, &path, BEFORE_0005);
-    let store = block_on(home.opener().open_existing(&path))
+    let store = block_on(to_read(&home.opener(), &path))
         .expect("migrated, not refused")
         .expect("found");
     assert_eq!(block_on(streams(&store)), 3, "both streams read back");
@@ -549,7 +545,7 @@ fn test_a_read_backs_a_pending_store_up_as_it_was_before_migrating_it() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
     seeded(&home, &path, BEFORE_0005);
-    block_on(home.opener().open_existing(&path))
+    block_on(to_read(&home.opener(), &path))
         .expect("migrated")
         .expect("found");
     let backup = the_backup(&home, &path, 4);
@@ -565,7 +561,7 @@ fn test_a_write_backs_a_pending_store_up_before_migrating_it() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
     seeded(&home, &path, BEFORE_0005);
-    let store = block_on(home.opener().open_for_write(&path)).expect("migrated");
+    let store = block_on(to_write(&home.opener(), &path)).expect("migrated");
     assert_eq!(block_on(streams(&store)), 3);
     let backup = the_backup(&home, &path, 4);
     assert_eq!(ledger(&home, &backup), [1, 2, 3, 4]);
@@ -576,10 +572,10 @@ fn test_a_current_store_is_neither_backed_up_nor_migrated() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
     written(&home, &path);
-    block_on(home.opener().open_existing(&path))
+    block_on(to_read(&home.opener(), &path))
         .unwrap()
         .expect("found");
-    block_on(home.opener().open_for_write(&path)).unwrap();
+    block_on(to_write(&home.opener(), &path)).unwrap();
     assert_eq!(backups(&home, &path), Vec::<PathBuf>::new());
 }
 
@@ -589,7 +585,7 @@ fn test_reading_a_database_older_than_every_migration_backs_it_up_and_migrates_i
     let home = Home::new();
     let path = home.path().join(FILE);
     home.write(&path, OLDER);
-    let found = block_on(home.opener().open_existing(&path)).map(|found| found.is_some());
+    let found = block_on(to_read(&home.opener(), &path)).map(|found| found.is_some());
     assert_eq!(found, Ok(true));
     let backup = the_backup(&home, &path, 0);
     assert_eq!(
@@ -608,9 +604,9 @@ fn test_a_store_newer_than_the_build_is_refused_and_left_as_it_was() {
         applied: 99,
         build: *build_versions().last().expect("the build has migrations"),
     });
-    let read = block_on(home.opener().open_existing(&path)).map(|found| found.is_some());
+    let read = block_on(to_read(&home.opener(), &path)).map(|found| found.is_some());
     assert_eq!(read, Err(refusal.clone()), "to read");
-    let written = block_on(home.opener().open_for_write(&path)).map(drop);
+    let written = block_on(to_write(&home.opener(), &path)).map(drop);
     assert_eq!(written, Err(refusal), "to write");
     assert_eq!(home.read(&path), NEWER, "the file as it was");
     assert_eq!(backups(&home, &path), Vec::<PathBuf>::new(), "no backup");
@@ -621,7 +617,7 @@ fn test_a_database_that_cannot_be_read_fails_a_read() {
     let home = Home::new();
     let path = home.path().join(FILE);
     home.write(&path, b"not a database");
-    let error = block_on(home.opener().open_existing(&path))
+    let error = block_on(to_read(&home.opener(), &path))
         .map(|found| found.is_some())
         .unwrap_err();
     assert!(
@@ -637,10 +633,10 @@ fn test_a_read_that_fails_fails_with_the_read_only_opens_error() {
     let home = Home::new();
     let path = home.path().join(FILE);
     home.mkdir(&path);
-    let error = block_on(home.opener().open_existing(&path))
+    let error = block_on(to_read(&home.opener(), &path))
         .map(|found| found.is_some())
         .unwrap_err();
-    let read_only = block_on(SqliteStore::open_existing(&home.real(&path)))
+    let read_only = block_on(direct_existing(&home.real(&path)))
         .map(|found| found.is_some())
         .unwrap_err();
     assert_eq!(store_cause(&error), &read_only);
@@ -732,7 +728,7 @@ fn test_a_check_that_cannot_run_fails_with_the_stores_error() {
     let path = home.path().join(FILE);
     home.mkdir(&path);
     let failed = checked(&home, &path).unwrap_err();
-    let direct = block_on(SqliteStore::open_existing(&home.real(&path)))
+    let direct = block_on(direct_existing(&home.real(&path)))
         .map(|found| found.is_some())
         .unwrap_err();
     assert_eq!(store_cause(&failed), &direct);
@@ -810,7 +806,7 @@ fn test_a_new_store_and_every_directory_its_open_makes_are_its_owners_alone() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
     // Held open: a write's log and shared memory are beside it.
-    let store = block_on(home.opener().open_for_write(&path)).expect("opens");
+    let store = block_on(to_write(&home.opener(), &path)).expect("opens");
     if !modes_kept("test_a_new_store_and_every_directory_its_open_makes_are_its_owners_alone") {
         return;
     }
@@ -835,7 +831,7 @@ fn test_an_existing_store_open_to_others_is_made_its_owners_on_a_write_open() {
     let dir = path.parent().unwrap();
     home.chmod(dir, Mode::DIR);
     home.chmod(&path, Mode::FILE);
-    let store = block_on(home.opener().open_for_write(&path)).expect("opens");
+    let store = block_on(to_write(&home.opener(), &path)).expect("opens");
     if !modes_kept("test_an_existing_store_open_to_others_is_made_its_owners_on_a_write_open") {
         return;
     }
@@ -852,7 +848,7 @@ fn test_an_existing_store_open_to_others_is_made_its_owners_on_a_read_open() {
     let dir = path.parent().unwrap();
     home.chmod(dir, Mode::DIR);
     home.chmod(&path, Mode::FILE);
-    let store = block_on(home.opener().open_existing(&path))
+    let store = block_on(to_read(&home.opener(), &path))
         .expect("opens")
         .expect("found");
     if !modes_kept("test_an_existing_store_open_to_others_is_made_its_owners_on_a_read_open") {
@@ -874,7 +870,7 @@ fn test_a_log_and_shared_memory_open_to_others_are_made_the_owners_on_the_next_o
     let path = store_in(home.path(), "jolly-mute-magma");
     // Held open, so its log and shared memory stay, as an earlier build
     // left them: open to others.
-    let held = block_on(home.opener().open_for_write(&path)).expect("opens");
+    let held = block_on(to_write(&home.opener(), &path)).expect("opens");
     let (wal, shm) = (beside(&path, "-wal"), beside(&path, "-shm"));
     if !modes_kept(
         "test_a_log_and_shared_memory_open_to_others_are_made_the_owners_on_the_next_open",
@@ -883,7 +879,7 @@ fn test_a_log_and_shared_memory_open_to_others_are_made_the_owners_on_the_next_o
     }
     home.chmod(&wal, Mode::FILE);
     home.chmod(&shm, Mode::FILE);
-    let written = block_on(home.opener().open_for_write(&path)).expect("opens to write");
+    let written = block_on(to_write(&home.opener(), &path)).expect("opens to write");
     assert_eq!(
         (home.mode(&wal), home.mode(&shm)),
         (0o600, 0o600),
@@ -891,7 +887,7 @@ fn test_a_log_and_shared_memory_open_to_others_are_made_the_owners_on_the_next_o
     );
     home.chmod(&wal, Mode::FILE);
     home.chmod(&shm, Mode::FILE);
-    let read = block_on(home.opener().open_existing(&path)).expect("opens to read");
+    let read = block_on(to_read(&home.opener(), &path)).expect("opens to read");
     assert_eq!(
         (home.mode(&wal), home.mode(&shm)),
         (0o600, 0o600),
@@ -941,7 +937,7 @@ fn test_a_write_open_of_a_store_that_cannot_be_made_its_owners_fails_naming_what
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
     for refused in made_private(&path) {
-        let error = block_on(home.refusing_mode(&refused).open_for_write(&path))
+        let error = block_on(to_write(&home.refusing_mode(&refused), &path))
             .map(drop)
             .unwrap_err();
         refused_private(&error, &refused);
@@ -954,9 +950,32 @@ fn test_a_read_open_of_a_store_that_cannot_be_made_its_owners_fails_naming_what(
     let path = store_in(home.path(), "jolly-mute-magma");
     written(&home, &path);
     for refused in made_private(&path) {
-        let error = block_on(home.refusing_mode(&refused).open_existing(&path))
+        let error = block_on(to_read(&home.refusing_mode(&refused), &path))
             .map(drop)
             .unwrap_err();
         refused_private(&error, &refused);
     }
+}
+
+/// The store at `path`, `opener` opening its connections to write, as a
+/// host puts a store over what the opener gives it.
+async fn to_write(opener: &Opener, path: &Path) -> Result<SqliteStore, OpenError> {
+    opener.open_for_write(path).await.map(SqliteStore::over)
+}
+
+/// The store at `path`, `opener` opening its connections read-only.
+async fn to_read(opener: &Opener, path: &Path) -> Result<Option<SqliteStore>, OpenError> {
+    Ok(opener.open_existing(path).await?.map(SqliteStore::over))
+}
+
+/// The store at the real `path`, opened to write by the store crate's
+/// `connect` itself, not the opener under test.
+async fn direct(path: &Path) -> Result<SqliteStore, angzarr_ports::StoreError> {
+    connect::to_write(path).await.map(SqliteStore::over)
+}
+
+/// The store at the real `path`, opened read-only by the store crate's
+/// `connect` itself, not the opener under test.
+async fn direct_existing(path: &Path) -> Result<Option<SqliteStore>, angzarr_ports::StoreError> {
+    Ok(connect::to_read(path).await?.map(SqliteStore::over))
 }

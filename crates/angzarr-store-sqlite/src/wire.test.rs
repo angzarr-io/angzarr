@@ -23,8 +23,8 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Row};
 use std::path::Path;
 
-use crate::sqlite::{SqliteStore, MIGRATOR};
-use crate::test_database::database;
+use crate::sqlite::MIGRATOR;
+use crate::test_database::{database, open};
 
 /// The last migration before the wire stamp's.
 const BEFORE_STAMP: u64 = 8;
@@ -159,10 +159,10 @@ async fn stamp(path: &Path) -> (i64, i64) {
 #[tokio::test]
 async fn a_new_store_is_stamped_with_this_builds_wire_version() {
     let db = database();
-    SqliteStore::open(&db).await.unwrap().close().await.unwrap();
+    open(&db).await.unwrap().close().await.unwrap();
     assert_eq!(stamp(&db).await, (V1, V1));
 
-    let store = SqliteStore::open(&db).await.unwrap();
+    let store = open(&db).await.unwrap();
     append(&store, main_stream("tasks", 1), 0, &[page(0, 1)])
         .await
         .unwrap();
@@ -179,7 +179,7 @@ async fn an_unstamped_legacy_store_is_detected_by_shape_and_reads_as_current() {
     let db = database();
     legacy_store(&db, &[legacy_page(0), legacy_page(1)]).await;
 
-    let store = SqliteStore::open(&db).await.unwrap();
+    let store = open(&db).await.unwrap();
     let slice = store.read(main_stream("tasks", 1), 0, None).await.unwrap();
     assert_eq!(slice.next_sequence, 2);
     let page: &EventPage = &slice.pages[1];
@@ -220,9 +220,9 @@ async fn an_unstamped_legacy_store_is_detected_by_shape_and_reads_as_current() {
 async fn a_legacy_store_written_by_this_build_holds_both_versions() {
     let db = database();
     legacy_store(&db, &[legacy_page(0), legacy_page(1)]).await;
-    SqliteStore::open(&db).await.unwrap().close().await.unwrap();
+    open(&db).await.unwrap().close().await.unwrap();
 
-    let store = SqliteStore::open(&db).await.unwrap();
+    let store = open(&db).await.unwrap();
     append(&store, main_stream("tasks", 1), 2, &[page(2, 1)])
         .await
         .unwrap();
@@ -251,7 +251,7 @@ async fn a_store_whose_rows_fit_no_known_shape_is_refused_unstamped() {
             .await
             .unwrap();
     }
-    let refused = SqliteStore::open(&db).await.err();
+    let refused = open(&db).await.err();
     assert_eq!(
         refused.as_ref().map(StoreError::code),
         Some("angzarr-ports-store-wire-unrecognised"),
@@ -271,7 +271,7 @@ async fn a_store_whose_rows_fit_no_known_shape_is_refused_unstamped() {
 #[tokio::test]
 async fn a_store_of_an_unknown_future_wire_version_is_refused() {
     let db = database();
-    SqliteStore::open(&db).await.unwrap().close().await.unwrap();
+    open(&db).await.unwrap().close().await.unwrap();
     {
         let mut conn = raw(&db).await;
         sqlx::query("UPDATE wire_stamp SET newest = 2")
@@ -279,7 +279,7 @@ async fn a_store_of_an_unknown_future_wire_version_is_refused() {
             .await
             .unwrap();
     }
-    let refused = SqliteStore::open(&db).await.err();
+    let refused = open(&db).await.err();
     assert_eq!(
         refused.as_ref().map(StoreError::code),
         Some("angzarr-ports-store-wire-newer-than-build"),

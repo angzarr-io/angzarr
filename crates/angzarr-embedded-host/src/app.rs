@@ -155,9 +155,10 @@ pub async fn run_with(
         return Err(stopped(host, error).await);
     }
     let opened = match config.store.in_memory {
-        true => SqliteStore::open_in_memory().await,
-        false => SqliteStore::open(&config.store.path).await,
-    };
+        true => angzarr_store_sqlite::connect::in_memory().await,
+        false => angzarr_store_sqlite::connect::to_write(&config.store.path).await,
+    }
+    .map(SqliteStore::over);
     let store = match opened {
         Ok(store) => store,
         Err(e) => {

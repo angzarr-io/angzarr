@@ -1,11 +1,14 @@
 //! Places and opens a project's SQLite event store under a caller-chosen
-//! file name: angzarr-store-sqlite's [`SqliteStore`] at a path the caller
-//! names (a project's directory, from the shared `project-dir` crate, with
-//! the opener's file name: [`Opener::file_in`]).
+//! file name: the connections angzarr-store-sqlite's [`SqliteStore`] reads
+//! and writes with ([`SqliteConnections`], made by the store crate's
+//! `connect`), at a path the caller names (a project's directory, from the
+//! shared `project-dir` crate, with the opener's file name:
+//! [`Opener::file_in`]). The caller, the host, holds the connections and
+//! puts a store over them ([`SqliteStore::over`]).
 //!
 //! The file name and the directory are the caller's arguments; this crate
-//! names neither. It holds nothing open: the caller keeps the store it is
-//! lent, as it likes.
+//! names neither. It holds nothing open: the caller keeps the connections
+//! it is given, as it likes.
 //!
 //! - The path is the caller's, on the [`Fs`] the opener is given: its
 //!   directory is made through the seam, and SQLite opens the file where the
@@ -47,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use angzarr_ports::{self, StoreError};
-use angzarr_store_sqlite::{Integrity, SqlError, SqliteStore};
+use angzarr_store_sqlite::{connect, Integrity, SqlError, SqliteConnections, SqliteStore};
 use coded_diagnostic::Report;
 use file_system::Fs;
 use os::Mode;
@@ -96,9 +99,9 @@ impl Opener {
         dir.join(&self.file_name)
     }
 
-    /// The store at `path`, opened to write: its directory and file created
-    /// and migrated if need be.
-    pub async fn open_for_write(&self, path: &Path) -> Result<SqliteStore, OpenError> {
+    /// The connections to the store at `path`, opened to write: its
+    /// directory and file created and migrated if need be.
+    pub async fn open_for_write(&self, path: &Path) -> Result<SqliteConnections, OpenError> {
         if let Some(dir) = path.parent() {
             self.fs
                 .create_dir_all(dir, PRIVATE_DIR)
@@ -109,36 +112,38 @@ impl Opener {
         }
         let real = self.real(path)?;
         refuse_if_predates_embedded(&real, path).await?;
-        let store = SqliteStore::open(&real).await.map_err(OpenError::Store)?;
-        self.private(path, store).await
+        let held = connect::to_write(&real).await.map_err(OpenError::Store)?;
+        self.private(path, held).await
     }
 
-    /// The store at `path`, opened read-only (and migrated if need be);
-    /// `None` if there is no file there, and nothing is made.
-    pub async fn open_existing(&self, path: &Path) -> Result<Option<SqliteStore>, OpenError> {
+    /// The connections to the store at `path`, opened read-only (and
+    /// migrated if need be); `None` if there is no file there, and nothing
+    /// is made.
+    pub async fn open_existing(&self, path: &Path) -> Result<Option<SqliteConnections>, OpenError> {
         let real = self.real(path)?;
         refuse_if_predates_embedded(&real, path).await?;
-        match SqliteStore::open_existing(&real)
-            .await
-            .map_err(OpenError::Store)?
-        {
-            Some(store) => self.private(path, store).await.map(Some),
+        match connect::to_read(&real).await.map_err(OpenError::Store)? {
+            Some(held) => self.private(path, held).await.map(Some),
             None => Ok(None),
         }
     }
 
-    /// `store`, opened at `path`, once its directory is 0700 and its file,
+    /// `held`, opened at `path`, once its directory is 0700 and its file,
     /// log and shared memory 0600; closed, and the failure, if a mode
     /// cannot be set. A log or shared memory that is not there is none to
     /// set.
-    async fn private(&self, path: &Path, store: SqliteStore) -> Result<SqliteStore, OpenError> {
+    async fn private(
+        &self,
+        path: &Path,
+        held: SqliteConnections,
+    ) -> Result<SqliteConnections, OpenError> {
         let restricted = self.restrict(path);
         match restricted {
-            Ok(()) => Ok(store),
+            Ok(()) => Ok(held),
             Err(error) => {
                 // The failure to make it private is the one said; the
-                // store is closed, never dropped, either way.
-                let _closed = store.close().await;
+                // connections are closed, never dropped, either way.
+                held.close().await;
                 Err(error)
             }
         }
@@ -180,8 +185,8 @@ impl Opener {
             detail: String::new(),
         }
         .code();
-        let mut store = match SqliteStore::open_existing(&real).await {
-            Ok(Some(store)) => store,
+        let mut store = match connect::to_read(&real).await {
+            Ok(Some(held)) => SqliteStore::over(held),
             Ok(None) => return Ok(Checked::Absent),
             Err(StoreError::Unavailable(cause)) if cause.code == damaged_file => {
                 return Ok(Checked::Damaged(ported(&cause)));
