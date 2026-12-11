@@ -44,7 +44,9 @@
 //!   the bus takes no new delivery, settles what is in flight (positions
 //!   recorded first) and closes its transports, and returns what it
 //!   reported ([`Report`], as each delivery settles). [`drain_to_heads`] is
-//!   the stop for "what is there now".
+//!   the stop for "what is there now". What the store can say, the hub
+//!   does: each subscription whose catch-up from it has finished is
+//!   [`CaughtUp`] (a host's readiness), while the serve goes on.
 //! - **A purged stream** is no special case: its tombstone
 //!   ([`angzarr_ports::tombstone`]) is an event delivered at its sequence, a
 //!   projector's reset and nothing a policy is called for.
@@ -81,6 +83,7 @@
 //!   any transport's (it takes angzarr-ports' in-memory and faulty stores,
 //!   prost-types and tokio's timer).
 
+mod caught_up;
 mod credit;
 mod drain;
 mod hub;
@@ -99,6 +102,7 @@ pub mod contract;
 
 use std::future::Future;
 
+pub use caught_up::CaughtUp;
 pub use credit::CreditGate;
 pub use drain::drain_to_heads;
 pub use hub::{Admitted, Answer, Dispatch, Hub, Item, MISSING};

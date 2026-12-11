@@ -359,6 +359,36 @@ async fn no_event_is_read_twice_per_handling() {
     );
 }
 
+/// Why: a host (ctxloom's daemon) reports SERVING once its projector has
+/// caught up from the store, and reads that through the embedded bus, which
+/// holds the hub: the signal says caught up only after what the store held
+/// was handled, and not once the serve has ended.
+#[tokio::test]
+async fn a_host_reads_a_subscription_caught_up_through_the_bus() {
+    let registry = registry();
+    let store = MemoryStore::new();
+    opened(&store, &registry, 1, 5);
+    let worker = Worker::new("worker");
+    let kernel = kernel(&registry);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    work(&mut bus, &worker, 1).unwrap();
+    let caught = bus.caught_up();
+    assert!(!caught.is("worker"), "not served yet");
+    let host = caught.clone();
+    let mut done_when_caught = None;
+    serve_until(&mut bus, |_| {
+        let now = host.is("worker");
+        if now {
+            done_when_caught = Some(worker.done_of(&cover("account", 1)));
+        }
+        now
+    })
+    .await;
+    let done = done_when_caught.expect("caught up");
+    assert_eq!(done, [vec![0], vec![1]], "its backlog handled");
+    assert!(!caught.is("worker"), "its serve has ended");
+}
+
 /// A store that does not push is polled: its change token, on the timer.
 #[tokio::test]
 async fn a_store_that_does_not_push_is_polled() {
