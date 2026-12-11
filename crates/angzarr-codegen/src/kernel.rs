@@ -292,13 +292,14 @@ fn route(input: &Input) -> TokenStream {
 }
 
 /// A policy adapter's (`head`'s) `markup::Policy`: its sources and target,
-/// each event it reacts to decoded as its type in `events` (as its layer
+/// each the domain layer's type naming its end (a source's
+/// `<Aggregate>Event`, the target's `<Aggregate>Output`), each event it reacts to decoded as its type in `events` (as its layer
 /// names it) and handed to its inherent reaction, and its one refusal
 /// callback, when it has one.
 pub(crate) fn policy(
     component: &Component,
     head: &Head,
-    (sources, target): (&[syn::Ident], &syn::Ident),
+    (sources, target): (&[TokenStream], &TokenStream),
     events: &[TokenStream],
     refused: bool,
 ) -> TokenStream {

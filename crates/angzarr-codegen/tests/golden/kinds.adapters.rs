@@ -728,7 +728,7 @@ pub mod adapters {
             &self,
             event: &Noted,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<Commands<Audit>, Report> {
+        ) -> ::core::result::Result<Commands<AuditOutput>, Report> {
             crate::domain::LedgerAuditPolicy::noted(&self.0, event, ctx)
                 .map_err(|bug| Report::of(&bug))?
                 .into_commands()
@@ -744,8 +744,8 @@ pub mod adapters {
     }
     impl<I: crate::domain::LedgerAuditPolicy> ::angzarr_embedded::markup::Policy
     for LedgerAuditPolicy<I> {
-        type Sources = Ledger;
-        type Target = Audit;
+        type Sources = LedgerEvent;
+        type Target = AuditOutput;
         fn on_refused(
             &self,
             refused: &::angzarr_embedded::markup::Refused,

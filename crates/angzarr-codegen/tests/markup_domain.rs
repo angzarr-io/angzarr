@@ -849,3 +849,40 @@ fn test_a_types_only_layer_reexports_no_handler_context() {
         assert!(holder.contains(&name.to_string()), "{name}: {holder:?}");
     }
 }
+
+/// Each aggregate's and process manager's `<Component>Event` is a
+/// `markup::EventSource`, its aggregate and the full names of its events,
+/// as its adapter's is: what a policy's adapter names as its source, so a
+/// policy generated in another crate reads its source through the source's
+/// domain layer alone, never its adapters (decision 14.153).
+#[test]
+fn test_each_aggregates_event_choice_is_its_event_source() {
+    let file = buyin();
+    for (ty, aggregate, event) in [
+        ("WalletEvent", "wallet", "buyin.v1.Deposited"),
+        ("TableEvent", "table", "buyin.v1.Seated"),
+        ("BuyInEvent", "buyin", "buyin.v1.BuyInStarted"),
+    ] {
+        let source = file
+            .items
+            .iter()
+            .find_map(|i| match i {
+                syn::Item::Impl(imp)
+                    if text(&imp.self_ty) == ty
+                        && imp
+                            .trait_
+                            .as_ref()
+                            .is_some_and(|(t, _)| text(t).ends_with("markup::EventSource")) =>
+                {
+                    Some(text(imp))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{ty} is no EventSource"));
+        assert!(
+            source.contains(&format!("constAGGREGATE:&'staticstr=\"{aggregate}\";")),
+            "{source}"
+        );
+        assert!(source.contains(&format!("\"{event}\"")), "{source}");
+    }
+}

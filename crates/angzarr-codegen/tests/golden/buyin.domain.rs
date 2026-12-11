@@ -1003,6 +1003,16 @@ impl ::angzarr_embedded::Payload for WalletEvent {
             .to_vec()
     }
 }
+impl ::angzarr_embedded::markup::EventSource for WalletEvent {
+    const AGGREGATE: &'static str = "wallet";
+    fn event_types() -> Vec<String> {
+        vec![
+            "buyin.v1.BuyInRefusalRecorded".to_string(), "buyin.v1.Deposited"
+            .to_string(), "buyin.v1.Held".to_string(), "buyin.v1.Captured".to_string(),
+            "buyin.v1.Refunded".to_string()
+        ]
+    }
+}
 /// An event of BuyIn, its own, for an answer recording any number of them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuyInEvent {
@@ -1068,6 +1078,15 @@ impl ::angzarr_embedded::Payload for BuyInEvent {
             ::angzarr_embedded::markup::type_url_of::<BuyInFailed>(),
         ]
             .to_vec()
+    }
+}
+impl ::angzarr_embedded::markup::EventSource for BuyInEvent {
+    const AGGREGATE: &'static str = "buyin";
+    fn event_types() -> Vec<String> {
+        vec![
+            "buyin.v1.BuyInStarted".to_string(), "buyin.v1.BuyInHeld".to_string(),
+            "buyin.v1.BuyInFailed".to_string()
+        ]
     }
 }
 /// A command of Table.
@@ -1292,6 +1311,12 @@ impl ::angzarr_embedded::Payload for TableEvent {
             ::angzarr_embedded::markup::type_url_of::<Seated>(),
         ]
             .to_vec()
+    }
+}
+impl ::angzarr_embedded::markup::EventSource for TableEvent {
+    const AGGREGATE: &'static str = "table";
+    fn event_types() -> Vec<String> {
+        vec!["buyin.v1.SeatRequested".to_string(), "buyin.v1.Seated".to_string()]
     }
 }
 /// A bug of the handler refusing with this, as it fails:

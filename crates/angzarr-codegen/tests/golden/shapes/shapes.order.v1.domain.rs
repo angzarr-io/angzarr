@@ -656,6 +656,12 @@ impl ::angzarr_embedded::Payload for OrderEvent {
         [::angzarr_embedded::markup::type_url_of::<OrderPlaced>()].to_vec()
     }
 }
+impl ::angzarr_embedded::markup::EventSource for OrderEvent {
+    const AGGREGATE: &'static str = "orders";
+    fn event_types() -> Vec<String> {
+        vec!["shapes.order.v1.OrderPlaced".to_string()]
+    }
+}
 /// A bug of the handler refusing with this, as it fails:
 /// `Failed::Bug`.
 impl ::core::convert::From<Bug> for Failed<OrderRefused> {

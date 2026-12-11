@@ -1814,7 +1814,9 @@ fn remote_aggregate(component: &Component) -> TokenStream {
     }
 }
 
-/// A policy's adapter: its sources (the owners of its events' aggregates), its
+/// A policy's adapter: its sources (the owners of its events' aggregates,
+/// each named by its `<Aggregate>Event`) and its target (by its
+/// `<Aggregate>Output`), at their layers, its
 /// `sends` as its declaration lists them, its reaction per event, each
 /// output in the arm its target declares, and, when its interface has one
 /// (a policy of one source), its one `#[on_refused]` callback delegating to
@@ -1841,8 +1843,16 @@ fn policy_adapter(
     else {
         return Ok(quote!());
     };
-    let source_tys: Vec<syn::Ident> = sources.iter().map(|source| ident(&source.name)).collect();
-    let target_ty = ident(&target.name);
+    // Its ends, by their domain layers: each source's events and its
+    // target's outputs (decision 14.153), never their adapters.
+    let source_tys = (sources.iter())
+        .map(|source| {
+            let events = format!("{}Event", source.name);
+            crate::rust::layer_item(&source.anchor, &events, home, paths)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let outputs = crate::common::output_name(target);
+    let target_ty = crate::rust::layer_item(&target.anchor, &outputs, home, paths)?;
     // Its events, each named from its interface's layer.
     let events = (component.events.iter())
         .map(|event| crate::rust::at_home(event, home, paths))

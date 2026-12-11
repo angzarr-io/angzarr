@@ -137,6 +137,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
                     component.name
                 ),
             ));
+            items.extend(event_source(component));
             continue;
         }
         let commands: Vec<MessageDescriptor> = component
@@ -161,6 +162,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
                 component.name
             ),
         ));
+        items.extend(event_source(component));
     }
     for refusal in refusals {
         items.extend(refusal_diagnostic(refusal));
@@ -808,6 +810,27 @@ fn output_enum(component: &crate::model::Component) -> TokenStream {
     }
 }
 
+/// An aggregate's or a process manager's events as a policy's source
+/// (`markup::EventSource` on `<Component>Event`): its aggregate and the full
+/// names of its events, as its adapter's. What a policy's adapter names as
+/// its source, so a policy generated in another crate reads it through this
+/// layer alone (decision 14.153).
+fn event_source(component: &crate::model::Component) -> TokenStream {
+    let name = format_ident!("{}Event", component.name);
+    let root = root();
+    let aggregate = &component.aggregate;
+    let events = component.events.iter().map(|e| e.full_name().to_string());
+    quote! {
+        impl #root::markup::EventSource for #name {
+            const AGGREGATE: &'static str = #aggregate;
+
+            fn event_types() -> Vec<String> {
+                vec![#(#events.to_string()),*]
+            }
+        }
+    }
+}
+
 /// An aggregate's facts as one choice (`<Aggregate>Fact`), when it takes any: one
 /// variant per fact, each `From` its type; a `Payload`, the adapters'
 /// `Aggregate`'s `Fact`, which the kernel decodes.
@@ -954,8 +977,20 @@ pub(crate) fn at_home(
     home: &str,
     paths: &crate::Paths,
 ) -> Result<TokenStream, crate::CodegenError> {
-    let name = ident(message.name());
-    let package = message.package_name();
+    layer_item(message, message.name(), home, paths)
+}
+
+/// The item `local` of the layer of `of`'s package as the layer of the
+/// package `home` names it: bare in its own layer, else at that package's
+/// domain path in `paths`, refused, naming `of`, where `paths` gives none.
+pub(crate) fn layer_item(
+    of: &MessageDescriptor,
+    local: &str,
+    home: &str,
+    paths: &crate::Paths,
+) -> Result<TokenStream, crate::CodegenError> {
+    let name = ident(local);
+    let package = of.package_name();
     if package == home {
         return Ok(quote!(#name));
     }
@@ -964,7 +999,7 @@ pub(crate) fn at_home(
         .get(package)
         .ok_or_else(|| crate::error::UseError::NoDomainPath {
             package: package.to_string(),
-            message: message.full_name().to_string(),
+            message: of.full_name().to_string(),
         })?;
     Ok(quote!(#path::#name))
 }

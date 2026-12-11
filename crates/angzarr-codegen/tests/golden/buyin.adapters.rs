@@ -572,7 +572,7 @@ pub mod adapters {
             &self,
             event: &BuyInHeld,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<Commands<Wallet>, Report> {
+        ) -> ::core::result::Result<Commands<WalletOutput>, Report> {
             crate::domain::BuyInWalletPolicy::buy_in_held(&self.0, event, ctx)
                 .map_err(|bug| Report::of(&bug))?
                 .into_commands()
@@ -581,8 +581,8 @@ pub mod adapters {
     }
     impl<I: crate::domain::BuyInWalletPolicy> ::angzarr_embedded::markup::Policy
     for BuyInWalletPolicy<I> {
-        type Sources = BuyIn;
-        type Target = Wallet;
+        type Sources = BuyInEvent;
+        type Target = WalletOutput;
         fn on_event(
             &self,
             event: &::angzarr_embedded::Any,
@@ -627,7 +627,7 @@ pub mod adapters {
             &self,
             event: &Captured,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<Commands<Table>, Report> {
+        ) -> ::core::result::Result<Commands<TableOutput>, Report> {
             crate::domain::WalletTablePolicy::captured(&self.0, event, ctx)
                 .map_err(|bug| Report::of(&bug))?
                 .into_commands()
@@ -643,8 +643,8 @@ pub mod adapters {
     }
     impl<I: crate::domain::WalletTablePolicy> ::angzarr_embedded::markup::Policy
     for WalletTablePolicy<I> {
-        type Sources = Wallet;
-        type Target = Table;
+        type Sources = WalletEvent;
+        type Target = TableOutput;
         fn on_refused(
             &self,
             refused: &::angzarr_embedded::markup::Refused,
