@@ -25,4 +25,4 @@ mod transport;
 mod writer;
 
 pub use remote::{Bearer, RemoteStore};
-pub use transport::SubscribeTransport;
+pub use transport::{SubscribeSettings, SubscribeTransport};
