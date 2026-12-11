@@ -1,0 +1,19 @@
+# The reactors app's config: both aggregates, the process manager and the
+# projector in process, each listed by its component name, the store in
+# memory. Each crate contributes its own register(); the host composes them.
+schema_version: 1
+component:
+  - name: orders
+    language: rust
+    kind: aggregate
+  - name: payments
+    language: rust
+    kind: aggregate
+  - name: pmg-fulfillment
+    language: rust
+    kind: aggregate
+  - name: projector-ledger-view
+    language: rust
+    kind: projector
+store:
+  in_memory: true

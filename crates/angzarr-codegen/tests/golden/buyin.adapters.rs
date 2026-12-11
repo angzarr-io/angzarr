@@ -11,6 +11,7 @@ pub mod adapters {
     use ::angzarr_embedded::markup::{
         Commands, Context, Emit, FactEmit, Managed, PolicyContext, Refused, Report,
     };
+    #[allow(unused_imports)]
     use crate::domain::*;
     /// `buyin.v1.WalletState`, delegating to `crate::domain::Wallet` on its implementation, `crate::default_wallet::DefaultWallet` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -315,7 +316,7 @@ pub mod adapters {
     for BuyIn<I> {
         const AGGREGATE: &'static str = "buyin";
         type Event = BuyInEvent;
-        type Sources = (Wallet, Table);
+        type Sources = (WalletEvent, TableEvent);
         fn apply(
             state: &mut Self,
             event: &BuyInEvent,

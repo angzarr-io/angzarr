@@ -12,6 +12,7 @@ pub mod adapters {
         Commands, Context, Emit, FactEmit, PolicyContext, ProjectionContext, Refused,
         Report,
     };
+    #[allow(unused_imports)]
     use crate::domain::*;
     /// `kinds.v1.LedgerState`, delegating to `crate::domain::Ledger` on its implementation, `crate::default_ledger::DefaultLedger` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]

@@ -113,7 +113,9 @@ fn registration(
             .into_iter()
             .unzip();
     let generated = match generation {
-        Generation::Ordinary => application(&components),
+        Generation::Ordinary => {
+            application(&components, &crate::model::pool_components(descriptor_set)?)
+        }
         Generation::PoliciesAlone => (components.iter())
             .filter(|c| c.kind == ComponentKind::Policy)
             .collect(),

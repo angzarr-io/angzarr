@@ -1,0 +1,72 @@
+syntax = "proto3";
+
+// An application split into one crate per component: orders here, payments
+// beside it, and the process manager and the projector reading both in
+// crates of their own, each generated alone and naming these types as
+// references at this crate's domain layer. Each event either reads names
+// it, a consumer outside this aggregate's generation.
+package reactors.orders.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message OrdersState {
+  option (io.angzarr.v1.component) = {
+    component_name: "orders"
+    aggregate: {aggregate: "orders"}
+  };
+
+  int64 cents = 1;
+  bool paid = 2;
+}
+
+message PlaceOrder {
+  option (io.angzarr.v1.command) = {
+    component: "reactors.orders.v1.OrdersState"
+    emits: ["reactors.orders.v1.OrderPlaced"]
+  };
+
+  int64 cents = 1;
+}
+
+// What the fulfillment records on the order once its payment is taken: a
+// fact, never refused.
+message RecordPaid {
+  option (io.angzarr.v1.fact) = {
+    component: "reactors.orders.v1.OrdersState"
+    emits: ["reactors.orders.v1.OrderPaid"]
+  };
+
+  int64 cents = 1;
+}
+
+// The compensation the fulfillment answers a declined payment with.
+message RecordDeclined {
+  option (io.angzarr.v1.fact) = {
+    component: "reactors.orders.v1.OrdersState"
+    emits: ["reactors.orders.v1.OrderDeclined"]
+  };
+
+  string reason = 1;
+}
+
+// Folded by orders, the fulfillment's start, and projected by the ledger.
+message OrderPlaced {
+  option (io.angzarr.v1.event) = {component: "reactors.orders.v1.OrdersState"};
+  option (io.angzarr.v1.event) = {component: "reactors.fulfillment.v1.FulfillmentState"};
+  option (io.angzarr.v1.event) = {component: "reactors.ledger.v1.LedgerView"};
+
+  int64 cents = 1;
+}
+
+message OrderPaid {
+  option (io.angzarr.v1.event) = {component: "reactors.orders.v1.OrdersState"};
+  option (io.angzarr.v1.event) = {component: "reactors.ledger.v1.LedgerView"};
+
+  int64 cents = 1;
+}
+
+message OrderDeclined {
+  option (io.angzarr.v1.event) = {component: "reactors.orders.v1.OrdersState"};
+
+  string reason = 1;
+}

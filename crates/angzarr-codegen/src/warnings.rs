@@ -111,14 +111,19 @@ pub fn warnings(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, C
 /// The policies and process managers of `files` left out of their
 /// generation, each with each aggregate it is missing
 /// ([`Warning::PolicySkipped`], [`Warning::ProcessManagerSkipped`]): the
-/// build's warnings (component-options.md §8), in declaration order.
+/// build's warnings (component-options.md §8), in declaration order. A
+/// policy is missing an end no component of `files` owns; a process
+/// manager only a source no component of the descriptor set owns, since a
+/// source outside `files` is a reference it is generated over.
 pub fn skipped(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, CodegenError> {
     let (components, _) = model::declarations(descriptor_set, files)?;
-    let unowned = |aggregate: &&String| model::owner(&components, aggregate).is_none();
+    let pool = model::pool_components(descriptor_set)?;
     Ok(components
         .iter()
-        .filter(|c| !c.is_connected(&components))
+        .filter(|c| !model::generated(c, &components, &pool))
         .flat_map(|c| {
+            let ends = crate::scaffold::ends(c, &components, &pool);
+            let unowned = |aggregate: &&String| model::owner(ends, aggregate).is_none();
             let name = c.anchor.full_name().to_string();
             let missing: Vec<&String> = match c.kind {
                 ComponentKind::Policy => [&c.input_aggregate, &c.output_aggregate]

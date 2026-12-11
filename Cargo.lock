@@ -76,6 +76,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-build-reactors-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-build-reactors-fulfillment-app",
+ "angzarr-build-reactors-orders-app",
+ "angzarr-build-reactors-payments-app",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
+ "prost",
+ "tokio",
+]
+
+[[package]]
+name = "angzarr-build-reactors-fulfillment-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-build-reactors-orders-app",
+ "angzarr-build-reactors-payments-app",
+ "angzarr-embedded",
+ "prost",
+]
+
+[[package]]
+name = "angzarr-build-reactors-orders-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "prost",
+]
+
+[[package]]
+name = "angzarr-build-reactors-payments-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "prost",
+]
+
+[[package]]
 name = "angzarr-build-surface-app"
 version = "0.0.0"
 dependencies = [

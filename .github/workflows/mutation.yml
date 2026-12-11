@@ -60,7 +60,7 @@ jobs:
               {"name": "coordinator", "crates": "angzarr-coordinator"},
               {"name": "coordinator-grpc", "crates": "angzarr-coordinator-grpc"},
               {"name": "router", "crates": "angzarr-router"},
-              {"name": "build", "crates": "angzarr-build angzarr-build-buyin-app angzarr-build-kinds-app angzarr-build-surface-app angzarr-build-wiring-app angzarr-build-wiring-approvals-app angzarr-build-wiring-scheduler-app angzarr-codegen"},
+              {"name": "build", "crates": "angzarr-build angzarr-build-buyin-app angzarr-build-kinds-app angzarr-build-reactors-app angzarr-build-reactors-fulfillment-app angzarr-build-reactors-orders-app angzarr-build-reactors-payments-app angzarr-build-surface-app angzarr-build-wiring-app angzarr-build-wiring-approvals-app angzarr-build-wiring-scheduler-app angzarr-codegen"},
               {"name": "embedded", "crates": "angzarr-coordination angzarr-embedded angzarr-embedded-catalog-check angzarr-embedded-conformance angzarr-embedded-host angzarr-embedded-host-config angzarr-embedded-runner angzarr-embedded-serve angzarr-store-sqlite"},
               {"name": "sqlite-store-opener", "crates": "sqlite-store-opener"},
               {"name": "proto", "crates": "angzarr-proto angzarr-proto-component angzarr-proto-transport-distributed angzarr-proto-transport-embedded"},
