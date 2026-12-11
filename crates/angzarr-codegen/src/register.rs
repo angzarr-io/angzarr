@@ -129,7 +129,7 @@ fn everything(kept: &[&Component], rules_version: &str) -> TokenStream {
                 quote!(#function(registry, <#first>::default)?;)
             }
             ComponentKind::Policy | ComponentKind::Projector => {
-                quote!(#function(registry, <#first>::default())?;)
+                quote!(#function::<#first>(registry, ::core::default::Default::default())?;)
             }
         }
     });

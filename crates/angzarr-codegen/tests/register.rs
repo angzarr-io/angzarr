@@ -77,8 +77,8 @@ fn test_register_registers_every_component_once_over_its_first_implementation() 
         [
             "register_wallet(registry,<crate::default_wallet::DefaultWallet>::default)?;",
             "register_buy_in(registry,<crate::default_buy_in::DefaultBuyIn>::default)?;",
-            "register_buy_in_wallet_policy(registry,<crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy>::default())?;",
-            "register_wallet_buy_in_policy(registry,<crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy>::default())?;",
+            "register_buy_in_wallet_policy::<crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy>(registry,::core::default::Default::default())?;",
+            "register_wallet_buy_in_policy::<crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy>(registry,::core::default::Default::default())?;",
         ]
     );
 }
@@ -181,8 +181,8 @@ fn test_register_leaves_a_remote_aggregate_to_the_host_and_keeps_its_policies() 
         registrations(&source),
         [
             "register_wallet(registry,<crate::default_wallet::DefaultWallet>::default)?;",
-            "register_buy_in_wallet_policy(registry,<crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy>::default())?;",
-            "register_wallet_buy_in_policy(registry,<crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy>::default())?;",
+            "register_buy_in_wallet_policy::<crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy>(registry,::core::default::Default::default())?;",
+            "register_wallet_buy_in_policy::<crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy>(registry,::core::default::Default::default())?;",
         ]
     );
     assert!(
@@ -206,8 +206,8 @@ fn test_register_leaves_out_a_policy_whose_aggregate_is_not_in_the_files() {
         registrations(&source),
         [
             "register_table(registry,<crate::default_table::DefaultTable>::default)?;",
-            "register_table_player_policy(registry,<crate::default_table_player_policy::DefaultTablePlayerPolicy>::default())?;",
-            "register_player_table_policy(registry,<crate::default_player_table_policy::DefaultPlayerTablePolicy>::default())?;",
+            "register_table_player_policy::<crate::default_table_player_policy::DefaultTablePlayerPolicy>(registry,::core::default::Default::default())?;",
+            "register_player_table_policy::<crate::default_player_table_policy::DefaultPlayerTablePolicy>(registry,::core::default::Default::default())?;",
         ]
     );
 }

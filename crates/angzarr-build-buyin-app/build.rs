@@ -7,7 +7,7 @@ const PROTOS: &[&str] = &[
     "buyin/v1/policies.proto",
 ];
 const INCLUDES: angzarr_build::Includes<'static> =
-    angzarr_build::Includes::embedded(&["../../../../angzarr-codegen/tests/fixtures"]);
+    angzarr_build::Includes::embedded(&["../angzarr-codegen/tests/fixtures"]);
 
 fn main() -> Result<(), angzarr_build::BuildError> {
     angzarr_build::wire(PROTOS, &INCLUDES)?;

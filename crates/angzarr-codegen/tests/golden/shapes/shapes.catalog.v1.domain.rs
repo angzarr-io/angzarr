@@ -410,6 +410,7 @@ impl<S> ListItemEmits<S> {
     }
     /// These events, then `step` on the state once they are
     /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
     pub fn then<O, F>(self, step: F) -> Self
     where
         O: Into<ListItemEmits<S>>,

@@ -1,15 +1,11 @@
-//! End to end on angzarr-embedded and angzarr-router, at the family's pins:
-//! the fixture apps under `tests/local` are workspaces of their own, each
-//! generated from protos by its `build.rs` and built by cargo here.
+//! End to end on angzarr-embedded and angzarr-router, at the family's pins,
+//! as an application outside this repository builds them: the fixture apps
+//! under `tests/local` are workspaces of their own, each generated from
+//! protos by its `build.rs` and built by cargo here. The apps run against
+//! this tree on every push (buy-in, kinds, surface) are workspace members
+//! instead, `crates/angzarr-build-*-app`, tested as any crate is; here only
+//! their components are held to the scaffold of the day.
 //!
-//! - `buyin-app`: the buy-in fixture's domain layer, adapters and
-//!   `register()`, its components the scaffold with their bodies written,
-//!   type-checked, then run: one command, a policy step each way, and a
-//!   refusal answered by a policy.
-//! - `kinds-app`: the kinds fixture (a typed refusal of each field kind, a
-//!   command refusing several, several emits, a projector of two aggregates),
-//!   built and run, a policy and a projector swapped for ones written by
-//!   hand, each registered by its generated descriptor.
 //! - `shapes-app`: the shapes fixtures, three packages each referencing
 //!   another's types (one of types alone), angzarr's UUID and id newtypes,
 //!   Duration, oneofs, nested types and anchors: wire types and
@@ -24,12 +20,6 @@
 //!   (written as the app's host config configures it) type-checked; the
 //!   orders, whose scaffold takes snapshots, snapshot as their anchor's
 //!   wire type and resume from it, and the catalog takes none.
-//! - `surface-app`: the authoring surface, components declared in the
-//!   app's own protos (`proto/`), implemented against the generated
-//!   interfaces, and one written by hand on the untyped kernel traits,
-//!   registered by its proto name: its tests run the generated layer
-//!   through angzarr-embedded in memory (emits in order, continuations,
-//!   factories, snapshots, conflict modes, a refusal callback, projectors).
 //! - `blackjack-app`: the blackjack example's protos (the spec's): the
 //!   generated layer and the scaffold of the day, `todo!()` bodies and all,
 //!   type-checked. `bare-app` is the same for an aggregate with no events. Nothing
@@ -104,6 +94,12 @@ const BLACKJACK_COMPONENTS: &[&str] = &[
     "default_wallet_buy_in_policy.rs",
     "default_wallet_ledger_projection.rs",
 ];
+
+/// The workspace member `name`, a fixture app whose tests run as any
+/// crate's.
+fn member(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name)
+}
 
 fn app(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -183,121 +179,16 @@ fn assert_complete_scaffold(
 #[test]
 fn test_the_apps_components_are_the_complete_scaffold() {
     assert_complete_scaffold(
-        &app("buyin-app"),
+        &member("angzarr-build-buyin-app"),
         BUYIN,
         BUYIN_COMPONENTS,
         &Includes::embedded(&[&fixtures()]),
     );
     assert_complete_scaffold(
-        &app("kinds-app"),
+        &member("angzarr-build-kinds-app"),
         KINDS,
         KINDS_COMPONENTS,
         &Includes::embedded(&[&fixtures()]),
-    );
-}
-
-/// The generated adapters and register() compile against angzarr-embedded
-/// with the app's interfaces and implementations.
-#[test]
-#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
-fn test_the_app_type_checks_against_angzarr_embedded() {
-    let out = cargo(&app("buyin-app"), &["check", "--quiet", "--lib"]);
-    assert!(
-        out.status.success(),
-        "the app type-checks:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// The generated register() is what angzarr_embedded_host::run takes: the
-/// app, run from its angzarr.yaml, handles one command, a policy step each
-/// way, and a refusal its policy answers with a fact.
-#[test]
-#[ignore = "builds angzarr-embedded, angzarr-embedded-host and their dependencies, fetched from \
-            the network on a cold cache: slow; `just test-ignored`"]
-fn test_the_generated_register_runs_a_command_a_policy_step_and_a_refusal() {
-    let out = cargo(&app("buyin-app"), &["run", "--quiet"]);
-    assert!(
-        out.status.success(),
-        "the app builds and runs:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        [
-            // One command.
-            "wallet balance=100 held=0",
-            // BuyInStarted -> Hold (BuyInWallet); Held -> RecordHeld (WalletBuyIn).
-            "wallet balance=100 held=30",
-            "buyin held=30 failed=false",
-            // Hold refused, recording nothing; answered with HoldLost.
-            "wallet balance=100 held=30",
-            "buyin held=0 failed=true",
-            "",
-        ]
-        .join("\n")
-    );
-}
-
-/// `tests/local/kinds-app`: the generated domain layer of a typed refusal
-/// of each field kind and a command refusing several, inputs of several
-/// emits, each returning a list, and a projector of two aggregates, with their adapters, built
-/// against angzarr-embedded and run: each refusal's code and args, then
-/// commands whose events the generated projectors project and a generated
-/// policy reacts to, translating a refusal of a command refusing two types
-/// as their choice, and a refusal refused under its code's status; then
-/// the policy and the tally swapped for ones written by hand, registered by
-/// the generated ones' descriptors (`angzarr_build::component_names`): the
-/// same derived command id, and the tally handed each committed book.
-#[test]
-#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
-fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
-    let out = cargo(&app("kinds-app"), &["run", "--quiet"]);
-    assert!(
-        out.status.success(),
-        "the app builds and runs:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        [
-            "kinds-v1-postrefused-over-limit reason=OVER_LIMIT small=-1 big=2 count=3 total=4 \
-             text=t data=ab01 flag=true ratio=0.5 share=1.5 tone=LOUD limit=9",
-            "kinds-v1-postrefused-over-limit",
-            "kinds-v1-unreasoned reason=LOUD",
-            "kinds-v1-listed ",
-            "kinds-v1-elsewhere why=AWAY",
-            "kinds-v1-mislabeled reason=LATE",
-            // Open: Posted and Noted; the view projects Posted, and Noted
-            // sets the policy off, whose RunAudit the view projects too.
-            "view: Posted from ledger (1)",
-            "view: Audited from audit (2)",
-            "tally: Posted from ledger",
-            "tally: Noted from ledger",
-            "generated policy: 49bd00eef2815f39bc2a91179c4619f9",
-            // Batch: Noted then Posted, one step each. The audit refuses
-            // root 2 with one of RunAudit's two refusal types, and the
-            // policy's callback is handed it as their choice, typed.
-            "audit refused: Unreasoned(Unreasoned { reason: Loud })",
-            "view: Posted from ledger (3)",
-            "tally: Noted from ledger",
-            "tally: Posted from ledger",
-            // RunAudit, the view's other source.
-            "view: Audited from audit (4)",
-            // Post refuses OVER_LIMIT: the answer's body is the typed
-            // refusal (decision 14.95).
-            "post refused: /kinds.v1.PostRefused",
-            // The policy and the tally swapped for ones written by hand,
-            // by the generated ones' descriptors: the same command id, and
-            // the tally handed the ledger's committed book whole.
-            "swapped",
-            "view: Posted from ledger (1)",
-            "view: Audited from audit (2)",
-            "tally: 2 events from ledger",
-            "hand-written policy: 49bd00eef2815f39bc2a91179c4619f9",
-            "",
-        ]
-        .join("\n")
     );
 }
 
@@ -311,24 +202,6 @@ fn test_the_shapes_apps_domain_types_round_trip_through_the_wire() {
     assert!(
         out.status.success(),
         "the shapes app's tests pass:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// `tests/local/surface-app`: the code generated from the app's own protos
-/// is the authoring API: what its components declare there is what the
-/// kernel runs (the payload sets, emits in order, `then` steps, factories,
-/// snapshots, COMMUTATIVE and AGGREGATE_HANDLES commands, the policy's
-/// refusal callback, projectors), and a component written by hand runs
-/// beside them under its generated descriptor.
-#[test]
-#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
-fn test_the_surface_apps_generated_components_run_as_declared() {
-    let out = cargo(&app("surface-app"), &["test", "--quiet"]);
-    assert!(
-        out.status.success(),
-        "the surface app's tests pass:\n{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );

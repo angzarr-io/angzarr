@@ -49,6 +49,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-build-buyin-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
+ "angzarr-router",
+ "prost",
+ "tokio",
+]
+
+[[package]]
+name = "angzarr-build-kinds-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
+ "angzarr-project",
+ "angzarr-router",
+ "file-system",
+ "os",
+ "prost",
+ "tokio",
+]
+
+[[package]]
+name = "angzarr-build-surface-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "angzarr-project",
+ "angzarr-router",
+ "prost",
+ "prost-types",
+]
+
+[[package]]
 name = "angzarr-bus"
 version = "0.1.0"
 dependencies = [

@@ -851,6 +851,7 @@ impl<S> PostEmits<S> {
     }
     /// These events, then `step` on the state once they are
     /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
     pub fn then<O, F>(self, step: F) -> Self
     where
         O: Into<PostEmits<S>>,
@@ -901,6 +902,7 @@ impl<S> OpenEmits<S> {
     }
     /// These events, then `step` on the state once they are
     /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
     pub fn then<O, F>(self, step: F) -> Self
     where
         O: Into<OpenEmits<S>>,
@@ -963,6 +965,7 @@ impl<S> FourEmits<S> {
     }
     /// These events, then `step` on the state once they are
     /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
     pub fn then<O, F>(self, step: F) -> Self
     where
         O: Into<FourEmits<S>>,
@@ -1007,6 +1010,7 @@ impl<S> MaybeEmits<S> {
     }
     /// These events, then `step` on the state once they are
     /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
     pub fn then<O, F>(self, step: F) -> Self
     where
         O: Into<MaybeEmits<S>>,
@@ -1057,6 +1061,7 @@ impl<S> MaybeBothEmits<S> {
     }
     /// These events, then `step` on the state once they are
     /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
     pub fn then<O, F>(self, step: F) -> Self
     where
         O: Into<MaybeBothEmits<S>>,
@@ -1107,6 +1112,7 @@ impl<S> BatchEmits<S> {
     }
     /// These events, then `step` on the state once they are
     /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
     pub fn then<O, F>(self, step: F) -> Self
     where
         O: Into<BatchEmits<S>>,
@@ -1145,6 +1151,7 @@ impl<S> RawEmits<S> {
     }
     /// These events, then `step` on the state once they are
     /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
     pub fn then<O, F>(self, step: F) -> Self
     where
         O: Into<RawEmits<S>>,
@@ -1447,6 +1454,7 @@ impl<S> RunAuditEmits<S> {
     }
     /// These events, then `step` on the state once they are
     /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
     pub fn then<O, F>(self, step: F) -> Self
     where
         O: Into<RunAuditEmits<S>>,

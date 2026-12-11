@@ -2,8 +2,8 @@
 //! full name and its `Reason`, its args the fields that are set, and a
 //! command refusing several types. The fixture is
 //! `kinds/v1/kinds.proto`, one refusal per field kind; the generated layer
-//! is pinned by golden files, which `angzarr-build`'s `tests/local`
-//! kinds-app type-checks against angzarr-embedded.
+//! is pinned by golden files, which `angzarr-build-kinds-app`
+//! type-checks and runs against angzarr-embedded.
 
 mod common;
 

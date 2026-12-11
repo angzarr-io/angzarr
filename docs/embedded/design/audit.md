@@ -1724,7 +1724,7 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
 - **process_manager.test.rs**, **projectors.test.rs**: a process manager's
   admission and correlations, and the policy chains through it; projectors'
   failures and sources.
-- angzarr-build's **surface-app**: generated components end to end:
+- **angzarr-build-surface-app**: generated components end to end:
   emits in order, continuations, typed refusals, snapshots, conflict modes,
   a policy's refusal callback, projectors, and a hand-written component
   registered by its proto name beside them.

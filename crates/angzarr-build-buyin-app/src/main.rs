@@ -4,12 +4,12 @@
 //! dispatches each through angzarr-router. Prints what happened, one line
 //! per fact the test checks. The App is async, on the caller's tokio runtime.
 
+use angzarr_build_buyin_app::domain::{Deposit, StartBuyIn};
+use angzarr_build_buyin_app::{adapters, register};
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid, event_page};
 use angzarr_embedded::{Aggregate, CommandBookExt, Payload, Sampled, Timestamp, pack};
 use angzarr_embedded_host::App;
-use buyin_app::domain::{Deposit, StartBuyIn};
-use buyin_app::{adapters, register};
 
 fn root(n: u8) -> Uuid {
     Uuid {

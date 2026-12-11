@@ -14,14 +14,12 @@ pub fn register(
 ) -> ::core::result::Result<(), ::angzarr_embedded::Misconfigured> {
     register_wallet(registry, <crate::default_wallet::DefaultWallet>::default)?;
     register_buy_in(registry, <crate::default_buy_in::DefaultBuyIn>::default)?;
-    register_buy_in_wallet_policy(
-        registry,
-        <crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy>::default(),
-    )?;
-    register_wallet_buy_in_policy(
-        registry,
-        <crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy>::default(),
-    )?;
+    register_buy_in_wallet_policy::<
+        crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy,
+    >(registry, ::core::default::Default::default())?;
+    register_wallet_buy_in_policy::<
+        crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy,
+    >(registry, ::core::default::Default::default())?;
     ::core::result::Result::Ok(())
 }
 /// Registers `wallet` (`buyin.v1.WalletState`) with angzarr_embedded: its

@@ -250,7 +250,7 @@ fn test_policy_adapters_carry_the_spec_names() {
 /// (`Registry::described_projector`, which takes the descriptor its proto
 /// generates: ruling R9, the proto is the only declaration), nothing of the
 /// generator's. Compiled with warnings denied against a stub
-/// of that API; angzarr-build's kinds-app does the same on the real
+/// of that API; angzarr-build-kinds-app does the same on the real
 /// angzarr-embedded.
 #[test]
 fn test_generated_register_composes_with_a_hand_written_component() {

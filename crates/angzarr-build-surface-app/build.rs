@@ -23,15 +23,9 @@ const ALL: &[&str] = &[
     "surface/v1/tally.proto",
 ];
 
-/// The spec's protos: the directory the `angzarr-project` package names,
-/// which tests/local.rs hands every build here (one pin: the workspace's).
-fn spec_proto() -> String {
-    println!("cargo:rerun-if-env-changed=ANGZARR_SPEC_PROTO");
-    std::env::var("ANGZARR_SPEC_PROTO").expect("ANGZARR_SPEC_PROTO (set by tests/local.rs)")
-}
-
 fn main() -> Result<(), angzarr_build::BuildError> {
-    let spec = spec_proto();
+    // The spec's protos, at the workspace's one pin of `angzarr-project`.
+    let spec = angzarr_project::proto_dir().display().to_string();
     // The app's protos, and angzarr's from the spec.
     let includes = &angzarr_build::Includes::vendored(&["proto"], &spec);
     angzarr_build::wire(ALL, includes)?;

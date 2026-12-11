@@ -25,6 +25,9 @@ angzarr-router	C	the shared client router	Client-linked by the rule, but it depe
 angzarr-router-conformance	C	test-only: the router's conformance features	Follows the router.
 angzarr-build	C	build.rs helpers	
 angzarr-codegen	C	the generator core	Depends on -embedded-host-config and -proto (B and C), and on rust-support's coded-diagnostic (C): covered by the exception.
+angzarr-build-buyin-app	C	test-only: the buy-in fixture app, generated and run by angzarr-embedded-host	Code generated for an application, which the application may license as it chooses; test-only, never linked into one.
+angzarr-build-kinds-app	C	test-only: the kinds fixture app, generated and run, with components written by hand	Code generated for an application, which the application may license as it chooses; test-only, never linked into one.
+angzarr-build-surface-app	C	test-only: the authoring surface, components declared in the app's own protos	Code generated for an application, which the application may license as it chooses; test-only, never linked into one.
 archlint	C	module-level architecture rules for a workspace	A development tool, not linked into anything; C by the rule for build tooling. Not named in it.
 angzarr-store-remote	B	the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams	Shared runtime code that ends up in a subscriber's process; depends on no A crate outside dev-dependencies.
 angzarr-bus-nats	B	the NATS JetStream adapter of the bus transport port (native only)	Owner 2026-12-09 (review C4/C7-8): group B, its row before its code.

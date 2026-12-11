@@ -4,13 +4,13 @@
 //! aggregate: the view projects both, the tally the ledger's; then again
 //! with the policy and the tally swapped for ones written by hand.
 
+use angzarr_build_kinds_app::default_ledger::DefaultLedger;
+use angzarr_build_kinds_app::domain::*;
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic};
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
 use angzarr_embedded::{Answer, CommandBookExt, Sampled, Timestamp, pack};
 use angzarr_embedded_host::App;
-use kinds_app::default_ledger::DefaultLedger;
-use kinds_app::domain::*;
 
 fn line(diagnostic: &dyn Diagnostic) -> String {
     let args: Vec<String> = diagnostic
@@ -85,7 +85,7 @@ async fn main() {
     );
 
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/angzarr.yaml");
-    let app = angzarr_embedded_host::run(config, kinds_app::register_all)
+    let app = angzarr_embedded_host::run(config, angzarr_build_kinds_app::register_all)
         .await
         .expect("the app runs");
     // ONE of two: both recorded, the projectors run once for the book;
@@ -109,7 +109,7 @@ async fn main() {
     // generated ones' descriptors: the same trigger derives the same
     // command id.
     println!("swapped");
-    let app = angzarr_embedded_host::run(config, kinds_app::register_swapped)
+    let app = angzarr_embedded_host::run(config, angzarr_build_kinds_app::register_swapped)
         .await
         .expect("the swapped app runs");
     send(&app, 1, "ledger", Open {}).await;

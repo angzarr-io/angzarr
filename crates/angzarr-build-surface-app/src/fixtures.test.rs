@@ -71,7 +71,7 @@ pub fn generated_with(projectors: Projectors) -> Registry {
     crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default).unwrap();
     crate::register_buy_in_wallet_policy(
         &mut registry,
-        crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy::default(),
+        crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy,
     )
     .unwrap();
     crate::register_balances(&mut registry, projectors.balances).unwrap();

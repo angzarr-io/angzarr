@@ -3,7 +3,7 @@
 //! descriptor's are `tests/descriptor.rs`'s); an async user interface; one
 //! `AsyncProjector` over every source; registered with the rest. The kinds fixture's LedgerView is
 //! pinned by `tests/refusals.rs`'s golden files and run on
-//! angzarr-embedded by angzarr-build's kinds-app.
+//! angzarr-embedded by angzarr-build-kinds-app.
 
 mod common;
 

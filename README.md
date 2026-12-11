@@ -70,10 +70,14 @@ the `LICENSE-*` files, `deny.toml` and this table to it.
 | `angzarr-router-conformance` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the router's conformance features |
 | `angzarr-build` | C | `Apache-2.0 OR BSD-3-Clause` | build.rs helpers |
 | `angzarr-codegen` | C | `Apache-2.0 OR BSD-3-Clause` | the generator core |
+| `angzarr-build-buyin-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the buy-in fixture app, generated and run by angzarr-embedded-host |
+| `angzarr-build-kinds-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the kinds fixture app, generated and run, with components written by hand |
+| `angzarr-build-surface-app` | C | `Apache-2.0 OR BSD-3-Clause` | test-only: the authoring surface, components declared in the app's own protos |
 | `archlint` | C | `Apache-2.0 OR BSD-3-Clause` | module-level architecture rules for a workspace |
 | `angzarr-store-remote` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams |
 | `angzarr-bus-nats` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the NATS JetStream adapter of the bus transport port (native only) |
 <!-- END licences.sh -->
+
 
 
 

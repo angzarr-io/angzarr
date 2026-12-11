@@ -550,6 +550,7 @@ impl<S> DepositEmits<S> {
     }
     /// These events, then `step` on the state once they are
     /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
     pub fn then<O, F>(self, step: F) -> Self
     where
         O: Into<DepositEmits<S>>,
@@ -594,6 +595,7 @@ impl<S> HoldEmits<S> {
     }
     /// These events, then `step` on the state once they are
     /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
     pub fn then<O, F>(self, step: F) -> Self
     where
         O: Into<HoldEmits<S>>,
@@ -866,6 +868,7 @@ impl<S> StartBuyInEmits<S> {
     }
     /// These events, then `step` on the state once they are
     /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
     pub fn then<O, F>(self, step: F) -> Self
     where
         O: Into<StartBuyInEmits<S>>,
@@ -910,6 +913,7 @@ impl<S> RecordHeldEmits<S> {
     }
     /// These events, then `step` on the state once they are
     /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
     pub fn then<O, F>(self, step: F) -> Self
     where
         O: Into<RecordHeldEmits<S>>,
