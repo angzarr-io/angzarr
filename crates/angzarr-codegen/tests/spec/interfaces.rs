@@ -251,34 +251,46 @@ fn refused_command_choice(w: &mut Generator, command: String) {
     assert_eq!(variants(&domain(w), &choice), [short(&command)]);
 }
 
+/// The callback answers its `Outputs` over the policy's refusal marker
+/// (decision 14.140): a list of a choice of exactly what its sends lists,
+/// to any aggregate, or a Bug; never an `Option`, so it cannot decline.
 #[then(
-    regex = r#"^the callback answers a fact of "([\w-]+)" or a Bug, and cannot decline the refusal$"#
+    regex = r#"^the callback answers a list of a choice of exactly its sends types, or a Bug, and cannot decline the refusal$"#
 )]
-fn answers_a_fact_never_declining(w: &mut Generator, domain_name: String) {
-    answers_a_fact(w, domain_name);
+fn answers_its_sends(w: &mut Generator) {
+    let policy = w.last_component.clone().expect("a policy");
+    let anchor = w.named(&policy);
+    let callback = callbacks(w, &policy).remove(0);
+    assert_eq!(
+        text(&callback.sig.output),
+        format!(
+            "->Result<Outputs<{}RefusalSends>,Bug>",
+            stem(short(&anchor))
+        )
+    );
+    let mut declared: Vec<String> = w
+        .protos
+        .message(&anchor)
+        .component
+        .as_ref()
+        .map(|c| c.sends.iter().map(|s| short(s).to_string()).collect())
+        .unwrap_or_default();
+    declared.sort();
+    assert_eq!(refusal_sends(w, short(&anchor)), declared);
     cannot_decline(w);
 }
 
-#[then(regex = r#"^the callback answers a fact of "([\w-]+)" or a Bug$"#)]
-fn answers_a_fact(w: &mut Generator, domain_name: String) {
+/// C-1078: the refusal callback answers any of the policy's sends, its
+/// source's fact included, which its reaction cannot.
+#[then(
+    regex = r#"^its refusal callback returns a list of a choice of exactly "([^"]+)" and "([^"]+)"$"#
+)]
+fn refusal_returns_exactly(w: &mut Generator, first: String, second: String) {
     let policy = w.last_component.clone().expect("a policy");
-    let callback = callbacks(w, &policy).remove(0);
-    let returns = text(&callback.sig.output);
-    // The source's facts: those of its aggregate's component.
-    let source = w
-        .protos
-        .messages
-        .iter()
-        .find(|(_, m)| {
-            m.component
-                .as_ref()
-                .is_some_and(|c| c.aggregate.as_deref() == Some(domain_name.as_str()))
-        })
-        .map(|(name, _)| short(name).to_string())
-        .expect("the source's component");
-    assert_eq!(returns, format!("->Result<{source}Fact,Bug>"));
-    let facts = variants(&domain(w), &format!("{source}Fact"));
-    assert!(!facts.is_empty(), "{source}Fact holds no fact");
+    let anchor = w.named(&policy);
+    let mut wanted = vec![short(&first).to_string(), short(&second).to_string()];
+    wanted.sort();
+    assert_eq!(refusal_sends(w, short(&anchor)), wanted);
 }
 
 #[then("the callback cannot decline the refusal")]
@@ -290,18 +302,25 @@ fn cannot_decline(w: &mut Generator) {
         "{}",
         text(&callback.sig.output)
     );
-    // The markup's callback answers a fact, never an Option of one.
+    // The adapter has the one callback, answering what the interface's
+    // does, never an Option of it.
     let imp = adapter(w, short(&w.named(&policy)));
-    let markers: Vec<String> = imp
+    let refused: Vec<&syn::ImplItemFn> = imp
         .items
         .iter()
         .filter_map(|i| match i {
-            syn::ImplItem::Fn(f) => Some(f),
+            syn::ImplItem::Fn(f) if f.sig.ident == "refused" => Some(f),
             _ => None,
         })
-        .flat_map(|f| f.attrs.iter().map(|a| text(a.path())))
         .collect();
-    assert_eq!(markers.iter().filter(|m| *m == "on_refused").count(), 1);
+    let [one] = refused.as_slice() else {
+        panic!("{} refusal callbacks, not one", refused.len());
+    };
+    assert!(
+        !text(&one.sig.output).contains("Option"),
+        "{}",
+        text(&one.sig.output)
+    );
 }
 
 #[then(regex = r#"^"([\w-]+)" is generated with no refusal callback$"#)]
@@ -377,6 +396,19 @@ fn signature_returns(w: &mut Generator, returns: String) {
 /// by the bound.
 pub(crate) fn sends(w: &mut Generator, name: &str) -> Vec<String> {
     let marker = format!("{}Sends", stem(name));
+    marked(w, &marker)
+}
+
+/// What the policy anchored on `name`'s refusal callback may answer: each
+/// `C` of `impl Sends<C> for <Policy>RefusalSends`, by short name.
+fn refusal_sends(w: &mut Generator, name: &str) -> Vec<String> {
+    let marker = format!("{}RefusalSends", stem(name));
+    marked(w, &marker)
+}
+
+/// Each `C` of the domain layer's `impl Sends<C> for <marker>`, by its last
+/// path segment, but `Unsendable`.
+fn marked(w: &mut Generator, marker: &str) -> Vec<String> {
     let mut sent: Vec<String> = domain(w)
         .items
         .into_iter()
@@ -387,12 +419,13 @@ pub(crate) fn sends(w: &mut Generator, name: &str) -> Vec<String> {
                 (last.ident == "Sends").then(|| {
                     let ty = text(&last.arguments);
                     let ty = ty.trim_start_matches('<').trim_end_matches('>');
+                    let ty = ty.rsplit_once("::").map_or(ty, |(_, last)| last);
                     short(ty).to_string()
                 })
             }
             _ => None,
         })
-        .filter(|ty| !ty.ends_with("::Unsendable"))
+        .filter(|ty| ty != "Unsendable")
         .collect();
     sent.sort();
     sent

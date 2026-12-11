@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{ComponentKind, Declared, Input, Markup, MarkupError, MessageDescriptor, values};
+use super::{ComponentKind, Declared, Markup, MarkupError, MessageDescriptor, values};
 
 /// A message carrying both `(command)` and `(fact)`, refused: a message is
 /// one or the other (decision 14.91).
@@ -42,7 +42,6 @@ pub(super) fn check(
         starts_from_its_inputs(d)?;
         has_a_source(&owners, d)?;
         sends_inputs(markup, d)?;
-        source_takes_a_fact(declared, d)?;
         commuting(d)?;
     }
     Ok(())
@@ -149,15 +148,17 @@ fn has_a_source(owners: &BTreeMap<String, String>, d: &Declared) -> Result<(), M
 }
 
 /// Each `sends` entry of a process manager is a command or fact of an
-/// aggregate, and a policy's one of its output aggregate's (component-options.md
-/// section 10). While a process manager takes commands and facts (C-1041,
-/// held open by the codegen tier's PENDING_PM_EVENTS), a policy whose output
-/// aggregate is a process manager's sends that manager's inputs.
+/// aggregate, and a policy's a command or fact of any component taking
+/// inputs: its reaction sends those of its output aggregate, its refusal
+/// callback any of them, a compensation to its source among them (decision
+/// 14.140; component-options.md section 10). While a process manager takes
+/// commands and facts (C-1041, held open by the codegen tier's
+/// PENDING_PM_EVENTS), a policy's sends may name that manager's inputs.
 fn sends_inputs(markup: &Markup<'_>, d: &Declared) -> Result<(), MarkupError> {
     let c = &d.component;
     for sends in &c.sends {
         let fits = match (markup.input_owner(sends), c.kind) {
-            (Some((_, aggregate)), ComponentKind::Policy) => aggregate == c.output_aggregate,
+            (Some(_), ComponentKind::Policy) => true,
             (Some((kind, _)), _) => kind == ComponentKind::Aggregate,
             (None, _) => false,
         };
@@ -165,41 +166,6 @@ fn sends_inputs(markup: &Markup<'_>, d: &Declared) -> Result<(), MarkupError> {
             return Err(MarkupError::SendsNotInput {
                 component: c.anchor.full_name().to_string(),
                 sends: sends.clone(),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// A policy sending a command that can refuse needs each of its sources
-/// (when in the set) to take a fact, which its refusal callback answers.
-fn source_takes_a_fact(declared: &[Declared], d: &Declared) -> Result<(), MarkupError> {
-    let c = &d.component;
-    if c.kind != ComponentKind::Policy {
-        return Ok(());
-    }
-    let owner = |aggregate: &str| {
-        declared
-            .iter()
-            .map(|d| &d.component)
-            .find(|o| o.kind.is_aggregate() && o.aggregate == aggregate)
-    };
-    let Some(target) = owner(&c.output_aggregate) else {
-        return Ok(());
-    };
-    let refusing = |i: &Input| {
-        !i.fact && !i.refuses.is_empty() && c.sends.iter().any(|s| s == i.message.full_name())
-    };
-    if !target.inputs.iter().any(refusing) {
-        return Ok(());
-    }
-    for source in &c.sources {
-        if let Some(found) = owner(source)
-            && !found.inputs.iter().any(|i| i.fact)
-        {
-            return Err(MarkupError::SourceTakesNoFact {
-                policy: c.anchor.full_name().to_string(),
-                aggregate: source.clone(),
             });
         }
     }

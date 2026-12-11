@@ -334,6 +334,11 @@ pub fn adapters_with_into(
     domain: &[(&str, &str)],
 ) -> Result<(), BuildError> {
     let bytes = build_descriptors(fs, out, protos, includes)?;
+    // A policy an end of which no component here owns is left out
+    // (component-options.md §8): Cargo warns of each, never silently.
+    for skipped in angzarr_codegen::skipped(&bytes, protos).map_err(BuildError::Codegen)? {
+        println!("cargo:warning={skipped}");
+    }
     let source = angzarr_codegen::adapters_with(&bytes, protos, remote, domain)
         .map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-adapters.rs");

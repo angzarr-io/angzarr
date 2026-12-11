@@ -214,8 +214,6 @@ fn error_naming(w: &mut Generator, name: String, rest: String) {
         }))
     } else if rest.contains("both its options") {
         Some(why(|m| matches!(m, MarkupError::CommandAndFact { .. })))
-    } else if rest.contains("no fact to translate a refusal into") {
-        Some(why(|m| matches!(m, MarkupError::SourceTakesNoFact { .. })))
     } else {
         None
     };

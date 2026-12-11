@@ -1,4 +1,4 @@
-//! DefaultLedgerView: the implementation of `LedgerView`, the generated domain layer's
+//! DefaultLedgerView: the first implementation of `LedgerView`, the generated domain layer's
 //! interface, written once by `angzarr scaffold rust` and yours from then on:
 //! `--missing` adds the required methods it lacks, each `todo!()`.
 

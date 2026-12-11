@@ -27,8 +27,9 @@
 //! ending an edition, an `EditionEnded` appended to each of its streams;
 //! with it
 //! [`EditionKnown`](angzarr_ports::EditionKnown), derived from the listing),
-//! [`Migrations`](angzarr_ports::Migrations) (through sqlx's migrator; every
-//! open, to read or to write, runs what is pending) and
+//! [`Migrations`](angzarr_ports::Migrations) (through sqlx's migrator; an
+//! open runs what is pending, or refuses the store, as the host's
+//! [`connect::Settings`]'s `migrate` says) and
 //! [`Backup`](angzarr_ports::Backup) (`VACUUM INTO`, and before every
 //! migration and undo, where the connections say: beside the store, as
 //! [`connect`] makes them). A store opens no connection: it reads and

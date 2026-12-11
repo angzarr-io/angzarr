@@ -1,5 +1,5 @@
 //! A small, deterministic event-sourcing engine on angzarr's wire types:
-//! angzarr's local runtime, designed in `docs/design/audit.md`: an aggregate
+//! angzarr's local runtime, designed in `docs/embedded/design/audit.md`: an aggregate
 //! decides commands and ingests facts into events, applied to its folded
 //! state, policies carry one aggregate's events into another's commands, and
 //! every step is committed on its own through angzarr's shared store ports.

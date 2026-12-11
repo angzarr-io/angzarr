@@ -247,8 +247,10 @@ impl crate::Policy for Deeper {
 
 impl crate::toys::DeclaredPolicy for Deeper {
     const NAME: &'static str = "deeper";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
+    ];
 }
 
 /// No step cap and no depth limit (rule A21, C-1059): a chain of
@@ -904,8 +906,10 @@ impl crate::Policy for DepositsOnly {
 
 impl crate::toys::DeclaredPolicy for DepositsOnly {
     const NAME: &'static str = "deposits-only";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
+    ];
 }
 
 /// A policy's error is a bug its step cannot run past: the step is
@@ -1357,8 +1361,10 @@ impl crate::Policy for TwoLedgers {
 
 impl crate::toys::DeclaredPolicy for TwoLedgers {
     const NAME: &'static str = "two-ledgers";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
+    ];
 }
 
 /// The root of the `n`th of [`TwoLedgers`]' ledgers.
@@ -1667,16 +1673,24 @@ impl crate::Policy for AnsweringBookkeeping {
         crate::Policy::on_event(&Bookkeeping, event, ctx)
     }
 
-    fn on_refused(&self, refused: &crate::Refused) -> Result<crate::Any, crate::markup::Report> {
+    fn on_refused(
+        &self,
+        refused: &crate::Refused,
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
         self.0.lock().unwrap().push(refused.clone());
-        Ok(crate::toys::AccountFact::PaymentReceived(0).to_any())
+        Ok(vec![crate::angzarr_router::policy::fact(
+            Some(refused.source_root()),
+            crate::toys::AccountFact::PaymentReceived(0).to_any(),
+        )])
     }
 }
 
 impl crate::toys::DeclaredPolicy for AnsweringBookkeeping {
     const NAME: &'static str = "answering-bookkeeping";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
+    ];
 }
 
 /// As [`Bookkeeping`], translating refusals; but a refusal of a record for
@@ -1695,7 +1709,10 @@ impl crate::Policy for UnansweringBookkeeping {
         crate::Policy::on_event(&Bookkeeping, event, ctx)
     }
 
-    fn on_refused(&self, refused: &crate::Refused) -> Result<crate::Any, crate::markup::Report> {
+    fn on_refused(
+        &self,
+        refused: &crate::Refused,
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
         Err(crate::markup::Report::new("toy-unanswerable-refusal").arg(
             "trigger",
             refused
@@ -1709,8 +1726,10 @@ impl crate::Policy for UnansweringBookkeeping {
 
 impl crate::toys::DeclaredPolicy for UnansweringBookkeeping {
     const NAME: &'static str = "unanswering-bookkeeping";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
+    ];
 }
 
 /// A policy's ReactToRefusal callback reads the refused command whole, as it
@@ -2348,6 +2367,17 @@ fn unchecked_refusal(
     output_aggregate: &str,
     answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>,
 ) -> CodedError {
+    unchecked_refusal_under(OnPolicyBug::MovePast, output_aggregate, answer)
+}
+
+/// [`unchecked_refusal`] under `policy_bug`: the position past the
+/// trigger under [`OnPolicyBug::MovePast`], at it under
+/// [`OnPolicyBug::Stay`].
+fn unchecked_refusal_under(
+    policy_bug: OnPolicyBug,
+    output_aggregate: &str,
+    answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>,
+) -> CodedError {
     let mut registry = registry();
     registry
         .component_policy(Unchecked::answering(answer), output_aggregate)
@@ -2356,6 +2386,7 @@ fn unchecked_refusal(
     let store = MemoryStore::new();
     let failure = Kernel::new(&registry)
         .log_with(&log)
+        .on_policy_bug(policy_bug)
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -2386,10 +2417,14 @@ fn unchecked_refusal(
         ),
         "the trigger: {letter:?}"
     );
+    let expected = match policy_bug {
+        OnPolicyBug::MovePast => 1,
+        OnPolicyBug::Stay => 0,
+    };
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
-        1,
-        "past the trigger, as the default bug setting says"
+        expected,
+        "the position follows the bug setting, {policy_bug:?}"
     );
     error
 }
@@ -2563,6 +2598,31 @@ fn a_policys_output_it_does_not_list_in_its_sends_refuses_its_whole_answer() {
         refused.grpc,
         crate::angzarr_router::error::GrpcCode::Internal
     );
+}
+
+/// An undeclared output is the policy's bug (policies.md section 2, the
+/// UNDECLARED_OUTPUT reason key), so its trigger's position follows
+/// `on_policy_bug` as every policy bug's does: past the trigger by
+/// default, at it under `Stay`. Neither setting leaves the position held
+/// regardless, which would re-run a bug on every resume.
+#[test]
+fn an_undeclared_outputs_position_follows_the_bug_setting() {
+    for policy_bug in [OnPolicyBug::MovePast, OnPolicyBug::Stay] {
+        let refused = unchecked_refusal_under(policy_bug, "ledger", |_| {
+            let recorded = crate::pack(&ledger::Recorded {
+                source_sequence: 0,
+                cents: 1,
+            });
+            vec![crate::angzarr_router::policy::command(
+                Some(ledger_root()),
+                recorded,
+            )]
+        });
+        assert_eq!(
+            refused.code, "ANGZARR_REASON_UNDECLARED_OUTPUT",
+            "{policy_bug:?}"
+        );
+    }
 }
 
 /// An output addressing its trigger's own stream refuses the whole answer

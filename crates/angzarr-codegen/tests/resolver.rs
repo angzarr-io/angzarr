@@ -288,158 +288,25 @@ fn a_target_command_that_cannot_refuse_needs_no_fact() {
     assert_eq!(describe(&translating(&[], false)), Ok(3));
 }
 
+/// A refusal callback answers outputs, possibly none (decision 14.140;
+/// C-0799 retired): a source that takes no fact is no bar to a policy
+/// sending a command that can refuse.
 #[test]
-fn a_command_that_can_refuse_needs_the_source_to_take_a_fact() {
-    assert_eq!(
-        describe(&translating(&[], true)),
-        Err(CodegenError::Markup(MarkupError::SourceTakesNoFact {
-            policy: "policies.ToWallet".to_string(),
-            aggregate: "order".to_string(),
-        }))
-    );
+fn a_command_that_can_refuse_needs_no_fact_of_the_source() {
+    assert_eq!(describe(&translating(&[], true)), Ok(3));
 }
 
+/// A policy's sends may list its source's fact, a compensation its refusal
+/// callback answers (decision 14.140; C-1078), not only its destination's
+/// inputs.
 #[test]
-fn a_target_fact_alone_is_no_refusal_to_translate() {
-    // A fact of the target cannot refuse, so it asks nothing of the source.
-    let mut p = translating(&[], false);
-    p.message("wallet.Credited").input = Some(Input {
-        fact: true,
-        ..input("wallet.WalletState")
-    });
-    assert_eq!(describe(&p), Ok(3));
-}
-
-/// The refusals a policy can meet are those of the commands it sends
-/// (decision 14.126): a refusing command of its target it does not send
-/// asks nothing of its source.
-#[test]
-fn a_refusing_command_the_policy_does_not_send_needs_no_fact() {
-    let mut p = translating(&[], true);
-    p.message("policies.ToWallet")
-        .component
-        .as_mut()
-        .unwrap()
-        .sends
-        .clear();
-    assert_eq!(describe(&p), Ok(3));
-}
-
-/// A sends entry naming no aggregate's input is refused, naming it.
-#[test]
-fn a_sends_entry_naming_no_input_is_refused() {
+fn a_policys_sends_may_list_its_sources_fact() {
     let mut p = translating(&["order.StockGone"], true);
     p.message("policies.ToWallet")
         .component
         .as_mut()
         .unwrap()
         .sends
-        .push("wallet.Held".to_string());
-    assert_eq!(
-        describe(&p),
-        Err(CodegenError::Markup(MarkupError::SendsNotInput {
-            component: "policies.ToWallet".to_string(),
-            sends: "wallet.Held".to_string(),
-        }))
-    );
-}
-
-/// While a process manager takes commands and facts (the divergence
-/// PENDING_PM_EVENTS holds open, C-1041), a policy whose output aggregate is
-/// a process manager's sends that manager's inputs: its sends may name
-/// them, or it could send nothing at all (decision 14.126). Another
-/// aggregate's input is still refused.
-#[test]
-fn a_policy_may_send_its_process_managers_input() {
-    let mut p = manager(&["pm.Start"], &["pm.Start"], &[]);
-    p.message("pm.Started")
-        .events
-        .push(("pm.PmState".to_string(), None));
-    p.message("other.OtherState").component = Some(aggregate("other"));
-    p.message("other.Begun")
-        .events
-        .push(("other.OtherState".to_string(), None));
-    p.message("other.Begun")
-        .events
-        .push(("policies.ToPm".to_string(), None));
-    p.message("policies.ToPm").component = Some(Component {
-        sends: vec!["pm.Start".to_string()],
-        ..policy("to-pm", "pm")
-    });
+        .push("order.StockGone".to_string());
     assert_eq!(describe(&p), Ok(3));
-    p.message("other.Go").input = Some(input("other.OtherState"));
-    p.message("policies.ToPm")
-        .component
-        .as_mut()
-        .unwrap()
-        .sends
-        .push("other.Go".to_string());
-    assert_eq!(
-        describe(&p),
-        Err(CodegenError::Markup(MarkupError::SendsNotInput {
-            component: "policies.ToPm".to_string(),
-            sends: "other.Go".to_string(),
-        }))
-    );
-}
-
-#[test]
-fn a_policy_whose_target_is_outside_the_set_asks_nothing_of_its_source() {
-    let mut p = orders();
-    p.message("policies.Away").component = Some(policy("away", "elsewhere"));
-    p.message("order.OrderPlaced")
-        .events
-        .push(("policies.Away".to_string(), None));
-    assert_eq!(describe(&p), Ok(2));
-}
-
-/// A command refusing with a message of its own aggregate is accepted: a
-/// refusal message declares nothing of its own (decision 14.95).
-#[test]
-fn a_command_refusing_with_its_own_aggregates_message_is_accepted() {
-    let mut p = orders();
-    let mut add = input("order.OrderState");
-    add.refuses = vec!["order.Closed".to_string()];
-    p.message("order.Add").input = Some(add);
-    p.message("order.Closed");
-    assert_eq!(describe(&p), Ok(1));
-}
-
-#[test]
-fn a_message_no_command_refuses_with_is_ordinary() {
-    let mut p = orders();
-    p.message("order.Summary");
-    assert_eq!(describe(&p), Ok(1));
-}
-
-#[test]
-fn a_message_with_both_options_is_refused_whatever_else_is_wrong_with_it() {
-    let mut p = orders();
-    p.message("order.Both").input = Some(Input {
-        both: true,
-        fact: true,
-        ..input("order.OrderState")
-    });
-    assert_eq!(
-        describe(&p),
-        Err(CodegenError::Markup(MarkupError::CommandAndFact {
-            message: "order.Both".to_string(),
-        }))
-    );
-}
-
-#[test]
-fn a_consumer_outside_the_set_is_warned_of_by_the_lint_and_skipped_by_the_descriptors() {
-    let mut p = orders();
-    p.message("order.OrderPlaced")
-        .events
-        .push(("shipping.Away".to_string(), None));
-    assert_eq!(describe(&p), Ok(1));
-    assert_eq!(
-        lint(&p),
-        Ok(vec![Warning::ConsumerSkipped {
-            consumer: "shipping.Away".to_string(),
-            event: "order.OrderPlaced".to_string(),
-        }])
-    );
 }

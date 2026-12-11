@@ -656,6 +656,46 @@ fn a_version_4_file_loads_with_its_children_inheriting_the_hosts_environment() {
     );
 }
 
+/// The refusal of a version-4 `body`: the 4-to-5 step's own error.
+fn refused_at_step_4(body: &str) -> angzarr_yaml::versioned::MigrationError {
+    match refused(&format!("schema_version: 4\n{body}")) {
+        LoadProblem::Step { from: 4, error } => *error,
+        other => panic!("not the 4-to-5 step's refusal: {other:?}"),
+    }
+}
+
+/// An aggregate was `domain` before version 5, as a component's `kind`
+/// and as `store.snapshots`' key. angzarr is pre-release, so nothing
+/// translates the old word (no migration, no alias): a version-4 file
+/// still naming it is refused, and the refusal names where it is, the old
+/// word and the one to write, so the file's owner knows the edit to make.
+/// A generic unknown-key or unknown-variant refusal would say neither.
+#[test]
+fn a_version_4_file_naming_domain_is_refused_naming_aggregate() {
+    use angzarr_yaml::versioned::MigrationError;
+    let retired = |at: &str| MigrationError::Retired {
+        at: at.to_string(),
+        was: "domain".to_string(),
+        now: "aggregate".to_string(),
+    };
+    let kind = "component:\n  - name: player\n    kind: aggregate\n    language: python\n  - name: table\n    kind: domain\n    language: python\n";
+    let error = refused_at_step_4(kind);
+    assert_eq!(error, retired("component[1].kind"));
+    assert_eq!(error.code(), "angzarr-yaml-retired");
+    assert_eq!(
+        refused_at_step_4("store:\n  snapshots:\n    domain:\n      player:\n        every: 10\n"),
+        retired("store.snapshots.domain")
+    );
+    assert!(
+        HostConfig::from_yaml(
+            &format!("schema_version: 4\n{}", kind.replace("domain", "aggregate")),
+            FILE_NAME
+        )
+        .is_ok(),
+        "the same file saying aggregate loads"
+    );
+}
+
 /// A component's `inherit_env` is a boolean, true when left out (owner
 /// ruling: children inherit the host's environment); a value of another
 /// type is refused at its key path.

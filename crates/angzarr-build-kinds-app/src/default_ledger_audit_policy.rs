@@ -1,4 +1,4 @@
-//! DefaultLedgerAuditPolicy: the implementation of `LedgerAuditPolicy`, the generated domain layer's
+//! DefaultLedgerAuditPolicy: the first implementation of `LedgerAuditPolicy`, the generated domain layer's
 //! interface, written once by `angzarr scaffold rust` and yours from then on:
 //! `--missing` adds the required methods it lacks, each `todo!()`.
 
@@ -18,15 +18,17 @@ impl LedgerAuditPolicy for DefaultLedgerAuditPolicy {
         Ok(Outputs::new().send_to(audit, RunAudit {}))
     }
 
-    /// A refused RunAudit is the ledger's Arrived; the refusal, the choice of
-    /// RunAudit's two types, is printed as it is handed over.
+    /// A refused RunAudit is the ledger's Arrived, to the ledger it came
+    /// from; the refusal, the choice of RunAudit's two types, is printed as
+    /// it is handed over.
     fn refused(
         &self,
         _command: LedgerAuditPolicyCommand,
         refusal: LedgerAuditPolicyRefusal,
-        _ctx: &Refused,
-    ) -> Result<LedgerFact, Bug> {
+        ctx: &Refused,
+    ) -> Result<Outputs<LedgerAuditPolicyRefusalSends>, Bug> {
         println!("audit refused: {refusal:?}");
-        Ok(Arrived {}.into())
+        let ledger = LedgerRoot::of(ctx.source_root());
+        Ok(Outputs::new().send_to(ledger, Arrived {}))
     }
 }

@@ -3,7 +3,10 @@
 //!
 //! angzarr dead-letters what it cannot deliver and has no caller to
 //! answer: a policy's command given up on, a reactor's malformed output, a
-//! projector's or a policy's own failure, and a policy's fact its
+//! projector's or a policy's own failure, a policy's refusal callback that
+//! fails or answers what its checks refuse (the request it was handed,
+//! whole, as `rejected_refusal`: the trigger's book, the refused command
+//! as sent and its refusal; decision 14.151), and a policy's fact its
 //! destination's own bug keeps from being recorded, parked at the retry
 //! cap (decision 14.147). Any other fact is not: its sender is answered,
 //! and retries (decision 14.120). angzarr-embedded is in

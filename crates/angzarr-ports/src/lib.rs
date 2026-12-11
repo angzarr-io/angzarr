@@ -34,7 +34,7 @@
 //! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a purge never touches: the tombstone is its next event | opt-in |
 //! | [`Outbox`] | the transactional outbox's relay side, kind-agnostic (entries are written in a [`Write`]) | opt-in |
 //! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]) | opt-in |
-//! | [`Migrations`] | the build's migration set, the store's ledger, `info`, `validate` and `run` (every open runs it) | opt-in |
+//! | [`Migrations`] | the build's migration set, the store's ledger, `info`, `validate` and `run` (an open runs it unless the host refuses pending migrations) | opt-in |
 //! | [`Backup`] | a copy of the store as one moment, never overwriting | opt-in |
 //! | [`Export`] | every row the store keeps, as stored, at one moment: for carrying a store across a proto generation | opt-in |
 //!

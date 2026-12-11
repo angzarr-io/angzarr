@@ -11,23 +11,22 @@ It is a deterministic application engine on CQRS/ES: small Rust
 crates, knowing nothing of the applications that use them. angzarr-embedded
 depends on angzarr's wire types (angzarr-proto, prost, prost-types), which
 its kernel operates on directly, on angzarr's shared store contract
-(angzarr-ports) and on its localizable errors (coded-diagnostic), all
-three angzarr core's shared crates; angzarr-store-sqlite depends on
-angzarr-ports, sea-query and sqlx. Every error is localizable: a stable code
-and named args (angzarr core's `coded-diagnostic`, re-exported as
+(angzarr-ports), its router and its bus (angzarr-router, angzarr-bus), and on
+rust-support's localizable errors (coded-diagnostic); angzarr-store-sqlite
+depends on angzarr-ports, sea-query and sqlx. Every error is localizable: a
+stable code and named args (rust-support's `coded-diagnostic`, re-exported as
 `angzarr_embedded::coded_diagnostic`), with an en-US Fluent catalog per
 crate under `crates/<crate>/locales/`. The host config, `angzarr.yaml`, is read
 through angzarr core's strict YAML reader with versioned documents
 (`angzarr-yaml`), in angzarr-embedded-host-config.
 
 An application pins none of the crates beneath angzarr-embedded: only this
-repository's crates it uses (angzarr-embedded, and angzarr-embedded-host)
-and angzarr-cli, for its generated code. angzarr-embedded re-exports, at its root, the crates the
+repository's crates it uses (angzarr-embedded, angzarr-embedded-host and
+angzarr-proto, and angzarr-build for its build script). angzarr-embedded re-exports, at its root, the crates the
 kernel is built on, `angzarr_embedded::angzarr_proto`, `angzarr_ports`,
 `coded_diagnostic`, `angzarr_router` and `angzarr_bus`, and, with its `sqlite` feature
 (off by default: it brings sqlx and SQLite), `angzarr_store_sqlite`. The
-kernel is the crate root (`angzarr_embedded::Kernel`); until 2026-10-31 it
-was `angzarr_embedded::next`, and that path is gone, with no alias.
+kernel is the crate root (`angzarr_embedded::Kernel`).
 
 The kernel also hosts angzarr core's bus (`angzarr-bus`, normative:
 angzarr-project's `docs/design/bus-interface.md`): `Bus`, built on a `Host`
@@ -38,13 +37,17 @@ bus conformance suite holds it to the interface.
 
 | Crate | What it is |
 |---|---|
-| [`angzarr-embedded`](crates/angzarr-embedded) | event-sourcing kernel on angzarr's proto types (`angzarr_embedded`): decide, emit, apply, replay; angzarr's local runtime |
-| [`angzarr-embedded-host`](crates/angzarr-embedded-host) | remote components as child processes (the go-plugin model): launched from the `component` entries of its config (`angzarr.yaml`, angzarr-embedded-host-config's schema), which list every component, in-process ones too (`kind`, required, = `aggregate`, `policy`, `projector` or `upcaster`; read strictly: unknown keys and values refused, at their key path), ready once its health reports SERVING on its Unix socket, reached by gRPC there, supervised (restarted when it exits, or when its health, watched and checked every interval, stays unhealthy past a grace, up to a restart limit that clears after a healthy window), and handed back to the kernel by kind (an aggregate as an angzarr-router `CommandHandler`, a policy as a `PolicyComponent`, a projector as a `ProjectorHandler`) |
-| [`angzarr-embedded-host-config`](crates/angzarr-embedded-host-config) | the host config's schema, `angzarr.yaml` stamped `schema_version` (version 4; 3, 2, 1 and an unstamped file still read): its types, its versioned loader and its fixtures, with no runtime (serde and angzarr-yaml only), shared by angzarr-embedded-host and angzarr-cli's `lint app` and `scaffold app` |
-| [`angzarr-store-sqlite`](crates/angzarr-store-sqlite) | angzarr-ports on SQLite, the one SQLite adapter angzarr-embedded and angzarr share: a leaf (nothing of angzarr-embedded), sea-query statements on sqlx, with its migrations; held to the ports' conformance suite |
-| [`angzarr-embedded-runner`](crates/angzarr-embedded-runner) | an application's use cases' one way to run a command through the kernel (`Runner`): the kernel's retry (`KERNEL_RETRY`, `backoff`: capped exponential backoff with full jitter) waited on the application's `Delay` and `Jitter` ports, the command stamped by its `Clock`, the dead letters each call answers gathered, the aggregate's refusal typed (`Refusal`) or why it was not decided (`Unrun`), and a stale shaped command shaped again |
-| [`angzarr-embedded-catalog-check`](crates/angzarr-embedded-catalog-check) | test-only: every error code has a message, with exactly its args, in every shipped Fluent catalog |
-| [`angzarr-embedded-conformance`](crates/angzarr-embedded-conformance) | test-only: the spec's coordinator-contract tier (vendored `.feature` files) run against the kernel by cucumber; each scenario it does not run is tagged with why, the one record of where angzarr-embedded and the contract part |
+| [`angzarr-embedded`](../../crates/angzarr-embedded) | event-sourcing kernel on angzarr's proto types (`angzarr_embedded`): decide, emit, apply, replay; angzarr's local runtime |
+| [`angzarr-coordination`](../../crates/angzarr-coordination) | the pipeline rules the kernel judges by, runtime-free: a command's conflict mode against its stream's head and window, the race and window caps, an answer's checks against its component's declarations (refusals, events, a policy's outputs), the edition-ended skip; each failure a spec reason key and its args, which the kernel answers as its own error |
+| [`angzarr-embedded-host`](../../crates/angzarr-embedded-host) | remote components as child processes (the go-plugin model): launched from the `component` entries of its config (`angzarr.yaml`, angzarr-embedded-host-config's schema), which list every component, in-process ones too (`kind`, required, = `aggregate`, `policy`, `projector` or `upcaster`; read strictly: unknown keys and values refused, at their key path), ready once its health reports SERVING on its Unix socket, reached by gRPC there, supervised (restarted when it exits, or when its health, watched and checked every interval, stays unhealthy past a grace, up to a restart limit that clears after a healthy window), and handed back to the kernel by kind (an aggregate as an angzarr-router `CommandHandler`, a policy as a `PolicyComponent`, a projector as a `ProjectorHandler`) |
+| [`angzarr-embedded-host-config`](../../crates/angzarr-embedded-host-config) | the host config's schema, `angzarr.yaml` stamped `schema_version` (version 5; 4, 3, 2, 1 and an unstamped file still read): its types, its versioned loader and its fixtures, with no runtime (serde and angzarr-yaml only), shared by angzarr-embedded-host and angzarr-codegen (`app`, `lint_app`) |
+| [`angzarr-store-sqlite`](../../crates/angzarr-store-sqlite) | angzarr-ports on SQLite, the one SQLite adapter angzarr-embedded and angzarr share: a leaf (nothing of angzarr-embedded), sea-query statements on sqlx, with its migrations; held to the ports' conformance suite |
+| [`angzarr-embedded-runner`](../../crates/angzarr-embedded-runner) | an application's use cases' one way to run a command through the kernel (`Runner`): the kernel's retry (`KERNEL_RETRY`, `backoff`: capped exponential backoff with full jitter) waited on the application's `Delay` and `Jitter` ports, the command stamped by its `Clock`, the dead letters each call answers gathered, the aggregate's refusal typed (`Refusal`) or why it was not decided (`Unrun`), and a stale shaped command shaped again |
+| [`angzarr-embedded-serve`](../../crates/angzarr-embedded-serve) | serves an embedded kernel over the coordinator edges |
+| [`sqlite-store-opener`](../../crates/sqlite-store-opener) | places a project's SQLite store and makes its connections |
+| [`angzarr-store-remote`](../../crates/angzarr-store-remote) | the broker-free Subscribe client: the bus's transport over `Subscribe`, `EventRead` over `GetEvents` |
+| [`angzarr-embedded-catalog-check`](../../crates/angzarr-embedded-catalog-check) | test-only: every error code has a message, with exactly its args, in every shipped Fluent catalog |
+| [`angzarr-embedded-conformance`](../../crates/angzarr-embedded-conformance) | test-only: the spec's coordinator-contract tier (its `.feature` files read through the `angzarr-project` package) run against the kernel by cucumber; each scenario it does not run is tagged with why, the one record of where angzarr-embedded and the contract part |
 
 ```
 just test           # cargo-nextest over the workspace
@@ -55,11 +58,11 @@ just mutants        # cargo-mutants over the workspace; `just mutants angzarr-em
 just mutants-all    # the full pass: every mutant at HEAD, judged per crate (weekly in CI)
 just test-ignored   # the #[ignore]d tests: the slow local apps, the pin's ancestry (weekly in CI)
 just wasm           # build angzarr-embedded for wasm32-unknown-unknown
-just hooks-install  # install the git hooks (gates/)
+just hooks-install  # install lefthook's git hooks
 ```
 
-angzarr-embedded depends on angzarr-proto, a git dependency whose build runs
-`protoc`, so building angzarr-embedded (and every crate that depends on it, and so
+angzarr-embedded depends on angzarr-proto, whose build reads the spec from the
+`angzarr-project` git package and runs `protoc`, so building angzarr-embedded (and every crate that depends on it, and so
 `cargo build --workspace`) needs `protoc` on `PATH` and access to
 github.com. The crates that do not depend on angzarr-embedded need nothing beyond
 Rust. The recipes need [`just`](https://just.systems).
@@ -69,27 +72,6 @@ its config is `.cargo/mutants.toml`.
 
 ## Licence
 
-Licensed under either of Apache License 2.0 or BSD 3-Clause, at your option.
-
-Some of angzarr-embedded's crates depend on `angzarr-proto`, angzarr's wire
-types, and `angzarr-ports`, its store contract: angzarr core's crates, which
-are Apache-2.0 OR BSD-3-Clause too. In a normal build (dev-dependencies, which
-only tests build, aside):
-
-- **Carry angzarr-proto:** `angzarr-embedded` and `angzarr-embedded-host`,
-  which depend on it directly, `angzarr-store-sqlite`, which depends on
-  angzarr-ports, and `angzarr-embedded-runner`, which depends on
-  angzarr-embedded. Each also carries angzarr-proto-component, angzarr
-  core's crate for the component contract (decisions 14.64 and 14.78),
-  through angzarr-router, under the same licence.
-  `angzarr-embedded-host` also carries angzarr-proto-transport-embedded,
-  angzarr core's crate for the local-process transport (decision 14.64),
-  under the same licence.
-- **Do not carry angzarr-proto:** `angzarr-embedded-catalog-check`, `angzarr-embedded-conformance` and `angzarr-embedded-host-config`.
-  `angzarr-embedded-catalog-check` and `angzarr-embedded-conformance` reach angzarr-proto only
-  through dev-dependencies, so their tests link it but
-  a binary built on them does not; `angzarr-embedded-host-config` does
-  not reach it at all.
-
-`just licence-check`, part of `just lint`, fails when these two lists stop
-matching `cargo tree`.
+Each crate's licence is in the root README's licence table, generated from
+`licences.tsv`; `just licence-check`, part of `just lint`, fails when a crate's
+`license` field, its `LICENSE-*` files or that table disagree with it.

@@ -32,3 +32,4 @@ angzarr-build-surface-app	C	test-only: the authoring surface, components declare
 archlint	C	module-level architecture rules for a workspace	A development tool, not linked into anything; C by the rule for build tooling. Not named in it.
 angzarr-store-remote	B	the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams	Shared runtime code that ends up in a subscriber's process; depends on no A crate outside dev-dependencies.
 angzarr-bus-nats	B	the NATS JetStream adapter of the bus transport port (native only)	Owner 2026-12-09 (review C4/C7-8): group B, its row before its code.
+angzarr-coordination	B	the pipeline rules: conflict modes, caps, declaration checks, the edition-ended skip	Owner ruling R7 2026-12-09: group B, named angzarr-coordination; embedded uses it now, the coordinators later.

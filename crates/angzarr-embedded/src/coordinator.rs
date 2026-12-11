@@ -55,6 +55,7 @@ use angzarr_proto::v1::reason_args as args;
 use prost_types::{Any, Timestamp};
 
 use super::aggregate::Aggregate;
+use super::catalog::Declares;
 use super::check::{Identified, Input, Malformed, Sampled};
 use super::dead_letter::{self, Cause, Component, DeadLetterLog};
 use super::error::{cover_text, Failure, KernelError, UpcastError};
@@ -418,7 +419,8 @@ pub(crate) async fn load<P: Port>(
     let window = match command.expected_sequence() {
         None => Vec::new(),
         Some(expected) => {
-            judge(expected, loaded.head, conflict, window_cap).map_err(Failure::Kernel)?;
+            angzarr_coordination::judge(expected, loaded.head, conflict, window_cap)
+                .map_err(|stale| Failure::Kernel(KernelError::Router(route::verdict(stale))))?;
             window(port, registry, &command, &loaded.history, expected)
                 .await
                 .map_err(Failure::Kernel)?
@@ -439,28 +441,6 @@ pub(crate) async fn load<P: Port>(
         conflict,
         window,
     })
-}
-
-/// A client's `expected` sequence against the stream's `head`, under its
-/// command's `conflict` mode: the mismatch when it is ahead, when its
-/// window is longer than `window_cap`, or, STRICT, when it is not the
-/// head.
-fn judge(
-    expected: u64,
-    head: u64,
-    conflict: ConflictMode,
-    window_cap: u64,
-) -> Result<(), KernelError> {
-    let stale = match conflict {
-        ConflictMode::Unspecified => expected != head,
-        ConflictMode::AggregateHandles | ConflictMode::Commutative => {
-            expected > head || head - expected > window_cap
-        }
-    };
-    match stale {
-        true => Err(mismatch(expected, head)),
-        false => Ok(()),
-    }
 }
 
 /// `command`'s window: its stream's events from `expected` on, their event
@@ -509,15 +489,15 @@ async fn upcast_window(
 
 /// A client's expected sequence `expected` that is not the stream's
 /// `actual` head: ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`
-/// (decision 14.122), whether behind, ahead or past the window cap.
+/// (decision 14.122), whether behind, ahead or past the window cap
+/// ([`angzarr_coordination::mismatch`]). The pipeline answers
+/// [`angzarr_coordination::judge`]'s; the one-stream fixture
+/// (`Stream::execute`) builds its own.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
-    KernelError::Router(route::spec_coded(
-        AngzarrReason::ExpectedSequenceMismatch,
-        [
-            (args::EXPECTED.to_string(), expected.to_string()),
-            (args::ACTUAL.to_string(), actual.to_string()),
-        ],
-    ))
+    KernelError::Router(route::verdict(angzarr_coordination::mismatch(
+        expected, actual,
+    )))
 }
 
 /// Step 5: `command` through its aggregate's router, against its stream's
@@ -606,101 +586,66 @@ pub(crate) async fn decide(
 
 /// `refusal`, a typed refusal answered for `command`: one its command's
 /// descriptor declares, or the handler's bug, INTERNAL
-/// `ANGZARR_REASON_UNDECLARED_REFUSAL` naming both types (decision 14.124):
-/// a command that declares none cannot refuse.
+/// `ANGZARR_REASON_UNDECLARED_REFUSAL` naming both types (decision 14.124;
+/// [`angzarr_coordination::refusal`]).
 fn declared(command: &Contextual, registry: &Registry, refusal: &Any) -> Result<(), CodedError> {
-    let command_type = type_name(&command.current.type_url);
-    let refusal_type = type_name(&refusal.type_url);
-    let aggregate = command.command.aggregate();
-    if registry
-        .catalog()
-        .declares_refusal(aggregate, command_type, refusal_type)
-    {
-        return Ok(());
-    }
-    Err(route::spec_coded(
-        AngzarrReason::UndeclaredRefusal,
-        [
-            (args::COMMAND_TYPE.to_string(), command_type.to_string()),
-            (args::REFUSAL_TYPE.to_string(), refusal_type.to_string()),
-        ],
-    ))
+    angzarr_coordination::refusal(
+        &Declares(registry.catalog()),
+        command.command.aggregate(),
+        type_name(&command.current.type_url),
+        type_name(&refusal.type_url),
+    )
+    .map_err(route::verdict)
 }
 
 /// `events`, answered for `command` (a fact when `request` records one):
 /// each one its input's emits declares, or a process manager's own events
 /// do, or the handler's bug, INTERNAL `ANGZARR_REASON_UNDECLARED_EVENT`
 /// naming the component, the input and the first undeclared event
-/// (decision 14.146): an empty emits records nothing.
+/// (decision 14.146; [`angzarr_coordination::events`]).
 fn emitted(
     command: &Contextual,
     request: &Request,
     registry: &Registry,
     events: &[Any],
 ) -> Result<(), CodedError> {
-    let input_type = type_name(&command.current.type_url);
-    let fact = matches!(request, Request::Record(_));
-    let answered = events.iter().map(|event| type_name(&event.type_url));
-    let Some((component, event_type)) = registry.catalog().undeclared_event(
+    angzarr_coordination::events(
+        &Declares(registry.catalog()),
         command.command.aggregate(),
-        input_type,
-        fact,
-        answered,
-    ) else {
-        return Ok(());
-    };
-    Err(route::spec_coded(
-        AngzarrReason::UndeclaredEvent,
-        [
-            (args::COMPONENT.to_string(), component),
-            (args::INPUT_TYPE.to_string(), input_type.to_string()),
-            (args::EVENT_TYPE.to_string(), event_type),
-        ],
-    ))
+        type_name(&command.current.type_url),
+        matches!(request, Request::Record(_)),
+        events.iter().map(|event| type_name(&event.type_url)),
+    )
+    .map_err(route::verdict)
 }
 
 /// A stale COMMUTATIVE `command`'s answered `events` against its window
-/// (pipeline.md §5): accepted when every pair of a window event's type and
-/// an answered event's type is declared commuting; otherwise ABORTED
+/// (pipeline.md §5; [`angzarr_coordination::commuting`]): accepted when
+/// every pair of a window event's type and an answered event's type is
+/// declared commuting; otherwise ABORTED
 /// `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE` naming the window's types and
 /// the answered ones, each once, in order. An acceptance is logged
 /// ([`log::commutative_accepted`]), never recorded on its events. Any other mode, and an empty
 /// window, has nothing to check.
 fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Result<(), KernelError> {
-    if command.conflict != ConflictMode::Commutative || command.window.is_empty() {
-        return Ok(());
-    }
-    let window = distinct(command.window.iter().filter_map(angzarr_router::page_event));
-    let answered = distinct(events.iter());
-    let aggregate = command.command.aggregate();
-    let catalog = registry.catalog();
-    let pairs: Vec<(String, String)> = (window.iter())
-        .flat_map(|w| answered.iter().map(move |a| (w.clone(), a.clone())))
-        .collect();
-    if pairs.iter().all(|(w, a)| catalog.commute(aggregate, w, a)) {
+    let types = |payloads: &mut dyn Iterator<Item = &Any>| {
+        angzarr_coordination::distinct(payloads.map(|payload| type_name(&payload.type_url)))
+    };
+    let window = types(&mut command.window.iter().filter_map(angzarr_router::page_event));
+    let answered = types(&mut events.iter());
+    let checked = angzarr_coordination::commuting(
+        &Declares(registry.catalog()),
+        command.command.aggregate(),
+        command.conflict,
+        &window,
+        &answered,
+    )
+    .map_err(|refused| KernelError::Router(route::verdict(refused)))?;
+    if let Some(pairs) = checked {
         let expected = command.command.expected_sequence().unwrap_or_default();
         log::commutative_accepted(command.command.cover(), expected, command.head, &pairs);
-        return Ok(());
     }
-    Err(KernelError::Router(route::spec_coded(
-        AngzarrReason::ConflictNotCommutative,
-        [
-            (args::WINDOW_EVENT_TYPES.to_string(), window.join(", ")),
-            (args::COMMAND_EVENT_TYPES.to_string(), answered.join(", ")),
-        ],
-    )))
-}
-
-/// The full names of `payloads`' types, each once, in order.
-fn distinct<'a>(payloads: impl Iterator<Item = &'a Any>) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for payload in payloads {
-        let name = type_name(&payload.type_url);
-        if !names.iter().any(|n| n == name) {
-            names.push(name.to_string());
-        }
-    }
-    names
+    Ok(())
 }
 
 /// What a handler answered: accepted (its events and state, under the

@@ -146,15 +146,8 @@ pub(crate) fn check_outputs(
                     ],
                 )
             })?;
-        if !declared.sends.contains(&command_type) {
-            return Err(super::route::spec_coded(
-                AngzarrReason::UndeclaredOutput,
-                [
-                    (args::COMPONENT.to_string(), declared.name.to_string()),
-                    (args::OUTPUT_TYPE.to_string(), command_type),
-                ],
-            ));
-        }
+        angzarr_coordination::output(declared.name, declared.sends, &command_type)
+            .map_err(super::route::verdict)?;
         let cover = cover_in(output_aggregate, trigger, &root);
         if cover.aggregate == trigger.aggregate && cover.root == trigger.root {
             return Err(super::route::spec_coded(
@@ -209,14 +202,9 @@ pub(crate) fn check_refusal_outputs(
                     ],
                 )
             })?;
-        if !output_type.is_empty() && !declared.sends.contains(&output_type) {
-            return Err(super::route::spec_coded(
-                AngzarrReason::UndeclaredOutput,
-                [
-                    (args::COMPONENT.to_string(), declared.name.to_string()),
-                    (args::OUTPUT_TYPE.to_string(), output_type),
-                ],
-            ));
+        if !output_type.is_empty() {
+            angzarr_coordination::output(declared.name, declared.sends, &output_type)
+                .map_err(super::route::verdict)?;
         }
         addressed.push((cover_in(&aggregate, trigger, &root), body));
     }
@@ -302,7 +290,7 @@ impl<D: Aggregate> CommandTarget for D {
 ///     }
 /// }
 ///
-/// impl Ingests<Seated> for Player {} // what a policy's refusal fact may be
+/// impl Ingests<Seated> for Player {} // a fact a policy may send it
 /// ```
 ///
 /// A remote aggregate ([`Registry::remote`](super::Registry::remote)) is
@@ -315,19 +303,12 @@ impl<D: Aggregate> CommandTarget for D {
 /// `<Counter as EventSource>::AGGREGATE`.
 pub trait EventSource: 'static {
     /// The aggregate's name: the `Cover.aggregate` of the streams whose events
-    /// the policy reads, and to which its refusal facts go.
+    /// the policy reads.
     const AGGREGATE: &'static str;
 
     /// The full names (`"pkg.v1.MoveDecided"`) of the events it records:
     /// each handed to a policy reading it.
     fn event_types() -> Vec<String>;
-
-    /// The full names of the facts it records: what a policy's refusal
-    /// callback may answer back to it, so what the policy sends beside its
-    /// `SENDS`. None unless given.
-    fn fact_types() -> Vec<String> {
-        Vec::new()
-    }
 }
 
 /// The aggregates a policy reads events of ([`Policy::Sources`]): one
@@ -336,18 +317,11 @@ pub trait EventSources: 'static {
     /// Each source's aggregate and the full names of the events it records,
     /// in order.
     fn sources() -> Vec<(&'static str, Vec<String>)>;
-
-    /// The full names of the facts every source records, in order.
-    fn facts() -> Vec<String>;
 }
 
 impl<S: EventSource> EventSources for S {
     fn sources() -> Vec<(&'static str, Vec<String>)> {
         vec![(S::AGGREGATE, S::event_types())]
-    }
-
-    fn facts() -> Vec<String> {
-        S::fact_types()
     }
 }
 
@@ -357,10 +331,6 @@ macro_rules! sources {
         impl<$($source: EventSource),+> EventSources for ($($source,)+) {
             fn sources() -> Vec<(&'static str, Vec<String>)> {
                 vec![$(($source::AGGREGATE, $source::event_types())),+]
-            }
-
-            fn facts() -> Vec<String> {
-                [$($source::fact_types()),+].concat()
             }
         }
     };
@@ -377,13 +347,6 @@ impl<D: Aggregate> EventSource for D {
 
     fn event_types() -> Vec<String> {
         <D::Event as Payload>::type_urls()
-            .iter()
-            .map(|url| type_name(url).to_string())
-            .collect()
-    }
-
-    fn fact_types() -> Vec<String> {
-        <D::Fact as Payload>::type_urls()
             .iter()
             .map(|url| type_name(url).to_string())
             .collect()
@@ -469,6 +432,15 @@ impl Refused {
         &self.trigger
     }
 
+    /// The root of the trigger's stream: where a compensation to the
+    /// policy's source goes. The kernel's trigger always names its stream;
+    /// a refusal built by hand whose trigger names none has the empty root.
+    pub fn source_root(&self) -> Uuid {
+        (self.trigger.stream.as_ref())
+            .and_then(|cover| cover.root.clone())
+            .unwrap_or_default()
+    }
+
     /// The trigger's metadata, as delivered.
     pub fn meta(&self) -> &EventMeta {
         &self.meta
@@ -501,9 +473,9 @@ pub fn no_refusal_handler(refused: &Refused) -> Report {
 /// recorded by its target and never refused: one whose handler fails is
 /// dead-lettered there, and its step is done. Each command is decided by
 /// its target and may be refused with a typed refusal: the policy's ONE
-/// ReactToRefusal callback ([`Policy::on_refused`]) turns it into a fact of its
-/// source, which the kernel delivers to the trigger's root as the
-/// callback's one output; a policy that does not answer one answers a bug,
+/// ReactToRefusal callback ([`Policy::on_refused`]) answers it as React
+/// answers an event, with outputs (decision 14.140), a compensation to its
+/// source among them; a policy that does not answer one answers a bug,
 /// and the request the callback was handed is dead-lettered whole
 /// (rejected_refusal; decision 14.151).
 ///
@@ -544,15 +516,20 @@ pub trait Policy: Send + Sync + 'static {
     ) -> Result<Option<Commands<Self::Target>>, Report>;
 
     /// angzarr's `PolicyService.ReactToRefusal`, the policy's ONE refusal
-    /// callback (decision 14.89): a fact of the policy's source aggregate,
-    /// packed, for the refusal of a command it sent, which it sends to the
-    /// trigger's root as its one output (decision 14.140), the kernel
-    /// identifying it from the refused command's id (decision 14.145). There is no pass-through: by default a policy
-    /// translates nothing, a bug ([`no_refusal_handler`],
-    /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`), and the refused command is
-    /// dead-lettered. A refusal the callback does not handle is its bug,
-    /// as `on_event`'s error is.
-    fn on_refused(&self, refused: &Refused) -> Result<Any, Report> {
+    /// callback (decision 14.89), for the refusal of a command it sent: its
+    /// outputs, React's shape (decision 14.140), each a root and a payload
+    /// in the arm its type declares, possibly none, to any aggregate its
+    /// `sends` lists (a compensation to its source among them), which the
+    /// kernel addresses by the declaration of each one's type and
+    /// identifies from the refused command's id (decision 14.145). There is
+    /// no pass-through: by default a policy translates nothing, a bug
+    /// ([`no_refusal_handler`], `ANGZARR_REASON_NO_REFUSAL_HANDLER`). A
+    /// refusal the callback does not handle is its bug, as `on_event`'s
+    /// error is. Either way, and for an answer that fails the kernel's
+    /// checks, the request it was handed is dead-lettered whole, as
+    /// rejected_refusal: the trigger's book, the refused command as sent and
+    /// its refusal (decision 14.151), so a redrive re-runs this callback.
+    fn on_refused(&self, refused: &Refused) -> Result<Vec<cpb::Output>, Report> {
         Err(no_refusal_handler(refused))
     }
 }
@@ -858,24 +835,13 @@ fn sourced_events<P: Policy>() -> Vec<(&'static str, String)> {
 /// a policy's ([`Misconfigured::DescriptorOfAnotherKind`]) and for one
 /// naming another target or a source `P` does not read
 /// ([`Misconfigured::DescriptorNoAggregate`]): the descriptor of another
-/// policy. Its sends are the descriptor's and its sources' facts: its
-/// refusal callback answers one fact of the trigger's source (decision
-/// 14.140), which the generator does not yet list in `sends`.
+/// policy.
 pub(crate) fn described<P: Policy>(
-    mut descriptor: ComponentDescriptor,
+    descriptor: ComponentDescriptor,
     policy: P,
 ) -> Result<(DescribedPolicy<PolicyDispatch>, String), Misconfigured> {
     let target = <P::Target as CommandTarget>::AGGREGATE;
     let sources = <P::Sources as EventSources>::sources();
-    if let Some(angzarr_proto::v1::component_descriptor::Kind::Policy(declared)) =
-        descriptor.kind.as_mut()
-    {
-        for fact in <P::Sources as EventSources>::facts() {
-            if !declared.sends.contains(&fact) {
-                declared.sends.push(fact);
-            }
-        }
-    }
     let (described, output_aggregate) = DescribedPolicy::new(descriptor, dispatch(policy, target))?;
     let unread = described
         .input_aggregates()
@@ -922,21 +888,16 @@ fn dispatch<P: Policy>(policy: P, target: &str) -> PolicyDispatch {
     let translating = Arc::clone(&policy);
     table.on_refused(move |_command, refusal, ctx| {
         let refused = Refused::of(refusal, ctx);
-        let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
-        let fact = |payload| vec![angzarr_router::policy::fact(root, payload)];
-        translating
-            .on_refused(&refused)
-            .map(fact)
-            .map_err(|failure| {
-                use coded_diagnostic::Diagnostic;
-                match failure.code() == AngzarrReason::NoRefusalHandler.as_str_name() {
-                    true => angzarr_router::error::HandlerError::Coded(super::route::spec_coded(
-                        AngzarrReason::NoRefusalHandler,
-                        super::route::flat_args(&failure),
-                    )),
-                    false => super::route::bug(&failure),
-                }
-            })
+        translating.on_refused(&refused).map_err(|failure| {
+            use coded_diagnostic::Diagnostic;
+            match failure.code() == AngzarrReason::NoRefusalHandler.as_str_name() {
+                true => angzarr_router::error::HandlerError::Coded(super::route::spec_coded(
+                    AngzarrReason::NoRefusalHandler,
+                    super::route::flat_args(&failure),
+                )),
+                false => super::route::bug(&failure),
+            }
+        })
     })
 }
 

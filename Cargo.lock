@@ -141,6 +141,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-coordination"
+version = "0.1.0"
+dependencies = [
+ "angzarr-proto",
+]
+
+[[package]]
 name = "angzarr-coordinator"
 version = "0.1.0"
 dependencies = [
@@ -191,6 +198,7 @@ name = "angzarr-embedded"
 version = "0.1.0"
 dependencies = [
  "angzarr-bus",
+ "angzarr-coordination",
  "angzarr-embedded",
  "angzarr-ports",
  "angzarr-proto",

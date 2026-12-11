@@ -55,24 +55,24 @@ services and hands the framework messages to it. There is no C ABI; the
 router-ffi crate and the hand-written Go, Java, C#, C++ and TypeScript
 bindings are retired (git history keeps them).
 
-See [docs/architecture.md](docs/architecture.md) for the API and the
+See [architecture.md](architecture.md) for the API and the
 semantics it guarantees.
 
 ## Layout
 
 ```
 crates/
-├── router/        # the router: Rebuilder, AggregateDispatch and Emit,
-│                  # ProcessManagerDispatch, PolicyDispatch,
-│                  # ProjectorDispatch, UpcasterDispatch, Router,
-│                  # Refusal, CodedError
-└── conformance/   # cucumber-rs harness: the handler-contract tier against the router
+├── angzarr-router/              # the router: Rebuilder, AggregateDispatch and Emit,
+│                                # ProcessManagerDispatch, PolicyDispatch,
+│                                # ProjectorDispatch, UpcasterDispatch, Router,
+│                                # Refusal, CodedError
+└── angzarr-router-conformance/  # cucumber-rs harness: the handler-contract tier against the router
 tools/archlint/    # the architecture linter (archlint.toml)
 ```
 
 ## Protos
 
-The wire types are angzarr-core's crates, pinned by commit: core's
+The wire types are this workspace's crates, by path: the
 records and envelopes from `angzarr-proto` (re-exported as
 `angzarr_router::pb`, the same types as `angzarr_proto::v1`), and the
 component contract's requests and answers from `angzarr-proto-component`
@@ -89,14 +89,13 @@ says are raised by the router, each answered as its full value name
 ## Development
 
 ```bash
-just build              # cargo build --workspace
-just test               # the unit bank and the handler-contract tier
-just mutation-test      # cargo-mutants over the router and archlint, 100%
-just mutation-push      # by hand: the same, over what a push adds (stdin: git's pushed refs)
-just push-check origin  # pre-push: every test of each pushed commit; red refused on main only
-just lint               # clippy -D warnings
-just archlint           # module-level layer rules (archlint.toml)
-just fmt-check          # rustfmt, no rewrite
+just build                        # cargo build --workspace
+just test-pkg angzarr-router angzarr-router-conformance  # the unit bank and the handler-contract tier
+just mutants-push origin          # by hand: Cherenkov over what a push changes
+just check                        # pre-push: every gate
+just lint                         # clippy -D warnings
+just archlint                     # module-level layer rules (archlint.toml)
+just fmt-check                    # rustfmt, no rewrite
 ```
 
 Every recipe runs in the org's pinned Rust toolchain image (see

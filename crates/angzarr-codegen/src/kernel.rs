@@ -208,8 +208,8 @@ pub(crate) fn policy(
     });
     let callback = refused.then(|| {
         quote! {
-            fn on_refused(&self, refused: &#m::Refused) -> ::core::result::Result<#root::Any, #m::Report> {
-                #m::translated_fact::<<Self as #m::Policy>::Sources, _, _>(Self::refused(self, refused))
+            fn on_refused(&self, refused: &#m::Refused) -> ::core::result::Result<::std::vec::Vec<#m::Output>, #m::Report> {
+                #m::refusal_answer(Self::refused(self, refused))
             }
         }
     });

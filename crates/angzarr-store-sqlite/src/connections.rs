@@ -1,7 +1,7 @@
 //! What a store reads and writes with: connections the host made and
 //! holds, handed in as sqlx pools ([`SqliteConnections`]). A store never
 //! opens a connection: every call and every read unit takes one of these
-//! and gives it back. [`crate::open`] is the host's way to make them as
+//! and gives it back. [`crate::connect`] is the host's way to make them as
 //! the store's guarantees want them; a host may make its own instead.
 
 use std::path::PathBuf;

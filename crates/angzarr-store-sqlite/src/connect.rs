@@ -107,8 +107,8 @@ pub enum Journal {
 /// Whether an open applies the migrations a store has pending.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Migrate {
-    /// Applied, backed up first as [`Settings::backups`] says (the owner's
-    /// ruling, 2026-10-31: every open migrates).
+    /// Applied, backed up first as [`Settings::backups`] says (the
+    /// default).
     Apply,
     /// Refused: a store with any pending is not opened
     /// (`angzarr-store-sqlite-migrations-pending`, its level and the

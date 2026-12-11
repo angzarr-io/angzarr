@@ -1,6 +1,6 @@
 //! DefaultBuyInWalletPolicy: the scaffold of `BuyInWalletPolicy`'s implementation,
 //! its one `refused` callback over the Hold it sends and its refusal, bodies
-//! written: a refused Hold is answered with HoldLost.
+//! written: a refused Hold is answered with HoldLost, to the buy-in it came from.
 
 use angzarr_embedded::v1::Uuid;
 
@@ -29,13 +29,14 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
         &self,
         command: BuyInWalletPolicyCommand,
         refusal: BuyInWalletPolicyRefusal,
-        _ctx: &Refused,
-    ) -> Result<BuyInFact, Bug> {
+        ctx: &Refused,
+    ) -> Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug> {
         let BuyInWalletPolicyCommand::Hold(_) = command;
         let BuyInWalletPolicyRefusal::InsufficientFunds(refusal) = refusal;
-        Ok(HoldLost {
+        let buy_in = BuyInRoot::of(ctx.source_root());
+        let lost = HoldLost {
             short: refusal.short,
-        }
-        .into())
+        };
+        Ok(Outputs::new().send_to(buy_in, lost))
     }
 }

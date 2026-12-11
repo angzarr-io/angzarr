@@ -7,21 +7,26 @@ package buyin.v1;
 
 import "io/angzarr/v1/options.proto";
 
-// A started buy-in holds its stake on the wallet it names.
+// A started buy-in holds its stake on the wallet it names; a refused hold
+// is the buy-in's HoldLost, which its sends lists (decision 14.140).
 message BuyInWalletPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-buyin-wallet"
     policy: {
       output_aggregate: "wallet"
-      sends: ["buyin.v1.Hold", "buyin.v1.RecordBuyInRefused"]
+      sends: ["buyin.v1.Hold", "buyin.v1.RecordBuyInRefused", "buyin.v1.HoldLost"]
     }
   };
 }
 
-// A hold on the wallet is recorded on the buy-in of its correlation.
+// A hold on the wallet is recorded on the buy-in of its correlation; a
+// refused record is the wallet's RecordBuyInRefused.
 message WalletBuyInPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-wallet-buyin"
-    policy: {output_aggregate: "buyin" sends: "buyin.v1.RecordHeld"}
+    policy: {
+      output_aggregate: "buyin"
+      sends: ["buyin.v1.RecordHeld", "buyin.v1.RecordBuyInRefused"]
+    }
   };
 }

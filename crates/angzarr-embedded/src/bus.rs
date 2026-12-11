@@ -6,8 +6,8 @@
 //! angzarr core's conformance suite holds this bus to it
 //! (`bus_contract.test.rs`).
 //!
-//! What the generic bus does (positions as a mark and a window, every
-//! delivery settled after its answer, dedup by the window, order and
+//! What the generic bus does (positions as a mark per stream, every
+//! delivery settled after its answer, dedup by the mark, order and
 //! references from the store, credit, stop and drain) is angzarr core's. What
 //! this module adds is the kernel:
 //!

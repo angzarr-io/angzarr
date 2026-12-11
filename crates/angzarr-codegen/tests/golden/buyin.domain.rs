@@ -641,7 +641,7 @@ impl ::angzarr_embedded::markup::Sendable for RecordBuyInRefused {
 impl ::angzarr_embedded::markup::Unrooted for RecordBuyInRefused {
     type Root = WalletRoot;
 }
-/// A fact of Wallet: what a policy sourced from it translates a refusal into, and the facts the kernel decodes for it.
+/// A fact of Wallet: the facts the kernel decodes for it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WalletFact {
     RecordBuyInRefused(RecordBuyInRefused),
@@ -673,18 +673,6 @@ impl ::angzarr_embedded::Payload for WalletFact {
     }
     fn type_urls() -> Vec<String> {
         [::angzarr_embedded::markup::type_url_of::<RecordBuyInRefused>()].to_vec()
-    }
-}
-impl<S> ::angzarr_embedded::markup::Translation<S> for WalletFact
-where
-    S: ::angzarr_embedded::markup::Ingests<RecordBuyInRefused>,
-{
-    fn fact(self) -> ::angzarr_embedded::Any {
-        match self {
-            WalletFact::RecordBuyInRefused(value) => {
-                ::angzarr_embedded::markup::pack_message(&value)
-            }
-        }
     }
 }
 /// An event of Wallet, for a decision recording any number of them.
@@ -959,7 +947,7 @@ impl ::angzarr_embedded::markup::Sendable for HoldLost {
 impl ::angzarr_embedded::markup::Unrooted for HoldLost {
     type Root = BuyInRoot;
 }
-/// A fact of BuyIn: what a policy sourced from it translates a refusal into, and the facts the kernel decodes for it.
+/// A fact of BuyIn: the facts the kernel decodes for it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuyInFact {
     HoldLost(HoldLost),
@@ -989,18 +977,6 @@ impl ::angzarr_embedded::Payload for BuyInFact {
     }
     fn type_urls() -> Vec<String> {
         [::angzarr_embedded::markup::type_url_of::<HoldLost>()].to_vec()
-    }
-}
-impl<S> ::angzarr_embedded::markup::Translation<S> for BuyInFact
-where
-    S: ::angzarr_embedded::markup::Ingests<HoldLost>,
-{
-    fn fact(self) -> ::angzarr_embedded::Any {
-        match self {
-            BuyInFact::HoldLost(value) => {
-                ::angzarr_embedded::markup::pack_message(&value)
-            }
-        }
     }
 }
 /// An event of BuyIn, for a decision recording any number of them.
@@ -1482,6 +1458,14 @@ impl ::angzarr_embedded::markup::Sends<Hold> for BuyInWalletPolicySends {}
 impl ::angzarr_embedded::markup::Sends<RecordBuyInRefused> for BuyInWalletPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
 for BuyInWalletPolicySends {}
+/// What BuyInWalletPolicy's refusal callback answers, as its `sends` in the proto declares: the marker its `Outputs` carry.
+pub enum BuyInWalletPolicyRefusalSends {}
+impl ::angzarr_embedded::markup::Sends<Hold> for BuyInWalletPolicyRefusalSends {}
+impl ::angzarr_embedded::markup::Sends<RecordBuyInRefused>
+for BuyInWalletPolicyRefusalSends {}
+impl ::angzarr_embedded::markup::Sends<HoldLost> for BuyInWalletPolicyRefusalSends {}
+impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
+for BuyInWalletPolicyRefusalSends {}
 /// A command BuyInWalletPolicy sends that can refuse: what its refusal callback is handed refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuyInWalletPolicyCommand {
@@ -1599,7 +1583,7 @@ pub trait BuyInWalletPolicy: Sized + ::core::marker::Send + ::core::marker::Sync
         command: BuyInWalletPolicyCommand,
         refusal: BuyInWalletPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<BuyInFact, Bug>;
+    ) -> Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug>;
 }
 
 /// What WalletBuyInPolicy sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.
@@ -1607,6 +1591,13 @@ pub enum WalletBuyInPolicySends {}
 impl ::angzarr_embedded::markup::Sends<RecordHeld> for WalletBuyInPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
 for WalletBuyInPolicySends {}
+/// What WalletBuyInPolicy's refusal callback answers, as its `sends` in the proto declares: the marker its `Outputs` carry.
+pub enum WalletBuyInPolicyRefusalSends {}
+impl ::angzarr_embedded::markup::Sends<RecordHeld> for WalletBuyInPolicyRefusalSends {}
+impl ::angzarr_embedded::markup::Sends<RecordBuyInRefused>
+for WalletBuyInPolicyRefusalSends {}
+impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
+for WalletBuyInPolicyRefusalSends {}
 /// A command WalletBuyInPolicy sends that can refuse: what its refusal callback is handed refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WalletBuyInPolicyCommand {
@@ -1726,5 +1717,5 @@ pub trait WalletBuyInPolicy: Sized + ::core::marker::Send + ::core::marker::Sync
         command: WalletBuyInPolicyCommand,
         refusal: WalletBuyInPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<WalletFact, Bug>;
+    ) -> Result<Outputs<WalletBuyInPolicyRefusalSends>, Bug>;
 }

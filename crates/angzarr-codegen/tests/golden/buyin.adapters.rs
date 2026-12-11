@@ -417,7 +417,10 @@ pub mod adapters {
                 .into_commands()
                 .map_err(|underived| Report::of(&underived))
         }
-        fn refused(&self, refused: &Refused) -> ::core::result::Result<BuyInFact, Bug> {
+        fn refused(
+            &self,
+            refused: &Refused,
+        ) -> ::core::result::Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug> {
             let (command, refusal) = BuyInWalletPolicyRefusal::read(refused)?;
             crate::domain::BuyInWalletPolicy::refused(&self.0, command, refusal, refused)
         }
@@ -430,14 +433,10 @@ pub mod adapters {
             &self,
             refused: &::angzarr_embedded::markup::Refused,
         ) -> ::core::result::Result<
-            ::angzarr_embedded::Any,
+            ::std::vec::Vec<::angzarr_embedded::markup::Output>,
             ::angzarr_embedded::markup::Report,
         > {
-            ::angzarr_embedded::markup::translated_fact::<
-                <Self as ::angzarr_embedded::markup::Policy>::Sources,
-                _,
-                _,
-            >(Self::refused(self, refused))
+            ::angzarr_embedded::markup::refusal_answer(Self::refused(self, refused))
         }
         fn on_event(
             &self,
@@ -489,7 +488,10 @@ pub mod adapters {
                 .into_commands()
                 .map_err(|underived| Report::of(&underived))
         }
-        fn refused(&self, refused: &Refused) -> ::core::result::Result<WalletFact, Bug> {
+        fn refused(
+            &self,
+            refused: &Refused,
+        ) -> ::core::result::Result<Outputs<WalletBuyInPolicyRefusalSends>, Bug> {
             let (command, refusal) = WalletBuyInPolicyRefusal::read(refused)?;
             crate::domain::WalletBuyInPolicy::refused(&self.0, command, refusal, refused)
         }
@@ -502,14 +504,10 @@ pub mod adapters {
             &self,
             refused: &::angzarr_embedded::markup::Refused,
         ) -> ::core::result::Result<
-            ::angzarr_embedded::Any,
+            ::std::vec::Vec<::angzarr_embedded::markup::Output>,
             ::angzarr_embedded::markup::Report,
         > {
-            ::angzarr_embedded::markup::translated_fact::<
-                <Self as ::angzarr_embedded::markup::Policy>::Sources,
-                _,
-                _,
-            >(Self::refused(self, refused))
+            ::angzarr_embedded::markup::refusal_answer(Self::refused(self, refused))
         }
         fn on_event(
             &self,

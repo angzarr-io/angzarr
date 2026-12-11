@@ -360,13 +360,14 @@ fn projector_methods(component: &Component) -> Vec<Method> {
 
 /// A policy's interface: a reaction per event, each a pure function of the
 /// event returning its `Outputs` (the owner's ruling "R9 generated API"),
-/// which hold only what its `sends` lists, and, when a command it sends can
-/// refuse and its one source takes facts, its one required `refused`
-/// callback: the command refused (a choice of exactly the sent commands
-/// that can refuse), the refusal (a choice of exactly their refusal
-/// messages, so a missing arm does not compile) and the refused answer,
-/// returning one of the source's facts ([`fact_choice`]) or a `Bug`; it
-/// cannot decline (decisions 14.89, 14.99, 14.126). A policy sending no
+/// which hold only what its `sends` lists of its destination, and, when a
+/// command it sends can refuse, its one required `refused` callback: the
+/// command refused (a choice of exactly the sent commands that can
+/// refuse), the refusal (a choice of exactly their refusal messages, so a
+/// missing arm does not compile) and the refused answer, returning
+/// `Outputs` of anything its `sends` lists, of any aggregate (a
+/// compensation to its source among them), possibly none, or a `Bug`; it
+/// cannot decline (decisions 14.89, 14.126, 14.140). A policy sending no
 /// command that can refuse needs none.
 fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Method>, CodegenError> {
     let target = component.target(pool)?;
@@ -386,34 +387,28 @@ fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Metho
         body: None,
         default: None,
     });
-    // A refusal's fact goes to its trigger's stream: one source's fact
-    // choice is what it answers; a policy of several has no callback, its
-    // fact's type being the trigger's aggregate's, not one choice.
-    let choice = match &component.sources[..] {
-        [one] => owner(pool, one).and_then(fact_choice),
-        _ => None,
-    };
-    let callback = choice
-        .zip(refusal_choice(component, target))
-        .map(|(fact, refusal)| Method {
-            name: "refused".to_string(),
-            receiver: "&self",
-            params: vec![
-                param("command", sent_command_name(component)),
-                param("refusal", refusal),
-                param("ctx", "&Refused"),
-            ],
-            returns: Some(format!("Result<{fact}, Bug>")),
-            asynchronous: false,
-            refused: true,
-            body: None,
-            default: None,
-        });
+    let callback = refusal_choice(component, target).map(|refusal| Method {
+        name: "refused".to_string(),
+        receiver: "&self",
+        params: vec![
+            param("command", sent_command_name(component)),
+            param("refusal", refusal),
+            param("ctx", "&Refused"),
+        ],
+        returns: Some(format!(
+            "Result<Outputs<{}>, Bug>",
+            crate::rust::refusal_sends_marker_name(component)
+        )),
+        asynchronous: false,
+        refused: true,
+        body: None,
+        default: None,
+    });
     Ok(reactions.chain(callback).collect())
 }
 
 /// The domain layer's choice of an aggregate's facts (`<Aggregate>Fact`), when it
-/// takes any: what a translating callback answers its source with.
+/// takes any: the facts the kernel decodes for it.
 pub(crate) fn fact_choice(aggregate: &Component) -> Option<String> {
     (aggregate.kind.is_aggregate() && aggregate.inputs.iter().any(|i| i.fact))
         .then(|| format!("{}Fact", aggregate.name))
@@ -1073,9 +1068,9 @@ pub(crate) fn application(components: &[Component]) -> Vec<&Component> {
 /// component's interface (the domain layer's trait, [`markup_domain`]) on
 /// its implementation: each adapter is generic over it, its first
 /// (`crate::default_<component>::Default<Component>`) by default. A
-/// policy's adapter has its one `#[on_refused]` callback, reading the
-/// target's refusal choice and translating it through its interface's
-/// required `refused` (decisions 14.89, 14.99). An aggregate's or a process
+/// policy's adapter has its one refusal callback, reading the target's
+/// refusal choice and answering it through its interface's required
+/// `refused` with outputs (decisions 14.89, 14.140). An aggregate's or a process
 /// manager's adapter implements angzarr-embedded's `markup::Snapshots` over
 /// its anchor's domain type through its interface's `snapshot` and
 /// `restore`, so it takes snapshots exactly when its implementation
@@ -1639,16 +1634,13 @@ fn policy_adapter(
     });
     // The one callback: the command refused and the refusal, read from the
     // refused answer as the policy's choices of what it sends, handed to
-    // the interface; it answers one of the source's facts.
+    // the interface; it answers `Outputs` over the policy's sends.
     let callback = refused
         .then(|| {
-            let [source] = sources[..] else {
-                return None;
-            };
-            let fact = format_ident!("{}", fact_choice(source)?);
             let refusal = format_ident!("{}", refusal_choice(component, target)?);
+            let marker = format_ident!("{}", crate::rust::refusal_sends_marker_name(component));
             Some(quote! {
-                fn refused(&self, refused: &Refused) -> ::core::result::Result<#fact, Bug> {
+                fn refused(&self, refused: &Refused) -> ::core::result::Result<Outputs<#marker>, Bug> {
                     let (command, refusal) = #refusal::read(refused)?;
                     #interface::refused(&self.0, command, refusal, refused)
                 }
@@ -1739,6 +1731,7 @@ pub fn markup_domain_with(
 ) -> Result<Vec<Generated>, CodegenError> {
     let mut packages = model::build_markup(descriptor_set, files)?;
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
+    let paths = crate::Paths::of(wire, domain);
     for component in application(&components) {
         let methods = interface_methods(component, &components)?;
         let home = match component.kind {
@@ -1761,7 +1754,12 @@ pub fn markup_domain_with(
             ComponentKind::Policy => {
                 names.push(sent_command_name(component));
                 names.extend(refusal_choice(component, home));
-                Some(crate::rust::policy_choices(component, home))
+                Some(crate::rust::policy_choices(
+                    component,
+                    home,
+                    &components,
+                    &paths,
+                )?)
             }
             _ => None,
         };

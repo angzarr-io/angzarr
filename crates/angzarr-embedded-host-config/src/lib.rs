@@ -150,14 +150,16 @@ pub const CURRENT: u32 = 5;
 ///   inherits the host's environment; true, as a version-4 file's children
 ///   did), and `supervision` gains
 ///   `start_poll_ms` and `restart_backoff_multiplier`, each left at its
-///   default.
+///   default. A file still naming an aggregate `domain` (a component's
+///   `kind: domain`, or `store.snapshots.domain`) is refused, never
+///   translated ([`no_domain`]).
 pub fn loader() -> Loader {
     Migrations::new(KIND, CURRENT)
         .step(0, same_shape)
         .step(1, same_shape)
         .step(2, same_shape)
         .step(3, same_shape)
-        .step(4, same_shape)
+        .step(4, no_domain)
         .build()
         .expect("the host config's migration chain is whole")
 }
@@ -165,6 +167,32 @@ pub fn loader() -> Loader {
 /// A step that edits nothing: the next version reads the file as it is,
 /// a key it adds left at its default.
 fn same_shape(_: &mut angzarr_yaml::Value) -> Result<(), angzarr_yaml::versioned::MigrationError> {
+    Ok(())
+}
+
+/// The 4-to-5 step: edits nothing, and refuses a file that names an
+/// aggregate by the word older versions used, `domain`, as a component's
+/// `kind` or as `store.snapshots`' key
+/// ([`MigrationError::Retired`](angzarr_yaml::versioned::MigrationError::Retired),
+/// naming where, and `aggregate` to write instead). There is no
+/// translation: angzarr is pre-release, and its config keeps no older shape.
+fn no_domain(doc: &mut angzarr_yaml::Value) -> Result<(), angzarr_yaml::versioned::MigrationError> {
+    let retired = |at: String| angzarr_yaml::versioned::MigrationError::Retired {
+        at,
+        was: "domain".to_string(),
+        now: "aggregate".to_string(),
+    };
+    let components = doc.get("component").and_then(|c| c.as_seq()).unwrap_or(&[]);
+    if let Some(index) = components
+        .iter()
+        .position(|c| c.get("kind").and_then(|k| k.as_str()) == Some("domain"))
+    {
+        return Err(retired(format!("component[{index}].kind")));
+    }
+    let snapshots = doc.get("store").and_then(|s| s.get("snapshots"));
+    if snapshots.and_then(|s| s.get("domain")).is_some() {
+        return Err(retired("store.snapshots.domain".to_string()));
+    }
     Ok(())
 }
 

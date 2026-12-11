@@ -185,7 +185,7 @@ fn two_aggregates(w: &mut Generator, first: String, a: String, second: String, b
 /// A policy, in a package of its own: it owns no aggregate; the events it
 /// names, and what it sends, as the scenario says.
 #[given(
-    regex = r#"^a policy "([\w-]+)" with (?:output_aggregate "([\w-]+)"|no output_aggregate)(?: whose \(event\) entries name "([^"]+)"(?: and "([^"]+)")?(?: and whose sends lists "([^"]+)")?)?$"#
+    regex = r#"^a policy "([\w-]+)" with (?:output_aggregate "([\w-]+)"|no output_aggregate)(?: whose \(event\) entries name "([^"]+)"(?: and "([^"]+)")?(?: and whose sends lists "([^"]+)"(?: and "([^"]+)")?)?)?$"#
 )]
 fn policy(
     w: &mut Generator,
@@ -194,6 +194,7 @@ fn policy(
     event: String,
     second: String,
     sends: String,
+    more: String,
 ) {
     w.component(&name, "POLICY", "policies").output_aggregate =
         Some(output).filter(|o| !o.is_empty());
@@ -201,8 +202,8 @@ fn policy(
         w.sourced(event);
         w.consumed(event, &name);
     }
-    if !sends.is_empty() {
-        w.sends(&name, &sends);
+    for sent in [sends, more].iter().filter(|s| !s.is_empty()) {
+        w.sends(&name, sent);
     }
 }
 

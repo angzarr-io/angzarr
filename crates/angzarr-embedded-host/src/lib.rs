@@ -118,6 +118,10 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
 pub(crate) mod fake_child;
 
 #[cfg(test)]
+#[path = "alone.test.rs"]
+pub(crate) mod alone;
+
+#[cfg(test)]
 #[path = "clock.test.rs"]
 pub(crate) mod clock;
 

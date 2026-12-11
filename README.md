@@ -18,10 +18,10 @@ Every crate is `crates/<crate-name>`; the name prefix says the family:
 
 | Family | Crates | What it is |
 |--------|--------|------------|
-| core | `angzarr-proto*`, `-ports`, `-bus`, `-coordinator*`, `-reads`, `-yaml`, `-store-transfer` | the wire contract, the storage and bus ports, the coordinators' building blocks, shared libraries |
+| core | `angzarr-proto*`, `-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordination`, `-coordinator*`, `-reads`, `-yaml`, `-sealed`, `-store-transfer` | the wire contract, the storage and bus ports and their adapters (NATS JetStream, a remote store over gRPC), the pipeline rules every runtime judges by, the coordinators' building blocks, shared libraries |
 | router | `angzarr-router`, `angzarr-router-conformance` | the client router every runtime dispatches through |
-| embedded | `angzarr-embedded*`, `angzarr-store-sqlite`, `sqlite-store-opener` | the in-process runtime: a small deterministic event-sourcing kernel inside an application's process |
-| build | `angzarr-build`, `angzarr-codegen` | build-script helpers and the generator core |
+| embedded | `angzarr-embedded*`, `angzarr-store-sqlite`, `sqlite-store-opener` | the in-process runtime: a small deterministic event-sourcing kernel inside an application's process, its host, and its server over the coordinator edges |
+| build | `angzarr-build`, `angzarr-codegen`, `angzarr-build-*-app` | build-script helpers, the generator core, and the fixture apps generated and run against the tree |
 
 The generic substrate (localizable errors and their rendering, the operating-system
 and filesystem seams, a test's scratch directory) is [rust-support](https://github.com/benjaminabbitt/rust-support),
@@ -77,17 +77,8 @@ the `LICENSE-*` files, `deny.toml` and this table to it.
 | `archlint` | C | `Apache-2.0 OR BSD-3-Clause` | module-level architecture rules for a workspace |
 | `angzarr-store-remote` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams |
 | `angzarr-bus-nats` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the NATS JetStream adapter of the bus transport port (native only) |
+| `angzarr-coordination` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the pipeline rules: conflict modes, caps, declaration checks, the edition-ended skip |
 <!-- END licences.sh -->
-
-
-
-
-
-
-
-
-
-
 
 ## Building
 
@@ -208,7 +199,7 @@ The root holds the licence texts: `LICENSE-AGPL`, `LICENSE-EXCEPTION`,
   based on an AGPL angzarr program and may be licensed as its author likes. It does
   not cover a program that links or copies an AGPL crate.
 - **Permissive (C).** Client-linked code (the protos' Rust types, the router, the
-  generator and its proc-macros) is Apache-2.0 or BSD-3-Clause, at your option.
+  generator and its fixture apps, the SQLite store and its opener) is Apache-2.0 or BSD-3-Clause, at your option.
 - **Everything else.** Files outside `crates/` and `tools/` (documentation, scripts,
   CI, the justfile) are Apache-2.0 OR BSD-3-Clause, at your option, unless a file says otherwise. The vendored
   protos under `proto/` keep their own licences (their headers), and the `angzarr-project`

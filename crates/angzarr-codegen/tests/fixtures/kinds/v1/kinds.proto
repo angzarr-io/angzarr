@@ -90,7 +90,7 @@ message Batch {
   };
 }
 
-// No emits: any of the component's events.
+// No emits: it answers no event (its emits type has no variant).
 message Raw {
   option (io.angzarr.v1.command) = {component: "kinds.v1.LedgerState"};
 }
@@ -221,6 +221,6 @@ message Tally {
 message LedgerAuditPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-ledger-audit"
-    policy: {output_aggregate: "audit" sends: "kinds.v1.RunAudit"}
+    policy: {output_aggregate: "audit" sends: ["kinds.v1.RunAudit", "kinds.v1.Arrived"]}
   };
 }

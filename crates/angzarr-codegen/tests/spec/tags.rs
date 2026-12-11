@@ -60,13 +60,6 @@ const PENDING_CLIENT_ANSWER: Tag = Tag {
     why: "the generator emits no client surface (no generated code sends a command or reads its answer); the handler's per-command refusal choice is generated",
 };
 
-/// A policy's refusal callback answering outputs over its sends (decision
-/// 14.140): the generated callback still answers one fact of the source.
-const SLICE_7B_REFUSAL_OUTPUTS: Tag = Tag {
-    name: "pending_refusal_outputs",
-    why: "slice 7b: a policy's refusal callback answering a list over its sends; the generated callback answers one fact of the source",
-};
-
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_options.feature
@@ -74,11 +67,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0855#3", PENDING_PM_EVENTS),
     ("C-1040", PENDING_PM_EVENTS),
     ("C-1041", PENDING_PM_EVENTS),
-    ("C-1042", SLICE_7B_REFUSAL_OUTPUTS),
     ("C-1047", PENDING_CLIENT_ANSWER),
     ("C-0876", UNBOUND_BUILT),
     ("C-0877", UNBOUND_HANDWRITTEN),
-    ("C-1078", SLICE_7B_REFUSAL_OUTPUTS),
     // descriptor.feature
     ("C-0565", UNBOUND_BUILT),
     ("C-0716#2", PENDING_PM_EVENTS),
