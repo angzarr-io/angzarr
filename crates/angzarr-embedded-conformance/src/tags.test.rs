@@ -140,13 +140,32 @@ const UNBOUND_WIRE_VERSIONING: Tag = Tag {
     why: "store version stamping, legacy detection and the frozen-package gates are not implemented yet",
 };
 
-/// Process managers taking events: the kernel hands a process manager
-/// commands and facts and starts one on them, and records no event-caused
-/// process manager event (`EventMeta.causation`'s `event` arm, decision
-/// 14.136).
-const UNBOUND_PM_EVENTS: Tag = Tag {
-    name: "unbound_pm_events",
-    why: "slice 7b: process managers taking events: the kernel hands a process manager commands and facts, and writes no EventCause",
+/// A process manager served by the bus: the bus hub runs policies and
+/// projectors the registry does not hold, and no process manager yet, so
+/// no redelivery reaches one.
+const UNBOUND_PM_BUS: Tag = Tag {
+    name: "unbound_pm_bus",
+    why: "the bus hub serves policies and projectors, not yet process managers: no bus redelivery reaches one",
+};
+
+/// A process manager is handed one stored event per step: the kernel runs
+/// one step per trigger (its instance read, its answer written with the
+/// trigger's position), so a book of several events never reaches one.
+/// Each event's own cause is bound by C-0559 and C-1079.
+const DIVERGENCE_PM_ONE_EVENT: Tag = Tag {
+    name: "divergence_pm_one_event_per_step",
+    why: "the kernel hands a process manager one stored event per step, never a book of several; each event's own cause is bound (C-0559, C-1079)",
+};
+
+/// An edition stream's run starts at sequence 0, so a handler is handed
+/// main's events before the fork as the edition's: a process manager's
+/// step on one of them, of another correlation whose instance is not
+/// forked there, holds as unforked (decision 14.152) before the trigger
+/// the scenario records is reached. Binding waits on an edition's run
+/// starting at its fork.
+const UNBOUND_EDITION_RUN_FROM_FORK: Tag = Tag {
+    name: "unbound_edition_run_from_fork",
+    why: "an edition stream's run starts at 0, handing main's events before the fork as the edition's: the process manager holds on an earlier event's unforked instance",
 };
 
 /// A process manager's step held for a transient cause: its instance's
@@ -201,7 +220,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     ("C-0567", UNBOUND_HOST),
     // catch_up.feature
-    ("C-0961", UNBOUND_PM_EVENTS),
     // concurrency.feature
     ("C-1009", IN_PROCESS_CHAIN),
     ("C-0460", UNBOUND),
@@ -232,7 +250,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0636", NO_EDITION_ADMIN),
     ("C-0661", NO_EDITION_ADMIN),
     ("C-0662", NO_EDITION_ADMIN),
-    ("C-0639", UNBOUND_PM_EVENTS),
+    ("C-0639", UNBOUND_EDITION_RUN_FROM_FORK),
     ("C-1057", NO_EDITION_ADMIN),
     // edition_propagation.feature
     // fact_flow.feature
@@ -245,9 +263,8 @@ const TAGGED: &[(&str, Tag)] = &[
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
     // process_manager_delivery.feature
-    ("C-1077", UNBOUND_PM_EVENTS),
-    ("C-1001", UNBOUND_PM_EVENTS),
-    ("C-0603", UNBOUND_PM_EVENTS),
+    ("C-1077", DIVERGENCE_PM_ONE_EVENT),
+    ("C-1001", UNBOUND_PM_BUS),
     // processed_state.feature
     // projector_delivery.feature
     ("C-0838", UNBOUND),
@@ -317,7 +334,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // upcasting.feature
     ("C-0585", NO_QUERY),
     ("C-0586", UNBOUND),
-    ("C-0680", UNBOUND_PM_EVENTS),
     ("C-0681", UNBOUND_HOST),
     ("C-1004", NO_QUERY),
     ("C-1007", NO_BOOK_INPUT),

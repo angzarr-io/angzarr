@@ -558,14 +558,19 @@ fn book_lettered(w: &mut Coordinator, event: String, kind: String) {
     assert!(!w.alerts().is_empty(), "an alert is raised");
 }
 
+/// A projector of the process manager's aggregate is handed its events as
+/// it is handed any aggregate's: by its catch-up over its sources, which is
+/// how an embedded projector is run beside a call (a HandleSync names the
+/// call's own aggregate's projectors only).
 #[then(regex = r#"^"(\w+)" is handed the (\w+) event of stream "([\w-]+)" root "([^"]+)"$"#)]
-fn projector_handed(
+async fn projector_handed(
     w: &mut Coordinator,
     projector: String,
     event: String,
     aggregate: String,
     root: String,
 ) {
+    crate::tests::processed::catches_up(w, projector.clone()).await;
     let cover = w.cover(&aggregate, &root);
     let books = locked(&w.projectors[&projector].books).clone();
     let handed = books
@@ -898,4 +903,133 @@ fn manager_letter_holds(
     let handed = script(w, &letter.source_component).refusals.clone();
     let handed: Vec<_> = handed.into_iter().filter_map(|r| r.refused).collect();
     assert_eq!(handed, [request], "the refused command as handed");
+}
+
+#[given(
+    regex = r#"^a process manager "(\w+)" handling events of aggregates "([\w-]+)" and "([\w-]+)"$"#
+)]
+fn handling_aggregates(w: &mut Coordinator, name: String, first: String, second: String) {
+    let aggregate = name.to_lowercase();
+    // Every stored event of either source may start an instance, so each
+    // one reaches business code.
+    define(
+        w,
+        &name,
+        &aggregate,
+        &[(&first, "Happened"), (&second, "Happened")],
+    );
+}
+
+#[given(regex = r#"^payment "([\w-]+)" holds events at sequences 0 and 1$"#)]
+fn payment_holds(w: &mut Coordinator, payment: String) {
+    let cover = w.cover("payment", &payment);
+    w.write(&cover, &["Happened", "Happened"]);
+}
+
+#[when(regex = r#"^the coordinator starts "(\w+)" with no position recorded$"#)]
+async fn starts_with_no_position(w: &mut Coordinator, name: String) {
+    manager(w, &name);
+    let resumed = w.resume().await;
+    w.resumed.push(resumed);
+}
+
+/// The sequences of each book `name` was handed of `cover`, in the order
+/// handed.
+fn handed_of(w: &Coordinator, name: &str, cover: &Cover) -> Vec<Vec<u64>> {
+    (script(w, name).handed.iter())
+        .filter_map(|request| request.events.as_ref())
+        .filter(|book| book.cover.as_ref() == Some(cover))
+        .map(|book| book.pages.iter().map(|p| p.plain_sequence()).collect())
+        .collect()
+}
+
+#[then(
+    regex = r#"^"(\w+)" is handed every event of order "([\w-]+)" and of payment "([\w-]+)", each stream in sequence order$"#
+)]
+fn handed_every_event(w: &mut Coordinator, name: String, order: String, payment: String) {
+    for (cover, count) in [
+        (w.cover("order", &order), 5),
+        (w.cover("payment", &payment), 2),
+    ] {
+        let handed: Vec<u64> = handed_of(w, &name, &cover).concat();
+        assert_eq!(handed, (0..count).collect::<Vec<_>>(), "{cover:?}");
+    }
+}
+
+/// No order across streams is promised: no book the process manager is
+/// handed holds events of two streams, so nothing it is handed orders one
+/// stream's events against another's.
+#[then("no order across the two streams is promised")]
+fn no_cross_stream_order(w: &mut Coordinator) {
+    let name = w.managers.last().expect("a process manager").name.clone();
+    let handed = script(w, &name).handed.clone();
+    assert!(!handed.is_empty(), "it was handed events");
+    for request in handed {
+        let book = request.events.expect("a book");
+        let cover = book.cover.clone().expect("a cover");
+        assert!(
+            book.pages.iter().all(|page| page
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.correlation_id.as_ref())
+                .is_none_or(|correlation| Some(correlation) == cover.root.as_ref())),
+            "one stream's events only: {book:?}"
+        );
+    }
+}
+
+/// The bare type of the last event a process manager was handed, if one was.
+pub(crate) fn last_handed_type(w: &Coordinator) -> Option<String> {
+    let def = w.managers.last()?;
+    let request = locked(&def.script).handed.last().cloned()?;
+    let book = request.events?;
+    let page = book.pages.last()?;
+    angzarr_embedded::angzarr_router::page_event(page).map(bare)
+}
+
+#[given(regex = r#"^a "(\w+)" process manager whose starting event is (\w+) of "([\w-]+)"$"#)]
+fn starting_event(w: &mut Coordinator, name: String, event: String, source: String) {
+    let aggregate = name.to_lowercase();
+    define(w, &name, &aggregate, &[(&source, &event)]);
+    answers(w, &name, &event, vec!["Started".to_string()], Vec::new());
+}
+
+/// The stored event (the feature's Background stores it, under its
+/// stream's root as correlation, which no instance holds) is delivered as
+/// the coordinator delivers any stored event a handler has not processed:
+/// on its resume.
+#[when(regex = r#"^order "([\w-]+)" holds an? (\w+) for a correlation with no instance$"#)]
+async fn holds_old_type(w: &mut Coordinator, order: String, event: String) {
+    let cover = w.cover("order", &order);
+    let stored: Vec<String> = (w.pages(&cover).iter())
+        .filter_map(angzarr_embedded::angzarr_router::page_event)
+        .map(bare)
+        .collect();
+    assert_eq!(stored, [event], "the stream holds the old type only");
+    let resumed = w.resume().await;
+    w.resumed.push(resumed);
+}
+
+/// An instance started: the process manager's answer to the trigger is its
+/// instance's first event, at the trigger's correlation.
+#[then("the coordinator starts an instance")]
+fn starts_an_instance(w: &mut Coordinator) {
+    let def = w.managers.last().expect("a process manager");
+    let (name, aggregate) = (def.name.clone(), def.aggregate.clone());
+    let handed = last_handed(w, &name);
+    let correlation = (handed.events.as_ref())
+        .and_then(|book| book.pages.last())
+        .and_then(|page| page.meta.as_ref())
+        .and_then(|meta| meta.correlation_id.clone())
+        .expect("the trigger's correlation");
+    let instance = Cover {
+        aggregate,
+        root: Some(correlation),
+        edition: None,
+    };
+    let own: Vec<String> = (w.pages(&instance).iter())
+        .filter_map(angzarr_embedded::angzarr_router::page_event)
+        .map(bare)
+        .collect();
+    assert_eq!(own, ["Started"], "its instance's stream");
 }

@@ -338,6 +338,12 @@ fn still_stored_as(w: &mut Coordinator, order: String, sequence: usize, event: S
 
 #[then(regex = r#"^business code is handed an? (\w+)( fact)?(?: for "(\w+)")?$"#)]
 fn handed_as(w: &mut Coordinator, name: String, fact: String, content: String) {
+    if w.handled.is_empty() {
+        if let Some(got) = crate::tests::pm_events::last_handed_type(w) {
+            assert_eq!(got, name, "the process manager's trigger");
+            return;
+        }
+    }
     let aggregate = w
         .handled
         .last()
@@ -397,16 +403,6 @@ fn error_info(w: &mut Coordinator, name: String, value: String) {
 fn nothing_recorded_on(w: &mut Coordinator, order: String) {
     let cover = w.cover("order", &order);
     assert!(w.persisted(&cover).is_empty(), "{:?}", w.persisted(&cover));
-}
-
-#[then("the coordinator starts an instance")]
-fn starts_an_instance(w: &mut Coordinator) {
-    let cover = w
-        .handled
-        .last()
-        .and_then(|(b, _)| b.cover().cloned())
-        .expect("a stream");
-    assert!(!w.persisted(&cover).is_empty(), "the instance's events");
 }
 
 #[then(
