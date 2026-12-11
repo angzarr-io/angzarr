@@ -357,7 +357,9 @@ mod shared_handles_notify {
 /// Two stores over the same connections to one new file at `path`, as a
 /// host shares them between the stores it wants woken together.
 async fn sharing(path: &Path) -> (SqliteStore, SqliteStore) {
-    let held = crate::connect::to_write(path).await.unwrap();
+    let held = crate::connect::to_write(path, &crate::connect::Settings::default())
+        .await
+        .unwrap();
     (SqliteStore::over(held.clone()), SqliteStore::over(held))
 }
 
@@ -1325,7 +1327,9 @@ async fn reading_a_file_created_but_not_yet_migrated_migrates_it() {
 async fn reading_a_file_its_writer_is_migrating_waits_for_the_commit() {
     let path = database();
     let mut writer = created(&path).await;
-    into_wal(&mut writer).await.unwrap();
+    into_wal(&mut writer, crate::connect::WAL_ATTEMPTS)
+        .await
+        .unwrap();
     let mut tx = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
     MIGRATOR.run_direct(&mut *tx).await.unwrap();
     let (read, ()) = tokio::join!(open_existing(&path), async {
@@ -1775,9 +1779,13 @@ async fn checking_a_read_only_store_waits_on_no_writer() {
         .busy_timeout(Duration::ZERO)
         .read_only(true);
     let mut read_only = SqliteStore::on(
-        crate::connect::file(options, crate::Backups::At(path.to_path_buf()))
-            .await
-            .unwrap(),
+        crate::connect::file(
+            options,
+            crate::Backups::At(path.to_path_buf()),
+            &crate::connect::Settings::default(),
+        )
+        .await
+        .unwrap(),
         &MIGRATOR,
     );
     assert_eq!(read_only.integrity_check().await, Ok(Integrity::Intact));
@@ -1880,7 +1888,13 @@ async fn a_check_that_cannot_run_is_a_failure_not_damage() {
         .filename(&path)
         .busy_timeout(Duration::ZERO)
         .read_only(true);
-    let checked = match crate::connect::file(options, crate::Backups::Skip).await {
+    let checked = match crate::connect::file(
+        options,
+        crate::Backups::Skip,
+        &crate::connect::Settings::default(),
+    )
+    .await
+    {
         Ok(held) => SqliteStore::on(held, &MIGRATOR).integrity_check().await,
         Err(refused) => Err(refused),
     };
@@ -2062,9 +2076,13 @@ async fn impatient(path: &Path) -> SqliteStore {
         .filename(path)
         .busy_timeout(Duration::ZERO);
     SqliteStore::on(
-        crate::connect::file(options, crate::Backups::At(path.to_path_buf()))
-            .await
-            .unwrap(),
+        crate::connect::file(
+            options,
+            crate::Backups::At(path.to_path_buf()),
+            &crate::connect::Settings::default(),
+        )
+        .await
+        .unwrap(),
         &MIGRATOR,
     )
 }
@@ -2833,7 +2851,9 @@ async fn a_database_before_dead_letters_opens_migrated_and_keeps_them() {
         .connect()
         .await
         .unwrap();
-    into_wal(&mut conn).await.unwrap();
+    into_wal(&mut conn, crate::connect::WAL_ATTEMPTS)
+        .await
+        .unwrap();
     Migrator {
         migrations: Cow::Owned(MIGRATOR.iter().take(5).cloned().collect()),
         ..Migrator::DEFAULT
@@ -3044,7 +3064,7 @@ impl Places {
 /// `migrator`, and close it.
 async fn with_content(path: &Path, migrator: &'static Migrator) {
     let store = SqliteStore::on(
-        crate::migrations::open_writing(path, migrator, true)
+        crate::migrations::open_writing(path, migrator, true, &crate::connect::Settings::default())
             .await
             .unwrap(),
         migrator,
@@ -3156,13 +3176,18 @@ impl angzarr_ports::contract::OpenFixture for Opens {
 
     async fn open(&self, at: &PathBuf) -> Result<SqliteStore, StoreError> {
         if self.reading {
-            crate::migrations::open_reading(at, self.migrator)
+            crate::migrations::open_reading(at, self.migrator, &crate::connect::Settings::default())
                 .await
                 .map(|held| SqliteStore::on(held.expect("the store is there"), self.migrator))
         } else {
-            crate::migrations::open_writing(at, self.migrator, true)
-                .await
-                .map(|held| SqliteStore::on(held, self.migrator))
+            crate::migrations::open_writing(
+                at,
+                self.migrator,
+                true,
+                &crate::connect::Settings::default(),
+            )
+            .await
+            .map(|held| SqliteStore::on(held, self.migrator))
         }
     }
 

@@ -1545,7 +1545,7 @@ mod resume {
 
         // The first process: `left`'s event committed, its step never run.
         {
-            let store = angzarr_store_sqlite::connect::to_write(&db)
+            let store = angzarr_store_sqlite::connect::to_write(&db, &Default::default())
                 .await
                 .map(SqliteStore::over)
                 .unwrap();

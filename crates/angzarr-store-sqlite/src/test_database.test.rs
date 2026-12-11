@@ -199,7 +199,7 @@ fn a_run_killed_before_its_guards_dropped_has_its_directories_swept() {
 /// at `path`, as a host opens one to write.
 pub(crate) async fn open(path: &Path) -> Result<crate::SqliteStore, angzarr_ports::StoreError> {
     Ok(crate::SqliteStore::over(
-        crate::connect::to_write(path).await?,
+        crate::connect::to_write(path, &crate::connect::Settings::default()).await?,
     ))
 }
 
@@ -208,12 +208,16 @@ pub(crate) async fn open(path: &Path) -> Result<crate::SqliteStore, angzarr_port
 pub(crate) async fn open_existing(
     path: &Path,
 ) -> Result<Option<crate::SqliteStore>, angzarr_ports::StoreError> {
-    Ok(crate::connect::to_read(path)
-        .await?
-        .map(crate::SqliteStore::over))
+    Ok(
+        crate::connect::to_read(path, &crate::connect::Settings::default())
+            .await?
+            .map(crate::SqliteStore::over),
+    )
 }
 
 /// A store over a database in memory's one connection.
 pub(crate) async fn open_in_memory() -> Result<crate::SqliteStore, angzarr_ports::StoreError> {
-    Ok(crate::SqliteStore::over(crate::connect::in_memory().await?))
+    Ok(crate::SqliteStore::over(
+        crate::connect::in_memory(&crate::connect::Settings::default()).await?,
+    ))
 }

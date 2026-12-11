@@ -74,18 +74,13 @@ impl Dialect for SqliteDialect {
 /// or change `PRAGMA journal_mode`: neither can run inside one.
 pub(crate) static MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite");
 
-/// How long a connection waits on another's lock before failing: SQLite's
-/// busy timeout. Readers wait on no one (WAL), so only writers queue, and a
+/// How long a connection waits on another's lock before failing, unless
+/// the host says ([`Settings::busy_timeout`](crate::connect::Settings)):
+/// SQLite's busy timeout. Readers wait on no one (WAL), so only writers queue, and a
 /// unit of work holds the lock for milliseconds; five seconds outlasts a
 /// queue of many processes' units, and is short enough that a lock held by
 /// something stuck surfaces as an error rather than a hang.
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// How many times `open` tries to move a file into WAL before failing.
-/// Each try after the first waits (up to [`BUSY_TIMEOUT`]) until no other
-/// connection holds a lock, so only stores making the same move at the same
-/// instant take more than two.
-const WAL_ATTEMPTS: usize = 20;
 
 /// A store in one SQLite database: a handle over the connections the host
 /// gave it ([`SqliteConnections`]), and the build's migrations.
@@ -628,11 +623,14 @@ pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreErr
 /// once if any connection holds a lock, so after such a failure `BEGIN
 /// EXCLUSIVE` waits (the busy timeout) until none does, lets go, and the
 /// move is tried again. It cannot run inside a transaction, so it runs
-/// before migrating. A file system that cannot hold WAL's shared memory
-/// leaves the file in its rollback journal, where the store still works
-/// and a reader waits only on a writer's commit.
-pub(crate) async fn into_wal(conn: &mut SqliteConnection) -> Result<(), StoreError> {
-    for _ in 1..WAL_ATTEMPTS {
+/// before migrating, tried `attempts` times. A file system that cannot
+/// hold WAL's shared memory leaves the file in its rollback journal, where
+/// the store still works and a reader waits only on a writer's commit.
+pub(crate) async fn into_wal(
+    conn: &mut SqliteConnection,
+    attempts: usize,
+) -> Result<(), StoreError> {
+    for _ in 1..attempts {
         match sqlx::query("PRAGMA journal_mode = WAL")
             .execute(&mut *conn)
             .await

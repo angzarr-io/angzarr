@@ -354,7 +354,9 @@ async fn a_database_before_the_edition_tables_opens_migrated_and_keeps_its_editi
         .connect()
         .await
         .unwrap();
-    into_wal(&mut conn).await.unwrap();
+    into_wal(&mut conn, crate::connect::WAL_ATTEMPTS)
+        .await
+        .unwrap();
     Migrator {
         migrations: Cow::Owned(MIGRATOR.iter().take(7).cloned().collect()),
         ..Migrator::DEFAULT

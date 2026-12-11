@@ -50,7 +50,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use angzarr_ports::{self, StoreError};
-use angzarr_store_sqlite::{connect, Integrity, SqlError, SqliteConnections, SqliteStore};
+use angzarr_store_sqlite::connect::{self, Settings};
+use angzarr_store_sqlite::{Integrity, SqlError, SqliteConnections, SqliteStore};
 use coded_diagnostic::Report;
 use file_system::Fs;
 use os::Mode;
@@ -82,15 +83,27 @@ pub enum Checked {
 pub struct Opener {
     fs: Arc<dyn Fs>,
     file_name: String,
+    settings: Settings,
 }
 
 impl Opener {
-    /// An opener of stores called `file_name`, on `fs`.
+    /// An opener of stores called `file_name`, on `fs`, making their
+    /// connections as [`Settings::default`] says: 8 connections for a
+    /// store's calls and 8 read-only ones for its read units, a 5 s busy
+    /// timeout, the file kept in WAL.
     pub fn new(fs: Arc<dyn Fs>, file_name: impl Into<String>) -> Opener {
         Opener {
             fs,
             file_name: file_name.into(),
+            settings: Settings::default(),
         }
+    }
+
+    /// This opener, making connections as `settings` say: the host's pool
+    /// sizes, busy timeout, journal and pragmas.
+    pub fn with_settings(mut self, settings: Settings) -> Opener {
+        self.settings = settings;
+        self
     }
 
     /// Where the store is in `dir` (a project's directory): the opener's
@@ -112,7 +125,9 @@ impl Opener {
         }
         let real = self.real(path)?;
         refuse_if_predates_embedded(&real, path).await?;
-        let held = connect::to_write(&real).await.map_err(OpenError::Store)?;
+        let held = connect::to_write(&real, &self.settings)
+            .await
+            .map_err(OpenError::Store)?;
         self.private(path, held).await
     }
 
@@ -122,7 +137,10 @@ impl Opener {
     pub async fn open_existing(&self, path: &Path) -> Result<Option<SqliteConnections>, OpenError> {
         let real = self.real(path)?;
         refuse_if_predates_embedded(&real, path).await?;
-        match connect::to_read(&real).await.map_err(OpenError::Store)? {
+        match connect::to_read(&real, &self.settings)
+            .await
+            .map_err(OpenError::Store)?
+        {
             Some(held) => self.private(path, held).await.map(Some),
             None => Ok(None),
         }
@@ -185,7 +203,7 @@ impl Opener {
             detail: String::new(),
         }
         .code();
-        let mut store = match connect::to_read(&real).await {
+        let mut store = match connect::to_read(&real, &self.settings).await {
             Ok(Some(held)) => SqliteStore::over(held),
             Ok(None) => return Ok(Checked::Absent),
             Err(StoreError::Unavailable(cause)) if cause.code == damaged_file => {

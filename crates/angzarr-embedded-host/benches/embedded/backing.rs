@@ -142,7 +142,7 @@ pub struct Direct {
 
 impl Entry {
     pub async fn open(path: &Path, via: Via, snapshots: SnapshotPolicy) -> Entry {
-        let store = angzarr_store_sqlite::connect::to_write(path)
+        let store = angzarr_store_sqlite::connect::to_write(path, &Default::default())
             .await
             .map(SqliteStore::over)
             .expect("the store opens");

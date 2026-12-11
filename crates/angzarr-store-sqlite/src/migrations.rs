@@ -26,9 +26,10 @@ use sqlx::migrate::{Migrate, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool};
 use sqlx::{ConnectOptions, Connection};
 
+use crate::connect::{Journal, Settings};
 use crate::connections::{Backups, SqliteConnections};
 use crate::error::{backup_uncreatable, unavailable};
-use crate::sqlite::{backfill, empty, into_wal, opening, SqliteStore, BUSY_TIMEOUT};
+use crate::sqlite::{backfill, empty, into_wal, opening, SqliteStore};
 
 /// The migration that adds what the backfill fills: once it is applied,
 /// a migration runs the backfill (which runs once).
@@ -211,26 +212,34 @@ pub(crate) async fn vacuum_into(
     Ok(())
 }
 
-/// How a read-only connection to the database at `path` is made.
-fn reading_options(path: &Path) -> SqliteConnectOptions {
-    SqliteConnectOptions::new()
+/// How a read-only connection to the database at `path` is made, from
+/// `settings`.
+fn reading_options(path: &Path, settings: &Settings) -> SqliteConnectOptions {
+    settings
+        .options
+        .clone()
         .filename(path)
-        .busy_timeout(BUSY_TIMEOUT)
+        .busy_timeout(settings.busy_timeout)
         .read_only(true)
 }
 
-/// How a connection to write the database at `path` is made, the file
-/// made if `create` and absent.
-fn writing_options(path: &Path, create: bool) -> SqliteConnectOptions {
-    SqliteConnectOptions::new()
+/// How a connection to write the database at `path` is made, from
+/// `settings`, the file made if `create` and absent.
+fn writing_options(path: &Path, create: bool, settings: &Settings) -> SqliteConnectOptions {
+    settings
+        .options
+        .clone()
         .filename(path)
-        .busy_timeout(BUSY_TIMEOUT)
+        .busy_timeout(settings.busy_timeout)
         .create_if_missing(create)
 }
 
 /// A read-only connection to the database at `path`.
 pub(crate) async fn reading(path: &Path) -> Result<SqliteConnection, StoreError> {
-    reading_options(path).connect().await.map_err(opening)
+    reading_options(path, &Settings::default())
+        .connect()
+        .await
+        .map_err(opening)
 }
 
 /// Where and how a migration backs a store up: on a connection of the
@@ -370,10 +379,12 @@ pub(crate) async fn open_writing(
     path: &Path,
     migrator: &'static Migrator,
     create: bool,
+    settings: &Settings,
 ) -> Result<SqliteConnections, StoreError> {
     let connections = crate::connect::file(
-        writing_options(path, create),
+        writing_options(path, create, settings),
         Backups::At(path.to_path_buf()),
+        settings,
     )
     .await?;
     let mut conn = connections.held().calls.acquire().await.map_err(opening)?;
@@ -382,7 +393,9 @@ pub(crate) async fn open_writing(
     // store refused is refused before anything is changed.
     let found = ledger(&mut conn).await?;
     let migrating = pending(migrator, &found)?;
-    into_wal(&mut conn).await?;
+    if settings.journal == Journal::Wal {
+        into_wal(&mut conn, settings.wal_attempts).await?;
+    }
     if migrating {
         let backing = backing(&connections);
         run_to(&mut conn, backing, migrator, latest(&build(migrator))).await?;
@@ -400,16 +413,24 @@ pub(crate) async fn open_writing(
 pub(crate) async fn open_reading(
     path: &Path,
     migrator: &'static Migrator,
+    settings: &Settings,
 ) -> Result<Option<SqliteConnections>, StoreError> {
     if matches!(path.try_exists(), Ok(false)) {
         return Ok(None);
     }
-    let connections =
-        crate::connect::file(reading_options(path), Backups::At(path.to_path_buf())).await?;
+    let connections = crate::connect::file(
+        reading_options(path, settings),
+        Backups::At(path.to_path_buf()),
+        settings,
+    )
+    .await?;
     let mut conn = connections.held().calls.acquire().await.map_err(opening)?;
     let found = ledger(&mut conn).await?;
     if pending(migrator, &found)? {
-        open_writing(path, migrator, false).await?.close().await;
+        open_writing(path, migrator, false, settings)
+            .await?
+            .close()
+            .await;
     }
     crate::stamp::check(&mut conn).await?;
     drop(conn);
@@ -520,9 +541,12 @@ impl Backup for SqliteStore {
 /// The in-memory database, migrated: its one connection.
 pub(crate) async fn open_in_memory(
     migrator: &'static Migrator,
+    settings: &Settings,
 ) -> Result<SqliteConnections, StoreError> {
-    let options = SqliteConnectOptions::from_str("sqlite::memory:").map_err(unavailable)?;
-    let connections = crate::connect::memory(options).await?;
+    let options = SqliteConnectOptions::from_str("sqlite::memory:")
+        .map_err(unavailable)?
+        .busy_timeout(settings.busy_timeout);
+    let connections = crate::connect::memory(options, settings).await?;
     let mut conn = connections.held().calls.acquire().await.map_err(opening)?;
     run_to(&mut conn, None, migrator, latest(&build(migrator))).await?;
     drop(conn);

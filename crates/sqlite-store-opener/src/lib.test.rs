@@ -971,11 +971,15 @@ async fn to_read(opener: &Opener, path: &Path) -> Result<Option<SqliteStore>, Op
 /// The store at the real `path`, opened to write by the store crate's
 /// `connect` itself, not the opener under test.
 async fn direct(path: &Path) -> Result<SqliteStore, angzarr_ports::StoreError> {
-    connect::to_write(path).await.map(SqliteStore::over)
+    connect::to_write(path, &Default::default())
+        .await
+        .map(SqliteStore::over)
 }
 
 /// The store at the real `path`, opened read-only by the store crate's
 /// `connect` itself, not the opener under test.
 async fn direct_existing(path: &Path) -> Result<Option<SqliteStore>, angzarr_ports::StoreError> {
-    Ok(connect::to_read(path).await?.map(SqliteStore::over))
+    Ok(connect::to_read(path, &Default::default())
+        .await?
+        .map(SqliteStore::over))
 }

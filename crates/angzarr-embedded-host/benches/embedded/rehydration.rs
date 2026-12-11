@@ -73,7 +73,10 @@ fn load(c: &mut Criterion) {
                 let root = next_root();
                 seed(&path, &[root], LOADED, snapshots);
                 let warm = runtime()
-                    .block_on(angzarr_store_sqlite::connect::to_write(&path))
+                    .block_on(angzarr_store_sqlite::connect::to_write(
+                        &path,
+                        &Default::default(),
+                    ))
                     .map(SqliteStore::over)
                     .expect("opens");
                 b.iter_custom(|iters| {
@@ -111,7 +114,7 @@ async fn load_once(
     let start = Instant::now();
     let opened;
     let store = if cold {
-        opened = angzarr_store_sqlite::connect::to_write(path)
+        opened = angzarr_store_sqlite::connect::to_write(path, &Default::default())
             .await
             .map(SqliteStore::over)
             .expect("opens");
@@ -153,7 +156,7 @@ async fn catch_up_once(path: &Path, registry: &Registry, stored: bool) -> (Durat
     let counting = Counting::default();
     let start = Instant::now();
     let store = Arc::new(
-        angzarr_store_sqlite::connect::to_write(path)
+        angzarr_store_sqlite::connect::to_write(path, &Default::default())
             .await
             .map(SqliteStore::over)
             .expect("opens"),

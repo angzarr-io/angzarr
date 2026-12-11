@@ -725,13 +725,13 @@ async fn a_resume_over_a_purged_stream_calls_no_policy_and_keeps_every_position(
 /// at `path`, as a host opens one to write.
 async fn open(path: &Path) -> Result<SqliteStore, StoreError> {
     Ok(SqliteStore::over(
-        angzarr_store_sqlite::connect::to_write(path).await?,
+        angzarr_store_sqlite::connect::to_write(path, &Default::default()).await?,
     ))
 }
 
 /// A store over a database in memory's one connection.
 async fn open_in_memory() -> Result<SqliteStore, StoreError> {
     Ok(SqliteStore::over(
-        angzarr_store_sqlite::connect::in_memory().await?,
+        angzarr_store_sqlite::connect::in_memory(&Default::default()).await?,
     ))
 }

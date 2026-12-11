@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(test)]
 use std::sync::Arc;
+use std::time::Duration;
 
 use angzarr_ports::StoreError;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
@@ -23,22 +24,80 @@ use sqlx::{Database, Sqlite, TransactionManager};
 use crate::connections::{Backups, SqliteConnections};
 use crate::sqlite::{opening, settle, BUSY_TIMEOUT, MIGRATOR};
 
-/// How many connections a store on a file holds for its calls: they run
-/// side by side on them (readers in parallel under WAL, writers taking
-/// turns at SQLite's write lock), and a call finding all of them busy waits
-/// its turn for one.
-const CONNECTIONS: u32 = 8;
+/// How many connections a store on a file holds for its calls, unless the
+/// host says ([`Settings::connections`]): they run side by side on them
+/// (readers in parallel under WAL, writers taking turns at SQLite's write
+/// lock), and a call finding all of them busy waits its turn for one.
+pub const CONNECTIONS: u32 = 8;
 
 /// How many read-only connections a store on a file holds for its read
-/// units, decided as [`CONNECTIONS`] is: units read in parallel under WAL,
-/// so as many units are open at once as calls run side by side, each on a
-/// connection of its own for as long as it is open; a unit finding all of
-/// them busy waits its turn for one.
-const READERS: u32 = CONNECTIONS;
+/// units, unless the host says ([`Settings::readers`]); decided as
+/// [`CONNECTIONS`] is: units read in parallel under WAL, so as many units
+/// are open at once as calls run side by side, each on a connection of its
+/// own for as long as it is open; a unit finding all of them busy waits its
+/// turn for one.
+pub const READERS: u32 = CONNECTIONS;
 
-/// The database at `path`, created if absent, in WAL mode, and migrated
-/// to the build's latest, and every connection a store over it reads and
-/// writes with, made now and held.
+/// How many times an open tries to move a file into WAL before failing,
+/// unless the host says ([`Settings::wal_attempts`]). Each try after the
+/// first waits (up to the busy timeout) until no other connection holds a
+/// lock, so only stores making the same move at the same instant take more
+/// than two.
+pub const WAL_ATTEMPTS: usize = 20;
+
+/// How [`to_write`], [`to_read`] and [`in_memory`] make a store's
+/// connections: the host's choices. [`Settings::default`] is what the
+/// store's guarantees were written for.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// Connections for the store's calls ([`CONNECTIONS`]).
+    pub connections: u32,
+    /// Read-only connections for its read units ([`READERS`]).
+    pub readers: u32,
+    /// SQLite's busy timeout on every connection, and how long a call
+    /// waits for one of a pool's connections ([`BUSY_TIMEOUT`]).
+    pub busy_timeout: Duration,
+    /// Tries at moving a file into WAL ([`WAL_ATTEMPTS`]).
+    pub wal_attempts: usize,
+    /// The journal mode a file is kept in ([`Journal::Wal`]).
+    pub journal: Journal,
+    /// What every connection to a file is made from: the host's pragmas
+    /// on it (`synchronous`, `cache_size`, `mmap_size`, ...). The file, the
+    /// busy timeout, read-only and creating the file are set over it.
+    pub options: SqliteConnectOptions,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            connections: CONNECTIONS,
+            readers: READERS,
+            busy_timeout: BUSY_TIMEOUT,
+            wal_attempts: WAL_ATTEMPTS,
+            journal: Journal::Wal,
+            options: SqliteConnectOptions::new(),
+        }
+    }
+}
+
+/// The journal mode an open keeps a file in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Journal {
+    /// WAL: a reader waits on no writer, a read unit holds its moment
+    /// while the store writes, and the last close checkpoints the log.
+    /// A file system that cannot hold WAL's shared memory leaves the file
+    /// in its rollback journal.
+    Wal,
+    /// As the file is: a new file is SQLite's default (a rollback journal),
+    /// where a reader waits on a writer's commit and a read unit holds off
+    /// writers while it is open.
+    AsFound,
+}
+
+/// The database at `path`, created if absent, in WAL mode (unless
+/// `settings` keep its journal as found), and migrated to the build's
+/// latest, and every connection a store over it reads and writes with,
+/// made now as `settings` say and held.
 ///
 /// A database whose migrations are all applied is opened without the
 /// write lock, so an open waits on no writer. Otherwise the migrations
@@ -62,12 +121,12 @@ const READERS: u32 = CONNECTIONS;
 /// file too damaged to open, one SQLite finds malformed or no database
 /// at all (`angzarr-store-sqlite-damaged-file`), its one problem
 /// SQLite's message.
-pub async fn to_write(path: &Path) -> Result<SqliteConnections, StoreError> {
-    crate::migrations::open_writing(path, &MIGRATOR, true).await
+pub async fn to_write(path: &Path, settings: &Settings) -> Result<SqliteConnections, StoreError> {
+    crate::migrations::open_writing(path, &MIGRATOR, true, settings).await
 }
 
-/// The database at `path`, every connection to it read-only, or `None`
-/// if there is no file there. Every write of a store over them fails
+/// The database at `path`, every connection to it read-only and made as
+/// `settings` say, or `None` if there is no file there. Every write of a store over them fails
 /// (`angzarr-store-sqlite-unavailable`).
 ///
 /// Reading migrates too (the owner, 2026-10-31): a store with
@@ -96,34 +155,42 @@ pub async fn to_write(path: &Path) -> Result<SqliteConnections, StoreError> {
 /// (`SQLITE_CORRUPT`) or no database at all (`SQLITE_NOTADB`), is
 /// refused as damage (`angzarr-store-sqlite-damaged-file`), its one
 /// problem SQLite's message, told from every other failure to open.
-pub async fn to_read(path: &Path) -> Result<Option<SqliteConnections>, StoreError> {
-    crate::migrations::open_reading(path, &MIGRATOR).await
+pub async fn to_read(
+    path: &Path,
+    settings: &Settings,
+) -> Result<Option<SqliteConnections>, StoreError> {
+    crate::migrations::open_reading(path, &MIGRATOR, settings).await
 }
 
-/// A database held only in memory, migrated: its one connection.
-pub async fn in_memory() -> Result<SqliteConnections, StoreError> {
-    crate::migrations::open_in_memory(&MIGRATOR).await
+/// A database held only in memory, migrated: its one connection, waited
+/// for as `settings` say. Its options are sqlx's for `sqlite::memory:`,
+/// not `settings.options`, which are a file's.
+pub async fn in_memory(settings: &Settings) -> Result<SqliteConnections, StoreError> {
+    crate::migrations::open_in_memory(&MIGRATOR, settings).await
 }
 
 /// Every connection to the file `options` opens, made now: the calls'
-/// pool, the read units' read-only pool, and the watch's one; backups
-/// written as `backups` says.
+/// pool, the read units' read-only pool, and the watch's one, sized and
+/// waited for as `settings` say; backups written as `backups` says.
 pub(crate) async fn file(
     options: SqliteConnectOptions,
     backups: Backups,
+    settings: &Settings,
 ) -> Result<SqliteConnections, StoreError> {
+    let wait = settings.busy_timeout;
     #[cfg(test)]
     let opened = Arc::new(AtomicU64::new(0));
     let make = |max, options| {
         held(
             max,
+            wait,
             options,
             #[cfg(test)]
             Arc::clone(&opened),
         )
     };
-    let calls = make(CONNECTIONS, options.clone()).await?;
-    let reads = make(READERS, options.clone().read_only(true)).await?;
+    let calls = make(settings.connections, options.clone()).await?;
+    let reads = make(settings.readers, options.clone().read_only(true)).await?;
     let watch = make(1, options).await?;
     let connections = SqliteConnections::on_file(calls, reads, watch, backups);
     #[cfg(test)]
@@ -132,12 +199,16 @@ pub(crate) async fn file(
 }
 
 /// The one connection to the database in memory `options` opens, made
-/// now.
-pub(crate) async fn memory(options: SqliteConnectOptions) -> Result<SqliteConnections, StoreError> {
+/// now; a call waits for it as `settings` say.
+pub(crate) async fn memory(
+    options: SqliteConnectOptions,
+    settings: &Settings,
+) -> Result<SqliteConnections, StoreError> {
     #[cfg(test)]
     let opened = Arc::new(AtomicU64::new(0));
     let only = held(
         1,
+        settings.busy_timeout,
         options,
         #[cfg(test)]
         Arc::clone(&opened),
@@ -165,10 +236,11 @@ const NO_VFS: &str = "angzarr-store-sqlite-connects-once";
 /// pool is set to connect through [`NO_VFS`] from then on.
 async fn held(
     max: u32,
+    wait: Duration,
     options: SqliteConnectOptions,
     #[cfg(test)] opened: Arc<AtomicU64>,
 ) -> Result<SqlitePool, StoreError> {
-    let made = pool(max);
+    let made = pool(max, wait);
     #[cfg(test)]
     let made = counting(made, opened);
     let pool = made.connect_lazy_with(options);
@@ -186,8 +258,8 @@ async fn held(
 /// A pool of `max` connections, each made by the options it is given,
 /// keeping each until the host closes it: `min_connections` is `max`, and
 /// there is no idle or lifetime expiry, so no connection is closed and
-/// opened again. Waiting for a connection, a call gives up after
-/// [`BUSY_TIMEOUT`], as it would waiting on SQLite's lock.
+/// opened again. Waiting for a connection, a call gives up after `wait`
+/// (the busy timeout), as it would waiting on SQLite's lock.
 ///
 /// The load-bearing invariant: a connection goes back to the pool outside
 /// any transaction, so a transaction ends with the call that began it,
@@ -210,13 +282,13 @@ async fn held(
 /// touching SQLite. A rollback that fails has the pool close the
 /// connection (`close_hard`), and closing a connection ends its
 /// transaction; the pool does not replace it (see [`held`]).
-fn pool(max: u32) -> SqlitePoolOptions {
+fn pool(max: u32, wait: Duration) -> SqlitePoolOptions {
     SqlitePoolOptions::new()
         .max_connections(max)
         .min_connections(max)
         .idle_timeout(None)
         .max_lifetime(None)
-        .acquire_timeout(BUSY_TIMEOUT)
+        .acquire_timeout(wait)
         .test_before_acquire(false)
         .after_release(|conn, _| {
             Box::pin(async move {
@@ -234,3 +306,7 @@ fn counting(options: SqlitePoolOptions, opened: Arc<AtomicU64>) -> SqlitePoolOpt
         Box::pin(async { Ok(()) })
     })
 }
+
+#[cfg(test)]
+#[path = "connect.test.rs"]
+mod tests;

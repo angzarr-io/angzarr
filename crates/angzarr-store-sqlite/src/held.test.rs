@@ -250,9 +250,13 @@ async fn impatient(path: &std::path::Path) -> SqliteStore {
         .filename(path)
         .busy_timeout(Duration::ZERO);
     SqliteStore::on(
-        crate::connect::file(options, Backups::At(path.to_path_buf()))
-            .await
-            .unwrap(),
+        crate::connect::file(
+            options,
+            Backups::At(path.to_path_buf()),
+            &crate::connect::Settings::default(),
+        )
+        .await
+        .unwrap(),
         &MIGRATOR,
     )
 }
@@ -293,7 +297,11 @@ async fn hosts_pool(
 #[tokio::test]
 async fn a_store_over_the_hosts_pools_opens_no_connection_of_its_own() {
     let path = database();
-    crate::connect::to_write(&path).await.unwrap().close().await;
+    crate::connect::to_write(&path, &crate::connect::Settings::default())
+        .await
+        .unwrap()
+        .close()
+        .await;
     let opened = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let calls = hosts_pool(&path, 4, false, &opened).await;
     let reads = hosts_pool(&path, 4, true, &opened).await;
