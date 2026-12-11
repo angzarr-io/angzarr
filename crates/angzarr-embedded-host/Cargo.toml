@@ -68,6 +68,9 @@ angzarr-embedded-host = { path = ".", features = ["purge"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory"] }
 tonic = { version = "0.14", default-features = false, features = ["router"] }
 tokio-stream = { version = "0.1", features = ["net"] }
+# A paused clock the tests move themselves (`test-util`): the App's timer is
+# the host runtime's, so its waits are timed on it, never on the wall clock.
+tokio = { version = "1", features = ["test-util"] }
 # The tests' scratch directories and files: angzarr core's one guard. std
 # alone and no shared type, so it is pinned at the first core rev that has
 # it, ahead of the rev the router and the rest of core are pinned at.

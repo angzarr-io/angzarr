@@ -213,8 +213,8 @@ pub use error::{
 };
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::{
-    Answer, Handled, Kernel, OnPolicyBug, OnRetryable, Recorded, Wait, DEFAULT_RACE_RUNS,
-    DEFAULT_WINDOW_CAP,
+    hasher_draw, Answer, Handled, Kernel, OnPolicyBug, OnRetryable, Recorded, Wait,
+    DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
