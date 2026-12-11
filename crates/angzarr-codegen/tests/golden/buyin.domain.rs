@@ -479,6 +479,11 @@ pub use ::angzarr_embedded::markup::Refused;
 /// it is from (its source aggregate and root), its sequence there and
 /// when it was recorded.
 pub use ::angzarr_embedded::markup::ProjectionContext;
+/// What an `apply_` fold reads besides the event: the page it is
+/// on, its stream, its sequence and its `EventMeta` (causation,
+/// correlation, when it was recorded, rules version), the same at
+/// decide time and on replay.
+pub use ::angzarr_embedded::markup::PageContext;
 /// What a process manager rolls back with (decision 14.74): each
 /// step it completes paired, in code, with the undo that reverses
 /// it, and the rollback built from them, `Compensated`: the
@@ -1680,7 +1685,8 @@ impl ::angzarr_embedded::markup::DomainMessage for Seated {
 /// folded so far (`&self`), its input and its `Context`, and returns its
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
-/// folds an event into the state, and only assigns it.
+/// folds an event into the state, and only assigns it; its `PageContext` says
+/// where and when the event was recorded (its sequence and `EventMeta`).
 ///
 /// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
 /// type, which angzarr-embedded stores as the anchor's wire type and resumes a
@@ -1710,15 +1716,19 @@ pub trait Wallet: Sized + ::core::default::Default + ::core::clone::Clone + ::co
         ctx: &Context,
     ) -> Result<RefundCapturedEmits, Bug>;
 
-    fn apply_buy_in_refusal_recorded(state: &mut Self, event: &BuyInRefusalRecorded);
+    fn apply_buy_in_refusal_recorded(
+        state: &mut Self,
+        event: &BuyInRefusalRecorded,
+        page: &PageContext<'_>,
+    );
 
-    fn apply_deposited(state: &mut Self, event: &Deposited);
+    fn apply_deposited(state: &mut Self, event: &Deposited, page: &PageContext<'_>);
 
-    fn apply_held(state: &mut Self, event: &Held);
+    fn apply_held(state: &mut Self, event: &Held, page: &PageContext<'_>);
 
-    fn apply_captured(state: &mut Self, event: &Captured);
+    fn apply_captured(state: &mut Self, event: &Captured, page: &PageContext<'_>);
 
-    fn apply_refunded(state: &mut Self, event: &Refunded);
+    fn apply_refunded(state: &mut Self, event: &Refunded, page: &PageContext<'_>);
 
     fn snapshot(&self) -> Option<WalletState> {
         None
@@ -1833,7 +1843,8 @@ impl BuyInRefusal {
 /// one `refused` callback, required when a command it sends can refuse, takes
 /// the command refused and the refusal, each a choice of exactly those that can
 /// be, and answers the same way: it cannot decline. Each `apply_` folds one of
-/// its own events into the state, and only assigns it.
+/// its own events into the state, and only assigns it; its `PageContext` says
+/// where and when the event was recorded.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
 /// type, which angzarr-embedded stores as the anchor's wire type and resumes a
@@ -1860,11 +1871,11 @@ pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
         ctx: &Refused,
     ) -> Result<Managed<BuyInEvent, BuyInSends>, Bug>;
 
-    fn apply_buy_in_started(state: &mut Self, event: &BuyInStarted);
+    fn apply_buy_in_started(state: &mut Self, event: &BuyInStarted, page: &PageContext<'_>);
 
-    fn apply_buy_in_held(state: &mut Self, event: &BuyInHeld);
+    fn apply_buy_in_held(state: &mut Self, event: &BuyInHeld, page: &PageContext<'_>);
 
-    fn apply_buy_in_failed(state: &mut Self, event: &BuyInFailed);
+    fn apply_buy_in_failed(state: &mut Self, event: &BuyInFailed, page: &PageContext<'_>);
 
     fn snapshot(&self) -> Option<BuyInState> {
         None
@@ -1888,7 +1899,8 @@ pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 /// folded so far (`&self`), its input and its `Context`, and returns its
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
-/// folds an event into the state, and only assigns it.
+/// folds an event into the state, and only assigns it; its `PageContext` says
+/// where and when the event was recorded (its sequence and `EventMeta`).
 ///
 /// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
 /// type, which angzarr-embedded stores as the anchor's wire type and resumes a
@@ -1908,9 +1920,9 @@ pub trait Table: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
         ctx: &Context,
     ) -> Result<SeatPlayerEmits<Self>, Failed<TableFull>>;
 
-    fn apply_seat_requested(state: &mut Self, event: &SeatRequested);
+    fn apply_seat_requested(state: &mut Self, event: &SeatRequested, page: &PageContext<'_>);
 
-    fn apply_seated(state: &mut Self, event: &Seated);
+    fn apply_seated(state: &mut Self, event: &Seated, page: &PageContext<'_>);
 
     fn snapshot(&self) -> Option<TableState> {
         None

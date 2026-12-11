@@ -37,11 +37,11 @@ impl BuyIn for DefaultBuyIn {
         Ok(BuyInFailed { short: 0 }.into())
     }
 
-    fn apply_buy_in_started(state: &mut Self, _event: &BuyInStarted) {
+    fn apply_buy_in_started(state: &mut Self, _event: &BuyInStarted, _page: &PageContext<'_>) {
         state.started = true;
     }
 
-    fn apply_buy_in_failed(state: &mut Self, _event: &BuyInFailed) {
+    fn apply_buy_in_failed(state: &mut Self, _event: &BuyInFailed, _page: &PageContext<'_>) {
         state.failed = true;
     }
 }

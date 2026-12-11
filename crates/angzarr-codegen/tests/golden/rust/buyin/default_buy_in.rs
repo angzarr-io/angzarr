@@ -37,15 +37,15 @@ impl BuyIn for DefaultBuyIn {
         todo!()
     }
 
-    fn apply_buy_in_started(_state: &mut Self, _event: &BuyInStarted) {
+    fn apply_buy_in_started(_state: &mut Self, _event: &BuyInStarted, _page: &PageContext<'_>) {
         todo!()
     }
 
-    fn apply_buy_in_held(_state: &mut Self, _event: &BuyInHeld) {
+    fn apply_buy_in_held(_state: &mut Self, _event: &BuyInHeld, _page: &PageContext<'_>) {
         todo!()
     }
 
-    fn apply_buy_in_failed(_state: &mut Self, _event: &BuyInFailed) {
+    fn apply_buy_in_failed(_state: &mut Self, _event: &BuyInFailed, _page: &PageContext<'_>) {
         todo!()
     }
 }

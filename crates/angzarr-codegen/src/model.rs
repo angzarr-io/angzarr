@@ -405,7 +405,7 @@ pub(crate) fn build_markup(
 /// The names the generated domain layers give the runtime's types, which no
 /// domain type may take: a handler's `Context`, a policy reaction's
 /// `PolicyContext`, a refused command's `CommandContext`, a projector's
-/// `ProjectionContext`, the two classes
+/// `ProjectionContext`, a fold's `PageContext`, the two classes
 /// a handler fails with, the defect `Bug`, the typed `Refusal` and the refused answer
 /// `Refused`, and Rust's `Failed` of a refusal or of `Unrefusable`, with its `RetryableStatus`.
 pub(crate) const RESERVED: &[&str] = &[
@@ -413,6 +413,7 @@ pub(crate) const RESERVED: &[&str] = &[
     "PolicyContext",
     "CommandContext",
     "ProjectionContext",
+    "PageContext",
     "Refused",
     "Refusal",
     "Unrefusable",

@@ -82,9 +82,9 @@ impl Lamp for Flickering {
         Ok(Aimed { at: cmd.at.clone() }.into())
     }
 
-    fn apply_switched_on(_state: &mut Self, _event: &SwitchedOn) {}
+    fn apply_switched_on(_state: &mut Self, _event: &SwitchedOn, _page: &PageContext<'_>) {}
 
-    fn apply_aimed(_state: &mut Self, _event: &Aimed) {}
+    fn apply_aimed(_state: &mut Self, _event: &Aimed, _page: &PageContext<'_>) {}
 }
 
 /// The generated adapter is generic over its implementation, its first
@@ -134,4 +134,43 @@ fn a_cover_field_crosses_the_wire_as_angzarrs_own_type() {
         "the wire holds angzarr-proto's Cover"
     );
     assert_eq!(lamp.state().0.aimed_at, Some(at));
+}
+
+/// A generated applier reads its page (the router's contract: the same
+/// meta at decide time and on replay), so a state may fold an event's
+/// sequence and its recorded instant without copying them into the
+/// payload: the lamp lit by its first event at 3 s holds (0, 3 s) as the
+/// decision folds it, as the kernel's command path leaves it, and as the
+/// stored stream replays it.
+#[test]
+fn an_applier_folds_its_pages_sequence_and_recorded_instant() {
+    use angzarr_embedded::testing::block_on_ready;
+    let registry = registry();
+    let lit = Some((0, at(3)));
+
+    let mut decided = stream::<adapters::Lamp>();
+    run(&mut decided, &registry, 3, any(SwitchOn {})).unwrap();
+    assert_eq!(decided.state().0.lit, lit, "folded at decide time");
+
+    let store = Mem::new();
+    let log = angzarr_embedded::MemoryDeadLetters::new();
+    let book = send("lamp", 3, any(SwitchOn {}), None);
+    let cover = book.cover.clone().unwrap();
+    let kernel = angzarr_embedded::Kernel::new(&registry).log_with(&log);
+    let angzarr_embedded::Answer::Accepted(handled) =
+        block_on_ready(kernel.handle_any(&store, book, &sampled(3))).unwrap()
+    else {
+        panic!("a lamp is switched on");
+    };
+    let left = handled.state::<adapters::Lamp>(&cover, &registry).unwrap();
+    assert_eq!(
+        left.map(|lamp| lamp.0.lit),
+        Some(lit),
+        "as the call left it"
+    );
+
+    let (replayed, head) =
+        block_on_ready(kernel.load::<adapters::Lamp, _>(&store, &cover)).unwrap();
+    assert_eq!(head, 1);
+    assert_eq!(replayed.state().0.lit, lit, "replayed from the store");
 }

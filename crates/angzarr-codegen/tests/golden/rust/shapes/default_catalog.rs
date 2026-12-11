@@ -20,7 +20,7 @@ impl Catalog for DefaultCatalog {
         todo!()
     }
 
-    fn apply_item_listed(_state: &mut Self, _event: &ItemListed) {
+    fn apply_item_listed(_state: &mut Self, _event: &ItemListed, _page: &PageContext<'_>) {
         todo!()
     }
 }

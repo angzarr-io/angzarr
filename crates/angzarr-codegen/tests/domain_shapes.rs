@@ -610,7 +610,8 @@ fn test_an_interface_offers_snapshots_over_the_anchors_domain_type() {
                 None
             ),
             (
-                "fnapply_order_placed(state:&mutSelf,event:&OrderPlaced)".to_string(),
+                "fnapply_order_placed(state:&mutSelf,event:&OrderPlaced,page:&PageContext<'_>)"
+                    .to_string(),
                 None
             ),
             (

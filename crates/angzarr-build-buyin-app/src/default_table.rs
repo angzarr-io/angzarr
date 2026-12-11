@@ -34,11 +34,11 @@ impl Table for DefaultTable {
         Ok(Seated { cents: cmd.cents }.into())
     }
 
-    fn apply_seat_requested(state: &mut Self, _event: &SeatRequested) {
+    fn apply_seat_requested(state: &mut Self, _event: &SeatRequested, _page: &PageContext<'_>) {
         state.state.requests += 1;
     }
 
-    fn apply_seated(state: &mut Self, _event: &Seated) {
+    fn apply_seated(state: &mut Self, _event: &Seated, _page: &PageContext<'_>) {
         state.state.seated += 1;
     }
 }

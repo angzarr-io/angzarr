@@ -20,7 +20,7 @@ impl Order for DefaultOrder {
         todo!()
     }
 
-    fn apply_order_placed(_state: &mut Self, _event: &OrderPlaced) {
+    fn apply_order_placed(_state: &mut Self, _event: &OrderPlaced, _page: &PageContext<'_>) {
         todo!()
     }
 }

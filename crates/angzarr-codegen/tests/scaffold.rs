@@ -949,7 +949,7 @@ fn test_complete_adds_only_the_absent_required_methods_to_the_implementation() {
         "        self.state.balance += event.cents;\n    }\n}",
         "        self.state.balance += event.cents;\n    }\n\n    \
          fn hold(\n        &self,\n        _cmd: &Hold,\n        _ctx: &Context,\n    ) -> Result<HoldEmits<Self>, Failed<InsufficientFunds>> {\n        todo!()\n    }\n\n    \
-         fn apply_held(_state: &mut Self, _event: &Held) {\n        todo!()\n    }\n}",
+         fn apply_held(_state: &mut Self, _event: &Held, _page: &PageContext<'_>) {\n        todo!()\n    }\n}",
     );
     assert_eq!(completion.completed, Some(expected));
     assert_eq!(
@@ -1061,7 +1061,7 @@ fn test_complete_inserts_before_a_closing_brace_that_ends_a_line() {
     assert!(
         completed.ends_with(
             "    } \n\n    fn hold(\n        &self,\n        _cmd: &Hold,\n        _ctx: &Context,\n    ) -> Result<HoldEmits<Self>, Failed<InsufficientFunds>> {\n        todo!()\n    }\n\n    \
-             fn apply_held(_state: &mut Self, _event: &Held) {\n        todo!()\n    }\n}\n"
+             fn apply_held(_state: &mut Self, _event: &Held, _page: &PageContext<'_>) {\n        todo!()\n    }\n}\n"
         ),
         "{completed}"
     );

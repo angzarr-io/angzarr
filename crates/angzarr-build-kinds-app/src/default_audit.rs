@@ -32,5 +32,5 @@ impl Audit for DefaultAudit {
         Ok(Audited {}.into())
     }
 
-    fn apply_audited(_state: &mut Self, _event: &Audited) {}
+    fn apply_audited(_state: &mut Self, _event: &Audited, _page: &PageContext<'_>) {}
 }

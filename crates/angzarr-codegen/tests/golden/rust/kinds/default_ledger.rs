@@ -52,19 +52,19 @@ impl Ledger for DefaultLedger {
         todo!()
     }
 
-    fn apply_posted(_state: &mut Self, _event: &Posted) {
+    fn apply_posted(_state: &mut Self, _event: &Posted, _page: &PageContext<'_>) {
         todo!()
     }
 
-    fn apply_noted(_state: &mut Self, _event: &Noted) {
+    fn apply_noted(_state: &mut Self, _event: &Noted, _page: &PageContext<'_>) {
         todo!()
     }
 
-    fn apply_cleared(_state: &mut Self, _event: &Cleared) {
+    fn apply_cleared(_state: &mut Self, _event: &Cleared, _page: &PageContext<'_>) {
         todo!()
     }
 
-    fn apply_closed(_state: &mut Self, _event: &Closed) {
+    fn apply_closed(_state: &mut Self, _event: &Closed, _page: &PageContext<'_>) {
         todo!()
     }
 }

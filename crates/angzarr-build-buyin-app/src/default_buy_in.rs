@@ -70,17 +70,17 @@ impl BuyIn for DefaultBuyIn {
             .send_to(self.wallet(), RecordBuyInRefused { short }))
     }
 
-    fn apply_buy_in_started(state: &mut Self, event: &BuyInStarted) {
+    fn apply_buy_in_started(state: &mut Self, event: &BuyInStarted, _page: &PageContext<'_>) {
         state.state.started = true;
         state.state.wallet = event.wallet.clone();
         state.state.table = event.table.clone();
     }
 
-    fn apply_buy_in_held(state: &mut Self, event: &BuyInHeld) {
+    fn apply_buy_in_held(state: &mut Self, event: &BuyInHeld, _page: &PageContext<'_>) {
         state.state.held += event.cents;
     }
 
-    fn apply_buy_in_failed(state: &mut Self, _event: &BuyInFailed) {
+    fn apply_buy_in_failed(state: &mut Self, _event: &BuyInFailed, _page: &PageContext<'_>) {
         state.state.failed = true;
     }
 }

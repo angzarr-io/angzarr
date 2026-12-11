@@ -73,12 +73,12 @@ pub mod adapters {
                 event: &CatalogEvent,
                 page: &::angzarr_embedded::markup::PageContext<'_>,
             ) {
-                let _ = page;
                 match event {
                     CatalogEvent::ItemListed(event) => {
                         crate::domain::catalog::Catalog::apply_item_listed(
                             &mut state.0,
                             event,
+                            page,
                         )
                     }
                 }
@@ -199,12 +199,12 @@ pub mod adapters {
                 event: &OrderEvent,
                 page: &::angzarr_embedded::markup::PageContext<'_>,
             ) {
-                let _ = page;
                 match event {
                     OrderEvent::OrderPlaced(event) => {
                         crate::domain::order::Order::apply_order_placed(
                             &mut state.0,
                             event,
+                            page,
                         )
                     }
                 }

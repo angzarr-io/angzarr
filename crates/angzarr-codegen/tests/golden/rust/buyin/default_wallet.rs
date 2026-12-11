@@ -48,23 +48,27 @@ impl Wallet for DefaultWallet {
         todo!()
     }
 
-    fn apply_buy_in_refusal_recorded(_state: &mut Self, _event: &BuyInRefusalRecorded) {
+    fn apply_buy_in_refusal_recorded(
+        _state: &mut Self,
+        _event: &BuyInRefusalRecorded,
+        _page: &PageContext<'_>,
+    ) {
         todo!()
     }
 
-    fn apply_deposited(_state: &mut Self, _event: &Deposited) {
+    fn apply_deposited(_state: &mut Self, _event: &Deposited, _page: &PageContext<'_>) {
         todo!()
     }
 
-    fn apply_held(_state: &mut Self, _event: &Held) {
+    fn apply_held(_state: &mut Self, _event: &Held, _page: &PageContext<'_>) {
         todo!()
     }
 
-    fn apply_captured(_state: &mut Self, _event: &Captured) {
+    fn apply_captured(_state: &mut Self, _event: &Captured, _page: &PageContext<'_>) {
         todo!()
     }
 
-    fn apply_refunded(_state: &mut Self, _event: &Refunded) {
+    fn apply_refunded(_state: &mut Self, _event: &Refunded, _page: &PageContext<'_>) {
         todo!()
     }
 }

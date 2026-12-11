@@ -76,11 +76,11 @@ impl Ledger for DefaultLedger {
         Ok(SweptEmits::from(Posted {}).and(Noted {}))
     }
 
-    fn apply_posted(_state: &mut Self, _event: &Posted) {}
+    fn apply_posted(_state: &mut Self, _event: &Posted, _page: &PageContext<'_>) {}
 
-    fn apply_noted(_state: &mut Self, _event: &Noted) {}
+    fn apply_noted(_state: &mut Self, _event: &Noted, _page: &PageContext<'_>) {}
 
-    fn apply_cleared(_state: &mut Self, _event: &Cleared) {}
+    fn apply_cleared(_state: &mut Self, _event: &Cleared, _page: &PageContext<'_>) {}
 
-    fn apply_closed(_state: &mut Self, _event: &Closed) {}
+    fn apply_closed(_state: &mut Self, _event: &Closed, _page: &PageContext<'_>) {}
 }

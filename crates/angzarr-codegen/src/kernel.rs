@@ -53,7 +53,8 @@ fn markup() -> TokenStream {
 
 /// What an aggregate's or a process manager's adapter (`head`) implements
 /// of the kernel, each handler its inherent method of the input's snake
-/// name, each fold `interface`'s `apply_*` on the implementation it wraps.
+/// name, each fold `interface`'s `apply_*` on the implementation it wraps,
+/// handed its page.
 pub(crate) fn aggregate(
     component: &Component,
     head: &Head,
@@ -73,12 +74,9 @@ pub(crate) fn aggregate(
     let arms = component.events.iter().map(|e| {
         let v = ident(e.name());
         let apply = format_ident!("apply_{}", crate::common::snake(e.name()));
-        quote!(#event::#v(event) => #interface::#apply(&mut state.0, event),)
+        quote!(#event::#v(event) => #interface::#apply(&mut state.0, event, page),)
     });
-    let apply = match component.events.is_empty() {
-        true => quote!(match *event {}),
-        false => quote!(match event { #(#arms)* }),
-    };
+    let apply = fold(component, arms);
     let routes = component
         .inputs
         .iter()
@@ -107,7 +105,6 @@ pub(crate) fn aggregate(
             const NAME: &'static str = #aggregate;
 
             fn apply(state: &mut Self, event: &#event, page: &#m::PageContext<'_>) {
-                let _ = page;
                 #apply
             }
         },
@@ -147,6 +144,19 @@ pub(crate) fn aggregate(
     }
 }
 
+/// The body of an adapter's `apply`: each own event handed, with its page,
+/// to its `apply_*` (`arms`); a component of no events has none to match,
+/// and no page to read.
+fn fold(component: &Component, arms: impl Iterator<Item = TokenStream>) -> TokenStream {
+    match component.events.is_empty() {
+        true => quote! {
+            let _ = page;
+            match *event {}
+        },
+        false => quote!(match event { #(#arms)* }),
+    }
+}
+
 /// What a process manager's adapter (`head`) implements of the kernel
 /// (decisions 14.118, 14.136): `State` as an aggregate's, its
 /// `markup::ProcessManager` (its aggregate, own events and `sources`, each
@@ -171,12 +181,9 @@ pub(crate) fn process_manager(
     let arms = component.events.iter().map(|e| {
         let v = ident(e.name());
         let apply = format_ident!("apply_{}", crate::common::snake(e.name()));
-        quote!(#event::#v(event) => #interface::#apply(&mut state.0, event),)
+        quote!(#event::#v(event) => #interface::#apply(&mut state.0, event, page),)
     });
-    let apply = match component.events.is_empty() {
-        true => quote!(match *event {}),
-        false => quote!(match event { #(#arms)* }),
-    };
+    let apply = fold(component, arms);
     let handlers = component.handles.iter().map(|e| {
         let ty = ident(e.name());
         let method = format_ident!("{}", crate::scaffold::method(e.name()));
@@ -207,7 +214,6 @@ pub(crate) fn process_manager(
             type Sources = #sources;
 
             fn apply(state: &mut Self, event: &#event, page: &#m::PageContext<'_>) {
-                let _ = page;
                 #apply
             }
 

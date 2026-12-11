@@ -293,19 +293,18 @@ pub mod adapters {
             event: &LedgerEvent,
             page: &::angzarr_embedded::markup::PageContext<'_>,
         ) {
-            let _ = page;
             match event {
                 LedgerEvent::Posted(event) => {
-                    crate::domain::Ledger::apply_posted(&mut state.0, event)
+                    crate::domain::Ledger::apply_posted(&mut state.0, event, page)
                 }
                 LedgerEvent::Noted(event) => {
-                    crate::domain::Ledger::apply_noted(&mut state.0, event)
+                    crate::domain::Ledger::apply_noted(&mut state.0, event, page)
                 }
                 LedgerEvent::Cleared(event) => {
-                    crate::domain::Ledger::apply_cleared(&mut state.0, event)
+                    crate::domain::Ledger::apply_cleared(&mut state.0, event, page)
                 }
                 LedgerEvent::Closed(event) => {
-                    crate::domain::Ledger::apply_closed(&mut state.0, event)
+                    crate::domain::Ledger::apply_closed(&mut state.0, event, page)
                 }
             }
         }
@@ -511,10 +510,9 @@ pub mod adapters {
             event: &AuditEvent,
             page: &::angzarr_embedded::markup::PageContext<'_>,
         ) {
-            let _ = page;
             match event {
                 AuditEvent::Audited(event) => {
-                    crate::domain::Audit::apply_audited(&mut state.0, event)
+                    crate::domain::Audit::apply_audited(&mut state.0, event, page)
                 }
             }
         }

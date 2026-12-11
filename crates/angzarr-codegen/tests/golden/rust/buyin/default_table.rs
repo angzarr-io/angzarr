@@ -28,11 +28,11 @@ impl Table for DefaultTable {
         todo!()
     }
 
-    fn apply_seat_requested(_state: &mut Self, _event: &SeatRequested) {
+    fn apply_seat_requested(_state: &mut Self, _event: &SeatRequested, _page: &PageContext<'_>) {
         todo!()
     }
 
-    fn apply_seated(_state: &mut Self, _event: &Seated) {
+    fn apply_seated(_state: &mut Self, _event: &Seated, _page: &PageContext<'_>) {
         todo!()
     }
 }

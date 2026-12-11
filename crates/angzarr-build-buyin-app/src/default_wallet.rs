@@ -58,24 +58,28 @@ impl Wallet for DefaultWallet {
         Ok(Refunded { cents: fact.cents }.into())
     }
 
-    fn apply_buy_in_refusal_recorded(state: &mut Self, _event: &BuyInRefusalRecorded) {
+    fn apply_buy_in_refusal_recorded(
+        state: &mut Self,
+        _event: &BuyInRefusalRecorded,
+        _page: &PageContext<'_>,
+    ) {
         state.refusals += 1;
     }
 
-    fn apply_deposited(state: &mut Self, event: &Deposited) {
+    fn apply_deposited(state: &mut Self, event: &Deposited, _page: &PageContext<'_>) {
         state.state.balance += event.cents;
     }
 
-    fn apply_held(state: &mut Self, event: &Held) {
+    fn apply_held(state: &mut Self, event: &Held, _page: &PageContext<'_>) {
         state.state.held += event.cents;
     }
 
-    fn apply_captured(state: &mut Self, event: &Captured) {
+    fn apply_captured(state: &mut Self, event: &Captured, _page: &PageContext<'_>) {
         state.state.balance -= event.cents;
         state.state.held -= event.cents;
     }
 
-    fn apply_refunded(state: &mut Self, event: &Refunded) {
+    fn apply_refunded(state: &mut Self, event: &Refunded, _page: &PageContext<'_>) {
         state.state.balance += event.cents;
     }
 }

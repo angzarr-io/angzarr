@@ -235,39 +235,39 @@ impl Wallet for DefaultWallet {
         .into())
     }
 
-    fn apply_opened(state: &mut Self, _event: &Opened) {
+    fn apply_opened(state: &mut Self, _event: &Opened, _page: &PageContext<'_>) {
         state.open = true;
     }
 
-    fn apply_deposited(state: &mut Self, event: &Deposited) {
+    fn apply_deposited(state: &mut Self, event: &Deposited, _page: &PageContext<'_>) {
         state.ledger.cents += event.cents;
         state.ledger.last_moved_at = Some(event.at);
     }
 
-    fn apply_rewarded(state: &mut Self, event: &Rewarded) {
+    fn apply_rewarded(state: &mut Self, event: &Rewarded, _page: &PageContext<'_>) {
         state.rewarded = true;
         state.ledger.cents += event.cents;
     }
 
-    fn apply_withdrew(state: &mut Self, event: &Withdrew) {
+    fn apply_withdrew(state: &mut Self, event: &Withdrew, _page: &PageContext<'_>) {
         state.ledger.cents -= event.cents;
     }
 
-    fn apply_closed(state: &mut Self, _event: &Closed) {
+    fn apply_closed(state: &mut Self, _event: &Closed, _page: &PageContext<'_>) {
         state.closed = true;
     }
 
-    fn apply_noted(_state: &mut Self, _event: &Noted) {}
+    fn apply_noted(_state: &mut Self, _event: &Noted, _page: &PageContext<'_>) {}
 
-    fn apply_held(state: &mut Self, event: &Held) {
+    fn apply_held(state: &mut Self, event: &Held, _page: &PageContext<'_>) {
         state.ledger.cents -= event.cents;
     }
 
-    fn apply_paid_out(state: &mut Self, event: &PaidOut) {
+    fn apply_paid_out(state: &mut Self, event: &PaidOut, _page: &PageContext<'_>) {
         state.ledger.cents -= event.cents;
     }
 
-    fn apply_payout_refused(_state: &mut Self, _event: &PayoutRefused) {}
+    fn apply_payout_refused(_state: &mut Self, _event: &PayoutRefused, _page: &PageContext<'_>) {}
 
     /// The wallet takes snapshots: its anchor holds its state.
     fn snapshot(&self) -> Option<WalletState> {

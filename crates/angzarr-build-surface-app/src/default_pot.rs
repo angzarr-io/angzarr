@@ -34,7 +34,7 @@ impl Pot for DefaultPot {
         ))
     }
 
-    fn apply_staked(state: &mut Self, event: &Staked) {
+    fn apply_staked(state: &mut Self, event: &Staked, _page: &PageContext<'_>) {
         state.cents += event.cents;
     }
 }

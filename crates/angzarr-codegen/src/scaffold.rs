@@ -413,8 +413,8 @@ fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Metho
 /// facts it sends (only what its `sends` lists, of any aggregate); when a
 /// command it sends can refuse, its one required `refused` callback,
 /// handed the command refused, the refusal and the refused answer, and
-/// answering the same way; a pure fold per own event (`apply_*`); then its
-/// snapshots ([`snapshot_methods`]).
+/// answering the same way; a pure fold per own event (`apply_*`, handed
+/// its page: [`fold_params`]); then its snapshots ([`snapshot_methods`]).
 fn process_manager_methods(component: &Component, pool: &[Component]) -> Vec<Method> {
     let answer = format!(
         "Result<Managed<{}Event, {}>, Bug>",
@@ -451,7 +451,7 @@ fn process_manager_methods(component: &Component, pool: &[Component]) -> Vec<Met
     let folds = component.events.iter().map(|event| Method {
         name: format!("apply_{}", snake(event.name())),
         receiver: "state: &mut Self",
-        params: vec![param("event", format!("&{}", event.name()))],
+        params: fold_params(event),
         returns: None,
         asynchronous: false,
         refused: false,
@@ -463,6 +463,17 @@ fn process_manager_methods(component: &Component, pool: &[Component]) -> Vec<Met
         .chain(folds)
         .chain(snapshot_methods(component))
         .collect()
+}
+
+/// A fold's parameters: its event, and the page it is on (the router's
+/// `PageContext`: the stream, the event's sequence and its `EventMeta`,
+/// the same at decide time and on replay), so a state may fold where and
+/// when its event was recorded without copying either into the payload.
+fn fold_params(event: &prost_reflect::MessageDescriptor) -> Vec<(String, String)> {
+    vec![
+        param("event", format!("&{}", event.name())),
+        param("page", "&PageContext<'_>"),
+    ]
 }
 
 /// The domain layer's choice of the typed refusals a process manager is
@@ -499,7 +510,8 @@ pub(crate) fn sent_command_name(policy: &Component) -> String {
 /// generated API", the Decider pattern): a pure decision per command and a
 /// record per fact, each over the state as folded so far (`&self`) and
 /// returning its emits enum; a pure fold per event of the state
-/// (`apply_*(state, event)`); then its snapshots ([`snapshot_methods`]).
+/// (`apply_*(state, event, page)`: [`fold_params`]); then its snapshots
+/// ([`snapshot_methods`]).
 fn aggregate_methods(component: &Component) -> Vec<Method> {
     let decisions = component.inputs.iter().map(|input| {
         let ty = input.message.name();
@@ -538,13 +550,13 @@ fn aggregate_methods(component: &Component) -> Vec<Method> {
     let folds = component.events.iter().map(|event| Method {
         name: format!("apply_{}", snake(event.name())),
         receiver: "state: &mut Self",
-        params: vec![param("event", format!("&{}", event.name()))],
+        params: fold_params(event),
         returns: None,
         asynchronous: false,
         refused: false,
         body: None,
         default: (component.unfolded.contains(event.full_name()))
-            .then(|| "let _ = (state, event);".to_string()),
+            .then(|| "let _ = (state, event, page);".to_string()),
     });
     decisions
         .chain(folds)
@@ -623,7 +635,8 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
              folded so far (`&self`), its input and its `Context`, and returns its input's \
              emits enum, exactly the events its `emits` lists (`Each` for several, \
              `then` a step deciding more once they are applied). Each `apply_` folds an \
-             event into the state, and only assigns it."
+             event into the state, and only assigns it; its `PageContext` says where and \
+             when the event was recorded (its sequence and `EventMeta`)."
         }
         ComponentKind::ProcessManager => {
             "The implementation is its state, rebuilt from its instance's stream (the \
@@ -635,7 +648,8 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
              defect. Its one `refused` callback, required when a command it sends can \
              refuse, takes the command refused and the refusal, each a choice of exactly \
              those that can be, and answers the same way: it cannot decline. Each \
-             `apply_` folds one of its own events into the state, and only assigns it."
+             `apply_` folds one of its own events into the state, and only assigns it; \
+             its `PageContext` says where and when the event was recorded."
         }
     };
     let head = format!(
