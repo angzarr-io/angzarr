@@ -90,8 +90,9 @@
 //! ([`Kernel::resume`]). Projectors run on written events only, inline
 //! ([`Registry::described_projector`]), caught up from the store
 //! ([`CatchUp`]), or served from it an event at a time by a pool of
-//! instances ([`Bus`]); a policy may be served by a bus instead of inline
-//! ([`BusPolicy`]: [`Bus`] is angzarr core's bus interface). A reaction's trigger edge, which no event records, is the
+//! instances ([`Bus`]); a policy or a process manager may be served by a
+//! bus instead of inline ([`BusPolicy`]: [`Bus`] is angzarr core's bus
+//! interface). A reaction's trigger edge, which no event records, is the
 //! reaction's own causation, for tracing.
 
 // A failure names the path to the step that failed and carries reports, so

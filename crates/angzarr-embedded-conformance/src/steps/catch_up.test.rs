@@ -121,28 +121,28 @@ fn same_shape(w: &mut Coordinator, name: String) {
 /// nothing more, as a broker with nothing to deliver does. Its clones
 /// share it.
 #[derive(Clone, Default)]
-struct Again(Arc<Redelivery>);
+pub(crate) struct Again(Arc<Redelivery>);
 
 #[derive(Default)]
-struct Redelivery {
+pub(crate) struct Redelivery {
     delivery: Mutex<Option<Delivery>>,
     settled: Mutex<Vec<Settle>>,
 }
 
 impl Again {
-    fn of(delivery: Delivery) -> Again {
+    pub(crate) fn of(delivery: Delivery) -> Again {
         let again = Again::default();
         *again.0.delivery.lock().unwrap() = Some(delivery);
         again
     }
 
-    fn settled(&self) -> Vec<Settle> {
+    pub(crate) fn settled(&self) -> Vec<Settle> {
         self.0.settled.lock().unwrap().clone()
     }
 }
 
 /// [`Again`]'s one feed.
-struct AgainFeed<'t>(&'t Again);
+pub(crate) struct AgainFeed<'t>(&'t Again);
 
 impl PullTransport for Again {
     type Token = ();
@@ -177,10 +177,10 @@ impl Feed for AgainFeed<'_> {
 }
 
 /// How often the bus polls: never, here, since its transport is [`Again`].
-const EVERY: Duration = Duration::from_millis(1);
+pub(crate) const EVERY: Duration = Duration::from_millis(1);
 
 /// `bus` served until `again` has settled its delivery, then stopped.
-async fn served_until_settled<B: Bus>(bus: &mut B, again: &Again) {
+pub(crate) async fn served_until_settled<B: Bus>(bus: &mut B, again: &Again) {
     let (handle, stop) = angzarr_embedded::angzarr_bus::stop();
     let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
     let mut fired = false;

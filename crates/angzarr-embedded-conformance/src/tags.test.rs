@@ -140,14 +140,6 @@ const UNBOUND_WIRE_VERSIONING: Tag = Tag {
     why: "store version stamping, legacy detection and the frozen-package gates are not implemented yet",
 };
 
-/// A process manager served by the bus: the bus hub runs policies and
-/// projectors the registry does not hold, and no process manager yet, so
-/// no redelivery reaches one.
-const UNBOUND_PM_BUS: Tag = Tag {
-    name: "unbound_pm_bus",
-    why: "the bus hub serves policies and projectors, not yet process managers: no bus redelivery reaches one",
-};
-
 /// A process manager is handed one stored event per step: the kernel runs
 /// one step per trigger (its instance read, its answer written with the
 /// trigger's position), so a book of several events never reaches one.
@@ -264,7 +256,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0616", NO_OUTBOX),
     // process_manager_delivery.feature
     ("C-1077", DIVERGENCE_PM_ONE_EVENT),
-    ("C-1001", UNBOUND_PM_BUS),
     // processed_state.feature
     // projector_delivery.feature
     ("C-0838", UNBOUND),

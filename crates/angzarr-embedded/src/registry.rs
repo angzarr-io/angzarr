@@ -130,7 +130,7 @@ impl ProcessManagerEntry {
     }
 
     /// `handler` as `descriptor`, a process manager's, declares it.
-    fn new(
+    pub(crate) fn new(
         descriptor: &ComponentDescriptor,
         handler: Box<dyn DynProcessManagerHandler>,
     ) -> Result<ProcessManagerEntry, Misconfigured> {

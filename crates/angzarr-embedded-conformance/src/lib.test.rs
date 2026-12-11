@@ -36,7 +36,7 @@ mod world;
 #[path = "steps/answer_declarations.test.rs"]
 mod answer_declarations;
 #[path = "steps/catch_up.test.rs"]
-mod catch_up;
+pub(crate) mod catch_up;
 #[path = "steps/conflict.test.rs"]
 mod conflict;
 #[path = "steps/dead_letters.test.rs"]

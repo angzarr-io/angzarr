@@ -43,29 +43,42 @@ impl Run<'_> {
     /// first failure. An entry whose trigger is no longer read is left.
     pub(super) async fn relay_owed<P: Port>(&mut self, port: &mut P) -> Result<(), Failed> {
         let registry = self.registry;
-        let store = |e| (Vec::new(), StepError::Kernel(KernelError::Store(e)));
         let mut failed = None;
         for manager in registry.all_managers() {
-            for entry in port.owed(&manager.name).await.map_err(store)? {
-                let Some(order) = Order::unpacked(&entry.message) else {
-                    continue;
-                };
-                let source = order.trigger().stream.clone().unwrap_or_default();
-                let at = order.trigger().sequence.unwrap_or_default().sequence;
-                let slice = port.read_from(&source, at).await.map_err(store)?;
-                let Some(page) = slice.pages.into_iter().next() else {
-                    continue;
-                };
-                let book = EventBook {
-                    cover: Some(source),
-                    pages: vec![page],
-                    ..EventBook::default()
-                };
-                let entries = std::slice::from_ref(&entry);
-                let relayed = self.relay_managed(port, manager, &book, vec![order], entries, &[]);
-                if let Err(error) = relayed.await {
-                    failed.get_or_insert(error);
-                }
+            if let Err(error) = self.relay_owed_of(port, manager).await {
+                failed.get_or_insert(error);
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// [`Run::relay_owed`] for `manager` alone, the registry's or a bus's.
+    pub(super) async fn relay_owed_of<P: Port>(
+        &mut self,
+        port: &mut P,
+        manager: &ProcessManagerEntry,
+    ) -> Result<(), Failed> {
+        let store = |e| (Vec::new(), StepError::Kernel(KernelError::Store(e)));
+        let mut failed = None;
+        for entry in port.owed(&manager.name).await.map_err(store)? {
+            let Some(order) = Order::unpacked(&entry.message) else {
+                continue;
+            };
+            let source = order.trigger().stream.clone().unwrap_or_default();
+            let at = order.trigger().sequence.unwrap_or_default().sequence;
+            let slice = port.read_from(&source, at).await.map_err(store)?;
+            let Some(page) = slice.pages.into_iter().next() else {
+                continue;
+            };
+            let book = EventBook {
+                cover: Some(source),
+                pages: vec![page],
+                ..EventBook::default()
+            };
+            let entries = std::slice::from_ref(&entry);
+            let relayed = self.relay_managed(port, manager, &book, vec![order], entries, &[]);
+            if let Err(error) = relayed.await {
+                failed.get_or_insert(error);
             }
         }
         failed.map_or(Ok(()), Err)
@@ -101,7 +114,7 @@ impl Run<'_> {
 
     /// `manager`'s step on one stored event of `source` (`parts`, upcast),
     /// then the dead letters it raised kept, placed at the trigger.
-    async fn run_manager<P: Port>(
+    pub(super) async fn run_manager<P: Port>(
         &mut self,
         port: &mut P,
         manager: &ProcessManagerEntry,

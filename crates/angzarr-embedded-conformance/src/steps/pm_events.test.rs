@@ -1033,3 +1033,86 @@ fn starts_an_instance(w: &mut Coordinator) {
         .collect();
     assert_eq!(own, ["Started"], "its instance's stream");
 }
+
+/// The correlation of the instance a redelivered event's step served.
+const REDELIVERED: &str = "0192a6b0-0000-7000-8000-00000000001e";
+
+/// `name` handled `event` at `at` of order `order`: its own event and a
+/// command it sends, written; what it was handed then is forgotten, so
+/// what follows speaks only of what it is handed after.
+#[given(regex = r#"^"(\w+)" has handled the (\w+) event at sequence (\d+) of order "([\w-]+)"$"#)]
+async fn has_handled(w: &mut Coordinator, name: String, event: String, at: u64, order: String) {
+    let reserve = command_for("inventory", "ReserveStock", "inventory-1");
+    answers(
+        w,
+        &name,
+        &event,
+        vec!["FulfillmentStarted".to_string()],
+        vec![reserve],
+    );
+    records(w, ("order", &order), &event, Some(at), Some(REDELIVERED)).await;
+    assert_eq!(script(w, &name).handed.len(), 1, "handled");
+    assert_eq!(sent_reserves(w), 1, "its output sent");
+    script(w, &name).handed.clear();
+}
+
+/// How many ReserveStock commands reached the inventory aggregate.
+fn sent_reserves(w: &mut Coordinator) -> usize {
+    (w.business("inventory").delivered().iter())
+        .filter(|delivered| {
+            delivered
+                .payload()
+                .is_some_and(|p| bare(&p) == "ReserveStock")
+        })
+        .count()
+}
+
+/// The last event recorded is delivered again by a bus serving the
+/// process manager (the owner's ruling: the bus serves process managers as
+/// it serves policies), the registry no longer holding it.
+#[when(regex = r"^the bus delivers that (\w+) event again$")]
+async fn bus_delivers_again(w: &mut Coordinator, _event: String) {
+    use crate::tests::catch_up::{served_until_settled, Again, EVERY};
+    use angzarr_embedded::angzarr_bus::{
+        Body, Bus as _, Delivery, Following, OrderingKey, Pumped, Subscription,
+    };
+    let stream = w.cover("order", "order-1");
+    let sequence = (w.pages(&stream).iter())
+        .map(|page| page.plain_sequence())
+        .max()
+        .expect("a recorded event");
+    let again = Again::of(Delivery {
+        key: OrderingKey::of(&stream),
+        stream,
+        sequence,
+        attempt: None,
+        body: Body::Reference,
+    });
+    let def = w.managers.last().expect("a process manager");
+    let served = angzarr_embedded::BusPolicy::process_manager(def.descriptor(), def.handler())
+        .expect("a process manager the bus serves");
+    let managers = std::mem::take(&mut w.managers);
+    let registry = w.registry();
+    w.managers = managers;
+    let kernel = w.kernel(&registry);
+    let clock = angzarr_embedded::Timestamp::default;
+    let host = angzarr_embedded::Host::new(
+        &w.store,
+        &kernel,
+        &clock,
+        &w.waits,
+        EVERY,
+        Following::FullScan,
+    );
+    let mut bus = angzarr_embedded::Bus::over(Pumped::new(again.clone()), host);
+    let credit = std::num::NonZeroUsize::MIN;
+    bus.subscribe(Subscription::policy(credit, served))
+        .expect("the process manager subscribes");
+    served_until_settled(&mut bus, &again).await;
+    assert_eq!(again.settled().len(), 1, "the bus settled the delivery");
+}
+
+#[then("no output is sent again")]
+fn no_output_again(w: &mut Coordinator) {
+    assert_eq!(sent_reserves(w), 1, "sent once");
+}

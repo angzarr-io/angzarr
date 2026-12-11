@@ -28,11 +28,17 @@
 //!   not run again for that event. Its failure is the kernel's
 //!   (dead-lettered, the position past it under
 //!   [`OnPolicyBug::MovePast`](super::OnPolicyBug), or held).
-//! - **A policy on the bus** ([`BusPolicy`]) is one the registry does not
-//!   hold, never both: no chain runs it, and
+//! - **A process manager's item is its step** (`Kernel::manage_served`),
+//!   served as a policy's is: the kernel's inline step, its events, its
+//!   position past the event and its outputs written to the outbox in one
+//!   write, then each output sent and its entry cleared, and what was
+//!   written settled. An output left owed is sent when the process manager
+//!   is next served.
+//! - **A policy or process manager on the bus** ([`BusPolicy`]) is one the
+//!   registry does not hold, never both: no chain runs it, and
 //!   [`Kernel::resume`](super::Kernel::resume) never touches it. Its
-//!   position is an inline policy's (the next sequence, under its name), so
-//!   a policy moved between the two keeps its place.
+//!   position is an inline one's (the next sequence, under its name), so
+//!   one moved between the two keeps its place.
 
 use std::future::Future;
 use std::time::Duration;
@@ -43,30 +49,40 @@ use angzarr_bus::{
 };
 use angzarr_ports::{tombstone, BoxFuture};
 use angzarr_proto::v1::{ComponentDescriptor, Cover};
-use angzarr_router::router::{DynProjectorHandler, PolicyComponent};
+use angzarr_router::router::{DynProjectorHandler, PolicyComponent, ProcessManagerHandler};
 use coded_diagnostic::Report;
 use prost_types::Timestamp;
 
+use super::dead_letter::Component;
 use super::error::{Failure, KernelError};
 use super::handle::{Kernel, Wait};
 use super::hatch::DescribedPolicy;
 use super::misconfigured::Misconfigured;
 use super::projector::project_request;
-use super::registry::PolicyEntry;
+use super::registry::{PolicyEntry, ProcessManagerEntry};
 use super::route::Rejected;
 use super::store::{
     CommitNotify, Mark, Outbox, PositionKey, Processed, ReadStore, Store, StoreError, StreamRef,
     Watch, Write,
 };
 
-/// A policy a bus serves, never the registry: generated
-/// ([`BusPolicy::new`]) or written by hand as angzarr-router's
-/// `PolicyComponent` ([`BusPolicy::described`]), each as its generated
-/// descriptor declares it, as [`Registry::policy`](super::Registry::policy)
-/// and [`Registry::described_policy`](super::Registry::described_policy)
-/// take one.
+/// A policy or a process manager a bus serves, never the registry: a
+/// policy generated ([`BusPolicy::new`]) or written by hand as
+/// angzarr-router's `PolicyComponent` ([`BusPolicy::described`]), a process
+/// manager as angzarr-router's `ProcessManagerHandler`
+/// ([`BusPolicy::process_manager`]), each as its generated descriptor
+/// declares it, as [`Registry::policy`](super::Registry::policy),
+/// [`Registry::described_policy`](super::Registry::described_policy) and
+/// [`Registry::process_manager`](super::Registry::process_manager) take
+/// one.
 pub struct BusPolicy {
-    entry: PolicyEntry,
+    served: Served,
+}
+
+/// What a [`BusPolicy`] serves.
+enum Served {
+    Policy(PolicyEntry),
+    Manager(ProcessManagerEntry),
 }
 
 impl BusPolicy {
@@ -93,26 +109,56 @@ impl BusPolicy {
         Ok(BusPolicy::entry(Box::new(described), output_aggregate))
     }
 
+    /// `handler`, a process manager (decision 14.136), as `descriptor`
+    /// declares it: its name, its instances' aggregate, its sources, its
+    /// starting types, its sends and its own events; refused as
+    /// [`Registry::process_manager`](super::Registry::process_manager)
+    /// refuses the descriptor. Its aggregate is no other component's
+    /// (refused when the bus subscribes it).
+    pub fn process_manager(
+        descriptor: ComponentDescriptor,
+        handler: impl ProcessManagerHandler + 'static,
+    ) -> Result<BusPolicy, Misconfigured> {
+        let entry = ProcessManagerEntry::new(&descriptor, Box::new(handler))?;
+        Ok(BusPolicy {
+            served: Served::Manager(entry),
+        })
+    }
+
     fn entry(
         dispatch: Box<dyn angzarr_router::router::DynPolicyComponent>,
         output_aggregate: String,
     ) -> BusPolicy {
         BusPolicy {
-            entry: PolicyEntry {
+            served: Served::Policy(PolicyEntry {
                 dispatch,
                 output_aggregate,
-            },
+            }),
         }
     }
 
     /// Its name: its outputs' component, and its position's handler.
     pub fn name(&self) -> &str {
-        self.entry.name()
+        match &self.served {
+            Served::Policy(entry) => entry.name(),
+            Served::Manager(entry) => &entry.name,
+        }
     }
 
     /// The aggregates whose events it handles.
     pub fn sources(&self) -> &[String] {
-        self.entry.sources()
+        match &self.served {
+            Served::Policy(entry) => entry.sources(),
+            Served::Manager(entry) => &entry.sources,
+        }
+    }
+
+    /// Its kind, as its dead letters name it.
+    fn component(&self) -> Component<'_> {
+        match &self.served {
+            Served::Policy(entry) => Component::policy(entry.name()),
+            Served::Manager(entry) => entry.component(),
+        }
     }
 }
 
@@ -335,13 +381,25 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             },
             Handler::Policy(policy) => {
                 let name = policy.name().to_string();
-                if catalog.policy_names().any(|inline| inline == name) {
+                let registry = self.kernel.registry();
+                let inline = (catalog.policy_names())
+                    .chain(registry.all_managers().map(|entry| entry.name.as_str()))
+                    .any(|inline| inline == name);
+                if inline {
                     return Err(Misconfigured::ComponentRegistered { component: name });
+                }
+                if let Served::Manager(entry) = &policy.served {
+                    let owned = &entry.aggregate;
+                    if catalog.is_here(owned) || catalog.is_remote(owned) {
+                        return Err(Misconfigured::AlreadyRegistered {
+                            aggregate: owned.clone(),
+                        });
+                    }
                 }
                 let Some((first, rest)) = policy.sources().split_first() else {
                     return Err(Misconfigured::NoInputAggregate {
                         component: name,
-                        kind: crate::v1::ComponentKind::Policy.as_str_name().to_string(),
+                        kind: policy.component().kind.as_str_name().to_string(),
                     });
                 };
                 let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
@@ -378,13 +436,14 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         handler: &'a Handler<Self::Projector, BusPolicy>,
         _: &'a str,
     ) -> Result<(), KernelError> {
+        let now = (self.clock)();
         match handler {
-            Handler::Policy(policy) => {
-                let now = (self.clock)();
-                self.kernel
-                    .relay_pending(self.store, &policy.entry, now)
-                    .await
-            }
+            Handler::Policy(BusPolicy {
+                served: Served::Policy(entry),
+            }) => self.kernel.relay_pending(self.store, entry, now).await,
+            Handler::Policy(BusPolicy {
+                served: Served::Manager(entry),
+            }) => self.kernel.relay_owed_served(self.store, entry, now).await,
             Handler::Projector { .. } => Ok(()),
         }
     }
@@ -437,12 +496,15 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         sequence: u64,
         missing: u64,
     ) -> Result<(), KernelError> {
-        let policy = matches!(handler, Handler::Policy(_));
+        let component = match handler {
+            Handler::Policy(policy) => policy.component(),
+            Handler::Projector { .. } => Component::projector(name),
+        };
         let now = (self.clock)();
         let waits = (stream, sequence, missing);
         let kept = self
             .kernel
-            .missing_served(self.store, name, policy, waits, now);
+            .missing_served(self.store, component, waits, now);
         kept.await.map_err(KernelError::Store)
     }
 
@@ -473,16 +535,17 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             };
         }
         let now = (self.clock)();
-        let reacted = self
-            .kernel
-            .react_served(
-                self.store,
-                &policy.entry,
-                (item.stream, item.recorded),
-                page,
-                now,
-            )
-            .await;
+        let at = (item.stream, item.recorded);
+        let reacted = match &policy.served {
+            Served::Policy(entry) => {
+                let step = self.kernel.react_served(self.store, entry, at, page, now);
+                step.await
+            }
+            Served::Manager(entry) => {
+                let step = self.kernel.manage_served(self.store, entry, at, page, now);
+                step.await
+            }
+        };
         let Err(failure) = reacted else {
             return Answer::Handled;
         };

@@ -1005,7 +1005,7 @@ async fn a_served_policys_bug_never_moves_a_position_back_over_what_another_inst
     let served = kernel
         .react_served(
             &store,
-            &unlucky.entry,
+            entry_of(&unlucky),
             (&cover("account", 1), 1),
             &page,
             clock(),
@@ -1067,7 +1067,13 @@ async fn a_served_step_another_instance_covered_is_done_and_writes_nothing() {
     let stream = StreamRef::try_from(&account).unwrap();
     let page = store.inner().read(stream, 1, Some(2)).await.unwrap().pages[0].clone();
     let served = kernel
-        .react_served(&store, &bookkeeping.entry, (&account, 1), &page, clock())
+        .react_served(
+            &store,
+            entry_of(&bookkeeping),
+            (&account, 1),
+            &page,
+            clock(),
+        )
         .await;
     assert!(
         store.ran(At::Write),
@@ -1095,7 +1101,13 @@ async fn a_served_tombstones_mark_another_instance_covered_is_done() {
     let account = cover("account", 1);
     let page = angzarr_ports::tombstone::page(1);
     let served = kernel
-        .react_served(&store, &bookkeeping.entry, (&account, 1), &page, clock())
+        .react_served(
+            &store,
+            entry_of(&bookkeeping),
+            (&account, 1),
+            &page,
+            clock(),
+        )
         .await;
     assert!(
         store.ran(At::Write),
@@ -2007,4 +2019,209 @@ async fn under_stay_a_relayed_bad_fact_stays_pending() {
         "{:?}",
         stored_letters(&store)
     );
+}
+
+/// `onboarding`, a process manager of the account: each `Opened` it is
+/// handed answered with its own `Recorded` event and a `Record` command
+/// for the ledger, both caused by the page.
+#[derive(Clone, Default)]
+struct Onboarding {
+    handed: Arc<Mutex<Vec<crate::angzarr_router::cpb::ProcessManagerRequest>>>,
+}
+
+const ONBOARDING: &str = "onboarding";
+
+impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
+    fn name(&self) -> &str {
+        ONBOARDING
+    }
+
+    async fn react(
+        &self,
+        req: &crate::angzarr_router::cpb::ProcessManagerRequest,
+    ) -> Result<crate::angzarr_router::cpb::ProcessManagerResponse, CodedError> {
+        use crate::angzarr_router::cpb;
+        self.handed.lock().unwrap().push(req.clone());
+        let mut response = cpb::ProcessManagerResponse {
+            rules_version: "1.0.0".to_string(),
+            ..cpb::ProcessManagerResponse::default()
+        };
+        for page in &req.events.clone().unwrap_or_default().pages {
+            let at = page.sequence.unwrap_or_default();
+            let recorded = crate::toys::ledger::Recorded {
+                source_sequence: at.sequence,
+                cents: 0,
+            };
+            response.events.push(cpb::ProcessManagerEvent {
+                event: Some(crate::pack(&recorded)),
+                cause: Some(at),
+            });
+            let record = crate::toys::ledger::Record {
+                source_sequence: at.sequence,
+                cents: 0,
+            };
+            response.outputs.push(cpb::Output {
+                root: Some(crate::toys::ledger_root()),
+                body: Some(cpb::output::Body::Command(crate::pack(&record))),
+                cause: Some(at),
+            });
+        }
+        Ok(response)
+    }
+
+    async fn react_to_refusal(
+        &self,
+        _: &crate::angzarr_router::cpb::ProcessManagerReactToRefusalRequest,
+    ) -> Result<crate::angzarr_router::cpb::ProcessManagerResponse, CodedError> {
+        Ok(Default::default())
+    }
+}
+
+/// `onboarding`'s descriptor, its instances of `aggregate`, started by the
+/// account's `Opened`.
+fn onboarding_descriptor(aggregate: &str) -> crate::v1::ComponentDescriptor {
+    use crate::v1::{component_descriptor, ProcessManagerDescriptor, StateDescriptor};
+    crate::v1::ComponentDescriptor {
+        name: ONBOARDING.to_string(),
+        rules_version: "1.0.0".to_string(),
+        kind: Some(component_descriptor::Kind::ProcessManager(
+            ProcessManagerDescriptor {
+                aggregate: aggregate.to_string(),
+                state: Some(StateDescriptor {
+                    type_name: "toy.ledger.v1.LedgerSnapshot".to_string(),
+                }),
+                input_aggregates: vec!["account".to_string()],
+                starting_types: vec!["toy.account.v1.Opened".to_string()],
+                sends: vec!["toy.ledger.cmd.v1.Record".to_string()],
+                events: vec!["toy.ledger.v1.Recorded".to_string()],
+            },
+        )),
+    }
+}
+
+/// `onboarding` as a bus serves it.
+fn onboarding(
+    pm: &Onboarding,
+) -> angzarr_bus::Subscription<Box<dyn DynProjectorHandler>, BusPolicy> {
+    let served = BusPolicy::process_manager(onboarding_descriptor(ONBOARDING), pm.clone());
+    angzarr_bus::Subscription::policy(n(1), served.unwrap())
+}
+
+/// The instance account 1's `Opened` started: rooted at its correlation.
+fn onboarding_instance(store: &MemoryStore) -> Cover {
+    let opened = pages(store, &cover("account", 1)).remove(0);
+    Cover {
+        aggregate: ONBOARDING.to_string(),
+        root: opened.meta.and_then(|meta| meta.correlation_id),
+        edition: None,
+    }
+}
+
+/// The owner's ruling: the bus hub serves process managers as it serves
+/// policies. A process manager on the bus steps as an inline one: its own
+/// event on its instance's stream, its output sent to the ledger through
+/// the outbox (empty after), its position past each event, and an event
+/// that starts no instance where none is skipped; `Kernel::resume`, which
+/// runs the registry's process managers, owes it nothing.
+#[tokio::test]
+async fn a_process_manager_on_the_bus_steps_as_an_inline_one_and_resume_leaves_it_alone() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, 5);
+    let kernel = Kernel::new(&registry);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    let pm = Onboarding::default();
+    bus.subscribe(onboarding(&pm)).unwrap();
+    let asked = drain(&mut bus).await;
+    assert!(failures(&asked).is_empty(), "{:?}", failures(&asked));
+    assert_eq!(handled(&asked), 2);
+    assert_eq!(
+        pm.handed.lock().unwrap().len(),
+        1,
+        "the deposit starts none"
+    );
+    assert_eq!(ledger_records(&store), [0], "its output sent");
+    assert_eq!(pages(&store, &onboarding_instance(&store)).len(), 1);
+    assert_eq!(position(&store, ONBOARDING, &cover("account", 1)), 2);
+    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
+    assert!(pending.is_empty(), "sent, and cleared");
+
+    let resumed = kernel.resume(&store, &at(60)).await.ok().unwrap();
+    assert!(resumed.steps().is_empty(), "resume owes it nothing");
+    assert_eq!(ledger_records(&store), [0]);
+}
+
+/// A served process manager's output whose send failed stays owed in the
+/// outbox, its events and position written all the same, and is sent when
+/// the process manager is next served, the process manager not run again
+/// for its trigger.
+#[tokio::test]
+async fn an_owed_output_is_sent_when_the_process_manager_is_next_served() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 5);
+    let kernel = kernel(&registry);
+    // The step's write lands, its output's step does not.
+    store.fail([Fault::Sound, Fault::Unavailable]);
+    let pm = Onboarding::default();
+    let mut bus =
+        Bus::new(Host::new(&store, &kernel, &clock, &Never, EVERY, FULL).pushed_by(store.inner()));
+    bus.subscribe(onboarding(&pm)).unwrap();
+    let asked = drain(&mut bus).await;
+    assert_eq!(failures(&asked).len(), 1, "the send's failure reported");
+    assert!(ledger_records(store.inner()).is_empty());
+    assert_eq!(position(store.inner(), ONBOARDING, &cover("account", 1)), 2);
+    let pending = crate::Outbox::pending(store.inner(), 10).ready().unwrap();
+    assert_eq!(pending.len(), 1, "the output owed");
+
+    let mut again =
+        Bus::new(Host::new(&store, &kernel, &clock, &Never, EVERY, FULL).pushed_by(store.inner()));
+    again.subscribe(onboarding(&pm)).unwrap();
+    let asked = drain(&mut again).await;
+    assert_eq!(handled(&asked), 0, "the process manager is not run again");
+    assert_eq!(pm.handed.lock().unwrap().len(), 1);
+    assert_eq!(ledger_records(store.inner()), [0]);
+    let pending = crate::Outbox::pending(store.inner(), 10).ready().unwrap();
+    assert!(pending.is_empty(), "sent, and cleared");
+}
+
+/// A process manager is inline or on a bus, never both: a bus refuses one
+/// the registry runs; and its instances' aggregate is its own, so a bus
+/// refuses one whose aggregate another component holds.
+#[test]
+fn a_bus_refuses_a_process_manager_run_inline_or_of_a_taken_aggregate() {
+    let store = MemoryStore::new();
+    let mut inline = registry();
+    inline
+        .process_manager(onboarding_descriptor(ONBOARDING), Onboarding::default())
+        .unwrap();
+    let kernel = Kernel::new(&inline);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    assert_eq!(
+        bus.subscribe(onboarding(&Onboarding::default())).err(),
+        Some(Misconfigured::ComponentRegistered {
+            component: ONBOARDING.to_string()
+        })
+    );
+
+    let plain = registry();
+    let kernel = Kernel::new(&plain);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    let taken = BusPolicy::process_manager(onboarding_descriptor("ledger"), Onboarding::default());
+    let taken = angzarr_bus::Subscription::policy(n(1), taken.unwrap());
+    assert_eq!(
+        bus.subscribe(taken).err(),
+        Some(Misconfigured::AlreadyRegistered {
+            aggregate: "ledger".to_string()
+        })
+    );
+}
+
+/// The policy `served` serves.
+fn entry_of(served: &BusPolicy) -> &crate::registry::PolicyEntry {
+    match &served.served {
+        super::Served::Policy(entry) => entry,
+        super::Served::Manager(_) => panic!("a policy"),
+    }
 }
