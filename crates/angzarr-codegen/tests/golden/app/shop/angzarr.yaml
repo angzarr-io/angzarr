@@ -2,10 +2,10 @@
 # The host config of shop: every component, its kind, the language it
 # is written in and, for one served by a child process, how it is
 # launched. Written once by `angzarr scaffold app` and yours from then
-# on: each run regenerates build.rs and src/main.rs from it, main.rs
-# registering the in-process components it lists, and `angzarr lint
-# app` checks it against the protos. Its shape is versioned by
-# `schema_version`.
+# on, as src/main.rs is: every build generates `register()` from it
+# (build.rs, which each scaffold run rewrites), registering the
+# in-process components it lists, and `angzarr lint app` checks it
+# against the protos. Its shape is versioned by `schema_version`.
 schema_version: 5
 component:
   - name: carts

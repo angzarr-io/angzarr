@@ -42,6 +42,13 @@
 //! host ends its health watch and closes its stdin to stop it. The launch
 //! contract is angzarr-project's `docs/design/child-protocol.md`.
 //!
+//! The host has no runtime and no thread of its own: its supervisors run
+//! on the tokio runtime the application gives it ([`Launcher::on`]) or
+//! starts it on. Its children are tokio's `tokio::process` children, which
+//! tokio reaps through its process-wide SIGCHLD handling: compatible with
+//! a host that also launches through `tokio::process`, not with one that
+//! reaps every child itself (`waitpid(-1)`).
+//!
 //! [`probe`] takes one child through that contract a step at a time,
 //! reporting each as passed or as the keyed failure the host would refuse
 //! it with: the conformance check a client library runs against its own

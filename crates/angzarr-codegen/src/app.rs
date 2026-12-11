@@ -663,10 +663,10 @@ fn seeded_config(components: &[Component], seed: &AppSeed) -> String {
         "# The host config of {}: every component, its kind, the language it\n\
          # is written in and, for one served by a child process, how it is\n\
          # launched. Written once by `angzarr scaffold app` and yours from then\n\
-         # on: each run regenerates build.rs and src/main.rs from it, main.rs\n\
-         # registering the in-process components it lists, and `angzarr lint\n\
-         # app` checks it against the protos. Its shape is versioned by\n\
-         # `{KEY}`.\n",
+         # on, as src/main.rs is: every build generates `register()` from it\n\
+         # (build.rs, which each scaffold run rewrites), registering the\n\
+         # in-process components it lists, and `angzarr lint app` checks it\n\
+         # against the protos. Its shape is versioned by `{KEY}`.\n",
         seed.name
     );
     let entries = seeded_entries(components, seed)
