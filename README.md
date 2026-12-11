@@ -80,17 +80,6 @@ the `LICENSE-*` files, `deny.toml` and this table to it.
 | `angzarr-coordination` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the pipeline rules: conflict modes, caps, declaration checks, the edition-ended skip |
 <!-- END licences.sh -->
 
-
-
-
-
-
-
-
-
-
-
-
 ## Building
 
 ```bash

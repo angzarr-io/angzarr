@@ -49,7 +49,8 @@ if [ "$mode" = apply ]; then
     echo '# END licences.sh'
   } > target/.deny-exceptions
   perl -0pi -e 'BEGIN{local $/; open F,"<target/.deny-exceptions"; $x=<F>; close F} s/\n# BEGIN licences\.sh.*?# END licences\.sh\n//s; $_ .= "\n$x"' deny.toml
-  # README table between markers
+  # README table between markers, then one blank line: a second run leaves
+  # the README byte-identical
   {
     echo '<!-- BEGIN licences.sh (generated from licences.tsv) -->'
     echo '| Crate | Group | Licence (SPDX) | What it is |'
@@ -59,7 +60,7 @@ if [ "$mode" = apply ]; then
     done < <(rows)
     echo '<!-- END licences.sh -->'
   } > target/.readme-table
-  perl -0pi -e 'BEGIN{local $/; open F,"<target/.readme-table"; $x=<F>; close F; chomp $x} s/<!-- BEGIN licences\.sh.*?<!-- END licences\.sh -->/$x/s' README.md
+  perl -0pi -e 'BEGIN{local $/; open F,"<target/.readme-table"; $x=<F>; close F; $x =~ s/\n\z//} s/<!-- BEGIN licences\.sh.*?<!-- END licences\.sh -->\n*/$x\n\n/s' README.md
   M=$(members)
 fi
 
