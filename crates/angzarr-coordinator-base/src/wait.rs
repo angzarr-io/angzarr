@@ -6,8 +6,10 @@ use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
 
 /// How a retry waits out a backoff, and draws its jitter: the application's
 /// timer and randomness, injected, so a test's waits are exact and wasm32
-/// (no threads, no clock of its own) brings its own timer. The kernel's
-/// `Wait` is this one.
+/// (no threads, no clock of its own) brings its own timer. The
+/// coordinators' retries take it (ending an edition's all-or-retry
+/// driver). The embedded kernel's is angzarr-embedded's own `Wait`, the
+/// same shape: that crate cannot link this one.
 pub trait Wait: MaybeSend + MaybeSync {
     /// A future that completes once `backoff` has passed.
     fn wait(&self, backoff: Duration) -> BoxFuture<'_, ()>;
