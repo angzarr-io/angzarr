@@ -355,11 +355,11 @@ pub(crate) async fn open_writing(
     create: bool,
 ) -> Result<SqliteStore, StoreError> {
     let store = SqliteStore::on(
-        Conn::on_file(writing_options(path, create)),
+        Conn::on_file(writing_options(path, create)).await?,
         Some(path.to_path_buf()),
         migrator,
     );
-    let mut conn = store.conn().acquire_opening().await?;
+    let mut conn = store.conn().acquire().await?;
     // A read first, so the connection knows a file already in WAL is,
     // and moving it there is a no-op that waits on no writer; and so a
     // store refused is refused before anything is changed.
@@ -387,11 +387,11 @@ pub(crate) async fn open_reading(
         return Ok(None);
     }
     let store = SqliteStore::on(
-        Conn::on_file(reading_options(path)),
+        Conn::on_file(reading_options(path)).await?,
         Some(path.to_path_buf()),
         migrator,
     );
-    let mut conn = store.conn().acquire_opening().await?;
+    let mut conn = store.conn().acquire().await?;
     let found = ledger(&mut conn).await?;
     if pending(migrator, &found)? {
         let writer = open_writing(path, migrator, false).await?;
@@ -515,7 +515,7 @@ impl Backup for SqliteStore {
 /// The in-memory database, migrated.
 pub(crate) async fn open_in_memory(migrator: &'static Migrator) -> Result<SqliteStore, StoreError> {
     let options = SqliteConnectOptions::from_str("sqlite::memory:").map_err(unavailable)?;
-    let store = SqliteStore::on(Conn::in_memory(options), None, migrator);
+    let store = SqliteStore::on(Conn::in_memory(options).await?, None, migrator);
     run_to(
         &mut *store.connection().await?,
         None,

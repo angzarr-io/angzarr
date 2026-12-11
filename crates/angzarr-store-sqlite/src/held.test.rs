@@ -232,7 +232,7 @@ async fn the_handle_writes_and_reads_while_its_units_are_open() {
 async fn an_open_read_unit_holds_no_lock_a_writer_waits_on() {
     let path = database();
     let store = SqliteStore::open(&path).await.unwrap();
-    let hasty = impatient(&path);
+    let hasty = impatient(&path).await;
     for n in 0..3u64 {
         let mut unit = store.begin_read().await.unwrap();
         unit.read(stream(1), 0, None).await.unwrap();
@@ -244,9 +244,13 @@ async fn an_open_read_unit_holds_no_lock_a_writer_waits_on() {
 
 /// A store on `path` that waits on no lock: one held against its write
 /// fails it at once.
-fn impatient(path: &std::path::Path) -> SqliteStore {
+async fn impatient(path: &std::path::Path) -> SqliteStore {
     let options = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(path)
         .busy_timeout(Duration::ZERO);
-    SqliteStore::on(Conn::on_file(options), Some(path.to_path_buf()), &MIGRATOR)
+    SqliteStore::on(
+        Conn::on_file(options).await.unwrap(),
+        Some(path.to_path_buf()),
+        &MIGRATOR,
+    )
 }

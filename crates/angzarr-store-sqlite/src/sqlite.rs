@@ -1,7 +1,8 @@
 //! SQLite: the shared statements rendered by sea-query's SQLite builder and
-//! run on sqlx, over a pool of connections per handle (one connection for a
-//! store in memory; see `Conn`), and one more for each open read unit on
-//! a file; the schema created by `migrations/sqlite/`.
+//! run on sqlx, over the connections a handle holds from its open to its
+//! close (one connection for a store in memory; see `Conn`), read units on
+//! a file reading on read-only ones of their own; the schema created by
+//! `migrations/sqlite/`.
 //!
 //! Write ordering is the database's: a write is one `BEGIN IMMEDIATE`
 //! transaction, begun and committed inside the call, so writers, through
@@ -23,7 +24,8 @@
 use std::collections::BTreeMap;
 use std::ops::DerefMut;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(test)]
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -143,23 +145,34 @@ pub(crate) fn signalled(path: &Path) -> bool {
         .is_some()
 }
 
-/// How many connections a store on a file holds at most: its calls run
+/// How many connections a store on a file holds for its calls: they run
 /// side by side on them (readers in parallel under WAL, writers taking
 /// turns at SQLite's write lock), and a call finding all of them busy waits
 /// its turn for one.
 const CONNECTIONS: u32 = 8;
 
-/// A handle's connections, an sqlx pool, so the ports take `&self` and
-/// calls run side by side; with the count of statements sent through them.
+/// How many read-only connections a store on a file holds for its read
+/// units, decided as [`CONNECTIONS`] is: units read in parallel under WAL,
+/// so as many units are open at once as calls run side by side, each on a
+/// connection of its own for as long as it is open; a unit finding all of
+/// them busy waits its turn for one.
+const READERS: u32 = CONNECTIONS;
+
+/// A handle's connections, every one made as the store opens and held
+/// until it closes, so no call and no read unit opens one; with the count
+/// of statements sent through them.
 ///
 /// Nothing of the handle's own orders writes: SQLite's write lock does (a
 /// write is `BEGIN IMMEDIATE`, waiting [`BUSY_TIMEOUT`] for its turn), the
 /// expected sequence is checked under it, and migration 0010's trigger
 /// refuses any row that does not continue its stream.
 ///
-/// A store on a file has a pool of up to [`CONNECTIONS`], and a second
-/// pool of one connection that change tokens are read on (see [`Watch`]).
-/// A store in memory has exactly one connection, its pool and its watch
+/// A store on a file holds three pools: [`CONNECTIONS`] for its calls,
+/// [`READERS`] read-only ones for its read units, and one that change
+/// tokens are read on (see [`Watch`]). A read unit holds its connection
+/// while it is open, so its pool is its own: the units open at once never
+/// leave the handle without a connection to write or read on. A store in
+/// memory has exactly one connection, its calls', units' and watch's pool
 /// the same pool of one: every connection to `:memory:` is a database of
 /// its own, so a second would be an empty one. SQLite's shared cache
 /// (`file::memory:?cache=shared`) would let several connections share
@@ -168,47 +181,47 @@ const CONNECTIONS: u32 = 8;
 /// `PRAGMA data_version` does not move for each other's commits and a
 /// change token would miss them.
 ///
-/// A pool of one connection never connects again: were it to lose its
-/// connection, a second would be a new database in memory (empty, every
-/// write lost) or, for a watch, a new `data_version` that could equal a
-/// token already given out across a commit. Its next call is refused
-/// instead (`angzarr-store-sqlite-connection-lost`).
+/// No pool connects again once its connections are made (see
+/// [`Pooled::held`]): a connection lost is not replaced. In memory a
+/// second connection would be a new database (empty, every write lost);
+/// for a watch, a new `data_version` that could equal a token already
+/// given out across a commit; for any pool, an open a call pays. A call
+/// that needs a connection the pool lost is refused instead
+/// (`angzarr-store-sqlite-connection-lost`).
 pub(crate) struct Conn {
     pool: Pooled,
+    reads: Pooled,
     watch: Pooled,
     sent: AtomicU64,
     /// Whether the one connection is the database itself (see
     /// [`settling`](Conn::settling)).
     in_memory: bool,
-    /// How many connections a read unit opened for itself.
-    #[cfg(test)]
-    unit_opens: AtomicU64,
 }
 
 impl Conn {
-    /// Connections to the file `options` opens: a pool, and the watch's one.
-    pub(crate) fn on_file(options: SqliteConnectOptions) -> Conn {
-        Conn {
-            pool: Pooled::many(CONNECTIONS, options.clone()),
-            watch: Pooled::one(options),
+    /// Every connection to the file `options` opens, made now: the calls'
+    /// pool, the read units' read-only pool, and the watch's one.
+    pub(crate) async fn on_file(options: SqliteConnectOptions) -> Result<Conn, StoreError> {
+        Ok(Conn {
+            pool: Pooled::held(CONNECTIONS, options.clone()).await?,
+            reads: Pooled::held(READERS, options.clone().read_only(true)).await?,
+            watch: Pooled::held(1, options).await?,
             sent: AtomicU64::new(0),
             in_memory: false,
-            #[cfg(test)]
-            unit_opens: AtomicU64::new(0),
-        }
+        })
     }
 
-    /// The one connection to the database in memory `options` opens.
-    pub(crate) fn in_memory(options: SqliteConnectOptions) -> Conn {
-        let only = Pooled::one(options);
-        Conn {
+    /// The one connection to the database in memory `options` opens, made
+    /// now.
+    pub(crate) async fn in_memory(options: SqliteConnectOptions) -> Result<Conn, StoreError> {
+        let only = Pooled::held(1, options).await?;
+        Ok(Conn {
             pool: only.clone(),
+            reads: only.clone(),
             watch: only,
             sent: AtomicU64::new(0),
             in_memory: true,
-            #[cfg(test)]
-            unit_opens: AtomicU64::new(0),
-        }
+        })
     }
 
     /// A connection of the pool, outside any transaction (see [`pool`]),
@@ -222,18 +235,18 @@ impl Conn {
 
     /// A connection of the pool, outside any transaction (see [`pool`]).
     pub(crate) async fn acquire(&self) -> Result<PoolConnection<Sqlite>, StoreError> {
-        self.pool.acquire(unavailable).await
+        self.pool.acquire().await
     }
 
-    /// A connection of the pool for an open of the file: a file too damaged
-    /// to connect to is told as damage ([`opening`]).
-    pub(crate) async fn acquire_opening(&self) -> Result<PoolConnection<Sqlite>, StoreError> {
-        self.pool.acquire(opening).await
+    /// A read unit's connection, outside any transaction (see [`pool`]):
+    /// read-only on a file, the one connection in memory.
+    async fn reading(&self) -> Result<PoolConnection<Sqlite>, StoreError> {
+        self.reads.acquire().await
     }
 
     /// The watch's connection, which change tokens are read on.
     pub(crate) async fn watching(&self) -> Result<PoolConnection<Sqlite>, StoreError> {
-        self.watch.acquire(unavailable).await
+        self.watch.acquire().await
     }
 
     /// Wait until every connection a call has let go of is back in its
@@ -245,6 +258,7 @@ impl Conn {
     /// in memory lost. Only an open, which no other call shares, waits so.
     pub(crate) async fn settled(&self) {
         settle(&self.watch.pool).await;
+        settle(&self.reads.pool).await;
         settle(&self.pool.pool).await;
     }
 
@@ -255,8 +269,7 @@ impl Conn {
     /// store's one connection, which is the database: every later call
     /// would be refused (`connection-lost`). `call` is a future that owns
     /// its connection, so it has let go of it when it completes. A store on
-    /// a file loses nothing by it (its next call connects again, and its
-    /// data is in the file), so it does not wait.
+    /// a file loses no data by it, so it does not wait.
     pub(crate) async fn settling<T>(&self, call: impl std::future::Future<Output = T>) -> T {
         let done = call.await;
         if self.in_memory {
@@ -265,22 +278,25 @@ impl Conn {
         done
     }
 
-    /// How many connections the store has opened since it was made: every
-    /// pool's, and any a read unit opened for itself.
+    /// How many connections the store has opened since it was made.
     #[cfg(test)]
     pub(crate) fn opened(&self) -> u64 {
-        let watch = if self.in_memory {
-            0
-        } else {
-            self.watch.opened.load(Ordering::Relaxed)
-        };
-        self.pool.opened.load(Ordering::Relaxed) + watch + self.unit_opens.load(Ordering::Relaxed)
+        if self.in_memory {
+            return self.pool.opened.load(Ordering::Relaxed);
+        }
+        [&self.pool, &self.reads, &self.watch]
+            .iter()
+            .map(|pooled| pooled.opened.load(Ordering::Relaxed))
+            .sum()
     }
 
-    /// Close every connection, the watch's first, waiting until each is
-    /// closed.
+    /// Close every connection, the watch's first, then the read units',
+    /// waiting until each is closed: the calls' connections, the only ones
+    /// that write, close last, so the last close of the file is one that
+    /// checkpoints the WAL and removes it.
     async fn close(self) {
         close_all(&self.watch.pool).await;
+        close_all(&self.reads.pool).await;
         close_all(&self.pool.pool).await;
     }
 }
@@ -329,78 +345,65 @@ impl std::future::Future for YieldNow {
     }
 }
 
-/// A pool; for a pool of one, whether its one connection has been made.
+/// A pool whose every connection is made.
 #[derive(Clone)]
 struct Pooled {
     pool: SqlitePool,
-    made: Option<Arc<AtomicBool>>,
     /// How many connections the pool has opened.
     #[cfg(test)]
     opened: Arc<AtomicU64>,
 }
 
-/// The SQLite VFS a pool of one connects through once its connection is
-/// made: none is registered by this name, so any later connect fails at
-/// once (`no such vfs`) instead of reaching another database.
+/// The SQLite VFS a pool connects through once its connections are made:
+/// none is registered by this name, so any later connect fails at once
+/// (`no such vfs`) instead of opening a connection a call would pay for,
+/// or reaching another database.
 const NO_VFS: &str = "angzarr-store-sqlite-connects-once";
 
 impl Pooled {
-    /// A pool of up to `max` connections that `options` makes.
-    fn many(max: u32, options: SqliteConnectOptions) -> Pooled {
-        Pooled::lazy(max, options, None)
-    }
-
-    /// A pool of the one connection `options` makes.
-    fn one(options: SqliteConnectOptions) -> Pooled {
-        Pooled::lazy(1, options, Some(Arc::new(AtomicBool::new(false))))
-    }
-
-    /// A pool of up to `max` connections `options` makes, none made yet.
-    fn lazy(max: u32, options: SqliteConnectOptions, made: Option<Arc<AtomicBool>>) -> Pooled {
+    /// A pool of `max` connections that `options` makes, every one made
+    /// now: each is taken and held until all `max` are, so none is left to
+    /// a later call (or to sqlx's task keeping `min_connections`, which
+    /// may make some of them at the same time), then given back. Its
+    /// connections made, the pool is set to connect through [`NO_VFS`]
+    /// from then on.
+    async fn held(max: u32, options: SqliteConnectOptions) -> Result<Pooled, StoreError> {
         #[cfg(test)]
         let (opened, counted) = counting(pool(max));
         #[cfg(not(test))]
         let counted = pool(max);
-        Pooled {
-            pool: counted.connect_lazy_with(options),
-            made,
+        let pool = counted.connect_lazy_with(options);
+        let mut taken = Vec::with_capacity(max as usize);
+        for _ in 0..max {
+            taken.push(pool.acquire().await.map_err(opening)?);
+        }
+        let never = (*pool.connect_options()).clone().vfs(NO_VFS);
+        pool.set_connect_options(never);
+        drop(taken);
+        settle(&pool).await;
+        Ok(Pooled {
+            pool,
             #[cfg(test)]
             opened,
-        }
+        })
     }
 
-    /// A connection, `failed` telling the pool's failure to give one; for a
-    /// pool of one whose connection is made, a failure to connect again is
-    /// `connection-lost`. Its connection made, a pool of one is set to
-    /// connect through [`NO_VFS`] from then on.
-    async fn acquire(
-        &self,
-        failed: fn(sqlx::Error) -> StoreError,
-    ) -> Result<PoolConnection<Sqlite>, StoreError> {
-        let made = self
-            .made
-            .as_deref()
-            .is_some_and(|made| made.load(Ordering::SeqCst));
-        let conn = self.pool.acquire().await.map_err(|error| match error {
+    /// A connection: a failure to connect is the loss of one the pool
+    /// held (`connection-lost`), as no pool connects again.
+    async fn acquire(&self) -> Result<PoolConnection<Sqlite>, StoreError> {
+        self.pool.acquire().await.map_err(|error| match error {
             // Taking an idle connection runs nothing on it (no test before
             // acquire): a database error is a connect's.
-            sqlx::Error::Database(_) if made => connection_lost(),
-            error => failed(error),
-        })?;
-        if let Some(made) = &self.made {
-            if !made.swap(true, Ordering::SeqCst) {
-                let never = (*self.pool.connect_options()).clone().vfs(NO_VFS);
-                self.pool.set_connect_options(never);
-            }
-        }
-        Ok(conn)
+            sqlx::Error::Database(_) => connection_lost(),
+            error => unavailable(error),
+        })
     }
 }
 
-/// A pool of up to `max` connections, each made by the options it is
-/// given, connecting only as a call needs one, and keeping each until the
-/// store closes (no idle or lifetime expiry, so nothing runs in the
-/// background). Waiting for a connection, a call gives up after
+/// A pool of `max` connections, each made by the options it is given,
+/// keeping each until the store closes: `min_connections` is `max`, and
+/// there is no idle or lifetime expiry, so no connection is closed and
+/// opened again. Waiting for a connection, a call gives up after
 /// [`BUSY_TIMEOUT`], as it would waiting on SQLite's lock.
 ///
 /// The load-bearing invariant: a connection goes back to the pool outside
@@ -421,11 +424,12 @@ impl Pooled {
 /// one ends too before anyone takes the connection again. At depth 0 the
 /// driver answers the rollback without touching SQLite. A rollback that
 /// fails has the pool close the connection (`close_hard`), and closing a
-/// connection ends its transaction.
+/// connection ends its transaction; the pool does not replace it (see
+/// [`Pooled::held`]).
 fn pool(max: u32) -> SqlitePoolOptions {
     SqlitePoolOptions::new()
         .max_connections(max)
-        .min_connections(0)
+        .min_connections(max)
         .idle_timeout(None)
         .max_lifetime(None)
         .acquire_timeout(BUSY_TIMEOUT)
@@ -450,7 +454,7 @@ fn counting(options: SqlitePoolOptions) -> (Arc<AtomicU64>, SqlitePoolOptions) {
     (opened, options)
 }
 
-/// The one connection of a pool of one, lost.
+/// A connection a pool held, lost.
 fn connection_lost() -> StoreError {
     StoreError::Unavailable(SqlError::ConnectionLost.cause())
 }
@@ -2059,24 +2063,20 @@ impl ReadStore for SqliteStore {
     /// on a store opened by [`open_existing`](SqliteStore::open_existing),
     /// and waits on no writer.
     ///
-    /// A store on a file reads on a read-only connection of the unit's own,
-    /// so the handle goes on serving writes and reads while the unit is
-    /// open, and the unit keeps the moment it began. A store in memory has
-    /// one connection, since a second would be another database, and no
-    /// snapshot a writer could not disturb: its unit holds that connection,
-    /// and the handle serves nothing else until the unit is dropped (a call
-    /// waiting for it gives up after [`BUSY_TIMEOUT`]).
+    /// A store on a file reads on one of the read-only connections it holds
+    /// for its units (see [`Conn`]), not on its calls', so the handle goes
+    /// on serving writes and reads while the unit is open, and the unit
+    /// keeps the moment it began. A connection a unit read on serves the
+    /// next: the unit's end rolls its transaction back before the
+    /// connection is taken again (see [`pool`]), so the next unit begins a
+    /// moment of its own. A store in memory has one connection, since a
+    /// second would be another database, and no snapshot a writer could not
+    /// disturb: its unit holds that connection, and the handle serves
+    /// nothing else until the unit is dropped (a call waiting for it gives
+    /// up after [`BUSY_TIMEOUT`]).
     async fn begin_read(&self) -> Result<SqliteRead<'_>, StoreError> {
-        let conn = match &self.path {
-            Some(path) => {
-                #[cfg(test)]
-                self.conn.unit_opens.fetch_add(1, Ordering::Relaxed);
-                ReadConn::Own(Box::new(crate::migrations::reading(path).await?))
-            }
-            None => ReadConn::Pooled(self.conn.acquire().await?),
-        };
         let mut ex = Exec {
-            conn,
+            conn: self.conn.reading().await?,
             sent: &self.conn.sent,
         };
         ex.count();
@@ -2091,63 +2091,20 @@ impl ReadStore for SqliteStore {
     }
 }
 
-/// The connection a read unit reads on.
-enum ReadConn {
-    /// One of its own, closed when the unit ends.
-    Own(Box<SqliteConnection>),
-    /// The store's one connection in memory, held until the unit is
-    /// dropped, then given back to the pool (rolled back, see [`pool`]).
-    Pooled(PoolConnection<Sqlite>),
-    /// The unit's own connection, already closed: only its end is left.
-    Closed,
-}
-
-impl std::ops::Deref for ReadConn {
-    type Target = SqliteConnection;
-
-    fn deref(&self) -> &SqliteConnection {
-        match self {
-            ReadConn::Own(conn) => conn,
-            ReadConn::Pooled(conn) => conn,
-            ReadConn::Closed => unreachable!("a unit's connection is closed only as it ends"),
-        }
-    }
-}
-
-impl DerefMut for ReadConn {
-    fn deref_mut(&mut self) -> &mut SqliteConnection {
-        match self {
-            ReadConn::Own(conn) => conn,
-            ReadConn::Pooled(conn) => conn,
-            ReadConn::Closed => unreachable!("a unit's connection is closed only as it ends"),
-        }
-    }
-}
-
 /// A read-only unit: one SQLite read transaction, seeing the database as
-/// it began. Dropped, it ends, having written nothing, and its own
-/// connection (if it has one) is closed by then.
+/// it began. Dropped, it ends, having written nothing, and its connection
+/// goes back to the store's.
 pub struct SqliteRead<'s> {
-    ex: Exec<'s, ReadConn>,
+    ex: Exec<'s, PoolConnection<Sqlite>>,
 }
 
 impl Drop for SqliteRead<'_> {
-    /// The unit's own connection is closed here and waited for, not left to
-    /// its driver's thread. SQLite removes a WAL only at the last close of
-    /// the file, and only a writing connection's close does: a read-only
-    /// connection that closes after the store's writer closes last, leaves
-    /// the log behind with no connection holding the file, and the store's
-    /// `close` returned already. Ending the unit is therefore ordered before
-    /// anything that follows it, the store's close among them. The wait is
-    /// the driver thread's answer to its shutdown, which the rollback queued
-    /// before it has run, so it holds no lock and needs no runtime.
+    /// The unit's transaction is rolled back on the connection's driver
+    /// thread, queued ahead of the connection's return to its pool (see
+    /// [`pool`]): nothing here waits, and the next unit to take the
+    /// connection finds it outside any transaction.
     fn drop(&mut self) {
         <Sqlite as Database>::TransactionManager::start_rollback(&mut self.ex.conn);
-        if let ReadConn::Own(conn) = std::mem::replace(&mut self.ex.conn, ReadConn::Closed) {
-            // The unit wrote nothing and its end has no one to tell: a
-            // connection that fails to close is gone all the same.
-            let _ = futures_executor::block_on(conn.close());
-        }
     }
 }
 

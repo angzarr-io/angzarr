@@ -528,8 +528,8 @@ fn a_store_opened_on_a_runtime_that_ends_keeps_its_connection_and_its_log() {
     let pool = &store.conn().pool.pool;
     assert_eq!(
         (pool.size(), pool.num_idle()),
-        (1, 1),
-        "the opening connection is the store's"
+        (8, 8),
+        "every connection the store opened is the store's"
     );
     // The new file's migrations are in its log, not yet checkpointed.
     assert!(beside(&path, "-wal") > 0, "the log is beside it");
@@ -1783,8 +1783,11 @@ async fn checking_a_read_only_store_waits_on_no_writer() {
         .filename(&path)
         .busy_timeout(Duration::ZERO)
         .read_only(true);
-    let mut read_only =
-        SqliteStore::on(Conn::on_file(options), Some(path.to_path_buf()), &MIGRATOR);
+    let mut read_only = SqliteStore::on(
+        Conn::on_file(options).await.unwrap(),
+        Some(path.to_path_buf()),
+        &MIGRATOR,
+    );
     assert_eq!(read_only.integrity_check().await, Ok(Integrity::Intact));
 
     end(writing, true).await;
@@ -1885,9 +1888,14 @@ async fn a_check_that_cannot_run_is_a_failure_not_damage() {
         .filename(&path)
         .busy_timeout(Duration::ZERO)
         .read_only(true);
-    let checked = SqliteStore::on(Conn::on_file(options), None, &MIGRATOR)
-        .integrity_check()
-        .await;
+    let checked = match Conn::on_file(options).await {
+        Ok(conn) => {
+            SqliteStore::on(conn, None, &MIGRATOR)
+                .integrity_check()
+                .await
+        }
+        Err(refused) => Err(refused),
+    };
     assert_eq!(
         checked.as_ref().map_err(code),
         Err(Some(code!("unavailable"))),
@@ -2065,7 +2073,11 @@ async fn impatient(path: &Path) -> SqliteStore {
     let options = SqliteConnectOptions::new()
         .filename(path)
         .busy_timeout(Duration::ZERO);
-    SqliteStore::on(Conn::on_file(options), Some(path.to_path_buf()), &MIGRATOR)
+    SqliteStore::on(
+        Conn::on_file(options).await.unwrap(),
+        Some(path.to_path_buf()),
+        &MIGRATOR,
+    )
 }
 
 #[cfg(feature = "purge")]

@@ -28,11 +28,6 @@ sea-query-binder = { version = "0.7", features = ["sqlx-sqlite"] }
 # sqlx's pool, a handle's connections, needs a tokio runtime with its
 # timer (an acquire times out on it).
 sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
-# A read unit's own connection is closed, and waited for, as the unit ends
-# (`SqliteRead`'s drop cannot await): futures-executor's `block_on`, a
-# dependency of sqlx-sqlite already, on the one answer of the connection's
-# driver thread. Third-party by design, as sqlx is; no runtime of its own.
-futures-executor = "0.3"
 
 # The conformance suite, run on this store under tokio; and the coordinators'
 # read engine (angzarr-reads), run over it (`reads_engine.test.rs`): a store
