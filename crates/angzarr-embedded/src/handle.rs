@@ -1835,7 +1835,7 @@ impl<'k> Run<'k> {
     /// step's write set the stream off. A policy whose position is past an
     /// event has handled it. Every stream is settled, an edition's as main's: the
     /// policies of its source aggregate react in the edition (decision
-    /// 14.107). A framework meta-event (an edition's fork) is never a
+    /// 14.107), from its fork on, never to the parent's events below it. A framework meta-event (an edition's fork) is never a
     /// trigger: no policy is called for it (decision 14.106).
     async fn settle_stream<P: Port>(
         &mut self,
@@ -1855,13 +1855,21 @@ impl<'k> Run<'k> {
         }
         let owed = positions.iter().copied().min().unwrap_or_default();
         let slice = port.read_from(source, owed).await.map_err(store)?;
+        // An edition's run starts at its fork: below it is its parent's
+        // timeline, settled there. Its own fork is the highest read (a
+        // stream forked from an edition reads its ancestors' below it).
+        // The positions stay as read: each mark is conditional on them.
+        let fork = (slice.pages.iter().filter(|p| angzarr_ports::is_fork(p)))
+            .map(EventPage::plain_sequence)
+            .max()
+            .unwrap_or_default();
         for page in &slice.pages {
             if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
                 continue;
             }
             let parts = self.parts(source, page, path).await?;
             for (k, policy) in policies.iter().enumerate() {
-                if page.plain_sequence() < positions[k] {
+                if page.plain_sequence() < positions[k].max(fork) {
                     continue;
                 }
                 let trigger = (positions[k], parts.as_slice());

@@ -440,6 +440,47 @@ fn a_command_to_a_forked_edition_is_decided_there() {
     );
 }
 
+/// An edition's run of a policy starts at its fork (decision 14.107): the
+/// events below the fork are main's, settled on main, and handed to the
+/// edition's policies as the edition's own they would re-send, inside the
+/// edition, what main had already sent for them.
+#[test]
+fn an_editions_policy_starts_at_its_fork_not_at_mains_earlier_events() {
+    let plain = registry();
+    let mut registry = registry();
+    registry.declared_policy(Bookkeeping).unwrap();
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 10);
+    let account = cover_in("account", 1, "what-if");
+    crate::toys::fork(&store, &account);
+    let ledger = crate::target_cover::<Bookkeeping>(&account, &ledger_root());
+    crate::toys::fork(&store, &ledger);
+    let log = MemoryDeadLetters::new();
+    Kernel::new(&registry)
+        .log_with(&log)
+        .handle::<Account, _>(
+            &store,
+            command(account, AccountCmd::Deposit(5).to_any()),
+            &at(30),
+        )
+        .ready()
+        .expect("the edition's deposit is decided");
+    let recorded: Vec<i64> = pages(&store, &ledger)
+        .iter()
+        .filter_map(crate::angzarr_router::page_event)
+        .map(|event| {
+            <ledger::Recorded as crate::Payload>::from_any(event)
+                .unwrap()
+                .cents
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        [5],
+        "only the edition's own deposit reaches the edition's ledger"
+    );
+}
+
 #[test]
 fn a_policys_target_is_in_its_sources_edition() {
     let target =
