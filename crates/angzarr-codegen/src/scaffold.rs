@@ -196,7 +196,8 @@ pub fn scaffold_with(
         }
         let obsolete = snake(component.anchor.name());
         let anchor = component.anchor.full_name().to_string();
-        let methods = interface_methods(component, &pool, &paths)?;
+        let home = home(component, &pool, Generation::Ordinary)?;
+        let methods = interface_methods(component, &pool, home, &paths)?;
         let selected =
             component.kind.is_stateful() && config.snapshots.contains(&component.component_name);
         let stubs: Vec<&Method> = methods
@@ -212,7 +213,7 @@ pub fn scaffold_with(
         let mut implementation = ScaffoldFile::new(
             anchor,
             format!("{}.rs", component.default_module()),
-            impl_source(component, home(component, &pool)?, &stubs, wire, domain),
+            impl_source(component, home, &stubs, wire, domain),
             Owner::User,
         );
         if component.kind.is_stateful() {
@@ -333,11 +334,12 @@ fn param(name: &str, ty: impl Into<String>) -> (String, String) {
 fn interface_methods(
     component: &Component,
     pool: &[Component],
+    home: Home,
     paths: &crate::Paths,
 ) -> Result<Vec<Method>, CodegenError> {
     match component.kind {
         ComponentKind::Projector => Ok(projector_methods(component)),
-        ComponentKind::Policy => policy_methods(component, pool, paths),
+        ComponentKind::Policy => policy_methods(component, pool, home, paths),
         ComponentKind::ProcessManager => process_manager_methods(component, pool, paths),
         ComponentKind::Aggregate => Ok(aggregate_methods(component)),
     }
@@ -371,16 +373,16 @@ fn projector_methods(component: &Component) -> Vec<Method> {
 /// `Outputs` of anything its `sends` lists, of any aggregate (a
 /// compensation to its source among them), possibly none, or a `Bug`; it
 /// cannot decline (decisions 14.89, 14.126, 14.140). A policy sending no
-/// command that can refuse needs none. Its interface is in its target's
-/// layer: an event of its source's package, when that is another, is named
-/// at that package's layer in `paths`.
+/// command that can refuse needs none. Its interface is in the layer of
+/// `home` ([`home`]): an event of another package is named at that
+/// package's layer in `paths`.
 fn policy_methods(
     component: &Component,
     pool: &[Component],
+    home: Home,
     paths: &crate::Paths,
 ) -> Result<Vec<Method>, CodegenError> {
     let target = component.target(pool)?;
-    let home = home(component, pool)?;
     let mut reactions = Vec::with_capacity(component.events.len());
     for event in &component.events {
         let ty = crate::rust::at_home_text(event, home, paths)?;
@@ -442,7 +444,7 @@ fn process_manager_methods(
         component.name,
         crate::rust::sends_marker_name(component)
     );
-    let home = component.anchor.package_name();
+    let home = Home::Package(component.anchor.package_name());
     let mut handlers = Vec::with_capacity(component.handles.len());
     for event in &component.handles {
         let ty = crate::rust::at_home_text(event, home, paths)?;
@@ -744,7 +746,7 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
 /// type, and their bodies, like every other, are `todo!()`.
 fn impl_source(
     component: &Component,
-    home: &str,
+    home: Home,
     methods: &[&Method],
     wire: &[(&str, &str)],
     domain: &[(&str, &str)],
@@ -753,10 +755,7 @@ fn impl_source(
     let name = component.default_impl();
     let state = component.anchor.name();
     let package = component.anchor.package_name();
-    let (wire, domain) = (
-        rust_path(wire, package, WIRE),
-        rust_path(domain, home, DOMAIN),
-    );
+    let (wire, domain) = (rust_path(wire, package, WIRE), home.path(domain));
     let held = component.kind.is_stateful() && crate::rust::has_default(&component.anchor);
     let written = |m: &Method| m.body.filter(|_| held);
     let stubs = if methods.iter().any(|m| written(m).is_some()) {
@@ -1224,7 +1223,6 @@ pub fn adapters_with(
 ) -> Result<String, CodegenError> {
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
     let paths = crate::Paths::of(&[], domain);
-    let root = root();
     // Each package's adapters, in the order their components come.
     let mut packages: Vec<(String, TokenStream)> = Vec::new();
     let mut markup = vec!["Context", "Emit"];
@@ -1240,12 +1238,13 @@ pub fn adapters_with(
             }
             ComponentKind::Policy => {
                 markup.extend(["Commands", "PolicyContext", "Report"]);
-                let methods = policy_methods(component, &components, &paths)?;
+                let home = home(component, &components, Generation::Ordinary)?;
+                let methods = policy_methods(component, &components, home, &paths)?;
                 let refused = methods.iter().any(|m| m.refused);
                 if refused {
                     markup.push("Refused");
                 }
-                policy_adapter(component, &components, refused, &paths, domain)?
+                policy_adapter(component, &components, refused, home, (&paths, domain))?
             }
             ComponentKind::ProcessManager if !is_remote => {
                 markup.push("Managed");
@@ -1269,16 +1268,26 @@ pub fn adapters_with(
                 aggregate_adapter(component, domain)
             }
         };
-        let package = home(component, &components)?;
+        let package = home(component, &components, Generation::Ordinary)?
+            .package()
+            .unwrap_or_default();
         match packages.iter_mut().find(|(p, _)| p == package) {
             Some((_, items)) => items.extend(tokens),
             None => packages.push((package.to_string(), tokens)),
         }
     }
+    let layers = adapter_layers(packages, domain);
+    Ok(adapters_module(markup, layers, files))
+}
+
+/// The module `adapters` of `layers`, the adapters, importing `markup`
+/// from the runtime's markup, as the file written for the crate root to
+/// include, naming the `files` it is generated from.
+fn adapters_module(mut markup: Vec<&str>, layers: TokenStream, files: &[&str]) -> String {
     markup.sort();
     markup.dedup();
+    let root = root();
     let markup: Vec<syn::Ident> = markup.iter().map(|m| format_ident!("{m}")).collect();
-    let layers = adapter_layers(packages, domain);
     let doc = " The adapter layer: each component's implementation of angzarr-embedded's \
                kernel traits, every \
                handler delegating to the component's interface (the domain layer's \
@@ -1294,7 +1303,7 @@ pub fn adapters_with(
             #layers
         }
     });
-    Ok(crate::headed(
+    crate::headed(
         ".rs",
         format!(
             "// @generated by angzarr-codegen from {}. Do not edit.\n//\n\
@@ -1302,7 +1311,64 @@ pub fn adapters_with(
              // never touched.\n\n{source}",
             files.join(", ")
         ),
-    ))
+    )
+}
+
+/// The wiring layer of `policies`, a generation of policies alone (decision
+/// 14.153): each policy's choices and markers and its interface, every type
+/// of its ends, in `pool`, named at its package's layer in `paths`; and the
+/// layer's own handler context. The interfaces are `crate::domain`'s.
+pub(crate) fn wiring_layer(
+    policies: &[&Component],
+    pool: &[Component],
+    paths: &crate::Paths,
+) -> Result<String, CodegenError> {
+    let mut items = Vec::with_capacity(policies.len() * 2);
+    for policy in policies {
+        let target = policy.target(pool)?;
+        let methods = policy_methods(policy, pool, Home::Wiring, paths)?;
+        items.push(crate::rust::policy_choices(
+            policy,
+            (target, Home::Wiring),
+            pool,
+            paths,
+        )?);
+        items.push(interface_source(policy, &methods));
+    }
+    Ok(crate::headed(".rs", crate::rust::wiring_layer(&items)))
+}
+
+/// The adapters of `policies` over the wiring layer (`crate::domain`), each
+/// end of each, in `pool`, named at its package's layer in `paths`, as the
+/// module `adapters` generated from `files`.
+pub(crate) fn wiring_adapters(
+    policies: &[&Component],
+    pool: &[Component],
+    paths: &crate::Paths,
+    files: &[&str],
+) -> Result<String, CodegenError> {
+    let mut markup = vec!["Commands", "PolicyContext", "Report"];
+    let mut adapters = TokenStream::new();
+    for policy in policies {
+        let methods = policy_methods(policy, pool, Home::Wiring, paths)?;
+        let refused = methods.iter().any(|m| m.refused);
+        if refused {
+            markup.push("Refused");
+        }
+        adapters.extend(policy_adapter(
+            policy,
+            pool,
+            refused,
+            Home::Wiring,
+            (paths, &[]),
+        )?);
+    }
+    let layer: syn::Path = syn::parse_str(DOMAIN).expect("a path that parses");
+    let layers = quote! {
+        use #layer::*;
+        #adapters
+    };
+    Ok(adapters_module(markup, layers, files))
 }
 
 /// The domain layer of a package no path is given for.
@@ -1323,17 +1389,65 @@ pub(crate) fn rust_path<'a>(
         .map_or(default, |(_, rust)| rust)
 }
 
-/// The package whose layer declares `component`'s interface, what every
-/// emitter asks: a policy's, its target's (beside the outputs it names,
-/// whatever package declares the policy); any other component's, its own.
-/// A policy whose target none of `components` owns is refused.
+/// What a generation generates: an application's components
+/// ([`application`]), or its policies alone, their ends references read
+/// from their own crates' layers (decision 14.153, [`crate::policies`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Generation {
+    Ordinary,
+    PoliciesAlone,
+}
+
+/// The layer a component's interface and its choices are declared in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Home<'a> {
+    /// A package's own layer, at the path the generation names for it.
+    Package(&'a str),
+    /// The wiring crate's one layer, `crate::domain`, in a generation of
+    /// policies alone: every package's types are foreign to it.
+    Wiring,
+}
+
+impl<'a> Home<'a> {
+    /// Whether this is `package`'s own layer, whose types it names bare.
+    pub(crate) fn holds(self, package: &str) -> bool {
+        self == Home::Package(package)
+    }
+
+    /// The package whose layer this is; none for the wiring layer.
+    pub(crate) fn package(self) -> Option<&'a str> {
+        match self {
+            Home::Package(package) => Some(package),
+            Home::Wiring => None,
+        }
+    }
+
+    /// Its Rust path: a package's as `domain` names it (`crate::domain`
+    /// when it names none), the wiring layer's `crate::domain`.
+    pub(crate) fn path(self, domain: &[(&'a str, &'a str)]) -> &'a str {
+        match self {
+            Home::Package(package) => rust_path(domain, package, DOMAIN),
+            Home::Wiring => DOMAIN,
+        }
+    }
+}
+
+/// The layer that declares `component`'s interface, what every emitter
+/// asks: in a generation of policies alone, a policy's is the wiring
+/// layer; else a policy's is its target's package's (beside the outputs it
+/// names, whatever package declares the policy), and any other component's
+/// its own. A policy whose target none of `components` owns is refused.
 pub(crate) fn home<'a>(
     component: &'a Component,
     components: &'a [Component],
-) -> Result<&'a str, crate::error::MarkupError> {
-    Ok(match component.kind {
-        ComponentKind::Policy => component.target(components)?.anchor.package_name(),
-        _ => component.anchor.package_name(),
+    generation: Generation,
+) -> Result<Home<'a>, crate::error::MarkupError> {
+    Ok(match (component.kind, generation) {
+        (ComponentKind::Policy, Generation::PoliciesAlone) => Home::Wiring,
+        (ComponentKind::Policy, Generation::Ordinary) => {
+            Home::Package(component.target(components)?.anchor.package_name())
+        }
+        _ => Home::Package(component.anchor.package_name()),
     })
 }
 
@@ -1396,11 +1510,10 @@ struct Adapter {
 }
 
 impl Adapter {
-    /// `component`'s adapter, its interface in the layer of `home`
-    /// ([`home`]).
-    fn of(component: &Component, home: &str, domain: &[(&str, &str)]) -> Adapter {
-        let layer: syn::Path =
-            syn::parse_str(rust_path(domain, home, DOMAIN)).expect("a path that parses");
+    /// `component`'s adapter, its interface in the layer at the Rust path
+    /// `layer` (its [`home`]'s).
+    fn of(component: &Component, layer: &str) -> Adapter {
+        let layer: syn::Path = syn::parse_str(layer).expect("a path that parses");
         let module = format_ident!("{}", component.default_module());
         let default = format_ident!("{}", component.default_impl());
         let name = ident(&component.name);
@@ -1503,7 +1616,10 @@ fn aggregate_imports(component: &Component, markup: &mut Vec<&'static str>) {
 /// An aggregate's adapter: a handler per input, delegating to its
 /// interface, and the kernel's traits ([`crate::kernel::aggregate`]).
 fn aggregate_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStream {
-    let adapter = Adapter::of(component, component.anchor.package_name(), domain);
+    let adapter = Adapter::of(
+        component,
+        rust_path(domain, component.anchor.package_name(), DOMAIN),
+    );
     let snapshots = snapshots(component, &adapter, domain);
     let declaration = adapter.declaration(component);
     let Adapter {
@@ -1558,7 +1674,10 @@ fn process_manager_adapter(
     paths: &crate::Paths,
     domain: &[(&str, &str)],
 ) -> Result<TokenStream, CodegenError> {
-    let adapter = Adapter::of(component, component.anchor.package_name(), domain);
+    let adapter = Adapter::of(
+        component,
+        rust_path(domain, component.anchor.package_name(), DOMAIN),
+    );
     let snapshots = snapshots(component, &adapter, domain);
     let declaration = adapter.declaration(component);
     let Adapter {
@@ -1570,7 +1689,7 @@ fn process_manager_adapter(
     let Some(sources) = sources else {
         return Ok(quote!());
     };
-    let home = component.anchor.package_name();
+    let home = Home::Package(component.anchor.package_name());
     let handled = (component.handles.iter())
         .map(|event| crate::rust::at_home(event, home, paths))
         .collect::<Result<Vec<_>, _>>()?;
@@ -1821,15 +1940,14 @@ fn remote_aggregate(component: &Component) -> TokenStream {
 /// output in the arm its target declares, and, when its interface has one
 /// (a policy of one source), its one `#[on_refused]` callback delegating to
 /// the interface's `refused`.
-fn policy_adapter(
+pub(crate) fn policy_adapter(
     component: &Component,
     components: &[Component],
     refused: bool,
-    paths: &crate::Paths,
-    domain: &[(&str, &str)],
+    home: Home,
+    (paths, domain): (&crate::Paths, &[(&str, &str)]),
 ) -> Result<TokenStream, CodegenError> {
-    let home = home(component, components)?;
-    let adapter = Adapter::of(component, home, domain);
+    let adapter = Adapter::of(component, home.path(domain));
     let declaration = adapter.declaration(component);
     let Adapter {
         interface, head, ..
@@ -1908,7 +2026,10 @@ fn policy_adapter(
 }
 
 fn projector_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStream {
-    let adapter = Adapter::of(component, component.anchor.package_name(), domain);
+    let adapter = Adapter::of(
+        component,
+        rust_path(domain, component.anchor.package_name(), DOMAIN),
+    );
     let declaration = adapter.declaration(component);
     let Adapter {
         interface, head, ..
@@ -1978,9 +2099,10 @@ pub fn markup_domain_with(
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
     let paths = crate::Paths::of(wire, domain);
     for component in application(&components) {
-        let methods = interface_methods(component, &components, &paths)?;
+        let home = home(component, &components, Generation::Ordinary)?;
+        let methods = interface_methods(component, &components, home, &paths)?;
         let layer = packages
-            .entry(home(component, &components)?.to_string())
+            .entry(home.package().unwrap_or_default().to_string())
             .or_default();
         if component.kind.is_stateful() && component.name == component.anchor.name() {
             return Err(crate::error::ProtoError::StateName {
@@ -1998,7 +2120,7 @@ pub fn markup_domain_with(
                 names.extend(refusal_choice(component, target));
                 Some(crate::rust::policy_choices(
                     component,
-                    target,
+                    (target, home),
                     &components,
                     &paths,
                 )?)

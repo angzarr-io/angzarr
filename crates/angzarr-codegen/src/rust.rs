@@ -25,6 +25,7 @@ use crate::common::{
     refusal_reason, screaming, snake, upper_camel, wire_name,
 };
 use crate::model::{COVER, DURATION, Package, TIMESTAMP, UUID};
+use crate::scaffold::Home;
 
 /// The runtime crate the generated code targets, as its Rust identifier:
 /// every path into it and the prose naming it in generated docs are built
@@ -186,6 +187,19 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
     for interface in &package.interfaces {
         out.push('\n');
         out.push_str(interface);
+    }
+    out
+}
+
+/// The wiring layer (decision 14.153): its handler context and `Bug`, then
+/// `items`, each policy's choices and interface, as source.
+pub(crate) fn wiring_layer(items: &[String]) -> String {
+    let file: syn::File =
+        syn::parse2(handler_context(true)).expect("the emitter writes valid Rust");
+    let mut out = prettyplease::unparse(&file);
+    for item in items.iter().filter(|i| !i.is_empty()) {
+        out.push('\n');
+        out.push_str(item);
     }
     out
 }
@@ -875,19 +889,20 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
 /// either is exhaustive, so an arm missing from the callback does not
 /// compile. What its reactions send is held by `markup::Sends` over
 /// `<Policy>Sends`, what its callback answers over `<Policy>RefusalSends`
-/// ([`refusal_sends_marker`]); a type of another package's layer is named
-/// at that layer's path in `paths`.
+/// ([`refusal_sends_marker`]); they are declared in the layer `home`
+/// ([`crate::scaffold::home`]), and a type it does not hold is named at its
+/// package's layer's path in `paths`.
 pub(crate) fn policy_choices(
     policy: &crate::model::Component,
-    target: &crate::model::Component,
+    (target, home): (&crate::model::Component, Home),
     pool: &[crate::model::Component],
     paths: &crate::Paths,
 ) -> Result<String, crate::CodegenError> {
-    let marker = sends_marker(policy, target);
+    let marker = sends_marker(policy, target, home, paths)?;
     let refusal_marker = crate::scaffold::refusal_choice(policy, target)
-        .map(|_| refusal_sends_marker(policy, target, pool, paths))
+        .map(|_| refusal_sends_marker(policy, home, pool, paths))
         .transpose()?;
-    let choices = sent_refusal_choices(policy, target);
+    let choices = sent_refusal_choices(policy, target, home, paths)?;
     let items = quote! {
         #marker
 
@@ -911,12 +926,11 @@ pub(crate) fn refusal_sends_marker_name(policy: &crate::model::Component) -> Str
 /// What `policy`'s refusal callback answers (decision 14.140), the marker
 /// its `Outputs` carry: `Sends<C>` for each command or fact its `sends`
 /// lists, of any aggregate in `pool`, its source's facts (a compensation)
-/// among them, and for `Unsendable`. A type of a package other than
-/// `target`'s, whose layer this is, is named at that package's domain path,
-/// which `paths` must give.
+/// among them, and for `Unsendable`. A type `home`, the layer this is, does
+/// not hold is named at its package's domain path, which `paths` must give.
 fn refusal_sends_marker(
     policy: &crate::model::Component,
-    target: &crate::model::Component,
+    home: Home,
     pool: &[crate::model::Component],
     paths: &crate::Paths,
 ) -> Result<TokenStream, crate::CodegenError> {
@@ -926,24 +940,17 @@ fn refusal_sends_marker(
         policy.name
     );
     let marker = format_ident!("{}", refusal_sends_marker_name(policy));
-    all_sends_marker(
-        &marker,
-        policy,
-        target.anchor.package_name(),
-        pool,
-        paths,
-        &doc,
-    )
+    all_sends_marker(&marker, policy, home, pool, paths, &doc)
 }
 
 /// The marker `marker`, documented `doc`: `Sends<C>` for each command or
 /// fact `sender`'s `sends` lists, of any aggregate in `pool`, and for
-/// `Unsendable`. A type of a package other than `home`, whose layer this
-/// is, is named at that package's domain path, which `paths` must give.
+/// `Unsendable`. A type `home`, the layer this is, does not hold is named
+/// at its package's domain path, which `paths` must give.
 fn all_sends_marker(
     marker: &syn::Ident,
     sender: &crate::model::Component,
-    home: &str,
+    home: Home,
     pool: &[crate::model::Component],
     paths: &crate::Paths,
     doc: &str,
@@ -969,29 +976,29 @@ fn all_sends_marker(
     })
 }
 
-/// `message`'s domain type as the layer of the package `home` names it:
-/// its name in that package's own layer, else at its package's domain path
-/// in `paths`, refused where `paths` gives none.
+/// `message`'s domain type as the layer `home` names it: its name in its
+/// package's own layer, else at its package's domain path in `paths`,
+/// refused where `paths` gives none.
 pub(crate) fn at_home(
     message: &MessageDescriptor,
-    home: &str,
+    home: Home,
     paths: &crate::Paths,
 ) -> Result<TokenStream, crate::CodegenError> {
     layer_item(message, message.name(), home, paths)
 }
 
-/// The item `local` of the layer of `of`'s package as the layer of the
-/// package `home` names it: bare in its own layer, else at that package's
-/// domain path in `paths`, refused, naming `of`, where `paths` gives none.
+/// The item `local` of the layer of `of`'s package as the layer `home`
+/// names it: bare in its own layer, else at that package's domain path in
+/// `paths`, refused, naming `of`, where `paths` gives none.
 pub(crate) fn layer_item(
     of: &MessageDescriptor,
     local: &str,
-    home: &str,
+    home: Home,
     paths: &crate::Paths,
 ) -> Result<TokenStream, crate::CodegenError> {
     let name = ident(local);
     let package = of.package_name();
-    if package == home {
+    if home.holds(package) {
         return Ok(quote!(#name));
     }
     let path = paths
@@ -1007,7 +1014,7 @@ pub(crate) fn layer_item(
 /// [`at_home`] as the text a signature carries: the path without spacing.
 pub(crate) fn at_home_text(
     message: &MessageDescriptor,
-    home: &str,
+    home: Home,
     paths: &crate::Paths,
 ) -> Result<String, crate::CodegenError> {
     Ok(at_home(message, home, paths)?.to_string().replace(' ', ""))
@@ -1026,7 +1033,7 @@ pub(crate) fn process_manager_choices(
     pool: &[crate::model::Component],
     paths: &crate::Paths,
 ) -> Result<String, crate::CodegenError> {
-    let home = manager.anchor.package_name();
+    let home = Home::Package(manager.anchor.package_name());
     let doc = format!(
         " What {} sends, as its `sends` in the proto declares: the marker its \
          `Managed` answers carry.",
@@ -1054,7 +1061,7 @@ fn managed_refusal_choices(
     let Some(name) = crate::scaffold::managed_refusal_choice(manager, pool) else {
         return Ok(quote!());
     };
-    let home = manager.anchor.package_name();
+    let home = Home::Package(manager.anchor.package_name());
     let typed =
         |message: &MessageDescriptor| -> Result<(syn::Ident, TokenStream), crate::CodegenError> {
             Ok((ident(message.name()), at_home(message, home, paths)?))
@@ -1118,41 +1125,56 @@ pub(crate) fn sends_marker_name(policy: &crate::model::Component) -> String {
 /// input of `target` its `sends` lists, and for `Unsendable`, so even one
 /// output is held by the bound. It is the domain layer's, not any
 /// implementation's: every implementation of the policy sends exactly what
-/// the proto declares, and no Rust code beside the proto adds a send.
-fn sends_marker(policy: &crate::model::Component, target: &crate::model::Component) -> TokenStream {
+/// the proto declares, and no Rust code beside the proto adds a send. Each
+/// input is named as the layer `home` names it.
+fn sends_marker(
+    policy: &crate::model::Component,
+    target: &crate::model::Component,
+    home: Home,
+    paths: &crate::Paths,
+) -> Result<TokenStream, crate::CodegenError> {
     let marker = format_ident!("{}", sends_marker_name(policy));
     let root = root();
-    let sent: Vec<syn::Ident> = crate::common::sent(policy, target)
-        .map(|i| format_ident!("{}", i.message.name()))
-        .collect();
+    let sent = crate::common::sent(policy, target)
+        .map(|i| at_home(&i.message, home, paths))
+        .collect::<Result<Vec<_>, _>>()?;
     let doc = format!(
         " What {} sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.",
         policy.name
     );
-    quote! {
+    Ok(quote! {
         #[doc = #doc]
         pub enum #marker {}
 
         #(impl #root::markup::Sends<#sent> for #marker {})*
         impl #root::markup::Sends<#root::markup::Unsendable> for #marker {}
-    }
+    })
 }
 
 /// `<Policy>Command` and `<Policy>Refusal` of [`policy_choices`], when a
-/// command `policy` sends can refuse.
+/// command `policy` sends can refuse, each type as the layer `home` names
+/// it.
 fn sent_refusal_choices(
     policy: &crate::model::Component,
     target: &crate::model::Component,
-) -> TokenStream {
+    home: Home,
+    paths: &crate::Paths,
+) -> Result<TokenStream, crate::CodegenError> {
     let Some(name) = crate::scaffold::refusal_choice(policy, target) else {
-        return quote!();
+        return Ok(quote!());
     };
     let name = format_ident!("{name}");
     let command = format_ident!("{}", crate::scaffold::sent_command_name(policy));
-    let commands: Vec<MessageDescriptor> = crate::common::sent_refusals(policy, target)
-        .map(|i| i.message.clone())
-        .collect();
-    let refusals = crate::common::sent_refusal_messages(policy, target);
+    let typed =
+        |message: &MessageDescriptor| -> Result<(syn::Ident, TokenStream), crate::CodegenError> {
+            Ok((ident(message.name()), at_home(message, home, paths)?))
+        };
+    let commands = crate::common::sent_refusals(policy, target)
+        .map(|i| typed(&i.message))
+        .collect::<Result<Vec<_>, _>>()?;
+    let refusals = (crate::common::sent_refusal_messages(policy, target).iter())
+        .map(typed)
+        .collect::<Result<Vec<_>, _>>()?;
     let command_doc = format!(
         " A command {} sends that can refuse: what its refusal callback is handed refused.",
         policy.name
@@ -1161,10 +1183,10 @@ fn sent_refusal_choices(
         " A typed refusal of a command {} sends: what its one refusal callback is handed.",
         policy.name
     );
-    let commands = plain_enum(&command, &commands, &command_doc);
-    let choice = plain_enum(&name, &refusals, &refusal_doc);
+    let commands = typed_enum(&command, &commands, &command_doc);
+    let choice = typed_enum(&name, &refusals, &refusal_doc);
     let root = root();
-    quote! {
+    Ok(quote! {
         #commands
 
         #choice
@@ -1185,7 +1207,7 @@ fn sent_refusal_choices(
                 Ok((command, refusal))
             }
         }
-    }
+    })
 }
 
 /// The `Payload` of the enum `name` of `variants`: each variant packed as
