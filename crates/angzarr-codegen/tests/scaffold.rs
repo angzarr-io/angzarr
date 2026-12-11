@@ -426,16 +426,16 @@ fn test_adapters_match_the_golden_file() {
     golden("buyin.adapters.rs", &source);
 }
 
-/// Each policy's adapter is its kernel `Policy` over its source and target
-/// types; its name, aggregates and what it sends (decision 14.126), by full
+/// Each policy's adapter is its kernel `Policy` over its source's and its
+/// target's domain types (`<Source>Event`, `<Target>Output`); its name, aggregates and what it sends (decision 14.126), by full
 /// name, are its generated descriptor's (ruling R9).
 #[test]
 fn test_adapters_name_each_policy_by_its_aggregates() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
     let flat = squash(&source);
     for name in [
-        "Policy for BuyInWalletPolicy<I> { type Sources = BuyIn; type Target = Wallet;",
-        "Policy for WalletTablePolicy<I> { type Sources = Wallet; type Target = Table;",
+        "Policy for BuyInWalletPolicy<I> { type Sources = BuyInEvent; type Target = WalletOutput;",
+        "Policy for WalletTablePolicy<I> { type Sources = WalletEvent; type Target = TableOutput;",
     ] {
         let name = squash(name);
         assert!(flat.contains(&name), "{name}:\n{source}");
@@ -506,7 +506,7 @@ fn test_a_policys_adapter_names_each_of_its_sources() {
     const MULTI: &[&str] = &["multi/v1/multi.proto"];
     let source = adapters(&descriptors(MULTI), MULTI, &[]).unwrap();
     let flat = squash(&source);
-    let declaration = "typeSources=(Order,Returns);typeTarget=Inventory;";
+    let declaration = "typeSources=(OrderEvent,ReturnsEvent);typeTarget=InventoryOutput;";
     assert!(flat.contains(declaration), "{source}");
 }
 
@@ -710,7 +710,7 @@ fn test_adapters_forward_each_handlers_context() {
     let reaction = methods(policy)[0];
     assert_eq!(
         text(&reaction.sig.output),
-        "->::core::result::Result<Commands<Wallet>,Report>"
+        "->::core::result::Result<Commands<WalletOutput>,Report>"
     );
     // Its outputs become the kernel's commands; a bug, or a root its
     // outputs could not derive, its report.

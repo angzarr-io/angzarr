@@ -470,6 +470,12 @@ impl ::angzarr_embedded::Payload for CatalogEvent {
         [::angzarr_embedded::markup::type_url_of::<ItemListed>()].to_vec()
     }
 }
+impl ::angzarr_embedded::markup::EventSource for CatalogEvent {
+    const AGGREGATE: &'static str = "catalog";
+    fn event_types() -> Vec<String> {
+        vec!["shapes.catalog.v1.ItemListed".to_string()]
+    }
+}
 /// A bug of the handler refusing with this, as it fails:
 /// `Failed::Bug`.
 impl ::core::convert::From<Bug> for Failed<ItemRefused> {

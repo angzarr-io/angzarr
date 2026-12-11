@@ -1,0 +1,19 @@
+# The wiring app's config: both aggregates and the two policies between
+# them in process, each listed by its component name, the store in memory.
+# Each crate contributes its own register(); the host composes them.
+schema_version: 1
+component:
+  - name: approvals
+    language: rust
+    kind: aggregate
+  - name: scheduler
+    language: rust
+    kind: aggregate
+  - name: policy-approvals-scheduler
+    language: rust
+    kind: policy
+  - name: policy-scheduler-approvals
+    language: rust
+    kind: policy
+store:
+  in_memory: true

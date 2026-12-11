@@ -1359,6 +1359,15 @@ impl ::angzarr_embedded::Payload for LedgerEvent {
             .to_vec()
     }
 }
+impl ::angzarr_embedded::markup::EventSource for LedgerEvent {
+    const AGGREGATE: &'static str = "ledger";
+    fn event_types() -> Vec<String> {
+        vec![
+            "kinds.v1.Posted".to_string(), "kinds.v1.Noted".to_string(),
+            "kinds.v1.Cleared".to_string(), "kinds.v1.Closed".to_string()
+        ]
+    }
+}
 /// A command of Audit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AuditCommand {
@@ -1496,6 +1505,12 @@ impl ::angzarr_embedded::Payload for AuditEvent {
     }
     fn type_urls() -> Vec<String> {
         [::angzarr_embedded::markup::type_url_of::<Audited>()].to_vec()
+    }
+}
+impl ::angzarr_embedded::markup::EventSource for AuditEvent {
+    const AGGREGATE: &'static str = "audit";
+    fn event_types() -> Vec<String> {
+        vec!["kinds.v1.Audited".to_string()]
     }
 }
 /// A bug of the handler refusing with this, as it fails:

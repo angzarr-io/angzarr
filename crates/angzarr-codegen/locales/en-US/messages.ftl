@@ -18,6 +18,7 @@ well-known-type = { $message }.{ $field } is a { $type_name }; only google.proto
 enum-zero = { $enum_name }'s zero value is { $value }; name it *_UNSPECIFIED
 no-wire-path = no Rust path is given for the prost types of package { $package }
 no-domain-path = { $message } holds types of package { $package }, but no Rust path is given for its domain layer
+policy-name-taken = { $first } and { $second } are both named { $name }, which one generation declares once; rename one
 scaffold-impl-not-found = { $path } holds no decorated impl of { $component }; it is left as it is
 reserved-name = { $message } is named { $name }, which the generated domain layer gives the runtime's own { $name }; rename it
 component-name = { $component }'s name "{ $name }" is not lower-case letters, digits and -, starting with a letter; every component declares its component_name

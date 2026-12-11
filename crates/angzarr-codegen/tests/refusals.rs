@@ -50,11 +50,12 @@ fn test_the_kinds_adapters_match_the_golden_file() {
 
 /// A policy's generated descriptor declares what its declaration's
 /// `sends` lists (decision 14.126), so the embedded runtime holds its
-/// outputs to it; its adapter names its source and target types alone.
+/// outputs to it; its adapter names its source and target alone, by their
+/// domain layers' event and output choices.
 #[test]
 fn test_a_policys_adapter_declares_its_sends() {
     let source = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
-    let declaration = squash("type Sources = Ledger; type Target = Audit;");
+    let declaration = squash("type Sources = LedgerEvent; type Target = AuditOutput;");
     assert!(squash(&source).contains(&declaration), "{source}");
     let Some(angzarr_proto::v1::component_descriptor::Kind::Policy(policy)) =
         described(&[KINDS], "policy-ledger-audit").kind

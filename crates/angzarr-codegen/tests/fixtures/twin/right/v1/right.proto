@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+// The other TwinPolicy (left/v1 has the first).
+package twin.right.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message RightState {
+  option (io.angzarr.v1.component) = {
+    component_name: "right"
+    aggregate: {aggregate: "right"}
+  };
+}
+
+message Note {
+  option (io.angzarr.v1.fact) = {
+    component: "twin.right.v1.RightState"
+    emits: ["twin.right.v1.Noted"]
+  };
+}
+
+message Noted {
+  option (io.angzarr.v1.event) = {component: "twin.right.v1.RightState"};
+  option (io.angzarr.v1.event) = {component: "twin.right.v1.TwinPolicy"};
+}
+
+message TwinPolicy {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-right-right"
+    policy: {output_aggregate: "right", sends: ["twin.right.v1.Note"]}
+  };
+}

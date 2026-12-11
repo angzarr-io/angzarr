@@ -98,17 +98,26 @@ fn handler(file: &syn::File, name: &str) -> syn::TraitItemFn {
         .unwrap_or_else(|| panic!("no handler {name}"))
 }
 
-/// The items of the generated module `adapters`.
+/// The items of the generated module `adapters`, with those of each
+/// package's module in it (the adapters over layers at several paths).
 fn adapter_items(w: &mut Generator) -> Vec<syn::Item> {
     let source = w.interfaces().adapters.clone();
     let file = syn::parse_file(&source).unwrap_or_else(|e| panic!("{e}:\n{source}"));
-    file.items
+    let items = file
+        .items
         .into_iter()
         .find_map(|item| match item {
             syn::Item::Mod(m) if m.ident == "adapters" => m.content.map(|(_, items)| items),
             _ => None,
         })
-        .expect("the adapters module")
+        .expect("the adapters module");
+    items
+        .into_iter()
+        .flat_map(|item| match item {
+            syn::Item::Mod(m) => m.content.map(|(_, items)| items).unwrap_or_default(),
+            other => vec![other],
+        })
+        .collect()
 }
 
 /// The inherent impl of the component `name`'s adapter, over its

@@ -1,7 +1,8 @@
 //! The generated layer names only angzarr-embedded's public, documented
 //! API: every path into the runtime's crates in the generated domain
 //! layers, adapters, registrations and descriptors of the fixtures and the
-//! spec's blackjack protos is one of [`ALLOWED`], and none is a `__`
+//! spec's blackjack protos, and in a wiring crate's layer of policies alone,
+//! is one of [`ALLOWED`], and none is a `__`
 //! item. A hand-written component can name everything generated code
 //! does, so generated and hand-written code stay interchangeable.
 
@@ -9,7 +10,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use angzarr_codegen::{adapters, descriptors_rs, markup_domain_with, register};
+use angzarr_codegen::{adapters, descriptors_rs, markup_domain_with, policies, register};
 use common::*;
 use proc_macro2::{TokenStream, TokenTree};
 
@@ -185,6 +186,21 @@ fn generated_with(
     sources
 }
 
+/// A wiring crate's layer, adapters and registration (decision 14.153).
+fn wiring() -> Vec<String> {
+    const WIRING: &[&str] = &[
+        "wiring/approvals/v1/approvals.proto",
+        "wiring/scheduler/v1/scheduler.proto",
+        "wiring/policies/v1/policies.proto",
+    ];
+    let domain = [
+        ("wiring.approvals.v1", "::wa::domain"),
+        ("wiring.scheduler.v1", "::ws::domain"),
+    ];
+    let layer = policies(&descriptors(WIRING), WIRING, &domain, "1.0.0").unwrap();
+    vec![layer.domain, layer.adapters, layer.register]
+}
+
 #[test]
 fn test_generated_code_names_only_the_runtimes_public_api() {
     let mut found = BTreeSet::new();
@@ -218,6 +234,7 @@ fn test_generated_code_names_only_the_runtimes_public_api() {
             ],
             &[],
         ),
+        wiring(),
     ]
     .concat()
     {
