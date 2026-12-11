@@ -36,6 +36,15 @@ runtime is retired and to be brought back (README, "Retired").
   copyleft fails the gate. Changing `deny.toml` needs a stated reason.
 - **Crates know no application.** Anything specific to one application belongs in
   that application's repository.
+- **angzarr is a library; the host is in control (IoC).** A crate never opens its
+  own connections or clients, reads env vars, config files or well-known paths,
+  starts a runtime or threads, installs global state (subscriber, panic hook,
+  signal handler), or binds a socket. It takes them from the host (a NATS client,
+  a tonic channel or listener, held-open DB connections, a `Wait`, a meter), and
+  every default is overridable. Opt-in launching (the child host) is allowed.
+  Tests build a component the way a host does, passing in what it uses, and
+  where a resource is the contract (connections opened, threads started) a test
+  counts it: results alone never show a per-call connection.
 - A crate that touches files does it through rust-support's `file_system::Fs`
   (as `sqlite-store-opener` does), and a test's files live under a
   `file_system::Rooted::temp` filesystem or a `test_dir::TestDir`, never a bare
