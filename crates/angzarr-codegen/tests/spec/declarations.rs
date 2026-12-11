@@ -126,6 +126,45 @@ fn with_state(
     }
 }
 
+/// An aggregate component `name` owning `aggregate`, anchored in `package`
+/// (C-1111).
+#[given(
+    regex = r#"^an aggregate component "([\w-]+)" owning aggregate "([\w-]+)" in package "(\w+)"$"#
+)]
+fn in_package(w: &mut Generator, name: String, aggregate: String, package: String) {
+    let anchor = format!("{package}.{}", crate::world::anchor_of(&name));
+    w.declare(&name, &anchor, "AGGREGATE").aggregate = Some(aggregate);
+}
+
+/// The command, fact or refusal `message` of `component`, in `package`, the
+/// package its name gives. A refusal is refused by a command of the
+/// component's own package (C-1111).
+#[given(
+    regex = r#"^the (command|fact|refusal) "([^"]+)" of "([\w-]+)" is declared in package "(\w+)"$"#
+)]
+fn declared_in(
+    w: &mut Generator,
+    kind: String,
+    message: String,
+    component: String,
+    package: String,
+) {
+    let message = full(&message);
+    assert_eq!(
+        message.rsplit_once('.').map(|(p, _)| p),
+        Some(package.as_str())
+    );
+    if kind != "refusal" {
+        w.input(&message, &component).fact = kind == "fact";
+        return;
+    }
+    let anchor = w.named(&component);
+    let own = anchor.rsplit_once('.').map(|(p, _)| p).unwrap_or_default();
+    let command = format!("{own}.RefusingCommand");
+    w.input(&command, &component).refuses.push(message.clone());
+    w.protos.message(&message);
+}
+
 /// An aggregate or a process manager component, named by its aggregate (the
 /// outline of C-0716 leaves a trailing space where its row names no
 /// events).

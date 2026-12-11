@@ -194,6 +194,13 @@ fn error_naming(w: &mut Generator, name: String, rest: String) {
         Some(why(|m| matches!(m, MarkupError::UnknownRefusal { .. })))
     } else if rest.contains("its refuses type") {
         Some(why(|m| matches!(m, MarkupError::ForeignRefusal { .. })))
+    } else if rest.contains("its aggregate's package") {
+        Some(why(|m| {
+            matches!(
+                m,
+                MarkupError::ForeignInput { .. } | MarkupError::ForeignRefusal { .. }
+            )
+        }))
     } else if rest.contains(": it names no event") {
         Some(why(|m| matches!(m, MarkupError::NoEvent { .. })))
     } else if rest.contains(": it has no owner") {
