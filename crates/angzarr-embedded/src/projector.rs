@@ -51,7 +51,6 @@ use super::error::KernelError;
 use super::handle::Wait;
 use super::misconfigured::Misconfigured;
 use super::store::{ReadStore, ReadUnit, Slice, Store, StoreError, StreamRef};
-use super::upcast::upcast_pages;
 
 /// A projector caught up from a store: every stream of its sources, an
 /// edition's forked stream as a stream of its own, handed what it has not
@@ -178,15 +177,12 @@ pub(super) async fn project_request(
     pages: Vec<EventPage>,
     next_sequence: u64,
 ) -> Result<ProjectRequest, KernelError> {
-    let pages = match catalog.upcast_port(&cover.aggregate) {
-        None => pages,
-        Some(port) => upcast_pages(port, &cover.aggregate, &pages)
-            .await
-            .map_err(|error| KernelError::Upcast {
-                stream: cover.clone(),
-                error,
-            })?,
-    };
+    let pages = (catalog.upcast_pages(&cover.aggregate, pages).await).map_err(|error| {
+        KernelError::Upcast {
+            stream: cover.clone(),
+            error,
+        }
+    })?;
     let pages = pages
         .into_iter()
         .filter(|page| {
