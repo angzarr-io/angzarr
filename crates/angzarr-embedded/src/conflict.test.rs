@@ -602,6 +602,22 @@ fn the_window_cap_is_a_thousand_events_by_default() {
     assert_eq!(orders.seen()[0].window.len(), 3);
 }
 
+/// Why: a host that sets the cap (AppBuilder::window_cap) must be able to
+/// see the kernel it built took it; the kernel tells its cap, the default
+/// until set.
+#[test]
+fn the_kernel_tells_the_window_cap_it_judges_by() {
+    let store = store_at_three();
+    let registry = registry_of(
+        Orders::new(&store),
+        ConflictMode::Unspecified,
+        ConflictMode::Unspecified,
+    );
+    let kernel = crate::Kernel::new(&registry);
+    assert_eq!(kernel.window_capped_at(), crate::DEFAULT_WINDOW_CAP);
+    assert_eq!(kernel.window_cap(2).window_capped_at(), 2);
+}
+
 // ---------------------------------------------------------------- refusals
 
 /// C-1022: a refusal the command declares is the business's answer, OK

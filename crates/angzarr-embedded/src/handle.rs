@@ -602,6 +602,12 @@ impl<'k> Kernel<'k> {
         self
     }
 
+    /// How many events long a stale command's window may be before it is
+    /// the mismatch ([`Kernel::window_cap`]).
+    pub fn window_capped_at(&self) -> u64 {
+        self.window_cap
+    }
+
     /// Writes each dead letter's line to `log` as well
     /// ([`DeadLetterLog`]): an operator's alert, beside the store, which
     /// keeps the letter, and the call, which answers it.

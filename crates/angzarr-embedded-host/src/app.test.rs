@@ -2072,6 +2072,7 @@ mod hosted {
         assert_eq!(*published.0.lock().unwrap(), [player()]);
         assert_eq!(metrics.depths("player"), [0]);
         assert_eq!(app.kernel().sync_deadline(), Some(Duration::from_secs(7)));
+        assert_eq!(app.kernel().window_capped_at(), 3, "the window cap");
         app.shutdown().await;
     }
 
