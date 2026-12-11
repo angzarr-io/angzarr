@@ -315,7 +315,7 @@ pub mod adapters {
     for BuyIn<I> {
         const AGGREGATE: &'static str = "buyin";
         type Event = BuyInEvent;
-        type Sources = (Wallet, Table);
+        type Sources = (WalletEvent, TableEvent);
         fn apply(
             state: &mut Self,
             event: &BuyInEvent,

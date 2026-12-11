@@ -160,6 +160,7 @@ fn fold(component: &Component, arms: impl Iterator<Item = TokenStream>) -> Token
 /// What a process manager's adapter (`head`) implements of the kernel
 /// (decisions 14.118, 14.136): `State` as an aggregate's, its
 /// `markup::ProcessManager` (its aggregate, own events and `sources`, each
+/// the domain layer's `<Aggregate>Event` of a source, each
 /// own event folded by `interface`'s `apply_*`, each handled event decoded
 /// as its type in `handled` (as its layer names it) and handed to
 /// `interface`'s handler, and its one refusal callback, when
@@ -169,7 +170,7 @@ pub(crate) fn process_manager(
     component: &Component,
     head: &Head,
     interface: &TokenStream,
-    (sources, handled): (&[syn::Ident], &[TokenStream]),
+    (sources, handled): (&[TokenStream], &[TokenStream]),
     refused: bool,
 ) -> TokenStream {
     let (root, m) = (root(), markup());
@@ -350,11 +351,11 @@ pub(crate) fn policy(
 }
 
 /// A projector adapter's (`head`'s) `markup::AsyncProjector`: each event it
-/// projects decoded and handed to its inherent projection.
-pub(crate) fn projector(component: &Component, head: &Head) -> TokenStream {
+/// projects decoded as its type in `events` (as its layer names it) and
+/// handed to its inherent projection.
+pub(crate) fn projector(component: &Component, head: &Head, events: &[TokenStream]) -> TokenStream {
     let (root, m) = (root(), markup());
-    let projections = component.events.iter().map(|e| {
-        let ty = ident(e.name());
+    let projections = component.events.iter().zip(events).map(|(e, ty)| {
         let method = format_ident!("{}", crate::scaffold::method(e.name()));
         quote! {
             match #m::decode_message::<#ty>(event) {

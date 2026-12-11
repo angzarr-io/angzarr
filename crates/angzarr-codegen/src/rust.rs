@@ -206,7 +206,7 @@ pub(crate) fn wiring_layer(items: &[String]) -> String {
 
 /// The `DomainMessage` impl of every aggregate's and process manager's
 /// anchor, and every input, refusal and event of the package's
-/// components, each once.
+/// components this layer holds, each once.
 fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
     let mut items = TokenStream::new();
     let mut messages: Vec<&MessageDescriptor> = Vec::new();
@@ -223,7 +223,9 @@ fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
                     .flat_map(|i| std::iter::once(&i.message).chain(&i.refuses)),
             )
             .chain(&component.events);
-        for message in declared {
+        // Only a type this layer holds: a projector's event an owner of
+        // another package folds is that owner's, with its impl there.
+        for message in declared.filter(|m| package.messages.contains(m)) {
             if !messages.contains(&message) {
                 messages.push(message);
             }

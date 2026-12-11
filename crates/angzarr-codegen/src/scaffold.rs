@@ -339,29 +339,39 @@ fn interface_methods(
     paths: &crate::Paths,
 ) -> Result<Vec<Method>, CodegenError> {
     match component.kind {
-        ComponentKind::Projector => Ok(projector_methods(component)),
+        ComponentKind::Projector => projector_methods(component, paths),
         ComponentKind::Policy => policy_methods(component, pool, home, paths),
         ComponentKind::ProcessManager => process_manager_methods(component, pool, paths),
         ComponentKind::Aggregate => Ok(aggregate_methods(component)),
     }
 }
 
-/// A projector's interface: a projection per event.
-fn projector_methods(component: &Component) -> Vec<Method> {
-    let projections = component.events.iter().map(|event| Method {
-        name: method(event.name()),
-        receiver: "&mut self",
-        params: vec![
-            param("event", format!("&{}", event.name())),
-            param("ctx", "&ProjectionContext"),
-        ],
-        returns: Some("Result<(), Bug>".to_string()),
-        asynchronous: true,
-        refused: false,
-        body: None,
-        default: None,
-    });
-    projections.collect()
+/// A projector's interface: a projection per event, in its own package's
+/// layer, an event of another package (its aggregate's) named at that
+/// package's layer in `paths`.
+fn projector_methods(
+    component: &Component,
+    paths: &crate::Paths,
+) -> Result<Vec<Method>, CodegenError> {
+    let home = Home::Package(component.anchor.package_name());
+    let mut projections = Vec::with_capacity(component.events.len());
+    for event in &component.events {
+        let ty = crate::rust::at_home_text(event, home, paths)?;
+        projections.push(Method {
+            name: method(event.name()),
+            receiver: "&mut self",
+            params: vec![
+                param("event", format!("&{ty}")),
+                param("ctx", "&ProjectionContext"),
+            ],
+            returns: Some("Result<(), Bug>".to_string()),
+            asynchronous: true,
+            refused: false,
+            body: None,
+            default: None,
+        });
+    }
+    Ok(projections)
 }
 
 /// A policy's interface: a reaction per event, each a pure function of the
@@ -1175,12 +1185,32 @@ fn first_message(sig: &syn::Signature) -> Option<(String, String)> {
 /// The components of an application in `files`, with `remote` the aggregates
 /// served by a child process: every aggregate and projector, every policy
 /// whose two aggregates are owned among them, and every process manager
-/// each of whose sources is ([`Component::is_connected`]).
-pub(crate) fn application(components: &[Component]) -> Vec<&Component> {
+/// each of whose sources is owned in `pool`, the descriptor set's
+/// components ([`model::generated`]).
+pub(crate) fn application<'a>(
+    components: &'a [Component],
+    pool: &[Component],
+) -> Vec<&'a Component> {
     components
         .iter()
-        .filter(|c| c.is_connected(components))
+        .filter(|c| model::generated(c, components, pool))
         .collect()
+}
+
+/// What a component's ends are resolved in: a process manager's sources
+/// and the targets of its `sends` in `pool`, the descriptor set's
+/// components, since each may be a reference generated in another crate
+/// (named at its package's layer); any other component's in the
+/// generation's own `components`.
+pub(crate) fn ends<'a>(
+    component: &Component,
+    components: &'a [Component],
+    pool: &'a [Component],
+) -> &'a [Component] {
+    match component.kind {
+        ComponentKind::ProcessManager => pool,
+        _ => components,
+    }
 }
 
 /// `components`' policies each of its own name: two of one name, declared
@@ -1243,8 +1273,9 @@ pub fn adapters_with(
     domain: &[(&str, &str)],
 ) -> Result<String, CodegenError> {
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
+    let pool = model::pool_components(descriptor_set)?;
     let paths = crate::Paths::of(&[], domain);
-    let generated = application(&components);
+    let generated = application(&components, &pool);
     one_policy_of_each_name(&generated)?;
     // Each package's adapters, in the order their components come.
     let mut packages: Vec<(String, TokenStream)> = Vec::new();
@@ -1257,7 +1288,7 @@ pub fn adapters_with(
         let tokens = match component.kind {
             ComponentKind::Projector => {
                 markup.extend(["ProjectionContext", "Report"]);
-                projector_adapter(component, domain)
+                projector_adapter(component, &paths, domain)?
             }
             ComponentKind::Policy => {
                 markup.extend(["Commands", "PolicyContext", "Report"]);
@@ -1271,10 +1302,10 @@ pub fn adapters_with(
             }
             ComponentKind::ProcessManager if !is_remote => {
                 markup.push("Managed");
-                if managed_refusal_choice(component, &components).is_some() {
+                if managed_refusal_choice(component, &pool).is_some() {
                     markup.push("Refused");
                 }
-                process_manager_adapter(component, &components, &paths, domain)?
+                process_manager_adapter(component, &pool, &paths, domain)?
             }
             _ if is_remote => {
                 markup.extend(["CommandTarget", "EventSource"]);
@@ -1686,7 +1717,9 @@ fn aggregate_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
 
 /// A process manager's adapter (decisions 14.118, 14.136): its kernel
 /// traits ([`crate::kernel::process_manager`]), each handled event handed
-/// to its interface's handler, and, when its interface has one, its one
+/// to its interface's handler, its sources named by their domain layers'
+/// `<Aggregate>Event` (each owned in `components`, the descriptor set's,
+/// and possibly a reference), and, when its interface has one, its one
 /// refusal callback, reading its choices from the refused answer and
 /// handing them to the interface's `refused`; its snapshots as an
 /// aggregate's; and its event set (`EventSource`), so a policy names it as
@@ -1706,13 +1739,21 @@ fn process_manager_adapter(
     let Adapter {
         interface, head, ..
     } = &adapter;
-    let sources: Option<Vec<syn::Ident>> = (component.sources.iter())
-        .map(|aggregate| owner(components, aggregate).map(|source| ident(&source.name)))
-        .collect();
-    let Some(sources) = sources else {
+    let home = Home::Package(component.anchor.package_name());
+    // Its sources, by their domain layers' `<Aggregate>Event`, never their
+    // adapters: a source may be a reference, generated in another crate.
+    let Some(owners) = (component.sources.iter())
+        .map(|aggregate| owner(components, aggregate))
+        .collect::<Option<Vec<_>>>()
+    else {
         return Ok(quote!());
     };
-    let home = Home::Package(component.anchor.package_name());
+    let sources = (owners.iter())
+        .map(|source| {
+            let events = format!("{}Event", source.name);
+            crate::rust::layer_item(&source.anchor, &events, home, paths)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let handled = (component.handles.iter())
         .map(|event| crate::rust::at_home(event, home, paths))
         .collect::<Result<Vec<_>, _>>()?;
@@ -2048,7 +2089,11 @@ pub(crate) fn policy_adapter(
     })
 }
 
-fn projector_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStream {
+fn projector_adapter(
+    component: &Component,
+    paths: &crate::Paths,
+    domain: &[(&str, &str)],
+) -> Result<TokenStream, CodegenError> {
     let adapter = Adapter::of(
         component,
         rust_path(domain, component.anchor.package_name(), DOMAIN),
@@ -2057,9 +2102,14 @@ fn projector_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
     let Adapter {
         interface, head, ..
     } = &adapter;
-    let kernel = crate::kernel::projector(component, head);
-    let methods = component.events.iter().map(|event| {
-        let ty = ident(event.name());
+    // Its events, each named from its own layer (another package's at that
+    // package's layer).
+    let home = Home::Package(component.anchor.package_name());
+    let events = (component.events.iter())
+        .map(|event| crate::rust::at_home(event, home, paths))
+        .collect::<Result<Vec<_>, _>>()?;
+    let kernel = crate::kernel::projector(component, head, &events);
+    let methods = component.events.iter().zip(&events).map(|(event, ty)| {
         let m = format_ident!("{}", method(event.name()));
         quote! {
             async fn #m(&mut self, event: &#ty, ctx: &ProjectionContext) -> Result<(), Report> {
@@ -2072,13 +2122,13 @@ fn projector_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
     let inherent = head.inherent(quote! {
         #(#methods)*
     });
-    quote! {
+    Ok(quote! {
         #declaration
 
         #inherent
 
         #kernel
-    }
+    })
 }
 
 /// The domain layer for marked-up components: the domain types, their wire
@@ -2120,12 +2170,14 @@ pub fn markup_domain_with(
 ) -> Result<Vec<Generated>, CodegenError> {
     let mut packages = model::build_markup(descriptor_set, files)?;
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
+    let pool = model::pool_components(descriptor_set)?;
     let paths = crate::Paths::of(wire, domain);
-    let generated = application(&components);
+    let generated = application(&components, &pool);
     one_policy_of_each_name(&generated)?;
     for component in generated {
+        let ends = ends(component, &components, &pool);
         let home = home(component, &components, Generation::Ordinary)?;
-        let methods = interface_methods(component, &components, home, &paths)?;
+        let methods = interface_methods(component, ends, home, &paths)?;
         let layer = packages
             .entry(home.package().unwrap_or_default().to_string())
             .or_default();
@@ -2152,11 +2204,9 @@ pub fn markup_domain_with(
             }
             ComponentKind::ProcessManager => {
                 names.push(sent_command_name(component));
-                names.extend(managed_refusal_choice(component, &components));
+                names.extend(managed_refusal_choice(component, ends));
                 Some(crate::rust::process_manager_choices(
-                    component,
-                    &components,
-                    &paths,
+                    component, ends, &paths,
                 )?)
             }
             _ => None,

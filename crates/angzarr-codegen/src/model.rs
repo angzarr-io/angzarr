@@ -241,6 +241,23 @@ impl Component {
     }
 }
 
+/// Whether a generation of `components` generates `component`: a process
+/// manager each of whose sources an aggregate or process manager of `pool`
+/// (the descriptor set's components) owns, in the generation or a reference
+/// outside it, since nothing names a process manager's adapter but its own
+/// registration (decision 14.136); any other component as
+/// [`Component::is_connected`] to `components` says.
+pub(crate) fn generated(
+    component: &Component,
+    components: &[Component],
+    pool: &[Component],
+) -> bool {
+    match component.kind {
+        ComponentKind::ProcessManager => component.is_connected(pool),
+        _ => component.is_connected(components),
+    }
+}
+
 /// The aggregate or process manager of `components` owning `aggregate`.
 pub(crate) fn owner<'a>(components: &'a [Component], aggregate: &str) -> Option<&'a Component> {
     components
@@ -351,9 +368,14 @@ fn refuse_taken(names: &[(String, String)]) -> Result<(), ProtoError> {
 /// The markup domain layer's packages by name: every type the anchor,
 /// inputs, events and refusals of each aggregate, and the anchor and own
 /// events of each process manager reach (its anchor is its state), and the
-/// events each projector projects, each in its own package's layer (a
-/// package of types alone has one). A policy holds no domain type, and a
-/// process manager none of the events it handles: those are their owners'.
+/// events each projector projects but those of another package that an
+/// aggregate or process manager of the descriptor set folds, each in its own
+/// package's layer (a package of types alone has one). A policy holds no
+/// domain type, a process manager none of the events it handles, and a
+/// projector none of another package's events an owner folds: those are
+/// their owners', generated with them, here or, for a reference, in its own
+/// generation. A projector's event of its own package is its layer's, as
+/// that package's one layer holds every type of it.
 pub(crate) fn build_markup(
     descriptor_set: &[u8],
     files: &[&str],
@@ -362,7 +384,18 @@ pub(crate) fn build_markup(
         .into_iter()
         .filter(|c| c.kind != ComponentKind::Policy)
         .collect();
+    let pool = pool_components(descriptor_set)?;
+    let folded = |event: &MessageDescriptor| {
+        (pool.iter()).any(|owner| {
+            owner.kind.is_stateful()
+                && (owner.events.iter()).any(|e| e.full_name() == event.full_name())
+        })
+    };
     let packages = packages(components, |c| {
+        let own = c.anchor.package_name();
+        let events = (c.events.iter())
+            .filter(|e| c.kind != ComponentKind::Projector || e.package_name() == own || !folded(e))
+            .cloned();
         c.kind
             .is_stateful()
             .then(|| c.anchor.clone())
@@ -371,8 +404,8 @@ pub(crate) fn build_markup(
                 c.inputs
                     .iter()
                     .flat_map(|i| std::iter::once(&i.message).chain(&i.refuses))
-                    .chain(&c.events)
-                    .cloned(),
+                    .cloned()
+                    .chain(events),
             )
             .collect()
     })?;
