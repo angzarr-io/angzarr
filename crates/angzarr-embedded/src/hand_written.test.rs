@@ -32,7 +32,7 @@ use ::angzarr_embedded::angzarr_router::error::CodedError;
 use ::angzarr_embedded::angzarr_router::router::CommandHandler;
 use ::angzarr_embedded::markup::{
     self, CommandTarget, Commands, Context, Decides, DomainMessage, EventSource, Failed, Ingests,
-    Policy, PolicyContext, Refusing, Routed, TypeName, TypedRefusal, Unrefusable,
+    Policy, PolicyContext, Routed, TypeName, TypedRefusal, Unrefusable,
 };
 use ::angzarr_embedded::v1::{
     command_page, ClientProvenance, CommandBook, CommandPage, Cover, DeliveryOutcome, EventBook,
@@ -373,11 +373,6 @@ impl markup::Fails<Counter> for BumpRefuses {
     }
 }
 
-impl Refusing<Bump> for Counter {
-    type Refuses = BumpRefuses;
-    const REFUSES: &'static [TypeName] = &[TypeName::of::<wire::NotPositive>()];
-}
-
 /// A running total, written by hand.
 #[derive(Clone, Debug, Default)]
 pub struct Counter {
@@ -410,7 +405,6 @@ impl Aggregate for Counter {
     type Fact = Infallible;
     type Event = CounterEvent;
     type Rejection = TypedRefusal;
-    const RULES_VERSION: &'static str = "v1";
 
     const NAME: &'static str = "counter";
 
@@ -419,12 +413,43 @@ impl Aggregate for Counter {
             state.total += bumped.by;
         }
     }
+}
 
-    /// As `#[aggregate]` emits it: Bump declares its refusal, Note none.
+impl Counter {
+    /// The counter's descriptor, as angzarr-build generates it from its
+    /// proto: what it is registered with ([`Registry::aggregate`]), its
+    /// declarations the descriptor's alone (ruling R9).
+    fn descriptor() -> ComponentDescriptor {
+        ComponentDescriptor {
+            name: Counter::NAME.to_string(),
+            rules_version: "v1".to_string(),
+            kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
+                aggregate: Counter::NAME.to_string(),
+                state: Some(markup::state_descriptor::<wire::CounterState>()),
+                commands: Counter::commands(),
+                ..AggregateDescriptor::default()
+            })),
+        }
+    }
+
+    /// Bump declares its refusal, Note none; each emits every event.
     fn commands() -> Vec<::angzarr_embedded::v1::CommandDescriptor> {
+        let command =
+            |name: TypeName, refuses: Vec<String>| ::angzarr_embedded::v1::CommandDescriptor {
+                type_name: name.full_name(),
+                refuses,
+                emits: vec![
+                    TypeName::of::<wire::Bumped>().full_name(),
+                    TypeName::of::<wire::Noted>().full_name(),
+                ],
+                ..Default::default()
+            };
         vec![
-            markup::refusing::<Counter, Bump>(),
-            markup::unrefusing::<Counter, Note>(),
+            command(
+                TypeName::of::<wire::Bump>(),
+                vec![TypeName::of::<wire::NotPositive>().full_name()],
+            ),
+            command(TypeName::of::<wire::Note>(), Vec::new()),
         ]
     }
 }
@@ -458,11 +483,8 @@ impl Decides<Note> for Counter {}
 pub struct NoteBumps;
 
 impl Policy for NoteBumps {
-    const NAME: &'static str = "counter-notes";
     type Sources = Counter;
     type Target = Counter;
-    const SENDS: &'static [TypeName] = &[TypeName::of::<wire::Note>()];
-    const EVENTS: &'static [TypeName] = &[TypeName::of::<wire::Bumped>()];
 
     fn on_event(
         &self,
@@ -474,6 +496,39 @@ impl Policy for NoteBumps {
             return Ok(None);
         };
         markup::policy_answer::<Counter, Infallible>(Ok(Commands::none().to(notes(), Note)))
+    }
+}
+
+impl NoteBumps {
+    /// Its descriptor, as its proto declares it.
+    fn descriptor() -> ComponentDescriptor {
+        policy_descriptor(
+            "counter-notes",
+            "counter",
+            "counter",
+            TypeName::of::<wire::Note>(),
+        )
+    }
+}
+
+/// A policy's descriptor, as angzarr-build generates it: `name`, reading
+/// `source`, sending `sends` to `target`.
+fn policy_descriptor(
+    name: &str,
+    source: &str,
+    target: &str,
+    sends: TypeName,
+) -> ComponentDescriptor {
+    ComponentDescriptor {
+        name: name.to_string(),
+        rules_version: "v1".to_string(),
+        kind: Some(component_descriptor::Kind::Policy(
+            ::angzarr_embedded::v1::PolicyDescriptor {
+                input_aggregates: vec![source.to_string()],
+                output_aggregate: target.to_string(),
+                sends: vec![sends.full_name()],
+            },
+        )),
     }
 }
 
@@ -499,11 +554,8 @@ impl Decides<Deposit> for Bank {}
 pub struct BankBumps;
 
 impl Policy for BankBumps {
-    const NAME: &'static str = "counter-bank";
     type Sources = Counter;
     type Target = Bank;
-    const SENDS: &'static [TypeName] = &[TypeName::of::<wire::Deposit>()];
-    const EVENTS: &'static [TypeName] = &[TypeName::of::<wire::Bumped>()];
 
     fn on_event(&self, event: &Any, ctx: &PolicyContext) -> Result<Option<Commands<Bank>>, Report> {
         let Some(bumped) = markup::decode_message::<Bumped>(event).map_err(|e| Report::of(&e))?
@@ -516,6 +568,18 @@ impl Policy for BankBumps {
                 cents: bumped.by * 100,
             },
         )))
+    }
+}
+
+impl BankBumps {
+    /// Its descriptor, as its proto declares it.
+    fn descriptor() -> ComponentDescriptor {
+        policy_descriptor(
+            "counter-bank",
+            "counter",
+            "bank",
+            TypeName::of::<wire::Deposit>(),
+        )
     }
 }
 
@@ -640,9 +704,9 @@ fn settle(registry: &Registry, book: CommandBook) -> Result<Vec<(Uuid, Vec<Strin
 fn registry() -> Registry {
     let mut registry = Registry::new();
     registry
-        .aggregate::<Counter>(Counter::default)
+        .aggregate::<Counter>(Counter::descriptor(), Counter::default)
         .unwrap()
-        .policy(NoteBumps)
+        .policy(NoteBumps::descriptor(), NoteBumps)
         .unwrap();
     registry
 }
@@ -734,9 +798,11 @@ fn hand_written_payloads_round_trip() {
 fn a_policy_targets_a_remote_aggregate_by_its_command_set_alone() {
     let bank = BankCoordinator::default();
     let mut registry = Registry::new();
-    registry.aggregate::<Counter>(Counter::default).unwrap();
+    registry
+        .aggregate::<Counter>(Counter::descriptor(), Counter::default)
+        .unwrap();
     registry.remote(Bank::AGGREGATE, bank.clone()).unwrap();
-    registry.policy(BankBumps).unwrap();
+    registry.policy(BankBumps::descriptor(), BankBumps).unwrap();
     // Only the counter's step is committed here: the bank's events are its
     // coordinator's.
     assert_eq!(
@@ -859,10 +925,8 @@ fn player_descriptor() -> ComponentDescriptor {
 pub struct PlayerBumps;
 
 impl Policy for PlayerBumps {
-    const NAME: &'static str = "player-bumps";
     type Sources = Player;
     type Target = Counter;
-    const SENDS: &'static [TypeName] = &[TypeName::of::<wire::Bump>()];
 
     fn on_event(
         &self,
@@ -875,6 +939,18 @@ impl Policy for PlayerBumps {
         markup::policy_answer::<Counter, Infallible>(Ok(
             Commands::none().to(ctx.source_root().clone(), Bump { by: 1 })
         ))
+    }
+}
+
+impl PlayerBumps {
+    /// Its descriptor, as its proto declares it.
+    fn descriptor() -> ComponentDescriptor {
+        policy_descriptor(
+            "player-bumps",
+            "player",
+            "counter",
+            TypeName::of::<wire::Bump>(),
+        )
     }
 }
 
@@ -905,11 +981,15 @@ fn decide() -> CommandBook {
 #[test]
 fn a_policy_is_sourced_from_a_child_hosted_aggregate_by_its_event_set_alone() {
     let mut registry = Registry::new();
-    registry.aggregate::<Counter>(Counter::default).unwrap();
+    registry
+        .aggregate::<Counter>(Counter::descriptor(), Counter::default)
+        .unwrap();
     registry
         .command_handler(Player::AGGREGATE, PlayerChild, player_descriptor())
         .unwrap();
-    registry.policy(PlayerBumps).unwrap();
+    registry
+        .policy(PlayerBumps::descriptor(), PlayerBumps)
+        .unwrap();
     let store = Mem::default();
     let log = MemoryDeadLetters::new();
     let sampled = Sampled {

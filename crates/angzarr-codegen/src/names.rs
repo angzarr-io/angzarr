@@ -5,7 +5,8 @@
 //! lower-case ASCII letters, digits and `-`, starting with a letter; an
 //! empty or any other name fails generation
 //! ([`crate::MarkupError::ComponentName`]). There is no default and no per-kind
-//! formula. The generated code is named after the anchor message.
+//! formula. The generated code is named after the anchor message, less a state's
+//! `State` (Scheme A: `WalletState`'s interface and adapter are `Wallet`).
 
 use crate::error::CodegenError;
 use crate::model;

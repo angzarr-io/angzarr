@@ -1,0 +1,236 @@
+//! What a generated policy's reaction answers (the owner's ruling R9,
+//! "R9 generated API"): a pure value, [`Outputs`], built with
+//! [`Outputs::send`] and [`Outputs::send_to`], each compiling only for an
+//! input its policy's `sends` declares ([`Sends`]) and only with the root
+//! the input's type allows (decision 14.150): a type marking a `(root)`
+//! field ([`Rooted`]) is sent with no root, its root derived from the
+//! field; one marking none ([`Unrooted`]) takes a typed root of its
+//! aggregate, built from a UUID or a natural key, never bytes.
+//!
+//! angzarr-codegen generates each impl: a policy's `Sends` marker, each
+//! input's `Rooted` or `Unrooted` and `Sendable`, and each aggregate's root
+//! type.
+
+use std::marker::PhantomData;
+
+use angzarr_proto::ids::{compute_root, UuidError};
+use angzarr_proto::v1::Uuid;
+use coded_diagnostic::Report;
+
+use super::markup::{pack_message, Commands, Context, DomainMessage, Failed};
+use super::policy::CommandTarget;
+
+/// What a policy declares it sends: its generated marker `M` implements
+/// `Sends<C>` for each command or fact its `sends` lists, so a reaction
+/// sending anything else does not compile. The marker also sends
+/// [`Unsendable`], so even a policy of one output is held by this bound,
+/// not by type inference.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not list `{C}` in its `sends`",
+    label = "not declared in the policy's `sends`",
+    note = "add `{C}` to the policy's `sends` in its .proto"
+)]
+pub trait Sends<C> {}
+
+/// What no policy sends. Every generated [`Sends`] marker sends it too.
+pub enum Unsendable {}
+
+/// A command or fact type: whether its destination records it as a fact
+/// (never refused) or decides it as a command.
+pub trait Sendable: DomainMessage {
+    /// Declared `(fact)`, not `(command)`.
+    const FACT: bool;
+}
+
+/// A command or fact type whose `(root)` field names its stream: its
+/// sender names no root.
+pub trait Rooted: Sendable {
+    /// The root its field names: a natural key's
+    /// `compute_root(the type's aggregate, the key)`, or a UUID field's value.
+    fn root(&self) -> Result<Uuid, UuidError>;
+}
+
+/// A command or fact type marking no root field: its sender names the
+/// stream, by a root of its aggregate ([`Unrooted::Root`]).
+pub trait Unrooted: Sendable {
+    /// Its aggregate's root type: one per aggregate.
+    type Root: AggregateRoot;
+}
+
+/// A root of one aggregate's streams, built from a UUID or from a natural
+/// key under that aggregate: generated, one type per aggregate, so another
+/// aggregate's root does not compile where this one's is taken.
+pub trait AggregateRoot: Sized {
+    /// The aggregate whose streams it roots.
+    const AGGREGATE: &'static str;
+
+    /// The root `uuid`, as this aggregate's.
+    fn of(uuid: Uuid) -> Self;
+
+    /// The root as a UUID.
+    fn uuid(&self) -> &Uuid;
+
+    /// The stream a natural `key` names: `compute_root(AGGREGATE, key)`.
+    fn natural(key: &str) -> Result<Self, UuidError> {
+        compute_root(Self::AGGREGATE, key).map(Self::of)
+    }
+}
+
+/// The natural key `key`'s root under `aggregate`: what a generated
+/// [`Rooted::root`] of a `string` root field answers.
+pub fn natural_root(aggregate: &str, key: &str) -> Result<Uuid, UuidError> {
+    compute_root(aggregate, key)
+}
+
+/// An output whose root could not be derived from its `(root)` field: a
+/// bug of the reaction (a natural key under an aggregate name holding
+/// `':'`, which no registered aggregate has).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct UnderivedRoot {
+    /// The output's type, by full name.
+    pub input_type: String,
+    /// Why, as angzarr-proto's `ids` says it.
+    pub ext_err_txt: String,
+}
+
+impl std::fmt::Display for UnderivedRoot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl coded_diagnostic::Diagnostic for UnderivedRoot {
+    fn code(&self) -> &str {
+        coded_diagnostic::code!("underived-root")
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![
+            ("input_type", self.input_type.as_str().into()),
+            ("ext_err_txt", self.ext_err_txt.as_str().into()),
+        ]
+    }
+}
+
+/// What a policy's reaction sends, in order, each to the root of its
+/// stream; built by value, so a reaction is a pure function of its event.
+/// `M` is the policy's generated marker ([`Sends`]).
+pub struct Outputs<M> {
+    sent: Vec<Sent>,
+    /// The first root that could not be derived, if any.
+    failed: Option<UnderivedRoot>,
+    declared: PhantomData<fn() -> M>,
+}
+
+/// One output, packed.
+struct Sent {
+    root: Uuid,
+    payload: prost_types::Any,
+    fact: bool,
+}
+
+impl<M> Default for Outputs<M> {
+    fn default() -> Self {
+        Outputs {
+            sent: Vec::new(),
+            failed: None,
+            declared: PhantomData,
+        }
+    }
+}
+
+impl<M> Outputs<M> {
+    /// Nothing sent.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// These outputs and `input`, of a type naming its own stream: sent to
+    /// the root its `(root)` field names.
+    pub fn send<C>(self, input: C) -> Self
+    where
+        M: Sends<C>,
+        C: Rooted,
+    {
+        match input.root() {
+            Ok(root) => self.push(root, &input),
+            Err(error) => self.fail(UnderivedRoot {
+                input_type: <C::Wire as prost::Name>::full_name(),
+                ext_err_txt: error.to_string(),
+            }),
+        }
+    }
+
+    /// These outputs and `input`, of a type naming no stream: sent to
+    /// `root`, a root of its own aggregate.
+    pub fn send_to<C>(self, root: C::Root, input: C) -> Self
+    where
+        M: Sends<C>,
+        C: Unrooted,
+    {
+        let root = root.uuid().clone();
+        self.push(root, &input)
+    }
+
+    /// Whether nothing is sent.
+    pub fn is_empty(&self) -> bool {
+        self.sent.is_empty()
+    }
+
+    /// These outputs as the kernel's [`Commands`] to `T`, or why a root
+    /// could not be derived: a bug of the reaction.
+    pub fn into_commands<T: CommandTarget>(self) -> Result<Commands<T>, Report> {
+        if let Some(error) = self.failed {
+            return Err(Report::of(&error));
+        }
+        Ok(
+            (self.sent.into_iter()).fold(Commands::none(), |commands, sent| {
+                commands.sent(sent.root, sent.payload, sent.fact)
+            }),
+        )
+    }
+
+    fn push<C: Sendable>(mut self, root: Uuid, input: &C) -> Self {
+        self.sent.push(Sent {
+            root,
+            payload: pack_message(input),
+            fact: C::FACT,
+        });
+        self
+    }
+
+    fn fail(mut self, error: UnderivedRoot) -> Self {
+        self.failed.get_or_insert(error);
+        self
+    }
+}
+
+/// A decision's continuation, as a generated emits enum's `Then` holds
+/// it: a step on the state `S` once the events before it are applied,
+/// deciding `T` or failing with a refusal `R`. Opaque: it debugs as `..`.
+pub struct Continuation<S, T, R>(ContinuationFn<S, T, R>);
+
+/// What a [`Continuation`] runs.
+type ContinuationFn<S, T, R> = Box<dyn FnOnce(&S, &Context) -> Result<T, Failed<R>>>;
+
+impl<S, T, R> Continuation<S, T, R> {
+    /// `step` as a continuation.
+    pub fn new(step: impl FnOnce(&S, &Context) -> Result<T, Failed<R>> + 'static) -> Self {
+        Continuation(Box::new(step))
+    }
+
+    /// Run it on `state`.
+    pub fn run(self, state: &S, ctx: &Context) -> Result<T, Failed<R>> {
+        (self.0)(state, ctx)
+    }
+}
+
+impl<S, T, R> std::fmt::Debug for Continuation<S, T, R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
+    }
+}
+
+#[cfg(test)]
+#[path = "outputs.test.rs"]
+mod tests;

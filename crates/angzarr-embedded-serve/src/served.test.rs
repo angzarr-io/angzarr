@@ -16,7 +16,7 @@ use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
     ClientProvenance, CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover,
     DeliveryOutcome, EditionCreated, EventPage, FactDescriptor, FactOrigin, FactPage, MetaEvent,
-    ReferenceBook, Sequence, StateDescriptor, Uuid,
+    ProjectorDescriptor, ReferenceBook, Sequence, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{Any, Failure, KernelError, Malformed, Registry, StepError};
 use angzarr_embedded_host::{App, Arrival, Expose, OneStore};
@@ -128,6 +128,18 @@ fn descriptor() -> ComponentDescriptor {
     }
 }
 
+/// The summary projector's descriptor, as its proto would generate it:
+/// its name its own, of the table.
+fn summary_descriptor() -> ComponentDescriptor {
+    ComponentDescriptor {
+        name: Summary.name().to_string(),
+        rules_version: "v1".to_string(),
+        kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
+            input_aggregates: vec![AGGREGATE.to_string()],
+        })),
+    }
+}
+
 pub(crate) type TableApp = App<OneStore<MemoryStore>>;
 
 /// The table on `store`, exposed to loopback, with its projector.
@@ -135,7 +147,7 @@ pub(crate) async fn table_app(store: MemoryStore) -> Arc<TableApp> {
     let mut registry = Registry::new();
     registry
         .command_handler(AGGREGATE, Table, descriptor())
-        .and_then(|registry| registry.projector_handler(&[AGGREGATE], Summary))
+        .and_then(|registry| registry.described_projector(summary_descriptor(), Summary))
         .expect("registers");
     let app = App::builder(OneStore::new(store), registry)
         .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())

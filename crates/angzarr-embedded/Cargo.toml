@@ -71,10 +71,10 @@ test-support = ["angzarr-ports/memory", "angzarr-ports/faulty"]
 purge = ["angzarr-ports/purge", "angzarr-bus/purge", "angzarr-store-sqlite?/purge"]
 
 # The kernel's tests run on angzarr-ports' MemoryStore and, on a tokio
-# runtime, on the shared SQLite adapter (sqlite.test.rs); and a decorated
-# aggregate (`src/decorated.test.rs`) through angzarr-embedded-macros, whose expansion
-# names `::angzarr-embedded`; with `sqlite` on, so the re-export is tested,
-# and `test-support`, its fixtures. The bus's tests run its instances
+# runtime, on the shared SQLite adapter (sqlite.test.rs); components written
+# by hand on angzarr-embedded as a dependent sees it (`::angzarr_embedded`,
+# hand_written.test.rs); with `sqlite` on, so the re-export is tested, and
+# `test-support`, its fixtures. The bus's tests run its instances
 # concurrently on tokio, each bounded by tokio's timer (`time`). `purge` is on
 # for the tests so the purge path is compiled, tested and mutated.
 [dev-dependencies]
@@ -82,7 +82,6 @@ angzarr-embedded = { path = ".", features = ["sqlite", "test-support", "purge"] 
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty"] }
 # The bus interface's conformance suite, run against the hosted bus.
 angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
-angzarr-embedded-macros = { path = "../angzarr-embedded-macros" }
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
 

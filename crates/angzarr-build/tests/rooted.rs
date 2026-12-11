@@ -47,6 +47,7 @@ fn register(fs: &dyn Fs, own: &[&str]) -> Result<(), BuildError> {
         &[SHOP],
         &Includes::embedded(own),
         &[],
+        "1.0.0",
     )
 }
 

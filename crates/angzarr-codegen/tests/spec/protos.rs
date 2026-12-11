@@ -47,6 +47,34 @@ pub struct Message {
     pub events: Vec<(String, Option<String>)>,
     /// Its `(commutes_with)` entries, by full name.
     pub commutes_with: Vec<String>,
+    /// Its fields, in the order declared.
+    pub fields: Vec<Field>,
+}
+
+/// One field of a message.
+#[derive(Clone, Debug, Default)]
+pub struct Field {
+    pub name: String,
+    /// Its proto type: `string`, `int64`, `io.angzarr.v1.UUID`.
+    pub ty: String,
+    pub number: u32,
+    pub repeated: bool,
+    /// A member of the message's one oneof.
+    pub in_oneof: bool,
+    /// Marked `(io.angzarr.v1.root)`.
+    pub root: bool,
+}
+
+/// `field` as a proto declares it, without its `repeated` label inside a
+/// oneof (where none is allowed).
+fn field(f: &Field) -> String {
+    let label = if f.repeated { "repeated " } else { "" };
+    let root = if f.root {
+        " [(io.angzarr.v1.root) = true]"
+    } else {
+        ""
+    };
+    format!("{label}{} {} = {}{root};", f.ty, f.name, f.number)
 }
 
 /// Every message a scenario declared, by full name.
@@ -144,6 +172,15 @@ fn message(name: &str, m: &Message) -> String {
     out += &m.input.as_ref().map(input_option).unwrap_or_default();
     for event in &m.events {
         out += &event_option(event);
+    }
+    for f in m.fields.iter().filter(|f| !f.in_oneof) {
+        let _ = writeln!(out, "  {}", field(f));
+    }
+    let members: Vec<String> = (m.fields.iter().filter(|f| f.in_oneof))
+        .map(|f| format!("    {}\n", field(f)))
+        .collect();
+    if !members.is_empty() {
+        let _ = writeln!(out, "  oneof choice {{\n{}  }}", members.concat());
     }
     out + "}\n\n"
 }

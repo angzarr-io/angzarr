@@ -4,88 +4,133 @@
 // Regenerated every build; the implementations are the user's and are
 // never touched.
 
-/// The adapter layer: each component's angzarr-embedded markup, every handler delegating to the component's interface (the domain layer's trait) on its implementation (the user's). An aggregate's handlers fail with the generated layer's `Failed`, whose size is not the application's to choose.
+/// The adapter layer: each component's implementation of angzarr-embedded's kernel traits, every handler delegating to the component's interface (the domain layer's trait) on its implementation (the user's). An aggregate's handlers fail with the generated layer's `Failed`, whose size is not the application's to choose.
 #[allow(clippy::result_large_err)]
 pub mod adapters {
     #[allow(unused_imports)]
-    use ::angzarr_embedded::markup::{Context, Emit, FactEmit, Fails, Refuses};
-    #[allow(unused_imports)]
-    use ::angzarr_embedded_macros::{aggregate, applies, handles_cmd, handles_fact};
+    use ::angzarr_embedded::markup::{Context, Emit, FactEmit};
     /// The adapters of `shapes.catalog.v1`'s components, reading its layer.
     mod shapes_catalog_v1 {
         #[allow(unused_imports)]
         use super::*;
         use crate::domain::catalog::*;
-        /// `shapes.catalog.v1.CatalogState`, delegating to `crate::domain::catalog::CatalogStateInterface`.
+        /// `shapes.catalog.v1.CatalogState`, delegating to `crate::domain::catalog::Catalog` on its implementation, `crate::default_catalog::DefaultCatalog` unless another is named.
         #[derive(Clone, Debug, Default)]
-        pub struct CatalogState(pub crate::catalog_state_impl::CatalogStateImpl);
-        impl std::ops::Deref for CatalogState {
-            type Target = crate::catalog_state_impl::CatalogStateImpl;
-            fn deref(&self) -> &Self::Target {
+        pub struct Catalog<
+            I: crate::domain::catalog::Catalog = crate::default_catalog::DefaultCatalog,
+        >(
+            pub I,
+        );
+        impl<I: crate::domain::catalog::Catalog> std::ops::Deref for Catalog<I> {
+            type Target = I;
+            fn deref(&self) -> &I {
                 &self.0
             }
         }
-        #[aggregate(
-            aggregate = "catalog",
-            command = CatalogStateCommand,
-            event = CatalogStateEvent
-        )]
         #[allow(clippy::result_large_err)]
-        impl CatalogState {
-            #[handles_cmd(ListItem, refuses(ItemRefused))]
+        impl<I: crate::domain::catalog::Catalog> Catalog<I> {
             fn list_item(
                 &self,
                 cmd: ListItem,
                 ctx: &Context,
-            ) -> Result<Emit<Self>, Failed<Refuses<Self, ListItem>>> {
-                crate::domain::catalog::CatalogStateInterface::list_item(
-                        &self.0,
-                        &cmd,
-                        ctx,
-                    )
-                    .map(Self::emitted::<Failed<Refuses<Self, ListItem>>>)
-                    .map_err(Failed::widen)
+            ) -> Result<Emit<Self>, Failed<ItemRefused>> {
+                crate::domain::catalog::Catalog::list_item(&self.0, &cmd, ctx)
+                    .map(Self::list_item_emits)
             }
-            #[applies(ItemListed)]
-            fn item_listed(&mut self, event: ItemListed) {
-                crate::domain::catalog::CatalogStateInterface::apply_item_listed(
-                    &mut self.0,
-                    &event,
-                );
+            /// A decision's events, in order, and its continuation.
+            fn list_item_emits(emits: ListItemEmits<I>) -> Emit<Self> {
+                match emits {
+                    ListItemEmits::ItemListed(event) => Emit::of(event),
+                    ListItemEmits::Each(all) => {
+                        all.into_iter()
+                            .fold(
+                                Emit::none(),
+                                |emit, next| emit.and(Self::list_item_emits(next)),
+                            )
+                    }
+                    ListItemEmits::Then(first, step) => {
+                        Self::list_item_emits(*first)
+                            .then(move |
+                                this: &Self,
+                                ctx: &Context,
+                            | -> ::core::result::Result<Emit<Self>, Failed<ItemRefused>> {
+                                step.run(&this.0, ctx).map(Self::list_item_emits)
+                            })
+                    }
+                }
             }
         }
-        impl CatalogState {
-            /// A decision's events, each a step of the markup's `Emit`,
-            /// failing as its handler does (`E`).
-            fn emitted<E: Fails<Self> + 'static>(
-                events: Vec<CatalogStateEvent>,
-            ) -> Emit<Self> {
-                events
-                    .into_iter()
-                    .fold(
-                        Emit::of(None::<ItemListed>),
-                        |emit, event| match event {
-                            CatalogStateEvent::ItemListed(event) => {
-                                emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                            }
+        impl<I: crate::domain::catalog::Catalog> ::angzarr_embedded::Aggregate
+        for Catalog<I> {
+            type State = Self;
+            type Command = CatalogCommand;
+            type Fact = ::std::convert::Infallible;
+            type Event = CatalogEvent;
+            type Rejection = ::angzarr_embedded::markup::TypedRefusal;
+            const NAME: &'static str = "catalog";
+            fn apply(
+                state: &mut Self,
+                event: &CatalogEvent,
+                page: &::angzarr_embedded::markup::PageContext<'_>,
+            ) {
+                let _ = page;
+                match event {
+                    CatalogEvent::ItemListed(event) => {
+                        crate::domain::catalog::Catalog::apply_item_listed(
+                            &mut state.0,
+                            event,
+                        )
+                    }
+                }
+            }
+        }
+        impl<I: crate::domain::catalog::Catalog> ::angzarr_embedded::markup::Routed
+        for Catalog<I> {
+            fn route(
+                table: ::angzarr_embedded::markup::AggregateDispatch<Self>,
+            ) -> ::angzarr_embedded::markup::AggregateDispatch<Self> {
+                table
+                    .on_command(
+                        "shapes.catalog.v1.ListItem",
+                        |any, state, cctx| {
+                            ::angzarr_embedded::markup::run_command::<
+                                Self,
+                                ListItem,
+                                _,
+                                _,
+                            >(any, state, cctx, Self::list_item)
                         },
                     )
             }
         }
+        impl<I: crate::domain::catalog::Catalog> ::angzarr_embedded::State
+        for Catalog<I> {
+            type Anchor = <<Self as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;
+            fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
+                ::angzarr_embedded::markup::snapshot_wire(self)
+            }
+            fn restore(
+                &mut self,
+                anchor: Self::Anchor,
+            ) -> ::core::result::Result<(), ::angzarr_embedded::markup::Report> {
+                ::angzarr_embedded::markup::restore_wire(self, anchor)
+            }
+        }
+        impl<
+            I: crate::domain::catalog::Catalog,
+        > ::angzarr_embedded::markup::Decides<ListItem> for Catalog<I> {}
         /// Its snapshots: the implementation's, as its interface takes them.
-        impl ::angzarr_embedded::markup::Snapshots for CatalogState {
+        impl<I: crate::domain::catalog::Catalog> ::angzarr_embedded::markup::Snapshots
+        for Catalog<I> {
             type Anchor = crate::domain::catalog::CatalogState;
             fn snapshot(&self) -> Option<crate::domain::catalog::CatalogState> {
-                crate::domain::catalog::CatalogStateInterface::snapshot(&self.0)
+                crate::domain::catalog::Catalog::snapshot(&self.0)
             }
             fn restore(
                 &mut self,
                 anchor: crate::domain::catalog::CatalogState,
             ) -> Result<(), ::angzarr_embedded::markup::Report> {
-                crate::domain::catalog::CatalogStateInterface::restore(
-                    &mut self.0,
-                    anchor,
-                )
+                crate::domain::catalog::Catalog::restore(&mut self.0, anchor)
             }
         }
     }
@@ -95,73 +140,122 @@ pub mod adapters {
         #[allow(unused_imports)]
         use super::*;
         use crate::domain::order::*;
-        /// `shapes.order.v1.OrderState`, delegating to `crate::domain::order::OrderStateInterface`.
+        /// `shapes.order.v1.OrderState`, delegating to `crate::domain::order::Order` on its implementation, `crate::default_order::DefaultOrder` unless another is named.
         #[derive(Clone, Debug, Default)]
-        pub struct OrderState(pub crate::order_state_impl::OrderStateImpl);
-        impl std::ops::Deref for OrderState {
-            type Target = crate::order_state_impl::OrderStateImpl;
-            fn deref(&self) -> &Self::Target {
+        pub struct Order<
+            I: crate::domain::order::Order = crate::default_order::DefaultOrder,
+        >(
+            pub I,
+        );
+        impl<I: crate::domain::order::Order> std::ops::Deref for Order<I> {
+            type Target = I;
+            fn deref(&self) -> &I {
                 &self.0
             }
         }
-        #[aggregate(
-            aggregate = "orders",
-            command = OrderStateCommand,
-            event = OrderStateEvent
-        )]
         #[allow(clippy::result_large_err)]
-        impl OrderState {
-            #[handles_cmd(PlaceOrder, refuses(OrderRefused))]
+        impl<I: crate::domain::order::Order> Order<I> {
             fn place_order(
                 &self,
                 cmd: PlaceOrder,
                 ctx: &Context,
-            ) -> Result<Emit<Self>, Failed<Refuses<Self, PlaceOrder>>> {
-                crate::domain::order::OrderStateInterface::place_order(
-                        &self.0,
-                        &cmd,
-                        ctx,
-                    )
-                    .map(Self::emitted::<Failed<Refuses<Self, PlaceOrder>>>)
-                    .map_err(Failed::widen)
+            ) -> Result<Emit<Self>, Failed<OrderRefused>> {
+                crate::domain::order::Order::place_order(&self.0, &cmd, ctx)
+                    .map(Self::place_order_emits)
             }
-            #[applies(OrderPlaced)]
-            fn order_placed(&mut self, event: OrderPlaced) {
-                crate::domain::order::OrderStateInterface::apply_order_placed(
-                    &mut self.0,
-                    &event,
-                );
+            /// A decision's events, in order, and its continuation.
+            fn place_order_emits(emits: PlaceOrderEmits<I>) -> Emit<Self> {
+                match emits {
+                    PlaceOrderEmits::OrderPlaced(event) => Emit::of(event),
+                    PlaceOrderEmits::Each(all) => {
+                        all.into_iter()
+                            .fold(
+                                Emit::none(),
+                                |emit, next| emit.and(Self::place_order_emits(next)),
+                            )
+                    }
+                    PlaceOrderEmits::Then(first, step) => {
+                        Self::place_order_emits(*first)
+                            .then(move |
+                                this: &Self,
+                                ctx: &Context,
+                            | -> ::core::result::Result<
+                                Emit<Self>,
+                                Failed<OrderRefused>,
+                            > { step.run(&this.0, ctx).map(Self::place_order_emits) })
+                    }
+                }
             }
         }
-        impl OrderState {
-            /// A decision's events, each a step of the markup's `Emit`,
-            /// failing as its handler does (`E`).
-            fn emitted<E: Fails<Self> + 'static>(
-                events: Vec<OrderStateEvent>,
-            ) -> Emit<Self> {
-                events
-                    .into_iter()
-                    .fold(
-                        Emit::of(None::<OrderPlaced>),
-                        |emit, event| match event {
-                            OrderStateEvent::OrderPlaced(event) => {
-                                emit.then(move |_: &Self, _: &Context| Ok::<_, E>(event))
-                            }
+        impl<I: crate::domain::order::Order> ::angzarr_embedded::Aggregate for Order<I> {
+            type State = Self;
+            type Command = OrderCommand;
+            type Fact = ::std::convert::Infallible;
+            type Event = OrderEvent;
+            type Rejection = ::angzarr_embedded::markup::TypedRefusal;
+            const NAME: &'static str = "orders";
+            fn apply(
+                state: &mut Self,
+                event: &OrderEvent,
+                page: &::angzarr_embedded::markup::PageContext<'_>,
+            ) {
+                let _ = page;
+                match event {
+                    OrderEvent::OrderPlaced(event) => {
+                        crate::domain::order::Order::apply_order_placed(
+                            &mut state.0,
+                            event,
+                        )
+                    }
+                }
+            }
+        }
+        impl<I: crate::domain::order::Order> ::angzarr_embedded::markup::Routed
+        for Order<I> {
+            fn route(
+                table: ::angzarr_embedded::markup::AggregateDispatch<Self>,
+            ) -> ::angzarr_embedded::markup::AggregateDispatch<Self> {
+                table
+                    .on_command(
+                        "shapes.order.v1.PlaceOrder",
+                        |any, state, cctx| {
+                            ::angzarr_embedded::markup::run_command::<
+                                Self,
+                                PlaceOrder,
+                                _,
+                                _,
+                            >(any, state, cctx, Self::place_order)
                         },
                     )
             }
         }
+        impl<I: crate::domain::order::Order> ::angzarr_embedded::State for Order<I> {
+            type Anchor = <<Self as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;
+            fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
+                ::angzarr_embedded::markup::snapshot_wire(self)
+            }
+            fn restore(
+                &mut self,
+                anchor: Self::Anchor,
+            ) -> ::core::result::Result<(), ::angzarr_embedded::markup::Report> {
+                ::angzarr_embedded::markup::restore_wire(self, anchor)
+            }
+        }
+        impl<
+            I: crate::domain::order::Order,
+        > ::angzarr_embedded::markup::Decides<PlaceOrder> for Order<I> {}
         /// Its snapshots: the implementation's, as its interface takes them.
-        impl ::angzarr_embedded::markup::Snapshots for OrderState {
+        impl<I: crate::domain::order::Order> ::angzarr_embedded::markup::Snapshots
+        for Order<I> {
             type Anchor = crate::domain::order::OrderState;
             fn snapshot(&self) -> Option<crate::domain::order::OrderState> {
-                crate::domain::order::OrderStateInterface::snapshot(&self.0)
+                crate::domain::order::Order::snapshot(&self.0)
             }
             fn restore(
                 &mut self,
                 anchor: crate::domain::order::OrderState,
             ) -> Result<(), ::angzarr_embedded::markup::Report> {
-                crate::domain::order::OrderStateInterface::restore(&mut self.0, anchor)
+                crate::domain::order::Order::restore(&mut self.0, anchor)
             }
         }
     }

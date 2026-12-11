@@ -29,8 +29,8 @@ fn test_names_are_snake_cased_at_each_word_an_acronym_and_a_digit() {
     let files = files();
     let interface = &files
         .iter()
-        .find(|f| f.path == "order_book_state_impl.rs")
-        .unwrap_or_else(|| panic!("no order_book_state_impl.rs: {files:#?}"))
+        .find(|f| f.path == "default_order_book.rs")
+        .unwrap_or_else(|| panic!("no default_order_book.rs: {files:#?}"))
         .source;
     for expected in [
         "fn assign_tracking_id(",
@@ -60,29 +60,27 @@ fn test_a_policy_to_an_aggregate_nothing_owns_is_not_scaffolded() {
     );
 }
 
-/// The `use angzarr_embedded_macros::{..}` line of `source`.
-fn macros(source: &str) -> String {
-    source
-        .lines()
-        .find(|l| l.contains("angzarr_embedded_macros::"))
-        .unwrap_or_else(|| panic!("no macros import:\n{source}"))
-        .to_string()
-}
-
+/// An aggregate's adapter is the kernel's aggregate and no process
+/// manager: it starts nothing.
 #[test]
-fn test_adapters_of_an_aggregate_import_the_aggregate_markup_only() {
+fn test_adapters_of_an_aggregate_implement_the_aggregate_only() {
     let source = adapters(&descriptors(BOTH), BOTH, &[]).unwrap();
-    let line = macros(&source);
-    assert!(line.contains("aggregate"), "{line}");
-    assert!(!line.contains("process_manager"), "{line}");
+    assert!(
+        source.contains("::angzarr_embedded::Aggregate for OrderBook<I> {"),
+        "{source}"
+    );
+    assert!(!source.contains("ProcessManager for"), "{source}");
 }
 
-/// A remote aggregate has no markup here (it is its command and event
-/// sets), so adapters of it alone import no macro at all.
+/// A remote aggregate is served elsewhere (it is its command and event
+/// sets here), so its adapter implements no kernel aggregate.
 #[test]
-fn test_adapters_of_a_remote_aggregate_alone_import_no_macro() {
+fn test_adapters_of_a_remote_aggregate_alone_implement_no_aggregate() {
     let source = adapters(&descriptors(BOTH), BOTH, &["books"]).unwrap();
-    assert!(!source.contains("angzarr_embedded_macros"), "{source}");
+    assert!(
+        !source.contains("::angzarr_embedded::Aggregate for"),
+        "{source}"
+    );
     assert!(source.contains("impl CommandTarget for"), "{source}");
 }
 
@@ -91,8 +89,8 @@ fn test_adapters_fold_a_decision_and_a_fact_of_several_events() {
     let source = adapters(&descriptors(BOTH), BOTH, &[]).unwrap();
     let flat = source.replace([' ', '\n'], "");
     for expected in [
-        "Emit::of(None::<TrackingIDAssigned>)",
-        "FactEmit::of(events.iter().map(|event|event.to_any()))",
+        ".fold(Emit::none(),",
+        "::std::vec![::angzarr_embedded::markup::pack_message(&event)]",
     ] {
         assert!(flat.contains(expected), "{expected}:\n{source}");
     }

@@ -447,6 +447,12 @@ pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
 /// Why an aggregate's or a process manager's `restore` refuses a
 /// snapshot: a diagnostic key and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
+/// What a policy's reaction returns, built by value: `send` for an
+/// input naming its own stream by its `(root)` field, `send_to` with
+/// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
+/// `natural` from a key) for one naming none. Each compiles only for
+/// what the policy's `sends` lists.
+pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
@@ -502,20 +508,20 @@ impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
         )
     }
 }
-/// A command of OrderState.
+/// A command of Order.
 #[derive(Clone, Debug, PartialEq)]
-pub enum OrderStateCommand {
+pub enum OrderCommand {
     PlaceOrder(PlaceOrder),
 }
-impl From<PlaceOrder> for OrderStateCommand {
+impl From<PlaceOrder> for OrderCommand {
     fn from(value: PlaceOrder) -> Self {
-        OrderStateCommand::PlaceOrder(value)
+        OrderCommand::PlaceOrder(value)
     }
 }
-impl ::angzarr_embedded::Payload for OrderStateCommand {
+impl ::angzarr_embedded::Payload for OrderCommand {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            OrderStateCommand::PlaceOrder(value) => {
+            OrderCommand::PlaceOrder(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
         }
@@ -526,7 +532,7 @@ impl ::angzarr_embedded::Payload for OrderStateCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             PlaceOrder,
         >(any)? {
-            return Ok(OrderStateCommand::PlaceOrder(value));
+            return Ok(OrderCommand::PlaceOrder(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -536,36 +542,93 @@ impl ::angzarr_embedded::Payload for OrderStateCommand {
         [::angzarr_embedded::markup::type_url_of::<PlaceOrder>()].to_vec()
     }
 }
-/// What a policy sends OrderState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
+/// What a policy sends Order: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
 #[derive(Clone, Debug, PartialEq)]
-pub enum OrderStateOutput {
+pub enum OrderOutput {
     PlaceOrder(PlaceOrder),
 }
-impl ::angzarr_embedded::markup::CommandTarget for OrderStateOutput {
+impl ::angzarr_embedded::markup::CommandTarget for OrderOutput {
     const AGGREGATE: &'static str = "orders";
     fn command_types() -> Vec<String> {
         vec!["shapes.order.v1.PlaceOrder".to_string()]
     }
 }
-impl From<PlaceOrder> for OrderStateOutput {
+impl From<PlaceOrder> for OrderOutput {
     fn from(value: PlaceOrder) -> Self {
-        OrderStateOutput::PlaceOrder(value)
+        OrderOutput::PlaceOrder(value)
     }
 }
-/// An event of OrderState, for a decision recording any number of them.
+/// A root of a `orders` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderRoot(::angzarr_embedded::v1::Uuid);
+impl ::angzarr_embedded::markup::AggregateRoot for OrderRoot {
+    const AGGREGATE: &'static str = "orders";
+    fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
+        OrderRoot(uuid)
+    }
+    fn uuid(&self) -> &::angzarr_embedded::v1::Uuid {
+        &self.0
+    }
+}
+/// What `PlaceOrder`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `PlaceOrder` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
+pub enum PlaceOrderEmits<S> {
+    OrderPlaced(OrderPlaced),
+    Each(Vec<PlaceOrderEmits<S>>),
+    Then(
+        ::std::boxed::Box<PlaceOrderEmits<S>>,
+        ::angzarr_embedded::markup::Continuation<S, PlaceOrderEmits<S>, OrderRefused>,
+    ),
+}
+impl<S> From<OrderPlaced> for PlaceOrderEmits<S> {
+    fn from(value: OrderPlaced) -> Self {
+        PlaceOrderEmits::OrderPlaced(value)
+    }
+}
+impl<S> PlaceOrderEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        PlaceOrderEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<PlaceOrderEmits<S>>) -> Self {
+        PlaceOrderEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<PlaceOrderEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<OrderRefused>> + 'static,
+    {
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
+        PlaceOrderEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for PlaceOrder {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for PlaceOrder {
+    type Root = OrderRoot;
+}
+/// An event of Order, for a decision recording any number of them.
 #[derive(Clone, Debug, PartialEq)]
-pub enum OrderStateEvent {
+pub enum OrderEvent {
     OrderPlaced(OrderPlaced),
 }
-impl From<OrderPlaced> for OrderStateEvent {
+impl From<OrderPlaced> for OrderEvent {
     fn from(value: OrderPlaced) -> Self {
-        OrderStateEvent::OrderPlaced(value)
+        OrderEvent::OrderPlaced(value)
     }
 }
-impl ::angzarr_embedded::Payload for OrderStateEvent {
+impl ::angzarr_embedded::Payload for OrderEvent {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            OrderStateEvent::OrderPlaced(value) => {
+            OrderEvent::OrderPlaced(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
         }
@@ -576,7 +639,7 @@ impl ::angzarr_embedded::Payload for OrderStateEvent {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             OrderPlaced,
         >(any)? {
-            return Ok(OrderStateEvent::OrderPlaced(value));
+            return Ok(OrderEvent::OrderPlaced(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -591,6 +654,12 @@ impl ::angzarr_embedded::Payload for OrderStateEvent {
 impl ::core::convert::From<Bug> for Failed<OrderRefused> {
     fn from(bug: Bug) -> Self {
         Failed::bug(&bug)
+    }
+}
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<OrderRefused> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: OrderRefused) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
 impl ::std::fmt::Display for OrderRefused {
@@ -672,27 +741,31 @@ impl ::angzarr_embedded::markup::DomainMessage for OrderPlaced {
     }
 }
 
-/// OrderStateInterface: the interface of `shapes.order.v1.OrderState`,
-/// generated from its protos: its implementation, `OrderStateImpl`, is yours
-/// (`angzarr scaffold rust` writes it once), and the generated adapter
-/// (`adapters::OrderState`) carries the markup and calls it.
+/// Order: the interface of `shapes.order.v1.OrderState`, generated from its
+/// protos: its first implementation, `DefaultOrder`, is yours (`angzarr
+/// scaffold rust` writes it once), and the generated adapter
+/// (`adapters::Order`, generic over its implementation, `DefaultOrder` unless
+/// another is named) carries the markup and calls it.
 ///
-/// Each handler takes its input and its `Context`; each `apply_` folds an
-/// event.
+/// The implementation is its state. Each handler is pure: it reads the state as
+/// folded so far (`&self`), its input and its `Context`, and returns its
+/// input's emits enum, exactly the events its `emits` lists (`Each` for
+/// several, `then` a step deciding more once they are applied). Each `apply_`
+/// folds an event into the state, and only assigns it.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
 /// type, which angzarr-embedded stores as the anchor's wire type and resumes a
 /// fresh implementation from (`markup::Snapshots`). Their defaults take none;
 /// overriding both opts in.
 #[allow(clippy::result_large_err)]
-pub trait OrderStateInterface {
+pub trait Order: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn place_order(
         &self,
         cmd: &PlaceOrder,
         ctx: &Context,
-    ) -> Result<Vec<OrderStateEvent>, Failed<OrderRefused>>;
+    ) -> Result<PlaceOrderEmits<Self>, Failed<OrderRefused>>;
 
-    fn apply_order_placed(&mut self, event: &OrderPlaced);
+    fn apply_order_placed(state: &mut Self, event: &OrderPlaced);
 
     fn snapshot(&self) -> Option<OrderState> {
         None

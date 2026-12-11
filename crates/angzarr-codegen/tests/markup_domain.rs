@@ -1,6 +1,6 @@
-//! The domain layer for marked-up components: every domain type the
-//! components reach, with its wire conversions and its angzarr-embedded-macros
-//! `DomainMessage` impl, and nothing the markup generates itself; and what
+//! The domain layer of the generated components: every domain type the
+//! components reach, with its wire conversions and its angzarr-embedded
+//! `DomainMessage` impl, and nothing the adapters implement; and what
 //! the generator refuses. Whether the generated code compiles and converts
 //! correctly is held by the crates that build on it (angzarr-build's local
 //! app); these tests hold what is generated, read back as Rust items.
@@ -131,9 +131,9 @@ fn test_markup_domain_leaves_the_state_to_the_markup() {
     assert_eq!(left, Vec::<&(String, String)>::new());
 }
 
-/// Every command and event enum the layer names carries its `Payload`:
-/// the one nameable payload of its aggregate, which the markup takes
-/// (`command = ..`, `event = ..`) instead of writing its own.
+/// Every command, event and fact enum the layer names carries its
+/// `Payload`: the one nameable payload of its aggregate, which the
+/// adapters' `Aggregate` names as its `Command`, `Event` and `Fact`.
 #[test]
 fn test_markup_domain_implements_payload_for_every_command_and_event_enum() {
     let file = buyin();
@@ -145,7 +145,10 @@ fn test_markup_domain_implements_payload_for_every_command_and_event_enum() {
             _ => None,
         })
         .filter(|name| {
-            name.ends_with("Command") || name.ends_with("Event") || name.ends_with("Refusal")
+            name.ends_with("Command")
+                || name.ends_with("Event")
+                || name.ends_with("Fact")
+                || name.ends_with("Refusal")
         })
         .collect();
     let mut payloads: Vec<String> = impls(&file)
@@ -261,27 +264,37 @@ fn items(file: &syn::File) -> Vec<String> {
         .collect()
 }
 
-/// Each aggregate has its command and event choices; each policy its own
-/// choices of what it sends (decision 14.126): its outputs, and, when a
-/// command it sends can refuse, that command and its refusal. An aggregate has
-/// no refusal choice of its own: no policy is handed one.
+/// Each aggregate has its command and event choices, each input's emits
+/// enum and its root type; each policy, when a command it sends can
+/// refuse, its choices of that command and its refusal (decision 14.126).
+/// What a policy sends is no choice: its `Outputs` hold it (the owner's
+/// ruling "R9 generated API"). An aggregate has no refusal choice of its
+/// own: no policy is handed one.
 #[test]
 fn test_markup_domain_has_each_components_command_event_and_refusal_enums() {
     let names = items(&buyin());
     for name in [
-        "WalletStateCommand",
-        "WalletStateEvent",
-        "BuyInStateCommand",
-        "BuyInStateEvent",
-        "BuyInWalletPolicyOutput",
+        "WalletCommand",
+        "WalletEvent",
+        "BuyInCommand",
+        "BuyInEvent",
+        "DepositEmits",
+        "RecordBuyInRefusedEmits",
+        "StartBuyInEmits",
+        "WalletRoot",
+        "BuyInRoot",
         "BuyInWalletPolicyCommand",
         "BuyInWalletPolicyRefusal",
-        "WalletBuyInPolicyOutput",
         "WalletBuyInPolicyRefusal",
     ] {
         assert!(names.contains(&name.to_string()), "{name}: {names:?}");
     }
-    for name in ["WalletStateRefusal", "BuyInStateRefusal"] {
+    for name in [
+        "WalletStateRefusal",
+        "BuyInStateRefusal",
+        "BuyInWalletPolicyOutput",
+        "WalletBuyInPolicyOutput",
+    ] {
         assert!(!names.contains(&name.to_string()), "{name}: {names:?}");
     }
 }
@@ -399,12 +412,12 @@ fn test_markup_domain_command_enum_holds_the_commands_not_the_facts() {
         .items
         .iter()
         .find_map(|i| match i {
-            syn::Item::Enum(e) if e.ident == "BuyInStateCommand" => {
+            syn::Item::Enum(e) if e.ident == "BuyInCommand" => {
                 Some(e.variants.iter().map(|v| v.ident.to_string()).collect())
             }
             _ => None,
         })
-        .expect("BuyInStateCommand");
+        .expect("BuyInCommand");
     assert!(variants.contains(&"StartBuyIn".to_string()), "{variants:?}");
     assert!(!variants.contains(&"HoldLost".to_string()), "{variants:?}");
 }
@@ -511,12 +524,12 @@ fn test_markup_domain_refuses_a_command_naming_a_message_that_is_no_component() 
 }
 
 #[test]
-fn test_markup_domain_refuses_a_command_emitting_a_non_event() {
+fn test_markup_domain_refuses_a_command_emitting_a_message_the_set_lacks() {
     assert_eq!(
         refusal("bad/v1/unknown_emit.proto"),
         CodegenError::Markup(MarkupError::UnknownEmit {
             command: "bad.v1.Poke".to_string(),
-            event: "bad.v1.Poke".to_string(),
+            event: "bad.v1.Prodded".to_string(),
         })
     );
 }
@@ -671,9 +684,7 @@ fn test_a_policys_interface_is_its_targets_layers() {
         .expect("one layer, the depot's");
     assert_eq!(layers.len(), 1);
     assert!(
-        layers[0]
-            .source
-            .contains("pub trait RoutePolicyInterface {"),
+        layers[0].source.contains("pub trait RoutePolicy: Sized +"),
         "{}",
         layers[0].source
     );
@@ -697,9 +708,9 @@ fn test_each_output_is_a_command_target_of_its_commands() {
     let file = syn::parse_file(&generated).unwrap();
     let target = impls(&file)
         .into_iter()
-        .find(|(t, ty)| t.ends_with("CommandTarget") && ty == "TallyStateOutput")
+        .find(|(t, ty)| t.ends_with("CommandTarget") && ty == "TallyOutput")
         .map(|(_, ty)| ty);
-    assert_eq!(target.as_deref(), Some("TallyStateOutput"), "{generated}");
+    assert_eq!(target.as_deref(), Some("TallyOutput"), "{generated}");
     let flat: String = generated.split_whitespace().collect();
     assert!(
         flat.contains(

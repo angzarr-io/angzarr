@@ -34,7 +34,7 @@ fn kind_of(words: &str) -> &'static str {
     regex = r#"^(an aggregate component|a process manager) "([\w-]+)" owning aggregate "([\w-]+)"(?: with (?:the )?(?:(command|fact|message|input)s? )?"([^"]+)"(?: and "([^"]+)")?(?: whose emits lists "([^"]+)")?| that folds "([^"]+)"(?: and takes no fact)?| that takes no fact| that no \(command\), \(fact\) or \(event\) entry names)?$"#
 )]
 #[allow(clippy::too_many_arguments)]
-fn stateful(
+pub(crate) fn stateful(
     w: &mut Generator,
     words: String,
     name: String,
@@ -291,15 +291,20 @@ fn command_and_fact(
 /// A command naming its conflict mode (or none, STRICT), and what it
 /// refuses with.
 #[given(
-    regex = r#"^a command "([^"]+)" for "(\w+)" naming (?:conflict mode (\w+)|no conflict mode)(?: and refuses "([^"]+)")?$"#
+    regex = r#"^a command "([^"]+)" for "(\w+)"(?: emitting "([^"]+)",)? naming (?:conflict mode (\w+)|no conflict mode)(?: and refuses "([^"]+)")?$"#
 )]
 fn command_with_mode(
     w: &mut Generator,
     command: String,
     component: String,
+    emits: String,
     mode: String,
     refusal: String,
 ) {
+    if !emits.is_empty() {
+        w.protos.message(&full(&emits));
+        w.input(&command, &component).emits.push(full(&emits));
+    }
     let input = w.input(&command, &component);
     input.conflict = Some(mode).filter(|m| !m.is_empty());
     if !refusal.is_empty() {

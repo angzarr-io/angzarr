@@ -21,8 +21,8 @@ use angzarr_router::PageContext;
 /// passes it and the state restores it. A state that keeps both defaults
 /// offers none and restores none, so its streams are always replayed from
 /// the start, a snapshot an earlier build of it stored ignored. angzarr's generator
-/// (`angzarr_build`) and the markup (`#[aggregate]`, through
-/// [`markup::Snapshots`](super::markup::Snapshots)) write the impl.
+/// (`angzarr_build`) writes the impl, through
+/// [`markup::Snapshots`](super::markup::Snapshots).
 pub trait State: Default + Clone + Send + 'static {
     /// The component's anchor, the prost message the state is registered
     /// and snapshotted as.
@@ -36,7 +36,7 @@ pub trait State: Default + Clone + Send + 'static {
     }
 
     /// Overwrite this instance's state with what `anchor`, a snapshot's,
-    /// holds, keeping whatever it does not (a marked-up aggregate's
+    /// holds, keeping whatever it does not (a generated aggregate's
     /// immutable configuration, from the registry's factory): resuming
     /// builds a fresh instance, then restores it. A wire value need not be
     /// a valid state (a required field absent, an enum value the aggregate
@@ -95,14 +95,21 @@ impl Diagnostic for NotSnapshotted {
 /// handlers are angzarr-router's: an aggregate is dispatched by the router's
 /// `AggregateDispatch` over its state, built by the kernel from this
 /// description ([`Registry::register`](super::Registry::register)), its
-/// command and fact handlers registered on it (`#[aggregate]` and
-/// `#[process_manager]` generate them).
+/// command and fact handlers registered on it (a generated adapter's
+/// [`Routed`](super::markup::Routed) registers them).
 ///
 /// - **Payloads are prost messages.** Commands, facts and events are
 ///   [`Payload`]s, packed as `Any` by type URL; the state is a [`State`].
 /// - **Business output is payloads only.** A handler emits events; the
 ///   kernel builds the pages: their sequences and their `EventMeta`.
 /// - everything `'static` and `Send`.
+/// - **Declared by its proto, never its Rust** (ruling R9): its rules
+///   version, its commands' and facts' `emits`, `refuses`, conflict modes
+///   and roots, its events' commuting and a process manager's starting
+///   types are its generated descriptor's, which it is registered with
+///   ([`Registry::aggregate`](super::Registry::aggregate),
+///   [`Registry::register`](super::Registry::register)). [`Aggregate::NAME`]
+///   is the type's key, held to the descriptor's.
 pub trait Aggregate: Sized + 'static {
     /// Folded from the events. Never stored, except as a snapshot.
     type State: State;
@@ -125,15 +132,6 @@ pub trait Aggregate: Sized + 'static {
     /// across releases; never contains `':'`.
     const NAME: &'static str;
 
-    /// The full version of the build the aggregate is (types.proto,
-    /// `EventMeta.rules_version`): its crate's `CARGO_PKG_VERSION`, the
-    /// version angzarr-build writes into its descriptor, never a label
-    /// chosen by hand (`#[aggregate]` and `#[process_manager]` give
-    /// `env!("CARGO_PKG_VERSION")`). The aggregate is registered at it, and its
-    /// answers report it; the kernel reads it only to choose which
-    /// snapshots to offer ([`Catalog::snapshot_usable`](super::Catalog::snapshot_usable)).
-    const RULES_VERSION: &'static str;
-
     /// Fold one event into the state, given where it sits: `page`, the
     /// router's page context, its stream's cover, its sequence and its
     /// whole metadata ([`EventMeta`](angzarr_proto::v1::EventMeta): its
@@ -145,36 +143,6 @@ pub trait Aggregate: Sized + 'static {
     /// decided is the state replayed. Pure: the same state, event and page
     /// always give the same result.
     fn apply(state: &mut Self::State, event: &Self::Event, page: &PageContext<'_>);
-
-    /// The commands the aggregate handles, as its descriptor lists them
-    /// (`AggregateDescriptor.commands`, decision 14.122): each one's full
-    /// name, its conflict mode and the refusals it declares, by full name.
-    /// The kernel judges a stale command by its mode, and a refusal its
-    /// command does not declare is the handler's bug,
-    /// `ANGZARR_REASON_UNDECLARED_REFUSAL` (decision 14.124). A command not
-    /// listed is STRICT and cannot refuse. `#[aggregate]` and angzarr-build
-    /// generate it from the declarations; none by default.
-    fn commands() -> Vec<angzarr_proto::v1::CommandDescriptor> {
-        Vec::new()
-    }
-
-    /// The events the aggregate stores, as its descriptor lists them
-    /// (`AggregateDescriptor.events`): each one's full name and the events
-    /// it commutes with, which a stale COMMUTATIVE command is judged by
-    /// (pipeline.md §5). None by default.
-    fn events() -> Vec<angzarr_proto::v1::EventDescriptor> {
-        Vec::new()
-    }
-
-    /// The facts the aggregate records, as its descriptor lists them
-    /// (`AggregateDescriptor.facts`, decision 14.146): each one's full name
-    /// and the events it emits. A fact's answer holding an event its emits
-    /// does not list is the handler's bug,
-    /// `ANGZARR_REASON_UNDECLARED_EVENT`; a fact not listed emits none.
-    /// None by default.
-    fn facts() -> Vec<angzarr_proto::v1::FactDescriptor> {
-        Vec::new()
-    }
 }
 
 #[cfg(test)]

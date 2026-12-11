@@ -57,7 +57,7 @@
 //!   step is done and the chain goes on, as for a fact dead-lettered at its
 //!   destination.
 //! - **Projectors run inline** on what each step wrote, each the
-//!   projector port ([`Registry::projector_handler`]; a marked-up one,
+//!   projector port ([`Registry::described_projector`]; a generated one,
 //!   [`Registry::projector`]; one in another process): its failures, by
 //!   their class (retried, then dead-lettered, or dead-lettered at once),
 //!   are the caller's [`Failure::Projection`]. A failing projection never
@@ -2684,6 +2684,24 @@ mod tests;
 #[cfg(test)]
 #[path = "handle_retries.test.rs"]
 mod retries_tests;
+
+// A handler's failures, as the kernel answers, retries and dead-letters
+// them: a remote handler's, a hand-written table's, a refusal fact's source.
+#[cfg(test)]
+#[path = "handler_failures.test.rs"]
+mod handler_failures_tests;
+
+// A process manager: its start rule, its correlation, and the policies
+// that name its instance.
+#[cfg(test)]
+#[path = "process_manager.test.rs"]
+mod process_manager_tests;
+
+// Projectors run after the commit: their failures, and the aggregates
+// each is handed the books of.
+#[cfg(test)]
+#[path = "projectors.test.rs"]
+mod projectors_tests;
 
 // Same-stream concurrency, optimistic: forced races on one stream.
 #[cfg(test)]

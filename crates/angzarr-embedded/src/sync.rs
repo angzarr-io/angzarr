@@ -6,7 +6,7 @@
 //!
 //! The kernel runs every registered projector inline: after a commit, each
 //! is handed the committed books of its sources and awaited before the
-//! call returns ([`Registry::projector_handler`]). So the wait is the
+//! call returns ([`Registry::described_projector`]). So the wait is the
 //! projector's own future, awaited in the call, and nothing is polled. A
 //! named projector differs from the others in three ways:
 //!

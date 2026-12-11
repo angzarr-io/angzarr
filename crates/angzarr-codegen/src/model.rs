@@ -6,13 +6,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use prost_reflect::{
-    DescriptorPool, DynamicMessage, EnumDescriptor, ExtensionDescriptor, Kind, MessageDescriptor,
-    Value,
+    DescriptorPool, DynamicMessage, EnumDescriptor, ExtensionDescriptor, FieldDescriptor, Kind,
+    MessageDescriptor, Value,
 };
 
 mod resolve;
 
-use angzarr_proto::v1::ConflictMode;
+use angzarr_proto::v1::{ConflictMode, RootKind};
 
 use crate::error::{CodegenError, MarkupError, ProtoError, UseError};
 use crate::warnings::Warning;
@@ -22,6 +22,7 @@ const COMMAND: &str = "io.angzarr.v1.command";
 const FACT: &str = "io.angzarr.v1.fact";
 const EVENT: &str = "io.angzarr.v1.event";
 const COMMUTES_WITH: &str = "io.angzarr.v1.commutes_with";
+const ROOT: &str = "io.angzarr.v1.root";
 /// The well-known types the domain layer maps, each as its own type on
 /// both sides: angzarr-embedded's `Timestamp`, and prost's `Duration`.
 pub(crate) const TIMESTAMP: &str = "google.protobuf.Timestamp";
@@ -102,41 +103,40 @@ pub(crate) const ALL_KINDS: &[ComponentKind] = &[
 /// or a fact (`(fact)`, decision 14.91).
 pub(crate) struct Input {
     pub message: MessageDescriptor,
+    /// The events it may record, each a message of the set: one its
+    /// component folds, or one nothing folds (decision 14.146). Empty
+    /// means none.
     pub emits: Vec<MessageDescriptor>,
     /// Its typed refusals; always empty for a fact.
     pub refuses: Vec<MessageDescriptor>,
-    /// Whether its component lists it among its `starting_types`
-    /// (derived: the declaration is the component's, not the input's).
-    pub starts: bool,
     pub fact: bool,
     /// How the coordinator judges a client's stale command
     /// (`CommandOptions.conflict`, decision 14.122); STRICT for a fact.
     pub conflict: ConflictMode,
+    /// Its `(root)` field, the one naming the stream it lands on
+    /// (decision 14.150); `None` when it marks none.
+    pub root: Option<Root>,
 }
 
-impl Input {
-    /// The events a handling of this input, of `component`, returns a list
-    /// of (decision 14.75): its emits, or, when it lists none, any of the
-    /// component's events.
-    pub(crate) fn decided<'a>(&'a self, component: &'a Component) -> &'a [MessageDescriptor] {
-        if self.emits.is_empty() {
-            &component.events
-        } else {
-            &self.emits
-        }
-    }
+/// An input's `(root)` field and how it names the stream.
+#[derive(Clone)]
+pub(crate) struct Root {
+    pub field: FieldDescriptor,
+    /// NATURAL_KEY for a `string`, UUID for an `io.angzarr.v1.UUID`.
+    pub kind: RootKind,
 }
 
 /// One component: its anchor message and what it handles.
 pub(crate) struct Component {
     pub anchor: MessageDescriptor,
     pub kind: ComponentKind,
-    /// The generated names' stem: the anchor message's name.
+    /// The generated names' stem, the name of its interface (the domain
+    /// layer's trait) and of its adapter: an aggregate's or a process
+    /// manager's anchor, its state, less one trailing `State`
+    /// (`WalletState` as `Wallet`), so the state keeps its own name as a
+    /// domain type; a policy's or projector's anchor as it is
+    /// ([`stem`]).
     pub name: String,
-    /// The name of its interface, the domain layer's trait:
-    /// `<name>Interface`, every kind alike, so an aggregate's or a process
-    /// manager's anchor, its state, is a domain type of the same name.
-    pub interface: String,
     /// Its one required name in an application
     /// (`ComponentOptions.component_name`, decision 14.87).
     pub component_name: String,
@@ -150,9 +150,14 @@ pub(crate) struct Component {
     /// that may start an instance, as it declares them.
     pub starting_types: Vec<String>,
     pub inputs: Vec<Input>,
-    /// An aggregate's or a process manager's events (folded), or the events
-    /// a policy or projector reacts to.
+    /// An aggregate's or a process manager's events, each once: those it
+    /// folds, then those its inputs emit that nothing folds
+    /// ([`Component::unfolded`]); or the events a policy or projector
+    /// reacts to.
     pub events: Vec<MessageDescriptor>,
+    /// The full names of the events its inputs emit that it does not fold:
+    /// recorded, but its state takes nothing from them.
+    pub unfolded: BTreeSet<String>,
     /// A policy's or projector's source aggregates, each once, in the order
     /// of the events it names: derived from their owners (decision 14.78).
     /// Empty for an aggregate or a process manager, which subscribes to
@@ -167,7 +172,36 @@ pub(crate) struct Component {
     pub commutes: BTreeMap<String, Vec<String>>,
 }
 
+/// The stem of the names generated for a component of `kind` anchored on
+/// `anchor`: an aggregate's or process manager's state less one trailing
+/// `State` (`WalletState` as `Wallet`, `BuyInState` as `BuyIn`); any other
+/// anchor as it is. A state not ending in `State` keeps its name, and so
+/// collides with its own trait: refused where the domain layer is built
+/// ([`ProtoError::StateName`](crate::ProtoError::StateName)).
+pub(crate) fn stem(kind: ComponentKind, anchor: &str) -> String {
+    let stated = matches!(
+        kind,
+        ComponentKind::Aggregate | ComponentKind::ProcessManager
+    );
+    match anchor.strip_suffix("State") {
+        Some(stem) if stated && !stem.is_empty() => stem.to_string(),
+        _ => anchor.to_string(),
+    }
+}
+
 impl Component {
+    /// Its first implementation's type, the user's, which its adapter
+    /// defaults to: `Default<name>` (`DefaultWallet`).
+    pub fn default_impl(&self) -> String {
+        format!("Default{}", self.name)
+    }
+
+    /// The module of its first implementation, `default_<snake name>`
+    /// (`default_wallet`, in `default_wallet.rs`).
+    pub fn default_module(&self) -> String {
+        format!("default_{}", crate::common::snake(&self.name))
+    }
+
     /// A policy's target: the aggregate or process manager of `components`
     /// owning its output aggregate, refused when none does.
     pub fn target<'a>(&self, components: &'a [Component]) -> Result<&'a Component, MarkupError> {
@@ -450,11 +484,10 @@ pub(crate) fn components(
 }
 
 /// [`components`] as a lint reads them: every rule of the declarations
-/// held as generation holds it, but a command's `emits` naming an event its
-/// component folds none of, which generation refuses
-/// ([`MarkupError::UnknownEmit`]) and a lint warns of
-/// ([`Warning::UnappliedEmit`]), that emit left out; and the consumers
-/// skipped as outside the generation, warned of.
+/// held as generation holds it, with a lint's warnings: an input's `emits`
+/// naming an event its component folds none of
+/// ([`Warning::UnappliedEmit`]), and the consumers skipped as outside the
+/// generation.
 pub(crate) fn declarations(
     descriptor_set: &[u8],
     files: &[&str],
@@ -524,6 +557,17 @@ fn declare(
             )?;
         }
     }
+    // A (root) mark names an input's stream: on any other message it
+    // means nothing.
+    for message in messages.iter().filter(|m| markup.input(m).is_none()) {
+        if let Some(field) = marked_roots(markup.root.as_ref(), message).first() {
+            return Err(MarkupError::RootOnNonInput {
+                message: message.full_name().to_string(),
+                field: field.name().to_string(),
+            }
+            .into());
+        }
+    }
     let owners = markup.owners(&declaring);
     for component in &mut declared {
         component.derive_sources(&owners);
@@ -544,6 +588,8 @@ struct Markup<'a> {
     event: Option<ExtensionDescriptor>,
     /// `(commutes_with)`, where the set's options.proto has one.
     commutes_with: Option<ExtensionDescriptor>,
+    /// `(root)`, where the set's options.proto has one.
+    root: Option<ExtensionDescriptor>,
 }
 
 impl<'a> Markup<'a> {
@@ -556,6 +602,7 @@ impl<'a> Markup<'a> {
             fact: pool.get_extension_by_name(FACT),
             event: pool.get_extension_by_name(EVENT),
             commutes_with: pool.get_extension_by_name(COMMUTES_WITH),
+            root: pool.get_extension_by_name(ROOT),
         })
     }
 
@@ -716,8 +763,7 @@ impl<'a> Markup<'a> {
             component: Component {
                 anchor: message.clone(),
                 kind,
-                name: message.name().to_string(),
-                interface: format!("{}Interface", message.name()),
+                name: stem(kind, message.name()),
                 component_name,
                 aggregate: string_field(&declaration, "aggregate"),
                 input_aggregate: String::new(),
@@ -725,6 +771,7 @@ impl<'a> Markup<'a> {
                 starting_types: strings_field(&declaration, "starting_types"),
                 inputs: Vec::new(),
                 events: Vec::new(),
+                unfolded: BTreeSet::new(),
                 sources: Vec::new(),
                 sends: strings_field(&declaration, "sends"),
                 commutes: BTreeMap::new(),
@@ -745,7 +792,7 @@ impl<'a> Markup<'a> {
     ) -> Result<(), CodegenError> {
         let named = string_field(declared, "component");
         if let Some(owner) = Declared::named(components, &named) {
-            let input = command_input(
+            let mut input = command_input(
                 self.pool,
                 &owner.component,
                 message,
@@ -753,6 +800,16 @@ impl<'a> Markup<'a> {
                 fact,
                 unapplied,
             )?;
+            input.root = root_field(self.root.as_ref(), message)?;
+            for event in &input.emits {
+                if !owner.component.events.contains(event) {
+                    owner.component.events.push(event.clone());
+                    owner
+                        .component
+                        .unfolded
+                        .insert(event.full_name().to_string());
+                }
+            }
             owner.component.inputs.push(input);
             return Ok(());
         }
@@ -854,9 +911,9 @@ fn attach_event(
 }
 
 /// The input the `(command)` or `(fact)` `message` declares (`declared`;
-/// `fact` when it is the `(fact)`) of `component`: its emits, held to the
-/// component's events (one it folds none of refused, or kept in `unapplied`
-/// and left out when that is given), and its refusals, each a message of
+/// `fact` when it is the `(fact)`) of `component`: its emits, each a
+/// message of `pool` (one its component folds none of warned of in
+/// `unapplied`, when that is given), and its refusals, each a message of
 /// `pool` in the command's own package. A fact declares none.
 fn command_input(
     pool: &DescriptorPool,
@@ -869,21 +926,23 @@ fn command_input(
     let command = || message.full_name().to_string();
     let mut emits = Vec::new();
     for event in strings_field(declared, "emits") {
-        match component.events.iter().find(|e| e.full_name() == event) {
-            Some(found) => emits.push(found.clone()),
-            None => match unapplied.as_deref_mut() {
-                Some(warnings) => warnings.push(Warning::UnappliedEmit {
-                    command: command(),
-                    event,
-                }),
-                None => {
-                    return Err(MarkupError::UnknownEmit {
-                        command: command(),
-                        event,
-                    });
-                }
-            },
+        if let Some(found) = component.events.iter().find(|e| e.full_name() == event) {
+            emits.push(found.clone());
+            continue;
         }
+        let found = pool
+            .get_message_by_name(&event)
+            .ok_or_else(|| MarkupError::UnknownEmit {
+                command: command(),
+                event: event.clone(),
+            })?;
+        if let Some(warnings) = unapplied.as_deref_mut() {
+            warnings.push(Warning::UnappliedEmit {
+                command: command(),
+                event,
+            });
+        }
+        emits.push(found);
     }
     let refuses = strings_field(declared, "refuses")
         .into_iter()
@@ -907,13 +966,63 @@ fn command_input(
         message: message.clone(),
         emits,
         refuses,
-        starts: component
-            .starting_types
-            .iter()
-            .any(|t| t == message.full_name()),
         fact,
         conflict: conflict_mode(declared),
+        root: None,
     })
+}
+
+/// The fields of `message` marked `(root)` (`ext`, where the set has it).
+fn marked_roots(
+    ext: Option<&ExtensionDescriptor>,
+    message: &MessageDescriptor,
+) -> Vec<FieldDescriptor> {
+    let Some(ext) = ext else {
+        return Vec::new();
+    };
+    message
+        .fields()
+        .filter(|field| {
+            let options = field.options();
+            options.has_extension(ext)
+                && matches!(options.get_extension(ext).as_ref(), Value::Bool(true))
+        })
+        .collect()
+}
+
+/// The `(root)` field of the input `message`, and its kind: a singular
+/// `string` (a natural key) or `io.angzarr.v1.UUID` (the root itself),
+/// outside any oneof; refused otherwise, and when two fields are marked
+/// (decision 14.150).
+fn root_field(
+    ext: Option<&ExtensionDescriptor>,
+    message: &MessageDescriptor,
+) -> Result<Option<Root>, MarkupError> {
+    let marked = marked_roots(ext, message);
+    let field = match marked.as_slice() {
+        [] => return Ok(None),
+        [one] => one.clone(),
+        [first, second, ..] => {
+            return Err(MarkupError::TwoRootFields {
+                message: message.full_name().to_string(),
+                field: first.name().to_string(),
+                other: second.name().to_string(),
+            });
+        }
+    };
+    let unrootable = || MarkupError::RootFieldType {
+        message: message.full_name().to_string(),
+        field: field.name().to_string(),
+    };
+    if field.is_list() || field.is_map() || field.containing_oneof().is_some() {
+        return Err(unrootable());
+    }
+    let kind = match field.kind() {
+        Kind::String => RootKind::NaturalKey,
+        Kind::Message(m) if m.full_name() == UUID => RootKind::Uuid,
+        _ => return Err(unrootable()),
+    };
+    Ok(Some(Root { field, kind }))
 }
 
 /// The conflict mode a `(command)` names; STRICT (unspecified) where it

@@ -42,7 +42,7 @@
 //! let config = config::parse(include_str!("angzarr.yaml"), "angzarr.yaml")?;
 //! let host = Host::launcher(config).start().await?;
 //! let mut registry = Registry::new();
-//! registry.aggregate::<table::Table>(Default::default)?; // in-process
+//! register(&mut registry)?; // the generated in-process components
 //! host.register(&mut registry)?; // every remote component, by its kind
 //! let kernel = Kernel::new(&registry);
 //! // ... kernel.handle_any(&store, book, &sampled) for any aggregate;
@@ -468,16 +468,10 @@ impl Host {
                     registered.description = Some(description);
                 }
                 Hosted::Policy(handler) => {
-                    let output_aggregate = match handler.descriptor().kind {
-                        Some(pb::component_descriptor::Kind::Policy(policy)) => {
-                            policy.output_aggregate
-                        }
-                        _ => String::new(),
-                    };
-                    registry.policy_component(handler.clone(), &output_aggregate)?;
+                    registry.described_policy(handler.descriptor(), handler.clone())?;
                 }
                 Hosted::Projector(handler) => {
-                    registry.projector_handler(&handler.sources(), handler.clone())?;
+                    registry.described_projector(handler.descriptor(), handler.clone())?;
                 }
                 Hosted::Upcaster(_) => {}
             }

@@ -2,8 +2,8 @@
 //! full name and its `Reason`, its args the fields that are set, and a
 //! command refusing several types. The fixture is
 //! `kinds/v1/kinds.proto`, one refusal per field kind; the generated layer
-//! is pinned by golden files, which `angzarr-build`'s `tests/local`
-//! kinds-app type-checks against angzarr-embedded.
+//! is pinned by golden files, which `angzarr-build-kinds-app`
+//! type-checks and runs against angzarr-embedded.
 
 mod common;
 
@@ -48,14 +48,21 @@ fn test_the_kinds_adapters_match_the_golden_file() {
     golden("kinds.adapters.rs", &source);
 }
 
-/// A policy's adapter declares what its declaration's `sends` lists
-/// (decision 14.126), so the embedded runtime holds its outputs to it.
+/// A policy's generated descriptor declares what its declaration's
+/// `sends` lists (decision 14.126), so the embedded runtime holds its
+/// outputs to it; its adapter names its source and target types alone.
 #[test]
 fn test_a_policys_adapter_declares_its_sends() {
     let source = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
-    let flat: String = source.split_whitespace().collect();
-    let declaration = "#[policy(name=\"policy-ledger-audit\",sources=[LedgerState],target=AuditState,sends=[Audit])]";
-    assert!(flat.contains(declaration), "{source}");
+    let declaration = squash("type Sources = Ledger; type Target = Audit;");
+    assert!(squash(&source).contains(&declaration), "{source}");
+    let Some(angzarr_proto::v1::component_descriptor::Kind::Policy(policy)) =
+        described(&[KINDS], "policy-ledger-audit").kind
+    else {
+        panic!("policy-ledger-audit is a policy");
+    };
+    assert_eq!(policy.sends, ["kinds.v1.RunAudit"]);
+    assert_eq!(policy.output_aggregate, "audit");
 }
 
 #[test]
@@ -86,13 +93,13 @@ fn test_a_command_refusing_several_types_refuses_with_their_choice() {
     let interface = kinds_domain();
     assert!(
         interface.contains(
-            "fn post(&self, cmd: &Post, ctx: &Context) -> Result<Vec<LedgerStateEvent>, Failed<PostRefuses>>;"
+            "fn post(&self, cmd: &Post, ctx: &Context) -> Result<PostEmits<Self>, Failed<PostRefuses>>;"
         ),
         "{interface}"
     );
     let adapters = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
     assert!(
-        adapters.contains(".map_err(PostRefuses::widen)"),
+        squash(&adapters).contains("ctx:&Context)->Result<Emit<Self>,Failed<PostRefuses>>"),
         "{adapters}"
     );
 }
@@ -125,8 +132,8 @@ fn test_a_command_refusing_one_type_has_no_choice_to_collide_with() {
 
 /// A refusal is an OK answer, its body the refusal (decision 14.95, the
 /// owner's ruling A13): the domain layer gives a refusal message no status
-/// and the adapter refuses with what the handler returned, only widening
-/// it to the command's choice, for one refusal type and for several.
+/// and the adapter refuses with what the handler returned, as it returned
+/// it, for one refusal type and for several: the kernel packs it.
 #[test]
 fn test_a_refusal_carries_no_status() {
     let domain = kinds_domain();
@@ -134,12 +141,16 @@ fn test_a_refusal_carries_no_status() {
     for absent in ["REFUSAL_STATUS", "with_declared_status", "pubtraitRefusal"] {
         assert!(!flat.contains(absent), "{absent}:\n{domain}");
     }
+    // The kernel packs whichever refusal the choice holds.
+    assert!(
+        flat.contains(
+            "impl::core::convert::From<PostRefuses>for::angzarr_embedded::markup::TypedRefusal"
+        ),
+        "{domain}"
+    );
     let adapters = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
     let flat = adapters.split_whitespace().collect::<String>();
-    for refused in [
-        ".map(Self::emitted::<Failed<Refuses<Self,Post>>>).map_err(PostRefuses::widen)",
-        ".map(Self::emitted::<Failed<Refuses<Self,Batch>>>).map_err(Failed::widen)",
-    ] {
+    for refused in [".map(Self::post_emits)}", ".map(Self::batch_emits)}"] {
         assert!(flat.contains(refused), "{refused}:\n{adapters}");
     }
     assert!(!flat.contains("with_declared_status"), "{adapters}");
@@ -153,14 +164,14 @@ fn test_markup_domain_refuses_a_type_named_as_an_interface_or_a_fact_choice() {
     for (file, message, name, component) in [
         (
             "bad/v1/interface_name.proto",
-            "bad.v1.ShelfStateInterface",
-            "ShelfStateInterface",
+            "bad.v1.Shelf",
+            "Shelf",
             "bad.v1.ShelfState",
         ),
         (
             "bad/v1/fact_choice_name.proto",
-            "bad.v1.BinStateFact",
-            "BinStateFact",
+            "bad.v1.BinFact",
+            "BinFact",
             "bad.v1.BinState",
         ),
     ] {
@@ -182,5 +193,22 @@ fn test_markup_domain_refuses_a_type_named_as_an_interface_or_a_fact_choice() {
         !layer[0].source.contains("enum CrateFact"),
         "{}",
         layer[0].source
+    );
+}
+
+/// A state not ending in `State` keeps its name, so its component's
+/// interface, named for it less that suffix (Scheme A), would take the
+/// same name: refused, naming the state and the name to give it, rather
+/// than renamed silently.
+#[test]
+fn test_markup_domain_refuses_a_state_not_named_as_one() {
+    const FILE: &str = "bad/v1/state_name.proto";
+    assert_eq!(
+        markup_domain(&descriptors(&[FILE]), &[FILE], &[("bad.v1", "crate::wire")])
+            .expect_err("refused"),
+        CodegenError::Proto(ProtoError::StateName {
+            message: "bad.v1.Drawer".to_string(),
+            name: "DrawerState".to_string(),
+        }),
     );
 }

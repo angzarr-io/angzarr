@@ -212,3 +212,15 @@ pub(crate) fn wrap(text: &str, width: usize) -> String {
     }
     lines.join("\n")
 }
+
+/// The root type of `component`'s streams (`BuyInState`'s as `BuyInRoot`,
+/// its stem's): what a policy sends an input marking no root field to
+/// (decision 14.150).
+pub(crate) fn root_type_name(component: &crate::model::Component) -> String {
+    format!("{}Root", component.name)
+}
+
+/// What `input`'s decision returns (`<Input>Emits`): exactly its emits.
+pub(crate) fn emits_name(input: &crate::model::Input) -> String {
+    format!("{}Emits", input.message.name())
+}

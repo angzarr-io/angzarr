@@ -49,6 +49,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-build-buyin-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
+ "angzarr-router",
+ "prost",
+ "tokio",
+]
+
+[[package]]
+name = "angzarr-build-kinds-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
+ "angzarr-project",
+ "angzarr-router",
+ "file-system",
+ "os",
+ "prost",
+ "tokio",
+]
+
+[[package]]
+name = "angzarr-build-surface-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-embedded",
+ "angzarr-project",
+ "angzarr-proto",
+ "angzarr-router",
+ "prost",
+ "prost-types",
+ "test-dir",
+]
+
+[[package]]
 name = "angzarr-bus"
 version = "0.1.0"
 dependencies = [
@@ -151,7 +192,6 @@ version = "0.1.0"
 dependencies = [
  "angzarr-bus",
  "angzarr-embedded",
- "angzarr-embedded-macros",
  "angzarr-ports",
  "angzarr-proto",
  "angzarr-router",
@@ -237,23 +277,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "angzarr-embedded-macros"
-version = "0.1.0"
-dependencies = [
- "angzarr-embedded",
- "coded-diagnostic",
- "proc-macro2",
- "prost",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "angzarr-embedded-runner"
 version = "0.1.0"
 dependencies = [
  "angzarr-embedded",
- "angzarr-embedded-macros",
  "coded-diagnostic",
  "prost",
 ]

@@ -15,14 +15,14 @@
 
 use angzarr_proto::v1::component_descriptor::Kind;
 use angzarr_proto::v1::{
-    AggregateDescriptor, CommandDescriptor, ComponentDescriptor, EventDescriptor, PolicyDescriptor,
-    ProcessManagerDescriptor, ProjectorDescriptor, StateDescriptor,
+    AggregateDescriptor, CommandDescriptor, ComponentDescriptor, EventDescriptor, FactDescriptor,
+    PolicyDescriptor, ProcessManagerDescriptor, ProjectorDescriptor, RootField, StateDescriptor,
 };
 use prost_reflect::prost::Message;
 use quote::quote;
 
 use crate::error::CodegenError;
-use crate::model::{self, ALL_KINDS, Component, ComponentKind};
+use crate::model::{self, ALL_KINDS, Component, ComponentKind, Input};
 
 /// One component's generated descriptor.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -83,9 +83,7 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
             state: state(),
             commands: commands(component),
             events: events(component),
-            // The facts' and commands' `emits` are slice 7d's (decision
-            // 14.146): not described yet.
-            facts: Vec::new(),
+            facts: facts(component),
         }),
         ComponentKind::ProcessManager => Kind::ProcessManager(ProcessManagerDescriptor {
             aggregate: component.aggregate.clone(),
@@ -93,7 +91,9 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
             input_aggregates: component.sources.clone(),
             starting_types: component.starting_types.clone(),
             sends: component.sends.clone(),
-            events: Vec::new(),
+            events: (component.events.iter())
+                .map(|event| event.full_name().to_string())
+                .collect(),
         }),
         ComponentKind::Policy => Kind::Policy(PolicyDescriptor {
             input_aggregates: component.sources.clone(),
@@ -112,9 +112,10 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// An aggregate's commands, each with its conflict mode and the names of
-/// its refusals (decisions 14.122, 14.124): what the coordinator judges a
-/// stale command and checks a refusal by. Its facts are not commands.
+/// An aggregate's commands, each with its emits, its conflict mode, the
+/// names of its refusals and its root field (decisions 14.122, 14.124,
+/// 14.146, 14.150): what the coordinator judges a stale command and checks
+/// an answer by. Its facts are not commands.
 fn commands(component: &Component) -> Vec<CommandDescriptor> {
     component
         .inputs
@@ -128,14 +129,44 @@ fn commands(component: &Component) -> Vec<CommandDescriptor> {
                 .iter()
                 .map(|r| r.full_name().to_string())
                 .collect(),
-            emits: Vec::new(),
-            // The (root) field (decision 14.150) is not generated yet.
-            root: None,
+            emits: emits(input),
+            root: root(input),
         })
         .collect()
 }
 
-/// An aggregate's events, each with the events it commutes with.
+/// An aggregate's facts, each with its emits and its root field (decisions
+/// 14.146, 14.150): what the coordinator checks a fact's answer by.
+fn facts(component: &Component) -> Vec<FactDescriptor> {
+    component
+        .inputs
+        .iter()
+        .filter(|input| input.fact)
+        .map(|input| FactDescriptor {
+            type_name: input.message.full_name().to_string(),
+            emits: emits(input),
+            root: root(input),
+        })
+        .collect()
+}
+
+/// The full names of the events `input` may record; empty means none.
+fn emits(input: &Input) -> Vec<String> {
+    (input.emits.iter())
+        .map(|event| event.full_name().to_string())
+        .collect()
+}
+
+/// `input`'s root field, by its number and kind.
+fn root(input: &Input) -> Option<RootField> {
+    input.root.as_ref().map(|root| RootField {
+        number: root.field.number(),
+        kind: root.kind.into(),
+    })
+}
+
+/// An aggregate's events, each once, those it folds and those its inputs
+/// emit, each with the events it commutes with.
 fn events(component: &Component) -> Vec<EventDescriptor> {
     component
         .events

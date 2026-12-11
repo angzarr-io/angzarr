@@ -41,8 +41,8 @@ use super::payload::{type_name, Payload};
 /// report is its key (the refusal's fully-qualified type) with no args.
 /// The refusing aggregate recorded nothing.
 ///
-/// An aggregate's handler in this process refused with a value (a marked-up
-/// aggregate's `Refuses` choice, a hand-written aggregate's own), which is kept
+/// An aggregate's handler in this process refused with a value (a generated
+/// aggregate's refusal or choice of refusals, a hand-written aggregate's own), which is kept
 /// beside the object, to match as a value ([`Rejected::rejection`]); a
 /// refusal from another process is its object alone. Two rejections are
 /// equal when their objects are.
@@ -237,17 +237,6 @@ pub(crate) fn bug(bug: &dyn Diagnostic) -> HandlerError {
     HandlerError::Coded(CodedError::bug(bug.code(), flat_args(bug)))
 }
 
-/// A command the sender got wrong, refused INVALID_ARGUMENT under the
-/// diagnostic's own code and args: no typed refusal of the command's, no
-/// bug of its handler's.
-pub(crate) fn invalid_argument(refused: &dyn Diagnostic) -> HandlerError {
-    HandlerError::Coded(CodedError {
-        code: refused.code().to_string(),
-        extras: flat_args(refused).into_iter().collect(),
-        grpc: GrpcCode::InvalidArgument,
-    })
-}
-
 /// A spec key the kernel raises (decision 14.65): its full name, the code
 /// it travels as, and how its `(io.angzarr.v1.reason)` option says it
 /// surfaces, generated into angzarr-proto (or a transport's crate). A key
@@ -327,13 +316,14 @@ pub(crate) fn report(error: &CodedError) -> Report {
 /// The router's table for typed aggregate `D`, before its handlers: named
 /// `D::NAME`, folding each
 /// event, upcast by the kernel before it is handed over, through
-/// `D::apply`, answering `D::RULES_VERSION`, its state's type its anchor,
+/// `D::apply`, answering `rules_version` (its descriptor's), its state's type its anchor,
 /// with the state's codec: a delivered starting state restored onto a fresh
 /// state from `fresh`, and the state every answer carries, as its
 /// [`State::snapshot`] offers it ([`Offering`] drops the answer's state
 /// when it offers none).
 pub(crate) fn table<D: Aggregate>(
     fresh: Arc<dyn Fn() -> D::State + Send + Sync>,
+    rules_version: &str,
 ) -> AggregateDispatch<D::State> {
     let anchor = <<D::State as State>::Anchor as prost::Name>::full_name();
     let restore_fresh = Arc::clone(&fresh);
@@ -383,7 +373,7 @@ pub(crate) fn table<D: Aggregate>(
                     .map_or_else(Any::default, |anchor| super::payload::pack(&anchor))
             },
         );
-    AggregateDispatch::new(D::NAME, D::NAME, rebuilder).with_rules_version(D::RULES_VERSION)
+    AggregateDispatch::new(D::NAME, D::NAME, rebuilder).with_rules_version(rules_version)
 }
 
 /// A typed aggregate's table, as the registry dispatches it: its answers as

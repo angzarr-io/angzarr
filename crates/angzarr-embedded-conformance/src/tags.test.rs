@@ -177,12 +177,12 @@ const NO_BOOK_INPUT: Tag = Tag {
     why: "no surface takes an event book from outside: every book is built by the kernel's own upcast splice, which refuses a split not answered whole as the upcaster's rule bug",
 };
 
-/// A command's or fact's (root) field (decision 14.150): no descriptor
-/// names an input's root field, so the kernel checks no input against the
-/// stream its field names before business code.
+/// A policy's rooted output (decision 14.150): the generated sender
+/// derives its root from its field, which this business-blind tier never
+/// runs.
 const UNBOUND_ROOT_FIELD: Tag = Tag {
     name: "unbound_root_field",
-    why: "decision 14.150: no descriptor names an input's (root) field, so the kernel checks no input against it (ANGZARR_REASON_NOT_ITS_STREAM) and no generated sender derives a root from it (R9)",
+    why: "R9: a generated policy derives a rooted output's root from its field (markup::Outputs::send over the generated Rooted, bound in angzarr-codegen as C-1100, and run end to end on generated code in angzarr-build-surface-app's roots tests); this business-blind tier scripts its policies' outputs on the wire, so no generated sender runs here",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
@@ -268,9 +268,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0589", NO_QUERY),
     // root_fields.feature
     ("C-1104", UNBOUND_ROOT_FIELD),
-    ("C-1105", UNBOUND_ROOT_FIELD),
-    ("C-1106", UNBOUND_ROOT_FIELD),
-    ("C-1107", UNBOUND_ROOT_FIELD),
+    ("C-1107", IN_PROCESS_CHAIN),
     // rules_version.feature
     ("C-0521", UNBOUND_PM_EVENTS),
     ("C-0554", NO_QUERY),

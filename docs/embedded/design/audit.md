@@ -423,7 +423,7 @@ ignored. The state is a domain type and the anchor the prost message: a
 snapshot that decodes but is not a valid state (`restore` refuses it) is
 not offered, and the stream is replayed (`Stream::resume`, handed one
 directly, reports it unreadable, `PayloadError::Invalid`). A state that is itself
-a prost message is its own anchor. A marked-up aggregate implements
+a prost message is its own anchor. A generated aggregate implements
 `markup::Snapshots` (the same two methods over the anchor's domain type),
 and the markup writes its `State`; the test fixtures write it by hand
 (`src/toys.test.rs`).
@@ -438,16 +438,17 @@ pub trait Aggregate: Sized + 'static {
     type Event: Payload + Clone + Send + Sync + 'static;
     type Rejection: Diagnostic + Send + Sync + 'static;  // what its handlers refuse with
     const NAME: &'static str;                      // the Cover.aggregate; the registry key
-    const RULES_VERSION: &'static str;             // the build's version: env!("CARGO_PKG_VERSION")
     // The event, and where it sits: its cover, sequence and whole EventMeta
     // (for the decision's own event, the event_meta it will be stamped with).
     fn apply(state: &mut Self::State, event: &Self::Event, page: &PageContext<'_>);
 }
 
 impl Registry {
-    pub fn register<D: Aggregate>(&mut self, upcaster: Upcaster,
+    pub fn aggregate<D: Aggregate<State = D> + Routed>(&mut self, descriptor: ComponentDescriptor,
+        factory: impl Fn() -> D + Send + Sync + 'static) -> Result<&mut Self, Misconfigured>;  // generated
+    pub fn register<D: Aggregate>(&mut self, descriptor: ComponentDescriptor, upcaster: Upcaster,
         handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>)
-        -> Result<&mut Self, Misconfigured>;
+        -> Result<&mut Self, Misconfigured>;  // written by hand
     pub fn command_handler(&mut self, aggregate: &str, handler: impl CommandHandler + 'static,
         descriptor: ComponentDescriptor) -> Result<&mut Self, Misconfigured>;
     pub fn remote(&mut self, aggregate: &str, coordinator: impl CoordinatorPort + 'static)
@@ -515,13 +516,13 @@ the edition-not-forked refusal.
 
 **An aggregate is a router table.** `Registry::register` builds angzarr-router's
 `AggregateDispatch` over `D::State`: it folds each event, upcast by the kernel
-before it is handed over, through `D::apply`, and answers
-`D::RULES_VERSION` with every decision, with the state's codec
+before it is handed over, through `D::apply`, and answers its
+descriptor's rules version with every decision, with the state's codec
 (`with_state_codec`: a delivered starting state restored onto a fresh
 state, and the state every answer carries, as `State::snapshot` offers it:
 an answer whose state offers none carries none). The aggregate's
-handlers are registered on it: `#[aggregate]` and `#[process_manager]`
-generate them (`markup::Routed`); a hand-written aggregate registers its own
+handlers are registered on it: a generated adapter's `markup::Routed`
+registers them; a hand-written aggregate registers its own
 (`on_command`, whose handler answers an `Emit` or a refusal, and
 `on_fact`, whose handler answers the router's `Result<FactEmit, Bug>`: a
 fact is never refused, its one failure a classified bug).
@@ -531,15 +532,17 @@ process behind one) with its `ComponentDescriptor`. `Kernel::handle_any`
 handles books for such an aggregate.
 
 **Where a descriptor comes from** (decision 14.42: no component carries
-one; they are generated). A marked-up process manager's starting types are
-its markup's: the macro generates `markup::ProcessManager::STARTS` from the
-inputs marked `starts`, the same list angzarr-build writes into its
-descriptor, and `Registry::process_manager` reads it. A typed aggregate's
-state descriptor is its anchor's (`State::Anchor`) and its rules version
-`D::RULES_VERSION`, which the markup gives as its crate's
-`CARGO_PKG_VERSION`: the version angzarr-build writes into its
-descriptor. An aggregate registered by `Registry::command_handler` is given
-its descriptor: an application's, decoded from the `angzarr-descriptors.rs`
+one; they are generated; ruling R9: the proto is the only declaration).
+Every component is registered with its generated descriptor, and nothing
+its Rust says is read: its kind, rules version (its crate's
+`CARGO_PKG_VERSION`, which angzarr-build writes into it), commands' and
+facts' emits, refusals, conflict modes and roots, a process manager's
+starting types, a policy's sources, target and sends, a projector's
+sources. The generated `register()` holds each component's descriptor and
+registers it by it (`Registry::aggregate` for an aggregate or a process
+manager, by the descriptor's kind; `Registry::policy`;
+`Registry::projector`); a component written by hand is registered by the
+descriptor its proto generates, from the `angzarr-descriptors.rs`
 angzarr-build generates, or, for a child, the one it answers `Describe`
 with (angzarr-embedded-host). The kernel does not read
 `angzarr-descriptors.rs` itself: that would make angzarr-build (angzarr-cli's)
@@ -614,7 +617,7 @@ being polled alone, so concurrent dispatches never see each other's. A
 failure under a status is not a refusal: it is `KernelError::Router`,
 keeping its code, status and args.
 
-A marked-up command handler or continuation step fails with
+A generated command handler or continuation step fails with
 `markup::Failed`, one variant per class:
 
 - `Failed::Rejected`: a typed refusal, the answer's refused arm. A
@@ -662,7 +665,7 @@ origin, or a reaction's `Produced`), its id and correlation, an
 AGGREGATE_HANDLES command's window, and the instant the
 input was accepted at, its `recorded_at` (`max(Sampled::now, the stream's
 last)`): the kernel stamps it on the `HandleRequest`, the events are
-recorded at it, and a marked-up handler's `Context` reads it there.
+recorded at it, and a generated handler's `Context` reads it there.
 
 **Facts** are recorded, never refused (`Kernel::record`, a
 `RecordRequest` through the handler's `Record`): a fact handler returns
@@ -747,8 +750,8 @@ is given the root.
 
 A rules version is the full version of the build that decides
 (`"1.4.2+build.7"`), never a label chosen by hand: an in-process Rust
-aggregate's is its crate's `CARGO_PKG_VERSION` (`Aggregate::RULES_VERSION`), the
-same value angzarr-build writes into its descriptor, and a child's is its
+aggregate's is its crate's `CARGO_PKG_VERSION`, the value angzarr-build
+writes into its descriptor, and a child's is its
 descriptor's. The aggregate is registered at it; a child restarted on a new
 build is described again and registered at its new version before it gets
 work (C-0563). Every answer reports it, and an answer reporting another
@@ -780,7 +783,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
 ```
 
 - **One policy trait, one list.** A hand-written policy implements
-  `Policy`; `#[policy]` generates the same impl. Every policy is registered
+  `Policy`; a generated adapter implements the same trait. Every policy is registered
   in the registry's one list, and for each event of a source, every policy
   of that source runs in the order registered.
 - **React once per trigger.** The kernel calls a policy once per triggering
@@ -867,7 +870,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   trigger and correlation, so a policy may forward only some events.
 - **A policy's error is a bug.** Policies should not fail for business
   reasons: they react to events the application's own aggregates created, so
-  an `Err` is a bug. `on_event`'s error (a marked-up policy's handler's, or
+  an `Err` is a bug. `on_event`'s error (a generated policy's handler's, or
   a marked event that does not decode) and `on_refused`'s (its ReactToRefusal
   callback's) fail the step as `StepError::PolicyFailed`, a defect
   (`Recovery::Bug`), never a business `Rejected`: the step is dead-lettered
@@ -903,7 +906,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
 
 A projector is ONE port, angzarr-router's `ProjectorHandler`: handed a
 book of one stream's events (`ProjectRequest`), it answers a
-`Projection`. A hand-written one, a marked-up one (`#[projector]`, through
+`Projection`. A hand-written one, a generated one (through
 `markup::Projected`, its one instance handed each page it marks) and a
 remote one (a child's `ProjectorService`) are the same port, with one rule
 for failures (decision 14.41: a bug dead-lettered at once; a retryable
@@ -911,8 +914,8 @@ failure retried under `OnRetryable`, then dead-lettered; its own ABORTED
 is its bug). It
 runs two ways, and a third on [the bus](#the-bus):
 
-- **Inline**, registered (`Registry::projector_handler`, or
-  `Registry::projector` for a marked-up one): after each step, it is handed
+- **Inline**, registered (`Registry::described_projector`, or
+  `Registry::projector` for a generated one), by its descriptor: after each step, it is handed
   the step's committed book of each of its sources, and awaited before the
   call returns; a failure is the caller's `Failure::Projection`, and the
   commit stands.
@@ -1489,18 +1492,24 @@ impl<'h, S> Bus<'h, S> {
 }
 impl<S: ReadStore + Store + Processed + Watch> angzarr_bus::Bus for Bus<'_, S> {
     type Projector = Box<dyn DynProjectorHandler>;
-    type Policy = BusPolicy;   // BusPolicy::new(policy), ::dispatch, ::component
+    type Policy = BusPolicy;   // BusPolicy::new(descriptor, policy), ::described(descriptor, component)
     type Refused = Misconfigured;
     type Error = KernelError;
 }
 // registration
 impl Registry {
-    pub fn register<D: Aggregate>(&mut self, upcaster: Upcaster,
+    pub fn aggregate<D: Aggregate<State = D> + Routed>(&mut self, descriptor: ComponentDescriptor,
+        factory: impl Fn() -> D + Send + Sync + 'static) -> Result<&mut Self, Misconfigured>;
+    pub fn register<D: Aggregate>(&mut self, descriptor: ComponentDescriptor, upcaster: Upcaster,
         handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>) -> Result<&mut Self, Misconfigured>;
     pub fn command_handler(&mut self, aggregate: &str, handler: impl CommandHandler + 'static,
         descriptor: ComponentDescriptor) -> Result<&mut Self, Misconfigured>;
-    pub fn policy<P: Policy>(&mut self, policy: P) -> Result<&mut Self, Misconfigured>;  // one list, run in registration order
-    pub fn policy_dispatch(&mut self, dispatch: PolicyDispatch) -> Result<&mut Self, Misconfigured>;
+    pub fn policy<P: Policy>(&mut self, descriptor: ComponentDescriptor, policy: P) -> Result<&mut Self, Misconfigured>;  // one list, run in registration order
+    pub fn described_policy(&mut self, descriptor: ComponentDescriptor,
+        policy: impl PolicyComponent + 'static) -> Result<&mut Self, Misconfigured>;
+    pub fn projector<P: AsyncProjector>(&mut self, descriptor: ComponentDescriptor, projector: P) -> Result<&mut Self, Misconfigured>;
+    pub fn described_projector(&mut self, descriptor: ComponentDescriptor,
+        projector: impl ProjectorHandler + 'static) -> Result<&mut Self, Misconfigured>;
     pub fn catalog(&self) -> &Catalog;
 }
 // what is registered, read-only
@@ -1709,15 +1718,20 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   step that already landed is a duplicate; a fact that cannot be recorded
   is never dead-lettered, its sender answered and a policy's position held; projections
   run after commit and a duplicate runs none; `handle` is a `Send` future.
-- **decorated.test.rs**: the markup (`#[aggregate]`, `#[process_manager]`,
-  `#[policy]`, `#[projector]`) end to end: dispatch by type URL, returned
-  events applied in order, continuations of as many steps as they take,
-  typed refusals, the refusal flow (a refusal Translated into a fact to the
-  source, a refusal with no ReactToRefusal dead-lettered), a failing step
-  keeping the commits before it, and **a typed refusal is the command's
-  answer, with its object; a failure under any status is no refusal: a
-  bug, dead-lettered, and as a policy's step its position moves past the
-  trigger, or under `OnPolicyBug::Stay` stays at it**.
+- **handler_failures.test.rs**: a handler's failures through the kernel,
+  on a CommandHandler it knows only by angzarr-router's trait and a
+  hand-written table: **a typed refusal is the command's answer, with its
+  object; a failure under any status is no refusal: a bug, dead-lettered,
+  and as a policy's step its position moves past the trigger, or under
+  `OnPolicyBug::Stay` stays at it**; retries under the backoff and jitter,
+  handed back to a waiting caller.
+- **process_manager.test.rs**, **projectors.test.rs**: a process manager's
+  admission and correlations, and the policy chains through it; projectors'
+  failures and sources.
+- **angzarr-build-surface-app**: generated components end to end:
+  emits in order, continuations, typed refusals, snapshots, conflict modes,
+  a policy's refusal callback, projectors, and a hand-written component
+  registered by its proto name beside them.
 - **sqlite.test.rs**: the kernel over angzarr-store-sqlite on a file: a
   command and its policy step each commit and survive reopening; resume
   after reopening runs what a crash left owed; **a command's round trips

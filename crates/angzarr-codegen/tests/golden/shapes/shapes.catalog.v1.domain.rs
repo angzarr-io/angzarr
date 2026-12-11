@@ -261,6 +261,12 @@ pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
 /// Why an aggregate's or a process manager's `restore` refuses a
 /// snapshot: a diagnostic key and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
+/// What a policy's reaction returns, built by value: `send` for an
+/// input naming its own stream by its `(root)` field, `send_to` with
+/// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
+/// `natural` from a key) for one naming none. Each compiles only for
+/// what the policy's `sends` lists.
+pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
@@ -316,20 +322,20 @@ impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
         )
     }
 }
-/// A command of CatalogState.
+/// A command of Catalog.
 #[derive(Clone, Debug, PartialEq)]
-pub enum CatalogStateCommand {
+pub enum CatalogCommand {
     ListItem(ListItem),
 }
-impl From<ListItem> for CatalogStateCommand {
+impl From<ListItem> for CatalogCommand {
     fn from(value: ListItem) -> Self {
-        CatalogStateCommand::ListItem(value)
+        CatalogCommand::ListItem(value)
     }
 }
-impl ::angzarr_embedded::Payload for CatalogStateCommand {
+impl ::angzarr_embedded::Payload for CatalogCommand {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            CatalogStateCommand::ListItem(value) => {
+            CatalogCommand::ListItem(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
         }
@@ -340,7 +346,7 @@ impl ::angzarr_embedded::Payload for CatalogStateCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             ListItem,
         >(any)? {
-            return Ok(CatalogStateCommand::ListItem(value));
+            return Ok(CatalogCommand::ListItem(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -350,36 +356,93 @@ impl ::angzarr_embedded::Payload for CatalogStateCommand {
         [::angzarr_embedded::markup::type_url_of::<ListItem>()].to_vec()
     }
 }
-/// What a policy sends CatalogState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
+/// What a policy sends Catalog: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
 #[derive(Clone, Debug, PartialEq)]
-pub enum CatalogStateOutput {
+pub enum CatalogOutput {
     ListItem(ListItem),
 }
-impl ::angzarr_embedded::markup::CommandTarget for CatalogStateOutput {
+impl ::angzarr_embedded::markup::CommandTarget for CatalogOutput {
     const AGGREGATE: &'static str = "catalog";
     fn command_types() -> Vec<String> {
         vec!["shapes.catalog.v1.ListItem".to_string()]
     }
 }
-impl From<ListItem> for CatalogStateOutput {
+impl From<ListItem> for CatalogOutput {
     fn from(value: ListItem) -> Self {
-        CatalogStateOutput::ListItem(value)
+        CatalogOutput::ListItem(value)
     }
 }
-/// An event of CatalogState, for a decision recording any number of them.
+/// A root of a `catalog` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogRoot(::angzarr_embedded::v1::Uuid);
+impl ::angzarr_embedded::markup::AggregateRoot for CatalogRoot {
+    const AGGREGATE: &'static str = "catalog";
+    fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
+        CatalogRoot(uuid)
+    }
+    fn uuid(&self) -> &::angzarr_embedded::v1::Uuid {
+        &self.0
+    }
+}
+/// What `ListItem`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `ListItem` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
+pub enum ListItemEmits<S> {
+    ItemListed(ItemListed),
+    Each(Vec<ListItemEmits<S>>),
+    Then(
+        ::std::boxed::Box<ListItemEmits<S>>,
+        ::angzarr_embedded::markup::Continuation<S, ListItemEmits<S>, ItemRefused>,
+    ),
+}
+impl<S> From<ItemListed> for ListItemEmits<S> {
+    fn from(value: ItemListed) -> Self {
+        ListItemEmits::ItemListed(value)
+    }
+}
+impl<S> ListItemEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        ListItemEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<ListItemEmits<S>>) -> Self {
+        ListItemEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<ListItemEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<ItemRefused>> + 'static,
+    {
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
+        ListItemEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for ListItem {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for ListItem {
+    type Root = CatalogRoot;
+}
+/// An event of Catalog, for a decision recording any number of them.
 #[derive(Clone, Debug, PartialEq)]
-pub enum CatalogStateEvent {
+pub enum CatalogEvent {
     ItemListed(ItemListed),
 }
-impl From<ItemListed> for CatalogStateEvent {
+impl From<ItemListed> for CatalogEvent {
     fn from(value: ItemListed) -> Self {
-        CatalogStateEvent::ItemListed(value)
+        CatalogEvent::ItemListed(value)
     }
 }
-impl ::angzarr_embedded::Payload for CatalogStateEvent {
+impl ::angzarr_embedded::Payload for CatalogEvent {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            CatalogStateEvent::ItemListed(value) => {
+            CatalogEvent::ItemListed(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
         }
@@ -390,7 +453,7 @@ impl ::angzarr_embedded::Payload for CatalogStateEvent {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             ItemListed,
         >(any)? {
-            return Ok(CatalogStateEvent::ItemListed(value));
+            return Ok(CatalogEvent::ItemListed(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -405,6 +468,12 @@ impl ::angzarr_embedded::Payload for CatalogStateEvent {
 impl ::core::convert::From<Bug> for Failed<ItemRefused> {
     fn from(bug: Bug) -> Self {
         Failed::bug(&bug)
+    }
+}
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<ItemRefused> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: ItemRefused) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
 impl ::std::fmt::Display for ItemRefused {
@@ -486,27 +555,31 @@ impl ::angzarr_embedded::markup::DomainMessage for ItemListed {
     }
 }
 
-/// CatalogStateInterface: the interface of `shapes.catalog.v1.CatalogState`,
-/// generated from its protos: its implementation, `CatalogStateImpl`, is yours
-/// (`angzarr scaffold rust` writes it once), and the generated adapter
-/// (`adapters::CatalogState`) carries the markup and calls it.
+/// Catalog: the interface of `shapes.catalog.v1.CatalogState`, generated from
+/// its protos: its first implementation, `DefaultCatalog`, is yours (`angzarr
+/// scaffold rust` writes it once), and the generated adapter
+/// (`adapters::Catalog`, generic over its implementation, `DefaultCatalog`
+/// unless another is named) carries the markup and calls it.
 ///
-/// Each handler takes its input and its `Context`; each `apply_` folds an
-/// event.
+/// The implementation is its state. Each handler is pure: it reads the state as
+/// folded so far (`&self`), its input and its `Context`, and returns its
+/// input's emits enum, exactly the events its `emits` lists (`Each` for
+/// several, `then` a step deciding more once they are applied). Each `apply_`
+/// folds an event into the state, and only assigns it.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
 /// type, which angzarr-embedded stores as the anchor's wire type and resumes a
 /// fresh implementation from (`markup::Snapshots`). Their defaults take none;
 /// overriding both opts in.
 #[allow(clippy::result_large_err)]
-pub trait CatalogStateInterface {
+pub trait Catalog: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn list_item(
         &self,
         cmd: &ListItem,
         ctx: &Context,
-    ) -> Result<Vec<CatalogStateEvent>, Failed<ItemRefused>>;
+    ) -> Result<ListItemEmits<Self>, Failed<ItemRefused>>;
 
-    fn apply_item_listed(&mut self, event: &ItemListed);
+    fn apply_item_listed(state: &mut Self, event: &ItemListed);
 
     fn snapshot(&self) -> Option<CatalogState> {
         None

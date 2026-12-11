@@ -508,16 +508,16 @@ impl TryFrom<crate::wire::AuditState> for AuditState {
     }
 }
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Audit {}
-impl From<Audit> for crate::wire::Audit {
-    fn from(_value: Audit) -> Self {
-        crate::wire::Audit {}
+pub struct RunAudit {}
+impl From<RunAudit> for crate::wire::RunAudit {
+    fn from(_value: RunAudit) -> Self {
+        crate::wire::RunAudit {}
     }
 }
-impl TryFrom<crate::wire::Audit> for Audit {
+impl TryFrom<crate::wire::RunAudit> for RunAudit {
     type Error = ::angzarr_embedded::WireError;
-    fn try_from(_value: crate::wire::Audit) -> Result<Self, Self::Error> {
-        Ok(Audit {})
+    fn try_from(_value: crate::wire::RunAudit) -> Result<Self, Self::Error> {
+        Ok(RunAudit {})
     }
 }
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -577,6 +577,12 @@ pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
 /// Why an aggregate's or a process manager's `restore` refuses a
 /// snapshot: a diagnostic key and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
+/// What a policy's reaction returns, built by value: `send` for an
+/// input naming its own stream by its `(root)` field, `send_to` with
+/// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
+/// `natural` from a key) for one naming none. Each compiles only for
+/// what the policy's `sends` lists.
+pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
@@ -632,9 +638,9 @@ impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
         )
     }
 }
-/// A command of LedgerState.
+/// A command of Ledger.
 #[derive(Clone, Debug, PartialEq)]
-pub enum LedgerStateCommand {
+pub enum LedgerCommand {
     Post(Post),
     Open(Open),
     Four(Four),
@@ -643,92 +649,84 @@ pub enum LedgerStateCommand {
     Batch(Batch),
     Raw(Raw),
 }
-impl From<Post> for LedgerStateCommand {
+impl From<Post> for LedgerCommand {
     fn from(value: Post) -> Self {
-        LedgerStateCommand::Post(value)
+        LedgerCommand::Post(value)
     }
 }
-impl From<Open> for LedgerStateCommand {
+impl From<Open> for LedgerCommand {
     fn from(value: Open) -> Self {
-        LedgerStateCommand::Open(value)
+        LedgerCommand::Open(value)
     }
 }
-impl From<Four> for LedgerStateCommand {
+impl From<Four> for LedgerCommand {
     fn from(value: Four) -> Self {
-        LedgerStateCommand::Four(value)
+        LedgerCommand::Four(value)
     }
 }
-impl From<Maybe> for LedgerStateCommand {
+impl From<Maybe> for LedgerCommand {
     fn from(value: Maybe) -> Self {
-        LedgerStateCommand::Maybe(value)
+        LedgerCommand::Maybe(value)
     }
 }
-impl From<MaybeBoth> for LedgerStateCommand {
+impl From<MaybeBoth> for LedgerCommand {
     fn from(value: MaybeBoth) -> Self {
-        LedgerStateCommand::MaybeBoth(value)
+        LedgerCommand::MaybeBoth(value)
     }
 }
-impl From<Batch> for LedgerStateCommand {
+impl From<Batch> for LedgerCommand {
     fn from(value: Batch) -> Self {
-        LedgerStateCommand::Batch(value)
+        LedgerCommand::Batch(value)
     }
 }
-impl From<Raw> for LedgerStateCommand {
+impl From<Raw> for LedgerCommand {
     fn from(value: Raw) -> Self {
-        LedgerStateCommand::Raw(value)
+        LedgerCommand::Raw(value)
     }
 }
-impl ::angzarr_embedded::Payload for LedgerStateCommand {
+impl ::angzarr_embedded::Payload for LedgerCommand {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            LedgerStateCommand::Post(value) => {
+            LedgerCommand::Post(value) => ::angzarr_embedded::markup::pack_message(value),
+            LedgerCommand::Open(value) => ::angzarr_embedded::markup::pack_message(value),
+            LedgerCommand::Four(value) => ::angzarr_embedded::markup::pack_message(value),
+            LedgerCommand::Maybe(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
-            LedgerStateCommand::Open(value) => {
+            LedgerCommand::MaybeBoth(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
-            LedgerStateCommand::Four(value) => {
+            LedgerCommand::Batch(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
-            LedgerStateCommand::Maybe(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-            LedgerStateCommand::MaybeBoth(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-            LedgerStateCommand::Batch(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-            LedgerStateCommand::Raw(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
+            LedgerCommand::Raw(value) => ::angzarr_embedded::markup::pack_message(value),
         }
     }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Post>(any)? {
-            return Ok(LedgerStateCommand::Post(value));
+            return Ok(LedgerCommand::Post(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Open>(any)? {
-            return Ok(LedgerStateCommand::Open(value));
+            return Ok(LedgerCommand::Open(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Four>(any)? {
-            return Ok(LedgerStateCommand::Four(value));
+            return Ok(LedgerCommand::Four(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Maybe>(any)? {
-            return Ok(LedgerStateCommand::Maybe(value));
+            return Ok(LedgerCommand::Maybe(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             MaybeBoth,
         >(any)? {
-            return Ok(LedgerStateCommand::MaybeBoth(value));
+            return Ok(LedgerCommand::MaybeBoth(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Batch>(any)? {
-            return Ok(LedgerStateCommand::Batch(value));
+            return Ok(LedgerCommand::Batch(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Raw>(any)? {
-            return Ok(LedgerStateCommand::Raw(value));
+            return Ok(LedgerCommand::Raw(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -747,9 +745,9 @@ impl ::angzarr_embedded::Payload for LedgerStateCommand {
             .to_vec()
     }
 }
-/// What a policy sends LedgerState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
+/// What a policy sends Ledger: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
 #[derive(Clone, Debug, PartialEq)]
-pub enum LedgerStateOutput {
+pub enum LedgerOutput {
     Post(Post),
     Open(Open),
     Four(Four),
@@ -760,7 +758,7 @@ pub enum LedgerStateOutput {
     Arrived(Arrived),
     Swept(Swept),
 }
-impl ::angzarr_embedded::markup::CommandTarget for LedgerStateOutput {
+impl ::angzarr_embedded::markup::CommandTarget for LedgerOutput {
     const AGGREGATE: &'static str = "ledger";
     fn command_types() -> Vec<String> {
         vec![
@@ -770,144 +768,589 @@ impl ::angzarr_embedded::markup::CommandTarget for LedgerStateOutput {
         ]
     }
 }
-impl From<Post> for LedgerStateOutput {
+impl From<Post> for LedgerOutput {
     fn from(value: Post) -> Self {
-        LedgerStateOutput::Post(value)
+        LedgerOutput::Post(value)
     }
 }
-impl From<Open> for LedgerStateOutput {
+impl From<Open> for LedgerOutput {
     fn from(value: Open) -> Self {
-        LedgerStateOutput::Open(value)
+        LedgerOutput::Open(value)
     }
 }
-impl From<Four> for LedgerStateOutput {
+impl From<Four> for LedgerOutput {
     fn from(value: Four) -> Self {
-        LedgerStateOutput::Four(value)
+        LedgerOutput::Four(value)
     }
 }
-impl From<Maybe> for LedgerStateOutput {
+impl From<Maybe> for LedgerOutput {
     fn from(value: Maybe) -> Self {
-        LedgerStateOutput::Maybe(value)
+        LedgerOutput::Maybe(value)
     }
 }
-impl From<MaybeBoth> for LedgerStateOutput {
+impl From<MaybeBoth> for LedgerOutput {
     fn from(value: MaybeBoth) -> Self {
-        LedgerStateOutput::MaybeBoth(value)
+        LedgerOutput::MaybeBoth(value)
     }
 }
-impl From<Batch> for LedgerStateOutput {
+impl From<Batch> for LedgerOutput {
     fn from(value: Batch) -> Self {
-        LedgerStateOutput::Batch(value)
+        LedgerOutput::Batch(value)
     }
 }
-impl From<Raw> for LedgerStateOutput {
+impl From<Raw> for LedgerOutput {
     fn from(value: Raw) -> Self {
-        LedgerStateOutput::Raw(value)
+        LedgerOutput::Raw(value)
     }
 }
-impl From<Arrived> for LedgerStateOutput {
+impl From<Arrived> for LedgerOutput {
     fn from(value: Arrived) -> Self {
-        LedgerStateOutput::Arrived(value)
+        LedgerOutput::Arrived(value)
     }
 }
-impl From<Swept> for LedgerStateOutput {
+impl From<Swept> for LedgerOutput {
     fn from(value: Swept) -> Self {
-        LedgerStateOutput::Swept(value)
+        LedgerOutput::Swept(value)
     }
 }
-/// A fact of LedgerState: what a policy sourced from it translates a refusal into.
+/// A root of a `ledger` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerRoot(::angzarr_embedded::v1::Uuid);
+impl ::angzarr_embedded::markup::AggregateRoot for LedgerRoot {
+    const AGGREGATE: &'static str = "ledger";
+    fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
+        LedgerRoot(uuid)
+    }
+    fn uuid(&self) -> &::angzarr_embedded::v1::Uuid {
+        &self.0
+    }
+}
+/// What `Post`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Post` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
+pub enum PostEmits<S> {
+    Posted(Posted),
+    Each(Vec<PostEmits<S>>),
+    Then(
+        ::std::boxed::Box<PostEmits<S>>,
+        ::angzarr_embedded::markup::Continuation<S, PostEmits<S>, PostRefuses>,
+    ),
+}
+impl<S> From<Posted> for PostEmits<S> {
+    fn from(value: Posted) -> Self {
+        PostEmits::Posted(value)
+    }
+}
+impl<S> PostEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        PostEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<PostEmits<S>>) -> Self {
+        PostEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<PostEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<PostRefuses>> + 'static,
+    {
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
+        PostEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Post {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Post {
+    type Root = LedgerRoot;
+}
+/// What `Open`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Open` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
+pub enum OpenEmits<S> {
+    Posted(Posted),
+    Noted(Noted),
+    Each(Vec<OpenEmits<S>>),
+    Then(
+        ::std::boxed::Box<OpenEmits<S>>,
+        ::angzarr_embedded::markup::Continuation<S, OpenEmits<S>, Unrefusable>,
+    ),
+}
+impl<S> From<Posted> for OpenEmits<S> {
+    fn from(value: Posted) -> Self {
+        OpenEmits::Posted(value)
+    }
+}
+impl<S> From<Noted> for OpenEmits<S> {
+    fn from(value: Noted) -> Self {
+        OpenEmits::Noted(value)
+    }
+}
+impl<S> OpenEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        OpenEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<OpenEmits<S>>) -> Self {
+        OpenEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<OpenEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
+    {
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
+        OpenEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Open {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Open {
+    type Root = LedgerRoot;
+}
+/// What `Four`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Four` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
+pub enum FourEmits<S> {
+    Posted(Posted),
+    Noted(Noted),
+    Cleared(Cleared),
+    Closed(Closed),
+    Each(Vec<FourEmits<S>>),
+    Then(
+        ::std::boxed::Box<FourEmits<S>>,
+        ::angzarr_embedded::markup::Continuation<S, FourEmits<S>, Unrefusable>,
+    ),
+}
+impl<S> From<Posted> for FourEmits<S> {
+    fn from(value: Posted) -> Self {
+        FourEmits::Posted(value)
+    }
+}
+impl<S> From<Noted> for FourEmits<S> {
+    fn from(value: Noted) -> Self {
+        FourEmits::Noted(value)
+    }
+}
+impl<S> From<Cleared> for FourEmits<S> {
+    fn from(value: Cleared) -> Self {
+        FourEmits::Cleared(value)
+    }
+}
+impl<S> From<Closed> for FourEmits<S> {
+    fn from(value: Closed) -> Self {
+        FourEmits::Closed(value)
+    }
+}
+impl<S> FourEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        FourEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<FourEmits<S>>) -> Self {
+        FourEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<FourEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
+    {
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
+        FourEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Four {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Four {
+    type Root = LedgerRoot;
+}
+/// What `Maybe`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Maybe` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
+pub enum MaybeEmits<S> {
+    Posted(Posted),
+    Each(Vec<MaybeEmits<S>>),
+    Then(
+        ::std::boxed::Box<MaybeEmits<S>>,
+        ::angzarr_embedded::markup::Continuation<S, MaybeEmits<S>, Unrefusable>,
+    ),
+}
+impl<S> From<Posted> for MaybeEmits<S> {
+    fn from(value: Posted) -> Self {
+        MaybeEmits::Posted(value)
+    }
+}
+impl<S> MaybeEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        MaybeEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<MaybeEmits<S>>) -> Self {
+        MaybeEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<MaybeEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
+    {
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
+        MaybeEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Maybe {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Maybe {
+    type Root = LedgerRoot;
+}
+/// What `MaybeBoth`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `MaybeBoth` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
+pub enum MaybeBothEmits<S> {
+    Posted(Posted),
+    Noted(Noted),
+    Each(Vec<MaybeBothEmits<S>>),
+    Then(
+        ::std::boxed::Box<MaybeBothEmits<S>>,
+        ::angzarr_embedded::markup::Continuation<S, MaybeBothEmits<S>, Unrefusable>,
+    ),
+}
+impl<S> From<Posted> for MaybeBothEmits<S> {
+    fn from(value: Posted) -> Self {
+        MaybeBothEmits::Posted(value)
+    }
+}
+impl<S> From<Noted> for MaybeBothEmits<S> {
+    fn from(value: Noted) -> Self {
+        MaybeBothEmits::Noted(value)
+    }
+}
+impl<S> MaybeBothEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        MaybeBothEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<MaybeBothEmits<S>>) -> Self {
+        MaybeBothEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<MaybeBothEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
+    {
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
+        MaybeBothEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for MaybeBoth {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for MaybeBoth {
+    type Root = LedgerRoot;
+}
+/// What `Batch`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Batch` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
+pub enum BatchEmits<S> {
+    Posted(Posted),
+    Noted(Noted),
+    Each(Vec<BatchEmits<S>>),
+    Then(
+        ::std::boxed::Box<BatchEmits<S>>,
+        ::angzarr_embedded::markup::Continuation<S, BatchEmits<S>, PostRefused>,
+    ),
+}
+impl<S> From<Posted> for BatchEmits<S> {
+    fn from(value: Posted) -> Self {
+        BatchEmits::Posted(value)
+    }
+}
+impl<S> From<Noted> for BatchEmits<S> {
+    fn from(value: Noted) -> Self {
+        BatchEmits::Noted(value)
+    }
+}
+impl<S> BatchEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        BatchEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<BatchEmits<S>>) -> Self {
+        BatchEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<BatchEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<PostRefused>> + 'static,
+    {
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
+        BatchEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Batch {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Batch {
+    type Root = LedgerRoot;
+}
+/// What `Raw`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Raw` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
+pub enum RawEmits<S> {
+    Each(Vec<RawEmits<S>>),
+    Then(
+        ::std::boxed::Box<RawEmits<S>>,
+        ::angzarr_embedded::markup::Continuation<S, RawEmits<S>, Unrefusable>,
+    ),
+}
+impl<S> RawEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        RawEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<RawEmits<S>>) -> Self {
+        RawEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<RawEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
+    {
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
+        RawEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Raw {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for Raw {
+    type Root = LedgerRoot;
+}
+/// What `Arrived` records: exactly the events its `emits` lists, `Each` for several, in order.
 #[derive(Clone, Debug, PartialEq)]
-pub enum LedgerStateFact {
+pub enum ArrivedEmits {
+    Posted(Posted),
+    Noted(Noted),
+    Each(Vec<ArrivedEmits>),
+}
+impl From<Posted> for ArrivedEmits {
+    fn from(value: Posted) -> Self {
+        ArrivedEmits::Posted(value)
+    }
+}
+impl From<Noted> for ArrivedEmits {
+    fn from(value: Noted) -> Self {
+        ArrivedEmits::Noted(value)
+    }
+}
+impl ArrivedEmits {
+    /// No event.
+    pub fn none() -> Self {
+        ArrivedEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<ArrivedEmits>) -> Self {
+        ArrivedEmits::Each(vec![self, next.into()])
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Arrived {
+    const FACT: bool = true;
+}
+impl ::angzarr_embedded::markup::Unrooted for Arrived {
+    type Root = LedgerRoot;
+}
+/// What `Swept` records: exactly the events its `emits` lists, `Each` for several, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SweptEmits {
+    Posted(Posted),
+    Noted(Noted),
+    Each(Vec<SweptEmits>),
+}
+impl From<Posted> for SweptEmits {
+    fn from(value: Posted) -> Self {
+        SweptEmits::Posted(value)
+    }
+}
+impl From<Noted> for SweptEmits {
+    fn from(value: Noted) -> Self {
+        SweptEmits::Noted(value)
+    }
+}
+impl SweptEmits {
+    /// No event.
+    pub fn none() -> Self {
+        SweptEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<SweptEmits>) -> Self {
+        SweptEmits::Each(vec![self, next.into()])
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for Swept {
+    const FACT: bool = true;
+}
+impl ::angzarr_embedded::markup::Unrooted for Swept {
+    type Root = LedgerRoot;
+}
+/// A fact of Ledger: what a policy sourced from it translates a refusal into, and the facts the kernel decodes for it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LedgerFact {
     Arrived(Arrived),
     Swept(Swept),
 }
-impl From<Arrived> for LedgerStateFact {
+impl From<Arrived> for LedgerFact {
     fn from(value: Arrived) -> Self {
-        LedgerStateFact::Arrived(value)
+        LedgerFact::Arrived(value)
     }
 }
-impl From<Swept> for LedgerStateFact {
+impl From<Swept> for LedgerFact {
     fn from(value: Swept) -> Self {
-        LedgerStateFact::Swept(value)
+        LedgerFact::Swept(value)
     }
 }
-impl<S> ::angzarr_embedded::markup::Translation<S> for LedgerStateFact
+impl ::angzarr_embedded::Payload for LedgerFact {
+    fn to_any(&self) -> ::angzarr_embedded::Any {
+        match self {
+            LedgerFact::Arrived(value) => ::angzarr_embedded::markup::pack_message(value),
+            LedgerFact::Swept(value) => ::angzarr_embedded::markup::pack_message(value),
+        }
+    }
+    fn from_any(
+        any: &::angzarr_embedded::Any,
+    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            Arrived,
+        >(any)? {
+            return Ok(LedgerFact::Arrived(value));
+        }
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<Swept>(any)? {
+            return Ok(LedgerFact::Swept(value));
+        }
+        Err(::angzarr_embedded::PayloadError::UnknownType {
+            type_url: any.type_url.clone(),
+        })
+    }
+    fn type_urls() -> Vec<String> {
+        [
+            ::angzarr_embedded::markup::type_url_of::<Arrived>(),
+            ::angzarr_embedded::markup::type_url_of::<Swept>(),
+        ]
+            .to_vec()
+    }
+}
+impl<S> ::angzarr_embedded::markup::Translation<S> for LedgerFact
 where
     S: ::angzarr_embedded::markup::Ingests<Arrived>
         + ::angzarr_embedded::markup::Ingests<Swept>,
 {
     fn fact(self) -> ::angzarr_embedded::Any {
         match self {
-            LedgerStateFact::Arrived(value) => {
+            LedgerFact::Arrived(value) => {
                 ::angzarr_embedded::markup::pack_message(&value)
             }
-            LedgerStateFact::Swept(value) => {
-                ::angzarr_embedded::markup::pack_message(&value)
-            }
+            LedgerFact::Swept(value) => ::angzarr_embedded::markup::pack_message(&value),
         }
     }
 }
-/// An event of LedgerState, for a decision recording any number of them.
+/// An event of Ledger, for a decision recording any number of them.
 #[derive(Clone, Debug, PartialEq)]
-pub enum LedgerStateEvent {
+pub enum LedgerEvent {
     Posted(Posted),
     Noted(Noted),
     Cleared(Cleared),
     Closed(Closed),
 }
-impl From<Posted> for LedgerStateEvent {
+impl From<Posted> for LedgerEvent {
     fn from(value: Posted) -> Self {
-        LedgerStateEvent::Posted(value)
+        LedgerEvent::Posted(value)
     }
 }
-impl From<Noted> for LedgerStateEvent {
+impl From<Noted> for LedgerEvent {
     fn from(value: Noted) -> Self {
-        LedgerStateEvent::Noted(value)
+        LedgerEvent::Noted(value)
     }
 }
-impl From<Cleared> for LedgerStateEvent {
+impl From<Cleared> for LedgerEvent {
     fn from(value: Cleared) -> Self {
-        LedgerStateEvent::Cleared(value)
+        LedgerEvent::Cleared(value)
     }
 }
-impl From<Closed> for LedgerStateEvent {
+impl From<Closed> for LedgerEvent {
     fn from(value: Closed) -> Self {
-        LedgerStateEvent::Closed(value)
+        LedgerEvent::Closed(value)
     }
 }
-impl ::angzarr_embedded::Payload for LedgerStateEvent {
+impl ::angzarr_embedded::Payload for LedgerEvent {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            LedgerStateEvent::Posted(value) => {
+            LedgerEvent::Posted(value) => ::angzarr_embedded::markup::pack_message(value),
+            LedgerEvent::Noted(value) => ::angzarr_embedded::markup::pack_message(value),
+            LedgerEvent::Cleared(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
-            LedgerStateEvent::Noted(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-            LedgerStateEvent::Cleared(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-            LedgerStateEvent::Closed(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
+            LedgerEvent::Closed(value) => ::angzarr_embedded::markup::pack_message(value),
         }
     }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Posted>(any)? {
-            return Ok(LedgerStateEvent::Posted(value));
+            return Ok(LedgerEvent::Posted(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Noted>(any)? {
-            return Ok(LedgerStateEvent::Noted(value));
+            return Ok(LedgerEvent::Noted(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Cleared,
         >(any)? {
-            return Ok(LedgerStateEvent::Cleared(value));
+            return Ok(LedgerEvent::Cleared(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Closed>(any)? {
-            return Ok(LedgerStateEvent::Closed(value));
+            return Ok(LedgerEvent::Closed(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -923,68 +1366,20 @@ impl ::angzarr_embedded::Payload for LedgerStateEvent {
             .to_vec()
     }
 }
-/// A command of AuditState.
+/// A command of Audit.
 #[derive(Clone, Debug, PartialEq)]
-pub enum AuditStateCommand {
-    Audit(Audit),
+pub enum AuditCommand {
+    RunAudit(RunAudit),
 }
-impl From<Audit> for AuditStateCommand {
-    fn from(value: Audit) -> Self {
-        AuditStateCommand::Audit(value)
+impl From<RunAudit> for AuditCommand {
+    fn from(value: RunAudit) -> Self {
+        AuditCommand::RunAudit(value)
     }
 }
-impl ::angzarr_embedded::Payload for AuditStateCommand {
+impl ::angzarr_embedded::Payload for AuditCommand {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            AuditStateCommand::Audit(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn from_any(
-        any: &::angzarr_embedded::Any,
-    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<Audit>(any)? {
-            return Ok(AuditStateCommand::Audit(value));
-        }
-        Err(::angzarr_embedded::PayloadError::UnknownType {
-            type_url: any.type_url.clone(),
-        })
-    }
-    fn type_urls() -> Vec<String> {
-        [::angzarr_embedded::markup::type_url_of::<Audit>()].to_vec()
-    }
-}
-/// What a policy sends AuditState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
-#[derive(Clone, Debug, PartialEq)]
-pub enum AuditStateOutput {
-    Audit(Audit),
-}
-impl ::angzarr_embedded::markup::CommandTarget for AuditStateOutput {
-    const AGGREGATE: &'static str = "audit";
-    fn command_types() -> Vec<String> {
-        vec!["kinds.v1.Audit".to_string()]
-    }
-}
-impl From<Audit> for AuditStateOutput {
-    fn from(value: Audit) -> Self {
-        AuditStateOutput::Audit(value)
-    }
-}
-/// An event of AuditState, for a decision recording any number of them.
-#[derive(Clone, Debug, PartialEq)]
-pub enum AuditStateEvent {
-    Audited(Audited),
-}
-impl From<Audited> for AuditStateEvent {
-    fn from(value: Audited) -> Self {
-        AuditStateEvent::Audited(value)
-    }
-}
-impl ::angzarr_embedded::Payload for AuditStateEvent {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
-        match self {
-            AuditStateEvent::Audited(value) => {
+            AuditCommand::RunAudit(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
         }
@@ -993,9 +1388,114 @@ impl ::angzarr_embedded::Payload for AuditStateEvent {
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            RunAudit,
+        >(any)? {
+            return Ok(AuditCommand::RunAudit(value));
+        }
+        Err(::angzarr_embedded::PayloadError::UnknownType {
+            type_url: any.type_url.clone(),
+        })
+    }
+    fn type_urls() -> Vec<String> {
+        [::angzarr_embedded::markup::type_url_of::<RunAudit>()].to_vec()
+    }
+}
+/// What a policy sends Audit: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AuditOutput {
+    RunAudit(RunAudit),
+}
+impl ::angzarr_embedded::markup::CommandTarget for AuditOutput {
+    const AGGREGATE: &'static str = "audit";
+    fn command_types() -> Vec<String> {
+        vec!["kinds.v1.RunAudit".to_string()]
+    }
+}
+impl From<RunAudit> for AuditOutput {
+    fn from(value: RunAudit) -> Self {
+        AuditOutput::RunAudit(value)
+    }
+}
+/// A root of a `audit` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditRoot(::angzarr_embedded::v1::Uuid);
+impl ::angzarr_embedded::markup::AggregateRoot for AuditRoot {
+    const AGGREGATE: &'static str = "audit";
+    fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
+        AuditRoot(uuid)
+    }
+    fn uuid(&self) -> &::angzarr_embedded::v1::Uuid {
+        &self.0
+    }
+}
+/// What `RunAudit`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `RunAudit` does. All of it is one decision, committed in one write.
+#[derive(Debug)]
+pub enum RunAuditEmits<S> {
+    Audited(Audited),
+    Each(Vec<RunAuditEmits<S>>),
+    Then(
+        ::std::boxed::Box<RunAuditEmits<S>>,
+        ::angzarr_embedded::markup::Continuation<S, RunAuditEmits<S>, RunAuditRefuses>,
+    ),
+}
+impl<S> From<Audited> for RunAuditEmits<S> {
+    fn from(value: Audited) -> Self {
+        RunAuditEmits::Audited(value)
+    }
+}
+impl<S> RunAuditEmits<S> {
+    /// No event.
+    pub fn none() -> Self {
+        RunAuditEmits::Each(Vec::new())
+    }
+    /// These events, then `next`'s.
+    pub fn and(self, next: impl Into<RunAuditEmits<S>>) -> Self {
+        RunAuditEmits::Each(vec![self, next.into()])
+    }
+    /// These events, then `step` on the state once they are
+    /// applied: what it records is recorded after them.
+    #[allow(clippy::result_large_err)]
+    pub fn then<O, F>(self, step: F) -> Self
+    where
+        O: Into<RunAuditEmits<S>>,
+        F: FnOnce(&S, &Context) -> Result<O, Failed<RunAuditRefuses>> + 'static,
+    {
+        let step = ::angzarr_embedded::markup::Continuation::new(move |
+            state: &S,
+            ctx: &Context|
+        step(state, ctx).map(Into::into));
+        RunAuditEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl ::angzarr_embedded::markup::Sendable for RunAudit {
+    const FACT: bool = false;
+}
+impl ::angzarr_embedded::markup::Unrooted for RunAudit {
+    type Root = AuditRoot;
+}
+/// An event of Audit, for a decision recording any number of them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AuditEvent {
+    Audited(Audited),
+}
+impl From<Audited> for AuditEvent {
+    fn from(value: Audited) -> Self {
+        AuditEvent::Audited(value)
+    }
+}
+impl ::angzarr_embedded::Payload for AuditEvent {
+    fn to_any(&self) -> ::angzarr_embedded::Any {
+        match self {
+            AuditEvent::Audited(value) => ::angzarr_embedded::markup::pack_message(value),
+        }
+    }
+    fn from_any(
+        any: &::angzarr_embedded::Any,
+    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Audited,
         >(any)? {
-            return Ok(AuditStateEvent::Audited(value));
+            return Ok(AuditEvent::Audited(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1010,6 +1510,12 @@ impl ::angzarr_embedded::Payload for AuditStateEvent {
 impl ::core::convert::From<Bug> for Failed<PostRefused> {
     fn from(bug: Bug) -> Self {
         Failed::bug(&bug)
+    }
+}
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<PostRefused> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: PostRefused) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
 impl ::std::fmt::Display for PostRefused {
@@ -1106,6 +1612,12 @@ impl ::core::convert::From<Bug> for Failed<Unreasoned> {
         Failed::bug(&bug)
     }
 }
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<Unreasoned> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: Unreasoned) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+    }
+}
 impl ::std::fmt::Display for Unreasoned {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
@@ -1136,6 +1648,12 @@ impl ::core::convert::From<Bug> for Failed<Listed> {
         Failed::bug(&bug)
     }
 }
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<Listed> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: Listed) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+    }
+}
 impl ::std::fmt::Display for Listed {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
@@ -1154,6 +1672,12 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Listed {
 impl ::core::convert::From<Bug> for Failed<Elsewhere> {
     fn from(bug: Bug) -> Self {
         Failed::bug(&bug)
+    }
+}
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<Elsewhere> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: Elsewhere) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
 impl ::std::fmt::Display for Elsewhere {
@@ -1184,6 +1708,12 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Elsewhere {
 impl ::core::convert::From<Bug> for Failed<Mislabeled> {
     fn from(bug: Bug) -> Self {
         Failed::bug(&bug)
+    }
+}
+/// This refusal, packed as the kernel answers it.
+impl ::core::convert::From<Mislabeled> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(refusal: Mislabeled) -> Self {
+        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
 impl ::std::fmt::Display for Mislabeled {
@@ -1243,35 +1773,24 @@ impl From<Mislabeled> for PostRefuses {
         PostRefuses::Mislabeled(refusal)
     }
 }
-impl PostRefuses {
-    /// `failed`, its refusal converted by the chosen type's own
-    /// `Into`: what the generated adapter hands the markup.
-    pub fn widen<Y>(failed: Failed<PostRefuses>) -> Failed<Y>
-    where
-        PostRefused: Into<Y>,
-        Unreasoned: Into<Y>,
-        Listed: Into<Y>,
-        Elsewhere: Into<Y>,
-        Mislabeled: Into<Y>,
-    {
-        match failed {
-            Failed::Rejected(rejection) => {
-                Failed::Rejected(
-                    match rejection {
-                        PostRefuses::PostRefused(refusal) => refusal.into(),
-                        PostRefuses::Unreasoned(refusal) => refusal.into(),
-                        PostRefuses::Listed(refusal) => refusal.into(),
-                        PostRefuses::Elsewhere(refusal) => refusal.into(),
-                        PostRefuses::Mislabeled(refusal) => refusal.into(),
-                    },
-                )
+/// The chosen refusal, packed as the kernel answers it.
+impl ::core::convert::From<PostRefuses> for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(choice: PostRefuses) -> Self {
+        match choice {
+            PostRefuses::PostRefused(refusal) => {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
             }
-            Failed::Bug(report) => Failed::Bug(report),
-            Failed::RetryableBug { status, report } => {
-                Failed::RetryableBug {
-                    status,
-                    report,
-                }
+            PostRefuses::Unreasoned(refusal) => {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+            }
+            PostRefuses::Listed(refusal) => {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+            }
+            PostRefuses::Elsewhere(refusal) => {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+            }
+            PostRefuses::Mislabeled(refusal) => {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
             }
         }
     }
@@ -1334,81 +1853,68 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for PostRefuses {
         }
     }
 }
-/// What Audit refuses with: one of its refuses types.
+/// What RunAudit refuses with: one of its refuses types.
 #[derive(Clone, Debug, PartialEq)]
-pub enum AuditRefuses {
+pub enum RunAuditRefuses {
     PostRefused(PostRefused),
     Unreasoned(Unreasoned),
 }
-impl From<PostRefused> for AuditRefuses {
+impl From<PostRefused> for RunAuditRefuses {
     fn from(refusal: PostRefused) -> Self {
-        AuditRefuses::PostRefused(refusal)
+        RunAuditRefuses::PostRefused(refusal)
     }
 }
-impl From<Unreasoned> for AuditRefuses {
+impl From<Unreasoned> for RunAuditRefuses {
     fn from(refusal: Unreasoned) -> Self {
-        AuditRefuses::Unreasoned(refusal)
+        RunAuditRefuses::Unreasoned(refusal)
     }
 }
-impl AuditRefuses {
-    /// `failed`, its refusal converted by the chosen type's own
-    /// `Into`: what the generated adapter hands the markup.
-    pub fn widen<Y>(failed: Failed<AuditRefuses>) -> Failed<Y>
-    where
-        PostRefused: Into<Y>,
-        Unreasoned: Into<Y>,
-    {
-        match failed {
-            Failed::Rejected(rejection) => {
-                Failed::Rejected(
-                    match rejection {
-                        AuditRefuses::PostRefused(refusal) => refusal.into(),
-                        AuditRefuses::Unreasoned(refusal) => refusal.into(),
-                    },
-                )
+/// The chosen refusal, packed as the kernel answers it.
+impl ::core::convert::From<RunAuditRefuses>
+for ::angzarr_embedded::markup::TypedRefusal {
+    fn from(choice: RunAuditRefuses) -> Self {
+        match choice {
+            RunAuditRefuses::PostRefused(refusal) => {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
             }
-            Failed::Bug(report) => Failed::Bug(report),
-            Failed::RetryableBug { status, report } => {
-                Failed::RetryableBug {
-                    status,
-                    report,
-                }
+            RunAuditRefuses::Unreasoned(refusal) => {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
             }
         }
     }
 }
 /// A bug of the handler refusing with this, as it fails:
 /// `Failed::Bug`.
-impl ::core::convert::From<Bug> for Failed<AuditRefuses> {
+impl ::core::convert::From<Bug> for Failed<RunAuditRefuses> {
     fn from(bug: Bug) -> Self {
         Failed::bug(&bug)
     }
 }
-impl ::std::fmt::Display for AuditRefuses {
+impl ::std::fmt::Display for RunAuditRefuses {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match self {
-            AuditRefuses::PostRefused(refusal) => ::std::fmt::Display::fmt(refusal, f),
-            AuditRefuses::Unreasoned(refusal) => ::std::fmt::Display::fmt(refusal, f),
+            RunAuditRefuses::PostRefused(refusal) => ::std::fmt::Display::fmt(refusal, f),
+            RunAuditRefuses::Unreasoned(refusal) => ::std::fmt::Display::fmt(refusal, f),
         }
     }
 }
-impl ::angzarr_embedded::coded_diagnostic::Diagnostic for AuditRefuses {
+impl ::angzarr_embedded::coded_diagnostic::Diagnostic for RunAuditRefuses {
     fn code(&self) -> &str {
         match self {
-            AuditRefuses::PostRefused(refusal) => {
+            RunAuditRefuses::PostRefused(refusal) => {
                 ::angzarr_embedded::coded_diagnostic::Diagnostic::code(refusal)
             }
-            AuditRefuses::Unreasoned(refusal) => {
+            RunAuditRefuses::Unreasoned(refusal) => {
                 ::angzarr_embedded::coded_diagnostic::Diagnostic::code(refusal)
             }
         }
     }
     fn args(&self) -> Vec<(&str, ::angzarr_embedded::coded_diagnostic::Arg)> {
         match self {
-            AuditRefuses::PostRefused(refusal) => {
+            RunAuditRefuses::PostRefused(refusal) => {
                 ::angzarr_embedded::coded_diagnostic::Diagnostic::args(refusal)
             }
-            AuditRefuses::Unreasoned(refusal) => {
+            RunAuditRefuses::Unreasoned(refusal) => {
                 ::angzarr_embedded::coded_diagnostic::Diagnostic::args(refusal)
             }
         }
@@ -1656,15 +2162,15 @@ impl ::angzarr_embedded::markup::DomainMessage for AuditState {
         AuditState::try_from(wire)
     }
 }
-impl ::angzarr_embedded::markup::DomainMessage for Audit {
-    type Wire = crate::wire::Audit;
-    fn to_wire(&self) -> crate::wire::Audit {
-        crate::wire::Audit::from(self.clone())
+impl ::angzarr_embedded::markup::DomainMessage for RunAudit {
+    type Wire = crate::wire::RunAudit;
+    fn to_wire(&self) -> crate::wire::RunAudit {
+        crate::wire::RunAudit::from(self.clone())
     }
     fn from_wire(
-        wire: crate::wire::Audit,
+        wire: crate::wire::RunAudit,
     ) -> Result<Self, ::angzarr_embedded::WireError> {
-        Audit::try_from(wire)
+        RunAudit::try_from(wire)
     }
 }
 impl ::angzarr_embedded::markup::DomainMessage for Audited {
@@ -1679,57 +2185,53 @@ impl ::angzarr_embedded::markup::DomainMessage for Audited {
     }
 }
 
-/// LedgerStateInterface: the interface of `kinds.v1.LedgerState`, generated
-/// from its protos: its implementation, `LedgerStateImpl`, is yours (`angzarr
-/// scaffold rust` writes it once), and the generated adapter
-/// (`adapters::LedgerState`) carries the markup and calls it.
+/// Ledger: the interface of `kinds.v1.LedgerState`, generated from its protos:
+/// its first implementation, `DefaultLedger`, is yours (`angzarr scaffold rust`
+/// writes it once), and the generated adapter (`adapters::Ledger`, generic over
+/// its implementation, `DefaultLedger` unless another is named) carries the
+/// markup and calls it.
 ///
-/// Each handler takes its input and its `Context`; each `apply_` folds an
-/// event.
+/// The implementation is its state. Each handler is pure: it reads the state as
+/// folded so far (`&self`), its input and its `Context`, and returns its
+/// input's emits enum, exactly the events its `emits` lists (`Each` for
+/// several, `then` a step deciding more once they are applied). Each `apply_`
+/// folds an event into the state, and only assigns it.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
 /// type, which angzarr-embedded stores as the anchor's wire type and resumes a
 /// fresh implementation from (`markup::Snapshots`). Their defaults take none;
 /// overriding both opts in.
 #[allow(clippy::result_large_err)]
-pub trait LedgerStateInterface {
-    fn post(&self, cmd: &Post, ctx: &Context) -> Result<Vec<LedgerStateEvent>, Failed<PostRefuses>>;
+pub trait Ledger: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
+    fn post(&self, cmd: &Post, ctx: &Context) -> Result<PostEmits<Self>, Failed<PostRefuses>>;
 
-    fn open(&self, cmd: &Open, ctx: &Context) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>>;
+    fn open(&self, cmd: &Open, ctx: &Context) -> Result<OpenEmits<Self>, Failed<Unrefusable>>;
 
-    fn four(&self, cmd: &Four, ctx: &Context) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>>;
+    fn four(&self, cmd: &Four, ctx: &Context) -> Result<FourEmits<Self>, Failed<Unrefusable>>;
 
-    fn maybe(
-        &self,
-        cmd: &Maybe,
-        ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>>;
+    fn maybe(&self, cmd: &Maybe, ctx: &Context) -> Result<MaybeEmits<Self>, Failed<Unrefusable>>;
 
     fn maybe_both(
         &self,
         cmd: &MaybeBoth,
         ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>>;
+    ) -> Result<MaybeBothEmits<Self>, Failed<Unrefusable>>;
 
-    fn batch(
-        &self,
-        cmd: &Batch,
-        ctx: &Context,
-    ) -> Result<Vec<LedgerStateEvent>, Failed<PostRefused>>;
+    fn batch(&self, cmd: &Batch, ctx: &Context) -> Result<BatchEmits<Self>, Failed<PostRefused>>;
 
-    fn raw(&self, cmd: &Raw, ctx: &Context) -> Result<Vec<LedgerStateEvent>, Failed<Unrefusable>>;
+    fn raw(&self, cmd: &Raw, ctx: &Context) -> Result<RawEmits<Self>, Failed<Unrefusable>>;
 
-    fn arrived(&self, fact: &Arrived, ctx: &Context) -> Result<Vec<LedgerStateEvent>, Bug>;
+    fn arrived(&self, fact: &Arrived, ctx: &Context) -> Result<ArrivedEmits, Bug>;
 
-    fn swept(&self, fact: &Swept, ctx: &Context) -> Result<Vec<LedgerStateEvent>, Bug>;
+    fn swept(&self, fact: &Swept, ctx: &Context) -> Result<SweptEmits, Bug>;
 
-    fn apply_posted(&mut self, event: &Posted);
+    fn apply_posted(state: &mut Self, event: &Posted);
 
-    fn apply_noted(&mut self, event: &Noted);
+    fn apply_noted(state: &mut Self, event: &Noted);
 
-    fn apply_cleared(&mut self, event: &Cleared);
+    fn apply_cleared(state: &mut Self, event: &Cleared);
 
-    fn apply_closed(&mut self, event: &Closed);
+    fn apply_closed(state: &mut Self, event: &Closed);
 
     fn snapshot(&self) -> Option<LedgerState> {
         None
@@ -1743,27 +2245,31 @@ pub trait LedgerStateInterface {
     }
 }
 
-/// AuditStateInterface: the interface of `kinds.v1.AuditState`, generated from
-/// its protos: its implementation, `AuditStateImpl`, is yours (`angzarr
-/// scaffold rust` writes it once), and the generated adapter
-/// (`adapters::AuditState`) carries the markup and calls it.
+/// Audit: the interface of `kinds.v1.AuditState`, generated from its protos:
+/// its first implementation, `DefaultAudit`, is yours (`angzarr scaffold rust`
+/// writes it once), and the generated adapter (`adapters::Audit`, generic over
+/// its implementation, `DefaultAudit` unless another is named) carries the
+/// markup and calls it.
 ///
-/// Each handler takes its input and its `Context`; each `apply_` folds an
-/// event.
+/// The implementation is its state. Each handler is pure: it reads the state as
+/// folded so far (`&self`), its input and its `Context`, and returns its
+/// input's emits enum, exactly the events its `emits` lists (`Each` for
+/// several, `then` a step deciding more once they are applied). Each `apply_`
+/// folds an event into the state, and only assigns it.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
 /// type, which angzarr-embedded stores as the anchor's wire type and resumes a
 /// fresh implementation from (`markup::Snapshots`). Their defaults take none;
 /// overriding both opts in.
 #[allow(clippy::result_large_err)]
-pub trait AuditStateInterface {
-    fn audit(
+pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
+    fn run_audit(
         &self,
-        cmd: &Audit,
+        cmd: &RunAudit,
         ctx: &Context,
-    ) -> Result<Vec<AuditStateEvent>, Failed<AuditRefuses>>;
+    ) -> Result<RunAuditEmits<Self>, Failed<RunAuditRefuses>>;
 
-    fn apply_audited(&mut self, event: &Audited);
+    fn apply_audited(state: &mut Self, event: &Audited);
 
     fn snapshot(&self) -> Option<AuditState> {
         None
@@ -1777,15 +2283,17 @@ pub trait AuditStateInterface {
     }
 }
 
-/// LedgerViewInterface: the interface of `kinds.v1.LedgerView`, generated from
-/// its protos: its implementation, `LedgerViewImpl`, is yours (`angzarr
+/// LedgerView: the interface of `kinds.v1.LedgerView`, generated from its
+/// protos: its first implementation, `DefaultLedgerView`, is yours (`angzarr
 /// scaffold rust` writes it once), and the generated adapter
-/// (`adapters::LedgerView`) carries the markup and calls it.
+/// (`adapters::LedgerView`, generic over its implementation,
+/// `DefaultLedgerView` unless another is named) carries the markup and calls
+/// it.
 ///
 /// One async method per projected event, of any of its source aggregates
 /// (`ctx.stream()` says which), returning its `Bug` when the projection fails.
 #[allow(clippy::result_large_err)]
-pub trait LedgerViewInterface {
+pub trait LedgerView: ::core::marker::Send + 'static {
     fn posted(
         &mut self,
         event: &Posted,
@@ -1799,30 +2307,48 @@ pub trait LedgerViewInterface {
     ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;
 }
 
-/// What LedgerAuditPolicy sends AuditState: exactly its sends, commands and facts, each sent in its arm.
-#[derive(Clone, Debug, PartialEq)]
-pub enum LedgerAuditPolicyOutput {
-    Audit(Audit),
+/// Tally: the interface of `kinds.v1.Tally`, generated from its protos: its
+/// first implementation, `DefaultTally`, is yours (`angzarr scaffold rust`
+/// writes it once), and the generated adapter (`adapters::Tally`, generic over
+/// its implementation, `DefaultTally` unless another is named) carries the
+/// markup and calls it.
+///
+/// One async method per projected event, of any of its source aggregates
+/// (`ctx.stream()` says which), returning its `Bug` when the projection fails.
+#[allow(clippy::result_large_err)]
+pub trait Tally: ::core::marker::Send + 'static {
+    fn posted(
+        &mut self,
+        event: &Posted,
+        ctx: &ProjectionContext,
+    ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;
+
+    fn noted(
+        &mut self,
+        event: &Noted,
+        ctx: &ProjectionContext,
+    ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;
 }
-impl From<Audit> for LedgerAuditPolicyOutput {
-    fn from(value: Audit) -> Self {
-        LedgerAuditPolicyOutput::Audit(value)
-    }
-}
+
+/// What LedgerAuditPolicy sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.
+pub enum LedgerAuditPolicySends {}
+impl ::angzarr_embedded::markup::Sends<RunAudit> for LedgerAuditPolicySends {}
+impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
+for LedgerAuditPolicySends {}
 /// A command LedgerAuditPolicy sends that can refuse: what its refusal callback is handed refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerAuditPolicyCommand {
-    Audit(Audit),
+    RunAudit(RunAudit),
 }
-impl From<Audit> for LedgerAuditPolicyCommand {
-    fn from(value: Audit) -> Self {
-        LedgerAuditPolicyCommand::Audit(value)
+impl From<RunAudit> for LedgerAuditPolicyCommand {
+    fn from(value: RunAudit) -> Self {
+        LedgerAuditPolicyCommand::RunAudit(value)
     }
 }
 impl ::angzarr_embedded::Payload for LedgerAuditPolicyCommand {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            LedgerAuditPolicyCommand::Audit(value) => {
+            LedgerAuditPolicyCommand::RunAudit(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
         }
@@ -1830,15 +2356,17 @@ impl ::angzarr_embedded::Payload for LedgerAuditPolicyCommand {
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<Audit>(any)? {
-            return Ok(LedgerAuditPolicyCommand::Audit(value));
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            RunAudit,
+        >(any)? {
+            return Ok(LedgerAuditPolicyCommand::RunAudit(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
         })
     }
     fn type_urls() -> Vec<String> {
-        [::angzarr_embedded::markup::type_url_of::<Audit>()].to_vec()
+        [::angzarr_embedded::markup::type_url_of::<RunAudit>()].to_vec()
     }
 }
 /// A typed refusal of a command LedgerAuditPolicy sends: what its one refusal callback is handed.
@@ -1912,33 +2440,37 @@ impl LedgerAuditPolicyRefusal {
     }
 }
 
-/// LedgerAuditPolicyInterface: the interface of `kinds.v1.LedgerAuditPolicy`,
-/// generated from its protos: its implementation, `LedgerAuditPolicyImpl`, is
+/// LedgerAuditPolicy: the interface of `kinds.v1.LedgerAuditPolicy`, generated
+/// from its protos: its first implementation, `DefaultLedgerAuditPolicy`, is
 /// yours (`angzarr scaffold rust` writes it once), and the generated adapter
-/// (`adapters::LedgerAuditPolicy`) carries the markup and calls it.
+/// (`adapters::LedgerAuditPolicy`, generic over its implementation,
+/// `DefaultLedgerAuditPolicy` unless another is named) carries the markup and
+/// calls it.
 ///
-/// Each reaction takes the source stream's root, the event and its context, and
-/// returns what it sends its target, each with its target root: a command, or a
-/// fact the target declares, sent in the arm the target declares. Or its `Bug`:
-/// a defect, since a policy reacts to events the application's own aggregates
-/// recorded. It returns only what its `sends` lists. Its one `refused`
-/// callback, required when a command it sends can refuse, takes the command
-/// refused, a choice of exactly those commands, and the refusal, a choice of
-/// exactly their refusal messages (a missing arm does not compile), and answers
-/// one of the source's facts, or its `Bug`: it cannot decline.
+/// Each reaction takes the event and its context and returns, as a value, its
+/// `Outputs`: what it sends its target, a command or a fact the target
+/// declares, each sent in the arm the target declares and to the root its type
+/// allows: `send` for a type naming its stream by its `(root)` field, `send_to`
+/// with a root of the target's aggregate for one naming none. `Outputs` take
+/// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
+/// defect, since a policy reacts to events the application's own aggregates
+/// recorded. Its one `refused` callback, required when a command it sends can
+/// refuse, takes the command refused, a choice of exactly those commands, and
+/// the refusal, a choice of exactly their refusal messages (a missing arm does
+/// not compile), and answers one of the source's facts, or its `Bug`: it cannot
+/// decline.
 #[allow(clippy::result_large_err)]
-pub trait LedgerAuditPolicyInterface {
+pub trait LedgerAuditPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn noted(
         &self,
-        source: &[u8],
         event: &Noted,
         ctx: &PolicyContext,
-    ) -> Result<Vec<(Vec<u8>, LedgerAuditPolicyOutput)>, Bug>;
+    ) -> Result<Outputs<LedgerAuditPolicySends>, Bug>;
 
     fn refused(
         &self,
         command: LedgerAuditPolicyCommand,
         refusal: LedgerAuditPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<LedgerStateFact, Bug>;
+    ) -> Result<LedgerFact, Bug>;
 }

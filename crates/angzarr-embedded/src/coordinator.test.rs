@@ -769,7 +769,6 @@ mod snapshot {
         type Event = crate::toys::AccountEvent;
         type Rejection = crate::toys::Refused;
         const NAME: &'static str = "account";
-        const RULES_VERSION: &'static str = "v2";
 
         fn apply(
             state: &mut Unsnapshotted,
@@ -778,11 +777,13 @@ mod snapshot {
         ) {
             <Account as crate::Aggregate>::apply(&mut state.0, event, page);
         }
+    }
 
+    impl crate::toys::Declared for UnsnapshottedAccount {
+        const RULES_VERSION: &'static str = "v2";
         fn commands() -> Vec<crate::v1::CommandDescriptor> {
             crate::toys::toy_commands::<Self>()
         }
-
         fn facts() -> Vec<crate::v1::FactDescriptor> {
             crate::toys::toy_facts::<Self>()
         }
@@ -820,6 +821,7 @@ mod snapshot {
         let mut plain = crate::Registry::new();
         plain
             .register::<UnsnapshottedAccount>(
+                crate::toys::generated::<UnsnapshottedAccount>(),
                 crate::Upcaster::new("account-upcaster", "account"),
                 |table| table,
             )
@@ -1105,7 +1107,7 @@ mod upcasting {
     /// A registry whose account is [`Seen`], upcast through `upcaster`.
     fn seen_account(upcaster: Upcaster) -> (Registry, Arc<Mutex<Vec<String>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let table = crate::route::table::<Account>(Arc::new(account::AccountState::default));
+        let table = crate::route::table::<Account>(Arc::new(account::AccountState::default), "v2");
         let inner = handlers::<Account>()(table);
         let mut registry = Registry::new();
         registry
@@ -1303,7 +1305,7 @@ mod upcasting {
     /// `upcaster` as its sidecar; beside it the ledger.
     fn handled_account(upcaster: Upcaster) -> (Registry, Arc<Mutex<Vec<String>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let table = crate::route::table::<Account>(Arc::new(account::AccountState::default));
+        let table = crate::route::table::<Account>(Arc::new(account::AccountState::default), "v2");
         let inner = handlers::<Account>()(table);
         let mut registry = Registry::new();
         registry
@@ -1393,7 +1395,7 @@ mod upcasting {
     fn a_policy_reads_a_handlers_stored_events_as_the_current_types() {
         use crate::toys::{ledger, ledger_root, no_retries, Bookkeeping};
         let (mut registry, _) = handled_account(account_upcaster());
-        registry.policy(Bookkeeping).unwrap();
+        registry.declared_policy(Bookkeeping).unwrap();
         let store = MemoryStore::new();
         old_history(&store);
         let log = crate::MemoryDeadLetters::new();
@@ -1464,8 +1466,10 @@ mod admission {
     }
 
     fn registry() -> Registry {
-        let table =
-            crate::route::table::<Account>(Arc::new(crate::toys::account::AccountState::default));
+        let table = crate::route::table::<Account>(
+            Arc::new(crate::toys::account::AccountState::default),
+            "v2",
+        );
         let inner = handlers::<Account>()(table);
         let mut registry = Registry::new();
         registry

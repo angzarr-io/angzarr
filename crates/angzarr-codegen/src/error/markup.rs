@@ -13,9 +13,21 @@ use super::{text, texts};
 pub enum MarkupError {
     /// A `(command)` or `(event)` names a component no message declares.
     UnknownComponent { message: String, component: String },
-    /// A command's `emits` names a message that is not one of its
-    /// component's events.
+    /// A command's or a fact's `emits` names a message the descriptor set
+    /// lacks.
     UnknownEmit { command: String, event: String },
+    /// A `(root)` field no root can be derived from: neither a `string`
+    /// nor an `io.angzarr.v1.UUID`, or repeated, a map or a oneof member
+    /// (decision 14.150).
+    RootFieldType { message: String, field: String },
+    /// A `(root)` mark on a message that is neither a command nor a fact.
+    RootOnNonInput { message: String, field: String },
+    /// Two fields of one message marked `(root)`.
+    TwoRootFields {
+        message: String,
+        field: String,
+        other: String,
+    },
     /// A command's `refuses` names a message the descriptor set lacks.
     UnknownRefusal { command: String, refusal: String },
     /// A policy's `input_aggregate` or `output_aggregate` names an aggregate no
@@ -104,6 +116,9 @@ impl Diagnostic for MarkupError {
         match self {
             MarkupError::UnknownComponent { .. } => code!("unknown-component"),
             MarkupError::UnknownEmit { .. } => code!("unknown-emit"),
+            MarkupError::RootFieldType { .. } => code!("root-field-type"),
+            MarkupError::RootOnNonInput { .. } => code!("root-on-non-input"),
+            MarkupError::TwoRootFields { .. } => code!("two-root-fields"),
             MarkupError::UnknownRefusal { .. } => code!("unknown-refusal"),
             MarkupError::UnownedAggregate { .. } => code!("unowned-aggregate"),
             MarkupError::UnsupportedKind { .. } => code!("unsupported-kind"),
@@ -132,6 +147,14 @@ impl Diagnostic for MarkupError {
         match self {
             E::UnknownComponent { message, component } => texts![message, component],
             E::UnknownEmit { command, event } => texts![command, event],
+            E::RootFieldType { message, field } | E::RootOnNonInput { message, field } => {
+                texts![message, field]
+            }
+            E::TwoRootFields {
+                message,
+                field,
+                other,
+            } => texts![message, field, other],
             E::UnknownRefusal { command, refusal } => texts![command, refusal],
             E::UnownedAggregate { policy, aggregate } => texts![policy, aggregate],
             E::UnsupportedKind { component, kind } => {
@@ -189,6 +212,19 @@ pub(super) fn samples() -> Vec<MarkupError> {
         E::UnknownEmit {
             command: text("command"),
             event: text("event"),
+        },
+        E::RootFieldType {
+            message: text("message"),
+            field: text("field"),
+        },
+        E::RootOnNonInput {
+            message: text("message"),
+            field: text("field"),
+        },
+        E::TwoRootFields {
+            message: text("message"),
+            field: text("field"),
+            other: text("other"),
         },
         E::UnknownRefusal {
             command: text("command"),

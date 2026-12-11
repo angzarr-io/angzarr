@@ -256,7 +256,7 @@ impl Harness for Embedded {
             sources: vec![source.to_string()],
             react,
         };
-        BusPolicy::component(policy, "ledger")
+        crate::toys::bus_component(policy, "ledger")
     }
 
     async fn append(&self, stream: &Cover) {

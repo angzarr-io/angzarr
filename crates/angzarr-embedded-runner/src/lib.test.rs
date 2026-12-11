@@ -1,6 +1,6 @@
 //! Running a command through the kernel: the retry, its waits on the
 //! ports, a refusal typed, a shaped command shaped again. The toy note
-//! (`note.test.rs`) is the aggregate the commands go to; any marked-up one
+//! (`note.test.rs`) is the aggregate the commands go to; any aggregate
 //! would do.
 
 use std::time::Duration;
@@ -27,7 +27,7 @@ const MS: Duration = Duration::from_millis(1);
 
 fn registry() -> Registry {
     let mut registry = Registry::new();
-    registry.aggregate::<Note>(Note::default).unwrap();
+    crate::note::register(&mut registry);
     registry
 }
 

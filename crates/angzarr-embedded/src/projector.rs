@@ -2,13 +2,13 @@
 //!
 //! A projector is angzarr-router's [`ProjectorHandler`]: handed a book of
 //! one stream's events, it answers a `Projection`. A hand-written one, a
-//! marked-up one (`#[projector]`, through [`markup::Projected`](super::markup::Projected)) and a
+//! generated one (through [`markup::Projected`](super::markup::Projected)) and a
 //! remote one (a child's `ProjectorService`, the host's) are the same
 //! port, and run any of these ways:
 //!
 //! - **inline**, registered in the [`Registry`](super::Registry)
 //!   ([`Registry::projector`](super::Registry::projector),
-//!   [`Registry::projector_handler`](super::Registry::projector_handler)):
+//!   [`Registry::described_projector`](super::Registry::described_projector)):
 //!   the kernel hands it each step's
 //!   committed book of its sources and awaits it before the call returns
 //!   ([`Kernel::handle`](super::Kernel::handle));

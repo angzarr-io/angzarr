@@ -233,10 +233,10 @@ fn test_another_packages_map_value_or_enum_without_an_aggregate_path_is_refused(
         ("foreign.enum.v1", "crate::wire::en"),
     ];
     for (file, holder) in [
-        ("foreign/map/v1/map.proto", "foreign.map.v1.Holder"),
-        ("foreign/enum/v1/enum.proto", "foreign.enum.v1.Holder"),
+        ("foreign/map/v1/map.proto", "foreign.map.v1.Hold"),
+        ("foreign/enum/v1/enum.proto", "foreign.enum.v1.Hold"),
     ] {
-        let package = holder.trim_end_matches(".Holder");
+        let package = holder.trim_end_matches(".Hold");
         assert_eq!(
             markup_domain_with(
                 &descriptors(&[file]),
@@ -495,8 +495,8 @@ const GAUGE: &[&str] = &["gauge/v1/gauge.proto"];
 
 /// An aggregate's anchor is its state: a domain type of its layer (its
 /// `Default` the empty state), a `DomainMessage` like an input or event,
-/// and its component's interface is `<Anchor>Interface`, so the two never
-/// collide.
+/// and its component's interface is the anchor less `State` (`Order`), so
+/// the two never collide.
 #[test]
 fn test_an_anchor_is_an_aggregate_type_beside_its_interface() {
     let order = layer("shapes.order.v1");
@@ -515,23 +515,24 @@ fn test_an_anchor_is_an_aggregate_type_beside_its_interface() {
         "OrderState".to_string()
     )));
     assert!(
-        names(&order).contains(&"OrderStateInterface".to_string()),
+        names(&order).contains(&"Order".to_string()),
         "{:?}",
         names(&order)
     );
 }
 
-/// Every component's interface is `<Anchor>Interface`, a policy's and a
-/// projector's too, and no anchor's name is a trait.
+/// Every component's interface is its stem (Scheme A): an aggregate's or a
+/// process manager's state less `State`, a policy's anchor as it is; and
+/// no state's name is a trait.
 #[test]
-fn test_every_components_interface_is_its_anchors_name_and_interface() {
+fn test_every_components_interface_is_its_stem() {
     let generated = markup_domain(&descriptors(BUYIN), BUYIN, BUYIN_WIRE).unwrap();
     let file = syn::parse_file(&generated[0].source).unwrap();
     let traits: Vec<String> = file
         .items
         .iter()
         .filter_map(|i| match i {
-            syn::Item::Trait(t) if t.ident.to_string().ends_with("Interface") => {
+            syn::Item::Trait(t) if t.ident != "Bytes" && t.ident != "Map" => {
                 Some(t.ident.to_string())
             }
             _ => None,
@@ -539,35 +540,28 @@ fn test_every_components_interface_is_its_anchors_name_and_interface() {
         .collect();
     assert_eq!(
         traits,
-        [
-            "WalletStateInterface",
-            "BuyInStateInterface",
-            "BuyInWalletPolicyInterface",
-            "WalletBuyInPolicyInterface",
-        ]
+        ["Wallet", "BuyIn", "BuyInWalletPolicy", "WalletBuyInPolicy",]
     );
     let structs = names(&file);
     assert!(structs.contains(&"WalletState".to_string()), "{structs:?}");
     assert!(structs.contains(&"BuyInState".to_string()), "{structs:?}");
 }
 
-/// An aggregate's adapter delegates to `<Anchor>Interface`, and its
-/// scaffold implements that interface on a state of the anchor's domain
-/// type.
+/// An aggregate's adapter delegates to its interface, the anchor less
+/// `State`, and its scaffold, `Default<Component>`, implements that
+/// interface on a state of the anchor's domain type.
 #[test]
 fn test_an_aggregates_adapter_and_scaffold_name_its_interface() {
     let set = descriptors(SHAPES);
     let source = adapters(&set, SHAPES, &[]).unwrap();
     assert!(
-        flat(&source).contains("crate::domain::OrderStateInterface::place_order"),
+        flat(&source).contains("crate::domain::Order::place_order"),
         "{source}"
     );
     let files = scaffold(&set, SHAPES).unwrap();
-    let order = order_impl(&files);
+    let order = default_order(&files);
     assert!(
-        order
-            .source
-            .contains("impl OrderStateInterface for OrderStateImpl {"),
+        order.source.contains("impl Order for DefaultOrder {"),
         "{}",
         order.source
     );
@@ -589,7 +583,7 @@ fn test_an_interface_offers_snapshots_over_the_anchors_domain_type() {
         .items
         .iter()
         .find_map(|i| match i {
-            syn::Item::Trait(t) if t.ident == "OrderStateInterface" => Some(t),
+            syn::Item::Trait(t) if t.ident == "Order" => Some(t),
             _ => None,
         })
         .expect("the interface");
@@ -605,12 +599,12 @@ fn test_an_interface_offers_snapshots_over_the_anchors_domain_type() {
         methods,
         [
             (
-                "fnplace_order(&self,cmd:&PlaceOrder,ctx:&Context,)->Result<Vec<OrderStateEvent>,Failed<OrderRefused>>"
+                "fnplace_order(&self,cmd:&PlaceOrder,ctx:&Context,)->Result<PlaceOrderEmits<Self>,Failed<OrderRefused>>"
                     .to_string(),
                 None
             ),
             (
-                "fnapply_order_placed(&mutself,event:&OrderPlaced)".to_string(),
+                "fnapply_order_placed(state:&mutSelf,event:&OrderPlaced)".to_string(),
                 None
             ),
             (
@@ -641,37 +635,27 @@ fn test_an_interface_offers_snapshots_over_the_anchors_domain_type() {
 /// An aggregate's adapter implements angzarr-embedded's `markup::Snapshots`
 /// over the anchor's domain type, delegating both methods to its
 /// interface, so it takes snapshots exactly when the implementation
-/// overrides them; the markup takes no argument for it.
+/// overrides them; its `State` is the anchor's wire type, through them.
 #[test]
 fn test_an_aggregates_adapter_takes_its_snapshots_through_its_interface() {
     let set = descriptors(SHAPES);
-    let file = parse_adapters(&adapters(&set, SHAPES, &[]).unwrap());
-    let marked = file
-        .items
-        .iter()
-        .find_map(|i| match i {
-            syn::Item::Impl(imp)
-                if text(&imp.self_ty) == "OrderState"
-                    && imp.attrs.iter().any(|a| a.path().is_ident("aggregate")) =>
-            {
-                Some(imp)
-            }
-            _ => None,
-        })
-        .expect("the aggregate");
-    assert_eq!(
-        impl_markup(marked),
-        (
-            "aggregate".to_string(),
-            "aggregate=\"orders\",command=OrderStateCommand,event=OrderStateEvent".to_string()
-        )
-    );
+    let source = adapters(&set, SHAPES, &[]).unwrap();
+    let file = parse_adapters(&source);
+    let flat: String = source.split_whitespace().collect();
+    for expected in [
+        "impl<I: crate::domain::Order> ::angzarr_embedded::Aggregate for Order<I> { type State = Self; type Command = OrderCommand;",
+        "type Event = OrderEvent; type Rejection = ::angzarr_embedded::markup::TypedRefusal; const NAME: &'static str = \"orders\";",
+        "impl<I: crate::domain::Order> ::angzarr_embedded::State for Order<I> { type Anchor = <<Self as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;",
+    ] {
+        let expected: String = expected.split_whitespace().collect();
+        assert!(flat.contains(&expected), "{expected}:\n{source}");
+    }
     let snapshots = file
         .items
         .iter()
         .find_map(|i| match i {
             syn::Item::Impl(imp)
-                if text(&imp.self_ty) == "OrderState"
+                if text(&imp.self_ty) == "Order<I>"
                     && imp.trait_.as_ref().is_some_and(|(path, _)| {
                         text(path) == "::angzarr_embedded::markup::Snapshots"
                     }) =>
@@ -695,22 +679,22 @@ fn test_an_aggregates_adapter_takes_its_snapshots_through_its_interface() {
         [
             (
                 "fnsnapshot(&self)->Option<crate::domain::OrderState>".to_string(),
-                "{crate::domain::OrderStateInterface::snapshot(&self.0)}".to_string()
+                "{crate::domain::Order::snapshot(&self.0)}".to_string()
             ),
             (
                 "fnrestore(&mutself,anchor:crate::domain::OrderState,)->Result<(),::angzarr_embedded::markup::Report>"
                     .to_string(),
-                "{crate::domain::OrderStateInterface::restore(&mutself.0,anchor)}".to_string()
+                "{crate::domain::Order::restore(&mutself.0,anchor)}".to_string()
             ),
         ]
     );
 }
 
 /// The orders' implementation as the scaffold writes it.
-fn order_impl(files: &[ScaffoldFile]) -> &ScaffoldFile {
+fn default_order(files: &[ScaffoldFile]) -> &ScaffoldFile {
     files
         .iter()
-        .find(|f| f.path == "order_state_impl.rs")
+        .find(|f| f.path == "default_order.rs")
         .expect("the order's implementation")
 }
 
@@ -734,7 +718,7 @@ fn snapshot_methods() -> Vec<String> {
 fn test_the_configured_scaffold_takes_snapshots_of_the_state_it_holds() {
     let set = descriptors(SHAPES);
     let files = scaffold_with(&set, SHAPES, &[], &[], &orders()).unwrap();
-    let order = order_impl(&files);
+    let order = default_order(&files);
     assert!(
         order.source.ends_with(
             "    fn snapshot(&self) -> Option<OrderState> {\n        Some(self.state.clone())\n    }\n\n    \
@@ -756,7 +740,7 @@ fn test_the_configured_scaffold_takes_snapshots_of_the_state_it_holds() {
     assert_eq!(order.selected, snapshot_methods());
     let catalog = files
         .iter()
-        .find(|f| f.path == "catalog_state_impl.rs")
+        .find(|f| f.path == "default_catalog.rs")
         .expect("the catalog's implementation");
     assert!(
         !catalog.source.contains("fn snapshot"),
@@ -767,7 +751,7 @@ fn test_the_configured_scaffold_takes_snapshots_of_the_state_it_holds() {
     assert_eq!(catalog.optional, snapshot_methods());
     assert!(catalog.selected.is_empty());
     let plain = scaffold(&set, SHAPES).unwrap();
-    assert_eq!(order_impl(&plain).source, catalog_like(&order.source));
+    assert_eq!(default_order(&plain).source, catalog_like(&order.source));
 }
 
 /// `source` without its snapshot methods and their note: what an
@@ -808,16 +792,16 @@ fn test_a_configuration_taking_snapshots_of_a_policy_is_refused() {
     let files = scaffold_with(&set, BUYIN, &[], &[], &config).unwrap();
     let selected: Vec<(&str, usize)> = files
         .iter()
-        .filter(|f| f.path.ends_with("_impl.rs"))
+        .filter(|f| f.path.starts_with("default_"))
         .map(|f| (f.path.as_str(), f.selected.len()))
         .collect();
     assert_eq!(
         selected,
         [
-            ("wallet_state_impl.rs", 2),
-            ("buy_in_state_impl.rs", 2),
-            ("buy_in_wallet_policy_impl.rs", 0),
-            ("wallet_buy_in_policy_impl.rs", 0),
+            ("default_wallet.rs", 2),
+            ("default_buy_in.rs", 2),
+            ("default_buy_in_wallet_policy.rs", 0),
+            ("default_wallet_buy_in_policy.rs", 0),
         ]
     );
 }
@@ -836,13 +820,13 @@ fn test_a_wire_held_state_is_scaffolded_with_todo_snapshots() {
     let files = scaffold_with(&set, GAUGE, &[("gauge.v1", "::gauge_proto")], &[], &config).unwrap();
     let gauge = files
         .iter()
-        .find(|f| f.path == "gauge_state_impl.rs")
+        .find(|f| f.path == "default_gauge.rs")
         .expect("the gauge's implementation");
     assert!(
         gauge.source.contains(
             "/// The state the `apply_` methods fold: the anchor's wire type, as its\n\
              /// domain type has no `Default`.\n#[derive(Clone, Debug, Default)]\n\
-             pub struct GaugeStateImpl {\n    pub state: ::gauge_proto::GaugeState,\n}\n"
+             pub struct DefaultGauge {\n    pub state: ::gauge_proto::GaugeState,\n}\n"
         ),
         "{}",
         gauge.source
@@ -865,7 +849,7 @@ fn test_a_wire_held_state_is_scaffolded_with_todo_snapshots() {
     );
     let reading = files
         .iter()
-        .find(|f| f.path == "reading_state_impl.rs")
+        .find(|f| f.path == "default_reading.rs")
         .expect("the process manager's implementation");
     assert!(
         reading.source.contains("pub state: ReadingState,")
@@ -886,7 +870,7 @@ fn test_a_wire_held_state_is_scaffolded_with_todo_snapshots() {
 #[test]
 fn test_complete_adds_the_selected_snapshot_methods() {
     let files = scaffold_with(&descriptors(SHAPES), SHAPES, &[], &[], &orders()).unwrap();
-    let fresh = order_impl(&files);
+    let fresh = default_order(&files);
     let mine = catalog_like(&fresh.source);
     for mode in [Existing::Keep, Existing::Complete] {
         let completed = complete(fresh, &mine, mode).unwrap();
@@ -903,7 +887,7 @@ fn test_complete_adds_the_selected_snapshot_methods() {
     let whole = complete(fresh, &fresh.source, Existing::Complete).unwrap();
     assert_eq!(whole, Completion::default());
     let plain = scaffold(&descriptors(SHAPES), SHAPES).unwrap();
-    let kept = complete(order_impl(&plain), &mine, Existing::Complete).unwrap();
+    let kept = complete(default_order(&plain), &mine, Existing::Complete).unwrap();
     assert_eq!(kept.completed, None);
     assert_eq!(kept.notes.optional, snapshot_methods());
     assert!(kept.notes.lacks.is_empty(), "{:?}", kept.notes);
@@ -915,14 +899,14 @@ fn test_complete_adds_the_selected_snapshot_methods() {
 #[test]
 fn test_complete_reports_a_method_of_no_message_the_interface_lacks() {
     let files = scaffold_with(&descriptors(SHAPES), SHAPES, &[], &[], &orders()).unwrap();
-    let fresh = order_impl(&files);
+    let fresh = default_order(&files);
     let mine = fresh.source.replace(
         "    fn snapshot(&self)",
         "    fn checksum(&self) -> u32 {\n        0\n    }\n\n    fn snapshot(&self)",
     );
     assert_ne!(mine, fresh.source);
     let plain = scaffold(&descriptors(SHAPES), SHAPES).unwrap();
-    for fresh in [fresh, order_impl(&plain)] {
+    for fresh in [fresh, default_order(&plain)] {
         let kept = complete(fresh, &mine, Existing::Keep).unwrap();
         assert_eq!(kept.notes.obsolete, ["checksum"]);
         assert!(kept.notes.lacks.is_empty(), "{:?}", kept.notes);
@@ -994,7 +978,7 @@ fn test_each_components_scaffold_imports_its_packages_layer() {
         &ScaffoldConfig::default(),
     )
     .unwrap();
-    for f in files.iter().filter(|f| f.path.ends_with("_impl.rs")) {
+    for f in files.iter().filter(|f| f.path.starts_with("default_")) {
         golden(&format!("rust/shapes/{}", f.path), &f.source);
     }
     let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
@@ -1002,9 +986,9 @@ fn test_each_components_scaffold_imports_its_packages_layer() {
         paths,
         [
             "catalog_state.rs",
-            "catalog_state_impl.rs",
+            "default_catalog.rs",
             "order_state.rs",
-            "order_state_impl.rs"
+            "default_order.rs"
         ]
     );
 }
@@ -1027,7 +1011,7 @@ fn test_a_scaffolds_wire_state_is_at_its_packages_wire_path() {
     .unwrap();
     let wallet = files
         .iter()
-        .find(|f| f.path == "wallet_state_impl.rs")
+        .find(|f| f.path == "default_wallet.rs")
         .expect("the wallet's implementation");
     assert!(
         wallet.source.contains("use crate::buyin::*;\n"),

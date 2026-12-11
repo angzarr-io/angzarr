@@ -23,6 +23,7 @@
 //! write lands after the delivery and before the command's append, every
 //! time.
 
+use crate::toys::Declares as _;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Mutex;
@@ -606,7 +607,7 @@ fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
         .command_handler("bell", Bell, descriptor("Bell", "bell", "bell-1"))
         .unwrap();
     registry
-        .policy_dispatch(
+        .dispatch_policy(
             PolicyDispatch::new("bell-order", "order")
                 .sending(["toy.order.v1.AddItem"])
                 .on_event("bell", RUNG, |_, _| {

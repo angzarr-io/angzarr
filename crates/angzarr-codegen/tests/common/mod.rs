@@ -51,12 +51,52 @@ pub fn descriptors(files: &[&str]) -> Vec<u8> {
     std::fs::read(&out).unwrap()
 }
 
+/// The generated `ComponentDescriptor` of the component named `name` in
+/// `files`, decoded: where a component's declarations live (ruling R9),
+/// never its adapter.
+pub fn described(files: &[&str], name: &str) -> angzarr_proto::v1::ComponentDescriptor {
+    described_in(files, files, name)
+}
+
+/// [`described`], of a component of `files` in the descriptor set of
+/// `set`, which holds what `files` reads.
+pub fn described_in(
+    set: &[&str],
+    files: &[&str],
+    name: &str,
+) -> angzarr_proto::v1::ComponentDescriptor {
+    use prost::Message;
+    let all = angzarr_codegen::descriptors(&descriptors(set), files, "1.0.0").unwrap();
+    let found = all
+        .iter()
+        .find(|d| d.name == name)
+        .unwrap_or_else(|| panic!("no descriptor of {name}"));
+    angzarr_proto::v1::ComponentDescriptor::decode(found.encoded.as_slice()).unwrap()
+}
+
+/// What an adapter must not say of itself: a declaration is the proto's,
+/// carried by the generated descriptor (ruling R9).
+pub const DECLARATIONS: &[&str] = &[
+    "const NAME: &'static str = \"policy",
+    "const NAME: &'static str = \"projector",
+    "RULES_VERSION",
+    "fn commands()",
+    "fn events()",
+    "fn facts()",
+    "const STARTS",
+    "const EVENTS",
+    "const SENDS",
+    "const SOURCES",
+    "const PROJECTS",
+    "CommandDescriptor",
+    "ProcessManager for",
+];
+
 /// Tokens as text without spacing.
 pub fn text(tokens: impl ToTokens) -> String {
     tokens.to_token_stream().to_string().replace(' ', "")
 }
 
-/// The inherent impl of `ty` in `file`.
 /// The adapters' source as a file of their module's items: the generated
 /// file is the module `adapters`, carrying its allowances.
 #[allow(dead_code)]
@@ -73,35 +113,30 @@ pub fn parse_adapters(source: &str) -> syn::File {
     file
 }
 
+/// `source` without whitespace or a trailing comma before a closing
+/// bracket: generated code compared however it is formatted.
+pub fn squash(source: &str) -> String {
+    let flat: String = source.split_whitespace().collect();
+    [",)", ",]", ",}", ",>"]
+        .into_iter()
+        .fold(flat, |flat, trailing| {
+            flat.replace(trailing, &trailing[1..])
+        })
+}
+
+/// The inherent impl of the adapter `ty`, over its implementation `I`, in
+/// `file`.
 pub fn inherent_impl<'a>(file: &'a syn::File, ty: &str) -> &'a syn::ItemImpl {
+    let generic = format!("{ty}<I>");
     file.items
         .iter()
         .find_map(|i| match i {
-            syn::Item::Impl(imp) if imp.trait_.is_none() && text(&imp.self_ty) == ty => Some(imp),
+            syn::Item::Impl(imp) if imp.trait_.is_none() && text(&imp.self_ty) == generic => {
+                Some(imp)
+            }
             _ => None,
         })
         .unwrap_or_else(|| panic!("no impl {ty}"))
-}
-
-/// An attribute as `(name, args)`, args without spacing: `("handles_cmd",
-/// "Hold,refuses(InsufficientFunds)")`.
-pub fn attribute(attr: &syn::Attribute) -> (String, String) {
-    let name = text(attr.path());
-    let args = match &attr.meta {
-        syn::Meta::List(list) => text(&list.tokens),
-        _ => String::new(),
-    };
-    (name, args)
-}
-
-/// The impl's own markup attribute (`#[aggregate(..)]` and the like).
-pub fn impl_markup(imp: &syn::ItemImpl) -> (String, String) {
-    imp.attrs
-        .iter()
-        .filter(|a| !a.path().is_ident("doc"))
-        .map(attribute)
-        .next()
-        .expect("a markup attribute on the impl")
 }
 
 /// The impl's methods.
@@ -115,13 +150,11 @@ pub fn methods(imp: &syn::ItemImpl) -> Vec<&syn::ImplItemFn> {
         .collect()
 }
 
-/// Every marker on the impl's methods, in order, as `(name, args)`.
-pub fn markers(imp: &syn::ItemImpl) -> Vec<(String, String)> {
+/// Each method's name, in order.
+pub fn method_names(imp: &syn::ItemImpl) -> Vec<String> {
     methods(imp)
         .iter()
-        .flat_map(|f| f.attrs.iter())
-        .filter(|a| !a.path().is_ident("doc"))
-        .map(attribute)
+        .map(|f| f.sig.ident.to_string())
         .collect()
 }
 

@@ -498,6 +498,12 @@ impl RemoteProjectorHandler {
         &self.inner.name
     }
 
+    /// The descriptor its child answered `Describe` with: its name and
+    /// sources, as it is registered.
+    pub fn descriptor(&self) -> pb::ComponentDescriptor {
+        self.inner.descriptor.clone()
+    }
+
     /// The aggregates whose events it projects: its descriptor's inputs, in
     /// order.
     pub fn sources(&self) -> Vec<&str> {

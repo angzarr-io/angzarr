@@ -8,11 +8,11 @@ logic here, its dependencies its constructor's arguments, and hand it to
 from __future__ import annotations
 
 from ._gen.main import run
-from .logic_impl import PlayerLogicImpl
+from .default_player import DefaultPlayer
 
 
 def main() -> None:
-    run(PlayerLogicImpl())
+    run(DefaultPlayer())
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 //! descriptor (its kind, its state's type, its rules version), looked up
 //! by `cover.aggregate`. These run.
 
+use crate::toys::Declares as _;
 use crate::v1::Snapshot;
 use crate::{pack, Misconfigured, Registry, Upcaster};
 
@@ -29,6 +30,7 @@ fn misconfiguration_is_refused_at_registration() {
     assert_eq!(
         registry
             .register::<Account>(
+                crate::toys::generated::<Account>(),
                 Upcaster::new("u", "account"),
                 crate::toys::handlers::<crate::toys::Account>()
             )
@@ -42,6 +44,7 @@ fn misconfiguration_is_refused_at_registration() {
     assert_eq!(
         fresh
             .register::<Account>(
+                crate::toys::generated::<Account>(),
                 Upcaster::new("u", "ledger"),
                 crate::toys::handlers::<crate::toys::Account>()
             )
@@ -59,13 +62,20 @@ fn misconfiguration_is_refused_at_registration() {
         type Fact = std::convert::Infallible;
         type Event = crate::toys::AccountEvent;
         type Rejection = std::convert::Infallible;
-        const RULES_VERSION: &'static str = "";
         const NAME: &'static str = "unversioned";
         fn apply(_: &mut account::AccountState, _: &Self::Event, _: &crate::PageContext<'_>) {}
     }
+
+    impl crate::toys::Declared for Unversioned {
+        const RULES_VERSION: &'static str = "";
+    }
     assert_eq!(
         fresh
-            .register::<Unversioned>(Upcaster::new("u", "unversioned"), |t| t)
+            .register::<Unversioned>(
+                crate::toys::generated::<Unversioned>(),
+                Upcaster::new("u", "unversioned"),
+                |t| t
+            )
             .err(),
         Some(Misconfigured::MissingRulesVersion {
             component: "unversioned".to_string()
@@ -389,21 +399,21 @@ fn the_registry_names_its_policies_and_projectors_in_order() {
     assert_eq!(registry.catalog().policy_names().count(), 0);
     assert_eq!(registry.catalog().projector_names().count(), 0);
     registry
-        .policy_dispatch(PolicyDispatch::new("b-policy", "y").on_event(
+        .dispatch_policy(PolicyDispatch::new("b-policy", "y").on_event(
             "x",
             "x.v1.Noted",
             |_, _| Ok(vec![]),
         ))
         .unwrap()
-        .policy_dispatch(PolicyDispatch::new("a-policy", "y").on_event(
+        .dispatch_policy(PolicyDispatch::new("a-policy", "y").on_event(
             "x",
             "x.v1.Noted",
             |_, _| Ok(vec![]),
         ))
         .unwrap()
-        .projector_handler(&["x"], Named("b-view"))
+        .handler_projector(&["x"], Named("b-view"))
         .unwrap()
-        .projector_handler(&["x", "y"], Named("a-view"))
+        .handler_projector(&["x", "y"], Named("a-view"))
         .unwrap();
     assert_eq!(
         registry.catalog().policy_names().collect::<Vec<_>>(),

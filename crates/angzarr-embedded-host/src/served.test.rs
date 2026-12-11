@@ -124,7 +124,7 @@ fn table_descriptor() -> ComponentDescriptor {
             facts: vec![FactDescriptor {
                 type_name: ARRIVE.to_string(),
                 emits: vec![ARRIVED.to_string()],
-                root: None,
+                ..FactDescriptor::default()
             }],
             events: Vec::new(),
         })),

@@ -1,0 +1,1358 @@
+//! A handler's failures through the kernel, on untyped pieces: a ledger
+//! the kernel knows only as angzarr-router's `CommandHandler` (a remote
+//! one, say), the account's own handlers on a hand-written table, and a
+//! refusal fact's source. What a failure's status makes of it (a refusal,
+//! a retryable bug, a fatal bug), whether it is run again under the
+//! backoff, handed back to a waiting caller or dead-lettered, and where a
+//! policy's position is left.
+
+use crate::toys::Declares as _;
+use std::convert::Infallible;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+
+use angzarr_ports::memory::MemoryStore;
+use coded_diagnostic::{Arg, Diagnostic};
+
+use super::retries_tests::Waits;
+use super::tests::FailsFacts;
+use crate::angzarr_router::aggregate::Emit;
+use crate::angzarr_router::cpb;
+use crate::angzarr_router::error::{CodedError, GrpcCode, HandlerError, RetryableStatus};
+use crate::angzarr_router::policy::PolicyDispatch;
+use crate::angzarr_router::router::CommandHandler;
+use crate::toys::prelude::*;
+use crate::toys::{
+    at, command, command_id, correlation, cover, ledger, ledger_root, no_retries, Account,
+    AccountCmd, AccountFact, Edit, Ledger, Refused, LEDGER_LIMIT,
+};
+use crate::v1::event_meta::Causation;
+use crate::v1::{CommandBook, ComponentKind, Cover};
+use crate::{
+    Answer, Failure, Handled, Kernel, KernelError, MemoryDeadLetters, OnPolicyBug, OnRetryable,
+    Payload, Recovery, Registry, StepError, Upcaster,
+};
+
+/// A handler boxed as `dyn`, as a registry takes one it knows only by
+/// angzarr-router's trait.
+type Boxed = Box<dyn crate::angzarr_router::router::DynCommandHandler>;
+
+/// The rules version every remote ledger here answers and registers by.
+const REMOTE_RULES: &str = "remote-1";
+
+/// The ledger's one stream.
+fn ledger_cover() -> Cover {
+    Cover {
+        aggregate: "ledger".to_string(),
+        root: Some(ledger_root()),
+        edition: None,
+    }
+}
+
+/// The ledger's command, as its full name.
+fn record_type() -> String {
+    <ledger::Record as prost::Name>::full_name()
+}
+
+/// A ledger `Record` of one cent, packed.
+fn record() -> crate::Any {
+    crate::pack(&ledger::Record {
+        source_sequence: 0,
+        cents: 1,
+    })
+}
+
+/// A client's `Record` `n` to the ledger.
+fn record_to_ledger(n: u128) -> CommandBook {
+    command(ledger_cover(), record()).id(n)
+}
+
+/// The router's error `failure` is, at the origin or down the chain.
+#[track_caller]
+fn coded<R: fmt::Debug>(failure: &Failure<R>) -> &CodedError {
+    match failure {
+        Failure::Kernel(KernelError::Router(error))
+        | Failure::Downstream {
+            error: StepError::Kernel(KernelError::Router(error)),
+            ..
+        } => error,
+        other => panic!("the router's error, not {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------- a remote ledger
+
+/// A ledger the kernel knows only as angzarr-router's `CommandHandler` (a
+/// remote one, say), written by hand, registered by its descriptor
+/// ([`remote_descriptor`]: its state and its rules version); it answers
+/// every command with one `Recorded` of the stream's head.
+struct Remote;
+
+impl CommandHandler for Remote {
+    fn name(&self) -> &str {
+        "ledger"
+    }
+
+    fn command_types(&self) -> Vec<String> {
+        vec![record_type()]
+    }
+
+    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        let next = req.history.as_ref().map_or(0, |b| b.head());
+        Ok(cpb::HandleResponse {
+            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                events: vec![crate::pack(&ledger::Recorded {
+                    source_sequence: next,
+                    cents: 1,
+                })],
+                state: None,
+            })),
+            rules_version: REMOTE_RULES.to_string(),
+        })
+    }
+
+    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        as_recorded(self.handle(&as_handle(req)).await)
+    }
+}
+
+/// `req`, a fact, as the request a handler here answers a command: its
+/// history and its instant (these handlers read nothing else).
+fn as_handle(req: &cpb::RecordRequest) -> cpb::HandleRequest {
+    cpb::HandleRequest {
+        command: None,
+        history: req.history.clone(),
+        recorded_at: req.recorded_at,
+        window: Vec::new(),
+    }
+}
+
+/// A handler's answer to a command, as its answer to a fact: accepted with
+/// the same events, or the same failure. A fact cannot be refused.
+fn as_recorded(
+    answer: Result<cpb::HandleResponse, CodedError>,
+) -> Result<cpb::RecordResponse, CodedError> {
+    let response = answer?;
+    match response.answer {
+        Some(cpb::handle_response::Answer::Accepted(accepted)) => Ok(cpb::RecordResponse {
+            accepted: Some(accepted),
+            rules_version: response.rules_version,
+        }),
+        other => panic!("a fact is never refused: {other:?}"),
+    }
+}
+
+/// [`Remote`]'s descriptor, as angzarr-build generates it (decision
+/// 14.42): what every remote ledger here registers by.
+fn remote_descriptor() -> crate::v1::ComponentDescriptor {
+    crate::toys::descriptor_of::<Ledger>(ComponentKind::Aggregate, REMOTE_RULES, &[])
+}
+
+/// A hand-written `CommandHandler`, boxed as `dyn`, registers as an
+/// aggregate: the kernel dispatches its commands through it, stamps and
+/// writes what it answers, and deduplicates a retry.
+#[test]
+fn a_boxed_command_handler_registers_as_an_aggregate() {
+    let mut registry = Registry::new();
+    let remote: Boxed = Box::new(Remote);
+    registry
+        .command_handler("ledger", remote, remote_descriptor())
+        .unwrap();
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log);
+    let note = || record_to_ledger(4).correlated(4);
+    let handled = kernel.handle_any(&store, note(), &at(9)).ready().unwrap();
+    assert!(matches!(handled, Answer::Accepted(Handled::Applied(_))));
+    let written = pages(&store, &ledger_cover());
+    assert_eq!(written.len(), 1);
+    assert_eq!(
+        crate::angzarr_router::page_event(&written[0]),
+        Some(&crate::pack(&ledger::Recorded {
+            source_sequence: 0,
+            cents: 1,
+        }))
+    );
+    let meta = written[0].meta.clone().expect("stamped");
+    assert_eq!(meta.rules_version, REMOTE_RULES);
+    assert_eq!(
+        meta.causation,
+        Some(Causation::Command(crate::v1::CommandCause {
+            command_id: Some(command_id(4)),
+            provenance: Some(crate::v1::command_cause::Provenance::Client(
+                crate::v1::ClientCause {}
+            )),
+        }))
+    );
+    assert_eq!(meta.correlation_id, Some(correlation(4)));
+    let again = kernel.handle_any(&store, note(), &at(9)).ready().unwrap();
+    assert!(
+        matches!(again, Answer::Accepted(Handled::Duplicate(..))),
+        "a retry is a duplicate"
+    );
+    assert_eq!(
+        registry
+            .command_handler("ledger", Remote, remote_descriptor())
+            .err(),
+        Some(crate::Misconfigured::AlreadyRegistered {
+            aggregate: "ledger".to_string()
+        })
+    );
+}
+
+/// A [`Remote`] that keeps the `HandleRequest.recorded_at` of each input
+/// it is handed.
+struct Clocked(Arc<Mutex<Vec<Option<crate::Timestamp>>>>);
+
+impl CommandHandler for Clocked {
+    fn name(&self) -> &str {
+        "ledger"
+    }
+
+    fn command_types(&self) -> Vec<String> {
+        Remote.command_types()
+    }
+
+    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        self.0.lock().unwrap().push(req.recorded_at);
+        Remote.handle(req).await
+    }
+
+    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        as_recorded(self.handle(&as_handle(req)).await)
+    }
+}
+
+/// The kernel stamps the input's acceptance time on the `HandleRequest` it
+/// hands the handler (decision 14.37, `HandleRequest.recorded_at`), and
+/// its events carry that same instant as their `EventMeta.recorded_at`,
+/// held to `max(the stream's last, now)`: a later input sampled earlier is
+/// stamped at the last.
+#[test]
+fn the_kernel_stamps_the_inputs_acceptance_time_on_the_contextual_command() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = Registry::new();
+    registry
+        .command_handler("ledger", Clocked(Arc::clone(&seen)), remote_descriptor())
+        .unwrap();
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log);
+    let note = |id| record_to_ledger(id).correlated(4);
+    kernel.handle_any(&store, note(4), &at(9)).ready().unwrap();
+    kernel.handle_any(&store, note(5), &at(5)).ready().unwrap();
+    let nine = at(9).now;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [Some(nine), Some(nine)],
+        "stamped on the input, held to the stream's last"
+    );
+    let stamped: Vec<_> = pages(&store, &ledger_cover())
+        .iter()
+        .map(|page| page.meta.as_ref().and_then(|m| m.recorded_at))
+        .collect();
+    assert_eq!(stamped, [Some(nine), Some(nine)], "the events' instant");
+}
+
+/// The answer a remote handler that cannot be reached gives:
+/// angzarr-embedded-host's `ANGZARR_REASON_HANDLER_UNAVAILABLE`
+/// (UNAVAILABLE, its cause in its metadata).
+fn unreachable_answer() -> CodedError {
+    CodedError {
+        code: "ANGZARR_REASON_HANDLER_UNAVAILABLE".to_string(),
+        extras: [
+            ("aggregate".to_string(), "ledger".to_string()),
+            ("cause".to_string(), "not-running".to_string()),
+        ]
+        .into(),
+        grpc: GrpcCode::Unavailable,
+    }
+}
+
+/// A remote ledger that cannot be reached until `up` ([`unreachable_answer`]);
+/// reached, it answers as [`Remote`].
+struct Flaky {
+    up: Arc<AtomicBool>,
+}
+
+impl CommandHandler for Flaky {
+    fn name(&self) -> &str {
+        "ledger"
+    }
+
+    fn command_types(&self) -> Vec<String> {
+        Remote.command_types()
+    }
+
+    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        match self.up.load(SeqCst) {
+            true => Remote.handle(req).await,
+            false => Err(unreachable_answer()),
+        }
+    }
+
+    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        as_recorded(self.handle(&as_handle(req)).await)
+    }
+}
+
+/// The account toy, `remote` as the ledger, and a policy sending the ledger
+/// a `Record` on each account's `Deposited`.
+fn remote_registry(remote: Boxed) -> Registry {
+    let mut registry = Registry::new();
+    crate::toys::register::<Account>(&mut registry, Upcaster::new("account-upcaster", "account"))
+        .unwrap();
+    registry
+        .command_handler("ledger", remote, remote_descriptor())
+        .unwrap();
+    registry
+        .dispatch_policy(
+            PolicyDispatch::new("account-ledger", "ledger")
+                .sending([record_type()])
+                .on_event("account", "toy.account.v1.Deposited", |_, _| {
+                    Ok(vec![crate::angzarr_router::policy::command(
+                        Some(ledger_root()),
+                        record(),
+                    )])
+                }),
+        )
+        .unwrap();
+    registry
+}
+
+/// Account 1 opened (command 1, at 1 s), then a deposit (command 2, at
+/// 2 s), whose `Deposited` is the policy's trigger: what the deposit's call
+/// answered.
+fn open_then_deposit(
+    kernel: &Kernel<'_>,
+    store: &MemoryStore,
+) -> Result<Answer, Failure<Infallible>> {
+    let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    kernel
+        .handle::<Account, _>(store, open, &at(1))
+        .ready()
+        .expect("the account opens");
+    let deposit = command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(2);
+    kernel.handle::<Account, _>(store, deposit, &at(2)).ready()
+}
+
+/// An unreachable remote handler is a retryable failure, never a
+/// rejection. With retrying off, at the origin the caller retries; as a
+/// policy's step the position holds, nothing is dead-lettered, and a
+/// resume runs the step again once the handler is reachable.
+#[test]
+fn an_unreachable_remote_handler_is_retried_by_position() {
+    let up = Arc::new(AtomicBool::new(false));
+    let registry = remote_registry(Box::new(Flaky { up: up.clone() }));
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+
+    let origin = kernel
+        .handle_any(&store, record_to_ledger(3), &at(9))
+        .ready()
+        .expect_err("unreachable");
+    assert!(
+        matches!(
+            &origin,
+            Failure::Kernel(KernelError::HandlerUnavailable { cause, .. }) if cause == "not-running"
+        ),
+        "{origin:?}"
+    );
+    assert_eq!(origin.recovery(), Recovery::Retry);
+    assert_eq!(origin.code(), "ANGZARR_REASON_HANDLER_UNAVAILABLE");
+
+    let held = open_then_deposit(&kernel, &store).expect_err("the policy's step is unreachable");
+    assert!(
+        matches!(
+            &held,
+            Failure::Downstream {
+                error: StepError::Kernel(KernelError::HandlerUnavailable { .. }),
+                ..
+            }
+        ),
+        "{held:?}"
+    );
+    assert_eq!(held.recovery(), Recovery::Retry);
+    assert!(log.lines().is_empty(), "retryable: nothing dead-lettered");
+    assert!(pages(&store, &ledger_cover()).is_empty());
+
+    up.store(true, SeqCst);
+    kernel.resume(&store, &at(9)).ready().unwrap();
+    assert_eq!(
+        pages(&store, &ledger_cover()).len(),
+        1,
+        "resumed by position once reachable"
+    );
+}
+
+/// A remote ledger down for its first `down_for` dispatches (as [`Flaky`]
+/// down, retryable), then up; `calls` counts every dispatch.
+struct Recovering {
+    down_for: Arc<AtomicUsize>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl CommandHandler for Recovering {
+    fn name(&self) -> &str {
+        "ledger"
+    }
+
+    fn command_types(&self) -> Vec<String> {
+        Remote.command_types()
+    }
+
+    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        self.calls.fetch_add(1, SeqCst);
+        let down = self
+            .down_for
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        let up = Arc::new(AtomicBool::new(!down));
+        Flaky { up }.handle(req).await
+    }
+
+    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        as_recorded(self.handle(&as_handle(req)).await)
+    }
+}
+
+/// Retries 3 times, from 10 ms, tripling, at most 50 ms apart, up to half
+/// of each wait taken off at random.
+fn capped() -> OnRetryable {
+    OnRetryable {
+        max_retries: 3,
+        max_race_runs: crate::DEFAULT_RACE_RUNS,
+        initial_backoff: std::time::Duration::from_millis(10),
+        multiplier: 3.0,
+        max_backoff: std::time::Duration::from_millis(50),
+        jitter: 0.5,
+    }
+}
+
+/// [`remote_registry`] with [`Recovering`], down for `down_for`
+/// dispatches; and its dispatch count.
+fn recovering(down_for: usize) -> (Registry, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let registry = remote_registry(Box::new(Recovering {
+        down_for: Arc::new(AtomicUsize::new(down_for)),
+        calls: Arc::clone(&calls),
+    }));
+    (registry, calls)
+}
+
+/// Retrying is on by default, with no config: three retries, from 100 ms,
+/// doubling, at most 5 s apart, a fifth of each wait at random.
+#[test]
+fn retrying_is_on_by_default() {
+    use std::time::Duration;
+    let registry = crate::toys::registry();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log);
+    assert_eq!(
+        kernel.retryable(),
+        OnRetryable {
+            max_retries: 3,
+            max_race_runs: crate::DEFAULT_RACE_RUNS,
+            initial_backoff: Duration::from_millis(100),
+            multiplier: 2.0,
+            max_backoff: Duration::from_secs(5),
+            jitter: 0.2,
+        }
+    );
+}
+
+/// A retryable failure (decision 14.37: neither a business refusal nor a
+/// bug) is retried with exponential backoff (10, 30, then 50 ms, the most,
+/// not 90), each wait less its jitter (a draw of 0.5 at a jitter of 0.5
+/// takes a quarter off), as many times as the cap allows, then handed back
+/// to its caller as last answered. The caller is waiting, so nothing is
+/// dead-lettered (owner ruling, 2026-10-31: only work with no caller left
+/// is; a policy's step is, below).
+#[test]
+fn a_retryable_failure_is_retried_with_backoff_and_jitter_then_handed_back() {
+    let (registry, calls) = recovering(usize::MAX);
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let waits = Waits::drawing(0.5);
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(capped())
+        .wait_with(&waits);
+    let failed = kernel
+        .handle_any(&store, record_to_ledger(3), &at(9))
+        .ready()
+        .expect_err("still unreachable after the cap");
+    assert!(
+        matches!(
+            &failed,
+            Failure::Kernel(KernelError::HandlerUnavailable { .. })
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(calls.load(SeqCst), 4, "the first attempt and 3 retries");
+    assert_eq!(waits.micros(), [7_500, 22_500, 37_500]);
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
+}
+
+/// `max_retries = 0` turns retrying off: a retryable failure goes back to
+/// the caller at once, waits for nothing and is not dead-lettered; as a
+/// policy's step, its position holds, so a resume runs it again.
+#[test]
+fn no_retries_turns_retrying_off() {
+    let (registry, calls) = recovering(usize::MAX);
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let waits = Waits::default();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(OnRetryable {
+            max_retries: 0,
+            ..capped()
+        })
+        .wait_with(&waits);
+    let failed = kernel
+        .handle_any(&store, record_to_ledger(3), &at(9))
+        .ready();
+    assert!(failed.is_err());
+    assert_eq!(calls.load(SeqCst), 1);
+    assert!(waits.micros().is_empty());
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
+}
+
+/// A fact is never dead-lettered (decision 14.120): a fact whose remote
+/// handler fails retryably, with retrying off, is handed back to its
+/// sender at once, which holds it and retries; the handler is called
+/// once, and nothing is written or dead-lettered.
+#[test]
+fn a_facts_retryable_failure_is_handed_back_and_never_dead_lettered() {
+    let (registry, calls) = recovering(usize::MAX);
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let waits = Waits::default();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(OnRetryable {
+            max_retries: 0,
+            ..capped()
+        })
+        .wait_with(&waits);
+    let failed = kernel
+        .record_any(
+            &store,
+            crate::toys::fact(ledger_cover(), record(), "ext-1"),
+            &at(9),
+        )
+        .ready()
+        .err()
+        .expect("the remote is unreachable");
+    assert!(
+        matches!(
+            &failed,
+            Failure::Kernel(KernelError::HandlerUnavailable { .. })
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(calls.load(SeqCst), 1, "never run again");
+    assert!(waits.micros().is_empty());
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert!(pages(&store, &ledger_cover()).is_empty(), "nothing written");
+}
+
+/// As a policy's step, the same: retried up to the cap, then
+/// dead-lettered; the policy's position then does what `on_policy_bug`
+/// says: past the trigger by default (a resume does not run the step
+/// again), or at it under `Stay` (a resume does).
+#[test]
+fn a_policy_steps_retryable_failure_is_dead_lettered_after_the_cap() {
+    let letter = format!(
+        "ledger: ANGZARR_REASON_HANDLER_UNAVAILABLE aggregate=ledger cause=not-running stream={} retry_count=3",
+        crate::error::cover_text(&ledger_cover())
+    );
+    for (policy_bug, resumed_calls) in [(OnPolicyBug::MovePast, 4), (OnPolicyBug::Stay, 8)] {
+        let (registry, calls) = recovering(usize::MAX);
+        let store = MemoryStore::new();
+        let log = MemoryDeadLetters::new();
+        let waits = Waits::default();
+        let kernel = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(capped())
+            .wait_with(&waits)
+            .on_policy_bug(policy_bug);
+        let held =
+            open_then_deposit(&kernel, &store).expect_err("the policy's step is unreachable");
+        assert!(
+            matches!(
+                &held,
+                Failure::Downstream {
+                    error: StepError::Kernel(KernelError::HandlerUnavailable { .. }),
+                    ..
+                }
+            ),
+            "{held:?}"
+        );
+        assert_eq!(calls.load(SeqCst), 4, "{policy_bug:?}");
+        assert_eq!(waits.micros(), [10_000, 30_000, 50_000], "{policy_bug:?}");
+        let lines = log.lines();
+        assert_eq!(lines.len(), 1, "{policy_bug:?}: {lines:?}");
+        assert!(lines[0].contains(&letter), "{letter}: {lines:?}");
+        let _ = kernel.resume(&store, &at(3)).ready();
+        assert_eq!(calls.load(SeqCst), resumed_calls, "{policy_bug:?}");
+    }
+}
+
+/// A retryable failure that clears within the cap writes nothing extra: no
+/// dead letter, the step's events once, and only the backoffs it needed.
+#[test]
+fn a_success_within_the_cap_writes_nothing_extra() {
+    let (registry, calls) = recovering(2);
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let waits = Waits::default();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(capped())
+        .wait_with(&waits);
+    let handled = kernel
+        .handle_any(&store, record_to_ledger(3), &at(9))
+        .ready();
+    assert!(
+        matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
+        "{:?}",
+        handled.err()
+    );
+    assert_eq!(calls.load(SeqCst), 3);
+    assert_eq!(waits.micros(), [10_000, 30_000]);
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(pages(&store, &ledger_cover()).len(), 1);
+}
+
+/// A remote ledger that fails every command with `error`, counting its
+/// dispatches.
+struct Counted {
+    error: CodedError,
+    calls: Arc<AtomicUsize>,
+}
+
+impl CommandHandler for Counted {
+    fn name(&self) -> &str {
+        "ledger"
+    }
+
+    fn command_types(&self) -> Vec<String> {
+        Remote.command_types()
+    }
+
+    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        self.calls.fetch_add(1, SeqCst);
+        Err(self.error.clone())
+    }
+
+    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        as_recorded(self.handle(&as_handle(req)).await)
+    }
+}
+
+/// [`remote_registry`] with [`Counted`] failing every command with
+/// `error`; and its dispatch count.
+fn failing_with(error: CodedError) -> (Registry, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let registry = remote_registry(Box::new(Counted {
+        error,
+        calls: Arc::clone(&calls),
+    }));
+    (registry, calls)
+}
+
+/// [`failing_with`] a code of the ledger's own, one the router does not
+/// know, under status `grpc`, with no args.
+fn counted(code: &str, grpc: GrpcCode) -> (Registry, Arc<AtomicUsize>) {
+    failing_with(CodedError {
+        code: code.to_string(),
+        extras: Default::default(),
+        grpc,
+    })
+}
+
+/// ABORTED is the coordinator's alone (the owner's ruling Q1): a handler
+/// answering it has a bug. Its outside caller is answered the bug at once,
+/// never retried, and the command is dead-lettered as its handler's bug,
+/// its own code the cause.
+#[test]
+fn a_handlers_own_aborted_is_its_bug_to_an_outside_caller() {
+    let (registry, calls) = counted("TOY_LEDGER_MOVED", GrpcCode::Aborted);
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let waits = Waits::default();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(capped())
+        .wait_with(&waits);
+    let failed = kernel
+        .handle_any(&store, record_to_ledger(3), &at(9))
+        .ready();
+    let Err(Failure::Kernel(KernelError::Router(coded))) = failed else {
+        panic!("the handler's bug: {failed:?}");
+    };
+    assert_eq!(coded.grpc, GrpcCode::Internal, "never ABORTED");
+    assert_eq!(calls.load(SeqCst), 1, "not retried");
+    assert!(waits.micros().is_empty());
+    crate::toys::assert_letter(
+        &crate::toys::one_letter(log.letters()),
+        ComponentKind::Aggregate,
+        &crate::toys::reason(
+            "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
+            &[("cause", "TOY_LEDGER_MOVED")],
+        ),
+        0,
+    );
+}
+
+/// A bug of the fatal kind (INTERNAL, UNKNOWN, DATA_LOSS) is dead-lettered
+/// at once, never retried; any other status that is no refusal and not
+/// ABORTED (UNAVAILABLE, UNIMPLEMENTED and the rest) is a retryable bug:
+/// retried, then handed back to its waiting caller, not dead-lettered.
+#[test]
+fn a_fatal_bug_is_never_retried_and_a_retryable_one_is() {
+    for (grpc, attempts, letters) in [
+        (GrpcCode::Internal, 1, 1),
+        (GrpcCode::Unknown, 1, 1),
+        (GrpcCode::DataLoss, 1, 1),
+        (GrpcCode::Unavailable, 4, 0),
+        (GrpcCode::Unimplemented, 4, 0),
+    ] {
+        let (registry, calls) = counted("TOY_LEDGER_BROKE", grpc);
+        let store = MemoryStore::new();
+        let log = MemoryDeadLetters::new();
+        let waits = Waits::default();
+        let kernel = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(capped())
+            .wait_with(&waits);
+        let failed = kernel
+            .handle_any(&store, record_to_ledger(3), &at(9))
+            .ready();
+        assert!(failed.is_err(), "{grpc:?}");
+        assert_eq!(calls.load(SeqCst), attempts, "{grpc:?}");
+        assert_eq!(log.lines().len(), letters, "{grpc:?}: {:?}", log.lines());
+    }
+}
+
+/// [`failing_with`] a code the router does not know, `TOY_LEDGER_BROKE`,
+/// under status `grpc`, with a `seat` arg.
+fn faulty(grpc: GrpcCode) -> Registry {
+    failing_with(CodedError {
+        code: "TOY_LEDGER_BROKE".to_string(),
+        extras: [("seat".to_string(), "3".to_string())].into(),
+        grpc,
+    })
+    .0
+}
+
+/// `lines` is one dead letter, of the ledger's record command, its line
+/// holding `cause` (the key and args, as answered) and no English.
+#[track_caller]
+fn dead_lettered(lines: &[String], cause: &str) {
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with(crate::DEAD_LETTER_PREFIX),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[0].contains(cause),
+        "its own key and args, as answered, {cause}: {}",
+        lines[0]
+    );
+    assert!(!lines[0].contains("broke"), "no English: {}", lines[0]);
+    assert!(
+        lines[0].contains(" command_id="),
+        "the command: {}",
+        lines[0]
+    );
+}
+
+/// A resume over `store` finds nothing still owed and dead-letters
+/// nothing: the position moved past the trigger.
+#[track_caller]
+fn nothing_left_owed(registry: &Registry, store: &MemoryStore) {
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(registry).log_with(&log);
+    let resumed = kernel
+        .resume(store, &at(9))
+        .ready()
+        .expect("nothing left owed");
+    assert!(
+        resumed.steps().is_empty(),
+        "the position moved past the trigger"
+    );
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
+}
+
+/// A code the router does not know, failed with a fatal bug's status
+/// (INTERNAL, UNKNOWN, DATA_LOSS), is a bug, never a rejection: the
+/// router's error, `Recovery::Bug`, dead-lettered by its code and args (no
+/// English), at the origin and as a policy's step, whose position moves
+/// past the trigger, as for a policy's own error: the dead letter is the
+/// record to replay, so a resume does not run it again.
+#[test]
+fn an_unknown_code_failed_under_a_fatal_status_is_a_dead_lettered_bug() {
+    let cause = "ledger: TOY_LEDGER_BROKE seat=3";
+    for grpc in [GrpcCode::Internal, GrpcCode::Unknown, GrpcCode::DataLoss] {
+        let registry = faulty(grpc);
+        let store = MemoryStore::new();
+        let log = MemoryDeadLetters::new();
+        let kernel = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries());
+
+        let origin = kernel
+            .handle_any(&store, record_to_ledger(3), &at(9))
+            .ready()
+            .expect_err("failed");
+        assert_eq!(coded(&origin).code, "TOY_LEDGER_BROKE", "{grpc:?}");
+        assert!(matches!(origin, Failure::Kernel(_)), "{grpc:?}: {origin:?}");
+        assert_eq!(origin.recovery(), Recovery::Bug, "{grpc:?}");
+        dead_lettered(&log.lines(), cause);
+        assert!(
+            log.lines()[0].contains(&command_id(3).to_string()),
+            "the origin's command id: {:?}",
+            log.lines()
+        );
+
+        let log = MemoryDeadLetters::new();
+        let kernel = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries());
+        let held = open_then_deposit(&kernel, &store).expect_err("the policy's step fails");
+        assert!(
+            matches!(held, Failure::Downstream { .. }),
+            "{grpc:?}: {held:?}"
+        );
+        assert_eq!(coded(&held).code, "TOY_LEDGER_BROKE", "{grpc:?}");
+        assert_eq!(held.recovery(), Recovery::Bug, "{grpc:?}");
+        dead_lettered(&log.lines(), cause);
+
+        nothing_left_owed(&registry, &store);
+    }
+}
+
+/// Under `OnPolicyBug::Stay`, a handler's bug in a policy's step is still
+/// dead-lettered, but the policy's position stays at the trigger, so a
+/// resume runs the step again and dead-letters it again.
+#[test]
+fn under_stay_a_handlers_bug_in_a_policys_step_holds_its_position() {
+    let registry = faulty(GrpcCode::Internal);
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_policy_bug(OnPolicyBug::Stay);
+    let held = open_then_deposit(&kernel, &store).expect_err("the policy's step fails");
+    assert!(matches!(held, Failure::Downstream { .. }), "{held:?}");
+    assert_eq!(coded(&held).code, "TOY_LEDGER_BROKE");
+    assert_eq!(log.lines().len(), 1, "{:?}", log.lines());
+    assert!(
+        kernel.resume(&store, &at(9)).ready().is_err(),
+        "the position stayed, so the step runs again"
+    );
+    assert_eq!(
+        log.lines().len(),
+        2,
+        "dead-lettered again: {:?}",
+        log.lines()
+    );
+}
+
+/// A handler's bug (angzarr-router's `CodedError::bug`, decision 14.37) is
+/// INTERNAL ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with the handler's own
+/// code and args as its cause: `Recovery::Bug`, dead-lettered by that code
+/// and its cause (`cause=<code>`, `cause.<arg>`), at the origin and as a
+/// policy's step, whose position moves past the trigger.
+#[test]
+fn a_handlers_bug_is_dead_lettered_with_its_code_as_the_cause() {
+    let (registry, _) = failing_with(CodedError::bug(
+        "TOY_LEDGER_BROKE",
+        [("seat".to_string(), "3".to_string())],
+    ));
+    let cause =
+        "ledger: ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=TOY_LEDGER_BROKE cause.seat=3";
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+
+    let origin = kernel
+        .handle_any(&store, record_to_ledger(3), &at(9))
+        .ready()
+        .expect_err("failed");
+    assert!(matches!(origin, Failure::Kernel(_)), "{origin:?}");
+    assert_eq!(
+        coded(&origin).code,
+        "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"
+    );
+    assert_eq!(origin.recovery(), Recovery::Bug);
+    dead_lettered(&log.lines(), cause);
+
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+    let held = open_then_deposit(&kernel, &store).expect_err("the policy's step fails");
+    assert!(matches!(held, Failure::Downstream { .. }), "{held:?}");
+    assert_eq!(coded(&held).code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    assert_eq!(held.recovery(), Recovery::Bug);
+    dead_lettered(&log.lines(), cause);
+
+    nothing_left_owed(&registry, &store);
+}
+
+// ---------------------------------------------------------------- a refusal fact's source
+
+/// A registry with [`FailsFacts`] failing with `error` as the source of a
+/// policy that sends the toy ledger a `Record` it refuses (over its limit)
+/// on each `Opened`, and answers every refusal with a fact of the
+/// account's, which the account fails on; and a store with account 1
+/// holding no event.
+fn refused_into(error: CodedError) -> (Registry, MemoryStore) {
+    let mut registry = Registry::new();
+    registry
+        .command_handler(
+            "account",
+            FailsFacts(error),
+            crate::toys::descriptor_of::<Account>(ComponentKind::Aggregate, "v2", &[]),
+        )
+        .unwrap();
+    crate::toys::register::<Ledger>(&mut registry, Upcaster::new("ledger-upcaster", "ledger"))
+        .unwrap();
+    registry
+        .dispatch_policy(
+            PolicyDispatch::new("account-ledger", "ledger")
+                .sending([record_type(), payment_type()])
+                .on_event("account", "toy.account.v1.Opened", |_, _| {
+                    Ok(vec![crate::angzarr_router::policy::command(
+                        Some(ledger_root()),
+                        crate::pack(&ledger::Record {
+                            source_sequence: 0,
+                            cents: LEDGER_LIMIT + 1,
+                        }),
+                    )])
+                })
+                // Its refusal callback answers the refusal with a fact of
+                // the account's, to the trigger's root.
+                .on_refused(|_, _, ctx| {
+                    let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
+                    let fact = AccountFact::PaymentReceived(0).to_any();
+                    Ok(vec![crate::angzarr_router::policy::fact(root, fact)])
+                }),
+        )
+        .unwrap();
+    (registry, MemoryStore::new())
+}
+
+/// The full name of the account's payment fact, the refusal callback's
+/// answer, which the policy sends beside its record.
+fn payment_type() -> String {
+    crate::type_name(&AccountFact::PaymentReceived(0).to_any().type_url).to_string()
+}
+
+/// Account 1's opening, the policy's trigger.
+fn open() -> CommandBook {
+    command(cover("account", 1), AccountCmd::Open.to_any()).id(2)
+}
+
+/// The source's failure `failure` reached, as the chain's: the refusal
+/// fact's step, down the chain, never dead-lettered; its code and cause.
+#[track_caller]
+fn source_failed(failure: Failure<Infallible>) -> String {
+    match failure {
+        Failure::Downstream {
+            error: StepError::Kernel(KernelError::Router(coded)),
+            dead_letters,
+            ..
+        } => {
+            assert!(
+                dead_letters.is_empty(),
+                "never dead-lettered: {dead_letters:?}"
+            );
+            let cause = coded.extras.get("cause").cloned().unwrap_or_default();
+            format!("{} {cause}", coded.code)
+        }
+        other => panic!("the refusal fact's step failed down the chain: {other:?}"),
+    }
+}
+
+/// A refusal fact its source fails on with its own bug is parked there
+/// at the retry cap (decision 14.147): dead-lettered as rejected_fact at
+/// the source, the source's reason as answered, and the policy's position
+/// moves on under either policy-bug setting (the fact is not the policy's
+/// bug), so a resume sends nothing again.
+#[test]
+fn a_refusal_fact_its_source_fails_on_with_its_bug_is_parked_there() {
+    for setting in [OnPolicyBug::MovePast, OnPolicyBug::Stay] {
+        let (registry, store) = refused_into(CodedError::bug("TOY_ACCOUNT_FACT_BROKE", []));
+        let log = MemoryDeadLetters::new();
+        let kernel = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries())
+            .on_policy_bug(setting);
+        let _ = kernel.handle_any(&store, open(), &at(9)).ready();
+        let letters = log.letters();
+        let [letter] = letters.as_slice() else {
+            panic!("{setting:?}: one letter: {letters:?}");
+        };
+        assert!(
+            matches!(
+                &letter.payload,
+                Some(crate::v1::angzarr_dead_letter::Payload::RejectedFact(_))
+            ),
+            "{setting:?}: the fact parked: {letter:?}"
+        );
+        assert_eq!(letter.source_component, "account", "{setting:?}");
+        assert!(
+            format!("{:?}", letter.why).contains("TOY_ACCOUNT_FACT_BROKE"),
+            "{setting:?}: {letter:?}"
+        );
+
+        let resumed = kernel.resume(&store, &at(9)).ready();
+        assert!(
+            resumed.is_ok(),
+            "{setting:?}: moved on: {:?}",
+            resumed.err()
+        );
+        assert_eq!(log.letters().len(), 1, "{setting:?}: parked once");
+    }
+}
+
+/// A refusal fact its source fails on with a retryable bug is retried to
+/// the cap within the call, then held, never dead-lettered (decision
+/// 14.120): the call is answered the source's failure as last answered,
+/// and a resume sends the fact again.
+#[test]
+fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
+    let (registry, store) = refused_into(CodedError {
+        code: "TOY_ACCOUNT_BUSY".to_string(),
+        extras: Default::default(),
+        grpc: GrpcCode::Unavailable,
+    });
+    let log = MemoryDeadLetters::new();
+    let waits = Waits::default();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(capped())
+        .wait_with(&waits);
+    let failure = kernel
+        .handle_any(&store, open(), &at(9))
+        .ready()
+        .expect_err("the source still cannot take it");
+    assert_eq!(waits.micros(), [10_000, 30_000, 50_000]);
+    assert_eq!(source_failed(failure), "TOY_ACCOUNT_BUSY ");
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
+
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+    let resumed = kernel
+        .resume(&store, &at(9))
+        .ready()
+        .err()
+        .expect("the position held the trigger: the fact is sent again");
+    assert_eq!(source_failed(resumed), "TOY_ACCOUNT_BUSY ");
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
+}
+
+// ---------------------------------------------------------------- the account's own handlers
+
+/// The account's bug: a defect, never a business answer, keyed and with
+/// its args like any diagnostic; its English is for a person, never the
+/// wire.
+#[derive(Debug)]
+struct AccountBroke {
+    seat: i64,
+}
+
+impl fmt::Display for AccountBroke {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the account at seat {} broke", self.seat)
+    }
+}
+
+impl Diagnostic for AccountBroke {
+    fn code(&self) -> &str {
+        "toy-account-broke"
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        vec![("seat", self.seat.into())]
+    }
+}
+
+/// The account toy registered with `open` as its only handler, on
+/// angzarr-router's table: the opening's.
+fn account_opening_with(
+    open: impl Fn() -> Result<Emit<crate::toys::account::AccountState>, HandlerError>
+        + Send
+        + Sync
+        + 'static,
+) -> Registry {
+    let mut registry = Registry::new();
+    registry
+        .register::<Account>(
+            crate::toys::generated::<Account>(),
+            Upcaster::new("account-upcaster", "account"),
+            |table| table.on_command("toy.account.cmd.v1.Open", move |_, _, _| open()),
+        )
+        .unwrap();
+    registry
+}
+
+/// Account 1's opening (command `n`, at `n` s) through `kernel`.
+fn opening(
+    kernel: &Kernel<'_>,
+    store: &MemoryStore,
+    n: u128,
+) -> Result<Answer, Failure<Infallible>> {
+    let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(n);
+    kernel
+        .handle::<Account, _>(store, book, &at(n as i64))
+        .ready()
+}
+
+/// A handler's bug is a bug, never a refusal: INTERNAL
+/// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, `Recovery::Bug`, dead-lettered
+/// with the bug's code as its `cause` and its args as `cause.<arg>`, no
+/// English, and nothing written.
+#[test]
+fn a_handlers_bug_is_dead_lettered_and_writes_nothing() {
+    let registry = account_opening_with(|| Err(crate::route::bug(&AccountBroke { seat: 3 })));
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+
+    let failure = opening(&kernel, &store, 1).expect_err("the account broke");
+
+    assert!(
+        matches!(&failure, Failure::Kernel(KernelError::Router(_))),
+        "{failure:?}"
+    );
+    assert_eq!(
+        coded(&failure).code,
+        "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
+        "a bug, not a refusal: {failure:?}"
+    );
+    assert_eq!(failure.recovery(), Recovery::Bug);
+    let lines = log.lines();
+    assert_eq!(lines.len(), 1, "dead-lettered once: {lines:?}");
+    let cause =
+        "account: ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=toy-account-broke cause.seat=3";
+    assert!(lines[0].contains(cause), "{cause}: {}", lines[0]);
+    assert!(
+        !lines[0].contains("the account at"),
+        "no English: {}",
+        lines[0]
+    );
+    crate::toys::assert_letter(
+        &crate::toys::one_letter(log.letters()),
+        ComponentKind::Aggregate,
+        &crate::toys::reason(
+            "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
+            &[("cause", "toy-account-broke"), ("cause.seat", "3")],
+        ),
+        0,
+    );
+    assert!(
+        pages(&store, &cover("account", 1)).is_empty(),
+        "nothing written"
+    );
+}
+
+/// A handler's refusal is the command's answer, never the call's failure,
+/// and carries no status (decision 14.124): its typed object, nothing
+/// dead-lettered and nothing written.
+#[test]
+fn a_handlers_refusal_is_the_commands_answer() {
+    let registry = crate::toys::registry();
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+    let deposit = command(cover("account", 1), AccountCmd::Deposit(4).to_any()).id(1);
+
+    let answer = kernel
+        .handle::<Account, _>(&store, deposit, &at(1))
+        .ready()
+        .expect("answered, not failed");
+
+    let rejected = crate::toys::refused(answer);
+    assert_eq!(rejected.rejection::<Refused>(), Some(&Refused::NotOpen));
+    assert!(log.lines().is_empty(), "a refusal is not dead-lettered");
+    assert!(
+        pages(&store, &cover("account", 1)).is_empty(),
+        "nothing written"
+    );
+}
+
+/// The account's opening, probing an outside dependency down for its first
+/// `down_for` attempts: while it is down the opening's handler (or, with
+/// `step`, its continuation step) fails with a retryable bug, UNAVAILABLE,
+/// [`AccountBroke`] at seat 5 (6 in the step); once it is up, an
+/// `Opened`. And how many attempts reached the dependency.
+fn probing(down_for: usize, step: bool) -> (Registry, Arc<AtomicUsize>) {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let down_for = Arc::new(AtomicUsize::new(down_for));
+    let probe = {
+        let attempts = Arc::clone(&attempts);
+        move |seat: i64| -> Result<(), HandlerError> {
+            attempts.fetch_add(1, SeqCst);
+            let down = down_for
+                .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+            match down {
+                true => Err(probe_failure(seat)),
+                false => Ok(()),
+            }
+        }
+    };
+    let registry = account_opening_with(move || {
+        let opened = Emit::of([crate::toys::AccountEvent::Opened.to_any()]);
+        if !step {
+            return probe(5).map(|()| opened);
+        }
+        let probe = probe.clone();
+        Ok(opened.then(move |_, _| probe(6).map(|()| Emit::none())))
+    });
+    (registry, attempts)
+}
+
+/// A probe's failure at `seat` while its dependency is down: a retryable
+/// bug, UNAVAILABLE, as a handler marks one (angzarr-router's
+/// `CodedError::retryable_bug`).
+fn probe_failure(seat: i64) -> HandlerError {
+    let broke = AccountBroke { seat };
+    HandlerError::Coded(CodedError::retryable_bug(
+        RetryableStatus::Unavailable,
+        broke.code(),
+        crate::route::flat_args(&broke),
+    ))
+}
+
+/// A handler's retryable bug is retried up to the cap, each wait the
+/// backoff less its jitter, through the injected `Wait`; then the caller
+/// gets it as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with its cause, under
+/// its status, `Recovery::Retry`. The caller is waiting, so nothing is
+/// dead-lettered, and nothing is written.
+#[test]
+fn a_handlers_retryable_bug_is_retried_to_the_cap_then_handed_back() {
+    let (registry, attempts) = probing(usize::MAX, false);
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let waits = Waits::drawing(0.5);
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(capped())
+        .wait_with(&waits);
+
+    let failed = opening(&kernel, &store, 3).expect_err("still down after the cap");
+
+    let error = coded(&failed);
+    assert_eq!(
+        error.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
+        "{failed:?}"
+    );
+    assert_eq!(
+        error.extras.get("cause").map(String::as_str),
+        Some("toy-account-broke")
+    );
+    assert_eq!(error.grpc, GrpcCode::Unavailable, "{failed:?}");
+    assert_eq!(failed.recovery(), Recovery::Retry);
+    assert_eq!(attempts.load(SeqCst), 4, "the first attempt and 3 retries");
+    assert_eq!(waits.micros(), [7_500, 22_500, 37_500]);
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert!(
+        pages(&store, &cover("account", 1)).is_empty(),
+        "nothing written"
+    );
+}
+
+/// A retryable bug that clears within the cap writes once and nothing
+/// extra: the decision's event, no dead letter, only the backoffs it
+/// needed. A step's, the same.
+#[test]
+fn a_success_within_the_cap_writes_once_and_nothing_extra() {
+    for step in [false, true] {
+        let (registry, attempts) = probing(2, step);
+        let store = MemoryStore::new();
+        let log = MemoryDeadLetters::new();
+        let waits = Waits::default();
+        let kernel = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(capped())
+            .wait_with(&waits);
+
+        let handled = opening(&kernel, &store, 3);
+
+        assert!(
+            matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
+            "step {step}: {:?}",
+            handled.err()
+        );
+        assert_eq!(attempts.load(SeqCst), 3, "step {step}");
+        assert_eq!(waits.micros(), [10_000, 30_000], "step {step}");
+        assert!(log.lines().is_empty(), "step {step}: {:?}", log.lines());
+        assert_eq!(
+            pages(&store, &cover("account", 1)).len(),
+            1,
+            "step {step}: written once"
+        );
+    }
+}
+
+/// An aggregate's input goes through the router too: a command type the
+/// account has no handler for is the router's
+/// `ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`, and nothing is written.
+#[test]
+fn an_aggregates_unknown_command_is_the_routers_unknown_command_type() {
+    let registry = crate::toys::registry();
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+    let unknown = command(
+        cover("account", 1),
+        crate::pack(&crate::toys::account::v9::Bonus { cents: 1 }),
+    )
+    .id(1);
+    let failed = kernel
+        .handle::<Account, _>(&store, unknown, &at(1))
+        .ready()
+        .expect_err("a command the account does not handle is refused");
+    assert_eq!(
+        coded(&failed).code,
+        "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE",
+        "{failed}"
+    );
+    assert!(pages(&store, &cover("account", 1)).is_empty());
+    // The router's own error on malformed input is a bug (INTERNAL; the
+    // owner's ruling, 2026-10-29): alerted and dead-lettered under the
+    // router's key, with its args, never a refusal (decision 14.48).
+    assert_eq!(failed.recovery(), Recovery::Bug);
+    let lines = log.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("account: ANGZARR_REASON_UNKNOWN_COMMAND_TYPE "),
+        "{lines:?}"
+    );
+    assert!(
+        lines[0].contains("type_url=/toy.account.v9.Bonus"),
+        "{lines:?}"
+    );
+}

@@ -127,3 +127,7 @@ pub(crate) mod served;
 #[cfg(test)]
 #[path = "forwarding.test.rs"]
 mod forwarding;
+
+#[cfg(test)]
+#[path = "described.test.rs"]
+pub(crate) mod described;

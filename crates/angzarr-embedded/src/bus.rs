@@ -42,14 +42,14 @@ use angzarr_bus::{
     Transport,
 };
 use angzarr_ports::{tombstone, BoxFuture};
-use angzarr_proto::v1::Cover;
-use angzarr_router::policy::PolicyDispatch;
+use angzarr_proto::v1::{ComponentDescriptor, Cover};
 use angzarr_router::router::{DynProjectorHandler, PolicyComponent};
 use coded_diagnostic::Report;
 use prost_types::Timestamp;
 
 use super::error::{Failure, KernelError};
 use super::handle::{Kernel, Wait};
+use super::hatch::DescribedPolicy;
 use super::misconfigured::Misconfigured;
 use super::projector::project_request;
 use super::registry::PolicyEntry;
@@ -59,43 +59,48 @@ use super::store::{
     Watch, Write,
 };
 
-/// A policy a bus serves, never the registry: written by hand or marked up
-/// ([`BusPolicy::new`]), as angzarr-router's dispatch table
-/// ([`BusPolicy::dispatch`]) or its `PolicyComponent`
-/// ([`BusPolicy::component`]), as [`Registry::policy`](super::Registry::policy)
-/// and its twins take one.
+/// A policy a bus serves, never the registry: generated
+/// ([`BusPolicy::new`]) or written by hand as angzarr-router's
+/// `PolicyComponent` ([`BusPolicy::described`]), each as its generated
+/// descriptor declares it, as [`Registry::policy`](super::Registry::policy)
+/// and [`Registry::described_policy`](super::Registry::described_policy)
+/// take one.
 pub struct BusPolicy {
     entry: PolicyEntry,
 }
 
 impl BusPolicy {
-    /// `policy`, as the router's table for it; refused as
-    /// [`Registry::policy`](super::Registry::policy) refuses one handling
-    /// an event none of its sources records
-    /// ([`Misconfigured::UnsourcedEvent`]).
-    pub fn new<P: super::Policy>(policy: P) -> Result<BusPolicy, Misconfigured> {
-        super::policy::dispatch(policy).map(BusPolicy::dispatch)
+    /// The generated `policy` as `descriptor` declares it; refused as
+    /// [`Registry::policy`](super::Registry::policy) refuses one.
+    pub fn new<P: super::Policy>(
+        descriptor: ComponentDescriptor,
+        policy: P,
+    ) -> Result<BusPolicy, Misconfigured> {
+        let (described, output_aggregate) = super::policy::described(descriptor, policy)?;
+        Ok(BusPolicy::entry(Box::new(described), output_aggregate))
     }
 
-    /// A policy built as angzarr-router's dispatch table: its sources its
-    /// input aggregates and its target its output aggregate.
-    pub fn dispatch(dispatch: PolicyDispatch) -> BusPolicy {
-        let output_aggregate = dispatch.output_aggregate().to_string();
+    /// `policy`, written by hand as angzarr-router's `PolicyComponent`, as
+    /// `descriptor` declares it: its name, sources, output aggregate and
+    /// sends; refused as
+    /// [`Registry::described_policy`](super::Registry::described_policy)
+    /// refuses one.
+    pub fn described(
+        descriptor: ComponentDescriptor,
+        policy: impl PolicyComponent + 'static,
+    ) -> Result<BusPolicy, Misconfigured> {
+        let (described, output_aggregate) = DescribedPolicy::new(descriptor, policy)?;
+        Ok(BusPolicy::entry(Box::new(described), output_aggregate))
+    }
+
+    fn entry(
+        dispatch: Box<dyn angzarr_router::router::DynPolicyComponent>,
+        output_aggregate: String,
+    ) -> BusPolicy {
         BusPolicy {
             entry: PolicyEntry {
-                dispatch: Box::new(dispatch),
+                dispatch,
                 output_aggregate,
-            },
-        }
-    }
-
-    /// A policy written as angzarr-router's `PolicyComponent`, its outputs
-    /// held to `output_aggregate`.
-    pub fn component(policy: impl PolicyComponent + 'static, output_aggregate: &str) -> BusPolicy {
-        BusPolicy {
-            entry: PolicyEntry {
-                dispatch: Box::new(policy),
-                output_aggregate: output_aggregate.to_string(),
             },
         }
     }

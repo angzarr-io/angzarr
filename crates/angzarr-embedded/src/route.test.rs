@@ -53,7 +53,8 @@ fn a_fold_that_fails_carries_its_cause_as_a_key_and_args() {
 /// A handler's typed refusal goes out as the router's refused answer, its
 /// object alone and no status (decision 14.124: a refusal is an answer,
 /// never a gRPC error), and `Rejected` reads it back keyed by the object's
-/// type, with no args.
+/// type, with no args, and displays that key, never English (decision
+/// 14.37).
 #[test]
 fn a_refusal_goes_out_as_its_object_and_reads_back_keyed_by_its_type() {
     use angzarr_router::error::HandlerError;
@@ -73,6 +74,7 @@ fn a_refusal_goes_out_as_its_object_and_reads_back_keyed_by_its_type() {
     let read = Rejected::of(object.clone());
     assert_eq!(read.code(), "toy.meter.v1.MeterSealed");
     assert!(read.args().is_empty(), "a refusal's object is its detail");
+    assert_eq!(read.to_string(), "toy.meter.v1.MeterSealed");
     assert_eq!(
         read.refusal_object(),
         &object,

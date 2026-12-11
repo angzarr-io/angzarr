@@ -436,14 +436,13 @@ fn a_component_descriptor_names_its_kind_by_arm() {
                 type_name: "hatpick.v1.AddItem".into(),
                 conflict: ConflictMode::Commutative as i32,
                 refuses: vec!["hatpick.v1.ListFull".into()],
-                emits: Vec::new(),
-                root: None,
+                ..Default::default()
             }],
             events: vec![EventDescriptor {
                 type_name: "hatpick.v1.ItemAdded".into(),
                 commutes_with: vec!["hatpick.v1.NoteAdded".into()],
             }],
-            facts: Vec::new(),
+            ..Default::default()
         }),
         component_descriptor::Kind::ProcessManager(ProcessManagerDescriptor {
             aggregate: "buy-in".into(),
@@ -451,7 +450,7 @@ fn a_component_descriptor_names_its_kind_by_arm() {
             input_aggregates: vec!["table".into()],
             starting_types: vec!["io.angzarr.examples.v1.SeatReserved".into()],
             sends: vec!["io.angzarr.examples.v1.HoldFunds".into()],
-            events: Vec::new(),
+            ..Default::default()
         }),
         component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: vec!["order".into()],

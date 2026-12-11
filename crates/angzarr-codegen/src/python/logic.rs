@@ -1,6 +1,6 @@
 //! The logic interface (`_gen/logic.py`: an `abc.ABC` of the required
 //! methods over the plain types), the CLI's, and its implementation
-//! (`logic_impl.py`, every method a TODO), the user's, written once. Every
+//! (`default_<component>.py`, every method a TODO), the user's, written once. Every
 //! method is required: an aggregate has no optional refusal handler (a policy
 //! translates the refusal of a command it sent), and a policy's one refusal
 //! callback is required when its target can refuse.
@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use crate::common::snake;
-use crate::model::{Component, ComponentKind, Input};
+use crate::model::{ComponentKind, Input};
 
 use super::layout::{head, wrap};
 use super::{GENERATED, PythonApp, Unit};
@@ -24,33 +24,18 @@ struct Method {
     todo: String,
 }
 
-/// The interface's name: an aggregate's, camel-cased, then `Logic` (`player`
-/// as `PlayerLogic`); a policy's or a projector's code name, then `Logic`
-/// (`LedgerProjectorLogic`).
-pub(super) fn logic_name(app: &PythonApp, unit: &Unit) -> String {
-    if !unit.is_aggregate() {
-        return format!("{}Logic", unit.component.name);
-    }
-    let camel: String = app
-        .aggregate
-        .split(['_', '-'])
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut chars = w.chars();
-            chars
-                .next()
-                .map(|c| c.to_ascii_uppercase().to_string() + chars.as_str())
-                .unwrap_or_default()
-        })
-        .collect();
-    format!("{camel}Logic")
+/// The interface's name: its component's stem, as Rust's trait is named
+/// (Scheme A): an aggregate's or process manager's state less `State`
+/// (`PlayerState` as `Player`), a policy's or projector's anchor as it is.
+pub(super) fn logic_name(unit: &Unit) -> String {
+    unit.component.name.clone()
 }
 
-/// What a decision of `input` returns: a list of its events (decision
-/// 14.75), of its emits or, when it lists none, of any of `component`'s
-/// events (None when it has none), or one of its typed refusals.
-fn decided(component: &Component, input: &Input) -> String {
-    let events = match input.decided(component) {
+/// What a decision of `input` returns: a list of its emits (decision
+/// 14.75; None when it lists none: it records no events, decision
+/// 14.146), or one of its typed refusals.
+fn decided(input: &Input) -> String {
+    let events = match input.emits.as_slice() {
         [] => "None".to_string(),
         events => {
             let names: Vec<&str> = events.iter().map(|e| e.name()).collect();
@@ -108,7 +93,7 @@ fn aggregate_methods(unit: &Unit) -> Vec<Method> {
                 param("state", state),
                 param("ctx", "CommandContext"),
             ],
-            returns: decided(component, input),
+            returns: decided(input),
             todo: format!("{todo} {ty}"),
         }
     });
@@ -283,7 +268,7 @@ fn duties(unit: &Unit) -> String {
 /// implementation lacking one fails to instantiate, naming it.
 pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
     let component = &unit.component;
-    let name = logic_name(app, unit);
+    let name = logic_name(unit);
     let owner = match unit.kind() {
         ComponentKind::Aggregate | ComponentKind::ProcessManager => {
             format!("the {} aggregate's logic", app.aggregate)
@@ -294,9 +279,10 @@ pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
     let all = methods(unit);
     let doc = wrap(&format!(
         "\"\"\"{name}: {owner}, for ``{}``, generated from its protos: \
-         ``{name}Impl`` (``logic_impl.py``, yours) implements it. It takes and returns \
+         ``Default{name}`` (``{}.py``, yours) implements it. It takes and returns \
          the plain types (:mod:`.domain`), {}",
         component.anchor.full_name(),
+        component.default_module(),
         duties(unit),
     ));
     let mut out = format!(
@@ -310,7 +296,7 @@ pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
     out.push_str(&format!("\n\nclass {name}(ABC):\n"));
     let class_doc = crate::common::wrap(
         &format!(
-            "\"\"\"Every method {name}Impl must define: instantiating it without one \
+            "\"\"\"Every method Default{name} must define: instantiating it without one \
          raises ``TypeError`` naming it.",
         ),
         75,
@@ -341,14 +327,14 @@ fn indented(text: &str) -> String {
         .join("\n")
 }
 
-/// The user's implementation, as `logic_impl.py` is created: a stub of
+/// The user's first implementation, as `default_<component>.py` is created: a stub of
 /// every method, and no optional or selected one to name
 /// ([`crate::ScaffoldFile`]).
-pub(super) fn implementation(app: &PythonApp, unit: &Unit) -> (String, Vec<String>, Vec<String>) {
-    let name = logic_name(app, unit);
+pub(super) fn implementation(unit: &Unit) -> (String, Vec<String>, Vec<String>) {
+    let name = logic_name(unit);
     let stubs = methods(unit);
     let mut out = format!(
-        "\"\"\"{name}Impl: the implementation of ``{name}``, written once by\n\
+        "\"\"\"Default{name}: the first implementation of ``{name}``, written once by\n\
          ``angzarr scaffold python`` and yours from then on: ``--missing`` adds the\n\
          required methods it lacks, each a TODO.\n\"\"\"\n\n\
          from __future__ import annotations\n\n",
@@ -358,7 +344,7 @@ pub(super) fn implementation(app: &PythonApp, unit: &Unit) -> (String, Vec<Strin
         &named_types(&stubs.iter().collect::<Vec<_>>()),
     ));
     out.push_str(&format!(
-        "from ._gen.logic import {name}\n\n\nclass {name}Impl({name}):\n"
+        "from ._gen.logic import {name}\n\n\nclass Default{name}({name}):\n"
     ));
     let body: Vec<String> = stubs.iter().map(stub).collect();
     out.push_str(&body.join("\n"));

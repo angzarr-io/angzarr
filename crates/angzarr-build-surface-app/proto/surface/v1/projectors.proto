@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+// Two projectors: the balances, of the wallet's deposits alone, and the
+// lights, of one event of each of two aggregates. Their events name them.
+package surface.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message Balances {
+  option (io.angzarr.v1.component) = {
+    component_name: "projector-balances"
+    projector: {}
+  };
+}
+
+message Lights {
+  option (io.angzarr.v1.component) = {
+    component_name: "projector-lights"
+    projector: {}
+  };
+}

@@ -1,5 +1,5 @@
 //! Helpers for `build.rs`: angzarr's settings for prost types ([`wire`]),
-//! and the generated domain layer for marked-up components
+//! and the generated domain layer for generated components
 //! ([`markup_domain`]), adapters ([`adapters`]), descriptors
 //! ([`descriptors`]) and component registration ([`register`]), written
 //! to `OUT_DIR`, never into the source tree. And the one thing written into
@@ -111,7 +111,7 @@ pub fn wire_with(
     wire_with_into(&host_fs()?, &out_dir()?, protos, includes, extern_paths)
 }
 
-/// The domain layer for marked-up components (angzarr-embedded-macros), by package
+/// The domain layer of the generated components, by package
 /// (`<package>.domain.rs` in `OUT_DIR`): the domain types, their wire
 /// conversions and `DomainMessage` impls, and each component's command and
 /// event enums with their `Payload` impls (see
@@ -196,28 +196,74 @@ pub fn json_into(
     write(fs, &path, source)
 }
 
-/// The generated `register(&mut Registry)` for every component in
-/// `protos` (`angzarr-register.rs` in `OUT_DIR`), for the crate root to
-/// `include!`.
+/// The generated registration of every component in `protos`
+/// (`angzarr-register.rs` in `OUT_DIR`), for the crate root to `include!`:
+/// per component `register_<component>(registry, implementation)`, its
+/// adapter over the implementation the host builds, and
+/// `register(&mut Registry)`, every one over its first implementation;
+/// each with its generated descriptor, at the crate's version.
 pub fn register(
     protos: &[&str],
     includes: &Includes<'_>,
     remote: &[&str],
 ) -> Result<(), BuildError> {
-    register_into(&host_fs()?, &out_dir()?, protos, includes, remote)
+    register_into(
+        &host_fs()?,
+        &out_dir()?,
+        protos,
+        includes,
+        remote,
+        &rules_version(),
+    )
 }
 
 /// [`register`], into `out`, the `remote` aggregates (served by a child
-/// process) left to the host.
+/// process) left to the host, its descriptors at `rules_version`.
 pub fn register_into(
     fs: &dyn Fs,
     out: &Path,
     protos: &[&str],
     includes: &Includes<'_>,
     remote: &[&str],
+    rules_version: &str,
+) -> Result<(), BuildError> {
+    register_with_into(fs, out, protos, includes, remote, rules_version, &[])
+}
+
+/// [`register`], each component's interface read in its package's domain
+/// layer at the Rust path `domain` names for it, as [`adapters_with`]
+/// reads them: the registration of an application whose layers
+/// [`markup_domain_with`] placed.
+pub fn register_with(
+    protos: &[&str],
+    includes: &Includes<'_>,
+    remote: &[&str],
+    domain: &[(&str, &str)],
+) -> Result<(), BuildError> {
+    register_with_into(
+        &host_fs()?,
+        &out_dir()?,
+        protos,
+        includes,
+        remote,
+        &rules_version(),
+        domain,
+    )
+}
+
+/// [`register_with`], into `out`, its descriptors at `rules_version`.
+pub fn register_with_into(
+    fs: &dyn Fs,
+    out: &Path,
+    protos: &[&str],
+    includes: &Includes<'_>,
+    remote: &[&str],
+    rules_version: &str,
+    domain: &[(&str, &str)],
 ) -> Result<(), BuildError> {
     let bytes = build_descriptors(fs, out, protos, includes)?;
-    let source = angzarr_codegen::register(&bytes, protos, remote).map_err(BuildError::Codegen)?;
+    let source = angzarr_codegen::register_with(&bytes, protos, remote, rules_version, domain)
+        .map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-register.rs");
     write(fs, &path, source)
 }
@@ -468,8 +514,8 @@ fn app_layer_into(
     }
     adapters_into(fs, out, protos, includes, &remote)?;
     descriptors_into(fs, out, protos, includes, &remote, &rules_version())?;
-    let source =
-        angzarr_codegen::register_only(&bytes, protos, &listed).map_err(BuildError::Codegen)?;
+    let source = angzarr_codegen::register_only(&bytes, protos, &listed, &rules_version())
+        .map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-register.rs");
     write(fs, &path, source)?;
     let crate_domain = if domain {

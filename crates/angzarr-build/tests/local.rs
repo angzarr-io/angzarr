@@ -1,14 +1,11 @@
-//! End to end on angzarr-embedded and angzarr-router, at the family's pins:
-//! the fixture apps under `tests/local` are workspaces of their own, each
-//! generated from protos by its `build.rs` and built by cargo here.
+//! End to end on angzarr-embedded and angzarr-router, at the family's pins,
+//! as an application outside this repository builds them: the fixture apps
+//! under `tests/local` are workspaces of their own, each generated from
+//! protos by its `build.rs` and built by cargo here. The apps run against
+//! this tree on every push (buy-in, kinds, surface) are workspace members
+//! instead, `crates/angzarr-build-*-app`, tested as any crate is; here only
+//! their components are held to the scaffold of the day.
 //!
-//! - `buyin-app`: the buy-in fixture's domain layer, adapters and
-//!   `register()`, its components the scaffold with their bodies written,
-//!   type-checked, then run: one command, a policy step each way, and a
-//!   refusal answered by a policy.
-//! - `kinds-app`: the kinds fixture (a typed refusal of each field kind, a
-//!   command refusing several, several emits, a projector of two aggregates),
-//!   built and run, a policy swapped for one written by hand.
 //! - `shapes-app`: the shapes fixtures, three packages each referencing
 //!   another's types (one of types alone), angzarr's UUID and id newtypes,
 //!   Duration, oneofs, nested types and anchors: wire types and
@@ -57,17 +54,18 @@ const BUYIN: &[&str] = &[
     "buyin/v1/policies.proto",
 ];
 const BUYIN_COMPONENTS: &[&str] = &[
-    "buy_in_state_impl.rs",
-    "buy_in_wallet_policy_impl.rs",
-    "wallet_buy_in_policy_impl.rs",
-    "wallet_state_impl.rs",
+    "default_buy_in.rs",
+    "default_buy_in_wallet_policy.rs",
+    "default_wallet.rs",
+    "default_wallet_buy_in_policy.rs",
 ];
 const KINDS: &[&str] = &["kinds/v1/kinds.proto"];
 const KINDS_COMPONENTS: &[&str] = &[
-    "audit_state_impl.rs",
-    "ledger_audit_policy_impl.rs",
-    "ledger_state_impl.rs",
-    "ledger_view_impl.rs",
+    "default_audit.rs",
+    "default_ledger.rs",
+    "default_ledger_audit_policy.rs",
+    "default_ledger_view.rs",
+    "default_tally.rs",
 ];
 /// The blackjack example, in the order its `build.rs` names them.
 const BLACKJACK: &[&str] = &[
@@ -82,20 +80,26 @@ const BLACKJACK: &[&str] = &[
 /// The implementations its `src/lib.rs` declares: the scaffold of the
 /// example writes exactly these.
 const BLACKJACK_COMPONENTS: &[&str] = &[
-    "buy_in_state_impl.rs",
-    "buy_in_table_policy_impl.rs",
-    "buy_in_wallet_policy_impl.rs",
-    "player_state_impl.rs",
-    "player_table_policy_impl.rs",
-    "table_buy_in_policy_impl.rs",
-    "table_ledger_projection_impl.rs",
-    "table_player_policy_impl.rs",
-    "table_state_impl.rs",
-    "table_wallet_policy_impl.rs",
-    "wallet_buy_in_policy_impl.rs",
-    "wallet_ledger_projection_impl.rs",
-    "wallet_state_impl.rs",
+    "default_buy_in.rs",
+    "default_buy_in_table_policy.rs",
+    "default_buy_in_wallet_policy.rs",
+    "default_player.rs",
+    "default_player_table_policy.rs",
+    "default_table.rs",
+    "default_table_buy_in_policy.rs",
+    "default_table_ledger_projection.rs",
+    "default_table_player_policy.rs",
+    "default_table_wallet_policy.rs",
+    "default_wallet.rs",
+    "default_wallet_buy_in_policy.rs",
+    "default_wallet_ledger_projection.rs",
 ];
+
+/// The workspace member `name`, a fixture app whose tests run as any
+/// crate's.
+fn member(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name)
+}
 
 fn app(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -175,119 +179,16 @@ fn assert_complete_scaffold(
 #[test]
 fn test_the_apps_components_are_the_complete_scaffold() {
     assert_complete_scaffold(
-        &app("buyin-app"),
+        &member("angzarr-build-buyin-app"),
         BUYIN,
         BUYIN_COMPONENTS,
         &Includes::embedded(&[&fixtures()]),
     );
     assert_complete_scaffold(
-        &app("kinds-app"),
+        &member("angzarr-build-kinds-app"),
         KINDS,
         KINDS_COMPONENTS,
         &Includes::embedded(&[&fixtures()]),
-    );
-}
-
-/// The generated adapters and register() compile against angzarr-embedded
-/// with the app's interfaces and implementations.
-#[test]
-#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
-fn test_the_app_type_checks_against_angzarr_embedded() {
-    let out = cargo(&app("buyin-app"), &["check", "--quiet", "--lib"]);
-    assert!(
-        out.status.success(),
-        "the app type-checks:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// The generated register() is what angzarr_embedded_host::run takes: the
-/// app, run from its angzarr.yaml, handles one command, a policy step each
-/// way, and a refusal its policy answers with a fact.
-#[test]
-#[ignore = "builds angzarr-embedded, angzarr-embedded-host and their dependencies, fetched from \
-            the network on a cold cache: slow; `just test-ignored`"]
-fn test_the_generated_register_runs_a_command_a_policy_step_and_a_refusal() {
-    let out = cargo(&app("buyin-app"), &["run", "--quiet"]);
-    assert!(
-        out.status.success(),
-        "the app builds and runs:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        [
-            // One command.
-            "wallet balance=100 held=0",
-            // BuyInStarted -> Hold (BuyInWallet); Held -> RecordHeld (WalletBuyIn).
-            "wallet balance=100 held=30",
-            "buyin held=30 failed=false",
-            // Hold refused, recording nothing; answered with HoldLost.
-            "wallet balance=100 held=30",
-            "buyin held=0 failed=true",
-            "",
-        ]
-        .join("\n")
-    );
-}
-
-/// `tests/local/kinds-app`: the generated domain layer of a typed refusal
-/// of each field kind and a command refusing several, inputs of several
-/// emits, each returning a list, and a projector of two aggregates, with their adapters, built
-/// against angzarr-embedded and run: each refusal's code and args, then
-/// commands whose events the generated projector and one written by hand
-/// (registered through angzarr-embedded's public API beside the generated
-/// register()) project and a generated policy reacts to, translating a
-/// refusal of a command refusing two types as their choice, and a refusal
-/// refused under its code's status; then the policy
-/// swapped for one written by hand under the generated one's name
-/// (`angzarr_build::component_names`): the same derived command id.
-#[test]
-#[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
-fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
-    let out = cargo(&app("kinds-app"), &["run", "--quiet"]);
-    assert!(
-        out.status.success(),
-        "the app builds and runs:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        [
-            "kinds-v1-postrefused-over-limit reason=OVER_LIMIT small=-1 big=2 count=3 total=4 \
-             text=t data=ab01 flag=true ratio=0.5 share=1.5 tone=LOUD limit=9",
-            "kinds-v1-postrefused-over-limit",
-            "kinds-v1-unreasoned reason=LOUD",
-            "kinds-v1-listed ",
-            "kinds-v1-elsewhere why=AWAY",
-            "kinds-v1-mislabeled reason=LATE",
-            // Open: Posted and Noted; the view projects Posted, and Noted
-            // sets the policy off, whose Audit the view projects too.
-            "view: Posted from ledger (1)",
-            "view: Audited from audit (2)",
-            "tally: 2 events from ledger",
-            "generated policy: 49bd00eef2815f39bc2a91179c4619f9",
-            // Batch: Noted then Posted, one step each. The audit refuses
-            // root 2 with one of Audit's two refusal types, and the
-            // policy's callback is handed it as their choice, typed.
-            "audit refused: Unreasoned(Unreasoned { reason: Loud })",
-            "view: Posted from ledger (3)",
-            "tally: 2 events from ledger",
-            // Audit, the view's other source.
-            "view: Audited from audit (4)",
-            // Post refuses OVER_LIMIT: the answer's body is the typed
-            // refusal (decision 14.95).
-            "post refused: /kinds.v1.PostRefused",
-            // The policy swapped for one written by hand under the
-            // generated one's name: the same command id.
-            "swapped",
-            "view: Posted from ledger (1)",
-            "view: Audited from audit (2)",
-            "tally: 2 events from ledger",
-            "hand-written policy: 49bd00eef2815f39bc2a91179c4619f9",
-            "",
-        ]
-        .join("\n")
     );
 }
 
@@ -352,7 +253,8 @@ fn write_scaffold(
     let src = app.join("src");
     for entry in std::fs::read_dir(&src).unwrap() {
         let path = entry.unwrap().path();
-        if path.to_string_lossy().ends_with("_impl.rs") {
+        let scaffolded = path.file_name().and_then(|name| name.to_str());
+        if scaffolded.is_some_and(|name| name.starts_with("default_")) {
             std::fs::remove_file(path).unwrap();
         }
     }
@@ -418,7 +320,7 @@ fn test_an_aggregate_with_no_events_generated_layer_and_scaffold_type_check() {
     assert_scaffold_type_checks(
         &app("bare-app"),
         &["bare/v1/bare.proto"],
-        &["bare_state_impl.rs"],
+        &["default_bare.rs"],
         &Includes::vendored(&[&fixtures()], &spec()),
     );
 }
@@ -457,7 +359,7 @@ fn test_state_anchors_of_two_packages_type_check_and_snapshot() {
     write_scaffold(
         &app,
         SHAPES,
-        &["catalog_state_impl.rs", "order_state_impl.rs"],
+        &["default_catalog.rs", "default_order.rs"],
         &Includes::embedded(&[&fixtures()]),
         SHAPES_WIRE,
         SHAPES_DOMAIN,

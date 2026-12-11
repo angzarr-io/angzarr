@@ -20,7 +20,7 @@ use angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_router::router::CommandHandler;
 
 use crate::toys::prelude::*;
-use crate::toys::{at, command, cover, fact, Edit};
+use crate::toys::{at, coded, command, cover, fact, Edit};
 use crate::v1::{
     component_descriptor, reason_args, AggregateDescriptor, AngzarrReason, CommandDescriptor,
     ComponentDescriptor, Cover, FactDescriptor, ProcessManagerDescriptor, StateDescriptor,
@@ -150,7 +150,7 @@ fn aggregate_descriptor() -> ComponentDescriptor {
             facts: vec![FactDescriptor {
                 type_name: PAYMENT_NOTED.to_string(),
                 emits: names(&[PAYMENT_RECORDED]),
-                root: None,
+                ..FactDescriptor::default()
             }],
             ..AggregateDescriptor::default()
         })),
@@ -187,16 +187,6 @@ fn registry_of(order: &'static Order, descriptor: ComponentDescriptor) -> Regist
 
 fn stream() -> Cover {
     cover("order", 1)
-}
-
-/// The coded error `failure` answered, if it is the kernel's router-shaped
-/// one.
-#[track_caller]
-fn coded<R: std::fmt::Debug>(failure: &Failure<R>) -> &CodedError {
-    match failure {
-        Failure::Kernel(KernelError::Router(coded)) => coded,
-        other => panic!("a coded kernel failure, not {other:?}"),
-    }
 }
 
 fn arg(coded: &CodedError, name: &str) -> String {

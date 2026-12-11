@@ -51,7 +51,12 @@ fn count(text: &str) -> usize {
     regex = r"^(?:business code is not invoked|the command is not delivered to business code|the refusal is the coordinator's: business code is not invoked)$"
 )]
 fn not_invoked(w: &mut Coordinator) {
-    assert!(seen(w).is_empty(), "{:?}", seen(w));
+    // No aggregate's business code, the order's or another's.
+    let names: Vec<String> = w.aggregates.keys().cloned().collect();
+    for name in names {
+        let delivered = w.business(&name).delivered();
+        assert!(delivered.is_empty(), "{name}: {delivered:?}");
+    }
 }
 
 #[then("business code is invoked")]

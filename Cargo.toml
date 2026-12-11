@@ -6,6 +6,9 @@
 [workspace]
 members = [
     "crates/angzarr-build",
+    "crates/angzarr-build-buyin-app",
+    "crates/angzarr-build-kinds-app",
+    "crates/angzarr-build-surface-app",
     "crates/angzarr-bus",
     "crates/angzarr-bus-nats",
     "crates/angzarr-codegen",
@@ -17,7 +20,6 @@ members = [
     "crates/angzarr-embedded-conformance",
     "crates/angzarr-embedded-host",
     "crates/angzarr-embedded-host-config",
-    "crates/angzarr-embedded-macros",
     "crates/angzarr-embedded-runner",
     "crates/angzarr-embedded-serve",
     "crates/angzarr-ports",

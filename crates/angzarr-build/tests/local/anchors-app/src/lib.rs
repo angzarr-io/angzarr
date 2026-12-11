@@ -21,6 +21,6 @@ pub mod domain {
 include!(concat!(env!("OUT_DIR"), "/angzarr-adapters.rs"));
 include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
 
-pub mod catalog_state_impl;
-pub mod order_state_impl;
+pub mod default_catalog;
+pub mod default_order;
 mod snapshots;

@@ -3,6 +3,7 @@
 //! or stored positions; purges, editions, failures, the change feed and
 //! the loop.
 
+use crate::toys::Declares as _;
 use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "purge")]
@@ -216,7 +217,7 @@ fn only_a_held_catch_up_exposes_its_record() {
 #[test]
 fn only_the_sources_streams_are_handed() {
     let mut registry = registry();
-    registry.policy(crate::toys::Bookkeeping).unwrap();
+    registry.declared_policy(crate::toys::Bookkeeping).unwrap();
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let ledger = Cover {

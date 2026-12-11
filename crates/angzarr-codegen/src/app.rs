@@ -37,7 +37,6 @@ use angzarr_embedded_host_config::{
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
 use serde::Deserialize;
 
-use crate::common::snake;
 use crate::error::{AppError, CodegenError, text, texts};
 use crate::model::{self, Component, ComponentKind};
 use crate::scaffold::{Owner, ScaffoldConfig, ScaffoldFile};
@@ -663,10 +662,10 @@ fn seeded_config(components: &[Component], seed: &AppSeed) -> String {
         "# The host config of {}: every component, its kind, the language it\n\
          # is written in and, for one served by a child process, how it is\n\
          # launched. Written once by `angzarr scaffold app` and yours from then\n\
-         # on, as src/main.rs is: every build generates `register()` from it\n\
-         # (build.rs, which each scaffold run rewrites), registering the\n\
-         # in-process components it lists, and `angzarr lint app` checks it\n\
-         # against the protos. Its shape is versioned by `{KEY}`.\n",
+         # on: each run rewrites build.rs alone, and every build generates the\n\
+         # registration of the in-process components it lists from it;\n\
+         # src/main.rs is written once and is yours. `angzarr lint app` checks\n\
+         # it against the protos. Its shape is versioned by `{KEY}`.\n",
         seed.name
     );
     let entries = seeded_entries(components, seed)
@@ -783,7 +782,6 @@ fn manifest(seed: &AppSeed) -> String {
          [dependencies]\n\
          angzarr-embedded = {embedded}\n\
          angzarr-embedded-host = {embedded}\n\
-         angzarr-embedded-macros = {embedded}\n\
          prost = \"0.14\"\n\
          # The App is async, on the caller's runtime: tokio's.\n\
          tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }}\n\
@@ -856,7 +854,9 @@ fn build_script(files: &[&str], includes: &[String], domain: Option<&DomainCrate
          {doc}\
          //! from the protos and angzarr.yaml; an aggregate angzarr.yaml serves from a\n\
          //! child process is its command and event sets, and `register()`\n\
-         //! registers the in-process components angzarr.yaml lists.\n\
+         //! registers the in-process components angzarr.yaml lists. A crate with a\n\
+         //! build script of its own makes this call from it instead of running\n\
+         //! `angzarr scaffold app`, which would rewrite it.\n\
          \n\
          const PROTOS: &[&str] = {};\n\
          const INCLUDES: angzarr_build::Includes<'static> = \
@@ -894,7 +894,7 @@ fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String 
     let mut modules: Vec<String> = vec!["driver".to_string()];
     for listed in config.components.iter().filter(|c| in_process(c)) {
         if let Some(component) = self::listed(components, listed.kind, &listed.name) {
-            modules.push(format!("{}_impl", snake(&component.name)));
+            modules.push(component.default_module());
         }
     }
     modules.sort_unstable();
@@ -905,9 +905,14 @@ fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String 
          //! component angzarr.yaml serves from a child process launched by the host,\n\
          //! the in-process ones it lists registered by the generated `register()`,\n\
          //! then the driver (`src/driver.rs`). Written once by `angzarr scaffold app`\n\
-         //! and yours from then on: add your modules here. The generated layer (the\n\
-         //! wire types, the domain layer, the adapters and `register()`) is\n\
-         //! `angzarr-app.rs`, which build.rs writes into OUT_DIR every build.\n\
+         //! and yours from then on: add your modules here, or start the application\n\
+         //! your own way. The generated layer (the wire types, the domain layer, the\n\
+         //! adapters, `register()` over each component's first implementation and\n\
+         //! `register_<component>(registry, implementation)` over one you build with\n\
+         //! what it depends on) is `angzarr-app.rs`, which build.rs writes into\n\
+         //! OUT_DIR every build; a host with a main of its own includes it and hands\n\
+         //! a registration of its own to `angzarr_embedded_host::run_with`, or to\n\
+         //! `App::builder`.\n\
          \n\
          include!(concat!(env!(\"OUT_DIR\"), \"/angzarr-app.rs\"));\n\
          \n\

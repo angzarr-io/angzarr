@@ -126,6 +126,13 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
 - Contract tests must break the build: `angzarr-ports` carries the conformance
   suite every store runs; `angzarr-bus` the bus's; the spec's features run under
   cucumber (`angzarr-router-conformance`, `angzarr-embedded-conformance`).
+- The generator's end-to-end apps run in two places. `angzarr-build-buyin-app`,
+  `-kinds-app` and `-surface-app` are test-only workspace members (group C, in
+  the `build` mutation group) on path dependencies: their tests run in
+  `test-pkg`, the hooks and `check` against this tree. angzarr-build's
+  `tests/local` apps (blackjack, bare, shapes, json, anchors) build at the
+  pinned revs, as an application outside this repository does, and are
+  `#[ignore]`d (weekly).
 - **Every embedded scenario is bound or tagged** (`tags.test.rs`): a divergence from
   the distributed design is a tag with its reason, never prose. Moving the spec is
   a new `rev` of `angzarr-project` in the root `Cargo.toml`, then bind or tag what is new.

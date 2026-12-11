@@ -174,7 +174,6 @@ impl Aggregate for Run {
     type Fact = Outcome;
     type Event = RunEvent;
     type Rejection = Infallible;
-    const RULES_VERSION: &'static str = "r1";
     const NAME: &'static str = "run";
 
     fn apply(s: &mut RunState, e: &RunEvent, _: &crate::PageContext<'_>) {
@@ -182,11 +181,13 @@ impl Aggregate for Run {
             s.ended = true;
         }
     }
+}
 
+impl crate::toys::Declared for Run {
+    const RULES_VERSION: &'static str = "r1";
     fn commands() -> Vec<crate::v1::CommandDescriptor> {
         crate::toys::toy_commands::<Self>()
     }
-
     fn facts() -> Vec<crate::v1::FactDescriptor> {
         crate::toys::toy_facts::<Self>()
     }

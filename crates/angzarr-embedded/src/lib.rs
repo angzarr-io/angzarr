@@ -88,7 +88,7 @@
 //! fails keeps every write before it ([`Failure`], with the path to the
 //! failing [`Step`]), and what is owed is resumed by position
 //! ([`Kernel::resume`]). Projectors run on written events only, inline
-//! ([`Registry::projector_handler`]), caught up from the store
+//! ([`Registry::described_projector`]), caught up from the store
 //! ([`CatchUp`]), or served from it an event at a time by a pool of
 //! instances ([`Bus`]); a policy may be served by a bus instead of inline
 //! ([`BusPolicy`]: [`Bus`] is angzarr core's bus interface). A reaction's trigger edge, which no event records, is the
@@ -112,14 +112,17 @@ mod digest;
 mod error;
 mod fixture;
 mod handle;
+mod hatch;
 pub mod log;
 pub mod markup;
 mod misconfigured;
+mod outputs;
 mod payload;
 mod policy;
 mod projector;
 mod publish;
 mod registry;
+mod root;
 mod route;
 mod snapshot_policy;
 mod store;
@@ -136,14 +139,7 @@ mod wire;
 #[path = "toys.test.rs"]
 pub(crate) mod toys;
 
-// Aggregates, a process manager, policies and a projector written in
-// angzarr-embedded-macros' markup (`markup` is its runtime), on angzarr-embedded as a dependent
-// sees it (`::angzarr-embedded`), beside a hand-written aggregate.
-#[cfg(test)]
-#[path = "decorated.test.rs"]
-mod decorated;
-
-// An aggregate and a policy written by hand, with no macro, through
+// An aggregate and a policy written by hand, through
 // markup's public functions alone, on angzarr-embedded as a dependent sees it.
 #[cfg(test)]
 #[path = "hand_written.test.rs"]
@@ -184,7 +180,7 @@ pub use angzarr_ports;
 pub use angzarr_proto;
 /// angzarr's shared client router, which the kernel dispatches through.
 pub use angzarr_router;
-/// The projector port, angzarr-router's: what [`Registry::projector_handler`]
+/// The projector port, angzarr-router's: what [`Registry::described_projector`]
 /// registers and a [`CatchUp`] catches up.
 pub use angzarr_router::router::ProjectorHandler;
 /// Where a folded event sits, angzarr-router's: its stream's cover, its
@@ -217,6 +213,7 @@ pub use handle::{
     hasher_draw, Answer, Handled, Kernel, OnPolicyBug, OnRetryable, Recorded, Wait,
     DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
+pub use hatch::GeneratedDescriptors;
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
 pub use policy::{
@@ -294,19 +291,28 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(boxed(upcast_samples()));
     samples.extend(boxed(failure_samples()));
     samples.extend(boxed(router_samples()));
-    samples.push(Box::new(markup::NotItsStream {
-        aggregate: sample_aggregate(),
-        key: "swift-amber-falcon".to_string(),
+    samples.push(Box::new(markup::UnderivedRoot {
+        input_type: "toy.wallet.v1.Hold".to_string(),
+        ext_err_txt: "an aggregate never contains ':'".to_string(),
     }));
     samples.push(Box::new(NotSnapshotted {
         anchor: "toy.wallet.v1.WalletState".to_string(),
     }));
     samples.push(Box::new(policy::OutputNoBody));
-    // A misconfiguration under the crate's own code, no spec key: the
-    // spec's generator refuses it before anything runs.
-    samples.push(Box::new(Misconfigured::UnsourcedEvent {
+    // The escape hatch's own refusals, under the crate's codes: a
+    // hand-written component's descriptor not found, undecodable, or of
+    // another kind.
+    samples.push(Box::new(Misconfigured::UnknownComponent {
         component: "bookkeeping".to_string(),
-        event_type: "toy.ledger.v1.Recorded".to_string(),
+    }));
+    samples.push(Box::new(Misconfigured::DescriptorUndecodable {
+        component: "bookkeeping".to_string(),
+        ext_err_txt: "failed to decode Protobuf message: invalid wire type".to_string(),
+    }));
+    samples.push(Box::new(Misconfigured::DescriptorOfAnotherKind {
+        component: "bookkeeping".to_string(),
+        kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+        expected: "COMPONENT_KIND_POLICY".to_string(),
     }));
     samples.push(Box::new(DeadlinePassed {
         deadline: std::time::Duration::from_millis(250),

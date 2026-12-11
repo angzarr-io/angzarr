@@ -53,7 +53,7 @@ pub enum Failure<R> {
     /// committed, but for a SIMPLE call's named projector that failed
     /// ([`KernelError::SyncProjectionFailed`]): its decision committed.
     Kernel(KernelError),
-    /// The chain COMMITTED, then marked-up projectors (run after the
+    /// The chain COMMITTED, then generated projectors (run after the
     /// commit and awaited) failed: each `(projector, error)` in
     /// `failures`, in registration order; a failing projector does not
     /// stop the others. `committed` is what the chain appended, every

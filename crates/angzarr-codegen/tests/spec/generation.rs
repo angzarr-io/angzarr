@@ -381,7 +381,7 @@ fn policy_arm_carries(
     assert_eq!(policy.sends, [full(&sends)]);
 }
 
-fn aggregate_arm_of(w: &Generator) -> angzarr_proto::v1::AggregateDescriptor {
+pub(crate) fn aggregate_arm_of(w: &Generator) -> angzarr_proto::v1::AggregateDescriptor {
     let Some(Kind::Aggregate(aggregate)) = w.descriptor().kind else {
         panic!("no aggregate arm");
     };
@@ -400,9 +400,15 @@ fn conflict_mode(named: &str) -> angzarr_proto::v1::ConflictMode {
 }
 
 #[then(
-    regex = r#"^(?:its aggregate arm lists )?command "([^"]+)" with conflict mode (\w+) and (?:refuses "([^"]+)"|no refuses)$"#
+    regex = r#"^(?:its aggregate arm lists )?command "([^"]+)" with (?:emits "([^"]+)", )?conflict mode (\w+) and (?:refuses "([^"]+)"|no refuses)$"#
 )]
-fn aggregate_command(w: &mut Generator, command: String, mode: String, refuses: String) {
+fn aggregate_command(
+    w: &mut Generator,
+    command: String,
+    emits: String,
+    mode: String,
+    refuses: String,
+) {
     let aggregate = aggregate_arm_of(w);
     let found = aggregate
         .commands
@@ -410,6 +416,9 @@ fn aggregate_command(w: &mut Generator, command: String, mode: String, refuses: 
         .find(|c| c.type_name == full(&command))
         .unwrap_or_else(|| panic!("no command {command} in {aggregate:?}"));
     assert_eq!(found.conflict(), conflict_mode(&mode));
+    if !emits.is_empty() {
+        assert_eq!(found.emits, [full(&emits)], "{found:?}");
+    }
     let wanted: Vec<String> = Some(refuses)
         .filter(|r| !r.is_empty())
         .map(|r| full(&r))

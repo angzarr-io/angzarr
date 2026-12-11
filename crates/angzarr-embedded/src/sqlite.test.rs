@@ -4,6 +4,7 @@
 //! store alone. A tally (every command adds to a count, and a negative is a
 //! bug that panics) and the toys' account, ledger and bookkeeping policy.
 
+use crate::toys::Declares as _;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -119,17 +120,18 @@ impl Aggregate for Tally {
     type Fact = std::convert::Infallible;
     type Event = Added;
     type Rejection = Never;
-    const RULES_VERSION: &'static str = "v1";
     const NAME: &'static str = "tally";
 
     fn apply(state: &mut Count, event: &Added, _: &crate::PageContext<'_>) {
         state.n += event.n;
     }
+}
 
+impl crate::toys::Declared for Tally {
+    const RULES_VERSION: &'static str = "v1";
     fn commands() -> Vec<crate::v1::CommandDescriptor> {
         crate::toys::toy_commands::<Self>()
     }
-
     fn facts() -> Vec<crate::v1::FactDescriptor> {
         crate::toys::toy_facts::<Self>()
     }
@@ -153,7 +155,11 @@ fn tally_handlers(
 fn registry() -> Registry {
     let mut registry = Registry::new();
     registry
-        .register::<Tally>(Upcaster::new("tally-up", "tally"), tally_handlers)
+        .register::<Tally>(
+            crate::toys::generated::<Tally>(),
+            Upcaster::new("tally-up", "tally"),
+            tally_handlers,
+        )
         .unwrap();
     registry
 }
@@ -404,7 +410,7 @@ async fn a_command_to_an_edition_is_refused_and_writes_nothing() {
 #[tokio::test]
 async fn a_command_and_its_policy_step_each_commit_and_survive_reopening() {
     let mut registry = toys::registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let path = database();
     {
         let store = open(&path).await.unwrap();
@@ -431,7 +437,7 @@ async fn a_command_and_its_policy_step_each_commit_and_survive_reopening() {
 #[tokio::test]
 async fn a_rejected_policy_step_on_a_file_keeps_the_commands_commit() {
     let mut registry = toys::registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let path = database();
     {
         let store = open(&path).await.unwrap();
@@ -459,7 +465,7 @@ async fn a_rejected_policy_step_on_a_file_keeps_the_commands_commit() {
 #[tokio::test]
 async fn resume_after_reopening_runs_what_a_crash_left_owed() {
     let mut registry = toys::registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let path = database();
     {
         let store = open(&path).await.unwrap();
@@ -662,7 +668,7 @@ async fn a_caught_up_catch_up_reads_each_stream_once() {
 #[tokio::test]
 async fn a_resumes_round_trips_grow_with_its_streams_linearly() {
     let mut registry = toys::registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let store = open_in_memory().await.unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
@@ -699,7 +705,7 @@ async fn a_resumes_round_trips_grow_with_its_streams_linearly() {
 async fn a_resume_over_a_purged_stream_calls_no_policy_and_keeps_every_position() {
     use crate::Purge;
     let mut registry = toys::registry();
-    registry.policy(Bookkeeping).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
     let store = open_in_memory().await.unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);

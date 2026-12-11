@@ -4,6 +4,7 @@
 //! retrying off, it is returned at once. A failure's class decides which
 //! are retryable; what a call dead-letters it answers.
 
+use crate::toys::Declares as _;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -36,13 +37,34 @@ fn two_retries() -> OnRetryable {
     }
 }
 
-/// Waits that complete at once, kept; every jitter draw 0.
+/// Waits that complete at once, kept in order; every jitter draw `draw`
+/// (0 by default).
 #[derive(Default)]
-struct Waits(Mutex<Vec<Duration>>);
+pub(super) struct Waits {
+    waited: Mutex<Vec<Duration>>,
+    draw: f64,
+}
 
 impl Waits {
-    fn waited(&self) -> Vec<Duration> {
-        self.0.lock().unwrap().clone()
+    /// Waits whose every jitter draw is `draw`.
+    pub(super) fn drawing(draw: f64) -> Waits {
+        Waits {
+            waited: Mutex::default(),
+            draw,
+        }
+    }
+
+    pub(super) fn waited(&self) -> Vec<Duration> {
+        self.waited.lock().unwrap().clone()
+    }
+
+    /// Each wait, in microseconds, rounded: a jittered wait is a float's
+    /// product, exact only to the nanosecond.
+    pub(super) fn micros(&self) -> Vec<u128> {
+        self.waited()
+            .iter()
+            .map(|d| (d.as_nanos() + 500) / 1_000)
+            .collect()
     }
 }
 
@@ -51,12 +73,12 @@ impl crate::Wait for Waits {
         &self,
         backoff: Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
-        self.0.lock().unwrap().push(backoff);
+        self.waited.lock().unwrap().push(backoff);
         Box::pin(std::future::ready(()))
     }
 
     fn draw(&self) -> f64 {
-        0.0
+        self.draw
     }
 }
 
@@ -99,7 +121,7 @@ fn through_projector(
     let mut registry = registry();
     let calls = Arc::new(AtomicUsize::new(0));
     registry
-        .projector_handler(
+        .handler_projector(
             &["account"],
             FlakyProjector {
                 fail_first,
@@ -218,7 +240,7 @@ fn through_policy(
     let mut registry = registry();
     let calls = Arc::new(AtomicUsize::new(0));
     registry
-        .policy_component(
+        .component_policy(
             FlakyPolicy {
                 fail_first,
                 calls: calls.clone(),
@@ -415,7 +437,7 @@ fn a_policys_fact_its_destinations_bug_fails_is_parked_there_at_the_cap_and_the_
     let plain = registry();
     let mut registry = registry();
     registry
-        .policy_component(NegativePayment, "account")
+        .component_policy(NegativePayment, "account")
         .unwrap();
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
@@ -535,7 +557,7 @@ fn a_policys_fact_its_unreachable_destination_fails_holds_the_policy() {
             ),
         )
         .unwrap();
-    registry.policy_component(FactToLedger, "ledger").unwrap();
+    registry.component_policy(FactToLedger, "ledger").unwrap();
     let store = MemoryStore::new();
     let account = cover("account", 1);
     let waits = Waits::default();
@@ -618,7 +640,7 @@ fn against_ledger_answering(
         .unwrap();
     let translates = Arc::new(AtomicUsize::new(0));
     registry
-        .policy_component(
+        .component_policy(
             FlakyPolicy {
                 fail_first: 0,
                 calls: Arc::default(),
@@ -685,6 +707,11 @@ fn a_destinations_own_aborted_is_its_bug_dead_lettered_at_once() {
         assert!(answered.is_err());
         assert_eq!(translates, 0, "an ABORTED answer reaches no ReactToRefusal");
         let letter = crate::toys::one_letter(letters);
+        assert_eq!(
+            letter.source_component_kind(),
+            crate::v1::ComponentKind::Aggregate,
+            "the destination's bug, not the policy's"
+        );
         let Some(Why::Reason(reason)) = &letter.why else {
             panic!("a reason: {letter:?}");
         };

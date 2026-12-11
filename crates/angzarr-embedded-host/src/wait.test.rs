@@ -18,6 +18,7 @@ use angzarr_embedded::v1::{
 use angzarr_embedded::{Any, Failure, KernelError, Registry, Sampled, Timestamp, Wait};
 
 use super::TokioWait;
+use crate::described::Described as _;
 use crate::stores::OneStore;
 use crate::App;
 
@@ -215,7 +216,7 @@ fn an_apps_simple_call_is_timed_on_the_hosts_clock_with_no_thread() {
         registry
             .command_handler("meeting", Meeting, meeting_descriptor())
             .unwrap();
-        registry.projector_handler(&["meeting"], Silent).unwrap();
+        registry.handler_projector(&["meeting"], Silent).unwrap();
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .start()
             .await;

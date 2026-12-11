@@ -8,13 +8,16 @@
 
 mod app;
 mod common;
+mod decided;
 mod descriptor;
 mod error;
 mod json;
+mod kernel;
 mod model;
 mod names;
 mod options;
 mod python;
+mod register;
 mod rust;
 mod scaffold;
 mod warnings;
@@ -110,10 +113,10 @@ pub use python::{
     CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, ProtoInput, PythonApp, python_reroots, reroot_python,
     scaffold_python,
 };
+pub use register::{register, register_only, register_with};
 pub use scaffold::{
     Completion, Existing, Notes, Owner, PinDrift, ScaffoldConfig, ScaffoldFile, adapters,
-    adapters_with, complete, markup_domain, markup_domain_with, register, register_only, scaffold,
-    scaffold_with, stand_ins,
+    adapters_with, complete, markup_domain, markup_domain_with, scaffold, scaffold_with, stand_ins,
 };
 
 /// The modules of the prost types of `files`' packages, nested as the

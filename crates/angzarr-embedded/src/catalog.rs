@@ -23,7 +23,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use angzarr_proto::v1::{
     component_descriptor, CommandDescriptor, ComponentDescriptor, ComponentKind, ConflictMode,
-    EventDescriptor, FactDescriptor, PolicyDescriptor, ProjectorDescriptor, Snapshot,
+    EventDescriptor, FactDescriptor, PolicyDescriptor, ProjectorDescriptor, RootField, Snapshot,
     StateDescriptor,
 };
 
@@ -546,6 +546,17 @@ impl Catalog {
     /// manager's: what the kernel's start rule admits with no instance.
     pub(crate) fn starting_types(&self, aggregate: &str) -> Option<BTreeSet<String>> {
         self.aggregates.get(aggregate)?.described().starting.clone()
+    }
+
+    /// The `(root)` field `aggregate`'s input type `input` (a full name)
+    /// marks, as its descriptor lists it (decision 14.150): `None` when it
+    /// marks none, or is no input the descriptor lists.
+    pub(crate) fn root_field(&self, aggregate: &str, input: &str) -> Option<RootField> {
+        let described = self.aggregates.get(aggregate)?.described();
+        match described.commands.get(input) {
+            Some(command) => command.root,
+            None => described.facts.get(input)?.root,
+        }
     }
 
     /// `pages` of an `aggregate` stream, read from the store, upcast through the

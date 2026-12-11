@@ -16,7 +16,8 @@ use angzarr_embedded::angzarr_router::router::CommandHandler;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{
     command_page, event_page, fact_page, CommandDescriptor, ConflictMode, Cover, EventBook,
-    EventDescriptor, EventPage, EventRef, FactDescriptor, Produced, Sequence, Uuid,
+    EventDescriptor, EventPage, EventRef, FactDescriptor, Produced, RootField, RootKind, Sequence,
+    Uuid,
 };
 use angzarr_embedded::{Any, EventStore, Input, StreamRef, Timestamp, Write};
 
@@ -222,6 +223,9 @@ pub(crate) struct Business {
     /// Each input's emits its descriptor lists in place of the events it
     /// answers, by bare names (decision 14.146).
     emits: Mutex<BTreeMap<String, Vec<String>>>,
+    /// Each input's `(root)` field its descriptor lists, by bare name
+    /// (decision 14.150).
+    roots: Mutex<BTreeMap<String, RootField>>,
     seen: Mutex<Vec<Delivered>>,
     /// The deliveries made before the scenario's first when.
     before: Mutex<usize>,
@@ -256,6 +260,7 @@ impl Business {
             refuses: Mutex::default(),
             sent_facts: Mutex::default(),
             emits: Mutex::default(),
+            roots: Mutex::default(),
             seen: Mutex::default(),
             before: Mutex::default(),
             returned: Mutex::default(),
@@ -294,6 +299,16 @@ impl Business {
         } else {
             self.sent(name);
         }
+    }
+
+    /// Its input `input` (a bare name) marks field `number` `(root)`, of
+    /// `kind`.
+    pub(crate) fn declare_root(&self, input: &str, number: u32, kind: RootKind) {
+        let root = RootField {
+            number,
+            kind: kind.into(),
+        };
+        locked(&self.roots).insert(input.to_string(), root);
     }
 
     /// Its input `input`'s descriptor lists `events` as its emits (bare
@@ -338,7 +353,7 @@ impl Business {
             .map(|name| FactDescriptor {
                 type_name: format!("{}{name}", self.package),
                 emits: self.emits_of(&name),
-                root: None,
+                root: locked(&self.roots).get(&name).copied(),
             })
             .collect()
     }
@@ -420,7 +435,7 @@ impl Business {
                     conflict: conflict.into(),
                     refuses: refuses.difference(&undeclared).cloned().collect(),
                     emits: self.emits_of(&name),
-                    root: None,
+                    root: locked(&self.roots).get(&name).copied(),
                 }
             })
             .collect()

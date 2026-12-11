@@ -70,7 +70,7 @@ fn test_scaffold_writes_an_implementation_per_component_and_reports_the_old_inte
         placed,
         [
             at("buyin.v1.BuyInState", "buy_in_state.rs", Owner::Obsolete),
-            at("buyin.v1.BuyInState", "buy_in_state_impl.rs", Owner::User),
+            at("buyin.v1.BuyInState", "default_buy_in.rs", Owner::User),
             at(
                 "buyin.v1.BuyInWalletPolicy",
                 "buy_in_wallet_policy.rs",
@@ -78,7 +78,12 @@ fn test_scaffold_writes_an_implementation_per_component_and_reports_the_old_inte
             ),
             at(
                 "buyin.v1.BuyInWalletPolicy",
-                "buy_in_wallet_policy_impl.rs",
+                "default_buy_in_wallet_policy.rs",
+                Owner::User
+            ),
+            at(
+                "buyin.v1.WalletBuyInPolicy",
+                "default_wallet_buy_in_policy.rs",
                 Owner::User
             ),
             at(
@@ -86,13 +91,8 @@ fn test_scaffold_writes_an_implementation_per_component_and_reports_the_old_inte
                 "wallet_buy_in_policy.rs",
                 Owner::Obsolete
             ),
-            at(
-                "buyin.v1.WalletBuyInPolicy",
-                "wallet_buy_in_policy_impl.rs",
-                Owner::User
-            ),
+            at("buyin.v1.WalletState", "default_wallet.rs", Owner::User),
             at("buyin.v1.WalletState", "wallet_state.rs", Owner::Obsolete),
-            at("buyin.v1.WalletState", "wallet_state_impl.rs", Owner::User),
         ]
     );
 }
@@ -110,14 +110,10 @@ fn test_scaffold_matches_the_golden_files() {
 #[test]
 fn test_the_interfaces_are_the_domain_layers() {
     let layer = buyin_layer();
-    for name in [
-        "BuyInStateInterface",
-        "WalletStateInterface",
-        "BuyInWalletPolicyInterface",
-        "WalletBuyInPolicyInterface",
-    ] {
+    for name in ["BuyIn", "Wallet", "BuyInWalletPolicy", "WalletBuyInPolicy"] {
+        // Over the implementation itself: its emits and its outputs.
         assert!(
-            layer.contains(&format!("pub trait {name} {{")),
+            layer.contains(&format!("pub trait {name}: Sized +")),
             "{name}:\n{layer}"
         );
     }
@@ -181,7 +177,7 @@ fn flat(text: &str) -> String {
 /// The interface of the policy `name`, from its trait to the next.
 fn policy_trait<'a>(source: &'a str, name: &str) -> &'a str {
     let start = source
-        .find(&format!("pub trait {name}Interface {{"))
+        .find(&format!("pub trait {name}: Sized"))
         .unwrap_or_else(|| panic!("no trait {name}:\n{source}"));
     let rest = &source[start..];
     &rest[..rest.find("\n}\n").map_or(rest.len(), |end| end + 3)]
@@ -189,7 +185,7 @@ fn policy_trait<'a>(source: &'a str, name: &str) -> &'a str {
 
 #[test]
 fn test_every_implementation_body_is_todo_and_every_parameter_unused() {
-    for f in buyin().iter().filter(|f| f.path.ends_with("_impl.rs")) {
+    for f in buyin().iter().filter(|f| f.path.starts_with("default_")) {
         let file = syn::parse_file(&f.source).unwrap();
         let imp = file
             .items
@@ -215,13 +211,13 @@ fn test_an_interface_takes_a_fact_as_fact_and_a_command_as_cmd() {
     let source = buyin_layer();
     assert!(
         flat(&source).contains(&flat(
-            "fn hold_lost(&self, fact: &HoldLost, ctx: &Context) -> Result<Vec<BuyInStateEvent>, Bug>;"
+            "fn hold_lost(&self, fact: &HoldLost, ctx: &Context) -> Result<HoldLostEmits, Bug>;"
         )),
         "a fact fails only with a Bug:\n{source}"
     );
     assert!(
         flat(&source).contains(&flat(
-            "fn record_held(&self, cmd: &RecordHeld, ctx: &Context) -> Result<Vec<BuyInStateEvent>, Failed<BuyInRefused>>;"
+            "fn record_held(&self, cmd: &RecordHeld, ctx: &Context) -> Result<RecordHeldEmits<Self>, Failed<BuyInRefused>>;"
         )),
         "{source}"
     );
@@ -239,7 +235,7 @@ fn test_a_policys_interface_requires_its_one_refusal_callback() {
     let buy_in_wallet = policy_trait(&source, "BuyInWalletPolicy");
     assert!(
         flat(buy_in_wallet).contains(&flat(
-            "fn refused(&self, command: BuyInWalletPolicyCommand, refusal: BuyInWalletPolicyRefusal, ctx: &Refused) -> Result<BuyInStateFact, Bug>;"
+            "fn refused(&self, command: BuyInWalletPolicyCommand, refusal: BuyInWalletPolicyRefusal, ctx: &Refused) -> Result<BuyInFact, Bug>;"
         )),
         "{buy_in_wallet}"
     );
@@ -253,7 +249,7 @@ fn test_a_policys_interface_requires_its_one_refusal_callback() {
     let wallet_buy_in = policy_trait(&source, "WalletBuyInPolicy");
     assert!(
         flat(wallet_buy_in).contains(&flat(
-            "fn refused(&self, command: WalletBuyInPolicyCommand, refusal: WalletBuyInPolicyRefusal, ctx: &Refused) -> Result<WalletStateFact, Bug>;"
+            "fn refused(&self, command: WalletBuyInPolicyCommand, refusal: WalletBuyInPolicyRefusal, ctx: &Refused) -> Result<WalletFact, Bug>;"
         )),
         "{wallet_buy_in}"
     );
@@ -317,11 +313,11 @@ fn test_the_refusal_choice_has_one_arm_per_refusal_message_of_the_sent_commands(
 #[test]
 fn test_scaffold_writes_the_one_refused_method_of_the_policy() {
     let files = buyin();
-    let implementation = file_at(&files, "buy_in_wallet_policy_impl.rs");
+    let implementation = file_at(&files, "default_buy_in_wallet_policy.rs");
     let source = &implementation.source;
     assert!(
         flat(source).contains(&flat(
-            "fn refused(&self, _command: BuyInWalletPolicyCommand, _refusal: BuyInWalletPolicyRefusal, _ctx: &Refused) -> Result<BuyInStateFact, Bug> { todo!() }"
+            "fn refused(&self, _command: BuyInWalletPolicyCommand, _refusal: BuyInWalletPolicyRefusal, _ctx: &Refused) -> Result<BuyInFact, Bug> { todo!() }"
         )),
         "{source}"
     );
@@ -331,14 +327,14 @@ fn test_scaffold_writes_the_one_refused_method_of_the_policy() {
 }
 
 /// A target that cannot refuse needs no path (C-0861): no refusal choice,
-/// no callback in the policy's interface, nor `#[on_refused]` in its
+/// no callback in the policy's interface, nor `on_refused` in its
 /// adapter; a target that can has both.
 #[test]
 fn test_a_target_that_cannot_refuse_has_no_refusal_choice_or_callback() {
     const UNREFUSED: &[&str] = &["unrefused/v1/unrefused.proto"];
     let source = layer(UNREFUSED, "unrefused.v1");
     assert!(
-        source.contains("pub trait OrderToInventoryPolicyInterface {"),
+        source.contains("pub trait OrderToInventoryPolicy: Sized +"),
         "{source}"
     );
     assert!(!source.contains("Refusal {"), "{source}");
@@ -348,11 +344,11 @@ fn test_a_target_that_cannot_refuse_has_no_refusal_choice_or_callback() {
     assert!(!adapters.contains("on_refused"), "{adapters}");
     assert!(!adapters.contains("Refused"), "{adapters}");
     let files = scaffold(&descriptors(UNREFUSED), UNREFUSED).unwrap();
-    let implementation = &file_at(&files, "order_to_inventory_policy_impl.rs").source;
+    let implementation = &file_at(&files, "default_order_to_inventory_policy.rs").source;
     assert!(!implementation.contains("fn refused("), "{implementation}");
     // The contrast: the buy-in policies each send a command that refuses.
     let buyin = adapters_of_buyin();
-    assert_eq!(buyin.matches("#[on_refused]").count(), 2, "{buyin}");
+    assert_eq!(buyin.matches("fn on_refused(").count(), 2, "{buyin}");
 }
 
 fn adapters_of_buyin() -> String {
@@ -368,34 +364,35 @@ fn test_an_interface_of_one_file_finds_its_policies_owners_and_events_elsewhere(
     // other files, as the domain layer's interfaces are.
     const POLICIES: &str = "io/angzarr/examples/v1/policies.proto";
     let files = scaffold(&descriptors(BLACKJACK), &[POLICIES]).unwrap();
-    file_at(&files, "player_table_policy_impl.rs");
+    file_at(&files, "default_player_table_policy.rs");
     let source = layer(BLACKJACK, "io.angzarr.examples.v1");
-    let player_table = &source[source.find("pub trait PlayerTablePolicyInterface").unwrap()..];
+    let player_table = &source[source.find("pub trait PlayerTablePolicy").unwrap()..];
     assert!(player_table.contains("fn move_decided("), "{player_table}");
-    // What it sends the table: its own choice of its sends, commands and
-    // facts alike (decisions 14.69, 14.126).
+    // What it sends the table: its `Outputs`, held to its sends, commands
+    // and facts alike (decisions 14.69, 14.126).
     assert!(
-        player_table.contains("PlayerTablePolicyOutput"),
+        player_table.contains("Result<Outputs<PlayerTablePolicySends>, Bug>"),
         "{player_table}"
     );
 }
 
 #[test]
-fn test_a_decision_returns_a_list_of_its_events() {
+fn test_a_decision_returns_its_commands_emits() {
     const TABLE: &str = "io/angzarr/examples/v1/table.proto";
     let source = layer(BLACKJACK, "io.angzarr.examples.v1");
-    let table = &source[source.find("pub trait TableStateInterface").unwrap()..];
-    // Decision 14.75: every handling returns a list of the table's events
-    // (C-0797), and the table refuses with the choice of its command's refusal types.
+    let table = &source[source.find("pub trait Table").unwrap()..];
+    // Every handling returns its input's emits enum (the owner's ruling "R9
+    // generated API"), and the table refuses with the choice of its
+    // command's refusal types.
     for expected in [
-        "        cmd: &PlaceBet,\n        ctx: &Context,\n    ) -> Result<Vec<TableStateEvent>, Failed<PlaceBetRefuses>>;",
-        "        cmd: &Hit,\n        ctx: &Context,\n    ) -> Result<Vec<TableStateEvent>, Failed<HitRefuses>>;",
-        "        cmd: &CreateTable,\n        ctx: &Context,\n    ) -> Result<Vec<TableStateEvent>, Failed<CreateTableRefuses>>;",
-        "        cmd: &DealRound,\n        ctx: &Context,\n    ) -> Result<Vec<TableStateEvent>, Failed<DealRoundRefuses>>;",
-        "        cmd: &ConfirmSeat,\n        ctx: &Context,\n    ) -> Result<Vec<TableStateEvent>, Failed<SeatNotConfirmable>>;",
+        "        cmd: &PlaceBet,\n        ctx: &Context,\n    ) -> Result<PlaceBetEmits<Self>, Failed<PlaceBetRefuses>>;",
+        "        cmd: &Hit,\n        ctx: &Context,\n    ) -> Result<HitEmits<Self>, Failed<HitRefuses>>;",
+        "        cmd: &CreateTable,\n        ctx: &Context,\n    ) -> Result<CreateTableEmits<Self>, Failed<CreateTableRefuses>>;",
+        "        cmd: &DealRound,\n        ctx: &Context,\n    ) -> Result<DealRoundEmits<Self>, Failed<DealRoundRefuses>>;",
+        "        cmd: &ConfirmSeat,\n        ctx: &Context,\n    ) -> Result<ConfirmSeatEmits<Self>, Failed<SeatNotConfirmable>>;",
         // ReleaseSeat is a fact (ruling 9, decision 14.69): recorded, never
         // refused.
-        "fn release_seat(&self, fact: &ReleaseSeat, ctx: &Context) -> Result<Vec<TableStateEvent>, Bug>;",
+        "fn release_seat(&self, fact: &ReleaseSeat, ctx: &Context) -> Result<ReleaseSeatEmits, Bug>;",
     ] {
         assert!(
             flat(table).contains(&flat(expected)),
@@ -403,7 +400,7 @@ fn test_a_decision_returns_a_list_of_its_events() {
         );
     }
     let files = scaffold(&descriptors(BLACKJACK), &[TABLE]).unwrap();
-    let state = &file_at(&files, "table_state_impl.rs").source;
+    let state = &file_at(&files, "default_table.rs").source;
     assert!(
         state.contains("pub state: crate::wire::TableState,"),
         "{state}"
@@ -418,22 +415,40 @@ fn test_adapters_match_the_golden_file() {
     golden("buyin.adapters.rs", &source);
 }
 
+/// Each policy's adapter is its kernel `Policy` over its source and target
+/// types; its name, aggregates and what it sends (decision 14.126), by full
+/// name, are its generated descriptor's (ruling R9).
 #[test]
 fn test_adapters_name_each_policy_by_its_aggregates() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
-    let flat: String = source.split_whitespace().collect();
+    let flat = squash(&source);
     for name in [
-        "#[policy(name=\"policy-buyin-wallet\",sources=[BuyInState],target=WalletState,sends=[Hold,RecordBuyInRefused])]",
-        "#[policy(name=\"policy-wallet-buyin\",sources=[WalletState],target=BuyInState,sends=[RecordHeld])]",
+        "Policy for BuyInWalletPolicy<I> { type Sources = BuyIn; type Target = Wallet;",
+        "Policy for WalletBuyInPolicy<I> { type Sources = Wallet; type Target = BuyIn;",
     ] {
-        assert!(flat.contains(name), "{name}:\n{source}");
+        let name = squash(name);
+        assert!(flat.contains(&name), "{name}:\n{source}");
     }
+    let policy = |name: &str| match described(BUYIN, name).kind {
+        Some(angzarr_proto::v1::component_descriptor::Kind::Policy(policy)) => policy,
+        other => panic!("{name} is no policy: {other:?}"),
+    };
+    let buyin_wallet = policy("policy-buyin-wallet");
+    assert_eq!(buyin_wallet.input_aggregates, ["buyin"]);
+    assert_eq!(buyin_wallet.output_aggregate, "wallet");
+    assert_eq!(
+        buyin_wallet.sends,
+        ["buyin.v1.Hold", "buyin.v1.RecordBuyInRefused"]
+    );
+    let wallet_buyin = policy("policy-wallet-buyin");
+    assert_eq!(wallet_buyin.input_aggregates, ["wallet"]);
+    assert_eq!(wallet_buyin.output_aggregate, "buyin");
 }
 
 /// An AGGREGATE_HANDLES command's handler is handed the window and answers
 /// only through its `resolve` (decision 14.122, C-1048), in the interface
-/// and in the adapter that delegates to it, its refusals widened as any
-/// command's; a STRICT command's beside it takes no window.
+/// and in the adapter that delegates to it and routes it its window; a
+/// STRICT command's beside it takes no window.
 #[test]
 fn test_only_an_aggregate_handles_handler_takes_the_window() {
     const WINDOW: &[&str] = &["window/v1/window.proto"];
@@ -441,21 +456,34 @@ fn test_only_an_aggregate_handles_handler_takes_the_window() {
     let domain = flat(layer(WINDOW, "window.v1"));
     for wanted in [
         "pubuse::angzarr_embedded::markup::{Resolved,Window};",
-        "fnadd_item(&self,cmd:&AddItem,window:Window<OrderStateEvent>,ctx:&Context,)->Result<Resolved<Vec<OrderStateEvent>>,Failed<OrderClosed>>;",
-        "fnadd_note(&self,cmd:&AddNote,ctx:&Context,)->Result<Vec<OrderStateEvent>,Failed<Unrefusable>>;",
+        "fnadd_item(&self,cmd:&AddItem,window:Window<OrderEvent>,ctx:&Context,)->Result<Resolved<AddItemEmits<Self>>,Failed<OrderClosed>>;",
+        "fnadd_note(&self,cmd:&AddNote,ctx:&Context,)->Result<AddNoteEmits<Self>,Failed<Unrefusable>>;",
     ] {
         assert!(domain.contains(wanted), "{wanted}:\n{domain}");
     }
-    let adapters = flat(adapters(&descriptors(WINDOW), WINDOW, &[]).unwrap());
+    let adapters = squash(&adapters(&descriptors(WINDOW), WINDOW, &[]).unwrap());
     for wanted in [
         "Resolved,WindowOf",
-        "#[handles_cmd(AddItem,conflict=AGGREGATE_HANDLES,refuses(OrderClosed))]",
-        "window:WindowOf<Self>,ctx:&Context,)->Result<Resolved<Emit<Self>>,Failed<Refuses<Self,AddItem>>>",
-        "crate::domain::OrderStateInterface::add_item(&self.0,&cmd,window,ctx).map(|resolved|{resolved.map(Self::emitted::<Failed<Refuses<Self,AddItem>>>)}).map_err(Failed::widen)",
-        "fnadd_note(&self,cmd:AddNote,ctx:&Context,)->Result<Emit<Self>,Failed<Unrefusable>>",
+        "::angzarr_embedded::markup::windowed::<Self,AddItem,_,_>(cctx,Self::add_item)?",
+        "window:WindowOf<Self>,ctx:&Context)->Result<Resolved<Emit<Self>>,Failed<OrderClosed>>",
+        "crate::domain::Order::add_item(&self.0,&cmd,window,ctx).map(|resolved|resolved.map(Self::add_item_emits))}",
+        "fnadd_note(&self,cmd:AddNote,ctx:&Context)->Result<Emit<Self>,Failed<Unrefusable>>",
     ] {
         assert!(adapters.contains(wanted), "{wanted}:\n{adapters}");
     }
+    let Some(angzarr_proto::v1::component_descriptor::Kind::Aggregate(order)) =
+        described(WINDOW, "order").kind
+    else {
+        panic!("the order is an aggregate");
+    };
+    let add_item = (order.commands.iter())
+        .find(|c| c.type_name == "window.v1.AddItem")
+        .expect("AddItem");
+    assert_eq!(
+        add_item.conflict(),
+        angzarr_proto::v1::ConflictMode::AggregateHandles
+    );
+    assert_eq!(add_item.refuses, ["window.v1.OrderClosed"]);
 }
 
 /// A policy of several sources (decision 14.118) reads the events of each:
@@ -465,8 +493,8 @@ fn test_only_an_aggregate_handles_handler_takes_the_window() {
 fn test_a_policys_adapter_names_each_of_its_sources() {
     const MULTI: &[&str] = &["multi/v1/multi.proto"];
     let source = adapters(&descriptors(MULTI), MULTI, &[]).unwrap();
-    let flat: String = source.split_whitespace().collect();
-    let declaration = "#[policy(name=\"policy-to-inventory\",sources=[OrderState,ReturnsState],target=InventoryState,sends=[ReserveStock])]";
+    let flat = squash(&source);
+    let declaration = "typeSources=(Order,Returns);typeTarget=Inventory;";
     assert!(flat.contains(declaration), "{source}");
 }
 
@@ -474,16 +502,19 @@ fn test_a_policys_adapter_names_each_of_its_sources() {
 /// has ONE refusal callback, delegating to its interface's required
 /// `refused`: it reads the command refused and the refusal as its own
 /// choices of what it sends from the refused answer and hands them on, and
-/// the markup always gets a fact: the generated policy never declines
+/// the kernel always gets a fact: the generated policy never declines
 /// (decisions 14.89, 14.99, 14.126).
 #[test]
 fn test_adapters_wire_the_one_translating_refusal_callback() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
     let file = parse_adapters(&source);
     let imp = inherent_impl(&file, "BuyInWalletPolicy");
-    assert_eq!(
-        markers(imp),
-        s(&[("on_event", "BuyInStarted"), ("on_refused", "")])
+    assert_eq!(method_names(imp), ["buy_in_started", "refused"]);
+    assert!(
+        squash(&source).contains(&squash(
+            "translated_fact::<<Self as ::angzarr_embedded::markup::Policy>::Sources, _, _>(Self::refused(self, refused))"
+        )),
+        "{source}"
     );
     let callback = methods(imp)[1];
     assert_eq!(
@@ -501,19 +532,16 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
     );
     assert_eq!(
         text(&callback.sig.output),
-        "->::core::result::Result<BuyInStateFact,Bug>"
+        "->::core::result::Result<BuyInFact,Bug>"
     );
     assert_eq!(
         text(&callback.block),
         "{let(command,refusal)=BuyInWalletPolicyRefusal::read(refused)?;\
-         crate::domain::BuyInWalletPolicyInterface::refused(&self.0,command,refusal,refused,)}"
+         crate::domain::BuyInWalletPolicy::refused(&self.0,command,refusal,refused)}"
     );
     // The wallet's policy to the buy-in: its own one callback.
     let other = inherent_impl(&file, "WalletBuyInPolicy");
-    assert_eq!(
-        markers(other),
-        s(&[("on_event", "Held"), ("on_refused", "")])
-    );
+    assert_eq!(method_names(other), ["held", "refused"]);
     assert!(
         text(&methods(other)[1].block).contains("WalletBuyInPolicyRefusal::read(refused)"),
         "{}",
@@ -523,7 +551,7 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
 
 const KINDS: &[&str] = &["kinds/v1/kinds.proto"];
 
-/// The one command the ledger's policy sends the audit aggregate, Audit,
+/// The one command the ledger's policy sends the audit aggregate, RunAudit,
 /// refuses two types (PostRefused and Unreasoned): the policy's refusal is
 /// the choice of exactly those, in declaration order.
 #[test]
@@ -531,7 +559,7 @@ fn test_a_refused_method_takes_the_choice_of_the_sent_commands_refusals() {
     let source = layer(KINDS, "kinds.v1");
     assert!(
         flat(&source).contains(&flat(
-            "fn refused(&self, command: LedgerAuditPolicyCommand, refusal: LedgerAuditPolicyRefusal, ctx: &Refused) -> Result<LedgerStateFact, Bug>;"
+            "fn refused(&self, command: LedgerAuditPolicyCommand, refusal: LedgerAuditPolicyRefusal, ctx: &Refused) -> Result<LedgerFact, Bug>;"
         )),
         "{source}"
     );
@@ -548,7 +576,7 @@ fn test_a_refused_method_takes_the_choice_of_the_sent_commands_refusals() {
         .expect("the policy's refusal choice");
     assert_eq!(arms, ["PostRefused", "Unreasoned"]);
     let files = scaffold(&descriptors(KINDS), KINDS).unwrap();
-    let source = &file_at(&files, "ledger_audit_policy_impl.rs").source;
+    let source = &file_at(&files, "default_ledger_audit_policy.rs").source;
     assert!(
         source.contains("_refusal: LedgerAuditPolicyRefusal,"),
         "{source}"
@@ -561,14 +589,14 @@ fn test_a_refused_method_takes_the_choice_of_the_sent_commands_refusals() {
 fn test_adapters_forward_a_fact_handlers_context() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
     let file = parse_adapters(&source);
-    let buy_in = inherent_impl(&file, "BuyInState");
+    let buy_in = inherent_impl(&file, "BuyIn");
     let fact = methods(buy_in)
         .into_iter()
         .find(|m| m.sig.ident == "hold_lost")
         .expect("the HoldLost handler");
     assert_eq!(
         text(&fact.block),
-        "{crate::domain::BuyInStateInterface::hold_lost(&self.0,&fact,ctx).map(Self::recorded).map_err(::angzarr_embedded::markup::Bug::from)}"
+        "{crate::domain::BuyIn::hold_lost(&self.0,&fact,ctx).map(|emits|FactEmit::of(Self::hold_lost_emits(emits))).map_err(::angzarr_embedded::markup::Bug::from)}"
     );
     assert_eq!(
         text(&fact.sig.output),
@@ -576,33 +604,33 @@ fn test_adapters_forward_a_fact_handlers_context() {
     );
 }
 
-/// The attribute and the signature follow the message's option (C-0648):
-/// a command is `#[handles_cmd]`, returning the markup's `Emit` and failing
-/// with its refusals (`Refuses<Self, Cmd>`, in a `Failed` so it can still be
-/// a bug) or, refusing nothing, with `Failed<Unrefusable>`; a fact is
-/// `#[handles_fact]`, returning the router's `FactEmit` and failing only
-/// with its `Bug`, with no `refuses` or `starts` it does not declare.
+/// The route and the signature follow the message's option (C-0648): a
+/// command is the kernel's command (`Decides`, routed `on_command`),
+/// returning the markup's `Emit` and failing with its refusal type (in a
+/// `Failed` so it can still be a bug) or, refusing nothing, with
+/// `Failed<Unrefusable>`; a fact is the kernel's fact (`Ingests`, routed
+/// `on_fact`), returning the router's `FactEmit` and failing only with its
+/// `Bug`, never refused.
 #[test]
 fn test_each_handler_is_marked_and_typed_by_its_messages_option() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
     let file = parse_adapters(&source);
-    let buy_in = inherent_impl(&file, "BuyInState");
-    assert_eq!(
-        markers(buy_in)
-            .into_iter()
-            .filter(|(name, _)| name.starts_with("handles_"))
-            .collect::<Vec<_>>(),
-        s(&[
-            ("handles_cmd", "StartBuyIn,starts,refuses(BuyInRefused)"),
-            ("handles_cmd", "RecordHeld,refuses(BuyInRefused)"),
-            ("handles_fact", "HoldLost"),
-        ])
-    );
+    let buy_in = inherent_impl(&file, "BuyIn");
+    let flat = squash(&source);
+    for routed in [
+        ".on_command(\"buyin.v1.StartBuyIn\",|any,state,cctx|{::angzarr_embedded::markup::run_command::<Self,StartBuyIn,_,_>(any,state,cctx,Self::start_buy_in)})",
+        ".on_command(\"buyin.v1.RecordHeld\",",
+        ".on_fact(\"buyin.v1.HoldLost\",|any,state,cctx|{::angzarr_embedded::markup::run_fact::<Self,HoldLost>(any,state,cctx,Self::hold_lost)})",
+        "impl<I:crate::domain::BuyIn>::angzarr_embedded::markup::Decides<StartBuyIn>forBuyIn<I>{}",
+        "impl<I:crate::domain::BuyIn>::angzarr_embedded::markup::Ingests<HoldLost>forBuyIn<I>{}",
+    ] {
+        assert!(flat.contains(routed), "{routed}:\n{source}");
+    }
     assert_eq!(
         signatures(buy_in)[..3],
         [
-            "fnstart_buy_in(&self,cmd:StartBuyIn,ctx:&Context,)->Result<Emit<Self>,Failed<Refuses<Self,StartBuyIn>>>",
-            "fnrecord_held(&self,cmd:RecordHeld,ctx:&Context,)->Result<Emit<Self>,Failed<Refuses<Self,RecordHeld>>>",
+            "fnstart_buy_in(&self,cmd:StartBuyIn,ctx:&Context,)->Result<Emit<Self>,Failed<BuyInRefused>>",
+            "fnrecord_held(&self,cmd:RecordHeld,ctx:&Context,)->Result<Emit<Self>,Failed<BuyInRefused>>",
             "fnhold_lost(&self,fact:HoldLost,ctx:&Context,)->Result<FactEmit<Self>,::angzarr_embedded::markup::Bug>",
         ]
     );
@@ -610,7 +638,7 @@ fn test_each_handler_is_marked_and_typed_by_its_messages_option() {
     // `Failed<Unrefusable>` and lists no `refuses`.
     let kinds = adapters(&descriptors(KINDS), KINDS, &[]).unwrap();
     let kinds = parse_adapters(&kinds);
-    let ledger = inherent_impl(&kinds, "LedgerState");
+    let ledger = inherent_impl(&kinds, "Ledger");
     let open = methods(ledger)
         .into_iter()
         .find(|m| m.sig.ident == "open")
@@ -619,9 +647,43 @@ fn test_each_handler_is_marked_and_typed_by_its_messages_option() {
         text(&open.sig.output),
         "->Result<Emit<Self>,Failed<Unrefusable>>"
     );
-    assert_eq!(
-        attribute(&open.attrs[0]),
-        ("handles_cmd".to_string(), "Open".to_string())
+    assert!(open.attrs.is_empty(), "{}", text(open));
+}
+
+/// Scheme A: each adapter is named its component's stem and is generic
+/// over the implementation it wraps, its first (`Default<Component>`, the
+/// scaffold's) by default, so another implementation of the interface is
+/// registered without editing generated code; every kernel impl is over
+/// any implementation, and the generated registration names the adapter
+/// over the implementation it is handed.
+#[test]
+fn test_each_adapter_is_generic_over_its_implementation_its_first_by_default() {
+    let source = squash(&adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap());
+    for (name, module) in [
+        ("Wallet", "default_wallet"),
+        ("BuyIn", "default_buy_in"),
+        ("BuyInWalletPolicy", "default_buy_in_wallet_policy"),
+        ("WalletBuyInPolicy", "default_wallet_buy_in_policy"),
+    ] {
+        let declared = squash(&format!(
+            "pub struct {name}<I: crate::domain::{name} = crate::{module}::Default{name}>(pub I);"
+        ));
+        assert!(source.contains(&declared), "{declared}:\n{source}");
+    }
+    for kernel in [
+        "impl<I: crate::domain::Wallet> ::angzarr_embedded::Aggregate for Wallet<I>",
+        "impl<I: crate::domain::BuyIn> ::angzarr_embedded::markup::Routed for BuyIn<I>",
+        "impl<I: crate::domain::BuyInWalletPolicy> ::angzarr_embedded::markup::Policy for BuyInWalletPolicy<I>",
+    ] {
+        assert!(source.contains(&squash(kernel)), "{kernel}:\n{source}");
+    }
+    let register =
+        squash(&angzarr_codegen::register(&descriptors(BUYIN), BUYIN, &[], "1.0.0").unwrap());
+    assert!(
+        register.contains(&squash(
+            "registry.aggregate::<crate::adapters::Wallet<I>>(::angzarr_embedded::GeneratedDescriptors::descriptor(REGISTER_DESCRIPTORS, \"wallet\")?, move || crate::adapters::Wallet(implementation()))?;"
+        )),
+        "{register}"
     );
 }
 
@@ -631,35 +693,34 @@ fn test_each_handler_is_marked_and_typed_by_its_messages_option() {
 fn test_adapters_forward_each_handlers_context() {
     let source = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
     let file = parse_adapters(&source);
-    let wallet = inherent_impl(&file, "WalletState");
+    let wallet = inherent_impl(&file, "Wallet");
     assert_eq!(
         text(&methods(wallet)[0].block),
-        "{crate::domain::WalletStateInterface::deposit(&self.0,&cmd,ctx).map(Self::emitted::<Failed<Refuses<Self,Deposit>>>).map_err(Failed::widen)}"
+        "{crate::domain::Wallet::deposit(&self.0,&cmd,ctx).map(Self::deposit_emits)}"
     );
     let policy = inherent_impl(&file, "BuyInWalletPolicy");
     let reaction = methods(policy)[0];
     assert_eq!(
         text(&reaction.sig.output),
-        "->::core::result::Result<Commands<WalletState>,Bug>"
+        "->::core::result::Result<Commands<Wallet>,Report>"
     );
-    assert!(
-        text(&reaction.block).starts_with(
-            "{letorders=crate::domain::BuyInWalletPolicyInterface::buy_in_started(&self.0,&ctx.source_root().value,event,ctx,)?;"
-        ),
-        "{}",
-        text(&reaction.block)
+    // Its outputs become the kernel's commands; a bug, or a root its
+    // outputs could not derive, its report.
+    assert_eq!(
+        text(&reaction.block),
+        "{crate::domain::BuyInWalletPolicy::buy_in_started(&self.0,event,ctx).map_err(|bug|Report::of(&bug))?.into_commands().map_err(|underived|Report::of(&underived))}"
     );
 }
 
-/// A policy reaction takes the source root, the event and its context, and
-/// answers its outputs (its own choice of what it sends, decision 14.126)
-/// or its error, a bug.
+/// A policy reaction is a pure function of the event and its context (the
+/// owner's ruling "R9 generated API"), answering its `Outputs`, held to
+/// what it sends (decision 14.126), or its error, a bug.
 #[test]
 fn test_an_interface_gives_a_policy_reaction_its_context_and_a_result() {
     let source = buyin_layer();
     assert!(
         source.contains(
-            "    fn buy_in_started(\n        &self,\n        source: &[u8],\n        event: &BuyInStarted,\n        ctx: &PolicyContext,\n    ) -> Result<Vec<(Vec<u8>, BuyInWalletPolicyOutput)>, Bug>;"
+            "    fn buy_in_started(\n        &self,\n        event: &BuyInStarted,\n        ctx: &PolicyContext,\n    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug>;"
         ),
         "{source}"
     );
@@ -694,10 +755,10 @@ fn test_adapters_allow_an_aggregates_large_failure() {
 #[test]
 fn test_adapters_leave_a_child_policy_to_its_process() {
     let all = adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap();
-    assert!(all.contains("policy-buyin-wallet"), "{all}");
+    assert!(all.contains("for BuyInWalletPolicy"), "{all}");
     let source = adapters(&descriptors(BUYIN), BUYIN, &["policy-buyin-wallet"]).unwrap();
-    assert!(!source.contains("policy-buyin-wallet"), "{source}");
-    assert!(source.contains("policy-wallet-buyin"), "{source}");
+    assert!(!source.contains("BuyInWalletPolicy"), "{source}");
+    assert!(source.contains("for WalletBuyInPolicy"), "{source}");
 }
 
 /// An aggregate served by a child process is no aggregate here: a policy
@@ -712,7 +773,7 @@ fn test_adapters_name_a_remote_aggregate_by_its_commands_and_events() {
         .items
         .iter()
         .filter_map(|i| match i {
-            syn::Item::Impl(imp) if text(&imp.self_ty) == "BuyInState" => Some(imp),
+            syn::Item::Impl(imp) if text(&imp.self_ty) == "BuyIn" => Some(imp),
             _ => None,
         })
         .collect();
@@ -763,7 +824,7 @@ fn test_adapters_name_a_remote_aggregate_by_its_commands_and_events() {
         ),
         "{events}"
     );
-    assert!(!source.contains("crate::buy_in_state_impl::"), "{source}");
+    assert!(!source.contains("crate::default_buy_in::"), "{source}");
     assert!(!source.contains("unreachable!"), "{source}");
 }
 
@@ -812,17 +873,17 @@ const USER_WALLET_IMPL: &str = r#"//! The wallet, mine.
 use crate::domain::*;
 
 #[derive(Clone, Debug, Default)]
-pub struct WalletStateImpl {
+pub struct DefaultWallet {
     pub state: crate::wire::WalletState,
 }
 
-impl WalletStateInterface for WalletStateImpl {
+impl Wallet for DefaultWallet {
     /// The user's own doc, which `--missing` must keep byte for byte.
-    fn deposit(&self, cmd: &Deposit, _ctx: &Context) -> Result<Vec<WalletStateEvent>, Failed<DepositRefused>> {
+    fn deposit(&self, cmd: &Deposit, _ctx: &Context) -> Result<Vec<WalletEvent>, Failed<DepositRefused>> {
         Ok(vec![Deposited { cents: cmd.cents }.into()]) // USER-WRITTEN
     }
 
-    fn record_buy_in_refused(&self, _fact: &RecordBuyInRefused, _ctx: &Context) -> Result<Vec<WalletStateEvent>, Bug> {
+    fn record_buy_in_refused(&self, _fact: &RecordBuyInRefused, _ctx: &Context) -> Result<Vec<WalletEvent>, Bug> {
         Ok(Vec::new())
     }
 
@@ -842,7 +903,7 @@ impl WalletStateInterface for WalletStateImpl {
 fn test_complete_adds_only_the_absent_required_methods_to_the_implementation() {
     let files = buyin();
     let completion = complete(
-        file_at(&files, "wallet_state_impl.rs"),
+        file_at(&files, "default_wallet.rs"),
         USER_WALLET_IMPL,
         Existing::Complete,
     )
@@ -850,8 +911,8 @@ fn test_complete_adds_only_the_absent_required_methods_to_the_implementation() {
     let expected = USER_WALLET_IMPL.replace(
         "        self.state.balance += event.cents;\n    }\n}",
         "        self.state.balance += event.cents;\n    }\n\n    \
-         fn hold(\n        &self,\n        _cmd: &Hold,\n        _ctx: &Context,\n    ) -> Result<Vec<WalletStateEvent>, Failed<InsufficientFunds>> {\n        todo!()\n    }\n\n    \
-         fn apply_held(&mut self, _event: &Held) {\n        todo!()\n    }\n}",
+         fn hold(\n        &self,\n        _cmd: &Hold,\n        _ctx: &Context,\n    ) -> Result<HoldEmits<Self>, Failed<InsufficientFunds>> {\n        todo!()\n    }\n\n    \
+         fn apply_held(_state: &mut Self, _event: &Held) {\n        todo!()\n    }\n}",
     );
     assert_eq!(completion.completed, Some(expected));
     assert_eq!(
@@ -870,7 +931,7 @@ fn test_complete_adds_only_the_absent_required_methods_to_the_implementation() {
 fn test_complete_of_a_kept_file_reports_what_it_lacks_and_what_is_obsolete() {
     let files = buyin();
     let completion = complete(
-        file_at(&files, "wallet_state_impl.rs"),
+        file_at(&files, "default_wallet.rs"),
         USER_WALLET_IMPL,
         Existing::Keep,
     )
@@ -893,7 +954,7 @@ fn test_complete_of_a_kept_file_reports_what_it_lacks_and_what_is_obsolete() {
 #[test]
 fn test_complete_adds_a_missing_refused_method() {
     let plain = buyin();
-    let path = "buy_in_wallet_policy_impl.rs";
+    let path = "default_buy_in_wallet_policy.rs";
     let fresh = file_at(&plain, path);
     let start = fresh.source.find("    fn refused(").unwrap();
     let end = start + fresh.source[start..].find("    }\n").unwrap() + "    }\n".len();
@@ -912,7 +973,7 @@ fn test_complete_adds_a_missing_refused_method() {
 #[test]
 fn test_complete_refuses_a_command_taken_as_a_fact() {
     let files = buyin();
-    let fresh = file_at(&files, "buy_in_state_impl.rs");
+    let fresh = file_at(&files, "default_buy_in.rs");
     let as_fact = fresh
         .source
         .replace("_cmd: &RecordHeld", "_fact: &RecordHeld");
@@ -920,7 +981,7 @@ fn test_complete_refuses_a_command_taken_as_a_fact() {
     assert_eq!(
         complete(fresh, &as_fact, Existing::Keep),
         Err(CodegenError::Use(UseError::InputMismatch {
-            path: "buy_in_state_impl.rs".to_string(),
+            path: "default_buy_in.rs".to_string(),
             message: "buyin.v1.RecordHeld".to_string(),
             expected: "cmd".to_string(),
             found: "fact".to_string(),
@@ -929,16 +990,16 @@ fn test_complete_refuses_a_command_taken_as_a_fact() {
 }
 
 #[test]
-fn test_complete_refuses_a_file_without_the_components_impl() {
+fn default_test_complete_refuses_a_file_without_the_components() {
     let files = buyin();
     assert_eq!(
         complete(
-            file_at(&files, "wallet_state_impl.rs"),
+            file_at(&files, "default_wallet.rs"),
             "//! Not the wallet any more.\n",
             Existing::Keep
         ),
         Err(CodegenError::Use(UseError::ScaffoldImplNotFound {
-            path: "wallet_state_impl.rs".to_string(),
+            path: "default_wallet.rs".to_string(),
             component: "buyin.v1.WalletState".to_string(),
         }))
     );
@@ -953,7 +1014,7 @@ fn test_complete_inserts_before_a_closing_brace_that_ends_a_line() {
     );
     assert_ne!(user, USER_WALLET_IMPL);
     let completed = complete(
-        file_at(&files, "wallet_state_impl.rs"),
+        file_at(&files, "default_wallet.rs"),
         &user,
         Existing::Complete,
     )
@@ -962,8 +1023,8 @@ fn test_complete_inserts_before_a_closing_brace_that_ends_a_line() {
     .expect("hold and apply_held are absent");
     assert!(
         completed.ends_with(
-            "    } \n\n    fn hold(\n        &self,\n        _cmd: &Hold,\n        _ctx: &Context,\n    ) -> Result<Vec<WalletStateEvent>, Failed<InsufficientFunds>> {\n        todo!()\n    }\n\n    \
-             fn apply_held(&mut self, _event: &Held) {\n        todo!()\n    }\n}\n"
+            "    } \n\n    fn hold(\n        &self,\n        _cmd: &Hold,\n        _ctx: &Context,\n    ) -> Result<HoldEmits<Self>, Failed<InsufficientFunds>> {\n        todo!()\n    }\n\n    \
+             fn apply_held(_state: &mut Self, _event: &Held) {\n        todo!()\n    }\n}\n"
         ),
         "{completed}"
     );
@@ -972,7 +1033,7 @@ fn test_complete_inserts_before_a_closing_brace_that_ends_a_line() {
 #[test]
 fn test_complete_takes_a_method_naming_its_event_otherwise_as_present() {
     let files = buyin();
-    let fresh = file_at(&files, "wallet_state_impl.rs");
+    let fresh = file_at(&files, "default_wallet.rs");
     let renamed = fresh
         .source
         .replace("_event: &Deposited", "deposited: &Deposited");
@@ -1016,26 +1077,32 @@ fn test_complete_of_a_manifest_reports_its_pins_that_drift() {
     );
 }
 
-/// The adapters carry an aggregate's conflict declarations into its
-/// markup (decision 14.122), so the descriptor the application registers
-/// judges a stale command as the generated descriptor does: a command's
-/// conflict mode on its handler, and each event's commuting events on its
-/// fold. A STRICT command and an event commuting with nothing say nothing.
+/// The generated descriptor carries an aggregate's conflict declarations
+/// (decision 14.122), so the descriptor the application registers judges a
+/// stale command as the coordinator does: a command's conflict mode, and
+/// each event's commuting events.
 #[test]
 fn test_the_adapters_carry_conflict_modes_and_commuting_pairs() {
+    use angzarr_proto::v1::ConflictMode;
     const FILES: &[&str] = &["commuting/v1/tally.proto"];
-    let source = flat(&adapters(&descriptors(FILES), FILES, &[]).unwrap());
-    assert!(
-        source.contains("#[handles_cmd(Add,conflict=COMMUTATIVE)]"),
-        "{source}"
-    );
-    assert!(source.contains("#[handles_cmd(Note)]"), "{source}");
-    assert!(
-        source.contains("#[applies(Added,commutes_with(Noted))]"),
-        "{source}"
-    );
-    assert!(
-        source.contains("#[applies(Noted,commutes_with(Added))]"),
-        "{source}"
-    );
+    let name = angzarr_codegen::descriptors(&descriptors(FILES), FILES, "1.0.0").unwrap()[0]
+        .name
+        .clone();
+    let Some(angzarr_proto::v1::component_descriptor::Kind::Aggregate(tally)) =
+        described(FILES, &name).kind
+    else {
+        panic!("the tally is an aggregate");
+    };
+    let conflict = |command: &str| {
+        let found = tally.commands.iter().find(|c| c.type_name == command);
+        found.map(|c| c.conflict()).expect(command)
+    };
+    assert_eq!(conflict("commuting.v1.Add"), ConflictMode::Commutative);
+    assert_eq!(conflict("commuting.v1.Note"), ConflictMode::Unspecified);
+    let commutes = |event: &str| {
+        let found = tally.events.iter().find(|e| e.type_name == event);
+        found.map(|e| e.commutes_with.clone()).expect(event)
+    };
+    assert_eq!(commutes("commuting.v1.Added"), ["commuting.v1.Noted"]);
+    assert_eq!(commutes("commuting.v1.Noted"), ["commuting.v1.Added"]);
 }

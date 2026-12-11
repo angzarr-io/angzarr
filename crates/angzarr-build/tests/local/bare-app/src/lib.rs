@@ -12,4 +12,4 @@ pub mod domain {
 include!(concat!(env!("OUT_DIR"), "/angzarr-adapters.rs"));
 include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
 
-pub mod bare_state_impl;
+pub mod default_bare;

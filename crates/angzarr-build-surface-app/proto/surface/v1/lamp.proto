@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+// The lamp: the smallest aggregate, a command that cannot refuse, and no
+// snapshots (its implementation keeps its interface's defaults).
+package surface.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message LampState {
+  option (io.angzarr.v1.component) = {
+    component_name: "lamp"
+    aggregate: {aggregate: "lamp"}
+  };
+
+  bool on = 1;
+}
+
+message SwitchOn {
+  option (io.angzarr.v1.command) = {
+    component: "surface.v1.LampState"
+    emits: "surface.v1.SwitchedOn"
+  };
+}
+
+message SwitchedOn {
+  option (io.angzarr.v1.event) = {component: "surface.v1.LampState"};
+  option (io.angzarr.v1.event) = {component: "surface.v1.Lights"};
+}

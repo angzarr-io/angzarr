@@ -29,6 +29,18 @@ use crate::{
 use crate::{EventStore, ListStreams, PositionKey, PositionStore, Store, StreamRef};
 use coded_diagnostic::{Arg, Diagnostic, Report};
 
+/// The router-shaped error a kernel `failure` is: a coded key and its
+/// args.
+#[track_caller]
+pub(crate) fn coded<R: fmt::Debug>(
+    failure: &crate::Failure<R>,
+) -> &crate::angzarr_router::error::CodedError {
+    match failure {
+        crate::Failure::Kernel(crate::KernelError::Router(coded)) => coded,
+        other => panic!("the router's error, not {other:?}"),
+    }
+}
+
 /// A message under `package`, with its `prost::Name`.
 macro_rules! named {
     ($package:literal, $name:ident { $($(#[$attr:meta])* $field:ident : $ty:ty),* $(,)? }) => {
@@ -237,6 +249,196 @@ pub struct ToyCtx<'a, D: Aggregate> {
     pub aggregate: std::marker::PhantomData<fn() -> D>,
     /// The stream's next sequence.
     pub head: u64,
+    /// Whether the stream had history.
+    pub had_prior_events: bool,
+    /// The expected sequence a client's command was sent with.
+    pub expected_sequence: Option<u64>,
+}
+
+// ------------------------------------------------------ declared fixtures
+//
+// What angzarr-build generates from a component's proto, its descriptor,
+// stood in for by the test components' Rust: each fixture trait below
+// lists what the proto would declare, and [`Declares`] registers the
+// component with the descriptor built from it, as a generated `register`
+// does with the generated one (ruling R9: the kernel reads only the
+// descriptor).
+
+/// The rules version a test policy's or projector's descriptor carries.
+pub const TOY_RULES: &str = "toy";
+
+/// What a test aggregate's proto would declare: its rules version and its
+/// commands', events' and facts' descriptors (none by default).
+pub trait Declared: Aggregate {
+    const RULES_VERSION: &'static str;
+
+    fn commands() -> Vec<crate::v1::CommandDescriptor> {
+        Vec::new()
+    }
+
+    fn events() -> Vec<crate::v1::EventDescriptor> {
+        Vec::new()
+    }
+
+    fn facts() -> Vec<crate::v1::FactDescriptor> {
+        Vec::new()
+    }
+}
+
+/// What a test policy's proto would declare: its name and what it sends
+/// (its sources and target are its `Policy` types').
+pub trait DeclaredPolicy: Policy {
+    const NAME: &'static str;
+    const SENDS: &'static [crate::markup::TypeName];
+}
+
+/// A policy's descriptor: `name`, reading `inputs`, sending `sends` (full
+/// names) to `output`.
+pub fn policy_descriptor<S: AsRef<str>>(
+    name: &str,
+    inputs: &[S],
+    output: &str,
+    sends: &[S],
+) -> crate::v1::ComponentDescriptor {
+    let strings = |all: &[S]| all.iter().map(|s| s.as_ref().to_string()).collect();
+    crate::v1::ComponentDescriptor {
+        name: name.to_string(),
+        rules_version: TOY_RULES.to_string(),
+        kind: Some(crate::v1::component_descriptor::Kind::Policy(
+            crate::v1::PolicyDescriptor {
+                input_aggregates: strings(inputs),
+                output_aggregate: output.to_string(),
+                sends: strings(sends),
+            },
+        )),
+    }
+}
+
+/// A projector's descriptor: `name`, projecting `sources`.
+pub fn projector_descriptor<S: AsRef<str>>(
+    name: &str,
+    sources: &[S],
+) -> crate::v1::ComponentDescriptor {
+    crate::v1::ComponentDescriptor {
+        name: name.to_string(),
+        rules_version: TOY_RULES.to_string(),
+        kind: Some(crate::v1::component_descriptor::Kind::Projector(
+            crate::v1::ProjectorDescriptor {
+                input_aggregates: sources.iter().map(|s| s.as_ref().to_string()).collect(),
+            },
+        )),
+    }
+}
+
+/// The descriptor test policy `P` stands in for.
+pub fn declared_policy<P: DeclaredPolicy>() -> crate::v1::ComponentDescriptor {
+    use crate::policy::{CommandTarget, EventSources};
+    let inputs: Vec<&str> = <P::Sources as EventSources>::sources()
+        .into_iter()
+        .map(|(aggregate, _)| aggregate)
+        .collect();
+    let sends: Vec<String> = P::SENDS.iter().map(|t| t.full_name()).collect();
+    let sends: Vec<&str> = sends.iter().map(String::as_str).collect();
+    policy_descriptor(
+        P::NAME,
+        &inputs,
+        <P::Target as CommandTarget>::AGGREGATE,
+        &sends,
+    )
+}
+
+/// The descriptor a policy built as angzarr-router's `PolicyComponent`
+/// stands in for, its outputs going to `output`.
+pub fn component_descriptor(
+    policy: &impl crate::angzarr_router::router::PolicyComponent,
+    output: &str,
+) -> crate::v1::ComponentDescriptor {
+    policy_descriptor(
+        policy.name(),
+        policy.input_aggregates(),
+        output,
+        policy.sends(),
+    )
+}
+
+/// A test policy on a bus, as its descriptor declares it.
+pub fn bus_policy<P: DeclaredPolicy>(policy: P) -> crate::BusPolicy {
+    crate::BusPolicy::new(declared_policy::<P>(), policy).unwrap()
+}
+
+/// A policy built as angzarr-router's `PolicyComponent` on a bus, its
+/// outputs going to `output`.
+pub fn bus_component(
+    policy: impl crate::angzarr_router::router::PolicyComponent + 'static,
+    output: &str,
+) -> crate::BusPolicy {
+    crate::BusPolicy::described(component_descriptor(&policy, output), policy).unwrap()
+}
+
+/// Registering a test component with the descriptor its fixture traits
+/// stand in for.
+pub trait Declares {
+    fn declared_policy<P: DeclaredPolicy>(
+        &mut self,
+        policy: P,
+    ) -> Result<&mut Registry, Misconfigured>;
+
+    /// A policy built as angzarr-router's dispatch table, its name,
+    /// sources, target and sends its own.
+    fn dispatch_policy(
+        &mut self,
+        table: crate::angzarr_router::policy::PolicyDispatch,
+    ) -> Result<&mut Registry, Misconfigured>;
+
+    /// A policy built as angzarr-router's `PolicyComponent`, its outputs
+    /// going to `output`.
+    fn component_policy(
+        &mut self,
+        policy: impl crate::angzarr_router::router::PolicyComponent + 'static,
+        output: &str,
+    ) -> Result<&mut Registry, Misconfigured>;
+
+    /// A projector built as angzarr-router's `ProjectorHandler`, of
+    /// `sources`.
+    fn handler_projector(
+        &mut self,
+        sources: &[&str],
+        projector: impl crate::angzarr_router::router::ProjectorHandler + 'static,
+    ) -> Result<&mut Registry, Misconfigured>;
+}
+
+impl Declares for Registry {
+    fn declared_policy<P: DeclaredPolicy>(
+        &mut self,
+        policy: P,
+    ) -> Result<&mut Registry, Misconfigured> {
+        self.policy(declared_policy::<P>(), policy)
+    }
+
+    fn dispatch_policy(
+        &mut self,
+        table: crate::angzarr_router::policy::PolicyDispatch,
+    ) -> Result<&mut Registry, Misconfigured> {
+        let output = table.output_aggregate().to_string();
+        self.component_policy(table, &output)
+    }
+
+    fn component_policy(
+        &mut self,
+        policy: impl crate::angzarr_router::router::PolicyComponent + 'static,
+        output: &str,
+    ) -> Result<&mut Registry, Misconfigured> {
+        self.described_policy(component_descriptor(&policy, output), policy)
+    }
+
+    fn handler_projector(
+        &mut self,
+        sources: &[&str],
+        projector: impl crate::angzarr_router::router::ProjectorHandler + 'static,
+    ) -> Result<&mut Registry, Misconfigured> {
+        let descriptor = projector_descriptor(projector.name(), sources);
+        self.described_projector(descriptor, projector)
+    }
 }
 
 /// A toy aggregate's handlers, written against the state: its command
@@ -244,7 +446,7 @@ pub struct ToyCtx<'a, D: Aggregate> {
 /// [`ToyRefusal`], FAILED_PRECONDITION, and is kept for the caller), and
 /// its fact handler, which may not. Registered on the router's table by
 /// [`register`].
-pub trait Toy: Aggregate {
+pub trait Toy: Declared {
     fn decide(
         cmd: &Self::Command,
         state: &Self::State,
@@ -259,7 +461,7 @@ pub trait Toy: Aggregate {
 
 /// The router's context, with the kernel's instant and the aggregate's rules
 /// version, as a toy reads it.
-fn toy_ctx<'a, D: Aggregate>(cctx: &CommandContext) -> ToyCtx<'a, D> {
+fn toy_ctx<'a, D: Declared>(cctx: &CommandContext) -> ToyCtx<'a, D> {
     ToyCtx {
         stream: cctx.cover.clone().unwrap_or_default(),
         command_id: cctx.input_id.clone().unwrap_or_default(),
@@ -274,6 +476,15 @@ fn toy_ctx<'a, D: Aggregate>(cctx: &CommandContext) -> ToyCtx<'a, D> {
         rules_version: D::RULES_VERSION,
         aggregate: std::marker::PhantomData,
         head: cctx.next_sequence,
+        had_prior_events: cctx.had_prior_events,
+        expected_sequence: match &cctx.arm {
+            InputArm::Command {
+                provenance: Some(command_page::Provenance::Client(client)),
+            } => (client.handling.as_ref())
+                .and_then(|handling| handling.expected_sequence.as_ref())
+                .map(|sequence| sequence.sequence),
+            _ => None,
+        },
     }
 }
 
@@ -286,6 +497,14 @@ named!(
     }
 );
 
+/// The full names of every event of `D` (its `Event`'s types): what a toy
+/// declares each of its inputs may emit.
+fn every_event<D: Aggregate>() -> Vec<String> {
+    (<D::Event as Payload>::type_urls().iter())
+        .map(|url| crate::type_name(url).to_string())
+        .collect()
+}
+
 /// Every command of toy `D`, as its descriptor lists it: STRICT, declaring
 /// the toy refusal every toy refuses with.
 pub fn toy_commands<D: Aggregate>() -> Vec<crate::v1::CommandDescriptor> {
@@ -295,8 +514,8 @@ pub fn toy_commands<D: Aggregate>() -> Vec<crate::v1::CommandDescriptor> {
             type_name: crate::type_name(url).to_string(),
             conflict: crate::v1::ConflictMode::Unspecified as i32,
             refuses: vec![ToyRefusal::full_name()],
-            emits: crate::markup::every_event::<D>(),
-            root: None,
+            emits: every_event::<D>(),
+            ..Default::default()
         })
         .collect()
 }
@@ -318,7 +537,7 @@ pub fn recording(fact: &str, events: &[&str]) -> crate::v1::FactDescriptor {
     crate::v1::FactDescriptor {
         type_name: fact.to_string(),
         emits: events.iter().map(|e| e.to_string()).collect(),
-        root: None,
+        ..Default::default()
     }
 }
 
@@ -328,8 +547,8 @@ pub fn toy_facts<D: Aggregate>() -> Vec<crate::v1::FactDescriptor> {
     (<D::Fact as Payload>::type_urls().iter())
         .map(|url| crate::v1::FactDescriptor {
             type_name: crate::type_name(url).to_string(),
-            emits: crate::markup::every_event::<D>(),
-            root: None,
+            emits: every_event::<D>(),
+            ..Default::default()
         })
         .collect()
 }
@@ -374,14 +593,16 @@ pub fn handlers<D: Toy>() -> impl FnOnce(AggregateDispatch<D::State>) -> Aggrega
 
 /// Register toy `D` with `upcaster`, its handlers [`handlers`].
 pub fn register<D: Toy>(registry: &mut Registry, upcaster: Upcaster) -> Result<(), Misconfigured> {
-    registry.register::<D>(upcaster, handlers::<D>()).map(drop)
+    registry
+        .register::<D>(crate::toys::generated::<D>(), upcaster, handlers::<D>())
+        .map(drop)
 }
 
 /// The descriptor angzarr-build generates for typed aggregate `D` when a
 /// handler the kernel does not build serves it: of `kind`, under
 /// `rules_version`, a process manager's instance started by the `starting`
 /// types (full names).
-pub fn descriptor_of<D: Aggregate>(
+pub fn descriptor_of<D: Declared>(
     kind: crate::v1::ComponentKind,
     rules_version: &str,
     starting: &[&str],
@@ -395,7 +616,7 @@ pub fn descriptor_of<D: Aggregate>(
                 aggregate,
                 state,
                 starting_types: starting.iter().map(|t| t.to_string()).collect(),
-                events: crate::markup::every_event::<D>(),
+                events: every_event::<D>(),
                 ..Default::default()
             })
         }
@@ -412,6 +633,14 @@ pub fn descriptor_of<D: Aggregate>(
         rules_version: rules_version.to_string(),
         kind: Some(kind),
     }
+}
+
+/// The descriptor angzarr-build generates for aggregate `D` from its
+/// proto, at its rules version: what registers a toy, a component written
+/// by hand ([`Registry::register`]). (A fixture standing in for the
+/// generated descriptor: the toy's declarations, as its Rust lists them.)
+pub fn generated<D: Declared>() -> crate::v1::ComponentDescriptor {
+    descriptor_of::<D>(crate::v1::ComponentKind::Aggregate, D::RULES_VERSION, &[])
 }
 
 /// The registry every test runs: the three toys, each with an upcaster
@@ -432,6 +661,89 @@ pub fn registry_with_upcasters() -> Registry {
     register::<Shelf>(&mut registry, Upcaster::new("shelf-upcaster", "shelf")).unwrap();
     register::<Ledger>(&mut registry, Upcaster::new("ledger-upcaster", "ledger")).unwrap();
     registry
+}
+
+/// Register the account on `registry` as a process manager written by
+/// hand (the escape hatch, [`Registry::register`]): its descriptor a
+/// process manager's, started only by `Open`, its handlers the toy's own
+/// ([`handlers`]).
+pub fn register_account_process_manager(registry: &mut Registry) {
+    let descriptor = descriptor_of::<Account>(
+        crate::v1::ComponentKind::ProcessManager,
+        Account::RULES_VERSION,
+        &["toy.account.cmd.v1.Open"],
+    );
+    registry
+        .register::<Account>(
+            descriptor,
+            Upcaster::new("account-upcaster", "account"),
+            handlers::<Account>(),
+        )
+        .unwrap();
+}
+
+// ---------------------------------------------------------------- domain types
+
+/// The ledger's command and the toys' refusal as domain types, each beside
+/// the wire message it travels as ([`crate::markup::DomainMessage`]): what
+/// markup's typed readers (a refused policy's command and refusal, a typed
+/// refusal's object, `decode_message`) take. (A fixture standing in for
+/// angzarr-codegen's domain layer.)
+pub mod domain {
+    use crate::markup::DomainMessage;
+    use crate::WireError;
+
+    /// The ledger's `Record`, as a domain type.
+    #[derive(Clone, PartialEq, Debug)]
+    pub struct Record {
+        pub source_sequence: u64,
+        pub cents: i64,
+    }
+
+    impl DomainMessage for Record {
+        type Wire = super::ledger::Record;
+
+        fn to_wire(&self) -> super::ledger::Record {
+            super::ledger::Record {
+                source_sequence: self.source_sequence,
+                cents: self.cents,
+            }
+        }
+
+        fn from_wire(wire: super::ledger::Record) -> Result<Self, WireError> {
+            Ok(Record {
+                source_sequence: wire.source_sequence,
+                cents: wire.cents,
+            })
+        }
+    }
+
+    /// The toys' refusal, as a domain type: one with no code is no
+    /// refusal, so a wire value without one is refused.
+    #[derive(Clone, PartialEq, Debug)]
+    pub struct Refusal {
+        pub code: String,
+    }
+
+    impl DomainMessage for Refusal {
+        type Wire = super::ToyRefusal;
+
+        fn to_wire(&self) -> super::ToyRefusal {
+            super::ToyRefusal {
+                code: self.code.clone(),
+            }
+        }
+
+        fn from_wire(wire: super::ToyRefusal) -> Result<Self, WireError> {
+            match wire.code.is_empty() {
+                true => Err(WireError::Missing {
+                    message: "toy.v1.ToyRefusal",
+                    field: "code",
+                }),
+                false => Ok(Refusal { code: wire.code }),
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- the account
@@ -732,15 +1044,6 @@ impl Aggregate for Account {
     type Rejection = Refused;
 
     const NAME: &'static str = "account";
-    const RULES_VERSION: &'static str = "v2";
-
-    fn commands() -> Vec<crate::v1::CommandDescriptor> {
-        toy_commands::<Self>()
-    }
-
-    fn facts() -> Vec<crate::v1::FactDescriptor> {
-        toy_facts::<Self>()
-    }
 
     fn apply(s: &mut AccountState, e: &AccountEvent, _: &crate::PageContext<'_>) {
         APPLIED.with(|applied| applied.set(applied.get() + 1));
@@ -757,6 +1060,16 @@ impl Aggregate for Account {
                 s.received.insert(r.external_id.clone(), r.clone());
             }
         }
+    }
+}
+
+impl crate::toys::Declared for Account {
+    const RULES_VERSION: &'static str = "v2";
+    fn commands() -> Vec<crate::v1::CommandDescriptor> {
+        toy_commands::<Self>()
+    }
+    fn facts() -> Vec<crate::v1::FactDescriptor> {
+        toy_facts::<Self>()
     }
 }
 
@@ -1029,15 +1342,6 @@ impl Aggregate for Shelf {
     type Rejection = Infallible;
 
     const NAME: &'static str = "shelf";
-    const RULES_VERSION: &'static str = "v1";
-
-    fn commands() -> Vec<crate::v1::CommandDescriptor> {
-        toy_commands::<Self>()
-    }
-
-    fn facts() -> Vec<crate::v1::FactDescriptor> {
-        toy_facts::<Self>()
-    }
 
     fn apply(s: &mut ShelfState, e: &ShelfEvent, _: &crate::PageContext<'_>) {
         match e {
@@ -1052,6 +1356,16 @@ impl Aggregate for Shelf {
             }
             ShelfEvent::Noted(note) => s.notes = note.clone(),
         }
+    }
+}
+
+impl crate::toys::Declared for Shelf {
+    const RULES_VERSION: &'static str = "v1";
+    fn commands() -> Vec<crate::v1::CommandDescriptor> {
+        toy_commands::<Self>()
+    }
+    fn facts() -> Vec<crate::v1::FactDescriptor> {
+        toy_facts::<Self>()
     }
 }
 
@@ -1227,19 +1541,20 @@ impl Aggregate for Ledger {
     type Rejection = TooLarge;
 
     const NAME: &'static str = "ledger";
-    const RULES_VERSION: &'static str = "v1";
-
-    fn commands() -> Vec<crate::v1::CommandDescriptor> {
-        toy_commands::<Self>()
-    }
-
-    fn facts() -> Vec<crate::v1::FactDescriptor> {
-        toy_facts::<Self>()
-    }
 
     fn apply(s: &mut LedgerState, e: &ledger::Recorded, _: &crate::PageContext<'_>) {
         s.next_source = e.source_sequence + 1;
         s.total += e.cents;
+    }
+}
+
+impl crate::toys::Declared for Ledger {
+    const RULES_VERSION: &'static str = "v1";
+    fn commands() -> Vec<crate::v1::CommandDescriptor> {
+        toy_commands::<Self>()
+    }
+    fn facts() -> Vec<crate::v1::FactDescriptor> {
+        toy_facts::<Self>()
     }
 }
 
@@ -1268,11 +1583,8 @@ pub fn ledger_root() -> Uuid {
 pub struct Bookkeeping;
 
 impl Policy for Bookkeeping {
-    const NAME: &'static str = "bookkeeping";
     type Sources = Account;
     type Target = Ledger;
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -1290,6 +1602,12 @@ impl Policy for Bookkeeping {
         };
         Ok(Some(Commands::none().send(ledger_root(), &record)))
     }
+}
+
+impl crate::toys::DeclaredPolicy for Bookkeeping {
+    const NAME: &'static str = "bookkeeping";
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 }
 
 /// The plain sequence of the event `ctx`'s policy reacts to.
@@ -1509,11 +1827,8 @@ pub fn reason(code: &str, args: &[(&str, &str)]) -> crate::v1::angzarr_dead_lett
 pub struct Unlucky;
 
 impl crate::Policy for Unlucky {
-    const NAME: &'static str = "unlucky";
     type Sources = Account;
     type Target = Ledger;
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 
     fn on_event(
         &self,
@@ -1536,6 +1851,12 @@ impl crate::Policy for Unlucky {
             crate::markup::Commands::none().send(ledger_root(), &record),
         ))
     }
+}
+
+impl crate::toys::DeclaredPolicy for Unlucky {
+    const NAME: &'static str = "unlucky";
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 }
 
 /// The one letter of `letters`.
@@ -1572,6 +1893,7 @@ pub fn assert_letter(
 /// What every kernel test over a store uses: the store, the helpers that
 /// read it, and the ports' traits, so their methods are in scope.
 pub mod prelude {
+    pub use super::Declares as _;
     pub use super::{pages, position, slice, sref, streams, MemoryStore, Ready};
     #[cfg(feature = "purge")]
     pub use crate::Purge;

@@ -48,6 +48,10 @@ pub enum ProtoError {
         name: String,
         command: String,
     },
+    /// The state `message` of an aggregate or a process manager does not
+    /// end in `State`: its component's interface, named for it less that
+    /// suffix, would take its own name. `name` is the one to give it.
+    StateName { message: String, name: String },
     /// A domain type `message` takes `name`, which the generated domain
     /// layer gives `component`'s interface or its facts' choice.
     InterfaceName {
@@ -76,6 +80,7 @@ impl Diagnostic for ProtoError {
             ProtoError::ReservedName { .. } => code!("reserved-name"),
             ProtoError::RefusalChoiceName { .. } => code!("refusal-choice-name"),
             ProtoError::InterfaceName { .. } => code!("interface-name"),
+            ProtoError::StateName { .. } => code!("state-name"),
         }
     }
 
@@ -106,6 +111,7 @@ impl Diagnostic for ProtoError {
                 name,
                 component,
             } => texts![message, name, component],
+            E::StateName { message, name } => texts![message, name],
         }
     }
 }
@@ -148,6 +154,10 @@ pub(super) fn samples() -> Vec<ProtoError> {
             message: text("message"),
             name: text("name"),
             component: text("component"),
+        },
+        E::StateName {
+            message: text("message"),
+            name: text("name"),
         },
     ]
 }

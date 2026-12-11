@@ -9,7 +9,11 @@ use std::fmt;
 
 use angzarr_embedded::angzarr_router::aggregate::{AggregateDispatch, Emit};
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic, Report};
-use angzarr_embedded::v1::{command_page, ClientProvenance, CommandBook, CommandPage, Cover, Uuid};
+use angzarr_embedded::v1::{
+    command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
+    CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventDescriptor, StateDescriptor,
+    Uuid,
+};
 use angzarr_embedded::{
     pack, Aggregate, Any, PageContext, Payload, PayloadError, Registry, Sampled, State, Timestamp,
     Upcaster,
@@ -119,21 +123,38 @@ impl Aggregate for Tally {
     type Fact = Infallible;
     type Event = Added;
     type Rejection = Never;
-    const RULES_VERSION: &'static str = "v1";
     const NAME: &'static str = AGGREGATE;
 
     fn apply(state: &mut Count, event: &Added, _: &PageContext<'_>) {
         state.n += event.n;
     }
+}
 
-    /// Add, emitting Added: the run-time check holds every answer to it.
-    fn commands() -> Vec<angzarr_embedded::v1::CommandDescriptor> {
-        use angzarr_embedded::Payload as _;
-        vec![angzarr_embedded::v1::CommandDescriptor {
-            type_name: angzarr_embedded::type_name(&Add::type_urls()[0]).to_string(),
-            emits: angzarr_embedded::markup::every_event::<Tally>(),
-            ..Default::default()
-        }]
+/// The tally's descriptor, as angzarr-build generates it from its proto
+/// (the tally is written by hand, so its declarations are its
+/// descriptor's): Add, emitting Added, which the run-time check holds every
+/// answer to.
+fn descriptor() -> ComponentDescriptor {
+    use prost::Name as _;
+    ComponentDescriptor {
+        name: AGGREGATE.to_string(),
+        rules_version: "v1".to_string(),
+        kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
+            aggregate: AGGREGATE.to_string(),
+            state: Some(StateDescriptor {
+                type_name: Count::full_name(),
+            }),
+            commands: vec![CommandDescriptor {
+                type_name: Add::full_name(),
+                emits: vec![Added::full_name()],
+                ..CommandDescriptor::default()
+            }],
+            events: vec![EventDescriptor {
+                type_name: Added::full_name(),
+                ..EventDescriptor::default()
+            }],
+            facts: Vec::new(),
+        })),
     }
 }
 
@@ -142,6 +163,7 @@ pub fn registry() -> Registry {
     let mut registry = Registry::new();
     registry
         .register::<Tally>(
+            descriptor(),
             Upcaster::new("tally-up", AGGREGATE),
             |table: AggregateDispatch<Count>| {
                 table.on_command("tally.v1.Add", |any, _, _| {

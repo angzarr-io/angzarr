@@ -27,18 +27,13 @@ use crate::common::{
 use crate::model::{DURATION, Package, TIMESTAMP, UUID};
 
 /// The runtime crate the generated code targets, as its Rust identifier:
-/// every path into it, the macros crate's name (`<RUNTIME>_macros`) and the
-/// prose naming it in generated docs are built from this one name.
+/// every path into it and the prose naming it in generated docs are built
+/// from this one name.
 pub(crate) const RUNTIME: &str = "angzarr_embedded";
 
 /// The runtime crate's identifier.
 pub(crate) fn runtime() -> syn::Ident {
     format_ident!("{RUNTIME}")
-}
-
-/// The runtime's markup macros crate's identifier.
-pub(crate) fn runtime_macros() -> syn::Ident {
-    format_ident!("{RUNTIME}_macros")
 }
 
 /// `::<runtime>`, the runtime's crate root: the API the generated code is
@@ -51,7 +46,7 @@ pub(crate) fn root() -> TokenStream {
 /// The markup domain layer for one package: its domain types with their
 /// wire conversions, a `DomainMessage` impl for every input, event and
 /// refusal of its components, and each component's command and event enums
-/// with their `Payload` impls. No `State` impl: the markup generates it.
+/// with their `Payload` impls. No `State` impl: the adapters implement it.
 /// The package whose layer is being written, and where every package's
 /// code is.
 struct Layer<'a> {
@@ -143,6 +138,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
             &format!(" A command of {}.", component.name),
         ));
         items.extend(output_enum(component));
+        items.extend(crate::decided::items(component));
         items.extend(fact_enum(component));
         items.extend(plain_enum(
             &format_ident!("{}Event", component.name),
@@ -403,6 +399,13 @@ fn handler_reexports() -> TokenStream {
         /// Why an aggregate's or a process manager's `restore` refuses a
         /// snapshot: a diagnostic key and its args, never text.
         pub use #root::markup::Report;
+
+        /// What a policy's reaction returns, built by value: `send` for an
+        /// input naming its own stream by its `(root)` field, `send_to` with
+        /// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
+        /// `natural` from a key) for one naming none. Each compiles only for
+        /// what the policy's `sends` lists.
+        pub use #root::markup::{AggregateRoot, Outputs};
     }
 }
 
@@ -558,6 +561,13 @@ fn refusal_diagnostic(message: &MessageDescriptor) -> TokenStream {
             }
         }
 
+        /// This refusal, packed as the kernel answers it.
+        impl ::core::convert::From<#name> for ::angzarr_embedded::markup::TypedRefusal {
+            fn from(refusal: #name) -> Self {
+                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+            }
+        }
+
         impl ::std::fmt::Display for #name {
             fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                 f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
@@ -578,7 +588,7 @@ fn refusal_diagnostic(message: &MessageDescriptor) -> TokenStream {
 
 /// What a command naming several `refuses` types refuses with: one of
 /// them, each `From` its type, its diagnostic the chosen one's, and
-/// `widen`, which hands the adapter's markup its own choice.
+/// `Into<TypedRefusal>`, the chosen one packed, as the kernel answers it.
 fn refusal_choice(input: &crate::model::Input) -> TokenStream {
     let name = format_ident!("{}", refusal_choice_name(&input.message));
     let types: Vec<syn::Ident> = input.refuses.iter().map(|r| ident(r.name())).collect();
@@ -599,19 +609,11 @@ fn refusal_choice(input: &crate::model::Input) -> TokenStream {
             }
         )*
 
-        impl #name {
-            /// `failed`, its refusal converted by the chosen type's own
-            /// `Into`: what the generated adapter hands the markup.
-            pub fn widen<Y>(failed: Failed<#name>) -> Failed<Y>
-            where
-                #(#types: Into<Y>,)*
-            {
-                match failed {
-                    Failed::Rejected(rejection) => Failed::Rejected(match rejection {
-                        #(#name::#types(refusal) => refusal.into(),)*
-                    }),
-                    Failed::Bug(report) => Failed::Bug(report),
-                    Failed::RetryableBug { status, report } => Failed::RetryableBug { status, report },
+        /// The chosen refusal, packed as the kernel answers it.
+        impl ::core::convert::From<#name> for ::angzarr_embedded::markup::TypedRefusal {
+            fn from(choice: #name) -> Self {
+                match choice {
+                    #(#name::#types(refusal) => ::angzarr_embedded::markup::TypedRefusal::of(&refusal),)*
                 }
             }
         }
@@ -699,8 +701,8 @@ fn field_arg(field: &FieldDescriptor) -> Option<TokenStream> {
 
 /// An enum of `messages`, one variant each, named as its type, with a
 /// `From` of each type and its `Payload`: the aggregate's one nameable payload
-/// set, which the markup takes (`command = ..`, `event = ..`) instead of
-/// writing its own. Its `Payload` stands on markup's public functions, so
+/// set, which the adapters' `Aggregate` names as its `Command` and
+/// `Event`. Its `Payload` stands on markup's public functions, so
 /// writing the enum by hand is writing the same code.
 fn plain_enum(name: &syn::Ident, messages: &[MessageDescriptor], doc: &str) -> TokenStream {
     let variants: Vec<syn::Ident> = messages.iter().map(|m| ident(m.name())).collect();
@@ -776,7 +778,8 @@ fn output_enum(component: &crate::model::Component) -> TokenStream {
 /// variant per fact, each `From` its type; what a policy's translating
 /// callback answers this aggregate, its source, with. It is a
 /// `markup::Translation` for any source ingesting each of its facts, so the
-/// markup packs whichever it holds.
+/// markup packs whichever it holds; and, a `Payload`, the adapters'
+/// `Aggregate`'s `Fact`, which the kernel decodes.
 fn fact_enum(component: &crate::model::Component) -> TokenStream {
     let Some(name) = crate::scaffold::fact_choice(component) else {
         return quote!();
@@ -791,9 +794,11 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
     let root = root();
     let m = quote!(#root::markup);
     let doc = format!(
-        " A fact of {}: what a policy sourced from it translates a refusal into.",
+        " A fact of {}: what a policy sourced from it translates a refusal into, \
+         and the facts the kernel decodes for it.",
         component.name
     );
+    let payload = payload(&name, &facts);
     quote! {
         #[doc = #doc]
         #[derive(Clone, Debug, PartialEq)]
@@ -806,6 +811,8 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
                 }
             }
         )*
+
+        #payload
 
         impl<S> #m::Translation<S> for #name
         where
@@ -820,42 +827,60 @@ fn fact_enum(component: &crate::model::Component) -> TokenStream {
     }
 }
 
-/// The choices of what `policy` sends `target` (decision 14.126), as
-/// source for the target's layer: `<Policy>Output`, exactly what it
-/// sends, each `From` its type, the one thing its reactions return; and,
-/// when a command it sends can refuse, what its one refusal callback is
-/// handed: `<Policy>Command`, exactly the sent commands that can refuse,
-/// and `<Policy>Refusal`, exactly their refusal messages, each once, with
-/// `read`, which reads both from the refused answer. Matching either is
-/// exhaustive, so an arm missing from the callback does not compile.
+/// The choices `policy`'s one refusal callback is handed, when a command
+/// it sends `target` can refuse (decision 14.126), as source for the
+/// target's layer: `<Policy>Command`, exactly the sent commands that can
+/// refuse, and `<Policy>Refusal`, exactly their refusal messages, each
+/// once, with `read`, which reads both from the refused answer. Matching
+/// either is exhaustive, so an arm missing from the callback does not
+/// compile. What its reactions send is held by `markup::Sends`.
 pub(crate) fn policy_choices(
     policy: &crate::model::Component,
     target: &crate::model::Component,
 ) -> String {
-    let output = format_ident!("{}", output_name(policy));
-    let sends: Vec<syn::Ident> = crate::common::sent(policy, target)
-        .map(|i| ident(i.message.name()))
-        .collect();
-    let doc = format!(
-        " What {} sends {}: exactly its sends, commands and facts, each sent in its arm.",
-        policy.name, target.name
-    );
-    let mut items = quote! {
-        #[doc = #doc]
-        #[derive(Clone, Debug, PartialEq)]
-        pub enum #output { #(#sends(#sends)),* }
+    let marker = sends_marker(policy, target);
+    let choices = sent_refusal_choices(policy, target);
+    let items = quote! {
+        #marker
 
-        #(
-            impl From<#sends> for #output {
-                fn from(value: #sends) -> Self {
-                    #output::#sends(value)
-                }
-            }
-        )*
+        #choices
     };
-    items.extend(sent_refusal_choices(policy, target));
+    if items.is_empty() {
+        return String::new();
+    }
     let file: syn::File = syn::parse2(items).expect("the emitter writes valid Rust");
     prettyplease::unparse(&file)
+}
+
+/// The name of `policy`'s sends marker, `<Policy>Sends`: the type its
+/// reactions' `Outputs` carry.
+pub(crate) fn sends_marker_name(policy: &crate::model::Component) -> String {
+    format!("{}Sends", policy.name)
+}
+
+/// What `policy` sends (`markup::Sends`), the marker its reactions'
+/// `Outputs` carry: an uninhabited type implementing `Sends<C>` for each
+/// input of `target` its `sends` lists, and for `Unsendable`, so even one
+/// output is held by the bound. It is the domain layer's, not any
+/// implementation's: every implementation of the policy sends exactly what
+/// the proto declares, and no Rust code beside the proto adds a send.
+fn sends_marker(policy: &crate::model::Component, target: &crate::model::Component) -> TokenStream {
+    let marker = format_ident!("{}", sends_marker_name(policy));
+    let root = root();
+    let sent: Vec<syn::Ident> = crate::common::sent(policy, target)
+        .map(|i| format_ident!("{}", i.message.name()))
+        .collect();
+    let doc = format!(
+        " What {} sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.",
+        policy.name
+    );
+    quote! {
+        #[doc = #doc]
+        pub enum #marker {}
+
+        #(impl #root::markup::Sends<#sent> for #marker {})*
+        impl #root::markup::Sends<#root::markup::Unsendable> for #marker {}
+    }
 }
 
 /// `<Policy>Command` and `<Policy>Refusal` of [`policy_choices`], when a

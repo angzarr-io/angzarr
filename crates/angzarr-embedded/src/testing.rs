@@ -153,8 +153,8 @@ impl<D: Aggregate> Harness<D> {
 
     /// **Given**: `events` recorded on the stream, one write at the next
     /// sample, stamped as the kernel stamps a command's events (its
-    /// sample's command id their cause and correlation, `D`'s rules
-    /// version, the sample's instant).
+    /// sample's command id their cause and correlation, the rules version
+    /// `D` is registered at, the sample's instant).
     pub fn given(&mut self, events: impl IntoIterator<Item = D::Event>) -> &mut Harness<D> {
         let sampled = self.samples.next_sample();
         let stream = StreamRef::try_from(&self.cover).expect("a well-formed cover");
@@ -167,7 +167,11 @@ impl<D: Aggregate> Harness<D> {
             })),
             correlation_id: Some(sampled.command_id),
             recorded_at: Some(sampled.now),
-            rules_version: D::RULES_VERSION.to_string(),
+            rules_version: self
+                .registry
+                .catalog()
+                .rules_version(D::NAME)
+                .unwrap_or_default(),
         };
         let pages: Vec<EventPage> = (head..)
             .zip(events)

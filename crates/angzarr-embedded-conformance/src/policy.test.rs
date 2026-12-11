@@ -1,6 +1,7 @@
 //! A policy's business process, as its coordinator sees it: a scripted
 //! angzarr-router `PolicyComponent`, registered with
-//! `Registry::policy_component` as a child's would be. It answers each
+//! `Registry::described_policy` as a child's would be, by the descriptor
+//! its definition stands in for. It answers each
 //! trigger with the outputs its reactions name, as business code returns
 //! them (a root and a payload in the arm of its kind, decision 14.78), and
 //! answers a refusal with the outputs its ReactToRefusal callback makes, as

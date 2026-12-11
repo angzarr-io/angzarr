@@ -7,6 +7,7 @@
 //! command (`Handle`) and fact (`Record`) it is handed and answers with
 //! what the test gave it.
 
+use crate::toys::Declares as _;
 use std::sync::{Arc, Mutex};
 
 use angzarr_router::cpb::{
@@ -467,7 +468,7 @@ fn a_policy_step_into_a_remote_aggregate_goes_to_its_coordinator() {
     let coordinator =
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let mut registry = registry_with(&coordinator);
-    registry.policy_dispatch(till_to_bank()).unwrap();
+    registry.dispatch_policy(till_to_bank()).unwrap();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring"));
@@ -538,7 +539,7 @@ fn a_policy_of_a_remote_aggregates_events_is_refused() {
     let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let mut registry = registry_with(&coordinator);
     let refused = registry
-        .policy_dispatch(till_policy("bank-till", "bank"))
+        .dispatch_policy(till_policy("bank-till", "bank"))
         .err()
         .map(|e| e.to_string());
     assert_eq!(
@@ -553,7 +554,7 @@ fn a_projector_of_a_remote_aggregates_events_is_refused() {
     let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let mut registry = registry_with(&coordinator);
     let refused = registry
-        .projector_handler(&["till", "bank"], Quiet)
+        .handler_projector(&["till", "bank"], Quiet)
         .err()
         .map(|e| e.to_string());
     assert_eq!(
@@ -570,13 +571,13 @@ fn routing_remote_an_aggregate_whose_events_a_component_here_handles_is_refused(
     let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let mut registry = Registry::new();
     registry
-        .policy_dispatch(till_policy("bank-till", "bank"))
+        .dispatch_policy(till_policy("bank-till", "bank"))
         .unwrap();
     registry
-        .projector_handler(&["till", "ledger"], Quiet)
+        .handler_projector(&["till", "ledger"], Quiet)
         .unwrap();
     registry
-        .policy_dispatch(till_policy("till-till", "till"))
+        .dispatch_policy(till_policy("till-till", "till"))
         .unwrap();
     assert_eq!(
         registry.remote("bank", coordinator.clone()).err(),
@@ -640,7 +641,7 @@ fn a_remote_policy_step_carries_its_triggers_correlation() {
     let coordinator =
         FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, deposited()));
     let mut registry = registry_with(&coordinator);
-    registry.policy_dispatch(till_to_bank()).unwrap();
+    registry.dispatch_policy(till_to_bank()).unwrap();
     let log = MemoryDeadLetters::new();
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring")).correlated(6);
     Kernel::new(&registry)

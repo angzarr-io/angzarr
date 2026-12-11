@@ -12,14 +12,11 @@
 //! Built once at start-up and shared: it is `Send + Sync`.
 
 use std::any::Any as AnyType;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use angzarr_proto::v1::{
-    component_descriptor, AggregateDescriptor, ComponentDescriptor, ProcessManagerDescriptor,
-};
+use angzarr_proto::v1::ComponentDescriptor;
 use angzarr_router::aggregate::AggregateDispatch;
-use angzarr_router::policy::PolicyDispatch;
 use angzarr_router::router::{
     self as router, DynCommandHandler, DynPolicyComponent, DynProjectorHandler,
 };
@@ -27,6 +24,7 @@ use angzarr_router::router::{
 use super::aggregate::{Aggregate, State};
 use super::catalog::{aggregate_of, Catalog, Description};
 use super::error::UpcastChainError;
+use super::hatch::{DescribedPolicy, DescribedProjector};
 use super::markup::{self, AsyncProjector};
 use super::misconfigured::Misconfigured;
 use super::payload::Payload;
@@ -60,7 +58,7 @@ struct Handler {
 }
 
 /// A registered projector: the projector port, angzarr-router's
-/// `ProjectorHandler` (a marked-up one through [`markup::Projected`]),
+/// `ProjectorHandler` (a generated one through [`markup::Projected`]),
 /// with the aggregates whose committed events it is run for.
 pub(crate) struct ProjectorEntry {
     pub(crate) name: String,
@@ -124,31 +122,36 @@ impl Registry {
         &self.catalog
     }
 
-    /// Register `D` under `D::NAME`, at its rules version
-    /// (`D::RULES_VERSION`, stamped on every event), its upcaster (for
-    /// events and, discouraged, commands), and its handlers: `handlers`
-    /// registers them on the router's table for `D` (`AggregateDispatch`,
-    /// over `D::State`, already folding through `D`, and offering and
-    /// restoring snapshots through `D::State`), with `on_command` and `on_fact`. Listed by the descriptor `D`
-    /// generates (its state its anchor's, `D::State::Anchor`), and refused as a
-    /// child's descriptor is.
+    /// Register `D`, an aggregate or process manager written by hand on the
+    /// untyped traits (the escape hatch, [`GeneratedDescriptors`](super::GeneratedDescriptors)),
+    /// as `descriptor`, its generated descriptor (found by its proto
+    /// component name), declares it: its kind, its rules version (stamped on
+    /// every event), its commands' and facts' `emits` and `refuses`, a
+    /// process manager's starting types: `D` declares nothing of itself
+    /// (ruling R9). Its upcaster reads its old events (and, discouraged,
+    /// commands), and `handlers` registers its handlers on the router's
+    /// table for `D` (`AggregateDispatch`, over `D::State`, already folding
+    /// through `D` and offering and restoring snapshots through `D::State`),
+    /// with `on_command` and `on_fact`. Refused as a child's descriptor is,
+    /// and for a descriptor of another aggregate than `D::NAME`
+    /// ([`Misconfigured::DescriptorNoAggregate`]).
     pub fn register<D: Aggregate>(
         &mut self,
+        descriptor: ComponentDescriptor,
         upcaster: Upcaster,
         handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>,
     ) -> Result<&mut Self, Misconfigured> {
         let fresh: Factory<D::State> = Arc::new(D::State::default);
-        self.typed::<D>(upcaster, fresh, None, handlers)
+        self.typed::<D>(descriptor, upcaster, fresh, handlers)
     }
 
-    /// Register typed `D`, built fresh by `fresh`, a process manager if it
-    /// has `starting` types (its descriptor's), its handlers registered by
-    /// `handlers`.
+    /// Register typed `D` as `descriptor` declares it, built fresh by
+    /// `fresh`, its handlers registered by `handlers`.
     fn typed<D: Aggregate>(
         &mut self,
+        descriptor: ComponentDescriptor,
         upcaster: Upcaster,
         fresh: Factory<D::State>,
-        starting: Option<BTreeSet<String>>,
         handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>,
     ) -> Result<&mut Self, Misconfigured> {
         let aggregate = D::NAME.to_string();
@@ -158,34 +161,19 @@ impl Registry {
                 upcaster: upcaster.aggregate().to_string(),
             });
         }
-        let state = markup::state_descriptor::<<D::State as State>::Anchor>();
-        let kind = match starting {
-            Some(starting) => {
-                component_descriptor::Kind::ProcessManager(ProcessManagerDescriptor {
-                    aggregate: aggregate.clone(),
-                    state: Some(state),
-                    starting_types: starting.into_iter().collect(),
-                    events: markup::every_event::<D>(),
-                    ..ProcessManagerDescriptor::default()
-                })
-            }
-            None => component_descriptor::Kind::Aggregate(AggregateDescriptor {
-                aggregate: aggregate.clone(),
-                state: Some(state),
-                commands: D::commands(),
-                events: D::events(),
-                facts: D::facts(),
-            }),
-        };
-        let descriptor = ComponentDescriptor {
-            name: aggregate.clone(),
-            rules_version: D::RULES_VERSION.to_string(),
-            kind: Some(kind),
-        };
+        if aggregate_of(&descriptor).is_some_and(|named| named != aggregate) {
+            return Err(Misconfigured::DescriptorNoAggregate {
+                component: descriptor.name.clone(),
+                kind: super::misconfigured::kind_of(&descriptor)
+                    .as_str_name()
+                    .to_string(),
+            });
+        }
+        let rules_version = descriptor.rules_version.clone();
         let upcaster = Arc::new(upcaster);
         let port: Arc<dyn UpcastPort> = upcaster.clone();
         self.catalog.list_aggregate(descriptor, Some(port))?;
-        let table = route::table::<D>(Arc::clone(&fresh));
+        let table = route::table::<D>(Arc::clone(&fresh), &rules_version);
         let probe = Arc::clone(&fresh);
         let restores = move |any: &prost_types::Any| {
             use prost::Message;
@@ -275,104 +263,78 @@ impl Registry {
         Ok(self)
     }
 
-    /// Register the marked-up aggregate `D` (angzarr-embedded-macros' `#[aggregate]`)
-    /// with `factory`, which builds every fresh instance: `D::default` for
-    /// one with no configuration, or a closure over immutable reference
-    /// configuration (`registry.aggregate::<Wallet>(move || Wallet::with(config.clone()))`).
-    /// Replay starts from its output, and resuming from a snapshot builds
-    /// from it, then [restores](super::State::restore), so the configuration
-    /// survives. The factory is called once per stream and reads nothing
-    /// that changes.
+    /// Register the generated aggregate or process manager `D`
+    /// (angzarr-codegen's adapter) as `descriptor`, its generated
+    /// descriptor, declares it, with `factory`, which builds every fresh
+    /// instance: `D::default` for one with no configuration, or a closure
+    /// over immutable reference configuration. Replay starts from its
+    /// output, and resuming from a snapshot builds from it, then
+    /// [restores](super::State::restore), so the configuration survives.
+    /// The factory is called once per stream and reads nothing that
+    /// changes.
     ///
-    /// Its handlers are the router's table its markup generates
-    /// ([`Routed`](super::markup::Routed)), its rules version its crate's
-    /// build version (`D::RULES_VERSION`, which the markup gives as
-    /// `CARGO_PKG_VERSION`), and its upcaster an empty one
-    /// ([`Registry::aggregate_upcast`] gives one). Refused as
-    /// [`Registry::register`] refuses an aggregate.
+    /// Its kind, rules version, commands' and facts' `emits`, `refuses`,
+    /// conflict modes and roots, its events' commuting, and a process
+    /// manager's starting types (only a starting input type may start an
+    /// instance) are the descriptor's (ruling R9: the proto is the only
+    /// declaration). Its handlers are its adapter's table
+    /// ([`Routed`](super::markup::Routed)), and its upcaster an empty one: its
+    /// old events are upcast through a port ([`Registry::upcast_with`]).
+    /// Refused as [`Registry::register`] refuses an aggregate.
     pub fn aggregate<D>(
         &mut self,
+        descriptor: ComponentDescriptor,
         factory: impl Fn() -> D + Send + Sync + 'static,
     ) -> Result<&mut Self, Misconfigured>
     where
         D: Aggregate<State = D> + markup::Routed,
     {
-        self.aggregate_upcast::<D>(factory, Upcaster::new(D::NAME, D::NAME))
-    }
-
-    /// [`Registry::aggregate`], its old events read through `upcaster`
-    /// (whose aggregate must be `D::NAME`).
-    pub fn aggregate_upcast<D>(
-        &mut self,
-        factory: impl Fn() -> D + Send + Sync + 'static,
-        upcaster: Upcaster,
-    ) -> Result<&mut Self, Misconfigured>
-    where
-        D: Aggregate<State = D> + markup::Routed,
-    {
-        self.typed::<D>(upcaster, Arc::new(factory), None, D::route)
-    }
-
-    /// Register the marked-up process manager `P` (`#[process_manager]`)
-    /// with `factory`, which builds every fresh instance. A process manager
-    /// is an aggregate, registered as [`Registry::aggregate`] registers one
-    /// (its crate's build version, an empty upcaster), on the router's
-    /// process-manager table: only a starting input type may start an
-    /// instance.
-    pub fn process_manager<P>(
-        &mut self,
-        factory: impl Fn() -> P + Send + Sync + 'static,
-    ) -> Result<&mut Self, Misconfigured>
-    where
-        P: super::markup::ProcessManager + markup::Routed,
-    {
-        // Its starting types are its markup's (the inputs marked `starts`),
-        // as its generated descriptor lists them.
-        let starting = P::STARTS.iter().map(|t| t.full_name()).collect();
-        self.typed::<P>(
-            Upcaster::new(P::NAME, P::NAME),
+        self.typed::<D>(
+            descriptor,
+            Upcaster::new(D::NAME, D::NAME),
             Arc::new(factory),
-            Some(starting),
-            P::route,
+            D::route,
         )
     }
 
-    /// Register `policy`, written by hand or marked up (`#[policy]`), as the
-    /// router's table for it ([`PolicyDispatch`]): ONE list, in
-    /// registration order, which is the order the kernel runs every policy
-    /// of a source in, for each of its events. Refused for a name
-    /// registered already ([`Misconfigured::ComponentRegistered`]) and for
-    /// a remote aggregate's events ([`Misconfigured::RemoteSource`]).
-    pub fn policy<P: super::Policy>(&mut self, policy: P) -> Result<&mut Self, Misconfigured> {
-        let dispatch = super::policy::dispatch(policy)?;
-        let output_aggregate = dispatch.output_aggregate().to_string();
-        self.push_policy(Box::new(dispatch), output_aggregate)
-    }
-
-    /// Register a policy built as angzarr-router's dispatch table, written
-    /// by hand: in the ONE list, beside every other policy, its source its
-    /// input aggregate and its target its output aggregate. Its refused commands
-    /// are answered by its ReactToRefusal. Refused as [`Registry::policy`] is.
-    pub fn policy_dispatch(
+    /// Register the generated policy `policy` as `descriptor`, its
+    /// generated descriptor, declares it: its name, sources, target and
+    /// `sends` the descriptor's, its reactions the adapter's
+    /// ([`Policy`](super::Policy)), each event of its sources handed to it.
+    /// In the ONE list, in registration order, which is the order the kernel
+    /// runs every policy of a source in, for each of its events. Refused for
+    /// a descriptor that is not a policy's
+    /// ([`Misconfigured::DescriptorOfAnotherKind`]) or names another target
+    /// than `P`'s ([`Misconfigured::DescriptorNoAggregate`]), a name
+    /// registered already ([`Misconfigured::ComponentRegistered`]) and a
+    /// remote aggregate's events ([`Misconfigured::RemoteSource`]).
+    pub fn policy<P: super::Policy>(
         &mut self,
-        dispatch: PolicyDispatch,
+        descriptor: ComponentDescriptor,
+        policy: P,
     ) -> Result<&mut Self, Misconfigured> {
-        let output_aggregate = dispatch.output_aggregate().to_string();
-        self.push_policy(Box::new(dispatch), output_aggregate)
+        let (described, output_aggregate) = super::policy::described(descriptor, policy)?;
+        self.push_policy(Box::new(described), output_aggregate)
     }
 
-    /// Register a policy written as angzarr-router's `PolicyComponent`: a
-    /// policy in another process, behind its `PolicyService` (the host's
-    /// remote policy), or any other. In the ONE list, beside every other
-    /// policy, its source its input aggregate and its commands held to
-    /// `output_aggregate` (its descriptor's); its refused commands are
-    /// answered by its ReactToRefusal. Refused as [`Registry::policy`] is.
-    pub fn policy_component(
+    /// Register `policy`, a policy written by hand as angzarr-router's
+    /// `PolicyComponent` (the escape hatch: a hand-built `PolicyDispatch`,
+    /// say), as `descriptor`, its generated descriptor (found by its proto
+    /// component name), declares it: its name, its sources, its output
+    /// aggregate and its `sends`. What the component says of itself
+    /// (`name`, `input_aggregates`, `sends`) is not read; the kernel holds
+    /// its outputs to the descriptor at run time
+    /// (`ANGZARR_REASON_UNDECLARED_OUTPUT`). In the ONE list, as
+    /// [`Registry::policy`] registers one, and refused as it is, and for a
+    /// descriptor that is not a policy's
+    /// ([`Misconfigured::DescriptorOfAnotherKind`]).
+    pub fn described_policy(
         &mut self,
+        descriptor: ComponentDescriptor,
         policy: impl router::PolicyComponent + 'static,
-        output_aggregate: &str,
     ) -> Result<&mut Self, Misconfigured> {
-        self.push_policy(Box::new(policy), output_aggregate.to_string())
+        let (described, output_aggregate) = DescribedPolicy::new(descriptor, policy)?;
+        self.push_policy(Box::new(described), output_aggregate)
     }
 
     fn push_policy(
@@ -415,46 +377,53 @@ impl Registry {
         self.handlers.get(aggregate).map(|h| &*h.dispatch)
     }
 
-    /// Register `projector`, the ONE instance of a marked-up projector
-    /// (`#[projector]`) this process runs, holding its ports, on the
-    /// projector port ([`markup::Projected`]), for its sources
-    /// ([`AsyncProjector::SOURCES`]): as [`Registry::projector_handler`]
-    /// registers any projector.
+    /// Register `projector`, the ONE instance of a generated projector
+    /// this process runs, holding its ports, as `descriptor`, its generated
+    /// descriptor, declares it (its name and sources), on the projector
+    /// port ([`markup::Projected`]): as
+    /// [`Registry::described_projector`] registers any projector.
     pub fn projector<P: AsyncProjector>(
         &mut self,
+        descriptor: ComponentDescriptor,
         projector: P,
     ) -> Result<&mut Self, Misconfigured> {
-        self.projector_handler(P::SOURCES, markup::Projected::new(projector))
+        let projected = markup::Projected::new(descriptor.name.clone(), projector);
+        self.described_projector(descriptor, projected)
     }
 
     /// Register `projector`, on the projector port, angzarr-router's
     /// `ProjectorHandler` (one in another process, behind its
-    /// `ProjectorService`: the host's remote projector; one written by
-    /// hand; a marked-up one, [`Registry::projector`]), projecting the
-    /// events of every aggregate of `sources`, at least one. The kernel runs
-    /// it inline: after each commit that records events of any of them, it
-    /// hands it each committed book of them, a stream's book at a time, and
-    /// awaits it before the call returns. A failure does not stop the other
-    /// projectors, and is the caller's error
+    /// `ProjectorService`: the host's remote projector; one written by hand,
+    /// the escape hatch; a generated one, [`Registry::projector`]), as
+    /// `descriptor`, its generated descriptor (found by its proto component
+    /// name), declares it: its name and its sources, at least one. The
+    /// kernel runs it inline: after each commit that records events of any
+    /// of them, it hands it each committed book of them, a stream's book at
+    /// a time, and awaits it before the call returns. A failure does not
+    /// stop the other projectors, and is the caller's error
     /// ([`Failure::Projection`](super::Failure::Projection); the events
     /// stay committed), each by its class (decision 14.37, 14.41): a
     /// retryable one is run again under the kernel's
     /// [`OnRetryable`](super::OnRetryable), then dead-lettered, and any
-    /// other (a bug, its own ABORTED among them) is dead-lettered at once. To run one caught up from
-    /// the store instead, see [`CatchUp`](super::CatchUp). Refused for no
-    /// source ([`Misconfigured::NoInputAggregate`]), a name
-    /// registered already and a remote source.
-    pub fn projector_handler(
+    /// other (a bug, its own ABORTED among them) is dead-lettered at once.
+    /// To run one caught up from the store instead, see
+    /// [`CatchUp`](super::CatchUp). Refused for a descriptor that is not a
+    /// projector's ([`Misconfigured::DescriptorOfAnotherKind`]), no source
+    /// ([`Misconfigured::NoInputAggregate`]), a name registered already and
+    /// a remote source.
+    pub fn described_projector(
         &mut self,
-        sources: &[&str],
+        descriptor: ComponentDescriptor,
         projector: impl router::ProjectorHandler + 'static,
     ) -> Result<&mut Self, Misconfigured> {
-        let name = projector.name().to_string();
-        self.catalog.list_projector(&name, sources)?;
+        let (described, sources) = DescribedProjector::new(descriptor, projector)?;
+        let name = router::ProjectorHandler::name(&described).to_string();
+        let listed: Vec<&str> = sources.iter().map(String::as_str).collect();
+        self.catalog.list_projector(&name, &listed)?;
         self.projectors.push(ProjectorEntry {
             name,
-            sources: sources.iter().map(|source| source.to_string()).collect(),
-            handler: Box::new(projector),
+            sources,
+            handler: Box::new(described),
         });
         Ok(self)
     }

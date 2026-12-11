@@ -14,16 +14,18 @@ use common::*;
 use proc_macro2::{TokenStream, TokenTree};
 
 /// Every runtime path the generator may emit, each public and documented
-/// in angzarr-embedded (its root, `markup`), its macros and its
-/// diagnostics.
+/// in angzarr-embedded (its root, `markup`) and its diagnostics.
 const ALLOWED: &[&str] = &[
+    "angzarr_embedded::Aggregate",
     "angzarr_embedded::Any",
+    "angzarr_embedded::GeneratedDescriptors::descriptor",
     "angzarr_embedded::Misconfigured",
     "angzarr_embedded::NotSnapshotted::of",
     "angzarr_embedded::Payload",
     "angzarr_embedded::PayloadError",
     "angzarr_embedded::PayloadError::UnknownType",
     "angzarr_embedded::Registry",
+    "angzarr_embedded::State",
     "angzarr_embedded::Timestamp",
     "angzarr_embedded::WireError",
     "angzarr_embedded::WireError::Missing",
@@ -31,6 +33,9 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::v1::Uuid",
     "angzarr_embedded::v1::Uuid::from",
     "angzarr_embedded::ids::UuidError",
+    "angzarr_embedded::markup::AggregateDispatch",
+    "angzarr_embedded::markup::AggregateRoot",
+    "angzarr_embedded::markup::AsyncProjector",
     "angzarr_embedded::markup::Bug",
     "angzarr_embedded::markup::Bug::coded",
     "angzarr_embedded::markup::Bug::from",
@@ -49,32 +54,44 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::markup::FactEmit",
     "angzarr_embedded::markup::Fails",
     "angzarr_embedded::markup::Ingests",
+    "angzarr_embedded::markup::natural_root",
+    "angzarr_embedded::markup::Outputs",
     "angzarr_embedded::markup::pack_message",
+    "angzarr_embedded::markup::PageContext",
+    "angzarr_embedded::markup::Policy",
+    "angzarr_embedded::markup::policy_answer",
     "angzarr_embedded::markup::PolicyContext",
+    "angzarr_embedded::markup::Projecting",
+    "angzarr_embedded::markup::projecting",
     "angzarr_embedded::markup::ProjectionContext",
     "angzarr_embedded::markup::Refused",
-    "angzarr_embedded::markup::Refuses",
     "angzarr_embedded::markup::Report",
+    "angzarr_embedded::markup::Report::of",
+    "angzarr_embedded::markup::restore_wire",
+    "angzarr_embedded::markup::Routed",
+    "angzarr_embedded::markup::run_command",
+    "angzarr_embedded::markup::run_fact",
+    "angzarr_embedded::markup::snapshot_wire",
+    "angzarr_embedded::markup::translated_fact",
+    "angzarr_embedded::markup::TypedRefusal",
+    "angzarr_embedded::markup::TypedRefusal::of",
+    "angzarr_embedded::markup::Rooted",
+    "angzarr_embedded::markup::Sendable",
+    "angzarr_embedded::markup::Sends",
     "angzarr_embedded::markup::RetryableStatus",
     "angzarr_embedded::markup::Snapshots",
+    "angzarr_embedded::markup::Continuation",
+    "angzarr_embedded::markup::Continuation::new",
     "angzarr_embedded::markup::Translation",
     "angzarr_embedded::markup::Unrefusable",
+    "angzarr_embedded::markup::Unrooted",
+    "angzarr_embedded::markup::Unsendable",
     "angzarr_embedded::markup::type_url_of",
     "angzarr_embedded::coded_diagnostic::Arg",
     "angzarr_embedded::coded_diagnostic::Arg::from",
     "angzarr_embedded::coded_diagnostic::Diagnostic",
     "angzarr_embedded::coded_diagnostic::Diagnostic::args",
     "angzarr_embedded::coded_diagnostic::Diagnostic::code",
-    "angzarr_embedded_macros::aggregate",
-    "angzarr_embedded_macros::applies",
-    "angzarr_embedded_macros::handles_cmd",
-    "angzarr_embedded_macros::handles_fact",
-    "angzarr_embedded_macros::on_event",
-    "angzarr_embedded_macros::on_refused",
-    "angzarr_embedded_macros::policy",
-    "angzarr_embedded_macros::process_manager",
-    "angzarr_embedded_macros::projector",
-    "angzarr_embedded_macros::projects",
 ];
 
 /// Every path into a crate named `angzarr_embedded*` in `tokens`, a `use`
@@ -157,7 +174,7 @@ fn generated_with(
         .map(|g| g.source)
         .collect();
     sources.push(adapters(&set, files, remote).unwrap());
-    sources.push(register(&set, files, remote).unwrap());
+    sources.push(register(&set, files, remote, "1.0.0").unwrap());
     sources.push(descriptors_rs(&set, files, remote, "1").unwrap());
     sources
 }
@@ -217,7 +234,6 @@ fn test_generated_code_names_only_the_runtimes_public_api() {
     // The walk sees the paths it is checking.
     for expected in [
         "angzarr_embedded::markup::Emit",
-        "angzarr_embedded_macros::projector",
         "angzarr_embedded::Registry",
     ] {
         assert!(found.contains(expected), "{expected}: {found:?}");

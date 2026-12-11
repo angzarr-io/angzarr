@@ -113,6 +113,7 @@ fn every_declared_name_has_its_constant() {
         reason_args::COMPONENT_KIND,
         reason_args::AGGREGATE,
         reason_args::EDITION,
+        reason_args::EVENT_TYPE,
         reason_args::EXPECTED,
         reason_args::EXT_ERR_TXT,
         reason_args::FIELD,

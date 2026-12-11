@@ -315,14 +315,48 @@ fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
     }
 }
 
+/// IoC audit F26: the seeded config's header tells the truth about which
+/// files a run rewrites: build.rs alone, never main.rs, which is the
+/// user's (as its owner says) and which a host may replace with its own
+/// startup; main.rs says how.
+#[test]
+fn the_seeded_header_names_build_rs_alone_as_rewritten_and_main_says_how_to_replace_it() {
+    let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None).unwrap();
+    let config = &file(&files, "angzarr.yaml").source;
+    let header: String = config
+        .lines()
+        .take_while(|line| line.starts_with('#'))
+        .map(|line| line.trim_start_matches('#').trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        header.contains("each run rewrites build.rs alone"),
+        "{header}"
+    );
+    assert!(
+        header.contains("src/main.rs is written once and is yours"),
+        "{header}"
+    );
+    assert!(!header.contains("regenerates"), "{header}");
+    assert_eq!(file(&files, "src/main.rs").owner, Owner::User);
+    assert_eq!(file(&files, "build.rs").owner, Owner::Generated);
+    let main = &file(&files, "src/main.rs").source;
+    for how in [
+        "angzarr_embedded_host::run_with",
+        "register_<component>(registry, implementation)",
+    ] {
+        assert!(main.contains(how), "{how}:\n{main}");
+    }
+}
+
 #[test]
 fn main_declares_only_the_in_process_components_implementations() {
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
     let main = &file(&files, "src/main.rs").source;
     for module in [
-        "pub mod table_state_impl;",
-        "pub mod table_player_policy_impl;",
-        "pub mod player_table_policy_impl;",
+        "pub mod default_table;",
+        "pub mod default_table_player_policy;",
+        "pub mod default_player_table_policy;",
     ] {
         assert!(main.contains(module), "{module}:\n{main}");
     }
@@ -401,8 +435,8 @@ fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
     assert_eq!(config.owner, Owner::User);
     assert_eq!(config.source, mine, "the config on disk is passed through");
     let main = &file(&files, "src/main.rs").source;
-    assert!(main.contains("pub mod player_state_impl;"), "{main}");
-    assert!(!main.contains("pub mod table_state_impl;"), "{main}");
+    assert!(main.contains("pub mod default_player;"), "{main}");
+    assert!(!main.contains("pub mod default_table;"), "{main}");
 }
 
 #[test]
@@ -1071,7 +1105,10 @@ fn a_seed_puts_each_component_it_names_in_its_language() {
     // The Python policy is the child's: no module of it in main.rs.
     let main = &file(&files, "src/main.rs").source;
     assert!(!main.contains("pub mod table_player_policy"), "{main}");
-    assert!(main.contains("pub mod player_table_policy_impl;"), "{main}");
+    assert!(
+        main.contains("pub mod default_player_table_policy;"),
+        "{main}"
+    );
 }
 
 #[test]
