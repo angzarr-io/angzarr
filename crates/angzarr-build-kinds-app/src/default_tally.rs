@@ -1,4 +1,4 @@
-//! DefaultTally: the implementation of `Tally`, the generated domain layer's
+//! DefaultTally: the first implementation of `Tally`, the generated domain layer's
 //! interface, written once by `angzarr scaffold rust` and yours from then on:
 //! `--missing` adds the required methods it lacks, each `todo!()`.
 

@@ -1,13 +1,13 @@
-//! DefaultLedger: the implementation of `Ledger`, the generated domain layer's
+//! DefaultLedger: the first implementation of `Ledger`, the generated domain layer's
 //! interface, written once by `angzarr scaffold rust` and yours from then on:
 //! `--missing` adds the required methods it lacks, each `todo!()`.
 
 use crate::domain::*;
 
-/// The state: what every handler reads and the `apply_` functions fold.
+/// The state the `apply_` methods fold: the anchor's domain type.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultLedger {
-    pub state: crate::wire::LedgerState,
+    pub state: LedgerState,
 }
 
 impl Ledger for DefaultLedger {

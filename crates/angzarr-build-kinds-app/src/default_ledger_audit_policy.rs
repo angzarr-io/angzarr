@@ -1,4 +1,4 @@
-//! DefaultLedgerAuditPolicy: the implementation of `LedgerAuditPolicy`, the generated domain layer's
+//! DefaultLedgerAuditPolicy: the first implementation of `LedgerAuditPolicy`, the generated domain layer's
 //! interface, written once by `angzarr scaffold rust` and yours from then on:
 //! `--missing` adds the required methods it lacks, each `todo!()`.
 
