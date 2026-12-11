@@ -182,10 +182,8 @@ impl<'k> Kernel<'k> {
             pages,
             ..EventBook::default()
         };
-        let Some(sidecar) = self.registry.catalog().upcast_port(&source.aggregate) else {
-            return Ok(book(vec![page.clone()]));
-        };
-        upcast_pages(sidecar, &source.aggregate, std::slice::from_ref(page))
+        (self.registry.catalog())
+            .upcast_pages(&source.aggregate, vec![page.clone()])
             .await
             .map(book)
             .map_err(|error| {
