@@ -27,7 +27,7 @@ mutation_thresholds := "crates=90 crates/angzarr-codegen=100"
 # (.cargo/mutants.<family>.toml; the crates of no family use .cargo/mutants.toml):
 # "<family>=<crate>,<crate> ...". embedded tests the whole workspace against each
 # mutant and carries equivalent-mutant excludes.
-mutation_families := "embedded=angzarr-embedded,angzarr-embedded-catalog-check,angzarr-embedded-conformance,angzarr-embedded-host,angzarr-embedded-host-config,angzarr-embedded-runner,angzarr-embedded-serve,angzarr-store-sqlite"
+mutation_families := "embedded=angzarr-coordination,angzarr-embedded,angzarr-embedded-catalog-check,angzarr-embedded-conformance,angzarr-embedded-host,angzarr-embedded-host-config,angzarr-embedded-runner,angzarr-embedded-serve,angzarr-store-sqlite"
 
 # The crates the Windows and macOS CI jobs build and test: the ones that name an
 # operating system or sit on its filesystem.

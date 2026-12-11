@@ -636,6 +636,30 @@ impl Catalog {
     }
 }
 
+/// The catalog's declarations, as the pipeline's rules read them
+/// ([`angzarr_coordination::Declarations`]): its own queries, unchanged.
+pub(crate) struct Declares<'c>(pub(crate) &'c Catalog);
+
+impl angzarr_coordination::Declarations for Declares<'_> {
+    fn declares_refusal(&self, aggregate: &str, command: &str, refusal: &str) -> bool {
+        self.0.declares_refusal(aggregate, command, refusal)
+    }
+
+    fn undeclared_event<'e>(
+        &self,
+        aggregate: &str,
+        input: &str,
+        fact: bool,
+        events: impl IntoIterator<Item = &'e str>,
+    ) -> Option<(String, String)> {
+        self.0.undeclared_event(aggregate, input, fact, events)
+    }
+
+    fn commute(&self, aggregate: &str, a: &str, b: &str) -> bool {
+        self.0.commute(aggregate, a, b)
+    }
+}
+
 /// Whether reader `descriptor` (a policy's or a projector's) reads
 /// `aggregate`'s events.
 fn reads(descriptor: &ComponentDescriptor, aggregate: &str) -> bool {

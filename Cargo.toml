@@ -12,6 +12,7 @@ members = [
     "crates/angzarr-bus",
     "crates/angzarr-bus-nats",
     "crates/angzarr-codegen",
+    "crates/angzarr-coordination",
     "crates/angzarr-coordinator",
     "crates/angzarr-coordinator-base",
     "crates/angzarr-coordinator-grpc",

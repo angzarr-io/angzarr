@@ -146,15 +146,8 @@ pub(crate) fn check_outputs(
                     ],
                 )
             })?;
-        if !declared.sends.contains(&command_type) {
-            return Err(super::route::spec_coded(
-                AngzarrReason::UndeclaredOutput,
-                [
-                    (args::COMPONENT.to_string(), declared.name.to_string()),
-                    (args::OUTPUT_TYPE.to_string(), command_type),
-                ],
-            ));
-        }
+        angzarr_coordination::output(declared.name, declared.sends, &command_type)
+            .map_err(super::route::verdict)?;
         let cover = cover_in(output_aggregate, trigger, &root);
         if cover.aggregate == trigger.aggregate && cover.root == trigger.root {
             return Err(super::route::spec_coded(
@@ -209,14 +202,9 @@ pub(crate) fn check_refusal_outputs(
                     ],
                 )
             })?;
-        if !output_type.is_empty() && !declared.sends.contains(&output_type) {
-            return Err(super::route::spec_coded(
-                AngzarrReason::UndeclaredOutput,
-                [
-                    (args::COMPONENT.to_string(), declared.name.to_string()),
-                    (args::OUTPUT_TYPE.to_string(), output_type),
-                ],
-            ));
+        if !output_type.is_empty() {
+            angzarr_coordination::output(declared.name, declared.sends, &output_type)
+                .map_err(super::route::verdict)?;
         }
         addressed.push((cover_in(&aggregate, trigger, &root), body));
     }

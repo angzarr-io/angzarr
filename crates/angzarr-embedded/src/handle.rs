@@ -119,18 +119,9 @@ use angzarr_ports::{tombstone, BoxFuture, Editions, MaybeSend, MaybeSync};
 use angzarr_router::router::DynProjectorHandler;
 use coded_diagnostic::Report;
 
-/// The longest window a stale command is judged on, in events, unless the
-/// kernel is told otherwise ([`Kernel::window_cap`]; pipeline.md §5).
-pub const DEFAULT_WINDOW_CAP: u64 = 1000;
-
-/// The race re-run cap by default (decision 14.84): ten runs, the first
-/// included. A re-run happens only when another write lands between a load
-/// and its append, so ten losses in a row mean a stream too hot for more
-/// runs to win.
-pub const DEFAULT_RACE_RUNS: NonZeroU32 = match NonZeroU32::new(10) {
-    Some(runs) => runs,
-    None => unreachable!(),
-};
+/// The caps the kernel judges by unless told otherwise: the pipeline's
+/// ([`angzarr_coordination`]).
+pub use angzarr_coordination::{DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP};
 
 /// What the application builds once and handles every command through: the
 /// registry, where dead letters go, and how its steps are retried.
@@ -2547,16 +2538,19 @@ fn is_bad_output_error(error: &KernelError) -> bool {
     }
 }
 
-/// Whether `failure` is the refusal of an input to a stream whose edition
-/// has ended (FAILED_PRECONDITION `ANGZARR_REASON_EDITION_ENDED`).
+/// Whether `failure` is a refusal that skips a fact
+/// ([`angzarr_coordination::skips_fact`]): of an input to a stream whose
+/// edition has ended (FAILED_PRECONDITION `ANGZARR_REASON_EDITION_ENDED`),
+/// the store's refusal of the write being that condition, under its key.
 fn edition_ended(failure: &Failure<Rejected>) -> bool {
-    match failure {
-        Failure::Kernel(KernelError::Store(StoreError::EditionEnded { .. })) => true,
-        Failure::Kernel(KernelError::Router(coded)) => {
-            coded.code == angzarr_proto::v1::AngzarrReason::EditionEnded.as_str_name()
+    let reason = match failure {
+        Failure::Kernel(KernelError::Store(StoreError::EditionEnded { .. })) => {
+            angzarr_proto::v1::AngzarrReason::EditionEnded.as_str_name()
         }
-        _ => false,
-    }
+        Failure::Kernel(KernelError::Router(coded)) => coded.code.as_str(),
+        _ => return false,
+    };
+    angzarr_coordination::skips_fact(reason)
 }
 
 /// Everything a chain recorded, every stream, after commit: angzarr's

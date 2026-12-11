@@ -1,7 +1,7 @@
 # angzarr
 
 One Cargo workspace for angzarr's Rust: the shared core (`angzarr-proto*`,
-`-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordinator*`, `-reads`,
+`-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordination`, `-coordinator*`, `-reads`,
 `-yaml`, `-sealed`, `-store-transfer`), the client router (`angzarr-router`),
 the in-process runtime (`angzarr-embedded*`, `angzarr-store-sqlite`,
 `sqlite-store-opener`) and the code generator (`angzarr-build`,

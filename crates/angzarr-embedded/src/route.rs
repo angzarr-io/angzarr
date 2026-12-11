@@ -278,6 +278,12 @@ pub fn spec_coded(
     }
 }
 
+/// A pipeline rule's `verdict` ([`angzarr_coordination::Verdict`]), its
+/// spec key and args, in the router's shape ([`spec_coded`]).
+pub(crate) fn verdict(verdict: angzarr_coordination::Verdict) -> CodedError {
+    spec_coded(verdict.reason, verdict.args)
+}
+
 /// One of angzarr-embedded's own failures, INTERNAL under its own `code`
 /// (an upcast's failure): a spec key is [`spec_coded`]'s instead. Never a
 /// handler's bug, which angzarr-router's `CodedError::bug` answers as

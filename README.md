@@ -18,7 +18,7 @@ Every crate is `crates/<crate-name>`; the name prefix says the family:
 
 | Family | Crates | What it is |
 |--------|--------|------------|
-| core | `angzarr-proto*`, `-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordinator*`, `-reads`, `-yaml`, `-sealed`, `-store-transfer` | the wire contract, the storage and bus ports and their adapters (NATS JetStream, a remote store over gRPC), the coordinators' building blocks, shared libraries |
+| core | `angzarr-proto*`, `-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordination`, `-coordinator*`, `-reads`, `-yaml`, `-sealed`, `-store-transfer` | the wire contract, the storage and bus ports and their adapters (NATS JetStream, a remote store over gRPC), the pipeline rules every runtime judges by, the coordinators' building blocks, shared libraries |
 | router | `angzarr-router`, `angzarr-router-conformance` | the client router every runtime dispatches through |
 | embedded | `angzarr-embedded*`, `angzarr-store-sqlite`, `sqlite-store-opener` | the in-process runtime: a small deterministic event-sourcing kernel inside an application's process, its host, and its server over the coordinator edges |
 | build | `angzarr-build`, `angzarr-codegen`, `angzarr-build-*-app` | build-script helpers, the generator core, and the fixture apps generated and run against the tree |
@@ -77,7 +77,9 @@ the `LICENSE-*` files, `deny.toml` and this table to it.
 | `archlint` | C | `Apache-2.0 OR BSD-3-Clause` | module-level architecture rules for a workspace |
 | `angzarr-store-remote` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams |
 | `angzarr-bus-nats` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the NATS JetStream adapter of the bus transport port (native only) |
+| `angzarr-coordination` | B | `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception` | the pipeline rules: conflict modes, caps, declaration checks, the edition-ended skip |
 <!-- END licences.sh -->
+
 
 
 
