@@ -344,7 +344,7 @@ fn an_aggregate_is_named_as_a_component_by_its_kind() {
     {
         pm.input_aggregates = vec!["source".to_string()];
     }
-    manager.process_manager(descriptor, Idle).unwrap();
+    manager.described_process_manager(descriptor, Idle).unwrap();
     assert_eq!(names(manager), (Some("pmg-hello".to_string()), None));
 }
 

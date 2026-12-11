@@ -8,7 +8,9 @@
 use angzarr_proto::ids::{compute_root, UuidError};
 use angzarr_proto::v1::Uuid;
 
-use super::{AggregateRoot, Continuation, Outputs, Rooted, Sendable, Sends, Unrooted, Unsendable};
+use super::{
+    AggregateRoot, Continuation, Managed, Outputs, Rooted, Sendable, Sends, Unrooted, Unsendable,
+};
 use crate::markup::{CommandTarget, DomainMessage};
 use crate::wire::WireError;
 
@@ -169,4 +171,36 @@ fn a_continuation_runs_on_the_state_it_is_handed_and_debugs_opaque() {
     assert_eq!(format!("{step:?}"), "..");
     let ctx = crate::markup::Context::default();
     assert_eq!(step.run(&41, &ctx).ok(), Some(42));
+}
+
+/// A process manager's answer packs its own events, in the order it
+/// recorded them, beside its outputs as [`Outputs`] sends them: the router
+/// folds the events into its state in that order and appends them so
+/// (decision 14.118).
+#[test]
+fn a_managed_answer_packs_its_events_in_order_beside_its_outputs() {
+    use crate::toys::ledger::Recorded;
+    use crate::Payload as _;
+    let recorded = |at| Recorded {
+        source_sequence: at,
+        cents: 0,
+    };
+    assert!(Managed::<Recorded, Restocking>::new().is_empty());
+    let bin = InventoryRoot::of(Uuid::from_bytes([7; 16]));
+    let reaction = Managed::<Recorded, Restocking>::new()
+        .record(recorded(1))
+        .send_to(bin, StockCounted)
+        .record(recorded(2))
+        .into_reaction()
+        .expect("every root derived");
+    let events: Vec<u64> = (reaction.events.iter())
+        .map(|any| Recorded::from_any(any).unwrap().source_sequence)
+        .collect();
+    assert_eq!(events, vec![1, 2]);
+    assert_eq!(reaction.outputs.len(), 1);
+    assert_eq!(reaction.outputs[0].root, Some(Uuid::from_bytes([7; 16])));
+    assert!(matches!(
+        reaction.outputs[0].body,
+        Some(angzarr_router::cpb::output::Body::Fact(_))
+    ));
 }

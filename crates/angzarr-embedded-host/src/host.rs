@@ -482,7 +482,7 @@ impl Host {
                     registered.description = Some(description);
                 }
                 Hosted::ProcessManager(handler) => {
-                    registry.process_manager(handler.descriptor(), handler.clone())?;
+                    registry.described_process_manager(handler.descriptor(), handler.clone())?;
                 }
                 Hosted::Policy(handler) => {
                     registry.described_policy(handler.descriptor(), handler.clone())?;

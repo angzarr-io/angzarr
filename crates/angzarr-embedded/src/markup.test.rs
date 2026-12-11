@@ -356,3 +356,35 @@ fn a_typed_refusal_is_keyed_by_its_type() {
     assert_eq!(typed.object::<Refusal>(), Some(object.clone()));
     assert_eq!(typed.packed(), &pack_message(&object));
 }
+
+/// A process manager's handler answers through the markup as a policy's
+/// does: its `Managed` handled (`Some`) and packed, or its error as a
+/// report keyed by the error's own code, which is what the dead letter's
+/// cause names; its refusal callback's the same, never declining.
+#[test]
+fn a_process_managers_answer_is_its_reaction_or_its_reported_bug() {
+    use super::{managed_answer, managed_refusal_answer, Managed, Unsendable};
+    use crate::toys::ledger::Recorded;
+    let recorded = Recorded {
+        source_sequence: 3,
+        cents: 0,
+    };
+    let answered = Managed::<Recorded, Unsendable>::new().record(recorded.clone());
+    let reaction = managed_answer::<_, _, NegativeTotal>(Ok(answered))
+        .unwrap()
+        .expect("handled");
+    assert_eq!(reaction.events, vec![crate::pack(&recorded)]);
+    let failed = managed_answer::<Recorded, Unsendable, _>(Err(NegativeTotal { total: -1 }));
+    assert_eq!(
+        failed
+            .err()
+            .map(|report| coded_diagnostic::Diagnostic::code(&report).to_string()),
+        Some("toy-ledger-negative-total".to_string())
+    );
+    let refusal =
+        managed_refusal_answer::<_, Unsendable, NegativeTotal>(Ok(Managed::<Recorded, _>::new()));
+    assert_eq!(refusal.unwrap(), Default::default(), "an answer of nothing");
+    let failed =
+        managed_refusal_answer::<Recorded, Unsendable, _>(Err(NegativeTotal { total: -1 }));
+    assert!(failed.is_err());
+}

@@ -1,7 +1,7 @@
 //! A process manager's business process, as its coordinator sees it: a
 //! scripted angzarr-router `ProcessManagerHandler`, registered with
-//! `Registry::process_manager` by the descriptor its definition stands in
-//! for (decision 14.136). It is handed events only, with its instance's
+//! `Registry::described_process_manager` by the descriptor its definition
+//! stands in for (decision 14.136). It is handed events only, with its instance's
 //! history, and answers each page it has a reaction to with its own events
 //! and the outputs the reaction names, each naming that page as its
 //! cause; a page with no reaction answers one `Noted` event, so every

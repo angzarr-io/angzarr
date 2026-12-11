@@ -73,7 +73,7 @@ use super::store::{
 /// ([`BusPolicy::process_manager`]), each as its generated descriptor
 /// declares it, as [`Registry::policy`](super::Registry::policy),
 /// [`Registry::described_policy`](super::Registry::described_policy) and
-/// [`Registry::process_manager`](super::Registry::process_manager) take
+/// [`Registry::described_process_manager`](super::Registry::described_process_manager) take
 /// one.
 pub struct BusPolicy {
     served: Served,
@@ -112,7 +112,7 @@ impl BusPolicy {
     /// `handler`, a process manager (decision 14.136), as `descriptor`
     /// declares it: its name, its instances' aggregate, its sources, its
     /// starting types, its sends and its own events; refused as
-    /// [`Registry::process_manager`](super::Registry::process_manager)
+    /// [`Registry::described_process_manager`](super::Registry::described_process_manager)
     /// refuses the descriptor. Its aggregate is no other component's
     /// (refused when the bus subscribes it).
     pub fn process_manager(

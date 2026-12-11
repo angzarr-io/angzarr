@@ -680,7 +680,7 @@ impl Coordinator {
         }
         for def in &self.managers {
             registry
-                .process_manager(def.descriptor(), def.handler())
+                .described_process_manager(def.descriptor(), def.handler())
                 .unwrap_or_else(|e| panic!("{} registers: {e}", def.name));
         }
         for def in &self.policies {

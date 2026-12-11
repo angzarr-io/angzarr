@@ -175,7 +175,7 @@ fn registered(
         handed: Arc::clone(&handed),
     };
     registry
-        .process_manager(descriptor(starting), onboarding)
+        .described_process_manager(descriptor(starting), onboarding)
         .unwrap();
     (registry, handed)
 }

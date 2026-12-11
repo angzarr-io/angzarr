@@ -115,6 +115,7 @@ mod fixture;
 mod handle;
 mod hatch;
 pub mod log;
+mod managed;
 pub mod markup;
 mod misconfigured;
 mod outputs;
@@ -215,6 +216,7 @@ pub use handle::{
     DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 pub use hatch::GeneratedDescriptors;
+pub use managed::ProcessManager;
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
 pub use policy::{

@@ -456,8 +456,29 @@ impl Registry {
         Ok(self)
     }
 
-    /// Register `handler`, a process manager (decision 14.136), as
-    /// `descriptor`, its generated descriptor, declares it: its name, the
+    /// Register the generated process manager `P` (angzarr-codegen's
+    /// adapter, or one written by hand on the typed
+    /// [`ProcessManager`](super::ProcessManager)) as `descriptor`, its
+    /// generated descriptor, declares it, with `factory`, which builds
+    /// every fresh instance, as [`Registry::aggregate`]'s builds an
+    /// aggregate's: its name, starting types, own events and `sends` the
+    /// descriptor's (ruling R9), its handlers and folds `P`'s. Refused as
+    /// [`Registry::described_process_manager`] refuses one, and for a
+    /// descriptor naming another aggregate than `P::AGGREGATE` or a source
+    /// `P` does not read ([`Misconfigured::DescriptorNoAggregate`]).
+    pub fn process_manager<P: super::ProcessManager>(
+        &mut self,
+        descriptor: ComponentDescriptor,
+        factory: impl Fn() -> P + Send + Sync + 'static,
+    ) -> Result<&mut Self, Misconfigured> {
+        let dispatch = super::managed::described(&descriptor, factory)?;
+        self.described_process_manager(descriptor, dispatch)
+    }
+
+    /// Register `handler`, a process manager (decision 14.136) written by
+    /// hand on angzarr-router's `ProcessManagerHandler` (the escape hatch,
+    /// or one in another process behind it), as `descriptor`, its
+    /// generated descriptor, declares it: its name, the
     /// aggregate its instances' streams are of, the aggregates whose events
     /// it handles, the event types that may start an instance, the
     /// commands and facts it sends and its own events. Its aggregate is
@@ -466,7 +487,7 @@ impl Registry {
     /// refuses the descriptor, for a descriptor of another kind, a process
     /// manager reading no aggregate or a remote one, and an aggregate
     /// taken already.
-    pub fn process_manager(
+    pub fn described_process_manager(
         &mut self,
         descriptor: ComponentDescriptor,
         handler: impl router::ProcessManagerHandler + 'static,

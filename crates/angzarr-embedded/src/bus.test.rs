@@ -2210,7 +2210,7 @@ fn a_bus_refuses_a_process_manager_run_inline_or_of_a_taken_aggregate() {
     let store = MemoryStore::new();
     let mut inline = registry();
     inline
-        .process_manager(onboarding_descriptor(ONBOARDING), Onboarding::default())
+        .described_process_manager(onboarding_descriptor(ONBOARDING), Onboarding::default())
         .unwrap();
     let kernel = Kernel::new(&inline);
     let mut bus = bus_on(&store, &kernel, &Never);

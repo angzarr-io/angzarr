@@ -1147,7 +1147,7 @@ mod exposure_edges {
             match &mut described.kind {
                 Some(angzarr_embedded::v1::component_descriptor::Kind::ProcessManager(pm)) => {
                     pm.input_aggregates = vec!["meeting".to_string()];
-                    registry.process_manager(described, QuietManager)?;
+                    registry.described_process_manager(described, QuietManager)?;
                 }
                 _ => {
                     registry.command_handler("quiet", Quiet, described)?;
