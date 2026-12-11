@@ -1768,6 +1768,14 @@ impl Aggregate for Tally {
     fn apply(state: &mut TallyState, _: &Counted, _: &::angzarr_embedded::PageContext<'_>) {
         state.count += 1;
     }
+
+    fn commands() -> Vec<::angzarr_embedded::v1::CommandDescriptor> {
+        vec![::angzarr_embedded::v1::CommandDescriptor {
+            type_name: "toy.tally.cmd.v1.Count".to_string(),
+            emits: ::angzarr_embedded::markup::every_event::<Self>(),
+            ..Default::default()
+        }]
+    }
 }
 
 /// The tally's handler, written by hand as angzarr-router's table: every
@@ -5738,6 +5746,11 @@ mod router {
                     state: Some(StateDescriptor {
                         type_name: "toy.remote.v1.State".to_string(),
                     }),
+                    commands: vec![pb::CommandDescriptor {
+                        type_name: "toy.wallet.cmd.v1.Note".to_string(),
+                        emits: vec!["toy.wallet.v1.Noted".to_string()],
+                        ..Default::default()
+                    }],
                     ..pb::AggregateDescriptor::default()
                 },
             )),

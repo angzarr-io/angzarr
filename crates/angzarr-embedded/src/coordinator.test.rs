@@ -778,6 +778,14 @@ mod snapshot {
         ) {
             <Account as crate::Aggregate>::apply(&mut state.0, event, page);
         }
+
+        fn commands() -> Vec<crate::v1::CommandDescriptor> {
+            crate::toys::toy_commands::<Self>()
+        }
+
+        fn facts() -> Vec<crate::v1::FactDescriptor> {
+            crate::toys::toy_facts::<Self>()
+        }
     }
 
     /// A stream holding a snapshot an opted-in build of its aggregate wrote
@@ -1709,6 +1717,10 @@ mod rules_version {
                             state: Some(pb::StateDescriptor {
                                 type_name: "orders.v1.OrderState".to_string(),
                             }),
+                            commands: vec![crate::toys::emitting(
+                                "orders.v1.AddItem",
+                                &["orders.v1.ItemAdded"],
+                            )],
                             ..pb::AggregateDescriptor::default()
                         },
                     )),

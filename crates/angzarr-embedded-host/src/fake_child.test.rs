@@ -199,17 +199,41 @@ pub(crate) const FLOOD_BYTES: usize = 4 * 65_536;
 /// refusal as declared (decision 14.124).
 pub(crate) const REFUSING: &[&str] = &["test.player.v1.Refuse", "examples.blackjack.Refuse"];
 
-/// [`REFUSING`] as the aggregate's command descriptors.
+/// The other commands the fake's tests send it, each answered with one
+/// [`noted`] event.
+const ANSWERED: &[&str] = &[
+    "test.player.v1.SitDown",
+    "test.player.v1.Bet",
+    "test.player.v1.Break",
+    "test.player.v1.Die",
+    "examples.blackjack.SitDown",
+    "examples.blackjack.Hang",
+    "examples.blackjack.Die",
+    "test.pm.v1.Open",
+    "test.pm.v1.Reopen",
+    "test.pm.v1.Close",
+];
+
+/// The fake's command descriptors: [`REFUSING`], declaring [`refusal`]'s
+/// type, and [`ANSWERED`]; every one emitting [`noted`]'s type.
 fn refusing_commands() -> Vec<pb::CommandDescriptor> {
     let refused = refusal().type_url.trim_start_matches('/').to_string();
-    (REFUSING.iter())
-        .map(|command| pb::CommandDescriptor {
-            type_name: command.to_string(),
-            refuses: vec![refused.clone()],
-            ..pb::CommandDescriptor::default()
-        })
-        .collect()
+    let refusing = (REFUSING.iter()).map(|command| pb::CommandDescriptor {
+        type_name: command.to_string(),
+        refuses: vec![refused.clone()],
+        emits: vec![NOTED.to_string()],
+        ..pb::CommandDescriptor::default()
+    });
+    let answered = (ANSWERED.iter()).map(|command| pb::CommandDescriptor {
+        type_name: command.to_string(),
+        emits: vec![NOTED.to_string()],
+        ..pb::CommandDescriptor::default()
+    });
+    refusing.chain(answered).collect()
 }
+
+/// The full name of the one event the fake answers every input with.
+const NOTED: &str = "test.player.v1.Noted";
 
 /// The typed refusal a `...Refuse` command is answered with.
 pub(crate) fn refusal() -> Any {
@@ -589,6 +613,7 @@ impl ComponentService for Fake {
                     .filter(|t| !t.is_empty())
                     .map(str::to_string)
                     .collect(),
+                events: vec![NOTED.to_string()],
                 ..pb::ProcessManagerDescriptor::default()
             }),
             _ => Kind::Aggregate(pb::AggregateDescriptor {

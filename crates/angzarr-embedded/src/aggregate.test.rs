@@ -235,6 +235,10 @@ mod tx {
                 s.bumps += 1;
             }
         }
+
+        fn commands() -> Vec<crate::v1::CommandDescriptor> {
+            crate::toys::toy_commands::<Self>()
+        }
     }
 
     impl Toy for ProbeAggregate {

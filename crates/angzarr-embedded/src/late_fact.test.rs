@@ -182,6 +182,14 @@ impl Aggregate for Run {
             s.ended = true;
         }
     }
+
+    fn commands() -> Vec<crate::v1::CommandDescriptor> {
+        crate::toys::toy_commands::<Self>()
+    }
+
+    fn facts() -> Vec<crate::v1::FactDescriptor> {
+        crate::toys::toy_facts::<Self>()
+    }
 }
 
 impl Toy for Run {

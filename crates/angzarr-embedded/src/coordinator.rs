@@ -578,33 +578,38 @@ pub(crate) async fn decide(
     let answered = answered
         .map_err(route::from_handler)
         .map_err(|error| failed(command, error, registry, dead_letters))?;
+    let dead_letter = |error: KernelError| {
+        dead_letter::write_command(dead_letters, registry.catalog(), identified, &error);
+        Err(Failure::Kernel(error))
+    };
+    // The version first: the declarations an answer is checked against
+    // are the registered build's (decision 14.146). Read after the answer:
+    // a child described again is registered by its new descriptor before
+    // it gets work, so its answer meets its version.
+    let registered = registry
+        .catalog()
+        .rules_version(aggregate)
+        .unwrap_or_default();
+    if answered.rules_version() != registered {
+        return dead_letter(KernelError::RulesVersionMismatch {
+            stream: identified.cover().clone(),
+            registered,
+            reported: answered.rules_version().to_string(),
+        });
+    }
     let (accepted, rules_version) = match answered {
         Answer::Accepted(accepted, rules_version) => (accepted, rules_version),
-        Answer::Refused(refusal) => {
+        Answer::Refused(refusal, _) => {
             if let Err(undeclared) = declared(command, registry, &refusal) {
                 return Err(failed(command, undeclared, registry, dead_letters));
             }
             return Err(Failure::Rejected(Rejected::of(refusal).kept(kept)));
         }
     };
-    commuting(command, registry, &accepted.events).map_err(kernel)?;
-    let dead_letter = |error: KernelError| {
-        dead_letter::write_command(dead_letters, registry.catalog(), identified, &error);
-        Err(Failure::Kernel(error))
-    };
-    // Read after the answer: a child described again is registered by its
-    // new descriptor before it gets work, so its answer meets its version.
-    let registered = registry
-        .catalog()
-        .rules_version(aggregate)
-        .unwrap_or_default();
-    if rules_version != registered {
-        return dead_letter(KernelError::RulesVersionMismatch {
-            stream: identified.cover().clone(),
-            registered,
-            reported: rules_version,
-        });
+    if let Err(undeclared) = emitted(command, &request, registry, &accepted.events) {
+        return Err(failed(command, undeclared, registry, dead_letters));
     }
+    commuting(command, registry, &accepted.events).map_err(kernel)?;
     if let Some(state) = &accepted.state {
         let registered = registry
             .catalog()
@@ -642,6 +647,38 @@ fn declared(command: &Contextual, registry: &Registry, refusal: &Any) -> Result<
         [
             (args::COMMAND_TYPE.to_string(), command_type.to_string()),
             (args::REFUSAL_TYPE.to_string(), refusal_type.to_string()),
+        ],
+    ))
+}
+
+/// `events`, answered for `command` (a fact when `request` records one):
+/// each one its input's emits declares, or a process manager's own events
+/// do, or the handler's bug, INTERNAL `ANGZARR_REASON_UNDECLARED_EVENT`
+/// naming the component, the input and the first undeclared event
+/// (decision 14.146): an empty emits records nothing.
+fn emitted(
+    command: &Contextual,
+    request: &Request,
+    registry: &Registry,
+    events: &[Any],
+) -> Result<(), CodedError> {
+    let input_type = type_name(&command.current.type_url);
+    let fact = matches!(request, Request::Record(_));
+    let answered = events.iter().map(|event| type_name(&event.type_url));
+    let Some((component, event_type)) = registry.catalog().undeclared_event(
+        command.command.aggregate(),
+        input_type,
+        fact,
+        answered,
+    ) else {
+        return Ok(());
+    };
+    Err(route::spec_coded(
+        AngzarrReason::UndeclaredEvent,
+        [
+            (args::COMPONENT.to_string(), component),
+            (args::INPUT_TYPE.to_string(), input_type.to_string()),
+            (args::EVENT_TYPE.to_string(), event_type),
         ],
     ))
 }
@@ -694,7 +731,16 @@ fn distinct<'a>(payloads: impl Iterator<Item = &'a Any>) -> Vec<String> {
 /// rules version it reported) or, for a command, refused.
 enum Answer {
     Accepted(cpb::Accepted, String),
-    Refused(Any),
+    Refused(Any, String),
+}
+
+impl Answer {
+    /// The rules version the answer reports.
+    fn rules_version(&self) -> &str {
+        match self {
+            Answer::Accepted(_, version) | Answer::Refused(_, version) => version,
+        }
+    }
 }
 
 /// What step 5 hands business code: a command's `HandleRequest` or a
@@ -725,7 +771,7 @@ impl Request {
                 let response = handler.handle(request).await?;
                 Ok(match response.answer {
                     Some(cpb::handle_response::Answer::Refused(refusal)) => {
-                        Answer::Refused(refusal)
+                        Answer::Refused(refusal, response.rules_version)
                     }
                     Some(cpb::handle_response::Answer::Accepted(accepted)) => {
                         Answer::Accepted(accepted, response.rules_version)
@@ -956,6 +1002,10 @@ pub(crate) async fn forward(
 #[cfg(test)]
 #[path = "coordinator.test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "declarations.test.rs"]
+mod declarations_tests;
 
 #[cfg(test)]
 #[path = "conflict.test.rs"]

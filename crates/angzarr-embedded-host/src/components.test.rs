@@ -20,8 +20,8 @@ use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_embedded::angzarr_router::router::{CommandHandler, PolicyComponent, ProjectorHandler};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, fact_page, AggregateDescriptor, ClientProvenance,
-    CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover, FactOrigin, FactPage,
-    ReferenceBook, StateDescriptor, Uuid,
+    CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover, FactDescriptor,
+    FactOrigin, FactPage, ReferenceBook, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
     Any, EventStore, Failure, Kernel, MemoryDeadLetters, OnRetryable, Registry, Sampled, StreamRef,
@@ -130,8 +130,27 @@ fn descriptor(name: &str, state_type: &str) -> ComponentDescriptor {
             state: Some(StateDescriptor {
                 type_name: state_type.to_string(),
             }),
+            commands: TABLE_SEATS.iter().map(|seat| seating(seat)).collect(),
+            // The fact a remote policy's on_refused records, as it arrives.
+            facts: vec![FactDescriptor {
+                type_name: SEAT_RELEASED[1..].to_string(),
+                emits: vec![SEAT_RELEASED[1..].to_string()],
+            }],
             ..AggregateDescriptor::default()
         })),
+    }
+}
+
+/// The table's commands, `/test.table.v1.Seat<X>` by `<X>`: each records
+/// `Seated<X>` ([`Table`]).
+const TABLE_SEATS: &[&str] = &["", "Big", "Break", "Refuse", "Down", "Flaky", "Stale"];
+
+/// `Seat<X>` as the table's descriptor lists it, emitting `Seated<X>`.
+fn seating(x: &str) -> CommandDescriptor {
+    CommandDescriptor {
+        type_name: format!("test.table.v1.Seat{x}"),
+        emits: vec![format!("test.table.v1.Seated{x}")],
+        ..CommandDescriptor::default()
     }
 }
 
@@ -227,11 +246,18 @@ impl CommandHandler for Wallet {
 fn wallet_descriptor() -> ComponentDescriptor {
     let mut described = descriptor("Wallet", "test.wallet.v1.State");
     if let Some(component_descriptor::Kind::Aggregate(aggregate)) = described.kind.as_mut() {
-        aggregate.commands = vec![CommandDescriptor {
-            type_name: HOLD_TOO_MUCH[1..].to_string(),
-            refuses: vec![INSUFFICIENT[1..].to_string()],
-            ..CommandDescriptor::default()
-        }];
+        aggregate.commands = vec![
+            CommandDescriptor {
+                type_name: HOLD_TOO_MUCH[1..].to_string(),
+                refuses: vec![INSUFFICIENT[1..].to_string()],
+                ..CommandDescriptor::default()
+            },
+            CommandDescriptor {
+                type_name: HOLD[1..].to_string(),
+                emits: vec![HELD[1..].to_string()],
+                ..CommandDescriptor::default()
+            },
+        ];
     }
     described
 }

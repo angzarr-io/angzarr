@@ -207,7 +207,10 @@ fn sidecar_upcasts(
 ) {
     let aggregate = w.aggregate_of(&name);
     w.sidecar(&aggregate).rules.insert(old, current.clone());
-    if !unhandled.is_empty() {
+    if unhandled.is_empty() {
+        // Business code handles the current type: its descriptor lists it.
+        w.business(&aggregate).sent(&current);
+    } else {
         w.business(&aggregate).rule(Rule {
             input: current,
             once: None,
