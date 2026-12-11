@@ -110,9 +110,12 @@ fn a_policys_events_carry_the_derived_command_id_as_causation_and_no_trigger() {
 /// policy's ONE ReactToRefusal callback (decision 14.89); a policy that does not
 /// translate answers a bug, ANGZARR_REASON_NO_REFUSAL_HANDLER: the call
 /// fails with the path to the step, but rolls nothing back, the command's
-/// commit stands. The refused command is dead-lettered, the policy's
-/// position moves past the trigger (its bug, by default), and nothing runs
-/// it again: a retry of the command is a duplicate, and owes nothing.
+/// commit stands. What the callback was handed is dead-lettered whole, as
+/// rejected_refusal (decision 14.151; C-1108): the trigger's book, the
+/// refused command as it was sent and the refusal, so a redrive re-runs
+/// that callback, never the command; the policy's position moves past the
+/// trigger (its bug, by default), and nothing runs it again: a retry of the
+/// command is a duplicate, and owes nothing.
 #[test]
 fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is_dead_lettered() {
     let plain = registry();
@@ -165,11 +168,21 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is
         &[("command_type", "/toy.ledger.cmd.v1.Record")],
     );
     crate::toys::assert_letter(&letter, crate::v1::ComponentKind::Policy, &why, 0);
-    // The command as delivered, its stamp whole.
-    let Some(crate::v1::angzarr_dead_letter::Payload::RejectedCommand(refused)) = &letter.payload
+    // The callback's request: the command as delivered, its stamp whole.
+    let Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(request)) = &letter.payload
     else {
-        panic!("the refused command: {letter:?}");
+        panic!("the refusal callback's request: {letter:?}");
     };
+    let trigger = request.trigger.as_ref().expect("the trigger's book");
+    assert_eq!(trigger.cover.as_ref(), Some(&cover("account", 1)));
+    assert!(
+        trigger.pages.iter().any(|page| page.plain_sequence() == 2),
+        "the triggering deposit: {trigger:?}"
+    );
+    let refusal = request.refusal.as_ref().expect("the typed refusal");
+    assert_eq!(crate::type_name(&refusal.type_url), "toy.v1.ToyRefusal");
+    assert_eq!(request.instance, None, "a policy's: no instance");
+    let refused = request.command.as_ref().expect("the refused command");
     let page = refused.page.as_ref().expect("its page");
     assert!(page.command_id.is_some(), "its id: {refused:?}");
     assert!(
@@ -2447,9 +2460,9 @@ fn a_refusal_callbacks_output_caused_by_no_page_of_its_book_is_the_policys_bug()
     assert!(
         matches!(
             &letter.payload,
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedCommand(_))
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(_))
         ),
-        "the refused command: {letter:?}"
+        "the refusal callback's request: {letter:?}"
     );
     assert_eq!(
         pages(&store, &cover("account", 1)).len(),
@@ -2987,9 +3000,9 @@ fn a_refusal_callbacks_undeclared_output_is_the_policys_bug() {
     assert!(
         matches!(
             &letter.payload,
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedCommand(_))
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(_))
         ),
-        "the refused command: {letter:?}"
+        "the refusal callback's request: {letter:?}"
     );
     assert_eq!(
         pages(&store, &cover("account", 1)).len(),

@@ -9,7 +9,7 @@ use cucumber::{given, then, when};
 
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
-use angzarr_embedded::v1::{AngzarrDeadLetter, ComponentKind, Cover, RefusedCommand};
+use angzarr_embedded::v1::{event_page, AngzarrDeadLetter, ComponentKind, Cover, RefusedCommand};
 use angzarr_embedded::{Any, Failure, Input};
 
 use crate::tests::answer::{status, Answered};
@@ -643,6 +643,75 @@ fn step_dead_lettered(w: &mut Coordinator) {
         "{letters:?}"
     );
     assert!(!w.alerts().is_empty(), "alerted");
+}
+
+/// The one letter of a failing refusal callback (rejected_refusal; decision
+/// 14.151), the request it was handed.
+fn refusal_letter(w: &Coordinator) -> (AngzarrDeadLetter, RefusedCommand) {
+    let letters = w.log.letters();
+    let mut held = letters.iter().filter_map(|letter| match &letter.payload {
+        Some(Payload::RejectedRefusal(request)) => Some((letter.clone(), (**request).clone())),
+        _ => None,
+    });
+    let found = held
+        .next()
+        .unwrap_or_else(|| panic!("a rejected_refusal: {letters:?}"));
+    assert!(held.next().is_none(), "one rejected_refusal: {letters:?}");
+    found
+}
+
+#[then(
+    regex = r#"^the policy step is dead-lettered as rejected_refusal, its source_component "(\w+)", a policy$"#
+)]
+fn dead_lettered_as_refusal(w: &mut Coordinator, name: String) {
+    let (letter, _) = refusal_letter(w);
+    assert_eq!(letter.source_component, name, "{letter:?}");
+    assert_eq!(letter.source_component_kind(), ComponentKind::Policy);
+    assert!(!w.alerts().is_empty(), "alerted");
+}
+
+#[then(
+    regex = r"^the letter holds the book of the (\w+) event, the (\w+) command as it was sent and the (\w+) refusal$"
+)]
+fn letter_holds_request(w: &mut Coordinator, event: String, command: String, refusal: String) {
+    let (letter, request) = refusal_letter(w);
+    let trigger = request.trigger.as_ref().expect("the trigger's book");
+    assert!(
+        trigger.pages.iter().any(|page| matches!(
+            &page.body,
+            Some(event_page::Body::Event(any)) if bare(any) == event
+        )),
+        "the {event} event: {letter:?}"
+    );
+    let sent = (request.command.as_ref())
+        .and_then(|book| book.page.as_ref())
+        .and_then(|page| page.payload.as_ref())
+        .expect("the refused command");
+    assert_eq!(bare(sent), command, "{letter:?}");
+    assert_eq!(
+        bare(request.refusal.as_ref().expect("the refusal")),
+        refusal
+    );
+    assert_eq!(request.instance, None, "a policy's: no instance");
+    // Whole: the letter is what the callback was handed.
+    let handed = locked(&named_policy(w, &letter.source_component).script)
+        .refusals
+        .clone();
+    assert_eq!(handed, [request], "the request as handed");
+}
+
+#[then(
+    regex = r"^no dead letter holds the (\w+) command as rejected_command or the (\w+) book as rejected_events$"
+)]
+fn no_command_or_events_letter(w: &mut Coordinator, _command: String, _event: String) {
+    let letters = w.log.letters();
+    assert!(
+        !letters.iter().any(|letter| matches!(
+            letter.payload,
+            Some(Payload::RejectedCommand(_) | Payload::RejectedEvents(_))
+        )),
+        "{letters:?}"
+    );
 }
 
 /// Decoded varint fields 1 and 2 of an InsufficientFunds.

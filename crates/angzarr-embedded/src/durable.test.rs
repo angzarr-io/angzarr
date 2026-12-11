@@ -113,9 +113,12 @@ fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
     assert_eq!(kept(&store, &account), failure.dead_letters());
 }
 
-/// A refused command of a policy that translates no refusals is kept,
-/// whole (`RejectedCommand`), keyed by its target's stream and its derived
-/// command id, in the write that moves the policy past its trigger.
+/// A refused command of a policy that translates no refusals is kept as
+/// the refusal callback's request, whole (`RejectedRefusal`; decision
+/// 14.151), keyed by its trigger's stream (dead-letters.md: the stream
+/// concerned is rejected_refusal's trigger.cover) at the refused command's
+/// derived id, so two refused commands of one trigger keep a letter each,
+/// in the write that moves the policy past its trigger.
 #[test]
 fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
     let plain = registry();
@@ -133,17 +136,14 @@ fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
         .expect_err("the step is refused");
     let letters = failure.dead_letters();
     assert_eq!(letters.len(), 1, "{letters:?}");
-    let Some(Payload::RejectedCommand(refused)) = &letters[0].letter.payload else {
-        panic!("the refused command: {letters:?}");
+    let Some(Payload::RejectedRefusal(request)) = &letters[0].letter.payload else {
+        panic!("the refusal callback's request: {letters:?}");
     };
+    let refused = request.command.as_ref().expect("the refused command");
     let id = (refused.page.as_ref())
         .and_then(|page| page.command_id.clone())
         .unwrap();
-    assert_eq!(
-        letters[0].stream,
-        refused.cover.clone().unwrap(),
-        "its target's stream"
-    );
+    assert_eq!(letters[0].stream, account, "its trigger's stream");
     assert_eq!(
         letters[0].at,
         DeadLetterAt::Command(crate::angzarr_ports::Uuid::try_from(&id).unwrap())

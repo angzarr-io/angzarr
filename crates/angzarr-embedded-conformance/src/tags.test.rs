@@ -186,14 +186,6 @@ const NO_BOOK_INPUT: Tag = Tag {
     why: "no surface takes an event book from outside: every book is built by the kernel's own upcast splice, which refuses a split not answered whole as the upcaster's rule bug",
 };
 
-/// A failing refusal callback's letter holding the request it was handed
-/// (rejected_refusal; decision 14.151): the kernel letters the refused
-/// command alone (rejected_command).
-const UNBOUND_REFUSAL_LETTER: Tag = Tag {
-    name: "unbound_refusal_letter",
-    why: "decision 14.151: a failing refusal callback dead-letters the refused command (rejected_command), not the request the callback was handed (rejected_refusal)",
-};
-
 /// A command's or fact's (root) field (decision 14.150): no descriptor
 /// names an input's root field, so the kernel checks no input against the
 /// stream its field names before business code.
@@ -265,7 +257,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1099", SLICE_7D_FACT_STALL),
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
-    ("C-1108", UNBOUND_REFUSAL_LETTER),
     ("C-0983", UNBOUND_PM_EVENTS),
     ("C-1062", UNBOUND_PM_EVENTS),
     ("C-1109", UNBOUND_PM_EVENTS),
