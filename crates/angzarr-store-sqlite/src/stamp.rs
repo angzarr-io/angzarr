@@ -10,7 +10,6 @@
 //! same classification without the writes, for a caller that asks first.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use angzarr_ports::angzarr_proto::v1::{Cover, Sequence};
 use angzarr_ports::angzarr_proto::wire::{self, Shape};
@@ -38,8 +37,7 @@ pub struct ShapeCounts {
     pub unrecognised: u64,
 }
 
-/// What [`SqliteStore::detect_wire_at`](crate::SqliteStore::detect_wire_at)
-/// found: the rows of each shape, the transient rows a legacy store holds,
+/// What [`probe::detect_wire`](crate::probe::detect_wire) found: the rows of each shape, the transient rows a legacy store holds,
 /// and what the open would refuse, if anything. Nothing was written.
 #[derive(Clone, PartialEq, Debug)]
 pub struct WireDetected {
@@ -310,28 +308,6 @@ pub(crate) async fn check(conn: &mut SqliteConnection) -> Result<(), StoreError>
         }),
         _ => Ok(()),
     }
-}
-
-/// The stamp of the store at `path`, read on a read-only connection of its
-/// own, nothing migrated: none if there is no file, or the store predates
-/// the stamp.
-pub(crate) async fn read_at(path: &Path) -> Result<Option<WireStamp>, StoreError> {
-    if matches!(path.try_exists(), Ok(false)) {
-        return Ok(None);
-    }
-    let mut conn = crate::migrations::reading(path).await?;
-    let stamp = read(&mut conn).await;
-    conn.close().await.map_err(unavailable)?;
-    stamp
-}
-
-/// What the open of the store at `path` would stamp or refuse, counted on a
-/// read-only connection of its own and written nowhere.
-pub(crate) async fn detect_at(path: &Path) -> Result<WireDetected, StoreError> {
-    let mut conn = crate::migrations::reading(path).await?;
-    let surveyed = survey(&mut conn).await;
-    conn.close().await.map_err(unavailable)?;
-    surveyed.map(|s| s.detected)
 }
 
 /// Re-encode every old page and snapshot as the current package, in one

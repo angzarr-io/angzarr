@@ -11,7 +11,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Row};
 
 use super::{ShapeCounts, STAMPED_FROM};
-use crate::sqlite::{SqliteStore, MIGRATOR};
+use crate::sqlite::MIGRATOR;
 use crate::test_database::{database, open};
 
 const ROOT: [u8; 16] = [1; 16];
@@ -93,7 +93,9 @@ async fn detecting_counts_each_shape_and_writes_nothing() {
         true,
     )
     .await;
-    let found = SqliteStore::detect_wire_at(&db).await.unwrap();
+    let found = crate::connect::detect_wire_at(&db, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(
         found.pages,
         ShapeCounts {
@@ -104,14 +106,19 @@ async fn detecting_counts_each_shape_and_writes_nothing() {
     );
     assert_eq!(found.snapshots.v0, 1);
     assert_eq!(found.refusal, None);
-    assert_eq!(SqliteStore::wire_stamp_at(&db).await, Ok(None));
+    assert_eq!(
+        crate::connect::wire_stamp_at(&db, &Default::default()).await,
+        Ok(None)
+    );
 }
 
 #[tokio::test]
 async fn detecting_names_what_the_open_would_refuse() {
     let db = database();
     before_the_stamp(&db, &[old_page(0).encode_to_vec(), vec![0xff, 0xff]], false).await;
-    let found = SqliteStore::detect_wire_at(&db).await.unwrap();
+    let found = crate::connect::detect_wire_at(&db, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(found.pages.unrecognised, 1);
     assert!(matches!(
         found.refusal,
@@ -123,7 +130,9 @@ async fn detecting_names_what_the_open_would_refuse() {
 async fn a_page_that_says_another_sequence_than_its_row_is_unrecognised() {
     let db = database();
     before_the_stamp(&db, &[old_page(5).encode_to_vec()], false).await;
-    let found = SqliteStore::detect_wire_at(&db).await.unwrap();
+    let found = crate::connect::detect_wire_at(&db, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(found.pages.unrecognised, 1);
 }
 
@@ -131,7 +140,9 @@ async fn a_page_that_says_another_sequence_than_its_row_is_unrecognised() {
 async fn an_older_page_after_a_current_one_is_refused() {
     let db = database();
     before_the_stamp(&db, &[new_bytes(0), old_page(1).encode_to_vec()], false).await;
-    let found = SqliteStore::detect_wire_at(&db).await.unwrap();
+    let found = crate::connect::detect_wire_at(&db, &Default::default())
+        .await
+        .unwrap();
     assert!(matches!(
         found.refusal,
         Some(StoreError::WireUnrecognised { sequence: 1, .. })
@@ -163,7 +174,10 @@ async fn a_legacy_store_with_pending_outbox_or_dead_letters_is_refused_untouched
             dead_letters: 0
         })
     );
-    assert_eq!(SqliteStore::wire_stamp_at(&db).await, Ok(None));
+    assert_eq!(
+        crate::connect::wire_stamp_at(&db, &Default::default()).await,
+        Ok(None)
+    );
 }
 
 #[tokio::test]
@@ -194,9 +208,15 @@ async fn a_current_store_with_pending_outbox_entries_is_stamped_current() {
 #[tokio::test]
 async fn a_stamp_reads_back_at_its_path_without_opening() {
     let db = database();
-    assert_eq!(SqliteStore::wire_stamp_at(&db).await, Ok(None));
+    assert_eq!(
+        crate::connect::wire_stamp_at(&db, &Default::default()).await,
+        Ok(None)
+    );
     open(&db).await.unwrap().close().await.unwrap();
-    let stamp = SqliteStore::wire_stamp_at(&db).await.unwrap().unwrap();
+    let stamp = crate::connect::wire_stamp_at(&db, &Default::default())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (stamp.oldest, stamp.newest),
         (WireVersion::V1, WireVersion::V1)
@@ -258,7 +278,10 @@ async fn a_current_snapshot_write_stamps_its_row_and_replaces_a_legacy_one() {
         .await
         .unwrap();
     assert_eq!(row.get::<i64, _>(0), 1);
-    let stamp = SqliteStore::wire_stamp_at(&db).await.unwrap().unwrap();
+    let stamp = crate::connect::wire_stamp_at(&db, &Default::default())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         (stamp.oldest, stamp.newest),
         (WireVersion::V0, WireVersion::V1)
@@ -357,7 +380,9 @@ async fn detecting_counts_current_pages_and_snapshots_and_each_unrecognised_one(
     .await;
     put_snapshot(&db, 3, vec![0xff]).await;
     put_snapshot(&db, 4, vec![0xfe]).await;
-    let found = SqliteStore::detect_wire_at(&db).await.unwrap();
+    let found = crate::connect::detect_wire_at(&db, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(
         found.pages,
         ShapeCounts {
@@ -387,7 +412,9 @@ async fn the_refusal_names_the_first_unrecognised_page_not_a_later_one() {
         false,
     )
     .await;
-    let found = SqliteStore::detect_wire_at(&db).await.unwrap();
+    let found = crate::connect::detect_wire_at(&db, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(found.pages.unrecognised, 2);
     assert!(matches!(
         found.refusal,
@@ -401,7 +428,9 @@ async fn an_unrecognised_snapshot_refuses_and_the_first_one_is_named() {
     before_the_stamp(&db, &[old_page(0).encode_to_vec()], false).await;
     put_snapshot(&db, 2, vec![0xfe]).await;
     put_snapshot(&db, 1, vec![0xff]).await;
-    let found = SqliteStore::detect_wire_at(&db).await.unwrap();
+    let found = crate::connect::detect_wire_at(&db, &Default::default())
+        .await
+        .unwrap();
     let Some(StoreError::WireUnrecognised {
         table,
         stream,
@@ -420,7 +449,9 @@ async fn an_unrecognised_snapshot_does_not_replace_a_pages_refusal() {
     let db = database();
     before_the_stamp(&db, &[old_page(0).encode_to_vec(), vec![0xff]], false).await;
     put_snapshot(&db, 1, vec![0xfe]).await;
-    let found = SqliteStore::detect_wire_at(&db).await.unwrap();
+    let found = crate::connect::detect_wire_at(&db, &Default::default())
+        .await
+        .unwrap();
     assert!(matches!(
         found.refusal,
         Some(StoreError::WireUnrecognised { ref table, .. }) if table == "events"
@@ -455,7 +486,10 @@ async fn a_legacy_store_with_only_dead_letters_is_refused_with_their_count() {
 /// with the stamp.
 async fn stamped(db: &std::path::Path) -> (WireVersion, WireVersion) {
     open(db).await.unwrap().close().await.unwrap();
-    let stamp = SqliteStore::wire_stamp_at(db).await.unwrap().unwrap();
+    let stamp = crate::connect::wire_stamp_at(db, &Default::default())
+        .await
+        .unwrap()
+        .unwrap();
     (stamp.oldest, stamp.newest)
 }
 

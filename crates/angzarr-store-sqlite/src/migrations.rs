@@ -24,7 +24,7 @@ use angzarr_ports::{AppliedMigration, Backup, Migration, Migrations, StoreError}
 use prost_types::Timestamp;
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool};
-use sqlx::{ConnectOptions, Connection};
+use sqlx::Connection;
 
 use crate::connect::{Journal, Migrate as Migrating, Settings};
 use crate::connections::{Backups, SqliteConnections};
@@ -214,7 +214,7 @@ pub(crate) async fn vacuum_into(
 
 /// How a read-only connection to the database at `path` is made, from
 /// `settings`.
-fn reading_options(path: &Path, settings: &Settings) -> SqliteConnectOptions {
+pub(crate) fn reading_options(path: &Path, settings: &Settings) -> SqliteConnectOptions {
     settings
         .options
         .clone()
@@ -232,14 +232,6 @@ fn writing_options(path: &Path, create: bool, settings: &Settings) -> SqliteConn
         .filename(path)
         .busy_timeout(settings.busy_timeout)
         .create_if_missing(create)
-}
-
-/// A read-only connection to the database at `path`.
-pub(crate) async fn reading(path: &Path) -> Result<SqliteConnection, StoreError> {
-    reading_options(path, &Settings::default())
-        .connect()
-        .await
-        .map_err(opening)
 }
 
 /// Where and how a migration backs a store up: on a connection of the

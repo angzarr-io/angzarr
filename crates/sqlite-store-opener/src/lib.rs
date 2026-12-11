@@ -26,7 +26,7 @@
 //!   [`OpenError::PredatesEmbedded`] with its `path` and the `backup` to move
 //!   it to (`<path>.pre-embedded`), and left exactly as it was: never
 //!   migrated in place. Its ledger is read before either open
-//!   ([`SqliteStore::ledger_at`]), which migrates nothing.
+//!   ([`connect::ledger_at`]), which migrates nothing.
 //! - A store is its owner's alone: its directory 0700 (each one the open
 //!   makes, and the store's own made so if it was not) and the file, with
 //!   the `-wal` and `-shm` SQLite keeps beside it, 0600, set on every open,
@@ -124,7 +124,7 @@ impl Opener {
                 })?;
         }
         let real = self.real(path)?;
-        refuse_if_predates_embedded(&real, path).await?;
+        refuse_if_predates_embedded(&real, path, &self.settings).await?;
         let held = connect::to_write(&real, &self.settings)
             .await
             .map_err(OpenError::Store)?;
@@ -136,7 +136,7 @@ impl Opener {
     /// is made.
     pub async fn open_existing(&self, path: &Path) -> Result<Option<SqliteConnections>, OpenError> {
         let real = self.real(path)?;
-        refuse_if_predates_embedded(&real, path).await?;
+        refuse_if_predates_embedded(&real, path, &self.settings).await?;
         match connect::to_read(&real, &self.settings)
             .await
             .map_err(OpenError::Store)?
@@ -242,8 +242,12 @@ fn restrict_failed(path: &Path, error: &io::Error) -> OpenError {
 /// earlier event store's, naming its backup: its ledger, read without
 /// opening it, holds only the first migration, which that store's first is
 /// blob-identical to.
-async fn refuse_if_predates_embedded(real: &Path, path: &Path) -> Result<(), OpenError> {
-    let ledger = SqliteStore::ledger_at(real)
+async fn refuse_if_predates_embedded(
+    real: &Path,
+    path: &Path,
+    settings: &Settings,
+) -> Result<(), OpenError> {
+    let ledger = connect::ledger_at(real, settings)
         .await
         .map_err(OpenError::Store)?;
     let predates = ledger.is_some_and(|ledger| ledger.iter().map(|r| r.version).eq([1]));

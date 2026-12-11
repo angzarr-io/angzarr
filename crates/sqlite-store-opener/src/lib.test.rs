@@ -486,12 +486,15 @@ async fn streams(store: &SqliteStore) -> usize {
 /// The versions of the ledger of the store at `path` on disk, read
 /// without opening it.
 fn ledger(home: &Home, path: &Path) -> Vec<u64> {
-    block_on(SqliteStore::ledger_at(&home.real(path)))
-        .unwrap()
-        .expect("a store there")
-        .iter()
-        .map(|r| r.version)
-        .collect()
+    block_on(angzarr_store_sqlite::connect::ledger_at(
+        &home.real(path),
+        &Default::default(),
+    ))
+    .unwrap()
+    .expect("a store there")
+    .iter()
+    .map(|r| r.version)
+    .collect()
 }
 
 /// The one backup beside the store at `path`, named for `level`.

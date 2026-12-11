@@ -23,7 +23,6 @@
 
 use std::collections::BTreeMap;
 use std::ops::DerefMut;
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -34,12 +33,11 @@ use angzarr_ports::angzarr_proto::wire::{self, WireVersion};
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    edition_ended, is_ended, is_fork, Append, AppliedMigration, ChangeCursor, ChangeToken, Changed,
-    Changes, CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore,
-    Editions, EventStore, Export, ExportRow, Head, ListStreams, Mark, Outbox, OutboxEntry,
-    PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
-    Slice, SnapshotStore, StoreError, StreamChange, StreamRef, Uuid, Watch, WireStamp, Write,
-    Written,
+    edition_ended, is_ended, is_fork, Append, ChangeCursor, ChangeToken, Changed, Changes,
+    CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions,
+    EventStore, Export, ExportRow, Head, ListStreams, Mark, Outbox, OutboxEntry, PositionKey,
+    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice,
+    SnapshotStore, StoreError, StreamChange, StreamRef, Uuid, Watch, WireStamp, Write, Written,
 };
 use prost::Message;
 #[cfg(feature = "purge")]
@@ -301,37 +299,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// The ledger of the store at `path`, sqlx's record of the migrations
-    /// applied to it, whole and in version order (empty if it has none),
-    /// or `None` if there is no file there: read on a read-only connection
-    /// of its own, without opening the store, so nothing is migrated. For a
-    /// caller that judges a store before an open migrates it.
-    pub async fn ledger_at(path: &Path) -> Result<Option<Vec<AppliedMigration>>, StoreError> {
-        if matches!(path.try_exists(), Ok(false)) {
-            return Ok(None);
-        }
-        let mut conn = crate::migrations::reading(path).await?;
-        let ledger = crate::migrations::ledger(&mut conn).await?;
-        conn.close().await.map_err(unavailable)?;
-        Ok(Some(ledger))
-    }
-
-    /// The wire stamp of the store at `path` (decision 14.113): the oldest
-    /// and newest wire version its rows hold, read on a read-only
-    /// connection of its own and migrating nothing. `None` if there is no
-    /// file there, or the store predates the stamp (it is stamped by its
-    /// first open by a build that has it).
-    pub async fn wire_stamp_at(path: &Path) -> Result<Option<WireStamp>, StoreError> {
-        crate::stamp::read_at(path).await
-    }
-
-    /// What opening the store at `path` would stamp or refuse, counted by
-    /// the shape of its rows on a read-only connection of its own: nothing
-    /// is written, so it can be run over many stores first.
-    pub async fn detect_wire_at(path: &Path) -> Result<crate::WireDetected, StoreError> {
-        crate::stamp::detect_at(path).await
-    }
-
     /// This store's wire stamp.
     pub async fn wire_stamp(&self) -> Result<WireStamp, StoreError> {
         self.conn
@@ -412,7 +379,7 @@ impl SqliteStore {
     }
 
     /// The build's migration set, in version order: what an open applies,
-    /// and what [`ledger_at`](SqliteStore::ledger_at)'s ledger is judged
+    /// and what [`ledger_at`](crate::connect::ledger_at)'s ledger is judged
     /// against by a caller that judges a store before an open migrates it
     /// (an export refuses a store whose ledger is not exactly this).
     pub fn build_migrations() -> Vec<angzarr_ports::Migration> {

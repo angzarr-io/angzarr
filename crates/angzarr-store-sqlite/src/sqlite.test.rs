@@ -2993,7 +2993,9 @@ fn build_versions() -> Vec<u64> {
 
 /// The ledger at `path`, read on a connection of the test's own.
 async fn raw_ledger(path: &Path) -> Vec<angzarr_ports::AppliedMigration> {
-    let mut conn = crate::migrations::reading(path).await.unwrap();
+    let mut conn = crate::connect::reading(path, &Default::default())
+        .await
+        .unwrap();
     let ledger = crate::migrations::ledger(&mut conn).await.unwrap();
     conn.close().await.unwrap();
     ledger
@@ -3497,10 +3499,16 @@ async fn a_backup_whose_destination_cannot_be_made_is_refused_with_the_systems_w
 #[tokio::test]
 async fn a_ledger_is_read_at_a_path_migrating_nothing() {
     let path = database();
-    assert_eq!(SqliteStore::ledger_at(&path).await, Ok(None));
+    assert_eq!(
+        crate::connect::ledger_at(&path, &Default::default()).await,
+        Ok(None)
+    );
     assert!(!path.exists());
     released_database(&path).await;
-    let ledger = SqliteStore::ledger_at(&path).await.unwrap().unwrap();
+    let ledger = crate::connect::ledger_at(&path, &Default::default())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(versions(&ledger), [1, 2]);
     assert_eq!(raw_ledger(&path).await, ledger, "migrated by nothing");
     assert_eq!(

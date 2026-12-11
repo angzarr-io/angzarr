@@ -98,3 +98,45 @@ fn the_default_settings_are_the_stores_own() {
         (8, 8, Duration::from_secs(5), 20)
     );
 }
+
+/// Why: a host judges a store before it opens one (its ledger against the
+/// build's, its wire stamp, what an open would stamp or refuse) on a
+/// connection it made itself: the probes read the connection they are
+/// handed and open none; `connect`'s path forms make one read-only
+/// connection for the host and close it.
+#[tokio::test]
+async fn the_probes_read_the_connection_the_host_hands_them() {
+    use sqlx::{ConnectOptions, Connection};
+    let path = database();
+    to_write(&path, &Settings::default())
+        .await
+        .unwrap()
+        .close()
+        .await;
+    let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&path)
+        .read_only(true)
+        .connect()
+        .await
+        .unwrap();
+    let ledger = crate::probe::ledger(&mut conn).await.unwrap();
+    let built: Vec<u64> = crate::SqliteStore::build_migrations()
+        .iter()
+        .map(|m| m.version)
+        .collect();
+    let applied: Vec<u64> = ledger.iter().map(|r| r.version).collect();
+    assert_eq!(applied, built, "the ledger, whole");
+    let stamp = crate::probe::wire_stamp(&mut conn).await.unwrap();
+    let detected = crate::probe::detect_wire(&mut conn).await.unwrap();
+    conn.close().await.unwrap();
+    let settings = Settings::default();
+    assert_eq!(
+        super::ledger_at(&path, &settings).await,
+        Ok(Some(ledger)),
+        "the path form reads the same"
+    );
+    assert_eq!(super::wire_stamp_at(&path, &settings).await, Ok(stamp));
+    assert_eq!(super::detect_wire_at(&path, &settings).await, Ok(detected));
+    let nowhere = path.with_file_name("absent.db");
+    assert_eq!(super::ledger_at(&nowhere, &settings).await, Ok(None));
+}

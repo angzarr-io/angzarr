@@ -67,7 +67,7 @@
 //!
 //! Every page and snapshot row records the wire package that wrote it
 //! (`wire`, decision 14.113) and the store a stamp of the oldest and newest
-//! ([`SqliteStore::wire_stamp_at`], [`SqliteStore::detect_wire_at`],
+//! ([`connect::wire_stamp_at`], [`connect::detect_wire_at`],
 //! [`SqliteStore::rewrite_to_current`]): a row is decoded as its own version
 //! and mapped to the current types, and every write is current (migration
 //! 0009, `stamp.rs`).
@@ -87,6 +87,7 @@ pub mod connect;
 mod connections;
 mod error;
 mod migrations;
+pub mod probe;
 mod rows;
 mod schema;
 mod stamp;

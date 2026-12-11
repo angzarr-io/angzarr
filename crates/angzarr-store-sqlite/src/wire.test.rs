@@ -5,8 +5,8 @@
 //! The storage contract is asserted at the SQL level (the tables and
 //! columns a stamped store has) and through the ports (what a legacy row
 //! reads as), so these tests name no Rust API the design leaves open; the
-//! Rust surface (`WireVersion`, `WireStamp`, `SqliteStore::wire_stamp_at`,
-//! `SqliteStore::detect_wire_at`) is tested in `stamp.test.rs`.
+//! Rust surface (`WireVersion`, `WireStamp`, `connect::wire_stamp_at`,
+//! `connect::detect_wire_at`) is tested in `stamp.test.rs`.
 //!
 //! `v0` below is `io.angzarr.v0`, the frozen copy of the envelope as it was
 //! when angzarr pinned angzarr-project 9999733 (angzarr 4d7ef35), before

@@ -17,12 +17,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::StoreError;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
-use sqlx::{Database, Sqlite, TransactionManager};
+use angzarr_ports::{AppliedMigration, StoreError, WireStamp};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool, SqlitePoolOptions};
+use sqlx::{ConnectOptions, Connection, Database, Sqlite, TransactionManager};
 
 use crate::connections::{Backups, SqliteConnections};
+use crate::error::unavailable;
 use crate::sqlite::{opening, settle, BUSY_TIMEOUT, MIGRATOR};
+use crate::WireDetected;
 
 /// How many connections a store on a file holds for its calls, unless the
 /// host says ([`Settings::connections`]): they run side by side on them
@@ -215,6 +217,59 @@ pub async fn to_read(
 /// not `settings.options`, which are a file's.
 pub async fn in_memory(settings: &Settings) -> Result<SqliteConnections, StoreError> {
     crate::migrations::open_in_memory(&MIGRATOR, settings).await
+}
+
+/// One read-only connection to the database at `path`, made as `settings`
+/// say, for the host to read with ([`crate::probe`]) and close: never a
+/// store's, and not held.
+pub async fn reading(path: &Path, settings: &Settings) -> Result<SqliteConnection, StoreError> {
+    crate::migrations::reading_options(path, settings)
+        .connect()
+        .await
+        .map_err(opening)
+}
+
+/// The ledger of the store at `path` ([`crate::probe::ledger`]), or `None`
+/// if there is no file there: read on a connection [`reading`] makes and
+/// closes, so nothing is migrated. For a host that judges a store before
+/// an open migrates it.
+pub async fn ledger_at(
+    path: &Path,
+    settings: &Settings,
+) -> Result<Option<Vec<AppliedMigration>>, StoreError> {
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(None);
+    }
+    let mut conn = reading(path, settings).await?;
+    let ledger = crate::probe::ledger(&mut conn).await;
+    conn.close().await.map_err(unavailable)?;
+    ledger.map(Some)
+}
+
+/// The wire stamp of the store at `path` ([`crate::probe::wire_stamp`]),
+/// read as [`ledger_at`] reads: `None` if there is no file there, or the
+/// store predates the stamp.
+pub async fn wire_stamp_at(
+    path: &Path,
+    settings: &Settings,
+) -> Result<Option<WireStamp>, StoreError> {
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(None);
+    }
+    let mut conn = reading(path, settings).await?;
+    let stamp = crate::probe::wire_stamp(&mut conn).await;
+    conn.close().await.map_err(unavailable)?;
+    stamp
+}
+
+/// What opening the store at `path` would stamp or refuse
+/// ([`crate::probe::detect_wire`]), read as [`ledger_at`] reads and
+/// written nowhere, so it can be run over many stores first.
+pub async fn detect_wire_at(path: &Path, settings: &Settings) -> Result<WireDetected, StoreError> {
+    let mut conn = reading(path, settings).await?;
+    let detected = crate::probe::detect_wire(&mut conn).await;
+    conn.close().await.map_err(unavailable)?;
+    detected
 }
 
 /// Every connection to the file `options` opens, made now: the calls'
