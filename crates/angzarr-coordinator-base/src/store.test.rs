@@ -207,10 +207,13 @@ fn migration_rows() -> Vec<Row> {
             [("version", "3")],
         ),
         row(
-            StoreError::MigrationChanged { version: 2 },
+            StoreError::MigrationChanged {
+                version: 2,
+                name: "commit position".to_string(),
+            },
             "angzarr-ports-store-migration-changed",
             Code::Internal,
-            [("version", "2")],
+            [("version", "2"), ("name", "commit position")],
         ),
         row(
             StoreError::MigrationMissing { version: 2 },

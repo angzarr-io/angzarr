@@ -101,7 +101,10 @@ fn a_checksum_not_the_builds_is_changed_and_refused() {
     assert_eq!(statuses(&set, &ledger), [(1, Changed), (2, Applied)]);
     assert_eq!(
         validate(&set, &ledger),
-        Err(StoreError::MigrationChanged { version: 1 })
+        Err(StoreError::MigrationChanged {
+            version: 1,
+            name: "step 1".to_string(),
+        })
     );
 }
 
@@ -171,7 +174,10 @@ fn the_refusals_take_precedence_failed_newer_changed_missing() {
     let changed_and_missing = vec![applied(1), applied(2), changed];
     assert_eq!(
         validate(&set, &changed_and_missing),
-        Err(StoreError::MigrationChanged { version: 3 })
+        Err(StoreError::MigrationChanged {
+            version: 3,
+            name: "step 3".to_string(),
+        })
     );
     let mut first = applied(1);
     first.checksum = vec![0xFE];
@@ -179,7 +185,10 @@ fn the_refusals_take_precedence_failed_newer_changed_missing() {
     third.checksum = vec![0xFF];
     assert_eq!(
         validate(&set, &[first, third]),
-        Err(StoreError::MigrationChanged { version: 1 }),
+        Err(StoreError::MigrationChanged {
+            version: 1,
+            name: "step 1".to_string(),
+        }),
         "the lowest changed version"
     );
 }
@@ -268,7 +277,10 @@ fn an_undo_plans_what_is_applied_above_its_target_highest_first() {
     changed.checksum = vec![0xFF];
     assert_eq!(
         plan_undo(&set, &[applied(1), applied(2), applied(3), changed], 3),
-        Err(StoreError::MigrationChanged { version: 4 }),
+        Err(StoreError::MigrationChanged {
+            version: 4,
+            name: "step 4".to_string(),
+        }),
         "validated first"
     );
 }

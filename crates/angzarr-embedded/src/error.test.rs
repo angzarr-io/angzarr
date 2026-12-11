@@ -293,7 +293,10 @@ fn every_forwarded_store_error_is_sampled() {
             build: 1,
         },
         StoreError::MigrationFailed { version: 1 },
-        StoreError::MigrationChanged { version: 1 },
+        StoreError::MigrationChanged {
+            version: 1,
+            name: "initial schema".to_string(),
+        },
         StoreError::MigrationMissing { version: 1 },
         StoreError::MigrationUnknown { version: 1 },
         StoreError::MigrationIrreversible { version: 1 },

@@ -183,7 +183,10 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Bug,
         ),
         (
-            StoreError::MigrationChanged { version: 2 },
+            StoreError::MigrationChanged {
+                version: 2,
+                name: "editions".to_string(),
+            },
             code!("store-migration-changed"),
             Bug,
         ),

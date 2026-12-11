@@ -531,7 +531,10 @@ fn store_samples() -> Vec<StoreError> {
             build: 5,
         },
         StoreError::MigrationFailed { version: 3 },
-        StoreError::MigrationChanged { version: 2 },
+        StoreError::MigrationChanged {
+            version: 2,
+            name: "editions".to_string(),
+        },
         StoreError::MigrationMissing { version: 2 },
         StoreError::MigrationUnknown { version: 7 },
         StoreError::MigrationIrreversible { version: 4 },

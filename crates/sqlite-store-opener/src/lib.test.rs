@@ -986,3 +986,135 @@ async fn direct_existing(path: &Path) -> Result<Option<SqliteStore>, angzarr_por
         .await?
         .map(SqliteStore::over))
 }
+
+// ------------------------------------------------- an older generation
+
+/// sqlx's checksums (SHA-384 of the file's text, as `Migration::new` takes
+/// it) of migrations 0008 and 0010 as they stood at 82f01b8, before both
+/// were rewritten in place: `git show 82f01b8:crates/angzarr-store-sqlite/
+/// migrations/sqlite/<file> | sha384sum`.
+const CHECKSUMS_82F01B8: [(u64, &str); 2] = [
+    (
+        8,
+        "1ff8e674f31d9ff2851d1cce26c0904fe075923eb6eb18ea5546f6edb396a76fda117d8435ac8296ff93c5c68ee7a338",
+    ),
+    (
+        10,
+        "1d292719cf8fae051cdb2aa53523f63c052b9861fe231910d70807aaa4fe8f1aa1daa248d4dffcb4b024f54242be1690",
+    ),
+];
+
+/// The highest migration 82f01b8 had: 0011 came after it.
+const LEVEL_82F01B8: u64 = 10;
+
+/// A store at `path` whose ledger is the one 82f01b8 wrote: written at
+/// this build, then its ledger rewritten on a raw connection, 0008's and
+/// 0010's checksums set to 82f01b8's and every row above 0010 deleted.
+/// Only the ledger is 82f01b8's (the tables are this build's): an open
+/// judges the ledger before it touches anything else.
+fn written_by_82f01b8(home: &Home, path: &Path) {
+    use angzarr_store_sqlite::sqlx::{self, ConnectOptions, Connection};
+    written(home, path);
+    block_on(async {
+        let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(home.real(path))
+            .connect()
+            .await
+            .unwrap();
+        for (version, checksum) in CHECKSUMS_82F01B8 {
+            sqlx::query(&format!(
+                "UPDATE _sqlx_migrations SET checksum = x'{checksum}' WHERE version = {version}"
+            ))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        }
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version > ?")
+            .bind(LEVEL_82F01B8 as i64)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+    });
+    assert_eq!(
+        ledger(home, path),
+        (1..=LEVEL_82F01B8).collect::<Vec<_>>(),
+        "82f01b8's levels"
+    );
+}
+
+/// Migrations 0008 and 0010 were rewritten in place after 82f01b8 (the
+/// pre-release rule), so a store 82f01b8 wrote is one no open of this
+/// build reads or migrates: the way across is to export it with the build
+/// that wrote it and import the file into a fresh store with this one
+/// (angzarr-store-transfer). Every open, to write or to read, through the
+/// opener or `connect` with migrations refused, must say that under a
+/// stable code naming the lowest migration that differs, never with sqlx's
+/// own checksum error, and leave the file as it was.
+#[test]
+fn test_a_store_an_older_generation_wrote_is_refused_naming_the_crossing() {
+    let home = Home::new();
+    let path = store_in(home.path(), "jolly-mute-magma");
+    written_by_82f01b8(&home, &path);
+    let before = home.read(&path);
+    let refusing = connect::Settings {
+        migrate: connect::Migrate::Refuse,
+        ..Default::default()
+    };
+    let refusals = [
+        block_on(to_write(&home.opener(), &path)).map(drop),
+        block_on(to_read(&home.opener(), &path)).map(drop),
+        block_on(connect::to_write(&home.real(&path), &refusing))
+            .map(|c| drop(SqliteStore::over(c)))
+            .map_err(OpenError::Store),
+        block_on(connect::to_read(&home.real(&path), &refusing))
+            .map(|c| drop(c.map(SqliteStore::over)))
+            .map_err(OpenError::Store),
+    ];
+    for refused in refusals {
+        let error = refused.unwrap_err();
+        assert_eq!(
+            store_cause(&error),
+            &StoreError::MigrationChanged {
+                version: 8,
+                name: "editions".to_string(),
+            },
+            "{error:?}"
+        );
+        assert_eq!(
+            args(&error),
+            [
+                ("version", "8".to_string()),
+                ("name", "editions".to_string())
+            ]
+        );
+    }
+    assert_eq!(home.read(&path), before, "the file as it was");
+    assert_eq!(backups(&home, &path), Vec::<PathBuf>::new(), "no backup");
+}
+
+/// What the refusal tells a person is the crossing: the en-US message of
+/// a changed migration names the export with the old build and the import
+/// into a fresh store.
+#[test]
+fn test_a_changed_migrations_message_names_the_export_and_import() {
+    let changed = StoreError::MigrationChanged {
+        version: 8,
+        name: "editions".to_string(),
+    };
+    let id = format!("{} =", Diagnostic::code(&changed));
+    let (_, text) = angzarr_ports::EN_US;
+    let message = text
+        .lines()
+        .find(|line| line.starts_with(&id))
+        .expect("the code in the en-US catalog");
+    for named in [
+        "export",
+        "import",
+        "fresh store",
+        "{ $version }",
+        "{ $name }",
+    ] {
+        assert!(message.contains(named), "{named}: {message}");
+    }
+}

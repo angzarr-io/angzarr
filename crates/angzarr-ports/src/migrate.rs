@@ -166,8 +166,14 @@ pub fn validate(build: &[Migration], ledger: &[AppliedMigration]) -> Result<(), 
             build: latest(build),
         });
     }
-    if let Some(version) = lowest(MigrationStatus::Changed) {
-        return Err(StoreError::MigrationChanged { version });
+    if let Some(line) = lines
+        .iter()
+        .find(|line| line.status == MigrationStatus::Changed)
+    {
+        return Err(StoreError::MigrationChanged {
+            version: line.version,
+            name: line.description.clone(),
+        });
     }
     if let Some(version) = lowest(MigrationStatus::Missing) {
         return Err(StoreError::MigrationMissing { version });

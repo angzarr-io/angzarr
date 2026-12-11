@@ -190,7 +190,7 @@
 //!   `VersionMissing`; the adapter tells them apart by the build's highest.
 //! - **RULED(M4') The refusals are the ports' own codes:** `NewerThanBuild {
 //!   applied, build }`, `MigrationFailed { version }` (sqlx's `Dirty`),
-//!   `MigrationChanged { version }` (`VersionMismatch`), `MigrationMissing
+//!   `MigrationChanged { version, name }` (`VersionMismatch`), `MigrationMissing
 //!   { version }` and `BackupExists { target }`. `validate`'s precedence:
 //!   failed, newer, changed, missing (sqlx checks dirty first, then
 //!   missing, then each checksum in version order).
