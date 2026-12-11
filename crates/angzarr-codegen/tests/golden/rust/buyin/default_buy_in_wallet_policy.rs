@@ -13,7 +13,7 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
         &self,
         _event: &BuyInStarted,
         _ctx: &PolicyContext,
-    ) -> Result<Outputs<Self>, Bug> {
+    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
         todo!()
     }
 

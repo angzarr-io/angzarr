@@ -1,0 +1,104 @@
+//! A policy's reaction compiles only for what its proto's `sends`
+//! declares: sending anything else is refused by the compiler with the
+//! runtime's `on_unimplemented` message, naming the proto. Proved by
+//! compiling a reaction against this crate, as an application's own code
+//! would be, with rustc and the libraries cargo built for this test.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use test_dir::TestDir;
+
+/// The newest `lib<name>-*.rlib` in `deps`: this crate's library, as
+/// cargo built it for this test.
+fn rlib(deps: &Path, name: &str) -> PathBuf {
+    let prefix = format!("lib{name}-");
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(deps)
+        .expect("the deps directory reads")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            let file = path
+                .file_name()
+                .and_then(|f| f.to_str())
+                .unwrap_or_default();
+            file.starts_with(&prefix) && file.ends_with(".rlib")
+        })
+        .filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path)))
+        .collect();
+    found.sort();
+    found.pop().expect("the crate's library is built").1
+}
+
+/// rustc on `source`, a library naming this crate: its diagnostics, or
+/// `None` if it compiled.
+fn compile(source: &str) -> Option<String> {
+    let exe = std::env::current_exe().expect("the test's path");
+    let deps = exe.parent().expect("the test is in deps");
+    let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-undeclared-send"));
+    std::fs::write(dir.join("reaction.rs"), source).unwrap();
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let lib = rlib(deps, "angzarr_build_surface_app");
+    let out = Command::new(rustc)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "--edition=2024",
+            "--crate-type=lib",
+            "--crate-name=reaction",
+        ])
+        .arg("--out-dir")
+        .arg(dir.path())
+        .arg("-L")
+        .arg(format!("dependency={}", deps.display()))
+        .arg("--extern")
+        .arg(format!("angzarr_build_surface_app={}", lib.display()))
+        .arg(dir.join("reaction.rs"))
+        .output()
+        .expect("rustc runs");
+    (!out.status.success()).then(|| String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// The reaction of `body`, sending through the buy-in policy's marker.
+fn reaction(body: &str) -> String {
+    format!(
+        "use angzarr_build_surface_app::domain::*;\n\
+         pub fn react(wallet: WalletRoot) -> Outputs<BuyInWalletPolicySends> {{\n    \
+             {body}\n\
+         }}\n"
+    )
+}
+
+/// The proof is sound: what the proto declares (Hold) compiles, so a
+/// refusal of anything else is the undeclared send's, not the harness's.
+#[test]
+fn a_declared_send_compiles() {
+    let declared = compile(&reaction(
+        "Outputs::new().send_to(wallet, Hold { cents: 1 })",
+    ));
+    assert_eq!(declared, None);
+}
+
+/// A send the proto does not declare (Payout, a fact of the wallet's the
+/// policy's `sends` does not list) does not compile, and the compiler
+/// says why: `Sends`' on_unimplemented message and its note pointing at
+/// the .proto.
+#[test]
+fn an_undeclared_send_does_not_compile() {
+    let undeclared = compile(&reaction(
+        "Outputs::new().send_to(wallet, Payout { cents: 1 })",
+    ))
+    .expect("an undeclared send is refused");
+    assert!(
+        undeclared.contains(
+            "`angzarr_build_surface_app::domain::BuyInWalletPolicySends` does not list \
+             `angzarr_build_surface_app::domain::Payout` in its `sends`"
+        ),
+        "{undeclared}"
+    );
+    assert!(
+        undeclared.contains(
+            "add `angzarr_build_surface_app::domain::Payout` to the policy's `sends` in its .proto"
+        ),
+        "{undeclared}"
+    );
+}

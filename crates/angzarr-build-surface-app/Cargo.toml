@@ -25,6 +25,8 @@ prost-types.workspace = true
 # (`Stream::execute`), the in-memory store and `block_on_ready`.
 [dev-dependencies]
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
+# The scratch directory the undeclared-send test compiles its reaction in.
+test-dir.workspace = true
 
 [build-dependencies]
 angzarr-build.workspace = true

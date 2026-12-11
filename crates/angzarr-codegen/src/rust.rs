@@ -838,12 +838,49 @@ pub(crate) fn policy_choices(
     policy: &crate::model::Component,
     target: &crate::model::Component,
 ) -> String {
-    let items = sent_refusal_choices(policy, target);
+    let marker = sends_marker(policy, target);
+    let choices = sent_refusal_choices(policy, target);
+    let items = quote! {
+        #marker
+
+        #choices
+    };
     if items.is_empty() {
         return String::new();
     }
     let file: syn::File = syn::parse2(items).expect("the emitter writes valid Rust");
     prettyplease::unparse(&file)
+}
+
+/// The name of `policy`'s sends marker, `<Policy>Sends`: the type its
+/// reactions' `Outputs` carry.
+pub(crate) fn sends_marker_name(policy: &crate::model::Component) -> String {
+    format!("{}Sends", policy.name)
+}
+
+/// What `policy` sends (`markup::Sends`), the marker its reactions'
+/// `Outputs` carry: an uninhabited type implementing `Sends<C>` for each
+/// input of `target` its `sends` lists, and for `Unsendable`, so even one
+/// output is held by the bound. It is the domain layer's, not any
+/// implementation's: every implementation of the policy sends exactly what
+/// the proto declares, and no Rust code beside the proto adds a send.
+fn sends_marker(policy: &crate::model::Component, target: &crate::model::Component) -> TokenStream {
+    let marker = format_ident!("{}", sends_marker_name(policy));
+    let root = root();
+    let sent: Vec<syn::Ident> = crate::common::sent(policy, target)
+        .map(|i| format_ident!("{}", i.message.name()))
+        .collect();
+    let doc = format!(
+        " What {} sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.",
+        policy.name
+    );
+    quote! {
+        #[doc = #doc]
+        pub enum #marker {}
+
+        #(impl #root::markup::Sends<#sent> for #marker {})*
+        impl #root::markup::Sends<#root::markup::Unsendable> for #marker {}
+    }
 }
 
 /// `<Policy>Command` and `<Policy>Refusal` of [`policy_choices`], when a

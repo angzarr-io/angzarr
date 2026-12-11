@@ -136,3 +136,61 @@ fn the_callbacks_bug_carries_its_code_and_args() {
         ]
     );
 }
+
+/// A second implementation of the policy, beside the first: it holds half
+/// the stake. It writes no `Sends` impl: its reaction's `Outputs` carry the
+/// domain layer's `BuyInWalletPolicySends`, which sends exactly what the
+/// proto's `sends` declares.
+struct HalfHold;
+
+impl BuyInWalletPolicy for HalfHold {
+    fn buy_in_started(
+        &self,
+        event: &BuyInStarted,
+        _ctx: &PolicyContext,
+    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+        let wallet = WalletRoot::of(Uuid {
+            value: event.wallet.clone().into(),
+        });
+        let cents = event.cents / 2;
+        Ok(Outputs::new().send_to(wallet, Hold { cents }))
+    }
+
+    fn refused(
+        &self,
+        _command: BuyInWalletPolicyCommand,
+        _refusal: BuyInWalletPolicyRefusal,
+        _ctx: &Refused,
+    ) -> Result<BuyInFact, Bug> {
+        Err(Bug::new("surface-half-hold-refused"))
+    }
+}
+
+/// Every implementation of a policy sends what its proto declares (the
+/// sends marker is generated per policy, not per implementation): a second
+/// implementation, registered by the generated function in the first's
+/// place, sends the declared Hold with no impl of its own, and the wallet
+/// records the hold it decided.
+#[test]
+fn a_second_implementation_sends_what_the_proto_declares() {
+    let mut registry = Registry::new();
+    crate::register_wallet(&mut registry, crate::default_wallet::DefaultWallet::default).unwrap();
+    crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default).unwrap();
+    crate::register_buy_in_wallet_policy(&mut registry, HalfHold).unwrap();
+    let store = Mem::new();
+    accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
+    let buy_in = Uuid::from_bytes([0x0c; 16]);
+    let start = StartBuyIn {
+        wallet: root().value.to_vec(),
+        cents: 8,
+    };
+    accept::<adapters::BuyIn>(&store, &registry, 2, any(start), buy_in).unwrap();
+    let wallet = Cover {
+        aggregate: "wallet".to_string(),
+        root: Some(root()),
+        edition: None,
+    };
+    let last = pages(&store, &wallet).unwrap().pop().unwrap();
+    let recorded = angzarr_embedded::angzarr_router::page_event(&last).cloned();
+    assert_eq!(recorded, Some(any(Held { cents: 4 })));
+}

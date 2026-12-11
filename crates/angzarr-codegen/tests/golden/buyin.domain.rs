@@ -1476,6 +1476,12 @@ pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
     }
 }
 
+/// What BuyInWalletPolicy sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.
+pub enum BuyInWalletPolicySends {}
+impl ::angzarr_embedded::markup::Sends<Hold> for BuyInWalletPolicySends {}
+impl ::angzarr_embedded::markup::Sends<RecordBuyInRefused> for BuyInWalletPolicySends {}
+impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
+for BuyInWalletPolicySends {}
 /// A command BuyInWalletPolicy sends that can refuse: what its refusal callback is handed refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuyInWalletPolicyCommand {
@@ -1586,7 +1592,7 @@ pub trait BuyInWalletPolicy: Sized + ::core::marker::Send + ::core::marker::Sync
         &self,
         event: &BuyInStarted,
         ctx: &PolicyContext,
-    ) -> Result<Outputs<Self>, Bug>;
+    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug>;
 
     fn refused(
         &self,
@@ -1596,6 +1602,11 @@ pub trait BuyInWalletPolicy: Sized + ::core::marker::Send + ::core::marker::Sync
     ) -> Result<BuyInFact, Bug>;
 }
 
+/// What WalletBuyInPolicy sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.
+pub enum WalletBuyInPolicySends {}
+impl ::angzarr_embedded::markup::Sends<RecordHeld> for WalletBuyInPolicySends {}
+impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
+for WalletBuyInPolicySends {}
 /// A command WalletBuyInPolicy sends that can refuse: what its refusal callback is handed refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WalletBuyInPolicyCommand {
@@ -1704,7 +1715,11 @@ impl WalletBuyInPolicyRefusal {
 /// decline.
 #[allow(clippy::result_large_err)]
 pub trait WalletBuyInPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
-    fn held(&self, event: &Held, ctx: &PolicyContext) -> Result<Outputs<Self>, Bug>;
+    fn held(
+        &self,
+        event: &Held,
+        ctx: &PolicyContext,
+    ) -> Result<Outputs<WalletBuyInPolicySends>, Bug>;
 
     fn refused(
         &self,

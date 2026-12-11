@@ -724,10 +724,6 @@ pub mod adapters {
     >(
         pub I,
     );
-    impl ::angzarr_embedded::markup::Sends<RunAudit>
-    for crate::default_ledger_audit_policy::DefaultLedgerAuditPolicy {}
-    impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
-    for crate::default_ledger_audit_policy::DefaultLedgerAuditPolicy {}
     #[allow(clippy::result_large_err)]
     impl<I: crate::domain::LedgerAuditPolicy> LedgerAuditPolicy<I> {
         fn noted(

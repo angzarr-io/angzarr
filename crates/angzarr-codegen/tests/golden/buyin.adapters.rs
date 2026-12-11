@@ -405,12 +405,6 @@ pub mod adapters {
     >(
         pub I,
     );
-    impl ::angzarr_embedded::markup::Sends<Hold>
-    for crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy {}
-    impl ::angzarr_embedded::markup::Sends<RecordBuyInRefused>
-    for crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy {}
-    impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
-    for crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy {}
     #[allow(clippy::result_large_err)]
     impl<I: crate::domain::BuyInWalletPolicy> BuyInWalletPolicy<I> {
         fn buy_in_started(
@@ -483,10 +477,6 @@ pub mod adapters {
     >(
         pub I,
     );
-    impl ::angzarr_embedded::markup::Sends<RecordHeld>
-    for crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy {}
-    impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
-    for crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy {}
     #[allow(clippy::result_large_err)]
     impl<I: crate::domain::WalletBuyInPolicy> WalletBuyInPolicy<I> {
         fn held(

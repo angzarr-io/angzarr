@@ -2330,6 +2330,11 @@ pub trait Tally: ::core::marker::Send + 'static {
     ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;
 }
 
+/// What LedgerAuditPolicy sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.
+pub enum LedgerAuditPolicySends {}
+impl ::angzarr_embedded::markup::Sends<RunAudit> for LedgerAuditPolicySends {}
+impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
+for LedgerAuditPolicySends {}
 /// A command LedgerAuditPolicy sends that can refuse: what its refusal callback is handed refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerAuditPolicyCommand {
@@ -2456,7 +2461,11 @@ impl LedgerAuditPolicyRefusal {
 /// decline.
 #[allow(clippy::result_large_err)]
 pub trait LedgerAuditPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
-    fn noted(&self, event: &Noted, ctx: &PolicyContext) -> Result<Outputs<Self>, Bug>;
+    fn noted(
+        &self,
+        event: &Noted,
+        ctx: &PolicyContext,
+    ) -> Result<Outputs<LedgerAuditPolicySends>, Bug>;
 
     fn refused(
         &self,

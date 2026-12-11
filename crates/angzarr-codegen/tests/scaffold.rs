@@ -371,7 +371,7 @@ fn test_an_interface_of_one_file_finds_its_policies_owners_and_events_elsewhere(
     // What it sends the table: its `Outputs`, held to its sends, commands
     // and facts alike (decisions 14.69, 14.126).
     assert!(
-        player_table.contains("Result<Outputs<Self>, Bug>"),
+        player_table.contains("Result<Outputs<PlayerTablePolicySends>, Bug>"),
         "{player_table}"
     );
 }
@@ -720,7 +720,7 @@ fn test_an_interface_gives_a_policy_reaction_its_context_and_a_result() {
     let source = buyin_layer();
     assert!(
         source.contains(
-            "    fn buy_in_started(\n        &self,\n        event: &BuyInStarted,\n        ctx: &PolicyContext,\n    ) -> Result<Outputs<Self>, Bug>;"
+            "    fn buy_in_started(\n        &self,\n        event: &BuyInStarted,\n        ctx: &PolicyContext,\n    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug>;"
         ),
         "{source}"
     );

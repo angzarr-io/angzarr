@@ -14,7 +14,7 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
         &self,
         event: &BuyInStarted,
         ctx: &PolicyContext,
-    ) -> Result<Outputs<Self>, Bug> {
+    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
         let wallet = WalletRoot::of(Uuid {
             value: event.wallet.clone().into(),
         });

@@ -364,16 +364,17 @@ fn signature_returns(w: &mut Generator, returns: String) {
 
 // ---- C-0794: a policy sends each output in the arm its destination declares
 
-/// What the policy anchored on `name` may send: each `C` of the adapters'
-/// `impl Sends<C> for <its first implementation>`, by short name, but
-/// `Unsendable`, which every policy sends so that one output is held by
-/// the bound.
+/// What the policy anchored on `name` may send: each `C` of the domain
+/// layer's `impl Sends<C> for <Policy>Sends`, its marker, by short name,
+/// but `Unsendable`, which every policy sends so that one output is held
+/// by the bound.
 pub(crate) fn sends(w: &mut Generator, name: &str) -> Vec<String> {
-    let implementation = format!("Default{}", stem(name));
-    let mut sent: Vec<String> = adapter_items(w)
+    let marker = format!("{}Sends", stem(name));
+    let mut sent: Vec<String> = domain(w)
+        .items
         .into_iter()
         .filter_map(|item| match item {
-            syn::Item::Impl(i) if text(&i.self_ty).ends_with(&format!("::{implementation}")) => {
+            syn::Item::Impl(i) if text(&i.self_ty) == marker => {
                 let (path, _) = i.trait_?;
                 let last = path.segments.last()?;
                 (last.ident == "Sends").then(|| {
@@ -402,7 +403,10 @@ fn reaction_may_return(w: &mut Generator, policy: String, event: String, output:
         .find(|f| f.sig.ident == snake(short(&event)))
         .expect("the reaction")
         .clone();
-    assert_eq!(text(&reaction.sig.output), "->Result<Outputs<Self>,Bug>");
+    assert_eq!(
+        text(&reaction.sig.output),
+        format!("->Result<Outputs<{}Sends>,Bug>", stem(short(&anchor)))
+    );
     let sent = sends(w, short(&anchor));
     assert!(sent.contains(&short(&output).to_string()), "{sent:?}");
 }

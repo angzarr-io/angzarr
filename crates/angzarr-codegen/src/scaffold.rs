@@ -29,7 +29,7 @@ use angzarr_proto::v1::ConflictMode;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use crate::common::{refusal_choice_name, sent, sent_refusals, snake};
+use crate::common::{refusal_choice_name, sent_refusals, snake};
 use crate::error::{CodegenError, UseError};
 use crate::model::{self, ALL_KINDS, Component, ComponentKind, Input, owner};
 use crate::rust::{ident, root};
@@ -377,7 +377,10 @@ fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Metho
             param("event", format!("&{}", event.name())),
             param("ctx", "&PolicyContext"),
         ],
-        returns: Some("Result<Outputs<Self>, Bug>".to_string()),
+        returns: Some(format!(
+            "Result<Outputs<{}>, Bug>",
+            crate::rust::sends_marker_name(component)
+        )),
         asynchronous: false,
         refused: false,
         body: None,
@@ -1618,7 +1621,6 @@ fn policy_adapter(
     };
     let source_tys: Vec<syn::Ident> = sources.iter().map(|source| ident(&source.name)).collect();
     let target_ty = ident(&target.name);
-    let sends_impls = sends_impls(component, target, &adapter);
     let methods = component.events.iter().map(|event| {
         let ty = ident(event.name());
         let m = format_ident!("{}", method(event.name()));
@@ -1662,27 +1664,9 @@ fn policy_adapter(
     quote! {
         #declaration
 
-        #sends_impls
-
         #inherent
 
         #kernel
-    }
-}
-
-/// What a policy's first implementation sends (`markup::Sends`), for its
-/// reactions' `Outputs`: each input of `target` its `sends` lists, and
-/// `Unsendable`, so even one output is held by the bound. Implemented on
-/// the first implementation alone: a blanket impl over every
-/// implementation of the interface is refused by Rust's orphan rule
-/// (`Sends` is the runtime's), so another implementation declares its own.
-fn sends_impls(component: &Component, target: &Component, adapter: &Adapter) -> TokenStream {
-    let implementation = &adapter.default;
-    let root = root();
-    let sent = sent(component, target).map(|i| ident(i.message.name()));
-    quote! {
-        #(impl #root::markup::Sends<#sent> for #implementation {})*
-        impl #root::markup::Sends<#root::markup::Unsendable> for #implementation {}
     }
 }
 

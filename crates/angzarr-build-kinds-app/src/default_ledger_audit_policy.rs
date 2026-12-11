@@ -9,7 +9,11 @@ pub struct DefaultLedgerAuditPolicy;
 
 impl LedgerAuditPolicy for DefaultLedgerAuditPolicy {
     /// Audits the ledger's root.
-    fn noted(&self, _event: &Noted, ctx: &PolicyContext) -> Result<Outputs<Self>, Bug> {
+    fn noted(
+        &self,
+        _event: &Noted,
+        ctx: &PolicyContext,
+    ) -> Result<Outputs<LedgerAuditPolicySends>, Bug> {
         let audit = AuditRoot::of(ctx.source_root().clone());
         Ok(Outputs::new().send_to(audit, RunAudit {}))
     }

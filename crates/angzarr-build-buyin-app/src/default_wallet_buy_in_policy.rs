@@ -10,7 +10,11 @@ use crate::domain::*;
 pub struct DefaultWalletBuyInPolicy;
 
 impl WalletBuyInPolicy for DefaultWalletBuyInPolicy {
-    fn held(&self, event: &Held, _ctx: &PolicyContext) -> Result<Outputs<Self>, Bug> {
+    fn held(
+        &self,
+        event: &Held,
+        _ctx: &PolicyContext,
+    ) -> Result<Outputs<WalletBuyInPolicySends>, Bug> {
         let buy_in = BuyInRoot::of(Uuid {
             value: event.buy_in.clone().into(),
         });
