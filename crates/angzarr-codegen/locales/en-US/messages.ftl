@@ -60,3 +60,4 @@ command-and-fact = { $message } carries both (io.angzarr.v1.command) and (io.ang
 never-refused = { $command } refuses nothing: it is never refused, so should this be a fact?
 cycle = the sends and subscriptions form the cycle { $cycle }; a game loop is a legitimate cycle, but check it is meant
 consumer-skipped = the consumer { $consumer } of { $event } is outside this generation and was skipped; cross-aggregate references generally should not exist, so check it
+policy-skipped = the policy { $policy } needs the aggregate { $aggregate }, which no component of this generation owns, and was skipped; generate its protos together, or check the reference

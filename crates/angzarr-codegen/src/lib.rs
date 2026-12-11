@@ -36,7 +36,7 @@ pub use descriptor::{Descriptor, descriptors, descriptors_rs};
 pub use error::{AppError, CodegenError, MarkupError, ProtoError, UseError, diagnostic_samples};
 pub use json::json;
 pub use names::{ComponentName, NameKind, component_names};
-pub use warnings::{Warning, warnings};
+pub use warnings::{Warning, skipped, warnings};
 
 /// The one comment line every file the generator writes opens with, in
 /// the file's own comment syntax: what the generator writes is the user's

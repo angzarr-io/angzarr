@@ -41,6 +41,12 @@ pub enum Warning {
     /// handler, sent input, event, back to the first (C-1045; a warning,
     /// since a game loop is a legitimate cycle).
     Cycle { cycle: String },
+    /// A policy whose input or output aggregate (`aggregate`) no aggregate
+    /// or process manager of this generation owns: it is left out of the
+    /// generated layer, a reference to protos generated elsewhere
+    /// (component-options.md §8, decision 14.50), and the build warns of it
+    /// ([`skipped`]).
+    PolicySkipped { policy: String, aggregate: String },
 }
 
 impl fmt::Display for Warning {
@@ -60,6 +66,7 @@ impl Diagnostic for Warning {
             Warning::ConsumerSkipped { .. } => code!("consumer-skipped"),
             Warning::NeverRefused { .. } => code!("never-refused"),
             Warning::Cycle { .. } => code!("cycle"),
+            Warning::PolicySkipped { .. } => code!("policy-skipped"),
         }
     }
 
@@ -67,7 +74,8 @@ impl Diagnostic for Warning {
         match self {
             Warning::UnappliedEmit { command, event } => texts![command, event],
             Warning::UnownedTarget { policy, aggregate }
-            | Warning::UnproducedSource { policy, aggregate } => texts![policy, aggregate],
+            | Warning::UnproducedSource { policy, aggregate }
+            | Warning::PolicySkipped { policy, aggregate } => texts![policy, aggregate],
             Warning::Idle { component } | Warning::NoStartingInput { component } => {
                 texts![component]
             }
@@ -85,6 +93,27 @@ pub fn warnings(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, C
     let (components, mut warnings) = model::declarations(descriptor_set, files)?;
     warnings.extend(of_all(&components));
     Ok(warnings)
+}
+
+/// The policies of `files` left out of their generation, each with each
+/// aggregate it is missing ([`Warning::PolicySkipped`]): the build's
+/// warnings (component-options.md §8), in declaration order.
+pub fn skipped(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, CodegenError> {
+    let (components, _) = model::declarations(descriptor_set, files)?;
+    let unowned = |aggregate: &String| model::owner(&components, aggregate).is_none();
+    Ok(components
+        .iter()
+        .filter(|c| c.kind == ComponentKind::Policy && !c.is_connected(&components))
+        .flat_map(|policy| {
+            [&policy.input_aggregate, &policy.output_aggregate]
+                .into_iter()
+                .filter(|a| unowned(a))
+                .map(|aggregate| Warning::PolicySkipped {
+                    policy: policy.anchor.full_name().to_string(),
+                    aggregate: aggregate.clone(),
+                })
+        })
+        .collect())
 }
 
 /// The warnings of each of `components`, in their order ([`of`]), then
@@ -261,6 +290,10 @@ pub(crate) fn samples() -> Vec<Warning> {
         },
         Warning::Cycle {
             cycle: text("cycle"),
+        },
+        Warning::PolicySkipped {
+            policy: text("policy"),
+            aggregate: text("aggregate"),
         },
     ]
 }
