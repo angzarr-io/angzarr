@@ -110,7 +110,11 @@ use super::stream::{Envelope, Stream};
 use super::sync::Waited;
 use super::target::Target;
 use super::upcast::upcast_pages;
-use angzarr_ports::metrics::{GlobalOpenTelemetry, Metrics};
+#[cfg(feature = "opentelemetry")]
+use angzarr_ports::metrics::GlobalOpenTelemetry;
+use angzarr_ports::metrics::Metrics;
+#[cfg(not(feature = "opentelemetry"))]
+use angzarr_ports::metrics::Unmeasured;
 use angzarr_ports::{tombstone, BoxFuture, Editions, MaybeSend, MaybeSync};
 use angzarr_router::router::DynProjectorHandler;
 use coded_diagnostic::Report;
@@ -550,6 +554,13 @@ impl DeadLetterLog for Unlogged {
     fn letter(&self, _letter: &angzarr_proto::v1::AngzarrDeadLetter) {}
 }
 
+/// What the kernel measures through until told: the global OpenTelemetry
+/// meter provider's with the `opentelemetry` feature, else nothing.
+#[cfg(feature = "opentelemetry")]
+const DEFAULT_METRICS: &dyn Metrics = &GlobalOpenTelemetry;
+#[cfg(not(feature = "opentelemetry"))]
+const DEFAULT_METRICS: &dyn Metrics = &Unmeasured;
+
 impl<'k> Kernel<'k> {
     /// With no dead-letter log: each letter
     /// is kept by the store and answered by the call that wrote it
@@ -565,16 +576,19 @@ impl<'k> Kernel<'k> {
             snapshots: &EVERY_WRITE,
             publish: None,
             window_cap: DEFAULT_WINDOW_CAP,
-            metrics: &GlobalOpenTelemetry,
+            metrics: DEFAULT_METRICS,
         }
     }
 
     /// Measures through `metrics` (angzarr-ports' metrics port): each
     /// input's causation depth for the aggregate that takes it, and each
-    /// refusal per command and refusal type. By default the global
-    /// OpenTelemetry meter provider's ([`GlobalOpenTelemetry`]): an
-    /// application installs its provider (and so its exporter), or every
-    /// measure is a no-op.
+    /// refusal per command and refusal type. By default, with the
+    /// `opentelemetry` feature, the global OpenTelemetry meter provider's
+    /// (`angzarr_ports::metrics::GlobalOpenTelemetry`): an application
+    /// installs its provider (and so its exporter), or every measure is a
+    /// no-op; without the feature, nothing
+    /// (`angzarr_ports::metrics::Unmeasured`). A host holding its own
+    /// provider hands `angzarr_ports::metrics::OpenTelemetry::of(&provider)`.
     pub fn metrics(mut self, metrics: &'k dyn Metrics) -> Kernel<'k> {
         self.metrics = metrics;
         self

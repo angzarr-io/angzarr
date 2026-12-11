@@ -94,6 +94,12 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.
 [features]
+default = ["opentelemetry"]
+# The App's kernel measures through the global OpenTelemetry meter provider
+# by default (angzarr-embedded's `opentelemetry` feature). ON by default, so
+# an application's metrics reach the provider it installs; a host that hands
+# its own measures turns default features off.
+opentelemetry = ["angzarr-embedded/opentelemetry"]
 # The application's purge: `App::purge_in` over the kernel's announced purge
 # (angzarr-embedded's `Kernel::purge`). OFF by default, as the ports' is.
 purge = ["angzarr-embedded/purge", "angzarr-store-sqlite/purge"]

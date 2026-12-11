@@ -12,6 +12,7 @@
 //!
 //! - [`Recorder`]: every measure kept in memory, in order, for a test to
 //!   read back.
+//! - [`Unmeasured`]: nothing measured.
 //! - With the `opentelemetry` feature, [`OpenTelemetry`] records through
 //!   the `opentelemetry` crate's metrics API on a meter the application
 //!   hands it ([`OpenTelemetry::new`]) or on the meter `angzarr` of a
@@ -124,6 +125,17 @@ impl Metrics for Recorder {
             depth,
         });
     }
+}
+
+/// Measures nothing: what a runtime measures through when the application
+/// hands it no [`Metrics`] and has no metrics API linked.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Unmeasured;
+
+impl Metrics for Unmeasured {
+    fn refused(&self, _command_type: &str, _refusal_type: &str) {}
+
+    fn causation_depth(&self, _aggregate: &str, _depth: u32) {}
 }
 
 #[cfg(feature = "opentelemetry")]
