@@ -2251,8 +2251,8 @@ impl<'k> Run<'k> {
     /// React's are ([`Run::deliver`]), `positions` written with the last.
     /// ReactToRefusal's failure, a policy with no callback's
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER` and an answer failing its checks
-    /// included, is the policy's bug: the refused command dead-lettered,
-    /// and only `positions` written (unless the kernel says to stay:
+    /// included, is the policy's bug: the request it was handed
+    /// dead-lettered (rejected_refusal), and only `positions` written (unless the kernel says to stay:
     /// [`OnPolicyBug::Stay`]). A failure comes with whether it moves the
     /// position past the trigger, as [`Run::output`]'s.
     async fn refusal_step<P: Port>(
@@ -2287,7 +2287,9 @@ impl<'k> Run<'k> {
     /// refused command's (decision 14.145; [`refusal_answered`]); or the
     /// policy's bug (its own ABORTED included, [`route::from_handler`]; an
     /// answer its checks refuse, its cause not in the handed book among
-    /// them), the refused command dead-lettered. Inline
+    /// them), the request it was handed dead-lettered whole
+    /// (rejected_refusal; decision 14.151), so a redrive re-runs the
+    /// callback, never the command. Inline
     /// ([`Run::refusal_step`]) and relayed from the outbox alike.
     pub(super) async fn react_to_refusal(
         &self,
@@ -2312,10 +2314,13 @@ impl<'k> Run<'k> {
         };
         let failure = route::report(&error);
         let error = KernelError::Router(error);
-        if let Some(payload) = dead_letter::rejected(delivered) {
-            let component = Component::policy(policy.name());
-            dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));
-        }
+        let component = Component::policy(policy.name());
+        dead_letter::write(
+            self.letters,
+            dead_letter::refusal(request),
+            component,
+            Cause::Kernel(&error),
+        );
         Err(StepError::PolicyFailed(failure))
     }
 

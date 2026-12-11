@@ -577,6 +577,12 @@ fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<De
     Some(DeadLetter { stream, at, letter })
 }
 
+/// A failing refusal callback's payload: the request it was handed, whole
+/// (rejected_refusal; decision 14.151), so a redrive re-runs that callback.
+pub(crate) fn refusal(request: angzarr_proto::v1::RefusedCommand) -> Payload {
+    Payload::RejectedRefusal(Box::new(request))
+}
+
 /// The id of the command a refusal callback's request holds.
 fn refused_id(request: &angzarr_proto::v1::RefusedCommand) -> Option<&angzarr_proto::v1::Uuid> {
     (request.command.as_ref())

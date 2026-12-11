@@ -501,7 +501,8 @@ pub fn no_refusal_handler(refused: &Refused) -> Report {
 /// ReactToRefusal callback ([`Policy::on_refused`]) turns it into a fact of its
 /// source, which the kernel delivers to the trigger's root as the
 /// callback's one output; a policy that does not answer one answers a bug,
-/// and the refused command is dead-lettered.
+/// and the request the callback was handed is dead-lettered whole
+/// (rejected_refusal; decision 14.151).
 pub trait Policy: Send + Sync + 'static {
     /// The policy's name, stable across releases and never empty: the
     /// `component` its commands' ids are derived from, and its position's
