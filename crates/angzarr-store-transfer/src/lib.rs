@@ -60,7 +60,9 @@
 //! message holding a field its descriptor does not know, at any depth.
 //! Business payloads are expanded through the descriptors the app gives
 //! ([`descriptor_pool`]), so the app's `FileDescriptorSet` is part of an
-//! export (D3 (a)).
+//! export (D3 (a)). The framework's own payloads are angzarr's to
+//! describe, a purge's tombstone among them: the app gives nothing for
+//! a purged stream.
 
 mod error;
 mod export;

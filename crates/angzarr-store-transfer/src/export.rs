@@ -3,11 +3,14 @@
 use std::io::Write;
 
 use angzarr_ports::angzarr_proto::v1::{AngzarrDeadLetter, Cover, EventPage, Snapshot, Uuid};
+use angzarr_ports::tombstone::StreamClosed;
 use angzarr_ports::{
     AppliedMigration, DeadLetterAt, Export, ExportRow, Migration, Migrations, StreamRef,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMessage, Value};
+use prost_types::field_descriptor_proto::{Label, Type};
+use prost_types::{DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet};
 
 use crate::error::{ExportError, RowAt};
 use crate::record::{
@@ -16,20 +19,64 @@ use crate::record::{
 };
 use crate::{FORMAT, FORMAT_VERSION, GENERATION};
 
-/// A pool of angzarr's descriptors (`angzarr_proto::FILE_DESCRIPTOR_SET`)
-/// and the app's `FileDescriptorSet`s, encoded: what an export expands
-/// payloads through. A file in two sets is taken once. Refused
-/// ([`ExportError::DescriptorSet`]): a set that does not decode or does
-/// not join the pool, by its index (0 is angzarr's own; the app's from 1).
+/// A pool of angzarr's descriptors (`angzarr_proto::FILE_DESCRIPTOR_SET`
+/// and [`tombstone_set`]'s) and the app's `FileDescriptorSet`s, encoded:
+/// what an export expands payloads through. A file in two sets is taken
+/// once, by its name. Refused ([`ExportError::DescriptorSet`]): a set that
+/// does not decode or does not join the pool, by its index (0 is
+/// angzarr's own; the app's from 1).
 pub fn descriptor_pool(app_sets: &[&[u8]]) -> Result<DescriptorPool, ExportError> {
     let mut pool = DescriptorPool::new();
-    let sets = std::iter::once(angzarr_ports::angzarr_proto::FILE_DESCRIPTOR_SET)
-        .chain(app_sets.iter().copied());
-    for (index, set) in (0u64..).zip(sets) {
+    let tombstone = tombstone_set();
+    let own = [
+        angzarr_ports::angzarr_proto::FILE_DESCRIPTOR_SET,
+        tombstone.as_slice(),
+    ];
+    let sets = own
+        .into_iter()
+        .map(|set| (0u64, set))
+        .chain((1u64..).zip(app_sets.iter().copied()));
+    for (index, set) in sets {
         pool.decode_file_descriptor_set(set)
             .map_err(|_| ExportError::DescriptorSet { index })?;
     }
     Ok(pool)
+}
+
+/// The name of the file describing the tombstone: the one an app that
+/// described the tombstone itself gave it, so its copy is taken as this.
+const TOMBSTONE_FILE: &str = "angzarr/ports/v1/tombstone.proto";
+
+/// The tombstone a purge leaves, angzarr-ports' [`StreamClosed`],
+/// described, as an encoded `FileDescriptorSet` of [`TOMBSTONE_FILE`]: a
+/// prost type written by hand, with no `.proto`, so angzarr's
+/// `FILE_DESCRIPTOR_SET` does not hold it, and every store Purge has
+/// touched does. The type's own name and package; its one field,
+/// `string reason = 1`, as the type declares it.
+fn tombstone_set() -> Vec<u8> {
+    let reason = FieldDescriptorProto {
+        name: Some("reason".to_string()),
+        json_name: Some("reason".to_string()),
+        number: Some(1),
+        label: Some(Label::Optional as i32),
+        r#type: Some(Type::String as i32),
+        ..FieldDescriptorProto::default()
+    };
+    let closed = DescriptorProto {
+        name: Some(StreamClosed::NAME.to_string()),
+        field: vec![reason],
+        ..DescriptorProto::default()
+    };
+    FileDescriptorSet {
+        file: vec![FileDescriptorProto {
+            name: Some(TOMBSTONE_FILE.to_string()),
+            package: Some(StreamClosed::PACKAGE.to_string()),
+            message_type: vec![closed],
+            syntax: Some("proto3".to_string()),
+            ..FileDescriptorProto::default()
+        }],
+    }
+    .encode_to_vec()
 }
 
 /// Versions, as a refusal names them: `1,2,3`.

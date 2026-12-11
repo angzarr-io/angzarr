@@ -766,3 +766,48 @@ async fn a_store_holding_a_purged_stream_exports_with_no_descriptor_of_the_apps(
         serde_json::json!({"@type": "/angzarr.ports.v1.StreamClosed", "reason": "purged"})
     );
 }
+
+/// WHY: an app that described the tombstone itself, to export a purged
+/// stream before angzarr did, gave the file angzarr's name for it: its
+/// set still joins the pool, and the export is the same.
+#[tokio::test]
+async fn an_app_set_describing_the_tombstone_itself_still_joins() {
+    use angzarr_ports::Purge as _;
+    use prost_types::field_descriptor_proto::{Label, Type};
+    use prost_types::{
+        DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet,
+    };
+    let own = FileDescriptorSet {
+        file: vec![FileDescriptorProto {
+            name: Some("angzarr/ports/v1/tombstone.proto".to_string()),
+            package: Some("angzarr.ports.v1".to_string()),
+            message_type: vec![DescriptorProto {
+                name: Some("StreamClosed".to_string()),
+                field: vec![FieldDescriptorProto {
+                    name: Some("reason".to_string()),
+                    json_name: Some("reason".to_string()),
+                    number: Some(1),
+                    label: Some(Label::Optional as i32),
+                    r#type: Some(Type::String as i32),
+                    ..FieldDescriptorProto::default()
+                }],
+                ..DescriptorProto::default()
+            }],
+            syntax: Some("proto3".to_string()),
+            ..FileDescriptorProto::default()
+        }],
+    }
+    .encode_to_vec();
+    let store = angzarr_store_sqlite::SqliteStore::open_in_memory()
+        .await
+        .unwrap();
+    store
+        .write(Write::append(stream().domain, stream(), 0, &[page(0)]))
+        .await
+        .unwrap();
+    store.purge(stream(), 1).await.unwrap();
+    let mut theirs = Vec::new();
+    let pool = descriptor_pool(&[&own]).expect("the app's set joins");
+    export(&store, &pool, &mut theirs).await.unwrap();
+    assert_eq!(theirs, exported(&store).await.unwrap());
+}
