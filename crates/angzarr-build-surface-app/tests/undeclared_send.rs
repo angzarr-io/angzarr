@@ -68,14 +68,30 @@ fn reaction(body: &str) -> String {
     )
 }
 
-/// The proof is sound: what the proto declares (Hold) compiles, so a
+/// The proof is sound: what the proto declares (Hold, sent by its root
+/// field) compiles, so a
 /// refusal of anything else is the undeclared send's, not the harness's.
 #[test]
 fn a_declared_send_compiles() {
     let declared = compile(&reaction(
-        "Outputs::new().send_to(wallet, Hold { cents: 1 })",
+        "Outputs::new().send(Hold { cents: 1, wallet: wallet.uuid().clone() })",
     ));
     assert_eq!(declared, None);
+}
+
+/// A type marking a (root) field is sent with no root (decision 14.150;
+/// C-1100): its root is its field's, so handing it one, even its own
+/// aggregate's, does not compile.
+#[test]
+fn a_rooted_send_takes_no_root() {
+    let rooted = compile(&reaction(
+        "Outputs::new().send_to(wallet.clone(), Hold { cents: 1, wallet: wallet.uuid().clone() })",
+    ))
+    .expect("a root handed to a rooted send is refused");
+    assert!(
+        rooted.contains("Unrooted") && rooted.contains("Hold"),
+        "{rooted}"
+    );
 }
 
 /// A send the proto does not declare (Payout, a fact of the wallet's the

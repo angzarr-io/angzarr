@@ -182,7 +182,7 @@ const NO_BOOK_INPUT: Tag = Tag {
 /// runs.
 const UNBOUND_ROOT_FIELD: Tag = Tag {
     name: "unbound_root_field",
-    why: "R9: a generated policy derives a rooted output's root from its field (markup::Outputs::send over the generated Rooted, bound in angzarr-codegen as C-1100); this business-blind tier scripts its policies' outputs on the wire, so no generated sender runs here",
+    why: "R9: a generated policy derives a rooted output's root from its field (markup::Outputs::send over the generated Rooted, bound in angzarr-codegen as C-1100, and run end to end on generated code in angzarr-build-surface-app's roots tests); this business-blind tier scripts its policies' outputs on the wire, so no generated sender runs here",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.

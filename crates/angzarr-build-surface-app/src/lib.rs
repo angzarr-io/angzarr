@@ -47,3 +47,8 @@ pub fn register_all(
 #[cfg(test)]
 #[path = "fixtures.test.rs"]
 mod fixtures;
+
+// The (root) field, end to end on generated code.
+#[cfg(test)]
+#[path = "roots.test.rs"]
+mod roots;

@@ -171,7 +171,7 @@ fn sendable(component: &Component, input: &Input) -> TokenStream {
             let aggregate = &component.aggregate;
             let root = root();
             let derived = match field.kind {
-                RootKind::Uuid => quote!(Ok(#root::v1::Uuid::from(self.#f.clone()))),
+                RootKind::Uuid => quote!(Ok(self.#f.clone())),
                 _ => quote!(#m::natural_root(#aggregate, &self.#f)),
             };
             quote! {

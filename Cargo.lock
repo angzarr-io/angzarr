@@ -82,6 +82,7 @@ dependencies = [
  "angzarr-build",
  "angzarr-embedded",
  "angzarr-project",
+ "angzarr-proto",
  "angzarr-router",
  "prost",
  "prost-types",

@@ -1,5 +1,5 @@
 //! DefaultBuyInWalletPolicy: a started buy-in holds its stake on the wallet it
-//! names; its one refusal callback answers a refused hold with one of the
+//! names, the hold's root its wallet field; its one refusal callback answers a refused hold with one of the
 //! buy-in's facts, or fails with its bug.
 
 use angzarr_embedded::v1::Uuid;
@@ -18,10 +18,15 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
         event: &BuyInStarted,
         _ctx: &PolicyContext,
     ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
-        let wallet = WalletRoot::of(Uuid {
+        // Hold names its wallet in its (root) field: sent with no root,
+        // it lands on that wallet's stream.
+        let wallet = Uuid {
             value: event.wallet.clone().into(),
-        });
-        Ok(Outputs::new().send_to(wallet, Hold { cents: event.cents }))
+        };
+        Ok(Outputs::new().send(Hold {
+            cents: event.cents,
+            wallet,
+        }))
     }
 
     /// Insufficient funds is the buy-in's `HoldLost`, but a short of

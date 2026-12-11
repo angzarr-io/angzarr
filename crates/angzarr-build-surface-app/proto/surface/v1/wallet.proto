@@ -9,6 +9,7 @@ package surface.v1;
 
 import "google/protobuf/timestamp.proto";
 import "io/angzarr/v1/options.proto";
+import "io/angzarr/v1/types.proto";
 
 message WalletState {
   option (io.angzarr.v1.component) = {
@@ -92,7 +93,9 @@ message Note {
   };
 }
 
-// Refusing either of two typed refusals.
+// Refusing either of two typed refusals. Its wallet field is its root
+// (decision 14.150): a hold lands on the wallet it names, and one sent to
+// another wallet's stream is malformed.
 message Hold {
   option (io.angzarr.v1.command) = {
     component: "surface.v1.WalletState"
@@ -101,6 +104,7 @@ message Hold {
   };
 
   int64 cents = 1;
+  io.angzarr.v1.UUID wallet = 2 [(io.angzarr.v1.root) = true];
 }
 
 // A payout: recorded either way, as paid out or as its refusal.

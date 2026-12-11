@@ -39,7 +39,10 @@ fn hold_refused(cents: i64, refusal: Any) -> Refused {
             edition: None,
         }),
         page: Some(CommandPage {
-            payload: Some(any(Hold { cents })),
+            payload: Some(any(Hold {
+                cents,
+                wallet: root(),
+            })),
             provenance: Some(command_page::Provenance::Produced(Produced {
                 causation: Some(trigger()),
                 component: "policy-buyin-wallet".to_string(),
@@ -70,7 +73,10 @@ fn the_refused_callback_answers_the_sources_own_fact() {
     assert_eq!(
         BuyInWalletPolicyRefusal::read(&refused),
         Ok((
-            BuyInWalletPolicyCommand::Hold(Hold { cents: 30 }),
+            BuyInWalletPolicyCommand::Hold(Hold {
+                cents: 30,
+                wallet: root(),
+            }),
             BuyInWalletPolicyRefusal::InsufficientFunds(InsufficientFunds { short: 20 }),
         ))
     );
@@ -149,11 +155,11 @@ impl BuyInWalletPolicy for HalfHold {
         event: &BuyInStarted,
         _ctx: &PolicyContext,
     ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
-        let wallet = WalletRoot::of(Uuid {
+        let wallet = Uuid {
             value: event.wallet.clone().into(),
-        });
+        };
         let cents = event.cents / 2;
-        Ok(Outputs::new().send_to(wallet, Hold { cents }))
+        Ok(Outputs::new().send(Hold { cents, wallet }))
     }
 
     fn refused(
