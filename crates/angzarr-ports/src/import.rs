@@ -9,7 +9,7 @@ use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{event_page, meta_event, Cover, EventPage, MetaEvent, Snapshot};
 
 use crate::error::StoreError;
-use crate::store::{is_ended, is_fork, DeadLetter, ImportRow, Imported};
+use crate::store::{is_ended, is_fork, DeadLetter, DeadLetterAt, ImportRow, Imported};
 use crate::stream::StreamRef;
 use crate::tombstone;
 
@@ -25,9 +25,8 @@ pub struct PlannedStream {
 
 /// What an import lands, checked: each stream's pages, every parent
 /// edition's stream before the streams forked from it; each stream's
-/// snapshot (the last row given for it); each handler's position above 0 on
-/// a stream (the last given); each dead letter (the last given for its
-/// key); and their counts.
+/// snapshot; each handler's position above 0 on a stream; each dead
+/// letter; and their counts.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct ImportPlan {
     pub streams: Vec<PlannedStream>,
@@ -92,39 +91,24 @@ fn parent_of(page: &EventPage) -> Option<&str> {
 ///   nothing but a tombstone follows its end ([`StoreError::EditionEnded`]);
 /// - a position on a stream of an edition no imported stream is forked in
 ///   is refused [`StoreError::EditionNotFound`];
-/// - every cover is a stream ([`StoreError::MalformedStream`]).
+/// - every cover is a stream ([`StoreError::MalformedStream`]);
+/// - a stream has one snapshot, a handler one position on it, a dead
+///   letter's key one letter: a second is a bad file
+///   ([`StoreError::ImportDuplicateRow`]); and a snapshot is below its
+///   stream's head as imported ([`StoreError::ImportSnapshotPastHead`]).
 pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
-    let mut pages: BTreeMap<Key, Vec<EventPage>> = BTreeMap::new();
-    let mut snapshots: BTreeMap<Key, Snapshot> = BTreeMap::new();
-    let mut positions: BTreeMap<(Key, String), u64> = BTreeMap::new();
-    let mut letters = BTreeMap::new();
-    for row in rows {
-        match row {
-            ImportRow::Page { stream, page } => {
-                pages.entry(key(stream)?).or_default().push(page.clone());
-            }
-            ImportRow::Snapshot { stream, snapshot } => {
-                snapshots.insert(key(stream)?, snapshot.clone());
-            }
-            ImportRow::Position {
-                stream,
-                handler,
-                next,
-            } => {
-                positions.insert((key(stream)?, handler.clone()), *next);
-            }
-            ImportRow::DeadLetter(letter) => {
-                let k = letter.key()?;
-                let place = (key_of(k.stream), k.at, k.component.to_string());
-                letters.insert(place, letter.clone());
-            }
-        }
-    }
+    let Gathered {
+        mut pages,
+        snapshots,
+        mut positions,
+        letters,
+    } = Gathered::of(rows)?;
     for (k, run) in &mut pages {
         run.sort_by_key(EventPage::plain_sequence);
         check_stream(k, run)?;
     }
     let order = parents_first(&pages)?;
+    below_heads(&snapshots, &pages)?;
     positions.retain(|_, next| *next > 0);
     for (k, _) in positions.keys() {
         if let Some(name) = &k.1 {
@@ -160,6 +144,108 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
         dead_letters: letters.into_values().collect(),
         imported,
     })
+}
+
+/// A dead letter's place on its stream: where, then which component.
+type LetterPlace = (Key, DeadLetterAt, String);
+
+/// The rows by kind and key, each key's row once.
+struct Gathered {
+    pages: BTreeMap<Key, Vec<EventPage>>,
+    snapshots: BTreeMap<Key, Snapshot>,
+    positions: BTreeMap<(Key, String), u64>,
+    letters: BTreeMap<LetterPlace, DeadLetter>,
+}
+
+impl Gathered {
+    /// `rows` gathered, refused [`StoreError::ImportDuplicateRow`] at the
+    /// second row of a snapshot, position or letter key.
+    fn of(rows: &[ImportRow]) -> Result<Gathered, StoreError> {
+        let mut gathered = Gathered {
+            pages: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
+            positions: BTreeMap::new(),
+            letters: BTreeMap::new(),
+        };
+        for row in rows {
+            gathered.add(row)?;
+        }
+        Ok(gathered)
+    }
+
+    fn add(&mut self, row: &ImportRow) -> Result<(), StoreError> {
+        let twice = |stream: &Cover, kind, place: &str| {
+            Err(StoreError::import_duplicate_row(
+                stream.clone(),
+                kind,
+                place,
+            ))
+        };
+        match row {
+            ImportRow::Page { stream, page } => {
+                self.pages
+                    .entry(key(stream)?)
+                    .or_default()
+                    .push(page.clone());
+            }
+            ImportRow::Snapshot { stream, snapshot } => {
+                if self
+                    .snapshots
+                    .insert(key(stream)?, snapshot.clone())
+                    .is_some()
+                {
+                    return twice(stream, "snapshot", "");
+                }
+            }
+            ImportRow::Position {
+                stream,
+                handler,
+                next,
+            } => {
+                let place = (key(stream)?, handler.clone());
+                if self.positions.insert(place, *next).is_some() {
+                    return twice(stream, "position", handler);
+                }
+            }
+            ImportRow::DeadLetter(letter) => {
+                let k = letter.key()?;
+                let place = (key_of(k.stream), k.at, k.component.to_string());
+                if self.letters.insert(place, letter.clone()).is_some() {
+                    let at = match k.at {
+                        DeadLetterAt::Sequence(n) => n.to_string(),
+                        DeadLetterAt::Command(id) => id.to_string(),
+                    };
+                    return twice(
+                        &letter.stream,
+                        "dead-letter",
+                        &format!("{at}:{}", k.component),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// That each snapshot is below its stream's head as imported (0 for a
+/// stream with no page): [`StoreError::ImportSnapshotPastHead`] otherwise.
+fn below_heads(
+    snapshots: &BTreeMap<Key, Snapshot>,
+    pages: &BTreeMap<Key, Vec<EventPage>>,
+) -> Result<(), StoreError> {
+    for (k, snapshot) in snapshots {
+        let last = pages.get(k).and_then(|run| run.last());
+        let head = last.map_or(0, |p| p.plain_sequence() + 1);
+        let sequence = snapshot.sequence.map_or(0, |s| s.sequence);
+        if sequence >= head {
+            return Err(StoreError::ImportSnapshotPastHead {
+                stream: Box::new(cover_of(k)),
+                sequence,
+                head,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// One stream's pages, sorted, as a store keeps them (see [`plan`]), its

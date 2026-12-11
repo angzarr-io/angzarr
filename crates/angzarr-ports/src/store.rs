@@ -907,9 +907,10 @@ pub struct Imported {
 ///   tombstone, holes below that tombstone as purges leave them; an
 ///   edition stream forked once, at or below its parent's head as
 ///   imported, ended last), whatever order its rows come in; parent
-///   editions land before the streams forked from them. A later row of a
-///   snapshot, position or dead letter replaces an earlier one, as a write
-///   does.
+///   editions land before the streams forked from them. A second row of
+///   one snapshot, position or dead letter is a bad file, refused
+///   [`StoreError::ImportDuplicateRow`]; a snapshot at or past its
+///   stream's head, [`StoreError::ImportSnapshotPastHead`].
 pub trait Import: MaybeSend + MaybeSync {
     fn import(
         &self,

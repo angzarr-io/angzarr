@@ -41,7 +41,9 @@ fn status(error: &StoreError) -> Code {
         StoreError::MalformedStream { .. }
         | StoreError::EditionNameRequired
         | StoreError::MigrationUnknown { .. }
-        | StoreError::MigrationIrreversible { .. } => Code::InvalidArgument,
+        | StoreError::MigrationIrreversible { .. }
+        | StoreError::ImportDuplicateRow { .. }
+        | StoreError::ImportSnapshotPastHead { .. } => Code::InvalidArgument,
         StoreError::UnknownEdition { .. } | StoreError::EditionNotFound { .. } => Code::NotFound,
         StoreError::EditionAlreadyForked { .. } => Code::AlreadyExists,
         StoreError::Unreadable { .. }

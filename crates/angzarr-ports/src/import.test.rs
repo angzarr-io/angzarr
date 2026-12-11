@@ -236,3 +236,74 @@ fn a_cover_that_is_no_stream_is_malformed() {
         Err(StoreError::MalformedStream { .. })
     ));
 }
+
+fn snapshot_at(sequence: u64) -> ImportRow {
+    ImportRow::Snapshot {
+        stream: main_cover(),
+        snapshot: Snapshot {
+            sequence: Some(Sequence::at(sequence)),
+            ..Snapshot::default()
+        },
+    }
+}
+
+fn position(next: u64) -> ImportRow {
+    ImportRow::Position {
+        stream: main_cover(),
+        handler: "h".to_string(),
+        next,
+    }
+}
+
+fn letter(body: u8) -> ImportRow {
+    ImportRow::DeadLetter(DeadLetter {
+        stream: main_cover(),
+        at: crate::store::DeadLetterAt::Sequence(0),
+        letter: angzarr_proto::v1::AngzarrDeadLetter {
+            source_component: "c".to_string(),
+            retry_count: u32::from(body),
+            ..Default::default()
+        },
+    })
+}
+
+/// WHY: an import is one file into an empty store, so a second row of one
+/// snapshot, position or letter is a bad file; taking either silently
+/// would hide it. Refused, naming the row (owner ruling 2026-12-11, the
+/// design's 4c items 6 and 7).
+#[test]
+fn a_second_snapshot_position_or_letter_of_one_key_is_refused() {
+    let pages = rows(&main_cover(), vec![event(0), event(1)]);
+    for (twice, kind, place) in [
+        ([snapshot_at(0), snapshot_at(1)], "snapshot", ""),
+        ([position(1), position(2)], "position", "h"),
+        ([letter(1), letter(2)], "dead-letter", "0:c"),
+    ] {
+        let mut given = pages.clone();
+        given.extend(twice);
+        assert_eq!(
+            plan(&given),
+            Err(StoreError::import_duplicate_row(main_cover(), kind, place)),
+            "{kind}"
+        );
+    }
+}
+
+/// WHY: a snapshot is of the events up to its sequence; one at or past
+/// its stream's head as imported holds events the file does not.
+#[test]
+fn a_snapshot_at_or_past_its_streams_head_is_refused() {
+    let mut given = rows(&main_cover(), vec![event(0), event(1)]);
+    given.push(snapshot_at(1));
+    assert!(plan(&given).is_ok(), "at the last event");
+    given.pop();
+    given.push(snapshot_at(2));
+    assert_eq!(
+        plan(&given),
+        Err(StoreError::ImportSnapshotPastHead {
+            stream: Box::new(main_cover()),
+            sequence: 2,
+            head: 2,
+        })
+    );
+}

@@ -35,6 +35,7 @@ fn table() -> Vec<Row> {
     let mut rows = stream_rows();
     rows.extend(edition_rows());
     rows.extend(migration_rows());
+    rows.extend(import_rows());
     rows
 }
 
@@ -157,6 +158,35 @@ fn edition_rows() -> Vec<Row> {
     ]
 }
 
+/// An import's refusals.
+fn import_rows() -> Vec<Row> {
+    let stream = format!("account/{ROOT}");
+    vec![
+        row(
+            StoreError::ImportTargetNotEmpty,
+            "angzarr-ports-store-import-target-not-empty",
+            Code::FailedPrecondition,
+            [],
+        ),
+        row(
+            StoreError::import_duplicate_row(cover(None), "position", "h"),
+            "angzarr-ports-store-import-duplicate-row",
+            Code::InvalidArgument,
+            [("stream", &stream), ("kind", "position"), ("place", "h")],
+        ),
+        row(
+            StoreError::ImportSnapshotPastHead {
+                stream: Box::new(cover(None)),
+                sequence: 2,
+                head: 2,
+            },
+            "angzarr-ports-store-import-snapshot-past-head",
+            Code::InvalidArgument,
+            [("stream", &stream), ("sequence", "2"), ("head", "2")],
+        ),
+    ]
+}
+
 /// The migrations' and the wire's rows.
 fn migration_rows() -> Vec<Row> {
     let stream = format!("account/{ROOT}");
@@ -207,12 +237,6 @@ fn migration_rows() -> Vec<Row> {
             "angzarr-ports-store-backup-exists",
             Code::FailedPrecondition,
             [("target", "state.db.bak")],
-        ),
-        row(
-            StoreError::ImportTargetNotEmpty,
-            "angzarr-ports-store-import-target-not-empty",
-            Code::FailedPrecondition,
-            [],
         ),
         row(
             StoreError::WireNewerThanBuild {

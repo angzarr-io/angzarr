@@ -4532,6 +4532,68 @@ where
     refused_over(&store, "a dead letter").await;
 }
 
+/// I1f: an import is one file into an empty store: a second snapshot of
+/// a stream, position of a handler on it, or letter of one key is a bad
+/// file, refused naming the row, and nothing lands.
+pub async fn an_import_refuses_a_second_row_of_one_key<S>(store: S)
+where
+    S: Store + Import,
+{
+    let s = main_stream("account", 1);
+    let pages = page_rows(s, &[page(0, 1), page(1, 2)]);
+    let snapshot = |n| ImportRow::Snapshot {
+        stream: s.to_cover(),
+        snapshot: snapshot(n, "v1"),
+    };
+    let position = |next| ImportRow::Position {
+        stream: s.to_cover(),
+        handler: "h".to_string(),
+        next,
+    };
+    let letter = |body| ImportRow::DeadLetter(dead_letter(s, DeadLetterAt::Sequence(1), "c", body));
+    for (twice, kind, place) in [
+        ([snapshot(0), snapshot(1)], "snapshot", ""),
+        ([position(1), position(2)], "position", "h"),
+        ([letter(1), letter(2)], "dead-letter", "1:c"),
+    ] {
+        let mut rows = pages.clone();
+        rows.extend(twice);
+        assert_eq!(
+            store.import(&rows).await,
+            Err(StoreError::import_duplicate_row(s, kind, place)),
+            "a second {kind}"
+        );
+        assert_eq!(pages_read(&store, s).await, [], "nothing landed");
+    }
+}
+
+/// I1g: a snapshot at or past its stream's head as imported holds events
+/// the file does not: refused.
+pub async fn an_import_refuses_a_snapshot_past_its_streams_head<S>(store: S)
+where
+    S: Store + Import,
+{
+    let s = main_stream("account", 1);
+    let mut rows = page_rows(s, &[page(0, 1), page(1, 2)]);
+    rows.push(ImportRow::Snapshot {
+        stream: s.to_cover(),
+        snapshot: snapshot(2, "v1"),
+    });
+    assert_eq!(
+        store.import(&rows).await,
+        Err(StoreError::ImportSnapshotPastHead {
+            stream: Box::new(s.to_cover()),
+            sequence: 2,
+            head: 2,
+        })
+    );
+    assert_eq!(
+        store.read_snapshot(s).await.unwrap(),
+        None,
+        "nothing landed"
+    );
+}
+
 /// I2: an import lands whole or not at all: a stream with a hole refuses
 /// the whole import, its other streams included.
 pub async fn an_import_lands_whole_or_not_at_all<S>(store: S)
@@ -5042,6 +5104,8 @@ macro_rules! store_contract {
             an_import_into_a_store_holding_only_a_position_is_refused,
             an_import_into_a_store_holding_only_an_outbox_entry_is_refused,
             an_import_into_a_store_holding_only_a_dead_letter_is_refused,
+            an_import_refuses_a_second_row_of_one_key,
+            an_import_refuses_a_snapshot_past_its_streams_head,
             an_import_lands_whole_or_not_at_all,
             an_import_keeps_each_pages_sequence_and_meta,
             an_import_takes_a_purged_stream_as_purges_leave_it,

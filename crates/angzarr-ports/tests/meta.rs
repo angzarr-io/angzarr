@@ -375,6 +375,10 @@ enum Bug {
     ImportDropsLetters,
     /// Its change token does not see an import.
     ImportUnwatched,
+    /// An import takes the last of two rows of one key, as a write would.
+    ImportKeepsLastDuplicate,
+    /// An import drops a snapshot past its stream's head, landing the rest.
+    ImportDropsSnapshotPastHead,
 }
 
 /// One handle's own bookkeeping (a pair's two handles have one each).
@@ -2140,6 +2144,22 @@ impl Broken {
                     })
                 });
             }
+            Bug::ImportKeepsLastDuplicate => rows = last_of_each_key(rows),
+            Bug::ImportDropsSnapshotPastHead => {
+                let heads: Vec<(Cover, u64)> = (rows.iter().filter_map(page_row))
+                    .map(|(s, p)| (s.clone(), p.plain_sequence() + 1))
+                    .collect();
+                rows.retain(|r| match r {
+                    ImportRow::Snapshot { stream, snapshot } => {
+                        let head = (heads.iter().filter(|(s, _)| s == stream))
+                            .map(|(_, h)| *h)
+                            .max()
+                            .unwrap_or(0);
+                        snapshot.sequence.map_or(0, |s| s.sequence) < head
+                    }
+                    _ => true,
+                });
+            }
             Bug::ImportDropsPositions => rows.retain(|r| !matches!(r, ImportRow::Position { .. })),
             Bug::ImportDropsSnapshots => rows.retain(|r| !matches!(r, ImportRow::Snapshot { .. })),
             Bug::ImportDropsLetters => rows.retain(|r| !matches!(r, ImportRow::DeadLetter(_))),
@@ -2154,6 +2174,26 @@ impl Broken {
     async fn holds_an_event(&self) -> bool {
         (self.inner.export().await.unwrap().iter()).any(|row| matches!(row, ExportRow::Page { .. }))
     }
+}
+
+/// `rows` with each snapshot, position and letter key's last row only.
+fn last_of_each_key(rows: Vec<ImportRow>) -> Vec<ImportRow> {
+    let key = |row: &ImportRow| match row {
+        ImportRow::Snapshot { stream, .. } => Some(format!("s{stream:?}")),
+        ImportRow::Position {
+            stream, handler, ..
+        } => Some(format!("p{stream:?}{handler}")),
+        ImportRow::DeadLetter(l) => Some(format!(
+            "d{:?}{:?}{}",
+            l.stream, l.at, l.letter.source_component
+        )),
+        ImportRow::Page { .. } => None,
+    };
+    let keys: Vec<Option<String>> = rows.iter().map(key).collect();
+    (rows.into_iter().enumerate())
+        .filter(|(i, _)| keys[*i].is_none() || !keys[i + 1..].contains(&keys[*i]))
+        .map(|(_, row)| row)
+        .collect()
 }
 
 /// The parent edition a fork page names.
@@ -3876,6 +3916,20 @@ fn the_empty_target_checks_of_each_kind_catch_a_fence_on_events_only() {
         an_import_into_a_store_holding_only_a_dead_letter_is_refused,
         broken,
         ImportFenceEventsOnly,
+    );
+}
+
+#[test]
+fn the_duplicate_and_past_head_checks_catch_a_store_taking_either() {
+    catches!(
+        an_import_refuses_a_second_row_of_one_key,
+        broken,
+        ImportKeepsLastDuplicate,
+    );
+    catches!(
+        an_import_refuses_a_snapshot_past_its_streams_head,
+        broken,
+        ImportDropsSnapshotPastHead,
     );
 }
 
