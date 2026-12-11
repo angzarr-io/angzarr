@@ -69,10 +69,12 @@ use super::store::{
 /// A policy or a process manager a bus serves, never the registry: a
 /// policy generated ([`BusPolicy::new`]) or written by hand as
 /// angzarr-router's `PolicyComponent` ([`BusPolicy::described`]), a process
-/// manager as angzarr-router's `ProcessManagerHandler`
-/// ([`BusPolicy::process_manager`]), each as its generated descriptor
-/// declares it, as [`Registry::policy`](super::Registry::policy),
-/// [`Registry::described_policy`](super::Registry::described_policy) and
+/// manager generated ([`BusPolicy::managed`]) or as angzarr-router's
+/// `ProcessManagerHandler` ([`BusPolicy::process_manager`]), each as its
+/// generated descriptor declares it, as
+/// [`Registry::policy`](super::Registry::policy),
+/// [`Registry::described_policy`](super::Registry::described_policy),
+/// [`Registry::process_manager`](super::Registry::process_manager) and
 /// [`Registry::described_process_manager`](super::Registry::described_process_manager) take
 /// one.
 pub struct BusPolicy {
@@ -107,6 +109,19 @@ impl BusPolicy {
     ) -> Result<BusPolicy, Misconfigured> {
         let (described, output_aggregate) = DescribedPolicy::new(descriptor, policy)?;
         Ok(BusPolicy::entry(Box::new(described), output_aggregate))
+    }
+
+    /// The generated process manager `P` (angzarr-codegen's adapter, or one
+    /// written by hand on the typed [`ProcessManager`](super::ProcessManager))
+    /// as `descriptor` declares it, each fresh instance built by `factory`;
+    /// refused as [`Registry::process_manager`](super::Registry::process_manager)
+    /// refuses one.
+    pub fn managed<P: super::ProcessManager>(
+        descriptor: ComponentDescriptor,
+        factory: impl Fn() -> P + Send + Sync + 'static,
+    ) -> Result<BusPolicy, Misconfigured> {
+        let dispatch = super::managed::described(&descriptor, factory)?;
+        BusPolicy::process_manager(descriptor, dispatch)
     }
 
     /// `handler`, a process manager (decision 14.136), as `descriptor`
