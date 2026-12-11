@@ -126,6 +126,19 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
         if component.kind == crate::model::ComponentKind::Projector {
             continue;
         }
+        // A process manager takes no input: its own events alone. What it
+        // sends and is refused is its choices' ([`process_manager_choices`]).
+        if component.kind == crate::model::ComponentKind::ProcessManager {
+            items.extend(plain_enum(
+                &format_ident!("{}Event", component.name),
+                &component.events,
+                &format!(
+                    " An event of {}, its own, for an answer recording any number of them.",
+                    component.name
+                ),
+            ));
+            continue;
+        }
         let commands: Vec<MessageDescriptor> = component
             .inputs
             .iter()
@@ -162,7 +175,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
     for component in package
         .components
         .iter()
-        .filter(|c| c.kind.is_aggregate() && c.events.is_empty())
+        .filter(|c| c.kind.is_stateful() && c.events.is_empty())
     {
         items.extend(no_events_message(component, wire));
     }
@@ -184,7 +197,7 @@ fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
     for component in &package.components {
         let declared = component
             .kind
-            .is_aggregate()
+            .is_stateful()
             .then_some(&component.anchor)
             .into_iter()
             .chain(
@@ -404,8 +417,10 @@ fn handler_reexports() -> TokenStream {
         /// input naming its own stream by its `(root)` field, `send_to` with
         /// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
         /// `natural` from a key) for one naming none. Each compiles only for
-        /// what the policy's `sends` lists.
-        pub use #root::markup::{AggregateRoot, Outputs};
+        /// what the policy's `sends` lists. A process manager's handler
+        /// returns `Managed`: its own events (`record`) beside the same
+        /// outputs.
+        pub use #root::markup::{AggregateRoot, Managed, Outputs};
     }
 }
 
@@ -705,21 +720,34 @@ fn field_arg(field: &FieldDescriptor) -> Option<TokenStream> {
 /// `Event`. Its `Payload` stands on markup's public functions, so
 /// writing the enum by hand is writing the same code.
 fn plain_enum(name: &syn::Ident, messages: &[MessageDescriptor], doc: &str) -> TokenStream {
-    let variants: Vec<syn::Ident> = messages.iter().map(|m| ident(m.name())).collect();
-    let froms = variants.iter().map(|v| {
+    let variants: Vec<(syn::Ident, TokenStream)> = messages
+        .iter()
+        .map(|m| {
+            let v = ident(m.name());
+            (v.clone(), quote!(#v))
+        })
+        .collect();
+    typed_enum(name, &variants, doc)
+}
+
+/// [`plain_enum`] of variants each named as its type, each type at the
+/// path given: a type of another package's layer at that layer's.
+fn typed_enum(name: &syn::Ident, variants: &[(syn::Ident, TokenStream)], doc: &str) -> TokenStream {
+    let froms = variants.iter().map(|(v, ty)| {
         quote! {
-            impl From<#v> for #name {
-                fn from(value: #v) -> Self {
+            impl From<#ty> for #name {
+                fn from(value: #ty) -> Self {
                     #name::#v(value)
                 }
             }
         }
     });
-    let payload = payload(name, &variants);
+    let payload = typed_payload(name, variants);
+    let arms = variants.iter().map(|(v, ty)| quote!(#v(#ty)));
     quote! {
         #[doc = #doc]
         #[derive(Clone, Debug, PartialEq)]
-        pub enum #name { #(#variants(#variants)),* }
+        pub enum #name { #(#arms),* }
 
         #(#froms)*
 
@@ -863,39 +891,46 @@ fn refusal_sends_marker(
     pool: &[crate::model::Component],
     paths: &crate::Paths,
 ) -> Result<TokenStream, crate::CodegenError> {
-    let marker = format_ident!("{}", refusal_sends_marker_name(policy));
-    let root = root();
-    let home = target.anchor.package_name();
-    let mut sent: Vec<TokenStream> = Vec::new();
-    for sends in &policy.sends {
-        let Some(input) = (pool.iter())
-            .filter(|c| c.kind.is_aggregate())
-            .flat_map(|c| &c.inputs)
-            .find(|i| i.message.full_name() == sends)
-        else {
-            continue;
-        };
-        let name = ident(input.message.name());
-        let package = input.message.package_name();
-        if package == home {
-            sent.push(quote!(#name));
-            continue;
-        }
-        let path =
-            paths
-                .domain
-                .get(package)
-                .ok_or_else(|| crate::error::UseError::NoDomainPath {
-                    package: package.to_string(),
-                    message: sends.clone(),
-                })?;
-        sent.push(quote!(#path::#name));
-    }
     let doc = format!(
         " What {}'s refusal callback answers, as its `sends` in the proto declares: \
          the marker its `Outputs` carry.",
         policy.name
     );
+    let marker = format_ident!("{}", refusal_sends_marker_name(policy));
+    all_sends_marker(
+        &marker,
+        policy,
+        target.anchor.package_name(),
+        pool,
+        paths,
+        &doc,
+    )
+}
+
+/// The marker `marker`, documented `doc`: `Sends<C>` for each command or
+/// fact `sender`'s `sends` lists, of any aggregate in `pool`, and for
+/// `Unsendable`. A type of a package other than `home`, whose layer this
+/// is, is named at that package's domain path, which `paths` must give.
+fn all_sends_marker(
+    marker: &syn::Ident,
+    sender: &crate::model::Component,
+    home: &str,
+    pool: &[crate::model::Component],
+    paths: &crate::Paths,
+    doc: &str,
+) -> Result<TokenStream, crate::CodegenError> {
+    let root = root();
+    let mut sent: Vec<TokenStream> = Vec::new();
+    for sends in &sender.sends {
+        let Some(input) = (pool.iter())
+            .filter(|c| c.kind == crate::model::ComponentKind::Aggregate)
+            .flat_map(|c| &c.inputs)
+            .find(|i| i.message.full_name() == sends)
+        else {
+            continue;
+        };
+        sent.push(at_home(&input.message, home, paths)?);
+    }
     Ok(quote! {
         #[doc = #doc]
         pub enum #marker {}
@@ -905,8 +940,125 @@ fn refusal_sends_marker(
     })
 }
 
+/// `message`'s domain type as the layer of `home` names it: its name in
+/// that package's own layer, else at its package's domain path in `paths`,
+/// refused where `paths` gives none.
+fn at_home(
+    message: &MessageDescriptor,
+    home: &str,
+    paths: &crate::Paths,
+) -> Result<TokenStream, crate::CodegenError> {
+    let name = ident(message.name());
+    let package = message.package_name();
+    if package == home {
+        return Ok(quote!(#name));
+    }
+    let path = paths
+        .domain
+        .get(package)
+        .ok_or_else(|| crate::error::UseError::NoDomainPath {
+            package: package.to_string(),
+            message: message.full_name().to_string(),
+        })?;
+    Ok(quote!(#path::#name))
+}
+
+/// A process manager's choices, as source for its own layer (decisions
+/// 14.118, 14.140): `<ProcessManager>Sends`, the marker its `Managed`
+/// answers carry, `Sends<C>` for each command or fact its `sends` lists,
+/// of any aggregate in `pool`; and, when a command it sends can refuse,
+/// `<ProcessManager>Command`, exactly those commands, and
+/// `<ProcessManager>Refusal`, exactly their refusal messages, each once,
+/// with `read`, which reads both from the refused answer. A type of
+/// another package's layer is named at that layer's path in `paths`.
+pub(crate) fn process_manager_choices(
+    manager: &crate::model::Component,
+    pool: &[crate::model::Component],
+    paths: &crate::Paths,
+) -> Result<String, crate::CodegenError> {
+    let home = manager.anchor.package_name();
+    let doc = format!(
+        " What {} sends, as its `sends` in the proto declares: the marker its \
+         `Managed` answers carry.",
+        manager.name
+    );
+    let marker = format_ident!("{}", sends_marker_name(manager));
+    let marker = all_sends_marker(&marker, manager, home, pool, paths, &doc)?;
+    let choices = managed_refusal_choices(manager, pool, paths)?;
+    let file: syn::File = syn::parse2(quote! {
+        #marker
+
+        #choices
+    })
+    .expect("the emitter writes valid Rust");
+    Ok(prettyplease::unparse(&file))
+}
+
+/// `<ProcessManager>Command` and `<ProcessManager>Refusal` of
+/// [`process_manager_choices`], when a command `manager` sends can refuse.
+fn managed_refusal_choices(
+    manager: &crate::model::Component,
+    pool: &[crate::model::Component],
+    paths: &crate::Paths,
+) -> Result<TokenStream, crate::CodegenError> {
+    let Some(name) = crate::scaffold::managed_refusal_choice(manager, pool) else {
+        return Ok(quote!());
+    };
+    let home = manager.anchor.package_name();
+    let typed =
+        |message: &MessageDescriptor| -> Result<(syn::Ident, TokenStream), crate::CodegenError> {
+            Ok((ident(message.name()), at_home(message, home, paths)?))
+        };
+    let mut commands = Vec::new();
+    let mut refusals: Vec<MessageDescriptor> = Vec::new();
+    for input in crate::common::managed_refusals(manager, pool) {
+        commands.push(typed(&input.message)?);
+        for refusal in &input.refuses {
+            if !refusals.contains(refusal) {
+                refusals.push(refusal.clone());
+            }
+        }
+    }
+    let refusals = refusals.iter().map(typed).collect::<Result<Vec<_>, _>>()?;
+    let name = format_ident!("{name}");
+    let command = format_ident!("{}", crate::scaffold::sent_command_name(manager));
+    let command_doc = format!(
+        " A command {} sends that can refuse: what its refusal callback is handed refused.",
+        manager.name
+    );
+    let refusal_doc = format!(
+        " A typed refusal of a command {} sends: what its one refusal callback is handed.",
+        manager.name
+    );
+    let commands = typed_enum(&command, &commands, &command_doc);
+    let choice = typed_enum(&name, &refusals, &refusal_doc);
+    let root = root();
+    Ok(quote! {
+        #commands
+
+        #choice
+
+        impl #name {
+            /// The command refused and the refusal it was refused with,
+            /// read from the answer the process manager's refusal callback
+            /// is handed. A bug when the answer holds neither as the
+            /// manager's: the kernel hands the callback only a typed
+            /// refusal of a command the manager sent.
+            pub fn read(refused: &Refused) -> Result<(#command, #name), Bug> {
+                use #root::Payload as _;
+                let command = #command::from_any(refused.command_payload())
+                    .map_err(|_| Bug::new("refused-command-unknown"))?;
+                let refusal = #name::from_any(refused.refusal_object())
+                    .map_err(|_| Bug::new("refusal-unknown"))?;
+                Ok((command, refusal))
+            }
+        }
+    })
+}
+
 /// The name of `policy`'s sends marker, `<Policy>Sends`: the type its
-/// reactions' `Outputs` carry.
+/// reactions' `Outputs` carry; a process manager's, the type its `Managed`
+/// answers carry.
 pub(crate) fn sends_marker_name(policy: &crate::model::Component) -> String {
     format!("{}Sends", policy.name)
 }
@@ -990,8 +1142,17 @@ fn sent_refusal_choices(
 /// its message, each type read back by its type URL, any other refused as
 /// the kernel's unknown type, and the types listed.
 fn payload(name: &syn::Ident, variants: &[syn::Ident]) -> TokenStream {
+    let typed: Vec<(syn::Ident, TokenStream)> =
+        variants.iter().map(|v| (v.clone(), quote!(#v))).collect();
+    typed_payload(name, &typed)
+}
+
+/// [`payload`] of variants each holding the type at its path.
+fn typed_payload(name: &syn::Ident, typed: &[(syn::Ident, TokenStream)]) -> TokenStream {
     let root = root();
     let m = quote!(#root::markup);
+    let variants: Vec<&syn::Ident> = typed.iter().map(|(v, _)| v).collect();
+    let types: Vec<&TokenStream> = typed.iter().map(|(_, ty)| ty).collect();
     let packing = if variants.is_empty() {
         quote!(match *self {})
     } else {
@@ -1005,7 +1166,7 @@ fn payload(name: &syn::Ident, variants: &[syn::Ident]) -> TokenStream {
 
             fn from_any(any: &#root::Any) -> Result<Self, #root::PayloadError> {
                 #(
-                    if let Some(value) = #m::decode_message::<#variants>(any)? {
+                    if let Some(value) = #m::decode_message::<#types>(any)? {
                         return Ok(#name::#variants(value));
                     }
                 )*
@@ -1015,7 +1176,7 @@ fn payload(name: &syn::Ident, variants: &[syn::Ident]) -> TokenStream {
             }
 
             fn type_urls() -> Vec<String> {
-                [#(#m::type_url_of::<#variants>()),*].to_vec()
+                [#(#m::type_url_of::<#types>()),*].to_vec()
             }
         }
     }

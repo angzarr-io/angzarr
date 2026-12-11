@@ -12,23 +12,28 @@ pub struct DefaultBuyIn {
 }
 
 impl BuyIn for DefaultBuyIn {
-    fn start_buy_in(
+    fn held(
         &self,
-        _cmd: &StartBuyIn,
-        _ctx: &Context,
-    ) -> Result<StartBuyInEmits<Self>, Failed<BuyInRefused>> {
+        _event: &Held,
+        _ctx: &PolicyContext,
+    ) -> Result<Managed<BuyInEvent, BuyInSends>, Bug> {
         todo!()
     }
 
-    fn record_held(
+    fn seat_requested(
         &self,
-        _cmd: &RecordHeld,
-        _ctx: &Context,
-    ) -> Result<RecordHeldEmits<Self>, Failed<BuyInRefused>> {
+        _event: &SeatRequested,
+        _ctx: &PolicyContext,
+    ) -> Result<Managed<BuyInEvent, BuyInSends>, Bug> {
         todo!()
     }
 
-    fn hold_lost(&self, _fact: &HoldLost, _ctx: &Context) -> Result<HoldLostEmits, Bug> {
+    fn refused(
+        &self,
+        _command: BuyInCommand,
+        _refusal: BuyInRefusal,
+        _ctx: &Refused,
+    ) -> Result<Managed<BuyInEvent, BuyInSends>, Bug> {
         todo!()
     }
 

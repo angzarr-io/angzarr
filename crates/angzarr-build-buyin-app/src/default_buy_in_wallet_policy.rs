@@ -1,6 +1,7 @@
 //! DefaultBuyInWalletPolicy: the scaffold of `BuyInWalletPolicy`'s implementation,
-//! its one `refused` callback over the Hold it sends and its refusal, bodies
-//! written: a refused Hold is answered with HoldLost, to the buy-in it came from.
+//! bodies written: a buy-in holding its stake has the wallet it names capture
+//! it. Its source is a process manager's stream; a fact is never refused, so
+//! it has no refusal callback.
 
 use angzarr_embedded::v1::Uuid;
 
@@ -10,33 +11,18 @@ use crate::domain::*;
 pub struct DefaultBuyInWalletPolicy;
 
 impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
-    fn buy_in_started(
+    fn buy_in_held(
         &self,
-        event: &BuyInStarted,
-        ctx: &PolicyContext,
+        event: &BuyInHeld,
+        _ctx: &PolicyContext,
     ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
         let wallet = WalletRoot::of(Uuid {
             value: event.wallet.clone().into(),
         });
-        let hold = Hold {
+        let capture = CaptureHeld {
             cents: event.cents,
-            buy_in: ctx.source_root().value.to_vec(),
+            table: event.table.clone(),
         };
-        Ok(Outputs::new().send_to(wallet, hold))
-    }
-
-    fn refused(
-        &self,
-        command: BuyInWalletPolicyCommand,
-        refusal: BuyInWalletPolicyRefusal,
-        ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug> {
-        let BuyInWalletPolicyCommand::Hold(_) = command;
-        let BuyInWalletPolicyRefusal::InsufficientFunds(refusal) = refusal;
-        let buy_in = BuyInRoot::of(ctx.source_root());
-        let lost = HoldLost {
-            short: refusal.short,
-        };
-        Ok(Outputs::new().send_to(buy_in, lost))
+        Ok(Outputs::new().send_to(wallet, capture))
     }
 }

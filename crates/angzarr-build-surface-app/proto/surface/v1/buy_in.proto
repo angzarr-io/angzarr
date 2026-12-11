@@ -1,15 +1,15 @@
 syntax = "proto3";
 
-// The buy-in: a process manager, started by StartBuyIn, whose facts are
-// what a policy sourced from it translates a refusal into.
+// The buy-in: an aggregate, started by StartBuyIn, whose facts are what a
+// policy sourced from it translates a refusal into.
 package surface.v1;
 
 import "io/angzarr/v1/options.proto";
 
 message BuyInState {
   option (io.angzarr.v1.component) = {
-    component_name: "pmg-buyin"
-    process_manager: {aggregate: "buyin", starting_types: ["surface.v1.StartBuyIn"]}
+    component_name: "buyin"
+    aggregate: {aggregate: "buyin"}
   };
 
   bool started = 1;

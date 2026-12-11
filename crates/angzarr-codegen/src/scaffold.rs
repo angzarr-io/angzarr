@@ -181,7 +181,7 @@ pub fn scaffold_with(
     let pool = model::pool_components(descriptor_set)?;
     if let Some(stateless) = components
         .iter()
-        .find(|c| !c.kind.is_aggregate() && config.snapshots.contains(&c.component_name))
+        .find(|c| !c.kind.is_stateful() && config.snapshots.contains(&c.component_name))
     {
         return Err(UseError::ScaffoldNoComponent {
             component: stateless.component_name.clone(),
@@ -190,14 +190,14 @@ pub fn scaffold_with(
     }
     let mut out = Vec::new();
     for component in &components {
-        if component.kind == ComponentKind::Policy && !component.is_connected(&pool) {
+        if !component.is_connected(&pool) {
             continue;
         }
         let obsolete = snake(component.anchor.name());
         let anchor = component.anchor.full_name().to_string();
         let methods = interface_methods(component, &pool)?;
         let selected =
-            component.kind.is_aggregate() && config.snapshots.contains(&component.component_name);
+            component.kind.is_stateful() && config.snapshots.contains(&component.component_name);
         let stubs: Vec<&Method> = methods
             .iter()
             .filter(|m| m.default.is_none() || selected)
@@ -214,7 +214,7 @@ pub fn scaffold_with(
             impl_source(component, &stubs, wire, domain),
             Owner::User,
         );
-        if component.kind.is_aggregate() {
+        if component.kind.is_stateful() {
             implementation.optional = SNAPSHOT_METHODS.map(String::from).to_vec();
             if selected {
                 implementation.selected = implementation.optional.clone();
@@ -334,9 +334,8 @@ fn interface_methods(
     match component.kind {
         ComponentKind::Projector => Ok(projector_methods(component)),
         ComponentKind::Policy => policy_methods(component, pool),
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => {
-            Ok(aggregate_methods(component))
-        }
+        ComponentKind::ProcessManager => Ok(process_manager_methods(component, pool)),
+        ComponentKind::Aggregate => Ok(aggregate_methods(component)),
     }
 }
 
@@ -407,10 +406,79 @@ fn policy_methods(component: &Component, pool: &[Component]) -> Result<Vec<Metho
     Ok(reactions.chain(callback).collect())
 }
 
+/// A process manager's interface (decisions 14.118, 14.136): a handler per
+/// event of another aggregate it handles, each a pure function of its
+/// state as folded so far (`&self`), the event and its `PolicyContext`,
+/// returning its `Managed` answer, its own events and the commands and
+/// facts it sends (only what its `sends` lists, of any aggregate); when a
+/// command it sends can refuse, its one required `refused` callback,
+/// handed the command refused, the refusal and the refused answer, and
+/// answering the same way; a pure fold per own event (`apply_*`); then its
+/// snapshots ([`snapshot_methods`]).
+fn process_manager_methods(component: &Component, pool: &[Component]) -> Vec<Method> {
+    let answer = format!(
+        "Result<Managed<{}Event, {}>, Bug>",
+        component.name,
+        crate::rust::sends_marker_name(component)
+    );
+    let handlers = component.handles.iter().map(|event| Method {
+        name: method(event.name()),
+        receiver: "&self",
+        params: vec![
+            param("event", format!("&{}", event.name())),
+            param("ctx", "&PolicyContext"),
+        ],
+        returns: Some(answer.clone()),
+        asynchronous: false,
+        refused: false,
+        body: None,
+        default: None,
+    });
+    let callback = managed_refusal_choice(component, pool).map(|refusal| Method {
+        name: "refused".to_string(),
+        receiver: "&self",
+        params: vec![
+            param("command", sent_command_name(component)),
+            param("refusal", refusal),
+            param("ctx", "&Refused"),
+        ],
+        returns: Some(answer.clone()),
+        asynchronous: false,
+        refused: true,
+        body: None,
+        default: None,
+    });
+    let folds = component.events.iter().map(|event| Method {
+        name: format!("apply_{}", snake(event.name())),
+        receiver: "state: &mut Self",
+        params: vec![param("event", format!("&{}", event.name()))],
+        returns: None,
+        asynchronous: false,
+        refused: false,
+        body: None,
+        default: None,
+    });
+    handlers
+        .chain(callback)
+        .chain(folds)
+        .chain(snapshot_methods(component))
+        .collect()
+}
+
+/// The domain layer's choice of the typed refusals a process manager is
+/// handed (`<ProcessManager>Refusal`), when a command it sends, of any
+/// aggregate of `pool`, can refuse: what its one refusal callback is handed.
+pub(crate) fn managed_refusal_choice(manager: &Component, pool: &[Component]) -> Option<String> {
+    (crate::common::managed_refusals(manager, pool)
+        .next()
+        .is_some())
+    .then(|| format!("{}Refusal", manager.name))
+}
+
 /// The domain layer's choice of an aggregate's facts (`<Aggregate>Fact`), when it
 /// takes any: the facts the kernel decodes for it.
 pub(crate) fn fact_choice(aggregate: &Component) -> Option<String> {
-    (aggregate.kind.is_aggregate() && aggregate.inputs.iter().any(|i| i.fact))
+    (aggregate.kind == ComponentKind::Aggregate && aggregate.inputs.iter().any(|i| i.fact))
         .then(|| format!("{}Fact", aggregate.name))
 }
 
@@ -550,12 +618,24 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
              exactly their refusal messages (a missing arm does not compile), and answers \
              one of the source's facts, or its `Bug`: it cannot decline."
         }
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => {
+        ComponentKind::Aggregate => {
             "The implementation is its state. Each handler is pure: it reads the state as \
              folded so far (`&self`), its input and its `Context`, and returns its input's \
              emits enum, exactly the events its `emits` lists (`Each` for several, \
              `then` a step deciding more once they are applied). Each `apply_` folds an \
              event into the state, and only assigns it."
+        }
+        ComponentKind::ProcessManager => {
+            "The implementation is its state, rebuilt from its instance's stream (the \
+             one its trigger's correlation names). Each handler takes an event of \
+             another aggregate and its `PolicyContext` and returns, as a value, its \
+             `Managed` answer: the events it records (`record`), each its own, and what \
+             it sends (`send`, `send_to`), a command or a fact of any aggregate, only \
+             what its `sends` lists: anything else does not compile. Or its `Bug`: a \
+             defect. Its one `refused` callback, required when a command it sends can \
+             refuse, takes the command refused and the refusal, each a choice of exactly \
+             those that can be, and answers the same way: it cannot decline. Each \
+             `apply_` folds one of its own events into the state, and only assigns it."
         }
     };
     let head = format!(
@@ -570,7 +650,7 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
                  resumes a fresh implementation from (`markup::Snapshots`). Their defaults \
                  take none; overriding both opts in.";
     let mut paragraphs = vec![head.as_str(), what];
-    if component.kind.is_aggregate() {
+    if component.kind.is_stateful() {
         paragraphs.push(state);
     }
     let mut out = String::new();
@@ -635,7 +715,7 @@ fn impl_source(
         rust_path(wire, package, WIRE),
         rust_path(domain, package, DOMAIN),
     );
-    let held = component.kind.is_aggregate() && crate::rust::has_default(&component.anchor);
+    let held = component.kind.is_stateful() && crate::rust::has_default(&component.anchor);
     let written = |m: &Method| m.body.filter(|_| held);
     let stubs = if methods.iter().any(|m| written(m).is_some()) {
         "each `todo!()` but\n//! `snapshot` and `restore`, which take snapshots of `state`"
@@ -1051,12 +1131,13 @@ fn first_message(sig: &syn::Signature) -> Option<(String, String)> {
 // -------------------------------------------------------- generated layer
 
 /// The components of an application in `files`, with `remote` the aggregates
-/// served by a child process: every aggregate and process manager, and
-/// every policy whose two aggregates are owned among them.
+/// served by a child process: every aggregate and projector, every policy
+/// whose two aggregates are owned among them, and every process manager
+/// each of whose sources is ([`Component::is_connected`]).
 pub(crate) fn application(components: &[Component]) -> Vec<&Component> {
     components
         .iter()
-        .filter(|c| c.kind != ComponentKind::Policy || c.is_connected(components))
+        .filter(|c| c.is_connected(components))
         .collect()
 }
 
@@ -1105,7 +1186,7 @@ pub fn adapters_with(
     let mut packages: Vec<(String, TokenStream)> = Vec::new();
     let mut markup = vec!["Context", "Emit"];
     for component in application(&components) {
-        if !component.kind.is_aggregate() && remote.contains(&component.component_name.as_str()) {
+        if !component.kind.is_stateful() && remote.contains(&component.component_name.as_str()) {
             continue;
         }
         let is_remote = remote.contains(&component.aggregate.as_str());
@@ -1122,6 +1203,13 @@ pub fn adapters_with(
                     markup.push("Refused");
                 }
                 policy_adapter(component, &components, refused, domain)
+            }
+            ComponentKind::ProcessManager if !is_remote => {
+                markup.push("Managed");
+                if managed_refusal_choice(component, &components).is_some() {
+                    markup.push("Refused");
+                }
+                process_manager_adapter(component, &components, domain)
             }
             _ if is_remote => {
                 markup.extend(["CommandTarget", "EventSource"]);
@@ -1397,6 +1485,70 @@ fn aggregate_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
     }
 }
 
+/// A process manager's adapter (decisions 14.118, 14.136): its kernel
+/// traits ([`crate::kernel::process_manager`]), each handled event handed
+/// to its interface's handler, and, when its interface has one, its one
+/// refusal callback, reading its choices from the refused answer and
+/// handing them to the interface's `refused`; its snapshots as an
+/// aggregate's; and its event set (`EventSource`), so a policy names it as
+/// its source.
+fn process_manager_adapter(
+    component: &Component,
+    components: &[Component],
+    domain: &[(&str, &str)],
+) -> TokenStream {
+    let adapter = Adapter::of(component, domain);
+    let snapshots = snapshots(component, &adapter, domain);
+    let declaration = adapter.declaration(component);
+    let Adapter {
+        interface, head, ..
+    } = &adapter;
+    let sources: Option<Vec<syn::Ident>> = (component.sources.iter())
+        .map(|aggregate| owner(components, aggregate).map(|source| ident(&source.name)))
+        .collect();
+    let Some(sources) = sources else {
+        return quote!();
+    };
+    let callback = managed_refusal_choice(component, components).map(|refusal| {
+        let refusal = format_ident!("{refusal}");
+        let event = format_ident!("{}Event", component.name);
+        let marker = format_ident!("{}", crate::rust::sends_marker_name(component));
+        quote! {
+            fn refused(
+                &self,
+                refused: &Refused,
+            ) -> ::core::result::Result<Managed<#event, #marker>, Bug> {
+                let (command, refusal) = #refusal::read(refused)?;
+                #interface::refused(&self.0, command, refusal, refused)
+            }
+        }
+    });
+    let kernel =
+        crate::kernel::process_manager(component, head, interface, &sources, callback.is_some());
+    let deref = head.implement(
+        quote!(std::ops::Deref),
+        quote! {
+            type Target = I;
+
+            fn deref(&self) -> &I {
+                &self.0
+            }
+        },
+    );
+    let inherent = callback.map(|callback| head.inherent(callback));
+    quote! {
+        #declaration
+
+        #deref
+
+        #inherent
+
+        #kernel
+
+        #snapshots
+    }
+}
+
 /// An aggregate adapter's `markup::Snapshots`: its anchor's domain type (its
 /// state), and the interface's `snapshot` and `restore`, which take none
 /// unless the implementation overrides them. The markup writes the
@@ -1500,10 +1652,7 @@ fn failure(input: &Input) -> TokenStream {
 /// the aggregate. Its domain types are `crate::domain`'s.
 pub fn stand_ins(descriptor_set: &[u8], files: &[&str]) -> Result<String, CodegenError> {
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
-    let aggregates: Vec<&Component> = components
-        .iter()
-        .filter(|c| c.kind.is_aggregate())
-        .collect();
+    let aggregates: Vec<&Component> = components.iter().filter(|c| c.kind.is_stateful()).collect();
     let mut markup = vec!["CommandTarget", "EventSource"];
     if aggregates.iter().any(|d| d.inputs.iter().any(|i| !i.fact)) {
         markup.push("Decides");
@@ -1534,10 +1683,11 @@ pub fn stand_ins(descriptor_set: &[u8], files: &[&str]) -> Result<String, Codege
     ))
 }
 
-/// A remote aggregate (served by a child process) as a policy names it: its
-/// command set (`CommandTarget`, `Decides` of each command) and its
+/// A remote aggregate or process manager (served by a child process) as a
+/// policy names it: its command set (`CommandTarget`, `Decides` of each
+/// command; an aggregate's alone, a process manager taking none) and its
 /// event set (`EventSource`, `Ingests` of each fact), each type by its full
-/// name. No aggregate stands in for it.
+/// name. No component stands in for it.
 fn remote_aggregate(component: &Component) -> TokenStream {
     let name = ident(&component.name);
     let doc = format!(
@@ -1562,18 +1712,23 @@ fn remote_aggregate(component: &Component) -> TokenStream {
         let ty = ident(i.message.name());
         quote!(impl Ingests<#ty> for #name {})
     });
+    let target = (component.kind == ComponentKind::Aggregate).then(|| {
+        quote! {
+            impl CommandTarget for #name {
+                const AGGREGATE: &'static str = #aggregate;
+
+                fn command_types() -> Vec<String> {
+                    vec![#(#commands.to_string()),*]
+                }
+            }
+        }
+    });
     quote! {
         #[doc = #doc]
         #[derive(Clone, Debug, Default)]
         pub struct #name;
 
-        impl CommandTarget for #name {
-            const AGGREGATE: &'static str = #aggregate;
-
-            fn command_types() -> Vec<String> {
-                vec![#(#commands.to_string()),*]
-            }
-        }
+        #target
 
         #(#decides)*
 
@@ -1741,7 +1896,7 @@ pub fn markup_domain_with(
         let layer = packages
             .entry(home.anchor.package_name().to_string())
             .or_default();
-        if component.kind.is_aggregate() && component.name == component.anchor.name() {
+        if component.kind.is_stateful() && component.name == component.anchor.name() {
             return Err(crate::error::ProtoError::StateName {
                 message: component.anchor.full_name().to_string(),
                 name: format!("{}State", component.anchor.name()),
@@ -1757,6 +1912,15 @@ pub fn markup_domain_with(
                 Some(crate::rust::policy_choices(
                     component,
                     home,
+                    &components,
+                    &paths,
+                )?)
+            }
+            ComponentKind::ProcessManager => {
+                names.push(sent_command_name(component));
+                names.extend(managed_refusal_choice(component, &components));
+                Some(crate::rust::process_manager_choices(
+                    component,
                     &components,
                     &paths,
                 )?)

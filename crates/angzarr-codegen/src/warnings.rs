@@ -47,6 +47,14 @@ pub enum Warning {
     /// (component-options.md §8, decision 14.50), and the build warns of it
     /// ([`skipped`]).
     PolicySkipped { policy: String, aggregate: String },
+    /// A process manager one of whose source aggregates (`aggregate`) no
+    /// aggregate or process manager of this generation owns: its adapter
+    /// names each source by its type, so it is left out of the generated
+    /// layer as such a policy is, and the build warns of it ([`skipped`]).
+    ProcessManagerSkipped {
+        process_manager: String,
+        aggregate: String,
+    },
 }
 
 impl fmt::Display for Warning {
@@ -67,6 +75,7 @@ impl Diagnostic for Warning {
             Warning::NeverRefused { .. } => code!("never-refused"),
             Warning::Cycle { .. } => code!("cycle"),
             Warning::PolicySkipped { .. } => code!("policy-skipped"),
+            Warning::ProcessManagerSkipped { .. } => code!("process-manager-skipped"),
         }
     }
 
@@ -82,6 +91,10 @@ impl Diagnostic for Warning {
             Warning::ConsumerSkipped { consumer, event } => texts![consumer, event],
             Warning::NeverRefused { command } => texts![command],
             Warning::Cycle { cycle } => texts![cycle],
+            Warning::ProcessManagerSkipped {
+                process_manager,
+                aggregate,
+            } => texts![process_manager, aggregate],
         }
     }
 }
@@ -95,23 +108,35 @@ pub fn warnings(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, C
     Ok(warnings)
 }
 
-/// The policies of `files` left out of their generation, each with each
-/// aggregate it is missing ([`Warning::PolicySkipped`]): the build's
-/// warnings (component-options.md §8), in declaration order.
+/// The policies and process managers of `files` left out of their
+/// generation, each with each aggregate it is missing
+/// ([`Warning::PolicySkipped`], [`Warning::ProcessManagerSkipped`]): the
+/// build's warnings (component-options.md §8), in declaration order.
 pub fn skipped(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, CodegenError> {
     let (components, _) = model::declarations(descriptor_set, files)?;
-    let unowned = |aggregate: &String| model::owner(&components, aggregate).is_none();
+    let unowned = |aggregate: &&String| model::owner(&components, aggregate).is_none();
     Ok(components
         .iter()
-        .filter(|c| c.kind == ComponentKind::Policy && !c.is_connected(&components))
-        .flat_map(|policy| {
-            [&policy.input_aggregate, &policy.output_aggregate]
-                .into_iter()
-                .filter(|a| unowned(a))
-                .map(|aggregate| Warning::PolicySkipped {
-                    policy: policy.anchor.full_name().to_string(),
+        .filter(|c| !c.is_connected(&components))
+        .flat_map(|c| {
+            let name = c.anchor.full_name().to_string();
+            let missing: Vec<&String> = match c.kind {
+                ComponentKind::Policy => [&c.input_aggregate, &c.output_aggregate]
+                    .into_iter()
+                    .filter(unowned)
+                    .collect(),
+                _ => c.sources.iter().filter(unowned).collect(),
+            };
+            missing.into_iter().map(move |aggregate| match c.kind {
+                ComponentKind::Policy => Warning::PolicySkipped {
+                    policy: name.clone(),
                     aggregate: aggregate.clone(),
-                })
+                },
+                _ => Warning::ProcessManagerSkipped {
+                    process_manager: name.clone(),
+                    aggregate: aggregate.clone(),
+                },
+            })
         })
         .collect())
 }
@@ -157,7 +182,7 @@ fn of(component: &Component, components: &[Component]) -> Vec<Warning> {
             });
         }
     }
-    if component.inputs.is_empty() && component.events.is_empty() {
+    if component.inputs.is_empty() && component.events.is_empty() && component.handles.is_empty() {
         found.push(Warning::Idle { component: name() });
     }
     if component.kind == ComponentKind::ProcessManager && component.starting_types.is_empty() {
@@ -186,29 +211,35 @@ impl Node {
 
 /// The graph of sends and subscriptions among `components`: each event to
 /// the policies and process managers reacting to it, each of those to the
-/// inputs it sends, each input to the events its handling returns.
+/// inputs it sends (and a process manager to its own events, which it
+/// records), each input to the events its handling returns.
 fn graph(components: &[Component]) -> BTreeMap<Node, BTreeSet<Node>> {
     let mut edges: BTreeMap<Node, BTreeSet<Node>> = BTreeMap::new();
     for c in components {
+        let (reacts, records): (&[_], &[_]) = match c.kind {
+            ComponentKind::Policy => (&c.events, &[]),
+            ComponentKind::ProcessManager => (&c.handles, &c.events),
+            _ => (&[], &[]),
+        };
         if matches!(
             c.kind,
             ComponentKind::Policy | ComponentKind::ProcessManager
         ) {
             let handler = Node::Handler(c.component_name.clone());
-            for event in &c.events {
+            for event in reacts {
                 edges
                     .entry(Node::Event(event.full_name().to_string()))
                     .or_default()
                     .insert(handler.clone());
             }
-            for sent in &c.sends {
-                edges
-                    .entry(handler.clone())
-                    .or_default()
-                    .insert(Node::Input(sent.clone()));
-            }
+            let outputs = (c.sends.iter().cloned().map(Node::Input)).chain(
+                records
+                    .iter()
+                    .map(|e| Node::Event(e.full_name().to_string())),
+            );
+            edges.entry(handler).or_default().extend(outputs);
         }
-        if c.kind.is_aggregate() {
+        if c.kind.is_stateful() {
             for input in &c.inputs {
                 let decided = input
                     .emits
@@ -293,6 +324,10 @@ pub(crate) fn samples() -> Vec<Warning> {
         },
         Warning::PolicySkipped {
             policy: text("policy"),
+            aggregate: text("aggregate"),
+        },
+        Warning::ProcessManagerSkipped {
+            process_manager: text("process_manager"),
             aggregate: text("aggregate"),
         },
     ]

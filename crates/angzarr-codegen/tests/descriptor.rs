@@ -110,7 +110,7 @@ fn a_process_manager_descriptor_names_its_aggregate_state_and_starting_types() {
         })
     );
     // C-0607: copied from the declaration, names and no type URL.
-    assert_eq!(pm.starting_types, ["fulfillment.StartFulfillment"]);
+    assert_eq!(pm.starting_types, ["fulfillment.PaymentCleared"]);
 }
 
 // C-0716

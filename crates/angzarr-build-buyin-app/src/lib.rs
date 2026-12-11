@@ -19,5 +19,6 @@ include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
 
 pub mod default_buy_in;
 pub mod default_buy_in_wallet_policy;
+pub mod default_table;
 pub mod default_wallet;
-pub mod default_wallet_buy_in_policy;
+pub mod default_wallet_table_policy;

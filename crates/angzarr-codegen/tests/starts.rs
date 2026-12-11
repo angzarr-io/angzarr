@@ -1,9 +1,8 @@
-//! A process manager's starting inputs, its generated descriptor's
-//! `starting_types`, a fact's as a command's: decision 14.69's ruling 9 made
-//! the buy-in's starting StartBuyIn a fact, and a starting fact not listed
-//! can never start an instance (the coordinator answers
-//! COORDINATOR_REASON_PM_NO_INSTANCE). The descriptor declares them, never
-//! the adapter (ruling R9). The fixture is `intake/v1/intake.proto`.
+//! A process manager's starting types, its generated descriptor's
+//! `starting_types`: events it handles (decision 14.118), and an event it
+//! handles but does not list can never start an instance (the coordinator
+//! answers COORDINATOR_REASON_PM_NO_INSTANCE). The descriptor declares them,
+//! never the adapter (ruling R9). The fixture is `intake/v1/intake.proto`.
 
 mod common;
 
@@ -21,19 +20,22 @@ fn starting(files: &[&str], name: &str) -> Vec<String> {
     }
 }
 
+/// The dock's Delivered starts an intake: the starting types copy the
+/// declaration.
 #[test]
-fn test_a_starting_fact_is_marked_starts() {
-    assert_eq!(starting(&[INTAKE], "pmg-intake"), ["intake.v1.StartIntake"]);
+fn test_a_starting_event_is_listed() {
+    assert_eq!(starting(&[INTAKE], "pmg-intake"), ["intake.v1.Delivered"]);
 }
 
-/// RecordArrival is a fact of the intake that starts nothing: the starting
-/// types list StartIntake alone, and RecordArrival is routed as any fact.
+/// The dock's Inspected is an event the intake handles that starts
+/// nothing: the starting types list Delivered alone, and the adapter
+/// still hands Inspected to its handler, as it does any handled event.
 #[test]
-fn test_a_fact_that_does_not_start_is_not_marked_starts() {
-    assert_eq!(starting(&[INTAKE], "pmg-intake"), ["intake.v1.StartIntake"]);
+fn test_a_handled_event_that_does_not_start_is_not_listed() {
+    assert_eq!(starting(&[INTAKE], "pmg-intake"), ["intake.v1.Delivered"]);
     let source = squash(&adapters(&descriptors(&[INTAKE]), &[INTAKE], &[]).unwrap());
     assert!(
-        source.contains(".on_fact(\"intake.v1.RecordArrival\","),
+        source.contains("crate::domain::Intake::inspected(&self.0,&event,ctx)"),
         "{source}"
     );
 }
@@ -42,7 +44,7 @@ fn test_a_fact_that_does_not_start_is_not_marked_starts() {
 /// listed; an aggregate's is an aggregate's.
 #[test]
 fn test_a_process_manager_lists_its_starting_types() {
-    assert_eq!(starting(BUYIN, "pmg-buyin"), ["buyin.v1.StartBuyIn"]);
+    assert_eq!(starting(BUYIN, "pmg-buyin"), ["buyin.v1.SeatRequested"]);
     assert!(matches!(
         described(BUYIN, "wallet").kind,
         Some(Kind::Aggregate(_))

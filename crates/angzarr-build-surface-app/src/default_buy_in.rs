@@ -1,4 +1,4 @@
-//! DefaultBuyIn: the buy-in, a process manager, started by StartBuyIn; a
+//! DefaultBuyIn: the buy-in, an aggregate, started by StartBuyIn; a
 //! lost hold or its expiry fails it.
 
 use crate::domain::*;

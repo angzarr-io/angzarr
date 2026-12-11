@@ -1,8 +1,10 @@
 //! The Python scaffold: one component's uv project, served to
 //! angzarr-embedded as a child process through angzarr-client-python's
-//! harness (`angzarr_client.child`). The component is an aggregate or a
-//! process manager of an aggregate, a policy, or a projector over one or
-//! more source aggregates (decision 14.50).
+//! harness (`angzarr_client.child`). The component is an aggregate, a
+//! policy, or a projector over one or more source aggregates (decision
+//! 14.50). A process manager is refused
+//! ([`UseError::PythonProcessManager`]): it handles events only, and the
+//! client's process manager takes commands and facts.
 //!
 //! The project is split so that the user never edits a generated file and
 //! a run never rewrites the user's (decision item S):
@@ -172,7 +174,7 @@ impl Unit {
     /// An aggregate: an aggregate or a process manager, deciding inputs and
     /// folding its events.
     fn is_aggregate(&self) -> bool {
-        self.kind().is_aggregate()
+        self.kind().is_stateful()
     }
 }
 
@@ -192,6 +194,12 @@ pub fn scaffold_python(
     if components.is_empty() {
         return Err(UseError::PythonNoAggregate {
             aggregate: app.aggregate.clone(),
+        }
+        .into());
+    }
+    if let Some(manager) = (components.iter()).find(|c| c.kind == ComponentKind::ProcessManager) {
+        return Err(UseError::PythonProcessManager {
+            component: manager.component_name.clone(),
         }
         .into());
     }

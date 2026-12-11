@@ -56,8 +56,9 @@ const BUYIN: &[&str] = &[
 const BUYIN_COMPONENTS: &[&str] = &[
     "default_buy_in.rs",
     "default_buy_in_wallet_policy.rs",
+    "default_table.rs",
     "default_wallet.rs",
-    "default_wallet_buy_in_policy.rs",
+    "default_wallet_table_policy.rs",
 ];
 const KINDS: &[&str] = &["kinds/v1/kinds.proto"];
 const KINDS_COMPONENTS: &[&str] = &[
@@ -81,17 +82,13 @@ const BLACKJACK: &[&str] = &[
 /// example writes exactly these.
 const BLACKJACK_COMPONENTS: &[&str] = &[
     "default_buy_in.rs",
-    "default_buy_in_table_policy.rs",
-    "default_buy_in_wallet_policy.rs",
     "default_player.rs",
     "default_player_table_policy.rs",
     "default_table.rs",
-    "default_table_buy_in_policy.rs",
     "default_table_ledger_projection.rs",
     "default_table_player_policy.rs",
     "default_table_wallet_policy.rs",
     "default_wallet.rs",
-    "default_wallet_buy_in_policy.rs",
     "default_wallet_ledger_projection.rs",
 ];
 

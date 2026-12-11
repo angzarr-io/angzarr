@@ -451,8 +451,10 @@ pub use ::angzarr_embedded::markup::Report;
 /// input naming its own stream by its `(root)` field, `send_to` with
 /// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
 /// `natural` from a key) for one naming none. Each compiles only for
-/// what the policy's `sends` lists.
-pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
+/// what the policy's `sends` lists. A process manager's handler
+/// returns `Managed`: its own events (`record`) beside the same
+/// outputs.
+pub use ::angzarr_embedded::markup::{AggregateRoot, Managed, Outputs};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as

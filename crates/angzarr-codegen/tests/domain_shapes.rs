@@ -540,7 +540,13 @@ fn test_every_components_interface_is_its_stem() {
         .collect();
     assert_eq!(
         traits,
-        ["Wallet", "BuyIn", "BuyInWalletPolicy", "WalletBuyInPolicy",]
+        [
+            "Wallet",
+            "BuyIn",
+            "Table",
+            "BuyInWalletPolicy",
+            "WalletTablePolicy"
+        ]
     );
     let structs = names(&file);
     assert!(structs.contains(&"WalletState".to_string()), "{structs:?}");
@@ -800,8 +806,9 @@ fn test_a_configuration_taking_snapshots_of_a_policy_is_refused() {
         [
             ("default_wallet.rs", 2),
             ("default_buy_in.rs", 2),
+            ("default_table.rs", 0),
             ("default_buy_in_wallet_policy.rs", 0),
-            ("default_wallet_buy_in_policy.rs", 0),
+            ("default_wallet_table_policy.rs", 0),
         ]
     );
 }

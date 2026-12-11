@@ -1,7 +1,10 @@
 syntax = "proto3";
 
-// The process manager of spec features/codegen C-0607 and C-0716: started
-// by StartFulfillment only.
+// The process manager of spec features/codegen C-0716 and C-1034: it
+// handles the payment aggregate's PaymentCleared, which starts it, and the
+// inventory's StockReserved, contract-only events whose owners are outside
+// the set (each entry names its aggregate, decision 14.78), and folds its
+// own FulfillmentStarted.
 package fulfillment;
 
 import "io/angzarr/v1/options.proto";
@@ -11,26 +14,26 @@ message FulfillmentState {
     component_name: "pmg-fulfillment"
     process_manager: {
       aggregate: "fulfillment"
-      starting_types: ["fulfillment.StartFulfillment"]
+      starting_types: ["fulfillment.PaymentCleared"]
     }
   };
 
   bool started = 1;
 }
 
-message StartFulfillment {
-  option (io.angzarr.v1.command) = {
+message PaymentCleared {
+  option (io.angzarr.v1.event) = {
     component: "fulfillment.FulfillmentState"
-    emits: ["fulfillment.FulfillmentStarted"]
+    aggregate: "payment"
   };
 
   string order = 1;
 }
 
-message RecordStockReserved {
-  option (io.angzarr.v1.fact) = {
+message StockReserved {
+  option (io.angzarr.v1.event) = {
     component: "fulfillment.FulfillmentState"
-    emits: ["fulfillment.StockReserved"]
+    aggregate: "inventory"
   };
 
   string sku = 1;
@@ -44,10 +47,4 @@ message FulfillmentStarted {
   option (io.angzarr.v1.event) = {component: "orders.v1.ShippingBoard"};
 
   string order = 1;
-}
-
-message StockReserved {
-  option (io.angzarr.v1.event) = {component: "fulfillment.FulfillmentState"};
-
-  string sku = 1;
 }

@@ -31,8 +31,9 @@ const BUYIN: &[&str] = &[
 const FILES: &[&str] = &[
     "default_buy_in.rs",
     "default_buy_in_wallet_policy.rs",
+    "default_table.rs",
     "default_wallet.rs",
-    "default_wallet_buy_in_policy.rs",
+    "default_wallet_table_policy.rs",
 ];
 
 fn fixtures() -> String {
@@ -96,9 +97,13 @@ fn test_scaffold_into_never_overwrites_a_users_file_and_reports_what_it_lacks() 
             "deposit",
             "hold",
             "record_buy_in_refused",
+            "capture_held",
+            "refund_captured",
             "apply_buy_in_refusal_recorded",
             "apply_deposited",
-            "apply_held"
+            "apply_held",
+            "apply_captured",
+            "apply_refunded"
         ]
     );
     assert_eq!(
@@ -132,7 +137,7 @@ fn test_scaffold_into_reports_an_earlier_interface_file_as_obsolete() {
 fn test_scaffold_into_adds_a_missing_refused_method_to_an_existing_file() {
     let src = empty_dir();
     scaffold(&src, Existing::Keep);
-    let path = src.join("default_buy_in_wallet_policy.rs");
+    let path = src.join("default_wallet_table_policy.rs");
     let fresh = std::fs::read_to_string(&path).unwrap();
     let start = fresh.find("    fn refused(").unwrap();
     let end = start + fresh[start..].find("    }\n").unwrap() + "    }\n".len();
@@ -166,11 +171,11 @@ fn test_scaffold_into_adds_a_missing_refused_method_to_an_existing_file() {
 fn test_scaffold_into_with_complete_refuses_an_input_the_proto_contradicts() {
     let src = empty_dir();
     scaffold(&src, Existing::Keep);
-    let path = src.join("default_buy_in.rs");
-    // The user took HoldLost, a fact, as a command.
+    let path = src.join("default_wallet.rs");
+    // The user took RefundCaptured, a fact, as a command.
     let mine = std::fs::read_to_string(&path)
         .unwrap()
-        .replace("_fact: &HoldLost", "_cmd: &HoldLost");
+        .replace("_fact: &RefundCaptured", "_cmd: &RefundCaptured");
     std::fs::write(&path, &mine).unwrap();
     let error = scaffold_into(
         &real_fs(),
@@ -184,7 +189,7 @@ fn test_scaffold_into_with_complete_refuses_an_input_the_proto_contradicts() {
         matches!(
             &error,
             BuildError::Codegen(CodegenError::Use(UseError::InputMismatch { message, .. }))
-                if message == "buyin.v1.HoldLost"
+                if message == "buyin.v1.RefundCaptured"
         ),
         "{error:?}"
     );

@@ -7,26 +7,24 @@ package buyin.v1;
 
 import "io/angzarr/v1/options.proto";
 
-// A started buy-in holds its stake on the wallet it names; a refused hold
-// is the buy-in's HoldLost, which its sends lists (decision 14.140).
+// A buy-in holding its stake has the wallet it names capture it: a policy
+// whose source is a process manager's stream, sending a fact, so it has no
+// refusal callback.
 message BuyInWalletPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-buyin-wallet"
-    policy: {
-      output_aggregate: "wallet"
-      sends: ["buyin.v1.Hold", "buyin.v1.RecordBuyInRefused", "buyin.v1.HoldLost"]
-    }
+    policy: {output_aggregate: "wallet", sends: ["buyin.v1.CaptureHeld"]}
   };
 }
 
-// A hold on the wallet is recorded on the buy-in of its correlation; a
-// refused record is the wallet's RecordBuyInRefused.
-message WalletBuyInPolicy {
+// A captured stake seats the player at the table it names; a refused seat
+// is the wallet's RefundCaptured, which its sends lists (decision 14.140).
+message WalletTablePolicy {
   option (io.angzarr.v1.component) = {
-    component_name: "policy-wallet-buyin"
+    component_name: "policy-wallet-table"
     policy: {
-      output_aggregate: "buyin"
-      sends: ["buyin.v1.RecordHeld", "buyin.v1.RecordBuyInRefused"]
+      output_aggregate: "table"
+      sends: ["buyin.v1.SeatPlayer", "buyin.v1.RefundCaptured"]
     }
   };
 }

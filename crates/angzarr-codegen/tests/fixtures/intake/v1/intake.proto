@@ -1,46 +1,79 @@
 syntax = "proto3";
 
-// A process manager started by a fact (decision 14.69, ruling 9: the
-// buy-in's StartBuyIn): its one starting input is a fact, its next a fact
-// too. tests/starts.rs.
+// A process manager started by one of the events it handles, and not by
+// the other (decision 14.118): the dock's Delivered starts an intake, its
+// Inspected only continues one. tests/starts.rs.
 package intake.v1;
 
 import "io/angzarr/v1/options.proto";
+
+message DockState {
+  option (io.angzarr.v1.component) = {
+    component_name: "dock"
+    aggregate: {aggregate: "dock"}
+  };
+
+  uint32 delivered = 1;
+}
+
+message Unload {
+  option (io.angzarr.v1.command) = {
+    component: "intake.v1.DockState"
+    emits: "intake.v1.Delivered"
+    refuses: "intake.v1.DockRefused"
+  };
+
+  string id = 1;
+}
+
+message Inspect {
+  option (io.angzarr.v1.command) = {
+    component: "intake.v1.DockState"
+    emits: "intake.v1.Inspected"
+    refuses: "intake.v1.DockRefused"
+  };
+
+  string id = 1;
+}
+
+message DockRefused {
+  string reason = 1;
+}
+
+message Delivered {
+  option (io.angzarr.v1.event) = {component: "intake.v1.DockState"};
+  option (io.angzarr.v1.event) = {component: "intake.v1.IntakeState"};
+
+  string id = 1;
+}
+
+message Inspected {
+  option (io.angzarr.v1.event) = {component: "intake.v1.DockState"};
+  option (io.angzarr.v1.event) = {component: "intake.v1.IntakeState"};
+
+  string id = 1;
+}
 
 message IntakeState {
   option (io.angzarr.v1.component) = {
     component_name: "pmg-intake"
     process_manager: {
       aggregate: "intake"
-      starting_types: ["intake.v1.StartIntake"]
+      starting_types: ["intake.v1.Delivered"]
     }
   };
 
   bool started = 1;
 }
 
-message StartIntake {
-  option (io.angzarr.v1.fact) = {
-    component: "intake.v1.IntakeState"
-    emits: "intake.v1.IntakeStarted"
-  };
-  string id = 1;
-}
-
-message RecordArrival {
-  option (io.angzarr.v1.fact) = {
-    component: "intake.v1.IntakeState"
-    emits: "intake.v1.Arrived"
-  };
-  string id = 1;
-}
-
 message IntakeStarted {
   option (io.angzarr.v1.event) = {component: "intake.v1.IntakeState"};
+
   string id = 1;
 }
 
 message Arrived {
   option (io.angzarr.v1.event) = {component: "intake.v1.IntakeState"};
+
   string id = 1;
 }

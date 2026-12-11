@@ -175,7 +175,11 @@ fn error_naming(w: &mut Generator, name: String, rest: String) {
         "{error:?} names no {name}"
     );
     for quoted in rest.split('"').skip(1).step_by(2) {
-        assert!(names(error, quoted), "{error:?} names no {quoted}");
+        let named = w.named(quoted);
+        assert!(
+            names(error, &named) || names(error, quoted),
+            "{error:?} names no {quoted}"
+        );
     }
     // The error is the one the scenario describes, not another that names
     // the same declaration.
@@ -210,7 +214,11 @@ fn error_naming(w: &mut Generator, name: String, rest: String) {
         Some(why(|m| matches!(m, MarkupError::EventFoldedTwice { .. })))
     } else if rest.contains("its starting type") {
         Some(why(|m| {
-            matches!(m, MarkupError::StartingTypeNotInput { .. })
+            matches!(m, MarkupError::StartingTypeNotHandled { .. })
+        }))
+    } else if rest.contains("a process manager takes no") {
+        Some(why(|m| {
+            matches!(m, MarkupError::InputToProcessManager { .. })
         }))
     } else if rest.contains("both its options") {
         Some(why(|m| matches!(m, MarkupError::CommandAndFact { .. })))
@@ -294,7 +302,11 @@ fn arm_is_set(w: &mut Generator, wanted: String, carrying: String) {
     assert_eq!(arm(&kind), wanted);
     let carried = match kind {
         Some(Kind::Aggregate(a)) => !a.aggregate.is_empty() && a.state.is_some(),
-        Some(Kind::ProcessManager(p)) => !p.aggregate.is_empty() && p.state.is_some(),
+        Some(Kind::ProcessManager(p)) => {
+            !p.aggregate.is_empty()
+                && p.state.is_some()
+                && (!carrying.contains("input_aggregates") || !p.input_aggregates.is_empty())
+        }
         Some(Kind::Projector(_)) => carrying == "input_aggregates only",
         other => panic!("{other:?}"),
     };
@@ -311,6 +323,32 @@ fn no_other_arm(_w: &mut Generator) {
 )]
 fn pm_aggregate(w: &mut Generator, aggregate: String) {
     assert_eq!(pm(w).aggregate, aggregate);
+}
+
+/// A process manager's own aggregate and the sources derived from the
+/// events it handles (C-1034).
+#[then(
+    regex = r#"^its process_manager arm carries aggregate "([\w-]+)" and input_aggregates "([\w-]+)"$"#
+)]
+fn pm_aggregate_and_sources(w: &mut Generator, aggregate: String, source: String) {
+    let pm = pm(w);
+    assert_eq!(pm.aggregate, aggregate);
+    assert_eq!(pm.input_aggregates, [source]);
+}
+
+/// A process manager's descriptor lists the events it folds, its own, and
+/// never one it handles (C-1034).
+#[then(regex = r#"^its events are "([^"]+)", the events it folds, and not "([^"]+)"$"#)]
+fn pm_events(w: &mut Generator, folded: String, handled: String) {
+    let events = pm(w).events;
+    assert_eq!(events, [full(&folded)]);
+    assert!(!events.contains(&full(&handled)));
+}
+
+/// What a process manager's descriptor says it sends (C-1034).
+#[then(regex = r#"^its sends are "([^"]+)"$"#)]
+fn pm_sends(w: &mut Generator, sends: String) {
+    assert_eq!(pm(w).sends, [full(&sends)]);
 }
 
 #[then(regex = r#"^it names aggregate "([\w-]+)"$"#)]
@@ -436,9 +474,14 @@ fn aggregate_event(w: &mut Generator, event: String, other: String) {
     assert_eq!(found.commutes_with, [full(&other)]);
 }
 
-/// The source aggregates the descriptor's event-handler arm derives.
+/// The source aggregates the descriptor's event-handler arm derives; the
+/// descriptors generated where the scenario generated only the interfaces
+/// (C-1036).
 #[then(regex = r#"^its descriptor's input_aggregates are "([\w-]+)"(?: and "([\w-]+)")?$"#)]
 fn input_aggregates_are(w: &mut Generator, first: String, second: String) {
+    if w.outcome.is_none() {
+        w.generate();
+    }
     let wanted: Vec<String> = [first, second]
         .into_iter()
         .filter(|d| !d.is_empty())
