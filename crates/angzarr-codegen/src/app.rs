@@ -760,7 +760,8 @@ fn package_name(name: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
-/// The seed's manifest: angzarr-embedded's crates at
+/// The seed's manifest: angzarr-embedded's crates and angzarr-proto (the
+/// wire types name io.angzarr.v1's messages as its) at
 /// [`ANGZARR_EMBEDDED_REV`], prost and tokio, and angzarr-build for the
 /// build script.
 fn manifest(seed: &AppSeed) -> String {
@@ -782,6 +783,8 @@ fn manifest(seed: &AppSeed) -> String {
          [dependencies]\n\
          angzarr-embedded = {embedded}\n\
          angzarr-embedded-host = {embedded}\n\
+         # The wire types name io.angzarr.v1's messages as this crate's.\n\
+         angzarr-proto = {embedded}\n\
          prost = \"0.14\"\n\
          # The App is async, on the caller's runtime: tokio's.\n\
          tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }}\n\
