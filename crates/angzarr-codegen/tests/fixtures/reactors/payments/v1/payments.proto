@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+// Payments, in a crate of its own that neither depends on orders nor is
+// depended on by it: the process manager and the projector reading both
+// are each in a crate of their own.
+package reactors.payments.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message PaymentsState {
+  option (io.angzarr.v1.component) = {
+    component_name: "payments"
+    aggregate: {aggregate: "payments"}
+  };
+
+  int64 taken = 1;
+}
+
+// A payment of no cents is declined.
+message TakePayment {
+  option (io.angzarr.v1.command) = {
+    component: "reactors.payments.v1.PaymentsState"
+    emits: ["reactors.payments.v1.PaymentTaken"]
+    refuses: ["reactors.payments.v1.PaymentDeclined"]
+  };
+
+  int64 cents = 1;
+}
+
+// TakePayment's typed refusal.
+message PaymentDeclined {
+  string reason = 1;
+}
+
+// Folded by payments, handled by the fulfillment, projected by the ledger.
+message PaymentTaken {
+  option (io.angzarr.v1.event) = {component: "reactors.payments.v1.PaymentsState"};
+  option (io.angzarr.v1.event) = {component: "reactors.fulfillment.v1.FulfillmentState"};
+  option (io.angzarr.v1.event) = {component: "reactors.ledger.v1.LedgerView"};
+
+  int64 cents = 1;
+}

@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+// A projector in a crate of its own, over two aggregates generated in
+// crates of their own: their protos are imported, so their events are
+// references, named at their crates' domain layers, never generated here.
+package reactors.ledger.v1;
+
+import "io/angzarr/v1/options.proto";
+import "reactors/orders/v1/orders.proto";
+import "reactors/payments/v1/payments.proto";
+
+message LedgerView {
+  option (io.angzarr.v1.component) = {
+    component_name: "projector-ledger-view"
+    projector: {}
+  };
+
+  int64 seen = 1;
+}

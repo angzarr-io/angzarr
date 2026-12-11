@@ -1,0 +1,174 @@
+//! A process manager and a projector each generated alone, in a crate of
+//! its own, over aggregates generated in crates of their own: the
+//! aggregates' protos are in the descriptor set (imported) but not in the
+//! generation's files, so they are references (decision 14.50), each named
+//! at its package's domain layer, the path the existing `domain` option
+//! gives (decision 14.153's references, in the ordinary calls). Were they
+//! skipped, named bare, or generated again here, such a crate would build
+//! nothing, fail to compile, or hold a second copy of another crate's
+//! types.
+
+mod common;
+
+use angzarr_codegen::{
+    CodegenError, UseError, Warning, adapters_with, markup_domain_with, register_with, skipped,
+};
+use common::{descriptors, squash};
+
+/// The process manager's crate: its own proto alone, which imports both
+/// aggregates'.
+const FULFILLMENT: &[&str] = &["reactors/fulfillment/v1/fulfillment.proto"];
+/// The projector's crate: its own proto alone, which imports both
+/// aggregates'.
+const LEDGER: &[&str] = &["reactors/ledger/v1/ledger.proto"];
+
+/// Each aggregate's package at its own crate's public domain layer.
+const REFERENCES: &[(&str, &str)] = &[
+    ("reactors.orders.v1", "::orders::domain"),
+    ("reactors.payments.v1", "::payments::domain"),
+];
+
+/// `REFERENCES`, and the generation's own package at `crate::domain`.
+fn domain(own: &'static str) -> Vec<(&'static str, &'static str)> {
+    let mut domain = REFERENCES.to_vec();
+    domain.push((own, "crate::domain"));
+    domain
+}
+
+/// The one layer `files` generates, of `package`, squashed; refused when
+/// any other package's layer is generated too.
+fn only_layer(files: &[&str], package: &'static str) -> String {
+    let layers = markup_domain_with(
+        &descriptors(files),
+        files,
+        &[(package, "crate::wire")],
+        &domain(package),
+    )
+    .unwrap();
+    let packages: Vec<&str> = layers.iter().map(|g| g.package.as_str()).collect();
+    assert_eq!(packages, [package], "a layer of a reference generated here");
+    squash(&layers[0].source)
+}
+
+/// A process manager whose every source an aggregate of the descriptor set
+/// owns, outside the generation, is generated, never skipped: its sources
+/// are references, which resolve.
+#[test]
+fn test_a_process_manager_over_references_is_generated_not_skipped() {
+    let set = descriptors(FULFILLMENT);
+    assert_eq!(skipped(&set, FULFILLMENT).unwrap(), Vec::<Warning>::new());
+    let domain = domain("reactors.fulfillment.v1");
+    let adapters = squash(&adapters_with(&set, FULFILLMENT, &[], &domain).unwrap());
+    assert!(
+        adapters.contains("pubstructFulfillment<I:crate::domain::Fulfillment="),
+        "{adapters}"
+    );
+    let register = squash(&register_with(&set, FULFILLMENT, &[], "1.0.0", &domain).unwrap());
+    assert!(
+        register.contains("pubfnregister_fulfillment<I:crate::domain::Fulfillment>"),
+        "{register}"
+    );
+}
+
+/// The process manager's adapter names its sources by their domain layers'
+/// `<Aggregate>Event` (each an `EventSource`), never by their adapters,
+/// which another crate's generation has, and decodes each handled event at
+/// its package's layer.
+#[test]
+fn test_a_process_managers_sources_are_named_by_their_domain_layers() {
+    let set = descriptors(FULFILLMENT);
+    let adapters =
+        squash(&adapters_with(&set, FULFILLMENT, &[], &domain("reactors.fulfillment.v1")).unwrap());
+    for named in [
+        "typeSources=(::orders::domain::OrdersEvent,::payments::domain::PaymentsEvent);",
+        "decode_message::<::orders::domain::OrderPlaced>",
+        "decode_message::<::payments::domain::PaymentTaken>",
+    ] {
+        assert!(adapters.contains(named), "{named} in {adapters}");
+    }
+}
+
+/// The process manager's layer names every type of a reference at its
+/// package's layer: the events it handles, what it sends (its marker) and
+/// the commands and refusals its one refusal callback is handed, resolved
+/// against the descriptor set, not the generation alone.
+#[test]
+fn test_a_process_managers_layer_names_references_at_their_layers() {
+    let layer = only_layer(FULFILLMENT, "reactors.fulfillment.v1");
+    for named in [
+        "event:&::orders::domain::OrderPlaced,",
+        "event:&::payments::domain::PaymentTaken,",
+        "Sends<::payments::domain::TakePayment>forFulfillmentSends",
+        "Sends<::orders::domain::RecordPaid>forFulfillmentSends",
+        "Sends<::orders::domain::RecordDeclined>forFulfillmentSends",
+        "TakePayment(::payments::domain::TakePayment)",
+        "PaymentDeclined(::payments::domain::PaymentDeclined)",
+    ] {
+        assert!(layer.contains(named), "{named} in {layer}");
+    }
+}
+
+/// A projector names each event it projects at its package's layer, in
+/// its interface and in its adapter, never bare; and its crate generates no
+/// layer of its sources' packages: their events are their aggregates'
+/// types, generated by their own crates.
+#[test]
+fn test_a_projector_names_references_events_at_their_layers() {
+    let layer = only_layer(LEDGER, "reactors.ledger.v1");
+    for named in [
+        "event:&::orders::domain::OrderPlaced,",
+        "event:&::orders::domain::OrderPaid,",
+        "event:&::payments::domain::PaymentTaken,",
+    ] {
+        assert!(layer.contains(named), "{named} in {layer}");
+    }
+    let set = descriptors(LEDGER);
+    let adapters =
+        squash(&adapters_with(&set, LEDGER, &[], &domain("reactors.ledger.v1")).unwrap());
+    for named in [
+        "event:&::orders::domain::OrderPlaced,",
+        "decode_message::<::orders::domain::OrderPlaced>",
+        "decode_message::<::payments::domain::PaymentTaken>",
+    ] {
+        assert!(adapters.contains(named), "{named} in {adapters}");
+    }
+}
+
+/// A reference whose package the generation names no domain path for is
+/// refused, naming the package and the type, never named bare.
+#[test]
+fn test_a_reference_without_a_domain_path_is_refused() {
+    let no_orders = [
+        ("reactors.payments.v1", "::payments::domain"),
+        ("reactors.ledger.v1", "crate::domain"),
+        ("reactors.fulfillment.v1", "crate::domain"),
+    ];
+    for (files, own, message) in [
+        (
+            LEDGER,
+            "reactors.ledger.v1",
+            "reactors.orders.v1.OrderPlaced",
+        ),
+        (
+            FULFILLMENT,
+            "reactors.fulfillment.v1",
+            "reactors.orders.v1.OrderPlaced",
+        ),
+    ] {
+        let refused = markup_domain_with(
+            &descriptors(files),
+            files,
+            &[(own, "crate::wire")],
+            &no_orders,
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused,
+            CodegenError::Use(UseError::NoDomainPath {
+                package: "reactors.orders.v1".to_string(),
+                message: message.to_string(),
+            }),
+            "{files:?}"
+        );
+    }
+}

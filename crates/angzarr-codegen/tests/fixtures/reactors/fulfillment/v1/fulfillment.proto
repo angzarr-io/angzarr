@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+// A process manager in a crate of its own, over two aggregates generated
+// in crates of their own: their protos are imported, so they are in its
+// descriptor set as references, never generated here. Nothing sends to a
+// process manager (decision 14.136), so its crate depends on theirs and
+// none depends on it.
+package reactors.fulfillment.v1;
+
+import "io/angzarr/v1/options.proto";
+import "reactors/orders/v1/orders.proto";
+import "reactors/payments/v1/payments.proto";
+
+// An order placed takes its payment; the payment taken is recorded on the
+// order; a declined payment fails the fulfillment and is recorded on the
+// order, a compensation to the other crate's aggregate.
+message FulfillmentState {
+  option (io.angzarr.v1.component) = {
+    component_name: "pmg-fulfillment"
+    process_manager: {
+      aggregate: "fulfillment"
+      starting_types: ["reactors.orders.v1.OrderPlaced"]
+      sends: [
+        "reactors.payments.v1.TakePayment",
+        "reactors.orders.v1.RecordPaid",
+        "reactors.orders.v1.RecordDeclined"
+      ]
+    }
+  };
+
+  bool started = 1;
+  // The order it started from: where it records.
+  bytes order = 2;
+  bool failed = 3;
+}
+
+message FulfillmentStarted {
+  option (io.angzarr.v1.event) = {component: "reactors.fulfillment.v1.FulfillmentState"};
+
+  bytes order = 1;
+  int64 cents = 2;
+}
+
+message FulfillmentPaid {
+  option (io.angzarr.v1.event) = {component: "reactors.fulfillment.v1.FulfillmentState"};
+
+  int64 cents = 1;
+}
+
+message FulfillmentFailed {
+  option (io.angzarr.v1.event) = {component: "reactors.fulfillment.v1.FulfillmentState"};
+
+  string reason = 1;
+}
