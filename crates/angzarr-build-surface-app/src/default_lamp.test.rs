@@ -312,4 +312,68 @@ mod upcast {
         assert!(registry.check().is_err(), "a dead end is refused");
         assert_eq!(upcast_registry().check(), Ok(()));
     }
+
+    /// The lamp's upcaster as a sidecar serves it: a port the kernel
+    /// awaits, not an in-process [`Upcaster`] (angzarr-embedded-host's
+    /// upcaster child is one). It answers at once, so `block_on_ready`
+    /// runs the calls awaiting it.
+    struct Sidecar(Upcaster);
+
+    impl angzarr_embedded::UpcastPort for Sidecar {
+        fn upcast<'a>(
+            &'a self,
+            request: &'a angzarr_router::cpb::UpcastRequest,
+        ) -> angzarr_router::send::BoxFuture<
+            'a,
+            Result<angzarr_router::cpb::UpcastResponse, angzarr_embedded::UpcastError>,
+        > {
+            Box::pin(std::future::ready(self.0.dispatch(request)))
+        }
+    }
+
+    /// The registry, its lamp upcast through [`upcaster`] as a sidecar.
+    fn sidecar_registry() -> angzarr_embedded::Registry {
+        let mut registry = registry();
+        registry.upcast_with("lamp", Sidecar(upcaster())).unwrap();
+        registry
+    }
+
+    /// A load awaits the sidecar, as the command path does: the old
+    /// events are read through it, never refused as unreadable for want
+    /// of an in-process upcaster.
+    #[test]
+    fn a_load_reads_the_old_events_through_a_sidecar() {
+        let registry = sidecar_registry();
+        let (store, cover) = stored(&old_log());
+        let (lamp, head) =
+            block_on_ready(Kernel::new(&registry).load::<adapters::Lamp, _>(&store, &cover))
+                .unwrap();
+        assert_eq!(head, 1);
+        assert_eq!(lamp.state().0, lit());
+    }
+
+    /// The state a call leaves is folded from the history the command was
+    /// decided on, which the sidecar upcast: one upcaster for both.
+    #[test]
+    fn a_command_leaves_the_state_on_the_history_a_sidecar_upcast() {
+        let registry = sidecar_registry();
+        let (store, cover) = stored(&old_log());
+        let log = MemoryDeadLetters::new();
+        let book = send("lamp", 6, any(SwitchOn {}), None);
+        let Answer::Accepted(handled) = block_on_ready(
+            Kernel::new(&registry)
+                .log_with(&log)
+                .handle_any(&store, book, &sampled(6)),
+        )
+        .unwrap() else {
+            panic!("a lamp is switched on");
+        };
+        assert!(
+            handled.books().iter().all(|book| book.pages.is_empty()),
+            "lit already: {:?}",
+            handled.books()
+        );
+        let left = handled.state::<adapters::Lamp>(&cover, &registry).unwrap();
+        assert_eq!(left.map(|lamp| lamp.0), Some(lit()));
+    }
 }

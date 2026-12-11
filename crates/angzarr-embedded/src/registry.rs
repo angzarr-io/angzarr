@@ -365,8 +365,13 @@ impl Registry {
     /// command path's, and typed replay's ([`Kernel::load`](super::Kernel::load),
     /// a call's [`state`](super::Handled::state), the
     /// [replay fixtures](super::assert_replay_fixtures)), which
-    /// [`Registry::check`] then checks. A sidecar is awaited, so only the
-    /// command path, projectors and policies read through it. Refused for an
+    /// [`Registry::check`] then checks. A sidecar is awaited, so the readers
+    /// that await read through it: the command path, projectors, policies,
+    /// [`Kernel::load`](super::Kernel::load) and a call's
+    /// [`state`](super::Handled::state); the synchronous ones
+    /// ([`Stream::replay`](super::Stream::replay) and its siblings, the
+    /// replay fixtures, [`Registry::check`]) read through the in-process
+    /// upcaster only. Refused for an
     /// aggregate not registered ([`Misconfigured::UpcasterUnknownAggregate`]),
     /// and an in-process upcaster of another aggregate given for a typed one
     /// ([`Misconfigured::UpcasterForAnotherAggregate`]).

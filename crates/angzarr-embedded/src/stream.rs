@@ -136,13 +136,49 @@ impl<E> Envelope<E> {
     where
         E: Payload,
     {
-        let sequence = page.plain_sequence();
-        let meta = Envelope::stamped(sequence, page.meta.clone().unwrap_or_default(), ())
-            .map_err(KernelError::Replay)?;
-        let unreadable = |reason: Report| unreadable(stream, sequence, reason);
+        let meta = Envelope::<()>::stored_meta(page)?;
         let parts = upcaster
             .upcast_stored(std::slice::from_ref(page))
-            .map_err(|e| unreadable(Report::of(&e)))?;
+            .map_err(|e| unreadable(stream, page.plain_sequence(), Report::of(&e)))?;
+        Envelope::parts(stream, &meta, &parts)
+    }
+
+    /// A page of `stream` as its aggregate's upcast port answered it (a
+    /// stored event upcast, or one of its split's parts), read back as
+    /// [`Envelope::decode`] reads a stored page, its payload decoded as it
+    /// is: the port upcast it already.
+    pub(crate) fn decode_upcast(
+        stream: &Cover,
+        page: &EventPage,
+    ) -> Result<Vec<Envelope<E>>, KernelError>
+    where
+        E: Payload,
+    {
+        let meta = Envelope::<()>::stored_meta(page)?;
+        Envelope::parts(stream, &meta, std::slice::from_ref(page))
+    }
+
+    /// The meta of `page`, a stored one, checked complete.
+    fn stored_meta(page: &EventPage) -> Result<Envelope<()>, KernelError> {
+        Envelope::stamped(
+            page.plain_sequence(),
+            page.meta.clone().unwrap_or_default(),
+            (),
+        )
+        .map_err(KernelError::Replay)
+    }
+
+    /// `parts`, a stored page's upcast, each decoded as `E` under `meta`,
+    /// at its own sequence.
+    fn parts(
+        stream: &Cover,
+        meta: &Envelope<()>,
+        parts: &[EventPage],
+    ) -> Result<Vec<Envelope<E>>, KernelError>
+    where
+        E: Payload,
+    {
+        let unreadable = |reason: Report| unreadable(stream, meta.at.sequence, reason);
         parts
             .iter()
             .map(|part| {
@@ -202,6 +238,24 @@ impl<E> Envelope<E> {
             event,
         }
     }
+}
+
+/// What a fold's pages are: as the store holds them, upcast by the fold
+/// through the typed aggregate's in-process upcaster; or as the
+/// aggregate's upcast port answered them (decision 14.39: a sidecar the
+/// kernel awaits, or the in-process upcaster under the same contract),
+/// each stored event in its place as its parts, decoded as they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Read {
+    #[default]
+    Stored,
+    Upcast,
+}
+
+/// Whether `page`, one of a port's answer, is a split's part after its
+/// first: it shares the sequence of the part before it.
+fn is_later_part(page: &EventPage) -> bool {
+    page.sequence.is_some_and(|at| at.sub > 0)
 }
 
 /// An aggregate's event log and the state folded from it, under one cover
@@ -288,13 +342,22 @@ impl<D: Aggregate> Stream<D> {
         }
     }
 
-    /// Fold stored `pages` onto the end of the stream, each checked as
-    /// [`Stream::replay`] says. A framework meta-event (an edition stream's
-    /// fork) holds its sequence and is never folded: business code never
-    /// sees one (decision 14.106).
-    fn fold(&mut self, pages: &[EventPage], registry: &Registry) -> Result<(), KernelError> {
+    /// Fold `pages` onto the end of the stream, each checked as
+    /// [`Stream::replay`] says, read as `read` says they are. A framework
+    /// meta-event (an edition stream's fork) holds its sequence and is
+    /// never folded: business code never sees one (decision 14.106).
+    fn fold(
+        &mut self,
+        pages: &[EventPage],
+        registry: &Registry,
+        read: Read,
+    ) -> Result<(), KernelError> {
         let upcaster = Self::typed(registry)?;
         for (index, page) in pages.iter().enumerate() {
+            if read == Read::Upcast && is_later_part(page) {
+                self.fold_later_part(index, page)?;
+                continue;
+            }
             // A tombstone (a purge's) closes the stream: what was folded
             // before it is gone and the state is the factory's again,
             // before the next event; business code never sees it. It may
@@ -322,9 +385,28 @@ impl<D: Aggregate> Stream<D> {
             if angzarr_router::page_event(page).is_none() {
                 continue;
             }
-            for envelope in Envelope::decode(&self.cover, page, upcaster)? {
+            let envelopes = match read {
+                Read::Stored => Envelope::decode(&self.cover, page, upcaster)?,
+                Read::Upcast => Envelope::decode_upcast(&self.cover, page)?,
+            };
+            for envelope in envelopes {
                 self.fold_one(envelope)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Fold `page`, the `index`-th, a split's part after its first, in:
+    /// the event it is a part of is the one folded last.
+    fn fold_later_part(&mut self, index: usize, page: &EventPage) -> Result<(), KernelError> {
+        if page.plain_sequence() + 1 != self.next {
+            return Err(KernelError::Replay(ReplayError::OutOfSequence {
+                index,
+                found: page.plain_sequence(),
+            }));
+        }
+        for envelope in Envelope::decode_upcast(&self.cover, page)? {
+            self.fold_one(envelope)?;
         }
         Ok(())
     }
@@ -369,9 +451,19 @@ impl<D: Aggregate> Stream<D> {
         pages: &[EventPage],
         registry: &Registry,
     ) -> Result<Stream<D>, KernelError> {
+        Self::replay_read(cover, pages, registry, Read::Stored)
+    }
+
+    /// [`Stream::replay`] of `pages` read as `read` says they are.
+    pub(crate) fn replay_read(
+        cover: Cover,
+        pages: &[EventPage],
+        registry: &Registry,
+        read: Read,
+    ) -> Result<Stream<D>, KernelError> {
         Self::check_aggregate(&cover)?;
         let mut stream = Stream::from_state(cover, registry.fresh::<D>());
-        stream.fold(pages, registry)?;
+        stream.fold(pages, registry, read)?;
         Ok(stream)
     }
 
@@ -408,6 +500,19 @@ impl<D: Aggregate> Stream<D> {
         pages: &[EventPage],
         registry: &Registry,
     ) -> Result<Stream<D>, KernelError> {
+        let floor = last_recorded_at;
+        Self::resume_read(cover, snapshot, floor, pages, registry, Read::Stored)
+    }
+
+    /// [`Stream::resume`] with `pages` read as `read` says they are.
+    pub(crate) fn resume_read(
+        cover: Cover,
+        snapshot: &Snapshot,
+        last_recorded_at: Option<Timestamp>,
+        pages: &[EventPage],
+        registry: &Registry,
+        read: Read,
+    ) -> Result<Stream<D>, KernelError> {
         Self::check_aggregate(&cover)?;
         let any = snapshot.state.clone().unwrap_or_default();
         let state = if type_name(&any.type_url) == <D::State as State>::Anchor::full_name() {
@@ -442,7 +547,7 @@ impl<D: Aggregate> Stream<D> {
             state,
             last_recorded_at,
         };
-        stream.fold(pages, registry)?;
+        stream.fold(pages, registry, read)?;
         Ok(stream)
     }
 

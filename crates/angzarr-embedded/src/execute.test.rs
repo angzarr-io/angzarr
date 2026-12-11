@@ -13,7 +13,7 @@ use crate::error::{Failure, KernelError};
 use crate::payload::pack;
 use crate::registry::Registry;
 use crate::route::Rejected;
-use crate::stream::{Envelope, Stream};
+use crate::stream::{Envelope, Read, Stream};
 use crate::v1::{EventPage, Snapshot};
 
 /// What [`Stream::execute`] did.
@@ -102,14 +102,14 @@ impl<D: Aggregate> Stream<D> {
             .await?
             .pages;
         let from = self.events.len();
-        self.fold(&pages, registry).map_err(kernel)?;
+        self.fold(&pages, registry, Read::Stored).map_err(kernel)?;
         Ok(Executed::Applied(&self.events[from..]))
     }
 
     /// Fold `pages`, stamped events continuing the stream, into it: its
     /// new length.
     pub fn commit(&mut self, pages: &[EventPage], registry: &Registry) -> Result<u64, KernelError> {
-        self.fold(pages, registry)?;
+        self.fold(pages, registry, Read::Stored)?;
         Ok(self.len())
     }
 }

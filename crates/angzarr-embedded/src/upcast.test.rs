@@ -748,6 +748,53 @@ fn a_typed_stream_folds_each_part_of_a_split_event() {
     );
 }
 
+/// `Upcaster` as a sidecar serves one: a port the kernel awaits, never
+/// taken for an in-process upcaster.
+struct Sidecar(Upcaster);
+
+impl crate::UpcastPort for Sidecar {
+    fn upcast<'a>(
+        &'a self,
+        request: &'a UpcastRequest,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<UpcastResponse, crate::UpcastError>>
+    {
+        Box::pin(std::future::ready(self.0.dispatch(request)))
+    }
+}
+
+/// A load reads through the aggregate's sidecar as the command path
+/// does, a split's parts with it: the stream folds each part in part
+/// order and counts the stored event once, as a replay through the same
+/// rules in process does.
+#[test]
+fn a_load_through_a_sidecar_folds_each_part_of_a_split_event() {
+    let mut registry = Registry::new();
+    crate::toys::register::<Account>(&mut registry, Upcaster::new("u", "account")).unwrap();
+    (registry.upcast_with("account", Sidecar(splitting_account_upcaster()))).unwrap();
+    let log = [
+        stored_at(0, 1, pack(&account::Opened {})),
+        stored_at(1, 2, pack(&account::v0::Credited { euros: 3 })),
+        stored_at(2, 3, pack(&account::Deposited { cents: 5 })),
+    ];
+    let account = cover("account", 1);
+    let store = MemoryStore::new();
+    (store.write(Write::append("account", sref(&account), 0, &log)))
+        .ready()
+        .unwrap();
+    let (stream, head) = (crate::Kernel::new(&registry).load::<Account, _>(&store, &account))
+        .ready()
+        .unwrap();
+    assert_eq!((stream.state().cents, stream.len(), head), (306, 3, 3));
+    let mut in_process = Registry::new();
+    crate::toys::register::<Account>(&mut in_process, splitting_account_upcaster()).unwrap();
+    let replayed = Stream::<Account>::replay(account, &log, &in_process).unwrap();
+    assert_eq!(
+        stream.events(),
+        replayed.events(),
+        "each part, as replay folds it"
+    );
+}
+
 /// A policy is handed every part of a split event, and each part's output
 /// names its own part as its cause, so the two outputs' derived ids differ
 /// and neither is deduplicated away as the other's (C-1005); its position

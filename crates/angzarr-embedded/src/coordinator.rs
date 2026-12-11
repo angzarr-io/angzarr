@@ -65,7 +65,7 @@ use super::registry::Registry;
 use super::route::{self, Rejected};
 use super::snapshot_policy::SnapshotPolicy;
 use super::store::Port;
-use super::stream::Stream;
+use super::stream::{Read, Stream};
 use super::target::{Answered, CoordinatorPort};
 use super::upcast::{upcast_input, upcast_pages};
 
@@ -99,12 +99,15 @@ pub(crate) struct Loaded {
 
 /// A stream as a load reads it, business-blind: the newest usable snapshot,
 /// the events after it (every event, with none), and the last event's
-/// `recorded_at`, the floor for the next.
+/// `recorded_at`, the floor for the next. Its pages are as the store holds
+/// them, or as its aggregate's upcast port answered them ([`History::upcast`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct History {
     pub(crate) snapshot: Option<Snapshot>,
     pub(crate) pages: Vec<EventPage>,
     pub(crate) last_recorded_at: Option<Timestamp>,
+    /// What the pages are: stored, or upcast.
+    pub(crate) read: Read,
 }
 
 impl History {
@@ -127,10 +130,37 @@ impl History {
         self.pages.iter().any(angzarr_ports::is_ended)
     }
 
+    /// This history, its pages as `stream`'s aggregate's upcast port
+    /// answers them (decision 14.39): what every reader of the stream is
+    /// handed, a sidecar's answer awaited. A history upcast already is
+    /// kept as it is.
+    pub(crate) async fn upcast(
+        self,
+        registry: &Registry,
+        stream: &Cover,
+    ) -> Result<History, KernelError> {
+        if self.read == Read::Upcast {
+            return Ok(self);
+        }
+        let pages = (registry.catalog())
+            .upcast_pages(&stream.aggregate, self.pages)
+            .await
+            .map_err(|error| KernelError::Upcast {
+                stream: stream.clone(),
+                error,
+            })?;
+        Ok(History {
+            pages,
+            read: Read::Upcast,
+            ..self
+        })
+    }
+
     /// The stream this history is, folded as `D`'s under `cover`: resumed
     /// from its snapshot ([`Stream::resume`]), or replayed from its first
-    /// event ([`Stream::replay`]), each event checked and upcast as replay
-    /// checks it.
+    /// event ([`Stream::replay`]), each event checked as replay checks it,
+    /// and upcast as replay upcasts it unless its port's answer is what
+    /// the history holds.
     pub(crate) fn stream<D: Aggregate>(
         &self,
         cover: Cover,
@@ -141,9 +171,9 @@ impl History {
                 // The last event's instant is the snapshot's own only when
                 // no event follows it.
                 let floor = self.last_recorded_at.filter(|_| self.pages.is_empty());
-                Stream::resume(cover, snapshot, floor, &self.pages, registry)
+                Stream::resume_read(cover, snapshot, floor, &self.pages, registry, self.read)
             }
-            None => Stream::replay(cover, &self.pages, registry),
+            None => Stream::replay_read(cover, &self.pages, registry, self.read),
         }
     }
 }
@@ -184,15 +214,17 @@ impl Contextual {
         self.snapshot.as_ref().map(Snapshot::plain_sequence)
     }
 
-    /// The stream as this command's step left it: the history it was
-    /// decided on, then `written`, the events it wrote.
-    pub(crate) fn into_history(self, written: &[EventPage]) -> History {
-        let mut pages = self.pages;
+    /// The stream as this command's step left it: `upcast`, the history
+    /// it was decided on as its aggregate's port answered it
+    /// ([`Decided::history`]), then `written`, the events it wrote.
+    pub(crate) fn into_history(self, upcast: Vec<EventPage>, written: &[EventPage]) -> History {
+        let mut pages = upcast;
         pages.extend_from_slice(written);
         History {
             snapshot: self.snapshot,
             pages,
             last_recorded_at: self.last_recorded_at,
+            read: Read::Upcast,
         }
     }
 }
@@ -389,6 +421,7 @@ pub(crate) async fn read_history<P: Port>(
         snapshot,
         pages: slice.pages,
         last_recorded_at: slice.last_recorded_at,
+        read: Read::Stored,
     };
     Ok((history, slice.next_sequence))
 }
@@ -430,6 +463,7 @@ pub(crate) async fn load<P: Port>(
         snapshot,
         pages,
         last_recorded_at,
+        ..
     } = loaded.history;
     Ok(Contextual {
         command,
@@ -525,9 +559,8 @@ pub(crate) async fn decide(
     let handler = registry
         .handler(aggregate)
         .ok_or_else(|| kernel(unknown_aggregate(aggregate)))?;
-    let request = handle_request(command, registry, sampled.now)
-        .await
-        .map_err(kernel)?;
+    let history = upcast_history(command, registry).await.map_err(kernel)?;
+    let request = handle_request(command, &history, sampled.now);
     // The handler's own refusal, as it made it, when it is in process:
     // kept beside the refusal's object for the caller to match.
     let (answered, kept) = route::catching(|| request.dispatch(handler)).await;
@@ -581,7 +614,9 @@ pub(crate) async fn decide(
         }
     }
     let meta = request.context().event_meta(&rules_version);
-    Ok(stamped(accepted, rules_version, command.head, &meta))
+    let mut decided = stamped(accepted, rules_version, command.head, &meta);
+    decided.history = history;
+    Ok(decided)
 }
 
 /// `refusal`, a typed refusal answered for `command`: one its command's
@@ -757,7 +792,11 @@ fn stamped(accepted: cpb::Accepted, rules_version: String, head: u64, meta: &Eve
         }),
         _ => None,
     };
-    Decided { pages, snapshot }
+    Decided {
+        pages,
+        snapshot,
+        history: Vec::new(),
+    }
 }
 
 /// What step 5 decided: the events, stamped, and the snapshot to write
@@ -769,6 +808,9 @@ pub(crate) struct Decided {
     /// event under the rules version they were stamped with (decision 14.40);
     /// `None` with no events, or for a state that offers none.
     pub(crate) snapshot: Option<Snapshot>,
+    /// The history it was decided on, as its aggregate's upcast port
+    /// answered it: every page, meta-events among them.
+    pub(crate) history: Vec<EventPage>,
 }
 
 /// Write `snapshot` of `stream` over the one it has, when `policy` says
@@ -803,31 +845,41 @@ fn as_sent(mut error: CodedError, sent: &Any, current: &Any) -> CodedError {
     error
 }
 
-/// The request step 5 hands `command`'s aggregate (decision 14.121): the
-/// input, its payload upcast and its provenance as sent; its stream's
-/// history, its pages upcast, at the head; and the instant the input is
-/// accepted at, `max(now, the stream's last)`, what its events are
-/// recorded at (decision 14.37).
-pub(crate) async fn handle_request(
+/// `command`'s history, its pages upcast through its aggregate's port
+/// (decision 14.39): what step 5 decides on, and the call's state of the
+/// stream is folded from.
+async fn upcast_history(
     command: &Contextual,
     registry: &Registry,
-    now: Timestamp,
-) -> Result<Request, KernelError> {
+) -> Result<Vec<EventPage>, KernelError> {
     let identified = &command.command;
-    let pages = match registry.catalog().upcast_port(identified.aggregate()) {
+    match registry.catalog().upcast_port(identified.aggregate()) {
         Some(port) => upcast_pages(port, identified.aggregate(), &command.pages).await,
         None => Ok(command.pages.clone()),
     }
     .map_err(|error| KernelError::Upcast {
         stream: identified.cover().clone(),
         error,
-    })?;
+    })
+}
+
+/// The request step 5 hands `command`'s aggregate (decision 14.121): the
+/// input, its payload upcast and its provenance as sent; its stream's
+/// history, `upcast` ([`upcast_history`]), at the head; and the instant the
+/// input is accepted at, `max(now, the stream's last)`, what its events
+/// are recorded at (decision 14.37).
+pub(crate) fn handle_request(
+    command: &Contextual,
+    upcast: &[EventPage],
+    now: Timestamp,
+) -> Request {
+    let identified = &command.command;
     // Business code is handed the event arm only: a meta-event (an
     // edition's EditionCreated) is the system layer's, never the router's.
     // The head still counts it.
-    let pages = pages
-        .into_iter()
+    let pages = (upcast.iter())
         .filter(|page| matches!(page.body, Some(event_page::Body::Event(_))))
+        .cloned()
         .collect();
     let history = Some(EventBook {
         cover: Some(identified.cover().clone()),
@@ -836,27 +888,25 @@ pub(crate) async fn handle_request(
         next_sequence: Some(Sequence::at(command.head)),
     });
     let recorded_at = Some(crate::not_before(command.last_recorded_at.as_ref(), now));
-    Ok(
-        match identified.with_payload(command.current.clone()).to_input() {
-            Input::Command(book) => Request::Handle(cpb::HandleRequest {
-                command: Some(book),
-                history,
-                recorded_at,
-                // Only an AGGREGATE_HANDLES handler resolves the window
-                // (the conflict-modes review, a1): a COMMUTATIVE one is
-                // checked by its answer's event types.
-                window: match command.conflict {
-                    ConflictMode::AggregateHandles => command.window.clone(),
-                    _ => Vec::new(),
-                },
-            }),
-            Input::Fact(book) => Request::Record(cpb::RecordRequest {
-                fact: Some(book),
-                history,
-                recorded_at,
-            }),
-        },
-    )
+    match identified.with_payload(command.current.clone()).to_input() {
+        Input::Command(book) => Request::Handle(cpb::HandleRequest {
+            command: Some(book),
+            history,
+            recorded_at,
+            // Only an AGGREGATE_HANDLES handler resolves the window
+            // (the conflict-modes review, a1): a COMMUTATIVE one is
+            // checked by its answer's event types.
+            window: match command.conflict {
+                ConflictMode::AggregateHandles => command.window.clone(),
+                _ => Vec::new(),
+            },
+        }),
+        Input::Fact(book) => Request::Record(cpb::RecordRequest {
+            fact: Some(book),
+            history,
+            recorded_at,
+        }),
+    }
 }
 
 #[cfg(test)]
