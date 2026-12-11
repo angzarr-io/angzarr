@@ -189,11 +189,12 @@ pub fn scaffold_with(
         }
         .into());
     }
+    let scaffolded: Vec<&Component> = (components.iter())
+        .filter(|c| c.is_connected(&pool))
+        .collect();
+    one_policy_of_each_name(&scaffolded)?;
     let mut out = Vec::new();
-    for component in &components {
-        if !component.is_connected(&pool) {
-            continue;
-        }
+    for component in scaffolded {
         let obsolete = snake(component.anchor.name());
         let anchor = component.anchor.full_name().to_string();
         let home = home(component, &pool, Generation::Ordinary)?;
@@ -1182,6 +1183,26 @@ pub(crate) fn application(components: &[Component]) -> Vec<&Component> {
         .collect()
 }
 
+/// `components`' policies each of its own name: two of one name, declared
+/// in two packages, would declare the items named after it (its trait,
+/// markers and choices, its adapter, its `register_<policy>`) twice in
+/// one generation's layers. Refused, naming the first two.
+pub(crate) fn one_policy_of_each_name(components: &[&Component]) -> Result<(), UseError> {
+    let policies: Vec<&&Component> = (components.iter())
+        .filter(|c| c.kind == ComponentKind::Policy)
+        .collect();
+    for (at, second) in policies.iter().enumerate() {
+        if let Some(first) = policies[..at].iter().find(|p| p.name == second.name) {
+            return Err(UseError::PolicyNameTaken {
+                name: second.name.clone(),
+                first: first.anchor.full_name().to_string(),
+                second: second.anchor.full_name().to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// The generated adapters of every component declared in `files`, as the
 /// module `adapters` (carrying the allowances generated code needs, so no
 /// include site does): each aggregate's, process manager's, policy's and
@@ -1223,10 +1244,12 @@ pub fn adapters_with(
 ) -> Result<String, CodegenError> {
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
     let paths = crate::Paths::of(&[], domain);
+    let generated = application(&components);
+    one_policy_of_each_name(&generated)?;
     // Each package's adapters, in the order their components come.
     let mut packages: Vec<(String, TokenStream)> = Vec::new();
     let mut markup = vec!["Context", "Emit"];
-    for component in application(&components) {
+    for component in generated {
         if !component.kind.is_stateful() && remote.contains(&component.component_name.as_str()) {
             continue;
         }
@@ -2098,7 +2121,9 @@ pub fn markup_domain_with(
     let mut packages = model::build_markup(descriptor_set, files)?;
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
     let paths = crate::Paths::of(wire, domain);
-    for component in application(&components) {
+    let generated = application(&components);
+    one_policy_of_each_name(&generated)?;
+    for component in generated {
         let home = home(component, &components, Generation::Ordinary)?;
         let methods = interface_methods(component, &components, home, &paths)?;
         let layer = packages

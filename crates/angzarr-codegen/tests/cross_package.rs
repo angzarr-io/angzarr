@@ -6,7 +6,8 @@
 mod common;
 
 use angzarr_codegen::{
-    ScaffoldConfig, adapters_with, markup_domain_with, register_with, scaffold_with,
+    CodegenError, ScaffoldConfig, UseError, adapters_with, markup_domain_with, register_with,
+    scaffold_with,
 };
 use common::{descriptors, squash};
 
@@ -191,4 +192,42 @@ fn test_a_policys_adapter_names_its_ends_by_their_domain_layers() {
     ] {
         assert!(adapters.contains(ends), "{ends} in {adapters}");
     }
+}
+
+/// Two policies of one name, declared in two packages, in one ordinary
+/// generation: their interfaces (in one target's layer), adapters and
+/// `register_<policy>` functions would be declared twice, a compile
+/// failure in generated code, and their scaffolded implementations written
+/// to one file. Each emitter refuses them instead, naming both.
+#[test]
+fn test_an_ordinary_generation_refuses_two_policies_of_one_name() {
+    const TWIN: &[&str] = &["twin/left/v1/left.proto", "twin/right/v1/right.proto"];
+    let domain = [
+        ("twin.left.v1", "crate::domain::left"),
+        ("twin.right.v1", "crate::domain::right"),
+    ];
+    let wire = [
+        ("twin.left.v1", "crate::wire::left"),
+        ("twin.right.v1", "crate::wire::right"),
+    ];
+    let taken = CodegenError::Use(UseError::PolicyNameTaken {
+        name: "TwinPolicy".to_string(),
+        first: "twin.left.v1.TwinPolicy".to_string(),
+        second: "twin.right.v1.TwinPolicy".to_string(),
+    });
+    let set = descriptors(TWIN);
+    assert_eq!(
+        markup_domain_with(&set, TWIN, &wire, &domain).unwrap_err(),
+        taken
+    );
+    assert_eq!(adapters_with(&set, TWIN, &[], &domain).unwrap_err(), taken);
+    assert_eq!(
+        register_with(&set, TWIN, &[], "1.0.0", &domain).unwrap_err(),
+        taken
+    );
+    // The scaffold would write both implementations to one file.
+    assert_eq!(
+        scaffold_with(&set, TWIN, &wire, &domain, &ScaffoldConfig::default()).unwrap_err(),
+        taken
+    );
 }

@@ -41,9 +41,11 @@ pub enum UseError {
     /// The scaffold's configuration names a component the protos declare
     /// as a policy or a projector, which holds no state to snapshot.
     ScaffoldNoComponent { component: String },
-    /// Two policies of a generation of policies alone, `first` and
-    /// `second`, declared in two packages, generate items of one name,
-    /// `name`, in the wiring crate's one layer (decision 14.153).
+    /// Two policies of one generation, `first` and `second`, declared in
+    /// two packages, generate items of one name, `name` (its trait, adapter
+    /// and `register_<policy>`), which the generation's layers declare once:
+    /// an ordinary generation's, or a wiring crate's one layer (decision
+    /// 14.153).
     PolicyNameTaken {
         name: String,
         first: String,

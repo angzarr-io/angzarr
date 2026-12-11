@@ -119,6 +119,7 @@ fn registration(
             .collect(),
     };
     let kept: Vec<&Component> = generated.into_iter().filter(|c| keep(c)).collect();
+    crate::scaffold::one_policy_of_each_name(&kept)?;
     let table = (!kept.is_empty()).then(|| {
         let table = format_ident!("{TABLE}");
         let entries = descriptors
