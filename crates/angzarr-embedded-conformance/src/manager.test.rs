@@ -40,6 +40,11 @@ pub(crate) struct ManagerScript {
     pub(crate) handed: Vec<ProcessManagerRequest>,
     /// Every ReactToRefusal request it was handed.
     pub(crate) refusals: Vec<ProcessManagerReactToRefusalRequest>,
+    /// What its refusal callback answers the refusal of a command of type
+    /// `on`, each naming the event that caused the command as its cause.
+    pub(crate) refusal_answers: Vec<Answering>,
+    /// Its refusal callback's failure, in place of its answer.
+    pub(crate) refusal_fails: Option<CodedError>,
     pub(crate) fails: Option<CodedError>,
     /// The rules version it reports, when not the one it is registered at.
     pub(crate) reported: Option<String>,
@@ -83,6 +88,7 @@ impl ManagerDef {
                 .map(|(aggregate, name)| format!("{}{name}", package(aggregate)))
                 .collect(),
             None => (script.reactions.iter())
+                .chain(script.refusal_answers.iter())
                 .flat_map(|r| r.outputs.iter())
                 .map(|o| format!("{}{}", package(&o.aggregate), o.command))
                 .collect(),
@@ -91,6 +97,7 @@ impl ManagerDef {
         let events = match &script.events {
             Some(named) => named.iter().map(|name| format!("{own}{name}")).collect(),
             None => (script.reactions.iter())
+                .chain(script.refusal_answers.iter())
                 .flat_map(|r| r.events.iter())
                 .chain(std::iter::once(&NOTED.to_string()))
                 .map(|name| format!("{own}{name}"))
@@ -186,10 +193,39 @@ impl ProcessManagerHandler for Manager {
         &self,
         request: &ProcessManagerReactToRefusalRequest,
     ) -> Result<ProcessManagerResponse, CodedError> {
-        locked(&self.script).refusals.push(request.clone());
-        Ok(ProcessManagerResponse {
+        let mut script = locked(&self.script);
+        script.refusals.push(request.clone());
+        if let Some(fails) = &script.refusal_fails {
+            return Err(fails.clone());
+        }
+        let refused = request.refused.clone().unwrap_or_default();
+        let trigger = refused.trigger.unwrap_or_default();
+        let command = (refused.command.as_ref())
+            .and_then(|book| book.page.as_ref())
+            .and_then(|page| page.payload.as_ref())
+            .map(bare)
+            .unwrap_or_default();
+        let mut response = ProcessManagerResponse {
             rules_version: self.rules_version.clone(),
             ..ProcessManagerResponse::default()
-        })
+        };
+        let Some(page) = trigger.pages.first() else {
+            return Ok(response);
+        };
+        for answering in script.refusal_answers.iter().filter(|r| r.on == command) {
+            response.events.extend(
+                answering
+                    .events
+                    .iter()
+                    .map(|name| cpb::ProcessManagerEvent {
+                        event: Some(payload(&self.aggregate, name)),
+                        cause: page.sequence,
+                    }),
+            );
+            for output in &answering.outputs {
+                response.outputs.push(output.output(&trigger, page));
+            }
+        }
+        Ok(response)
     }
 }

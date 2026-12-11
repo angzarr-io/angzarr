@@ -36,7 +36,20 @@ struct Answers {
     /// The cause every event and output names in place of its page.
     cause: Option<Option<Sequence>>,
     fails: Option<CodedError>,
+    /// The cents of each `Record` it sends: above the ledger's limit, the
+    /// ledger refuses it.
+    cents: i64,
+    /// Its refusal callback's failure, in place of its answer: its own
+    /// `Recorded` event (source sequence [`REFUSED`]) caused by the event
+    /// that caused the refused command.
+    refusal_fails: Option<CodedError>,
+    /// Every request its refusal callback was handed.
+    refusals: Arc<Mutex<Vec<cpb::ProcessManagerReactToRefusalRequest>>>,
 }
+
+/// The source sequence of the event `onboarding`'s refusal callback
+/// answers.
+const REFUSED: u64 = 99;
 
 impl Default for Answers {
     fn default() -> Self {
@@ -45,6 +58,9 @@ impl Default for Answers {
             event: None,
             cause: None,
             fails: None,
+            cents: 0,
+            refusal_fails: None,
+            refusals: Arc::default(),
         }
     }
 }
@@ -89,7 +105,7 @@ impl ProcessManagerHandler for Onboarding {
             if opened {
                 let record = ledger::Record {
                     source_sequence: at.sequence,
-                    cents: 0,
+                    cents: self.answers.cents,
                 };
                 response.outputs.push(cpb::Output {
                     root: Some(ledger_root()),
@@ -103,9 +119,26 @@ impl ProcessManagerHandler for Onboarding {
 
     async fn react_to_refusal(
         &self,
-        _req: &cpb::ProcessManagerReactToRefusalRequest,
+        req: &cpb::ProcessManagerReactToRefusalRequest,
     ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        Ok(cpb::ProcessManagerResponse::default())
+        self.answers.refusals.lock().unwrap().push(req.clone());
+        if let Some(error) = &self.answers.refusal_fails {
+            return Err(error.clone());
+        }
+        let refused = req.refused.clone().unwrap_or_default();
+        let trigger = refused.trigger.unwrap_or_default();
+        let recorded = ledger::Recorded {
+            source_sequence: REFUSED,
+            cents: 0,
+        };
+        Ok(cpb::ProcessManagerResponse {
+            rules_version: self.answers.reported.to_string(),
+            events: vec![cpb::ProcessManagerEvent {
+                event: Some(crate::pack(&recorded)),
+                cause: trigger.pages.first().and_then(|page| page.sequence),
+            }],
+            ..cpb::ProcessManagerResponse::default()
+        })
     }
 }
 
@@ -536,4 +569,78 @@ fn a_resume_runs_a_step_owed_by_position() {
     assert_eq!(handed.lock().unwrap().len(), 1, "the owed step ran");
     assert_eq!(pages(&store, &instance(None)).len(), 1);
     assert_eq!(position(&store, NAME, &cover("account", 1)), 1);
+}
+
+/// A command the process manager sent that its destination refuses comes
+/// back to its refusal callback (decision 14.136): handed the trigger's
+/// book, the command as sent, the typed refusal and its instance's stream
+/// (C-0983), with the instance's history as React's is (C-1062); its
+/// answer's events are appended to the instance in one write, each caused
+/// by the event that caused the refused command.
+#[test]
+fn a_refused_command_comes_back_to_the_refusal_callback() {
+    let answers = Answers {
+        cents: crate::toys::LEDGER_LIMIT + 1,
+        ..Answers::default()
+    };
+    let refusals = Arc::clone(&answers.refusals);
+    let (registry, _handed) = registered(OPENED, answers);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    let refusals = refusals.lock().unwrap().clone();
+    assert_eq!(refusals.len(), 1, "called once");
+    let refused = refusals[0].refused.clone().unwrap();
+    assert_eq!(refused.instance, Some(instance(None)));
+    let command = refused.command.unwrap();
+    assert_eq!(command.cover.unwrap().aggregate, "ledger");
+    assert!(refused.refusal.is_some(), "the typed refusal");
+    let trigger = refused.trigger.unwrap();
+    assert_eq!(trigger.cover, Some(cover("account", 1)));
+    let history = refusals[0].history.clone().unwrap();
+    assert_eq!(history.pages.len(), 1, "React's event is its history");
+    let own = pages(&store, &instance(None));
+    assert_eq!(own.len(), 2, "React's event, then the callback's");
+    let meta = own[1].meta.clone().unwrap();
+    let Some(event_meta::Causation::Event(cause)) = meta.causation else {
+        panic!("caused by an event: {meta:?}");
+    };
+    let trigger = cause.produced.unwrap().causation.unwrap();
+    assert_eq!(trigger.stream, Some(cover("account", 1)));
+    assert_eq!(trigger.sequence, Some(Sequence::at(0)));
+    assert!(log.letters().is_empty(), "{:?}", log.letters());
+    let owed = crate::Outbox::pending(&store, usize::MAX).ready().unwrap();
+    assert!(owed.is_empty(), "the refused command's entry is cleared");
+}
+
+/// A refusal callback that fails is the process manager's bug: the
+/// refused command it was handed is dead-lettered rejected_refusal, its
+/// instance's stream named in it, and nothing is appended to the instance
+/// (decision 14.151, C-1109).
+#[test]
+fn a_failing_refusal_callback_dead_letters_the_refused_command() {
+    let answers = Answers {
+        cents: crate::toys::LEDGER_LIMIT + 1,
+        refusal_fails: Some(CodedError::bug("ONBOARDING_BROKEN", [])),
+        ..Answers::default()
+    };
+    let (registry, _handed) = registered(OPENED, answers);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    assert_eq!(pages(&store, &instance(None)).len(), 1, "React's alone");
+    let letters = log.letters();
+    assert_eq!(letters.len(), 1, "{letters:?}");
+    assert_eq!(letters[0].source_component, NAME);
+    assert_eq!(
+        letters[0].source_component_kind,
+        crate::v1::ComponentKind::ProcessManager as i32
+    );
+    let Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(refused)) =
+        letters[0].payload.clone()
+    else {
+        panic!("rejected_refusal: {:?}", letters[0].payload);
+    };
+    assert_eq!(refused.instance, Some(instance(None)));
+    assert_eq!(refused.command.unwrap().cover.unwrap().aggregate, "ledger");
+    let owed = crate::Outbox::pending(&store, usize::MAX).ready().unwrap();
+    assert!(owed.is_empty(), "the letter holds it: its entry is cleared");
 }

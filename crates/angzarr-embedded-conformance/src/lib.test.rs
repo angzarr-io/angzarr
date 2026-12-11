@@ -72,7 +72,7 @@ mod process_managers;
 #[path = "steps/processed.test.rs"]
 pub(crate) mod processed;
 #[path = "steps/refusals.test.rs"]
-mod refusals;
+pub(crate) mod refusals;
 #[path = "steps/root_fields.test.rs"]
 mod root_fields;
 #[path = "steps/script.test.rs"]

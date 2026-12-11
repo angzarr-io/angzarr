@@ -679,3 +679,223 @@ fn stream_holds_once(w: &mut Coordinator, aggregate: String, event: String) {
         .count();
     assert_eq!(held, 1, "{event} on {aggregate}");
 }
+
+/// `name`'s process manager, its aggregate its name in lower case,
+/// handling `source`'s `on`: on it, `command` to `target`.
+fn sending(
+    w: &mut Coordinator,
+    (name, source, on): (&str, &str, &str),
+    command: &str,
+    target: &str,
+) {
+    define(w, name, &name.to_lowercase(), &[(source, on)]);
+    let output = command_for(target, command, &format!("{target}-1"));
+    answers(w, name, on, Vec::new(), vec![output]);
+}
+
+#[given(
+    regex = r#"^a process manager "(\w+)" handling "([\w-]+)" events that sends (\w+) to "([\w-]+)" on (\w+)$"#
+)]
+fn handling_that_sends(
+    w: &mut Coordinator,
+    name: String,
+    source: String,
+    command: String,
+    target: String,
+    on: String,
+) {
+    sending(w, (&name, &source, &on), &command, &target);
+}
+
+/// As [`handling_that_sends`], on OrderPlaced, its sends also listing
+/// `fact` of `fact_target` (what its refusal callback answers).
+#[given(
+    regex = r#"^a process manager "(\w+)" handling "([\w-]+)" events that sends (\w+) to "([\w-]+)" and the fact (\w+) to "([\w-]+)"$"#
+)]
+fn handling_that_sends_and_fact(
+    w: &mut Coordinator,
+    name: String,
+    source: String,
+    command: String,
+    target: String,
+    fact: String,
+    fact_target: String,
+) {
+    sending(w, (&name, &source, "OrderPlaced"), &command, &target);
+    w.aggregate(&fact_target).business.declare_fact(&fact);
+    script(w, &name).sends = Some(vec![(target, command), (fact_target, fact)]);
+}
+
+#[given(
+    regex = r#"^"(\w+)" answers a refusal of (\w+) with an? (\w+) event and an? (\w+) fact for "([\w-]+)" "([\w-]+)"$"#
+)]
+fn answers_refusal(
+    w: &mut Coordinator,
+    name: String,
+    command: String,
+    event: String,
+    fact: String,
+    aggregate: String,
+    root: String,
+) {
+    let output = Reaction {
+        on: String::new(),
+        aggregate: aggregate.clone(),
+        command: fact.clone(),
+        arm: Arm::Fact,
+        root: Root::Named(root),
+    };
+    w.aggregate(&aggregate).business.sent_fact(&fact);
+    script(w, &name).refusal_answers.push(Answering {
+        on: command,
+        events: vec![event],
+        outputs: vec![output],
+    });
+}
+
+#[given(regex = r#"^the "([\w-]+)" aggregate refuses (\w+) with (\w+)$"#)]
+fn aggregate_refuses_with(
+    w: &mut Coordinator,
+    aggregate: String,
+    command: String,
+    refusal: String,
+) {
+    let package = package(&aggregate);
+    w.business(&aggregate).rule(crate::tests::business::Rule {
+        input: command,
+        once: None,
+        refusal: crate::tests::business::rejection(&package, &refusal),
+    });
+}
+
+#[when(regex = r#"^"([\w-]+)" records (\w+) under correlation "([^"]+)"$"#)]
+async fn records_under(w: &mut Coordinator, aggregate: String, event: String, correlation: String) {
+    w.begin();
+    let cover = w.cover(&aggregate, &format!("{aggregate}-1"));
+    w.record(&cover, &event, Some(&correlation)).await;
+}
+
+/// The instance stream `aggregate` at `correlation`'s own events, by bare
+/// name, with their pages.
+fn instance_events(
+    w: &Coordinator,
+    aggregate: &str,
+    correlation: &str,
+) -> Vec<(String, angzarr_embedded::v1::EventPage)> {
+    let cover = w.cover(aggregate, correlation);
+    (w.pages(&cover).into_iter())
+        .filter_map(|page| {
+            let name = bare(angzarr_embedded::angzarr_router::page_event(&page)?).to_string();
+            Some((name, page))
+        })
+        .collect()
+}
+
+#[then(
+    regex = r#"^stream "([\w-]+)" root "([^"]+)" holds (\w+), written in one write with the (\w+) output$"#
+)]
+fn holds_with_output(
+    w: &mut Coordinator,
+    aggregate: String,
+    correlation: String,
+    event: String,
+    output: String,
+) {
+    let held: Vec<String> = (instance_events(w, &aggregate, &correlation).into_iter())
+        .map(|(name, _)| name)
+        .collect();
+    assert!(held.contains(&event), "{event} on {aggregate}: {held:?}");
+    let sent: Vec<Delivered> = (w.aggregates.values())
+        .flat_map(|aggregate| aggregate.business.delivered())
+        .filter(|delivered| delivered.payload().is_some_and(|p| bare(&p) == output))
+        .collect();
+    assert_eq!(sent.len(), 1, "{output} sent once");
+}
+
+#[then(regex = r#"^"([\w-]+)" "([^"]+)" records (\w+), its provenance produced by "(\w+)"$"#)]
+fn records_produced_by(
+    w: &mut Coordinator,
+    aggregate: String,
+    _root: String,
+    fact: String,
+    component: String,
+) {
+    let delivered: Vec<Delivered> = (w.business(&aggregate).delivered().into_iter())
+        .filter(|delivered| delivered.payload().is_some_and(|p| bare(&p) == fact))
+        .collect();
+    assert_eq!(delivered.len(), 1, "{fact} on {aggregate}");
+    let produced = delivered[0].produced().expect("produced provenance");
+    assert_eq!(produced.component, component);
+}
+
+#[then(regex = r"^(\w+)'s cause is the (\w+) event that caused the refused (\w+)$")]
+fn cause_of_refused(w: &mut Coordinator, event: String, trigger: String, _command: String) {
+    let def = w.managers.last().expect("a process manager");
+    let aggregate = def.aggregate.clone();
+    let covers = w.store_covers(&aggregate);
+    let page = (covers.iter())
+        .flat_map(|cover| w.pages(cover))
+        .find(|page| {
+            angzarr_embedded::angzarr_router::page_event(page).is_some_and(|e| bare(e) == event)
+        })
+        .expect("the event on the instance");
+    let Some(angzarr_embedded::v1::event_meta::Causation::Event(cause)) =
+        page.meta.and_then(|meta| meta.causation)
+    else {
+        panic!("caused by an event");
+    };
+    let caused_by = cause.produced.and_then(|p| p.causation).expect("a cause");
+    let source = caused_by.stream.clone().expect("its stream");
+    let at = caused_by.sequence.expect("its sequence").sequence;
+    let trigger_page = (w.pages(&source).into_iter())
+        .find(|page| page.plain_sequence() == at)
+        .expect("the trigger");
+    let named = angzarr_embedded::angzarr_router::page_event(&trigger_page).map(bare);
+    assert_eq!(named, Some(trigger));
+}
+
+#[then(
+    regex = r#"^the process manager step is dead-lettered as rejected_refusal, its source_component "(\w+)", a process manager, and an alert is raised$"#
+)]
+fn manager_refusal_lettered(w: &mut Coordinator, name: String) {
+    let (letter, _) = crate::tests::refusals::refusal_letter(w);
+    assert_eq!(letter.source_component, name, "{letter:?}");
+    assert_eq!(
+        letter.source_component_kind(),
+        angzarr_embedded::v1::ComponentKind::ProcessManager
+    );
+    assert!(!w.alerts().is_empty(), "alerted");
+}
+
+#[then(
+    regex = r#"^the letter holds the book of the (\w+) event, the (\w+) command as it was sent, that (\w+) and the instance's stream "([\w-]+)" root "([^"]+)"$"#
+)]
+fn manager_letter_holds(
+    w: &mut Coordinator,
+    event: String,
+    command: String,
+    refusal: String,
+    aggregate: String,
+    correlation: String,
+) {
+    let (letter, request) = crate::tests::refusals::refusal_letter(w);
+    let trigger = request.trigger.clone().expect("the trigger's book");
+    let events: Vec<String> = (trigger.pages.iter())
+        .filter_map(angzarr_embedded::angzarr_router::page_event)
+        .map(bare)
+        .collect();
+    assert_eq!(events, [event], "{letter:?}");
+    let sent = (request.command.as_ref())
+        .and_then(|book| book.page.as_ref())
+        .and_then(|page| page.payload.as_ref())
+        .expect("the refused command");
+    assert_eq!(bare(sent), command);
+    assert_eq!(
+        bare(request.refusal.as_ref().expect("the refusal")),
+        refusal
+    );
+    assert_eq!(request.instance, Some(w.cover(&aggregate, &correlation)));
+    let handed = script(w, &letter.source_component).refusals.clone();
+    let handed: Vec<_> = handed.into_iter().filter_map(|r| r.refused).collect();
+    assert_eq!(handed, [request], "the refused command as handed");
+}

@@ -21,8 +21,8 @@ use super::*;
 use crate::error::cover_text;
 use crate::payload::type_name;
 use crate::policy::{
-    answered, by_cause, cause_not_in_book, check_outputs, cover_in, depth_of, page_of, Declared,
-    Order,
+    answered, by_cause, cause_not_in_book, check_outputs, check_refusal_outputs, cover_in,
+    depth_of, page_of, refusal_answered, Order, OutputBody,
 };
 use crate::registry::ProcessManagerEntry;
 use angzarr_proto::v1::reason_args as args;
@@ -183,7 +183,7 @@ impl Run<'_> {
                 .reacted(port, manager, &book, &request, &position)
                 .await)
                 .map_err(failed)?;
-            let managed = match self.checked(manager, &book, &instance, head, managed) {
+            let managed = match self.checked(manager, &book, (&instance, head), managed, None) {
                 Ok(managed) => managed,
                 Err(error) => {
                     self.manager_bug(manager, &book, &error);
@@ -198,7 +198,7 @@ impl Run<'_> {
                 .write_managed(
                     &manager.name,
                     (&instance, head, &managed.pages),
-                    &position[0],
+                    Some(&position[0]),
                     &entries,
                 )
                 .await;
@@ -281,14 +281,16 @@ impl Run<'_> {
     /// `instance` from `head` on, caused by the page it names: produced
     /// provenance naming that page, the process manager and the page's
     /// depth + 1, the page's correlation (decision 14.136); each output as
-    /// a policy's ([`answered`]).
+    /// a policy's ([`answered`]), or, answering the refusal of the command
+    /// `refused`, as a policy's refusal callback's, its id from the refused
+    /// command's ([`refusal_answered`]; decision 14.145).
     fn checked(
         &self,
         manager: &ProcessManagerEntry,
         book: &EventBook,
-        instance: &Cover,
-        head: u64,
+        (instance, head): (&Cover, u64),
         response: cpb::ProcessManagerResponse,
+        refused: Option<&angzarr_proto::v1::Uuid>,
     ) -> Result<Managed, KernelError> {
         if response.rules_version != manager.rules_version {
             return Err(KernelError::RulesVersionMismatch {
@@ -324,26 +326,48 @@ impl Run<'_> {
         for (page, outputs) in
             by_cause(&manager.name, book, response.outputs).map_err(KernelError::Router)?
         {
-            let mut addressed = Vec::with_capacity(outputs.len());
-            for output in outputs {
-                let destination = self.destination(&output);
-                let declared = Declared {
-                    name: &manager.name,
-                    output_aggregate: &destination,
-                    sends: &manager.sends,
-                };
-                addressed.extend(
-                    check_outputs(declared, &source, vec![output]).map_err(KernelError::Router)?,
-                );
-            }
+            let addressed = self
+                .addressed(manager, &source, outputs, refused.is_some())
+                .map_err(KernelError::Router)?;
             let trigger = EventRef {
                 stream: Some(source.clone()),
                 sequence: page.sequence,
             };
             let meta = page.meta.clone().unwrap_or_default();
-            orders.extend(answered(&manager.name, &trigger, &meta, addressed));
+            orders.extend(match refused {
+                Some(refused) => {
+                    refusal_answered(&manager.name, refused, (&trigger, &meta), addressed)
+                }
+                None => answered(&manager.name, &trigger, &meta, addressed),
+            });
         }
         Ok(Managed { pages, orders })
+    }
+
+    /// `outputs`, `manager`'s for one page of `source`, checked and
+    /// addressed: React's as a policy's React outputs are, each to the
+    /// aggregate whose declaration takes its type ([`check_outputs`]); its
+    /// refusal callback's (`refusal`) as a policy's refusal callback's, a
+    /// compensation to the trigger's own stream allowed
+    /// ([`check_refusal_outputs`]; decision 14.140).
+    fn addressed(
+        &self,
+        manager: &ProcessManagerEntry,
+        source: &Cover,
+        outputs: Vec<cpb::Output>,
+        refusal: bool,
+    ) -> Result<Vec<(Cover, OutputBody)>, angzarr_router::error::CodedError> {
+        if refusal {
+            let catalog = self.registry.catalog();
+            return check_refusal_outputs(manager.declared(""), catalog, source, outputs);
+        }
+        let mut addressed = Vec::with_capacity(outputs.len());
+        for output in outputs {
+            let destination = self.destination(&output);
+            let checked = check_outputs(manager.declared(&destination), source, vec![output]);
+            addressed.extend(checked?);
+        }
+        Ok(addressed)
     }
 
     /// The aggregate whose declaration takes `output`'s type, as a command
@@ -423,7 +447,6 @@ impl Run<'_> {
         book: &EventBook,
         order: &Order,
     ) -> (bool, Option<StepError>) {
-        let _ = manager;
         let checked = match order.check_logged(self.registry.catalog(), self.letters, book) {
             Ok(checked) => checked,
             Err(m) => return (true, Some(StepError::Kernel(KernelError::Malformed(m)))),
@@ -442,6 +465,10 @@ impl Run<'_> {
         }
         match failure {
             failure if delivered.arm() == Arm::Fact => (false, Some(step_error(failure))),
+            Failure::Rejected(rejected) => {
+                let refused = (&rejected, &delivered);
+                Box::pin(self.refused_managed(port, manager, book, refused)).await
+            }
             Failure::Kernel(KernelError::Router(error)) if route::is_handler_fault(&error) => {
                 let error = KernelError::Router(error);
                 if self.letters.count() == raised {
@@ -458,6 +485,114 @@ impl Run<'_> {
                 let done = self.retried(&failure, Caller::Kernel) || given_up(&failure);
                 (done, Some(step_error(failure)))
             }
+        }
+    }
+}
+
+impl Run<'_> {
+    /// `delivered`, a command `manager` sent for `book`, refused with
+    /// `rejected`, back to its ReactToRefusal (decision 14.136): handed the
+    /// refused command with its instance's stream set, the instance's
+    /// history as loaded now and the time, its answer checked and stamped
+    /// as React's ([`Run::checked`]), its outputs' ids the refused
+    /// command's (decision 14.145); its events and outputs in one write,
+    /// run again on the new head while it loses the race, then its outputs
+    /// sent. Its failure, an answer failing its checks included, is its
+    /// bug: the refused command dead-lettered rejected_refusal, its
+    /// instance named (decision 14.151). What came of it: whether the
+    /// refused command's entry is done (a store's failure leaves it
+    /// pending), and its failure.
+    async fn refused_managed<P: Port>(
+        &mut self,
+        port: &mut P,
+        manager: &ProcessManagerEntry,
+        book: &EventBook,
+        (rejected, delivered): (&Rejected, &Identified),
+    ) -> (bool, Option<StepError>) {
+        let store = |e| (false, Some(StepError::Kernel(KernelError::Store(e))));
+        let trigger = delivered.causation().cloned().unwrap_or_default();
+        let source = trigger.stream.clone().unwrap_or_default();
+        let page = (book.pages.iter()).find(|page| page.sequence == trigger.sequence);
+        let Some(instance) = page.and_then(|page| instance_of(manager, &source, page)) else {
+            return (true, None);
+        };
+        let refused = angzarr_router::pb::RefusedCommand {
+            trigger: Some(book.clone()),
+            command: delivered.to_command(),
+            refusal: Some(rejected.refusal_object().clone()),
+            instance: Some(instance.clone()),
+        };
+        let mut races = 1;
+        loop {
+            let history = match port.read_from(&instance, 0).await {
+                Ok(history) => history,
+                Err(e) => return store(e),
+            };
+            let head = history.head().next_sequence;
+            let request = cpb::ProcessManagerReactToRefusalRequest {
+                refused: Some(refused.clone()),
+                history: Some(EventBook {
+                    cover: Some(instance.clone()),
+                    pages: history.pages,
+                    ..EventBook::default()
+                }),
+                recorded_at: Some(self.sampled.now),
+            };
+            let answered = (manager.handler.react_to_refusal(&request).await)
+                .map_err(|error| KernelError::Router(route::from_handler(error)));
+            let checked = answered.and_then(|response| {
+                let refused_id = Some(delivered.command_id());
+                self.checked(manager, book, (&instance, head), response, refused_id)
+            });
+            let managed = match checked {
+                Ok(managed) => managed,
+                Err(error) => return (true, Some(self.refusal_bug(manager, refused, error))),
+            };
+            let entries: Vec<OutboxEntry> = (managed.orders.iter())
+                .map(|order| entry(&manager.name, order))
+                .collect();
+            let events = (&instance, head, managed.pages.as_slice());
+            match port
+                .write_managed(&manager.name, events, None, &entries)
+                .await
+            {
+                Ok(()) => {}
+                Err(StoreError::Conflict { .. }) if races < self.retry.max_race_runs.get() => {
+                    let backoff = self.retry.backoff(races - 1, self.wait.draw());
+                    self.wait.wait(backoff).await;
+                    races += 1;
+                    continue;
+                }
+                Err(e) => return store(e),
+            }
+            if !managed.pages.is_empty() {
+                self.record(instance.clone(), head, managed.pages);
+                self.queue.push_back((instance, Vec::new()));
+            }
+            let relayed = self
+                .relay_managed(port, manager, book, managed.orders, &entries, &[])
+                .await;
+            return (true, relayed.err().map(|(_, error)| error));
+        }
+    }
+
+    /// `manager`'s refusal callback's bug, `error`: `refused`, the request
+    /// it was handed, dead-lettered rejected_refusal (decision 14.151).
+    fn refusal_bug(
+        &self,
+        manager: &ProcessManagerEntry,
+        refused: angzarr_router::pb::RefusedCommand,
+        error: KernelError,
+    ) -> StepError {
+        dead_letter::write(
+            self.letters,
+            dead_letter::refusal(refused),
+            manager.component(),
+            Cause::Kernel(&error),
+        );
+        match error {
+            KernelError::Router(coded) => StepError::PolicyFailed(route::report(&coded)),
+            error => StepError::Kernel(error),
         }
     }
 }

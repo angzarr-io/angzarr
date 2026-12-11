@@ -119,6 +119,16 @@ pub(crate) struct ProcessManagerEntry {
 }
 
 impl ProcessManagerEntry {
+    /// Its declaration, as a policy's output checks read it, its outputs'
+    /// aggregate `output_aggregate`.
+    pub(crate) fn declared<'a>(&'a self, output_aggregate: &'a str) -> crate::policy::Declared<'a> {
+        crate::policy::Declared {
+            name: &self.name,
+            output_aggregate,
+            sends: &self.sends,
+        }
+    }
+
     /// `handler` as `descriptor`, a process manager's, declares it.
     fn new(
         descriptor: &ComponentDescriptor,

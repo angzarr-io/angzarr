@@ -146,13 +146,14 @@ pub(crate) trait Port {
     /// A process manager's step's one write (decision 14.118): `owner`'s
     /// events `pages` appended to its instance's stream at `expected`, its
     /// position moved as `mark` says (conditional on the position its run
-    /// holds) and its outputs put in the outbox, all of it or none; once
-    /// it lands, the pages published (when the kernel publishes).
+    /// holds; none for its refusal callback's answer, whose trigger it is
+    /// already past) and its outputs put in the outbox, all of it or none;
+    /// once it lands, the pages published (when the kernel publishes).
     fn write_managed(
         &mut self,
         owner: &str,
         events: (&Cover, u64, &[EventPage]),
-        mark: &Advance<'_>,
+        mark: Option<&Advance<'_>>,
         outbox: &[OutboxEntry],
     ) -> impl Future<Output = Result<(), StoreError>>;
 
@@ -349,14 +350,17 @@ impl<S: Store> Port for StorePort<'_, S> {
         &mut self,
         owner: &str,
         (stream, expected, pages): (&Cover, u64, &[EventPage]),
-        mark: &Advance<'_>,
+        mark: Option<&Advance<'_>>,
         outbox: &[OutboxEntry],
     ) -> Result<(), StoreError> {
-        let marks = [Mark {
-            stream: StreamRef::try_from(mark.stream)?,
-            expected: mark.held,
-            next: mark.next,
-        }];
+        let marks = match mark {
+            Some(mark) => vec![Mark {
+                stream: StreamRef::try_from(mark.stream)?,
+                expected: mark.held,
+                next: mark.next,
+            }],
+            None => Vec::new(),
+        };
         let events = match pages.is_empty() {
             true => None,
             false => Some(Append {

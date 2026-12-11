@@ -244,9 +244,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1099", SLICE_7D_FACT_STALL),
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
-    ("C-0983", UNBOUND_PM_EVENTS),
-    ("C-1062", UNBOUND_PM_EVENTS),
-    ("C-1109", UNBOUND_PM_EVENTS),
     // process_manager_delivery.feature
     ("C-1077", UNBOUND_PM_EVENTS),
     ("C-1001", UNBOUND_PM_EVENTS),
