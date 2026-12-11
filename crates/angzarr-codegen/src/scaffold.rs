@@ -1387,9 +1387,11 @@ impl Adapter {
             interface.to_string().replace(' ', ""),
             default.to_string().replace(' ', "")
         );
+        // PartialEq where its implementation has one: what a golden
+        // replay fixture compares an aggregate's states by.
         quote! {
             #[doc = #doc]
-            #[derive(Clone, Debug, Default)]
+            #[derive(Clone, Debug, Default, PartialEq)]
             pub struct #name<I: #interface = #default>(pub I);
         }
     }

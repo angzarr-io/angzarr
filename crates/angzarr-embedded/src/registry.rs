@@ -359,14 +359,36 @@ impl Registry {
 
     /// Upcast `aggregate`'s incoming payloads through `port` (decision
     /// 14.39): its upcaster sidecar, for an aggregate registered by
-    /// [`Registry::command_handler`], or one in-process. Refused for an
-    /// aggregate not registered ([`Misconfigured::UpcasterUnknownAggregate`]).
-    pub fn upcast_with(
+    /// [`Registry::command_handler`], or one in-process. An in-process
+    /// [`Upcaster`] given for a typed aggregate (a generated one, registered
+    /// by [`Registry::aggregate`]) is its one upcaster for every reader: the
+    /// command path's, and typed replay's ([`Kernel::load`](super::Kernel::load),
+    /// a call's [`state`](super::Handled::state), the
+    /// [replay fixtures](super::assert_replay_fixtures)), which
+    /// [`Registry::check`] then checks. A sidecar is awaited, so only the
+    /// command path, projectors and policies read through it. Refused for an
+    /// aggregate not registered ([`Misconfigured::UpcasterUnknownAggregate`]),
+    /// and an in-process upcaster of another aggregate given for a typed one
+    /// ([`Misconfigured::UpcasterForAnotherAggregate`]).
+    pub fn upcast_with<P: UpcastPort + 'static>(
         &mut self,
         aggregate: &str,
-        port: impl UpcastPort + 'static,
+        port: P,
     ) -> Result<&mut Self, Misconfigured> {
-        self.catalog.upcast_with(aggregate, Arc::new(port))?;
+        let port = Arc::new(port);
+        let shared: Arc<dyn AnyType + Send + Sync> = port.clone();
+        let in_process = shared.downcast::<Upcaster>().ok();
+        let typed = (self.handlers.get_mut(aggregate)).and_then(|handler| handler.typed.as_mut());
+        if let (Some(typed), Some(upcaster)) = (typed, in_process) {
+            if upcaster.aggregate() != aggregate {
+                return Err(Misconfigured::UpcasterForAnotherAggregate {
+                    aggregate: aggregate.to_string(),
+                    upcaster: upcaster.aggregate().to_string(),
+                });
+            }
+            typed.upcaster = upcaster;
+        }
+        self.catalog.upcast_with(aggregate, port)?;
         Ok(self)
     }
 
@@ -383,8 +405,8 @@ impl Registry {
     /// Its rules version, commands' and facts' `emits`, `refuses`, conflict
     /// modes and roots, and its events' commuting are the descriptor's
     /// (ruling R9: the proto is the only declaration). Its handlers are its adapter's table
-    /// ([`Routed`](super::markup::Routed)), and its upcaster an empty one: its
-    /// old events are upcast through a port ([`Registry::upcast_with`]).
+    /// ([`Routed`](super::markup::Routed)), and its upcaster an empty one
+    /// until [`Registry::upcast_with`] gives it one.
     /// Refused as [`Registry::register`] refuses an aggregate.
     pub fn aggregate<D>(
         &mut self,

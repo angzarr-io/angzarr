@@ -15,7 +15,7 @@ pub mod adapters {
         use super::*;
         use crate::domain::catalog::*;
         /// `shapes.catalog.v1.CatalogState`, delegating to `crate::domain::catalog::Catalog` on its implementation, `crate::default_catalog::DefaultCatalog` unless another is named.
-        #[derive(Clone, Debug, Default)]
+        #[derive(Clone, Debug, Default, PartialEq)]
         pub struct Catalog<
             I: crate::domain::catalog::Catalog = crate::default_catalog::DefaultCatalog,
         >(
@@ -141,7 +141,7 @@ pub mod adapters {
         use super::*;
         use crate::domain::order::*;
         /// `shapes.order.v1.OrderState`, delegating to `crate::domain::order::Order` on its implementation, `crate::default_order::DefaultOrder` unless another is named.
-        #[derive(Clone, Debug, Default)]
+        #[derive(Clone, Debug, Default, PartialEq)]
         pub struct Order<
             I: crate::domain::order::Order = crate::default_order::DefaultOrder,
         >(

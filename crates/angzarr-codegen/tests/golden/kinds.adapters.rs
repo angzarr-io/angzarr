@@ -14,7 +14,7 @@ pub mod adapters {
     };
     use crate::domain::*;
     /// `kinds.v1.LedgerState`, delegating to `crate::domain::Ledger` on its implementation, `crate::default_ledger::DefaultLedger` unless another is named.
-    #[derive(Clone, Debug, Default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
     pub struct Ledger<I: crate::domain::Ledger = crate::default_ledger::DefaultLedger>(
         pub I,
     );
@@ -455,7 +455,7 @@ pub mod adapters {
         }
     }
     /// `kinds.v1.AuditState`, delegating to `crate::domain::Audit` on its implementation, `crate::default_audit::DefaultAudit` unless another is named.
-    #[derive(Clone, Debug, Default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
     pub struct Audit<I: crate::domain::Audit = crate::default_audit::DefaultAudit>(
         pub I,
     );
@@ -563,7 +563,7 @@ pub mod adapters {
         }
     }
     /// `kinds.v1.LedgerView`, delegating to `crate::domain::LedgerView` on its implementation, `crate::default_ledger_view::DefaultLedgerView` unless another is named.
-    #[derive(Clone, Debug, Default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
     pub struct LedgerView<
         I: crate::domain::LedgerView = crate::default_ledger_view::DefaultLedgerView,
     >(
@@ -640,7 +640,7 @@ pub mod adapters {
         }
     }
     /// `kinds.v1.Tally`, delegating to `crate::domain::Tally` on its implementation, `crate::default_tally::DefaultTally` unless another is named.
-    #[derive(Clone, Debug, Default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
     pub struct Tally<I: crate::domain::Tally = crate::default_tally::DefaultTally>(
         pub I,
     );
@@ -715,7 +715,7 @@ pub mod adapters {
         }
     }
     /// `kinds.v1.LedgerAuditPolicy`, delegating to `crate::domain::LedgerAuditPolicy` on its implementation, `crate::default_ledger_audit_policy::DefaultLedgerAuditPolicy` unless another is named.
-    #[derive(Clone, Debug, Default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
     pub struct LedgerAuditPolicy<
         I: crate::domain::LedgerAuditPolicy
             = crate::default_ledger_audit_policy::DefaultLedgerAuditPolicy,

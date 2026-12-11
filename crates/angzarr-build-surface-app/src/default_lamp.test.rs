@@ -174,3 +174,142 @@ fn an_applier_folds_its_pages_sequence_and_recorded_instant() {
     assert_eq!(head, 1);
     assert_eq!(replayed.state().0.lit, lit, "replayed from the store");
 }
+
+/// A generated aggregate's old events are read through the one upcaster
+/// registered for it (decision 14.39: angzarr applies an aggregate's
+/// upcaster on every reader), by the command path and by typed replay
+/// alike.
+mod upcast {
+    use angzarr_embedded::testing::block_on_ready;
+    use angzarr_embedded::v1::{
+        ClientCause, CommandCause, EventMeta, EventPage, Sequence, Uuid, command_cause, event_meta,
+        event_page,
+    };
+    use angzarr_embedded::{
+        Answer, EventStore as _, Kernel, MemoryDeadLetters, ReplayFixture, StreamRef, Upcaster,
+        Write, assert_replay_fixtures,
+    };
+
+    use super::*;
+    use crate::default_lamp::DefaultLamp;
+
+    /// The lamp's upcaster: its retired `LegacySwitchedOn` to `SwitchedOn`.
+    fn upcaster() -> Upcaster {
+        Upcaster::new("lamp-upcaster", "lamp").rule(
+            |_old: wire::LegacySwitchedOn| -> Result<wire::SwitchedOn, Report> {
+                Ok(wire::SwitchedOn {})
+            },
+        )
+    }
+
+    /// The registry, its lamp upcast through [`upcaster`].
+    fn upcast_registry() -> angzarr_embedded::Registry {
+        let mut registry = registry();
+        registry.upcast_with("lamp", upcaster()).unwrap();
+        registry
+    }
+
+    /// The lamp's stream as an earlier build stored it: switched on, at
+    /// 5 s, under the retired type.
+    fn old_log() -> Vec<EventPage> {
+        vec![EventPage {
+            body: Some(event_page::Body::Event(pack(&wire::LegacySwitchedOn {
+                lit: true,
+            }))),
+            meta: Some(EventMeta {
+                causation: Some(event_meta::Causation::Command(CommandCause {
+                    command_id: Some(Uuid::from_bytes([0x05; 16])),
+                    provenance: Some(command_cause::Provenance::Client(ClientCause {})),
+                })),
+                correlation_id: Some(Uuid::from_bytes([0x05; 16])),
+                recorded_at: Some(at(5)),
+                rules_version: env!("CARGO_PKG_VERSION").to_string(),
+            }),
+            sequence: Some(Sequence::at(0)),
+        }]
+    }
+
+    fn stored(log: &[EventPage]) -> (Mem, angzarr_embedded::v1::Cover) {
+        let store = Mem::new();
+        let cover = stream::<adapters::Lamp>().cover().clone();
+        let at = StreamRef::try_from(&cover).unwrap();
+        block_on_ready(store.write(Write::append(at.aggregate, at, 0, log))).unwrap();
+        (store, cover)
+    }
+
+    /// The lamp the old log folds to: on, lit by event 0 at 5 s.
+    fn lit() -> DefaultLamp {
+        DefaultLamp {
+            on: true,
+            lit: Some((0, at(5))),
+            ..DefaultLamp::default()
+        }
+    }
+
+    #[test]
+    fn a_load_reads_the_old_events_through_the_upcaster() {
+        let registry = upcast_registry();
+        let (store, cover) = stored(&old_log());
+        let (lamp, head) =
+            block_on_ready(Kernel::new(&registry).load::<adapters::Lamp, _>(&store, &cover))
+                .unwrap();
+        assert_eq!(head, 1);
+        assert_eq!(lamp.state().0, lit());
+    }
+
+    /// The command path decides on the upcast history (the lamp, lit
+    /// already, records nothing), and the state the call leaves is folded
+    /// from the same history.
+    #[test]
+    fn a_command_decides_and_leaves_the_state_on_the_upcast_history() {
+        let registry = upcast_registry();
+        let (store, cover) = stored(&old_log());
+        let log = MemoryDeadLetters::new();
+        let book = send("lamp", 6, any(SwitchOn {}), None);
+        let Answer::Accepted(handled) = block_on_ready(
+            Kernel::new(&registry)
+                .log_with(&log)
+                .handle_any(&store, book, &sampled(6)),
+        )
+        .unwrap() else {
+            panic!("a lamp is switched on");
+        };
+        assert!(
+            handled.books().iter().all(|book| book.pages.is_empty()),
+            "lit already: {:?}",
+            handled.books()
+        );
+        let left = handled.state::<adapters::Lamp>(&cover, &registry).unwrap();
+        assert_eq!(left.map(|lamp| lamp.0), Some(lit()));
+    }
+
+    #[test]
+    fn a_replay_fixture_of_the_old_log_replays_through_the_upcaster() {
+        let registry = upcast_registry();
+        let cover = stream::<adapters::Lamp>().cover().clone();
+        assert_replay_fixtures::<adapters::Lamp>(
+            &registry,
+            &[ReplayFixture {
+                name: "lit under the retired type",
+                stream: cover,
+                log: old_log(),
+                states: vec![(0, adapters::Lamp(lit()))],
+            }],
+        );
+    }
+
+    /// The check follows the upcaster registered: a chain ending at a
+    /// type the lamp does not decode is refused before anything is read.
+    #[test]
+    fn the_check_follows_the_upcaster_registered() {
+        let mut registry = registry();
+        let dead_end = Upcaster::new("lamp-upcaster", "lamp").rule(
+            |_old: wire::LegacySwitchedOn| -> Result<wire::LampState, Report> {
+                Ok(wire::LampState::default())
+            },
+        );
+        registry.upcast_with("lamp", dead_end).unwrap();
+        assert!(registry.check().is_err(), "a dead end is refused");
+        assert_eq!(upcast_registry().check(), Ok(()));
+    }
+}

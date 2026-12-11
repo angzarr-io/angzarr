@@ -13,7 +13,7 @@ pub mod adapters {
     };
     use crate::domain::*;
     /// `buyin.v1.WalletState`, delegating to `crate::domain::Wallet` on its implementation, `crate::default_wallet::DefaultWallet` unless another is named.
-    #[derive(Clone, Debug, Default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
     pub struct Wallet<I: crate::domain::Wallet = crate::default_wallet::DefaultWallet>(
         pub I,
     );
@@ -279,7 +279,7 @@ pub mod adapters {
         }
     }
     /// `buyin.v1.BuyInState`, delegating to `crate::domain::BuyIn` on its implementation, `crate::default_buy_in::DefaultBuyIn` unless another is named.
-    #[derive(Clone, Debug, Default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
     pub struct BuyIn<I: crate::domain::BuyIn = crate::default_buy_in::DefaultBuyIn>(
         pub I,
     );
@@ -405,7 +405,7 @@ pub mod adapters {
         }
     }
     /// `buyin.v1.TableState`, delegating to `crate::domain::Table` on its implementation, `crate::default_table::DefaultTable` unless another is named.
-    #[derive(Clone, Debug, Default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
     pub struct Table<I: crate::domain::Table = crate::default_table::DefaultTable>(
         pub I,
     );
@@ -559,7 +559,7 @@ pub mod adapters {
         }
     }
     /// `buyin.v1.BuyInWalletPolicy`, delegating to `crate::domain::BuyInWalletPolicy` on its implementation, `crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy` unless another is named.
-    #[derive(Clone, Debug, Default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
     pub struct BuyInWalletPolicy<
         I: crate::domain::BuyInWalletPolicy
             = crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy,
@@ -614,7 +614,7 @@ pub mod adapters {
         }
     }
     /// `buyin.v1.WalletTablePolicy`, delegating to `crate::domain::WalletTablePolicy` on its implementation, `crate::default_wallet_table_policy::DefaultWalletTablePolicy` unless another is named.
-    #[derive(Clone, Debug, Default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
     pub struct WalletTablePolicy<
         I: crate::domain::WalletTablePolicy
             = crate::default_wallet_table_policy::DefaultWalletTablePolicy,

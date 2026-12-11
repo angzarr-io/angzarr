@@ -43,3 +43,9 @@ message Aimed {
 
   io.angzarr.v1.Cover at = 1;
 }
+
+// SwitchedOn as an earlier build stored it: a retired shape, no event of
+// the lamp's, read through its upcaster.
+message LegacySwitchedOn {
+  bool lit = 1;
+}
