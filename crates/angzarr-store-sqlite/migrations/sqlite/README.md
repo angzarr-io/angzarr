@@ -19,10 +19,14 @@ None of these has a down, so no undo past any of them goes through
 (`angzarr-ports-store-migration-irreversible`). A migration given a down is
 `<version>_<name>.up.sql` with its `<version>_<name>.down.sql`.
 
-An applied migration is never edited: sqlx records its checksum, and a store
-refuses a database whose applied migrations differ from its own
-(`angzarr-ports-store-migration-changed`), one a migration failed in
-(`-migration-failed`), and one a newer build migrated (`-newer-than-build`).
+An applied migration is edited only under the pre-release rule: sqlx records
+its checksum, and a store refuses a database whose applied migrations differ
+from its own (`angzarr-ports-store-migration-changed`, naming the lowest such
+version and its name), one a migration failed in (`-migration-failed`), and
+one a newer build migrated (`-newer-than-build`). No build migrates a store
+across a migration rewritten in place (0008 and 0010 were, after 82f01b8): it
+is exported with the build that wrote it and imported into a fresh store
+(angzarr-store-transfer), as the refusal's message says.
 
 Migration 0009 stamps the wire package that wrote each page and snapshot
 (decision 14.113): a `wire` column on `events` and `snapshots`, a one-row

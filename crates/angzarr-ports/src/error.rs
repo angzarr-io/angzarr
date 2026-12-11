@@ -120,9 +120,14 @@ pub enum StoreError {
     /// ledger is not a success, so the store is dirty. Refused at open and
     /// by a run, untouched: an operator repairs it (or restores a backup).
     MigrationFailed { version: u64 },
-    /// An applied migration, `version`, whose checksum is not the build's:
-    /// changed since it was applied. Refused at open and by a run.
-    MigrationChanged { version: u64 },
+    /// An applied migration, `version` (the build's `name` for it), whose
+    /// checksum is not the build's: the store was migrated by a build whose
+    /// migration of that version differs, as one written before a migration
+    /// was rewritten in place is. Refused at open and by a run, untouched:
+    /// no build migrates it across, so it is exported with the build that
+    /// wrote it and imported into a fresh store
+    /// ([`Export`](crate::Export), [`Import`](crate::Import)).
+    MigrationChanged { version: u64, name: String },
     /// An applied migration, `version`, the build does not have, below the
     /// build's highest. Refused at open and by a run.
     MigrationMissing { version: u64 },
@@ -502,17 +507,12 @@ impl StoreError {
             | StoreError::EditionEnded { stream } => {
                 vec![("stream", stream_arg(stream))]
             }
-            StoreError::NewerThanBuild { applied, build } => vec![
-                ("applied", Arg::Uint(*applied)),
-                ("build", Arg::Uint(*build)),
-            ],
-            StoreError::MigrationFailed { version }
-            | StoreError::MigrationChanged { version }
-            | StoreError::MigrationMissing { version }
-            | StoreError::MigrationUnknown { version }
-            | StoreError::MigrationIrreversible { version } => {
-                vec![("version", Arg::Uint(*version))]
-            }
+            StoreError::NewerThanBuild { .. }
+            | StoreError::MigrationChanged { .. }
+            | StoreError::MigrationFailed { .. }
+            | StoreError::MigrationMissing { .. }
+            | StoreError::MigrationUnknown { .. }
+            | StoreError::MigrationIrreversible { .. } => self.migration_args(),
             StoreError::BackupExists { target } => vec![("target", Arg::Str(target.clone()))],
             StoreError::ImportTargetNotEmpty => Vec::new(),
             StoreError::ImportDuplicateRow { .. } | StoreError::ImportSnapshotPastHead { .. } => {
@@ -541,6 +541,27 @@ impl StoreError {
                 ("outbox", Arg::Uint(*outbox)),
                 ("dead_letters", Arg::Uint(*dead_letters)),
             ],
+        }
+    }
+
+    /// The args of a migration's refusals of a store's ledger.
+    fn migration_args(&self) -> Vec<(&'static str, Arg)> {
+        match self {
+            StoreError::NewerThanBuild { applied, build } => vec![
+                ("applied", Arg::Uint(*applied)),
+                ("build", Arg::Uint(*build)),
+            ],
+            StoreError::MigrationChanged { version, name } => vec![
+                ("version", Arg::Uint(*version)),
+                ("name", Arg::Str(name.clone())),
+            ],
+            StoreError::MigrationFailed { version }
+            | StoreError::MigrationMissing { version }
+            | StoreError::MigrationUnknown { version }
+            | StoreError::MigrationIrreversible { version } => {
+                vec![("version", Arg::Uint(*version))]
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -691,7 +712,10 @@ pub(crate) fn samples() -> Vec<StoreError> {
             build: 5,
         },
         StoreError::MigrationFailed { version: 3 },
-        StoreError::MigrationChanged { version: 2 },
+        StoreError::MigrationChanged {
+            version: 2,
+            name: "editions".to_string(),
+        },
         StoreError::MigrationMissing { version: 2 },
         StoreError::MigrationUnknown { version: 7 },
         StoreError::MigrationIrreversible { version: 4 },

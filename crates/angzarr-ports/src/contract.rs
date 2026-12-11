@@ -3923,7 +3923,7 @@ pub async fn a_store_a_migration_failed_in_is_refused_at_open_untouched<F: OpenF
 }
 
 /// A store with an applied migration changed since is refused at open,
-/// naming the version, and is left untouched.
+/// naming the version and the build's name for it, and is left untouched.
 pub async fn a_store_with_a_changed_migration_is_refused_at_open_untouched<F: OpenFixture>(
     fixture: F,
 ) {
@@ -3932,17 +3932,19 @@ pub async fn a_store_with_a_changed_migration_is_refused_at_open_untouched<F: Op
     let before = fixture.ledger(&at).await;
     let changed = before
         .iter()
-        .find(|r| {
+        .find_map(|r| {
             build
                 .iter()
-                .any(|m| m.version == r.version && m.checksum != r.checksum)
+                .find(|m| m.version == r.version && m.checksum != r.checksum)
         })
-        .map(|r| r.version)
         .expect("the fixture's changed store has a row whose checksum is not the build's");
     let opened = fixture.open(&at).await.map(drop);
     assert_eq!(
         opened,
-        Err(StoreError::MigrationChanged { version: changed }),
+        Err(StoreError::MigrationChanged {
+            version: changed.version,
+            name: changed.description.clone(),
+        }),
         "a changed store at open"
     );
     assert_eq!(fixture.ledger(&at).await, before, "left untouched");

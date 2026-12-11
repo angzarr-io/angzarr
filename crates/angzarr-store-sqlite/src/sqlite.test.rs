@@ -1400,7 +1400,10 @@ async fn a_database_whose_migrations_disagree_opens_neither_way() {
         ),
         (
             "UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = 2",
-            StoreError::MigrationChanged { version: 2 },
+            StoreError::MigrationChanged {
+                version: 2,
+                name: "commit position".to_string(),
+            },
         ),
     ] {
         let path = database();
@@ -1568,7 +1571,7 @@ async fn schema(path: &Path) -> (Vec<String>, Vec<String>) {
 /// What 0002 added and 0004 drops: nothing of either is left.
 fn assert_no_store_wide_position((tables, columns): &(Vec<String>, Vec<String>)) {
     assert!(
-        !tables.iter().any(|t| t == "commit_position"),
+        !tables.iter().any(|t| t == "commit position"),
         "no commit_position table: {tables:?}"
     );
     assert!(
