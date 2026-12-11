@@ -28,7 +28,7 @@ use std::fmt;
 
 use coded_diagnostic::{code, Arg, Diagnostic};
 use serde_json::{Map, Value};
-use tidemark::{MigrateError, Registry, Version, UNSTAMPED};
+use tidemark::{MigrateError, Registry, Version};
 
 pub use crate::record::{At, Count};
 
@@ -116,8 +116,9 @@ pub fn registry() -> Registry<v3::Export> {
 /// The version `header` (the header record's object) says, before any
 /// other field of it is read: `schema_version`, an integer; or, for the
 /// files written before it, the `generation` it names. With neither, the
-/// file is unstamped ([`UNSTAMPED`]), which the registry refuses as too
-/// old. Refused as corrupt ([`MigrateError::BadVersion`]): a
+/// file is of the oldest generation ([`OLDEST`], the persisted-format
+/// rule), so every step applies, and a file that is not one is the oldest
+/// version's decoder's to refuse. Refused as corrupt ([`MigrateError::BadVersion`]): a
 /// `schema_version` that is no non-negative integer, a `generation` this
 /// build never wrote.
 pub fn version_of(header: &Map<String, Value>) -> Result<Version, MigrateError> {
@@ -131,7 +132,7 @@ pub fn version_of(header: &Map<String, Value>) -> Result<Version, MigrateError> 
             });
     }
     match header.get(GENERATION_KEY) {
-        None => Ok(UNSTAMPED),
+        None => Ok(OLDEST),
         Some(found) => GENERATIONS
             .iter()
             .find(|(date, _)| found.as_str() == Some(date))

@@ -1,7 +1,7 @@
 //! The versions and their steps, record by record.
 
 use serde_json::{json, Value};
-use tidemark::{MigrateError, Migrated, UNSTAMPED};
+use tidemark::{MigrateError, Migrated};
 
 use super::*;
 use crate::SCHEMA_VERSION;
@@ -74,16 +74,16 @@ fn a_legacy_header_is_read_by_its_generation() {
         }),
         "an unknown date is corrupt"
     );
-    let unstamped = version_of(&header(json!({"format": "angzarr-store-jsonl"}))).unwrap();
-    assert_eq!(unstamped, UNSTAMPED);
-    assert_eq!(
-        registry().readable(unstamped),
-        Err(MigrateError::TooOld {
-            found: 0,
-            oldest: 1
-        }),
-        "missing is the oldest generation, below the floor"
-    );
+}
+
+/// WHY: the persisted-format rule: a header with no version at all is of
+/// the oldest generation, so every step applies (owner ruling
+/// 2026-12-11), not tidemark's unstamped 0, which the floor would refuse.
+#[test]
+fn a_header_with_no_version_is_the_oldest_version() {
+    let header = json!({"format": "angzarr-store-jsonl"});
+    assert_eq!(version_of(header.as_object().unwrap()), Ok(OLDEST));
+    assert_eq!(OLDEST, 1);
 }
 
 /// WHY: a version that is no integer is corrupt, refused before anything

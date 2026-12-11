@@ -32,7 +32,8 @@
 //!   for a file this build writes: an integer that grows with every change
 //!   of the records' JSON, each change a step in [`generations`]. A file
 //!   written before it carried one says its version by its `generation`
-//!   (the table in [`generations`]).
+//!   (the table in [`generations`]); a header with neither is of the
+//!   oldest version, 1.
 //! - **`end`** holds the counts as the store reported them, so a
 //!   truncated file is told from a whole one; `records` counts the lines
 //!   between the header and it.

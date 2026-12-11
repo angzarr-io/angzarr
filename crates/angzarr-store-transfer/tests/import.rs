@@ -222,6 +222,35 @@ async fn a_version_1_file_imports_stepped_with_what_has_no_counterpart_left_out(
     );
 }
 
+/// WHY: a header with no version is of the oldest version (the
+/// persisted-format rule): a version 1 file without its `generation`
+/// imports through every step.
+#[tokio::test]
+async fn a_file_whose_header_names_no_version_imports_as_version_1() {
+    let mut lines = version_1();
+    let header = lines[0]["header"].as_object_mut().unwrap();
+    header.remove("generation");
+    header.remove("formatVersion");
+    let report = check(file(&lines).as_slice(), &pool()).unwrap();
+    assert_eq!((report.from, report.applied.as_slice()), (1, &[1, 2][..]));
+}
+
+/// WHY: read as version 1, a file that is no version 1 file is the
+/// version 1 decoder's to refuse, naming its line, never guessed at.
+#[tokio::test]
+async fn a_current_file_whose_header_names_no_version_is_refused_by_the_version_1_decoder() {
+    let mut lines = lines(&exported(&source().await).await);
+    lines[0]["header"]
+        .as_object_mut()
+        .unwrap()
+        .remove("schema_version");
+    let refused = check(file(&lines).as_slice(), &pool());
+    assert!(
+        matches!(refused, Err(ImportError::Unparsable { line: 2, .. })),
+        "{refused:?}"
+    );
+}
+
 /// WHY: a newer file is refused naming both versions before any record
 /// is parsed, never as a record this build cannot read.
 #[tokio::test]
