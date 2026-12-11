@@ -829,6 +829,58 @@ async fn a_policy_passes_an_editions_fork_page() {
     assert_eq!(position(&store, "bookkeeping", &edition), 1);
 }
 
+/// A served policy and projector over an edition start at its fork, as an
+/// inline policy does (decision 14.107): the bus's catch-up from the store
+/// reads the edition stream through main's events below the fork, which are
+/// main's, settled on main; handed to the edition's handlers as the
+/// edition's own, a policy would re-send them inside the edition and a
+/// projector would project them twice.
+#[tokio::test]
+async fn a_served_policy_and_projector_start_at_an_editions_fork() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, 10);
+    let edition = crate::toys::cover_in("account", 1, "what-if");
+    crate::toys::fork(&store, &edition);
+    let fork = slice(&store, &edition).next_sequence - 1;
+    let ledger =
+        crate::target_cover::<crate::toys::Bookkeeping>(&edition, &crate::toys::ledger_root());
+    crate::toys::fork(&store, &ledger);
+    crate::toys::handle::<Account>(
+        &store,
+        &registry,
+        command(edition.clone(), AccountCmd::Deposit(5).to_any()).id(9),
+        &at(30),
+    )
+    .unwrap();
+    let kernel = kernel(&registry);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    bus.subscribe(bookkeeping()).unwrap();
+    let worker = Worker::new("worker");
+    work(&mut bus, &worker, 1).unwrap();
+    drain(&mut bus).await;
+    let handed: Vec<u64> = worker.done_of(&edition).into_iter().flatten().collect();
+    assert!(!handed.is_empty(), "the edition's own deposit is projected");
+    assert!(
+        handed.iter().all(|sequence| *sequence > fork),
+        "nothing below the fork at {fork}: {handed:?}"
+    );
+    let recorded: Vec<u64> = pages(&store, &ledger)
+        .iter()
+        .filter_map(crate::angzarr_router::page_event)
+        .map(|event| {
+            <crate::toys::ledger::Recorded as crate::Payload>::from_any(event)
+                .unwrap()
+                .source_sequence
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        [fork + 1],
+        "only the edition's own deposit is booked there"
+    );
+}
+
 /// A served policy's outputs go through the outbox: written with its
 /// position, then relayed. One whose relay failed stays pending, the
 /// position past its trigger all the same, and is relayed when the policy
@@ -1732,9 +1784,9 @@ async fn a_relayed_command_the_framework_refuses_is_dead_lettered_in_the_store()
     assert!(pending.is_empty(), "the refused entry cleared: {pending:?}");
     assert_eq!(
         stored_letters(&store),
-        ["ANGZARR_REASON_EDITION_NOT_FORKED"; 3],
-        "each refused command (one per account event the edition reads: the \
-         two before its fork, and its deposit), dead-lettered in the store"
+        ["ANGZARR_REASON_EDITION_NOT_FORKED"],
+        "the refused command, for the edition's own deposit (the events \
+         below its fork are main's: decision 14.107), dead-lettered in the store"
     );
     assert_eq!(
         position(&store, "bookkeeping", &edition),
