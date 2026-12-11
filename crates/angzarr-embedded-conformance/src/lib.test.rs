@@ -24,6 +24,8 @@ mod answer;
 mod business;
 #[path = "compensation.test.rs"]
 mod compensation;
+#[path = "manager.test.rs"]
+mod manager;
 #[path = "policy.test.rs"]
 mod policy;
 #[path = "tags.test.rs"]
@@ -59,6 +61,8 @@ mod logs;
 mod metrics;
 #[path = "steps/outcomes.test.rs"]
 mod outcomes;
+#[path = "steps/pm_events.test.rs"]
+pub(crate) mod pm_events;
 #[path = "steps/policies.test.rs"]
 pub(crate) mod policies;
 #[path = "steps/policy_facts.test.rs"]

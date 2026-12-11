@@ -149,14 +149,6 @@ const UNBOUND_PM_EVENTS: Tag = Tag {
     why: "slice 7b: process managers taking events: the kernel hands a process manager commands and facts, and writes no EventCause",
 };
 
-/// An output or a process manager event naming a cause outside the book it
-/// answered (ANGZARR_REASON_CAUSE_NOT_IN_BOOK): the kernel does not check
-/// the cause against the book.
-const UNBOUND_CAUSE_NOT_IN_BOOK: Tag = Tag {
-    name: "unbound_cause_not_in_book",
-    why: "slice 7d-kernel: a process manager answering events is not run yet (it is an aggregate), so its events' causes are not checked against its book; a policy's are",
-};
-
 /// A process manager's step held for a transient cause: its instance's
 /// stream not forked in the trigger's edition (decision 14.152). The
 /// kernel refuses the step before business code and holds the position,
@@ -199,7 +191,6 @@ const UNBOUND_ROOT_FIELD: Tag = Tag {
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // answer_declarations.feature
-    ("C-1092", UNBOUND_PM_EVENTS),
     // component_discovery.feature
     ("C-0561", UNBOUND_HOST),
     ("C-0562", UNBOUND_HOST),
@@ -244,7 +235,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0639", UNBOUND_PM_EVENTS),
     ("C-1057", NO_EDITION_ADMIN),
     // edition_propagation.feature
-    ("C-0144", UNBOUND_PM_EVENTS),
     // fact_flow.feature
     // policy_addressing.feature
     // policy_facts.feature
@@ -258,17 +248,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1062", UNBOUND_PM_EVENTS),
     ("C-1109", UNBOUND_PM_EVENTS),
     // process_manager_delivery.feature
-    ("C-0997", UNBOUND_PM_EVENTS),
-    ("C-0998", UNBOUND_PM_EVENTS),
-    ("C-1061", UNBOUND_PM_EVENTS),
-    ("C-0578", UNBOUND_PM_EVENTS),
-    ("C-0999", UNBOUND_PM_EVENTS),
     ("C-1077", UNBOUND_PM_EVENTS),
-    ("C-1079", UNBOUND_CAUSE_NOT_IN_BOOK),
     ("C-1000", UNBOUND_PM_EVENTS),
     ("C-1001", UNBOUND_PM_EVENTS),
-    ("C-1002", UNBOUND_PM_EVENTS),
-    ("C-0599", UNBOUND_PM_EVENTS),
     ("C-0603", UNBOUND_PM_EVENTS),
     // processed_state.feature
     // projector_delivery.feature
@@ -282,13 +264,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1104", UNBOUND_ROOT_FIELD),
     ("C-1107", IN_PROCESS_CHAIN),
     // rules_version.feature
-    ("C-0521", UNBOUND_PM_EVENTS),
     ("C-0554", NO_QUERY),
     ("C-0555", NO_QUERY),
     ("C-0556", NO_QUERY),
     ("C-0560", NO_QUERY),
     ("C-0558#4", IN_PROCESS_CHAIN),
-    ("C-0559", UNBOUND_PM_EVENTS),
     // state_building.feature
     ("C-0281", UNBOUND_FOLD),
     ("C-0282", UNBOUND_FOLD),

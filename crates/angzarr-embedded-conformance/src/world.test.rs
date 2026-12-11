@@ -97,6 +97,8 @@ pub(crate) struct Coordinator {
     /// The scenario's outline row, its values by their header.
     pub(crate) row: BTreeMap<String, String>,
     pub(crate) policies: Vec<PolicyDef>,
+    /// The process managers, handed events only (decision 14.136).
+    pub(crate) managers: Vec<crate::tests::manager::ManagerDef>,
     /// Aggregates spoken of that no component of is registered.
     pub(crate) absent: BTreeSet<String>,
     /// The window cap, if not the kernel's default.
@@ -279,6 +281,7 @@ impl Coordinator {
             inputs: 0,
             row: BTreeMap::new(),
             policies: Vec::new(),
+            managers: Vec::new(),
             absent: BTreeSet::new(),
             window_cap: None,
             names: BTreeMap::new(),
@@ -384,18 +387,6 @@ impl Coordinator {
         });
     }
 
-    /// `name`, a process manager's aggregate, starting from the inputs
-    /// `starting`, as [`Coordinator::aggregate`] registers an aggregate.
-    pub(crate) fn process_manager(&mut self, name: &str, starting: &[&str]) -> &mut Aggregate {
-        let aggregate = self.aggregate(name);
-        aggregate.kind = ComponentKind::ProcessManager;
-        aggregate.business.takes_every_fact();
-        aggregate
-            .starting
-            .extend(starting.iter().map(|s| s.to_string()));
-        aggregate
-    }
-
     /// `name` registered at, and its business process built at, `version`.
     pub(crate) fn registered_at(&mut self, name: &str, version: &str) {
         let aggregate = self.aggregate(name);
@@ -476,6 +467,12 @@ impl Coordinator {
             meta: Some(meta),
         };
         self.append(cover, head, &[page]);
+    }
+
+    /// `pages` appended to `cover` at its head, as a given's are.
+    pub(crate) fn append_pages(&mut self, cover: &Cover, pages: &[EventPage]) {
+        let head = futures_head(&self.store, cover);
+        self.append(cover, head, pages);
     }
 
     fn append(&mut self, cover: &Cover, head: u64, pages: &[EventPage]) {
@@ -641,6 +638,14 @@ impl Coordinator {
                 }
             }
         }
+        for def in &self.managers {
+            let reactions = crate::tests::policy::locked(&def.script).reactions.clone();
+            for output in reactions.iter().flat_map(|r| r.outputs.iter()) {
+                if let Some(aggregate) = self.aggregates.get(&output.aggregate) {
+                    aggregate.business.sent_by_policy(&output.command);
+                }
+            }
+        }
         let present = self
             .aggregates
             .iter()
@@ -692,6 +697,11 @@ impl Coordinator {
             registry
                 .upcast_with(aggregate, Port(Arc::clone(sidecar)))
                 .unwrap_or_else(|e| panic!("{aggregate}'s sidecar registers: {e}"));
+        }
+        for def in &self.managers {
+            registry
+                .process_manager(def.descriptor(), def.handler())
+                .unwrap_or_else(|e| panic!("{} registers: {e}", def.name));
         }
         for def in &self.policies {
             let sends = crate::tests::policy::locked(&def.script).sends(&def.output);

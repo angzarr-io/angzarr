@@ -32,8 +32,25 @@ fn registered_with(w: &mut Coordinator, aggregate: String, state_type: String, v
 #[given(regex = r#"^a process manager "(\w+)" registered with rules version "([^"]*)"$"#)]
 fn process_manager_at(w: &mut Coordinator, name: String, version: String) {
     let aggregate = name.to_lowercase();
-    w.process_manager(&aggregate, &["StartFulfillment"]);
-    w.registered_at(&aggregate, &version);
+    crate::tests::pm_events::define(w, &name, &aggregate, &[("order", "OrderPlaced")]);
+    let def = w.managers.last_mut().expect("the process manager");
+    def.rules_version = version;
+}
+
+#[when(
+    regex = r#"^the process manager (?:answers|handles) an? (\w+) event with an? (\w+) event, reporting rules version "([^"]*)"$"#
+)]
+async fn manager_answers_reporting(
+    w: &mut Coordinator,
+    on: String,
+    event: String,
+    version: String,
+) {
+    let name = w.managers.last().expect("a process manager").name.clone();
+    crate::tests::pm_events::answer_reporting(w, &name, &on, &event, &version);
+    let cover = w.cover("order", "order-1");
+    w.begin();
+    w.record(&cover, &on, Some("order-1")).await;
 }
 
 #[given(
@@ -157,16 +174,24 @@ async fn answers_three(w: &mut Coordinator, order: String) {
     }
 }
 
-/// The `nth` (from 1) persisted event named `name`, on any stream an input
-/// went to, with its meta.
-fn nth_event(w: &Coordinator, name: &str, nth: usize) -> angzarr_embedded::v1::EventPage {
+/// Every stream an input went to, and every process manager's instance.
+fn written(w: &Coordinator) -> Vec<angzarr_embedded::v1::Cover> {
     let mut covers: Vec<_> = w
         .handled
         .iter()
         .filter_map(|(book, _)| book.cover().cloned())
         .collect();
     covers.dedup();
+    for def in &w.managers {
+        covers.extend(w.store_covers(&def.aggregate));
+    }
     covers
+}
+
+/// The `nth` (from 1) persisted event named `name`, on any stream an input
+/// went to or a process manager's instance, with its meta.
+fn nth_event(w: &Coordinator, name: &str, nth: usize) -> angzarr_embedded::v1::EventPage {
+    written(w)
         .iter()
         .flat_map(|cover| w.persisted(cover))
         .filter(|page| {
@@ -240,12 +265,7 @@ fn dead_lettered(w: &mut Coordinator) {
 
 #[then(regex = r#"^no (\w+) event is persisted$"#)]
 fn no_event_of(w: &mut Coordinator, name: String) {
-    let mut covers: Vec<_> = w
-        .handled
-        .iter()
-        .filter_map(|(book, _)| book.cover().cloned())
-        .collect();
-    covers.dedup();
+    let covers = written(w);
     let suffix = format!(".{name}");
     assert!(covers
         .iter()

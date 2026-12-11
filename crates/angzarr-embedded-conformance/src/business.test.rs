@@ -479,11 +479,6 @@ impl Business {
         locked(&self.facts).insert(name.to_string());
     }
 
-    /// Its handler for every fact.
-    pub(crate) fn takes_every_fact(&self) {
-        *locked(&self.every_fact) = true;
-    }
-
     /// Every delivery answered as `edit` makes `answer`.
     pub(crate) fn every(&self, edit: impl FnOnce(&mut Answer)) {
         edit(&mut locked(&self.script).every);

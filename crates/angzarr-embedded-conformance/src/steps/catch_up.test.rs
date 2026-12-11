@@ -234,5 +234,9 @@ async fn delivers_again(w: &mut Coordinator, sequence: u64, order: String) {
 
 #[then(regex = r#"^"(\w+)" is not handed it$"#)]
 fn not_handed_it(w: &mut Coordinator, name: String) {
+    if let Some(nothing) = crate::tests::pm_events::manager_handed_nothing(w, &name) {
+        assert!(nothing, "{name} is handed nothing");
+        return;
+    }
     assert_eq!(books(w, &name), [], "{name} is handed nothing");
 }
