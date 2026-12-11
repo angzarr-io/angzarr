@@ -3,7 +3,7 @@
 //! warnings), and what came of it.
 
 use angzarr_codegen::{
-    CodegenError, Descriptor, Warning, adapters, descriptors, markup_domain, warnings,
+    CodegenError, Descriptor, Warning, adapters, descriptors, markup_domain_with, warnings,
 };
 use angzarr_proto::v1::ComponentDescriptor;
 use prost::Message as _;
@@ -264,8 +264,20 @@ impl Generator {
             .iter()
             .map(|p| (p.as_str(), "crate::wire"))
             .collect();
+        // Each package's layer at a path of its own, so one layer may name
+        // another's types (a policy's refusal callback answers its source's
+        // facts).
+        let layers: Vec<String> = packages
+            .iter()
+            .map(|p| format!("crate::domain::{}", p.replace('.', "_")))
+            .collect();
+        let domain_paths: Vec<(&str, &str)> = packages
+            .iter()
+            .zip(&layers)
+            .map(|(p, path)| (p.as_str(), path.as_str()))
+            .collect();
         let made = || -> Result<Layers, CodegenError> {
-            let domain = markup_domain(&set, &names, &wire)?
+            let domain = markup_domain_with(&set, &names, &wire, &domain_paths)?
                 .into_iter()
                 .map(|g| g.source)
                 .collect::<Vec<_>>()

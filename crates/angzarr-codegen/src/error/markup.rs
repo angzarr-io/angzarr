@@ -38,10 +38,6 @@ pub enum MarkupError {
     /// A component's `component_name` that is not lower-case ASCII letters,
     /// digits and `-`, starting with a letter (empty: none declared).
     ComponentName { component: String, name: String },
-    /// A policy that may send a command that can refuse, whose source
-    /// takes no fact: its one refusal callback answers a fact of its
-    /// source (decisions 14.89, 14.99; C-0799).
-    SourceTakesNoFact { policy: String, aggregate: String },
     /// A policy declaring no `output_aggregate`: its one destination (C-0582).
     NoOutputAggregate { component: String },
     /// A command's `refuses` naming a message of another package, another
@@ -77,8 +73,7 @@ pub enum MarkupError {
     /// A message carrying both `(command)` and `(fact)` (C-0865).
     CommandAndFact { message: String },
     /// A policy's or process manager's `sends` entry that is no command or
-    /// fact of an aggregate, or, for a policy, none of its output aggregate's
-    /// (C-1043).
+    /// fact of an aggregate (C-1043).
     SendsNotInput { component: String, sends: String },
     /// A `(commutes_with)` entry naming no event of the same aggregate
     /// (C-1049).
@@ -123,7 +118,6 @@ impl Diagnostic for MarkupError {
             MarkupError::UnownedAggregate { .. } => code!("unowned-aggregate"),
             MarkupError::UnsupportedKind { .. } => code!("unsupported-kind"),
             MarkupError::ComponentName { .. } => code!("component-name"),
-            MarkupError::SourceTakesNoFact { .. } => code!("source-takes-no-fact"),
             MarkupError::NoEvent { .. } => code!("no-event"),
             MarkupError::OverrideOnOwned { .. } => code!("override-on-owned"),
             MarkupError::EventFoldedTwice { .. } => code!("event-folded-twice"),
@@ -164,7 +158,6 @@ impl Diagnostic for MarkupError {
                 ]
             }
             E::ComponentName { component, name } => texts![component, name],
-            E::SourceTakesNoFact { policy, aggregate } => texts![policy, aggregate],
             E::NoEvent { component } => texts![component],
             E::OverrideOnOwned {
                 event,
@@ -241,10 +234,6 @@ pub(super) fn samples() -> Vec<MarkupError> {
         E::ComponentName {
             component: text("component"),
             name: text("name"),
-        },
-        E::SourceTakesNoFact {
-            policy: text("policy"),
-            aggregate: text("aggregate"),
         },
         E::NoEvent {
             component: text("component"),

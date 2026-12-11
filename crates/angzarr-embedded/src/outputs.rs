@@ -190,6 +190,22 @@ impl<M> Outputs<M> {
         )
     }
 
+    /// These outputs as the router's `Output`s, each its root and its
+    /// payload in the arm its type declares, in order, to whichever
+    /// aggregate declares its type: a refusal callback's answer (decision
+    /// 14.140). Or why a root could not be derived: a bug of the callback.
+    pub fn into_outputs(self) -> Result<Vec<angzarr_router::cpb::Output>, Report> {
+        if let Some(error) = self.failed {
+            return Err(Report::of(&error));
+        }
+        Ok((self.sent.into_iter())
+            .map(|sent| match sent.fact {
+                true => angzarr_router::policy::fact(Some(sent.root), sent.payload),
+                false => angzarr_router::policy::command(Some(sent.root), sent.payload),
+            })
+            .collect())
+    }
+
     fn push<C: Sendable>(mut self, root: Uuid, input: &C) -> Self {
         self.sent.push(Sent {
             root,

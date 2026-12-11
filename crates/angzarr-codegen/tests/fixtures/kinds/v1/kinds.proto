@@ -221,6 +221,6 @@ message Tally {
 message LedgerAuditPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-ledger-audit"
-    policy: {output_aggregate: "audit" sends: "kinds.v1.RunAudit"}
+    policy: {output_aggregate: "audit" sends: ["kinds.v1.RunAudit", "kinds.v1.Arrived"]}
   };
 }

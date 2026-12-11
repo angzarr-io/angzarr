@@ -881,15 +881,23 @@ impl crate::Policy for Answering {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
-    fn on_refused(&self, _: &crate::Refused) -> Result<crate::Any, crate::markup::Report> {
-        Ok(crate::toys::AccountFact::PaymentReceived(0).to_any())
+    fn on_refused(
+        &self,
+        refused: &crate::Refused,
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
+        Ok(vec![crate::angzarr_router::policy::fact(
+            Some(refused.source_root()),
+            crate::toys::AccountFact::PaymentReceived(0).to_any(),
+        )])
     }
 }
 
 impl crate::toys::DeclaredPolicy for Answering {
     const NAME: &'static str = "answering";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
+    ];
 }
 
 /// A refused output's refusal fact replaces its command in the outbox, in
@@ -1550,18 +1558,26 @@ impl crate::Policy for Echoing {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
-    fn on_refused(&self, refused: &crate::Refused) -> Result<crate::Any, crate::markup::Report> {
+    fn on_refused(
+        &self,
+        refused: &crate::Refused,
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
         if refused.trigger().stream.is_none() || refused.meta().recorded_at.is_none() {
             return Err(crate::markup::Report::new("toy-echoing-no-trigger"));
         }
-        Ok(crate::toys::AccountFact::PaymentReceived(0).to_any())
+        Ok(vec![crate::angzarr_router::policy::fact(
+            Some(refused.source_root()),
+            crate::toys::AccountFact::PaymentReceived(0).to_any(),
+        )])
     }
 }
 
 impl crate::toys::DeclaredPolicy for Echoing {
     const NAME: &'static str = "answering";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
+    ];
 }
 
 /// A pending refused command is translated from its trigger as it was

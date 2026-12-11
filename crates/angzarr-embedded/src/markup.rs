@@ -60,7 +60,7 @@
 //!   [`type_url_of`], [`decode_message`]); running an aggregate's handler as
 //!   one decision ([`run_command`], [`run_rooted_command`], [`run_fact`];
 //!   an AGGREGATE_HANDLES command's handler through [`windowed`]);
-//!   a policy's answers ([`policy_answer`], [`translated_fact`]); a
+//!   a policy's answers ([`policy_answer`], [`refusal_answer`]); a
 //!   projector's run ([`projecting`]); a state's descriptor
 //!   ([`state_descriptor`]); and its snapshot as its anchor's wire type
 //!   ([`snapshot_wire`], [`restore_wire`]).
@@ -136,7 +136,8 @@ pub use angzarr_router::error::{Bug, BugExt};
 ///   expected sequence as sent, or a fact's origin), the input's identity:
 ///   `command_id` (a client's, the one the application minted, a policy's
 ///   derived one, or, for a fact, the one derived from its origin; a
-///   refusal fact's is the refused command's) and `correlation_id`, and,
+///   refusal callback's output's is derived from the refused command's)
+///   and `correlation_id`, and,
 ///   for a policy's input, its `causation`, the event the policy reacted
 ///   to. Nothing the router knows of the input is withheld, and nothing it
 ///   knows is kept twice.
@@ -620,6 +621,11 @@ pub use super::policy::{no_refusal_handler, CommandTarget, EventSource, Policy, 
 /// A process manager's compensation (angzarr decision 14.74): its steps,
 /// each paired in code with its undo, and the rollback built from them.
 pub use super::compensation::{Compensated, Compensation, UndoTargetsCommand};
+
+/// One output of a policy's answer as the router carries it (decision
+/// 14.78): a root, and a payload in the arm its type declares. What a
+/// refusal callback answers a list of ([`refusal_answer`]).
+pub use angzarr_router::cpb::Output;
 
 /// What a generated policy's reaction answers, and what generated code
 /// implements for it: see [`outputs`](super::outputs).
@@ -1475,52 +1481,16 @@ where
     handler(state, fact, &ctx)
 }
 
-/// What a policy's ReactToRefusal callback answers on
-/// success, for its source `S`: a fact `F` the source ingests
-/// ([`Ingests`]), the refusal translated, or a choice of such facts that
-/// implements it (angzarr-cli's generated `<Aggregate>Fact`). There is no
-/// declining and no pass-through (decision 14.89): a refusal the callback
-/// does not handle is its error, a bug. A callback answering anything else
-/// does not compile.
-pub trait Translation<S> {
-    /// The fact, packed.
-    fn fact(self) -> Any;
-}
-
-impl<S: Ingests<F>, F: DomainMessage> Translation<S> for F {
-    fn fact(self) -> Any {
-        pack_message(&self)
-    }
-}
-
-/// [`Translation`] for a policy of several sources (decision 14.118): any
-/// fact, since which source ingests it is the trigger's to say, and the
-/// trigger is known only when the refusal comes. Its aggregate holds it to
-/// what it ingests when it is recorded: a fact it does not take is the
-/// policy's bad output (C-1076).
-macro_rules! translations {
-    ($($source:ident),+) => {
-        impl<$($source: EventSource,)+ F: DomainMessage> Translation<($($source,)+)> for F {
-            fn fact(self) -> Any {
-                pack_message(&self)
-            }
-        }
-    };
-}
-
-translations!(A, B);
-translations!(A, B, C);
-translations!(A, B, C, D);
-
-/// A ReactToRefusal callback's answer as [`Policy::on_refused`] returns it: its
-/// fact, one the policy's source `S` ingests, packed; or its error as a
-/// [`Report`], whose code and args are the dead letter's `cause`.
-pub fn translated_fact<S, T: Translation<S>, E: coded_diagnostic::Diagnostic>(
-    answer: Result<T, E>,
-) -> Result<Any, Report> {
-    answer
-        .map(Translation::fact)
-        .map_err(|error| Report::of(&error))
+/// A ReactToRefusal callback's answer as [`Policy::on_refused`] returns it
+/// (decision 14.140): its outputs, each in the arm its type declares with
+/// the root of its stream, possibly none; or its error, or a root it could
+/// not derive, as a [`Report`], whose code and args are the dead letter's
+/// `cause`. The kernel addresses each to the aggregate its type's
+/// declaration names and checks it against the policy's `sends`.
+pub fn refusal_answer<M, E: coded_diagnostic::Diagnostic>(
+    answer: Result<Outputs<M>, E>,
+) -> Result<Vec<cpb::Output>, Report> {
+    answer.map_err(|error| Report::of(&error))?.into_outputs()
 }
 
 /// A policy's event handler's answer as

@@ -247,8 +247,10 @@ impl crate::Policy for Deeper {
 
 impl crate::toys::DeclaredPolicy for Deeper {
     const NAME: &'static str = "deeper";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
+    ];
 }
 
 /// No step cap and no depth limit (rule A21, C-1059): a chain of
@@ -904,8 +906,10 @@ impl crate::Policy for DepositsOnly {
 
 impl crate::toys::DeclaredPolicy for DepositsOnly {
     const NAME: &'static str = "deposits-only";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
+    ];
 }
 
 /// A policy's error is a bug its step cannot run past: the step is
@@ -1357,8 +1361,10 @@ impl crate::Policy for TwoLedgers {
 
 impl crate::toys::DeclaredPolicy for TwoLedgers {
     const NAME: &'static str = "two-ledgers";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
+    ];
 }
 
 /// The root of the `n`th of [`TwoLedgers`]' ledgers.
@@ -1667,16 +1673,24 @@ impl crate::Policy for AnsweringBookkeeping {
         crate::Policy::on_event(&Bookkeeping, event, ctx)
     }
 
-    fn on_refused(&self, refused: &crate::Refused) -> Result<crate::Any, crate::markup::Report> {
+    fn on_refused(
+        &self,
+        refused: &crate::Refused,
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
         self.0.lock().unwrap().push(refused.clone());
-        Ok(crate::toys::AccountFact::PaymentReceived(0).to_any())
+        Ok(vec![crate::angzarr_router::policy::fact(
+            Some(refused.source_root()),
+            crate::toys::AccountFact::PaymentReceived(0).to_any(),
+        )])
     }
 }
 
 impl crate::toys::DeclaredPolicy for AnsweringBookkeeping {
     const NAME: &'static str = "answering-bookkeeping";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
+    ];
 }
 
 /// As [`Bookkeeping`], translating refusals; but a refusal of a record for
@@ -1695,7 +1709,10 @@ impl crate::Policy for UnansweringBookkeeping {
         crate::Policy::on_event(&Bookkeeping, event, ctx)
     }
 
-    fn on_refused(&self, refused: &crate::Refused) -> Result<crate::Any, crate::markup::Report> {
+    fn on_refused(
+        &self,
+        refused: &crate::Refused,
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
         Err(crate::markup::Report::new("toy-unanswerable-refusal").arg(
             "trigger",
             refused
@@ -1709,8 +1726,10 @@ impl crate::Policy for UnansweringBookkeeping {
 
 impl crate::toys::DeclaredPolicy for UnansweringBookkeeping {
     const NAME: &'static str = "unanswering-bookkeeping";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
+    ];
 }
 
 /// A policy's ReactToRefusal callback reads the refused command whole, as it

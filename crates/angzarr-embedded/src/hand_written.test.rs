@@ -1049,18 +1049,6 @@ fn an_aggregate_is_its_own_event_source() {
     );
 }
 
-/// A ReactToRefusal callback's fact for a child-hosted source is checked
-/// against what the source's event set says it ingests, and packs as any
-/// fact does.
-#[test]
-fn a_fact_for_a_child_hosted_source_packs_as_any_fact() {
-    let fact = markup::translated_fact::<Player, Noted, Infallible>(Ok(Noted));
-    assert_eq!(
-        fact.ok().map(|any| any.type_url),
-        Some("/toy.counter.v1.Noted".to_string())
-    );
-}
-
 /// The re-fold digest of an aggregate that takes no snapshot (the counter,
 /// whose state offers none) lists its streams with their heads, and no state: it
 /// has no form of one to show, and a stand-in would compare nothing

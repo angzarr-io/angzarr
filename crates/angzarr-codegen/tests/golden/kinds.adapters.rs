@@ -736,7 +736,10 @@ pub mod adapters {
                 .into_commands()
                 .map_err(|underived| Report::of(&underived))
         }
-        fn refused(&self, refused: &Refused) -> ::core::result::Result<LedgerFact, Bug> {
+        fn refused(
+            &self,
+            refused: &Refused,
+        ) -> ::core::result::Result<Outputs<LedgerAuditPolicyRefusalSends>, Bug> {
             let (command, refusal) = LedgerAuditPolicyRefusal::read(refused)?;
             crate::domain::LedgerAuditPolicy::refused(&self.0, command, refusal, refused)
         }
@@ -749,14 +752,10 @@ pub mod adapters {
             &self,
             refused: &::angzarr_embedded::markup::Refused,
         ) -> ::core::result::Result<
-            ::angzarr_embedded::Any,
+            ::std::vec::Vec<::angzarr_embedded::markup::Output>,
             ::angzarr_embedded::markup::Report,
         > {
-            ::angzarr_embedded::markup::translated_fact::<
-                <Self as ::angzarr_embedded::markup::Policy>::Sources,
-                _,
-                _,
-            >(Self::refused(self, refused))
+            ::angzarr_embedded::markup::refusal_answer(Self::refused(self, refused))
         }
         fn on_event(
             &self,

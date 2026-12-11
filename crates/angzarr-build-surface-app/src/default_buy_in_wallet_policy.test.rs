@@ -2,6 +2,8 @@
 //! interface method called on the implementation, and a refused hold
 //! flowing back to the buy-in through the generated registration.
 
+use angzarr_embedded::angzarr_router::cpb::Output;
+use angzarr_embedded::angzarr_router::policy::fact;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::v1::{
     CommandBook, CommandPage, Cover, EventMeta, EventRef, Produced, Sequence, Uuid, command_page,
@@ -56,16 +58,24 @@ fn hold_refused(cents: i64, refusal: Any) -> Refused {
 }
 
 /// The callback's answer to `refused`, its command and refusal read as
-/// the generated choices the policy declares.
-fn answer(refused: &Refused) -> Result<BuyInFact, Bug> {
+/// the generated choices the policy declares, as the outputs it sends.
+fn answer(refused: &Refused) -> Result<Vec<Output>, Bug> {
     let (command, refusal) = BuyInWalletPolicyRefusal::read(refused)?;
-    DefaultBuyInWalletPolicy.refused(command, refusal, refused)
+    let outputs = DefaultBuyInWalletPolicy.refused(command, refusal, refused)?;
+    Ok(outputs.into_outputs().expect("every root derived"))
+}
+
+/// The buy-in's `HoldLost` of `short`, sent back to the trigger's buy-in.
+fn lost(short: i64) -> Vec<Output> {
+    let buy_in = Uuid::from_bytes([0x0c; 16]);
+    vec![fact(Some(buy_in), any(HoldLost { short }))]
 }
 
 /// The refusal callback is handed the refused command and its typed
 /// refusal, each as the generated choice the policy declares, read from
-/// the answer, and answers the source's own fact, the buy-in's
-/// `HoldLost`; run by the generated registration, a hold the wallet
+/// the answer, and answers outputs (decision 14.140): here the source's
+/// own fact, the buy-in's `HoldLost`, sent to the trigger's buy-in, which
+/// its sends lists; run by the generated registration, a hold the wallet
 /// refuses comes back to the buy-in as that fact, which it records.
 #[test]
 fn the_refused_callback_answers_the_sources_own_fact() {
@@ -80,7 +90,7 @@ fn the_refused_callback_answers_the_sources_own_fact() {
             BuyInWalletPolicyRefusal::InsufficientFunds(InsufficientFunds { short: 20 }),
         ))
     );
-    assert_eq!(answer(&refused), Ok(HoldLost { short: 20 }.into()));
+    assert_eq!(answer(&refused), Ok(lost(20)));
 
     let mut registry = Registry::new();
     crate::register(&mut registry).unwrap();
@@ -106,17 +116,13 @@ fn the_refused_callback_answers_the_sources_own_fact() {
     assert_eq!(recorded, Some(any(BuyInFailed { short: 20 })));
 }
 
-/// The callback answers a choice of the source's facts
-/// (`BuyInFact`): a refusal it has a fact for translates into that
-/// fact; one it has none for is its error, a `Bug`, as there is no
-/// declining.
+/// The callback answers outputs over what its sends lists: a refusal it
+/// has an answer for is answered; one it has none for is its error, a
+/// `Bug`, as there is no declining.
 #[test]
-fn a_callback_answering_a_choice_of_facts_translates_or_fails() {
+fn a_callback_answers_or_fails() {
     let funds = hold_refused(30, any(InsufficientFunds { short: 20 }));
-    assert_eq!(
-        answer(&funds),
-        Ok(BuyInFact::HoldLost(HoldLost { short: 20 }))
-    );
+    assert_eq!(answer(&funds), Ok(lost(20)));
     let closed = hold_refused(30, any(WalletClosed {}));
     let error = answer(&closed).expect_err("a refusal it has no fact for");
     assert_eq!(error.code(), "surface-untranslated");
@@ -167,7 +173,7 @@ impl BuyInWalletPolicy for HalfHold {
         _command: BuyInWalletPolicyCommand,
         _refusal: BuyInWalletPolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<BuyInFact, Bug> {
+    ) -> Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug> {
         Err(Bug::new("surface-half-hold-refused"))
     }
 }
@@ -199,4 +205,57 @@ fn a_second_implementation_sends_what_the_proto_declares() {
     let last = pages(&store, &wallet).unwrap().pop().unwrap();
     let recorded = angzarr_embedded::angzarr_router::page_event(&last).cloned();
     assert_eq!(recorded, Some(any(Held { cents: 4 })));
+}
+
+/// A policy that answers a refused hold with nothing: its refusal callback
+/// may answer no output (decision 14.140), and nothing is sent to the
+/// source unless it answers it.
+struct Shrugs;
+
+impl BuyInWalletPolicy for Shrugs {
+    fn buy_in_started(
+        &self,
+        event: &BuyInStarted,
+        ctx: &PolicyContext,
+    ) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+        DefaultBuyInWalletPolicy.buy_in_started(event, ctx)
+    }
+
+    fn refused(
+        &self,
+        _command: BuyInWalletPolicyCommand,
+        _refusal: BuyInWalletPolicyRefusal,
+        _ctx: &Refused,
+    ) -> Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug> {
+        Ok(Outputs::new())
+    }
+}
+
+/// A refusal answered with no output is answered: the buy-in records only
+/// its start, nothing is dead-lettered, and the call is accepted.
+#[test]
+fn a_refusal_answered_with_nothing_sends_nothing() {
+    let mut registry = Registry::new();
+    crate::register_wallet(&mut registry, crate::default_wallet::DefaultWallet::default).unwrap();
+    crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default).unwrap();
+    crate::register_buy_in_wallet_policy(&mut registry, Shrugs).unwrap();
+    let store = Mem::new();
+    accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
+    let buy_in = Uuid::from_bytes([0x0c; 16]);
+    let start = StartBuyIn {
+        wallet: root().value.to_vec(),
+        cents: 30,
+    };
+    let mut book = send("buyin", 2, any(start), Some(buy_in.clone()));
+    book.cover.as_mut().unwrap().root = Some(buy_in.clone());
+    let log = MemoryDeadLetters::new();
+    let started = handle::<adapters::BuyIn>(&store, &registry, &log, 2, book);
+    assert!(matches!(started, Ok(Answer::Accepted(_))), "{started:?}");
+    assert!(log.letters().is_empty(), "{:?}", log.letters());
+    let cover = Cover {
+        aggregate: "buyin".to_string(),
+        root: Some(buy_in),
+        edition: None,
+    };
+    assert_eq!(pages(&store, &cover).unwrap().len(), 1, "only its start");
 }
