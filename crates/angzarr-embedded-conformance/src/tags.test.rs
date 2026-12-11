@@ -168,12 +168,13 @@ const SLICE_7D_DECLARATIONS: Tag = Tag {
 };
 
 /// A fact failing for a transient cause, retried within the longer bound,
-/// then dead-lettered as `rejected_fact` (decision 14.148): the kernel
-/// parks a fact its destination's bug fails at the retry cap (decision
-/// 14.147), but holds one failing for a transient cause with no bound.
+/// then dead-lettered as `rejected_fact` (decisions 14.148 and 14.149):
+/// the kernel parks a fact its destination's bug fails at the retry cap
+/// (decision 14.147); the transient bound is built with policies on their
+/// own tasks (task gloomy-widget).
 const SLICE_7D_FACT_STALL: Tag = Tag {
     name: "unbound_fact_stall",
-    why: "slice 7d: a transient cause's longer bound (the fact retry window) is not kept: a fact failing for one is held with no bound; where the window's clock lives in an in-process kernel is escalated",
+    why: "transient bound built with policies on their own tasks (gloomy-widget)",
 };
 
 /// angzarr-embedded takes no event book from outside: every book it hands
