@@ -654,8 +654,8 @@ fn test_each_handler_is_marked_and_typed_by_its_messages_option() {
 /// over the implementation it wraps, its first (`Default<Component>`, the
 /// scaffold's) by default, so another implementation of the interface is
 /// registered without editing generated code; every kernel impl is over
-/// any implementation, and `register` names the adapter alone, its
-/// default taken.
+/// any implementation, and the generated registration names the adapter
+/// over the implementation it is handed.
 #[test]
 fn test_each_adapter_is_generic_over_its_implementation_its_first_by_default() {
     let source = squash(&adapters(&descriptors(BUYIN), BUYIN, &[]).unwrap());
@@ -681,7 +681,7 @@ fn test_each_adapter_is_generic_over_its_implementation_its_first_by_default() {
         squash(&angzarr_codegen::register(&descriptors(BUYIN), BUYIN, &[], "1.0.0").unwrap());
     assert!(
         register.contains(&squash(
-            "registry.aggregate::<crate::adapters::Wallet>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS, \"wallet\")?, <crate::adapters::Wallet>::default)?;"
+            "registry.aggregate::<crate::adapters::Wallet<I>>(::angzarr_embedded::GeneratedDescriptors::descriptor(REGISTER_DESCRIPTORS, \"wallet\")?, move || crate::adapters::Wallet(implementation()))?;"
         )),
         "{register}"
     );

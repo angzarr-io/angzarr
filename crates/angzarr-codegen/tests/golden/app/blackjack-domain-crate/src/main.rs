@@ -3,9 +3,14 @@
 //! component angzarr.yaml serves from a child process launched by the host,
 //! the in-process ones it lists registered by the generated `register()`,
 //! then the driver (`src/driver.rs`). Written once by `angzarr scaffold app`
-//! and yours from then on: add your modules here. The generated layer (the
-//! wire types, the domain layer, the adapters and `register()`) is
-//! `angzarr-app.rs`, which build.rs writes into OUT_DIR every build.
+//! and yours from then on: add your modules here, or start the application
+//! your own way. The generated layer (the wire types, the domain layer, the
+//! adapters, `register()` over each component's first implementation and
+//! `register_<component>(registry, implementation)` over one you build with
+//! what it depends on) is `angzarr-app.rs`, which build.rs writes into
+//! OUT_DIR every build; a host with a main of its own includes it and hands
+//! a registration of its own to `angzarr_embedded_host::run_with`, or to
+//! `App::builder`.
 
 include!(concat!(env!("OUT_DIR"), "/angzarr-app.rs"));
 

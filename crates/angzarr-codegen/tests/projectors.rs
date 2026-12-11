@@ -32,10 +32,9 @@ fn test_the_projector_adapter_projects_every_source_under_its_name() {
     );
     let register = register(&common::descriptors(&[KINDS]), &[KINDS], &[], "1.0.0").unwrap();
     assert!(
-        register
-            .split_whitespace()
-            .collect::<String>()
-            .contains("\"projector-ledger-view\",)?,<crate::adapters::LedgerView>::default(),)?;"),
+        register.split_whitespace().collect::<String>().contains(
+            "\"projector-ledger-view\",)?,crate::adapters::LedgerView(implementation),)?;"
+        ),
         "{register}"
     );
 }

@@ -33,28 +33,49 @@ pub fn any<M: DomainMessage>(message: M) -> Any {
     markup::pack_message(&message)
 }
 
-/// The generated aggregates, each by its generated descriptor, the wallet
-/// built with `config` by its factory, and the tally, written by hand, by
-/// its proto name.
+/// The generated aggregates, each registered by its generated function,
+/// the wallet's handed a factory of its implementation built with
+/// `config` (the dependency the host builds, IoC audit F23), and the
+/// tally, written by hand, by its proto name.
 pub fn configured(config: WalletConfig) -> Registry {
     use angzarr_embedded::GeneratedDescriptors as _;
     let mut registry = Registry::new();
-    let described = |name: &str| crate::descriptors::DESCRIPTORS.descriptor(name).unwrap();
+    crate::register_wallet(&mut registry, move || DefaultWallet::with(config.clone())).unwrap();
+    crate::register_lamp(&mut registry, crate::default_lamp::DefaultLamp::default).unwrap();
+    crate::register_pot(&mut registry, crate::default_pot::DefaultPot::default).unwrap();
     registry
-        .aggregate::<adapters::Wallet>(described("wallet"), move || {
-            adapters::Wallet(DefaultWallet::with(config.clone()))
-        })
-        .unwrap()
-        .aggregate::<adapters::Lamp>(described("lamp"), <adapters::Lamp>::default)
-        .unwrap()
-        .aggregate::<adapters::Pot>(described("pot"), <adapters::Pot>::default)
-        .unwrap()
         .register::<crate::tally::Tally>(
-            described("tally"),
+            crate::descriptors::DESCRIPTORS.descriptor("tally").unwrap(),
             Upcaster::new("tally-upcaster", "tally"),
             crate::tally::handlers,
         )
         .unwrap();
+    registry
+}
+
+/// The projectors the host builds, each with the port it writes to.
+#[derive(Default)]
+pub struct Projectors {
+    pub balances: crate::default_balances::DefaultBalances,
+    pub lights: crate::default_lights::DefaultLights,
+}
+
+/// Every generated component, each registered by its generated function
+/// (IoC audit F23): the projectors the ones `projectors` holds, built by
+/// the test with the ports it reads, every other its first implementation.
+pub fn generated_with(projectors: Projectors) -> Registry {
+    let mut registry = Registry::new();
+    crate::register_wallet(&mut registry, DefaultWallet::default).unwrap();
+    crate::register_lamp(&mut registry, crate::default_lamp::DefaultLamp::default).unwrap();
+    crate::register_pot(&mut registry, crate::default_pot::DefaultPot::default).unwrap();
+    crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default).unwrap();
+    crate::register_buy_in_wallet_policy(
+        &mut registry,
+        crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy::default(),
+    )
+    .unwrap();
+    crate::register_balances(&mut registry, projectors.balances).unwrap();
+    crate::register_lights(&mut registry, projectors.lights).unwrap();
     registry
 }
 

@@ -1,5 +1,5 @@
 //! The balances projector on the generated surface, registered by the
-//! generated `register()`: run after the commit by the kernel, one
+//! generated registration: run after the commit by the kernel, one
 //! instance for every stream, the events its interface lists alone, and
 //! its `Bug` dead-lettered; or caught up from the store, built from its
 //! generated descriptor.
@@ -17,13 +17,15 @@ use super::*;
 use crate::adapters;
 use crate::fixtures::*;
 
-/// The generated registration, its balances projector writing to this
-/// thread's port, which it returns.
+/// The generated registration, the balances projector handed a port the
+/// test holds, which it returns.
 fn registered() -> (Registry, BalancePort) {
-    let port = BalancePort::of_this_thread();
-    let mut registry = Registry::new();
-    crate::register(&mut registry).unwrap();
-    (registry, port)
+    let port = BalancePort::default();
+    let projectors = Projectors {
+        balances: DefaultBalances::writing_to(&port),
+        ..Projectors::default()
+    };
+    (generated_with(projectors), port)
 }
 
 /// One instance per process: two streams' deposits reach the same

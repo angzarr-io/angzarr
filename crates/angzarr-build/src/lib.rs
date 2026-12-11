@@ -196,10 +196,12 @@ pub fn json_into(
     write(fs, &path, source)
 }
 
-/// The generated `register(&mut Registry)` for every component in
-/// `protos` (`angzarr-register.rs` in `OUT_DIR`), for the crate root to
-/// `include!`: each registered with its generated descriptor, at the
-/// crate's version.
+/// The generated registration of every component in `protos`
+/// (`angzarr-register.rs` in `OUT_DIR`), for the crate root to `include!`:
+/// per component `register_<component>(registry, implementation)`, its
+/// adapter over the implementation the host builds, and
+/// `register(&mut Registry)`, every one over its first implementation;
+/// each with its generated descriptor, at the crate's version.
 pub fn register(
     protos: &[&str],
     includes: &Includes<'_>,
@@ -225,8 +227,42 @@ pub fn register_into(
     remote: &[&str],
     rules_version: &str,
 ) -> Result<(), BuildError> {
+    register_with_into(fs, out, protos, includes, remote, rules_version, &[])
+}
+
+/// [`register`], each component's interface read in its package's domain
+/// layer at the Rust path `domain` names for it, as [`adapters_with`]
+/// reads them: the registration of an application whose layers
+/// [`markup_domain_with`] placed.
+pub fn register_with(
+    protos: &[&str],
+    includes: &Includes<'_>,
+    remote: &[&str],
+    domain: &[(&str, &str)],
+) -> Result<(), BuildError> {
+    register_with_into(
+        &host_fs()?,
+        &out_dir()?,
+        protos,
+        includes,
+        remote,
+        &rules_version(),
+        domain,
+    )
+}
+
+/// [`register_with`], into `out`, its descriptors at `rules_version`.
+pub fn register_with_into(
+    fs: &dyn Fs,
+    out: &Path,
+    protos: &[&str],
+    includes: &Includes<'_>,
+    remote: &[&str],
+    rules_version: &str,
+    domain: &[(&str, &str)],
+) -> Result<(), BuildError> {
     let bytes = build_descriptors(fs, out, protos, includes)?;
-    let source = angzarr_codegen::register(&bytes, protos, remote, rules_version)
+    let source = angzarr_codegen::register_with(&bytes, protos, remote, rules_version, domain)
         .map_err(BuildError::Codegen)?;
     let path = out.join("angzarr-register.rs");
     write(fs, &path, source)

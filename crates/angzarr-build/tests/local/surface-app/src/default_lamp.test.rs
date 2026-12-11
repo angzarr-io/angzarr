@@ -83,20 +83,14 @@ impl Lamp for Flickering {
 
 /// The generated adapter is generic over its implementation, its first
 /// (`DefaultLamp`) by default (Scheme A): another implementation of the
-/// interface registers under the same generated descriptor, through the
-/// same adapter, and decides in its place, with no generated code edited.
+/// interface registers by the generated `register_lamp`, under the same
+/// generated descriptor and through the same adapter, and decides in its
+/// place, with no generated code edited.
 /// Run twice, the default records the switch once and the other twice.
 #[test]
 fn another_implementation_registers_through_the_generic_adapter() {
-    use angzarr_embedded::GeneratedDescriptors as _;
-    let descriptor = || crate::descriptors::DESCRIPTORS.descriptor("lamp").unwrap();
     let mut flickering = angzarr_embedded::Registry::new();
-    flickering
-        .aggregate::<adapters::Lamp<Flickering>>(
-            descriptor(),
-            <adapters::Lamp<Flickering>>::default,
-        )
-        .unwrap();
+    crate::register_lamp(&mut flickering, || Flickering).unwrap();
     let mut other = stream::<adapters::Lamp<Flickering>>();
     let mut first = stream::<adapters::Lamp>();
     let default = registry();

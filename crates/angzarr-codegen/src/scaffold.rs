@@ -32,7 +32,7 @@ use quote::{format_ident, quote};
 use crate::common::{refusal_choice_name, sent, sent_refusals, snake};
 use crate::error::{CodegenError, UseError};
 use crate::model::{self, ALL_KINDS, Component, ComponentKind, Input, owner};
-use crate::rust::{RUNTIME, ident, root};
+use crate::rust::{ident, root};
 use crate::{Generated, generate};
 
 /// One file of a scaffold.
@@ -1055,7 +1055,7 @@ fn first_message(sig: &syn::Signature) -> Option<(String, String)> {
 /// The components of an application in `files`, with `remote` the aggregates
 /// served by a child process: every aggregate and process manager, and
 /// every policy whose two aggregates are owned among them.
-fn application(components: &[Component]) -> Vec<&Component> {
+pub(crate) fn application(components: &[Component]) -> Vec<&Component> {
     components
         .iter()
         .filter(|c| c.kind != ComponentKind::Policy || c.is_connected(components))
@@ -1177,13 +1177,17 @@ pub fn adapters_with(
 }
 
 /// The domain layer of a package no path is given for.
-const DOMAIN: &str = "crate::domain";
+pub(crate) const DOMAIN: &str = "crate::domain";
 /// The wire types of a package no path is given for.
 const WIRE: &str = "crate::wire";
 
 /// The Rust path `paths` names for `package`, when it parses as a path,
 /// else `default`.
-fn rust_path<'a>(paths: &[(&'a str, &'a str)], package: &str, default: &'a str) -> &'a str {
+pub(crate) fn rust_path<'a>(
+    paths: &[(&'a str, &'a str)],
+    package: &str,
+    default: &'a str,
+) -> &'a str {
     paths
         .iter()
         .find(|(p, rust)| *p == package && syn::parse_str::<syn::Path>(rust).is_ok())
@@ -1710,114 +1714,6 @@ fn projector_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
 
         #kernel
     }
-}
-
-/// The generated `register(&mut Registry)`: every adapter of the
-/// application declared in `files` registered with the runtime, each with
-/// its generated descriptor at `rules_version`, the `remote` aggregates
-/// (served by a child process) left to the host.
-pub fn register(
-    descriptor_set: &[u8],
-    files: &[&str],
-    remote: &[&str],
-    rules_version: &str,
-) -> Result<String, CodegenError> {
-    registration(descriptor_set, files, rules_version, &|c: &Component| {
-        c.kind == ComponentKind::Policy || !remote.contains(&c.aggregate.as_str())
-    })
-}
-
-/// The generated `register(&mut Registry)` of the components of `files`
-/// named in `names` alone (by [`crate::component_name`]): what an
-/// application's host config lists in process.
-pub fn register_only(
-    descriptor_set: &[u8],
-    files: &[&str],
-    names: &[&str],
-    rules_version: &str,
-) -> Result<String, CodegenError> {
-    registration(descriptor_set, files, rules_version, &|c: &Component| {
-        names.contains(&c.component_name.as_str())
-    })
-}
-
-/// Each kept component of the application registered with its generated
-/// descriptor (ruling R9: the proto is the only declaration), held in a
-/// table local to `register`, so it needs nothing else included and names
-/// nothing beside it.
-fn registration(
-    descriptor_set: &[u8],
-    files: &[&str],
-    rules_version: &str,
-    keep: &dyn Fn(&Component) -> bool,
-) -> Result<String, CodegenError> {
-    let (components, descriptors): (Vec<Component>, Vec<crate::descriptor::Descriptor>) =
-        crate::descriptor::build(descriptor_set, files, rules_version)?
-            .into_iter()
-            .unzip();
-    let kept: Vec<&Component> = application(&components)
-        .into_iter()
-        .filter(|c| keep(c))
-        .collect();
-    let root = root();
-    let entries = descriptors
-        .iter()
-        .filter(|d| kept.iter().any(|c| c.component_name == d.name))
-        .map(|d| {
-            let name = &d.name;
-            let bytes = proc_macro2::Literal::byte_string(&d.encoded);
-            quote!((#name, #bytes))
-        });
-    let registrations = kept
-        .iter()
-        .map(|component| {
-            let name = ident(&component.name);
-            let ty = quote!(crate::adapters::#name);
-            let component_name = &component.component_name;
-            let descriptor =
-                quote!(#root::GeneratedDescriptors::descriptor(DESCRIPTORS, #component_name)?);
-            match component.kind {
-                ComponentKind::Aggregate | ComponentKind::ProcessManager => {
-                    quote!(registry.aggregate::<#ty>(#descriptor, <#ty>::default)?;)
-                }
-                ComponentKind::Policy => quote!(registry.policy(#descriptor, <#ty>::default())?;),
-                ComponentKind::Projector => {
-                    quote!(registry.projector(#descriptor, <#ty>::default())?;)
-                }
-            }
-        })
-        .collect::<Vec<_>>();
-    // Every aggregate remote leaves the body empty: the registry is still
-    // taken, for one signature, and bound so the build warns of nothing.
-    let unused = registrations.is_empty().then(|| quote!(let _ = registry;));
-    let table = (!registrations.is_empty()).then(|| {
-        quote! {
-            const DESCRIPTORS: &[(&str, &[u8])] = &[#(#entries),*];
-        }
-    });
-    let doc = [
-        format!(" Registers every component of the project with {RUNTIME}, which dispatches"),
-        " each through angzarr-router: an application calls this once, at startup.".to_string(),
-        " Each is registered with its generated descriptor, built from its protos at".to_string(),
-        format!(" this build's version, {rules_version:?}: the proto is its only declaration."),
-        " Refused as the registry refuses a component: one registered twice, say.".to_string(),
-    ];
-    let source = file(quote! {
-        #(#[doc = #doc])*
-        pub fn register(registry: &mut #root::Registry) -> ::core::result::Result<(), #root::Misconfigured> {
-            #table
-            #unused
-            #(#registrations)*
-            ::core::result::Result::Ok(())
-        }
-    });
-    Ok(crate::headed(
-        ".rs",
-        format!(
-            "// @generated by angzarr-codegen from {}. Do not edit.\n\n{source}",
-            files.join(", ")
-        ),
-    ))
 }
 
 /// The domain layer for marked-up components: the domain types, their wire

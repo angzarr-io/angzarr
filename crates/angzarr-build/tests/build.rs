@@ -6,8 +6,8 @@ use std::path::Path;
 
 use angzarr_build::{
     BuildError, Existing, Includes, LayerPaths, ScaffoldConfig, Scaffolded, adapters_into,
-    adapters_with_into, json_into, markup_domain_into, markup_domain_with_into, scaffold_with_into,
-    wire_into, wire_with_into,
+    adapters_with_into, json_into, markup_domain_into, markup_domain_with_into, register_with_into,
+    scaffold_with_into, wire_into, wire_with_into,
 };
 
 use test_dir::TestDir;
@@ -125,6 +125,38 @@ fn test_adapters_with_into_reads_each_packages_layer_at_its_path() {
     let source = read();
     assert!(source.contains("use crate::domain::*;"), "{source}");
     assert!(!source.contains("crate::order::"), "{source}");
+}
+
+/// The registration of an application whose layers are placed apart: each
+/// component's function takes an implementation of its interface where its
+/// package's layer is, as the adapters read it, or the registration would
+/// not compile beside them.
+#[test]
+fn test_register_with_into_reads_each_packages_interface_at_its_path() {
+    let out = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-register-with"));
+    let domain = [
+        ("shapes.catalog.v1", "crate::catalog"),
+        ("shapes.order.v1", "crate::order"),
+    ];
+    register_with_into(
+        &real_fs(),
+        &out,
+        SHAPES,
+        &Includes::embedded(&[&fixtures()]),
+        &[],
+        "1.0.0",
+        &domain,
+    )
+    .unwrap();
+    let source = std::fs::read_to_string(out.join("angzarr-register.rs")).unwrap();
+    assert!(
+        source.contains("pub fn register_order<I: crate::order::Order>("),
+        "{source}"
+    );
+    assert!(
+        source.contains("pub fn register_catalog<I: crate::catalog::Catalog>("),
+        "{source}"
+    );
 }
 
 /// The scaffold, each component's implementation importing its package's

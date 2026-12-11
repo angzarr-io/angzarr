@@ -1,8 +1,8 @@
 //! DefaultBalances: a projector of the wallet's deposits alone, writing each
-//! to its port, numbered by how many this instance has written. The
-//! generated `register()` builds it by `Default`, so its port is the one
-//! of the thread that registers it ([`BalancePort::of_this_thread`]): a
-//! test reads what the projector the generated registration built wrote.
+//! to its port, numbered by how many this instance has written. The port
+//! is its dependency: the host builds it and hands the projector to the
+//! generated `register_balances` (IoC audit F23); built by `Default`, as
+//! the generated `register()` builds it, it writes to a port of its own.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,27 +16,17 @@ pub struct BalancePort {
     pub fail: Arc<AtomicBool>,
 }
 
-impl BalancePort {
-    /// This thread's port: every projector built on it writes here.
-    pub fn of_this_thread() -> BalancePort {
-        thread_local! {
-            static PORT: BalancePort = BalancePort::default();
-        }
-        PORT.with(BalancePort::clone)
-    }
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DefaultBalances {
     pub port: BalancePort,
     pub written: u32,
 }
 
-/// A projector writing to this thread's port, none written yet.
-impl Default for DefaultBalances {
-    fn default() -> Self {
+impl DefaultBalances {
+    /// A projector writing to `port`, none written yet.
+    pub fn writing_to(port: &BalancePort) -> DefaultBalances {
         DefaultBalances {
-            port: BalancePort::of_this_thread(),
+            port: port.clone(),
             written: 0,
         }
     }

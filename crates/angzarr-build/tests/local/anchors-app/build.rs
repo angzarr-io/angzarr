@@ -29,5 +29,5 @@ fn main() -> Result<(), angzarr_build::BuildError> {
         DOMAIN,
     )?;
     angzarr_build::adapters_with(PROTOS, &INCLUDES, &[], DOMAIN)?;
-    angzarr_build::register(PROTOS, &INCLUDES, &[])
+    angzarr_build::register_with(PROTOS, &INCLUDES, &[], DOMAIN)
 }

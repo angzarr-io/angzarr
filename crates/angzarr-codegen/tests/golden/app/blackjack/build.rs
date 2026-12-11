@@ -6,7 +6,9 @@
 //! the adapters, the descriptors and `register()`,
 //! from the protos and angzarr.yaml; an aggregate angzarr.yaml serves from a
 //! child process is its command and event sets, and `register()`
-//! registers the in-process components angzarr.yaml lists.
+//! registers the in-process components angzarr.yaml lists. A crate with a
+//! build script of its own makes this call from it instead of running
+//! `angzarr scaffold app`, which would rewrite it.
 
 const PROTOS: &[&str] = &[
     "io/angzarr/examples/v1/table.proto",
