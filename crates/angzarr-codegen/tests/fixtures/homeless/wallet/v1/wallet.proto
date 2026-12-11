@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+// An aggregate whose command and fact (ledger/v1) are declared outside its
+// package (decision 14.154).
+package homeless.wallet.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message WalletState {
+  option (io.angzarr.v1.component) = {
+    component_name: "wallet"
+    aggregate: {aggregate: "wallet"}
+  };
+}
+
+message FundsHeld {
+  option (io.angzarr.v1.event) = {component: "homeless.wallet.v1.WalletState"};
+}

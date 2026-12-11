@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+// A fact of homeless.wallet.v1's aggregate, declared outside its package.
+package homeless.ledger.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message FundsDeposited {
+  option (io.angzarr.v1.fact) = {
+    component: "homeless.wallet.v1.WalletState"
+    emits: ["homeless.wallet.v1.FundsHeld"]
+  };
+}

@@ -48,6 +48,7 @@ idle-component = { $component } is named by no (command), (fact) or (event) entr
 no-starting-input = { $component } is a process manager listing no starting_types: it can never start an instance
 no-output-aggregate = the policy { $component } declares no output_aggregate; declare its one destination
 foreign-refusal = { $command } refuses { $refusal }, a message of another aggregate's package; refuse with the command's own aggregate's types
+foreign-input = the { $kind } { $message } is declared in { $package }, not in its aggregate's package { $aggregate_package }; declare it there
 no-event = { $component } names no event: an event handler handles the events its (event) entries name; add one
 override-on-owned = the (event) entry of { $component } for { $event } sets the aggregate { $aggregate }, but the event has an owner in the descriptor set; the override is for an owner outside it, so remove it
 event-folded-twice = { $event } is folded by two stateful components, { $first } and { $second }; one component folds an event, the aggregate that records it or the process manager whose own event it is

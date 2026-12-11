@@ -6,8 +6,8 @@
 mod common;
 
 use angzarr_codegen::{
-    CodegenError, ScaffoldConfig, UseError, adapters_with, markup_domain_with, register_with,
-    scaffold_with,
+    CodegenError, MarkupError, ScaffoldConfig, UseError, adapters_with, markup_domain_with,
+    register_with, scaffold_with,
 };
 use common::{descriptors, squash};
 
@@ -230,4 +230,34 @@ fn test_an_ordinary_generation_refuses_two_policies_of_one_name() {
         scaffold_with(&set, TWIN, &wire, &domain, &ScaffoldConfig::default()).unwrap_err(),
         taken
     );
+}
+
+/// A command or a fact declared outside its aggregate's package: the
+/// aggregate's own command and output choices, generated in its package's
+/// layer, would name a type of another layer bare and not compile.
+/// Generation refuses it, naming the message and both packages (decision
+/// 14.154).
+#[test]
+fn test_a_command_or_fact_outside_its_aggregates_package_is_refused() {
+    for (input, message, kind) in [
+        ("command", "homeless.ledger.v1.HoldFunds", "command"),
+        ("fact", "homeless.ledger.v1.FundsDeposited", "fact"),
+    ] {
+        let input = format!("homeless/ledger/v1/{input}.proto");
+        let files = ["homeless/wallet/v1/wallet.proto", input.as_str()];
+        let set = descriptors(&files);
+        let domain = [
+            ("homeless.wallet.v1", "crate::domain::wallet"),
+            ("homeless.ledger.v1", "crate::domain::ledger"),
+        ];
+        assert_eq!(
+            adapters_with(&set, &files, &[], &domain).unwrap_err(),
+            CodegenError::Markup(MarkupError::ForeignInput {
+                message: message.to_string(),
+                kind: kind.to_string(),
+                package: "homeless.ledger.v1".to_string(),
+                aggregate_package: "homeless.wallet.v1".to_string(),
+            })
+        );
+    }
 }

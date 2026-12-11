@@ -41,8 +41,18 @@ pub enum MarkupError {
     /// A policy declaring no `output_aggregate`: its one destination (C-0582).
     NoOutputAggregate { component: String },
     /// A command's `refuses` naming a message of another package, another
-    /// aggregate's: a command refuses with its own aggregate's types (C-0626).
+    /// aggregate's: a command refuses with its own aggregate's types, of its
+    /// package (C-0626, decision 14.154).
     ForeignRefusal { command: String, refusal: String },
+    /// A `(command)` or `(fact)` (`kind`) `message` declared in `package`,
+    /// not in `aggregate_package`, its aggregate's anchor's: an aggregate's
+    /// inputs are declared in its own package (decision 14.154).
+    ForeignInput {
+        message: String,
+        kind: String,
+        package: String,
+        aggregate_package: String,
+    },
     /// An event handler (a policy, projector or process manager) naming no
     /// event: its sources are derived from the events it names, so it would
     /// handle nothing (C-0855).
@@ -137,6 +147,7 @@ impl Diagnostic for MarkupError {
             MarkupError::CommandAndFact { .. } => code!("command-and-fact"),
             MarkupError::NoOutputAggregate { .. } => code!("no-output-aggregate"),
             MarkupError::ForeignRefusal { .. } => code!("foreign-refusal"),
+            MarkupError::ForeignInput { .. } => code!("foreign-input"),
             MarkupError::SendsNotInput { .. } => code!("sends-not-input"),
             MarkupError::DuplicateName { .. } => code!("duplicate-name"),
             MarkupError::CommutingNotOwn { .. } => code!("commuting-not-own"),
@@ -193,6 +204,12 @@ impl Diagnostic for MarkupError {
             E::CommandAndFact { message } => texts![message],
             E::NoOutputAggregate { component } => texts![component],
             E::ForeignRefusal { command, refusal } => texts![command, refusal],
+            E::ForeignInput {
+                message,
+                kind,
+                package,
+                aggregate_package,
+            } => texts![message, kind, package, aggregate_package],
             E::SendsNotInput { component, sends } => texts![component, sends],
             E::DuplicateName {
                 first,
@@ -213,14 +230,10 @@ impl Diagnostic for MarkupError {
 /// One value of every [`MarkupError`].
 pub(super) fn samples() -> Vec<MarkupError> {
     use MarkupError as E;
-    vec![
+    let mut samples = vec![
         E::UnknownComponent {
             message: text("message"),
             component: text("component"),
-        },
-        E::UnknownEmit {
-            command: text("command"),
-            event: text("event"),
         },
         E::RootFieldType {
             message: text("message"),
@@ -234,10 +247,6 @@ pub(super) fn samples() -> Vec<MarkupError> {
             message: text("message"),
             field: text("field"),
             other: text("other"),
-        },
-        E::UnknownRefusal {
-            command: text("command"),
-            refusal: text("refusal"),
         },
         E::UnownedAggregate {
             policy: text("policy"),
@@ -272,20 +281,8 @@ pub(super) fn samples() -> Vec<MarkupError> {
             component: text("component"),
             starting_type: text("starting_type"),
         },
-        E::InputToProcessManager {
-            message: text("message"),
-            component: text("component"),
-            kind: text("kind"),
-        },
-        E::CommandAndFact {
-            message: text("message"),
-        },
         E::NoOutputAggregate {
             component: text("component"),
-        },
-        E::ForeignRefusal {
-            command: text("command"),
-            refusal: text("refusal"),
         },
         E::SendsNotInput {
             component: text("component"),
@@ -308,6 +305,41 @@ pub(super) fn samples() -> Vec<MarkupError> {
         E::CommutesOnProcessManager {
             event: text("event"),
             component: text("component"),
+        },
+    ];
+    samples.extend(input_samples());
+    samples
+}
+
+/// One value of every [`MarkupError`] of a `(command)` or `(fact)`.
+fn input_samples() -> Vec<MarkupError> {
+    use MarkupError as E;
+    vec![
+        E::UnknownEmit {
+            command: text("command"),
+            event: text("event"),
+        },
+        E::UnknownRefusal {
+            command: text("command"),
+            refusal: text("refusal"),
+        },
+        E::InputToProcessManager {
+            message: text("message"),
+            component: text("component"),
+            kind: text("kind"),
+        },
+        E::CommandAndFact {
+            message: text("message"),
+        },
+        E::ForeignRefusal {
+            command: text("command"),
+            refusal: text("refusal"),
+        },
+        E::ForeignInput {
+            message: text("message"),
+            kind: text("kind"),
+            package: text("package"),
+            aggregate_package: text("aggregate_package"),
         },
     ]
 }

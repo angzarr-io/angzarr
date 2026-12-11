@@ -842,8 +842,9 @@ impl<'a> Markup<'a> {
 
     /// The input the `(command)` or `(fact)` `message` declares
     /// (`declared`) added to the component it names, when that is
-    /// generated here; refused when nothing declares it, and when it names a
-    /// process manager, which takes events only (decision 14.118).
+    /// generated here; refused when nothing declares it, when it names a
+    /// process manager, which takes events only (decision 14.118), and when
+    /// it is declared outside that component's package (decision 14.154).
     fn attach_input(
         &self,
         components: &mut [Declared],
@@ -862,6 +863,7 @@ impl<'a> Markup<'a> {
             .into());
         }
         if let Some(owner) = Declared::named(components, &named) {
+            in_package(message, &owner.component.anchor, fact)?;
             let mut input = command_input(
                 self.pool,
                 &owner.component,
@@ -885,7 +887,9 @@ impl<'a> Markup<'a> {
         }
         // Declared, but outside the files: generated elsewhere.
         match self.pool.get_message_by_name(&named) {
-            Some(m) if m.options().has_extension(&self.component) => Ok(()),
+            Some(m) if m.options().has_extension(&self.component) => {
+                Ok(in_package(message, &m, fact)?)
+            }
             _ => Err(MarkupError::UnknownComponent {
                 message: message.full_name().to_string(),
                 component: named,
@@ -893,6 +897,24 @@ impl<'a> Markup<'a> {
             .into()),
         }
     }
+}
+
+/// `input`, a `(command)` (a `(fact)` when `fact`), declared in the package
+/// of `anchor`, its aggregate's: else [`MarkupError::ForeignInput`].
+fn in_package(
+    input: &MessageDescriptor,
+    anchor: &MessageDescriptor,
+    fact: bool,
+) -> Result<(), MarkupError> {
+    if input.package_name() == anchor.package_name() {
+        return Ok(());
+    }
+    Err(MarkupError::ForeignInput {
+        message: input.full_name().to_string(),
+        kind: if fact { "fact" } else { "command" }.to_string(),
+        package: input.package_name().to_string(),
+        aggregate_package: anchor.package_name().to_string(),
+    })
 }
 
 /// The values `message` sets of the message option `ext`: one for a
