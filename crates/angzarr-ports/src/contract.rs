@@ -2821,6 +2821,21 @@ where
 
 // ------------------------------------------------------------ outbox (opt-in)
 
+/// A store that keeps an outbox offers it ([`EventStore::outbox`]): a
+/// process manager's coordinator, holding the store as a plain
+/// [`Store`], finds it there, and refuses to run a process manager over a
+/// store that offers none (decision 14.118). Offered, it is the store's
+/// own: an entry written with a step is pending through it.
+pub async fn a_store_keeping_an_outbox_offers_it<S>(store: S)
+where
+    S: Store + Outbox,
+{
+    let entries = [entry(1, "order-fulfilment", 1)];
+    put_outbox(&store, &entries).await;
+    let offered = store.outbox().expect("a store keeping an outbox offers it");
+    assert_eq!(offered.pending(10).await.unwrap(), entries);
+}
+
 /// A write clears the entries it names and adds its own, in that order, all
 /// of it or none: an entry of the id it clears is added again, and a
 /// refused write clears nothing.
@@ -4588,6 +4603,7 @@ macro_rules! store_contract {
             an_outbox_entry_keeps_its_edition,
             a_write_holding_another_components_entry_is_refused,
             a_write_clears_only_its_owners_entries,
+            a_store_keeping_an_outbox_offers_it,
         );
     };
     (outbox_watch, $(#[$t:meta])+, $f:expr) => {

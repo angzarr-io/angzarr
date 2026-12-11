@@ -1308,6 +1308,11 @@ fn head_after(last: Option<&EventPage>) -> Head {
 }
 
 impl EventStore for SqliteStore {
+    /// It keeps an outbox ([`Outbox`]), and offers it.
+    fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
+        Some(self)
+    }
+
     /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the
     /// call: the stream's length checked against `expected` under the write
     /// lock, its pages inserted, the
