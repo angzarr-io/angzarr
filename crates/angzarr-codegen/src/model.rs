@@ -497,8 +497,9 @@ pub(crate) fn declarations(
     Ok((components, warnings))
 }
 
-/// The components declared in `files`, an unapplied emit refused, or kept
-/// in `warnings` when it is given (with the consumers skipped).
+/// The components declared in `files`. An unapplied emit is kept, never
+/// refused: when `warnings` is given it is warned of there, with the
+/// consumers skipped.
 fn declare(
     descriptor_set: &[u8],
     files: &[&str],

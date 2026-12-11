@@ -90,7 +90,7 @@ message Batch {
   };
 }
 
-// No emits: any of the component's events.
+// No emits: it answers no event (its emits type has no variant).
 message Raw {
   option (io.angzarr.v1.command) = {component: "kinds.v1.LedgerState"};
 }
