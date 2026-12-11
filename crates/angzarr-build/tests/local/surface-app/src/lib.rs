@@ -18,14 +18,14 @@ pub mod descriptors {
 }
 include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
 
-pub mod balances_impl;
-pub mod buy_in_state_impl;
-pub mod buy_in_wallet_policy_impl;
-pub mod lamp_state_impl;
-pub mod lights_impl;
-pub mod pot_state_impl;
+pub mod default_balances;
+pub mod default_buy_in;
+pub mod default_buy_in_wallet_policy;
+pub mod default_lamp;
+pub mod default_lights;
+pub mod default_pot;
+pub mod default_wallet;
 pub mod tally;
-pub mod wallet_state_impl;
 
 /// The application's registration: the generated components, then the
 /// tally, written by hand, by its proto name, its declarations its

@@ -16,8 +16,8 @@ use angzarr_embedded::{
 };
 
 use crate::adapters;
+use crate::default_wallet::{DefaultWallet, WalletConfig};
 use crate::domain::WalletRefused;
-use crate::wallet_state_impl::{WalletConfig, WalletStateImpl};
 
 /// The stream every test runs on, unless it says otherwise.
 pub fn root() -> Uuid {
@@ -41,13 +41,13 @@ pub fn configured(config: WalletConfig) -> Registry {
     let mut registry = Registry::new();
     let described = |name: &str| crate::descriptors::DESCRIPTORS.descriptor(name).unwrap();
     registry
-        .aggregate::<adapters::WalletState>(described("wallet"), move || {
-            adapters::WalletState(WalletStateImpl::with(config.clone()))
+        .aggregate::<adapters::Wallet>(described("wallet"), move || {
+            adapters::Wallet(DefaultWallet::with(config.clone()))
         })
         .unwrap()
-        .aggregate::<adapters::LampState>(described("lamp"), adapters::LampState::default)
+        .aggregate::<adapters::Lamp>(described("lamp"), <adapters::Lamp>::default)
         .unwrap()
-        .aggregate::<adapters::PotState>(described("pot"), adapters::PotState::default)
+        .aggregate::<adapters::Pot>(described("pot"), <adapters::Pot>::default)
         .unwrap()
         .register::<crate::tally::Tally>(
             described("tally"),
@@ -121,7 +121,7 @@ pub fn stream<D: Aggregate>() -> Stream<D> {
 }
 
 /// A wallet opened with `bonus` by command 1.
-pub fn opened(registry: &Registry, bonus: i64) -> Stream<adapters::WalletState> {
+pub fn opened(registry: &Registry, bonus: i64) -> Stream<adapters::Wallet> {
     let mut wallet = stream();
     run(&mut wallet, registry, 1, any(crate::domain::Open { bonus })).unwrap();
     wallet

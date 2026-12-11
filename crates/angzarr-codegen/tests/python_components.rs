@@ -100,7 +100,10 @@ fn test_a_projector_is_scaffolded_under_its_component_name() {
     let package = "src/angzarr_projector_wallet_ledger";
     for (path, owner) in [
         (format!("{package}/_gen/logic.py"), Owner::Generated),
-        (format!("{package}/logic_impl.py"), Owner::User),
+        (
+            format!("{package}/default_wallet_ledger_projection.py"),
+            Owner::User,
+        ),
         (format!("{package}/_gen/domain.py"), Owner::Generated),
         (format!("{package}/_gen/main.py"), Owner::Generated),
         (format!("{package}/__main__.py"), Owner::User),
@@ -123,18 +126,18 @@ fn test_a_projectors_logic_projects_each_event_of_every_source_asynchronously() 
     assert_has(
         logic,
         &[
-            "class LedgerViewLogic(ABC):",
+            "class LedgerView(ABC):",
             "async def project_posted(self, projection: LedgerView, \
              event: Posted, ctx: PageContext) -> LedgerView: ...",
             "async def project_audited(self, projection: LedgerView, \
              event: Audited, ctx: PageContext) -> LedgerView: ...",
         ],
     );
-    let implementation = source(&files, "/logic_impl.py");
+    let implementation = implementation(&files).source.as_str();
     assert_has(
         implementation,
         &[
-            "class LedgerViewLogicImpl(LedgerViewLogic):",
+            "class DefaultLedgerView(LedgerView):",
             "async def project_posted(self, projection: LedgerView, \
              event: Posted, ctx: PageContext) -> LedgerView: \
              raise NotImplementedError # TODO: project Posted",
@@ -149,7 +152,7 @@ fn test_a_projectors_dispatch_folds_both_sources_through_its_coroutines() {
     assert_has(
         dispatch,
         &[
-            "def new_ledger_view_dispatch(logic: LedgerViewLogic) -> _az.ProjectorDispatch:",
+            "def new_ledger_view_dispatch(logic: LedgerView) -> _az.ProjectorDispatch:",
             "dispatch = _az.ProjectorDispatch(\"projector-ledger-view\", _kinds.LedgerView)",
             "dispatch.for_domains(\"ledger\", \"audit\")",
             "projected = _run(logic.project_posted(_to_ledger_view(projection), event, ctx))",
@@ -162,7 +165,7 @@ fn test_a_projectors_dispatch_folds_both_sources_through_its_coroutines() {
     let main = source(&files, "/main.py");
     assert_has(
         main,
-        &["host.add_projector(new_ledger_view_dispatch(ledger_view_logic), DESCRIPTOR)"],
+        &["host.add_projector(new_ledger_view_dispatch(ledger_view), DESCRIPTOR)"],
     );
 }
 
@@ -241,7 +244,7 @@ fn test_a_policys_logic_reacts_to_each_event_with_its_sends() {
     assert_has(
         logic,
         &[
-            "class BuyInWalletPolicyLogic(ABC):",
+            "class BuyInWalletPolicy(ABC):",
             "def buy_in_started(self, event: BuyInStarted, source: bytes, ctx: PageContext) \
              -> list[tuple[bytes, Hold | RecordBuyInRefused]]: ...",
         ],
@@ -289,10 +292,9 @@ fn test_a_policys_shared_types_are_declared_and_converted_once() {
 fn test_a_policys_dispatch_addresses_each_output_to_its_target() {
     let files = buyin_python("policy-buyin-wallet");
     let dispatch = source(&files, "buy_in_wallet_policy_angzarr.py");
-    // One parameter too long for a line: black's split, a trailing comma.
     assert!(
         dispatch.contains(
-            "def new_buy_in_wallet_policy_dispatch(\n    logic: BuyInWalletPolicyLogic,\n) -> _az.PolicyDispatch:\n"
+            "def new_buy_in_wallet_policy_dispatch(logic: BuyInWalletPolicy) -> _az.PolicyDispatch:\n"
         ),
         "{dispatch}"
     );
@@ -313,9 +315,7 @@ fn test_a_policys_dispatch_addresses_each_output_to_its_target() {
     let main = source(&files, "/main.py");
     assert_has(
         main,
-        &[
-            "host.add_policy(new_buy_in_wallet_policy_dispatch(buy_in_wallet_policy_logic), DESCRIPTOR)",
-        ],
+        &["host.add_policy(new_buy_in_wallet_policy_dispatch(buy_in_wallet_policy), DESCRIPTOR)"],
     );
 }
 
@@ -335,7 +335,7 @@ fn test_a_process_manager_is_scaffolded_with_its_fact() {
     assert_has(
         logic,
         &[
-            "class BuyInLogic(ABC):",
+            "class BuyIn(ABC):",
             // A fact the table's policy sends (ruling 9, decision 14.69).
             "def start_buy_in(self, fact: StartBuyIn, state: BuyInState, ctx: CommandContext) \
              -> list[BuyInStarted]: ...",
@@ -343,7 +343,7 @@ fn test_a_process_manager_is_scaffolded_with_its_fact() {
              ctx: CommandContext) -> list[BuyInSeatLost | HoldReleaseDue | SeatReleaseDue]: ...",
         ],
     );
-    let dispatch = source(&files, "buy_in_state_angzarr.py");
+    let dispatch = source(&files, "buy_in_angzarr.py");
     assert_has(
         dispatch,
         &[
@@ -355,7 +355,7 @@ fn test_a_process_manager_is_scaffolded_with_its_fact() {
     let main = source(&files, "/main.py");
     assert_has(
         main,
-        &["host.add_process_manager(new_buy_in_state_dispatch(buy_in_logic), DESCRIPTOR)"],
+        &["host.add_process_manager(new_buy_in_dispatch(buy_in), DESCRIPTOR)"],
     );
     let domain = source(&files, "/domain.py");
     assert_has(domain, &["class BuyInStatePhase(enum.IntEnum):"]);
@@ -408,7 +408,7 @@ fn test_a_decision_returns_a_list_or_one_of_its_refusals() {
 #[test]
 fn test_the_dispatch_refuses_with_a_returned_typed_refusal() {
     let files = till();
-    let dispatch = source(&files, "till_state_angzarr.py");
+    let dispatch = source(&files, "till_angzarr.py");
     assert_has(
         dispatch,
         &[
@@ -548,7 +548,7 @@ fn test_the_spec_table_is_scaffolded() {
              -> list[CardDealt | TurnStarted | DealerPlayed | RoundSettled] | TableNotFound | NoRoundInProgress | NotYourTurn: ...",
         ],
     );
-    let dispatch = source(&files, "table_state_angzarr.py");
+    let dispatch = source(&files, "table_angzarr.py");
     assert_has(
         dispatch,
         &["_az.AggregateDispatch(\"table\", \"table\", rebuilder)"],
@@ -571,8 +571,8 @@ fn test_each_component_takes_its_name_from_the_proto() {
             "table_player_policy_angzarr.py",
             "policy-table-player",
         ),
-        (buy_in(), "buy_in_state_angzarr.py", "pmg-buy-in"),
-        (till(), "till_state_angzarr.py", "till"),
+        (buy_in(), "buy_in_angzarr.py", "pmg-buy-in"),
+        (till(), "till_angzarr.py", "till"),
     ] {
         let source_ = source(&files, dispatch);
         assert!(
@@ -794,7 +794,7 @@ fn test_a_projectors_input_aggregate_is_its_one_source() {
 #[test]
 fn test_a_map_converts_each_value_by_its_kind() {
     let files = till();
-    let dispatch = source(&files, "till_state_angzarr.py");
+    let dispatch = source(&files, "till_angzarr.py");
     assert_has(
         dispatch,
         &[
@@ -912,11 +912,11 @@ fn test_an_aggregate_is_handed_no_pass_through_refusal() {
     for foreign in ["class Hold:", "class Deposit:", "class InsufficientFunds:"] {
         assert!(!domain.contains(foreign), "{foreign}:\n{domain}");
     }
-    let dispatch = source(&files, "buy_in_state_angzarr.py");
+    let dispatch = source(&files, "buy_in_angzarr.py");
     for gone in ["on_refused", "_typed_refusal", "_TYPED_REFUSALS", "hasattr"] {
         assert!(!dispatch.contains(gone), "{gone}:\n{dispatch}");
     }
-    assert_parses("buy_in_state_angzarr.py", dispatch);
+    assert_parses("buy_in_angzarr.py", dispatch);
     assert_parses("logic.py", logic);
 }
 
@@ -939,7 +939,7 @@ fn test_a_policy_must_translate_each_refused_command() {
     assert_eq!(logic.matches("def refused(").count(), 1, "{logic}");
     assert!(!logic.contains("_refused("), "{logic}");
     assert!(!logic.contains("| None"), "{logic}");
-    let implementation = source(&files, "/logic_impl.py");
+    let implementation = implementation(&files).source.as_str();
     assert_has(
         implementation,
         &[
@@ -1006,12 +1006,18 @@ fn test_a_policy_translates_into_its_sources_fact() {
     assert_eq!(dispatch.matches("def _refused(").count(), 1);
 }
 
-/// The implementation's file, by suffix.
+/// The first implementation's file, the user's `default_<component>.py`.
 fn implementation(files: &[ScaffoldFile]) -> &ScaffoldFile {
     files
         .iter()
-        .find(|f| f.path.ends_with("/logic_impl.py"))
-        .expect("logic_impl.py")
+        .find(|f| {
+            f.owner == Owner::User
+                && f.path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|n| n.starts_with("default_"))
+        })
+        .expect("default_<component>.py")
 }
 
 #[test]
@@ -1027,7 +1033,7 @@ fn test_a_callback_returns_a_choice_of_the_sources_facts() {
     assert_has(
         source(&files, "/logic.py"),
         &[
-            "def refused(self, command: Audit, refusal: PostRefused | Unreasoned, ctx: CommandContext) -> Arrived | Swept: ...",
+            "def refused(self, command: RunAudit, refusal: PostRefused | Unreasoned, ctx: CommandContext) -> Arrived | Swept: ...",
         ],
     );
     let implementation = implementation(&files);
@@ -1080,7 +1086,7 @@ fn test_a_policy_whose_target_cannot_refuse_has_no_refusal_callback() {
     .unwrap();
     for (suffix, gone) in [
         ("/logic.py", "refused("),
-        ("/logic_impl.py", "refused("),
+        ("/default_order_to_inventory_policy.py", "refused("),
         ("order_to_inventory_policy_angzarr.py", "on_refused"),
         ("order_to_inventory_policy_angzarr.py", "_typed_refusal"),
         ("/domain.py", "CommandContext"),
@@ -1088,4 +1094,12 @@ fn test_a_policy_whose_target_cannot_refuse_has_no_refusal_callback() {
         let found = source(&files, suffix);
         assert!(!found.contains(gone), "{suffix} has {gone}:\n{found}");
     }
+    // One parameter too long for a line: black's split, a trailing comma.
+    let dispatch = source(&files, "order_to_inventory_policy_angzarr.py");
+    assert!(
+        dispatch.contains(
+            "def new_order_to_inventory_policy_dispatch(\n    logic: OrderToInventoryPolicy,\n) -> _az.PolicyDispatch:\n"
+        ),
+        "{dispatch}"
+    );
 }

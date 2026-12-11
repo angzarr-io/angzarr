@@ -40,7 +40,7 @@ fn file<'a>(files: &'a [ScaffoldFile], path: &str) -> &'a ScaffoldFile {
         .unwrap_or_else(|| panic!("no {path}"))
 }
 
-const IMPL: &str = "src/angzarr_player/logic_impl.py";
+const IMPL: &str = "src/angzarr_player/default_player.py";
 const INTERFACE: &str = "src/angzarr_player/_gen/logic.py";
 
 /// The package's root holds the user's files alone, written once; every
@@ -69,7 +69,7 @@ fn test_scaffold_python_writes_the_projects_files_each_with_its_owner() {
         "io/angzarr/__init__.py",
         "io/angzarr/examples/__init__.py",
         "io/angzarr/examples/v1/__init__.py",
-        "io/angzarr/examples/v1/player_state_angzarr.py",
+        "io/angzarr/examples/v1/player_angzarr.py",
         "_descriptor.py",
         "_version.py",
         "domain.py",
@@ -129,7 +129,7 @@ fn test_generated_files_carry_the_marker_and_import_no_user_module() {
             .filter(|l| l.starts_with("from ") || l.starts_with("import "))
         {
             assert!(!import.contains("angzarr_player"), "{}: {import}", f.path);
-            assert!(!import.contains("logic_impl"), "{}: {import}", f.path);
+            assert!(!import.contains("default_player"), "{}: {import}", f.path);
         }
     }
 }
@@ -144,17 +144,17 @@ fn test_main_py_registers_the_logic_it_is_handed_with_its_generated_descriptor()
     let main = &file(&files, "src/angzarr_player/_gen/main.py").source;
     for expected in [
         "from ._descriptor import DESCRIPTOR\n",
-        "from .logic import PlayerLogic\n",
-        "new_player_state_dispatch(player_logic), DESCRIPTOR",
-        "def run(player_logic: PlayerLogic) -> None:",
+        "from .logic import Player\n",
+        "new_player_dispatch(player), DESCRIPTOR",
+        "def run(player: Player) -> None:",
     ] {
         assert!(main.contains(expected), "{expected}:\n{main}");
     }
     let dunder = &file(&files, "src/angzarr_player/__main__.py").source;
     for expected in [
         "from ._gen.main import run\n",
-        "from .logic_impl import PlayerLogicImpl\n",
-        "    run(PlayerLogicImpl())\n",
+        "from .default_player import DefaultPlayer\n",
+        "    run(DefaultPlayer())\n",
     ] {
         assert!(dunder.contains(expected), "{expected}:\n{dunder}");
     }
@@ -174,7 +174,7 @@ fn test_main_py_registers_the_logic_it_is_handed_with_its_generated_descriptor()
 fn test_the_interface_is_an_abc_of_the_required_methods_alone() {
     let files = player();
     let logic = &file(&files, INTERFACE).source;
-    let abc = &logic[logic.find("class PlayerLogic(ABC):").expect("the ABC")..];
+    let abc = &logic[logic.find("class Player(ABC):").expect("the ABC")..];
     assert!(
         abc.contains("    @abstractmethod\n    def decide_move("),
         "{abc}"
@@ -188,7 +188,7 @@ fn test_the_interface_is_an_abc_of_the_required_methods_alone() {
     }
     let implementation = &file(&files, IMPL).source;
     assert!(
-        implementation.contains("class PlayerLogicImpl(PlayerLogic):"),
+        implementation.contains("class DefaultPlayer(Player):"),
         "{implementation}"
     );
     for gone in ["on_refused_", "PlayerRefusals", "optional"] {
@@ -357,10 +357,10 @@ from ._gen.domain import (
     MoveDecided,
     PlayerState,
 )
-from ._gen.logic import PlayerLogic
+from ._gen.logic import Player
 
 
-class PlayerLogicImpl(PlayerLogic):
+class DefaultPlayer(Player):
     def decide_move(self, cmd: DecideMove, state: PlayerState) -> list[MoveDecided]:
         action = MoveAction.HIT if cmd.total < 17 else MoveAction.STAND
         return [MoveDecided(table_root=cmd.table_root, round=cmd.round, seat=cmd.seat, action=action)]  # USER-WRITTEN
@@ -489,7 +489,7 @@ fn test_reroot_python_moves_framework_imports_and_makes_the_projects_relative() 
 fn test_the_logic_takes_and_returns_the_aggregates_plain_types() {
     let files = player();
     let logic = &file(&files, INTERFACE).source;
-    assert!(logic.contains("class PlayerLogic(ABC):"), "{logic}");
+    assert!(logic.contains("class Player(ABC):"), "{logic}");
     assert!(
         logic.contains(
             "    def decide_move(\n        self, cmd: DecideMove, state: PlayerState, ctx: CommandContext\n    ) -> list[MoveDecided]: ..."
@@ -646,7 +646,7 @@ fn basket_file(path: &str) -> String {
     file(&basket(), path).source.clone()
 }
 
-const DISPATCH: &str = "src/angzarr_store/_gen/pyshop/v1/basket_state_angzarr.py";
+const DISPATCH: &str = "src/angzarr_store/_gen/pyshop/v1/basket_angzarr.py";
 
 #[test]
 fn test_scaffold_python_types_each_field_shape_with_its_default() {
@@ -754,7 +754,7 @@ fn test_scaffold_python_wraps_the_interfaces_doc_at_79_columns() {
     );
     let first = lines.next().unwrap();
     assert!(
-        first.starts_with("\"\"\"StoreLogic: the store aggregate's logic"),
+        first.starts_with("\"\"\"Basket: the store aggregate's logic"),
         "{logic}"
     );
     let doc: Vec<&str> = std::iter::once(first)

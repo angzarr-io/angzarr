@@ -54,14 +54,14 @@ fn test_the_kinds_adapters_match_the_golden_file() {
 #[test]
 fn test_a_policys_adapter_declares_its_sends() {
     let source = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
-    let declaration = squash("type Sources = LedgerState; type Target = AuditState;");
+    let declaration = squash("type Sources = Ledger; type Target = Audit;");
     assert!(squash(&source).contains(&declaration), "{source}");
     let Some(angzarr_proto::v1::component_descriptor::Kind::Policy(policy)) =
         described(&[KINDS], "policy-ledger-audit").kind
     else {
         panic!("policy-ledger-audit is a policy");
     };
-    assert_eq!(policy.sends, ["kinds.v1.Audit"]);
+    assert_eq!(policy.sends, ["kinds.v1.RunAudit"]);
     assert_eq!(policy.output_aggregate, "audit");
 }
 
@@ -164,14 +164,14 @@ fn test_markup_domain_refuses_a_type_named_as_an_interface_or_a_fact_choice() {
     for (file, message, name, component) in [
         (
             "bad/v1/interface_name.proto",
-            "bad.v1.ShelfStateInterface",
-            "ShelfStateInterface",
+            "bad.v1.Shelf",
+            "Shelf",
             "bad.v1.ShelfState",
         ),
         (
             "bad/v1/fact_choice_name.proto",
-            "bad.v1.BinStateFact",
-            "BinStateFact",
+            "bad.v1.BinFact",
+            "BinFact",
             "bad.v1.BinState",
         ),
     ] {
@@ -193,5 +193,22 @@ fn test_markup_domain_refuses_a_type_named_as_an_interface_or_a_fact_choice() {
         !layer[0].source.contains("enum CrateFact"),
         "{}",
         layer[0].source
+    );
+}
+
+/// A state not ending in `State` keeps its name, so its component's
+/// interface, named for it less that suffix (Scheme A), would take the
+/// same name: refused, naming the state and the name to give it, rather
+/// than renamed silently.
+#[test]
+fn test_markup_domain_refuses_a_state_not_named_as_one() {
+    const FILE: &str = "bad/v1/state_name.proto";
+    assert_eq!(
+        markup_domain(&descriptors(&[FILE]), &[FILE], &[("bad.v1", "crate::wire")])
+            .expect_err("refused"),
+        CodegenError::Proto(ProtoError::StateName {
+            message: "bad.v1.Drawer".to_string(),
+            name: "DrawerState".to_string(),
+        }),
     );
 }

@@ -64,18 +64,18 @@ const BUYIN: &[&str] = &[
     "buyin/v1/policies.proto",
 ];
 const BUYIN_COMPONENTS: &[&str] = &[
-    "buy_in_state_impl.rs",
-    "buy_in_wallet_policy_impl.rs",
-    "wallet_buy_in_policy_impl.rs",
-    "wallet_state_impl.rs",
+    "default_buy_in.rs",
+    "default_buy_in_wallet_policy.rs",
+    "default_wallet.rs",
+    "default_wallet_buy_in_policy.rs",
 ];
 const KINDS: &[&str] = &["kinds/v1/kinds.proto"];
 const KINDS_COMPONENTS: &[&str] = &[
-    "audit_state_impl.rs",
-    "ledger_audit_policy_impl.rs",
-    "ledger_state_impl.rs",
-    "ledger_view_impl.rs",
-    "tally_impl.rs",
+    "default_audit.rs",
+    "default_ledger.rs",
+    "default_ledger_audit_policy.rs",
+    "default_ledger_view.rs",
+    "default_tally.rs",
 ];
 /// The blackjack example, in the order its `build.rs` names them.
 const BLACKJACK: &[&str] = &[
@@ -90,19 +90,19 @@ const BLACKJACK: &[&str] = &[
 /// The implementations its `src/lib.rs` declares: the scaffold of the
 /// example writes exactly these.
 const BLACKJACK_COMPONENTS: &[&str] = &[
-    "buy_in_state_impl.rs",
-    "buy_in_table_policy_impl.rs",
-    "buy_in_wallet_policy_impl.rs",
-    "player_state_impl.rs",
-    "player_table_policy_impl.rs",
-    "table_buy_in_policy_impl.rs",
-    "table_ledger_projection_impl.rs",
-    "table_player_policy_impl.rs",
-    "table_state_impl.rs",
-    "table_wallet_policy_impl.rs",
-    "wallet_buy_in_policy_impl.rs",
-    "wallet_ledger_projection_impl.rs",
-    "wallet_state_impl.rs",
+    "default_buy_in.rs",
+    "default_buy_in_table_policy.rs",
+    "default_buy_in_wallet_policy.rs",
+    "default_player.rs",
+    "default_player_table_policy.rs",
+    "default_table.rs",
+    "default_table_buy_in_policy.rs",
+    "default_table_ledger_projection.rs",
+    "default_table_player_policy.rs",
+    "default_table_wallet_policy.rs",
+    "default_wallet.rs",
+    "default_wallet_buy_in_policy.rs",
+    "default_wallet_ledger_projection.rs",
 ];
 
 fn app(name: &str) -> PathBuf {
@@ -269,20 +269,20 @@ fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
             "kinds-v1-elsewhere why=AWAY",
             "kinds-v1-mislabeled reason=LATE",
             // Open: Posted and Noted; the view projects Posted, and Noted
-            // sets the policy off, whose Audit the view projects too.
+            // sets the policy off, whose RunAudit the view projects too.
             "view: Posted from ledger (1)",
             "view: Audited from audit (2)",
             "tally: Posted from ledger",
             "tally: Noted from ledger",
             "generated policy: 49bd00eef2815f39bc2a91179c4619f9",
             // Batch: Noted then Posted, one step each. The audit refuses
-            // root 2 with one of Audit's two refusal types, and the
+            // root 2 with one of RunAudit's two refusal types, and the
             // policy's callback is handed it as their choice, typed.
             "audit refused: Unreasoned(Unreasoned { reason: Loud })",
             "view: Posted from ledger (3)",
             "tally: Noted from ledger",
             "tally: Posted from ledger",
-            // Audit, the view's other source.
+            // RunAudit, the view's other source.
             "view: Audited from audit (4)",
             // Post refuses OVER_LIMIT: the answer's body is the typed
             // refusal (decision 14.95).
@@ -380,7 +380,8 @@ fn write_scaffold(
     let src = app.join("src");
     for entry in std::fs::read_dir(&src).unwrap() {
         let path = entry.unwrap().path();
-        if path.to_string_lossy().ends_with("_impl.rs") {
+        let scaffolded = path.file_name().and_then(|name| name.to_str());
+        if scaffolded.is_some_and(|name| name.starts_with("default_")) {
             std::fs::remove_file(path).unwrap();
         }
     }
@@ -446,7 +447,7 @@ fn test_an_aggregate_with_no_events_generated_layer_and_scaffold_type_check() {
     assert_scaffold_type_checks(
         &app("bare-app"),
         &["bare/v1/bare.proto"],
-        &["bare_state_impl.rs"],
+        &["default_bare.rs"],
         &Includes::vendored(&[&fixtures()], &spec()),
     );
 }
@@ -485,7 +486,7 @@ fn test_state_anchors_of_two_packages_type_check_and_snapshot() {
     write_scaffold(
         &app,
         SHAPES,
-        &["catalog_state_impl.rs", "order_state_impl.rs"],
+        &["default_catalog.rs", "default_order.rs"],
         &Includes::embedded(&[&fixtures()]),
         SHAPES_WIRE,
         SHAPES_DOMAIN,

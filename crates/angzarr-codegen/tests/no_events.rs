@@ -37,8 +37,8 @@ fn the_event_type_of_an_aggregate_without_events_is_an_aggregate_message_nothing
     let source = aggregate();
     let flat = source.replace([' ', '\n'], "");
     assert!(
-        flat.contains("implDomainMessageforBareStateEvent")
-            || flat.contains("impl::angzarr_embedded::markup::DomainMessageforBareStateEvent"),
+        flat.contains("implDomainMessageforBareEvent")
+            || flat.contains("impl::angzarr_embedded::markup::DomainMessageforBareEvent"),
         "{source}"
     );
     // Its wire type is the aggregate's state message: a prost message, and a

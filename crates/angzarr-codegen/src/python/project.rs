@@ -60,16 +60,16 @@ fn add(kind: ComponentKind) -> &'static str {
 }
 
 /// The logic parameter of `_gen/main.py`'s functions for `logic`, an
-/// interface's name: `player_logic: PlayerLogic`.
+/// interface's name: `player: Player`.
 fn logic_param(logic: &str) -> String {
     format!("{}: {logic}", snake(logic))
 }
 
 /// Each distinct logic interface of `units`, in order.
-fn logics(app: &PythonApp, units: &[Unit]) -> Vec<String> {
+fn logics(units: &[Unit]) -> Vec<String> {
     let mut logics: Vec<String> = Vec::new();
     for unit in units {
-        let logic = logic_name(app, unit);
+        let logic = logic_name(unit);
         if !logics.contains(&logic) {
             logics.push(logic);
         }
@@ -89,7 +89,7 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
         let component = &unit.component;
         let stem = snake(&component.name);
         let dir = module_dir(&component.anchor).replace('/', ".");
-        let logic = snake(&logic_name(app, unit));
+        let logic = snake(&logic_name(unit));
         imports.push(format!(
             "from .{dir}.{stem}_angzarr import (\n    new_{stem}_dispatch,\n)\n"
         ));
@@ -98,7 +98,7 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
             add(component.kind)
         );
     }
-    let logics = logics(app, units);
+    let logics = logics(units);
     imports.push("from ._descriptor import DESCRIPTOR\n".to_string());
     imports.push("from ._version import __version__\n".to_string());
     imports.push(format!("from .logic import {}\n", logics.join(", ")));
@@ -145,11 +145,11 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
 /// logic (its dependencies its constructor's arguments) and runs it; the
 /// project's script and `python -m` both start here.
 pub(super) fn dunder_main(app: &PythonApp, served: &str, units: &[Unit]) -> String {
-    let logics = logics(app, units);
-    let impls: Vec<String> = logics.iter().map(|l| format!("{l}Impl()")).collect();
+    let logics = logics(units);
+    let impls: Vec<String> = logics.iter().map(|l| format!("Default{l}()")).collect();
     let imports: String = logics
         .iter()
-        .map(|l| format!("from .logic_impl import {l}Impl\n"))
+        .map(|l| format!("from .default_{} import Default{l}\n", snake(l)))
         .collect();
     let doc = wrap(&format!(
         "\"\"\"{}: {served} as an angzarr-embedded child process. Written once by \

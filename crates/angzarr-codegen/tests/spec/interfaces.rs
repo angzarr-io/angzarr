@@ -37,10 +37,20 @@ fn domain(w: &mut Generator) -> syn::File {
     syn::parse_file(&source).unwrap_or_else(|e| panic!("{e}:\n{source}"))
 }
 
-/// The interface of the component anchored on `name`: its trait,
-/// `<name>Interface`.
+/// The stem of the names generated for the component anchored on `name`
+/// (Scheme A): a state less its `State` (`OrderState` as `Order`), any
+/// other anchor as it is.
+pub(crate) fn stem(name: &str) -> &str {
+    match name.strip_suffix("State") {
+        Some(stem) if !stem.is_empty() => stem,
+        _ => name,
+    }
+}
+
+/// The interface of the component anchored on `name`: its trait, named
+/// its stem.
 fn interface(file: &syn::File, name: &str) -> syn::ItemTrait {
-    let trait_name = format!("{name}Interface");
+    let trait_name = stem(name);
     file.items
         .iter()
         .find_map(|item| match item {
@@ -101,12 +111,14 @@ fn adapter_items(w: &mut Generator) -> Vec<syn::Item> {
         .expect("the adapters module")
 }
 
-/// The marked-up (inherent) impl of the component `name` in the adapters.
+/// The inherent impl of the component `name`'s adapter, over its
+/// implementation `I`, in the adapters.
 fn adapter(w: &mut Generator, name: &str) -> syn::ItemImpl {
+    let ty = format!("{}<I>", stem(name));
     adapter_items(w)
         .into_iter()
         .find_map(|item| match item {
-            syn::Item::Impl(i) if i.trait_.is_none() && text(&i.self_ty) == name => Some(i),
+            syn::Item::Impl(i) if i.trait_.is_none() && text(&i.self_ty) == ty => Some(i),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no adapter of {name}"))
@@ -353,11 +365,11 @@ fn signature_returns(w: &mut Generator, returns: String) {
 // ---- C-0794: a policy sends each output in the arm its destination declares
 
 /// What the policy anchored on `name` may send: each `C` of the adapters'
-/// `impl Sends<C> for <its implementation>`, by short name, but
+/// `impl Sends<C> for <its first implementation>`, by short name, but
 /// `Unsendable`, which every policy sends so that one output is held by
 /// the bound.
 pub(crate) fn sends(w: &mut Generator, name: &str) -> Vec<String> {
-    let implementation = format!("{name}Impl");
+    let implementation = format!("Default{}", stem(name));
     let mut sent: Vec<String> = adapter_items(w)
         .into_iter()
         .filter_map(|item| match item {
@@ -502,7 +514,10 @@ fn commands_by_mode(w: &mut Generator) -> (String, Vec<(String, bool)>) {
 fn takes_the_window(w: &mut Generator, message: String) {
     let (aggregate, _) = commands_by_mode(w);
     let file = domain(w);
-    let window = ("window".to_string(), format!("Window<{aggregate}Event>"));
+    let window = (
+        "window".to_string(),
+        format!("Window<{}Event>", stem(&aggregate)),
+    );
     let interface = handler(&file, &snake(&message));
     assert_eq!(
         arguments(&interface.sig).get(1),

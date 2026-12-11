@@ -1,0 +1,23 @@
+syntax = "proto3";
+package bad.v1;
+import "io/angzarr/v1/options.proto";
+
+// The drawer's state does not end in State: its interface, named for it
+// less that suffix, would take its name.
+message Drawer {
+  option (io.angzarr.v1.component) = {
+    component_name: "drawers"
+    aggregate: {aggregate: "drawers"}
+  };
+}
+
+message Open {
+  option (io.angzarr.v1.command) = {
+    component: "bad.v1.Drawer"
+    emits: "bad.v1.Opened"
+  };
+}
+
+message Opened {
+  option (io.angzarr.v1.event) = {component: "bad.v1.Drawer"};
+}

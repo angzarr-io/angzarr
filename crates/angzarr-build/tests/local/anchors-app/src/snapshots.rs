@@ -11,11 +11,11 @@ mod tests {
     use angzarr_embedded::{NotSnapshotted, Registry, State, pack};
 
     use crate::adapters;
-    use crate::catalog_state_impl::CatalogStateImpl;
+    use crate::default_catalog::DefaultCatalog;
+    use crate::default_order::DefaultOrder;
     use crate::domain::catalog::{CatalogState, Item};
     use crate::domain::common::Money;
     use crate::domain::order::{CustomerId, OrderState};
-    use crate::order_state_impl::OrderStateImpl;
     use crate::wire::shapes::order::v1 as order_wire;
 
     fn item(sku: &str) -> Item {
@@ -30,8 +30,8 @@ mod tests {
     }
 
     /// The orders after one order of two of `a` and one of `b`.
-    fn placed() -> adapters::OrderState {
-        adapters::OrderState(OrderStateImpl {
+    fn placed() -> adapters::Order {
+        adapters::Order(DefaultOrder {
             state: OrderState {
                 placed_at: Some(angzarr_embedded::Timestamp {
                     seconds: 3,
@@ -45,8 +45,8 @@ mod tests {
     }
 
     /// The catalog after listing one `a`.
-    fn listed() -> adapters::CatalogState {
-        adapters::CatalogState(CatalogStateImpl {
+    fn listed() -> adapters::Catalog {
+        adapters::Catalog(DefaultCatalog {
             state: CatalogState {
                 items: vec![item("a")],
                 stock: [("a".to_string(), 1)].into(),

@@ -13,7 +13,7 @@ message HolderState {
 
 // The command carries it: the domain layer reaches it through the
 // component's inputs.
-message Holder {
+message Hold {
   option (io.angzarr.v1.command) = {
     component: "foreign.enum.v1.HolderState"
     emits: ["foreign.enum.v1.Held"]

@@ -29,10 +29,10 @@ const BUYIN: &[&str] = &[
     "buyin/v1/policies.proto",
 ];
 const FILES: &[&str] = &[
-    "buy_in_state_impl.rs",
-    "buy_in_wallet_policy_impl.rs",
-    "wallet_buy_in_policy_impl.rs",
-    "wallet_state_impl.rs",
+    "default_buy_in.rs",
+    "default_buy_in_wallet_policy.rs",
+    "default_wallet.rs",
+    "default_wallet_buy_in_policy.rs",
 ];
 
 fn fixtures() -> String {
@@ -78,13 +78,13 @@ fn test_scaffold_into_writes_each_absent_file() {
 fn test_scaffold_into_never_overwrites_a_users_file_and_reports_what_it_lacks() {
     let src = empty_dir();
     scaffold(&src, Existing::Keep);
-    let mine = "//! The user's wallet.\n\nimpl WalletStateInterface for WalletStateImpl {}\n";
-    std::fs::write(src.join("wallet_state_impl.rs"), mine).unwrap();
+    let mine = "//! The user's wallet.\n\nimpl Wallet for DefaultWallet {}\n";
+    std::fs::write(src.join("default_wallet.rs"), mine).unwrap();
     let done = scaffold(&src, Existing::Keep);
     let lacks = done
         .iter()
         .find_map(|d| match d {
-            Scaffolded::Kept { path, notes } if path.ends_with("wallet_state_impl.rs") => {
+            Scaffolded::Kept { path, notes } if path.ends_with("default_wallet.rs") => {
                 Some(notes.lacks.clone())
             }
             _ => None,
@@ -102,7 +102,7 @@ fn test_scaffold_into_never_overwrites_a_users_file_and_reports_what_it_lacks() 
         ]
     );
     assert_eq!(
-        std::fs::read_to_string(src.join("wallet_state_impl.rs")).unwrap(),
+        std::fs::read_to_string(src.join("default_wallet.rs")).unwrap(),
         mine
     );
 }
@@ -132,7 +132,7 @@ fn test_scaffold_into_reports_an_earlier_interface_file_as_obsolete() {
 fn test_scaffold_into_adds_a_missing_refused_method_to_an_existing_file() {
     let src = empty_dir();
     scaffold(&src, Existing::Keep);
-    let path = src.join("buy_in_wallet_policy_impl.rs");
+    let path = src.join("default_buy_in_wallet_policy.rs");
     let fresh = std::fs::read_to_string(&path).unwrap();
     let start = fresh.find("    fn refused(").unwrap();
     let end = start + fresh[start..].find("    }\n").unwrap() + "    }\n".len();
@@ -166,7 +166,7 @@ fn test_scaffold_into_adds_a_missing_refused_method_to_an_existing_file() {
 fn test_scaffold_into_with_complete_refuses_an_input_the_proto_contradicts() {
     let src = empty_dir();
     scaffold(&src, Existing::Keep);
-    let path = src.join("buy_in_state_impl.rs");
+    let path = src.join("default_buy_in.rs");
     // The user took HoldLost, a fact, as a command.
     let mine = std::fs::read_to_string(&path)
         .unwrap()
@@ -251,7 +251,9 @@ fn test_adapters_into_writes_the_generated_adapters() {
         "{source}"
     );
     assert!(
-        source.contains("pub struct WalletState(pub crate::wallet_state_impl::WalletStateImpl);"),
+        source.contains(
+            "pub struct Wallet<I: crate::domain::Wallet = crate::default_wallet::DefaultWallet>("
+        ),
         "{source}"
     );
     assert!(source.contains("pub mod adapters {"), "{source}");
@@ -454,9 +456,9 @@ fn test_scaffold_into_writes_as_the_host_config_beside_src_says() {
             Existing::Keep,
         )
         .unwrap();
-        let wallet = std::fs::read_to_string(src.join("wallet_state_impl.rs")).unwrap();
+        let wallet = std::fs::read_to_string(src.join("default_wallet.rs")).unwrap();
         assert_eq!(wallet.contains("fn snapshot(&self)"), snapshots, "{wallet}");
-        let buy_in = std::fs::read_to_string(src.join("buy_in_state_impl.rs")).unwrap();
+        let buy_in = std::fs::read_to_string(src.join("default_buy_in.rs")).unwrap();
         assert!(!buy_in.contains("fn snapshot(&self)"), "{buy_in}");
     }
 }

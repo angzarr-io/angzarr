@@ -107,7 +107,7 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
     let component = &unit.component;
     let stem = snake(&component.name);
     let package = app.package();
-    let logic = logic_name(app, unit);
+    let logic = logic_name(unit);
     let (messages, _) = reached(unit);
     let here = dispatch_package(unit);
     let mut modules = BTreeSet::new();

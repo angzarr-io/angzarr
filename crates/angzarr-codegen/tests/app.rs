@@ -320,9 +320,9 @@ fn main_declares_only_the_in_process_components_implementations() {
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
     let main = &file(&files, "src/main.rs").source;
     for module in [
-        "pub mod table_state_impl;",
-        "pub mod table_player_policy_impl;",
-        "pub mod player_table_policy_impl;",
+        "pub mod default_table;",
+        "pub mod default_table_player_policy;",
+        "pub mod default_player_table_policy;",
     ] {
         assert!(main.contains(module), "{module}:\n{main}");
     }
@@ -401,8 +401,8 @@ fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
     assert_eq!(config.owner, Owner::User);
     assert_eq!(config.source, mine, "the config on disk is passed through");
     let main = &file(&files, "src/main.rs").source;
-    assert!(main.contains("pub mod player_state_impl;"), "{main}");
-    assert!(!main.contains("pub mod table_state_impl;"), "{main}");
+    assert!(main.contains("pub mod default_player;"), "{main}");
+    assert!(!main.contains("pub mod default_table;"), "{main}");
 }
 
 #[test]
@@ -1071,7 +1071,10 @@ fn a_seed_puts_each_component_it_names_in_its_language() {
     // The Python policy is the child's: no module of it in main.rs.
     let main = &file(&files, "src/main.rs").source;
     assert!(!main.contains("pub mod table_player_policy"), "{main}");
-    assert!(main.contains("pub mod player_table_policy_impl;"), "{main}");
+    assert!(
+        main.contains("pub mod default_player_table_policy;"),
+        "{main}"
+    );
 }
 
 #[test]

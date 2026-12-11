@@ -185,7 +185,7 @@ message AuditState {
 }
 
 // Refusing two types: a policy translating it is handed their choice.
-message Audit {
+message RunAudit {
   option (io.angzarr.v1.command) = {
     component: "kinds.v1.AuditState"
     emits: "kinds.v1.Audited"
@@ -221,6 +221,6 @@ message Tally {
 message LedgerAuditPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-ledger-audit"
-    policy: {output_aggregate: "audit" sends: "kinds.v1.Audit"}
+    policy: {output_aggregate: "audit" sends: "kinds.v1.RunAudit"}
   };
 }

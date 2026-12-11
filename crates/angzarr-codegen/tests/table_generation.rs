@@ -60,7 +60,7 @@ fn impl_text(source: &str, trait_: &str, ty: &str) -> String {
 fn test_markup_domain_of_table_proto_alone_takes_unknown_consumers_as_references() {
     let generated = markup_domain(&descriptors(&[TABLE]), &[TABLE], WIRE)
         .expect("an event's consumer outside the set is a reference");
-    assert!(one(generated).contains("pub enum TableStateEvent"));
+    assert!(one(generated).contains("pub enum TableEvent"));
 }
 
 // ------------------------------------------------------------ projectors
@@ -98,20 +98,20 @@ fn test_scaffold_writes_the_ledger_projectors_interface_and_implementation() {
     let files = scaffold(&descriptors(BLACKJACK), &[LEDGER]).unwrap();
     let interface = one(markup_domain(&descriptors(BLACKJACK), &[LEDGER], WIRE).unwrap());
     for expected in [
-        "pub trait TableLedgerProjectionInterface {",
+        "pub trait TableLedgerProjection: ::core::marker::Send + 'static {",
         "    fn round_settled(\n        &mut self,\n        event: &RoundSettled,\n        ctx: &ProjectionContext,\n    ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;",
-        "pub trait WalletLedgerProjectionInterface {",
+        "pub trait WalletLedgerProjection: ::core::marker::Send + 'static {",
         "    fn funds_held(\n        &mut self,\n        event: &FundsHeld,\n        ctx: &ProjectionContext,\n    ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;",
     ] {
         assert!(interface.contains(expected), "{expected}:\n{interface}");
     }
     for (path, state) in [
         (
-            "table_ledger_projection_impl.rs",
+            "default_table_ledger_projection.rs",
             "pub state: crate::wire::TableLedgerProjection,",
         ),
         (
-            "wallet_ledger_projection_impl.rs",
+            "default_wallet_ledger_projection.rs",
             "pub state: crate::wire::WalletLedgerProjection,",
         ),
     ] {

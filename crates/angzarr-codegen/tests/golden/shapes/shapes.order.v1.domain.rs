@@ -508,20 +508,20 @@ impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
         )
     }
 }
-/// A command of OrderState.
+/// A command of Order.
 #[derive(Clone, Debug, PartialEq)]
-pub enum OrderStateCommand {
+pub enum OrderCommand {
     PlaceOrder(PlaceOrder),
 }
-impl From<PlaceOrder> for OrderStateCommand {
+impl From<PlaceOrder> for OrderCommand {
     fn from(value: PlaceOrder) -> Self {
-        OrderStateCommand::PlaceOrder(value)
+        OrderCommand::PlaceOrder(value)
     }
 }
-impl ::angzarr_embedded::Payload for OrderStateCommand {
+impl ::angzarr_embedded::Payload for OrderCommand {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            OrderStateCommand::PlaceOrder(value) => {
+            OrderCommand::PlaceOrder(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
         }
@@ -532,7 +532,7 @@ impl ::angzarr_embedded::Payload for OrderStateCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             PlaceOrder,
         >(any)? {
-            return Ok(OrderStateCommand::PlaceOrder(value));
+            return Ok(OrderCommand::PlaceOrder(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -542,29 +542,29 @@ impl ::angzarr_embedded::Payload for OrderStateCommand {
         [::angzarr_embedded::markup::type_url_of::<PlaceOrder>()].to_vec()
     }
 }
-/// What a policy sends OrderState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
+/// What a policy sends Order: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
 #[derive(Clone, Debug, PartialEq)]
-pub enum OrderStateOutput {
+pub enum OrderOutput {
     PlaceOrder(PlaceOrder),
 }
-impl ::angzarr_embedded::markup::CommandTarget for OrderStateOutput {
+impl ::angzarr_embedded::markup::CommandTarget for OrderOutput {
     const AGGREGATE: &'static str = "orders";
     fn command_types() -> Vec<String> {
         vec!["shapes.order.v1.PlaceOrder".to_string()]
     }
 }
-impl From<PlaceOrder> for OrderStateOutput {
+impl From<PlaceOrder> for OrderOutput {
     fn from(value: PlaceOrder) -> Self {
-        OrderStateOutput::PlaceOrder(value)
+        OrderOutput::PlaceOrder(value)
     }
 }
 /// A root of a `orders` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OrdersRoot(::angzarr_embedded::v1::Uuid);
-impl ::angzarr_embedded::markup::AggregateRoot for OrdersRoot {
+pub struct OrderRoot(::angzarr_embedded::v1::Uuid);
+impl ::angzarr_embedded::markup::AggregateRoot for OrderRoot {
     const AGGREGATE: &'static str = "orders";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
-        OrdersRoot(uuid)
+        OrderRoot(uuid)
     }
     fn uuid(&self) -> &::angzarr_embedded::v1::Uuid {
         &self.0
@@ -612,22 +612,22 @@ impl ::angzarr_embedded::markup::Sendable for PlaceOrder {
     const FACT: bool = false;
 }
 impl ::angzarr_embedded::markup::Unrooted for PlaceOrder {
-    type Root = OrdersRoot;
+    type Root = OrderRoot;
 }
-/// An event of OrderState, for a decision recording any number of them.
+/// An event of Order, for a decision recording any number of them.
 #[derive(Clone, Debug, PartialEq)]
-pub enum OrderStateEvent {
+pub enum OrderEvent {
     OrderPlaced(OrderPlaced),
 }
-impl From<OrderPlaced> for OrderStateEvent {
+impl From<OrderPlaced> for OrderEvent {
     fn from(value: OrderPlaced) -> Self {
-        OrderStateEvent::OrderPlaced(value)
+        OrderEvent::OrderPlaced(value)
     }
 }
-impl ::angzarr_embedded::Payload for OrderStateEvent {
+impl ::angzarr_embedded::Payload for OrderEvent {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            OrderStateEvent::OrderPlaced(value) => {
+            OrderEvent::OrderPlaced(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
         }
@@ -638,7 +638,7 @@ impl ::angzarr_embedded::Payload for OrderStateEvent {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             OrderPlaced,
         >(any)? {
-            return Ok(OrderStateEvent::OrderPlaced(value));
+            return Ok(OrderEvent::OrderPlaced(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -740,10 +740,11 @@ impl ::angzarr_embedded::markup::DomainMessage for OrderPlaced {
     }
 }
 
-/// OrderStateInterface: the interface of `shapes.order.v1.OrderState`,
-/// generated from its protos: its implementation, `OrderStateImpl`, is yours
-/// (`angzarr scaffold rust` writes it once), and the generated adapter
-/// (`adapters::OrderState`) carries the markup and calls it.
+/// Order: the interface of `shapes.order.v1.OrderState`, generated from its
+/// protos: its first implementation, `DefaultOrder`, is yours (`angzarr
+/// scaffold rust` writes it once), and the generated adapter
+/// (`adapters::Order`, generic over its implementation, `DefaultOrder` unless
+/// another is named) carries the markup and calls it.
 ///
 /// The implementation is its state. Each handler is pure: it reads the state as
 /// folded so far (`&self`), its input and its `Context`, and returns its
@@ -756,7 +757,7 @@ impl ::angzarr_embedded::markup::DomainMessage for OrderPlaced {
 /// fresh implementation from (`markup::Snapshots`). Their defaults take none;
 /// overriding both opts in.
 #[allow(clippy::result_large_err)]
-pub trait OrderStateInterface: Sized {
+pub trait Order: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn place_order(
         &self,
         cmd: &PlaceOrder,

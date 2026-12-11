@@ -37,7 +37,6 @@ use angzarr_embedded_host_config::{
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
 use serde::Deserialize;
 
-use crate::common::snake;
 use crate::error::{AppError, CodegenError, text, texts};
 use crate::model::{self, Component, ComponentKind};
 use crate::scaffold::{Owner, ScaffoldConfig, ScaffoldFile};
@@ -893,7 +892,7 @@ fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String 
     let mut modules: Vec<String> = vec!["driver".to_string()];
     for listed in config.components.iter().filter(|c| in_process(c)) {
         if let Some(component) = self::listed(components, listed.kind, &listed.name) {
-            modules.push(format!("{}_impl", snake(&component.name)));
+            modules.push(component.default_module());
         }
     }
     modules.sort_unstable();

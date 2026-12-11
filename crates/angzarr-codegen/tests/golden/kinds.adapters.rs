@@ -13,55 +13,53 @@ pub mod adapters {
         Report,
     };
     use crate::domain::*;
-    /// `kinds.v1.LedgerState`, delegating to `crate::domain::LedgerStateInterface`.
+    /// `kinds.v1.LedgerState`, delegating to `crate::domain::Ledger` on its implementation, `crate::default_ledger::DefaultLedger` unless another is named.
     #[derive(Clone, Debug, Default)]
-    pub struct LedgerState(pub crate::ledger_state_impl::LedgerStateImpl);
-    impl std::ops::Deref for LedgerState {
-        type Target = crate::ledger_state_impl::LedgerStateImpl;
-        fn deref(&self) -> &Self::Target {
+    pub struct Ledger<I: crate::domain::Ledger = crate::default_ledger::DefaultLedger>(
+        pub I,
+    );
+    impl<I: crate::domain::Ledger> std::ops::Deref for Ledger<I> {
+        type Target = I;
+        fn deref(&self) -> &I {
             &self.0
         }
     }
     #[allow(clippy::result_large_err)]
-    impl LedgerState {
+    impl<I: crate::domain::Ledger> Ledger<I> {
         fn post(
             &self,
             cmd: Post,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<PostRefuses>> {
-            crate::domain::LedgerStateInterface::post(&self.0, &cmd, ctx)
-                .map(Self::post_emits)
+            crate::domain::Ledger::post(&self.0, &cmd, ctx).map(Self::post_emits)
         }
         fn open(
             &self,
             cmd: Open,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::LedgerStateInterface::open(&self.0, &cmd, ctx)
-                .map(Self::open_emits)
+            crate::domain::Ledger::open(&self.0, &cmd, ctx).map(Self::open_emits)
         }
         fn four(
             &self,
             cmd: Four,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::LedgerStateInterface::four(&self.0, &cmd, ctx)
-                .map(Self::four_emits)
+            crate::domain::Ledger::four(&self.0, &cmd, ctx).map(Self::four_emits)
         }
         fn maybe(
             &self,
             cmd: Maybe,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::LedgerStateInterface::maybe(&self.0, &cmd, ctx)
-                .map(Self::maybe_emits)
+            crate::domain::Ledger::maybe(&self.0, &cmd, ctx).map(Self::maybe_emits)
         }
         fn maybe_both(
             &self,
             cmd: MaybeBoth,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::LedgerStateInterface::maybe_both(&self.0, &cmd, ctx)
+            crate::domain::Ledger::maybe_both(&self.0, &cmd, ctx)
                 .map(Self::maybe_both_emits)
         }
         fn batch(
@@ -69,23 +67,21 @@ pub mod adapters {
             cmd: Batch,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<PostRefused>> {
-            crate::domain::LedgerStateInterface::batch(&self.0, &cmd, ctx)
-                .map(Self::batch_emits)
+            crate::domain::Ledger::batch(&self.0, &cmd, ctx).map(Self::batch_emits)
         }
         fn raw(
             &self,
             cmd: Raw,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::LedgerStateInterface::raw(&self.0, &cmd, ctx)
-                .map(Self::raw_emits)
+            crate::domain::Ledger::raw(&self.0, &cmd, ctx).map(Self::raw_emits)
         }
         fn arrived(
             &self,
             fact: Arrived,
             ctx: &Context,
         ) -> Result<FactEmit<Self>, ::angzarr_embedded::markup::Bug> {
-            crate::domain::LedgerStateInterface::arrived(&self.0, &fact, ctx)
+            crate::domain::Ledger::arrived(&self.0, &fact, ctx)
                 .map(|emits| FactEmit::of(Self::arrived_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
@@ -94,14 +90,12 @@ pub mod adapters {
             fact: Swept,
             ctx: &Context,
         ) -> Result<FactEmit<Self>, ::angzarr_embedded::markup::Bug> {
-            crate::domain::LedgerStateInterface::swept(&self.0, &fact, ctx)
+            crate::domain::Ledger::swept(&self.0, &fact, ctx)
                 .map(|emits| FactEmit::of(Self::swept_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
         /// A decision's events, in order, and its continuation.
-        fn post_emits(
-            emits: PostEmits<crate::ledger_state_impl::LedgerStateImpl>,
-        ) -> Emit<Self> {
+        fn post_emits(emits: PostEmits<I>) -> Emit<Self> {
             match emits {
                 PostEmits::Posted(event) => Emit::of(event),
                 PostEmits::Each(all) => {
@@ -123,9 +117,7 @@ pub mod adapters {
             }
         }
         /// A decision's events, in order, and its continuation.
-        fn open_emits(
-            emits: OpenEmits<crate::ledger_state_impl::LedgerStateImpl>,
-        ) -> Emit<Self> {
+        fn open_emits(emits: OpenEmits<I>) -> Emit<Self> {
             match emits {
                 OpenEmits::Posted(event) => Emit::of(event),
                 OpenEmits::Noted(event) => Emit::of(event),
@@ -148,9 +140,7 @@ pub mod adapters {
             }
         }
         /// A decision's events, in order, and its continuation.
-        fn four_emits(
-            emits: FourEmits<crate::ledger_state_impl::LedgerStateImpl>,
-        ) -> Emit<Self> {
+        fn four_emits(emits: FourEmits<I>) -> Emit<Self> {
             match emits {
                 FourEmits::Posted(event) => Emit::of(event),
                 FourEmits::Noted(event) => Emit::of(event),
@@ -175,9 +165,7 @@ pub mod adapters {
             }
         }
         /// A decision's events, in order, and its continuation.
-        fn maybe_emits(
-            emits: MaybeEmits<crate::ledger_state_impl::LedgerStateImpl>,
-        ) -> Emit<Self> {
+        fn maybe_emits(emits: MaybeEmits<I>) -> Emit<Self> {
             match emits {
                 MaybeEmits::Posted(event) => Emit::of(event),
                 MaybeEmits::Each(all) => {
@@ -199,9 +187,7 @@ pub mod adapters {
             }
         }
         /// A decision's events, in order, and its continuation.
-        fn maybe_both_emits(
-            emits: MaybeBothEmits<crate::ledger_state_impl::LedgerStateImpl>,
-        ) -> Emit<Self> {
+        fn maybe_both_emits(emits: MaybeBothEmits<I>) -> Emit<Self> {
             match emits {
                 MaybeBothEmits::Posted(event) => Emit::of(event),
                 MaybeBothEmits::Noted(event) => Emit::of(event),
@@ -224,9 +210,7 @@ pub mod adapters {
             }
         }
         /// A decision's events, in order, and its continuation.
-        fn batch_emits(
-            emits: BatchEmits<crate::ledger_state_impl::LedgerStateImpl>,
-        ) -> Emit<Self> {
+        fn batch_emits(emits: BatchEmits<I>) -> Emit<Self> {
             match emits {
                 BatchEmits::Posted(event) => Emit::of(event),
                 BatchEmits::Noted(event) => Emit::of(event),
@@ -249,9 +233,7 @@ pub mod adapters {
             }
         }
         /// A decision's events, in order, and its continuation.
-        fn raw_emits(
-            emits: RawEmits<crate::ledger_state_impl::LedgerStateImpl>,
-        ) -> Emit<Self> {
+        fn raw_emits(emits: RawEmits<I>) -> Emit<Self> {
             match emits {
                 RawEmits::Each(all) => {
                     all.into_iter()
@@ -299,45 +281,36 @@ pub mod adapters {
             }
         }
     }
-    impl ::angzarr_embedded::Aggregate for LedgerState {
+    impl<I: crate::domain::Ledger> ::angzarr_embedded::Aggregate for Ledger<I> {
         type State = Self;
-        type Command = LedgerStateCommand;
-        type Fact = LedgerStateFact;
-        type Event = LedgerStateEvent;
+        type Command = LedgerCommand;
+        type Fact = LedgerFact;
+        type Event = LedgerEvent;
         type Rejection = ::angzarr_embedded::markup::TypedRefusal;
         const NAME: &'static str = "ledger";
         fn apply(
             state: &mut Self,
-            event: &LedgerStateEvent,
+            event: &LedgerEvent,
             page: &::angzarr_embedded::markup::PageContext<'_>,
         ) {
             let _ = page;
             match event {
-                LedgerStateEvent::Posted(event) => {
-                    crate::domain::LedgerStateInterface::apply_posted(
-                        &mut state.0,
-                        event,
-                    )
+                LedgerEvent::Posted(event) => {
+                    crate::domain::Ledger::apply_posted(&mut state.0, event)
                 }
-                LedgerStateEvent::Noted(event) => {
-                    crate::domain::LedgerStateInterface::apply_noted(&mut state.0, event)
+                LedgerEvent::Noted(event) => {
+                    crate::domain::Ledger::apply_noted(&mut state.0, event)
                 }
-                LedgerStateEvent::Cleared(event) => {
-                    crate::domain::LedgerStateInterface::apply_cleared(
-                        &mut state.0,
-                        event,
-                    )
+                LedgerEvent::Cleared(event) => {
+                    crate::domain::Ledger::apply_cleared(&mut state.0, event)
                 }
-                LedgerStateEvent::Closed(event) => {
-                    crate::domain::LedgerStateInterface::apply_closed(
-                        &mut state.0,
-                        event,
-                    )
+                LedgerEvent::Closed(event) => {
+                    crate::domain::Ledger::apply_closed(&mut state.0, event)
                 }
             }
         }
     }
-    impl ::angzarr_embedded::markup::Routed for LedgerState {
+    impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Routed for Ledger<I> {
         fn route(
             table: ::angzarr_embedded::markup::AggregateDispatch<Self>,
         ) -> ::angzarr_embedded::markup::AggregateDispatch<Self> {
@@ -346,101 +319,101 @@ pub mod adapters {
                     "kinds.v1.Post",
                     |any, state, cctx| {
                         ::angzarr_embedded::markup::run_command::<
-                            LedgerState,
+                            Self,
                             Post,
                             _,
                             _,
-                        >(any, state, cctx, <LedgerState>::post)
+                        >(any, state, cctx, Self::post)
                     },
                 )
                 .on_command(
                     "kinds.v1.Open",
                     |any, state, cctx| {
                         ::angzarr_embedded::markup::run_command::<
-                            LedgerState,
+                            Self,
                             Open,
                             _,
                             _,
-                        >(any, state, cctx, <LedgerState>::open)
+                        >(any, state, cctx, Self::open)
                     },
                 )
                 .on_command(
                     "kinds.v1.Four",
                     |any, state, cctx| {
                         ::angzarr_embedded::markup::run_command::<
-                            LedgerState,
+                            Self,
                             Four,
                             _,
                             _,
-                        >(any, state, cctx, <LedgerState>::four)
+                        >(any, state, cctx, Self::four)
                     },
                 )
                 .on_command(
                     "kinds.v1.Maybe",
                     |any, state, cctx| {
                         ::angzarr_embedded::markup::run_command::<
-                            LedgerState,
+                            Self,
                             Maybe,
                             _,
                             _,
-                        >(any, state, cctx, <LedgerState>::maybe)
+                        >(any, state, cctx, Self::maybe)
                     },
                 )
                 .on_command(
                     "kinds.v1.MaybeBoth",
                     |any, state, cctx| {
                         ::angzarr_embedded::markup::run_command::<
-                            LedgerState,
+                            Self,
                             MaybeBoth,
                             _,
                             _,
-                        >(any, state, cctx, <LedgerState>::maybe_both)
+                        >(any, state, cctx, Self::maybe_both)
                     },
                 )
                 .on_command(
                     "kinds.v1.Batch",
                     |any, state, cctx| {
                         ::angzarr_embedded::markup::run_command::<
-                            LedgerState,
+                            Self,
                             Batch,
                             _,
                             _,
-                        >(any, state, cctx, <LedgerState>::batch)
+                        >(any, state, cctx, Self::batch)
                     },
                 )
                 .on_command(
                     "kinds.v1.Raw",
                     |any, state, cctx| {
                         ::angzarr_embedded::markup::run_command::<
-                            LedgerState,
+                            Self,
                             Raw,
                             _,
                             _,
-                        >(any, state, cctx, <LedgerState>::raw)
+                        >(any, state, cctx, Self::raw)
                     },
                 )
                 .on_fact(
                     "kinds.v1.Arrived",
                     |any, state, cctx| {
                         ::angzarr_embedded::markup::run_fact::<
-                            LedgerState,
+                            Self,
                             Arrived,
-                        >(any, state, cctx, <LedgerState>::arrived)
+                        >(any, state, cctx, Self::arrived)
                     },
                 )
                 .on_fact(
                     "kinds.v1.Swept",
                     |any, state, cctx| {
                         ::angzarr_embedded::markup::run_fact::<
-                            LedgerState,
+                            Self,
                             Swept,
-                        >(any, state, cctx, <LedgerState>::swept)
+                        >(any, state, cctx, Self::swept)
                     },
                 )
         }
     }
-    impl ::angzarr_embedded::State for LedgerState {
-        type Anchor = <<LedgerState as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;
+    impl<I: crate::domain::Ledger> ::angzarr_embedded::State for Ledger<I> {
+        type Anchor = <<Self as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;
         fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
             ::angzarr_embedded::markup::snapshot_wire(self)
         }
@@ -451,115 +424,121 @@ pub mod adapters {
             ::angzarr_embedded::markup::restore_wire(self, anchor)
         }
     }
-    impl ::angzarr_embedded::markup::Decides<Post> for LedgerState {}
-    impl ::angzarr_embedded::markup::Decides<Open> for LedgerState {}
-    impl ::angzarr_embedded::markup::Decides<Four> for LedgerState {}
-    impl ::angzarr_embedded::markup::Decides<Maybe> for LedgerState {}
-    impl ::angzarr_embedded::markup::Decides<MaybeBoth> for LedgerState {}
-    impl ::angzarr_embedded::markup::Decides<Batch> for LedgerState {}
-    impl ::angzarr_embedded::markup::Decides<Raw> for LedgerState {}
-    impl ::angzarr_embedded::markup::Ingests<Arrived> for LedgerState {}
-    impl ::angzarr_embedded::markup::Ingests<Swept> for LedgerState {}
+    impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Decides<Post>
+    for Ledger<I> {}
+    impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Decides<Open>
+    for Ledger<I> {}
+    impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Decides<Four>
+    for Ledger<I> {}
+    impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Decides<Maybe>
+    for Ledger<I> {}
+    impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Decides<MaybeBoth>
+    for Ledger<I> {}
+    impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Decides<Batch>
+    for Ledger<I> {}
+    impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Decides<Raw>
+    for Ledger<I> {}
+    impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Ingests<Arrived>
+    for Ledger<I> {}
+    impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Ingests<Swept>
+    for Ledger<I> {}
     /// Its snapshots: the implementation's, as its interface takes them.
-    impl ::angzarr_embedded::markup::Snapshots for LedgerState {
+    impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Snapshots for Ledger<I> {
         type Anchor = crate::domain::LedgerState;
         fn snapshot(&self) -> Option<crate::domain::LedgerState> {
-            crate::domain::LedgerStateInterface::snapshot(&self.0)
+            crate::domain::Ledger::snapshot(&self.0)
         }
         fn restore(
             &mut self,
             anchor: crate::domain::LedgerState,
         ) -> Result<(), ::angzarr_embedded::markup::Report> {
-            crate::domain::LedgerStateInterface::restore(&mut self.0, anchor)
+            crate::domain::Ledger::restore(&mut self.0, anchor)
         }
     }
-    /// `kinds.v1.AuditState`, delegating to `crate::domain::AuditStateInterface`.
+    /// `kinds.v1.AuditState`, delegating to `crate::domain::Audit` on its implementation, `crate::default_audit::DefaultAudit` unless another is named.
     #[derive(Clone, Debug, Default)]
-    pub struct AuditState(pub crate::audit_state_impl::AuditStateImpl);
-    impl std::ops::Deref for AuditState {
-        type Target = crate::audit_state_impl::AuditStateImpl;
-        fn deref(&self) -> &Self::Target {
+    pub struct Audit<I: crate::domain::Audit = crate::default_audit::DefaultAudit>(
+        pub I,
+    );
+    impl<I: crate::domain::Audit> std::ops::Deref for Audit<I> {
+        type Target = I;
+        fn deref(&self) -> &I {
             &self.0
         }
     }
     #[allow(clippy::result_large_err)]
-    impl AuditState {
-        fn audit(
+    impl<I: crate::domain::Audit> Audit<I> {
+        fn run_audit(
             &self,
-            cmd: Audit,
+            cmd: RunAudit,
             ctx: &Context,
-        ) -> Result<Emit<Self>, Failed<AuditRefuses>> {
-            crate::domain::AuditStateInterface::audit(&self.0, &cmd, ctx)
-                .map(Self::audit_emits)
+        ) -> Result<Emit<Self>, Failed<RunAuditRefuses>> {
+            crate::domain::Audit::run_audit(&self.0, &cmd, ctx)
+                .map(Self::run_audit_emits)
         }
         /// A decision's events, in order, and its continuation.
-        fn audit_emits(
-            emits: AuditEmits<crate::audit_state_impl::AuditStateImpl>,
-        ) -> Emit<Self> {
+        fn run_audit_emits(emits: RunAuditEmits<I>) -> Emit<Self> {
             match emits {
-                AuditEmits::Audited(event) => Emit::of(event),
-                AuditEmits::Each(all) => {
+                RunAuditEmits::Audited(event) => Emit::of(event),
+                RunAuditEmits::Each(all) => {
                     all.into_iter()
                         .fold(
                             Emit::none(),
-                            |emit, next| emit.and(Self::audit_emits(next)),
+                            |emit, next| emit.and(Self::run_audit_emits(next)),
                         )
                 }
-                AuditEmits::Then(first, step) => {
-                    Self::audit_emits(*first)
+                RunAuditEmits::Then(first, step) => {
+                    Self::run_audit_emits(*first)
                         .then(move |
                             this: &Self,
                             ctx: &Context,
-                        | -> ::core::result::Result<Emit<Self>, Failed<AuditRefuses>> {
-                            step.run(&this.0, ctx).map(Self::audit_emits)
+                        | -> ::core::result::Result<Emit<Self>, Failed<RunAuditRefuses>> {
+                            step.run(&this.0, ctx).map(Self::run_audit_emits)
                         })
                 }
             }
         }
     }
-    impl ::angzarr_embedded::Aggregate for AuditState {
+    impl<I: crate::domain::Audit> ::angzarr_embedded::Aggregate for Audit<I> {
         type State = Self;
-        type Command = AuditStateCommand;
+        type Command = AuditCommand;
         type Fact = ::std::convert::Infallible;
-        type Event = AuditStateEvent;
+        type Event = AuditEvent;
         type Rejection = ::angzarr_embedded::markup::TypedRefusal;
         const NAME: &'static str = "audit";
         fn apply(
             state: &mut Self,
-            event: &AuditStateEvent,
+            event: &AuditEvent,
             page: &::angzarr_embedded::markup::PageContext<'_>,
         ) {
             let _ = page;
             match event {
-                AuditStateEvent::Audited(event) => {
-                    crate::domain::AuditStateInterface::apply_audited(
-                        &mut state.0,
-                        event,
-                    )
+                AuditEvent::Audited(event) => {
+                    crate::domain::Audit::apply_audited(&mut state.0, event)
                 }
             }
         }
     }
-    impl ::angzarr_embedded::markup::Routed for AuditState {
+    impl<I: crate::domain::Audit> ::angzarr_embedded::markup::Routed for Audit<I> {
         fn route(
             table: ::angzarr_embedded::markup::AggregateDispatch<Self>,
         ) -> ::angzarr_embedded::markup::AggregateDispatch<Self> {
             table
                 .on_command(
-                    "kinds.v1.Audit",
+                    "kinds.v1.RunAudit",
                     |any, state, cctx| {
                         ::angzarr_embedded::markup::run_command::<
-                            AuditState,
-                            Audit,
+                            Self,
+                            RunAudit,
                             _,
                             _,
-                        >(any, state, cctx, <AuditState>::audit)
+                        >(any, state, cctx, Self::run_audit)
                     },
                 )
         }
     }
-    impl ::angzarr_embedded::State for AuditState {
-        type Anchor = <<AuditState as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;
+    impl<I: crate::domain::Audit> ::angzarr_embedded::State for Audit<I> {
+        type Anchor = <<Self as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;
         fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
             ::angzarr_embedded::markup::snapshot_wire(self)
         }
@@ -570,30 +549,36 @@ pub mod adapters {
             ::angzarr_embedded::markup::restore_wire(self, anchor)
         }
     }
-    impl ::angzarr_embedded::markup::Decides<Audit> for AuditState {}
+    impl<I: crate::domain::Audit> ::angzarr_embedded::markup::Decides<RunAudit>
+    for Audit<I> {}
     /// Its snapshots: the implementation's, as its interface takes them.
-    impl ::angzarr_embedded::markup::Snapshots for AuditState {
+    impl<I: crate::domain::Audit> ::angzarr_embedded::markup::Snapshots for Audit<I> {
         type Anchor = crate::domain::AuditState;
         fn snapshot(&self) -> Option<crate::domain::AuditState> {
-            crate::domain::AuditStateInterface::snapshot(&self.0)
+            crate::domain::Audit::snapshot(&self.0)
         }
         fn restore(
             &mut self,
             anchor: crate::domain::AuditState,
         ) -> Result<(), ::angzarr_embedded::markup::Report> {
-            crate::domain::AuditStateInterface::restore(&mut self.0, anchor)
+            crate::domain::Audit::restore(&mut self.0, anchor)
         }
     }
-    /// `kinds.v1.LedgerView`, delegating to `crate::domain::LedgerViewInterface`.
+    /// `kinds.v1.LedgerView`, delegating to `crate::domain::LedgerView` on its implementation, `crate::default_ledger_view::DefaultLedgerView` unless another is named.
     #[derive(Clone, Debug, Default)]
-    pub struct LedgerView(pub crate::ledger_view_impl::LedgerViewImpl);
-    impl LedgerView {
+    pub struct LedgerView<
+        I: crate::domain::LedgerView = crate::default_ledger_view::DefaultLedgerView,
+    >(
+        pub I,
+    );
+    #[allow(clippy::result_large_err)]
+    impl<I: crate::domain::LedgerView> LedgerView<I> {
         async fn posted(
             &mut self,
             event: &Posted,
             ctx: &ProjectionContext,
         ) -> Result<(), Report> {
-            crate::domain::LedgerViewInterface::posted(&mut self.0, event, ctx)
+            crate::domain::LedgerView::posted(&mut self.0, event, ctx)
                 .await
                 .map_err(|bug| Report::of(&bug))
         }
@@ -602,12 +587,13 @@ pub mod adapters {
             event: &Audited,
             ctx: &ProjectionContext,
         ) -> Result<(), Report> {
-            crate::domain::LedgerViewInterface::audited(&mut self.0, event, ctx)
+            crate::domain::LedgerView::audited(&mut self.0, event, ctx)
                 .await
                 .map_err(|bug| Report::of(&bug))
         }
     }
-    impl ::angzarr_embedded::markup::AsyncProjector for LedgerView {
+    impl<I: crate::domain::LedgerView> ::angzarr_embedded::markup::AsyncProjector
+    for LedgerView<I> {
         fn project<'a>(
             &'a mut self,
             event: &'a ::angzarr_embedded::Any,
@@ -617,7 +603,7 @@ pub mod adapters {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::core::option::Option::Some(
                         ::angzarr_embedded::markup::projecting(async move {
-                            <LedgerView>::posted(self, &event, ctx).await
+                            Self::posted(self, &event, ctx).await
                         }),
                     );
                 }
@@ -636,7 +622,7 @@ pub mod adapters {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::core::option::Option::Some(
                         ::angzarr_embedded::markup::projecting(async move {
-                            <LedgerView>::audited(self, &event, ctx).await
+                            Self::audited(self, &event, ctx).await
                         }),
                     );
                 }
@@ -655,16 +641,19 @@ pub mod adapters {
             ::core::option::Option::None
         }
     }
-    /// `kinds.v1.Tally`, delegating to `crate::domain::TallyInterface`.
+    /// `kinds.v1.Tally`, delegating to `crate::domain::Tally` on its implementation, `crate::default_tally::DefaultTally` unless another is named.
     #[derive(Clone, Debug, Default)]
-    pub struct Tally(pub crate::tally_impl::TallyImpl);
-    impl Tally {
+    pub struct Tally<I: crate::domain::Tally = crate::default_tally::DefaultTally>(
+        pub I,
+    );
+    #[allow(clippy::result_large_err)]
+    impl<I: crate::domain::Tally> Tally<I> {
         async fn posted(
             &mut self,
             event: &Posted,
             ctx: &ProjectionContext,
         ) -> Result<(), Report> {
-            crate::domain::TallyInterface::posted(&mut self.0, event, ctx)
+            crate::domain::Tally::posted(&mut self.0, event, ctx)
                 .await
                 .map_err(|bug| Report::of(&bug))
         }
@@ -673,12 +662,13 @@ pub mod adapters {
             event: &Noted,
             ctx: &ProjectionContext,
         ) -> Result<(), Report> {
-            crate::domain::TallyInterface::noted(&mut self.0, event, ctx)
+            crate::domain::Tally::noted(&mut self.0, event, ctx)
                 .await
                 .map_err(|bug| Report::of(&bug))
         }
     }
-    impl ::angzarr_embedded::markup::AsyncProjector for Tally {
+    impl<I: crate::domain::Tally> ::angzarr_embedded::markup::AsyncProjector
+    for Tally<I> {
         fn project<'a>(
             &'a mut self,
             event: &'a ::angzarr_embedded::Any,
@@ -688,7 +678,7 @@ pub mod adapters {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::core::option::Option::Some(
                         ::angzarr_embedded::markup::projecting(async move {
-                            <Tally>::posted(self, &event, ctx).await
+                            Self::posted(self, &event, ctx).await
                         }),
                     );
                 }
@@ -707,7 +697,7 @@ pub mod adapters {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::core::option::Option::Some(
                         ::angzarr_embedded::markup::projecting(async move {
-                            <Tally>::noted(self, &event, ctx).await
+                            Self::noted(self, &event, ctx).await
                         }),
                     );
                 }
@@ -726,42 +716,39 @@ pub mod adapters {
             ::core::option::Option::None
         }
     }
-    /// `kinds.v1.LedgerAuditPolicy`, delegating to `crate::domain::LedgerAuditPolicyInterface`.
+    /// `kinds.v1.LedgerAuditPolicy`, delegating to `crate::domain::LedgerAuditPolicy` on its implementation, `crate::default_ledger_audit_policy::DefaultLedgerAuditPolicy` unless another is named.
     #[derive(Clone, Debug, Default)]
-    pub struct LedgerAuditPolicy(
-        pub crate::ledger_audit_policy_impl::LedgerAuditPolicyImpl,
+    pub struct LedgerAuditPolicy<
+        I: crate::domain::LedgerAuditPolicy
+            = crate::default_ledger_audit_policy::DefaultLedgerAuditPolicy,
+    >(
+        pub I,
     );
-    impl ::angzarr_embedded::markup::Sends<Audit>
-    for crate::ledger_audit_policy_impl::LedgerAuditPolicyImpl {}
+    impl ::angzarr_embedded::markup::Sends<RunAudit>
+    for crate::default_ledger_audit_policy::DefaultLedgerAuditPolicy {}
     impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
-    for crate::ledger_audit_policy_impl::LedgerAuditPolicyImpl {}
-    impl LedgerAuditPolicy {
+    for crate::default_ledger_audit_policy::DefaultLedgerAuditPolicy {}
+    #[allow(clippy::result_large_err)]
+    impl<I: crate::domain::LedgerAuditPolicy> LedgerAuditPolicy<I> {
         fn noted(
             &self,
             event: &Noted,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<Commands<AuditState>, Report> {
-            crate::domain::LedgerAuditPolicyInterface::noted(&self.0, event, ctx)
+        ) -> ::core::result::Result<Commands<Audit>, Report> {
+            crate::domain::LedgerAuditPolicy::noted(&self.0, event, ctx)
                 .map_err(|bug| Report::of(&bug))?
                 .into_commands()
                 .map_err(|underived| Report::of(&underived))
         }
-        fn refused(
-            &self,
-            refused: &Refused,
-        ) -> ::core::result::Result<LedgerStateFact, Bug> {
+        fn refused(&self, refused: &Refused) -> ::core::result::Result<LedgerFact, Bug> {
             let (command, refusal) = LedgerAuditPolicyRefusal::read(refused)?;
-            crate::domain::LedgerAuditPolicyInterface::refused(
-                &self.0,
-                command,
-                refusal,
-                refused,
-            )
+            crate::domain::LedgerAuditPolicy::refused(&self.0, command, refusal, refused)
         }
     }
-    impl ::angzarr_embedded::markup::Policy for LedgerAuditPolicy {
-        type Sources = LedgerState;
-        type Target = AuditState;
+    impl<I: crate::domain::LedgerAuditPolicy> ::angzarr_embedded::markup::Policy
+    for LedgerAuditPolicy<I> {
+        type Sources = Ledger;
+        type Target = Audit;
         fn on_refused(
             &self,
             refused: &::angzarr_embedded::markup::Refused,
@@ -773,7 +760,7 @@ pub mod adapters {
                 <Self as ::angzarr_embedded::markup::Policy>::Sources,
                 _,
                 _,
-            >(<LedgerAuditPolicy>::refused(self, refused))
+            >(Self::refused(self, refused))
         }
         fn on_event(
             &self,
@@ -792,7 +779,7 @@ pub mod adapters {
                     return ::angzarr_embedded::markup::policy_answer::<
                         <Self as ::angzarr_embedded::markup::Policy>::Target,
                         _,
-                    >(<LedgerAuditPolicy>::noted(self, &event, ctx));
+                    >(Self::noted(self, &event, ctx));
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {

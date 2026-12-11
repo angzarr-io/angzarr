@@ -23,12 +23,12 @@ pub mod names {
     include!(concat!(env!("OUT_DIR"), "/names.rs"));
 }
 
-pub mod audit_state_impl;
+pub mod default_audit;
+pub mod default_ledger;
+pub mod default_ledger_audit_policy;
+pub mod default_ledger_view;
+pub mod default_tally;
 pub mod hand_written;
-pub mod ledger_audit_policy_impl;
-pub mod ledger_state_impl;
-pub mod ledger_view_impl;
-pub mod tally_impl;
 
 /// The application's registration: the generated components, through
 /// angzarr-embedded's public API only.
@@ -49,17 +49,11 @@ pub fn register_swapped(
     use angzarr_embedded::GeneratedDescriptors as _;
     let described = |name: &str| descriptors::DESCRIPTORS.descriptor(name);
     registry
-        .aggregate::<adapters::LedgerState>(
-            described(names::LEDGERSTATE)?,
-            adapters::LedgerState::default,
-        )?
-        .aggregate::<adapters::AuditState>(
-            described(names::AUDITSTATE)?,
-            adapters::AuditState::default,
-        )?
+        .aggregate::<adapters::Ledger>(described(names::LEDGERSTATE)?, <adapters::Ledger>::default)?
+        .aggregate::<adapters::Audit>(described(names::AUDITSTATE)?, <adapters::Audit>::default)?
         .projector(
             described(names::LEDGERVIEW)?,
-            adapters::LedgerView::default(),
+            <adapters::LedgerView>::default(),
         )?
         .described_policy(
             described(names::LEDGERAUDITPOLICY)?,

@@ -126,7 +126,7 @@ fn emits_enum(input: &Input) -> TokenStream {
 /// The root type of `component`'s streams: a UUID of them, built from one
 /// or from a natural key under its aggregate, never bytes.
 fn root_type(component: &Component) -> TokenStream {
-    let name = format_ident!("{}", root_type_name(&component.aggregate));
+    let name = format_ident!("{}", root_type_name(component));
     let aggregate = &component.aggregate;
     let root = root();
     let doc = format!(
@@ -180,7 +180,7 @@ fn sendable(component: &Component, input: &Input) -> TokenStream {
             }
         }
         None => {
-            let root_ty = format_ident!("{}", root_type_name(&component.aggregate));
+            let root_ty = format_ident!("{}", root_type_name(component));
             quote! {
                 impl #m::Unrooted for #ty {
                     type Root = #root_ty;

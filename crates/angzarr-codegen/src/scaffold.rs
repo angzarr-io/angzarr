@@ -3,7 +3,8 @@
 //! never rewrites the user's (decision item S):
 //!
 //! - the user's, written once into the source tree by `angzarr scaffold
-//!   rust`: per component its implementation (`<component>_impl.rs`, every
+//!   rust`: per component its first implementation (`Default<Component>` in
+//!   `default_<component>.rs`, every
 //!   body `todo!()` but the `snapshot` and `restore` its configuration
 //!   selects ([`ScaffoldConfig`]), which take snapshots of the state it
 //!   holds) of the component's interface, importing nothing of
@@ -123,10 +124,11 @@ pub struct PinDrift {
     pub cli: String,
 }
 
-/// The scaffold of every component declared in `files`: its
-/// implementation (`<component>_impl.rs`), the user's, of its generated
-/// interface; and the interface an earlier scaffold wrote beside it
-/// (`<component>.rs`), now the domain layer's, [`Owner::Obsolete`]. Every
+/// The scaffold of every component declared in `files`: its first
+/// implementation (`Default<Component>` in `default_<component>.rs`), the
+/// user's, of its generated interface; and the interface an earlier
+/// scaffold wrote beside it (`<anchor>.rs`), now the domain layer's,
+/// [`Owner::Obsolete`]. Every
 /// method is required, a policy's refusal callback too (decisions 14.89, 14.99),
 /// so each is stubbed.
 ///
@@ -191,7 +193,7 @@ pub fn scaffold_with(
         if component.kind == ComponentKind::Policy && !component.is_connected(&pool) {
             continue;
         }
-        let stem = snake(&component.name);
+        let obsolete = snake(component.anchor.name());
         let anchor = component.anchor.full_name().to_string();
         let methods = interface_methods(component, &pool)?;
         let selected =
@@ -202,13 +204,13 @@ pub fn scaffold_with(
             .collect();
         out.push(ScaffoldFile::new(
             anchor.clone(),
-            format!("{stem}.rs"),
+            format!("{obsolete}.rs"),
             String::new(),
             Owner::Obsolete,
         ));
         let mut implementation = ScaffoldFile::new(
             anchor,
-            format!("{stem}_impl.rs"),
+            format!("{}.rs", component.default_module()),
             impl_source(component, &stubs, wire, domain),
             Owner::User,
         );
@@ -496,7 +498,7 @@ const SNAPSHOT_METHODS: [&str; 2] = ["snapshot", "restore"];
 /// scaffold, where its configuration selects them, writes them over the
 /// state it holds.
 fn snapshot_methods(component: &Component) -> Vec<Method> {
-    let state = &component.name;
+    let state = component.anchor.name();
     let root = crate::rust::RUNTIME;
     vec![
         Method {
@@ -512,7 +514,7 @@ fn snapshot_methods(component: &Component) -> Vec<Method> {
         Method {
             name: "restore".to_string(),
             receiver: "&mut self",
-            params: vec![param("state", state.as_str())],
+            params: vec![param("state", state)],
             returns: Some("Result<(), Report>".to_string()),
             asynchronous: false,
             refused: false,
@@ -528,8 +530,8 @@ fn snapshot_methods(component: &Component) -> Vec<Method> {
 /// A component's interface, as the domain layer declares it: a trait over
 /// the domain types, every method required.
 fn interface_source(component: &Component, methods: &[Method]) -> String {
-    let name = &component.name;
-    let interface = &component.interface;
+    let interface = &component.name;
+    let default = component.default_impl();
     let anchor = component.anchor.full_name();
     let what = match component.kind {
         ComponentKind::Projector => {
@@ -560,9 +562,10 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
     };
     let head = format!(
         "{interface}: the interface of `{anchor}`, generated from its protos: its \
-         implementation, `{name}Impl`, is yours (`angzarr scaffold rust` writes it \
-         once), and the generated adapter (`adapters::{name}`) carries the markup and \
-         calls it."
+         first implementation, `{default}`, is yours (`angzarr scaffold rust` writes \
+         it once), and the generated adapter (`adapters::{interface}`, generic over \
+         its implementation, `{default}` unless another is named) carries the \
+         markup and calls it."
     );
     let state = "`snapshot` and `restore` are its snapshots, its state as the anchor's \
                  domain type, which angzarr-embedded stores as the anchor's wire type and \
@@ -584,10 +587,17 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
     // An aggregate's handlers fail with the generated layer's `Failed`, whose
     // size is not the application's to choose.
     // A decision's emits and a reaction's outputs are over the
-    // implementation itself.
+    // implementation itself. What the kernel's traits require of what they
+    // are implemented for, the adapter over any implementation: a state is
+    // rebuilt from its `Default` and cloned across threads; a policy is
+    // shared; a projector is moved to the task running it.
     let sized = match component.kind {
-        ComponentKind::Projector => "",
-        _ => ": Sized",
+        ComponentKind::Aggregate | ComponentKind::ProcessManager => {
+            ": Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug \
+             + ::core::marker::Send + ::core::marker::Sync + 'static"
+        }
+        ComponentKind::Policy => ": Sized + ::core::marker::Send + ::core::marker::Sync + 'static",
+        ComponentKind::Projector => ": ::core::marker::Send + 'static",
     };
     out.push_str(&format!(
         "#[allow(clippy::result_large_err)]\npub trait {interface}{sized} {{\n"
@@ -619,8 +629,9 @@ fn impl_source(
     wire: &[(&str, &str)],
     domain: &[(&str, &str)],
 ) -> String {
-    let name = &component.name;
-    let interface = &component.interface;
+    let interface = &component.name;
+    let name = component.default_impl();
+    let state = component.anchor.name();
     let package = component.anchor.package_name();
     let (wire, domain) = (
         rust_path(wire, package, WIRE),
@@ -634,38 +645,38 @@ fn impl_source(
         "each `todo!()`"
     };
     let mut out = format!(
-        "//! {name}Impl: the implementation of `{interface}`, the generated domain layer's\n\
+        "//! {name}: the first implementation of `{interface}`, the generated domain layer's\n\
          //! interface, written once by `angzarr scaffold rust` and yours from then on:\n\
          //! `--missing` adds the required methods it lacks, {stubs}.\n\n"
     );
     out.push_str(&format!("use {domain}::*;\n\n"));
     if component.kind == ComponentKind::Policy {
         out.push_str(&format!(
-            "#[derive(Clone, Debug, Default)]\npub struct {name}Impl;\n\n"
+            "#[derive(Clone, Debug, Default)]\npub struct {name};\n\n"
         ));
     } else if component.kind == ComponentKind::Projector {
         out.push_str(&format!(
             "/// The projection the methods update.\n\
              #[derive(Clone, Debug, Default)]\n\
-             pub struct {name}Impl {{\n    pub state: {wire}::{},\n}}\n\n",
+             pub struct {name} {{\n    pub state: {wire}::{},\n}}\n\n",
             component.anchor.name()
         ));
     } else if held {
         out.push_str(&format!(
             "/// The state the `apply_` methods fold: the anchor's domain type.\n\
              #[derive(Clone, Debug, Default)]\n\
-             pub struct {name}Impl {{\n    pub state: {name},\n}}\n\n"
+             pub struct {name} {{\n    pub state: {state},\n}}\n\n"
         ));
     } else {
         out.push_str(&format!(
             "/// The state the `apply_` methods fold: the anchor's wire type, as its\n\
              /// domain type has no `Default`.\n\
              #[derive(Clone, Debug, Default)]\n\
-             pub struct {name}Impl {{\n    pub state: {wire}::{},\n}}\n\n",
+             pub struct {name} {{\n    pub state: {wire}::{},\n}}\n\n",
             component.anchor.name()
         ));
     }
-    out.push_str(&format!("impl {interface} for {name}Impl {{\n"));
+    out.push_str(&format!("impl {interface} for {name} {{\n"));
     let body: Vec<String> = methods
         .iter()
         .map(|m| match written(m) {
@@ -1057,7 +1068,8 @@ fn application(components: &[Component]) -> Vec<&Component> {
 /// projector's implementation of angzarr-embedded's kernel traits
 /// ([`crate::kernel`]), every handler delegating to the
 /// component's interface (the domain layer's trait, [`markup_domain`]) on
-/// its implementation (`crate::<component>_impl::<Component>Impl`). A
+/// its implementation: each adapter is generic over it, its first
+/// (`crate::default_<component>::Default<Component>`) by default. A
 /// policy's adapter has its one `#[on_refused]` callback, reading the
 /// target's refusal choice and translating it through its interface's
 /// required `refused` (decisions 14.89, 14.99). An aggregate's or a process
@@ -1219,15 +1231,21 @@ fn adapter_layers(packages: Vec<(String, TokenStream)>, domain: &[(&str, &str)])
         .collect()
 }
 
-/// A component's adapter: its type, wrapping the user's implementation,
-/// and the interface each of its handlers delegates to.
+/// A component's adapter: its type, generic over the implementation it
+/// wraps (Scheme A: `adapters::Wallet<I: Wallet = DefaultWallet>`, after
+/// std's `HashMap<K, V, S = RandomState>`), so another implementation is
+/// registered without editing generated code; and the interface each of its
+/// handlers delegates to.
 struct Adapter {
     name: syn::Ident,
     /// The component's interface, the domain layer's trait,
     /// `<its package's layer>::<Component>` (`crate::domain` by default).
     interface: TokenStream,
-    /// The user's type it wraps, `crate::<stem>_impl::<Component>Impl`.
-    implementation: TokenStream,
+    /// Its first implementation, the user's, which it defaults to:
+    /// `crate::default_<component>::Default<Component>`.
+    default: TokenStream,
+    /// Each of its impls' head, over any implementation `I`.
+    head: crate::kernel::Head,
 }
 
 impl Adapter {
@@ -1235,34 +1253,40 @@ impl Adapter {
         let layer: syn::Path =
             syn::parse_str(rust_path(domain, component.anchor.package_name(), DOMAIN))
                 .expect("a path that parses");
-        let stem_impl = format_ident!("{}_impl", snake(&component.name));
+        let module = format_ident!("{}", component.default_module());
+        let default = format_ident!("{}", component.default_impl());
         let name = ident(&component.name);
-        let name_impl = format_ident!("{}Impl", component.name);
-        let interface = ident(&component.interface);
+        let interface = quote!(#layer::#name);
         Adapter {
-            interface: quote!(#layer::#interface),
-            implementation: quote!(crate::#stem_impl::#name_impl),
+            head: crate::kernel::Head {
+                ty: quote!(#name<I>),
+                interface: interface.clone(),
+            },
+            interface,
+            default: quote!(crate::#module::#default),
             name,
         }
     }
 
     /// The adapter's type, documented as `component`'s, delegating to the
-    /// interface.
+    /// interface, its implementation the first one unless another is named.
     fn declaration(&self, component: &Component) -> TokenStream {
         let Adapter {
             name,
             interface,
-            implementation,
+            default,
+            ..
         } = self;
         let doc = format!(
-            " `{}`, delegating to `{}`.",
+            " `{}`, delegating to `{}` on its implementation, `{}` unless another is named.",
             component.anchor.full_name(),
-            interface.to_string().replace(' ', "")
+            interface.to_string().replace(' ', ""),
+            default.to_string().replace(' ', "")
         );
         quote! {
             #[doc = #doc]
             #[derive(Clone, Debug, Default)]
-            pub struct #name(pub #implementation);
+            pub struct #name<I: #interface = #default>(pub I);
         }
     }
 }
@@ -1271,7 +1295,7 @@ impl Adapter {
 /// the kernel takes, one per input, named `<input>_emits`: a command's
 /// `Emit`, each `Then` its continuation, failing as the handler does; a
 /// fact's events packed, for its `FactEmit`.
-fn steps(component: &Component, implementation: &TokenStream) -> TokenStream {
+fn steps(component: &Component) -> TokenStream {
     component
         .inputs
         .iter()
@@ -1294,7 +1318,7 @@ fn steps(component: &Component, implementation: &TokenStream) -> TokenStream {
             let failed = failure(input);
             quote! {
                 /// A decision's events, in order, and its continuation.
-                fn #convert(emits: #emits<#implementation>) -> Emit<Self> {
+                fn #convert(emits: #emits<I>) -> Emit<Self> {
                     match emits {
                         #(#emits::#events(event) => Emit::of(event),)*
                         #emits::Each(all) => all
@@ -1333,9 +1357,7 @@ fn aggregate_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
     let snapshots = snapshots(component, &adapter, domain);
     let declaration = adapter.declaration(component);
     let Adapter {
-        name,
-        interface,
-        implementation,
+        interface, head, ..
     } = &adapter;
     let handlers = component.inputs.iter().map(|input| {
         if input.fact {
@@ -1344,24 +1366,28 @@ fn aggregate_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
             command_method(input, interface)
         }
     });
-    let steps = steps(component, implementation);
-    let kernel = crate::kernel::aggregate(component, name, interface);
+    let steps = steps(component);
+    let kernel = crate::kernel::aggregate(component, head, interface);
+    let deref = head.implement(
+        quote!(std::ops::Deref),
+        quote! {
+            type Target = I;
+
+            fn deref(&self) -> &I {
+                &self.0
+            }
+        },
+    );
+    let inherent = head.inherent(quote! {
+        #(#handlers)*
+        #steps
+    });
     quote! {
         #declaration
 
-        impl std::ops::Deref for #name {
-            type Target = #implementation;
+        #deref
 
-            fn deref(&self) -> &Self::Target {
-                &self.0
-            }
-        }
-
-        #[allow(clippy::result_large_err)]
-        impl #name {
-            #(#handlers)*
-            #steps
-        }
+        #inherent
 
         #kernel
 
@@ -1376,25 +1402,30 @@ fn aggregate_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
 /// its registered state type and what a snapshot holds.
 fn snapshots(component: &Component, adapter: &Adapter, domain: &[(&str, &str)]) -> TokenStream {
     let Adapter {
-        name, interface, ..
+        interface, head, ..
     } = adapter;
     let layer: syn::Path =
         syn::parse_str(rust_path(domain, component.anchor.package_name(), DOMAIN))
             .expect("a path that parses");
+    let state = ident(component.anchor.name());
     let root = root();
-    quote! {
-        /// Its snapshots: the implementation's, as its interface takes them.
-        impl #root::markup::Snapshots for #name {
-            type Anchor = #layer::#name;
+    let snapshots = head.implement(
+        quote!(#root::markup::Snapshots),
+        quote! {
+            type Anchor = #layer::#state;
 
-            fn snapshot(&self) -> Option<#layer::#name> {
+            fn snapshot(&self) -> Option<#layer::#state> {
                 #interface::snapshot(&self.0)
             }
 
-            fn restore(&mut self, anchor: #layer::#name) -> Result<(), #root::markup::Report> {
+            fn restore(&mut self, anchor: #layer::#state) -> Result<(), #root::markup::Report> {
                 #interface::restore(&mut self.0, anchor)
             }
-        }
+        },
+    );
+    quote! {
+        /// Its snapshots: the implementation's, as its interface takes them.
+        #snapshots
     }
 }
 
@@ -1570,7 +1601,7 @@ fn policy_adapter(
     let adapter = Adapter::of(component, domain);
     let declaration = adapter.declaration(component);
     let Adapter {
-        name, interface, ..
+        interface, head, ..
     } = &adapter;
     // Each source, the owner of an aggregate its events come from (decision
     // 14.118), in the order first named.
@@ -1619,26 +1650,30 @@ fn policy_adapter(
         })
         .flatten();
     let kernel =
-        crate::kernel::policy(component, name, &source_tys, &target_ty, callback.is_some());
+        crate::kernel::policy(component, head, &source_tys, &target_ty, callback.is_some());
+    let inherent = head.inherent(quote! {
+        #(#methods)*
+        #callback
+    });
     quote! {
         #declaration
 
         #sends_impls
 
-        impl #name {
-            #(#methods)*
-            #callback
-        }
+        #inherent
 
         #kernel
     }
 }
 
-/// What a policy's implementation sends (`markup::Sends`), for its
+/// What a policy's first implementation sends (`markup::Sends`), for its
 /// reactions' `Outputs`: each input of `target` its `sends` lists, and
-/// `Unsendable`, so even one output is held by the bound.
+/// `Unsendable`, so even one output is held by the bound. Implemented on
+/// the first implementation alone: a blanket impl over every
+/// implementation of the interface is refused by Rust's orphan rule
+/// (`Sends` is the runtime's), so another implementation declares its own.
 fn sends_impls(component: &Component, target: &Component, adapter: &Adapter) -> TokenStream {
-    let implementation = &adapter.implementation;
+    let implementation = &adapter.default;
     let root = root();
     let sent = sent(component, target).map(|i| ident(i.message.name()));
     quote! {
@@ -1651,9 +1686,9 @@ fn projector_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
     let adapter = Adapter::of(component, domain);
     let declaration = adapter.declaration(component);
     let Adapter {
-        name, interface, ..
+        interface, head, ..
     } = &adapter;
-    let kernel = crate::kernel::projector(component, name);
+    let kernel = crate::kernel::projector(component, head);
     let methods = component.events.iter().map(|event| {
         let ty = ident(event.name());
         let m = format_ident!("{}", method(event.name()));
@@ -1665,12 +1700,13 @@ fn projector_adapter(component: &Component, domain: &[(&str, &str)]) -> TokenStr
             }
         }
     });
+    let inherent = head.inherent(quote! {
+        #(#methods)*
+    });
     quote! {
         #declaration
 
-        impl #name {
-            #(#methods)*
-        }
+        #inherent
 
         #kernel
     }
@@ -1742,11 +1778,11 @@ fn registration(
                 quote!(#root::GeneratedDescriptors::descriptor(DESCRIPTORS, #component_name)?);
             match component.kind {
                 ComponentKind::Aggregate | ComponentKind::ProcessManager => {
-                    quote!(registry.aggregate::<#ty>(#descriptor, #ty::default)?;)
+                    quote!(registry.aggregate::<#ty>(#descriptor, <#ty>::default)?;)
                 }
-                ComponentKind::Policy => quote!(registry.policy(#descriptor, #ty::default())?;),
+                ComponentKind::Policy => quote!(registry.policy(#descriptor, <#ty>::default())?;),
                 ComponentKind::Projector => {
-                    quote!(registry.projector(#descriptor, #ty::default())?;)
+                    quote!(registry.projector(#descriptor, <#ty>::default())?;)
                 }
             }
         })
@@ -1832,7 +1868,14 @@ pub fn markup_domain_with(
         let layer = packages
             .entry(home.anchor.package_name().to_string())
             .or_default();
-        let mut names = vec![component.interface.clone()];
+        if component.kind.is_aggregate() && component.name == component.anchor.name() {
+            return Err(crate::error::ProtoError::StateName {
+                message: component.anchor.full_name().to_string(),
+                name: format!("{}State", component.anchor.name()),
+            }
+            .into());
+        }
+        let mut names = vec![component.name.clone()];
         names.extend(fact_choice(component));
         let choices = match component.kind {
             ComponentKind::Policy => {

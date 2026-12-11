@@ -29,8 +29,8 @@ fn test_names_are_snake_cased_at_each_word_an_acronym_and_a_digit() {
     let files = files();
     let interface = &files
         .iter()
-        .find(|f| f.path == "order_book_state_impl.rs")
-        .unwrap_or_else(|| panic!("no order_book_state_impl.rs: {files:#?}"))
+        .find(|f| f.path == "default_order_book.rs")
+        .unwrap_or_else(|| panic!("no default_order_book.rs: {files:#?}"))
         .source;
     for expected in [
         "fn assign_tracking_id(",
@@ -66,7 +66,7 @@ fn test_a_policy_to_an_aggregate_nothing_owns_is_not_scaffolded() {
 fn test_adapters_of_an_aggregate_implement_the_aggregate_only() {
     let source = adapters(&descriptors(BOTH), BOTH, &[]).unwrap();
     assert!(
-        source.contains("impl ::angzarr_embedded::Aggregate for OrderBookState {"),
+        source.contains("::angzarr_embedded::Aggregate for OrderBook<I> {"),
         "{source}"
     );
     assert!(!source.contains("ProcessManager for"), "{source}");

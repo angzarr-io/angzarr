@@ -29,20 +29,20 @@ pub fn register(
     ];
     registry
         .aggregate::<
-            crate::adapters::WalletState,
+            crate::adapters::Wallet,
         >(
             ::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS, "wallet")?,
-            crate::adapters::WalletState::default,
+            <crate::adapters::Wallet>::default,
         )?;
     registry
         .aggregate::<
-            crate::adapters::BuyInState,
+            crate::adapters::BuyIn,
         >(
             ::angzarr_embedded::GeneratedDescriptors::descriptor(
                 DESCRIPTORS,
                 "pmg-buyin",
             )?,
-            crate::adapters::BuyInState::default,
+            <crate::adapters::BuyIn>::default,
         )?;
     registry
         .policy(
@@ -50,7 +50,7 @@ pub fn register(
                 DESCRIPTORS,
                 "policy-buyin-wallet",
             )?,
-            crate::adapters::BuyInWalletPolicy::default(),
+            <crate::adapters::BuyInWalletPolicy>::default(),
         )?;
     registry
         .policy(
@@ -58,7 +58,7 @@ pub fn register(
                 DESCRIPTORS,
                 "policy-wallet-buyin",
             )?,
-            crate::adapters::WalletBuyInPolicy::default(),
+            <crate::adapters::WalletBuyInPolicy>::default(),
         )?;
     ::core::result::Result::Ok(())
 }

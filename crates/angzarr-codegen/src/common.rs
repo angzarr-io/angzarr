@@ -213,14 +213,11 @@ pub(crate) fn wrap(text: &str, width: usize) -> String {
     lines.join("\n")
 }
 
-/// The root type of `aggregate`'s streams (`buy-in` as `BuyInRoot`): what
-/// a policy sends an input marking no root field to (decision 14.150).
-pub(crate) fn root_type_name(aggregate: &str) -> String {
-    let words = aggregate.split(|c: char| !c.is_ascii_alphanumeric());
-    let camel: String = words
-        .map(|w| upper_camel(&w.to_ascii_lowercase()))
-        .collect();
-    format!("{camel}Root")
+/// The root type of `component`'s streams (`BuyInState`'s as `BuyInRoot`,
+/// its stem's): what a policy sends an input marking no root field to
+/// (decision 14.150).
+pub(crate) fn root_type_name(component: &crate::model::Component) -> String {
+    format!("{}Root", component.name)
 }
 
 /// What `input`'s decision returns (`<Input>Emits`): exactly its emits.

@@ -45,7 +45,7 @@ pub fn ledger_audit() -> PolicyDispatch {
         &crate::wire::Noted::full_name(),
         |_event, page| {
             let root = page.cover.and_then(|cover| cover.root.clone());
-            let audit = angzarr_embedded::markup::pack_message(&crate::domain::Audit {});
+            let audit = angzarr_embedded::markup::pack_message(&crate::domain::RunAudit {});
             Ok(vec![policy::command(root, audit)])
         },
     )

@@ -72,10 +72,10 @@ fn test_register_registers_every_component_once_by_its_kind() {
     assert_eq!(
         registrations(&buyin_register()),
         [
-            "registry.aggregate::<crate::adapters::WalletState>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"wallet\")?,crate::adapters::WalletState::default)?;",
-            "registry.aggregate::<crate::adapters::BuyInState>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"pmg-buyin\")?,crate::adapters::BuyInState::default)?;",
-            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-buyin-wallet\")?,crate::adapters::BuyInWalletPolicy::default())?;",
-            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-wallet-buyin\")?,crate::adapters::WalletBuyInPolicy::default())?;",
+            "registry.aggregate::<crate::adapters::Wallet>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"wallet\")?,<crate::adapters::Wallet>::default)?;",
+            "registry.aggregate::<crate::adapters::BuyIn>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"pmg-buyin\")?,<crate::adapters::BuyIn>::default)?;",
+            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-buyin-wallet\")?,<crate::adapters::BuyInWalletPolicy>::default())?;",
+            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-wallet-buyin\")?,<crate::adapters::WalletBuyInPolicy>::default())?;",
         ]
     );
 }
@@ -87,7 +87,7 @@ fn test_register_of_one_aggregate_registers_it_alone() {
     assert_eq!(
         registrations(&source),
         [
-            "registry.aggregate::<crate::adapters::CartState>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"carts\")?,crate::adapters::CartState::default)?;"
+            "registry.aggregate::<crate::adapters::Cart>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"carts\")?,<crate::adapters::Cart>::default)?;"
         ]
     );
 }
@@ -98,9 +98,9 @@ fn test_register_leaves_a_remote_aggregate_to_the_host_and_keeps_its_policies() 
     assert_eq!(
         registrations(&source),
         [
-            "registry.aggregate::<crate::adapters::WalletState>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"wallet\")?,crate::adapters::WalletState::default)?;",
-            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-buyin-wallet\")?,crate::adapters::BuyInWalletPolicy::default())?;",
-            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-wallet-buyin\")?,crate::adapters::WalletBuyInPolicy::default())?;",
+            "registry.aggregate::<crate::adapters::Wallet>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"wallet\")?,<crate::adapters::Wallet>::default)?;",
+            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-buyin-wallet\")?,<crate::adapters::BuyInWalletPolicy>::default())?;",
+            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-wallet-buyin\")?,<crate::adapters::WalletBuyInPolicy>::default())?;",
         ]
     );
 }
@@ -119,9 +119,9 @@ fn test_register_leaves_out_a_policy_whose_aggregate_is_not_in_the_files() {
     assert_eq!(
         registrations(&source),
         [
-            "registry.aggregate::<crate::adapters::TableState>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"table\")?,crate::adapters::TableState::default)?;",
-            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-table-player\")?,crate::adapters::TablePlayerPolicy::default())?;",
-            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-player-table\")?,crate::adapters::PlayerTablePolicy::default())?;",
+            "registry.aggregate::<crate::adapters::Table>(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"table\")?,<crate::adapters::Table>::default)?;",
+            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-table-player\")?,<crate::adapters::TablePlayerPolicy>::default())?;",
+            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(DESCRIPTORS,\"policy-player-table\")?,<crate::adapters::PlayerTablePolicy>::default())?;",
         ]
     );
 }

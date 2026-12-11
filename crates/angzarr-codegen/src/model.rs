@@ -130,12 +130,13 @@ pub(crate) struct Root {
 pub(crate) struct Component {
     pub anchor: MessageDescriptor,
     pub kind: ComponentKind,
-    /// The generated names' stem: the anchor message's name.
+    /// The generated names' stem, the name of its interface (the domain
+    /// layer's trait) and of its adapter: an aggregate's or a process
+    /// manager's anchor, its state, less one trailing `State`
+    /// (`WalletState` as `Wallet`), so the state keeps its own name as a
+    /// domain type; a policy's or projector's anchor as it is
+    /// ([`stem`]).
     pub name: String,
-    /// The name of its interface, the domain layer's trait:
-    /// `<name>Interface`, every kind alike, so an aggregate's or a process
-    /// manager's anchor, its state, is a domain type of the same name.
-    pub interface: String,
     /// Its one required name in an application
     /// (`ComponentOptions.component_name`, decision 14.87).
     pub component_name: String,
@@ -171,7 +172,36 @@ pub(crate) struct Component {
     pub commutes: BTreeMap<String, Vec<String>>,
 }
 
+/// The stem of the names generated for a component of `kind` anchored on
+/// `anchor`: an aggregate's or process manager's state less one trailing
+/// `State` (`WalletState` as `Wallet`, `BuyInState` as `BuyIn`); any other
+/// anchor as it is. A state not ending in `State` keeps its name, and so
+/// collides with its own trait: refused where the domain layer is built
+/// ([`ProtoError::StateName`](crate::ProtoError::StateName)).
+pub(crate) fn stem(kind: ComponentKind, anchor: &str) -> String {
+    let stated = matches!(
+        kind,
+        ComponentKind::Aggregate | ComponentKind::ProcessManager
+    );
+    match anchor.strip_suffix("State") {
+        Some(stem) if stated && !stem.is_empty() => stem.to_string(),
+        _ => anchor.to_string(),
+    }
+}
+
 impl Component {
+    /// Its first implementation's type, the user's, which its adapter
+    /// defaults to: `Default<name>` (`DefaultWallet`).
+    pub fn default_impl(&self) -> String {
+        format!("Default{}", self.name)
+    }
+
+    /// The module of its first implementation, `default_<snake name>`
+    /// (`default_wallet`, in `default_wallet.rs`).
+    pub fn default_module(&self) -> String {
+        format!("default_{}", crate::common::snake(&self.name))
+    }
+
     /// A policy's target: the aggregate or process manager of `components`
     /// owning its output aggregate, refused when none does.
     pub fn target<'a>(&self, components: &'a [Component]) -> Result<&'a Component, MarkupError> {
@@ -733,8 +763,7 @@ impl<'a> Markup<'a> {
             component: Component {
                 anchor: message.clone(),
                 kind,
-                name: message.name().to_string(),
-                interface: format!("{}Interface", message.name()),
+                name: stem(kind, message.name()),
                 component_name,
                 aggregate: string_field(&declaration, "aggregate"),
                 input_aggregate: String::new(),

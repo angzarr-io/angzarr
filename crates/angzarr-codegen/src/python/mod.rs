@@ -11,7 +11,7 @@
 //!   package's `__init__.py`, its `__main__.py` (the composition root: it
 //!   builds the logic, its dependencies its constructor's arguments, and
 //!   runs it with `_gen.main.run`), `tests/__init__.py`, and the logic's
-//!   implementation (`logic_impl.py`, subclassing the generated interface,
+//!   first implementation (`default_<component>.py`, subclassing the generated interface,
 //!   every method `raise NotImplementedError  # TODO`);
 //! - rewritten on every run, the CLI's ([`Owner::Generated`]), each opening
 //!   with the generated marker and all of it under the package's `_gen`
@@ -351,8 +351,9 @@ impl<'a> Project<'a> {
         let stem = snake(&unit.component.name);
         let file =
             |path: String, source: String, owner: Owner| self.file(unit, path, source, owner);
-        let (source, optional, selected) = implementation(app, unit);
-        let mut implementation = file(format!("{src}/logic_impl.py"), source, Owner::User);
+        let (source, optional, selected) = implementation(unit);
+        let module = unit.component.default_module();
+        let mut implementation = file(format!("{src}/{module}.py"), source, Owner::User);
         implementation.optional = optional;
         implementation.selected = selected;
         vec![

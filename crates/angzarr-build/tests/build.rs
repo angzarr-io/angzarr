@@ -111,7 +111,7 @@ fn test_adapters_with_into_reads_each_packages_layer_at_its_path() {
     let source = read();
     assert!(source.contains("use crate::order::*;"), "{source}");
     assert!(
-        source.contains("crate::catalog::CatalogStateInterface::list_item"),
+        source.contains("crate::catalog::Catalog::list_item"),
         "{source}"
     );
     adapters_into(
@@ -150,10 +150,10 @@ fn test_scaffold_with_into_imports_each_packages_layer_at_its_path() {
     )
     .unwrap();
     assert!(
-        done.contains(&Scaffolded::Created(src.join("order_state_impl.rs"))),
+        done.contains(&Scaffolded::Created(src.join("default_order.rs"))),
         "{done:?}"
     );
-    let order = std::fs::read_to_string(src.join("order_state_impl.rs")).unwrap();
+    let order = std::fs::read_to_string(src.join("default_order.rs")).unwrap();
     assert!(order.contains("use crate::order::*;\n"), "{order}");
 }
 

@@ -436,31 +436,29 @@ impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
         )
     }
 }
-/// A command of WalletState.
+/// A command of Wallet.
 #[derive(Clone, Debug, PartialEq)]
-pub enum WalletStateCommand {
+pub enum WalletCommand {
     Deposit(Deposit),
     Hold(Hold),
 }
-impl From<Deposit> for WalletStateCommand {
+impl From<Deposit> for WalletCommand {
     fn from(value: Deposit) -> Self {
-        WalletStateCommand::Deposit(value)
+        WalletCommand::Deposit(value)
     }
 }
-impl From<Hold> for WalletStateCommand {
+impl From<Hold> for WalletCommand {
     fn from(value: Hold) -> Self {
-        WalletStateCommand::Hold(value)
+        WalletCommand::Hold(value)
     }
 }
-impl ::angzarr_embedded::Payload for WalletStateCommand {
+impl ::angzarr_embedded::Payload for WalletCommand {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            WalletStateCommand::Deposit(value) => {
+            WalletCommand::Deposit(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
-            WalletStateCommand::Hold(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
+            WalletCommand::Hold(value) => ::angzarr_embedded::markup::pack_message(value),
         }
     }
     fn from_any(
@@ -469,10 +467,10 @@ impl ::angzarr_embedded::Payload for WalletStateCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Deposit,
         >(any)? {
-            return Ok(WalletStateCommand::Deposit(value));
+            return Ok(WalletCommand::Deposit(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Hold>(any)? {
-            return Ok(WalletStateCommand::Hold(value));
+            return Ok(WalletCommand::Hold(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -486,32 +484,32 @@ impl ::angzarr_embedded::Payload for WalletStateCommand {
             .to_vec()
     }
 }
-/// What a policy sends WalletState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
+/// What a policy sends Wallet: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
 #[derive(Clone, Debug, PartialEq)]
-pub enum WalletStateOutput {
+pub enum WalletOutput {
     Deposit(Deposit),
     Hold(Hold),
     RecordBuyInRefused(RecordBuyInRefused),
 }
-impl ::angzarr_embedded::markup::CommandTarget for WalletStateOutput {
+impl ::angzarr_embedded::markup::CommandTarget for WalletOutput {
     const AGGREGATE: &'static str = "wallet";
     fn command_types() -> Vec<String> {
         vec!["buyin.v1.Deposit".to_string(), "buyin.v1.Hold".to_string()]
     }
 }
-impl From<Deposit> for WalletStateOutput {
+impl From<Deposit> for WalletOutput {
     fn from(value: Deposit) -> Self {
-        WalletStateOutput::Deposit(value)
+        WalletOutput::Deposit(value)
     }
 }
-impl From<Hold> for WalletStateOutput {
+impl From<Hold> for WalletOutput {
     fn from(value: Hold) -> Self {
-        WalletStateOutput::Hold(value)
+        WalletOutput::Hold(value)
     }
 }
-impl From<RecordBuyInRefused> for WalletStateOutput {
+impl From<RecordBuyInRefused> for WalletOutput {
     fn from(value: RecordBuyInRefused) -> Self {
-        WalletStateOutput::RecordBuyInRefused(value)
+        WalletOutput::RecordBuyInRefused(value)
     }
 }
 /// A root of a `wallet` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
@@ -641,20 +639,20 @@ impl ::angzarr_embedded::markup::Sendable for RecordBuyInRefused {
 impl ::angzarr_embedded::markup::Unrooted for RecordBuyInRefused {
     type Root = WalletRoot;
 }
-/// A fact of WalletState: what a policy sourced from it translates a refusal into, and the facts the kernel decodes for it.
+/// A fact of Wallet: what a policy sourced from it translates a refusal into, and the facts the kernel decodes for it.
 #[derive(Clone, Debug, PartialEq)]
-pub enum WalletStateFact {
+pub enum WalletFact {
     RecordBuyInRefused(RecordBuyInRefused),
 }
-impl From<RecordBuyInRefused> for WalletStateFact {
+impl From<RecordBuyInRefused> for WalletFact {
     fn from(value: RecordBuyInRefused) -> Self {
-        WalletStateFact::RecordBuyInRefused(value)
+        WalletFact::RecordBuyInRefused(value)
     }
 }
-impl ::angzarr_embedded::Payload for WalletStateFact {
+impl ::angzarr_embedded::Payload for WalletFact {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            WalletStateFact::RecordBuyInRefused(value) => {
+            WalletFact::RecordBuyInRefused(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
         }
@@ -665,7 +663,7 @@ impl ::angzarr_embedded::Payload for WalletStateFact {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             RecordBuyInRefused,
         >(any)? {
-            return Ok(WalletStateFact::RecordBuyInRefused(value));
+            return Ok(WalletFact::RecordBuyInRefused(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -675,52 +673,50 @@ impl ::angzarr_embedded::Payload for WalletStateFact {
         [::angzarr_embedded::markup::type_url_of::<RecordBuyInRefused>()].to_vec()
     }
 }
-impl<S> ::angzarr_embedded::markup::Translation<S> for WalletStateFact
+impl<S> ::angzarr_embedded::markup::Translation<S> for WalletFact
 where
     S: ::angzarr_embedded::markup::Ingests<RecordBuyInRefused>,
 {
     fn fact(self) -> ::angzarr_embedded::Any {
         match self {
-            WalletStateFact::RecordBuyInRefused(value) => {
+            WalletFact::RecordBuyInRefused(value) => {
                 ::angzarr_embedded::markup::pack_message(&value)
             }
         }
     }
 }
-/// An event of WalletState, for a decision recording any number of them.
+/// An event of Wallet, for a decision recording any number of them.
 #[derive(Clone, Debug, PartialEq)]
-pub enum WalletStateEvent {
+pub enum WalletEvent {
     BuyInRefusalRecorded(BuyInRefusalRecorded),
     Deposited(Deposited),
     Held(Held),
 }
-impl From<BuyInRefusalRecorded> for WalletStateEvent {
+impl From<BuyInRefusalRecorded> for WalletEvent {
     fn from(value: BuyInRefusalRecorded) -> Self {
-        WalletStateEvent::BuyInRefusalRecorded(value)
+        WalletEvent::BuyInRefusalRecorded(value)
     }
 }
-impl From<Deposited> for WalletStateEvent {
+impl From<Deposited> for WalletEvent {
     fn from(value: Deposited) -> Self {
-        WalletStateEvent::Deposited(value)
+        WalletEvent::Deposited(value)
     }
 }
-impl From<Held> for WalletStateEvent {
+impl From<Held> for WalletEvent {
     fn from(value: Held) -> Self {
-        WalletStateEvent::Held(value)
+        WalletEvent::Held(value)
     }
 }
-impl ::angzarr_embedded::Payload for WalletStateEvent {
+impl ::angzarr_embedded::Payload for WalletEvent {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            WalletStateEvent::BuyInRefusalRecorded(value) => {
+            WalletEvent::BuyInRefusalRecorded(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
-            WalletStateEvent::Deposited(value) => {
+            WalletEvent::Deposited(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
-            WalletStateEvent::Held(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
+            WalletEvent::Held(value) => ::angzarr_embedded::markup::pack_message(value),
         }
     }
     fn from_any(
@@ -729,15 +725,15 @@ impl ::angzarr_embedded::Payload for WalletStateEvent {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             BuyInRefusalRecorded,
         >(any)? {
-            return Ok(WalletStateEvent::BuyInRefusalRecorded(value));
+            return Ok(WalletEvent::BuyInRefusalRecorded(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Deposited,
         >(any)? {
-            return Ok(WalletStateEvent::Deposited(value));
+            return Ok(WalletEvent::Deposited(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Held>(any)? {
-            return Ok(WalletStateEvent::Held(value));
+            return Ok(WalletEvent::Held(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -752,29 +748,29 @@ impl ::angzarr_embedded::Payload for WalletStateEvent {
             .to_vec()
     }
 }
-/// A command of BuyInState.
+/// A command of BuyIn.
 #[derive(Clone, Debug, PartialEq)]
-pub enum BuyInStateCommand {
+pub enum BuyInCommand {
     StartBuyIn(StartBuyIn),
     RecordHeld(RecordHeld),
 }
-impl From<StartBuyIn> for BuyInStateCommand {
+impl From<StartBuyIn> for BuyInCommand {
     fn from(value: StartBuyIn) -> Self {
-        BuyInStateCommand::StartBuyIn(value)
+        BuyInCommand::StartBuyIn(value)
     }
 }
-impl From<RecordHeld> for BuyInStateCommand {
+impl From<RecordHeld> for BuyInCommand {
     fn from(value: RecordHeld) -> Self {
-        BuyInStateCommand::RecordHeld(value)
+        BuyInCommand::RecordHeld(value)
     }
 }
-impl ::angzarr_embedded::Payload for BuyInStateCommand {
+impl ::angzarr_embedded::Payload for BuyInCommand {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            BuyInStateCommand::StartBuyIn(value) => {
+            BuyInCommand::StartBuyIn(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
-            BuyInStateCommand::RecordHeld(value) => {
+            BuyInCommand::RecordHeld(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
         }
@@ -785,12 +781,12 @@ impl ::angzarr_embedded::Payload for BuyInStateCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             StartBuyIn,
         >(any)? {
-            return Ok(BuyInStateCommand::StartBuyIn(value));
+            return Ok(BuyInCommand::StartBuyIn(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             RecordHeld,
         >(any)? {
-            return Ok(BuyInStateCommand::RecordHeld(value));
+            return Ok(BuyInCommand::RecordHeld(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -804,41 +800,41 @@ impl ::angzarr_embedded::Payload for BuyInStateCommand {
             .to_vec()
     }
 }
-/// What a policy sends BuyInState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
+/// What a policy sends BuyIn: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
 #[derive(Clone, Debug, PartialEq)]
-pub enum BuyInStateOutput {
+pub enum BuyInOutput {
     StartBuyIn(StartBuyIn),
     RecordHeld(RecordHeld),
     HoldLost(HoldLost),
 }
-impl ::angzarr_embedded::markup::CommandTarget for BuyInStateOutput {
+impl ::angzarr_embedded::markup::CommandTarget for BuyInOutput {
     const AGGREGATE: &'static str = "buyin";
     fn command_types() -> Vec<String> {
         vec!["buyin.v1.StartBuyIn".to_string(), "buyin.v1.RecordHeld".to_string()]
     }
 }
-impl From<StartBuyIn> for BuyInStateOutput {
+impl From<StartBuyIn> for BuyInOutput {
     fn from(value: StartBuyIn) -> Self {
-        BuyInStateOutput::StartBuyIn(value)
+        BuyInOutput::StartBuyIn(value)
     }
 }
-impl From<RecordHeld> for BuyInStateOutput {
+impl From<RecordHeld> for BuyInOutput {
     fn from(value: RecordHeld) -> Self {
-        BuyInStateOutput::RecordHeld(value)
+        BuyInOutput::RecordHeld(value)
     }
 }
-impl From<HoldLost> for BuyInStateOutput {
+impl From<HoldLost> for BuyInOutput {
     fn from(value: HoldLost) -> Self {
-        BuyInStateOutput::HoldLost(value)
+        BuyInOutput::HoldLost(value)
     }
 }
 /// A root of a `buyin` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BuyinRoot(::angzarr_embedded::v1::Uuid);
-impl ::angzarr_embedded::markup::AggregateRoot for BuyinRoot {
+pub struct BuyInRoot(::angzarr_embedded::v1::Uuid);
+impl ::angzarr_embedded::markup::AggregateRoot for BuyInRoot {
     const AGGREGATE: &'static str = "buyin";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
-        BuyinRoot(uuid)
+        BuyInRoot(uuid)
     }
     fn uuid(&self) -> &::angzarr_embedded::v1::Uuid {
         &self.0
@@ -886,7 +882,7 @@ impl ::angzarr_embedded::markup::Sendable for StartBuyIn {
     const FACT: bool = false;
 }
 impl ::angzarr_embedded::markup::Unrooted for StartBuyIn {
-    type Root = BuyinRoot;
+    type Root = BuyInRoot;
 }
 /// What `RecordHeld`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `RecordHeld` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
@@ -930,7 +926,7 @@ impl ::angzarr_embedded::markup::Sendable for RecordHeld {
     const FACT: bool = false;
 }
 impl ::angzarr_embedded::markup::Unrooted for RecordHeld {
-    type Root = BuyinRoot;
+    type Root = BuyInRoot;
 }
 /// What `HoldLost` records: exactly the events its `emits` lists, `Each` for several, in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -957,24 +953,22 @@ impl ::angzarr_embedded::markup::Sendable for HoldLost {
     const FACT: bool = true;
 }
 impl ::angzarr_embedded::markup::Unrooted for HoldLost {
-    type Root = BuyinRoot;
+    type Root = BuyInRoot;
 }
-/// A fact of BuyInState: what a policy sourced from it translates a refusal into, and the facts the kernel decodes for it.
+/// A fact of BuyIn: what a policy sourced from it translates a refusal into, and the facts the kernel decodes for it.
 #[derive(Clone, Debug, PartialEq)]
-pub enum BuyInStateFact {
+pub enum BuyInFact {
     HoldLost(HoldLost),
 }
-impl From<HoldLost> for BuyInStateFact {
+impl From<HoldLost> for BuyInFact {
     fn from(value: HoldLost) -> Self {
-        BuyInStateFact::HoldLost(value)
+        BuyInFact::HoldLost(value)
     }
 }
-impl ::angzarr_embedded::Payload for BuyInStateFact {
+impl ::angzarr_embedded::Payload for BuyInFact {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            BuyInStateFact::HoldLost(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
+            BuyInFact::HoldLost(value) => ::angzarr_embedded::markup::pack_message(value),
         }
     }
     fn from_any(
@@ -983,7 +977,7 @@ impl ::angzarr_embedded::Payload for BuyInStateFact {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             HoldLost,
         >(any)? {
-            return Ok(BuyInStateFact::HoldLost(value));
+            return Ok(BuyInFact::HoldLost(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -993,50 +987,50 @@ impl ::angzarr_embedded::Payload for BuyInStateFact {
         [::angzarr_embedded::markup::type_url_of::<HoldLost>()].to_vec()
     }
 }
-impl<S> ::angzarr_embedded::markup::Translation<S> for BuyInStateFact
+impl<S> ::angzarr_embedded::markup::Translation<S> for BuyInFact
 where
     S: ::angzarr_embedded::markup::Ingests<HoldLost>,
 {
     fn fact(self) -> ::angzarr_embedded::Any {
         match self {
-            BuyInStateFact::HoldLost(value) => {
+            BuyInFact::HoldLost(value) => {
                 ::angzarr_embedded::markup::pack_message(&value)
             }
         }
     }
 }
-/// An event of BuyInState, for a decision recording any number of them.
+/// An event of BuyIn, for a decision recording any number of them.
 #[derive(Clone, Debug, PartialEq)]
-pub enum BuyInStateEvent {
+pub enum BuyInEvent {
     BuyInStarted(BuyInStarted),
     BuyInHeld(BuyInHeld),
     BuyInFailed(BuyInFailed),
 }
-impl From<BuyInStarted> for BuyInStateEvent {
+impl From<BuyInStarted> for BuyInEvent {
     fn from(value: BuyInStarted) -> Self {
-        BuyInStateEvent::BuyInStarted(value)
+        BuyInEvent::BuyInStarted(value)
     }
 }
-impl From<BuyInHeld> for BuyInStateEvent {
+impl From<BuyInHeld> for BuyInEvent {
     fn from(value: BuyInHeld) -> Self {
-        BuyInStateEvent::BuyInHeld(value)
+        BuyInEvent::BuyInHeld(value)
     }
 }
-impl From<BuyInFailed> for BuyInStateEvent {
+impl From<BuyInFailed> for BuyInEvent {
     fn from(value: BuyInFailed) -> Self {
-        BuyInStateEvent::BuyInFailed(value)
+        BuyInEvent::BuyInFailed(value)
     }
 }
-impl ::angzarr_embedded::Payload for BuyInStateEvent {
+impl ::angzarr_embedded::Payload for BuyInEvent {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            BuyInStateEvent::BuyInStarted(value) => {
+            BuyInEvent::BuyInStarted(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
-            BuyInStateEvent::BuyInHeld(value) => {
+            BuyInEvent::BuyInHeld(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
-            BuyInStateEvent::BuyInFailed(value) => {
+            BuyInEvent::BuyInFailed(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
         }
@@ -1047,17 +1041,17 @@ impl ::angzarr_embedded::Payload for BuyInStateEvent {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             BuyInStarted,
         >(any)? {
-            return Ok(BuyInStateEvent::BuyInStarted(value));
+            return Ok(BuyInEvent::BuyInStarted(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             BuyInHeld,
         >(any)? {
-            return Ok(BuyInStateEvent::BuyInHeld(value));
+            return Ok(BuyInEvent::BuyInHeld(value));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             BuyInFailed,
         >(any)? {
-            return Ok(BuyInStateEvent::BuyInFailed(value));
+            return Ok(BuyInEvent::BuyInFailed(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1378,10 +1372,11 @@ impl ::angzarr_embedded::markup::DomainMessage for BuyInFailed {
     }
 }
 
-/// WalletStateInterface: the interface of `buyin.v1.WalletState`, generated
-/// from its protos: its implementation, `WalletStateImpl`, is yours (`angzarr
-/// scaffold rust` writes it once), and the generated adapter
-/// (`adapters::WalletState`) carries the markup and calls it.
+/// Wallet: the interface of `buyin.v1.WalletState`, generated from its protos:
+/// its first implementation, `DefaultWallet`, is yours (`angzarr scaffold rust`
+/// writes it once), and the generated adapter (`adapters::Wallet`, generic over
+/// its implementation, `DefaultWallet` unless another is named) carries the
+/// markup and calls it.
 ///
 /// The implementation is its state. Each handler is pure: it reads the state as
 /// folded so far (`&self`), its input and its `Context`, and returns its
@@ -1394,7 +1389,7 @@ impl ::angzarr_embedded::markup::DomainMessage for BuyInFailed {
 /// fresh implementation from (`markup::Snapshots`). Their defaults take none;
 /// overriding both opts in.
 #[allow(clippy::result_large_err)]
-pub trait WalletStateInterface: Sized {
+pub trait Wallet: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn deposit(
         &self,
         cmd: &Deposit,
@@ -1427,10 +1422,11 @@ pub trait WalletStateInterface: Sized {
     }
 }
 
-/// BuyInStateInterface: the interface of `buyin.v1.BuyInState`, generated from
-/// its protos: its implementation, `BuyInStateImpl`, is yours (`angzarr
-/// scaffold rust` writes it once), and the generated adapter
-/// (`adapters::BuyInState`) carries the markup and calls it.
+/// BuyIn: the interface of `buyin.v1.BuyInState`, generated from its protos:
+/// its first implementation, `DefaultBuyIn`, is yours (`angzarr scaffold rust`
+/// writes it once), and the generated adapter (`adapters::BuyIn`, generic over
+/// its implementation, `DefaultBuyIn` unless another is named) carries the
+/// markup and calls it.
 ///
 /// The implementation is its state. Each handler is pure: it reads the state as
 /// folded so far (`&self`), its input and its `Context`, and returns its
@@ -1443,7 +1439,7 @@ pub trait WalletStateInterface: Sized {
 /// fresh implementation from (`markup::Snapshots`). Their defaults take none;
 /// overriding both opts in.
 #[allow(clippy::result_large_err)]
-pub trait BuyInStateInterface: Sized {
+pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn start_buy_in(
         &self,
         cmd: &StartBuyIn,
@@ -1561,10 +1557,12 @@ impl BuyInWalletPolicyRefusal {
     }
 }
 
-/// BuyInWalletPolicyInterface: the interface of `buyin.v1.BuyInWalletPolicy`,
-/// generated from its protos: its implementation, `BuyInWalletPolicyImpl`, is
+/// BuyInWalletPolicy: the interface of `buyin.v1.BuyInWalletPolicy`, generated
+/// from its protos: its first implementation, `DefaultBuyInWalletPolicy`, is
 /// yours (`angzarr scaffold rust` writes it once), and the generated adapter
-/// (`adapters::BuyInWalletPolicy`) carries the markup and calls it.
+/// (`adapters::BuyInWalletPolicy`, generic over its implementation,
+/// `DefaultBuyInWalletPolicy` unless another is named) carries the markup and
+/// calls it.
 ///
 /// Each reaction takes the event and its context and returns, as a value, its
 /// `Outputs`: what it sends its target, a command or a fact the target
@@ -1579,7 +1577,7 @@ impl BuyInWalletPolicyRefusal {
 /// not compile), and answers one of the source's facts, or its `Bug`: it cannot
 /// decline.
 #[allow(clippy::result_large_err)]
-pub trait BuyInWalletPolicyInterface: Sized {
+pub trait BuyInWalletPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn buy_in_started(
         &self,
         event: &BuyInStarted,
@@ -1591,7 +1589,7 @@ pub trait BuyInWalletPolicyInterface: Sized {
         command: BuyInWalletPolicyCommand,
         refusal: BuyInWalletPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<BuyInStateFact, Bug>;
+    ) -> Result<BuyInFact, Bug>;
 }
 
 /// A command WalletBuyInPolicy sends that can refuse: what its refusal callback is handed refused.
@@ -1681,10 +1679,12 @@ impl WalletBuyInPolicyRefusal {
     }
 }
 
-/// WalletBuyInPolicyInterface: the interface of `buyin.v1.WalletBuyInPolicy`,
-/// generated from its protos: its implementation, `WalletBuyInPolicyImpl`, is
+/// WalletBuyInPolicy: the interface of `buyin.v1.WalletBuyInPolicy`, generated
+/// from its protos: its first implementation, `DefaultWalletBuyInPolicy`, is
 /// yours (`angzarr scaffold rust` writes it once), and the generated adapter
-/// (`adapters::WalletBuyInPolicy`) carries the markup and calls it.
+/// (`adapters::WalletBuyInPolicy`, generic over its implementation,
+/// `DefaultWalletBuyInPolicy` unless another is named) carries the markup and
+/// calls it.
 ///
 /// Each reaction takes the event and its context and returns, as a value, its
 /// `Outputs`: what it sends its target, a command or a fact the target
@@ -1699,7 +1699,7 @@ impl WalletBuyInPolicyRefusal {
 /// not compile), and answers one of the source's facts, or its `Bug`: it cannot
 /// decline.
 #[allow(clippy::result_large_err)]
-pub trait WalletBuyInPolicyInterface: Sized {
+pub trait WalletBuyInPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn held(&self, event: &Held, ctx: &PolicyContext) -> Result<Outputs<Self>, Bug>;
 
     fn refused(
@@ -1707,5 +1707,5 @@ pub trait WalletBuyInPolicyInterface: Sized {
         command: WalletBuyInPolicyCommand,
         refusal: WalletBuyInPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<WalletStateFact, Bug>;
+    ) -> Result<WalletFact, Bug>;
 }

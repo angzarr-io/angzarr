@@ -9,8 +9,8 @@ use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
 use angzarr_embedded::{Answer, CommandBookExt, Sampled, Timestamp, pack};
 use angzarr_embedded_host::App;
+use kinds_app::default_ledger::DefaultLedger;
 use kinds_app::domain::*;
-use kinds_app::ledger_state_impl::LedgerStateImpl;
 
 fn line(diagnostic: &dyn Diagnostic) -> String {
     let args: Vec<String> = diagnostic
@@ -59,7 +59,7 @@ async fn send<C: DomainMessage>(app: &App, n: u8, aggregate: &str, command: C) {
 #[tokio::main]
 async fn main() {
     let ctx = Context::new(Timestamp::default());
-    let Err(Failed::Rejected(rejection)) = LedgerStateImpl::default().post(&Post {}, &ctx) else {
+    let Err(Failed::Rejected(rejection)) = DefaultLedger::default().post(&Post {}, &ctx) else {
         panic!("post refuses");
     };
     println!("{}", line(&rejection));
@@ -94,7 +94,7 @@ async fn main() {
     println!("generated policy: {}", audit_command(&app, 1).await);
     // MANY: Noted, then Posted, as the handler ordered them.
     send(&app, 2, "ledger", Batch {}).await;
-    send(&app, 3, "audit", Audit {}).await;
+    send(&app, 3, "audit", RunAudit {}).await;
     // Post refuses OVER_LIMIT: the answer is the refusal, its body the
     // typed refusal object (decision 14.95), no status of its own.
     match handle(&app, 4, "ledger", Post {}).await {

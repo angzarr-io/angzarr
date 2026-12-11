@@ -69,13 +69,13 @@ async fn main() {
         .expect("the app runs");
 
     // One command.
-    send::<adapters::WalletState, _>(&app, 1, root(1), Deposit { cents: 100 }).await;
-    let wallet = state::<adapters::WalletState>(&app, root(1)).await;
+    send::<adapters::Wallet, _>(&app, 1, root(1), Deposit { cents: 100 }).await;
+    let wallet = state::<adapters::Wallet>(&app, root(1)).await;
     println!("wallet balance={} held={}", wallet.balance(), wallet.held());
 
     // A policy step each way: BuyInStarted -> Hold on the wallet (BuyInWallet),
     // Held -> RecordHeld on the buy-in (WalletBuyIn).
-    send::<adapters::BuyInState, _>(
+    send::<adapters::BuyIn, _>(
         &app,
         2,
         root(10),
@@ -85,14 +85,14 @@ async fn main() {
         },
     )
     .await;
-    let wallet = state::<adapters::WalletState>(&app, root(1)).await;
+    let wallet = state::<adapters::Wallet>(&app, root(1)).await;
     println!("wallet balance={} held={}", wallet.balance(), wallet.held());
-    let buy_in = state::<adapters::BuyInState>(&app, root(10)).await;
+    let buy_in = state::<adapters::BuyIn>(&app, root(10)).await;
     println!("buyin held={} failed={}", buy_in.held(), buy_in.failed());
 
     // A refusal: the wallet refuses the Hold (InsufficientFunds), records
     // nothing, and BuyInWallet's refusal callback answers the buy-in with HoldLost.
-    send::<adapters::BuyInState, _>(
+    send::<adapters::BuyIn, _>(
         &app,
         3,
         root(11),
@@ -102,8 +102,8 @@ async fn main() {
         },
     )
     .await;
-    let wallet = state::<adapters::WalletState>(&app, root(1)).await;
+    let wallet = state::<adapters::Wallet>(&app, root(1)).await;
     println!("wallet balance={} held={}", wallet.balance(), wallet.held());
-    let buy_in = state::<adapters::BuyInState>(&app, root(11)).await;
+    let buy_in = state::<adapters::BuyIn>(&app, root(11)).await;
     println!("buyin held={} failed={}", buy_in.held(), buy_in.failed());
 }

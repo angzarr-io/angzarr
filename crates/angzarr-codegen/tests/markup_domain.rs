@@ -274,15 +274,15 @@ fn items(file: &syn::File) -> Vec<String> {
 fn test_markup_domain_has_each_components_command_event_and_refusal_enums() {
     let names = items(&buyin());
     for name in [
-        "WalletStateCommand",
-        "WalletStateEvent",
-        "BuyInStateCommand",
-        "BuyInStateEvent",
+        "WalletCommand",
+        "WalletEvent",
+        "BuyInCommand",
+        "BuyInEvent",
         "DepositEmits",
         "RecordBuyInRefusedEmits",
         "StartBuyInEmits",
         "WalletRoot",
-        "BuyinRoot",
+        "BuyInRoot",
         "BuyInWalletPolicyCommand",
         "BuyInWalletPolicyRefusal",
         "WalletBuyInPolicyRefusal",
@@ -412,12 +412,12 @@ fn test_markup_domain_command_enum_holds_the_commands_not_the_facts() {
         .items
         .iter()
         .find_map(|i| match i {
-            syn::Item::Enum(e) if e.ident == "BuyInStateCommand" => {
+            syn::Item::Enum(e) if e.ident == "BuyInCommand" => {
                 Some(e.variants.iter().map(|v| v.ident.to_string()).collect())
             }
             _ => None,
         })
-        .expect("BuyInStateCommand");
+        .expect("BuyInCommand");
     assert!(variants.contains(&"StartBuyIn".to_string()), "{variants:?}");
     assert!(!variants.contains(&"HoldLost".to_string()), "{variants:?}");
 }
@@ -684,9 +684,7 @@ fn test_a_policys_interface_is_its_targets_layers() {
         .expect("one layer, the depot's");
     assert_eq!(layers.len(), 1);
     assert!(
-        layers[0]
-            .source
-            .contains("pub trait RoutePolicyInterface: Sized {"),
+        layers[0].source.contains("pub trait RoutePolicy: Sized +"),
         "{}",
         layers[0].source
     );
@@ -710,9 +708,9 @@ fn test_each_output_is_a_command_target_of_its_commands() {
     let file = syn::parse_file(&generated).unwrap();
     let target = impls(&file)
         .into_iter()
-        .find(|(t, ty)| t.ends_with("CommandTarget") && ty == "TallyStateOutput")
+        .find(|(t, ty)| t.ends_with("CommandTarget") && ty == "TallyOutput")
         .map(|(_, ty)| ty);
-    assert_eq!(target.as_deref(), Some("TallyStateOutput"), "{generated}");
+    assert_eq!(target.as_deref(), Some("TallyOutput"), "{generated}");
     let flat: String = generated.split_whitespace().collect();
     assert!(
         flat.contains(

@@ -12,18 +12,51 @@ use quote::{format_ident, quote};
 use crate::model::{Component, Input};
 use crate::rust::{ident, root};
 
+/// The head of each of an adapter's impls: generic over the implementation
+/// it wraps (`impl<I: Wallet> .. for Wallet<I>`), whose interface carries
+/// what the kernel's traits require of what they are implemented for.
+pub(crate) struct Head {
+    /// The adapter's type over its implementation, `Wallet<I>`.
+    pub ty: TokenStream,
+    /// The interface the implementation `I` implements.
+    pub interface: TokenStream,
+}
+
+impl Head {
+    /// `impl<I: #interface> #tr for #ty`, around `body`.
+    pub fn implement(&self, tr: TokenStream, body: TokenStream) -> TokenStream {
+        let Head { ty, interface } = self;
+        quote! {
+            impl<I: #interface> #tr for #ty {
+                #body
+            }
+        }
+    }
+
+    /// The adapter's inherent impl of `body`.
+    pub fn inherent(&self, body: TokenStream) -> TokenStream {
+        let Head { ty, interface } = self;
+        quote! {
+            #[allow(clippy::result_large_err)]
+            impl<I: #interface> #ty {
+                #body
+            }
+        }
+    }
+}
+
 /// `markup` of the runtime.
 fn markup() -> TokenStream {
     let root = root();
     quote!(#root::markup)
 }
 
-/// What an aggregate's or a process manager's adapter `name` implements of
-/// the kernel, each handler its inherent method of the input's snake name,
-/// each fold `interface`'s `apply_*` on the implementation it wraps.
+/// What an aggregate's or a process manager's adapter (`head`) implements
+/// of the kernel, each handler its inherent method of the input's snake
+/// name, each fold `interface`'s `apply_*` on the implementation it wraps.
 pub(crate) fn aggregate(
     component: &Component,
-    name: &syn::Ident,
+    head: &Head,
     interface: &TokenStream,
 ) -> TokenStream {
     let (root, m) = (root(), markup());
@@ -51,7 +84,7 @@ pub(crate) fn aggregate(
         .iter()
         .filter(|i| !i.fact)
         .chain(component.inputs.iter().filter(|i| i.fact))
-        .map(|input| route(name, input));
+        .map(route);
     let decides = component
         .inputs
         .iter()
@@ -62,8 +95,9 @@ pub(crate) fn aggregate(
         .iter()
         .filter(|i| i.fact)
         .map(|i| ident(i.message.name()));
-    quote! {
-        impl #root::Aggregate for #name {
+    let aggregate_impl = head.implement(
+        quote!(#root::Aggregate),
+        quote! {
             type State = Self;
             type Command = #command;
             type Fact = #fact;
@@ -76,18 +110,22 @@ pub(crate) fn aggregate(
                 let _ = page;
                 #apply
             }
-        }
-
-        impl #m::Routed for #name {
+        },
+    );
+    let routed = head.implement(
+        quote!(#m::Routed),
+        quote! {
             fn route(
                 table: #m::AggregateDispatch<Self>,
             ) -> #m::AggregateDispatch<Self> {
                 table #(#routes)*
             }
-        }
-
-        impl #root::State for #name {
-            type Anchor = <<#name as #m::Snapshots>::Anchor as #m::DomainMessage>::Wire;
+        },
+    );
+    let state = head.implement(
+        quote!(#root::State),
+        quote! {
+            type Anchor = <<Self as #m::Snapshots>::Anchor as #m::DomainMessage>::Wire;
 
             fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
                 #m::snapshot_wire(self)
@@ -96,16 +134,22 @@ pub(crate) fn aggregate(
             fn restore(&mut self, anchor: Self::Anchor) -> ::core::result::Result<(), #m::Report> {
                 #m::restore_wire(self, anchor)
             }
-        }
-
-        #(impl #m::Decides<#decides> for #name {})*
-        #(impl #m::Ingests<#ingests> for #name {})*
+        },
+    );
+    let decides = decides.map(|ty| head.implement(quote!(#m::Decides<#ty>), quote!()));
+    let ingests = ingests.map(|ty| head.implement(quote!(#m::Ingests<#ty>), quote!()));
+    quote! {
+        #aggregate_impl
+        #routed
+        #state
+        #(#decides)*
+        #(#ingests)*
     }
 }
 
 /// `input`'s route: its full name to its inherent handler, a command's
 /// AGGREGATE_HANDLES one handed its window first.
-fn route(name: &syn::Ident, input: &Input) -> TokenStream {
+fn route(input: &Input) -> TokenStream {
     let m = markup();
     let ty = ident(input.message.name());
     let full = input.message.full_name();
@@ -113,29 +157,29 @@ fn route(name: &syn::Ident, input: &Input) -> TokenStream {
     if input.fact {
         return quote! {
             .on_fact(#full, |any, state, cctx| {
-                #m::run_fact::<#name, #ty>(any, state, cctx, <#name>::#method)
+                #m::run_fact::<Self, #ty>(any, state, cctx, Self::#method)
             })
         };
     }
     let handler = match input.conflict {
         angzarr_proto::v1::ConflictMode::AggregateHandles => {
-            quote!(#m::windowed::<#name, #ty, _, _>(cctx, <#name>::#method)?)
+            quote!(#m::windowed::<Self, #ty, _, _>(cctx, Self::#method)?)
         }
-        _ => quote!(<#name>::#method),
+        _ => quote!(Self::#method),
     };
     quote! {
         .on_command(#full, |any, state, cctx| {
-            #m::run_command::<#name, #ty, _, _>(any, state, cctx, #handler)
+            #m::run_command::<Self, #ty, _, _>(any, state, cctx, #handler)
         })
     }
 }
 
-/// A policy adapter's `markup::Policy`: its sources and target, each event
-/// it reacts to decoded and handed to its inherent reaction, and its one
-/// refusal callback, when it has one.
+/// A policy adapter's (`head`'s) `markup::Policy`: its sources and target,
+/// each event it reacts to decoded and handed to its inherent reaction, and
+/// its one refusal callback, when it has one.
 pub(crate) fn policy(
     component: &Component,
-    name: &syn::Ident,
+    head: &Head,
     sources: &[syn::Ident],
     target: &syn::Ident,
     refused: bool,
@@ -152,7 +196,7 @@ pub(crate) fn policy(
             match #m::decode_message::<#ty>(event) {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return #m::policy_answer::<<Self as #m::Policy>::Target, _>(
-                        <#name>::#method(self, &event, ctx),
+                        Self::#method(self, &event, ctx),
                     );
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
@@ -165,12 +209,11 @@ pub(crate) fn policy(
     let callback = refused.then(|| {
         quote! {
             fn on_refused(&self, refused: &#m::Refused) -> ::core::result::Result<#root::Any, #m::Report> {
-                #m::translated_fact::<<Self as #m::Policy>::Sources, _, _>(<#name>::refused(self, refused))
+                #m::translated_fact::<<Self as #m::Policy>::Sources, _, _>(Self::refused(self, refused))
             }
         }
     });
-    quote! {
-        impl #m::Policy for #name {
+    head.implement(quote!(#m::Policy), quote! {
             type Sources = #sources;
             type Target = #target;
 
@@ -185,13 +228,12 @@ pub(crate) fn policy(
                 let _ = (event, ctx);
                 ::core::result::Result::Ok(::core::option::Option::None)
             }
-        }
-    }
+    })
 }
 
-/// A projector adapter's `markup::AsyncProjector`: each event it projects
-/// decoded and handed to its inherent projection.
-pub(crate) fn projector(component: &Component, name: &syn::Ident) -> TokenStream {
+/// A projector adapter's (`head`'s) `markup::AsyncProjector`: each event it
+/// projects decoded and handed to its inherent projection.
+pub(crate) fn projector(component: &Component, head: &Head) -> TokenStream {
     let (root, m) = (root(), markup());
     let projections = component.events.iter().map(|e| {
         let ty = ident(e.name());
@@ -200,7 +242,7 @@ pub(crate) fn projector(component: &Component, name: &syn::Ident) -> TokenStream
             match #m::decode_message::<#ty>(event) {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::core::option::Option::Some(#m::projecting(async move {
-                        <#name>::#method(self, &event, ctx).await
+                        Self::#method(self, &event, ctx).await
                     }));
                 }
                 ::core::result::Result::Err(error) => {
@@ -212,17 +254,18 @@ pub(crate) fn projector(component: &Component, name: &syn::Ident) -> TokenStream
             }
         }
     });
-    quote! {
-        impl #m::AsyncProjector for #name {
-            fn project<'a>(
-                &'a mut self,
-                event: &'a #root::Any,
-                ctx: &'a #m::ProjectionContext,
-            ) -> ::core::option::Option<#m::Projecting<'a>> {
-                #(#projections)*
-                let _ = (event, ctx);
-                ::core::option::Option::None
-            }
-        }
-    }
+    head.implement(
+        quote!(#m::AsyncProjector),
+        quote! {
+                fn project<'a>(
+                    &'a mut self,
+                    event: &'a #root::Any,
+                    ctx: &'a #m::ProjectionContext,
+                ) -> ::core::option::Option<#m::Projecting<'a>> {
+                    #(#projections)*
+                    let _ = (event, ctx);
+                    ::core::option::Option::None
+                }
+        },
+    )
 }

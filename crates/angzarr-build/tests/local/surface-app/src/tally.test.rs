@@ -17,7 +17,7 @@ fn a_hand_written_aggregate_works_beside_a_generated_one() {
     let mut registry = Registry::new();
     crate::register_all(&mut registry).unwrap();
     let mut tally = stream::<Tally>();
-    let mut wallet = stream::<adapters::WalletState>();
+    let mut wallet = stream::<adapters::Wallet>();
 
     let counted = run(&mut tally, &registry, 1, pack(&Count {}));
     let opened = run(&mut wallet, &registry, 1, any(Open { bonus: 0 }));

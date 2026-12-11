@@ -17,7 +17,7 @@ pub mod descriptors {
 }
 include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
 
-pub mod buy_in_state_impl;
-pub mod buy_in_wallet_policy_impl;
-pub mod wallet_buy_in_policy_impl;
-pub mod wallet_state_impl;
+pub mod default_buy_in;
+pub mod default_buy_in_wallet_policy;
+pub mod default_wallet;
+pub mod default_wallet_buy_in_policy;

@@ -322,20 +322,20 @@ impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
         )
     }
 }
-/// A command of CatalogState.
+/// A command of Catalog.
 #[derive(Clone, Debug, PartialEq)]
-pub enum CatalogStateCommand {
+pub enum CatalogCommand {
     ListItem(ListItem),
 }
-impl From<ListItem> for CatalogStateCommand {
+impl From<ListItem> for CatalogCommand {
     fn from(value: ListItem) -> Self {
-        CatalogStateCommand::ListItem(value)
+        CatalogCommand::ListItem(value)
     }
 }
-impl ::angzarr_embedded::Payload for CatalogStateCommand {
+impl ::angzarr_embedded::Payload for CatalogCommand {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            CatalogStateCommand::ListItem(value) => {
+            CatalogCommand::ListItem(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
         }
@@ -346,7 +346,7 @@ impl ::angzarr_embedded::Payload for CatalogStateCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             ListItem,
         >(any)? {
-            return Ok(CatalogStateCommand::ListItem(value));
+            return Ok(CatalogCommand::ListItem(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -356,20 +356,20 @@ impl ::angzarr_embedded::Payload for CatalogStateCommand {
         [::angzarr_embedded::markup::type_url_of::<ListItem>()].to_vec()
     }
 }
-/// What a policy sends CatalogState: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
+/// What a policy sends Catalog: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
 #[derive(Clone, Debug, PartialEq)]
-pub enum CatalogStateOutput {
+pub enum CatalogOutput {
     ListItem(ListItem),
 }
-impl ::angzarr_embedded::markup::CommandTarget for CatalogStateOutput {
+impl ::angzarr_embedded::markup::CommandTarget for CatalogOutput {
     const AGGREGATE: &'static str = "catalog";
     fn command_types() -> Vec<String> {
         vec!["shapes.catalog.v1.ListItem".to_string()]
     }
 }
-impl From<ListItem> for CatalogStateOutput {
+impl From<ListItem> for CatalogOutput {
     fn from(value: ListItem) -> Self {
-        CatalogStateOutput::ListItem(value)
+        CatalogOutput::ListItem(value)
     }
 }
 /// A root of a `catalog` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
@@ -428,20 +428,20 @@ impl ::angzarr_embedded::markup::Sendable for ListItem {
 impl ::angzarr_embedded::markup::Unrooted for ListItem {
     type Root = CatalogRoot;
 }
-/// An event of CatalogState, for a decision recording any number of them.
+/// An event of Catalog, for a decision recording any number of them.
 #[derive(Clone, Debug, PartialEq)]
-pub enum CatalogStateEvent {
+pub enum CatalogEvent {
     ItemListed(ItemListed),
 }
-impl From<ItemListed> for CatalogStateEvent {
+impl From<ItemListed> for CatalogEvent {
     fn from(value: ItemListed) -> Self {
-        CatalogStateEvent::ItemListed(value)
+        CatalogEvent::ItemListed(value)
     }
 }
-impl ::angzarr_embedded::Payload for CatalogStateEvent {
+impl ::angzarr_embedded::Payload for CatalogEvent {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
-            CatalogStateEvent::ItemListed(value) => {
+            CatalogEvent::ItemListed(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
         }
@@ -452,7 +452,7 @@ impl ::angzarr_embedded::Payload for CatalogStateEvent {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             ItemListed,
         >(any)? {
-            return Ok(CatalogStateEvent::ItemListed(value));
+            return Ok(CatalogEvent::ItemListed(value));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -554,10 +554,11 @@ impl ::angzarr_embedded::markup::DomainMessage for ItemListed {
     }
 }
 
-/// CatalogStateInterface: the interface of `shapes.catalog.v1.CatalogState`,
-/// generated from its protos: its implementation, `CatalogStateImpl`, is yours
-/// (`angzarr scaffold rust` writes it once), and the generated adapter
-/// (`adapters::CatalogState`) carries the markup and calls it.
+/// Catalog: the interface of `shapes.catalog.v1.CatalogState`, generated from
+/// its protos: its first implementation, `DefaultCatalog`, is yours (`angzarr
+/// scaffold rust` writes it once), and the generated adapter
+/// (`adapters::Catalog`, generic over its implementation, `DefaultCatalog`
+/// unless another is named) carries the markup and calls it.
 ///
 /// The implementation is its state. Each handler is pure: it reads the state as
 /// folded so far (`&self`), its input and its `Context`, and returns its
@@ -570,7 +571,7 @@ impl ::angzarr_embedded::markup::DomainMessage for ItemListed {
 /// fresh implementation from (`markup::Snapshots`). Their defaults take none;
 /// overriding both opts in.
 #[allow(clippy::result_large_err)]
-pub trait CatalogStateInterface: Sized {
+pub trait Catalog: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn list_item(
         &self,
         cmd: &ListItem,

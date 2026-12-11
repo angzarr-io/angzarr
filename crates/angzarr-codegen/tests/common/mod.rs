@@ -124,12 +124,16 @@ pub fn squash(source: &str) -> String {
         })
 }
 
-/// The inherent impl of `ty` in `file`.
+/// The inherent impl of the adapter `ty`, over its implementation `I`, in
+/// `file`.
 pub fn inherent_impl<'a>(file: &'a syn::File, ty: &str) -> &'a syn::ItemImpl {
+    let generic = format!("{ty}<I>");
     file.items
         .iter()
         .find_map(|i| match i {
-            syn::Item::Impl(imp) if imp.trait_.is_none() && text(&imp.self_ty) == ty => Some(imp),
+            syn::Item::Impl(imp) if imp.trait_.is_none() && text(&imp.self_ty) == generic => {
+                Some(imp)
+            }
             _ => None,
         })
         .unwrap_or_else(|| panic!("no impl {ty}"))

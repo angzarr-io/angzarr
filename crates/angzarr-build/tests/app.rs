@@ -192,8 +192,8 @@ fn main_is_written_once_with_the_in_process_implementations() {
     scaffold(&root, BUYIN, &seed());
     let main = read(&root, "src/main.rs");
     for module in [
-        "pub mod buy_in_state_impl;",
-        "pub mod wallet_state_impl;",
+        "pub mod default_buy_in;",
+        "pub mod default_wallet;",
         "pub mod driver;",
     ] {
         assert!(main.contains(module), "{module}:\n{main}");

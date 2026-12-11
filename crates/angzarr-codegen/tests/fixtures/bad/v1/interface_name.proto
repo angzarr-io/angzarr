@@ -2,7 +2,7 @@ syntax = "proto3";
 package bad.v1;
 import "io/angzarr/v1/options.proto";
 
-message ShelfStateInterface {
+message Shelf {
   option (io.angzarr.v1.event) = {component: "bad.v1.ShelfState"};
 }
 
@@ -13,12 +13,12 @@ message ShelfState {
   };
 }
 
-// The shelf's interface is the domain layer's trait `ShelfStateInterface`,
+// The shelf's interface is the domain layer's trait `Shelf`,
 // which a message here already is: one of its events.
 message Stock {
   option (io.angzarr.v1.command) = {
     component: "bad.v1.ShelfState"
-    emits: "bad.v1.ShelfStateInterface"
+    emits: "bad.v1.Shelf"
   };
 }
 
