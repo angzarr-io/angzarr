@@ -19,6 +19,10 @@
 //! | 1 | `"generation": "20261019"` | angzarr `82f01b8` and before (spec `153e6aa`) |
 //! | 2 | `"generation": "20261209"` | angzarr `7741044` (spec `d80461b`) |
 //! | 3 | `"generation": "20261210"`, then `"schema_version": 3` | angzarr `39fea79` on (spec `cd71fc5`) |
+//!
+//! A version 3 file written before the spec held the tombstone (angzarr
+//! `39fea79` to `d6b1439`) names angzarr-ports' `StreamClosed`; it is read
+//! as naming the spec's ([`v3`]), the one framework type that moved.
 
 use std::fmt;
 

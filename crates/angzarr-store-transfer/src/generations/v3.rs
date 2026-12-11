@@ -332,7 +332,7 @@ pub struct RefusedCommand {
 // ------------------------------------------------------------ the step
 
 /// A cover's `domain` is its `aggregate`.
-fn cover(c: v2::Cover) -> Cover {
+pub(crate) fn cover(c: v2::Cover) -> Cover {
     Cover {
         aggregate: c.domain,
         root: c.root,
@@ -363,6 +363,29 @@ fn event(any: Value) -> Value {
             Value::Object(fields)
         }
         other => other,
+    }
+}
+
+/// A file of this version written while angzarr-ports held the
+/// tombstone's type (angzarr `39fea79` to `d6b1439`) names that type;
+/// read, it names the spec's, as the step from 2 does: the same JSON but
+/// for that one framework type, so no version of its own.
+pub(crate) fn tombstones_named_by_the_spec(export: &mut Export) {
+    let named = |page: &mut EventPage| page.event = page.event.take().map(event);
+    for lined in &mut export.records {
+        match &mut lined.record {
+            Record::Page(p) => named(&mut p.page),
+            Record::DeadLetter(d) => {
+                let books = [
+                    d.letter.rejected_events.as_mut(),
+                    (d.letter.rejected_refusal.as_mut()).and_then(|r| r.trigger.as_mut()),
+                ];
+                for book in books.into_iter().flatten() {
+                    book.pages.iter_mut().for_each(named);
+                }
+            }
+            _ => {}
+        }
     }
 }
 

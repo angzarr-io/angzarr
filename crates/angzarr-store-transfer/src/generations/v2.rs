@@ -224,7 +224,7 @@ fn sequence(n: Option<Count>) -> Sequence {
     }
 }
 
-fn cover(c: v1::Cover) -> Cover {
+pub(crate) fn cover(c: v1::Cover) -> Cover {
     Cover {
         domain: c.domain,
         root: c.root,

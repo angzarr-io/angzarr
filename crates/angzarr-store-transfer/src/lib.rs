@@ -45,12 +45,32 @@
 //! [`write_digest`] writes the other half of the crossing's check (the
 //! plan's section 5.3.2): each build folds every stream of its own store
 //! (the runtime's to do: angzarr-embedded's `Kernel::fold_digest`), and
-//! writes one line per stream, `{"cover": Cover, "head": "h", "state":
-//! Any}` ([`record::DigestLine`]), in the same JSON mapping, keys sorted.
-//! The old build's digest of the source and the new build's of the import
-//! must be the same bytes. An aggregate that takes no snapshot (a marked-up
-//! aggregate with no `snapshot = ..`) has no form of its state to show:
-//! its lines hold its cover and head alone, so its fold is not compared.
+//! writes a header, `{"header": {"format": "angzarr-fold-digest",
+//! "schema_version": N}}`, then one line per stream, `{"cover": Cover,
+//! "head": "h", "state": Any}` ([`record::DigestLine`]), in the same JSON
+//! mapping, keys sorted. The two digests are not the same bytes across a
+//! crossing (a version 1 cover says `domain`, the current one
+//! `aggregate`): [`compare_digests`] steps the old one as its export is
+//! stepped, decodes both through the descriptors, and compares them
+//! stream by stream ([`DigestVerdict`]). A digest written before digests
+//! had a header is read at its export's version. An aggregate that takes
+//! no snapshot (a marked-up aggregate with no `snapshot = ..`) has no form
+//! of its state to show: its lines hold its cover and head alone, so its
+//! fold is not compared, and never counted as equal.
+//!
+//! # Import, check and upgrade
+//!
+//! [`check`] reads a file whole and lands nothing: its version told from
+//! its header before any record is parsed, each record parsed by the
+//! frozen code of its version ([`generations`]), stepped to
+//! [`SCHEMA_VERSION`], held to its `end`, decoded through the descriptors,
+//! and judged as a store judges an import. [`import`] checks, then lands
+//! the rows into an empty store of this build's ledger at once
+//! (angzarr-ports' `Import`). [`upgrade`] is the one write-back: an older
+//! file written again at the current version; the host names both files.
+//! What an older version holds with no counterpart now (dead letters of
+//! kinds the spec dropped) is left out and named by its line
+//! ([`generations::LeftOut`]), never a refusal.
 //!
 //! # Refused, nothing written
 //!
@@ -63,13 +83,17 @@
 //! ([`descriptor_pool`]), so the app's `FileDescriptorSet` is part of an
 //! export (D3 (a)).
 
+mod digest;
 mod error;
 mod export;
 pub mod generations;
+mod import;
 pub mod record;
 
-pub use error::{ExportError, RowAt};
+pub use digest::{compare_digests, DigestVerdict, DIGEST_FORMAT};
+pub use error::{ExportError, ImportError, RowAt};
 pub use export::{check_ledger, descriptor_pool, export, write_digest, Digested};
+pub use import::{check, import, upgrade, ImportReport, Loaded, Upgraded};
 
 /// The ports and their wire types, as this crate uses them.
 pub use angzarr_ports;
@@ -102,7 +126,11 @@ pub const LOCALES: (&str, &[(&str, &str)]) = (
 /// once, for the catalog parity test.
 pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     let errors = (error::samples().into_iter())
-        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
+        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>)
+        .chain(
+            (error::import_samples().into_iter())
+                .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>),
+        );
     let left_out = [
         generations::Omission::RejectedFact,
         generations::Omission::ReactionFact,

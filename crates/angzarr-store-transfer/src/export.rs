@@ -11,10 +11,10 @@ use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMe
 
 use crate::error::{ExportError, RowAt};
 use crate::record::{
-    At, Count, DeadLetterRecord, DigestLine, End, Header, PageRecord, PositionRecord, Record,
-    SnapshotRecord, StreamCount,
+    At, Count, DeadLetterRecord, DigestHeader, DigestLine, DigestRecord, End, Header, PageRecord,
+    PositionRecord, Record, SnapshotRecord, StreamCount,
 };
-use crate::{FORMAT, SCHEMA_VERSION};
+use crate::{DIGEST_FORMAT, FORMAT, SCHEMA_VERSION};
 
 /// A pool of angzarr's descriptors (`angzarr_proto::FILE_DESCRIPTOR_SET`)
 /// and the app's `FileDescriptorSet`s, encoded: what an export expands
@@ -74,6 +74,20 @@ where
 {
     let ledger = check_ledger(&store.migrations(), &store.applied().await?)?;
     let rows = store.export().await?;
+    write_file(&rows, store.backend(), ledger, pool, out)
+}
+
+/// `rows` written as a file of this build's version, from `store` (its
+/// backend) at `ledger`: the header, each row as a record, the end. Every
+/// row is checked first, and nothing is written unless all pass. What
+/// [`export`] writes, and [`upgrade`](crate::upgrade) too.
+pub(crate) fn write_file<W: Write>(
+    rows: &[ExportRow],
+    store: &str,
+    ledger: Vec<u64>,
+    pool: &DescriptorPool,
+    out: &mut W,
+) -> Result<End, ExportError> {
     let pending = rows
         .iter()
         .filter(|row| matches!(row, ExportRow::Outbox(_)))
@@ -87,12 +101,12 @@ where
     let header = Record::Header(Header {
         format: FORMAT.to_string(),
         schema_version: SCHEMA_VERSION,
-        store: store.backend().to_string(),
+        store: store.to_string(),
         ledger,
     });
     let mut records = vec![header];
     let mut counts = Counts::default();
-    for row in &rows {
+    for row in rows {
         records.push(writer.record(row)?);
         counts.add(row, &writer)?;
     }
@@ -448,8 +462,10 @@ pub struct Digested {
     pub state: Option<prost_types::Any>,
 }
 
-/// Write the re-fold digest of `streams`, one line per stream in the
-/// order given: `{"cover": Cover, "head": "h", "state": Any}`, the state
+/// Write the re-fold digest of `streams`: its header (`{"header":
+/// {"format": "angzarr-fold-digest", "schema_version": N}}`), then one
+/// line per stream in the order given: `{"cover": Cover, "head": "h",
+/// "state": Any}`, the state
 /// expanded through `pool`, every object's keys sorted. Two builds whose
 /// folds agree write the same bytes. Refused, as an export refuses a row:
 /// a state whose type the pool does not name, or holding an unknown field.
@@ -459,6 +475,10 @@ pub fn write_digest<W: Write>(
     out: &mut W,
 ) -> Result<(), ExportError> {
     let writer = Writer::new(pool)?;
+    let header = DigestRecord::Header(DigestHeader {
+        format: DIGEST_FORMAT.to_string(),
+        schema_version: SCHEMA_VERSION,
+    });
     let mut lines = Vec::new();
     for stream in streams {
         let at = || RowAt {
@@ -475,5 +495,6 @@ pub fn write_digest<W: Write>(
             },
         });
     }
+    write_lines(out, &[header])?;
     write_lines(out, &lines)
 }

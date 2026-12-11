@@ -109,6 +109,24 @@ pub struct StreamCount {
     pub dead_letters: Count,
 }
 
+/// A digest's first line, `{"header": ...}`: what it is and its version.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DigestHeader {
+    /// [`DIGEST_FORMAT`](crate::DIGEST_FORMAT).
+    pub format: String,
+    /// The version of its lines' JSON, the export's
+    /// ([`SCHEMA_VERSION`](crate::SCHEMA_VERSION)).
+    pub schema_version: u32,
+}
+
+/// A digest's first line.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum DigestRecord {
+    Header(DigestHeader),
+}
+
 /// One line of a re-fold digest: a stream folded, its head, and its
 /// state (an `Any`, expanded), absent for an aggregate with no form of its
 /// state to show. Not a record of the export's file: a digest is a file
