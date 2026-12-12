@@ -29,29 +29,33 @@ fn dispatch_type(kind: ComponentKind) -> &'static str {
 /// What a dispatch does, for its doc, by kind.
 fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
     let name = &unit.component.name;
+    let refusal = if unit.refusal.is_some() {
+        " The refusal of a command it sent is converted into its one callback's \
+         arguments (the command and its typed refusal), and the callback's answer \
+         back as its reactions' is."
+    } else {
+        ""
+    };
     let what = match unit.kind() {
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => {
-            "and converts what it returns back: a decision's list of events into the \
-             event book, or its typed refusal into the client's ``Refused``, a fact's \
-             list of events beside it into its record, a fold's next state into the \
-             state."
-        }
-        ComponentKind::Policy if unit.refusal.is_some() => {
-            "and converts what it returns back: each output, with its target root, \
-             into a command book to the policy's target aggregate, in the arm the target \
-             declares (a command, or a fact it records and never refuses); the \
-             refusal of a command it sent into its one callback's arguments (the \
-             command and its typed refusal), and the fact it answers with."
-        }
-        ComponentKind::Policy => {
-            "and converts what it returns back: each output, with its target root, \
-             into a command book to the policy's target aggregate, in the arm the target \
-             declares (a command, or a fact it records and never refuses)."
-        }
-        ComponentKind::Projector => {
-            "runs its coroutine on the dispatch's event loop, and converts the \
-             projection it returns back."
-        }
+        ComponentKind::Aggregate => "and converts what it returns back: a decision's list of \
+             events into the events it records, or its typed refusal into the client's \
+             ``Refused``, a fact's list of events into the events it records, a fold's \
+             next state into the state."
+            .to_string(),
+        ComponentKind::ProcessManager => format!(
+            "and converts what it returns back: a reaction's ``Reaction``, its own \
+             events into the events it records and each output, with its destination \
+             root, into a command or a fact, in the arm its destination declares; a \
+             fold's next state into the state.{refusal}"
+        ),
+        ComponentKind::Policy => format!(
+            "and converts what it returns back: each output, with its destination \
+             root, into a command or a fact, in the arm its destination declares (a \
+             fact it records and never refuses).{refusal}"
+        ),
+        ComponentKind::Projector => "runs its coroutine on the dispatch's event loop, and \
+             converts the projection it returns back."
+            .to_string(),
     };
     let doc = wrap(&format!(
         "\"\"\"The {name}'s dispatch for the router binding, the client's public \
@@ -64,28 +68,40 @@ fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
     format!("{doc}\n\"\"\"\n")
 }
 
-/// The events an aggregate's decisions return, a list (decision 14.75), on the
-/// wire.
+/// The events a decision, a fact's record or a process manager's reaction
+/// returns, a list (decision 14.75), on the wire.
 const WIRE_EVENTS: &str = "\n\ndef _wire(result) -> list:\n    \
-    return [_EVENTS[type(event)](event) for event in result or ()]\n\n\n\
-    def _book(result) -> _t.EventBook:\n    \
-    book = _t.EventBook()\n    \
-    for wire in _wire(result):\n        \
-    book.pages.add().event.CopyFrom(_az.pack(wire))\n    \
-    return book\n";
+    return [_EVENTS[type(event)](event) for event in result or ()]\n";
 
 /// A decision's result refused, when it is a typed refusal: the client's
 /// `Refused`, an OK answer whose body is the refusal (decision 14.95).
-const DECIDED: &str = "\n\ndef _decided(result) -> _t.EventBook:\n    \
+const DECIDED: &str = "\n\ndef _decided(result) -> list:\n    \
     to_wire = _REFUSALS.get(type(result))\n    \
     if to_wire is not None:\n        \
     raise _az.Refused(to_wire(result))\n    \
-    return _book(result)\n";
+    return _wire(result)\n";
 
-/// The refusal callback's fact on the wire.
-const FACT: &str = "\n\ndef _fact(fact):\n    \
-    \"\"\"The refusal callback's fact, on the wire.\"\"\"\n    \
-    return _FACTS[type(fact)](fact)\n";
+/// An event handler's outputs on the wire: each `(root, output)` the
+/// client's `command` or `fact`, in the arm its destination declares
+/// (decision 14.69).
+const OUTPUTS: &str = "\n\ndef _outputs(result) -> list:\n    \
+    \"\"\"Each output, to its root, a command or a fact as its destination\n    \
+    declares it.\n    \
+    \"\"\"\n    \
+    outputs = []\n    \
+    for root, output in result or ():\n        \
+    uuid = _t.UUID(value=root)\n        \
+    to_wire = _COMMANDS.get(type(output))\n        \
+    if to_wire is not None:\n            \
+    outputs.append(_az.command(uuid, to_wire(output)))\n        \
+    else:\n            \
+    outputs.append(_az.fact(uuid, _SENT_FACTS[type(output)](output)))\n    \
+    return outputs\n";
+
+/// A process manager's `Reaction` on the wire: its events and its outputs.
+const REACTION: &str = "\n\ndef _reaction(result) -> _az.Reaction:\n    \
+    \"\"\"The reaction's own events and its outputs, on the wire.\"\"\"\n    \
+    return _az.Reaction(events=_wire(result.events), outputs=_outputs(result.outputs))\n";
 
 /// The event loop a projector's coroutines run on.
 const EVENT_LOOP: &str = "\n\n# The logic's coroutines run on one event loop, on a thread of its own\n\
@@ -118,10 +134,12 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
         ComponentKind::Aggregate | ComponentKind::ProcessManager | ComponentKind::Policy => "",
         ComponentKind::Projector => "import asyncio\nimport threading\n\n",
     };
-    let types = if unit.kind() == ComponentKind::Projector {
-        ""
-    } else {
-        "from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t\n"
+    // A UUID is what an output's root is on the wire.
+    let types = match unit.kind() {
+        ComponentKind::ProcessManager | ComponentKind::Policy => {
+            "from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t\n"
+        }
+        ComponentKind::Aggregate | ComponentKind::Projector => "",
     };
     let (domain_from, domain) = relative(&here, &["domain".to_string()]);
     let mut out = format!(
@@ -152,7 +170,8 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
         "",
     );
     out.push_str(&match unit.kind() {
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => aggregate_dispatch(unit, &new),
+        ComponentKind::Aggregate => aggregate_dispatch(unit, &new),
+        ComponentKind::ProcessManager => process_manager_dispatch(unit, &new),
         ComponentKind::Policy => policy_dispatch(unit, &new),
         ComponentKind::Projector => projector_dispatch(unit, &new),
     });
@@ -170,13 +189,13 @@ fn register(registrar: &str, message: &MessageDescriptor, method: &str) -> Strin
     )
 }
 
-/// The table of the commands a policy's target declares (each by its full
-/// name: its wire type and its converter to the plain type) and
-/// `_target_command`, which unpacks the refused one: a bug when the target
-/// declares no such command.
-fn target_commands(unit: &Unit) -> String {
-    let entries: String = unit
-        .commands
+/// The table of an event handler's commands that can be refused (each by
+/// its full name: its wire type and its converter to the plain type) and
+/// `_sent_command`, which unpacks the refused one: a bug when it is none of
+/// them.
+fn sent_commands(path: &RefusalPath) -> String {
+    let entries: String = path
+        .refusable
         .iter()
         .map(|c| {
             let (to, _) = converters(c);
@@ -184,14 +203,14 @@ fn target_commands(unit: &Unit) -> String {
         })
         .collect();
     format!(
-        "\n\n# Each command the target declares, by its full name: its wire type and\n\
-         # its converter to the plain type.\n\
-         _TARGET_COMMANDS = {{\n{entries}}}\n\n\n\
-         def _target_command(payload):\n    \
-         \"\"\"The command ``payload`` packs, as its plain type; a bug when the target\n    \
-         declares none such.\n    \
+        "\n\n# Each command it sends that can be refused, by its full name: its wire\n\
+         # type and its converter to the plain type.\n\
+         _SENT_COMMANDS = {{\n{entries}}}\n\n\n\
+         def _sent_command(payload):\n    \
+         \"\"\"The command ``payload`` packs, as its plain type; a bug when it is\n    \
+         none it sends that can be refused.\n    \
          \"\"\"\n    \
-         entry = _TARGET_COMMANDS.get(payload.type_url.rpartition(\"/\")[2])\n    \
+         entry = _SENT_COMMANDS.get(payload.type_url.rpartition(\"/\")[2])\n    \
          if entry is None:\n        \
          raise _az.Bug(\"refused-command-unknown\")\n    \
          wire, to_plain = entry\n    \
@@ -199,8 +218,8 @@ fn target_commands(unit: &Unit) -> String {
     )
 }
 
-/// The table of the typed refusals the target's commands name (each by its
-/// full name: its wire type and its converter to the plain type) and
+/// The table of the typed refusals the refusable commands name (each by
+/// its full name: its wire type and its converter to the plain type) and
 /// `_typed_refusal`, which unpacks the refusal a command was refused with:
 /// a bug when the answer holds none, or one the commands do not name (the
 /// callback is handed a typed refusal only, decision 14.95).
@@ -214,12 +233,12 @@ fn typed_refusals(path: &RefusalPath) -> String {
         })
         .collect();
     format!(
-        "\n\n# Each typed refusal the target's commands name, by its full name: its\n\
+        "\n\n# Each typed refusal the commands it sends name, by its full name: its\n\
          # wire type and its converter to the plain type.\n\
          _TYPED_REFUSALS = {{\n{entries}}}\n\n\n\
          def _typed_refusal(payload):\n    \
          \"\"\"The typed refusal ``payload`` packs, as its plain type; a bug when it\n    \
-         packs none, or one the target's commands do not name.\n    \
+         packs none, or one the commands it sends do not name.\n    \
          \"\"\"\n    \
          if not payload.type_url:\n        \
          raise _az.Bug(\"refusal-without-object\")\n    \
@@ -231,9 +250,31 @@ fn typed_refusals(path: &RefusalPath) -> String {
     )
 }
 
-/// An aggregate's or a process manager's dispatch: its rebuilder of folds,
-/// a decision per command and a record per fact.
-fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
+/// The tables an event handler's outputs are converted by, `_outputs`, and,
+/// when it has a refusal callback, the tables and unpackers its arguments
+/// are converted by.
+fn outputs(unit: &Unit) -> String {
+    let mut out = table(
+        "Each command it sends, by its plain type: its converter to the wire.",
+        "_COMMANDS",
+        &unit.commands,
+    );
+    out.push_str(&table(
+        "Each fact it sends, by its plain type: its converter to the wire.",
+        "_SENT_FACTS",
+        &unit.sent_facts,
+    ));
+    out.push_str(OUTPUTS);
+    if let Some(path) = &unit.refusal {
+        out.push_str(&sent_commands(path));
+        out.push_str(&typed_refusals(path));
+    }
+    out
+}
+
+/// A stateful component's events table and `_wire`, and the opening of
+/// its `new_<component>_dispatch` (`new`): its rebuilder.
+fn rebuilder(unit: &Unit, new: &str) -> (String, String) {
     let component = &unit.component;
     let mut out = table(
         "Each event's plain type, and its converter to the wire.",
@@ -241,6 +282,26 @@ fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
         &component.events,
     );
     out.push_str(WIRE_EVENTS);
+    let opening = format!(
+        "\n\n{new}\n    rebuilder = _az.Rebuilder({})\n",
+        pb2_class(&component.anchor)
+    );
+    (out, opening)
+}
+
+/// A stateful component's folds, each registered with its rebuilder.
+fn folds(unit: &Unit) -> String {
+    let (state_to, state_from) = converters(&unit.component.anchor);
+    (unit.component.events.iter())
+        .map(|event| fold_handler(event, &state_to, &state_from))
+        .collect()
+}
+
+/// An aggregate's dispatch: its rebuilder of folds, a decision per command
+/// and a record per fact.
+fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
+    let component = &unit.component;
+    let (mut out, opening) = rebuilder(unit, new);
     let mut refusals: Vec<MessageDescriptor> = Vec::new();
     for refusal in component.inputs.iter().flat_map(|i| &i.refuses) {
         if !refusals.contains(refusal) {
@@ -255,18 +316,13 @@ fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
         ));
         out.push_str(DECIDED);
     }
-    let (state_to, state_from) = converters(&component.anchor);
-    out.push_str(&format!(
-        "\n\n{new}\n    rebuilder = _az.Rebuilder({})\n",
-        pb2_class(&component.anchor)
-    ));
-    for event in &component.events {
-        out.push_str(&fold_handler(event, &state_to, &state_from));
-    }
+    let (state_to, _) = converters(&component.anchor);
+    out.push_str(&opening);
+    out.push_str(&folds(unit));
     out.push('\n');
     out.push_str(&call(
         4,
-        &format!("dispatch = _az.{}", dispatch_type(component.kind)),
+        "dispatch = _az.AggregateDispatch",
         &format!("\"{}\", \"{}\", rebuilder", unit.name, component.aggregate),
     ));
     for input in &component.inputs {
@@ -275,8 +331,8 @@ fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
     out
 }
 
-/// An aggregate's fold of `event` through its logic, `state_to` and
-/// `state_from` its state's converters, registered with its rebuilder.
+/// A stateful component's fold of `event` through its logic, `state_to`
+/// and `state_from` its state's converters, registered with its rebuilder.
 fn fold_handler(event: &MessageDescriptor, state_to: &str, state_from: &str) -> String {
     let method = format!("apply_{}", snake(event.name()));
     let (event_to, _) = converters(event);
@@ -292,35 +348,21 @@ fn fold_handler(event: &MessageDescriptor, state_to: &str, state_from: &str) -> 
 }
 
 /// An aggregate's decision of a command, or record of a fact, `state_to` its
-/// state's converter to the plain type.
+/// state's converter to the plain type: each returns the events it records.
 fn input_handler(input: &Input, state_to: &str) -> String {
     let method = snake(input.message.name());
     let (input_to, _) = converters(&input.message);
     let class = pb2_class(&input.message);
-    let (body, registrar) = if input.fact {
-        (
-            format!(
-                "wire = _decode({class}(), payload)\n        \
-                 flags = logic.{method}({input_to}(wire), {state_to}(state), cctx)\n        \
-                 return _az.FactRecord(wire, tuple(_wire(flags)))"
-            ),
-            "dispatch.on_fact",
-        )
-    } else {
-        let answer = if input.refuses.is_empty() {
-            "_book"
-        } else {
-            "_decided"
-        };
-        (
-            format!(
-                "cmd = {input_to}(_decode({class}(), payload))\n        \
-                 return {answer}(logic.{method}(cmd, {state_to}(state), cctx))"
-            ),
-            "dispatch.on_command",
-        )
+    let (param, answer, registrar) = match (input.fact, input.refuses.is_empty()) {
+        (true, _) => ("fact", "_wire", "dispatch.on_fact"),
+        (false, true) => ("cmd", "_wire", "dispatch.on_command"),
+        (false, false) => ("cmd", "_decided", "dispatch.on_command"),
     };
-    let mut out = format!("\n    def _on_{method}(payload, state, cctx):\n        {body}\n\n");
+    let mut out = format!(
+        "\n    def _on_{method}(payload, state, cctx):\n        \
+         {param} = {input_to}(_decode({class}(), payload))\n        \
+         return {answer}(logic.{method}({param}, {state_to}(state), cctx))\n\n"
+    );
     out.push_str(&register(
         registrar,
         &input.message,
@@ -329,62 +371,63 @@ fn input_handler(input: &Input, state_to: &str) -> String {
     out
 }
 
-/// A policy's dispatch: a reaction per event, its outputs addressed to
-/// the target aggregate, each in the arm the target declares (decision
-/// 14.69), and, when its target can refuse and its source takes facts, its
-/// one refusal callback over the target's commands and refusals (decisions
-/// 14.89, 14.99), registered for each command of the target that can be
-/// refused.
+/// A process manager's dispatch (decision 14.118): its rebuilder of folds
+/// over its own events, a reaction per event it handles, each answering
+/// its `Reaction` (its own events, and its outputs, each in the arm its
+/// destination declares), and, when a command it sends can refuse, its one
+/// refusal callback (decision 14.140).
+fn process_manager_dispatch(unit: &Unit, new: &str) -> String {
+    let component = &unit.component;
+    let (mut out, opening) = rebuilder(unit, new);
+    out.push_str(&outputs(unit));
+    out.push_str(REACTION);
+    let (state_to, _) = converters(&component.anchor);
+    out.push_str(&opening);
+    out.push_str(&folds(unit));
+    out.push('\n');
+    out.push_str(&call(
+        4,
+        "dispatch = _az.ProcessManagerDispatch",
+        &format!("\"{}\", \"{}\", rebuilder", unit.name, component.aggregate),
+    ));
+    for event in &component.handles {
+        let method = snake(event.name());
+        let (event_to, _) = converters(event);
+        out.push_str(&format!(
+            "\n    def _{method}(payload, state, ctx):\n        \
+             event = {event_to}(_decode({}(), payload))\n        \
+             return _reaction(logic.{method}(event, {state_to}(state), ctx))\n\n",
+            pb2_class(event),
+        ));
+        out.push_str(&register("dispatch.on_event", event, &method));
+    }
+    if unit.refusal.is_some() {
+        out.push_str(&format!(
+            "\n    def _refused(command, refusal, state, ctx):\n        \
+             command = _sent_command(command)\n        \
+             typed = _typed_refusal(refusal)\n        \
+             return _reaction(logic.refused(command, typed, {state_to}(state), ctx))\n\n    \
+             dispatch.on_refused(_refused)\n"
+        ));
+    }
+    out
+}
+
+/// A policy's dispatch: a reaction per event of its source, its outputs
+/// each in the arm its destination declares (decision 14.69), and, when a
+/// command it sends can refuse, its one refusal callback (decisions 14.89,
+/// 14.140), answering outputs as a reaction does.
 fn policy_dispatch(unit: &Unit, new: &str) -> String {
     let component = &unit.component;
-    let mut out = table(
-        "Each command the target declares, by its plain type: its converter to the wire.",
-        "_COMMANDS",
-        &unit.commands,
-    );
-    out.push_str(&table(
-        "Each fact the target declares, by its plain type: its converter to the wire.",
-        "_SENT_FACTS",
-        &unit.sent_facts,
-    ));
-    out.push_str(&format!(
-        "\n\ndef _outputs(result) -> list:\n    \
-         \"\"\"A reaction's outputs, each to its root of the {target} aggregate, a\n    \
-         command or a fact as the target declares it.\n    \
-         \"\"\"\n    \
-         books = []\n    \
-         for root, output in result or ():\n        \
-         book = _t.CommandBook(cover=_t.Cover(aggregate=\"{target}\"))\n        \
-         book.cover.root.value = root\n        \
-         to_wire = _COMMANDS.get(type(output))\n        \
-         if to_wire is not None:\n            \
-         book.page.command.payload.CopyFrom(_az.pack(to_wire(output)))\n        \
-         else:\n            \
-         wire = _SENT_FACTS[type(output)](output)\n            \
-         book.page.fact.payload.CopyFrom(_az.pack(wire))\n        \
-         books.append(book)\n    \
-         return books\n",
-        target = component.output_aggregate,
-    ));
-    if let Some(path) = &unit.refusal {
-        out.push_str(&table(
-            "Each fact of the source's plain type, and its converter to the wire.",
-            "_FACTS",
-            &unit.facts,
-        ));
-        out.push_str(FACT);
-        out.push_str(&target_commands(unit));
-        out.push_str(&typed_refusals(path));
-    }
+    let mut out = outputs(unit);
     out.push_str(&format!("\n\n{new}\n"));
     out.push_str(&call(
         4,
         "dispatch = _az.PolicyDispatch",
-        &format!(
-            "\"{}\", \"{}\", \"{}\"",
-            unit.name, component.input_aggregate, component.output_aggregate
-        ),
+        &format!("\"{}\", \"{}\"", unit.name, component.output_aggregate),
     ));
+    let sends: Vec<String> = component.sends.iter().map(|s| format!("{s:?}")).collect();
+    out.push_str(&call(4, "dispatch.sending", &sends.join(", ")));
     for event in &component.events {
         let method = snake(event.name());
         let (event_to, _) = converters(event);
@@ -395,22 +438,24 @@ fn policy_dispatch(unit: &Unit, new: &str) -> String {
              return _outputs(logic.{method}(event, source, ctx))\n\n",
             pb2_class(event),
         ));
-        out.push_str(&register("dispatch.on_event", event, &method));
+        out.push_str(&call(
+            4,
+            "dispatch.on_event",
+            &format!(
+                "\"{}\", \"{}\", _{method}",
+                component.input_aggregate,
+                event.full_name()
+            ),
+        ));
     }
-    if let Some(path) = &unit.refusal {
+    if unit.refusal.is_some() {
         out.push_str(
-            "\n    def _refused(refusal, ctx):\n        \
-             command = _target_command(refusal.command.page.command.payload)\n        \
-             typed = _typed_refusal(refusal.response.refusal)\n        \
-             return _fact(logic.refused(command, typed, ctx))\n\n",
+            "\n    def _refused(command, refusal, ctx):\n        \
+             command = _sent_command(command)\n        \
+             typed = _typed_refusal(refusal)\n        \
+             return _outputs(logic.refused(command, typed, ctx))\n\n    \
+             dispatch.on_refused(_refused)\n",
         );
-        for command in &path.refusable {
-            out.push_str(&call(
-                4,
-                "dispatch.on_refused",
-                &format!("\"{}\", _refused", command.full_name()),
-            ));
-        }
     }
     out
 }
@@ -428,7 +473,7 @@ fn projector_dispatch(unit: &Unit, new: &str) -> String {
         &format!("\"{}\", {}", unit.name, pb2_class(&component.anchor)),
     ));
     let sources: Vec<String> = unit.sources.iter().map(|s| format!("{s:?}")).collect();
-    out.push_str(&call(4, "dispatch.for_domains", &sources.join(", ")));
+    out.push_str(&call(4, "dispatch.for_aggregates", &sources.join(", ")));
     for event in &component.events {
         let method = format!("project_{}", snake(event.name()));
         let (event_to, _) = converters(event);

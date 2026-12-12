@@ -50,60 +50,59 @@ fn field_type(field: &prost_reflect::FieldDescriptor) -> (String, String) {
     }
 }
 
-/// A process manager's re-export of the harness's compensation tooling
-/// (decision 14.74), with what it is for.
-const COMPENSATION: &str = "# What a process manager rolls back with: each step it completes paired,\n\
-    # in code, with the undo that reverses it, the rollback built from them\n\
-    # (angzarr decision 14.74).\n\
-    from angzarr_client import Compensation as Compensation\n";
+/// What an aggregate's decision reads and fails with, re-exported.
+const DECISION_REEXPORTS: &str = "# What a decision reads besides its command and state, and the class it\n\
+    # fails with, raised, a diagnostic key and its args, never text;\n\
+    # re-exported so the logic imports only this module. A business \"no\" is\n\
+    # not raised: a decision returns one of its typed refusals.\n\
+    # - Bug(key, **args): a defect, never a business answer; the runtime alerts\n\
+    #   it and dead-letters the command (ROUTER_REASON_UNHANDLED_HANDLER_ERROR,\n\
+    #   its key and args the cause).\n\
+    from angzarr_client.router import Bug as Bug\n\
+    from angzarr_client.router import CommandContext as CommandContext\n";
 
 /// `domain.py`'s re-exports of the harness, with the comment saying what
-/// each is for: an aggregate's context and the class a decision fails with (a
-/// process manager's compensation tooling too), or a reaction's or a
-/// projection's context and its `Bug`.
+/// each is for: an aggregate's context and the class a decision fails
+/// with; or an event handler's page context and its `Bug`, with a process
+/// manager's answer (`Reaction`) and, when it has a refusal callback, that
+/// callback's context (`RefusalContext`).
 fn reexports(unit: &Unit) -> String {
-    let base = base_reexports(unit);
-    if unit.kind() == ComponentKind::ProcessManager {
-        format!("{COMPENSATION}{base}")
-    } else {
-        base.to_string()
+    if unit.kind() == ComponentKind::Aggregate {
+        return DECISION_REEXPORTS.to_string();
     }
-}
-
-/// [`reexports`] but for a process manager's compensation tooling.
-fn base_reexports(unit: &Unit) -> &'static str {
-    if unit.is_aggregate() {
-        "# What a decision reads besides its command and state, and the class it\n\
-         # fails with, raised, a diagnostic key and its args, never text;\n\
-         # re-exported so the logic imports only this module. A business \"no\" is\n\
-         # not raised: a decision returns one of its typed refusals.\n\
-         # - Bug(key, **args): a defect, never a business answer; the runtime alerts\n\
-         #   it and dead-letters the command (ROUTER_REASON_UNHANDLED_HANDLER_ERROR,\n\
-         #   its key and args the cause).\n\
-         from angzarr_client.router import Bug as Bug\n\
-         from angzarr_client.router import CommandContext as CommandContext\n"
-    } else if unit.refusal.is_some() {
+    let manager = unit.kind() == ComponentKind::ProcessManager;
+    let refused = unit.refusal.is_some();
+    let mut out = String::from(
         "# What a handler reads besides its event (its page's context: the book's\n\
-         # cover, the source aggregate and root among it, and the page's sequence),\n\
-         # what the refusal callback reads besides the refused command (that\n\
-         # command's context), and the class they fail with, raised, a diagnostic\n\
-         # key and its args, never text; re-exported so the logic imports only this\n\
-         # module.\n\
-         # - Bug(key, **args): a defect; the runtime alerts it\n\
-         #   (ROUTER_REASON_UNHANDLED_HANDLER_ERROR, its key and args the cause).\n\
-         from angzarr_client.router import Bug as Bug\n\
-         from angzarr_client.router import CommandContext as CommandContext\n\
-         from angzarr_client.router import PageContext as PageContext\n"
-    } else {
-        "# What a handler reads besides its event (its page's context: the book's\n\
-         # cover, the source aggregate and root among it, and the page's sequence),\n\
-         # and the class it fails with, raised, a diagnostic key and its args,\n\
+         # cover, the source aggregate and root among it, and the page's sequence),\n",
+    );
+    if refused {
+        out.push_str(
+            "# what the refusal callback reads besides the refused command and its\n\
+             # refusal (the trigger's page context and the command as it was sent),\n",
+        );
+    }
+    if manager {
+        out.push_str(
+            "# what it answers (a Reaction: its own events, and the commands and facts\n\
+             # it sends, each with its destination root),\n",
+        );
+    }
+    out.push_str(
+        "# and the class it fails with, raised, a diagnostic key and its args,\n\
          # never text; re-exported so the logic imports only this module.\n\
          # - Bug(key, **args): a defect; the runtime alerts it\n\
          #   (ROUTER_REASON_UNHANDLED_HANDLER_ERROR, its key and args the cause).\n\
          from angzarr_client.router import Bug as Bug\n\
-         from angzarr_client.router import PageContext as PageContext\n"
+         from angzarr_client.router import PageContext as PageContext\n",
+    );
+    if manager {
+        out.push_str("from angzarr_client.router import Reaction as Reaction\n");
     }
+    if refused {
+        out.push_str("from angzarr_client.router import RefusalContext as RefusalContext\n");
+    }
+    out
 }
 
 /// The helpers of every typed refusal's diagnostic (decision 14.50).

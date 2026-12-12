@@ -3,16 +3,16 @@
 """The Player's dispatch for the router binding, the client's public
 ``AggregateDispatch``: each entry decodes the wire payload, converts it to the
 plain types (:mod:`angzarr_player._gen.domain`), calls ``Player``, and converts
-what it returns back: a decision's list of events into the event book, or its
-typed refusal into the client's ``Refused``, a fact's list of events beside it
-into its record, a fold's next state into the state. A hand-written dispatch
-built on the same public API may be hosted in its place, from ``__main__.py``.
+what it returns back: a decision's list of events into the events it records,
+or its typed refusal into the client's ``Refused``, a fact's list of events
+into the events it records, a fold's next state into the state. A hand-written
+dispatch built on the same public API may be hosted in its place, from
+``__main__.py``.
 """
 
 from __future__ import annotations
 
 import angzarr_client.router as _az
-from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t
 
 from ..... import domain as _d
 from . import cards_pb2 as _cards
@@ -155,13 +155,6 @@ def _wire(result) -> list:
     return [_EVENTS[type(event)](event) for event in result or ()]
 
 
-def _book(result) -> _t.EventBook:
-    book = _t.EventBook()
-    for wire in _wire(result):
-        book.pages.add().event.CopyFrom(_az.pack(wire))
-    return book
-
-
 def new_player_dispatch(logic: Player) -> _az.AggregateDispatch:
     rebuilder = _az.Rebuilder(_player.PlayerState)
 
@@ -187,14 +180,13 @@ def new_player_dispatch(logic: Player) -> _az.AggregateDispatch:
 
     def _on_decide_move(payload, state, cctx):
         cmd = _to_decide_move(_decode(_player.DecideMove(), payload))
-        return _book(logic.decide_move(cmd, _to_player_state(state), cctx))
+        return _wire(logic.decide_move(cmd, _to_player_state(state), cctx))
 
     dispatch.on_command("io.angzarr.examples.v1.DecideMove", _on_decide_move)
 
     def _on_record_move_refused(payload, state, cctx):
-        wire = _decode(_player.RecordMoveRefused(), payload)
-        flags = logic.record_move_refused(_to_record_move_refused(wire), _to_player_state(state), cctx)
-        return _az.FactRecord(wire, tuple(_wire(flags)))
+        fact = _to_record_move_refused(_decode(_player.RecordMoveRefused(), payload))
+        return _wire(logic.record_move_refused(fact, _to_player_state(state), cctx))
 
     dispatch.on_fact(
         "io.angzarr.examples.v1.RecordMoveRefused", _on_record_move_refused

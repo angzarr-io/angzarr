@@ -28,7 +28,6 @@ state-name = { $message } is the state of an aggregate or a process manager, and
 scaffold-no-component = the scaffold's configuration takes snapshots of { $component }, which the protos declare as a policy or a projector: it holds no state
 input-mismatch = { $path } takes { $message } as { $found }, but the proto declares it a { $expected }
 python-no-aggregate = the protos declare no component of the aggregate, or named, { $aggregate }
-python-process-manager = { $component } is a process manager, which handles events only; angzarr-client-python's process manager takes commands and facts, so the Python scaffold generates none: write it in Rust
 app-config = the host config does not read as one: { $cause }
 app-refused = the host config has { $count } lints; nothing is written
 app-manifest = the manifest does not read as one: { $detail }

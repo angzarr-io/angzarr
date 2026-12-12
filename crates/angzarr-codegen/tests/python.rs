@@ -311,7 +311,7 @@ fn test_scaffold_python_refuses_a_message_named_bug() {
 }
 
 /// The dispatch hands each decision the harness's context of the command;
-/// DecideMove refuses nothing, so its events go out as the book.
+/// DecideMove refuses nothing, so its events go out as they are, a list.
 #[test]
 fn test_the_dispatch_hands_each_decision_its_context() {
     let files = player();
@@ -322,7 +322,7 @@ fn test_the_dispatch_hands_each_decision_its_context() {
     assert!(
         dispatch
             .source
-            .contains("return _book(logic.decide_move(cmd, _to_player_state(state), cctx))"),
+            .contains("return _wire(logic.decide_move(cmd, _to_player_state(state), cctx))"),
         "{}",
         dispatch.source
     );

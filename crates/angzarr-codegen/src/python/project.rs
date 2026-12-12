@@ -109,9 +109,10 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
     let (params, args) = (params.join(", "), args.join(", "));
     format!(
         "{GENERATED}\"\"\"{script}: {served} as an angzarr-embedded child process.\n\n\
-         angzarr-embedded launches it (``uv run --locked {script}``), reads the\n\
-         handshake it writes once it is serving, and calls it over gRPC on a Unix\n\
-         socket. The logic is the user's, handed over by ``__main__.py``.\n\"\"\"\n\n\
+         angzarr-embedded launches it (``uv run --locked {script}``) on the Unix\n\
+         socket ``ANGZARR_SOCKET`` names, checks its health until it is serving,\n\
+         and calls its component's own service over gRPC. The logic is the\n\
+         user's, handed over by ``__main__.py``.\n\"\"\"\n\n\
          from __future__ import annotations\n\n\
          from angzarr_client import ComponentHost, configure_logging\n\
          from angzarr_client.child import run_child\n\n\
