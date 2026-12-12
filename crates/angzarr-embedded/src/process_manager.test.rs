@@ -979,4 +979,45 @@ mod retries {
         assert_eq!(run_retrying(&store, answers, &waits), 1, "run once");
         assert!(waits.waited().is_empty(), "{:?}", waits.waited());
     }
+
+    /// A command the process manager sent whose destination's write keeps
+    /// failing (the store unavailable) is run again to the retry cap, then
+    /// given up: dead-lettered at its retries and its outbox entry done,
+    /// cleared. An entry left owed after its letter would be sent again
+    /// by every resume, each time dead-lettered again.
+    #[test]
+    fn a_sent_command_given_up_at_the_retry_cap_is_cleared_from_the_outbox() {
+        use angzarr_ports::faulty::{Fault, FaultyStore};
+        let (registry, _handed) = registered(OPENED, Answers::default());
+        let store = FaultyStore::new(MemoryStore::new());
+        let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+        let mut faults = vec![Fault::Sound, Fault::Sound];
+        faults.extend(std::iter::repeat_with(|| Fault::Unavailable).take(3));
+        store.fail(faults);
+        let retry = OnRetryable {
+            max_retries: 2,
+            ..OnRetryable::default()
+        };
+        let _answered = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(retry)
+            .wait_with(&waits)
+            .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
+            .ready();
+        let wrote = store.writes();
+        let tried = (wrote.iter())
+            .filter(|w| {
+                w.wrote
+                    .as_ref()
+                    .is_some_and(|(c, _)| c.aggregate == "ledger")
+            })
+            .count();
+        assert_eq!(tried, 3, "run to the cap: {wrote:?}");
+        let letter = crate::toys::one_letter(log.letters());
+        assert_eq!(letter.retry_count, 2, "{letter:?}");
+        let owed = crate::Outbox::pending(store.inner(), usize::MAX)
+            .ready()
+            .unwrap();
+        assert!(owed.is_empty(), "its entry is done: {owed:?}");
+    }
 }

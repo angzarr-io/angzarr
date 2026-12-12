@@ -1482,6 +1482,51 @@ async fn a_served_process_manager_moves_past_a_meta_event_alone() {
     assert!(pm.handed.lock().unwrap().is_empty(), "never its trigger");
 }
 
+/// A served policy's output whose destination's write keeps failing (the
+/// store unavailable) is run again to the retry cap, then given up: its
+/// outbox entry done, cleared with its letter. An entry left owed after
+/// its letter would be relayed again by every resume, each time
+/// dead-lettered again.
+#[tokio::test]
+async fn a_served_output_given_up_at_the_retry_cap_is_cleared_from_the_outbox() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 0);
+    let retry = crate::OnRetryable {
+        max_retries: 2,
+        ..crate::OnRetryable::default()
+    };
+    let kernel = Kernel::new(&registry).on_retryable(retry).wait_with(&Soon);
+    let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
+    let account = cover("account", 1);
+    let page = account_page(store.inner(), 0);
+    let mut faults = vec![Fault::Sound];
+    faults.extend(std::iter::repeat_with(|| Fault::Unavailable).take(3));
+    store.fail(faults);
+    let _served = kernel
+        .react_served(
+            &store,
+            entry_of(&bookkeeping),
+            (&account, 0),
+            &page,
+            clock(),
+        )
+        .await;
+    let wrote = store.writes();
+    let tried = (wrote.iter())
+        .filter(|w| {
+            w.wrote
+                .as_ref()
+                .is_some_and(|(c, _)| c.aggregate == "ledger")
+        })
+        .count();
+    assert_eq!(tried, 3, "run to the cap: {wrote:?}");
+    let pending = crate::Outbox::pending(store.inner(), 10).ready().unwrap();
+    assert!(pending.is_empty(), "its entry is done: {pending:?}");
+    assert!(ledger_records(store.inner()).is_empty(), "never recorded");
+}
+
 /// A bus's serve can be spawned on a multi-threaded runtime.
 #[test]
 fn a_serve_is_send() {
