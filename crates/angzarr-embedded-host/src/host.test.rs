@@ -918,7 +918,7 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
             .map(|r| coded_diagnostic::Diagnostic::code(&r).to_string())
     };
     type Fault = fn(&mut pb::ComponentDescriptor);
-    let cases: [(pb::ComponentKind, Fault, &str); 9] = [
+    let cases: [(pb::ComponentKind, Fault, &str); 10] = [
         (
             Aggregate,
             |d| d.rules_version.clear(),
@@ -932,6 +932,18 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
         (
             Aggregate,
             |d| d.kind = None,
+            "ANGZARR_REASON_DESCRIPTOR_NO_KIND",
+        ),
+        // The upcaster arm is a sidecar's, never a business process's
+        // (decision 14.155).
+        (
+            Aggregate,
+            |d| {
+                d.kind = Some(Kind::Upcaster(pb::UpcasterDescriptor {
+                    aggregate: "order".to_string(),
+                    rules: Vec::new(),
+                }));
+            },
             "ANGZARR_REASON_DESCRIPTOR_NO_KIND",
         ),
         (
