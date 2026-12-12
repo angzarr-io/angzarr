@@ -1,0 +1,130 @@
+//! A projector served on a bus, not the registry, as an embedded
+//! application serves one: angzarr-embedded-host's `App` hosting the bus
+//! (`AppBuilder::bus_from_store`), over the scenario's store and registry,
+//! on a runtime of its own. What the bus path owes the coordinator
+//! contract, which angzarr delivers to its projectors asynchronously, from
+//! the store's positions: a projector that keeps failing is held for each
+//! retry delay, then dead-lettered at the cap and passed
+//! (dead_letter_queue.feature, C-0445).
+
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use cucumber::{given, when};
+
+use angzarr_embedded::angzarr_bus::{Credit, Scope, Subscription};
+use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
+use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::angzarr_router::router::{DynProjectorHandler, ProjectorHandler};
+use angzarr_embedded::DeadLetterLog;
+use angzarr_embedded_host::{App, BusSubscription, OneStore};
+
+use crate::tests::answer::status;
+use crate::tests::policy::internal;
+use crate::tests::world::Coordinator;
+
+/// A projector the bus serves: its name, its source aggregate, the failure
+/// every call of it answers, and how many calls it was handed.
+#[derive(Clone)]
+pub(crate) struct OnBus {
+    pub(crate) name: String,
+    pub(crate) source: String,
+    failure: CodedError,
+    pub(crate) calls: Arc<AtomicUsize>,
+}
+
+impl ProjectorHandler for OnBus {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    async fn dispatch(&self, _: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err(self.failure.clone())
+    }
+}
+
+#[given(
+    regex = r#"^a projector "(\w+)" subscribed to "([\w-]+)" whose handler fails (\w+) with reason (\w+), its cause (\w+)$"#
+)]
+fn projector_failing(
+    w: &mut Coordinator,
+    name: String,
+    source: String,
+    grpc: String,
+    reason: String,
+    cause: String,
+) {
+    w.aggregate(&source);
+    let mut failure = internal(&reason);
+    failure.grpc = status(&grpc);
+    failure.extras = std::iter::once(("cause".to_string(), cause)).collect();
+    w.on_bus.push(OnBus {
+        name,
+        source,
+        failure,
+        calls: Arc::default(),
+    });
+}
+
+/// How often the App's bus polls the store, beside the commits that wake
+/// it.
+const EVERY: Duration = Duration::from_millis(5);
+
+/// How long the scenario waits for the bus before it is a hang.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// The scenario's projectors on the bus.
+fn subscriptions(w: &Coordinator) -> Vec<BusSubscription> {
+    (w.on_bus.iter())
+        .map(|on| {
+            let projector: Box<dyn DynProjectorHandler> = Box::new(on.clone());
+            let scope = Scope::aggregate(&on.source);
+            Subscription::projector(scope, Credit::new(NonZeroUsize::MIN), projector)
+        })
+        .collect()
+}
+
+/// The scenario's application, hosting its bus, served until the
+/// dead-letter log holds `letters`, then shut down, the bus's serve
+/// drained.
+fn served_until_letters(w: &Coordinator, letters: usize) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let log: Arc<dyn DeadLetterLog> = w.log.clone();
+    let app = App::builder(OneStore::new(w.store.clone()), w.registry())
+        .dead_letter_log(log)
+        .on_retryable(w.retry)
+        .bus_from_store(EVERY, subscriptions(w));
+    runtime.block_on(async {
+        let app = app.start().await;
+        assert!(app.bus_refused().is_none(), "{:?}", app.bus_refused());
+        let lettered = tokio::time::timeout(PATIENCE, async {
+            while w.log.letters().len() < letters {
+                tokio::time::sleep(EVERY).await;
+            }
+        });
+        lettered.await.expect("the bus dead-lettered in time");
+        let stopped = app.shutdown().await;
+        assert!(stopped.bus.is_some_and(|served| served.is_ok()), "served");
+    });
+}
+
+#[when(
+    regex = r#"^an OrderCreated event for "([\w-]+)" is delivered to the projector and its retries are exhausted$"#
+)]
+async fn delivered_to_projector(w: &mut Coordinator, order: String) {
+    w.begin();
+    let cover = w.cover("order", &order);
+    w.record(&cover, "OrderCreated", None).await;
+    served_until_letters(w, w.on_bus.len());
+    let attempts = (w.retry.max_retries + 1) as usize;
+    for on in &w.on_bus {
+        assert_eq!(on.calls.load(Ordering::SeqCst), attempts, "{}", on.name);
+    }
+}

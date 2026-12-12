@@ -50,6 +50,23 @@
 //! a host that also launches through `tokio::process`, not with one that
 //! reaps every child itself (`waitpid(-1)`).
 //!
+//! **Delivery on a bus.** An [`App`] hosts the bus its bus-run
+//! projectors, policies and process managers are served on: the host hands
+//! a transport and the subscriptions in one builder call, and the App
+//! builds the bus, serves it on the host's runtime and stops it at
+//! shutdown ([`bus`]). Over NATS JetStream, the client the host's:
+//!
+//! ```ignore
+//! let nats = angzarr_bus_nats::NatsTransport::new(client, Settings::default());
+//! nats.ensure_stream().await?;
+//! let app = App::builder(OneStore::new(store), registry)
+//!     .bus_over(nats, subscriptions) // publishes each commit, pulls each feed
+//!     .start()
+//!     .await;
+//! ```
+//!
+//! [`AppBuilder::bus_from_store`] serves it from the store itself.
+//!
 //! [`probe`] takes one child through that contract a step at a time,
 //! reporting each as passed or as the keyed failure the host would refuse
 //! it with: the conformance check a client library runs against its own
@@ -60,6 +77,7 @@
 //! [`ProjectorHandler`]: angzarr_router::router::ProjectorHandler
 
 pub mod app;
+pub mod bus;
 pub mod config;
 pub mod coordinator;
 pub mod error;
@@ -78,6 +96,7 @@ mod without_unix;
 /// The host config's schema crate, whose types [`config`] re-exports.
 pub use angzarr_embedded_host_config;
 pub use app::{run, run_with, run_with_languages, App, AppBuilder, Configured, Shutdown};
+pub use bus::BusSubscription;
 pub use config::{
     ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,
     Placement, StoreConfig, Supervision,

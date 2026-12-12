@@ -77,7 +77,8 @@ pub(crate) struct Coordinator {
     pub(crate) aggregates: BTreeMap<String, Aggregate>,
     pub(crate) retry: OnRetryable,
     pub(crate) waits: Waits,
-    pub(crate) log: MemoryDeadLetters,
+    /// Shared: an App the scenario hosts writes to it too.
+    pub(crate) log: Arc<MemoryDeadLetters>,
     /// Inputs given, not yet handled.
     pub(crate) pending: Vec<Input>,
     /// Every input handled, with its answer, in order: a fact's is
@@ -145,6 +146,9 @@ pub(crate) struct Coordinator {
     /// The last ForkStream's stream, and what it came to: the store's
     /// refusal, if any.
     pub(crate) forked: Option<(Cover, Result<(), angzarr_embedded::StoreError>)>,
+    /// The projectors served on a bus, not the registry: each its name,
+    /// its source and how its handler answers.
+    pub(crate) on_bus: Vec<crate::tests::bus_delivery::OnBus>,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -268,7 +272,7 @@ impl Coordinator {
             aggregates: BTreeMap::new(),
             retry: OnRetryable::default(),
             waits: Waits::default(),
-            log: MemoryDeadLetters::new(),
+            log: Arc::new(MemoryDeadLetters::new()),
             pending: Vec::new(),
             handled: Vec::new(),
             baseline: None,
@@ -298,6 +302,7 @@ impl Coordinator {
             listing: None,
             admin: None,
             forked: None,
+            on_bus: Vec::new(),
         }
     }
 
@@ -815,7 +820,7 @@ impl Coordinator {
     pub(crate) fn kernel<'k>(&'k self, registry: &'k Registry) -> Kernel<'k> {
         let kernel = Kernel::new(registry)
             .metrics(&self.metrics)
-            .log_with(&self.log)
+            .log_with(&*self.log)
             .on_retryable(self.retry)
             .wait_with(&self.waits);
         match self.window_cap {
