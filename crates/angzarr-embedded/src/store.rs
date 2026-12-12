@@ -203,9 +203,12 @@ pub(crate) trait Port {
     /// `advance`'s mark, conditional on the position it read
     /// ([`Advance::held`]), with the dead letters its handing raised, in
     /// its one step write ([`step_write`]); the step's other letters each
-    /// in their component's write. A mark another instance covered is no
-    /// failure. A mark refused otherwise is the error, its letters kept in
-    /// a write of their own first: the events stay owed below the mark.
+    /// in their component's write, first. A mark another instance covered
+    /// is no failure. A mark refused otherwise is the error, its letters
+    /// kept in a write of their own first: the events stay owed below the
+    /// mark. A failure to keep the other letters is the error before the
+    /// mark is written: the mark and its letters are unwritten, the events
+    /// owed, and every letter is still the call's answer.
     fn write_mark(&mut self, advance: &Advance<'_>)
         -> impl Future<Output = Result<(), StoreError>>;
 

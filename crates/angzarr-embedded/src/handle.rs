@@ -1301,8 +1301,11 @@ impl<'k> Kernel<'k> {
     /// hands, so what a crash, another process's commit or a projector
     /// registered after the history left owed is handed at least once. A
     /// projector stops at its first failure, the others go on. The
-    /// failures, by projector; a store that cannot list, read or mark is
-    /// the error.
+    /// failures, by projector; a store that cannot list a source's streams
+    /// or read a position or a stream is the error. A mark the store
+    /// refuses or fails to write is neither ([`Self::hand`]): the events
+    /// stay owed below it, handed again from it by the stream's next
+    /// commit or resume.
     async fn catch_up_projectors<P: Port>(
         &self,
         port: &mut P,
