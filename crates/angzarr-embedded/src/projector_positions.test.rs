@@ -401,6 +401,23 @@ fn a_gap_the_store_cannot_read_leaves_the_commit_owed_in_order() {
     assert_eq!(position(store.memory(), SEEN, &stream), 4);
 }
 
+/// Why: a projector at its mark, the commit's first event, has nothing
+/// between to catch up on, so its book is handed with no read of the
+/// stream: a read made anyway could fail and leave a book the projector is
+/// ready for owed, its read model behind until the stream's next commit.
+#[test]
+fn a_projector_at_its_mark_is_handed_the_commit_without_a_read() {
+    let store = Faulted::default();
+    let seen = Sequences::default();
+    let ours = projecting(&seen);
+    handled(&store, &ours, nth(1), 1).unwrap();
+    store.at_seen(AtSeen::GapFails);
+    handled(&store, &ours, nth(2), 2).expect("the commit stands");
+    assert_eq!(seen.books(), [vec![0], vec![1]], "handed at once");
+    let stream = cover("account", 1);
+    assert_eq!(position(store.memory(), SEEN, &stream), 2);
+}
+
 /// Account 1's dead letters, as the store keeps them.
 fn letters(store: &MemoryStore) -> usize {
     let stream = cover("account", 1);

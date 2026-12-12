@@ -1046,3 +1046,7 @@ impl<T: EditionKnown + ?Sized> EditionKnown for Arc<T> {
         (**self).edition_known(name)
     }
 }
+
+#[cfg(test)]
+#[path = "store.test.rs"]
+mod tests;

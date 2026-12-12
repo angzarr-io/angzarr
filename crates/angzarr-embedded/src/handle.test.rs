@@ -3686,3 +3686,15 @@ fn a_held_output_holds_the_position_and_the_rest_are_delivered() {
         "held: the first output is still owed"
     );
 }
+
+/// Why: an answer shows in a failed assertion or a log line by its arm,
+/// an accepted one without what it recorded (every page of the chain), a
+/// refused one with its refusal: an accepted answer that showed as
+/// nothing would hide which arm the call took.
+#[test]
+fn an_answer_shows_its_arm() {
+    let accepted = crate::Answer::<crate::Handled>::Accepted(crate::Handled::Applied(
+        crate::Recorded::default(),
+    ));
+    assert_eq!(format!("{accepted:?}"), "Accepted(..)");
+}
