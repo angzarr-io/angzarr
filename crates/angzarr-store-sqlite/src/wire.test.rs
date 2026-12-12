@@ -52,7 +52,7 @@ mod v0 {
     #[derive(Clone, PartialEq, prost::Message)]
     pub struct EventPage {
         #[prost(message, optional, tag = "3")]
-        pub payload: Option<prost_types::Any>,
+        pub payload: Option<angzarr_ports::angzarr_proto::Any>,
         #[prost(message, optional, tag = "8")]
         pub meta: Option<EventMeta>,
         #[prost(uint64, tag = "9")]
@@ -63,7 +63,7 @@ mod v0 {
         #[prost(uint64, tag = "2")]
         pub sequence: u64,
         #[prost(message, optional, tag = "3")]
-        pub state: Option<prost_types::Any>,
+        pub state: Option<angzarr_ports::angzarr_proto::Any>,
         #[prost(string, tag = "5")]
         pub rules_version: String,
     }
@@ -74,9 +74,9 @@ const ROOT: [u8; 16] = [1; 16];
 
 fn legacy_page(sequence: u64) -> v0::EventPage {
     v0::EventPage {
-        payload: Some(prost_types::Any {
+        payload: Some(angzarr_ports::angzarr_proto::Any {
             type_url: "/t.v1.TaskAdded".into(),
-            value: vec![1, 2, 3],
+            value: vec![1, 2, 3].into(),
         }),
         meta: Some(v0::EventMeta {
             command_id: Some(v0::Uuid {
@@ -128,9 +128,9 @@ async fn legacy_store(path: &Path, pages: &[v0::EventPage]) {
     }
     let snapshot = v0::Snapshot {
         sequence: 1,
-        state: Some(prost_types::Any {
+        state: Some(angzarr_ports::angzarr_proto::Any {
             type_url: "/t.v1.State".into(),
-            value: vec![9],
+            value: vec![9].into(),
         }),
         rules_version: "1.0.0".into(),
     };

@@ -291,7 +291,7 @@ fn every_page_read_is_upcast_when_a_port_is_given() {
             panic!("an event")
         };
         assert_eq!(any.type_url, "/up.player");
-        assert_eq!(any.value, [page.plain_sequence() as u8]);
+        assert_eq!(any.value[..], [page.plain_sequence() as u8]);
     }
     assert_eq!(*port.asked.lock().unwrap(), ["player"], "one request");
 

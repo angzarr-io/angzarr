@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use angzarr_proto::v1 as pb;
+use angzarr_proto::Any;
 use coded_diagnostic::{code, Diagnostic};
-use prost_types::Any;
 
 use super::*;
 use crate::config::{ComponentConfig, ComponentKindConfig, Languages};
@@ -18,18 +18,18 @@ use crate::fake_child::{
 fn any(type_url: &str) -> Any {
     Any {
         type_url: type_url.to_string(),
-        value: Vec::new(),
+        value: Default::default(),
     }
 }
 
 /// A command to `aggregate`, its payload `payload`.
 fn command(aggregate: &str, payload: Any) -> Input {
-    Input::command(aggregate, &payload.type_url, payload.value)
+    Input::command(aggregate, &payload.type_url, payload.value.to_vec())
 }
 
 /// One event of `aggregate`, its payload `payload`.
 fn events(aggregate: &str, payload: Any) -> Input {
-    Input::event(aggregate, &payload.type_url, payload.value)
+    Input::event(aggregate, &payload.type_url, payload.value.to_vec())
 }
 
 fn with(mut component: ComponentConfig, env: &[(&str, &str)]) -> ComponentConfig {
@@ -380,8 +380,8 @@ fn a_probes_input_is_on_its_root_of_the_type_given() {
     );
     let payload = page.payload.expect("a payload");
     assert_eq!(
-        (payload.type_url.as_str(), payload.value),
-        ("/x.SitDown", vec![8, 1])
+        (payload.type_url.as_str(), &payload.value[..]),
+        ("/x.SitDown", &[8u8, 1][..])
     );
     let Input::Events(book) = Input::event("table", "/x.Seated", vec![2]) else {
         panic!("events");
@@ -393,7 +393,7 @@ fn a_probes_input_is_on_its_root_of_the_type_given() {
     assert_eq!(page.plain_sequence(), 0);
     let payload = angzarr_router::page_event(page).unwrap();
     assert_eq!(
-        (payload.type_url.as_str(), payload.value.as_slice()),
+        (payload.type_url.as_str(), &payload.value[..]),
         ("/x.Seated", &[2u8][..])
     );
 }

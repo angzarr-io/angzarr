@@ -113,7 +113,7 @@ fn a_line_shows_each_arm_of_its_why() {
     );
     let transport = crate::Any {
         type_url: "type.googleapis.com/toy.transport.v1.ClaimLost".to_string(),
-        value: Vec::new(),
+        value: Default::default(),
     };
     assert_eq!(
         of(Why::Transport(transport)),

@@ -11,6 +11,7 @@ use angzarr_ports::angzarr_proto::v1::{
     AngzarrDeadLetter, Diagnostic, EventMeta, EventPage, FactOrigin, Snapshot,
 };
 use angzarr_ports::angzarr_proto::v1::{ClientCause, CommandCause, Sequence};
+use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, DeadLetter, DeadLetterAt, EventStore, Export, ExportRow, Mark, Migration,
@@ -18,7 +19,7 @@ use angzarr_ports::{
 };
 use angzarr_store_transfer::{descriptor_pool, export, ExportError, SCHEMA_VERSION};
 use prost::Message;
-use prost_types::{Any, Timestamp};
+use prost_types::Timestamp;
 use serde_json::Value;
 
 fn uuid(n: u8) -> Uuid {
@@ -38,7 +39,8 @@ fn origin(id: &str) -> Any {
             external_id: id.to_string(),
             description: "test".to_string(),
         }
-        .encode_to_vec(),
+        .encode_to_vec()
+        .into(),
     }
 }
 
@@ -281,7 +283,7 @@ impl Export for Planted {
                 let Some(Body::Event(payload)) = page.body.as_mut() else {
                     panic!("the planted page holds an event");
                 };
-                payload.value.extend_from_slice(&UNKNOWN_FIELD);
+                payload.value = [&payload.value[..], &UNKNOWN_FIELD[..]].concat().into();
                 *stored = page.encode_to_vec();
             } else {
                 stored.extend_from_slice(&UNKNOWN_FIELD);
@@ -338,7 +340,7 @@ async fn export_refuses_a_payload_type_the_pool_cannot_resolve() {
     let store = MemoryStore::new();
     let unknown = Any {
         type_url: "/nowhere.v1.Unknown".to_string(),
-        value: vec![0x08, 0x01],
+        value: vec![0x08, 0x01].into(),
     };
     store
         .write(Write::append(
@@ -574,7 +576,7 @@ async fn a_refused_dead_letter_is_named_by_its_place() {
                     0,
                     Any {
                         type_url: "/nowhere.v1.Gone".to_string(),
-                        value: Vec::new(),
+                        value: Default::default(),
                     },
                 )],
                 ..Default::default()
@@ -694,7 +696,7 @@ fn holder(in_map: bool) -> Any {
     };
     Any {
         type_url: "/test.v1.Holder".to_string(),
-        value,
+        value: value.into(),
     }
 }
 

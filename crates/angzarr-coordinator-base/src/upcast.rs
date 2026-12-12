@@ -16,8 +16,8 @@ use std::fmt;
 
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
 use angzarr_proto::v1::{reason_args, AngzarrReason, EventPage, Sequence};
+use angzarr_proto::Any;
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
-use prost_types::Any;
 
 use crate::{flat_args, Code, Coded};
 

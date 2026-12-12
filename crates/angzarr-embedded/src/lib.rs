@@ -256,9 +256,12 @@ pub use angzarr_proto::ids;
 /// messages.
 pub use angzarr_proto::v1;
 /// The well-known types the kernel's pages carry: payloads are
-/// [`Any`], instants [`Timestamp`]; and [`Duration`], for an application's
-/// own messages that carry a span of time.
-pub use prost_types::{Any, Duration, Timestamp};
+/// [`Any`] (angzarr-proto's, its value a `Bytes`, so a page handed to
+/// several consumers shares its payload), instants [`Timestamp`]; and
+/// [`Duration`], for an application's own messages that carry a span of
+/// time.
+pub use angzarr_proto::Any;
+pub use prost_types::{Duration, Timestamp};
 
 /// This crate's en-US Fluent catalog, its name first: what a dependent
 /// embeds to render this crate's diagnostics. The text of

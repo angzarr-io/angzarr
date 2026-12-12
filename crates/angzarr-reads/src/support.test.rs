@@ -28,8 +28,9 @@ use angzarr_ports::{
     ReadUntilTime, Slice, StoreError, StreamRef,
 };
 use angzarr_proto::v1::{Cover, EventBook, EventPage, Uuid};
+use angzarr_proto::Any;
 use coded_diagnostic::Report;
-use prost_types::{Any, Timestamp};
+use prost_types::Timestamp;
 
 use crate::Reads;
 
@@ -245,7 +246,7 @@ impl Upcast for Upcaster {
                     key: Key::Sequence(page.sequence.unwrap_or_default()),
                     payload: Any {
                         type_url: format!("/up.{aggregate}"),
-                        value: vec![page.plain_sequence() as u8],
+                        value: vec![page.plain_sequence() as u8].into(),
                     },
                 })
                 .collect())

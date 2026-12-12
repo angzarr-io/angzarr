@@ -18,8 +18,8 @@
 
 pub use angzarr_proto::v1::StreamClosed;
 use angzarr_proto::v1::{event_page, EventPage, Sequence};
+use angzarr_proto::Any;
 use prost::Name;
-use prost_types::Any;
 
 /// The reason a purge gives.
 pub const PURGED: &str = "purged";

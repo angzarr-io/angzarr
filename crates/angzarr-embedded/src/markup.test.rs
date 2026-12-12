@@ -32,7 +32,7 @@ struct Gated {
 impl AsyncProjector for Gated {
     fn project<'a>(
         &'a mut self,
-        _: &'a prost_types::Any,
+        _: &'a angzarr_proto::Any,
         _: &'a ProjectionContext,
     ) -> Option<Projecting<'a>> {
         let (open, projected) = (self.open.clone(), self.projected.clone());
@@ -251,7 +251,7 @@ struct Witness(Arc<std::sync::Mutex<Vec<crate::v1::EventMeta>>>);
 impl AsyncProjector for Witness {
     fn project<'a>(
         &'a mut self,
-        _: &'a prost_types::Any,
+        _: &'a angzarr_proto::Any,
         ctx: &'a ProjectionContext,
     ) -> Option<Projecting<'a>> {
         self.0.lock().unwrap().push(ctx.meta().clone());
@@ -319,7 +319,7 @@ fn a_marked_payload_that_does_not_decode_is_its_error() {
     let mut corrupt = crate::pack(&ToyRefusal {
         code: "toy-account-not-open".to_string(),
     });
-    corrupt.value = vec![0xff, 0xff, 0xff];
+    corrupt.value = vec![0xff, 0xff, 0xff].into();
     let error = decode_message::<Refusal>(&corrupt)
         .expect_err("a payload of its type that does not decode fails it");
     assert_eq!(error.code(), coded_diagnostic::code!("payload-decode"));

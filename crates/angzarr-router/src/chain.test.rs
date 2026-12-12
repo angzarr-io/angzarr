@@ -26,7 +26,7 @@ fn wallet() -> AggregateDispatch<TestState> {
     AggregateDispatch::new("wallet", "wallet", fresh_rebuilder()).on_command(
         &fq::<HoldFunds>(),
         |command, _state, _ctx| {
-            let hold = HoldFunds::decode(command.value.as_slice()).expect("HoldFunds");
+            let hold = HoldFunds::decode(command.value.clone()).expect("HoldFunds");
             Err(Refusal::of(&InsufficientFunds {
                 available: 100,
                 requested: hold.amount,
@@ -39,14 +39,14 @@ fn wallet() -> AggregateDispatch<TestState> {
 fn buyin() -> AggregateDispatch<TestState> {
     AggregateDispatch::new("buyin", "buyin", fresh_rebuilder())
         .on_command(&fq::<StartBuyIn>(), |command, _state, _ctx| {
-            let start = StartBuyIn::decode(command.value.as_slice()).expect("StartBuyIn");
+            let start = StartBuyIn::decode(command.value.clone()).expect("StartBuyIn");
             Ok(Emit::of([any_of(&BuyInStarted {
                 amount: start.amount,
             })]))
         })
         .on_fact(&fq::<FundsUnavailable>(), |fact, _state, _ctx| {
             let unavailable =
-                FundsUnavailable::decode(fact.value.as_slice()).expect("FundsUnavailable");
+                FundsUnavailable::decode(fact.value.clone()).expect("FundsUnavailable");
             Ok(FactEmit::of([any_of(&BuyInFailed {
                 requested: unavailable.available,
             })]))
@@ -56,7 +56,7 @@ fn buyin() -> AggregateDispatch<TestState> {
 fn buyin_wallet() -> PolicyDispatch {
     PolicyDispatch::new("buyin-wallet", "wallet")
         .on_event("buyin", &fq::<BuyInStarted>(), |event, _ctx| {
-            let started = BuyInStarted::decode(event.value.as_slice()).expect("BuyInStarted");
+            let started = BuyInStarted::decode(event.value.clone()).expect("BuyInStarted");
             Ok(vec![policy::command(
                 Some(uuid_of(1)),
                 any_of(&HoldFunds {
@@ -66,7 +66,7 @@ fn buyin_wallet() -> PolicyDispatch {
         })
         .on_refused(|_command, refusal, ctx| {
             let insufficient =
-                InsufficientFunds::decode(refusal.value.as_slice()).expect("InsufficientFunds");
+                InsufficientFunds::decode(refusal.value.clone()).expect("InsufficientFunds");
             let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
             Ok(vec![policy::fact(
                 root,
@@ -118,7 +118,7 @@ fn produced(trigger: &pb::Cover, output: &cpb::Output) -> pb::Produced {
 
 /// Runs the chain from StartBuyIn (in `edition`) to the buy-in's answer to
 /// the refusal, and returns the event it records.
-fn run(policy: PolicyDispatch, edition: Option<&str>) -> prost_types::Any {
+fn run(policy: PolicyDispatch, edition: Option<&str>) -> angzarr_proto::Any {
     let pm = buyin();
     let instance = stream("buyin", edition, INSTANCE);
 

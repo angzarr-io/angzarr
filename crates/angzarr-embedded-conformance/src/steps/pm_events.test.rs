@@ -138,7 +138,7 @@ fn in_state(w: &mut Coordinator, name: &str, correlation: &str, state: &str) {
         sequence: Some(Sequence::at(0)),
         body: Some(event_page::Body::Event(Any {
             type_url: format!("/{}{}", package(&aggregate), camel(state)),
-            value: Vec::new(),
+            value: Default::default(),
         })),
         meta: Some(EventMeta {
             correlation_id: cover.root.clone(),

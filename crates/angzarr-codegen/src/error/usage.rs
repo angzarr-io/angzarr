@@ -1,5 +1,5 @@
 //! A use of the protos they cannot serve: what a caller asks of them (a
-//! file, the wire path of a package's prost types, the Python aggregate), or a
+//! file, the wire path of a package's prost types, the Python component), or a
 //! user's file read back to complete that does not match them. Each names
 //! what was asked for, or the user's file.
 
@@ -22,10 +22,6 @@ pub enum UseError {
     /// The protos declare no component of the aggregate, or of the name,
     /// asked for.
     PythonNoAggregate { aggregate: String },
-    /// The component asked for is a process manager, which handles events
-    /// only (decision 14.118): angzarr-client-python's process manager
-    /// takes commands and facts, so the Python scaffold generates none.
-    PythonProcessManager { component: String },
     /// The user's file for a component holds no decorated impl of it, so
     /// `--missing` has nowhere to add stubs; the file is left as it is.
     ScaffoldImplNotFound { path: String, component: String },
@@ -68,7 +64,6 @@ impl Diagnostic for UseError {
             UseError::NoWirePath { .. } => code!("no-wire-path"),
             UseError::NoDomainPath { .. } => code!("no-domain-path"),
             UseError::PythonNoAggregate { .. } => code!("python-no-aggregate"),
-            UseError::PythonProcessManager { .. } => code!("python-process-manager"),
             UseError::ScaffoldImplNotFound { .. } => code!("scaffold-impl-not-found"),
             UseError::InputMismatch { .. } => code!("input-mismatch"),
             UseError::ScaffoldNoComponent { .. } => code!("scaffold-no-component"),
@@ -83,7 +78,6 @@ impl Diagnostic for UseError {
             E::NoWirePath { package } => texts![package],
             E::NoDomainPath { package, message } => texts![package, message],
             E::PythonNoAggregate { aggregate } => texts![aggregate],
-            E::PythonProcessManager { component } => texts![component],
             E::ScaffoldImplNotFound { path, component } => texts![path, component],
             E::InputMismatch {
                 path,
@@ -115,9 +109,6 @@ pub(super) fn samples() -> Vec<UseError> {
         },
         E::PythonNoAggregate {
             aggregate: text("aggregate"),
-        },
-        E::PythonProcessManager {
-            component: text("component"),
         },
         E::ScaffoldImplNotFound {
             path: text("path"),

@@ -77,12 +77,12 @@ async fn client_sends(
     if rpc == "Record" {
         let mut book = w.fact(&cover, &input, "count-1");
         let page = book.page.as_mut().expect("a page");
-        page.payload.as_mut().expect("a payload").value = value;
+        page.payload.as_mut().expect("a payload").value = value.into();
         w.handle(book).await;
     } else {
         let mut book = w.command(&cover, &input);
         let page = book.page.as_mut().expect("a page");
-        page.payload.as_mut().expect("a payload").value = value;
+        page.payload.as_mut().expect("a payload").value = value.into();
         w.handle(book).await;
     }
 }

@@ -32,7 +32,7 @@ use super::misconfigured::Misconfigured;
 use super::payload::Payload;
 use super::route;
 use super::target::{CoordinatorPort, Target};
-use super::upcast::{UpcastPort, Upcaster};
+use super::upcast::{UpcastPort, Upcaster, Upcasting};
 
 /// A typed [`Aggregate`]'s parts, erased.
 struct Typed {
@@ -45,7 +45,7 @@ struct Typed {
     /// Whether a snapshot's state, of the anchor's type, is one a fresh
     /// `D::State` restores ([`State::restore`]): a state that takes no
     /// snapshots restores none.
-    restores: Box<dyn Fn(&prost_types::Any) -> bool + Send + Sync>,
+    restores: Box<dyn Fn(&angzarr_proto::Any) -> bool + Send + Sync>,
 }
 
 /// A factory of `S`.
@@ -168,7 +168,7 @@ impl ProcessManagerEntry {
     pub(crate) fn owns(
         &self,
         input_type: &str,
-        event: &prost_types::Any,
+        event: &angzarr_proto::Any,
     ) -> Result<(), angzarr_router::error::CodedError> {
         use angzarr_proto::v1::reason_args as args;
         let event_type = super::payload::type_name(&event.type_url);
@@ -274,15 +274,15 @@ impl Registry {
         }
         let rules_version = descriptor.rules_version.clone();
         let upcaster = Arc::new(upcaster);
-        let port: Arc<dyn UpcastPort> = upcaster.clone();
-        self.catalog.list_aggregate(descriptor, Some(port))?;
+        let upcasting = Upcasting::of(Arc::clone(&upcaster));
+        self.catalog.list_aggregate(descriptor, Some(upcasting))?;
         let table = route::table::<D>(Arc::clone(&fresh), &rules_version);
         let probe = Arc::clone(&fresh);
-        let restores = move |any: &prost_types::Any| {
+        let restores = move |any: &angzarr_proto::Any| {
             use prost::Message;
             let anchor = <<D::State as State>::Anchor as prost::Name>::full_name();
             super::payload::type_name(&any.type_url) == anchor
-                && <D::State as State>::Anchor::decode(&any.value[..])
+                && <D::State as State>::Anchor::decode(any.value.clone())
                     .is_ok_and(|wire| probe().restore(wire).is_ok())
         };
         let handler = Handler {
@@ -383,6 +383,7 @@ impl Registry {
         let port = Arc::new(port);
         let shared: Arc<dyn AnyType + Send + Sync> = port.clone();
         let in_process = shared.downcast::<Upcaster>().ok();
+        let upcasting = Upcasting::of(port);
         let typed = (self.handlers.get_mut(aggregate)).and_then(|handler| handler.typed.as_mut());
         if let (Some(typed), Some(upcaster)) = (typed, in_process) {
             if upcaster.aggregate() != aggregate {
@@ -393,7 +394,7 @@ impl Registry {
             }
             typed.upcaster = upcaster;
         }
-        self.catalog.upcast_with(aggregate, port)?;
+        self.catalog.upcast_with(aggregate, upcasting)?;
         Ok(self)
     }
 

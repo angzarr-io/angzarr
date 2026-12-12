@@ -17,10 +17,10 @@ use angzarr_proto_component::v1::{
 };
 use prost::{Message, Name};
 
-fn any(type_url: &str) -> prost_types::Any {
-    prost_types::Any {
+fn any(type_url: &str) -> angzarr_proto::Any {
+    angzarr_proto::Any {
         type_url: type_url.into(),
-        value: vec![1],
+        value: vec![1].into(),
     }
 }
 

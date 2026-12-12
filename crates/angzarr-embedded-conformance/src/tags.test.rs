@@ -188,6 +188,19 @@ const UNBOUND_ROOT_FIELD: Tag = Tag {
     why: "R9: a generated policy derives a rooted output's root from its field (markup::Outputs::send over the generated Rooted, bound in angzarr-codegen as C-1100, and run end to end on generated code in angzarr-build-surface-app's roots tests); this business-blind tier scripts its policies' outputs on the wire, so no generated sender runs here",
 };
 
+/// An upcaster that describes its rules (decision 14.155), not built in
+/// angzarr-embedded yet (task hungry-employee): its upcaster describes
+/// nothing, so the kernel sends it every page and every input, checks no
+/// rule against the component's current types, and holds no answer to the
+/// types the rules produce. What a dispatched component's descriptor may
+/// not be is built: the upcaster arm there is refused
+/// ANGZARR_REASON_DESCRIPTOR_NO_KIND (C-0687's upcaster row, pinned by
+/// `validate_descriptor`'s own tests).
+const UNBOUND_UPCASTER_DESCRIPTOR: Tag = Tag {
+    name: "unbound_upcaster_descriptor",
+    why: "decision 14.155 is not built yet (task hungry-employee): no upcaster describes its rules, so every page goes to it, no rule is checked and no answer is held to the rules' types",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // answer_declarations.feature
@@ -315,6 +328,13 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0681", UNBOUND_HOST),
     ("C-1004", NO_QUERY),
     ("C-1007", NO_BOOK_INPUT),
+    ("C-1112", UNBOUND_UPCASTER_DESCRIPTOR),
+    ("C-1113", UNBOUND_UPCASTER_DESCRIPTOR),
+    ("C-1114", UNBOUND_UPCASTER_DESCRIPTOR),
+    ("C-1115", UNBOUND_UPCASTER_DESCRIPTOR),
+    ("C-1116", UNBOUND_UPCASTER_DESCRIPTOR),
+    ("C-1117", UNBOUND_UPCASTER_DESCRIPTOR),
+    ("C-1118", UNBOUND_UPCASTER_DESCRIPTOR),
     // wire_versioning.feature
     ("C-0883", UNBOUND_WIRE_VERSIONING),
     ("C-0884", UNBOUND_WIRE_VERSIONING),

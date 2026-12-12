@@ -49,7 +49,7 @@ const OUT_OF_STOCK: &str = "toy.order.v1.OutOfStock";
 fn any(full_name: &str) -> Any {
     Any {
         type_url: format!("type.googleapis.com/{full_name}"),
-        value: Vec::new(),
+        value: Default::default(),
     }
 }
 

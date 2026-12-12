@@ -403,7 +403,7 @@ impl<'p> Decoder<'p> {
         };
         Ok(Decoder {
             pool,
-            any: get(prost_types::Any::full_name())?,
+            any: get(angzarr_ports::angzarr_proto::Any::full_name())?,
             cover: get(Cover::full_name())?,
             page: get(EventPage::full_name())?,
             snapshot: get(Snapshot::full_name())?,
@@ -419,7 +419,11 @@ impl<'p> Decoder<'p> {
 
     /// An expanded `Any`, packed again through the pool: two of one
     /// message compare by their canonical bytes.
-    pub(crate) fn any(&self, any: &Value, line: u64) -> Result<prost_types::Any, ImportError> {
+    pub(crate) fn any(
+        &self,
+        any: &Value,
+        line: u64,
+    ) -> Result<angzarr_ports::angzarr_proto::Any, ImportError> {
         self.message(&self.any, any, line)
     }
 

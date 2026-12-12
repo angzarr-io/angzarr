@@ -52,7 +52,8 @@ use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
 
 use angzarr_proto::v1::reason_args as args;
-use prost_types::{Any, Timestamp};
+use angzarr_proto::Any;
+use prost_types::Timestamp;
 
 use super::aggregate::Aggregate;
 use super::catalog::Declares;
@@ -67,7 +68,7 @@ use super::snapshot_policy::SnapshotPolicy;
 use super::store::Port;
 use super::stream::{Read, Stream};
 use super::target::{Answered, CoordinatorPort};
-use super::upcast::{upcast_input, upcast_pages};
+use super::upcast::upcast_input;
 
 /// What step 3 found.
 pub(crate) enum Deduplicated {
@@ -511,14 +512,13 @@ async fn upcast_window(
     command: &Identified,
     pages: Vec<EventPage>,
 ) -> Result<Vec<EventPage>, KernelError> {
-    match registry.catalog().upcast_port(command.aggregate()) {
-        Some(port) => upcast_pages(port, command.aggregate(), &pages).await,
-        None => Ok(pages),
-    }
-    .map_err(|error| KernelError::Upcast {
-        stream: command.cover().clone(),
-        error,
-    })
+    (registry.catalog())
+        .upcast_pages(command.aggregate(), pages)
+        .await
+        .map_err(|error| KernelError::Upcast {
+            stream: command.cover().clone(),
+            error,
+        })
 }
 
 /// A client's expected sequence `expected` that is not the stream's
@@ -853,14 +853,13 @@ async fn upcast_history(
     registry: &Registry,
 ) -> Result<Vec<EventPage>, KernelError> {
     let identified = &command.command;
-    match registry.catalog().upcast_port(identified.aggregate()) {
-        Some(port) => upcast_pages(port, identified.aggregate(), &command.pages).await,
-        None => Ok(command.pages.clone()),
-    }
-    .map_err(|error| KernelError::Upcast {
-        stream: identified.cover().clone(),
-        error,
-    })
+    (registry.catalog())
+        .upcast_pages(identified.aggregate(), command.pages.clone())
+        .await
+        .map_err(|error| KernelError::Upcast {
+            stream: identified.cover().clone(),
+            error,
+        })
 }
 
 /// The request step 5 hands `command`'s aggregate (decision 14.121): the

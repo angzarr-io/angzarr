@@ -76,8 +76,8 @@ use std::path::PathBuf;
 
 use crate::rpc::google_rpc::{ErrorInfo, Status as RpcStatus, ERROR_INFO_TYPE_URL};
 use angzarr_proto::v1 as pb;
+use angzarr_proto::Any;
 use prost::Message;
-use prost_types::Any;
 use tokio::net::UnixListener;
 use tokio_stream::wrappers::UnixListenerStream;
 use tonic::{Request, Response, Status};
@@ -249,7 +249,7 @@ const NOTED: &str = "test.player.v1.Noted";
 pub(crate) fn refusal() -> Any {
     Any {
         type_url: "/examples.blackjack.TableFull".to_string(),
-        value: vec![8, 6],
+        value: vec![8, 6].into(),
     }
 }
 
@@ -864,7 +864,7 @@ fn logged(line: &str) -> usize {
 fn packed(type_url: &str, value: Vec<u8>) -> Any {
     Any {
         type_url: type_url.to_string(),
-        value,
+        value: value.into(),
     }
 }
 
@@ -996,7 +996,7 @@ impl ProcessManagerService for Fake {
 pub(crate) fn noted(next: u64) -> Any {
     Any {
         type_url: "/test.player.v1.Noted".to_string(),
-        value: next.to_le_bytes().to_vec(),
+        value: next.to_le_bytes().to_vec().into(),
     }
 }
 
@@ -1027,12 +1027,12 @@ fn status(
     };
     let info = Any {
         type_url: ERROR_INFO_TYPE_URL.to_string(),
-        value: info.encode_to_vec(),
+        value: info.encode_to_vec().into(),
     };
     let rpc = RpcStatus {
         code: code as i32,
         message: message.to_string(),
-        details: std::iter::once(info).chain(typed).collect(),
+        details: std::iter::once(info).chain(typed).map(Into::into).collect(),
     };
     Status::with_details(code, message, rpc.encode_to_vec().into())
 }

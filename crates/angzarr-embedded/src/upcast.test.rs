@@ -63,6 +63,7 @@ fn upcasting_by_type_url_runs_the_chain_in_registration_order() {
     let upcast = upcaster
         .upcast_stored(std::slice::from_ref(&old))
         .unwrap()
+        .into_owned()
         .remove(0);
     assert_eq!(upcast.sequence, old.sequence, "sequence kept");
     assert_eq!(upcast.meta, old.meta, "meta kept");
@@ -450,7 +451,7 @@ fn an_upcast_rule_reports_its_own_failure_and_bytes_it_cannot_read() {
     );
     let garbled = crate::Any {
         type_url: old.type_url.clone(),
-        value: vec![0x08],
+        value: vec![0x08].into(),
     };
     assert!(matches!(
         account_upcaster().upcast_event(&garbled),
@@ -871,4 +872,87 @@ fn a_policy_reacts_to_each_part_of_a_split_event_and_passes_it_once() {
     assert_eq!(triggers, [Some((2, 0)), Some((2, 1))]);
     assert_eq!(position(&store, "bookkeeping", &account), 3, "past it once");
     assert!(log.lines().is_empty(), "{:?}", log.lines());
+}
+
+/// The payload buffer of `page`'s event: the same address after an upcast
+/// is the same bytes, never copied.
+fn payload_at(page: &EventPage) -> *const u8 {
+    crate::angzarr_router::page_event(page)
+        .expect("an event page")
+        .value
+        .as_ptr()
+}
+
+/// A replay reads every stored page through the upcaster, and most pages
+/// are of a type no rule names: copying each one to hand it back unchanged
+/// was most of a read's cost. Pages no rule names are lent back as they
+/// are; if this fails, the replay is copying them again.
+#[test]
+fn a_replay_lends_back_pages_no_rule_names_without_copying_them() {
+    let upcaster = account_upcaster();
+    let pages = [
+        page(0, pack(&account::Deposited { cents: 100 })),
+        page(1, pack(&account::v9::Bonus { cents: 1 })),
+    ];
+    let upcast = upcaster.upcast_stored(&pages).unwrap();
+    assert!(
+        matches!(upcast, std::borrow::Cow::Borrowed(lent) if std::ptr::eq(lent, &pages[..])),
+        "pages no rule names are lent back, not copied"
+    );
+}
+
+/// The kernel's reads (history, handlers' deliveries, projections) hand
+/// the pages they read to the aggregate's in-process upcaster: a page no
+/// rule names must come back as it was read, moved, not copied into a
+/// request and out again, while a page a rule names is still upcast in its
+/// place. If this fails, the pass-through pages are being copied again.
+#[test]
+fn an_in_process_upcaster_moves_pages_no_rule_names_through_uncopied() {
+    let upcasting = crate::upcast::Upcasting::of(std::sync::Arc::new(account_upcaster()));
+    let unnamed = vec![
+        page(0, pack(&account::Deposited { cents: 100 })),
+        page(1, pack(&account::v9::Bonus { cents: 1 })),
+    ];
+    let buffer = unnamed.as_ptr();
+    let payloads: Vec<_> = unnamed.iter().map(payload_at).collect();
+    let back = ready(upcasting.pages("account", unnamed)).unwrap();
+    assert_eq!(
+        back.as_ptr(),
+        buffer,
+        "no page named: the pages handed back whole"
+    );
+    assert_eq!(back.iter().map(payload_at).collect::<Vec<_>>(), payloads);
+
+    let mixed = vec![
+        page(0, pack(&account::Deposited { cents: 100 })),
+        page(1, pack(&account::v0::Credited { euros: 2 })),
+        page(2, pack(&account::v9::Bonus { cents: 1 })),
+    ];
+    let kept = [payload_at(&mixed[0]), payload_at(&mixed[2])];
+    let back = ready(upcasting.pages("account", mixed)).unwrap();
+    assert_eq!(
+        back[1],
+        page(1, pack(&account::Deposited { cents: 200 })),
+        "the named page is upcast in its place"
+    );
+    assert_eq!(
+        [payload_at(&back[0]), payload_at(&back[2])],
+        kept,
+        "the pages no rule names are moved through, their payloads uncopied"
+    );
+}
+
+/// What the registry lists for a typed aggregate is its in-process
+/// upcaster with its rules, so every kernel read through the catalog skips
+/// copying the pages no rule names. If this fails, registration lost the
+/// rules and the catalog sends every page through the port's request.
+#[test]
+fn the_catalog_hands_back_a_stream_no_rule_names_uncopied() {
+    let registry = registry_with_upcasters();
+    let pages = vec![page(0, pack(&account::Deposited { cents: 100 }))];
+    let buffer = pages.as_ptr();
+    let payload = payload_at(&pages[0]);
+    let back = ready(registry.catalog().upcast_pages("account", pages)).unwrap();
+    assert_eq!(back.as_ptr(), buffer);
+    assert_eq!(payload_at(&back[0]), payload);
 }

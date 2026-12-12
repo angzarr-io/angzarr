@@ -42,7 +42,7 @@ fn stream() -> Cover {
 fn marked(mut page: EventPage, marker: &str) -> EventPage {
     page.body = Some(event_page::Body::Event(Any {
         type_url: marker.to_string(),
-        value: Vec::new(),
+        value: Default::default(),
     }));
     page
 }

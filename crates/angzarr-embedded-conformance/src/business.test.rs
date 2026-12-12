@@ -165,7 +165,7 @@ pub(crate) fn unknown_command_type(type_url: &str) -> CodedError {
 pub(crate) fn rejection(package: &str, name: &str) -> Refusal {
     Refusal::Typed(Any {
         type_url: format!("/{package}{name}"),
-        value: Vec::new(),
+        value: Default::default(),
     })
 }
 
@@ -548,7 +548,7 @@ impl Business {
             sequence: Some(Sequence::at(head)),
             body: Some(event_page::Body::Event(Any {
                 type_url: self.type_url(&event),
-                value: Vec::new(),
+                value: Default::default(),
             })),
             meta: None,
         };
@@ -593,7 +593,7 @@ impl Business {
             .iter()
             .map(|name| Any {
                 type_url: self.type_url(name),
-                value: Vec::new(),
+                value: Default::default(),
             })
             .collect())
     }
@@ -668,7 +668,7 @@ impl Process {
                 .state_type
                 .clone()
                 .unwrap_or_else(|| business.state_type.clone()),
-            value: n.to_be_bytes().to_vec(),
+            value: n.to_be_bytes().to_vec().into(),
         };
         locked(&business.returned).push((n, state.clone()));
         Ok(Decided {

@@ -3,9 +3,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use angzarr_proto::v1 as pb;
+use angzarr_proto::Any;
 use angzarr_router::cpb;
 use angzarr_router::router::CommandHandler;
-use prost_types::Any;
 
 use super::*;
 use crate::config::ComponentConfig;
@@ -32,7 +32,7 @@ fn command(aggregate: &str, type_url: &str) -> cpb::HandleRequest {
             page: Some(pb::CommandPage {
                 payload: Some(Any {
                     type_url: type_url.to_string(),
-                    value: Vec::new(),
+                    value: Default::default(),
                 }),
                 provenance: Some(pb::command_page::Provenance::Client(pb::ClientProvenance {
                     handling: None,
@@ -918,7 +918,7 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
             .map(|r| coded_diagnostic::Diagnostic::code(&r).to_string())
     };
     type Fault = fn(&mut pb::ComponentDescriptor);
-    let cases: [(pb::ComponentKind, Fault, &str); 9] = [
+    let cases: [(pb::ComponentKind, Fault, &str); 10] = [
         (
             Aggregate,
             |d| d.rules_version.clear(),
@@ -932,6 +932,18 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
         (
             Aggregate,
             |d| d.kind = None,
+            "ANGZARR_REASON_DESCRIPTOR_NO_KIND",
+        ),
+        // The upcaster arm is a sidecar's, never a business process's
+        // (decision 14.155).
+        (
+            Aggregate,
+            |d| {
+                d.kind = Some(Kind::Upcaster(pb::UpcasterDescriptor {
+                    aggregate: "order".to_string(),
+                    rules: Vec::new(),
+                }));
+            },
             "ANGZARR_REASON_DESCRIPTOR_NO_KIND",
         ),
         (

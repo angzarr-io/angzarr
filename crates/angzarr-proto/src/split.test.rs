@@ -1,7 +1,7 @@
 //! The splice every runtime upcasts through: a split's parts in its stored
 //! event's place, or the answer's problem.
 
-use prost_types::Any;
+use crate::Any;
 
 use super::{splice, RuleProblem, Unspliced};
 use crate::v1::event_page::Body;
@@ -10,7 +10,7 @@ use crate::v1::{EventMeta, EventPage, MetaEvent, Sequence};
 fn any(value: u8) -> Any {
     Any {
         type_url: "/t.v1.E".to_string(),
-        value: vec![value],
+        value: vec![value].into(),
     }
 }
 

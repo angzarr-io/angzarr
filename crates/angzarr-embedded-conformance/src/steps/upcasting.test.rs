@@ -186,7 +186,7 @@ impl UpcastPort for Port {
 /// The input a delivery hands business code, its type and bytes.
 fn handed(delivered: &Delivered) -> (String, Vec<u8>, bool) {
     let p = delivered.payload().unwrap_or_default();
-    (bare(&p), p.value, delivered.is_fact())
+    (bare(&p), p.value.to_vec(), delivered.is_fact())
 }
 
 #[given(regex = r#"^an "(\w+)" aggregate whose upcaster sidecar upcasts (\w+) to (\w+)$"#)]
@@ -196,7 +196,7 @@ fn aggregate_upcasting(w: &mut Coordinator, aggregate: String, old: String, curr
 }
 
 #[given(
-    regex = r#"^the "(\w+)" upcaster sidecar upcasts (\w+) to (\w+)(, which business code does not handle)?$"#
+    regex = r#"^the "(\w+)" upcaster sidecar upcasts (\w+) to (\w+)(, a command of "\w+" that business code does not handle)?$"#
 )]
 fn sidecar_upcasts(
     w: &mut Coordinator,
@@ -269,14 +269,14 @@ fn input_of(w: &mut Coordinator, fact: bool, name: &str, content: &str) -> Input
         true => {
             let mut book = w.fact(&cover, name, "delivery-1");
             if let Some(payload) = book.page.as_mut().and_then(|p| p.payload.as_mut()) {
-                payload.value = value;
+                payload.value = value.into();
             }
             book.into()
         }
         false => {
             let mut book = w.command(&cover, name);
             if let Some(payload) = book.page.as_mut().and_then(|p| p.payload.as_mut()) {
-                payload.value = value;
+                payload.value = value.into();
             }
             book.into()
         }

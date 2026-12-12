@@ -44,6 +44,8 @@ fn main() {
         .build_server(services)
         .build_transport(false)
         .extern_path(".io.angzarr.v1", "::angzarr_proto::v1")
+        // angzarr-proto's `Any`, whose value is a `Bytes`.
+        .extern_path(".google.protobuf.Any", "::angzarr_proto::Any")
         .compile_with_config(config, &files, std::slice::from_ref(&root))
         .expect("tonic: compile angzarr's io.angzarr.component.v1 services");
 }

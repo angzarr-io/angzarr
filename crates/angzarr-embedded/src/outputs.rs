@@ -129,7 +129,7 @@ pub struct Outputs<M> {
 /// One output, packed.
 struct Sent {
     root: Uuid,
-    payload: prost_types::Any,
+    payload: angzarr_proto::Any,
     fact: bool,
 }
 

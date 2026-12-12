@@ -72,7 +72,14 @@ struct HandlingWorld {
     react_result: Option<Result<cpb::ReactResponse, CodedError>>,
     callback: Callback,
     /// The refused commands and refusals the callback was called with.
-    translated: Arc<Mutex<Vec<(prost_types::Any, prost_types::Any)>>>,
+    translated: Arc<
+        Mutex<
+            Vec<(
+                angzarr_router::angzarr_proto::Any,
+                angzarr_router::angzarr_proto::Any,
+            )>,
+        >,
+    >,
     translate_result: Option<Result<cpb::ReactResponse, CodedError>>,
     registered: Option<Registered>,
     second_refusal: Option<CodedError>,
@@ -95,7 +102,7 @@ struct HandlingWorld {
 #[derive(Debug, Clone, PartialEq)]
 struct Answer {
     accepted: Option<cpb::Accepted>,
-    refused: Option<prost_types::Any>,
+    refused: Option<angzarr_router::angzarr_proto::Any>,
     rules_version: String,
 }
 
@@ -140,7 +147,7 @@ impl Input {
     }
 
     /// The input's payload, to set its type or its bytes.
-    fn payload(&mut self) -> &mut prost_types::Any {
+    fn payload(&mut self) -> &mut angzarr_router::angzarr_proto::Any {
         let payload = match self {
             Input::Command(req) => req
                 .command
@@ -274,10 +281,10 @@ fn quoted(text: &str) -> Vec<String> {
 }
 
 /// The type name and decoded string field 1 of an orders.v1 payload.
-fn order_payload(any: &prost_types::Any) -> (String, String) {
+fn order_payload(any: &angzarr_router::angzarr_proto::Any) -> (String, String) {
     let name = angzarr_router::type_name_from_url(&any.type_url).to_string();
     // Every orders.v1 event the scenarios name carries its text in field 1.
-    let text = conf::orders::v1::ItemAdded::decode(any.value.as_slice())
+    let text = conf::orders::v1::ItemAdded::decode(any.value.clone())
         .map(|m| m.item)
         .unwrap_or_default();
     (name, text)
@@ -738,7 +745,7 @@ async fn refused_out_of_stock(w: &mut HandlingWorld, item: String, on_hand: Stri
     let refusal = w.answer().refused.as_ref().expect("a refused answer");
     assert_eq!(refusal.type_url, "/orders.v1.ItemOutOfStock");
     assert_eq!(
-        conf::orders::v1::ItemOutOfStock::decode(refusal.value.as_slice()).expect("ItemOutOfStock"),
+        conf::orders::v1::ItemOutOfStock::decode(refusal.value.clone()).expect("ItemOutOfStock"),
         conf::orders::v1::ItemOutOfStock { item, on_hand }
     );
 }
@@ -748,7 +755,7 @@ async fn refused_price_moved(w: &mut HandlingWorld, item: String) {
     let refusal = w.answer().refused.as_ref().expect("a refused answer");
     assert_eq!(refusal.type_url, "/orders.v1.PriceMoved");
     assert_eq!(
-        conf::orders::v1::PriceMoved::decode(refusal.value.as_slice()).expect("PriceMoved"),
+        conf::orders::v1::PriceMoved::decode(refusal.value.clone()).expect("PriceMoved"),
         conf::orders::v1::PriceMoved { item }
     );
 }
@@ -983,7 +990,7 @@ async fn fact_of_type(w: &mut HandlingWorld, type_url: String) {
 #[when("a fact ItemDelivered arrives whose payload does not decode")]
 async fn undecodable_fact(w: &mut HandlingWorld) {
     let mut input = Input::Fact(conf::order_fact("ItemDelivered", "x", &[]));
-    input.payload().value = vec![0xff, 0xff, 0xff];
+    input.payload().value = vec![0xff, 0xff, 0xff].into();
     let outcome = order_outcome(w, input).await;
     condition(w, outcome);
 }
@@ -1014,7 +1021,9 @@ fn sent_reserve_stock() -> pb::CommandBook {
 
 /// ReactToRefusal's request: the trigger book, the ReserveStock as sent, and the
 /// typed refusal `refusal`.
-fn react_to_refusal_request(refusal: prost_types::Any) -> angzarr_router::pb::RefusedCommand {
+fn react_to_refusal_request(
+    refusal: angzarr_router::angzarr_proto::Any,
+) -> angzarr_router::pb::RefusedCommand {
     angzarr_router::pb::RefusedCommand {
         trigger: Some(conf::order_placed_book(&[3])),
         command: Some(sent_reserve_stock()),
@@ -1023,7 +1032,7 @@ fn react_to_refusal_request(refusal: prost_types::Any) -> angzarr_router::pb::Re
     }
 }
 
-fn stock_short(item: &str, on_hand: u32) -> prost_types::Any {
+fn stock_short(item: &str, on_hand: u32) -> angzarr_router::angzarr_proto::Any {
     conf::any_of(&conf::orders::v1::StockShort {
         item: item.to_string(),
         on_hand,
@@ -1481,7 +1490,7 @@ async fn callback_bugs(w: &mut HandlingWorld, name: String) {
     w.callback = Callback::StockShortToStockUnavailable;
 }
 
-async fn react_to_refusal(w: &mut HandlingWorld, typed: prost_types::Any) {
+async fn react_to_refusal(w: &mut HandlingWorld, typed: angzarr_router::angzarr_proto::Any) {
     let (name, _, output) = w.policy.clone().expect("a policy");
     let translated = w.translated.clone();
     let policy = match w.callback {
@@ -1496,7 +1505,7 @@ async fn react_to_refusal(w: &mut HandlingWorld, typed: prost_types::Any) {
                     // Every other arm answers a Bug (decision 14.89).
                     return Err(CodedError::bug("UNHANDLED_REFUSAL", []).into());
                 }
-                let short = conf::orders::v1::StockShort::decode(refusal.value.as_slice())
+                let short = conf::orders::v1::StockShort::decode(refusal.value.clone())
                     .map_err(|e| HandlerError::Other(e.to_string()))?;
                 let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
                 let unavailable =

@@ -23,9 +23,9 @@ use angzarr_proto::v1::{
     command_cause, event_page, meta_event, ClientCause, CommandCause, Cover, EditionCreated,
     EventMeta, EventPage, MetaEvent, Sequence,
 };
+use angzarr_proto::Any;
 use angzarr_reads::Reads;
 use angzarr_store_remote::{RemoteStore, SubscribeTransport};
-use prost_types::Any;
 use tonic::transport::Endpoint;
 
 /// The aggregate the checks append to.
@@ -108,7 +108,7 @@ fn event(sequence: u64, n: u64) -> EventPage {
         sequence: Some(Sequence::at(sequence)),
         body: Some(event_page::Body::Event(Any {
             type_url: "type.invalid/contract.v1.Happened".to_string(),
-            value: Vec::new(),
+            value: Default::default(),
         })),
         meta: Some(EventMeta {
             causation: Some(Causation::Command(CommandCause {

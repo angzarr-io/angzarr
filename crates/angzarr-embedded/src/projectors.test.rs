@@ -193,3 +193,75 @@ fn a_hand_written_projector_projects_the_aggregates_it_is_registered_for() {
     .unwrap();
     assert_eq!(books.seen(), ["account", "ledger"]);
 }
+
+/// A projector keeping the payload of every event it is handed, as the
+/// `Bytes` it arrived in (a refcount on them, never a copy).
+#[derive(Clone)]
+struct Payloads {
+    name: &'static str,
+    seen: Arc<Mutex<Vec<prost::bytes::Bytes>>>,
+}
+
+impl Payloads {
+    fn named(name: &'static str) -> Payloads {
+        Payloads {
+            name,
+            seen: Arc::default(),
+        }
+    }
+
+    /// The payloads it was handed, in order.
+    fn seen(&self) -> Vec<prost::bytes::Bytes> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl crate::angzarr_router::router::ProjectorHandler for Payloads {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    async fn dispatch(
+        &self,
+        request: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
+        let pages = request.events.iter().flat_map(|book| &book.pages);
+        let payloads = pages.filter_map(crate::angzarr_router::page_event);
+        let mut seen = self.seen.lock().unwrap();
+        seen.extend(payloads.map(|any| any.value.clone()));
+        Ok(cpb::ProjectResponse::default())
+    }
+}
+
+/// Why: one committed book fans out to every projector over its aggregate,
+/// each handed its own copy of the book. The payload is `Bytes`, so that
+/// copy is a refcount on the one encoding the aggregate produced, never a
+/// copy of the payload per consumer: two projectors of one book are handed
+/// payloads in the very same allocation. A payload type that copied on
+/// clone (prost-types' `Vec<u8>`) hands each its own, and fails this.
+#[test]
+fn every_projector_of_a_book_shares_its_payloads_allocation() {
+    let first = Payloads::named("first");
+    let second = Payloads::named("second");
+    let mut registry = registry();
+    registry
+        .handler_projector(&["account"], first.clone())
+        .unwrap();
+    registry
+        .handler_projector(&["account"], second.clone())
+        .unwrap();
+    let store = MemoryStore::new();
+    handled::<Account>(&store, &registry, open(), 1).unwrap();
+    let deposit = command(cover("account", 1), AccountCmd::Deposit(70).to_any()).id(2);
+    handled::<Account>(&store, &registry, deposit, 2).unwrap();
+    let (first, second) = (first.seen(), second.seen());
+    assert_eq!(first, second, "both are handed the same events");
+    let deposited = first.last().expect("the deposit's event");
+    assert!(!deposited.is_empty(), "a payload with bytes to share");
+    let shared = second.last().expect("the deposit's event");
+    assert_eq!(
+        deposited.as_ptr(),
+        shared.as_ptr(),
+        "the two projectors' payloads are one allocation"
+    );
+}

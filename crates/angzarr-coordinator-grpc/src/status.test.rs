@@ -109,7 +109,7 @@ fn a_status_without_an_errorinfo_has_none() {
         message: "x".to_string(),
         details: vec![Any {
             type_url: "type.googleapis.com/google.rpc.Help".to_string(),
-            value: vec![],
+            value: Default::default(),
         }],
     };
     let status = tonic::Status::with_details(

@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use prost_types::Any;
+use angzarr_proto::Any;
 
 use crate::error::{AngzarrReason, CodedError, FoldAt};
 use crate::pb;
@@ -242,10 +242,10 @@ impl<S> Rebuilder<S> {
         Rebuilder::new(S::default)
             .with_state_type(&S::full_name())
             .with_state_codec(
-                |start: &Any| Ok(S::decode(start.value.as_slice())?),
+                |start: &Any| Ok(S::decode(start.value.clone())?),
                 |state: &S| Any {
                     type_url: crate::type_url(&S::full_name()),
-                    value: prost::Message::encode_to_vec(state),
+                    value: prost::Message::encode_to_vec(state).into(),
                 },
             )
     }

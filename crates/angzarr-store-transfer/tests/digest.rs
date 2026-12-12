@@ -5,13 +5,13 @@
 //! across the versions' spellings.
 
 use angzarr_ports::angzarr_proto::v1::{Cover, FactOrigin};
+use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::{StreamRef, Uuid};
 use angzarr_store_transfer::{
     compare_digests, descriptor_pool, write_digest, DigestVerdict, Digested, ExportError,
     ImportError, DIGEST_FORMAT, SCHEMA_VERSION,
 };
 use prost::Message;
-use prost_types::Any;
 use serde_json::{json, Value};
 
 fn cover(n: u8) -> Cover {
@@ -27,7 +27,8 @@ fn state(id: &str) -> Any {
             external_id: id.to_string(),
             description: String::new(),
         }
-        .encode_to_vec(),
+        .encode_to_vec()
+        .into(),
     }
 }
 
@@ -82,7 +83,7 @@ fn a_digest_refuses_a_state_the_pool_cannot_resolve() {
         head: 1,
         state: Some(Any {
             type_url: "/nowhere.v1.State".to_string(),
-            value: Vec::new(),
+            value: Default::default(),
         }),
     }];
     match digest(&streams) {
@@ -174,7 +175,7 @@ fn a_version_1_digest_compares_equal_across_the_cover_rename() {
 fn a_digest_reports_what_it_could_not_compare_and_what_differs() {
     let other_type = Any {
         type_url: "/io.angzarr.v1.Diagnostic".to_string(),
-        value: Vec::new(),
+        value: Default::default(),
     };
     let old = digest(&[
         Digested {

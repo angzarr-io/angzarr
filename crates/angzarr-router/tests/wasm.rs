@@ -116,7 +116,7 @@ impl ProjectorHandler for RcProjector {
         _req: &cpb::ProjectRequest,
     ) -> Result<cpb::ProjectResponse, CodedError> {
         Ok(cpb::ProjectResponse {
-            projection: Some(prost_types::Any {
+            projection: Some(angzarr_proto::Any {
                 type_url: across_an_await(Rc::clone(&self.0)).await,
                 value: Vec::new(),
             }),

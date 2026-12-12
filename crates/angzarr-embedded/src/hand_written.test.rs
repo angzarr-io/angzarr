@@ -600,7 +600,7 @@ impl BankCoordinator {
                     pages: vec![EventPage {
                         body: Some(::angzarr_embedded::v1::event_page::Body::Event(Any {
                             type_url: "/toy.bank.v1.Deposited".to_string(),
-                            value: Vec::new(),
+                            value: Default::default(),
                         })),
                         ..EventPage::default()
                     }],
@@ -887,7 +887,7 @@ impl CommandHandler for PlayerChild {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![Any {
                     type_url: format!("/{MOVE_DECIDED}"),
-                    value: Vec::new(),
+                    value: Default::default(),
                 }],
                 state: None,
             })),
@@ -965,7 +965,7 @@ fn decide() -> CommandBook {
         page: Some(CommandPage {
             payload: Some(Any {
                 type_url: "/toy.player.v1.Decide".to_string(),
-                value: Vec::new(),
+                value: Default::default(),
             }),
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,

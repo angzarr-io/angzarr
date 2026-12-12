@@ -29,7 +29,7 @@ use angzarr_proto::v1::{
 
 use super::misconfigured::{kind_of, validate_descriptor, Misconfigured};
 use super::payload::type_name;
-use super::upcast::UpcastPort;
+use super::upcast::{UpcastPort, Upcasting};
 
 /// What an aggregate's descriptor tells the kernel: replaced whole, under
 /// its lock, when the aggregate is described again ([`Description::replace`]).
@@ -69,7 +69,7 @@ struct Listed {
     /// typed aggregate's [`Upcaster`](super::Upcaster), or the port
     /// [`Registry::upcast_with`](super::Registry::upcast_with) gave.
     /// `None`: nothing is upcast.
-    upcast: Option<Arc<dyn UpcastPort>>,
+    upcast: Option<Upcasting>,
 }
 
 impl Listed {
@@ -281,7 +281,7 @@ impl Catalog {
     pub(crate) fn list_aggregate(
         &mut self,
         descriptor: ComponentDescriptor,
-        upcast: Option<Arc<dyn UpcastPort>>,
+        upcast: Option<Upcasting>,
     ) -> Result<Description, Misconfigured> {
         validate_descriptor(&descriptor)?;
         let kind = kind_of(&descriptor);
@@ -311,7 +311,7 @@ impl Catalog {
     pub(crate) fn upcast_with(
         &mut self,
         aggregate: &str,
-        port: Arc<dyn UpcastPort>,
+        port: Upcasting,
     ) -> Result<(), Misconfigured> {
         let listed = self.aggregates.get_mut(aggregate).ok_or_else(|| {
             Misconfigured::UpcasterUnknownAggregate {
@@ -558,15 +558,20 @@ impl Catalog {
         aggregate: &str,
         pages: Vec<angzarr_proto::v1::EventPage>,
     ) -> Result<Vec<angzarr_proto::v1::EventPage>, super::error::UpcastError> {
-        match self.upcast_port(aggregate) {
+        match self.upcasting(aggregate) {
             None => Ok(pages),
-            Some(port) => super::upcast::upcast_pages(port, aggregate, &pages).await,
+            Some(upcasting) => upcasting.pages(aggregate, pages).await,
         }
     }
 
     /// What `aggregate`'s incoming payloads are upcast through, if anything.
     pub(crate) fn upcast_port(&self, aggregate: &str) -> Option<&dyn UpcastPort> {
-        self.aggregates.get(aggregate)?.upcast.as_deref()
+        self.upcasting(aggregate).map(Upcasting::port)
+    }
+
+    /// `aggregate`'s upcasting, if anything upcasts its payloads.
+    fn upcasting(&self, aggregate: &str) -> Option<&Upcasting> {
+        self.aggregates.get(aggregate)?.upcast.as_ref()
     }
 
     /// Whether a load may start from `snapshot` of an `aggregate` stream

@@ -197,7 +197,7 @@ async fn a_command_sent_remotely_and_handled_locally_records_and_refuses_alike()
     let payloads = |pages: Vec<angzarr_embedded::v1::EventPage>| -> Vec<(String, Vec<u8>)> {
         (pages.iter())
             .filter_map(angzarr_embedded::angzarr_router::page_event)
-            .map(|event| (event.type_url.clone(), event.value.clone()))
+            .map(|event| (event.type_url.clone(), event.value.to_vec()))
             .collect()
     };
 

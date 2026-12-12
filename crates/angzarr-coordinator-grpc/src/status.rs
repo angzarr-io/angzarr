@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use angzarr_coordinator_base::{Code, Coded, Refusal};
+use angzarr_proto::Any;
 use prost::Message;
-use prost_types::Any;
 use tonic::codegen::Bytes;
 use tonic::Status;
 
@@ -81,7 +81,7 @@ fn with_error_info(
         message: key.to_string(),
         details: vec![Any {
             type_url: ERROR_INFO_TYPE_URL.to_string(),
-            value: info.encode_to_vec(),
+            value: info.encode_to_vec().into(),
         }],
     };
     Status::with_details(code, key, Bytes::from(details.encode_to_vec()))
@@ -117,7 +117,7 @@ pub fn error_info(status: &Status) -> Option<ErrorInfo> {
         .details
         .into_iter()
         .find(|any| any.type_url == ERROR_INFO_TYPE_URL)?;
-    ErrorInfo::decode(any.value.as_slice()).ok()
+    ErrorInfo::decode(any.value).ok()
 }
 
 #[cfg(test)]

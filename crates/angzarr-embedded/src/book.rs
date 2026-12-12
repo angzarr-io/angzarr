@@ -21,7 +21,7 @@ use angzarr_proto::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, FactOrigin,
     FactPage, Handling, ReferenceBook, Sequence, Uuid,
 };
-use prost_types::Any;
+use angzarr_proto::Any;
 
 use super::payload::Payload;
 

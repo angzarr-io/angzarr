@@ -5,7 +5,7 @@
 //! (angzarr-store-transfer's `write_digest`): here is only the fold.
 
 use angzarr_ports::Store;
-use prost_types::Any;
+use angzarr_proto::Any;
 
 use crate::aggregate::{Aggregate, State};
 use crate::error::KernelError;

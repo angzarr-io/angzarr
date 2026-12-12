@@ -294,6 +294,7 @@ fn arm(kind: &Option<Kind>) -> &'static str {
         Some(Kind::ProcessManager(_)) => "process_manager",
         Some(Kind::Policy(_)) => "policy",
         Some(Kind::Projector(_)) => "projector",
+        Some(Kind::Upcaster(_)) => "upcaster",
         None => "none",
     }
 }

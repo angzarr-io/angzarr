@@ -12,8 +12,8 @@
 
 use std::collections::BTreeMap;
 
+use angzarr_proto::Any;
 use prost::{Message, Name};
-use prost_types::Any;
 
 use coded_diagnostic::Report;
 
@@ -58,7 +58,7 @@ impl Payload for std::convert::Infallible {
 pub fn pack<M: Message + Name>(message: &M) -> Any {
     Any {
         type_url: M::type_url(),
-        value: message.encode_to_vec(),
+        value: message.encode_to_vec().into(),
     }
 }
 
@@ -71,7 +71,7 @@ where
     W: Message + Default,
     D: TryFrom<W, Error = WireError>,
 {
-    let wire = W::decode(&any.value[..]).map_err(|error| PayloadError::Decode {
+    let wire = W::decode(any.value.clone()).map_err(|error| PayloadError::Decode {
         type_url: any.type_url.clone(),
         error,
     })?;
@@ -89,7 +89,7 @@ pub fn type_name(type_url: &str) -> &str {
 }
 
 /// One message type's decoder.
-type Decode<E> = Box<dyn Fn(&[u8]) -> Result<E, prost::DecodeError> + Send + Sync>;
+type Decode<E> = Box<dyn Fn(prost::bytes::Bytes) -> Result<E, prost::DecodeError> + Send + Sync>;
 
 /// The type URLs an aggregate's payload decodes from, each to its variant.
 /// Built once:
@@ -132,7 +132,7 @@ impl<E: 'static> Decoder<E> {
                 type_url: any.type_url.clone(),
             }
         })?;
-        decode(&any.value).map_err(|error| PayloadError::Decode {
+        decode(any.value.clone()).map_err(|error| PayloadError::Decode {
             type_url: any.type_url.clone(),
             error,
         })

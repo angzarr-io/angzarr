@@ -104,9 +104,9 @@ fn a_command_answers_accepted_or_refused_and_a_fact_accepted_only() {
     };
     round_trip(&accepted);
     assert_eq!(tags(&accepted), [ld(1), varint(2)]);
-    let refusal = prost_types::Any {
+    let refusal = angzarr_proto::Any {
         type_url: "/draws.v1.DrawClosed".into(),
-        value: vec![],
+        value: Default::default(),
     };
     for (result, tag) in [
         (command_result::Answer::Accepted(accepted.clone()), ld(1)),
@@ -194,7 +194,7 @@ fn a_dead_letter_envelope_is_the_core_entry_and_its_stack_trace() {
         // A transport's own why rides core's why oneof, packed (decision
         // 14.107).
         why: Some(angzarr_dead_letter::Why::Transport(
-            prost_types::Any::from_msg(&why).unwrap(),
+            angzarr_proto::Any::from_msg(&why).unwrap(),
         )),
         source_component: "order-fulfilment".into(),
         ..Default::default()

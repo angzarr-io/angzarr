@@ -24,7 +24,9 @@ use crate::tests::world::{package, Coordinator};
 fn order_unknown(order: Option<&str>) -> Refusal {
     let mut refusal = rejection(&package("order"), "OrderUnknown");
     if let (Some(order), Refusal::Typed(object)) = (order, &mut refusal) {
-        object.value = [&[0x0a, order.len() as u8][..], order.as_bytes()].concat();
+        object.value = [&[0x0a, order.len() as u8][..], order.as_bytes()]
+            .concat()
+            .into();
     }
     refusal
 }

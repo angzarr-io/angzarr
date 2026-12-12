@@ -121,6 +121,7 @@ fn each_kinds_descriptor_is_the_arm_of_its_kind() {
         Some(Kind::ProcessManager(_)) => "process_manager",
         Some(Kind::Policy(_)) => "policy",
         Some(Kind::Projector(_)) => "projector",
+        Some(Kind::Upcaster(_)) => "upcaster",
         None => "none",
     };
     assert_eq!(kind("order"), "aggregate");

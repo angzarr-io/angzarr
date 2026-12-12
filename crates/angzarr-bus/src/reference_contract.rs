@@ -31,8 +31,8 @@ use angzarr_proto::v1::{
     event_page, meta_event, ClientCause, CommandCause, Cover, EditionCreated, EventMeta, EventPage,
     EventRef, MetaEvent, Produced, Sequence,
 };
+use angzarr_proto::Any;
 use coded_diagnostic::{Arg, Diagnostic, Report};
-use prost_types::Any;
 
 use super::transport::TransportHarness;
 use super::{
@@ -293,7 +293,7 @@ pub fn page(sequence: u64, cause: Option<CommandCause>) -> EventPage {
         sequence: Some(Sequence::at(sequence)),
         body: Some(event_page::Body::Event(Any {
             type_url: "type.googleapis.com/angzarr.bus.test.Happened".to_string(),
-            value: Vec::new(),
+            value: Default::default(),
         })),
         meta: Some(EventMeta {
             causation: cause.map(Causation::Command),
