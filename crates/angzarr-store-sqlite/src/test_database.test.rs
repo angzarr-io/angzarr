@@ -1,14 +1,16 @@
-//! A test's database file: `state.db` in a directory made for it alone
-//! under the temporary directory, removed with everything in it when its
-//! guard drops, on a pass and on a panic alike. Every test of this crate
-//! that puts a file on disk takes its path from here.
+//! A test's database file: `state.db` in a `test_dir::TestDir` made for it
+//! alone, removed with everything in it when its guard drops, on a pass
+//! and on a panic alike. Every test of this crate that puts a file on disk
+//! takes its path from here.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Once;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-/// The prefix of every directory `database` makes, up to the pid.
+use test_dir::{TestDir, TestFile};
+
+/// The prefix of every directory `database` makes, up to the pid: the
+/// `TestDir` prefix and its `-`.
 const PREFIX: &str = concat!(env!("CARGO_PKG_NAME"), "-test-");
 
 /// A leftover is swept only once it is this old, so a directory of a live
@@ -16,51 +18,26 @@ const PREFIX: &str = concat!(env!("CARGO_PKG_NAME"), "-test-");
 /// never taken from under it.
 const STALE_AFTER: Duration = Duration::from_secs(600);
 
-/// A path for a database file of this test run's own, `state.db` in a
-/// directory made for it alone, removed with what is in it (the file and
-/// its WAL files, or a directory made at the path) when the guard drops,
-/// the test passing or not. Declared before the stores on it, it drops
-/// after them.
+/// A database file of this test run's own: `state.db` in a fresh
+/// `TestDir`, removed with what is in it (the file and its WAL files, or a
+/// directory made at the path) when the guard drops, the test passing or
+/// not. Declared before the stores on it, it drops after them.
 pub(crate) fn database() -> Database {
-    static RUN: AtomicUsize = AtomicUsize::new(0);
     static SWEPT: Once = Once::new();
+    let dir = TestDir::new(PREFIX.trim_end_matches('-'));
     // A guard cannot drop in a process nothing let run to its end (killed
-    // by a timeout or a memory cap), so the next run takes its leftovers.
+    // by a timeout or a memory cap), so the next run takes its leftovers
+    // from beside its own first directory.
     SWEPT.call_once(|| {
-        sweep_stale(&std::env::temp_dir(), STALE_AFTER, process_is_alive);
+        if let Some(root) = dir.parent() {
+            sweep_stale(root, STALE_AFTER, process_is_alive);
+        }
     });
-    database_in(&std::env::temp_dir(), || {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos());
-        format!(
-            concat!(env!("CARGO_PKG_NAME"), "-test-{}-{}-{}"),
-            std::process::id(),
-            nanos,
-            RUN.fetch_add(1, Ordering::Relaxed)
-        )
-    })
+    TestFile::in_dir(dir, "state.db")
 }
 
-/// `state.db` in a directory made in `root` under the first name from
-/// `name` that nothing in `root` holds. The directory is made only if none
-/// is there (`create_dir`), so no leftover is ever reused: a pid comes
-/// round and a counter restarts in every process, and a run killed before
-/// its guard dropped, or one from before the guards removed their files,
-/// leaves its database under a name that is given again.
-pub(crate) fn database_in(root: &Path, mut name: impl FnMut() -> String) -> Database {
-    loop {
-        let dir = root.join(name());
-        match std::fs::create_dir(&dir) {
-            Ok(()) => {
-                let file = dir.join("state.db");
-                return Database { dir, file };
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => panic!("cannot make {}: {e}", dir.display()),
-        }
-    }
-}
+/// A database file's path, removed with its `TestDir` on drop.
+pub(crate) type Database = TestFile;
 
 /// Whether process `pid` exists. Where that cannot be told (no procfs) it
 /// says yes, so nothing is swept there.
@@ -70,6 +47,12 @@ fn process_is_alive(pid: u32) -> bool {
     } else {
         true
     }
+}
+
+/// The pid in a `<crate>-test-<pid>-...` directory name, `None` for any
+/// other name.
+fn pid_of(name: &str) -> Option<u32> {
+    name.strip_prefix(PREFIX)?.split('-').next()?.parse().ok()
 }
 
 /// Remove, from `root`, each `<crate>-test-<pid>-...` directory whose
@@ -82,11 +65,7 @@ pub(crate) fn sweep_stale(root: &Path, min_age: Duration, alive: impl Fn(u32) ->
     };
     let mut removed = 0;
     for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(PREFIX)) else {
-            continue;
-        };
-        let Some(pid) = rest.split('-').next().and_then(|p| p.parse::<u32>().ok()) else {
+        let Some(pid) = entry.file_name().to_str().and_then(pid_of) else {
             continue;
         };
         let old = entry
@@ -104,32 +83,6 @@ pub(crate) fn sweep_stale(root: &Path, min_age: Duration, alive: impl Fn(u32) ->
         }
     }
     removed
-}
-
-/// A database file's path, and the directory made for it, removed on drop.
-pub(crate) struct Database {
-    dir: PathBuf,
-    file: PathBuf,
-}
-
-impl std::ops::Deref for Database {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.file
-    }
-}
-
-impl AsRef<Path> for Database {
-    fn as_ref(&self) -> &Path {
-        &self.file
-    }
-}
-
-impl Drop for Database {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
 }
 
 /// The database file at `path` and its WAL files.
@@ -193,6 +146,23 @@ fn a_run_killed_before_its_guards_dropped_has_its_directories_swept() {
     assert!(other.exists(), "another name was taken");
     assert!(unparsed.exists(), "a name with no pid was taken");
     assert_eq!(removed, 2);
+}
+
+/// The sweep finds a killed run's directories by the name `database`
+/// gives them: were the `TestDir` prefix and the sweep's to drift apart,
+/// the sweep would match nothing and a killed run's files would pile up
+/// unnoticed.
+#[test]
+fn a_database_directory_is_one_the_sweep_knows_as_this_process() {
+    let path = database();
+    let name = path
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(pid_of(name), Some(std::process::id()));
 }
 
 /// A store over connections [`crate::connect::to_write`] made to the file

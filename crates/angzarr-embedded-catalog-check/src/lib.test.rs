@@ -40,6 +40,7 @@ use angzarr_embedded::angzarr_proto;
 use coded_diagnostic::build::SOURCE;
 use coded_diagnostic::catalog::{self, Catalog};
 use coded_diagnostic::{Arg, Diagnostic};
+use test_dir::TestDir;
 
 /// A checked crate's exported en-US catalog: its package name and its text.
 type Exported = (&'static str, &'static str);
@@ -408,9 +409,7 @@ fn a_crates_codes_are_its_code_calls_under_its_name() {
     let found: Vec<&str> = suffixes(source).collect();
     assert_eq!(found, ["one", "two-2", "three", "commented"]);
 
-    let dir =
-        std::env::temp_dir().join(format!("{}-{}", env!("CARGO_PKG_NAME"), std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-codes"));
     fs::create_dir_all(dir.join("src/inner")).unwrap();
     fs::write(dir.join("src/lib.rs"), source).unwrap();
     fs::write(dir.join("src/inner/deep.rs"), "code!(\"deep\")").unwrap();
@@ -426,7 +425,6 @@ fn a_crates_codes_are_its_code_calls_under_its_name() {
             "my-crate-two-2"
         ]
     );
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A crate's name is its manifest's `[package]` `name`, not a dependency's

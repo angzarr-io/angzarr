@@ -38,28 +38,9 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Connection, Sqlite, TransactionManager};
 
 use super::{into_wal, pause, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
-use crate::test_database::{database, database_in, open, open_existing, open_in_memory, Database};
+use crate::test_database::{database, open, open_existing, open_in_memory, Database};
 use crate::{Damage, Integrity};
 use angzarr_ports::coded_diagnostic::code;
-
-/// A database left where this test's would be, by a run before the
-/// guards removed theirs, or one killed before its guard dropped, and in
-/// WAL mode: the name it was made under comes round again (a pid reused,
-/// a counter restarted in every process), and the helper still gives a
-/// path at which nothing is, so a file opened there starts in its rollback
-/// journal.
-#[tokio::test]
-async fn a_database_path_never_lands_on_a_leftover() {
-    let root = database();
-    std::fs::create_dir(&root).unwrap();
-    let leftover = database_in(&root, || "taken".to_string());
-    drop(open(&leftover).await.unwrap());
-    assert_eq!(journal_mode(&leftover).await, "wal");
-    std::mem::forget(leftover);
-    let mut names = ["taken", "free"].into_iter().map(str::to_string);
-    let path = database_in(&root, || names.next().unwrap());
-    migrated_in_rollback_mode(&path).await;
-}
 
 /// The `tasks` stream `n`, on the main timeline.
 fn stream(n: u8) -> StreamRef<'static> {

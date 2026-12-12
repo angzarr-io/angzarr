@@ -93,6 +93,9 @@ angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
 # compared with the older build's.
 angzarr-store-transfer = { path = "../angzarr-store-transfer" }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
+# A kernel-on-SQLite test's database file in a directory of its own
+# (`sqlite.test.rs`), removed when its guard drops.
+test-dir.workspace = true
 
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.
