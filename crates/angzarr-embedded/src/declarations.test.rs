@@ -39,7 +39,7 @@ const REGISTERED: &str = "1.4.2+build.7";
 fn any(full_name: &str) -> Any {
     Any {
         type_url: format!("type.googleapis.com/{full_name}"),
-        value: Vec::new(),
+        value: Default::default(),
     }
 }
 

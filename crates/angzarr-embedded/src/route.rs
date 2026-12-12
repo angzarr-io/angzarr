@@ -21,6 +21,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use angzarr_ports::tombstone;
+use angzarr_proto::Any;
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb;
 use angzarr_router::error::{CodedError, GrpcCode, HandlerError, Refusal};
@@ -28,7 +29,6 @@ use angzarr_router::rebuild::{FoldFailure, Rebuilder};
 use angzarr_router::PageContext;
 use coded_diagnostic::{Arg, Diagnostic, Report};
 use prost::Message;
-use prost_types::Any;
 
 use super::aggregate::{Aggregate, State};
 use super::diagnostic::DiagnosticToWire;
@@ -378,7 +378,7 @@ pub(crate) fn rebuilder<S: State, E: Payload + 'static>(
                     }));
                 }
                 let wire =
-                    S::Anchor::decode(&any.value[..]).map_err(|error| PayloadError::Decode {
+                    S::Anchor::decode(any.value.clone()).map_err(|error| PayloadError::Decode {
                         type_url: any.type_url.clone(),
                         error,
                     })?;

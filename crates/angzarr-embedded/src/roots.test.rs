@@ -37,7 +37,7 @@ struct Inventory {
 fn event(full_name: &str) -> Any {
     Any {
         type_url: format!("type.googleapis.com/{full_name}"),
-        value: Vec::new(),
+        value: Default::default(),
     }
 }
 
@@ -139,7 +139,7 @@ fn reserve_stock(sku: &str) -> Any {
     prost::encoding::int32::encode(2, &5, &mut value);
     Any {
         type_url: format!("type.googleapis.com/{RESERVE_STOCK}"),
-        value,
+        value: value.into(),
     }
 }
 
@@ -150,7 +150,7 @@ fn stock_counted(bin: &Uuid) -> Any {
     prost::encoding::message::encode(3, bin, &mut value);
     Any {
         type_url: format!("type.googleapis.com/{STOCK_COUNTED}"),
-        value,
+        value: value.into(),
     }
 }
 

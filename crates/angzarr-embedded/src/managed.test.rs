@@ -44,7 +44,7 @@ impl State for Tracking {
 
 /// Its own event, `Recorded`, naming `at` and carrying the count folded
 /// so far as its cents.
-fn recorded(at: u64, folded: i64) -> prost_types::Any {
+fn recorded(at: u64, folded: i64) -> angzarr_proto::Any {
     crate::pack(&ledger::Recorded {
         source_sequence: at,
         cents: folded,
@@ -66,7 +66,7 @@ impl ProcessManager for Tracking {
     /// handled.
     fn on_event(
         &self,
-        event: &prost_types::Any,
+        event: &angzarr_proto::Any,
         ctx: &PolicyContext,
     ) -> Result<Option<Reaction>, crate::markup::Report> {
         let at = ctx.trigger().sequence.unwrap_or_default().sequence;
@@ -121,7 +121,7 @@ impl ProcessManager for Untranslating {
 
     fn on_event(
         &self,
-        event: &prost_types::Any,
+        event: &angzarr_proto::Any,
         ctx: &PolicyContext,
     ) -> Result<Option<Reaction>, crate::markup::Report> {
         self.0.on_event(event, ctx)

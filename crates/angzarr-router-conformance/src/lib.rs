@@ -100,15 +100,15 @@ where
 }
 
 /// `msg` packed under the canonical bare prefix.
-pub fn any_of<M: prost::Message + prost::Name>(msg: &M) -> prost_types::Any {
-    prost_types::Any {
+pub fn any_of<M: prost::Message + prost::Name>(msg: &M) -> angzarr_router::angzarr_proto::Any {
+    angzarr_router::angzarr_proto::Any {
         type_url: angzarr_router::type_url(&M::full_name()),
-        value: msg.encode_to_vec(),
+        value: msg.encode_to_vec().into(),
     }
 }
 
 /// A page whose body is the aggregate event `event`.
-pub fn event_page(sequence: u64, event: prost_types::Any) -> pb::EventPage {
+pub fn event_page(sequence: u64, event: angzarr_router::angzarr_proto::Any) -> pb::EventPage {
     pb::EventPage {
         body: Some(pb::event_page::Body::Event(event)),
         meta: None,
@@ -122,7 +122,7 @@ pub fn head(n: u64) -> Option<pb::Sequence> {
 }
 
 /// A client's command page carrying `payload`, with no Handling.
-pub fn command_page(payload: prost_types::Any) -> pb::CommandPage {
+pub fn command_page(payload: angzarr_router::angzarr_proto::Any) -> pb::CommandPage {
     pb::CommandPage {
         payload: Some(payload),
         provenance: Some(pb::command_page::Provenance::Client(
@@ -133,7 +133,7 @@ pub fn command_page(payload: prost_types::Any) -> pb::CommandPage {
 }
 
 /// An external fact's page carrying `payload`, from `external_id`.
-pub fn fact_page(payload: prost_types::Any, external_id: &str) -> pb::FactPage {
+pub fn fact_page(payload: angzarr_router::angzarr_proto::Any, external_id: &str) -> pb::FactPage {
     pb::FactPage {
         payload: Some(payload),
         provenance: Some(pb::fact_page::Provenance::External(pb::FactOrigin {
@@ -157,7 +157,7 @@ pub fn counter_aggregate(observed: ObservedSink) -> AggregateDispatch<CounterSta
             // (ANGZARR_REASON_FOLD_FAILED: a failing fold is a handler bug).
             // Increased is empty, so every well-formed event decodes and
             // simply increments.
-            counter::Increased::decode(event.value.as_slice())?;
+            counter::Increased::decode(event.value.clone())?;
             state.count += 1;
             Ok(())
         },
@@ -172,7 +172,7 @@ pub fn counter_aggregate(observed: ObservedSink) -> AggregateDispatch<CounterSta
                 had_prior_events: ctx.had_prior_events,
                 count: state.count,
             });
-            let cmd = counter::IncreaseBy::decode(any.value.as_slice())
+            let cmd = counter::IncreaseBy::decode(any.value.clone())
                 .map_err(|e| HandlerError::Other(format!("decode IncreaseBy: {e}")))?;
             if cmd.n == 0 {
                 return Err(value_not_positive(cmd.n).into());
@@ -191,7 +191,7 @@ pub fn value_not_positive(n: u32) -> Refusal {
     Refusal::of(&counter::ValueNotPositive { n })
 }
 
-fn increased_any() -> prost_types::Any {
+fn increased_any() -> angzarr_router::angzarr_proto::Any {
     any_of(&counter::Increased {})
 }
 
@@ -220,7 +220,7 @@ pub fn counter_projector(aggregates: &[&str]) -> ProjectorDispatch<ProjectorStat
                 // Decode so a corrupt event fails the fold, exactly as the
                 // aggregate applier does. Increased is empty — every
                 // well-formed event decodes and increments.
-                counter::Increased::decode(event.value.as_slice())
+                counter::Increased::decode(event.value.clone())
                     .map_err(|e| HandlerError::Other(format!("decode Increased: {e}")))?;
                 state.count += 1;
                 Ok(())
@@ -253,7 +253,7 @@ pub fn delivery(aggregate: &str, n: u32) -> cpb::ProjectRequest {
 /// The count a CounterProjector answer carries.
 pub fn projected_count(answer: &cpb::ProjectResponse) -> u32 {
     let payload = answer.projection.as_ref().expect("a projection");
-    counter::CounterProjectorState::decode(payload.value.as_slice())
+    counter::CounterProjectorState::decode(payload.value.clone())
         .expect("a CounterProjectorState")
         .count
 }
@@ -300,9 +300,9 @@ pub fn policy_event_source(event_fq: &str, seq: u64) -> cpb::ReactRequest {
             }),
             pages: vec![event_page(
                 seq,
-                prost_types::Any {
+                angzarr_router::angzarr_proto::Any {
                     type_url: angzarr_router::type_url(event_fq),
-                    value: Vec::new(),
+                    value: Default::default(),
                 },
             )],
             ..Default::default()
@@ -320,9 +320,9 @@ pub fn increase_command(n: u32) -> cpb::HandleRequest {
     let mut req: cpb::HandleRequest = parse_txtpb(HANDLE_REQUEST, SKEL_INCREASE);
     let any = inner_command_any(&mut req);
     let mut inner =
-        counter::IncreaseBy::decode(any.value.as_slice()).expect("decode IncreaseBy skeleton");
+        counter::IncreaseBy::decode(any.value.clone()).expect("decode IncreaseBy skeleton");
     inner.n = n;
-    any.value = inner.encode_to_vec();
+    any.value = inner.encode_to_vec().into();
     req
 }
 
@@ -364,7 +364,7 @@ pub fn prior_history(n: u32) -> Option<pb::EventBook> {
 pub fn corrupt_prior_history() -> Option<pb::EventBook> {
     let mut page: pb::EventPage = parse_txtpb(EVENT_PAGE, SKEL_INCREASED_EVENT);
     if let Some(pb::event_page::Body::Event(any)) = page.body.as_mut() {
-        any.value = vec![0xff, 0xff, 0xff];
+        any.value = vec![0xff, 0xff, 0xff].into();
     }
     Some(pb::EventBook {
         pages: vec![page],
@@ -392,7 +392,7 @@ pub fn starting_state_history(count: u32, sequence: u64, event_at: u64) -> Optio
     })
 }
 
-fn inner_command_any(req: &mut cpb::HandleRequest) -> &mut prost_types::Any {
+fn inner_command_any(req: &mut cpb::HandleRequest) -> &mut angzarr_router::angzarr_proto::Any {
     req.command
         .as_mut()
         .and_then(|book| book.page.as_mut())
@@ -403,7 +403,7 @@ fn inner_command_any(req: &mut cpb::HandleRequest) -> &mut prost_types::Any {
 /// Rewrites every Any type URL in `req` (the command) and its history (the
 /// events) to `prefix` + the fully-qualified name.
 pub fn with_type_url_prefix(mut req: cpb::HandleRequest, prefix: &str) -> cpb::HandleRequest {
-    let rewrite = |any: &mut prost_types::Any| {
+    let rewrite = |any: &mut angzarr_router::angzarr_proto::Any| {
         any.type_url = format!(
             "{prefix}{}",
             angzarr_router::type_name_from_url(&any.type_url)
@@ -607,9 +607,9 @@ pub fn ledger_fact(fact: &str, prior: u64) -> cpb::RecordRequest {
         fact: Some(pb::ReferenceBook {
             cover: Some(cover_of("ledger", "ledger-1")),
             page: Some(fact_page(
-                prost_types::Any {
+                angzarr_router::angzarr_proto::Any {
                     type_url: angzarr_router::type_url(&format!("test.counter.{fact}")),
-                    value: Vec::new(),
+                    value: Default::default(),
                 },
                 "fact-1",
             )),
@@ -824,7 +824,7 @@ pub fn order_rebuilder() -> Rebuilder<orders::v1::OrderState> {
         .apply(
             "orders.v1.ItemAdded",
             |state: &mut orders::v1::OrderState, event| {
-                let item = orders::v1::ItemAdded::decode(event.value.as_slice())?.item;
+                let item = orders::v1::ItemAdded::decode(event.value.clone())?.item;
                 if item == ROTTEN_ITEM {
                     return Err(format!("cannot fold the {ROTTEN_ITEM} item").into());
                 }
@@ -835,7 +835,7 @@ pub fn order_rebuilder() -> Rebuilder<orders::v1::OrderState> {
         .apply(
             "orders.v1.ItemDelivered",
             |state: &mut orders::v1::OrderState, event| {
-                let item = orders::v1::ItemDelivered::decode(event.value.as_slice())?.item;
+                let item = orders::v1::ItemDelivered::decode(event.value.clone())?.item;
                 state.delivered.push(item);
                 Ok(())
             },
@@ -843,14 +843,14 @@ pub fn order_rebuilder() -> Rebuilder<orders::v1::OrderState> {
         .apply(
             "orders.v1.OrderNoteAdded",
             |state: &mut orders::v1::OrderState, event| {
-                state.notes = orders::v1::OrderNoteAdded::decode(event.value.as_slice())?.note;
+                state.notes = orders::v1::OrderNoteAdded::decode(event.value.clone())?.note;
                 Ok(())
             },
         )
 }
 
 /// An OrderNoteAdded of `note`.
-pub fn note(note: &str) -> prost_types::Any {
+pub fn note(note: &str) -> angzarr_router::angzarr_proto::Any {
     any_of(&orders::v1::OrderNoteAdded {
         note: note.to_string(),
     })
@@ -963,7 +963,7 @@ pub fn order_aggregate(
         })
 }
 
-fn order_event(kind: &str, value: &str) -> prost_types::Any {
+fn order_event(kind: &str, value: &str) -> angzarr_router::angzarr_proto::Any {
     match kind {
         "ItemAdded" => any_of(&orders::v1::ItemAdded {
             item: value.to_string(),
@@ -1002,13 +1002,14 @@ pub fn order_command(
     cpb::HandleRequest {
         command: Some(pb::CommandBook {
             cover: Some(cover_of("order", "order-1")),
-            page: Some(command_page(prost_types::Any {
+            page: Some(command_page(angzarr_router::angzarr_proto::Any {
                 type_url: angzarr_router::type_url(&format!("orders.v1.{command}")),
                 // Every orders.v1 command carries its item in field 1.
                 value: orders::v1::AddItem {
                     item: item.to_string(),
                 }
-                .encode_to_vec(),
+                .encode_to_vec()
+                .into(),
             })),
         }),
         history: Some(order_history(history, snapshot)),
@@ -1024,12 +1025,13 @@ pub fn order_fact(fact: &str, item: &str, history: &[(String, String)]) -> cpb::
         fact: Some(pb::ReferenceBook {
             cover: Some(cover_of("order", "order-1")),
             page: Some(fact_page(
-                prost_types::Any {
+                angzarr_router::angzarr_proto::Any {
                     type_url: angzarr_router::type_url(&format!("orders.v1.{fact}")),
                     value: orders::v1::ItemDelivered {
                         item: item.to_string(),
                     }
-                    .encode_to_vec(),
+                    .encode_to_vec()
+                    .into(),
                 },
                 "delivery-1",
             )),
@@ -1111,7 +1113,7 @@ pub fn order_placed_delivery(sequences: &[u64]) -> cpb::ProcessManagerRequest {
 
 /// The fulfillment process manager's state with `placed`, as its process
 /// state image.
-pub fn fulfillment_state(placed: u32) -> prost_types::Any {
+pub fn fulfillment_state(placed: u32) -> angzarr_router::angzarr_proto::Any {
     any_of(&orders::v1::FulfillmentState { placed })
 }
 
@@ -1119,9 +1121,9 @@ pub fn fulfillment_state(placed: u32) -> prost_types::Any {
 /// their quantities, its delivered items in order, and its notes. (Map
 /// encoding order is unspecified, so images compare decoded.)
 pub fn read_order_state(
-    image: &prost_types::Any,
+    image: &angzarr_router::angzarr_proto::Any,
 ) -> (String, Vec<(String, u32)>, Vec<String>, String) {
-    let state = orders::v1::OrderState::decode(image.value.as_slice()).expect("OrderState");
+    let state = orders::v1::OrderState::decode(image.value.clone()).expect("OrderState");
     let mut items: Vec<(String, u32)> = state.items.into_iter().collect();
     items.sort();
     (image.type_url.clone(), items, state.delivered, state.notes)
@@ -1149,7 +1151,7 @@ pub fn accepted(answer: &cpb::HandleResponse) -> Option<&cpb::Accepted> {
 }
 
 /// The typed refusal of a Handle answer, when it is refused.
-pub fn refused(answer: &cpb::HandleResponse) -> Option<&prost_types::Any> {
+pub fn refused(answer: &cpb::HandleResponse) -> Option<&angzarr_router::angzarr_proto::Any> {
     match &answer.answer {
         Some(cpb::handle_response::Answer::Refused(refusal)) => Some(refusal),
         _ => None,

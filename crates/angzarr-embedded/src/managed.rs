@@ -18,9 +18,9 @@
 use std::sync::Arc;
 
 use angzarr_proto::v1::{component_descriptor, ComponentDescriptor, ComponentKind, EventRef};
+use angzarr_proto::Any;
 use angzarr_router::process_manager::{ProcessManagerDispatch, Reaction};
 use coded_diagnostic::Report;
-use prost_types::Any;
 
 use super::aggregate::State;
 use super::markup::PolicyContext;

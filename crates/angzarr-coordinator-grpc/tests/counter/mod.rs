@@ -23,11 +23,12 @@ use angzarr_proto::v1::{
     CommandPage, Cover, EventBook, EventMeta, EventPage, FactCause, FactOrigin, FactPage,
     Projection, ReferenceBook, Sequence,
 };
+use angzarr_proto::Any;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::{query, Query, SequenceRange};
 use angzarr_reads::Reads;
-use prost_types::{Any, Timestamp};
+use prost_types::Timestamp;
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 use tonic::{Request, Status};
@@ -153,7 +154,7 @@ fn projected(answered: Answered, projectors: Vec<String>) -> Synced {
             next_sequence: events.next_sequence,
             projection: Some(Any {
                 type_url: PROJECTED.to_string(),
-                value: projector.clone().into_bytes(),
+                value: projector.clone().into_bytes().into(),
             }),
             projector,
         })
@@ -198,7 +199,7 @@ impl Commands for Counter {
             match payload.type_url.as_str() {
                 OVERFLOW => Ok(Answer::Refused(Any {
                     type_url: LIMIT_REACHED.to_string(),
-                    value: vec![3],
+                    value: vec![3].into(),
                 })),
                 COUNT => {
                     let id = page.command_id;
@@ -489,7 +490,7 @@ pub fn fact_of(n: u8, type_url: &str, payload: &[u8], origin: &str) -> Reference
         page: Some(FactPage {
             payload: Some(Any {
                 type_url: type_url.to_string(),
-                value: payload.to_vec(),
+                value: payload.to_vec().into(),
             }),
             provenance: Some(fact_page::Provenance::External(FactOrigin {
                 external_id: origin.to_string(),
@@ -512,7 +513,7 @@ pub fn command_of(n: u8, type_url: &str, id: u8) -> CommandBook {
         page: Some(CommandPage {
             payload: Some(Any {
                 type_url: type_url.to_string(),
-                value: vec![id],
+                value: vec![id].into(),
             }),
             provenance: Some(command_page::Provenance::Client(ClientProvenance::default())),
             command_id: Some(angzarr_proto::v1::Uuid {

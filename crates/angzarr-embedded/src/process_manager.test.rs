@@ -32,7 +32,7 @@ const RECORD: &str = "toy.ledger.cmd.v1.Record";
 struct Answers {
     reported: &'static str,
     /// Its own event's type, in place of `Recorded`.
-    event: Option<prost_types::Any>,
+    event: Option<angzarr_proto::Any>,
     /// The cause every event and output names in place of its page.
     cause: Option<Option<Sequence>>,
     fails: Option<CodedError>,

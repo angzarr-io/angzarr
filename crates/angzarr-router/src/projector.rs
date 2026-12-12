@@ -27,7 +27,7 @@
 use std::collections::{HashMap, HashSet};
 
 use angzarr_ports::tombstone;
-use prost_types::Any;
+use angzarr_proto::Any;
 
 use crate::cpb;
 use crate::error::{call_handler, map_handler_error, AngzarrReason, CodedError, HandlerError};
@@ -44,7 +44,7 @@ pub type EventFn<P> =
 /// Packs the folded projection instance into the answer's projection
 /// payload. When absent, the answer carries none.
 pub type FinishFn<P> =
-    Box<dyn Fn(&mut P, &pb::EventBook) -> Result<prost_types::Any, HandlerError> + Send + Sync>;
+    Box<dyn Fn(&mut P, &pb::EventBook) -> Result<angzarr_proto::Any, HandlerError> + Send + Sync>;
 
 /// Folds every page of a consumed book into the projection in one call: the
 /// batched alternative to per-type folds, for a projection the router holds
@@ -127,7 +127,7 @@ impl<P> ProjectorDispatch<P> {
     /// answer's projection payload. Without it the answer carries none.
     pub fn finish(
         mut self,
-        thunk: impl Fn(&mut P, &pb::EventBook) -> Result<prost_types::Any, HandlerError>
+        thunk: impl Fn(&mut P, &pb::EventBook) -> Result<angzarr_proto::Any, HandlerError>
             + Send
             + Sync
             + 'static,

@@ -13,7 +13,7 @@ publish = false
 [features]
 # The conformance suite: `angzarr_bus::contract` and `bus_contract!`. An
 # implementation enables it for its own tests (under dev-dependencies).
-contract = ["dep:prost-types", "dep:tokio", "angzarr-ports/memory", "angzarr-ports/faulty"]
+contract = ["dep:tokio", "angzarr-ports/memory", "angzarr-ports/faulty"]
 # The suite's purge checks and the harness's `purge`: an implementation with
 # the purge capability. Off by default.
 purge = ["angzarr-ports/purge"]
@@ -32,8 +32,7 @@ angzarr-ports = { path = "../angzarr-ports" }
 angzarr-proto = { path = "../angzarr-proto" }
 
 # The suite's reference run (`contract::reference`), under `contract` only:
-# `Any` for its events, and tokio's timer for the hub's own waits.
-prost-types = { version = "0.14", optional = true }
+# tokio's timer for the hub's own waits.
 tokio = { version = "1", features = ["time"], optional = true }
 
 # The build writes the catalog's source under the crate's name
@@ -42,12 +41,11 @@ tokio = { version = "1", features = ["time"], optional = true }
 coded-diagnostic = { workspace = true, features = ["build"] }
 
 # The suite's reference run (tests/contract.rs): the in-memory store, made
-# to fail on demand, on tokio's runtime and timer; `Any` for its events.
+# to fail on demand, on tokio's runtime and timer.
 [dev-dependencies]
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty"] }
 # Its own suite, so `test-pkg angzarr-bus` builds it alone.
 angzarr-bus = { path = ".", features = ["contract"] }
-prost-types = "0.14"
 tokio = { version = "1", features = ["macros", "rt", "time", "test-util"] }
 
 # The shared crates' lints: the workspace's (the root Cargo.toml).

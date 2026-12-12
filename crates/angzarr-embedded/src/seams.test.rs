@@ -752,7 +752,7 @@ fn interleaved_dispatches_each_keep_their_own_refusal() {
             cover("till", n),
             crate::Any {
                 type_url: "/toy.till.v1.Ring".to_string(),
-                value: Vec::new(),
+                value: Default::default(),
             },
         )
     };

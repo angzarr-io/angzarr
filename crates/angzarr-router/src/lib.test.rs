@@ -63,9 +63,9 @@ fn decode_message_decodes_or_names_the_message_type() {
 // business code's (decision 14.106).
 #[test]
 fn a_pages_event_is_its_event_arm_only() {
-    let event = prost_types::Any {
+    let event = angzarr_proto::Any {
         type_url: "/a.B".to_string(),
-        value: vec![1],
+        value: vec![1].into(),
     };
     let page = pb::EventPage {
         body: Some(pb::event_page::Body::Event(event.clone())),

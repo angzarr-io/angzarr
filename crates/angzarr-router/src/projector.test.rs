@@ -6,8 +6,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use angzarr_proto::Any;
 use prost::Message;
-use prost_types::Any;
 
 use crate::cpb;
 use crate::error::{AngzarrReason, HandlerError};
@@ -25,8 +25,7 @@ struct Folded {
 
 /// Folds a Cover event into the write log by aggregate.
 fn fold_cover(p: &mut Folded, any: &Any, _ctx: &PageContext<'_>) -> Result<(), HandlerError> {
-    let c =
-        pb::Cover::decode(any.value.as_slice()).map_err(|e| HandlerError::Other(e.to_string()))?;
+    let c = pb::Cover::decode(any.value.clone()).map_err(|e| HandlerError::Other(e.to_string()))?;
     p.entries.push(c.aggregate);
     Ok(())
 }
@@ -59,14 +58,14 @@ fn book(aggregate: &str, pages: Vec<pb::EventPage>) -> cpb::ProjectRequest {
 fn counted(count: usize) -> Any {
     Any {
         type_url: type_url("test.Count"),
-        value: count.to_string().into_bytes(),
+        value: count.to_string().into_bytes().into(),
     }
 }
 
 /// The count a counting finisher answered.
 fn count(answer: &cpb::ProjectResponse) -> u64 {
     let payload = answer.projection.as_ref().expect("a projection");
-    String::from_utf8(payload.value.clone())
+    String::from_utf8(payload.value.to_vec())
         .unwrap()
         .parse()
         .unwrap()
@@ -115,7 +114,7 @@ fn unhandled_event_type_is_skipped() {
         1,
         event_page(Any {
             type_url: type_url("test.Unregistered"),
-            value: Vec::new(),
+            value: Default::default(),
         }),
     );
     let proj = counting_projector(None)

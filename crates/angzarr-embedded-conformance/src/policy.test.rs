@@ -146,7 +146,7 @@ pub(crate) fn bare(any: &Any) -> String {
 pub(crate) fn payload(aggregate: &str, name: &str) -> Any {
     Any {
         type_url: format!("/{}{name}", package(aggregate)),
-        value: Vec::new(),
+        value: Default::default(),
     }
 }
 

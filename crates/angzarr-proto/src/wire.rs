@@ -121,7 +121,7 @@ pub mod v0 {
     #[derive(Clone, PartialEq, prost::Message)]
     pub struct EventPage {
         #[prost(message, optional, tag = "3")]
-        pub payload: Option<prost_types::Any>,
+        pub payload: Option<crate::Any>,
         #[prost(message, optional, tag = "8")]
         pub meta: Option<EventMeta>,
         #[prost(uint64, tag = "9")]
@@ -133,7 +133,7 @@ pub mod v0 {
         #[prost(uint64, tag = "2")]
         pub sequence: u64,
         #[prost(message, optional, tag = "3")]
-        pub state: Option<prost_types::Any>,
+        pub state: Option<crate::Any>,
         #[prost(string, tag = "5")]
         pub rules_version: String,
     }

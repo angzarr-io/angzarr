@@ -11,9 +11,9 @@ fn uuid(n: u8) -> v0::Uuid {
 
 fn old_page(sequence: u64, fact: Option<&str>) -> v0::EventPage {
     v0::EventPage {
-        payload: Some(prost_types::Any {
+        payload: Some(crate::Any {
             type_url: "/t.v1.Added".into(),
-            value: vec![1, 2],
+            value: vec![1, 2].into(),
         }),
         meta: Some(v0::EventMeta {
             command_id: Some(uuid(7)),
@@ -73,9 +73,9 @@ fn a_page_with_both_shapes_fields_is_unrecognised() {
 
 #[test]
 fn a_snapshot_is_told_by_its_second_field() {
-    let state = Some(prost_types::Any {
+    let state = Some(crate::Any {
         type_url: "/t.v1.State".into(),
-        value: vec![9],
+        value: vec![9].into(),
     });
     for sequence in [0, 1, 200] {
         let old = v0::Snapshot {
@@ -138,9 +138,9 @@ fn a_v1_page_decodes_as_itself() {
 fn a_v0_snapshot_decodes_as_the_current_snapshot() {
     let old = v0::Snapshot {
         sequence: 9,
-        state: Some(prost_types::Any {
+        state: Some(crate::Any {
             type_url: "/t.v1.State".into(),
-            value: vec![1],
+            value: vec![1].into(),
         }),
         rules_version: "2".into(),
     };

@@ -2,7 +2,7 @@
 //! [`Answered`]: what a coordinator did with an accepted input.
 
 use angzarr_proto::v1::{DeliveryOutcome, EventBook};
-use prost_types::Any;
+use angzarr_proto::Any;
 
 /// The business's answer to one command (decision 14.124): accepted, `A`
 /// (an [`Answered`], or a sync form's answer around one), or refused, the

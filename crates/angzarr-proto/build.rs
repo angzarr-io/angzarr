@@ -59,6 +59,12 @@ const PACKAGE: &str = "io/angzarr/v1";
 /// The vendored `google.rpc.Code`, under the proto root (decision 14.104).
 const GOOGLE_RPC_CODE: &str = "google/rpc/code.proto";
 
+/// The well-known `Any`, every payload's envelope, generated here.
+const GOOGLE_PROTOBUF_ANY: &str = ".google.protobuf.Any";
+
+/// `Any`'s file, among protoc's own includes.
+const GOOGLE_PROTOBUF_ANY_PROTO: &str = "google/protobuf/any.proto";
+
 fn main() {
     let root = support::proto_root();
     let files = support::package_files(&root, PACKAGE);
@@ -68,8 +74,13 @@ fn main() {
 
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
 
+    compile_any(&root);
+
     let mut config = prost_build::Config::new();
     config
+        // `google.protobuf.Any` is this crate's own (`compile_any`); the
+        // other well-known types stay prost-types'.
+        .extern_path(GOOGLE_PROTOBUF_ANY, "crate::google::protobuf::Any")
         .enable_type_names()
         // For a reflection server: the files and their imports, encoded.
         .file_descriptor_set_path(out.join("file_descriptor_set.bin"))
@@ -106,6 +117,25 @@ fn main() {
 
     let set = std::fs::read(out.join("file_descriptor_set.bin")).expect("read the descriptor set");
     reasons::reason_keys(&root, &out, &set, PACKAGE, &["AngzarrReason"]);
+}
+
+/// Generates `google.protobuf.Any` itself, into
+/// `$OUT_DIR/google.protobuf.rs`, so its `value` is a `bytes::Bytes` like
+/// every other `bytes` field here, not prost-types' `Vec<u8>`: an event's
+/// payload decoded from a `Bytes` buffer is a refcounted slice of it, and
+/// a page cloned for each of N consumers shares one payload allocation.
+/// `any.proto` defines `Any` alone, so nothing else of `google.protobuf`
+/// is generated; protoc finds it among its own includes. Its comments are
+/// left out: their code blocks are other languages', which rustdoc would
+/// run as Rust doctests.
+fn compile_any(root: &Path) {
+    prost_build::Config::new()
+        .compile_well_known_types()
+        .disable_comments(["."])
+        .enable_type_names()
+        .bytes(["."])
+        .compile_protos(&[GOOGLE_PROTOBUF_ANY_PROTO], std::slice::from_ref(&root))
+        .expect("prost: compile google.protobuf.Any");
 }
 
 /// Copies each proto to `$OUT_DIR/proto/<its path under root>` and lists

@@ -11,7 +11,7 @@ use crate::Code;
 fn any(name: &str, value: u8) -> Any {
     Any {
         type_url: format!("/test.{name}"),
-        value: vec![value],
+        value: vec![value].into(),
     }
 }
 
@@ -118,7 +118,7 @@ fn upcast_pages_round_trips_keyed_pages() {
             after.body,
             Some(Body::Event(Any {
                 type_url: format!("/test.{}2", ["A", "B", "C"][n]),
-                value: vec![100 + n as u8],
+                value: vec![100 + n as u8].into(),
             }))
         );
     }

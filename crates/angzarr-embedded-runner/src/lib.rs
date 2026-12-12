@@ -43,7 +43,7 @@ use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
 use angzarr_embedded::{
     Aggregate, Answer, DeadLetter, Failure, Handled, Kernel, OnRetryable, Payload, Recovery,
-    Registry, Rejected, Sampled, Store, Wait,
+    Registry, Sampled, Store, Wait,
 };
 use coded_diagnostic::Report;
 
@@ -190,17 +190,7 @@ impl<C: Clock, D: Delay + Jitter + Send> Runner<'_, C, D> {
         let answer = kernel(self.registry, self.retry, &waits)
             .handle::<A, _>(store, book, &sampled)
             .await;
-        let handled = answer.map(|answer| match answer {
-            Answer::Accepted(handled) => Ok(handled),
-            Answer::Refused(rejected) => Err(rejected),
-        });
-        let answered = match &handled {
-            Ok(Ok(handled)) => handled.dead_letters(),
-            Ok(Err(_)) => &[],
-            Err(failure) => failure.dead_letters(),
-        };
-        self.dead_letters.extend_from_slice(answered);
-        self.settled(handled)
+        self.settled(answer, Handled::dead_letters)
     }
 
     /// Run what `shape` makes of the `A` stream `stream`, as the kernel
@@ -227,17 +217,13 @@ impl<C: Clock, D: Delay + Jitter + Send> Runner<'_, C, D> {
             .handle_shaped::<A, _, _, _>(store, stream, &sampled, shape)
             .await;
         let shaped = shaped.map(|(answer, value)| match answer {
-            Some(Answer::Accepted(handled)) => Ok((Some(handled), value)),
-            Some(Answer::Refused(rejected)) => Err(rejected),
-            None => Ok((None, value)),
+            Some(Answer::Accepted(handled)) => Answer::Accepted((Some(handled), value)),
+            Some(Answer::Refused(rejected)) => Answer::Refused(rejected),
+            None => Answer::Accepted((None, value)),
         });
-        let answered = match &shaped {
-            Ok(Ok((Some(handled), _))) => handled.dead_letters(),
-            Ok(Ok((None, _)) | Err(_)) => &[],
-            Err(failure) => failure.dead_letters(),
-        };
-        self.dead_letters.extend_from_slice(answered);
-        self.settled(shaped)
+        self.settled(shaped, |(handled, _)| {
+            handled.as_ref().map_or(&[], Handled::dead_letters)
+        })
     }
 
     /// After the `failed`th failure (from 1, counted into `failed`) of
@@ -279,14 +265,22 @@ impl<C: Clock, D: Delay + Jitter + Send> Runner<'_, C, D> {
     /// What the kernel answered, as the use case reads it: its answer, or
     /// the aggregate's typed refusal; a retryable failure, which has had the
     /// kernel's retries, given up on at once ([`Unrun::GaveUp`]); any
-    /// other failure, [`Unrun::Failed`].
+    /// other failure, [`Unrun::Failed`]. The dead letters the call answered
+    /// (`letters` of an accepted answer, or the failure's) are gathered.
     fn settled<H, R: DomainMessage>(
-        &self,
-        handled: Result<Result<H, Rejected>, Failure<Infallible>>,
+        &mut self,
+        answer: Result<Answer<H>, Failure<Infallible>>,
+        letters: impl FnOnce(&H) -> &[DeadLetter],
     ) -> Result<Result<H, Refusal<R>>, Unrun> {
-        match handled {
-            Ok(Ok(handled)) => Ok(Ok(handled)),
-            Ok(Err(rejected)) => Ok(Err(Refusal {
+        let answered = match &answer {
+            Ok(Answer::Accepted(handled)) => letters(handled),
+            Ok(Answer::Refused(_)) => &[],
+            Err(failure) => failure.dead_letters(),
+        };
+        self.dead_letters.extend_from_slice(answered);
+        match answer {
+            Ok(Answer::Accepted(handled)) => Ok(Ok(handled)),
+            Ok(Answer::Refused(rejected)) => Ok(Err(Refusal {
                 rejection: rejected.refusal::<R>(),
                 report: rejected.report().clone(),
             })),

@@ -516,7 +516,7 @@ impl<D: Aggregate> Stream<D> {
         Self::check_aggregate(&cover)?;
         let any = snapshot.state.clone().unwrap_or_default();
         let state = if type_name(&any.type_url) == <D::State as State>::Anchor::full_name() {
-            <D::State as State>::Anchor::decode(&any.value[..])
+            <D::State as State>::Anchor::decode(any.value.clone())
                 .map_err(|error| PayloadError::Decode {
                     type_url: any.type_url.clone(),
                     error,

@@ -23,8 +23,19 @@
 //! 14.104), a key travelling as its value's full name, `as_str_name()`,
 //! never its number, with its args and its [`ReasonSurface`] generated from
 //! its option. Every message implements [`prost::Name`] with no type-name
-//! aggregate, so `prost_types::Any::from_msg` yields type URLs of the form
+//! aggregate, so [`Any::from_msg`] yields type URLs of the form
 //! `/io.angzarr.v1.EventPage`.
+//!
+//! [`Any`] (`google::protobuf::Any`) is generated here, not taken from
+//! prost-types, so its `value` is a [`bytes::Bytes`]: a payload passes
+//! through undecoded and uncopied. Decoded from a `Bytes` buffer it is a
+//! slice of that buffer, and every clone of a page or book (one per
+//! consumer of a fan-out) shares the payload's one allocation. Every
+//! angzarr message that carries a payload holds this `Any`; the sibling
+//! proto crates extern-path `.google.protobuf.Any` onto it. The other
+//! well-known types (`Timestamp`, `Duration`, the descriptors) are
+//! prost-types'. A `prost_types::Any` (an application's own message field)
+//! converts either way with `From`, at that edge.
 //!
 //! [`google::rpc::Code`] is the vendored googleapis status code (decision
 //! 14.104), the type of a key's declared status.
@@ -77,8 +88,15 @@ pub mod io {
 }
 
 /// The vendored googleapis types core's protos import: `google.rpc.Code`,
-/// the type of a reason key's `grpc_status` (decision 14.104).
+/// the type of a reason key's `grpc_status` (decision 14.104); and the
+/// well-known `google.protobuf.Any`, generated with a `Bytes` value.
 pub mod google {
+    /// The well-known `Any`: a payload's type URL and its encoded bytes
+    /// (google/protobuf/any.proto).
+    pub mod protobuf {
+        include!(concat!(env!("OUT_DIR"), "/google.protobuf.rs"));
+    }
+
     pub mod rpc {
         // googleapis' comments are prose, not rustdoc lists.
         #[allow(clippy::doc_overindented_list_items, clippy::doc_lazy_continuation)]
@@ -100,6 +118,7 @@ pub enum ReasonSurface {
     Readiness,
 }
 
+pub use google::protobuf::Any;
 pub use io::angzarr::v1;
 
 /// The encoded `google.protobuf.FileDescriptorSet` of every file this
@@ -132,6 +151,7 @@ pub fn reason_key_args(key: &str) -> Option<&'static [&'static str]> {
         .map(v1::AngzarrReason::args)
 }
 
+mod any;
 mod diagnostic;
 pub mod ids;
 pub mod protos;

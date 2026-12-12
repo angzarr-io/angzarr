@@ -435,7 +435,7 @@ impl Coordinator {
                 sequence: Some(Sequence::at(sequence)),
                 body: Some(event_page::Body::Event(Any {
                     type_url: self.type_url(&cover.aggregate, name),
-                    value: Vec::new(),
+                    value: Default::default(),
                 })),
                 // Recorded in the stream's root's correlation, as every
                 // stored event is recorded in one.
@@ -456,7 +456,7 @@ impl Coordinator {
             sequence: Some(Sequence::at(head)),
             body: Some(event_page::Body::Event(Any {
                 type_url: self.type_url(&cover.aggregate, name),
-                value: Vec::new(),
+                value: Default::default(),
             })),
             meta: Some(meta),
         };
@@ -494,7 +494,7 @@ impl Coordinator {
             sequence: Some(Sequence::at(sequence)),
             state: Some(Any {
                 type_url: state_type.to_string(),
-                value: b"given".to_vec(),
+                value: b"given".to_vec().into(),
             }),
             rules_version: rules_version.to_string(),
         };
@@ -565,7 +565,7 @@ impl Coordinator {
     pub(crate) fn command(&mut self, cover: &Cover, name: &str) -> CommandBook {
         let payload = Any {
             type_url: self.type_url(&cover.aggregate, name),
-            value: Vec::new(),
+            value: Default::default(),
         };
         self.business(&cover.aggregate).sent(name);
         self.inputs += 1;
@@ -589,7 +589,7 @@ impl Coordinator {
     pub(crate) fn fact(&mut self, cover: &Cover, name: &str, external_id: &str) -> ReferenceBook {
         let payload = Any {
             type_url: self.type_url(&cover.aggregate, name),
-            value: Vec::new(),
+            value: Default::default(),
         };
         let origin = FactOrigin {
             external_id: external_id.to_string(),

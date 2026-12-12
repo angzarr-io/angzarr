@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use prost_types::Any;
+use angzarr_proto::Any;
 
 use crate::cpb;
 use crate::error::{AngzarrReason, HandlerError, Refusal};
@@ -18,7 +18,7 @@ use crate::type_url;
 fn typed(fq: &str) -> Any {
     Any {
         type_url: type_url(fq),
-        value: vec![],
+        value: Default::default(),
     }
 }
 

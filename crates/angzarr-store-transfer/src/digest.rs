@@ -148,7 +148,7 @@ pub fn compare_digests<R1: BufRead, R2: BufRead>(
 
 /// Each stream of `digest`, decoded: by its cover's bytes, its cover,
 /// head and state.
-type Streams = BTreeMap<Vec<u8>, (Cover, u64, Option<prost_types::Any>)>;
+type Streams = BTreeMap<Vec<u8>, (Cover, u64, Option<angzarr_ports::angzarr_proto::Any>)>;
 
 fn streams(decoder: &Decoder<'_>, digest: Digest<v3::Cover>) -> Result<Streams, ImportError> {
     let mut streams = BTreeMap::new();

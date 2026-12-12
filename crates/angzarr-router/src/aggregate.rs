@@ -39,7 +39,7 @@
 
 use std::collections::HashMap;
 
-use prost_types::Any;
+use angzarr_proto::Any;
 
 use crate::cpb;
 use crate::error::{
@@ -150,7 +150,7 @@ impl<S> std::fmt::Debug for Emit<S> {
 /// use angzarr_router::aggregate::FactEmit;
 /// use angzarr_router::error::{HandlerError, Refusal};
 /// let _ = FactEmit::<()>::none().then(|_, _| {
-///     Err(HandlerError::from(Refusal::new(prost_types::Any::default())))
+///     Err(HandlerError::from(Refusal::new(angzarr_proto::Any::default())))
 /// });
 /// ```
 ///
@@ -159,7 +159,7 @@ impl<S> std::fmt::Debug for Emit<S> {
 /// ```compile_fail
 /// use angzarr_router::aggregate::FactEmit;
 /// use angzarr_router::error::Refusal;
-/// let _ = FactEmit::<()>::none().then(|_, _| Err(Refusal::new(prost_types::Any::default())));
+/// let _ = FactEmit::<()>::none().then(|_, _| Err(Refusal::new(angzarr_proto::Any::default())));
 /// ```
 ///
 /// and a step cannot return a command's [`Emit`]:

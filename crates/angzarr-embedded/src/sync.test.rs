@@ -116,7 +116,7 @@ impl View {
 fn counted(name: &str, count: usize) -> crate::Any {
     crate::Any {
         type_url: format!("type.googleapis.com/test.{name}.Count"),
-        value: vec![count as u8],
+        value: vec![count as u8].into(),
     }
 }
 

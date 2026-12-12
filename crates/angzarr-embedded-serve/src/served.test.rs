@@ -36,7 +36,7 @@ const SUMMARY: &str = "table-summary";
 fn any(type_name: &str) -> Any {
     Any {
         type_url: format!("type.googleapis.com/{type_name}"),
-        value: Vec::new(),
+        value: Default::default(),
     }
 }
 

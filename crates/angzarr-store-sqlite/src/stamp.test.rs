@@ -18,9 +18,9 @@ const ROOT: [u8; 16] = [1; 16];
 
 fn old_page(sequence: u64) -> v0::EventPage {
     v0::EventPage {
-        payload: Some(prost_types::Any {
+        payload: Some(angzarr_ports::angzarr_proto::Any {
             type_url: "/t.v1.Added".into(),
-            value: vec![1],
+            value: vec![1].into(),
         }),
         meta: Some(v0::EventMeta {
             command_id: Some(v0::Uuid {
@@ -63,9 +63,9 @@ async fn before_the_stamp(path: &std::path::Path, pages: &[Vec<u8>], snapshot: b
     if snapshot {
         let old = v0::Snapshot {
             sequence: 1,
-            state: Some(prost_types::Any {
+            state: Some(angzarr_ports::angzarr_proto::Any {
                 type_url: "/t.v1.State".into(),
-                value: vec![9],
+                value: vec![9].into(),
             }),
             rules_version: "1".into(),
         };
@@ -348,9 +348,9 @@ async fn put_snapshot(path: &std::path::Path, root: u8, bytes: Vec<u8>) {
 fn old_snapshot() -> v0::Snapshot {
     v0::Snapshot {
         sequence: 1,
-        state: Some(prost_types::Any {
+        state: Some(angzarr_ports::angzarr_proto::Any {
             type_url: "/t.v1.State".into(),
-            value: vec![9],
+            value: vec![9].into(),
         }),
         rules_version: "1".into(),
     }

@@ -459,7 +459,7 @@ impl Counts {
 pub struct Digested {
     pub cover: Cover,
     pub head: u64,
-    pub state: Option<prost_types::Any>,
+    pub state: Option<angzarr_ports::angzarr_proto::Any>,
 }
 
 /// Write the re-fold digest of `streams`: its header (`{"header":

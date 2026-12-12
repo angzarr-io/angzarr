@@ -47,7 +47,7 @@ fn sit_down(n: u8) -> CommandBook {
         page: Some(CommandPage {
             payload: Some(Any {
                 type_url: "/test.player.v1.SitDown".to_string(),
-                value: Vec::new(),
+                value: Default::default(),
             }),
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
@@ -595,7 +595,7 @@ mod fixtures {
     pub fn any(type_url: &str) -> Any {
         Any {
             type_url: type_url.to_string(),
-            value: Vec::new(),
+            value: Default::default(),
         }
     }
 

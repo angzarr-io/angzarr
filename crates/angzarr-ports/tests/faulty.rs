@@ -510,7 +510,7 @@ async fn the_outbox_passes_through() {
     let entry = OutboxEntry {
         id,
         origin: "relay".to_string(),
-        message: prost_types::Any::default(),
+        message: angzarr_proto::Any::default(),
         edition: None,
     };
     let positions = [Mark {

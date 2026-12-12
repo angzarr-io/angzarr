@@ -178,30 +178,30 @@ pub struct CodedError {
 ///
 /// Its display is that key, never English (decision 14.37).
 #[derive(Debug, Clone, PartialEq)]
-pub struct Refusal(prost_types::Any);
+pub struct Refusal(angzarr_proto::Any);
 
 impl Refusal {
     /// The refusal `packed` (an `Any` of one of the command's `refuses`
     /// types), as generated code packs it.
-    pub fn new(packed: prost_types::Any) -> Self {
+    pub fn new(packed: angzarr_proto::Any) -> Self {
         Refusal(packed)
     }
 
     /// `message` packed under the canonical type-URL prefix.
     pub fn of<M: prost::Message + prost::Name>(message: &M) -> Self {
-        Refusal(prost_types::Any {
+        Refusal(angzarr_proto::Any {
             type_url: M::type_url(),
-            value: message.encode_to_vec(),
+            value: message.encode_to_vec().into(),
         })
     }
 
     /// The packed refusal.
-    pub fn packed(&self) -> &prost_types::Any {
+    pub fn packed(&self) -> &angzarr_proto::Any {
         &self.0
     }
 
     /// The packed refusal, owned.
-    pub fn into_packed(self) -> prost_types::Any {
+    pub fn into_packed(self) -> angzarr_proto::Any {
         self.0
     }
 
@@ -265,7 +265,7 @@ impl From<CodedError> for HandlerError {
 ///
 /// ```compile_fail
 /// use angzarr_router::error::{Bug, Refusal};
-/// let _ = Bug::coded(Refusal::new(prost_types::Any::default()), []);
+/// let _ = Bug::coded(Refusal::new(angzarr_proto::Any::default()), []);
 /// ```
 ///
 /// nor the error itself (the representation is private):

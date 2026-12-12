@@ -26,9 +26,9 @@ use std::future::Future;
 use std::pin::Pin;
 
 use angzarr_proto::v1::{CommandBook, DeliveryOutcome, EventBook, ReferenceBook};
+use angzarr_proto::Any;
 use angzarr_router::error::CodedError;
 use angzarr_router::router::DynCommandHandler;
-use prost_types::Any;
 
 /// What a coordinator answers for one input, in core's messages, as
 /// `CommandHandlerCoordinatorService.Handle` and `Record` answer it (the

@@ -53,7 +53,7 @@ pub use angzarr_proto_component::v1 as cpb;
 pub use angzarr_proto;
 pub use angzarr_proto_component;
 
-use prost_types::Any;
+use angzarr_proto::Any;
 
 /// angzarr's canonical type-URL prefix: a bare `/` (the empty type-domain
 /// the `Any` spec blesses, and prost's `Name::type_url()` default). The

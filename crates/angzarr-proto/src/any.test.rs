@@ -1,0 +1,76 @@
+//! Why: the generated `Any` exists so a payload is shared, not copied, as
+//! it passes through. These pin that: a clone (each consumer's copy of a
+//! page) and a decode from a `Bytes` buffer both alias the payload's one
+//! allocation, and packing and the prost-types conversions keep the bytes
+//! and the type URL.
+
+use bytes::Bytes;
+use prost::Message;
+
+use super::*;
+use crate::v1::{EventPage, Uuid};
+
+fn packed() -> Any {
+    Any::from_msg(&Uuid {
+        value: Bytes::from_static(&[7; 16]),
+    })
+    .expect("pack")
+}
+
+/// A cloned `Any` is a refcount on the same payload: a copy here would
+/// make every fan-out cost the payload's size per consumer.
+#[test]
+fn a_clone_shares_the_payload() {
+    let any = packed();
+    let clone = any.clone();
+    assert_eq!(any.value.as_ptr(), clone.value.as_ptr());
+}
+
+/// A page decoded from a `Bytes` buffer holds its payload as a slice of
+/// that buffer: the read's bytes are the payload's, never copied out.
+#[test]
+fn a_page_decoded_from_bytes_slices_the_buffer() {
+    let payload = vec![42u8; 4096];
+    let page = EventPage {
+        body: Some(crate::v1::event_page::Body::Event(Any {
+            type_url: "type.googleapis.com/test.Big".into(),
+            value: payload.clone().into(),
+        })),
+        ..EventPage::default()
+    };
+    let buffer = Bytes::from(page.encode_to_vec());
+    let decoded = EventPage::decode(buffer.clone()).expect("decode");
+    let Some(crate::v1::event_page::Body::Event(any)) = decoded.body else {
+        panic!("an event page");
+    };
+    assert_eq!(any.value, payload);
+    let within = buffer.as_ptr_range();
+    assert!(
+        within.contains(&any.value.as_ptr()),
+        "the payload is a slice of the read buffer"
+    );
+}
+
+/// `from_msg` names the message's type and encodes it, as prost-types'
+/// `Any::from_msg` does, so packed payloads read the same either way.
+#[test]
+fn from_msg_matches_prost_types() {
+    let id = Uuid {
+        value: Bytes::from_static(&[7; 16]),
+    };
+    let ours = Any::from_msg(&id).expect("pack");
+    let theirs = prost_types::Any::from_msg(&id).expect("pack");
+    assert_eq!(ours.type_url, theirs.type_url);
+    assert_eq!(ours.value, theirs.value);
+    assert_eq!(Uuid::decode(ours.value).expect("decode"), id);
+}
+
+/// The edge conversions keep type URL and bytes, both ways.
+#[test]
+fn converts_to_and_from_prost_types() {
+    let ours = packed();
+    let theirs = prost_types::Any::from(ours.clone());
+    assert_eq!(theirs.type_url, ours.type_url);
+    assert_eq!(theirs.value, ours.value.to_vec());
+    assert_eq!(Any::from(theirs), ours);
+}

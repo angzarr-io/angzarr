@@ -35,7 +35,7 @@ use coded_diagnostic::Diagnostic;
 fn any(type_url: &str) -> Any {
     Any {
         type_url: type_url.to_string(),
-        value: Vec::new(),
+        value: Default::default(),
     }
 }
 

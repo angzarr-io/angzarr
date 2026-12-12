@@ -78,9 +78,10 @@ use std::fmt;
 
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventRef, FactOrigin, Uuid};
+use angzarr_proto::Any;
 use angzarr_router::cpb;
 use angzarr_router::error::HandlerError;
-use prost_types::{Any, Timestamp};
+use prost_types::Timestamp;
 
 use super::aggregate::Aggregate;
 use super::error::PayloadError;
@@ -1215,7 +1216,7 @@ pub fn decode_message<T: DomainMessage>(any: &Any) -> Result<Option<T>, PayloadE
     if super::payload::type_name(&any.type_url) != <T::Wire as prost::Name>::full_name() {
         return Ok(None);
     }
-    let wire = <T::Wire as prost::Message>::decode(&any.value[..]).map_err(|error| {
+    let wire = <T::Wire as prost::Message>::decode(any.value.clone()).map_err(|error| {
         PayloadError::Decode {
             type_url: any.type_url.clone(),
             error,

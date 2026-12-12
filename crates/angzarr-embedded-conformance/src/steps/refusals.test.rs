@@ -37,7 +37,7 @@ fn insufficient_funds(available: u64, requested: u64) -> Any {
     }
     Any {
         type_url: payload("wallet", "InsufficientFunds").type_url,
-        value,
+        value: value.into(),
     }
 }
 

@@ -6,8 +6,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use angzarr_proto::Any;
 use prost::Message;
-use prost_types::Any;
 
 use crate::cpb;
 use crate::error::{AngzarrReason, HandlerError, Refusal};
@@ -18,7 +18,7 @@ use crate::rebuild::Rebuilder;
 use crate::test_support::*;
 
 fn aggregate_of(any: &Any) -> String {
-    pb::Cover::decode(any.value.as_slice())
+    pb::Cover::decode(any.value.clone())
         .expect("a cover")
         .aggregate
 }

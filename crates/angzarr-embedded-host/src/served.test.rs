@@ -46,7 +46,7 @@ pub const TOKEN: &str = "runner-secret";
 pub fn any(type_url: &str) -> Any {
     Any {
         type_url: format!("type.googleapis.com/{type_url}"),
-        value: Vec::new(),
+        value: Default::default(),
     }
 }
 
@@ -54,7 +54,7 @@ pub fn any(type_url: &str) -> Any {
 pub fn table_full() -> Any {
     Any {
         type_url: format!("type.googleapis.com/{TABLE_FULL}"),
-        value: vec![6],
+        value: vec![6].into(),
     }
 }
 

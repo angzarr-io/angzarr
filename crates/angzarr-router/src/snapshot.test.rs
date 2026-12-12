@@ -8,8 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use angzarr_proto::Any;
 use prost::Message;
-use prost_types::Any;
 
 use crate::aggregate::{AggregateDispatch, Emit, FactEmit};
 use crate::cpb;
@@ -32,7 +32,7 @@ impl prost::Name for Items {
 
 fn items_rebuilder() -> Rebuilder<Items> {
     Rebuilder::of_message().apply(&cover_full_name(), |s: &mut Items, any| {
-        let key = pb::Cover::decode(any.value.as_slice())?.aggregate;
+        let key = pb::Cover::decode(any.value.clone())?.aggregate;
         *s.items.entry(key).or_default() += 1;
         Ok(())
     })
@@ -45,7 +45,8 @@ fn image(pairs: &[(&str, u32)]) -> Any {
         value: Items {
             items: pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
         }
-        .encode_to_vec(),
+        .encode_to_vec()
+        .into(),
     }
 }
 
@@ -56,7 +57,7 @@ fn items(rebuilder: Rebuilder<Items>) -> AggregateDispatch<Items> {
     AggregateDispatch::new("items", "items", rebuilder)
         .with_rules_version("7")
         .on_command("test.Bump", |cmd, _state, _cctx| {
-            let key = pb::Cover::decode(cmd.value.as_slice()).unwrap().aggregate;
+            let key = pb::Cover::decode(cmd.value.clone()).unwrap().aggregate;
             Ok(Emit::of([cover_any(&key)]))
         })
         .on_command("test.Nothing", |_cmd, _state, _cctx| Ok(Emit::none()))
@@ -65,7 +66,7 @@ fn items(rebuilder: Rebuilder<Items>) -> AggregateDispatch<Items> {
         })
         .on_fact("test.Note", |fact, _state, _cctx| {
             Ok(FactEmit::of([
-                cover_any(&pb::Cover::decode(fact.value.as_slice()).unwrap().aggregate),
+                cover_any(&pb::Cover::decode(fact.value.clone()).unwrap().aggregate),
                 cover_any("flag"),
             ]))
         })

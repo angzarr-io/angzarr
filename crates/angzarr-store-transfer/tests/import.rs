@@ -10,6 +10,7 @@ use angzarr_ports::angzarr_proto::v1::event_page::Body;
 use angzarr_ports::angzarr_proto::v1::{
     AngzarrDeadLetter, Diagnostic, EventMeta, EventPage, FactOrigin, Sequence, Snapshot,
 };
+use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, DeadLetter, DeadLetterAt, EventStore, Export, Import, ImportRow, Imported,
@@ -20,7 +21,7 @@ use angzarr_store_transfer::{
     check, descriptor_pool, export, import, upgrade, DescriptorPool, ImportError, SCHEMA_VERSION,
 };
 use prost::Message;
-use prost_types::{Any, Timestamp};
+use prost_types::Timestamp;
 use serde_json::{json, Value};
 use tidemark::MigrateError;
 
@@ -45,7 +46,8 @@ fn origin(id: &str) -> Any {
             external_id: id.to_string(),
             description: "test".to_string(),
         }
-        .encode_to_vec(),
+        .encode_to_vec()
+        .into(),
     }
 }
 

@@ -45,7 +45,7 @@ struct Typed {
     /// Whether a snapshot's state, of the anchor's type, is one a fresh
     /// `D::State` restores ([`State::restore`]): a state that takes no
     /// snapshots restores none.
-    restores: Box<dyn Fn(&prost_types::Any) -> bool + Send + Sync>,
+    restores: Box<dyn Fn(&angzarr_proto::Any) -> bool + Send + Sync>,
 }
 
 /// A factory of `S`.
@@ -168,7 +168,7 @@ impl ProcessManagerEntry {
     pub(crate) fn owns(
         &self,
         input_type: &str,
-        event: &prost_types::Any,
+        event: &angzarr_proto::Any,
     ) -> Result<(), angzarr_router::error::CodedError> {
         use angzarr_proto::v1::reason_args as args;
         let event_type = super::payload::type_name(&event.type_url);
@@ -278,11 +278,11 @@ impl Registry {
         self.catalog.list_aggregate(descriptor, Some(upcasting))?;
         let table = route::table::<D>(Arc::clone(&fresh), &rules_version);
         let probe = Arc::clone(&fresh);
-        let restores = move |any: &prost_types::Any| {
+        let restores = move |any: &angzarr_proto::Any| {
             use prost::Message;
             let anchor = <<D::State as State>::Anchor as prost::Name>::full_name();
             super::payload::type_name(&any.type_url) == anchor
-                && <D::State as State>::Anchor::decode(&any.value[..])
+                && <D::State as State>::Anchor::decode(any.value.clone())
                     .is_ok_and(|wire| probe().restore(wire).is_ok())
         };
         let handler = Handler {
