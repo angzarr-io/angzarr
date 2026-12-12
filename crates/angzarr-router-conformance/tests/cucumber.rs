@@ -149,7 +149,7 @@ async fn refused_carrying(w: &mut CounterWorld, n: u32) {
         "test.counter.ValueNotPositive"
     );
     assert_eq!(
-        conf::counter::ValueNotPositive::decode(typed.value.as_slice()).unwrap(),
+        conf::counter::ValueNotPositive::decode(typed.value.clone()).unwrap(),
         conf::counter::ValueNotPositive { n }
     );
 }

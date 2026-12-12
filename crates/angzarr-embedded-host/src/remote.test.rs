@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use crate::rpc::google_rpc::{ErrorInfo, Status as RpcStatus, ERROR_INFO_TYPE_URL};
 use angzarr_embedded::{class, Class};
 use angzarr_proto::v1::reason_args as args;
+use angzarr_proto::Any;
 use angzarr_router::error::AngzarrReason;
 use angzarr_router::error::GrpcCode;
 use prost::Message;
-use prost_types::Any;
 use tonic::Code;
 
 use super::*;
@@ -17,7 +17,8 @@ pub(crate) fn status_with_details(code: Code, message: &str, details: Vec<Any>) 
     let rpc = RpcStatus {
         code: code as i32,
         message: message.to_string(),
-        details,
+        // tonic-types' `Status` holds prost-types' `Any`.
+        details: details.into_iter().map(Into::into).collect(),
     };
     tonic::Status::with_details(code, message, rpc.encode_to_vec().into())
 }
@@ -33,14 +34,14 @@ pub(crate) fn error_info(reason: &str, metadata: &[(&str, &str)]) -> Any {
     };
     Any {
         type_url: ERROR_INFO_TYPE_URL.to_string(),
-        value: info.encode_to_vec(),
+        value: info.encode_to_vec().into(),
     }
 }
 
 fn refusal() -> Any {
     Any {
         type_url: "/examples.blackjack.TableFull".to_string(),
-        value: vec![8, 6],
+        value: vec![8, 6].into(),
     }
 }
 

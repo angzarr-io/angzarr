@@ -1702,7 +1702,7 @@ fn outbox_entries(rows: Vec<SqliteRow>) -> Result<Vec<OutboxEntry>, StoreError> 
         entries.push(OutboxEntry {
             id: rows::stream_root(&id)?,
             origin: row.try_get(1).map_err(unavailable)?,
-            message: prost_types::Any::decode(message.as_slice())
+            message: angzarr_ports::angzarr_proto::Any::decode(prost::bytes::Bytes::from(message))
                 .map_err(|e| StoreError::Unavailable(undecodable(e)))?,
             edition: row.try_get(3).map_err(unavailable)?,
         });

@@ -28,7 +28,7 @@
 
 use std::collections::HashMap;
 
-use prost_types::Any;
+use angzarr_proto::Any;
 
 use crate::cpb;
 use crate::error::{call_handler, AngzarrReason, CodedError, HandlerError};

@@ -59,7 +59,7 @@ const ORDER_1: &str = "order/0a000000-0000-0000-0000-000000000001";
 fn any(type_url: &str) -> Any {
     Any {
         type_url: type_url.to_string(),
-        value: Vec::new(),
+        value: Default::default(),
     }
 }
 

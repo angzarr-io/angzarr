@@ -37,8 +37,9 @@ use angzarr_proto::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventRef,
     FactOrigin, FactPage, Handling, Produced, ReferenceBook, Sequence, Uuid,
 };
+use angzarr_proto::Any;
 use coded_diagnostic::{code, Arg, Diagnostic};
-use prost_types::{Any, Timestamp};
+use prost_types::Timestamp;
 
 use super::catalog::Catalog;
 

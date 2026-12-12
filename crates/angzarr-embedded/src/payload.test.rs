@@ -52,7 +52,7 @@ fn payloads_are_any_packed_by_their_prost_name() {
     );
     let garbled = Any {
         type_url: "/toy.account.v1.Deposited".to_string(),
-        value: vec![0xff],
+        value: vec![0xff].into(),
     };
     assert!(matches!(
         AccountEvent::from_any(&garbled),
@@ -68,7 +68,7 @@ fn an_aggregate_that_takes_no_facts_decodes_none() {
     assert_eq!(
         <Infallible as Payload>::from_any(&crate::Any {
             type_url: "/a.B".to_string(),
-            value: Vec::new(),
+            value: Default::default(),
         })
         .err(),
         Some(crate::PayloadError::UnknownType {
@@ -147,7 +147,7 @@ fn decode_as_refuses_bytes_that_do_not_decode() {
 
     let any = Any {
         type_url: "/toy.wire.v1.Stamped".to_string(),
-        value: vec![0x0a],
+        value: vec![0x0a].into(),
     };
     assert!(matches!(
         decode_as::<Stamped, StampedAggregate>(&any),

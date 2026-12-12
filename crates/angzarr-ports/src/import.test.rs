@@ -22,9 +22,9 @@ fn edition_cover(name: &'static str) -> Cover {
 fn event(sequence: u64) -> EventPage {
     EventPage {
         sequence: Some(Sequence::at(sequence)),
-        body: Some(event_page::Body::Event(prost_types::Any {
+        body: Some(event_page::Body::Event(angzarr_proto::Any {
             type_url: "/app.E".to_string(),
-            value: vec![sequence as u8],
+            value: vec![sequence as u8].into(),
         })),
         meta: None,
     }

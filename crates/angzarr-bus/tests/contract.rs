@@ -24,7 +24,7 @@ use angzarr_bus::{
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, StoreError};
 use angzarr_proto::v1::{event_page, Cover, EventPage, EventRef};
-use prost_types::Any;
+use angzarr_proto::Any;
 
 /// The store as the reference run's live feed: what is committed is
 /// delivered from the store, so a commit publishes nothing.

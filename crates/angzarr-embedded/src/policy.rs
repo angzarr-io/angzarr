@@ -43,12 +43,12 @@ use angzarr_proto::v1::{
     ComponentKind, Cover, EventBook, EventMeta, EventPage, EventRef, FactPage, Produced,
     ReferenceBook, Sequence, Uuid,
 };
+use angzarr_proto::Any;
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_router::policy::{PolicyDispatch, RefusalContext};
 use angzarr_router::router::PolicyComponent as _;
 use coded_diagnostic::Report;
-use prost_types::Any;
 
 use super::aggregate::Aggregate;
 use super::catalog::Catalog;
@@ -215,13 +215,13 @@ pub(crate) fn check_refusal_outputs(
 /// destination's Handle, a fact for its Record.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum OutputBody {
-    Command(prost_types::Any),
-    Fact(prost_types::Any),
+    Command(angzarr_proto::Any),
+    Fact(angzarr_proto::Any),
 }
 
 impl OutputBody {
     /// The payload, either arm.
-    pub(crate) fn payload(&self) -> &prost_types::Any {
+    pub(crate) fn payload(&self) -> &angzarr_proto::Any {
         match self {
             OutputBody::Command(any) | OutputBody::Fact(any) => any,
         }
@@ -582,9 +582,9 @@ impl Order {
         use prost::{Message as _, Name as _};
         let name = type_name(&packed.type_url);
         let input = if name == CommandBook::full_name() {
-            Input::Command(CommandBook::decode(&packed.value[..]).ok()?)
+            Input::Command(CommandBook::decode(packed.value.clone()).ok()?)
         } else if name == ReferenceBook::full_name() {
-            Input::Fact(ReferenceBook::decode(&packed.value[..]).ok()?)
+            Input::Fact(ReferenceBook::decode(packed.value.clone()).ok()?)
         } else {
             return None;
         };

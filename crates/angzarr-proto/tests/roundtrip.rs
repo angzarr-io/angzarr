@@ -25,10 +25,10 @@ fn uuid(byte: u8) -> Uuid {
     }
 }
 
-fn any(type_url: &str, value: &[u8]) -> prost_types::Any {
-    prost_types::Any {
+fn any(type_url: &str, value: &[u8]) -> angzarr_proto::Any {
+    angzarr_proto::Any {
         type_url: type_url.into(),
-        value: value.to_vec(),
+        value: value.to_vec().into(),
     }
 }
 
@@ -394,7 +394,7 @@ fn a_snapshot_records_its_state_and_rules_version_in_fields_one_to_three() {
     );
     assert_eq!(
         Snapshot {
-            state: Some(prost_types::Any::default()),
+            state: Some(angzarr_proto::Any::default()),
             ..Snapshot::default()
         }
         .encode_to_vec(),
@@ -620,9 +620,9 @@ fn type_names_are_io_angzarr_v1() {
     // is prost's default when no type-name aggregate is configured.
     assert_eq!(EventPage::type_url(), "/io.angzarr.v1.EventPage");
     let b = book(produced_command());
-    let packed = prost_types::Any::from_msg(&b).expect("pack");
+    let packed = angzarr_proto::Any::from_msg(&b).expect("pack");
     assert_eq!(packed.type_url, "/io.angzarr.v1.CommandBook");
-    assert_eq!(packed.to_msg::<CommandBook>().expect("unpack"), b);
+    assert_eq!(CommandBook::decode(packed.value).expect("unpack"), b);
 }
 
 // Decision 14.91: a fact is declared by its own option, never by a flag on

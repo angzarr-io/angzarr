@@ -53,7 +53,7 @@ fn cover(aggregate: &str) -> Cover {
 fn any(type_url: &str) -> Any {
     Any {
         type_url: type_url.to_string(),
-        value: Vec::new(),
+        value: Default::default(),
     }
 }
 
@@ -472,7 +472,7 @@ fn a_refusal_of_a_remote_policys_command_is_answered_by_its_on_refused() {
     );
     let released = Any {
         type_url: SEAT_RELEASED.to_string(),
-        value: HOLD_TOO_MUCH.as_bytes().to_vec(),
+        value: HOLD_TOO_MUCH.as_bytes().to_vec().into(),
     };
     assert_eq!(
         payloads(&store, &cover("table")),

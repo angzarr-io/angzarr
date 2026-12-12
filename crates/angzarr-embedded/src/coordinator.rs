@@ -52,7 +52,8 @@ use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
 
 use angzarr_proto::v1::reason_args as args;
-use prost_types::{Any, Timestamp};
+use angzarr_proto::Any;
+use prost_types::Timestamp;
 
 use super::aggregate::Aggregate;
 use super::catalog::Declares;

@@ -171,9 +171,9 @@ fn pm_answered_with(label: &str) -> cpb::ProcessManagerResponse {
 
 fn projected(label: &str) -> cpb::ProjectResponse {
     cpb::ProjectResponse {
-        projection: Some(prost_types::Any {
+        projection: Some(angzarr_router::angzarr_proto::Any {
             type_url: angzarr_router::type_url(label),
-            value: vec![],
+            value: Default::default(),
         }),
     }
 }
@@ -189,10 +189,10 @@ fn reacted() -> cpb::ReactResponse {
     }
 }
 
-fn stock_unreserved() -> prost_types::Any {
-    prost_types::Any {
+fn stock_unreserved() -> angzarr_router::angzarr_proto::Any {
+    angzarr_router::angzarr_proto::Any {
         type_url: angzarr_router::type_url("orders.v1.StockUnreserved"),
-        value: vec![],
+        value: Default::default(),
     }
 }
 

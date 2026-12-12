@@ -1494,11 +1494,11 @@ mod rules_version {
                 answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                     events: vec![crate::Any {
                         type_url: "/orders.v1.ItemAdded".to_string(),
-                        value: Vec::new(),
+                        value: Default::default(),
                     }],
                     state: self.state.map(|type_url| crate::Any {
                         type_url: type_url.to_string(),
-                        value: Vec::new(),
+                        value: Default::default(),
                     }),
                 })),
                 rules_version: self.reported.to_string(),
@@ -1553,7 +1553,7 @@ mod rules_version {
             cover("order", 1),
             crate::Any {
                 type_url: "/orders.v1.AddItem".to_string(),
-                value: Vec::new(),
+                value: Default::default(),
             },
         )
         .id(1)
@@ -1682,9 +1682,9 @@ mod forks {
 
     fn page(type_url: &str) -> EventPage {
         EventPage {
-            body: Some(crate::v1::event_page::Body::Event(prost_types::Any {
+            body: Some(crate::v1::event_page::Body::Event(angzarr_proto::Any {
                 type_url: type_url.to_string(),
-                value: Vec::new(),
+                value: Default::default(),
             })),
             ..EventPage::default()
         }

@@ -183,7 +183,7 @@ impl NatsFeed<'_> {
     fn read(&self, message: jetstream::Message) -> Read {
         let prefix = &self.transport.settings.prefix;
         let stream = subject::stream(prefix, &message.subject);
-        let page = EventPage::decode(&message.payload[..]);
+        let page = EventPage::decode(message.payload.clone());
         let (Some(stream), Ok(page)) = (stream, page) else {
             return Read::Foreign(message);
         };

@@ -6,8 +6,8 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
+use angzarr_proto::Any;
 use prost::{Message, Name};
-use prost_types::Any;
 
 use crate::cpb;
 use crate::pb;
@@ -25,7 +25,7 @@ pub struct TestState {
 pub fn any_of<M: Message + prost::Name>(msg: &M) -> Any {
     Any {
         type_url: type_url(&M::full_name()),
-        value: msg.encode_to_vec(),
+        value: msg.encode_to_vec().into(),
     }
 }
 
@@ -76,7 +76,7 @@ pub fn book_of_covers(aggregates: &[&str]) -> pb::EventBook {
 pub fn corrupt_cover_any() -> Any {
     Any {
         type_url: format!("{TYPE_URL_PREFIX}{}", cover_full_name()),
-        value: vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+        value: vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF].into(),
     }
 }
 
@@ -84,7 +84,7 @@ pub fn corrupt_cover_any() -> Any {
 /// its aggregate.
 pub fn cover_applier(r: Rebuilder<TestState>) -> Rebuilder<TestState> {
     r.apply(&cover_full_name(), |s, payload| {
-        let c = pb::Cover::decode(payload.value.as_slice())?;
+        let c = pb::Cover::decode(payload.value.clone())?;
         s.applied.push(c.aggregate);
         Ok(())
     })

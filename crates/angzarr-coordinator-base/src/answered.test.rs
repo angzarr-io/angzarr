@@ -1,6 +1,6 @@
 use angzarr_proto::v1::{Cover, DeliveryOutcome, EventBook, Sequence};
 
-use prost_types::Any;
+use angzarr_proto::Any;
 
 use super::*;
 
@@ -51,7 +51,7 @@ fn an_unreported_answer_is_unspecified() {
 fn refusal() -> Any {
     Any {
         type_url: "type.googleapis.com/test.v1.InsufficientFunds".to_string(),
-        value: vec![1],
+        value: vec![1].into(),
     }
 }
 

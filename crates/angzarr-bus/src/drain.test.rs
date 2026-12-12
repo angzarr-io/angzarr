@@ -4,8 +4,8 @@
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{EventStore, Mark, PositionKey, PositionStore, StreamRef, Write};
 use angzarr_proto::v1::{event_page, Cover, EventPage, Sequence, Uuid};
+use angzarr_proto::Any;
 use coded_diagnostic::Report as Cause;
-use prost_types::Any;
 
 use super::*;
 use crate::{Failed, Outcome};

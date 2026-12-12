@@ -25,7 +25,8 @@ use angzarr_proto::v1::{
     event_page, meta_event, AngzarrDeadLetter, Cover, EditionEnded, EditionSummary, EventBook,
     EventMeta, EventPage, MetaEvent, Sequence, Snapshot,
 };
-use prost_types::{Any, Timestamp};
+use angzarr_proto::Any;
+use prost_types::Timestamp;
 
 use crate::error::StoreError;
 use crate::send::{MaybeSend, MaybeSync};

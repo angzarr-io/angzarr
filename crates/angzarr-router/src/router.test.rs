@@ -3,7 +3,7 @@
 //! (C-0060, C-0580) and dispatch to that component, on the component
 //! contract's messages (decision 14.118).
 
-use prost_types::Any;
+use angzarr_proto::Any;
 
 use crate::aggregate::{AggregateDispatch, Emit, FactEmit};
 use crate::cpb;
@@ -27,7 +27,7 @@ use crate::type_url;
 fn any_of_type(fq: &str) -> Any {
     Any {
         type_url: type_url(fq),
-        value: Vec::new(),
+        value: Default::default(),
     }
 }
 

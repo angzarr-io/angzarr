@@ -504,7 +504,7 @@ fn a_snapshot_is_usable_under_the_registered_major_and_minor() {
         sequence: Some(crate::v1::Sequence::at(3)),
         state: Some(crate::Any {
             type_url: "/toy.hello.v1.State".to_string(),
-            value: Vec::new(),
+            value: Default::default(),
         }),
         rules_version: rules.to_string(),
     };

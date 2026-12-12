@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{EventStore, Slice, Write};
 use angzarr_proto::v1::{event_page, Sequence, Uuid};
-use prost_types::Any;
+use angzarr_proto::Any;
 
 use super::*;
 
@@ -22,7 +22,7 @@ fn page(sequence: u64) -> EventPage {
         sequence: Some(Sequence::at(sequence)),
         body: Some(event_page::Body::Event(Any {
             type_url: "type.googleapis.com/angzarr.bus.test.Happened".to_string(),
-            value: Vec::new(),
+            value: Default::default(),
         })),
         ..EventPage::default()
     }

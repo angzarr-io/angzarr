@@ -34,7 +34,6 @@ angzarr-bus = { path = "../angzarr-bus", features = ["contract", "purge"] }
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", features = ["subscribe"] }
 angzarr-reads = { path = "../angzarr-reads" }
-prost-types = "0.14"
 angzarr-ports = { path = "../angzarr-ports", features = ["contract", "memory", "purge"] }
 mutants.workspace = true
 # The writer a test subscribes to: the services' tonic stubs served on

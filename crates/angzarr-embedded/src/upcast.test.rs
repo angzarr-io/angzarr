@@ -450,7 +450,7 @@ fn an_upcast_rule_reports_its_own_failure_and_bytes_it_cannot_read() {
     );
     let garbled = crate::Any {
         type_url: old.type_url.clone(),
-        value: vec![0x08],
+        value: vec![0x08].into(),
     };
     assert!(matches!(
         account_upcaster().upcast_event(&garbled),

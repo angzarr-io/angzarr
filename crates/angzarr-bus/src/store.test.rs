@@ -16,7 +16,7 @@ use angzarr_ports::{EventStore, Mark, PositionKey, PositionStore, StreamRef, Wri
 use angzarr_proto::v1::{
     event_page, meta_event, EditionCreated, EventPage, MetaEvent, Sequence, Uuid,
 };
-use prost_types::Any;
+use angzarr_proto::Any;
 
 use super::*;
 use crate::{Credit, Following};
@@ -59,7 +59,7 @@ fn page(sequence: u64) -> EventPage {
         sequence: Some(Sequence::at(sequence)),
         body: Some(event_page::Body::Event(Any {
             type_url: "type.googleapis.com/angzarr.bus.test.Happened".to_string(),
-            value: Vec::new(),
+            value: Default::default(),
         })),
         ..EventPage::default()
     }

@@ -1,4 +1,4 @@
-use prost_types::Any;
+use angzarr_proto::Any;
 
 use crate::v1::EventPage;
 use coded_diagnostic::code;
@@ -17,7 +17,7 @@ fn a_fold_that_fails_carries_its_cause_as_a_key_and_args() {
     let registry = registry();
     let stream = cover("account", 1);
     let mut corrupt = crate::pack(&account::Deposited { cents: 1 });
-    corrupt.value = vec![0xff, 0xff, 0xff];
+    corrupt.value = vec![0xff, 0xff, 0xff].into();
     let type_url = corrupt.type_url.clone();
     let request = HandleRequest {
         history: Some(crate::v1::EventBook {
@@ -64,7 +64,7 @@ fn a_refusal_goes_out_as_its_object_and_reads_back_keyed_by_its_type() {
 
     let object = Any {
         type_url: "type.googleapis.com/toy.meter.v1.MeterSealed".to_string(),
-        value: vec![1, 2],
+        value: vec![1, 2].into(),
     };
     let HandlerError::Refused(refusal) = rejection((), object.clone()) else {
         panic!("a rejection is the router's refusal");
@@ -147,7 +147,7 @@ fn a_stream_of_distinct_child_codes_leaks_nothing() {
     let answered = |n: usize| {
         let rejected = super::Rejected::of(Any {
             type_url: format!("type.googleapis.com/child.v1.Refused{n}"),
-            value: n.to_string().into_bytes(),
+            value: n.to_string().into_bytes().into(),
         });
         let shown = (
             rejected.to_string(),

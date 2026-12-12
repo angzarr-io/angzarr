@@ -1,7 +1,7 @@
 //! UpcasterDispatch: an upcaster's rules, answered keyed by sequence or
 //! NoSequence, never by position (decisions 14.96 and 14.97).
 
-use prost_types::Any;
+use angzarr_proto::Any;
 
 use crate::cpb;
 use crate::error::{AngzarrReason, HandlerError};
@@ -13,7 +13,7 @@ use crate::upcaster::UpcasterDispatch;
 fn typed(fq: &str, value: u8) -> Any {
     Any {
         type_url: type_url(fq),
-        value: vec![value],
+        value: vec![value].into(),
     }
 }
 
@@ -214,7 +214,7 @@ fn a_split_answers_its_parts_keyed_n_sub_with_the_count_on_part_zero() {
                 5,
                 Any {
                     type_url: type_url("orders.v1.Batch"),
-                    value: vec![1, 2, 3],
+                    value: vec![1, 2, 3].into(),
                 },
             ),
             sequenced_event_page(6, typed("orders.v1.ItemAdded", 9)),
@@ -251,7 +251,7 @@ fn a_split_into_no_parts_or_of_a_lone_payload_is_a_rule_bug() {
             aggregate: "order".to_string(),
             input: Some(cpb::upcast_request::Input::LonePayload(Any {
                 type_url: type_url("orders.v1.Batch"),
-                value: vec![1, 2],
+                value: vec![1, 2].into(),
             })),
         })
         .expect_err("a lone payload cannot split");

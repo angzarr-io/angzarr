@@ -130,7 +130,7 @@ async fn saw_metadata(w: &mut ContextWorld, label: String, sequence: u64, meta: 
     );
 }
 
-fn recorded(w: &ContextWorld) -> &[prost_types::Any] {
+fn recorded(w: &ContextWorld) -> &[angzarr_router::angzarr_proto::Any] {
     &w.fact
         .as_ref()
         .expect("a fact was recorded")
@@ -148,11 +148,8 @@ async fn recorded_and_flagged(w: &mut ContextWorld, count: u32) {
         .iter()
         .map(|any| {
             let name = angzarr_router::type_name_from_url(&any.type_url).to_string();
-            let count = (name == "test.counter.CounterState").then(|| {
-                conf::CounterState::decode(any.value.as_slice())
-                    .unwrap()
-                    .count
-            });
+            let count = (name == "test.counter.CounterState")
+                .then(|| conf::CounterState::decode(any.value.clone()).unwrap().count);
             (name, count)
         })
         .collect();

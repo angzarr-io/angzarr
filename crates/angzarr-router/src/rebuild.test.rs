@@ -7,8 +7,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use angzarr_proto::Any;
 use prost::Message;
-use prost_types::Any;
 
 use crate::error::AngzarrReason;
 use crate::pb;
@@ -211,7 +211,7 @@ fn unknown_event_type_skipped() {
 fn the_starting_state_is_decoded_before_the_pages_fold() {
     let r = cover_applier(fresh_rebuilder().with_state_codec(
         |start| {
-            let c = pb::Cover::decode(start.value.as_slice())?;
+            let c = pb::Cover::decode(start.value.clone())?;
             Ok(TestState {
                 applied: vec![format!("snap:{}", c.aggregate)],
             })
@@ -498,7 +498,7 @@ fn a_batched_fold_sees_every_page_in_one_call() {
         pages: vec![
             sequenced_event_page(1, cover_any("at-the-snapshot")),
             sequenced_event_page(2, cover_any("a")),
-            sequenced_event_page(3, prost_types::Any::default()),
+            sequenced_event_page(3, angzarr_proto::Any::default()),
         ],
         ..Default::default()
     };

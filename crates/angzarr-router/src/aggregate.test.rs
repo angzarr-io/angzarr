@@ -7,8 +7,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use angzarr_proto::Any;
 use prost::Message;
-use prost_types::Any;
 
 use crate::aggregate::{AggregateDispatch, Continues, Emit, FactEmit, InputArm, NotIdempotent};
 use crate::cpb;
@@ -28,7 +28,7 @@ type Applied = Arc<Mutex<Vec<(String, u64)>>>;
 
 fn recording(applied: Applied) -> crate::rebuild::Rebuilder<TestState> {
     fresh_rebuilder().apply_with_context(&cover_full_name(), move |s: &mut TestState, any, ctx| {
-        let aggregate = pb::Cover::decode(any.value.as_slice())?.aggregate;
+        let aggregate = pb::Cover::decode(any.value.clone())?.aggregate;
         applied
             .lock()
             .unwrap()
@@ -44,11 +44,11 @@ fn bumps(applied: Applied) -> AggregateDispatch<TestState> {
     AggregateDispatch::new("bumps", "bumps", recording(applied))
         .with_rules_version("1.4.2")
         .on_command("test.Bump", |cmd, _state, _ctx| {
-            let key = pb::Cover::decode(cmd.value.as_slice()).unwrap().aggregate;
+            let key = pb::Cover::decode(cmd.value.clone()).unwrap().aggregate;
             Ok(Emit::of([cover_any(&key)]))
         })
         .on_fact("test.Seen", |fact, _state, _ctx| {
-            let key = pb::Cover::decode(fact.value.as_slice()).unwrap().aggregate;
+            let key = pb::Cover::decode(fact.value.clone()).unwrap().aggregate;
             Ok(FactEmit::of([cover_any(&key)]))
         })
 }
@@ -75,7 +75,7 @@ fn over(mut req: cpb::HandleRequest, history: &[&str]) -> cpb::HandleRequest {
 fn keys(events: &[Any]) -> Vec<String> {
     events
         .iter()
-        .map(|e| pb::Cover::decode(e.value.as_slice()).unwrap().aggregate)
+        .map(|e| pb::Cover::decode(e.value.clone()).unwrap().aggregate)
         .collect()
 }
 
@@ -616,7 +616,7 @@ fn notes() -> AggregateDispatch<Notes> {
         &cover_full_name(),
         |s: &mut Notes, any| {
             s.notes
-                .push(pb::Cover::decode(any.value.as_slice())?.aggregate);
+                .push(pb::Cover::decode(any.value.clone())?.aggregate);
             Ok(())
         },
     );
@@ -702,7 +702,7 @@ fn the_helper_folds_the_first_runs_events_at_the_contexts_head() {
         move |s: &mut Notes, any, ctx| {
             captured.lock().unwrap().push(ctx.sequence.sequence);
             s.notes
-                .push(pb::Cover::decode(any.value.as_slice())?.aggregate);
+                .push(pb::Cover::decode(any.value.clone())?.aggregate);
             Ok(())
         },
     );

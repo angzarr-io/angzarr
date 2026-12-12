@@ -41,11 +41,11 @@
 
 use angzarr_ports::tombstone;
 use angzarr_proto::v1::EventPage;
+use angzarr_proto::Any;
 use angzarr_router::cpb::{self, upcast_request, upcasted, UpcastRequest, UpcastResponse};
 use angzarr_router::send::BoxFuture;
 use coded_diagnostic::Report;
 use prost::{Message, Name};
-use prost_types::Any;
 
 use super::error::{ChainProblem, PayloadError, UpcastChainError, UpcastError};
 use super::payload::{pack, type_name};

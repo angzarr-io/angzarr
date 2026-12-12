@@ -8,8 +8,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use angzarr_proto::Any;
 use prost::Message;
-use prost_types::Any;
 
 use crate::cpb;
 use crate::error::{AngzarrReason, CodedError, HandlerError};
@@ -115,7 +115,7 @@ fn buyin_wallet(seen: Seen) -> PolicyDispatch {
         if crate::type_name_from_url(&refusal.type_url) != fq::<InsufficientFunds>() {
             return Err(CodedError::bug("UNHANDLED_REFUSAL", []).into());
         }
-        let funds = InsufficientFunds::decode(refusal.value.as_slice()).expect("decodes");
+        let funds = InsufficientFunds::decode(refusal.value.clone()).expect("decodes");
         let root = ctx.trigger.cover.and_then(|cover| cover.root.clone());
         Ok(vec![
             crate::policy::fact(

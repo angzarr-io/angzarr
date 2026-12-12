@@ -170,7 +170,6 @@ dependencies = [
  "angzarr-ports",
  "angzarr-proto",
  "coded-diagnostic",
- "prost-types",
  "tokio",
 ]
 
@@ -526,7 +525,6 @@ dependencies = [
  "angzarr-proto-transport-distributed",
  "angzarr-reads",
  "mutants",
- "prost-types",
  "tokio",
  "tonic",
 ]

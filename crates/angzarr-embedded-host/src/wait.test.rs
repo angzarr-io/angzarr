@@ -126,7 +126,7 @@ fn meet() -> CommandBook {
         page: Some(CommandPage {
             payload: Some(Any {
                 type_url: "/test.meet.v1.Meet".to_string(),
-                value: Vec::new(),
+                value: Default::default(),
             }),
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
@@ -164,7 +164,7 @@ impl CommandHandler for Meeting {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![Any {
                     type_url: MET.to_string(),
-                    value: Vec::new(),
+                    value: Default::default(),
                 }],
                 state: None,
             })),

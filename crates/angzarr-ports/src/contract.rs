@@ -120,8 +120,9 @@ use angzarr_proto::v1::{
     EditionSummary, EventBook, EventMeta, EventPage, EventRef, FactCause, FactOrigin, MetaEvent,
     Sequence, Snapshot,
 };
+use angzarr_proto::Any;
 use prost::Message;
-use prost_types::{Any, Timestamp};
+use prost_types::Timestamp;
 
 use crate::error::StoreError;
 use crate::migrate::{latest, AppliedMigration, Backup, Migration, MigrationStatus, Migrations};
@@ -200,7 +201,7 @@ pub fn snapshot(sequence: u64, rules: &str) -> Snapshot {
         sequence: Some(Sequence::at(sequence)),
         state: Some(Any {
             type_url: "/angzarr.contract.v1.State".to_string(),
-            value: sequence.to_be_bytes().to_vec(),
+            value: sequence.to_be_bytes().to_vec().into(),
         }),
         rules_version: rules.to_string(),
     }
@@ -234,7 +235,7 @@ pub fn refusal_page(sequence: u64, refused: Uuid) -> EventPage {
     );
     page.body = Some(event_page::Body::Event(Any {
         type_url: "/angzarr.contract.v1.RefusalFact".to_string(),
-        value: Vec::new(),
+        value: Default::default(),
     }));
     page
 }
@@ -246,7 +247,7 @@ pub fn entry(n: u8, origin: &str, body: u8) -> OutboxEntry {
         origin: origin.to_string(),
         message: Any {
             type_url: "/angzarr.contract.v1.Message".to_string(),
-            value: vec![body; 3],
+            value: vec![body; 3].into(),
         },
         edition: None,
     }
@@ -278,7 +279,7 @@ fn stamped(sequence: u64, causation: Causation, correlation: u8) -> EventPage {
     EventPage {
         body: Some(event_page::Body::Event(Any {
             type_url: "/angzarr.contract.v1.Page".to_string(),
-            value: sequence.to_be_bytes().to_vec(),
+            value: sequence.to_be_bytes().to_vec().into(),
         })),
         meta: Some(EventMeta {
             causation: Some(causation),

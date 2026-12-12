@@ -52,6 +52,8 @@ fn main() {
     prost_build::Config::new()
         .enable_type_names()
         .bytes(["."])
+        // angzarr-proto's `Any`, whose value is a `Bytes`.
+        .extern_path(".google.protobuf.Any", "::angzarr_proto::Any")
         .compile_protos(&[&cloudevents], &[&root])
         .expect("prost: compile io.cloudevents.v1");
 
@@ -65,6 +67,8 @@ fn main() {
         .build_server(true)
         .build_transport(false)
         .extern_path(".io.angzarr.v1", "::angzarr_proto::v1")
+        // angzarr-proto's `Any`, whose value is a `Bytes`.
+        .extern_path(".google.protobuf.Any", "::angzarr_proto::Any")
         .extern_path(".sererr.v1", "crate::sererr::v1")
         .extern_path(".io.cloudevents.v1", "crate::cloudevents::v1")
         .compile_with_config(config, &files, std::slice::from_ref(&root))

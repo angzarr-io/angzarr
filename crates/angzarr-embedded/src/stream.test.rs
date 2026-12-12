@@ -260,7 +260,7 @@ fn a_stream_resumes_from_a_snapshot_and_holds_only_what_follows_it() {
     let garbled = Snapshot {
         state: Some(crate::Any {
             type_url: "/toy.account.v1.AccountState".to_string(),
-            value: vec![0x08],
+            value: vec![0x08].into(),
         }),
         ..snapshot
     };

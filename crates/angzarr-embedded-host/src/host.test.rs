@@ -3,9 +3,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use angzarr_proto::v1 as pb;
+use angzarr_proto::Any;
 use angzarr_router::cpb;
 use angzarr_router::router::CommandHandler;
-use prost_types::Any;
 
 use super::*;
 use crate::config::ComponentConfig;
@@ -32,7 +32,7 @@ fn command(aggregate: &str, type_url: &str) -> cpb::HandleRequest {
             page: Some(pb::CommandPage {
                 payload: Some(Any {
                     type_url: type_url.to_string(),
-                    value: Vec::new(),
+                    value: Default::default(),
                 }),
                 provenance: Some(pb::command_page::Provenance::Client(pb::ClientProvenance {
                     handling: None,

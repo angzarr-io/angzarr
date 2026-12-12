@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use prost_types::Any;
+use crate::Any;
 
 use crate::v1::event_page::Body;
 use crate::v1::{EventPage, Sequence};

@@ -21,10 +21,10 @@ fn decode_error() -> prost::DecodeError {
     <pb::EventBook as prost::Message>::decode(&[0xff, 0xff, 0xff][..]).expect_err("undecodable")
 }
 
-fn typed_refusal() -> prost_types::Any {
-    prost_types::Any {
+fn typed_refusal() -> angzarr_proto::Any {
+    angzarr_proto::Any {
         type_url: "/test.wallet.InsufficientFunds".to_string(),
-        value: vec![8, 100, 16, 150],
+        value: vec![8, 100, 16, 150].into(),
     }
 }
 
