@@ -33,7 +33,7 @@ const NOTED: &str = "test.seating.v1.Noted";
 fn any(type_name: &str) -> Any {
     Any {
         type_url: format!("/{type_name}"),
-        value: Vec::new(),
+        value: Default::default(),
     }
 }
 

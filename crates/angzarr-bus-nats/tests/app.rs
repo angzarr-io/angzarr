@@ -33,7 +33,7 @@ const SEATED: &str = "test.table.v1.Seated";
 fn any(type_name: &str) -> Any {
     Any {
         type_url: format!("/{type_name}"),
-        value: Vec::new(),
+        value: Default::default(),
     }
 }
 
