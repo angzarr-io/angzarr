@@ -934,15 +934,14 @@ async fn an_inline_policy_in_two_processes_lands_its_command_once() {
     assert_eq!(position(&a, POLICY).await, 1);
 }
 
-/// Why: what an inline projector is handed today when another process
-/// writes the streams it projects, recorded as it is so that a change to
-/// it is seen (the inline projector across processes is being
-/// redesigned). An inline projector runs on what its own process
-/// commits: B's Seated is never handed to A's, not when A commits the
-/// next event on the same stream, nor ever after, and nothing marks it
-/// missed.
+/// Why: every reader of a stream records its position and is handed
+/// every event at least once (the owner's ruling, 2026-12-11), an inline
+/// projector too: B's Seated, committed by the other process, is handed
+/// to A's projector before A's own next commit on the stream, in stream
+/// order; and what B commits after is handed by A's resume, from the
+/// projector's mark, nothing below it again.
 #[tokio::test]
-async fn an_inline_projector_is_handed_only_its_own_processs_commits() {
+async fn an_inline_projector_is_handed_the_other_processs_commits_from_its_mark() {
     let dir = shared_file();
     let seen = Seen::default();
     let mut registry_a = registry(OneEvent::table(), OneEvent::player());
@@ -961,9 +960,11 @@ async fn an_inline_projector_is_handed_only_its_own_processs_commits() {
 
     seat(&b, 1).await;
     seat(&a, 2).await;
-    assert_eq!(
-        seen.handed(),
-        [1],
-        "A's projector is handed A's event alone, never B's"
-    );
+    assert_eq!(seen.handed(), [0, 1], "B's event first, then A's own");
+
+    seat(&b, 3).await;
+    let (_, resume_at) = send("table", SEAT, 9);
+    a.resume_in(&(), &resume_at).await.expect("A resumed");
+    assert_eq!(seen.handed(), [0, 1, 2], "B's next by A's resume, once");
+    assert_eq!(position(&a, PROJECTOR).await, 3);
 }
