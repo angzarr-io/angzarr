@@ -35,7 +35,7 @@ prost = "0.14"
 # over angzarr-embedded-host's App on the kernel's store, behind
 # angzarr-coordinator-grpc's services), driven in process.
 angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
-# The App ServedApp serves.
+# The App ServedApp serves, and the App hosting a bus (C-0445).
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }

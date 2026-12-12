@@ -77,7 +77,8 @@ pub(crate) struct Coordinator {
     pub(crate) aggregates: BTreeMap<String, Aggregate>,
     pub(crate) retry: OnRetryable,
     pub(crate) waits: Waits,
-    pub(crate) log: MemoryDeadLetters,
+    /// Shared: an App the scenario hosts writes to it too.
+    pub(crate) log: Arc<MemoryDeadLetters>,
     /// Inputs given, not yet handled.
     pub(crate) pending: Vec<Input>,
     /// Every input handled, with its answer, in order: a fact's is
@@ -271,7 +272,7 @@ impl Coordinator {
             aggregates: BTreeMap::new(),
             retry: OnRetryable::default(),
             waits: Waits::default(),
-            log: MemoryDeadLetters::new(),
+            log: Arc::new(MemoryDeadLetters::new()),
             pending: Vec::new(),
             handled: Vec::new(),
             baseline: None,
@@ -819,7 +820,7 @@ impl Coordinator {
     pub(crate) fn kernel<'k>(&'k self, registry: &'k Registry) -> Kernel<'k> {
         let kernel = Kernel::new(registry)
             .metrics(&self.metrics)
-            .log_with(&self.log)
+            .log_with(&*self.log)
             .on_retryable(self.retry)
             .wait_with(&self.waits);
         match self.window_cap {

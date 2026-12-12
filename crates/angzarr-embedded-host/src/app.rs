@@ -53,9 +53,11 @@
 //!
 //! The App has no runtime and no thread of its own: the host's children
 //! are supervised on the caller's runtime, which is tokio's, with its
-//! timer. [`App::shutdown`] stops the children, then closes the stores,
-//! each awaited; dropping the App tells the children to stop and drops the
-//! stores.
+//! timer, and its bus, when it hosts one ([`AppBuilder::bus_over`],
+//! [`AppBuilder::bus_from_store`]), is served there too. [`App::shutdown`]
+//! drains the bus, stops the children, then closes the stores, each
+//! awaited; dropping the App tells the bus and the children to stop and
+//! drops the stores.
 
 // The kernel's own Failure, as Kernel::handle_any returns it, is what
 // every call of the App answers.
@@ -68,6 +70,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use angzarr_embedded::angzarr_bus::{CaughtUp, Publish, PullTransport, Served};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::v1::{CommandBook, Cover, EventBook, EventPage, ReferenceBook};
 use angzarr_embedded::{Answer, Answered, Catalog, HandledSync, Misconfigured};
@@ -80,6 +83,7 @@ use angzarr_proto::v1::ComponentKind;
 use angzarr_store_sqlite::SqliteStore;
 use coded_diagnostic::Report;
 
+use crate::bus::{BusSubscription, KernelOf as _};
 use crate::config::{on_policy_bug, on_retryable, snapshot_policy, Expose, HostConfig, Languages};
 use crate::error::HostError;
 use crate::exposure::{Arrival, NotExposed, Unserved};
@@ -228,6 +232,12 @@ fn started_at() -> Sampled {
         },
         command_id: angzarr_embedded::v1::Uuid::from_bytes(id),
     }
+}
+
+/// The wall clock's instant: what a step the App's bus serves is recorded
+/// at.
+pub(crate) fn now() -> angzarr_embedded::Timestamp {
+    started_at().now
 }
 
 /// The `kind` a process manager is refused exposure under: not a
@@ -398,6 +408,12 @@ pub struct AppBuilder<R: Stores> {
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
     exposed: BTreeMap<String, Expose>,
+    /// Its bus, if it hosts one ([`AppBuilder::bus_over`],
+    /// [`AppBuilder::bus_from_store`]).
+    bus: Option<crate::bus::Planned>,
+    /// Where its bus is served: the runtime `start` is awaited on until
+    /// given.
+    bus_runtime: Option<tokio::runtime::Handle>,
 }
 
 /// The kernel's ports and settings an [`App`] passes it, each the kernel's
@@ -405,7 +421,7 @@ pub struct AppBuilder<R: Stores> {
 #[derive(Clone)]
 struct Seams {
     log: Option<Arc<dyn DeadLetterLog>>,
-    wait: Option<Arc<dyn Wait>>,
+    wait: Arc<dyn Wait>,
     metrics: Option<Arc<dyn Metrics>>,
     publish: Option<Arc<dyn Publishes + Send + Sync>>,
     sync_deadline: Option<Option<Duration>>,
@@ -417,7 +433,7 @@ impl Default for Seams {
     fn default() -> Seams {
         Seams {
             log: None,
-            wait: Some(Arc::new(TokioWait::new())),
+            wait: Arc::new(TokioWait::new()),
             metrics: None,
             publish: None,
             sync_deadline: None,
@@ -445,7 +461,7 @@ impl<R: Stores> AppBuilder<R> {
     /// ([`Kernel::wait_with`]): until given, [`TokioWait`], on the timer
     /// of the host's tokio runtime, with no thread of its own.
     pub fn wait_with(mut self, wait: Arc<dyn Wait>) -> AppBuilder<R> {
-        self.seams.wait = Some(wait);
+        self.seams.wait = wait;
         self
     }
 
@@ -526,14 +542,24 @@ impl<R: Stores> AppBuilder<R> {
     /// stop the start: the work stays the store's to owe, its step
     /// dead-lettered and its position where `on_policy_bug` leaves it, and
     /// the failure is the application's to read ([`App::resumed`]).
+    ///
+    /// Then its bus, if it hosts one, is built, its subscriptions
+    /// subscribed and its serve spawned ([`crate::bus`]): a subscription
+    /// the bus refuses leaves the application with no bus, the refusal its
+    /// to read ([`App::bus_refused`]).
     pub async fn start(self) -> App<R> {
-        let mut app = App {
-            host: self.host,
+        let core = Arc::new(Core {
             registry: self.registry,
             seams: self.seams,
             policy_bug: self.policy_bug,
             retry: self.retry,
             snapshots: self.snapshots,
+        });
+        let mut app = App {
+            host: self.host,
+            bus: None,
+            bus_refused: None,
+            core,
             stores: self.stores,
             exposed: self.exposed,
             resumed: Vec::new(),
@@ -546,7 +572,102 @@ impl<R: Stores> AppBuilder<R> {
             }
         }
         app.resumed = failed;
+        if let Some(planned) = self.bus {
+            let runtime = self
+                .bus_runtime
+                .unwrap_or_else(tokio::runtime::Handle::current);
+            let core: Arc<dyn crate::bus::KernelOf> = app.core.clone();
+            match crate::bus::start(planned, core, &runtime).await {
+                crate::bus::Started::Serving(hosted) => app.bus = Some(hosted),
+                crate::bus::Started::Refused(refused) => app.bus_refused = Some(refused),
+            }
+        }
         app
+    }
+}
+
+/// The application's own bus, over its one store: the host hands the
+/// transport and the subscriptions, and the App builds the bus and serves
+/// it from [`AppBuilder::start`] to [`App::shutdown`] ([`crate::bus`]).
+impl<S> AppBuilder<OneStore<S>>
+where
+    S: angzarr_embedded::Store
+        + angzarr_embedded::Outbox
+        + angzarr_embedded::Processed
+        + angzarr_embedded::ListStreams
+        + angzarr_embedded::ReadStore
+        + Send
+        + Sync
+        + 'static,
+{
+    /// Delivered by `transport`, which also publishes: each step's
+    /// committed events are published to it right after its write lands
+    /// ([`AppBuilder::publish_to`]), and each subscription's feed pulled
+    /// from it (angzarr-bus-nats' `NatsTransport`, over the host's NATS
+    /// client). What the feed does not carry (what was committed before
+    /// it attached, or not published) is caught up from the store. Its
+    /// failures reach the bus as the store's `Unavailable`
+    /// ([`crate::bus`]).
+    ///
+    /// Which components run on the bus is what each subscription says: a
+    /// projector over its scope, or a [`BusPolicy`](angzarr_embedded::BusPolicy)
+    /// (a policy or a process manager), never one the registry runs inline.
+    /// NATS JetStream delivery, the client the host's own:
+    ///
+    /// ```ignore
+    /// let nats = NatsTransport::new(client, Settings::default()); // angzarr-bus-nats
+    /// nats.ensure_stream().await?;
+    /// let app = App::builder(OneStore::new(store), registry)
+    ///     .bus_over(nats, [
+    ///         Subscription::projector(Scope::aggregate("order"), credit, Box::new(summary)),
+    ///         Subscription::policy(one, BusPolicy::new(descriptor, fulfillment)?),
+    ///     ])
+    ///     .start()
+    ///     .await; // the bus serving on this runtime; app.caught_up() its readiness
+    /// app.shutdown().await; // the bus drained first
+    /// ```
+    pub fn bus_over<P>(
+        mut self,
+        transport: P,
+        subscriptions: impl IntoIterator<Item = BusSubscription>,
+    ) -> AppBuilder<OneStore<S>>
+    where
+        P: PullTransport + Publish + Clone + Send + Sync + 'static,
+        <P as PullTransport>::Error: coded_diagnostic::Diagnostic,
+    {
+        self.seams.publish = Some(Arc::new(transport.clone()));
+        self.bus = Some(crate::bus::Planned {
+            launch: crate::bus::over(self.stores.shared(), transport),
+            subscriptions: subscriptions.into_iter().collect(),
+        });
+        self
+    }
+
+    /// Delivered by the store itself (`angzarr_bus::StoreTransport`): woken
+    /// by its commits, and polled every `every` for what another process
+    /// commits.
+    pub fn bus_from_store(
+        mut self,
+        every: Duration,
+        subscriptions: impl IntoIterator<Item = BusSubscription>,
+    ) -> AppBuilder<OneStore<S>>
+    where
+        S: angzarr_embedded::Watch + angzarr_embedded::angzarr_ports::CommitNotify,
+    {
+        self.bus = Some(crate::bus::Planned {
+            launch: crate::bus::from_store(self.stores.shared(), every),
+            subscriptions: subscriptions.into_iter().collect(),
+        });
+        self
+    }
+}
+
+impl<R: Stores> AppBuilder<R> {
+    /// The tokio runtime the application's bus is served on: the one
+    /// [`AppBuilder::start`] is awaited on until given.
+    pub fn bus_on(mut self, runtime: tokio::runtime::Handle) -> AppBuilder<R> {
+        self.bus_runtime = Some(runtime);
+        self
     }
 }
 
@@ -555,13 +676,15 @@ impl<R: Stores> AppBuilder<R> {
 /// task that sends it commands, and by the host's listener. `App` alone
 /// is [`run`]'s: one SQLite store.
 pub struct App<R: Stores = OneStore<SqliteStore>> {
-    // Dropped in this order: the children stopped first.
+    // Dropped in this order: the children stopped first, the bus told to
+    // stop.
     host: Host,
-    registry: Registry,
-    seams: Seams,
-    policy_bug: OnPolicyBug,
-    retry: OnRetryable,
-    snapshots: SnapshotPolicy,
+    /// Its bus, while it serves one.
+    bus: Option<crate::bus::Hosted>,
+    /// Why its bus does not serve: a subscription it refused at start.
+    bus_refused: Option<Misconfigured>,
+    /// What its kernel is built of, shared with its bus's serve.
+    core: Arc<Core>,
     stores: R,
     /// Each `component` entry exposed to the host's listener, by name: one
     /// not here is exposed `"none"`.
@@ -655,22 +778,51 @@ impl<R: Stores> App<R> {
             retry: OnRetryable::default(),
             snapshots: SnapshotPolicy::default(),
             exposed: BTreeMap::new(),
+            bus: None,
+            bus_runtime: None,
         }
     }
 
     /// The kernel over this application's registry, with its settings
     /// and every port it was given ([`AppBuilder`]).
     pub fn kernel(&self) -> Kernel<'_> {
+        self.core.kernel()
+    }
+
+    /// Which of its bus's subscriptions have caught up from the store, by
+    /// name (a host's readiness, its `grpc.health.v1` SERVING; see
+    /// `angzarr_bus::CaughtUp`): `None` when it serves no bus.
+    pub fn caught_up(&self) -> Option<CaughtUp> {
+        self.bus.as_ref().map(|bus| bus.caught_up.clone())
+    }
+
+    /// The subscription its bus refused at start, when it did: the
+    /// application then serves no bus ([`AppBuilder::start`]).
+    pub fn bus_refused(&self) -> Option<&Misconfigured> {
+        self.bus_refused.as_ref()
+    }
+}
+
+/// What an [`App`]'s kernel is built of: its registry, its ports and its
+/// settings. Shared by the App and its bus's serve.
+pub(crate) struct Core {
+    registry: Registry,
+    seams: Seams,
+    policy_bug: OnPolicyBug,
+    retry: OnRetryable,
+    snapshots: SnapshotPolicy,
+}
+
+impl crate::bus::KernelOf for Core {
+    fn kernel(&self) -> Kernel<'_> {
         let seams = &self.seams;
         let mut kernel = Kernel::new(&self.registry)
             .on_policy_bug(self.policy_bug)
             .on_retryable(self.retry)
-            .snapshot_policy(&self.snapshots);
+            .snapshot_policy(&self.snapshots)
+            .wait_with(&*seams.wait);
         if let Some(log) = &seams.log {
             kernel = kernel.log_with(&**log);
-        }
-        if let Some(wait) = &seams.wait {
-            kernel = kernel.wait_with(&**wait);
         }
         if let Some(metrics) = &seams.metrics {
             kernel = kernel.metrics(&**metrics);
@@ -687,6 +839,12 @@ impl<R: Stores> App<R> {
         kernel
     }
 
+    fn wait(&self) -> &dyn Wait {
+        &*self.seams.wait
+    }
+}
+
+impl<R: Stores> App<R> {
     /// The store of `key`, as [`Stores::store`] opens it; refused, the
     /// kernel's store failure.
     async fn store_of(&self, key: &R::Key) -> Result<R::Store, KernelError> {
@@ -704,7 +862,7 @@ impl<R: Stores> App<R> {
     ) -> Result<Recorded, Failure<Infallible>> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel();
-        off_worker(self.seams.may_block, kernel.resume(&store, sampled)).await
+        off_worker(self.core.seams.may_block, kernel.resume(&store, sampled)).await
     }
 
     /// The resumes at start that failed, by the key of their store
@@ -719,7 +877,7 @@ impl<R: Stores> App<R> {
     }
 
     pub fn registry(&self) -> &Registry {
-        &self.registry
+        &self.core.registry
     }
 
     /// Each `component` entry exposed to the host's listener, by name, as
@@ -748,7 +906,7 @@ impl<R: Stores> App<R> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel();
         off_worker(
-            self.seams.may_block,
+            self.core.seams.may_block,
             kernel.handle_any(&store, book, sampled),
         )
         .await
@@ -766,7 +924,7 @@ impl<R: Stores> App<R> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel();
         off_worker(
-            self.seams.may_block,
+            self.core.seams.may_block,
             kernel.record_any(&store, book, sampled),
         )
         .await
@@ -785,7 +943,7 @@ impl<R: Stores> App<R> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel();
         off_worker(
-            self.seams.may_block,
+            self.core.seams.may_block,
             kernel.handle_sync(&store, book, projectors, sampled),
         )
         .await
@@ -803,7 +961,7 @@ impl<R: Stores> App<R> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel();
         off_worker(
-            self.seams.may_block,
+            self.core.seams.may_block,
             kernel.record_sync(&store, book, projectors, sampled),
         )
         .await
@@ -831,7 +989,7 @@ impl<R: Stores> App<R> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel();
         off_worker(
-            self.seams.may_block,
+            self.core.seams.may_block,
             kernel.purge(&store, stream, expected, sampled),
         )
         .await
@@ -855,7 +1013,7 @@ impl<R: Stores> App<R> {
         let store = self.stores.store(key).await?;
         let kernel = self.kernel();
         off_worker(
-            self.seams.may_block,
+            self.core.seams.may_block,
             kernel.end_edition(&*store, name, sampled),
         )
         .await
@@ -888,7 +1046,8 @@ impl<R: Stores> App<R> {
         let stream = StreamRef::try_from(cover)?;
         let store = self.stores.store(key).await?;
         let pages = store.read(stream, from, None).await?.pages;
-        self.registry
+        self.core
+            .registry
             .catalog()
             .upcast_pages(&cover.aggregate, pages)
             .await
@@ -960,23 +1119,38 @@ impl<R: Stores> App<R> {
         })
     }
 
-    /// Stops the application in order: the remote components' children
-    /// first ([`Host::shutdown`], each awaited), then its stores, closed
-    /// and awaited ([`Stores::close`]), so a caller that goes on (to
-    /// checkpoint the database, stop its broker) finds both done. How each
-    /// child ended, and whether the stores closed.
+    /// Stops the application in order: its bus first, if it serves one
+    /// (told to stop, and its drain awaited: what is in flight settled,
+    /// positions recorded, its transport closed), then the remote
+    /// components' children ([`Host::shutdown`], each awaited), then its
+    /// stores, closed and awaited ([`Stores::close`]), so a caller that
+    /// goes on (to checkpoint the database, stop its broker) finds all
+    /// done. What the bus served, how each child ended, and whether the
+    /// stores closed.
     pub async fn shutdown(self) -> Shutdown {
-        let App { host, stores, .. } = self;
+        let App {
+            host, stores, bus, ..
+        } = self;
+        let bus = match bus {
+            Some(bus) => Some(bus.stopped().await),
+            None => None,
+        };
         let children = host.shutdown().await;
         let stores = stores.close().await;
-        Shutdown { children, stores }
+        Shutdown {
+            bus,
+            children,
+            stores,
+        }
     }
 }
 
-/// How an application stopped ([`App::shutdown`]): how each child ended, by
-/// `component` name in the config's order, and whether its stores closed.
+/// How an application stopped ([`App::shutdown`]): what its bus served
+/// (`None` when it served none), how each child ended, by `component`
+/// name in the config's order, and whether its stores closed.
 #[derive(Debug)]
 pub struct Shutdown {
+    pub bus: Option<Result<Served, KernelError>>,
     pub children: Vec<(String, ChildExit)>,
     pub stores: Result<(), StoreError>,
 }

@@ -91,6 +91,11 @@ impl<S> OneStore<S> {
     pub fn get(&self) -> &S {
         &self.store
     }
+
+    /// The store, shared: what the App's bus is served on.
+    pub(crate) fn shared(&self) -> Arc<S> {
+        Arc::clone(&self.store)
+    }
 }
 
 impl<S: Store + Processed + ListStreams + Send + Sync> Stores for OneStore<S> {

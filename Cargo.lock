@@ -180,6 +180,8 @@ version = "0.1.0"
 dependencies = [
  "angzarr-bus",
  "angzarr-bus-nats",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
  "angzarr-ports",
  "angzarr-proto",
  "async-nats",

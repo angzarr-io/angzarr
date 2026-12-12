@@ -1,0 +1,405 @@
+//! The App's own bus: a host hands a transport and the subscriptions, and
+//! the App builds, serves and stops the bus. Its bus-run projector, policy
+//! and process manager are each delivered a committed event without the
+//! host touching angzarr's bus; a subscription the bus refuses leaves the
+//! App with no bus, the refusal its to read; and shutdown drains the bus.
+
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use angzarr_embedded::angzarr_bus::{Credit, Scope, Subscription};
+use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::angzarr_router::policy::{command, PolicyDispatch};
+use angzarr_embedded::angzarr_router::router::{
+    CommandHandler, ProcessManagerHandler, ProjectorHandler,
+};
+use angzarr_embedded::v1::{
+    command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
+    CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventPage, PolicyDescriptor,
+    ProcessManagerDescriptor, StateDescriptor, Uuid,
+};
+use angzarr_embedded::Timestamp;
+use angzarr_embedded::{Any, BusPolicy, EventStore, Misconfigured, Registry, Sampled, StreamRef};
+use angzarr_ports::memory::MemoryStore;
+
+use crate::{App, BusSubscription, OneStore};
+
+const SEATED: &str = "test.table.v1.Seated";
+const SAT_DOWN: &str = "test.player.v1.SatDown";
+const NOTED: &str = "test.seating.v1.Noted";
+
+fn any(type_name: &str) -> Any {
+    Any {
+        type_url: format!("/{type_name}"),
+        value: Vec::new(),
+    }
+}
+
+fn root() -> Uuid {
+    Uuid::from_bytes([0x0a; 16])
+}
+
+fn cover(aggregate: &str) -> Cover {
+    Cover {
+        aggregate: aggregate.to_string(),
+        root: Some(root()),
+        edition: None,
+    }
+}
+
+fn sampled(n: u8) -> Sampled {
+    Sampled {
+        now: Timestamp {
+            seconds: i64::from(n),
+            nanos: 0,
+        },
+        command_id: Uuid::from_bytes([0x70 | n; 16]),
+    }
+}
+
+/// Command `type_name` to `aggregate`'s stream, as a client sends it.
+fn send(aggregate: &str, n: u8, type_name: &str) -> CommandBook {
+    CommandBook {
+        cover: Some(cover(aggregate)),
+        page: Some(CommandPage {
+            payload: Some(any(type_name)),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance {
+                handling: None,
+            })),
+            command_id: Some(Uuid::from_bytes([n; 16])),
+            ..CommandPage::default()
+        }),
+    }
+}
+
+/// An aggregate answering its one command with its one event.
+struct OneEvent {
+    name: &'static str,
+    command: &'static str,
+    event: &'static str,
+}
+
+impl CommandHandler for OneEvent {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn command_types(&self) -> Vec<String> {
+        vec![self.command.to_string()]
+    }
+
+    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        Ok(cpb::HandleResponse {
+            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                events: vec![any(self.event)],
+                state: None,
+            })),
+            rules_version: "1".to_string(),
+        })
+    }
+
+    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        unreachable!("it takes no facts")
+    }
+}
+
+impl OneEvent {
+    fn descriptor(&self, aggregate: &str) -> ComponentDescriptor {
+        ComponentDescriptor {
+            name: self.name.to_string(),
+            rules_version: "1".to_string(),
+            kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
+                aggregate: aggregate.to_string(),
+                state: Some(StateDescriptor {
+                    type_name: format!("test.{aggregate}.v1.State"),
+                }),
+                commands: vec![CommandDescriptor {
+                    type_name: self.command.to_string(),
+                    emits: vec![self.event.to_string()],
+                    ..Default::default()
+                }],
+                ..AggregateDescriptor::default()
+            })),
+        }
+    }
+}
+
+/// The table (Seat, Seated) and the player (SitDown, SatDown), inline.
+fn registry() -> Registry {
+    let mut registry = Registry::new();
+    let table = OneEvent {
+        name: "Table",
+        command: "test.table.v1.Seat",
+        event: SEATED,
+    };
+    let player = OneEvent {
+        name: "Player",
+        command: "test.player.v1.SitDown",
+        event: SAT_DOWN,
+    };
+    let table_descriptor = table.descriptor("table");
+    let player_descriptor = player.descriptor("player");
+    registry
+        .command_handler("table", table, table_descriptor)
+        .unwrap();
+    registry
+        .command_handler("player", player, player_descriptor)
+        .unwrap();
+    registry
+}
+
+/// A projector keeping every event it is handed.
+#[derive(Clone, Default)]
+struct Seen(Arc<Mutex<Vec<EventPage>>>);
+
+impl Seen {
+    fn pages(&self) -> Vec<EventPage> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl ProjectorHandler for Seen {
+    fn name(&self) -> &str {
+        "projector-table-seen"
+    }
+
+    async fn dispatch(
+        &self,
+        request: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
+        let pages = request.events.clone().unwrap_or_default().pages;
+        self.0.lock().unwrap().extend(pages);
+        Ok(cpb::ProjectResponse::default())
+    }
+}
+
+const POLICY: &str = "saga-table-player";
+
+/// The policy from the table to the player: each Seated sits the player
+/// down.
+fn seating() -> PolicyDispatch {
+    PolicyDispatch::new(POLICY, "player")
+        .sending(["test.player.v1.SitDown"])
+        .on_event("table", SEATED, |_, page| {
+            let root = page.cover.and_then(|c| c.root.clone());
+            Ok(vec![command(root, any("test.player.v1.SitDown"))])
+        })
+}
+
+fn seating_descriptor() -> ComponentDescriptor {
+    ComponentDescriptor {
+        name: POLICY.to_string(),
+        rules_version: "1".to_string(),
+        kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
+            input_aggregates: vec!["table".to_string()],
+            output_aggregate: "player".to_string(),
+            sends: vec!["test.player.v1.SitDown".to_string()],
+        })),
+    }
+}
+
+const MANAGER: &str = "seating";
+
+/// A process manager of the table: each Seated it is handed answered with
+/// its own Noted event.
+#[derive(Clone, Default)]
+struct Usher(Arc<Mutex<usize>>);
+
+impl ProcessManagerHandler for Usher {
+    fn name(&self) -> &str {
+        MANAGER
+    }
+
+    async fn react(
+        &self,
+        request: &cpb::ProcessManagerRequest,
+    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        *self.0.lock().unwrap() += 1;
+        let mut response = cpb::ProcessManagerResponse {
+            rules_version: "1".to_string(),
+            ..cpb::ProcessManagerResponse::default()
+        };
+        for page in &request.events.clone().unwrap_or_default().pages {
+            response.events.push(cpb::ProcessManagerEvent {
+                event: Some(any(NOTED)),
+                cause: page.sequence,
+            });
+        }
+        Ok(response)
+    }
+
+    async fn react_to_refusal(
+        &self,
+        _: &cpb::ProcessManagerReactToRefusalRequest,
+    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        Ok(cpb::ProcessManagerResponse::default())
+    }
+}
+
+fn usher_descriptor() -> ComponentDescriptor {
+    ComponentDescriptor {
+        name: MANAGER.to_string(),
+        rules_version: "1".to_string(),
+        kind: Some(component_descriptor::Kind::ProcessManager(
+            ProcessManagerDescriptor {
+                aggregate: MANAGER.to_string(),
+                state: Some(StateDescriptor {
+                    type_name: "test.seating.v1.State".to_string(),
+                }),
+                input_aggregates: vec!["table".to_string()],
+                starting_types: vec![SEATED.to_string()],
+                sends: Vec::new(),
+                events: vec![NOTED.to_string()],
+            },
+        )),
+    }
+}
+
+fn one() -> NonZeroUsize {
+    NonZeroUsize::MIN
+}
+
+/// The projector, the policy and the process manager, each on the bus.
+fn on_bus(seen: &Seen, usher: &Usher) -> Vec<BusSubscription> {
+    let policy = BusPolicy::described(seating_descriptor(), seating()).unwrap();
+    let manager = BusPolicy::process_manager(usher_descriptor(), usher.clone()).unwrap();
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(seen.clone());
+    vec![
+        Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector),
+        Subscription::policy(one(), policy),
+        Subscription::policy(one(), manager),
+    ]
+}
+
+fn pages(store: &MemoryStore, stream: &Cover) -> Vec<EventPage> {
+    let stream = StreamRef::try_from(stream).unwrap();
+    let read = futures_ready(store.read(stream, 0, None));
+    read.unwrap().pages
+}
+
+/// `future`, which the in-memory store answers at once.
+fn futures_ready<F: std::future::Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let waker = std::task::Waker::noop();
+    match future
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(waker))
+    {
+        std::task::Poll::Ready(output) => output,
+        std::task::Poll::Pending => panic!("the in-memory store answers at once"),
+    }
+}
+
+/// Polled until `done` holds, on the runtime's timer, within a test's
+/// patience.
+async fn until(mut done: impl FnMut() -> bool) {
+    let waited = tokio::time::timeout(Duration::from_secs(20), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    waited.await.expect("the bus delivered in time");
+}
+
+/// The owner's ruling (2026-12-11): the App hosts the bus. A host hands
+/// the transport and the subscriptions in one builder call, and a
+/// committed event reaches the bus-run projector, policy and process
+/// manager; the host never builds or serves angzarr's bus. Each
+/// subscription catches up, and shutdown drains the bus before it closes
+/// the store.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_manager() {
+    let store = MemoryStore::new();
+    let (seen, usher) = (Seen::default(), Usher::default());
+    let app = App::builder(OneStore::new(store.clone()), registry())
+        .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
+        .start()
+        .await;
+    assert!(app.bus_refused().is_none(), "{:?}", app.bus_refused());
+    let caught_up = app.caught_up().expect("it serves a bus");
+
+    app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
+        .await
+        .expect("handled");
+
+    until(|| !seen.pages().is_empty()).await;
+    until(|| !pages(&store, &cover("player")).is_empty()).await;
+    until(|| *usher.0.lock().unwrap() == 1).await;
+    assert_eq!(pages(&store, &cover("table")).len(), 1);
+    assert_eq!(seen.pages().len(), 1, "the projector handed the Seated");
+    for name in ["projector-table-seen", POLICY, MANAGER] {
+        assert!(caught_up.is(name), "{name} caught up");
+    }
+
+    let stopped = app.shutdown().await;
+    let served = stopped.bus.expect("its bus").expect("served");
+    assert!(served.failures().is_empty(), "{:?}", served.failures());
+    assert!(stopped.stores.is_ok());
+}
+
+/// A component runs inline or on the bus, never both: a policy the
+/// registry holds is refused on the bus, and the App starts with no bus,
+/// the refusal its to read, rather than serving half its subscriptions.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscription_the_bus_refuses_leaves_the_app_without_a_bus() {
+    let mut registry = registry();
+    registry
+        .described_policy(seating_descriptor(), seating())
+        .unwrap();
+    let (seen, usher) = (Seen::default(), Usher::default());
+    let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+        .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
+        .start()
+        .await;
+    assert_eq!(
+        app.bus_refused(),
+        Some(&Misconfigured::ComponentRegistered {
+            component: POLICY.to_string()
+        })
+    );
+    assert!(app.caught_up().is_none());
+    assert!(app.shutdown().await.bus.is_none());
+}
+
+/// Dropping the App is a stop, not a leak: the serve is told to stop and
+/// ends, releasing the store it held.
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_the_app_stops_its_bus() {
+    let store = MemoryStore::new();
+    let (seen, usher) = (Seen::default(), Usher::default());
+    let app = App::builder(OneStore::new(store), registry())
+        .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
+        .start()
+        .await;
+    let held = app.stores().shared();
+    drop(app);
+    until(|| Arc::strong_count(&held) == 1).await;
+}
+
+/// A transport's failure is no English: the store's `Unavailable`, its
+/// cause the host crate's code, the transport's code and its text as data.
+#[test]
+fn a_transport_failure_is_the_stores_unavailable_with_the_transports_code() {
+    let error = super::reported(Misconfigured::ComponentRegistered {
+        component: "x".to_string(),
+    });
+    let angzarr_embedded::StoreError::Unavailable(cause) = error else {
+        panic!("unavailable: {error:?}");
+    };
+    assert_eq!(cause.code, super::TRANSPORT);
+    let code = coded_diagnostic::Diagnostic::code(&Misconfigured::ComponentRegistered {
+        component: "x".to_string(),
+    })
+    .to_string();
+    assert_eq!(
+        cause.args[0],
+        (
+            "transport_code",
+            angzarr_embedded::angzarr_ports::Arg::Str(code)
+        )
+    );
+    assert_eq!(cause.args[1].0, "ext_err_txt");
+}
