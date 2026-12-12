@@ -7,12 +7,19 @@
 
 use std::sync::{Arc, Mutex};
 
+use angzarr_ports::faulty::FaultyStore;
+use angzarr_ports::Uuid;
+use angzarr_proto::v1::{Cover, Snapshot};
+
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
 use crate::toys::prelude::*;
 use crate::toys::{at, command, cover, no_retries, registry, Account, AccountCmd, Edit as _};
 use crate::v1::{CommandBook, EventPage};
-use crate::{DeadLetterStore, Failure, Kernel, MemoryDeadLetters, Payload as _, Registry};
+use crate::{
+    DeadLetterStore, Failure, Kernel, MemoryDeadLetters, Payload as _, PositionKey, Registry,
+    Slice, Store, StoreError, StreamRef, Written,
+};
 
 /// The projector's name: its position's handler.
 const SEEN: &str = "projector-account-seen";
@@ -74,7 +81,7 @@ fn projecting(projector: &Sequences) -> Registry {
 /// `book` handled through `registry` over `store` at `seconds`, with no
 /// retries.
 fn handled(
-    store: &MemoryStore,
+    store: &impl Store,
     registry: &Registry,
     book: CommandBook,
     seconds: i64,
@@ -187,4 +194,151 @@ fn a_failing_projectors_mark_moves_past_with_its_dead_letter() {
 
     handled(&store, &ours, nth(2), 2).unwrap();
     assert_eq!(seen.books(), [vec![0], vec![1]], "never handed again");
+}
+
+/// What a [`Faulted`] store does at the projector's next position read.
+enum AtSeen {
+    /// The read fails: the store could not say.
+    Fails,
+    /// The next stream read after it fails: the events between its
+    /// position and a commit cannot be read.
+    GapFails,
+}
+
+/// A store over a [`FaultyStore`] of a [`MemoryStore`] that fails the
+/// projector's ([`SEEN`]'s) next position read, or the stream read after
+/// it, as a test says: a store failing between a commit and its
+/// projection.
+#[derive(Clone, Default)]
+struct Faulted {
+    inner: FaultyStore<MemoryStore>,
+    at_seen: Arc<Mutex<Option<AtSeen>>>,
+}
+
+impl Faulted {
+    /// The memory store underneath, for a test's reads.
+    fn memory(&self) -> &MemoryStore {
+        self.inner.inner()
+    }
+
+    /// What the projector's next position read meets.
+    fn at_seen(&self, fault: AtSeen) {
+        *self.at_seen.lock().unwrap() = Some(fault);
+    }
+}
+
+/// A store failure, injected.
+fn injected() -> StoreError {
+    StoreError::Unavailable(angzarr_ports::Cause::new(
+        angzarr_ports::faulty::INJECTED,
+        [],
+    ))
+}
+
+impl EventStore for Faulted {
+    async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
+        self.inner.write(write).await
+    }
+
+    async fn read(
+        &self,
+        stream: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<Slice, StoreError> {
+        self.inner.read(stream, from, to).await
+    }
+
+    async fn find_command(
+        &self,
+        stream: StreamRef<'_>,
+        command_id: Uuid,
+    ) -> Result<Vec<EventPage>, StoreError> {
+        self.inner.find_command(stream, command_id).await
+    }
+
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.inner.covers(aggregate).await
+    }
+}
+
+impl SnapshotStore for Faulted {
+    async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
+        self.inner.read_snapshot(stream).await
+    }
+
+    async fn write_snapshot(
+        &self,
+        stream: StreamRef<'_>,
+        snapshot: &Snapshot,
+    ) -> Result<(), StoreError> {
+        self.inner.write_snapshot(stream, snapshot).await
+    }
+}
+
+impl PositionStore for Faulted {
+    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+        let due = match key.handler == SEEN {
+            true => self.at_seen.lock().unwrap().take(),
+            false => None,
+        };
+        match due {
+            Some(AtSeen::Fails) => Err(injected()),
+            Some(AtSeen::GapFails) => {
+                self.inner.fail_read(1);
+                self.inner.position(key).await
+            }
+            None => self.inner.position(key).await,
+        }
+    }
+}
+
+/// A projector at its mark 1 on account 1, with the account's event 1
+/// committed by a writer without it: what a commit of event 2 finds.
+fn behind_a_gap(seen: &Sequences) -> (Faulted, Registry) {
+    let store = Faulted::default();
+    let ours = projecting(seen);
+    handled(&store, &ours, nth(1), 1).unwrap();
+    handled(&store, &registry(), nth(2), 2).unwrap();
+    (store, ours)
+}
+
+/// Why: a projector is handed a stream's events in stream order. When the
+/// store cannot say where the projector is, handing it the commit's book
+/// could hand an event before the ones below it, or one it was already
+/// handed; the book stays owed instead, and the stream's next commit hands
+/// it, the events between first, from the mark.
+#[test]
+fn a_position_the_store_cannot_read_leaves_the_commit_owed_in_order() {
+    let seen = Sequences::default();
+    let (store, ours) = behind_a_gap(&seen);
+    store.at_seen(AtSeen::Fails);
+    handled(&store, &ours, nth(3), 3).expect("the commit stands");
+    assert_eq!(seen.books(), [vec![0]], "nothing handed out of order");
+    let stream = cover("account", 1);
+    assert_eq!(position(store.memory(), SEEN, &stream), 1, "unmoved");
+
+    handled(&store, &ours, nth(4), 4).unwrap();
+    assert_eq!(seen.books(), [vec![0], vec![1, 2], vec![3]], "in order");
+    assert_eq!(position(store.memory(), SEEN, &stream), 4);
+}
+
+/// Why: a projector behind a commit is handed the events between first,
+/// in stream order. When the store cannot read them, handing the commit's
+/// book alone would hand an event before the ones below it; the book
+/// stays owed instead, and the stream's next commit hands it, the events
+/// between first, from the mark.
+#[test]
+fn a_gap_the_store_cannot_read_leaves_the_commit_owed_in_order() {
+    let seen = Sequences::default();
+    let (store, ours) = behind_a_gap(&seen);
+    store.at_seen(AtSeen::GapFails);
+    handled(&store, &ours, nth(3), 3).expect("the commit stands");
+    assert_eq!(seen.books(), [vec![0]], "nothing handed out of order");
+    let stream = cover("account", 1);
+    assert_eq!(position(store.memory(), SEEN, &stream), 1, "unmoved");
+
+    handled(&store, &ours, nth(4), 4).unwrap();
+    assert_eq!(seen.books(), [vec![0], vec![1, 2], vec![3]], "in order");
+    assert_eq!(position(store.memory(), SEEN, &stream), 4);
 }

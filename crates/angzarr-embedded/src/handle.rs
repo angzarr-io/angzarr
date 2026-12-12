@@ -1434,8 +1434,9 @@ impl<'k> Kernel<'k> {
     /// first handed the events between, read from the store
     /// ([`Self::caught_up`]); then the book, its position moved past it
     /// ([`Self::hand`]). A store that cannot read the position or the
-    /// events between has the book handed with no mark: what it holds stays
-    /// owed, handed again by the stream's next commit or a resume.
+    /// events between has the book left unhanded, so nothing is handed out
+    /// of stream order: it stays owed, handed from the mark by the stream's
+    /// next commit or a resume.
     async fn project_committed<P: Port>(
         &self,
         port: &mut P,
@@ -1457,12 +1458,12 @@ impl<'k> Kernel<'k> {
                         .filter(|page| page.plain_sequence() < first)
                         .collect();
                     let caught = self.caught_up(port, entry, (cover, held), missed, letters);
-                    Some(caught.await?)
+                    caught.await?
                 }
-                Err(_owed) => None,
+                Err(_owed) => return Ok(()),
             },
-            Ok(held) => Some(held),
-            Err(_owed) => None,
+            Ok(held) => held,
+            Err(_owed) => return Ok(()),
         };
         self.hand(port, entry, (cover, held, end), book, letters)
             .await
@@ -1491,7 +1492,7 @@ impl<'k> Kernel<'k> {
                 .await
                 .map_err(|error| Report::of(&error))?;
         let book = request.events.unwrap_or_default();
-        self.hand(port, entry, (cover, Some(held), next), &book, letters)
+        self.hand(port, entry, (cover, held, next), &book, letters)
             .await?;
         Ok(next)
     }
@@ -1501,8 +1502,7 @@ impl<'k> Kernel<'k> {
     /// to `next` ([`Port::write_mark`]) when handed, or once its failure is
     /// dead-lettered, the letter in the mark's write: a position moves only
     /// past what was handed or dead-lettered. A failure not dead-lettered
-    /// (retrying off) leaves the position, the book owed. `held` `None` (a
-    /// position the store could not read) moves nothing. A mark the store
+    /// (retrying off) leaves the position, the book owed. A mark the store
     /// refuses leaves the book owed below it, handed again by the stream's
     /// next commit or a resume: at least once, and no failure of the
     /// projector's.
@@ -1510,7 +1510,7 @@ impl<'k> Kernel<'k> {
         &self,
         port: &mut P,
         entry: &ProjectorEntry,
-        (cover, held, next): (&Cover, Option<u64>, u64),
+        (cover, held, next): (&Cover, u64, u64),
         book: &EventBook,
         letters: &CallLetters<'_>,
     ) -> Result<(), Report> {
@@ -1523,7 +1523,7 @@ impl<'k> Kernel<'k> {
             }
         };
         let passed = handed.is_ok() || letters.count() > raised;
-        if let (Some(held), true) = (held, passed) {
+        if passed {
             let advance = Advance {
                 handler: &entry.name,
                 stream: cover,
