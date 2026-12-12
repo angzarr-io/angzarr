@@ -475,7 +475,14 @@ one lists and keeps nothing, and none panics. One validator decides it
 registration's and a child's alike (the host calls it on every Describe),
 to 14.42's rules (a rules version, a state type, an input aggregate, a
 policy's output aggregate), and the catalog adds its own (a name registered
-twice, an upcaster for another aggregate or none, a remote source). Each
+twice, an upcaster for another aggregate or none, a remote source). A
+reader's position is keyed by its name, so a policy, a projector and a
+process manager share one name space: a reader of a name any reader holds,
+of whatever kind, inline or on the application's bus, is refused
+(`ANGZARR_REASON_DUPLICATE_COMPONENT`), since two readers of one name would
+share one position, each skipping what the other handled. Only the readers
+one registry and its bus hold are checked: a `CatchUp` built outside them,
+another registry's kernel and another process are not seen. Each
 refusal is a spec key, verbatim (the descriptor rules' `ANGZARR_REASON_*`
 readiness keys, `ANGZARR_REASON_DUPLICATE_COMPONENT`).
 
@@ -1009,8 +1016,9 @@ reads the predecessors from the store and hands them first.
   or a policy (`BusPolicy`, over its input aggregate, its instances, one
   event of a stream at a time); several subscriptions share one `Bus`,
   each its own pool, its name the component's (it keys its positions).
-  A policy the registry runs inline is refused (never both), and so is a
-  remote source.
+  A subscription named as any reader the registry runs inline (a policy,
+  a projector, a process manager) is refused (never both, and never two
+  readers of one name), and so is a remote source.
 - **One event per instance.** When an instance returns handled, the bus
   records the event and hands that instance the next owed event of any
   stream of its scope. No order crosses streams.

@@ -2606,3 +2606,70 @@ fn entry_of(served: &BusPolicy) -> &crate::registry::PolicyEntry {
         super::Served::Manager(_) => panic!("a policy"),
     }
 }
+
+/// The owner's ruling (detect at build): a bus subscription's name keys
+/// its positions as an inline reader's does, so a subscription named as
+/// any reader the registry runs inline (a policy, a projector, a process
+/// manager) would share its position, each skipping what the other
+/// handled. The bus refuses it, whatever the two kinds.
+#[test]
+fn a_bus_refuses_a_subscription_named_as_an_inline_reader_of_another_kind() {
+    let store = MemoryStore::new();
+    let refused = |name: &str| {
+        Some(Misconfigured::ComponentRegistered {
+            component: name.to_string(),
+        })
+    };
+    let projector = |name: &'static str| {
+        let projector: Box<dyn DynProjectorHandler> = Box::new(Worker::new(name));
+        let credit = angzarr_bus::Credit::new(n(1));
+        angzarr_bus::Subscription::projector(
+            angzarr_bus::Scope::aggregate("account"),
+            credit,
+            projector,
+        )
+    };
+
+    let mut inline = registry();
+    inline.declared_policy(crate::toys::Bookkeeping).unwrap();
+    inline
+        .described_process_manager(onboarding_descriptor(ONBOARDING), Onboarding::default())
+        .unwrap();
+    inline
+        .handler_projector(&["account"], Worker::new("viewed"))
+        .unwrap();
+    let kernel = Kernel::new(&inline);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    assert_eq!(
+        bus.subscribe(projector("bookkeeping")).err(),
+        refused("bookkeeping")
+    );
+    assert_eq!(
+        bus.subscribe(projector(ONBOARDING)).err(),
+        refused(ONBOARDING)
+    );
+    assert_eq!(bus.subscribe(projector("viewed")).err(), refused("viewed"));
+
+    let mut viewing = registry();
+    viewing
+        .handler_projector(&["account"], Worker::new("bookkeeping"))
+        .unwrap();
+    let kernel = Kernel::new(&viewing);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    assert_eq!(bus.subscribe(bookkeeping()).err(), refused("bookkeeping"));
+}
+
+/// A subscription of a name no inline reader holds is subscribed beside
+/// them: the check refuses a shared name only.
+#[test]
+fn a_bus_subscribes_a_subscription_of_its_own_name_beside_inline_readers() {
+    let store = MemoryStore::new();
+    let mut inline = registry();
+    inline.declared_policy(crate::toys::Bookkeeping).unwrap();
+    inline
+        .handler_projector(&["account"], Worker::new("viewed"))
+        .unwrap();
+    let kernel = Kernel::new(&inline);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    work(&mut bus, &Worker::new("worker"), 1).unwrap();
+}
