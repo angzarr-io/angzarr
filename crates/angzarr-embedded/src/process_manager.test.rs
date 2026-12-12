@@ -75,15 +75,17 @@ impl Default for Answers {
     }
 }
 
-/// The process manager: its answers, and every request it was handed.
+/// The process manager, named `name` (its instances' aggregate too): its
+/// answers, and every request it was handed.
 struct Onboarding {
+    name: &'static str,
     answers: Answers,
     handed: Arc<Mutex<Vec<cpb::ProcessManagerRequest>>>,
 }
 
 impl ProcessManagerHandler for Onboarding {
     fn name(&self) -> &str {
-        NAME
+        self.name
     }
 
     async fn react(
@@ -165,14 +167,15 @@ impl ProcessManagerHandler for Onboarding {
     }
 }
 
-/// `onboarding`'s descriptor: of the account, started by `starting`.
-fn descriptor(starting: &str) -> ComponentDescriptor {
+/// `onboarding`'s descriptor, named `name`: of the account, started by
+/// `starting`.
+fn descriptor(name: &str, starting: &str) -> ComponentDescriptor {
     ComponentDescriptor {
-        name: NAME.to_string(),
+        name: name.to_string(),
         rules_version: VERSION.to_string(),
         kind: Some(component_descriptor::Kind::ProcessManager(
             ProcessManagerDescriptor {
-                aggregate: NAME.to_string(),
+                aggregate: name.to_string(),
                 state: Some(StateDescriptor {
                     type_name: "toy.ledger.v1.LedgerSnapshot".to_string(),
                 }),
@@ -196,17 +199,28 @@ fn registered(
 
 /// [`registered`], on `registry` in place of the toys'.
 fn registered_on(
+    registry: Registry,
+    starting: &str,
+    answers: Answers,
+) -> (Registry, Arc<Mutex<Vec<cpb::ProcessManagerRequest>>>) {
+    registered_as(registry, NAME, starting, answers)
+}
+
+/// [`registered_on`], the process manager named `name`.
+fn registered_as(
     mut registry: Registry,
+    name: &'static str,
     starting: &str,
     answers: Answers,
 ) -> (Registry, Arc<Mutex<Vec<cpb::ProcessManagerRequest>>>) {
     let handed = Arc::default();
     let onboarding = Onboarding {
+        name,
         answers,
         handed: Arc::clone(&handed),
     };
     registry
-        .described_process_manager(descriptor(starting), onboarding)
+        .described_process_manager(descriptor(name, starting), onboarding)
         .unwrap();
     (registry, handed)
 }
@@ -995,6 +1009,58 @@ mod failing_destinations {
         let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
         run(&store, &registry, &log, AccountCmd::Open, 1);
         (store, log)
+    }
+
+    /// `onboarding` and a second process manager, `welcoming`, both
+    /// started by `Opened`, on `registry`, in that order.
+    fn two_on(registry: Registry) -> Registry {
+        let (registry, _handed) = registered_on(registry, OPENED, Answers::default());
+        registered_as(registry, "welcoming", OPENED, Answers::default()).0
+    }
+
+    /// A resume answers a store failure met sending the process managers'
+    /// owed outputs, whatever failed before it (owner's ruling,
+    /// 2026-12-12): here the first manager's output fails on its own (the
+    /// ledger down, left owed) and the second's write meets the store's
+    /// failure. Guards the store's failure lost behind the first failure,
+    /// the resume answering a step's failure the kernel runs again.
+    #[test]
+    fn a_store_failure_resuming_after_a_steps_own_failure_is_answered() {
+        use angzarr_ports::faulty::{Fault, FaultyStore};
+        let registry = two_on(crate::toys::registry());
+        let store = FaultyStore::new(MemoryStore::new());
+        // The account's write, `onboarding`'s write, its send failing: the
+        // chain stops there, `welcoming` owed by its position.
+        store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
+        let kernel = Kernel::new(&registry).on_retryable(no_retries());
+        let _answered = kernel
+            .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
+            .ready();
+        // A resume: `onboarding`'s send failing again, then `welcoming`'s
+        // write, its send failing.
+        store.fail([Fault::Unavailable, Fault::Sound, Fault::Unavailable]);
+        let _resumed = kernel.resume(&store, &at(2)).ready();
+        let owed = |store: &MemoryStore| {
+            let owed = crate::Outbox::pending(store, usize::MAX).ready().unwrap();
+            owed.len()
+        };
+        assert_eq!(owed(store.inner()), 2, "{:?}", store.writes());
+        let down_once = two_on(crate::toys::ledger_failing_first(down));
+        let kernel = Kernel::new(&down_once).on_retryable(no_retries());
+        store.fail([Fault::Unavailable]);
+        let resumed = kernel.resume(&store, &at(3)).ready();
+        assert!(
+            matches!(
+                &resumed,
+                Err(crate::Failure::Downstream {
+                    error: crate::StepError::Kernel(crate::KernelError::Store(_)),
+                    ..
+                })
+            ),
+            "the store's failure answered: {:?}",
+            resumed.err()
+        );
+        assert_eq!(owed(store.inner()), 2, "both owed");
     }
 
     /// A command the process manager sent whose destination's handler

@@ -113,8 +113,11 @@ impl<'k> Kernel<'k> {
     /// Relay every entry `policy` left pending in the outbox (written with
     /// its position, not yet delivered: a crash, or a step that failed and
     /// may be run again), each as [`Kernel::react_served`] relays one, at
-    /// `now`. Only a store failure is answered: a step's own failure is the
-    /// kernel's, dead-lettered or left pending.
+    /// `now`. Only a store failure is answered, the relay's reads' or one
+    /// inside a relayed step, whatever failed before it (owner's rulings,
+    /// 2026-12-12); the entry stays pending unless the step gave up at the
+    /// retry cap. A step's own failure is the kernel's, dead-lettered or
+    /// left pending, and answered `Ok`.
     pub(crate) async fn relay_pending<S: Store + Outbox>(
         &self,
         store: &S,
@@ -132,7 +135,7 @@ impl<'k> Kernel<'k> {
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = StorePort::new(store, &letters, self.publish);
         let mut run = Run::new(self, &sampled, &letters);
-        let mut relayed = Ok(());
+        let mut failed = None;
         for entry in &ours {
             let Some(order) = Order::unpacked(&entry.message) else {
                 continue;
@@ -148,12 +151,16 @@ impl<'k> Kernel<'k> {
                 Err(_) => continue,
             };
             let relay = run.relay(store, &mut port, policy, &book, order, entry);
-            if let Err(failed) = relay.await {
-                relayed = relayed.and(Err(failed));
+            if let Err(met) = relay.await {
+                keep_failure(&mut failed, met);
             }
         }
+        let relayed = failed.map_or(Ok(()), Err);
         match self.settled(run, &mut port, relayed).await {
-            Err(Failure::Kernel(error @ KernelError::Store(_))) => Err(error),
+            Err(Failure::Downstream {
+                error: StepError::Kernel(error @ KernelError::Store(_)),
+                ..
+            }) => Err(error),
             _ => {
                 let _unkept = port.write_letters(None).await;
                 Ok(())
@@ -302,8 +309,11 @@ impl<'k> Kernel<'k> {
     /// Send every output `manager`, a process manager a bus serves, left
     /// owed in the outbox, each as [`Kernel::manage_served`] sends one, at
     /// `now`, then settle what they wrote. Only a store failure is
-    /// answered: a step's own failure is the kernel's, dead-lettered or
-    /// left owed.
+    /// answered, the relay's reads' or one inside a sent step, whatever
+    /// failed before it ([`Run::relay_owed_of`]; owner's rulings,
+    /// 2026-12-12); the output stays owed unless its step gave up at the
+    /// retry cap. A step's own failure is the kernel's, dead-lettered or
+    /// left owed, and answered `Ok`.
     pub(crate) async fn relay_owed_served<S: Store + Outbox>(
         &self,
         store: &S,
@@ -316,7 +326,10 @@ impl<'k> Kernel<'k> {
         let mut run = Run::new(self, &sampled, &letters);
         let relayed = run.relay_owed_of(&mut port, manager).await;
         match self.settled(run, &mut port, relayed).await {
-            Err(Failure::Kernel(error @ KernelError::Store(_))) => Err(error),
+            Err(Failure::Downstream {
+                error: StepError::Kernel(error @ KernelError::Store(_)),
+                ..
+            }) => Err(error),
             _ => {
                 let _unkept = port.write_letters(None).await;
                 Ok(())

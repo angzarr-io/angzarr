@@ -1177,7 +1177,9 @@ impl<'k> Kernel<'k> {
     /// a step that landed before a crash is not repeated; one write each,
     /// its position in its own write). First, each output a process
     /// manager's write left in the outbox is sent, its entry cleared
-    /// (decision 14.118). What an application runs at start, after a
+    /// (decision 14.118); of their failures, a store failure is answered
+    /// whatever failed before it (owner's ruling, 2026-12-12), else the
+    /// first. What an application runs at start, after a
     /// crash, or after adding a policy to an aggregate with history. Over a
     /// store that keeps no outbox, a registry holding a process manager is
     /// refused ([`KernelError::ProcessManagerWithoutOutbox`]).
@@ -1783,6 +1785,16 @@ fn lettered<R>(
 
 /// The path to a failing step, and why it failed.
 type Failed = (Vec<Step>, StepError);
+
+/// Keep in `kept` the failure a walk over owed outbox entries answers,
+/// `met` met after it: a store failure wins over a step's own, whatever
+/// failed before it (owner's ruling, 2026-12-12); else the first stands.
+fn keep_failure(kept: &mut Option<Failed>, met: Failed) {
+    let store = |failed: &Failed| matches!(failed.1, StepError::Kernel(KernelError::Store(_)));
+    if kept.as_ref().is_none_or(|kept| !store(kept) && store(&met)) {
+        *kept = Some(met);
+    }
+}
 
 /// Who is waiting for a step's answer: the caller of the call (the
 /// originating command), or no one (a policy's step, whose caller is the

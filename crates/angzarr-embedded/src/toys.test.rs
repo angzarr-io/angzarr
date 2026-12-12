@@ -565,17 +565,7 @@ pub fn handlers<D: Toy>() -> impl FnOnce(AggregateDispatch<D::State>) -> Aggrega
 {
     move |mut table| {
         for url in <D::Command as Payload>::type_urls() {
-            table = table.on_command(crate::type_name(&url), move |any, state, cctx| {
-                let cmd = D::Command::from_any(any).expect("the router routed it by type");
-                let ctx = toy_ctx::<D>(cctx);
-                match D::decide(&cmd, state, &ctx) {
-                    Ok(events) => Ok(Emit::of(events.iter().map(Payload::to_any))),
-                    Err(rejection) => {
-                        let refusal = toy_refusal(&rejection);
-                        Err(crate::rejection(rejection, refusal))
-                    }
-                }
-            });
+            table = table.on_command(crate::type_name(&url), decided::<D>);
         }
         for url in <D::Fact as Payload>::type_urls() {
             table = table.on_fact(crate::type_name(&url), move |any, state, cctx| {
@@ -588,6 +578,24 @@ pub fn handlers<D: Toy>() -> impl FnOnce(AggregateDispatch<D::State>) -> Aggrega
             });
         }
         table
+    }
+}
+
+/// Toy `D`'s decision on command `any` over `state`, as the router hands
+/// it: its events, or its refusal.
+fn decided<D: Toy>(
+    any: &Any,
+    state: &D::State,
+    cctx: &CommandContext,
+) -> Result<Emit<D::State>, angzarr_router::error::HandlerError> {
+    let cmd = D::Command::from_any(any).expect("the router routed it by type");
+    let ctx = toy_ctx::<D>(cctx);
+    match D::decide(&cmd, state, &ctx) {
+        Ok(events) => Ok(Emit::of(events.iter().map(Payload::to_any))),
+        Err(rejection) => {
+            let refusal = toy_refusal(&rejection);
+            Err(crate::rejection(rejection, refusal))
+        }
     }
 }
 
@@ -647,6 +655,34 @@ pub fn failing_ledger(how: fn() -> angzarr_router::error::HandlerError) -> Regis
         .register::<Ledger>(generated::<Ledger>(), upcaster, move |mut table| {
             for url in <ledger::Record as Payload>::type_urls() {
                 table = table.on_command(crate::type_name(&url), move |_, _, _| Err(how()));
+            }
+            table
+        })
+        .unwrap();
+    registry
+}
+
+/// [`failing_ledger`], but the ledger answers `how` to its first record
+/// alone and decides every later one as the toy does: of two steps relayed
+/// to it, the first fails on its own, before any write, and only the
+/// second reaches the store.
+pub fn ledger_failing_first(how: fn() -> angzarr_router::error::HandlerError) -> Registry {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut registry = Registry::new();
+    register::<Account>(&mut registry, Upcaster::new("account-upcaster", "account")).unwrap();
+    let failed = std::sync::Arc::new(AtomicBool::new(false));
+    let upcaster = Upcaster::new("ledger-upcaster", "ledger");
+    registry
+        .register::<Ledger>(generated::<Ledger>(), upcaster, move |mut table| {
+            for url in <ledger::Record as Payload>::type_urls() {
+                let failed = std::sync::Arc::clone(&failed);
+                table =
+                    table.on_command(crate::type_name(&url), move |any, state, cctx| match failed
+                        .swap(true, Ordering::SeqCst)
+                    {
+                        false => Err(how()),
+                        true => decided::<Ledger>(any, state, cctx),
+                    });
             }
             table
         })
