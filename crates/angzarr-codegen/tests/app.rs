@@ -364,6 +364,28 @@ fn the_seeded_header_names_build_rs_alone_as_rewritten_and_main_says_how_to_repl
     }
 }
 
+/// The owner's ruling (2026-12-12): the library reads no environment and
+/// knows no default socket directory, so the generated main, the host
+/// binary, chooses one and hands it to `run`: the runtime directory when
+/// it fits a socket's path, else `/tmp`. Never `$TMPDIR` or
+/// `std::env::temp_dir()`, which may be too deep for a Unix socket path
+/// (F5's intent, a short socket path, kept where the choice now lives).
+#[test]
+fn the_generated_main_gives_the_host_a_short_socket_directory() {
+    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+    let main = &file(&files, "src/main.rs").source;
+    for chosen in [
+        "std::env::var_os(\"XDG_RUNTIME_DIR\")",
+        "angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| \"/tmp\".into())",
+        "angzarr_embedded_host::run(\"angzarr.yaml\", socket_dir(), register)",
+    ] {
+        assert!(main.contains(chosen), "{chosen}:\n{main}");
+    }
+    for deep in ["TMPDIR\")", "temp_dir()"] {
+        assert!(!main.contains(deep), "{deep}:\n{main}");
+    }
+}
+
 #[test]
 fn main_declares_only_the_in_process_components_implementations() {
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();

@@ -56,6 +56,13 @@ async fn send<C: DomainMessage>(app: &App, n: u8, aggregate: &str, command: C) {
     };
 }
 
+/// Where the host puts its children's sockets, as the generated `main.rs`
+/// chooses: the runtime directory when it fits a socket's path, else `/tmp`.
+fn socket_dir() -> std::path::PathBuf {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+    angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| "/tmp".into())
+}
+
 #[tokio::main]
 async fn main() {
     let ctx = Context::new(Timestamp::default());
@@ -85,9 +92,10 @@ async fn main() {
     );
 
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/angzarr.yaml");
-    let app = angzarr_embedded_host::run(config, angzarr_build_kinds_app::register_all)
-        .await
-        .expect("the app runs");
+    let app =
+        angzarr_embedded_host::run(config, socket_dir(), angzarr_build_kinds_app::register_all)
+            .await
+            .expect("the app runs");
     // ONE of two: both recorded, the projectors run once for the book;
     // Noted sets the policy off, auditing the same root.
     send(&app, 1, "ledger", Open {}).await;
@@ -109,9 +117,13 @@ async fn main() {
     // generated ones' descriptors: the same trigger derives the same
     // command id.
     println!("swapped");
-    let app = angzarr_embedded_host::run(config, angzarr_build_kinds_app::register_swapped)
-        .await
-        .expect("the swapped app runs");
+    let app = angzarr_embedded_host::run(
+        config,
+        socket_dir(),
+        angzarr_build_kinds_app::register_swapped,
+    )
+    .await
+    .expect("the swapped app runs");
     send(&app, 1, "ledger", Open {}).await;
     println!("hand-written policy: {}", audit_command(&app, 1).await);
 }

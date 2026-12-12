@@ -34,7 +34,7 @@ use crate::config::{ComponentConfig, ComponentKindConfig};
 use crate::error::HostError;
 use crate::fake_child::{
     aggregate, config, health, kind, mode, noted, AGGREGATE_ENV, CONTROL_ENV, HEALTH_ENV, HOLD,
-    HOLD_TOO_MUCH, INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, STARTING_ENV, TARGET_ENV,
+    HOLD_TOO_MUCH, INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, SOCKETS, STARTING_ENV, TARGET_ENV,
 };
 use test_dir::TestFile;
 
@@ -1071,7 +1071,8 @@ fn a_sidecar_is_up_only_while_its_health_reports_serving() {
         applied: Some(applied),
         ..Hooks::default()
     };
-    let host = Host::start_with(config(vec![sidecar]), hooks).expect("the host starts");
+    let host = Host::start_with(config(vec![sidecar]), Path::new(SOCKETS), hooks)
+        .expect("the host starts");
     let mut registry = Registry::new();
     registry
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
@@ -1189,7 +1190,8 @@ fn a_sidecar_whose_health_is_unknown_is_not_up() {
             applied: Some(applied),
             ..Hooks::default()
         };
-        let host = Host::start_with(config(vec![sidecar]), hooks).expect("the host starts");
+        let host = Host::start_with(config(vec![sidecar]), Path::new(SOCKETS), hooks)
+            .expect("the host starts");
         let mut registry = Registry::new();
         registry
             .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))

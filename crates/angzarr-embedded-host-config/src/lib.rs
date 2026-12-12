@@ -611,9 +611,10 @@ pub struct Supervision {
     /// `unhealthy_restart_limit` (the count clears; decision 14.67).
     pub unhealthy_reset_ms: u64,
     /// The directory the host puts the children's sockets in. When absent,
-    /// `/tmp`, and for an application started from its config (`run`)
-    /// `$XDG_RUNTIME_DIR` if it is set, absolute and short enough: never
-    /// `$TMPDIR`, which may be deep. A Unix socket's path is at most 107
+    /// the one the application's host gives the library (the generated
+    /// `main.rs`: `$XDG_RUNTIME_DIR` if it is set, absolute and short
+    /// enough, else `/tmp`; never `$TMPDIR`, which may be deep). Named
+    /// here, it overrides that one. A Unix socket's path is at most 103
     /// bytes, so the host refuses a directory too long to hold its socket
     /// names.
     pub socket_dir: Option<PathBuf>,

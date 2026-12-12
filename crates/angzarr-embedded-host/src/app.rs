@@ -7,7 +7,10 @@
 //! ```ignore
 //! #[tokio::main]
 //! async fn main() -> Result<(), angzarr_embedded_host::HostError> {
-//!     let app = std::sync::Arc::new(angzarr_embedded_host::run("angzarr.yaml", register).await?);
+//!     // The host's choice of socket directory: the runtime directory, else /tmp.
+//!     let xdg = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+//!     let sockets = angzarr_embedded_host::runtime_socket_dir(xdg).unwrap_or_else(|| "/tmp".into());
+//!     let app = std::sync::Arc::new(angzarr_embedded_host::run("angzarr.yaml", sockets, register).await?);
 //!     // app.handle(book, &sampled).await from any task, concurrently;
 //!     // app.events(&cover).await, app.kernel(), ...
 //!     app.shutdown().await; // or drop it: the children are told to stop
@@ -16,7 +19,7 @@
 //!
 //! // A host that owns its runtime, store, bus and output: the config's
 //! // checks and settings, everything else its own.
-//! let host = Host::launcher(config.clone())
+//! let host = Host::launcher(config.clone(), sockets)  // its socket directory
 //!     .on(runtime.clone())                      // its tokio runtime
 //!     .output(Arc::new(MyLog))                  // its children's output
 //!     .start()
@@ -66,7 +69,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -93,7 +96,10 @@ use crate::wait::TokioWait;
 
 /// Runs the application the config at `config` describes: reads it
 /// (`angzarr.yaml`, strictly: [`crate::config::parse`]), starts its remote
-/// components ([`Host::start`]), registers them by kind and calls
+/// components ([`Host::start`], their sockets in the directory the config
+/// names, else in `socket_dir`, the one the application's host chooses:
+/// this crate reads no environment and knows no default for it),
+/// registers them by kind and calls
 /// `register` to register the in-process ones (a registration it refuses
 /// is [`HostError::Register`]), holding what it registers
 /// to the in-process `component` entries, by name and kind (one listed and
@@ -115,9 +121,10 @@ use crate::wait::TokioWait;
 /// more, and [`run_with`] runs a config already in hand.
 pub async fn run(
     config: impl AsRef<Path>,
+    socket_dir: impl Into<PathBuf>,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<App, HostError> {
-    run_with_languages(config, Languages::builtin(), register).await
+    run_with_languages(config, socket_dir, Languages::builtin(), register).await
 }
 
 /// [`run`], its components' `language` one of `languages`: the built-in
@@ -128,34 +135,30 @@ pub async fn run(
 /// loaded).
 pub async fn run_with_languages(
     config: impl AsRef<Path>,
+    socket_dir: impl Into<PathBuf>,
     languages: Languages,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<App, HostError> {
     let path = config.as_ref().to_path_buf();
     let config = blocking(move || crate::config::read(&path)).await?;
-    run_with(config, languages, register).await
+    run_with(config, socket_dir, languages, register).await
 }
 
 /// [`run_with_languages`] on `config`, a config already in hand rather
 /// than a file: built in code, or read by the caller
-/// ([`crate::config::parse`]). A `supervision.socket_dir` left unset is
-/// `$XDG_RUNTIME_DIR` when it is absolute and short enough
-/// ([`crate::host::runtime_socket_dir`]), else the host's default: the
-/// one environment variable it reads. Its host is started on the
+/// ([`crate::config::parse`]). Its children's sockets go in the directory
+/// `config` names (`supervision.socket_dir`), else in `socket_dir`
+/// ([`Host::launcher`]). Its host is started on the
 /// caller's runtime with its defaults, and its store opened after the
 /// config's checks pass ([`App::from_config`]): a host that brings its
 /// own store, runtime or children's output calls those itself.
 pub async fn run_with(
     config: HostConfig,
+    socket_dir: impl Into<PathBuf>,
     languages: Languages,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<App, HostError> {
-    let mut config = config;
-    if config.supervision.socket_dir.is_none() {
-        let xdg_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
-        config.supervision.socket_dir = crate::host::runtime_socket_dir(xdg_runtime_dir);
-    }
-    let host = Host::launcher(config.clone())
+    let host = Host::launcher(config.clone(), socket_dir)
         .languages(languages.clone())
         .start()
         .await?;

@@ -43,7 +43,7 @@
 //!
 //! ```ignore
 //! let config = config::parse(include_str!("angzarr.yaml"), "angzarr.yaml")?;
-//! let host = Host::launcher(config).start().await?;
+//! let host = Host::launcher(config, socket_dir).start().await?;
 //! let mut registry = Registry::new();
 //! register(&mut registry)?; // the generated in-process components
 //! host.register(&mut registry)?; // every remote component, by its kind
@@ -137,10 +137,12 @@ pub struct Host {
 }
 
 /// A [`Host`] about to start ([`Host::launcher`]): its config, the
-/// languages it knows, and the runtime its supervisors run on, each the
-/// default until set.
+/// directory its host gave for the children's sockets, the languages it
+/// knows, and the runtime its supervisors run on, each the default until
+/// set.
 pub struct Launcher {
     config: HostConfig,
+    socket_dir: PathBuf,
     languages: Languages,
     runtime: Option<tokio::runtime::Handle>,
     output: Arc<dyn ChildOutput>,
@@ -192,7 +194,7 @@ impl Launcher {
             output: self.output,
             hooks: self.hooks,
         };
-        Host::started(self.config, &self.languages, launched).await
+        Host::started(self.config, &self.socket_dir, &self.languages, launched).await
     }
 }
 
@@ -290,18 +292,30 @@ impl Host {
     /// ([`HostError::NotExposable`]). In-process aggregates are left to the
     /// caller. Refused, with every child already started stopped again,
     /// when any aggregate's config is refused or any child fails to come up
-    /// the first time. Its supervisors run on the runtime it is awaited on,
-    /// its languages the built-in ones: [`Host::launcher`] sets either.
-    pub async fn start(config: HostConfig) -> Result<Host, HostError> {
-        Host::launcher(config).start().await
+    /// the first time. Its children's sockets go in `config`'s
+    /// `supervision.socket_dir` when it names one, else in `socket_dir`,
+    /// the directory its host gives ([`Host::launcher`]). Its supervisors
+    /// run on the runtime it is awaited on, its languages the built-in
+    /// ones: [`Host::launcher`] sets either.
+    pub async fn start(
+        config: HostConfig,
+        socket_dir: impl Into<PathBuf>,
+    ) -> Result<Host, HostError> {
+        Host::launcher(config, socket_dir).start().await
     }
 
     /// A host of `config` to start ([`Launcher::start`]), its languages,
     /// runtime and children's output set first if they are not the
-    /// defaults.
-    pub fn launcher(config: HostConfig) -> Launcher {
+    /// defaults. Its children's sockets go in the directory `config`
+    /// names (`supervision.socket_dir`), else in `socket_dir`: the
+    /// application's host chooses it (the generated `main.rs`, the runtime
+    /// directory or `/tmp`), as the library reads no environment and knows
+    /// no well-known path. Either is refused at start when too long to
+    /// hold the socket names ([`HostError::SocketDirTooLong`]).
+    pub fn launcher(config: HostConfig, socket_dir: impl Into<PathBuf>) -> Launcher {
         Launcher {
             config,
+            socket_dir: socket_dir.into(),
             languages: Languages::builtin(),
             runtime: None,
             output: Arc::new(ToStderr),
@@ -322,6 +336,7 @@ impl Host {
     /// held at its hooks' points.
     async fn started(
         config: HostConfig,
+        given: &Path,
         languages: &Languages,
         launched: Launched,
     ) -> Result<Host, HostError> {
@@ -331,7 +346,7 @@ impl Host {
             hooks,
         } = launched;
         let remote = remote_components(&config, languages)?;
-        let socket_dir = socket_dir(config.supervision.socket_dir.as_deref())?;
+        let socket_dir = socket_dir(config.supervision.socket_dir.as_deref(), given)?;
         // Dropped part-way (its caller gone), the host tells every
         // supervisor it has to stop, and one it has not taken yet sees its
         // stop dropped: either way every child started is stopped.
@@ -706,31 +721,31 @@ pub const MAX_SOCKET_PATH: usize =
 /// (at most 7 digits on Linux) and a counter (at most 20).
 const MAX_SOCKET_NAME: usize = "/angzarr--.sock".len() + 7 + 20;
 
-/// The directory the host puts its sockets in when its config names none
-/// (`supervision.socket_dir`): the host reads no environment for it.
-pub const DEFAULT_SOCKET_DIR: &str = "/tmp";
-
 /// The longest socket directory the host takes: one that holds its socket
 /// names within [`MAX_SOCKET_PATH`].
 const MAX_SOCKET_DIR: usize = MAX_SOCKET_PATH - MAX_SOCKET_NAME;
 
-/// Where the host puts its sockets: `configured`, refused when too long to
-/// hold the socket names; else [`DEFAULT_SOCKET_DIR`].
-pub(crate) fn socket_dir(configured: Option<&Path>) -> Result<PathBuf, HostError> {
-    match configured {
-        Some(dir) if dir.as_os_str().len() <= MAX_SOCKET_DIR => Ok(dir.to_path_buf()),
-        Some(dir) => Err(HostError::SocketDirTooLong {
+/// Where the host puts its sockets: the directory its config names
+/// (`configured`), else the one its host gave (`given`); refused when too
+/// long to hold the socket names. One rule: the config, when it names a
+/// directory, is the operator's word for this deployment, and the host's
+/// is the application's choice for every deployment that names none.
+pub(crate) fn socket_dir(configured: Option<&Path>, given: &Path) -> Result<PathBuf, HostError> {
+    let dir = configured.unwrap_or(given);
+    match dir.as_os_str().len() <= MAX_SOCKET_DIR {
+        true => Ok(dir.to_path_buf()),
+        false => Err(HostError::SocketDirTooLong {
             dir: dir.display().to_string(),
             max_bytes: MAX_SOCKET_DIR as u64,
         }),
-        None => Ok(PathBuf::from(DEFAULT_SOCKET_DIR)),
     }
 }
 
 /// The runtime directory as a socket directory, from `xdg_runtime_dir`
-/// (`$XDG_RUNTIME_DIR`, which the caller reads): taken when it is absolute
-/// and short enough to hold the host's socket names. What [`crate::run`]
-/// fills an unset `supervision.socket_dir` with.
+/// (`$XDG_RUNTIME_DIR`, which the application's host reads, never this
+/// crate): taken when it is absolute and short enough to hold the host's
+/// socket names. What the generated `main.rs` gives [`crate::run`], else
+/// `/tmp`.
 pub fn runtime_socket_dir(xdg_runtime_dir: Option<PathBuf>) -> Option<PathBuf> {
     xdg_runtime_dir.filter(|dir| dir.is_absolute() && dir.as_os_str().len() <= MAX_SOCKET_DIR)
 }
