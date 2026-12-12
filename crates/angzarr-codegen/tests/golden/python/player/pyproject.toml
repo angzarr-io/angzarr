@@ -24,7 +24,7 @@ dev = ["pytest>=8,<9.2", "pytest-timeout>=2.3"]
 
 [tool.uv.sources]
 # The angzarr Python package at the commit this angzarr CLI was built against.
-angzarr-client = { git = "https://github.com/angzarr-io/angzarr-client-python", rev = "dbec93ff2036f2fbcb37d1582f08d83977276622" }
+angzarr-client = { git = "https://github.com/angzarr-io/angzarr-client-python", rev = "b882e85d00e9c9c5620f96816948ba9b751af764" }
 
 [build-system]
 requires = ["hatchling"]
