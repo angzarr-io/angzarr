@@ -253,7 +253,9 @@ fn old_events_replay_through_the_upcaster() {
         page(0, pack(&account::Opened {})),
         page(1, pack(&account::v0::Credited { euros: 3 })),
     ];
-    let stream = Stream::<Account>::replay(cover("account", 1), &log, &registry).unwrap();
+    let stream = Stream::<Account>::replay(cover("account", 1), &log, &registry)
+        .ready()
+        .unwrap();
     assert_eq!(stream.state().cents, 300);
     assert_eq!(stream.events()[1].event(), &AccountEvent::Deposited(300));
 
@@ -278,6 +280,7 @@ fn old_events_replay_through_the_upcaster() {
 fn an_unknown_event_type_fails_replay_naming_it() {
     let log = [page(0, pack(&account::v9::Bonus { cents: 1 }))];
     let error = Stream::<Account>::replay(cover("account", 1), &log, &registry())
+        .ready()
         .err()
         .unwrap();
     let KernelError::Unreadable {
@@ -497,7 +500,8 @@ fn an_upcast_rule_reports_its_own_failure_and_bytes_it_cannot_read() {
     );
     request.input = Some(pages_of(vec![page(0, old.clone()), page(1, old)]));
     assert!(registry
-        .upcaster("account")
+        .catalog()
+        .in_process_upcaster("account")
         .unwrap()
         .dispatch(&request)
         .is_err());
@@ -729,7 +733,9 @@ fn a_typed_stream_folds_each_part_of_a_split_event() {
         stored_at(1, 2, pack(&account::v0::Credited { euros: 3 })),
         stored_at(2, 3, pack(&account::Deposited { cents: 5 })),
     ];
-    let stream = Stream::<Account>::replay(cover("account", 1), &log, &registry).unwrap();
+    let stream = Stream::<Account>::replay(cover("account", 1), &log, &registry)
+        .ready()
+        .unwrap();
     assert_eq!(stream.state().cents, 306);
     assert_eq!(stream.len(), 3, "three stored events, one of them split");
     let at: Vec<_> = stream.events().iter().map(|e| e.at()).collect();
@@ -788,7 +794,9 @@ fn a_load_through_a_sidecar_folds_each_part_of_a_split_event() {
     assert_eq!((stream.state().cents, stream.len(), head), (306, 3, 3));
     let mut in_process = Registry::new();
     crate::toys::register::<Account>(&mut in_process, splitting_account_upcaster()).unwrap();
-    let replayed = Stream::<Account>::replay(account, &log, &in_process).unwrap();
+    let replayed = Stream::<Account>::replay(account, &log, &in_process)
+        .ready()
+        .unwrap();
     assert_eq!(
         stream.events(),
         replayed.events(),
@@ -955,4 +963,64 @@ fn the_catalog_hands_back_a_stream_no_rule_names_uncopied() {
     let back = ready(registry.catalog().upcast_pages("account", pages)).unwrap();
     assert_eq!(back.as_ptr(), buffer);
     assert_eq!(payload_at(&back[0]), payload);
+}
+
+/// Decision 14.39: an aggregate has ONE upcaster, and every reader reads
+/// through it. A sidecar (a port the kernel awaits, never an in-process
+/// `Upcaster`) once reached the command path but not typed replay, which
+/// read a second, in-process-only copy and failed on an old shape
+/// (hungry-employee). Replay, resume and the replay fixtures now read
+/// through the sidecar; `Registry::check`, which cannot see a sidecar's
+/// rules in process, names its aggregate unchecked rather than pass it.
+#[test]
+fn replay_resume_and_fixtures_read_through_a_sidecar_upcaster() {
+    let mut registry = Registry::new();
+    crate::toys::register::<Account>(&mut registry, Upcaster::new("u", "account")).unwrap();
+    (registry.upcast_with("account", Sidecar(account_upcaster()))).unwrap();
+    let log = vec![
+        stored_at(0, 1, pack(&account::Opened {})),
+        stored_at(1, 2, pack(&account::v0::Credited { euros: 3 })),
+    ];
+    let account = cover("account", 1);
+    let replayed = Stream::<Account>::replay(account.clone(), &log, &registry)
+        .ready()
+        .unwrap();
+    assert_eq!(replayed.state().cents, 300, "the old credit read upcast");
+
+    let snapshot = crate::v1::Snapshot {
+        sequence: Some(crate::v1::Sequence::at(0)),
+        state: Some(pack(&account::AccountState {
+            open: true,
+            ..Default::default()
+        })),
+        rules_version: "v2".to_string(),
+    };
+    let resumed = Stream::<Account>::resume(account.clone(), &snapshot, None, &log[1..], &registry)
+        .ready()
+        .unwrap();
+    assert_eq!(resumed.state().cents, 300, "resumed through it too");
+
+    let fixture = crate::ReplayFixture {
+        name: "v0 credit through a sidecar",
+        stream: account,
+        log,
+        states: vec![(
+            1,
+            account::AccountState {
+                open: true,
+                cents: 300,
+                ..Default::default()
+            },
+        )],
+    };
+    assert_eq!(
+        crate::check_replay_fixtures::<Account>(&registry, &[fixture]).ready(),
+        Ok(())
+    );
+    assert_eq!(
+        registry.check(),
+        Ok(crate::UpcastersChecked {
+            unchecked: vec!["account".to_string()]
+        })
+    );
 }

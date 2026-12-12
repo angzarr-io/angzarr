@@ -59,6 +59,10 @@ struct Described {
     /// name, each pair both ways: a pair commutes when either event's
     /// `commutes_with` names the other (pipeline.md §5).
     commuting: BTreeSet<(String, String)>,
+    /// Its current types, by full name, as its descriptor lists them: an
+    /// aggregate's events, commands and facts; a process manager's own
+    /// events. What an upcaster's chain must end in (decision 14.155).
+    current: BTreeSet<String>,
 }
 
 /// One aggregate handled here.
@@ -131,8 +135,13 @@ fn described(
     let mut facts = BTreeMap::new();
     let mut commuting = BTreeSet::new();
     let mut events = None;
+    let current: BTreeSet<String>;
     let (named, state, starting) = match descriptor.kind {
         Some(Kind::Aggregate(a)) if kind == ComponentKind::Aggregate => {
+            current = (a.events.iter().map(|event| event.type_name.clone()))
+                .chain(a.commands.iter().map(|command| command.type_name.clone()))
+                .chain(a.facts.iter().map(|fact| fact.type_name.clone()))
+                .collect();
             commands = (a.commands.into_iter())
                 .map(|command| (command.type_name.clone(), command))
                 .collect();
@@ -143,6 +152,7 @@ fn described(
             (a.aggregate, a.state, None)
         }
         Some(Kind::ProcessManager(pm)) if kind == ComponentKind::ProcessManager => {
+            current = pm.events.iter().cloned().collect();
             events = Some(pm.events.into_iter().collect());
             (
                 pm.aggregate,
@@ -176,6 +186,7 @@ fn described(
         facts,
         events,
         commuting,
+        current,
     })
 }
 
@@ -562,6 +573,42 @@ impl Catalog {
             None => Ok(pages),
             Some(upcasting) => upcasting.pages(aggregate, pages).await,
         }
+    }
+
+    /// `pages` of an `aggregate` stream, lent, upcast as
+    /// [`Catalog::upcast_pages`] upcasts them: lent back as they are when
+    /// nothing upcasts them, or an in-process upcaster's rules name none.
+    pub(crate) async fn upcast_lent<'p>(
+        &self,
+        aggregate: &str,
+        pages: &'p [angzarr_proto::v1::EventPage],
+    ) -> Result<std::borrow::Cow<'p, [angzarr_proto::v1::EventPage]>, super::error::UpcastError>
+    {
+        match self.upcasting(aggregate) {
+            None => Ok(std::borrow::Cow::Borrowed(pages)),
+            Some(upcasting) => upcasting.lent(aggregate, pages).await,
+        }
+    }
+
+    /// The aggregates handled here whose payloads something upcasts, in name
+    /// order.
+    pub(crate) fn upcast_aggregates(&self) -> impl Iterator<Item = &str> {
+        (self.aggregates.iter())
+            .filter(|(_, listed)| listed.upcast.is_some())
+            .map(|(aggregate, _)| aggregate.as_str())
+    }
+
+    /// `aggregate`'s upcaster when it is an in-process [`Upcaster`](super::Upcaster).
+    pub(crate) fn in_process_upcaster(&self, aggregate: &str) -> Option<&super::Upcaster> {
+        self.upcasting(aggregate)?.in_process()
+    }
+
+    /// `aggregate`'s current types, by full name, as its descriptor lists
+    /// them: what its upcaster's chain must end in.
+    pub(crate) fn current_type_urls(&self, aggregate: &str) -> Vec<String> {
+        (self.aggregates.get(aggregate))
+            .map(|listed| listed.described().current.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// What `aggregate`'s incoming payloads are upcast through, if anything.

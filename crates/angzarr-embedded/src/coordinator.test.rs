@@ -1015,6 +1015,7 @@ mod snapshot {
             &[],
             &registry,
         )
+        .ready()
         .unwrap();
         assert_eq!(resumed.state(), stream.state());
         assert_eq!(resumed.state().total, 40);
@@ -1039,6 +1040,7 @@ mod snapshot {
             &[],
             &registry(),
         )
+        .ready()
         .err()
         .expect("a negative total is not a ledger");
         let KernelError::Unreadable { reason, .. } = error else {

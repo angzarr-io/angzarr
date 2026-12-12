@@ -157,11 +157,10 @@ impl History {
         })
     }
 
-    /// The stream this history is, folded as `D`'s under `cover`: resumed
-    /// from its snapshot ([`Stream::resume`]), or replayed from its first
-    /// event ([`Stream::replay`]), each event checked as replay checks it,
-    /// and upcast as replay upcasts it unless its port's answer is what
-    /// the history holds.
+    /// The stream this history is, its pages upcast already
+    /// ([`History::upcast`]), folded as `D`'s under `cover`: resumed from
+    /// its snapshot, or replayed from its first event, each event checked
+    /// as replay checks it ([`Stream::resume`], [`Stream::replay`]).
     pub(crate) fn stream<D: Aggregate>(
         &self,
         cover: Cover,
@@ -172,9 +171,9 @@ impl History {
                 // The last event's instant is the snapshot's own only when
                 // no event follows it.
                 let floor = self.last_recorded_at.filter(|_| self.pages.is_empty());
-                Stream::resume_read(cover, snapshot, floor, &self.pages, registry, self.read)
+                Stream::resume_upcast(cover, snapshot, floor, &self.pages, registry)
             }
-            None => Stream::replay_read(cover, &self.pages, registry, self.read),
+            None => Stream::replay_upcast(cover, &self.pages, registry),
         }
     }
 }

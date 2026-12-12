@@ -228,7 +228,7 @@ pub use policy::{
 };
 pub use projector::{CatchUp, Caught, HeldRecord};
 pub use publish::Publishes;
-pub use registry::Registry;
+pub use registry::{Registry, UpcastersChecked};
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use snapshot_policy::SnapshotPolicy;
 #[cfg(feature = "purge")]

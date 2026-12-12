@@ -8,6 +8,7 @@
 
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::DomainMessage;
+use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::{
     Aggregate, Answer, CommandBookExt as _, Envelope, MemoryDeadLetters, Payload, State, Stream,
     type_name,
@@ -227,6 +228,7 @@ mod construction {
 
         let mut rebuilt =
             Stream::<adapters::Wallet>::replay(original.cover().clone(), &pages, &registry)
+                .ready()
                 .unwrap();
         let refused = run(&mut rebuilt, &registry, 3, any(Deposit { cents: 20 }));
 
@@ -246,6 +248,7 @@ mod construction {
             &[],
             &registry,
         )
+        .ready()
         .unwrap();
         run(&mut wallet, &registry, 1, any(Open { bonus: 0 })).unwrap();
         run(&mut wallet, &registry, 2, any(Deposit { cents: 50 })).unwrap();
@@ -258,6 +261,7 @@ mod construction {
             &[],
             &registry,
         )
+        .ready()
         .unwrap();
         let refused = run(&mut resumed, &registry, 3, any(Deposit { cents: 20 }));
 
@@ -310,6 +314,7 @@ mod snapshot {
             &[],
             &registry,
         )
+        .ready()
         .unwrap();
 
         let state = snapshot.state.clone().unwrap_or_default();

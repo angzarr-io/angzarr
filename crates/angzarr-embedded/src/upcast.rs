@@ -153,6 +153,27 @@ impl Upcasting {
         &*self.port
     }
 
+    /// `pages` of an `aggregate` stream, lent, upcast as
+    /// [`Upcasting::pages`] upcasts them: lent back as they are when an
+    /// in-process upcaster's rules name none of them.
+    pub(crate) async fn lent<'p>(
+        &self,
+        aggregate: &str,
+        pages: &'p [EventPage],
+    ) -> Result<Cow<'p, [EventPage]>, UpcastError> {
+        match &self.rules {
+            Some(rules) => rules.upcast_stored(pages),
+            None => upcast_pages(self.port(), aggregate, pages)
+                .await
+                .map(Cow::Owned),
+        }
+    }
+
+    /// The port when it is an in-process [`Upcaster`].
+    pub(crate) fn in_process(&self) -> Option<&Upcaster> {
+        self.rules.as_deref()
+    }
+
     /// `pages` of an `aggregate` stream upcast, as [`upcast_pages`] answers
     /// them. Through an in-process [`Upcaster`], only the pages its rules
     /// name are copied and run; every other page is handed back as it came,

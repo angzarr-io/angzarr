@@ -219,9 +219,11 @@ impl<D: Aggregate> Harness<D> {
     }
 
     /// The stream's state, replayed from the store as the next process
-    /// would.
+    /// would, through its aggregate's one upcaster ([`Stream::replay`]),
+    /// which answers at once here, as the harness's every call does.
     pub fn state(&self) -> D::State {
         Stream::<D>::replay(self.cover.clone(), &self.pages(), &self.registry)
+            .ready()
             .expect("the stream replays")
             .state()
             .clone()

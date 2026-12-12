@@ -744,7 +744,9 @@ mod applier {
             "the applier reads, at decide time, the recorded_at stored"
         );
         assert_eq!(meta, stored[2].meta, "and the whole metadata stored");
-        let replayed = Stream::<Badge>::replay(badge.clone(), &stored, &registry).unwrap();
+        let replayed = Stream::<Badge>::replay(badge.clone(), &stored, &registry)
+            .ready()
+            .unwrap();
         let wheres: Vec<_> = (stored.iter())
             .map(|page| (page.plain_sequence(), page.meta.clone()))
             .collect();

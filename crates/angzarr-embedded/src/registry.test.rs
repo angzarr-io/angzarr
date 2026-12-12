@@ -562,11 +562,11 @@ fn a_snapshot_is_usable_under_the_registered_major_and_minor() {
         .snapshot_usable("label", &snapshot("vrelease-7")));
 }
 
-/// An in-process upcaster given a typed aggregate is its typed replay's
-/// too, so one naming another aggregate is refused there as registering
-/// with it is, and the aggregate keeps the upcaster it had.
+/// An aggregate's upcaster is its every reader's (decision 14.39), so one
+/// naming another aggregate is refused as registering with it is, and the
+/// aggregate keeps the upcaster it had.
 #[test]
-fn an_in_process_upcaster_of_another_aggregate_is_refused_for_a_typed_one() {
+fn an_in_process_upcaster_of_another_aggregate_is_refused() {
     let mut registry = registry();
     assert_eq!(
         registry
@@ -578,7 +578,10 @@ fn an_in_process_upcaster_of_another_aggregate_is_refused_for_a_typed_one() {
         })
     );
     assert_eq!(
-        registry.upcaster("account").map(Upcaster::aggregate),
+        registry
+            .catalog()
+            .in_process_upcaster("account")
+            .map(Upcaster::aggregate),
         Some("account")
     );
 }

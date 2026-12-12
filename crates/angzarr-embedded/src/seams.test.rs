@@ -41,6 +41,7 @@ fn ledger_cover() -> Cover {
 fn replayed(store: &impl EventStore) -> crate::toys::account::AccountState {
     let account = cover("account", 1);
     Stream::<Account>::replay(account.clone(), &pages(store, &account), &registry())
+        .ready()
         .expect("it replays")
         .state()
         .clone()
@@ -276,6 +277,7 @@ fn a_policy_steps_target_state_is_its_steps_commit() {
         .expect("the chain commits");
     let ledger =
         Stream::<Ledger>::replay(ledger_cover(), &pages(&store, &ledger_cover()), &registry)
+            .ready()
             .unwrap();
     assert_eq!(
         handled.state::<Ledger>(&ledger_cover(), &registry).unwrap(),

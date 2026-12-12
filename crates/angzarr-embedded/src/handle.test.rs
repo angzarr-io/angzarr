@@ -914,7 +914,9 @@ fn handle_is_a_send_future_over_a_send_store() {
 /// The account stream as stored.
 fn account_stream(store: &MemoryStore, registry: &crate::Registry) -> crate::Stream<Account> {
     let pages = pages(store, &cover("account", 1));
-    crate::Stream::replay(cover("account", 1), &pages, registry).unwrap()
+    crate::Stream::replay(cover("account", 1), &pages, registry)
+        .ready()
+        .unwrap()
 }
 
 /// Account deposits → the ledger, and nothing else: a policy that targets
