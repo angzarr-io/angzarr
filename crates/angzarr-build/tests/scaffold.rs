@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use angzarr_build::{
-    BuildError, Existing, Includes, Notes, ScaffoldConfig, Scaffolded, adapters_into,
+    BuildError, Existing, Includes, Notes, Protoc, ScaffoldConfig, Scaffolded, adapters_into,
     host_scaffold, markup_domain_into, register_into, scaffold_into,
 };
 use angzarr_codegen::{CodegenError, UseError};
@@ -48,12 +48,20 @@ fn empty_dir() -> TestDir {
     TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-scaffold-test"))
 }
 
+/// A fresh directory for protoc's work, the host's to give.
+fn scratch() -> TestDir {
+    TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-scaffold-scratch"))
+}
+
 fn scaffold(src: &Path, existing: Existing) -> Vec<Scaffolded> {
     let mut done = scaffold_into(
         &real_fs(),
         src,
         BUYIN,
-        &Includes::embedded(&[&fixtures()]),
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &scratch(),
+        },
         existing,
     )
     .unwrap();
@@ -181,7 +189,10 @@ fn test_scaffold_into_with_complete_refuses_an_input_the_proto_contradicts() {
         &real_fs(),
         &src,
         BUYIN,
-        &Includes::embedded(&[&fixtures()]),
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &scratch(),
+        },
         Existing::Complete,
     )
     .expect_err("a mismatched marker");
@@ -311,7 +322,10 @@ fn player(root: &Path) -> Result<Vec<Scaffolded>, BuildError> {
         &real_fs(),
         root,
         &["io/angzarr/examples/v1/player.proto"],
-        &Includes::vendored(&[], &spec()),
+        &Protoc {
+            includes: Includes::vendored(&[], &spec()),
+            scratch: &scratch(),
+        },
         &app,
         Existing::Keep,
     )
@@ -457,7 +471,10 @@ fn test_scaffold_into_writes_as_the_host_config_beside_src_says() {
             &real_fs(),
             &src,
             BUYIN,
-            &Includes::embedded(&[&fixtures()]),
+            &Protoc {
+                includes: Includes::embedded(&[&fixtures()]),
+                scratch: &scratch(),
+            },
             Existing::Keep,
         )
         .unwrap();

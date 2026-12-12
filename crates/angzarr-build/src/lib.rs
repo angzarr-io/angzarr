@@ -15,6 +15,9 @@
 //! `.proto` file's own `import` names them), given as [`Includes`]: the
 //! consumer's own roots, and where angzarr's protos come from
 //! ([`AngzarrProtos`]), angzarr-proto's embedded copy or the consumer's own.
+//! What runs protoc outside a build script (the scaffolds, [`lint_app`],
+//! [`component_names_in`]) works in a directory the host gives
+//! ([`Protoc`]); the crate reads no temporary directory of its own.
 //!
 //! Every file this crate reads or writes goes through rust-support's
 //! `file_system::Fs` (a dependency for that alone, with `os` for the host's
@@ -74,6 +77,19 @@ impl<'a> Includes<'a> {
             angzarr: AngzarrProtos::Vendored(root),
         }
     }
+}
+
+/// How protoc runs for what reads the protos' descriptors outside a build
+/// script (a scaffold, a lint, the component names): the imports it reads,
+/// and the directory the host gives for its work. A fresh directory is made
+/// in `scratch` for each run and removed after it; this crate picks no
+/// directory of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Protoc<'a> {
+    /// Where the protos' imports come from.
+    pub includes: Includes<'a>,
+    /// Where protoc's work goes, on the caller's filesystem.
+    pub scratch: &'a Path,
 }
 
 /// The source of the protos importable as `io/angzarr/v1/*`.
@@ -475,12 +491,26 @@ pub fn descriptors_into(
 /// Every component of `protos` with its name in an application (see
 /// `angzarr_codegen::component_names`): what a build script writes for
 /// hand-written code and its config to name components as the generator
-/// does.
+/// does. protoc works in `OUT_DIR`.
 pub fn component_names(
     protos: &[&str],
     includes: &Includes<'_>,
 ) -> Result<Vec<angzarr_codegen::ComponentName>, BuildError> {
-    let bytes = scaffold_descriptors(&host_fs()?, protos, includes)?;
+    let out = out_dir()?;
+    let protoc = Protoc {
+        includes: *includes,
+        scratch: &out,
+    };
+    component_names_in(&host_fs()?, protos, &protoc)
+}
+
+/// [`component_names`], protoc run as `protoc` says on `fs`.
+pub fn component_names_in(
+    fs: &dyn Fs,
+    protos: &[&str],
+    protoc: &Protoc<'_>,
+) -> Result<Vec<angzarr_codegen::ComponentName>, BuildError> {
+    let bytes = scaffold_descriptors(fs, protos, protoc)?;
     angzarr_codegen::component_names(&bytes, protos).map_err(BuildError::Codegen)
 }
 
@@ -633,7 +663,7 @@ pub fn app_scaffold_into(
     fs: &dyn Fs,
     root: &Path,
     protos: &[&str],
-    includes: &Includes<'_>,
+    protoc: &Protoc<'_>,
     seed: &AppSeed,
 ) -> Result<Vec<Scaffolded>, BuildError> {
     let on_disk = |name: &str| -> Result<Option<String>, BuildError> {
@@ -645,7 +675,7 @@ pub fn app_scaffold_into(
     };
     let config = on_disk("angzarr.yaml")?;
     let manifest = on_disk("Cargo.toml")?;
-    let bytes = scaffold_descriptors(fs, protos, includes)?;
+    let bytes = scaffold_descriptors(fs, protos, protoc)?;
     let files = angzarr_codegen::app(&bytes, protos, seed, config.as_deref(), manifest.as_deref())
         .map_err(BuildError::Codegen)?;
     write_scaffold(fs, root, files, Existing::Keep)
@@ -658,10 +688,10 @@ pub fn lint_app(
     fs: &dyn Fs,
     config: &Path,
     protos: &[&str],
-    includes: &Includes<'_>,
+    protoc: &Protoc<'_>,
 ) -> Result<Linted, BuildError> {
     let text = read_text(fs, config)?;
-    let bytes = scaffold_descriptors(fs, protos, includes)?;
+    let bytes = scaffold_descriptors(fs, protos, protoc)?;
     angzarr_codegen::lint_app(&text, &bytes, protos).map_err(BuildError::Codegen)
 }
 
@@ -700,7 +730,7 @@ pub fn scaffold_into(
     fs: &dyn Fs,
     src: &Path,
     protos: &[&str],
-    includes: &Includes<'_>,
+    protoc: &Protoc<'_>,
     existing: Existing,
 ) -> Result<Vec<Scaffolded>, BuildError> {
     let beside = src
@@ -715,7 +745,7 @@ pub fn scaffold_into(
         fs,
         src,
         protos,
-        includes,
+        protoc,
         existing,
         &LayerPaths::default(),
         &config,
@@ -742,12 +772,12 @@ pub fn scaffold_with_into(
     fs: &dyn Fs,
     src: &Path,
     protos: &[&str],
-    includes: &Includes<'_>,
+    protoc: &Protoc<'_>,
     existing: Existing,
     layers: &LayerPaths<'_>,
     config: &ScaffoldConfig,
 ) -> Result<Vec<Scaffolded>, BuildError> {
-    let bytes = scaffold_descriptors(fs, protos, includes)?;
+    let bytes = scaffold_descriptors(fs, protos, protoc)?;
     let files = angzarr_codegen::scaffold_with(&bytes, protos, layers.wire, layers.domain, config)
         .map_err(BuildError::Codegen)?;
     write_scaffold(fs, src, files, existing)
@@ -769,11 +799,11 @@ pub fn scaffold_python_into(
     fs: &dyn Fs,
     root: &Path,
     protos: &[&str],
-    includes: &Includes<'_>,
+    protoc: &Protoc<'_>,
     app: &PythonApp,
     existing: Existing,
 ) -> Result<Vec<Scaffolded>, BuildError> {
-    let bytes = scaffold_descriptors(fs, protos, includes)?;
+    let bytes = scaffold_descriptors(fs, protos, protoc)?;
     let files =
         angzarr_codegen::scaffold_python(&bytes, protos, app).map_err(BuildError::Codegen)?;
     write_scaffold(fs, root, files, existing)
@@ -785,13 +815,13 @@ pub fn scaffold_python_into(
 fn scaffold_descriptors(
     fs: &dyn Fs,
     protos: &[&str],
-    includes: &Includes<'_>,
+    protoc: &Protoc<'_>,
 ) -> Result<Vec<u8>, BuildError> {
-    let work = scratch_dir(fs)?;
-    let own: Vec<PathBuf> = includes.own.iter().map(PathBuf::from).collect();
+    let work = scratch_dir(fs, protoc.scratch)?;
+    let own: Vec<PathBuf> = protoc.includes.own.iter().map(PathBuf::from).collect();
     let inputs = with_siblings(fs, protos, &own);
     let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
-    let bytes = protoc_set(fs, &work, &inputs, includes);
+    let bytes = protoc_set(fs, &work, &inputs, &protoc.includes);
     let _ = fs.remove_dir_all(&work);
     bytes
 }
@@ -1051,14 +1081,13 @@ fn run(
     Ok(())
 }
 
-/// A fresh directory for protoc's output when there is no `OUT_DIR`: a new
-/// one under the host's temporary directory, on `fs`.
-fn scratch_dir(fs: &dyn Fs) -> Result<PathBuf, BuildError> {
-    let parent = std::env::temp_dir();
-    fs.create_dir_all(&parent, Mode::DIR)
-        .map_err(|e| io(&parent, &e))?;
-    fs.make_temp_dir(&parent, concat!(env!("CARGO_PKG_NAME"), "-"))
-        .map_err(|e| io(&parent, &e))
+/// A fresh directory for protoc's output, made in `parent` (the host's
+/// [`Protoc::scratch`], made if absent), on `fs`.
+fn scratch_dir(fs: &dyn Fs, parent: &Path) -> Result<PathBuf, BuildError> {
+    fs.create_dir_all(parent, Mode::DIR)
+        .map_err(|e| io(parent, &e))?;
+    fs.make_temp_dir(parent, concat!(env!("CARGO_PKG_NAME"), "-"))
+        .map_err(|e| io(parent, &e))
 }
 
 /// [`wire`], into `out`; and `angzarr-wire.rs`, the modules nesting them as

@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use angzarr_build::{
-    BuildError, Existing, Includes, LayerPaths, ScaffoldConfig, Scaffolded, adapters_into,
+    BuildError, Existing, Includes, LayerPaths, Protoc, ScaffoldConfig, Scaffolded, adapters_into,
     adapters_with_into, json_into, markup_domain_into, markup_domain_with_into, register_with_into,
     scaffold_with_into, wire_into, wire_with_into,
 };
@@ -172,7 +172,10 @@ fn test_scaffold_with_into_imports_each_packages_layer_at_its_path() {
         &real_fs(),
         &src,
         SHAPES,
-        &Includes::embedded(&[&fixtures()]),
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &out_dir(),
+        },
         Existing::Keep,
         &LayerPaths {
             wire: &[],
@@ -319,15 +322,47 @@ fn test_every_error_displays_as_its_code_and_args() {
     assert_eq!(problems, Vec::new());
 }
 
+/// The directory protoc works in is the host's: the crate picks none of
+/// its own (no temporary directory read from the environment). A scratch
+/// the host names that cannot hold a directory fails naming it, so the run
+/// went there and nowhere else.
+#[test]
+fn test_protoc_works_in_the_scratch_directory_the_host_gives() {
+    let dir = out_dir();
+    let not_a_dir = dir.join("a-file");
+    std::fs::write(&not_a_dir, "").unwrap();
+    let error = angzarr_build::component_names_in(
+        &real_fs(),
+        &["buyin/v1/wallet.proto"],
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &not_a_dir,
+        },
+    )
+    .unwrap_err();
+    let BuildError::Io { path, .. } = error else {
+        panic!("an I/O failure on the scratch directory, not {error:?}");
+    };
+    assert_eq!(path, not_a_dir.display().to_string());
+}
+
+/// Each component is listed with its name in an application, and the run
+/// leaves the host's scratch directory as it found it: its own directory
+/// in it is removed once protoc's output is read.
 #[test]
 fn test_component_names_are_the_protos_with_their_application_names() {
-    let names: Vec<(String, String)> = angzarr_build::component_names(
+    let scratch = out_dir();
+    let names: Vec<(String, String)> = angzarr_build::component_names_in(
+        &real_fs(),
         &[
             "buyin/v1/wallet.proto",
             "buyin/v1/buy_in.proto",
             "buyin/v1/policies.proto",
         ],
-        &Includes::embedded(&[&fixtures()]),
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &scratch,
+        },
     )
     .unwrap()
     .into_iter()
@@ -344,6 +379,7 @@ fn test_component_names_are_the_protos_with_their_application_names() {
             s("buyin.v1.WalletTablePolicy", "policy-wallet-table"),
         ]
     );
+    assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
 }
 
 #[test]

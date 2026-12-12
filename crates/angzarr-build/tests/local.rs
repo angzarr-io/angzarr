@@ -36,8 +36,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use angzarr_build::{
-    Existing, Includes, LayerPaths, ScaffoldConfig, Scaffolded, host_scaffold, scaffold_into,
-    scaffold_with_into,
+    Existing, Includes, LayerPaths, Protoc, ScaffoldConfig, Scaffolded, host_scaffold,
+    scaffold_into, scaffold_with_into,
 };
 
 use test_dir::TestDir;
@@ -145,7 +145,12 @@ fn assert_complete_scaffold(
     for file in components {
         std::fs::copy(app.join("src").join(file), src.join(file)).unwrap();
     }
-    let mut done = scaffold_into(&real_fs(), &src, protos, includes, Existing::Complete).unwrap();
+    let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-scratch"));
+    let protoc = Protoc {
+        includes: *includes,
+        scratch: &scratch,
+    };
+    let mut done = scaffold_into(&real_fs(), &src, protos, &protoc, Existing::Complete).unwrap();
     done.sort_by_key(|d| format!("{d:?}"));
     // Each is kept as it is, lacking nothing: every method is required
     // (decision 14.76) but an aggregate's or a process manager's
@@ -260,11 +265,15 @@ fn write_scaffold(
         true => host_scaffold(&real_fs(), &host).unwrap(),
         false => ScaffoldConfig::default(),
     };
+    let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-scratch"));
     let written = scaffold_with_into(
         &real_fs(),
         &src,
         protos,
-        includes,
+        &Protoc {
+            includes: *includes,
+            scratch: &scratch,
+        },
         Existing::Complete,
         &LayerPaths { wire, domain },
         &config,
