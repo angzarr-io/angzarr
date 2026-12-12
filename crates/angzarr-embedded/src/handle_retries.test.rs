@@ -377,6 +377,33 @@ fn a_store_error_is_run_again_only_when_it_says_retry() {
     );
 }
 
+/// A retryable bug is run again whoever waits on the step: the caller of
+/// its own command as the kernel's own steps (C-0444). ABORTED, a business
+/// status to re-read and resend at once, is the kernel's alone to run
+/// again: a waiting caller is answered it and resends itself. A kernel's
+/// step answered ABORTED and never run again would fail a policy's
+/// command a re-read would have landed.
+#[test]
+fn a_retryable_bug_is_run_again_for_any_caller_aborted_for_the_kernel() {
+    use super::Caller::{Kernel, Waiting};
+    let aborted = CodedError {
+        code: "toy-aborted".to_string(),
+        extras: Default::default(),
+        grpc: crate::angzarr_router::error::GrpcCode::Aborted,
+    };
+    let failure = |error| Failure::<crate::Rejected>::Kernel(KernelError::Router(error));
+    let cases = [
+        (down(), Waiting, true),
+        (down(), Kernel, true),
+        (aborted.clone(), Waiting, false),
+        (aborted, Kernel, true),
+    ];
+    for (error, caller, again) in cases {
+        let retryable = super::Run::retryable(&failure(error.clone()), caller);
+        assert_eq!(retryable, again, "{} for {caller:?}", error.code);
+    }
+}
+
 // --------------------------------------------------------- what is answered
 
 /// The kernel's own snapshot policy is the one it was given.
