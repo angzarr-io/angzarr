@@ -3834,3 +3834,33 @@ fn a_policys_fact_the_store_refuses_as_its_edition_ended_is_skipped() {
     let held = crate::toys::position(store.inner(), "payment-to-two", &one);
     assert!(held > trigger, "past the deposit: {held}");
 }
+
+/// Which failure a walk over owed outbox entries answers (owner's ruling,
+/// 2026-12-12): a store failure wins over a step's own whatever failed
+/// before it; otherwise the first met stands. Guards the store's failure
+/// lost behind an earlier step's, a later step's own failure displacing
+/// the store's, and a later failure of either kind displacing the first.
+#[test]
+fn a_store_failure_wins_the_owed_walks_answer_else_the_first_stands() {
+    let store = |code: &'static str| {
+        let down = crate::StoreError::Unavailable(angzarr_ports::Cause::new(code, []));
+        (Vec::new(), StepError::Kernel(KernelError::Store(down)))
+    };
+    let own = |code: &'static str| {
+        let report = coded_diagnostic::Report::new(code);
+        (Vec::new(), StepError::PolicyFailed(report))
+    };
+    let kept = |walk: Vec<(Vec<Step>, StepError)>| {
+        let mut kept = None;
+        for met in walk {
+            super::keep_failure(&mut kept, met);
+        }
+        kept.map(|(_, error)| error)
+    };
+    assert_eq!(kept(vec![]), None);
+    assert_eq!(kept(vec![own("a")]), Some(own("a").1));
+    assert_eq!(kept(vec![own("a"), own("b")]), Some(own("a").1));
+    assert_eq!(kept(vec![own("a"), store("s")]), Some(store("s").1));
+    assert_eq!(kept(vec![store("s"), own("a")]), Some(store("s").1));
+    assert_eq!(kept(vec![store("s"), store("t")]), Some(store("s").1));
+}

@@ -41,13 +41,15 @@ impl Run<'_> {
     /// Send each output a process manager left in the outbox (its write
     /// landed, its send did not: a crash, or a failure run again), as its
     /// step sends one, its entry cleared once done (decision 14.118); the
-    /// first failure. An entry whose trigger is no longer read is left.
+    /// first failure, but a store failure wins over a step's own, whatever
+    /// failed before it (owner's ruling, 2026-12-12). An entry whose
+    /// trigger is no longer read is left.
     pub(super) async fn relay_owed<P: Port>(&mut self, port: &mut P) -> Result<(), Failed> {
         let registry = self.registry;
         let mut failed = None;
         for manager in registry.all_managers() {
             if let Err(error) = self.relay_owed_of(port, manager).await {
-                failed.get_or_insert(error);
+                keep_failure(&mut failed, error);
             }
         }
         failed.map_or(Ok(()), Err)
@@ -79,7 +81,7 @@ impl Run<'_> {
             let entries = std::slice::from_ref(&entry);
             let relayed = self.relay_managed(port, manager, &book, vec![order], entries, &[]);
             if let Err(error) = relayed.await {
-                failed.get_or_insert(error);
+                keep_failure(&mut failed, error);
             }
         }
         failed.map_or(Ok(()), Err)

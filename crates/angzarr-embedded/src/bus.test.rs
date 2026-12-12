@@ -2626,36 +2626,41 @@ mod relayed_on_open {
 
     use super::*;
 
-    /// `Bookkeeping` served, its step on account 1's first event written
-    /// and its relay failed (the ledger's write unavailable): one entry
-    /// pending.
+    /// `Bookkeeping` served, its step on account 1's event at `sequence`
+    /// written and its relay failed (the ledger's write unavailable): one
+    /// more entry pending.
     pub async fn pending_policy(
         store: &FaultyStore<MemoryStore>,
         kernel: &Kernel<'_>,
         served: &BusPolicy,
+        sequence: u64,
     ) {
-        let page = account_page(store.inner(), 0);
+        let before = pending(store.inner());
+        let page = account_page(store.inner(), sequence);
         store.fail([Fault::Sound, Fault::Unavailable]);
-        let at = (&cover("account", 1), 0);
+        let at = (&cover("account", 1), sequence);
         let stepped = kernel.react_served(store, entry_of(served), at, &page, clock());
         assert!(stepped.await.is_err(), "the relay failed");
-        assert_eq!(pending(store.inner()), 1, "its entry pending");
+        assert_eq!(pending(store.inner()), before + 1, "its entry pending");
     }
 
-    /// `Onboarding` served, its step on account 1's `Opened` written and
-    /// its output's send failed (the ledger's write unavailable): one
+    /// `Onboarding` served, its step on account `n`'s `Opened` written and
+    /// its output's send failed (the ledger's write unavailable): one more
     /// output owed.
     pub async fn owed_manager(
         store: &FaultyStore<MemoryStore>,
         kernel: &Kernel<'_>,
         served: &BusPolicy,
+        n: u128,
     ) {
-        let page = account_page(store.inner(), 0);
+        let before = pending(store.inner());
+        let account = cover("account", n);
+        let page = pages(store.inner(), &account).remove(0);
         store.fail([Fault::Sound, Fault::Unavailable]);
-        let at = (&cover("account", 1), 0);
-        let stepped = kernel.manage_served(store, manager_of(served), at, &page, clock());
+        let stepped =
+            kernel.manage_served(store, manager_of(served), (&account, 0), &page, clock());
         assert!(stepped.await.is_err(), "the send failed");
-        assert_eq!(pending(store.inner()), 1, "its output owed");
+        assert_eq!(pending(store.inner()), before + 1, "its output owed");
     }
 
     /// How many entries the outbox holds.
@@ -2680,7 +2685,7 @@ async fn a_store_failure_relaying_a_pending_entry_is_answered() {
     let store = relayed_on_open::store(&registry);
     let kernel = kernel(&registry);
     let served = crate::toys::bus_policy(crate::toys::Bookkeeping);
-    relayed_on_open::pending_policy(&store, &kernel, &served).await;
+    relayed_on_open::pending_policy(&store, &kernel, &served, 0).await;
     store.fail([Fault::Unavailable]);
     let relayed = (kernel.relay_pending(&store, entry_of(&served), clock())).await;
     assert!(
@@ -2702,7 +2707,7 @@ async fn a_store_failure_sending_an_owed_output_is_answered() {
     let served =
         BusPolicy::process_manager(onboarding_descriptor(ONBOARDING), Onboarding::default())
             .unwrap();
-    relayed_on_open::owed_manager(&store, &kernel, &served).await;
+    relayed_on_open::owed_manager(&store, &kernel, &served, 1).await;
     store.fail([Fault::Unavailable]);
     let relayed = (kernel.relay_owed_served(&store, manager_of(&served), clock())).await;
     assert!(
@@ -2722,7 +2727,7 @@ async fn a_store_failure_relaying_on_open_fails_the_serve() {
     let store = relayed_on_open::store(&registry);
     let kernel = kernel(&registry);
     let served = crate::toys::bus_policy(crate::toys::Bookkeeping);
-    relayed_on_open::pending_policy(&store, &kernel, &served).await;
+    relayed_on_open::pending_policy(&store, &kernel, &served, 0).await;
     store.fail([Fault::Unavailable]);
     let host = Host::new(&store, &kernel, &clock, &Never, EVERY, FULL).pushed_by(store.inner());
     let mut bus = Bus::new(host);
@@ -2776,6 +2781,61 @@ async fn a_sent_outputs_own_failure_on_open_leaves_it_owed() {
     let relayed = (kernel.relay_owed_served(&store, manager_of(&served), clock())).await;
     assert_eq!(relayed, Ok(()), "a step's own failure is not answered");
     assert_eq!(relayed_on_open::pending(&store), 1, "still owed");
+}
+
+/// Of the entries relayed on open, a store failure is answered whatever
+/// failed before it (owner's ruling, 2026-12-12): here the first pending
+/// entry's step fails on its own (the ledger down; left pending) and the
+/// second's write meets the store's failure. Guards the store's failure
+/// lost behind the first failure, the subscription opened as if its owed
+/// work were done.
+#[tokio::test]
+async fn a_store_failure_after_a_steps_own_failure_relaying_pending_entries_is_answered() {
+    use angzarr_ports::faulty::Fault;
+    let registry = registry();
+    let store = relayed_on_open::store(&registry);
+    let served = crate::toys::bus_policy(crate::toys::Bookkeeping);
+    let writing = kernel(&registry);
+    relayed_on_open::pending_policy(&store, &writing, &served, 0).await;
+    relayed_on_open::pending_policy(&store, &writing, &served, 1).await;
+    let down_once = crate::toys::ledger_failing_first(unavailable);
+    let kernel = kernel(&down_once);
+    store.fail([Fault::Unavailable]);
+    let relayed = (kernel.relay_pending(&store, entry_of(&served), clock())).await;
+    assert!(
+        matches!(relayed, Err(crate::KernelError::Store(_))),
+        "the store's failure answered: {relayed:?}"
+    );
+    assert_eq!(relayed_on_open::pending(store.inner()), 2, "both pending");
+    assert!(ledger_records(store.inner()).is_empty());
+}
+
+/// As for a policy's pending entries, a store failure sending a process
+/// manager's owed outputs is answered whatever failed before it (owner's
+/// ruling, 2026-12-12): the first output's step fails on its own, the
+/// second's write meets the store's failure.
+#[tokio::test]
+async fn a_store_failure_after_a_steps_own_failure_sending_owed_outputs_is_answered() {
+    use angzarr_ports::faulty::Fault;
+    let registry = registry();
+    let store = relayed_on_open::store(&registry);
+    opened(store.inner(), &registry, 2, 5);
+    let served =
+        BusPolicy::process_manager(onboarding_descriptor(ONBOARDING), Onboarding::default())
+            .unwrap();
+    let writing = kernel(&registry);
+    relayed_on_open::owed_manager(&store, &writing, &served, 1).await;
+    relayed_on_open::owed_manager(&store, &writing, &served, 2).await;
+    let down_once = crate::toys::ledger_failing_first(unavailable);
+    let kernel = kernel(&down_once);
+    store.fail([Fault::Unavailable]);
+    let relayed = (kernel.relay_owed_served(&store, manager_of(&served), clock())).await;
+    assert!(
+        matches!(relayed, Err(crate::KernelError::Store(_))),
+        "the store's failure answered: {relayed:?}"
+    );
+    assert_eq!(relayed_on_open::pending(store.inner()), 2, "both owed");
+    assert!(ledger_records(store.inner()).is_empty());
 }
 
 /// A process manager is inline or on a bus, never both: a bus refuses one
