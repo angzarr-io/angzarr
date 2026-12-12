@@ -1866,3 +1866,61 @@ pub mod prelude {
     pub use crate::Purge;
     pub use crate::{EventStore, PositionStore, SnapshotStore, Write};
 }
+
+/// A contention refusal as the log seam records it
+/// ([`crate::log::contention`]): who lost, on which stream, the sequence
+/// it expected and the one the store held, and what became of its step.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Contended {
+    pub level: tracing::Level,
+    pub component: String,
+    pub stream: String,
+    pub expected: u64,
+    pub actual: u64,
+    pub reason: String,
+    pub outcome: String,
+}
+
+impl Contended {
+    /// A refusal at warn: `component`'s write on `stream`, expecting
+    /// `expected` where the store held `actual`, refused with the store's
+    /// `reason` (its code) and come to `outcome`.
+    pub fn warned(
+        component: &str,
+        stream: &Cover,
+        (expected, actual): (u64, u64),
+        reason: &str,
+        outcome: &str,
+    ) -> Contended {
+        Contended {
+            level: tracing::Level::WARN,
+            component: component.to_string(),
+            stream: crate::error::cover_text(stream),
+            expected,
+            actual,
+            reason: reason.to_string(),
+            outcome: outcome.to_string(),
+        }
+    }
+}
+
+/// Every contention refusal `logged` holds, in order.
+pub fn contended(logged: &crate::testing::Logged) -> Vec<Contended> {
+    let field = |event: &crate::testing::LoggedEvent, name: &str| {
+        event.field(name).unwrap_or_default().to_string()
+    };
+    let number = |event: &crate::testing::LoggedEvent, name: &str| {
+        field(event, name).parse::<u64>().expect("a sequence")
+    };
+    (logged.of(crate::log::CONTENTION).iter())
+        .map(|event| Contended {
+            level: event.level,
+            component: field(event, crate::log::COMPONENT),
+            stream: field(event, crate::log::STREAM),
+            expected: number(event, crate::log::EXPECTED),
+            actual: number(event, crate::log::ACTUAL),
+            reason: field(event, crate::log::REASON),
+            outcome: field(event, crate::log::OUTCOME),
+        })
+        .collect()
+}

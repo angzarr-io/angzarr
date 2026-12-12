@@ -46,6 +46,7 @@ use std::future::Future;
 use angzarr_proto::v1::{Cover, EventPage, Snapshot, Uuid};
 
 use super::dead_letter::CallLetters;
+use super::log::{self, Lost};
 
 pub use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
@@ -115,6 +116,9 @@ pub(crate) enum Stepped {
 /// - refused otherwise, a [`StoreError::PositionMoved`] short of the next
 ///   or a [`StoreError::Conflict`] whose position is short of it included:
 ///   the error, for the caller to re-read and run again or to answer.
+///
+/// Every refusal for contention, covered or answered, is logged at warn
+/// ([`log::contention`]), naming `write.owner` as the component that lost.
 pub(crate) async fn step_write<S: EventStore + PositionStore>(
     store: &S,
     write: Write<'_>,
@@ -129,6 +133,11 @@ pub(crate) async fn step_write<S: EventStore + PositionStore>(
         (refused, Some(mark)) => refused.covers_mark(mark.next),
         (_, None) => false,
     };
+    let lost = match covered {
+        true => Lost::Covered,
+        false => Lost::Answered,
+    };
+    log::contention(write.owner, &refused, lost);
     if !covered {
         return Err(refused);
     }
