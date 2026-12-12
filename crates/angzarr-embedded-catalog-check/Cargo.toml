@@ -29,6 +29,9 @@ angzarr-ports = { path = "../angzarr-ports" }
 # args, so a message naming an arg its error may not give fails here, not in
 # the client.
 fluent-bundle = "0.16"
+# The directory of the source files the code scan reads, removed when its
+# guard drops.
+test-dir.workspace = true
 
 [lints]
 workspace = true

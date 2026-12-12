@@ -20,6 +20,11 @@
 //!   and it builds for `wasm32-unknown-unknown`. Without it the kernel
 //!   measures through what the host hands it, else nothing.
 //!
+//! Its tests also take rust-support's `test-dir` (a dev-dependency): a
+//! kernel-on-SQLite test's database file lives in a `TestDir` of its own,
+//! removed with its WAL files when the guard drops, on a pass and on a
+//! panic alike.
+//!
 //! Each module's tests are in its `*.test.rs`, over the toy aggregates of
 //! `toys.test.rs`.
 //!

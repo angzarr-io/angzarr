@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use angzarr_build::{
-    AppSeed, BuildError, DomainCrate, Includes, RetrySeed, Scaffolded, app_into, app_scaffold_into,
-    app_without_domain_into, lint_app,
+    AppSeed, BuildError, DomainCrate, Includes, Protoc, RetrySeed, Scaffolded, app_into,
+    app_scaffold_into, app_without_domain_into, lint_app,
 };
 use angzarr_codegen::{AppError, AppLint, CodegenError};
 
@@ -45,6 +45,11 @@ fn empty_dir() -> TestDir {
     TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-app-test"))
 }
 
+/// A fresh directory for protoc's work, the host's to give.
+fn scratch() -> TestDir {
+    TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-app-scratch"))
+}
+
 fn seed() -> AppSeed {
     AppSeed {
         name: "buyin".to_string(),
@@ -63,7 +68,10 @@ fn scaffold(root: &Path, protos: &[&str], seed: &AppSeed) -> Vec<Scaffolded> {
         &real_fs(),
         root,
         protos,
-        &Includes::embedded(&[&fixtures()]),
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &scratch(),
+        },
         seed,
     )
     .unwrap()
@@ -172,7 +180,10 @@ fn a_build_script_without_the_marker_is_refused() {
         &real_fs(),
         &root,
         SHOP,
-        &Includes::embedded(&[&fixtures()]),
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &scratch(),
+        },
         &seed(),
     );
     assert!(
@@ -253,7 +264,10 @@ fn a_config_with_lints_is_refused_and_nothing_is_written() {
         &real_fs(),
         &root,
         BUYIN,
-        &Includes::embedded(&[&fixtures()]),
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &scratch(),
+        },
         &dealer,
     );
     assert!(
@@ -419,7 +433,10 @@ fn a_config_that_cannot_be_read_is_an_error_not_a_new_config() {
         &real_fs(),
         &root,
         SHOP,
-        &Includes::embedded(&[&fixtures()]),
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &scratch(),
+        },
         &seed(),
     );
     assert!(matches!(refused, Err(BuildError::Io { .. })), "{refused:?}");
@@ -440,7 +457,10 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
         &real_fs(),
         &config,
         SHOP,
-        &Includes::embedded(&[&fixtures()]),
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &scratch(),
+        },
     )
     .unwrap();
     assert_eq!(
@@ -460,7 +480,10 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
             &real_fs(),
             &root.join("absent.yaml"),
             SHOP,
-            &Includes::embedded(&[&fixtures()])
+            &Protoc {
+                includes: Includes::embedded(&[&fixtures()]),
+                scratch: &scratch(),
+            }
         ),
         Err(BuildError::Io { .. })
     ));

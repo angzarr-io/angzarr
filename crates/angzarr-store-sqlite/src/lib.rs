@@ -1,6 +1,9 @@
 //! angzarr-ports on SQLite: the one SQLite adapter angzarr-embedded and angzarr both
 //! use (plan ruling 10). A leaf: it depends on angzarr-ports and SQL, and
-//! on nothing of angzarr-embedded.
+//! on nothing of angzarr-embedded. Its tests also take rust-support's
+//! `test-dir` (a dev-dependency): a test's database file lives in a
+//! `TestDir` of its own, removed with its WAL files when the guard drops,
+//! on a pass and on a panic alike (`test_database.test.rs`).
 //!
 //! [`SqliteStore`] implements every base port and every opt-in capability:
 //! [`EventStore`](angzarr_ports::EventStore),

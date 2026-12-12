@@ -37,6 +37,9 @@ sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runti
 angzarr-ports = { path = "../angzarr-ports", features = ["contract"] }
 angzarr-reads = { path = "../angzarr-reads" }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+# A test's database file in a directory of its own (`test_database.test.rs`),
+# removed when its guard drops.
+test-dir.workspace = true
 
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.

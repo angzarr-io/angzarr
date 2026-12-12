@@ -282,6 +282,7 @@ dependencies = [
  "coded-diagnostic",
  "prost",
  "prost-types",
+ "test-dir",
  "tokio",
  "tracing",
 ]
@@ -297,6 +298,7 @@ dependencies = [
  "angzarr-store-sqlite",
  "coded-diagnostic",
  "fluent-bundle 0.16.0",
+ "test-dir",
 ]
 
 [[package]]
@@ -543,6 +545,7 @@ dependencies = [
  "sea-query",
  "sea-query-binder",
  "sqlx",
+ "test-dir",
  "tokio",
 ]
 
