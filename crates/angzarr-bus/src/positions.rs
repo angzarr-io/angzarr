@@ -5,8 +5,9 @@
 //!
 //! - [`DurablePositions`]: the event store's own positions
 //!   ([`PositionStore`](angzarr_ports::PositionStore)), under the subscription's name. They outlive the
-//!   process; a policy's is written by its dispatch in the same write as its
-//!   outputs, which only a tracker in the store can make atomic.
+//!   process; a policy's or a process manager's is written by its dispatch
+//!   in the same write as its outputs (and a process manager's events),
+//!   which only a tracker in the store can make atomic.
 //! - A subscriber's own: a durable tracker that keeps its marks outside the
 //!   store (a projector's database, its view and marks in one transaction).
 //!   Its transport starts at its own marks; it is not atomic with outputs,
@@ -34,8 +35,9 @@ use angzarr_proto::v1::Cover;
 /// Where a subscription's positions live. See the module.
 pub trait Positions: MaybeSend + MaybeSync {
     /// Whether a position can be committed in the same write as a policy's
-    /// outputs. Only then may a policy be served on it: the hub refuses a
-    /// policy subscription on a tracker that cannot. Such a tracker keeps
+    /// or a process manager's outputs. Only then may either be served on
+    /// it: the hub refuses a policy subscription (a policy's or a process
+    /// manager's) on a tracker that cannot. Such a tracker keeps
     /// its marks in the store, so a tracker made again over the same store
     /// lists them ([`Positions::marks`]). A tracker that keeps durable marks
     /// of its own (a projector's database) is not atomic with outputs:

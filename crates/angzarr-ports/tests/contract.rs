@@ -18,7 +18,8 @@
 //!   fact (14.31) takes the REFUSED command's `command_id` as its id and
 //!   lands on the exact stream of the policy's trigger
 //!   (`find_command_finds_a_refusal_fact_on_the_trigger_stream_by_the_refused_id`).
-//!   A process manager is an aggregate: it keeps no reactor position.
+//!   A process manager keeps a position per stream it consumes, as a
+//!   policy does, moved in the same write as its events and outputs.
 //! - **RULED(5) Snapshots** are a separate `SnapshotStore`, last written
 //!   kept, the caller judging; written by their own call, never in a write
 //!   (re-affirmed 2026-10-28: U2 rejected).
