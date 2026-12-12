@@ -646,6 +646,7 @@ fn a_failing_policy_step_still_hands_the_committed_events_to_the_projectors() {
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
     let failure = kernel
         .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
@@ -695,6 +696,7 @@ fn a_panicking_projector_is_reported_and_the_projectors_after_it_still_run() {
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
     let failure = kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
@@ -1355,6 +1357,7 @@ fn a_chain_on_a_stream_loaded_from_a_snapshot_records_only_its_events() {
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
     opened(&store, &crate::toys::registry(), 1, 7);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let source = account_stream(&store, &registry);
     store
         .write_snapshot(
