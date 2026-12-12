@@ -11,7 +11,11 @@
 //!   [`Registry::described_projector`](super::Registry::described_projector)):
 //!   the kernel hands it each step's
 //!   committed book of its sources and awaits it before the call returns
-//!   ([`Kernel::handle`](super::Kernel::handle));
+//!   ([`Kernel::handle`](super::Kernel::handle)), from the position it
+//!   records per stream in the store, as a policy does: what it was not
+//!   handed below a commit (another process's, or history from before it
+//!   was registered) first, and all it is owed by
+//!   [`Kernel::resume`](super::Kernel::resume);
 //! - **catch-up**, a [`CatchUp`] the application runs, a step at a time
 //!   ([`CatchUp::step`], [`CatchUp::step_if_changed`]) or as a loop
 //!   ([`CatchUp::follow`]), on its own runtime: no thread of its own,

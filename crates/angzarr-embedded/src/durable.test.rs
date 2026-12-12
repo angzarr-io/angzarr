@@ -308,6 +308,7 @@ fn a_projectors_bug_is_kept_and_answered() {
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
     let account = cover("account", 1);
+    crate::toys::caught_up(store.inner(), &registry, &account);
     let first = slice(store.inner(), &account).next_sequence;
 
     let failure = kernel

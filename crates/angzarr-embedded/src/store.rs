@@ -12,8 +12,9 @@
 //! ([`StoreError::PositionMoved`] when another instance moved it).
 //! A race is caught by that length ([`StoreError::Conflict`]); nothing is
 //! held open between a step's reads and its write. Every write that moves
-//! a reader's position (a policy's, a process manager's) is made through
-//! [`step_write`], which holds the one rule for a refused mark. A step's dedup lookup
+//! a reader's position (a policy's, a process manager's, an inline
+//! projector's) is made through [`step_write`], which holds the one rule
+//! for a refused mark. A step's dedup lookup
 //! comes before its write; a snapshot is its own call.
 //!
 //! **What the kernel needs of a store** is the base ports, [`Store`]: it
@@ -94,7 +95,8 @@ pub(crate) enum Stepped {
     Covered,
 }
 
-/// A reader's step write (a policy's or a process manager's: its events,
+/// A reader's step write (a policy's, a process manager's or an inline
+/// projector's: its events,
 /// its marks, its outbox entries, its dead letters, all `write.owner`'s),
 /// with the one rule for a refused mark:
 ///
@@ -196,6 +198,16 @@ pub(crate) trait Port {
         &mut self,
         positions: &[Advance<'_>],
     ) -> impl Future<Output = Result<(), StoreError>>;
+
+    /// A projector's position moved past the events it was handed:
+    /// `advance`'s mark, conditional on the position it read
+    /// ([`Advance::held`]), with the dead letters its handing raised, in
+    /// its one step write ([`step_write`]); the step's other letters each
+    /// in their component's write. A mark another instance covered is no
+    /// failure. A mark refused otherwise is the error, its letters kept in
+    /// a write of their own first: the events stay owed below the mark.
+    fn write_mark(&mut self, advance: &Advance<'_>)
+        -> impl Future<Output = Result<(), StoreError>>;
 
     /// The dead letters raised since the last write that kept any, in a
     /// write of their own, placed at `trigger` where a letter names no
@@ -385,6 +397,26 @@ impl<S: Store> Port for StorePort<'_, S> {
             step_write(self.store, write).await?;
         }
         write_owned_letters(self.store, &letters).await
+    }
+
+    async fn write_mark(&mut self, advance: &Advance<'_>) -> Result<(), StoreError> {
+        let marks = [advance.mark()?];
+        let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) = (self.placed(&[*advance]))
+            .into_iter()
+            .partition(|l| l.letter.source_component == advance.handler);
+        write_owned_letters(self.store, &others).await?;
+        let write = Write {
+            marks: &marks,
+            dead_letters: &own,
+            ..Write::by(advance.handler)
+        };
+        match step_write(self.store, write).await {
+            Ok(_stepped) => Ok(()),
+            Err(refused) => {
+                write_owned_letters(self.store, &own).await?;
+                Err(refused)
+            }
+        }
     }
 
     async fn write_letters(&mut self, trigger: Option<(&Cover, u64)>) -> Result<(), StoreError> {

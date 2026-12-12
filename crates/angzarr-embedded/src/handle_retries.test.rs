@@ -136,6 +136,7 @@ fn through_projector(
         .wait_with(&waits);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let answered = kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
         .ready()
