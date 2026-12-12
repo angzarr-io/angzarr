@@ -69,8 +69,11 @@ fully-qualified type name.
   named; no wildcard, 14.53), event folds (`on_event`) or one batched
   fold (`with_fold`), and a finish step answering the projection payload
   (`finish`).
-- `UpcasterDispatch`: an upcaster's rules (`rule`), each payload brought
-  through every rule its type reaches, answered keyed (`dispatch`).
+- `UpcasterDispatch`: an upcaster's rules (`rule`, `split_rule`), each
+  declaring the types it produces, each payload brought through every rule
+  its type reaches, answered keyed (`dispatch`); and its description, what
+  the sidecar answers `Describe` with (`descriptor`, decision 14.155), by
+  which the coordinator checks the rules and sends only what they take.
 - `RouterBuilder`/`Router`: one component per router (owner ruling: one
   coordinator, one component, one business process), and the descriptor
   it answers `Describe` with (`RouterBuilder::descriptor`,

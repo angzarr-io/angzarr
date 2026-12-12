@@ -4,7 +4,7 @@
 //! A registration lists the component in the catalog by its descriptor
 //! (generated for a Rust component, a child's for a remote one) and keeps
 //! its handler: an aggregate's angzarr-router `CommandHandler` and, for a
-//! typed [`Aggregate`], its upcaster and factory; a policy's
+//! typed [`Aggregate`], its factory; a policy's
 //! `PolicyComponent`; a projector's `ProjectorHandler`; a remote aggregate's
 //! [`CoordinatorPort`]. Every registration answers `Result<_,`
 //! [`Misconfigured`]`>`: a refused one lists and keeps nothing.
@@ -25,21 +25,17 @@ use angzarr_router::router::{
 
 use super::aggregate::{Aggregate, State};
 use super::catalog::{aggregate_of, Catalog, Description};
-use super::error::UpcastChainError;
 use super::hatch::{DescribedPolicy, DescribedProjector};
 use super::markup::{self, AsyncProjector};
 use super::misconfigured::Misconfigured;
 use super::payload::Payload;
 use super::route;
 use super::target::{CoordinatorPort, Target};
-use super::upcast::{UpcastPort, Upcaster, Upcasting};
+use super::upcast::{UpcastPort, Upcaster};
+use super::upcast_rules::UpcasterDescription;
 
 /// A typed [`Aggregate`]'s parts, erased.
 struct Typed {
-    upcaster: Arc<Upcaster>,
-    /// The current event, command and fact type URLs: what an upcast chain
-    /// must end at.
-    current: fn() -> Vec<String>,
     /// Every fresh `D::State`: a `Factory<D::State>`, boxed.
     fresh: Box<dyn AnyType + Send + Sync>,
     /// Whether a snapshot's state, of the anchor's type, is one a fresh
@@ -55,7 +51,7 @@ type Factory<S> = Arc<dyn Fn() -> S + Send + Sync>;
 struct Handler {
     /// angzarr-router's.
     dispatch: Box<dyn DynCommandHandler>,
-    /// What only a typed aggregate has: its upcaster and factory.
+    /// What only a typed aggregate has: its factory.
     typed: Option<Typed>,
 }
 
@@ -244,25 +240,23 @@ impl Registry {
         handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>,
     ) -> Result<&mut Self, Misconfigured> {
         let fresh: Factory<D::State> = Arc::new(D::State::default);
-        self.typed::<D>(descriptor, upcaster, fresh, handlers)
+        self.typed::<D>(descriptor, Some(upcaster), fresh, handlers)
     }
 
-    /// Register typed `D` as `descriptor` declares it, built fresh by
-    /// `fresh`, its handlers registered by `handlers`.
+    /// Register typed `D` as `descriptor` declares it, its payloads upcast
+    /// through `upcaster` if any, built fresh by `fresh`, its handlers
+    /// registered by `handlers`.
     fn typed<D: Aggregate>(
         &mut self,
         descriptor: ComponentDescriptor,
-        upcaster: Upcaster,
+        upcaster: Option<Upcaster>,
         fresh: Factory<D::State>,
         handlers: impl FnOnce(AggregateDispatch<D::State>) -> AggregateDispatch<D::State>,
     ) -> Result<&mut Self, Misconfigured> {
         an_aggregates(&descriptor)?;
         let aggregate = D::NAME.to_string();
-        if upcaster.aggregate() != aggregate {
-            return Err(Misconfigured::UpcasterForAnotherAggregate {
-                aggregate,
-                upcaster: upcaster.aggregate().to_string(),
-            });
+        if let Some(upcaster) = &upcaster {
+            its_own(&aggregate, upcaster)?;
         }
         if aggregate_of(&descriptor).is_some_and(|named| named != aggregate) {
             return Err(Misconfigured::DescriptorNoAggregate {
@@ -273,9 +267,13 @@ impl Registry {
             });
         }
         let rules_version = descriptor.rules_version.clone();
-        let upcaster = Arc::new(upcaster);
-        let upcasting = Upcasting::of(Arc::clone(&upcaster));
-        self.catalog.list_aggregate(descriptor, Some(upcasting))?;
+        self.catalog.list_aggregate(descriptor, upcaster)?;
+        let current = (D::Event::type_urls().into_iter())
+            .chain(D::Command::type_urls())
+            .chain(D::Fact::type_urls())
+            .map(|url| super::payload::type_name(&url).to_string())
+            .collect();
+        self.catalog.declare_current(&aggregate, current);
         let table = route::table::<D>(Arc::clone(&fresh), &rules_version);
         let probe = Arc::clone(&fresh);
         let restores = move |any: &angzarr_proto::Any| {
@@ -288,13 +286,6 @@ impl Registry {
         let handler = Handler {
             dispatch: Box::new(route::Offering(handlers(table))),
             typed: Some(Typed {
-                upcaster,
-                current: || {
-                    let mut urls = D::Event::type_urls();
-                    urls.extend(D::Command::type_urls());
-                    urls.extend(D::Fact::type_urls());
-                    urls
-                },
                 fresh: Box::new(fresh),
                 restores: Box::new(restores),
             }),
@@ -357,45 +348,47 @@ impl Registry {
         Ok(description)
     }
 
-    /// Upcast `aggregate`'s incoming payloads through `port` (decision
-    /// 14.39): its upcaster sidecar, for an aggregate registered by
-    /// [`Registry::command_handler`], or one in-process. An in-process
-    /// [`Upcaster`] given for a typed aggregate (a generated one, registered
-    /// by [`Registry::aggregate`]) is its one upcaster for every reader: the
-    /// command path's, and typed replay's ([`Kernel::load`](super::Kernel::load),
-    /// a call's [`state`](super::Handled::state), the
-    /// [replay fixtures](super::assert_replay_fixtures)), which
-    /// [`Registry::check`] then checks. A sidecar is awaited, so the readers
-    /// that await read through it: the command path, projectors, policies,
-    /// [`Kernel::load`](super::Kernel::load) and a call's
-    /// [`state`](super::Handled::state); the synchronous ones
-    /// ([`Stream::replay`](super::Stream::replay) and its siblings, the
-    /// replay fixtures, [`Registry::check`]) read through the in-process
-    /// upcaster only. Refused for an
-    /// aggregate not registered ([`Misconfigured::UpcasterUnknownAggregate`]),
-    /// and an in-process upcaster of another aggregate given for a typed one
+    /// Upcast `aggregate`'s payloads through `upcaster`, in process (decision
+    /// 14.39): its one upcaster, which every reader reads through (the
+    /// command path, projectors, policies, [`Kernel::load`](super::Kernel::load),
+    /// a call's [`state`](super::Handled::state),
+    /// [`Stream::replay`](super::Stream::replay) and
+    /// [`Stream::resume`](super::Stream::resume), the
+    /// [replay fixtures](super::assert_replay_fixtures)), called directly and
+    /// answering at once. It is described by the rules registered with it
+    /// (decision 14.155): only the payloads a rule takes are run through it,
+    /// and [`Registry::check`] checks its chain. Refused for an aggregate not
+    /// registered ([`Misconfigured::UpcasterUnknownAggregate`]), and an
+    /// upcaster of another aggregate
     /// ([`Misconfigured::UpcasterForAnotherAggregate`]).
-    pub fn upcast_with<P: UpcastPort + 'static>(
+    pub fn upcast_with(
         &mut self,
         aggregate: &str,
-        port: P,
+        upcaster: Upcaster,
     ) -> Result<&mut Self, Misconfigured> {
-        let port = Arc::new(port);
-        let shared: Arc<dyn AnyType + Send + Sync> = port.clone();
-        let in_process = shared.downcast::<Upcaster>().ok();
-        let upcasting = Upcasting::of(port);
-        let typed = (self.handlers.get_mut(aggregate)).and_then(|handler| handler.typed.as_mut());
-        if let (Some(typed), Some(upcaster)) = (typed, in_process) {
-            if upcaster.aggregate() != aggregate {
-                return Err(Misconfigured::UpcasterForAnotherAggregate {
-                    aggregate: aggregate.to_string(),
-                    upcaster: upcaster.aggregate().to_string(),
-                });
-            }
-            typed.upcaster = upcaster;
-        }
-        self.catalog.upcast_with(aggregate, upcasting)?;
+        its_own(aggregate, &upcaster)?;
+        self.catalog.upcast_with(aggregate, upcaster)?;
         Ok(self)
+    }
+
+    /// Upcast `aggregate`'s payloads through `port`, its upcaster sidecar,
+    /// configured as `name` (decision 14.39): its one upcaster, every
+    /// reader's, as [`Registry::upcast_with`]'s is, its answer awaited.
+    /// Until its coordinator hands in the sidecar's description, checked,
+    /// through the [`UpcasterDescription`] answered (decision 14.155: at
+    /// start-up and on every reconnect), the sidecar counts as unreachable:
+    /// nothing of `aggregate` that may need upcasting is delivered, and a
+    /// waiting caller is answered UNAVAILABLE
+    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE`. Described, only the payloads
+    /// its rules take are sent to it. Refused for an aggregate not
+    /// registered ([`Misconfigured::UpcasterUnknownAggregate`]).
+    pub fn upcast_sidecar<P: UpcastPort + 'static>(
+        &mut self,
+        aggregate: &str,
+        name: &str,
+        port: P,
+    ) -> Result<UpcasterDescription, Misconfigured> {
+        self.catalog.upcast_sidecar(aggregate, name, Arc::new(port))
     }
 
     /// Register the generated aggregate `D` (angzarr-codegen's adapter) as
@@ -411,8 +404,8 @@ impl Registry {
     /// Its rules version, commands' and facts' `emits`, `refuses`, conflict
     /// modes and roots, and its events' commuting are the descriptor's
     /// (ruling R9: the proto is the only declaration). Its handlers are its adapter's table
-    /// ([`Routed`](super::markup::Routed)), and its upcaster an empty one
-    /// until [`Registry::upcast_with`] gives it one.
+    /// ([`Routed`](super::markup::Routed)); nothing of it is upcast until
+    /// [`Registry::upcast_with`] gives it its upcaster.
     /// Refused as [`Registry::register`] refuses an aggregate.
     pub fn aggregate<D>(
         &mut self,
@@ -422,12 +415,7 @@ impl Registry {
     where
         D: Aggregate<State = D> + markup::Routed,
     {
-        self.typed::<D>(
-            descriptor,
-            Upcaster::new(D::NAME, D::NAME),
-            Arc::new(factory),
-            D::route,
-        )
+        self.typed::<D>(descriptor, None, Arc::new(factory), D::route)
     }
 
     /// Register the generated policy `policy` as `descriptor`, its
@@ -666,30 +654,27 @@ impl Registry {
         &self.projectors
     }
 
-    /// `aggregate`'s upcaster, if it is a typed aggregate's.
-    pub fn upcaster(&self, aggregate: &str) -> Option<&Upcaster> {
-        self.handlers
-            .get(aggregate)?
-            .typed
-            .as_ref()
-            .map(|t| &*t.upcaster)
-    }
-
-    /// Check every typed aggregate's upcaster against the types it decodes
-    /// ([`Upcaster::check`]). For a test that runs in CI beside the golden
-    /// replay fixtures ([`assert_replay_fixtures`](super::assert_replay_fixtures)).
-    pub fn check(&self) -> Result<(), Vec<UpcastChainError>> {
-        let problems: Vec<UpcastChainError> = self
-            .handlers
-            .values()
-            .filter_map(|handler| handler.typed.as_ref())
-            .filter_map(|typed| typed.upcaster.check(&(typed.current)()).err())
-            .flatten()
-            .collect();
-        if problems.is_empty() {
-            Ok(())
-        } else {
-            Err(problems)
+    /// Check every upcaster's chain against its aggregate's current types
+    /// (decision 14.155): an in-process upcaster's rules as registered, a
+    /// sidecar's as its last description states them, each refused for a
+    /// rule taking a current type, two rules taking one type, or a chain not
+    /// ending in current types; a sidecar's description is also held to its
+    /// component and aggregate. What CI runs beside the golden replay
+    /// fixtures ([`assert_replay_fixtures`](super::assert_replay_fixtures)).
+    /// A sidecar not described yet cannot be checked: it is named in
+    /// [`UpcastersChecked::unchecked`], never passed.
+    pub fn check(&self) -> Result<UpcastersChecked, Vec<Misconfigured>> {
+        let mut checked = UpcastersChecked::default();
+        let mut problems = Vec::new();
+        for aggregate in self.catalog.upcast_aggregates() {
+            match self.catalog.check_upcaster(aggregate) {
+                Some(found) => problems.extend(found),
+                None => checked.unchecked.push(aggregate.to_string()),
+            }
+        }
+        match problems.is_empty() {
+            true => Ok(checked),
+            false => Err(problems),
         }
     }
 
@@ -722,6 +707,26 @@ impl Registry {
                 .get(aggregate)
                 .map(|port| Target::Remote(&**port)),
         }
+    }
+}
+
+/// What [`Registry::check`] did not check.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpcastersChecked {
+    /// The aggregates whose upcaster it could not check, in name order: a
+    /// sidecar's not described yet.
+    pub unchecked: Vec<String>,
+}
+
+/// Refused when `upcaster`, given for `aggregate`, upcasts another
+/// aggregate's payloads ([`Misconfigured::UpcasterForAnotherAggregate`]).
+fn its_own(aggregate: &str, upcaster: &Upcaster) -> Result<(), Misconfigured> {
+    match upcaster.aggregate() == aggregate {
+        true => Ok(()),
+        false => Err(Misconfigured::UpcasterForAnotherAggregate {
+            aggregate: aggregate.to_string(),
+            upcaster: upcaster.aggregate().to_string(),
+        }),
     }
 }
 

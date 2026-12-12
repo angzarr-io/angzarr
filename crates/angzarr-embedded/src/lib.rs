@@ -134,6 +134,7 @@ mod target;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 mod upcast;
+mod upcast_rules;
 mod wire;
 
 // The toy aggregates the kernel's tests run on.
@@ -211,8 +212,8 @@ pub use dead_letter::{dead_letter_line, DeadLetterLog, MemoryDeadLetters, DEAD_L
 pub use diagnostic::{DiagnosticToWire, WireDiagnosticExt};
 pub use digest::Folded;
 pub use error::{
-    class, ChainProblem, Class, Failure, KernelError, PayloadError, Recovery, ReplayError, Step,
-    StepError, UpcastChainError, UpcastError,
+    class, Class, Failure, KernelError, PayloadError, Recovery, ReplayError, Step, StepError,
+    UpcastError, UpcasterUndescribed,
 };
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::{
@@ -228,7 +229,7 @@ pub use policy::{
 };
 pub use projector::{CatchUp, Caught, HeldRecord};
 pub use publish::Publishes;
-pub use registry::Registry;
+pub use registry::{Registry, UpcastersChecked};
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use snapshot_policy::SnapshotPolicy;
 #[cfg(feature = "purge")]
@@ -245,6 +246,7 @@ pub use stream::{Envelope, Stream};
 pub use sync::{DeadlinePassed, HandledSync, ProjectorPanicked, DEFAULT_SYNC_DEADLINE};
 pub use target::{Answered, Coordinated, CoordinatorPort, Target};
 pub use upcast::{UpcastFn, UpcastPort, Upcaster};
+pub use upcast_rules::{UpcasterDescription, UpcasterReadiness};
 pub use wire::WireError;
 
 /// angzarr's id helpers: `Display`/`FromStr` for [`v1::Uuid`] (text only at
@@ -296,7 +298,9 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(boxed(replay_samples()));
     samples.extend(boxed(store_samples().into_iter().map(KernelError::Store)));
     samples.extend(boxed(payload_samples()));
-    samples.extend(boxed(chain_samples()));
+    samples.extend(boxed(vec![UpcasterUndescribed {
+        aggregate: sample_aggregate(),
+    }]));
     samples.extend(boxed(misconfigured_samples()));
     samples.extend(boxed(upcast_samples()));
     samples.extend(boxed(failure_samples()));
@@ -565,28 +569,6 @@ fn payload_samples() -> Vec<PayloadError> {
     ]
 }
 
-/// An [`UpcastChainError`] of each [`ChainProblem`].
-fn chain_samples() -> Vec<UpcastChainError> {
-    [
-        ChainProblem::Duplicate {
-            source: "toy.v0.Credited".to_string(),
-        },
-        ChainProblem::OutOfOrder {
-            source: "toy.v1.Credited".to_string(),
-            produced_by: "toy.v0.Credited".to_string(),
-        },
-        ChainProblem::DeadEnd {
-            source: "toy.v0.Credited".to_string(),
-            ends_at: "toy.v9.Bonus".to_string(),
-        },
-    ]
-    .map(|problem| UpcastChainError {
-        aggregate: sample_aggregate(),
-        problem,
-    })
-    .into()
-}
-
 /// Each [`Misconfigured`] variant.
 pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
     let component = || sample_aggregate();
@@ -630,6 +612,25 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
             aggregate: component(),
             component: "bookkeeping".to_string(),
         },
+        Misconfigured::UpcasterNotItsComponent {
+            component: component(),
+            aggregate: component(),
+            described_component: "ledger".to_string(),
+            described_aggregate: "ledger".to_string(),
+        },
+        Misconfigured::UpcastFromCurrentType {
+            component: component(),
+            from_type: "toy.v1.Deposited".to_string(),
+        },
+        Misconfigured::UpcastRuleDuplicate {
+            component: component(),
+            from_type: "toy.v0.Credited".to_string(),
+        },
+        Misconfigured::UpcastChainNotCurrent {
+            component: component(),
+            from_type: "toy.v0.Credited".to_string(),
+            to_type: "toy.v9.Bonus".to_string(),
+        },
     ]
 }
 
@@ -650,6 +651,10 @@ fn upcast_samples() -> Vec<UpcastError> {
         UpcastError::LoneSplit {
             source: "toy.account.v0.Credited".to_string(),
             parts: 2,
+        },
+        UpcastError::AnswerType {
+            from_type: "toy.account.v0.Credited".to_string(),
+            answered: "toy.account.v9.Bonus".to_string(),
         },
     ]
 }

@@ -17,9 +17,13 @@
 //! [`Registry`]: super::Registry
 //! [`Registry::catalog`]: super::Registry::catalog
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
+
+use angzarr_proto::v1::EventPage;
+use angzarr_proto::Any;
 
 use angzarr_proto::v1::{
     component_descriptor, CommandDescriptor, ComponentDescriptor, ComponentKind, ConflictMode,
@@ -27,9 +31,11 @@ use angzarr_proto::v1::{
     StateDescriptor,
 };
 
+use super::error::UpcastError;
 use super::misconfigured::{kind_of, validate_descriptor, Misconfigured};
 use super::payload::type_name;
-use super::upcast::{UpcastPort, Upcasting};
+use super::upcast::{UpcastPort, Upcaster};
+use super::upcast_rules::{self, Held, Routes, UpcasterDescription, UpcasterReadiness};
 
 /// What an aggregate's descriptor tells the kernel: replaced whole, under
 /// its lock, when the aggregate is described again ([`Description::replace`]).
@@ -59,26 +65,100 @@ struct Described {
     /// name, each pair both ways: a pair commutes when either event's
     /// `commutes_with` names the other (pipeline.md §5).
     commuting: BTreeSet<(String, String)>,
+    /// Its current types, by full name, as its descriptor lists them: an
+    /// aggregate's events, commands and facts; a process manager's own
+    /// events. What an upcaster's chain must end in (decision 14.155).
+    current: BTreeSet<String>,
 }
 
 /// One aggregate handled here.
 struct Listed {
-    /// What its descriptor says, shared with its [`Description`].
-    described: Arc<RwLock<Described>>,
-    /// What its incoming payloads are upcast through (decision 14.39): a
-    /// typed aggregate's [`Upcaster`](super::Upcaster), or the port
-    /// [`Registry::upcast_with`](super::Registry::upcast_with) gave.
-    /// `None`: nothing is upcast.
-    upcast: Option<Upcasting>,
+    /// What its descriptor says and what is held of its upcaster, shared
+    /// with the handles its coordinator replaces them through.
+    shared: ListedShared,
+    /// What its payloads are upcast through (decision 14.39): an in-process
+    /// [`Upcaster`], or a sidecar. `None`: nothing is upcast.
+    upcast: Option<Arc<dyn UpcastPort>>,
 }
 
 impl Listed {
     /// What its descriptor says, read under its lock: never held across an
     /// await.
     fn described(&self) -> RwLockReadGuard<'_, Described> {
+        self.shared.described()
+    }
+}
+
+/// What an aggregate's descriptor says, and what is held of its upcaster's
+/// description (decision 14.155), each under its own lock, always taken in
+/// that order. Cloning it is cheap.
+#[derive(Clone)]
+pub(crate) struct ListedShared {
+    described: Arc<RwLock<Described>>,
+    held: upcast_rules::Shared,
+}
+
+impl ListedShared {
+    fn described(&self) -> RwLockReadGuard<'_, Described> {
         self.described
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Hold `descriptor` as the aggregate's sidecar's description, checked
+    /// against the component as registered; the refusal answered.
+    pub(crate) fn redescribe_sidecar(
+        &self,
+        aggregate: &str,
+        descriptor: ComponentDescriptor,
+    ) -> Result<(), Misconfigured> {
+        let described = self.described();
+        let mut held = upcast_rules::write(&self.held);
+        let Some(Held::Sidecar(sidecar)) = held.as_mut() else {
+            return Ok(());
+        };
+        sidecar.descriptor = Some(descriptor);
+        let held = held.as_mut().map(|held| {
+            held.recheck(aggregate, &described.component());
+            held.readiness()
+        });
+        match held {
+            Some(UpcasterReadiness::Refused(refusal)) => Err(refusal),
+            _ => Ok(()),
+        }
+    }
+
+    /// Forget the sidecar's description: it is described again before it
+    /// is asked to upcast anything.
+    pub(crate) fn withdraw_sidecar(&self) {
+        if let Some(Held::Sidecar(sidecar)) = upcast_rules::write(&self.held).as_mut() {
+            sidecar.descriptor = None;
+            sidecar.routes = None;
+            sidecar.refusal = None;
+        }
+    }
+
+    /// Its upcaster's readiness: [`UpcasterReadiness::Ready`] with none.
+    pub(crate) fn upcaster_readiness(&self) -> UpcasterReadiness {
+        (upcast_rules::read(&self.held).as_ref()).map_or(UpcasterReadiness::Ready, Held::readiness)
+    }
+
+    /// The rules `aggregate`'s payloads are routed by; `None` with no
+    /// upcaster.
+    fn routes(&self, aggregate: &str) -> Result<Option<Arc<Routes>>, UpcastError> {
+        (upcast_rules::read(&self.held).as_ref())
+            .map(|held| held.routes(aggregate))
+            .transpose()
+    }
+}
+
+impl Described {
+    /// It, as a sidecar's description is checked against it.
+    fn component(&self) -> upcast_rules::Component<'_> {
+        upcast_rules::Component {
+            name: &self.name,
+            current: &self.current,
+        }
     }
 }
 
@@ -91,7 +171,7 @@ impl Listed {
 pub struct Description {
     aggregate: String,
     kind: ComponentKind,
-    described: Arc<RwLock<Described>>,
+    shared: ListedShared,
 }
 
 impl fmt::Debug for Description {
@@ -106,13 +186,22 @@ impl Description {
     /// List `descriptor` as the aggregate's in place of the one it was
     /// registered by: its state, its rules version and a process manager's
     /// starting types, all at once. Refused, the old
-    /// one kept, as registering an aggregate refuses a descriptor.
+    /// one kept, as registering an aggregate refuses a descriptor. Listed,
+    /// its upcaster sidecar's description is checked again against it
+    /// (decision 14.155, C-1118): a sidecar whose chain no longer ends in
+    /// its current types counts as unreachable, its refusal logged and its
+    /// readiness ([`Catalog::upcaster_readiness`]) the refusal.
     pub fn replace(&self, descriptor: ComponentDescriptor) -> Result<(), Misconfigured> {
         let described = described(&self.aggregate, self.kind, descriptor)?;
-        *self
+        let mut listed = self
+            .shared
             .described
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = described;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *listed = described;
+        if let Some(held) = upcast_rules::write(&self.shared.held).as_mut() {
+            held.recheck(&self.aggregate, &listed.component());
+        }
         Ok(())
     }
 }
@@ -131,8 +220,13 @@ fn described(
     let mut facts = BTreeMap::new();
     let mut commuting = BTreeSet::new();
     let mut events = None;
+    let current: BTreeSet<String>;
     let (named, state, starting) = match descriptor.kind {
         Some(Kind::Aggregate(a)) if kind == ComponentKind::Aggregate => {
+            current = (a.events.iter().map(|event| event.type_name.clone()))
+                .chain(a.commands.iter().map(|command| command.type_name.clone()))
+                .chain(a.facts.iter().map(|fact| fact.type_name.clone()))
+                .collect();
             commands = (a.commands.into_iter())
                 .map(|command| (command.type_name.clone(), command))
                 .collect();
@@ -143,6 +237,7 @@ fn described(
             (a.aggregate, a.state, None)
         }
         Some(Kind::ProcessManager(pm)) if kind == ComponentKind::ProcessManager => {
+            current = pm.events.iter().cloned().collect();
             events = Some(pm.events.into_iter().collect());
             (
                 pm.aggregate,
@@ -176,6 +271,7 @@ fn described(
         facts,
         events,
         commuting,
+        current,
     })
 }
 
@@ -273,15 +369,18 @@ pub struct Catalog {
     projectors: Vec<ComponentDescriptor>,
 }
 
+/// An aggregate's upcaster, and the rules its payloads are routed by.
+type Routed<'c> = (&'c dyn UpcastPort, Arc<Routes>);
+
 impl Catalog {
     /// List the aggregate `descriptor` names by its descriptor, its payloads
-    /// upcast through `upcast`. Refused when the aggregate is taken (here or
-    /// remote), and as [`validate_descriptor`] refuses the descriptor;
-    /// refused, nothing is listed.
+    /// upcast through the in-process `upcaster`, if any. Refused when the
+    /// aggregate is taken (here or remote), and as [`validate_descriptor`]
+    /// refuses the descriptor; refused, nothing is listed.
     pub(crate) fn list_aggregate(
         &mut self,
         descriptor: ComponentDescriptor,
-        upcast: Option<Upcasting>,
+        upcaster: Option<Upcaster>,
     ) -> Result<Description, Misconfigured> {
         validate_descriptor(&descriptor)?;
         let kind = kind_of(&descriptor);
@@ -291,35 +390,68 @@ impl Catalog {
             })?
             .to_string();
         self.free(&aggregate)?;
-        let described = Arc::new(RwLock::new(described(&aggregate, kind, descriptor)?));
-        self.aggregates.insert(
-            aggregate.clone(),
-            Listed {
-                described: Arc::clone(&described),
-                upcast,
-            },
-        );
+        let shared = ListedShared {
+            described: Arc::new(RwLock::new(described(&aggregate, kind, descriptor)?)),
+            held: upcast_rules::Shared::default(),
+        };
+        let mut listed = Listed {
+            shared: shared.clone(),
+            upcast: None,
+        };
+        if let Some(upcaster) = upcaster {
+            in_process(&mut listed, upcaster);
+        }
+        self.aggregates.insert(aggregate.clone(), listed);
         Ok(Description {
             aggregate,
             kind,
-            described,
+            shared,
         })
     }
 
-    /// Upcast `aggregate`'s incoming payloads through `port`; refused for an
+    /// Upcast `aggregate`'s payloads through `upcaster`, in process, routed
+    /// by its rules as registered (decision 14.155); refused for an
     /// aggregate not listed here.
     pub(crate) fn upcast_with(
         &mut self,
         aggregate: &str,
-        port: Upcasting,
+        upcaster: Upcaster,
     ) -> Result<(), Misconfigured> {
-        let listed = self.aggregates.get_mut(aggregate).ok_or_else(|| {
-            Misconfigured::UpcasterUnknownAggregate {
-                aggregate: aggregate.to_string(),
-            }
-        })?;
-        listed.upcast = Some(port);
+        in_process(self.listed_mut(aggregate)?, upcaster);
         Ok(())
+    }
+
+    /// Upcast `aggregate`'s payloads through `port`, its sidecar configured
+    /// as `name`, which counts as unreachable until its coordinator hands
+    /// in its description through the handle answered; refused for an
+    /// aggregate not listed here.
+    pub(crate) fn upcast_sidecar(
+        &mut self,
+        aggregate: &str,
+        name: &str,
+        port: Arc<dyn UpcastPort>,
+    ) -> Result<UpcasterDescription, Misconfigured> {
+        let listed = self.listed_mut(aggregate)?;
+        listed.upcast = Some(port);
+        *upcast_rules::write(&listed.shared.held) =
+            Some(Held::Sidecar(Box::new(upcast_rules::Sidecar {
+                name: name.to_string(),
+                ..upcast_rules::Sidecar::default()
+            })));
+        Ok(UpcasterDescription {
+            aggregate: aggregate.to_string(),
+            listed: listed.shared.clone(),
+        })
+    }
+
+    /// `aggregate`'s listing, to give it an upcaster; refused for an
+    /// aggregate not listed here.
+    fn listed_mut(&mut self, aggregate: &str) -> Result<&mut Listed, Misconfigured> {
+        self.aggregates
+            .get_mut(aggregate)
+            .ok_or_else(|| Misconfigured::UpcasterUnknownAggregate {
+                aggregate: aggregate.to_string(),
+            })
     }
 
     /// List `aggregate` as a coordinator elsewhere's. Refused when the name is
@@ -548,30 +680,113 @@ impl Catalog {
         }
     }
 
-    /// `pages` of an `aggregate` stream, read from the store, upcast through the
-    /// aggregate's rules (decision 14.39): what every reader of a stored stream
-    /// is handed, so a reader outside the kernel (an embedder's own read of a
-    /// stream) calls this rather than decode what the store holds. An aggregate
-    /// with no upcaster answers `pages` as they are.
+    /// `pages` of an `aggregate` stream, read from the store, upcast through
+    /// the aggregate's one upcaster (decision 14.39): what every reader of a
+    /// stored stream is handed, so a reader outside the kernel (an
+    /// embedder's own read of a stream) calls this rather than decode what
+    /// the store holds. Only the pages whose type a rule takes are sent to
+    /// it (decision 14.155); an aggregate with no upcaster, or a read none
+    /// of whose pages a rule takes, answers `pages` as they are. A sidecar
+    /// not described yet is [`UpcastError::Unavailable`], to retry.
     pub async fn upcast_pages(
         &self,
         aggregate: &str,
-        pages: Vec<angzarr_proto::v1::EventPage>,
-    ) -> Result<Vec<angzarr_proto::v1::EventPage>, super::error::UpcastError> {
-        match self.upcasting(aggregate) {
+        pages: Vec<EventPage>,
+    ) -> Result<Vec<EventPage>, UpcastError> {
+        Ok(self
+            .upcast_lent(aggregate, Cow::Owned(pages))
+            .await?
+            .into_owned())
+    }
+
+    /// `pages`, owned or lent, upcast as [`Catalog::upcast_pages`] upcasts
+    /// them: back as they came when no rule takes any of them.
+    pub(crate) async fn upcast_lent<'p>(
+        &self,
+        aggregate: &str,
+        pages: Cow<'p, [EventPage]>,
+    ) -> Result<Cow<'p, [EventPage]>, UpcastError> {
+        match self.routed(aggregate)? {
             None => Ok(pages),
-            Some(upcasting) => upcasting.pages(aggregate, pages).await,
+            Some((port, routes)) => {
+                super::upcast::upcast_pages(port, &routes, aggregate, pages).await
+            }
         }
     }
 
-    /// What `aggregate`'s incoming payloads are upcast through, if anything.
-    pub(crate) fn upcast_port(&self, aggregate: &str) -> Option<&dyn UpcastPort> {
-        self.upcasting(aggregate).map(Upcasting::port)
+    /// `payload`, an input to `aggregate`, upcast through its one upcaster
+    /// (decision 14.39) when a rule takes its type, else as sent (decision
+    /// 14.155).
+    pub(crate) async fn upcast_input(
+        &self,
+        aggregate: &str,
+        payload: &Any,
+    ) -> Result<Any, UpcastError> {
+        match self.routed(aggregate)? {
+            None => Ok(payload.clone()),
+            Some((port, routes)) => {
+                super::upcast::upcast_input(port, &routes, aggregate, payload).await
+            }
+        }
     }
 
-    /// `aggregate`'s upcasting, if anything upcasts its payloads.
-    fn upcasting(&self, aggregate: &str) -> Option<&Upcasting> {
-        self.aggregates.get(aggregate)?.upcast.as_ref()
+    /// `aggregate`'s upcaster and the rules its payloads are routed by;
+    /// `None` when nothing upcasts them.
+    fn routed(&self, aggregate: &str) -> Result<Option<Routed<'_>>, UpcastError> {
+        let Some(listed) = self.aggregates.get(aggregate) else {
+            return Ok(None);
+        };
+        let (Some(port), Some(routes)) = (&listed.upcast, listed.shared.routes(aggregate)?) else {
+            return Ok(None);
+        };
+        Ok(Some((&**port, routes)))
+    }
+
+    /// Whether `aggregate`'s upcaster can be asked to upcast (decision
+    /// 14.155): its sidecar's readiness, which its coordinator reports;
+    /// `None` for an aggregate not handled here or with no upcaster.
+    pub fn upcaster_readiness(&self, aggregate: &str) -> Option<UpcasterReadiness> {
+        let listed = self.aggregates.get(aggregate)?;
+        listed.upcast.as_ref()?;
+        Some(listed.shared.upcaster_readiness())
+    }
+
+    /// The aggregates handled here whose payloads something upcasts, in name
+    /// order.
+    pub(crate) fn upcast_aggregates(&self) -> impl Iterator<Item = &str> {
+        (self.aggregates.iter())
+            .filter(|(_, listed)| listed.upcast.is_some())
+            .map(|(aggregate, _)| aggregate.as_str())
+    }
+
+    /// `aggregate`, a typed aggregate's, has `current` among its current
+    /// types besides those its descriptor lists (full names): its Rust
+    /// types', which its upcaster's chain may end in.
+    pub(crate) fn declare_current(&mut self, aggregate: &str, current: Vec<String>) {
+        if let Some(listed) = self.aggregates.get(aggregate) {
+            let mut described = (listed.shared.described)
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            described.current.extend(current);
+        }
+    }
+
+    /// `aggregate`'s upcaster's chain checked against its current types
+    /// (decision 14.155): every problem of an in-process upcaster's rules,
+    /// or the refusal of a sidecar's last description. `None` for a sidecar
+    /// not described: it cannot be checked.
+    pub(crate) fn check_upcaster(&self, aggregate: &str) -> Option<Vec<Misconfigured>> {
+        let listed = self.aggregates.get(aggregate)?;
+        let described = listed.described();
+        let component = described.component();
+        match upcast_rules::read(&listed.shared.held).as_ref()? {
+            Held::InProcess(routes) => Some(routes.problems(&described.name, &described.current)),
+            Held::Sidecar(sidecar) => {
+                let descriptor = sidecar.descriptor.as_ref()?;
+                let refused = upcast_rules::checked(descriptor, aggregate, &component).err();
+                Some(refused.into_iter().collect())
+            }
+        }
     }
 
     /// Whether a load may start from `snapshot` of an `aggregate` stream
@@ -628,6 +843,14 @@ impl Catalog {
             _ => Some(aggregate.to_string()),
         }
     }
+}
+
+/// `upcaster` as `listed`'s, in process: described by its rules as
+/// registered.
+fn in_process(listed: &mut Listed, upcaster: Upcaster) {
+    let routes = Routes::of(upcaster.descriptor().rules);
+    *upcast_rules::write(&listed.shared.held) = Some(Held::InProcess(Arc::new(routes)));
+    listed.upcast = Some(Arc::new(upcaster));
 }
 
 /// The catalog's declarations, as the pipeline's rules read them

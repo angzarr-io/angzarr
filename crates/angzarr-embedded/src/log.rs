@@ -20,6 +20,11 @@
 //!   `ANGZARR_REASON_PM_NO_INSTANCE`, naming the process manager, the
 //!   instance's stream and the event's type.
 //!
+//! - an upcaster sidecar's description refused (decision 14.155): a
+//!   readiness refusal, logged at error under [`UPCASTER`], naming the
+//!   sidecar, its aggregate and the reason; the sidecar counts as
+//!   unreachable until a description passes.
+//!
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
@@ -36,6 +41,8 @@ pub const CONFLICT: &str = "angzarr_embedded::conflict";
 pub const FACT: &str = "angzarr_embedded::fact";
 /// The target of an event a process manager skipped.
 pub const PROCESS_MANAGER: &str = "angzarr_embedded::process_manager";
+/// The target of an upcaster sidecar's description refused.
+pub const UPCASTER: &str = "angzarr_embedded::upcaster";
 
 /// The field naming a stream: `aggregate/root`, `@edition` after it in an
 /// edition.
@@ -59,6 +66,10 @@ pub const REASON: &str = "reason";
 pub const COMPONENT: &str = "component";
 /// The field naming an event's full type name.
 pub const EVENT_TYPE: &str = "event_type";
+/// The field naming an upcaster sidecar, as its coordinator configured it.
+pub const SIDECAR: &str = "sidecar";
+/// The field naming an aggregate.
+pub const AGGREGATE: &str = "aggregate";
 
 /// A stale COMMUTATIVE command on `stream`, expecting `expected`, accepted
 /// at `head` because each of `pairs` (a window event's type and an
@@ -104,5 +115,18 @@ pub(crate) fn pm_no_instance(process_manager: &str, stream: &Cover, event_type: 
         event_type = %event_type,
         reason = "ANGZARR_REASON_PM_NO_INSTANCE",
         "an event skipped for want of an instance",
+    );
+}
+
+/// `sidecar`, the upcaster of `aggregate`, refused for `refusal`: its
+/// description failed a check (decision 14.155), so it upcasts nothing until
+/// one passes.
+pub(crate) fn upcaster_refused(sidecar: &str, aggregate: &str, refusal: &dyn Diagnostic) {
+    tracing::error!(
+        target: UPCASTER,
+        sidecar = %sidecar,
+        aggregate = %aggregate,
+        reason = %refusal.code(),
+        "an upcaster sidecar's description refused",
     );
 }

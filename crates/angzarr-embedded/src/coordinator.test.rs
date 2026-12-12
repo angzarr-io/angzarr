@@ -1015,6 +1015,7 @@ mod snapshot {
             &[],
             &registry,
         )
+        .ready()
         .unwrap();
         assert_eq!(resumed.state(), stream.state());
         assert_eq!(resumed.state().total, 40);
@@ -1039,6 +1040,7 @@ mod snapshot {
             &[],
             &registry(),
         )
+        .ready()
         .err()
         .expect("a negative total is not a ledger");
         let KernelError::Unreadable { reason, .. } = error else {
@@ -1188,14 +1190,47 @@ mod upcasting {
     }
 
     /// A sidecar that cannot be reached delivers nothing that needs it, and
-    /// its caller is answered to retry (C-0681).
+    /// its caller is answered to retry (C-0681); so does one not described
+    /// yet, which counts as unreachable whatever it is sent (decision
+    /// 14.155).
     #[test]
     fn a_sidecar_that_is_down_is_retried_and_writes_nothing() {
         let (mut registry, seen) = seen_account(Upcaster::new("account-upcaster", "account"));
-        registry.upcast_with("account", Down).unwrap();
+        let description = registry.upcast_sidecar("account", "down", Down).unwrap();
         let store = MemoryStore::new();
         let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
-        let failure = any(&store, &registry, open, 10).err().unwrap();
+        let undescribed = any(&store, &registry, open, 10).err().unwrap();
+        assert!(
+            matches!(
+                &undescribed,
+                Failure::Kernel(KernelError::Upcast {
+                    error: crate::UpcastError::Unavailable { .. },
+                    ..
+                })
+            ),
+            "{undescribed:?}"
+        );
+        let rule = crate::v1::UpcastRule {
+            from_type: "toy.account.cmd.v0.Credit".to_string(),
+            to_types: vec!["toy.account.cmd.v1.Deposit".to_string()],
+        };
+        let descriptor = crate::v1::ComponentDescriptor {
+            name: "account".to_string(),
+            rules_version: "v2".to_string(),
+            kind: Some(crate::v1::component_descriptor::Kind::Upcaster(
+                crate::v1::UpcasterDescriptor {
+                    aggregate: "account".to_string(),
+                    rules: vec![rule],
+                },
+            )),
+        };
+        description.replace(descriptor).unwrap();
+        let old = command(
+            cover("account", 1),
+            pack(&account::cmd::v0::Credit { euros: 2 }),
+        )
+        .id(2);
+        let failure = any(&store, &registry, old, 11).err().unwrap();
         assert!(
             matches!(
                 &failure,

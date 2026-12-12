@@ -27,7 +27,7 @@ use angzarr_embedded::{
 use crate::tests::answer::Answered;
 use crate::tests::business::{Business, Process};
 use crate::tests::policy::{Policy, Script};
-use crate::tests::upcasting::{Port, Sidecar};
+use crate::tests::upcasting::Sidecar;
 
 /// An aggregate as its descriptor registers it, and the business process
 /// behind it.
@@ -107,6 +107,16 @@ pub(crate) struct Coordinator {
     pub(crate) order_correlation: Option<String>,
     /// Each aggregate's upcaster sidecar, if it has one.
     pub(crate) sidecars: BTreeMap<String, Arc<Mutex<Sidecar>>>,
+    /// The event types each aggregate's business process no longer has:
+    /// it restarted on a build without them (C-1118).
+    pub(crate) without: BTreeMap<String, BTreeSet<String>>,
+    /// The event types each aggregate's business process drops on its next
+    /// restart, not yet described.
+    pub(crate) restarting: BTreeMap<String, BTreeSet<String>>,
+    /// An upcaster's readiness as a step left it in a registry of its own
+    /// (C-1118: the sidecar's description checked against its business
+    /// process described again), read in its place.
+    pub(crate) kept_readiness: Option<angzarr_embedded::UpcasterReadiness>,
     /// What the clock reads when the next input is accepted, if a given
     /// set it.
     pub(crate) clock: Option<Timestamp>,
@@ -290,6 +300,9 @@ impl Coordinator {
             projectors: BTreeMap::new(),
             edition: None,
             sidecars: BTreeMap::new(),
+            without: BTreeMap::new(),
+            restarting: BTreeMap::new(),
+            kept_readiness: None,
             clock: None,
             remotes: BTreeMap::new(),
             ended: Vec::new(),
@@ -645,43 +658,14 @@ impl Coordinator {
                 }
             }
         }
-        let present = self
-            .aggregates
-            .iter()
-            .filter(|(name, _)| !self.absent.contains(*name))
-            .filter(|(name, _)| !self.remotes.contains_key(*name));
-        for (name, aggregate) in present {
-            let state = Some(StateDescriptor {
-                type_name: aggregate.state_type.clone(),
-            });
-            let kind = component_descriptor::Kind::Aggregate(AggregateDescriptor {
-                aggregate: name.clone(),
-                state,
-                commands: aggregate.business.command_descriptors(),
-                events: aggregate.business.event_descriptors(),
-                facts: aggregate.business.fact_descriptors(),
-            });
-            let descriptor = ComponentDescriptor {
-                name: name.clone(),
-                rules_version: aggregate.rules_version.clone(),
-                kind: Some(kind),
-            };
-            let process = Process {
-                business: Arc::clone(&aggregate.business),
-            };
-            registry
-                .command_handler(name, process, descriptor)
-                .unwrap_or_else(|e| panic!("{name} registers: {e}"));
-        }
+        self.register_aggregates(&mut registry);
         for (aggregate, remote) in &self.remotes {
             registry
                 .remote(aggregate, remote.clone())
                 .unwrap_or_else(|e| panic!("{aggregate} registers remote: {e}"));
         }
         for (aggregate, sidecar) in &self.sidecars {
-            registry
-                .upcast_with(aggregate, Port(Arc::clone(sidecar)))
-                .unwrap_or_else(|e| panic!("{aggregate}'s sidecar registers: {e}"));
+            crate::tests::upcasting::register(&mut registry, aggregate, sidecar);
         }
         for def in &self.managers {
             registry
@@ -710,6 +694,77 @@ impl Coordinator {
                 .unwrap_or_else(|e| panic!("{} registers: {e}", def.name));
         }
         registry
+    }
+
+    /// Every aggregate present here registered into `registry` by its
+    /// descriptor: each one's registration, by name.
+    pub(crate) fn register_aggregates(
+        &self,
+        registry: &mut Registry,
+    ) -> BTreeMap<String, angzarr_embedded::Description> {
+        let present = self
+            .aggregates
+            .keys()
+            .filter(|name| !self.absent.contains(*name))
+            .filter(|name| !self.remotes.contains_key(*name));
+        let mut registered = BTreeMap::new();
+        for name in present {
+            let aggregate = &self.aggregates[name];
+            let process = Process {
+                business: Arc::clone(&aggregate.business),
+            };
+            let description = registry
+                .described_handler(name, process, self.aggregate_descriptor(name))
+                .unwrap_or_else(|e| panic!("{name} registers: {e}"));
+            registered.insert(name.clone(), description);
+        }
+        registered
+    }
+
+    /// `name`'s business process's descriptor, as it describes itself:
+    /// its current events those its commutation lists, those its upcaster
+    /// sidecar's rules end in, but those its build no longer has.
+    pub(crate) fn aggregate_descriptor(&self, name: &str) -> ComponentDescriptor {
+        let aggregate = &self.aggregates[name];
+        let state = Some(StateDescriptor {
+            type_name: aggregate.state_type.clone(),
+        });
+        let mut commands = aggregate.business.command_descriptors();
+        let mut facts = aggregate.business.fact_descriptors();
+        let mut events = aggregate.business.event_descriptors();
+        if let Some(sidecar) = self.sidecars.get(name) {
+            // A type a client sends in an old shape is no type of the
+            // business process's: its sidecar takes it.
+            let old = crate::tests::upcasting::locked_olds(sidecar, name);
+            commands.retain(|command| !old.contains(&command.type_name));
+            facts.retain(|fact| !old.contains(&fact.type_name));
+            let listed: BTreeSet<String> = (commands.iter().map(|c| c.type_name.clone()))
+                .chain(facts.iter().map(|f| f.type_name.clone()))
+                .chain(events.iter().map(|e| e.type_name.clone()))
+                .collect();
+            let ends = crate::tests::upcasting::locked_ends(sidecar, name);
+            events.extend((ends.into_iter()).filter(|end| !listed.contains(end)).map(
+                |type_name| angzarr_embedded::v1::EventDescriptor {
+                    type_name,
+                    commutes_with: Vec::new(),
+                },
+            ));
+        }
+        let without = self.without.get(name).cloned().unwrap_or_default();
+        events
+            .retain(|event| !without.contains(event.type_name.trim_start_matches(&package(name))));
+        let kind = component_descriptor::Kind::Aggregate(AggregateDescriptor {
+            aggregate: name.to_string(),
+            state,
+            commands,
+            events,
+            facts,
+        });
+        ComponentDescriptor {
+            name: name.to_string(),
+            rules_version: aggregate.rules_version.clone(),
+            kind: Some(kind),
+        }
     }
 
     /// `text` with each `<name>` placeholder of the scenario's outline row

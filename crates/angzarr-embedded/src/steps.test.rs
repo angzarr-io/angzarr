@@ -3,6 +3,7 @@
 //! The chain ([`Kernel::handle`](crate::Kernel::handle)) runs the
 //! same functions.
 
+use crate::testing::Ready;
 use angzarr_proto::v1::{EventPage, Snapshot};
 
 use crate::aggregate::Aggregate;
@@ -84,9 +85,10 @@ impl Contextual {
                     floor,
                     &self.pages,
                     registry,
-                )?
+                )
+                .ready()?
             }
-            None => Stream::replay(self.command.cover().clone(), &self.pages, registry)?,
+            None => Stream::replay(self.command.cover().clone(), &self.pages, registry).ready()?,
         };
         Ok(Prepared {
             contextual: self,

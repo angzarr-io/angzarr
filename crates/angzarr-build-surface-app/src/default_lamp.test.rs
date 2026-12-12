@@ -2,6 +2,7 @@
 //! snapshots, and refuses one.
 
 use angzarr_embedded::coded_diagnostic::{Diagnostic as _, Report};
+use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::v1::{Sequence, Snapshot};
 use angzarr_embedded::{KernelError, NotSnapshotted, State, Stream, pack};
 
@@ -56,7 +57,7 @@ fn the_default_restore_refuses_a_snapshot() {
         rules_version: env!("CARGO_PKG_VERSION").to_string(),
     };
     let cover = stream::<adapters::Lamp>().cover().clone();
-    let resumed = Stream::<adapters::Lamp>::resume(cover, &snapshot, None, &[], &registry);
+    let resumed = Stream::<adapters::Lamp>::resume(cover, &snapshot, None, &[], &registry).ready();
     assert!(
         matches!(resumed, Err(KernelError::Unreadable { .. })),
         "{:?}",
@@ -295,7 +296,8 @@ mod upcast {
                 log: old_log(),
                 states: vec![(0, adapters::Lamp(lit()))],
             }],
-        );
+        )
+        .ready();
     }
 
     /// The check follows the upcaster registered: a chain ending at a
@@ -310,7 +312,10 @@ mod upcast {
         );
         registry.upcast_with("lamp", dead_end).unwrap();
         assert!(registry.check().is_err(), "a dead end is refused");
-        assert_eq!(upcast_registry().check(), Ok(()));
+        assert_eq!(
+            upcast_registry().check(),
+            Ok(angzarr_embedded::UpcastersChecked::default())
+        );
     }
 
     /// The lamp's upcaster as a sidecar serves it: a port the kernel
@@ -331,10 +336,24 @@ mod upcast {
         }
     }
 
-    /// The registry, its lamp upcast through [`upcaster`] as a sidecar.
+    /// The registry, its lamp upcast through [`upcaster`] as a sidecar,
+    /// described with its rules as its coordinator describes it (decision
+    /// 14.155).
     fn sidecar_registry() -> angzarr_embedded::Registry {
         let mut registry = registry();
-        registry.upcast_with("lamp", Sidecar(upcaster())).unwrap();
+        let component = registry.catalog().component_name("lamp").unwrap();
+        let description = registry
+            .upcast_sidecar("lamp", "lamp-sidecar", Sidecar(upcaster()))
+            .unwrap();
+        description
+            .replace(angzarr_embedded::v1::ComponentDescriptor {
+                name: component,
+                rules_version: "s1".to_string(),
+                kind: Some(angzarr_embedded::v1::component_descriptor::Kind::Upcaster(
+                    upcaster().descriptor(),
+                )),
+            })
+            .unwrap();
         registry
     }
 
@@ -375,5 +394,28 @@ mod upcast {
         );
         let left = handled.state::<adapters::Lamp>(&cover, &registry).unwrap();
         assert_eq!(left.map(|lamp| lamp.0), Some(lit()));
+    }
+
+    /// The generated lamp's one upcaster, a sidecar, is typed replay's too
+    /// (decision 14.39; hungry-employee): its replay fixture reads the old
+    /// log through it, and the check holds the sidecar's described rules
+    /// to the generated lamp's current types (decision 14.155).
+    #[test]
+    fn a_replay_fixture_reads_the_old_log_through_a_sidecar() {
+        let registry = sidecar_registry();
+        let cover = stream::<adapters::Lamp>().cover().clone();
+        block_on_ready(assert_replay_fixtures::<adapters::Lamp>(
+            &registry,
+            &[ReplayFixture {
+                name: "lit under the retired type, through the sidecar",
+                stream: cover,
+                log: old_log(),
+                states: vec![(0, adapters::Lamp(lit()))],
+            }],
+        ));
+        assert_eq!(
+            registry.check(),
+            Ok(angzarr_embedded::UpcastersChecked::default())
+        );
     }
 }

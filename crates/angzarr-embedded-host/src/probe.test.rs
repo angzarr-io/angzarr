@@ -269,10 +269,11 @@ fn a_child_ignoring_its_stdins_end_fails_the_shutdown_step() {
     );
 }
 
-/// An upcaster sidecar is neither described nor handed an input: those
-/// steps are not run, and it passes the rest.
+/// An upcaster sidecar is described (decision 14.155), its descriptor the
+/// upcaster arm, and handed no input: that step is not run, and it passes
+/// the rest.
 #[test]
-fn an_upcaster_sidecar_is_not_described_or_handed_an_input() {
+fn an_upcaster_sidecar_is_described_and_not_handed_an_input() {
     let mut upcaster = with(
         aggregate("table-upcaster", "TableUpcaster", mode::SERVE),
         &[(KIND_ENV, kind::UPCASTER)],
@@ -286,7 +287,7 @@ fn an_upcaster_sidecar_is_not_described_or_handed_an_input() {
         [
             (Step::Launch, passed()),
             (Step::Serving, passed()),
-            (Step::Describe, None),
+            (Step::Describe, passed()),
             (Step::Handle, None),
             (Step::Shutdown, passed()),
         ]

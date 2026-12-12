@@ -14,8 +14,9 @@
 //! which it must answer; and stop it, after which it must have exited by
 //! itself, with status 0, on its stdin's end. A step that fails ends the
 //! probe: the child is stopped, and every step after it is not run. An
-//! upcaster sidecar is not described and takes no input: those two steps
-//! are not run for it.
+//! upcaster sidecar is described, its descriptor the upcaster arm (its
+//! rules are checked against its component's once it is registered,
+//! decision 14.155), and takes no input: that step is not run for it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -194,7 +195,16 @@ pub async fn probe(
     }
     let call_timeout = Duration::from_millis(supervision.call_timeout_ms);
     let handled = match component.kind {
-        ComponentKindConfig::Upcaster => None,
+        ComponentKindConfig::Upcaster => {
+            let described = sidecar_described(&component.name, &up, call_timeout).await;
+            let refused = described.is_err();
+            ran(Step::Describe, described);
+            if refused {
+                supervisor.stop_child(&mut up).await;
+                return not_run_after(steps);
+            }
+            None
+        }
         kind => {
             ran(Step::Describe, Ok(()));
             Some(handle(kind, &component.name, &up, call_timeout, input).await)
@@ -239,6 +249,21 @@ fn not_run_after(mut steps: Vec<(Step, Outcome)>) -> Probed {
     });
     steps = all.collect();
     Probed { steps }
+}
+
+/// The upcaster sidecar `up`, `component`, described within
+/// `call_timeout`: its descriptor the upcaster arm.
+async fn sidecar_described(component: &str, up: &Up, call_timeout: Duration) -> Result<(), Report> {
+    let descriptor = crate::host::describe(&up.channel, call_timeout)
+        .await
+        .map_err(|status| {
+            Report::of(&HostError::Describe {
+                aggregate: component.to_string(),
+                grpc_code: status.code() as i32,
+            })
+        })?;
+    crate::host::check_kind(component, ComponentKindConfig::Upcaster, &descriptor)
+        .map_err(|refused| Report::of(&refused))
 }
 
 /// The step a refusal of [`Supervisor::come_up`] fails.

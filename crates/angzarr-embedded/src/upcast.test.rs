@@ -1,15 +1,13 @@
-//! Upcasting by type URL, for events and (discouraged) commands, in
-//! registration order, with strict decoding.
+//! Upcasting by type URL, for events and (discouraged) commands, along
+//! each type's chain, routed by the upcaster's description, with strict
+//! decoding.
 use crate::angzarr_router::cpb::{
     self, upcast_request, upcasted, UpcastRequest, UpcastResponse, Upcasted,
 };
 use crate::toys::prelude::*;
 use crate::toys::Declares as _;
 use crate::v1::{event_page, EventMeta, EventPage};
-use crate::{
-    pack, ChainProblem, EventStore, Failure, KernelError, Registry, Stream, UpcastChainError,
-    Upcaster,
-};
+use crate::{pack, EventStore, Failure, KernelError, Misconfigured, Registry, Stream, Upcaster};
 
 use crate::toys::{
     accepted, account, account_upcaster, at, command, command_id, cover, handle, instant, opened,
@@ -36,8 +34,31 @@ fn page(sequence: u64, payload: crate::Any) -> EventPage {
     }
 }
 
+/// The account's rules, as the kernel routes by them.
+fn routes() -> crate::upcast_rules::Routes {
+    crate::upcast_rules::Routes::of(account_upcaster().descriptor().rules)
+}
+
+/// `pages`, lent to [`crate::upcast::upcast_pages`] through `port`, routed
+/// by the account's rules, answered owned.
+fn upcast_through(
+    port: &dyn crate::UpcastPort,
+    pages: &[EventPage],
+) -> Result<Vec<EventPage>, crate::UpcastError> {
+    ready(crate::upcast::upcast_pages(
+        port,
+        &routes(),
+        "account",
+        std::borrow::Cow::Borrowed(pages),
+    ))
+    .map(std::borrow::Cow::into_owned)
+}
+
+/// An old payload is brought through the rule its type is taken by;
+/// a current or unknown one passes through, and the page keeps its
+/// sequence and meta.
 #[test]
-fn upcasting_by_type_url_runs_the_chain_in_registration_order() {
+fn upcasting_by_type_url_runs_each_types_chain() {
     let upcaster = account_upcaster();
     assert_eq!(
         upcaster.source_types(),
@@ -60,10 +81,8 @@ fn upcasting_by_type_url_runs_the_chain_in_registration_order() {
         u64::from(u32::MAX) + 1,
         pack(&account::v0::Credited { euros: 2 }),
     );
-    let upcast = upcaster
-        .upcast_stored(std::slice::from_ref(&old))
+    let upcast = upcast_through(&account_upcaster(), std::slice::from_ref(&old))
         .unwrap()
-        .into_owned()
         .remove(0);
     assert_eq!(upcast.sequence, old.sequence, "sequence kept");
     assert_eq!(upcast.meta, old.meta, "meta kept");
@@ -123,7 +142,7 @@ fn pages_are_upcast_by_their_answers_keys_never_their_position() {
         keyed(4, pack(&account::Deposited { cents: 200 })),
         keyed(3, pack(&account::Deposited { cents: 100 })),
     ]);
-    let upcast = ready(crate::upcast::upcast_pages(&port, "account", &pages)).unwrap();
+    let upcast = upcast_through(&port, &pages).unwrap();
     assert_eq!(
         upcast,
         [
@@ -158,11 +177,7 @@ fn an_answer_whose_keys_are_not_the_pages_sequences_is_the_rules_bug() {
         ],
     ] {
         assert_eq!(
-            ready(crate::upcast::upcast_pages(
-                &Answering(answer.clone()),
-                "account",
-                &pages
-            )),
+            upcast_through(&Answering(answer.clone()), &pages),
             Err(crate::UpcastError::AnswerKeys),
             "{answer:?}"
         );
@@ -189,6 +204,7 @@ fn a_lone_payload_is_answered_by_one_payload_keyed_no_sequence() {
     assert_eq!(
         ready(crate::upcast::upcast_input(
             &Answering(vec![lone.clone()]),
+            &routes(),
             "account",
             &old
         )),
@@ -202,6 +218,7 @@ fn a_lone_payload_is_answered_by_one_payload_keyed_no_sequence() {
         assert_eq!(
             ready(crate::upcast::upcast_input(
                 &Answering(answer.clone()),
+                &routes(),
                 "account",
                 &old
             )),
@@ -228,7 +245,7 @@ fn a_meta_event_page_is_not_sent_and_kept() {
     ];
     let port = Answering(vec![keyed(1, pack(&account::Deposited { cents: 100 }))]);
     assert_eq!(
-        ready(crate::upcast::upcast_pages(&port, "account", &pages)).unwrap(),
+        upcast_through(&port, &pages).unwrap(),
         [
             fork.clone(),
             page(1, pack(&account::Deposited { cents: 100 }))
@@ -236,12 +253,7 @@ fn a_meta_event_page_is_not_sent_and_kept() {
     );
     // Nothing to send: no request, the pages as read.
     assert_eq!(
-        ready(crate::upcast::upcast_pages(
-            &Answering(vec![]),
-            "account",
-            std::slice::from_ref(&fork)
-        ))
-        .unwrap(),
+        upcast_through(&Answering(vec![]), std::slice::from_ref(&fork)).unwrap(),
         [fork]
     );
 }
@@ -253,7 +265,9 @@ fn old_events_replay_through_the_upcaster() {
         page(0, pack(&account::Opened {})),
         page(1, pack(&account::v0::Credited { euros: 3 })),
     ];
-    let stream = Stream::<Account>::replay(cover("account", 1), &log, &registry).unwrap();
+    let stream = Stream::<Account>::replay(cover("account", 1), &log, &registry)
+        .ready()
+        .unwrap();
     assert_eq!(stream.state().cents, 300);
     assert_eq!(stream.events()[1].event(), &AccountEvent::Deposited(300));
 
@@ -278,6 +292,7 @@ fn old_events_replay_through_the_upcaster() {
 fn an_unknown_event_type_fails_replay_naming_it() {
     let log = [page(0, pack(&account::v9::Bonus { cents: 1 }))];
     let error = Stream::<Account>::replay(cover("account", 1), &log, &registry())
+        .ready()
         .err()
         .unwrap();
     let KernelError::Unreadable {
@@ -330,26 +345,26 @@ fn an_old_command_is_upcast_then_decided() {
     );
 }
 
+/// What `Registry::check` refuses in `upcaster`'s chain, registered for
+/// the account.
+fn problems(upcaster: Upcaster) -> Vec<Misconfigured> {
+    let mut registry = Registry::new();
+    registry
+        .register::<Account>(
+            crate::toys::generated::<Account>(),
+            upcaster,
+            crate::toys::handlers::<crate::toys::Account>(),
+        )
+        .unwrap();
+    registry.check().err().unwrap_or_default()
+}
+
+/// Decision 14.155: an in-process upcaster's chain is checked from the
+/// rules registered with it, as a sidecar's is from its description, under
+/// the same keys: a chain ending in a type the account does not have, and
+/// two rules taking one type, are refused before anything is read.
 #[test]
 fn an_upcaster_is_checked_whole() {
-    let problems = |upcaster: Upcaster| -> Vec<ChainProblem> {
-        let mut registry = Registry::new();
-        registry
-            .register::<Account>(
-                crate::toys::generated::<Account>(),
-                upcaster,
-                crate::toys::handlers::<crate::toys::Account>(),
-            )
-            .unwrap();
-        registry
-            .check()
-            .err()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|UpcastChainError { problem, .. }| problem)
-            .collect()
-    };
-
     assert_eq!(problems(account_upcaster()), []);
     let dead_end =
         Upcaster::new("u", "account").rule::<account::v0::Credited, account::v9::Bonus>(|c| {
@@ -357,11 +372,12 @@ fn an_upcaster_is_checked_whole() {
         });
     assert_eq!(
         problems(dead_end),
-        [ChainProblem::DeadEnd {
-            source: "toy.account.v0.Credited".to_string(),
-            ends_at: "toy.account.v9.Bonus".to_string()
+        [Misconfigured::UpcastChainNotCurrent {
+            component: "account".to_string(),
+            from_type: "toy.account.v0.Credited".to_string(),
+            to_type: "toy.account.v9.Bonus".to_string(),
         }],
-        "v9 is not a type the account decodes"
+        "v9 is not a type the account has"
     );
     let twice = account_upcaster().rule::<account::v0::Credited, account::Deposited>(|c| {
         Ok(account::Deposited {
@@ -370,36 +386,20 @@ fn an_upcaster_is_checked_whole() {
     });
     assert_eq!(
         problems(twice),
-        [ChainProblem::Duplicate {
-            source: "toy.account.v0.Credited".to_string()
+        [Misconfigured::UpcastRuleDuplicate {
+            component: "account".to_string(),
+            from_type: "toy.account.v0.Credited".to_string(),
         }]
     );
 }
 
+/// A chain is followed by type, as the router's upcaster and a sidecar's
+/// description follow it, never by registration order: v9 to current
+/// registered before v0 to v9 still brings a v0 payload to current. A rule
+/// given by hand states its targets, so it is followed too.
 #[test]
-fn an_upcaster_is_checked_for_order_and_untyped_rules_are_not_followed() {
-    let problems = |upcaster: Upcaster| -> Vec<ChainProblem> {
-        let mut registry = Registry::new();
-        registry
-            .register::<Account>(
-                crate::toys::generated::<Account>(),
-                upcaster,
-                crate::toys::handlers::<crate::toys::Account>(),
-            )
-            .unwrap();
-        registry
-            .check()
-            .err()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|e| {
-                assert_eq!(e.aggregate, "account");
-                e.problem
-            })
-            .collect()
-    };
-    // v1 -> current registered before v0 -> v1: a v0 payload stops at v1.
-    let out_of_order = Upcaster::new("u", "account")
+fn a_chain_is_followed_by_type_whatever_the_order_rules_are_registered_in() {
+    let later_first = Upcaster::new("u", "account")
         .rule::<account::v9::Bonus, account::Deposited>(|b| {
             Ok(account::Deposited { cents: b.cents })
         })
@@ -407,32 +407,33 @@ fn an_upcaster_is_checked_for_order_and_untyped_rules_are_not_followed() {
             Ok(account::v9::Bonus { cents: c.euros })
         });
     assert_eq!(
-        problems(out_of_order),
-        [
-            ChainProblem::OutOfOrder {
-                source: "toy.account.v9.Bonus".to_string(),
-                produced_by: "toy.account.v0.Credited".to_string()
-            },
-            ChainProblem::DeadEnd {
-                source: "toy.account.v0.Credited".to_string(),
-                ends_at: "toy.account.v9.Bonus".to_string()
-            }
-        ]
+        later_first.upcast_event(&pack(&account::v0::Credited { euros: 4 })),
+        Ok(pack(&account::Deposited { cents: 4 }))
     );
-    let chained = Upcaster::new("u", "account")
+    assert_eq!(problems(later_first), [], "v0 -> v9 -> current finishes");
+    let by_hand = Upcaster::new("u", "account")
         .rule::<account::v0::Credited, account::v9::Bonus>(|c| {
             Ok(account::v9::Bonus { cents: c.euros })
         })
-        .rule::<account::v9::Bonus, account::Deposited>(|b| {
-            Ok(account::Deposited { cents: b.cents })
+        .on_event("toy.account.v9.Bonus", &["toy.account.v9.Bonus"], |any| {
+            Ok(any.clone())
         });
-    assert_eq!(problems(chained), [], "v0 -> v9 -> current finishes");
-    let untyped = Upcaster::new("u", "account")
-        .rule::<account::v0::Credited, account::v9::Bonus>(|c| {
-            Ok(account::v9::Bonus { cents: c.euros })
-        })
-        .on_event("toy.account.v9.Bonus", |any| Ok(any.clone()));
-    assert_eq!(problems(untyped), [], "an untyped rule cannot be followed");
+    assert_eq!(
+        problems(by_hand),
+        [
+            Misconfigured::UpcastChainNotCurrent {
+                component: "account".to_string(),
+                from_type: "toy.account.v0.Credited".to_string(),
+                to_type: "toy.account.v9.Bonus".to_string(),
+            },
+            Misconfigured::UpcastChainNotCurrent {
+                component: "account".to_string(),
+                from_type: "toy.account.v9.Bonus".to_string(),
+                to_type: "toy.account.v9.Bonus".to_string(),
+            }
+        ],
+        "a rule given by hand is followed: v9 onto itself comes back to v9"
+    );
 }
 
 #[test]
@@ -496,38 +497,32 @@ fn an_upcast_rule_reports_its_own_failure_and_bytes_it_cannot_read() {
         "its own aggregate's pages upcast; a page with no event not answered"
     );
     request.input = Some(pages_of(vec![page(0, old.clone()), page(1, old)]));
-    assert!(registry
-        .upcaster("account")
-        .unwrap()
-        .dispatch(&request)
-        .is_err());
+    let refused = ready(registry.catalog().upcast_pages(
+        "account",
+        match request.input {
+            Some(upcast_request::Input::Pages(pages)) => pages.events,
+            _ => Vec::new(),
+        },
+    ));
+    assert!(
+        refused.is_err(),
+        "a stored page's rule failure: {refused:?}"
+    );
 }
 
+/// Each problem is named once, under its own key: a rule taking one of
+/// the account's own types is refused, the current type it produces
+/// ending its chain.
 #[test]
 fn an_upcaster_names_itself_and_each_problem_once() {
     assert_eq!(account_upcaster().name(), "account-upcaster");
-    let problems = |upcaster: Upcaster| -> Vec<ChainProblem> {
-        let mut registry = Registry::new();
-        registry
-            .register::<Account>(
-                crate::toys::generated::<Account>(),
-                upcaster,
-                crate::toys::handlers::<crate::toys::Account>(),
-            )
-            .unwrap();
-        registry
-            .check()
-            .err()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|e| e.problem)
-            .collect()
-    };
     let same = Upcaster::new("u", "account").rule::<account::Deposited, account::Deposited>(Ok);
     assert_eq!(
         problems(same),
-        [],
-        "a rule onto its own type is not out of order"
+        [Misconfigured::UpcastFromCurrentType {
+            component: "account".to_string(),
+            from_type: "toy.account.v1.Deposited".to_string(),
+        }]
     );
     let rule = |c: account::v0::Credited| Ok(account::v9::Bonus { cents: c.euros });
     let twice = Upcaster::new("u", "account")
@@ -536,13 +531,15 @@ fn an_upcaster_names_itself_and_each_problem_once() {
     assert_eq!(
         problems(twice),
         [
-            ChainProblem::Duplicate {
-                source: "toy.account.v0.Credited".to_string()
+            Misconfigured::UpcastChainNotCurrent {
+                component: "account".to_string(),
+                from_type: "toy.account.v0.Credited".to_string(),
+                to_type: "toy.account.v9.Bonus".to_string(),
             },
-            ChainProblem::DeadEnd {
-                source: "toy.account.v0.Credited".to_string(),
-                ends_at: "toy.account.v9.Bonus".to_string()
-            }
+            Misconfigured::UpcastRuleDuplicate {
+                component: "account".to_string(),
+                from_type: "toy.account.v0.Credited".to_string(),
+            },
         ],
         "one chain, one dead end"
     );
@@ -590,12 +587,7 @@ fn a_split_answer_puts_its_parts_in_the_stored_events_place() {
         part(3, 1, None, deposited(2)),
         part(3, 0, Some(2), deposited(1)),
     ];
-    let upcast = ready(crate::upcast::upcast_pages(
-        &Answering(answer),
-        "account",
-        &pages,
-    ))
-    .unwrap();
+    let upcast = upcast_through(&Answering(answer), &pages).unwrap();
     assert_eq!(
         upcast,
         [
@@ -630,11 +622,7 @@ fn a_split_not_answered_whole_is_the_rules_bug() {
         ],
     ] {
         assert_eq!(
-            ready(crate::upcast::upcast_pages(
-                &Answering(answer.clone()),
-                "account",
-                &pages
-            )),
+            upcast_through(&Answering(answer.clone()), &pages),
             Err(crate::UpcastError::AnswerKeys),
             "{answer:?}"
         );
@@ -649,15 +637,18 @@ fn a_split_not_answered_whole_is_the_rules_bug() {
 #[test]
 fn an_upcasters_split_rule_answers_parts_a_later_rule_may_split_again() {
     let upcaster = Upcaster::new("u", "account")
-        .split::<account::v0::Credited>(|c| {
-            Ok(vec![
-                pack(&account::Deposited {
-                    cents: c.euros * 100,
-                }),
-                pack(&account::v9::Bonus { cents: c.euros }),
-            ])
-        })
-        .split::<account::v9::Bonus>(|b| {
+        .split::<account::v0::Credited>(
+            &["toy.account.v1.Deposited", "toy.account.v9.Bonus"],
+            |c| {
+                Ok(vec![
+                    pack(&account::Deposited {
+                        cents: c.euros * 100,
+                    }),
+                    pack(&account::v9::Bonus { cents: c.euros }),
+                ])
+            },
+        )
+        .split::<account::v9::Bonus>(&["toy.account.v1.Deposited"], |b| {
             Ok(vec![
                 pack(&account::Deposited { cents: b.cents }),
                 pack(&account::Deposited { cents: b.cents }),
@@ -683,7 +674,14 @@ fn an_upcasters_split_rule_answers_parts_a_later_rule_may_split_again() {
             keyed(1, deposited(7)),
         ]
     );
-    let upcast = ready(crate::upcast::upcast_pages(&upcaster, "account", &pages)).unwrap();
+    let split_routes = crate::upcast_rules::Routes::of(upcaster.descriptor().rules);
+    let upcast = ready(crate::upcast::upcast_pages(
+        &upcaster,
+        &split_routes,
+        "account",
+        std::borrow::Cow::Borrowed(&pages[..]),
+    ))
+    .unwrap();
     assert_eq!(upcast.len(), 4, "three parts, then the unsplit event");
     assert!(upcaster
         .dispatch(&UpcastRequest {
@@ -698,14 +696,17 @@ fn an_upcasters_split_rule_answers_parts_a_later_rule_may_split_again() {
 /// The account's upcaster splitting an old Credited into the deposit in
 /// cents and a one-cent bonus deposit.
 fn splitting_account_upcaster() -> Upcaster {
-    Upcaster::new("account-upcaster", "account").split::<account::v0::Credited>(|c| {
-        Ok(vec![
-            pack(&account::Deposited {
-                cents: c.euros * 100,
-            }),
-            pack(&account::Deposited { cents: 1 }),
-        ])
-    })
+    Upcaster::new("account-upcaster", "account").split::<account::v0::Credited>(
+        &["toy.account.v1.Deposited"],
+        |c| {
+            Ok(vec![
+                pack(&account::Deposited {
+                    cents: c.euros * 100,
+                }),
+                pack(&account::Deposited { cents: 1 }),
+            ])
+        },
+    )
 }
 
 /// A stored event's page at `sequence`, recorded at `seconds`.
@@ -729,7 +730,9 @@ fn a_typed_stream_folds_each_part_of_a_split_event() {
         stored_at(1, 2, pack(&account::v0::Credited { euros: 3 })),
         stored_at(2, 3, pack(&account::Deposited { cents: 5 })),
     ];
-    let stream = Stream::<Account>::replay(cover("account", 1), &log, &registry).unwrap();
+    let stream = Stream::<Account>::replay(cover("account", 1), &log, &registry)
+        .ready()
+        .unwrap();
     assert_eq!(stream.state().cents, 306);
     assert_eq!(stream.len(), 3, "three stored events, one of them split");
     let at: Vec<_> = stream.events().iter().map(|e| e.at()).collect();
@@ -753,6 +756,28 @@ fn a_typed_stream_folds_each_part_of_a_split_event() {
 /// taken for an in-process upcaster.
 struct Sidecar(Upcaster);
 
+/// The account's sidecar's answer to `Describe`, with `upcaster`'s rules
+/// (decision 14.155).
+fn described(upcaster: &Upcaster) -> crate::v1::ComponentDescriptor {
+    crate::v1::ComponentDescriptor {
+        name: "account".to_string(),
+        rules_version: "v2".to_string(),
+        kind: Some(crate::v1::component_descriptor::Kind::Upcaster(
+            upcaster.descriptor(),
+        )),
+    }
+}
+
+/// `upcaster`, served as the account's sidecar, registered with `registry`
+/// and described, as its coordinator describes it at start-up.
+fn sidecar(registry: &mut Registry, upcaster: Upcaster) -> crate::UpcasterDescription {
+    let descriptor = described(&upcaster);
+    let description =
+        (registry.upcast_sidecar("account", "account-sidecar", Sidecar(upcaster))).unwrap();
+    description.replace(descriptor).unwrap();
+    description
+}
+
 impl crate::UpcastPort for Sidecar {
     fn upcast<'a>(
         &'a self,
@@ -771,7 +796,7 @@ impl crate::UpcastPort for Sidecar {
 fn a_load_through_a_sidecar_folds_each_part_of_a_split_event() {
     let mut registry = Registry::new();
     crate::toys::register::<Account>(&mut registry, Upcaster::new("u", "account")).unwrap();
-    (registry.upcast_with("account", Sidecar(splitting_account_upcaster()))).unwrap();
+    sidecar(&mut registry, splitting_account_upcaster());
     let log = [
         stored_at(0, 1, pack(&account::Opened {})),
         stored_at(1, 2, pack(&account::v0::Credited { euros: 3 })),
@@ -788,7 +813,9 @@ fn a_load_through_a_sidecar_folds_each_part_of_a_split_event() {
     assert_eq!((stream.state().cents, stream.len(), head), (306, 3, 3));
     let mut in_process = Registry::new();
     crate::toys::register::<Account>(&mut in_process, splitting_account_upcaster()).unwrap();
-    let replayed = Stream::<Account>::replay(account, &log, &in_process).unwrap();
+    let replayed = Stream::<Account>::replay(account, &log, &in_process)
+        .ready()
+        .unwrap();
     assert_eq!(
         stream.events(),
         replayed.events(),
@@ -889,12 +916,14 @@ fn payload_at(page: &EventPage) -> *const u8 {
 /// are; if this fails, the replay is copying them again.
 #[test]
 fn a_replay_lends_back_pages_no_rule_names_without_copying_them() {
-    let upcaster = account_upcaster();
+    let registry = registry_with_upcasters();
     let pages = [
         page(0, pack(&account::Deposited { cents: 100 })),
         page(1, pack(&account::v9::Bonus { cents: 1 })),
     ];
-    let upcast = upcaster.upcast_stored(&pages).unwrap();
+    let upcast =
+        ready((registry.catalog()).upcast_lent("account", std::borrow::Cow::Borrowed(&pages[..])))
+            .unwrap();
     assert!(
         matches!(upcast, std::borrow::Cow::Borrowed(lent) if std::ptr::eq(lent, &pages[..])),
         "pages no rule names are lent back, not copied"
@@ -908,14 +937,15 @@ fn a_replay_lends_back_pages_no_rule_names_without_copying_them() {
 /// place. If this fails, the pass-through pages are being copied again.
 #[test]
 fn an_in_process_upcaster_moves_pages_no_rule_names_through_uncopied() {
-    let upcasting = crate::upcast::Upcasting::of(std::sync::Arc::new(account_upcaster()));
+    let registry = registry_with_upcasters();
+    let upcasting = registry.catalog();
     let unnamed = vec![
         page(0, pack(&account::Deposited { cents: 100 })),
         page(1, pack(&account::v9::Bonus { cents: 1 })),
     ];
     let buffer = unnamed.as_ptr();
     let payloads: Vec<_> = unnamed.iter().map(payload_at).collect();
-    let back = ready(upcasting.pages("account", unnamed)).unwrap();
+    let back = ready(upcasting.upcast_pages("account", unnamed)).unwrap();
     assert_eq!(
         back.as_ptr(),
         buffer,
@@ -929,7 +959,7 @@ fn an_in_process_upcaster_moves_pages_no_rule_names_through_uncopied() {
         page(2, pack(&account::v9::Bonus { cents: 1 })),
     ];
     let kept = [payload_at(&mixed[0]), payload_at(&mixed[2])];
-    let back = ready(upcasting.pages("account", mixed)).unwrap();
+    let back = ready(upcasting.upcast_pages("account", mixed)).unwrap();
     assert_eq!(
         back[1],
         page(1, pack(&account::Deposited { cents: 200 })),
@@ -955,4 +985,81 @@ fn the_catalog_hands_back_a_stream_no_rule_names_uncopied() {
     let back = ready(registry.catalog().upcast_pages("account", pages)).unwrap();
     assert_eq!(back.as_ptr(), buffer);
     assert_eq!(payload_at(&back[0]), payload);
+}
+
+/// Decision 14.39: an aggregate has ONE upcaster, and every reader reads
+/// through it. A sidecar (a port the kernel awaits, never an in-process
+/// `Upcaster`) once reached the command path but not typed replay, which
+/// read a second, in-process-only copy and failed on an old shape
+/// (hungry-employee). Replay, resume and the replay fixtures now read
+/// through the sidecar. Until it is described (decision 14.155) it counts
+/// as unreachable and `Registry::check` names it unchecked rather than
+/// pass it; described, its chain is checked from its description.
+#[test]
+fn replay_resume_and_fixtures_read_through_a_sidecar_upcaster() {
+    let mut registry = Registry::new();
+    crate::toys::register::<Account>(&mut registry, Upcaster::new("u", "account")).unwrap();
+    let description =
+        (registry.upcast_sidecar("account", "account-sidecar", Sidecar(account_upcaster())))
+            .unwrap();
+    let log = vec![
+        stored_at(0, 1, pack(&account::Opened {})),
+        stored_at(1, 2, pack(&account::v0::Credited { euros: 3 })),
+    ];
+    let account = cover("account", 1);
+    let undescribed = Stream::<Account>::replay(account.clone(), &log, &registry).ready();
+    assert!(
+        matches!(
+            undescribed,
+            Err(KernelError::Upcast {
+                error: crate::UpcastError::Unavailable { .. },
+                ..
+            })
+        ),
+        "not described: unreachable, to retry"
+    );
+    assert_eq!(
+        registry.check(),
+        Ok(crate::UpcastersChecked {
+            unchecked: vec!["account".to_string()]
+        })
+    );
+
+    description.replace(described(&account_upcaster())).unwrap();
+    let replayed = Stream::<Account>::replay(account.clone(), &log, &registry)
+        .ready()
+        .unwrap();
+    assert_eq!(replayed.state().cents, 300, "the old credit read upcast");
+
+    let snapshot = crate::v1::Snapshot {
+        sequence: Some(crate::v1::Sequence::at(0)),
+        state: Some(pack(&account::AccountState {
+            open: true,
+            ..Default::default()
+        })),
+        rules_version: "v2".to_string(),
+    };
+    let resumed = Stream::<Account>::resume(account.clone(), &snapshot, None, &log[1..], &registry)
+        .ready()
+        .unwrap();
+    assert_eq!(resumed.state().cents, 300, "resumed through it too");
+
+    let fixture = crate::ReplayFixture {
+        name: "v0 credit through a sidecar",
+        stream: account,
+        log,
+        states: vec![(
+            1,
+            account::AccountState {
+                open: true,
+                cents: 300,
+                ..Default::default()
+            },
+        )],
+    };
+    assert_eq!(
+        crate::check_replay_fixtures::<Account>(&registry, &[fixture]).ready(),
+        Ok(())
+    );
+    assert_eq!(registry.check(), Ok(crate::UpcastersChecked::default()));
 }

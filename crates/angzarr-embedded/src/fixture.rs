@@ -24,11 +24,12 @@ pub struct ReplayFixture<'a, S> {
     pub states: Vec<(u64, S)>,
 }
 
-/// Replay every fixture through the registry's upcaster for
-/// `D`, and compare each listed state. Every failure is listed, one line
-/// each, naming its fixture (and the type URL, for a page that does not
-/// read).
-pub fn check_replay_fixtures<D>(
+/// Replay every fixture through `D`'s one upcaster, the one every reader
+/// reads through ([`Stream::replay`]: an in-process upcaster, or a sidecar
+/// whose answer is awaited on the caller's runtime), and compare each listed
+/// state. Every failure is listed, one line each, naming its fixture (and
+/// the type URL, for a page that does not read).
+pub async fn check_replay_fixtures<D>(
     registry: &Registry,
     fixtures: &[ReplayFixture<'_, D::State>],
 ) -> Result<(), Vec<String>>
@@ -39,7 +40,8 @@ where
     let mut failures = Vec::new();
     for fixture in fixtures {
         let name = fixture.name;
-        let stream = match Stream::<D>::replay(fixture.stream.clone(), &fixture.log, registry) {
+        let replayed = Stream::<D>::replay(fixture.stream.clone(), &fixture.log, registry).await;
+        let stream = match replayed {
             Ok(stream) => stream,
             Err(error) => {
                 failures.push(format!("{name}: {error}"));
@@ -80,14 +82,16 @@ where
     }
 }
 
-/// [`check_replay_fixtures`], panicking with every failure: for tests.
-#[track_caller]
-pub fn assert_replay_fixtures<D>(registry: &Registry, fixtures: &[ReplayFixture<'_, D::State>])
-where
+/// [`check_replay_fixtures`], panicking with every failure, naming `D`
+/// and each fixture: for tests.
+pub async fn assert_replay_fixtures<D>(
+    registry: &Registry,
+    fixtures: &[ReplayFixture<'_, D::State>],
+) where
     D: Aggregate,
     D::State: PartialEq + Debug,
 {
-    if let Err(failures) = check_replay_fixtures::<D>(registry, fixtures) {
+    if let Err(failures) = check_replay_fixtures::<D>(registry, fixtures).await {
         panic!(
             "{} replay fixtures do not replay:\n{}",
             D::NAME,

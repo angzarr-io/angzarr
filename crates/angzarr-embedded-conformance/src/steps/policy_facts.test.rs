@@ -459,9 +459,14 @@ fn parked_why(w: &mut Coordinator, reason: String, component: String) {
     assert_eq!(letter.source_component_kind(), ComponentKind::Aggregate);
 }
 
+/// An alert: a dead letter's line, or an upcaster sidecar's description
+/// refused, which the kernel's log seam records at error level
+/// (`log::UPCASTER`, decision 14.155) for the host's subscriber to alert
+/// on, as it alerts on a dead letter's.
 #[then("an alert is raised")]
 fn alerted(w: &mut Coordinator) {
-    assert!(!w.alerts().is_empty(), "an alert");
+    let refused = w.logged.of(angzarr_embedded::log::UPCASTER);
+    assert!(!w.alerts().is_empty() || !refused.is_empty(), "an alert");
 }
 
 /// C-1096: the source's events, recorded one after the other, each through

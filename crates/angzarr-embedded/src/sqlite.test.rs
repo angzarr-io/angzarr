@@ -4,6 +4,7 @@
 //! store alone. A tally (every command adds to a count, and a negative is a
 //! bug that panics) and the toys' account, ledger and bookkeeping policy.
 
+use crate::testing::Ready;
 use crate::toys::Declares as _;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -212,6 +213,7 @@ async fn pages(store: &SqliteStore, stream: &Cover) -> Vec<crate::v1::EventPage>
 async fn count(store: &SqliteStore, registry: &Registry, stream: &Cover) -> i64 {
     let pages = pages(store, stream).await;
     Stream::<Tally>::replay(stream.clone(), &pages, registry)
+        .ready()
         .unwrap()
         .state()
         .n

@@ -1,9 +1,11 @@
 //! Upcasting, through an aggregate's upcaster sidecar: a scripted
-//! `UpcastPort`, registered with `Registry::upcast_with` as a child's
-//! sidecar would be, mapping old types to current ones (bytes as they
-//! are), or unreachable.
+//! `UpcastPort`, registered with `Registry::upcast_sidecar` as a child's
+//! sidecar is, mapping old types to current ones (bytes as they are), or
+//! unreachable; described with its rules as its coordinator describes it
+//! once it is connected (decision 14.155), and the kernel routing by that
+//! description.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use cucumber::{given, then, when};
@@ -12,15 +14,22 @@ use angzarr_embedded::angzarr_router::cpb::{
     self, upcast_request, upcasted, UpcastRequest, UpcastResponse,
 };
 use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::coded_diagnostic::Report;
-use angzarr_embedded::v1::{command_page, CommandPage, EventBook, Sequence};
-use angzarr_embedded::{Answer, Any, Input, UpcastError, UpcastPort};
+use angzarr_embedded::testing::Ready as _;
+use angzarr_embedded::v1::{
+    command_page, component_descriptor, AggregateDescriptor, CommandPage, ComponentDescriptor,
+    EventBook, EventPage, Sequence, UpcastRule, UpcasterDescriptor,
+};
+use angzarr_embedded::{
+    log, Answer, Any, Input, Registry, UpcastError, UpcastPort, UpcasterReadiness,
+};
 
 use crate::tests::business::{Delivered, Rule};
 use crate::tests::policies::{reaction, reacts, Header};
 use crate::tests::policy::{bare, internal, locked, Root};
 use crate::tests::processed::{catches_up, Projected};
-use crate::tests::world::{root as root_of, Coordinator};
+use crate::tests::world::{package, root as root_of, Coordinator};
 
 /// How a sidecar keys its answer to a stream's pages (decisions 14.96 and
 /// 14.97): by each page's sequence, in an order of its own; or with one of
@@ -43,25 +52,145 @@ pub(crate) enum Keying {
     Gapped(u64),
 }
 
+/// What is wrong with a sidecar's description (C-1114), each a check of
+/// decision 14.155's.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Fault {
+    EmptyRulesVersion,
+    OtherKind,
+    NoAggregate,
+    OtherComponent,
+    OtherAggregate,
+    TakesCurrent,
+    Duplicate,
+    ProducesNothing,
+    ProducesUnknown,
+    Cycle,
+}
+
+impl Fault {
+    /// The fault a scenario's row words.
+    fn worded(fault: &str) -> Fault {
+        match fault {
+            "has an empty rules version" => Fault::EmptyRulesVersion,
+            "is of another kind than COMPONENT_KIND_UPCASTER" => Fault::OtherKind,
+            "is an upcaster naming no aggregate" => Fault::NoAggregate,
+            "is an upcaster of another component" => Fault::OtherComponent,
+            "is an upcaster of another aggregate" => Fault::OtherAggregate,
+            "has a rule taking one of \"order\"'s current types" => Fault::TakesCurrent,
+            "has two rules taking one type" => Fault::Duplicate,
+            "has a rule producing nothing" => Fault::ProducesNothing,
+            "has a rule producing a type \"order\" neither has nor upcasts" => {
+                Fault::ProducesUnknown
+            }
+            "has rules that upcast in a cycle" => Fault::Cycle,
+            other => panic!("no fault worded {other:?}"),
+        }
+    }
+
+    /// `descriptor`, a sound description of `package`'s types, given this
+    /// fault.
+    fn apply(self, descriptor: &mut ComponentDescriptor, package: &str) {
+        let Some(component_descriptor::Kind::Upcaster(upcaster)) = descriptor.kind.as_mut() else {
+            return;
+        };
+        let first = upcaster.rules[0].clone();
+        match self {
+            Fault::EmptyRulesVersion => descriptor.rules_version.clear(),
+            Fault::OtherKind => {
+                descriptor.kind = Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
+                    aggregate: upcaster.aggregate.clone(),
+                    ..AggregateDescriptor::default()
+                }))
+            }
+            Fault::NoAggregate => upcaster.aggregate.clear(),
+            Fault::OtherComponent => descriptor.name = "invoice".to_string(),
+            Fault::OtherAggregate => upcaster.aggregate = "invoice".to_string(),
+            Fault::TakesCurrent => upcaster.rules.push(UpcastRule {
+                from_type: first.to_types[0].clone(),
+                to_types: first.to_types.clone(),
+            }),
+            Fault::Duplicate => upcaster.rules.push(first),
+            Fault::ProducesNothing => upcaster.rules[0].to_types.clear(),
+            Fault::ProducesUnknown => {
+                upcaster.rules[0].to_types = vec![format!("{package}OrderPlacedV9")]
+            }
+            Fault::Cycle => {
+                let between = format!("{package}OrderPlacedV0");
+                upcaster.rules[0].to_types = vec![between.clone()];
+                upcaster.rules.push(UpcastRule {
+                    from_type: between,
+                    to_types: vec![first.from_type],
+                });
+            }
+        }
+    }
+}
+
 /// One aggregate's sidecar: its rules, old type name to current, its splits,
 /// old type name to its parts' (decision 14.123), whether it can be
-/// reached, how it keys a stream's pages, and every request it was sent.
+/// reached, whether its coordinator has connected to it (and so described
+/// it), what is wrong with its description, any answer it gives that its
+/// rules do not make, how it keys a stream's pages, every request it was
+/// sent, those sent while it was not connected, and how many times it was
+/// described.
 #[derive(Default)]
 pub(crate) struct Sidecar {
     pub(crate) rules: BTreeMap<String, String>,
     pub(crate) splits: BTreeMap<String, Vec<String>>,
     pub(crate) down: bool,
+    pub(crate) disconnected: bool,
+    pub(crate) fault: Option<Fault>,
+    pub(crate) answers: BTreeMap<String, String>,
     pub(crate) keying: Keying,
     pub(crate) requests: Vec<UpcastRequest>,
+    pub(crate) undescribed_requests: Vec<UpcastRequest>,
+    pub(crate) described: usize,
 }
 
 /// A [`Sidecar`] as the kernel's `UpcastPort`.
 pub(crate) struct Port(pub(crate) Arc<Mutex<Sidecar>>);
 
 impl Sidecar {
+    /// The current types its rules end in, by bare name.
+    fn ends(&self) -> BTreeSet<String> {
+        let mut ends: BTreeSet<String> = self.rules.values().cloned().collect();
+        ends.extend(self.splits.values().flatten().cloned());
+        ends
+    }
+
+    /// Its answer to `Describe`, as the upcaster of `aggregate`'s
+    /// component: its rules and splits, in `aggregate`'s package, a split
+    /// in place of a rule for the same type; then its fault, if it has one.
+    pub(crate) fn descriptor(&self, aggregate: &str) -> ComponentDescriptor {
+        let package = package(aggregate);
+        let mut by_type: BTreeMap<&String, Vec<String>> = (self.rules.iter())
+            .map(|(old, current)| (old, vec![current.clone()]))
+            .collect();
+        by_type.extend(self.splits.iter().map(|(old, parts)| (old, parts.clone())));
+        let rules = (by_type.into_iter())
+            .map(|(old, to)| UpcastRule {
+                from_type: format!("{package}{old}"),
+                to_types: to.iter().map(|t| format!("{package}{t}")).collect(),
+            })
+            .collect();
+        let mut descriptor = ComponentDescriptor {
+            name: aggregate.to_string(),
+            rules_version: "sidecar-1".to_string(),
+            kind: Some(component_descriptor::Kind::Upcaster(UpcasterDescriptor {
+                aggregate: aggregate.to_string(),
+                rules,
+            })),
+        };
+        if let Some(fault) = self.fault {
+            fault.apply(&mut descriptor, &package);
+        }
+        descriptor
+    }
+
     fn upcast_one(&self, any: &Any) -> Any {
         let name = bare(any);
-        match self.rules.get(&name) {
+        match self.answers.get(&name).or_else(|| self.rules.get(&name)) {
             Some(current) => Any {
                 type_url: any
                     .type_url
@@ -173,6 +302,9 @@ impl UpcastPort for Port {
     ) -> BoxFuture<'a, Result<UpcastResponse, UpcastError>> {
         let mut sidecar = locked(&self.0);
         sidecar.requests.push(request.clone());
+        if sidecar.disconnected {
+            sidecar.undescribed_requests.push(request.clone());
+        }
         let answer = match sidecar.down {
             true => Err(UpcastError::Unavailable {
                 cause: Report::new("sidecar-unreachable".to_string()),
@@ -181,6 +313,48 @@ impl UpcastPort for Port {
         };
         Box::pin(std::future::ready(answer))
     }
+}
+
+/// The name `aggregate`'s sidecar is registered under.
+fn sidecar_name(aggregate: &str) -> String {
+    format!("{aggregate}-upcaster")
+}
+
+/// `sidecar` registered into `registry` as `aggregate`'s upcaster sidecar,
+/// and, connected and reachable, described as its coordinator describes it
+/// (decision 14.155): a refused description leaves it unreachable, the
+/// refusal logged.
+pub(crate) fn register(registry: &mut Registry, aggregate: &str, sidecar: &Arc<Mutex<Sidecar>>) {
+    let description = registry
+        .upcast_sidecar(
+            aggregate,
+            &sidecar_name(aggregate),
+            Port(Arc::clone(sidecar)),
+        )
+        .unwrap_or_else(|e| panic!("{aggregate}'s sidecar registers: {e}"));
+    let scripted = locked(sidecar);
+    if !scripted.disconnected && !scripted.down {
+        let _ = description.replace(scripted.descriptor(aggregate));
+    }
+}
+
+/// The current types `sidecar`'s rules end in, in `aggregate`'s package:
+/// types its business process has.
+pub(crate) fn locked_ends(sidecar: &Arc<Mutex<Sidecar>>, aggregate: &str) -> BTreeSet<String> {
+    let package = package(aggregate);
+    let ends = locked(sidecar).ends();
+    ends.into_iter()
+        .map(|end| format!("{package}{end}"))
+        .collect()
+}
+
+/// The old types `sidecar`'s rules take, in `aggregate`'s package.
+pub(crate) fn locked_olds(sidecar: &Arc<Mutex<Sidecar>>, aggregate: &str) -> BTreeSet<String> {
+    let package = package(aggregate);
+    let scripted = locked(sidecar);
+    (scripted.rules.keys().chain(scripted.splits.keys()))
+        .map(|old| format!("{package}{old}"))
+        .collect()
 }
 
 /// The input a delivery hands business code, its type and bytes.
@@ -232,7 +406,7 @@ fn stored_old_event(w: &mut Coordinator, order: String, event: String) {
 }
 
 #[given(
-    regex = r#"^order "([\w-]+)" also has (?:a )?stored (\w+) events? at sequences? (\d+)(?: and (\d+))?$"#
+    regex = r#"^order "([\w-]+)" also has (?:a )?stored (\w+) events? at sequences? (\d+)(?: and (\d+))?(?:, which no rule (?:upcasts|takes))?$"#
 )]
 fn also_stored(w: &mut Coordinator, order: String, event: String, first: u64, second: String) {
     let cover = w.cover("order", &order);
@@ -687,4 +861,285 @@ async fn parts_delivered_again(w: &mut Coordinator) {
             .collect();
         assert_eq!(subs, [0, 1]);
     }
+}
+
+// ---------------------------------------------------------------------
+// The sidecar describes its rules; the coordinator routes by them
+// (decision 14.155).
+// ---------------------------------------------------------------------
+
+/// `aggregate`'s upcaster readiness, as the coordinator holds it now.
+fn readiness(w: &Coordinator, aggregate: &str) -> Option<UpcasterReadiness> {
+    w.registry().catalog().upcaster_readiness(aggregate)
+}
+
+/// The type, by bare name, each of `names` (bare, stored in order at 0, 1,
+/// ...) reads as through `aggregate`'s upcaster, as the coordinator holds
+/// it now.
+fn read_through(
+    w: &Coordinator,
+    aggregate: &str,
+    names: &[&str],
+) -> Result<Vec<String>, UpcastError> {
+    let package = package(aggregate);
+    let pages: Vec<EventPage> = (0..)
+        .zip(names)
+        .map(|(sequence, name)| EventPage {
+            sequence: Some(Sequence::at(sequence)),
+            body: Some(angzarr_embedded::v1::event_page::Body::Event(Any {
+                type_url: format!("/{package}{name}"),
+                value: Default::default(),
+            })),
+            meta: None,
+        })
+        .collect();
+    let registry = w.registry();
+    let read = registry.catalog().upcast_pages(aggregate, pages).ready()?;
+    Ok((read.iter())
+        .filter_map(angzarr_embedded::angzarr_router::page_event)
+        .map(bare)
+        .collect())
+}
+
+/// The coordinator connects to `aggregate`'s sidecar and describes it,
+/// whatever it logs recorded.
+async fn connect(w: &mut Coordinator, aggregate: &str) {
+    {
+        let mut sidecar = w.sidecar(aggregate);
+        sidecar.disconnected = false;
+        sidecar.described += 1;
+    }
+    let logged = w.logged.clone();
+    let registry = logged.during(async { w.registry() }).await;
+    drop(registry);
+}
+
+#[given(regex = r#"^the "(\w+)" aggregate is registered$"#)]
+fn aggregate_registered(w: &mut Coordinator, aggregate: String) {
+    w.aggregate(&aggregate);
+}
+
+#[given(regex = r#"^a coordinator that has not yet connected to the "(\w+)" upcaster sidecar$"#)]
+fn not_yet_connected(w: &mut Coordinator, aggregate: String) {
+    w.sidecar(&aggregate).disconnected = true;
+}
+
+#[given(regex = r#"^the coordinator holds the "(\w+)" upcaster sidecar's rules$"#)]
+async fn holds_rules(w: &mut Coordinator, aggregate: String) {
+    connect(w, &aggregate).await;
+    assert_eq!(readiness(w, &aggregate), Some(UpcasterReadiness::Ready));
+}
+
+#[given(
+    regex = r#"^the "(\w+)" upcaster sidecar restarts on a build that also upcasts (\w+) to (\w+)$"#
+)]
+fn sidecar_restarts(w: &mut Coordinator, aggregate: String, old: String, current: String) {
+    let mut sidecar = w.sidecar(&aggregate);
+    sidecar.rules.insert(old, current);
+    sidecar.disconnected = true;
+}
+
+#[given(regex = r#"^the "(\w+)" upcaster sidecar's description (.+)$"#)]
+fn faulty_description(w: &mut Coordinator, aggregate: String, fault: String) {
+    let fault = Fault::worded(&w.resolve(&fault));
+    let mut sidecar = w.sidecar(&aggregate);
+    sidecar.fault = Some(fault);
+    sidecar.disconnected = true;
+}
+
+#[given(
+    regex = r#"^the "(\w+)" business binary restarts on a build whose aggregate no longer has (\w+)$"#
+)]
+fn business_restarts(w: &mut Coordinator, aggregate: String, event: String) {
+    w.restarting.entry(aggregate).or_default().insert(event);
+}
+
+#[given(
+    regex = r#"^the "(\w+)" upcaster sidecar answers the (\w+) of order "[\w-]+" with (?:an? |the )(\w+)(?:, which its rules do not produce from it| unchanged)$"#
+)]
+fn answers_otherwise(w: &mut Coordinator, aggregate: String, old: String, answered: String) {
+    w.sidecar(&aggregate).answers.insert(old, answered);
+}
+
+#[given(regex = r#"^order "([\w-]+)" holds only events of types no rule takes$"#)]
+fn holds_untaken(w: &mut Coordinator, order: String) {
+    w.speak_of(&order);
+    let cover = w.order();
+    w.write(&cover, &["OrderNoted", "OrderNoted"]);
+}
+
+#[when(regex = r#"^the coordinator connects to the "(\w+)" upcaster sidecar$"#)]
+async fn connects(w: &mut Coordinator, aggregate: String) {
+    connect(w, &aggregate).await;
+}
+
+/// The connection back up: a reader that needs the sidecar arrives before
+/// its description is answered (and waits), then it is described.
+#[when(regex = r#"^the coordinator's connection to the "(\w+)" upcaster sidecar comes back up$"#)]
+async fn sidecar_back_up(w: &mut Coordinator, aggregate: String) {
+    let early = read_through(w, &aggregate, &["OrderPlacedV1", "OrderNotedV1"]);
+    assert!(
+        matches!(early, Err(UpcastError::Unavailable { .. })),
+        "a reader waits for the description: {early:?}"
+    );
+    connect(w, &aggregate).await;
+}
+
+/// The business process described again on the new build, while the
+/// sidecar's description is held: its registration replaced, and the
+/// sidecar's rules checked against it.
+#[when(regex = r#"^the coordinator's connection to the "(\w+)" business binary comes back up$"#)]
+async fn business_back_up(w: &mut Coordinator, aggregate: String) {
+    let mut registry = Registry::new();
+    let registered = w.register_aggregates(&mut registry);
+    if let Some(sidecar) = w.sidecars.get(&aggregate) {
+        register(&mut registry, &aggregate, sidecar);
+    }
+    assert_eq!(
+        registry.catalog().upcaster_readiness(&aggregate),
+        Some(UpcasterReadiness::Ready),
+        "held before the restart"
+    );
+    let dropped = w.restarting.remove(&aggregate).unwrap_or_default();
+    w.without
+        .entry(aggregate.clone())
+        .or_default()
+        .extend(dropped);
+    let rebuilt = w.aggregate_descriptor(&aggregate);
+    let logged = w.logged.clone();
+    let replaced = logged
+        .during(async { registered[&aggregate].replace(rebuilt) })
+        .await;
+    assert_eq!(
+        replaced,
+        Ok(()),
+        "the business process is registered by its new build"
+    );
+    w.kept_readiness = registry.catalog().upcaster_readiness(&aggregate);
+}
+
+#[then(regex = r#"^the "(\w+)" coordinator reports itself (not )?ready$"#)]
+fn reports_ready(w: &mut Coordinator, aggregate: String, not: String) {
+    let now = w
+        .kept_readiness
+        .clone()
+        .or_else(|| readiness(w, &aggregate));
+    match not.is_empty() {
+        true => assert_eq!(now, Some(UpcasterReadiness::Ready)),
+        false => assert_ne!(now, Some(UpcasterReadiness::Ready)),
+    }
+}
+
+#[then(
+    regex = r"^the coordinator asks the sidecar to describe (the rules it upcasts by|its rules again)$"
+)]
+fn asked_to_describe(w: &mut Coordinator, again: String) {
+    let times = match again.as_str() {
+        "its rules again" => 2,
+        _ => 1,
+    };
+    assert_eq!(w.sidecar("order").described, times);
+    assert_ne!(
+        readiness(w, "order"),
+        Some(UpcasterReadiness::Undescribed),
+        "its answer is held"
+    );
+}
+
+#[then(regex = r#"^the coordinator holds the sidecar's rules for the "(\w+)" aggregate$"#)]
+fn holds_rules_for(w: &mut Coordinator, aggregate: String) {
+    let rules = w.sidecar(&aggregate).rules.clone();
+    for (old, current) in rules {
+        assert_eq!(read_through(w, &aggregate, &[&old]), Ok(vec![current]));
+    }
+}
+
+#[then(regex = r"^the coordinator holds rules for (\w+) and (\w+)$")]
+fn holds_rules_for_both(w: &mut Coordinator, first: String, second: String) {
+    let rules = w.sidecar("order").rules.clone();
+    let read = read_through(w, "order", &[&first, &second]);
+    assert_eq!(
+        read,
+        Ok(vec![rules[&first].clone(), rules[&second].clone()])
+    );
+}
+
+#[then("the sidecar is asked to upcast nothing before that answer")]
+fn nothing_asked_undescribed(w: &mut Coordinator) {
+    let sidecar = w.sidecar("order");
+    assert!(
+        sidecar.undescribed_requests.is_empty(),
+        "{:?}",
+        sidecar.undescribed_requests
+    );
+}
+
+#[then(regex = r"^the sidecar's description is refused, for reason (\w+)$")]
+fn description_refused(w: &mut Coordinator, reason: String) {
+    let now = w.kept_readiness.clone().or_else(|| readiness(w, "order"));
+    let Some(UpcasterReadiness::Refused(refusal)) = now else {
+        panic!("refused: {now:?}");
+    };
+    assert_eq!(refusal.code(), reason);
+}
+
+#[then(regex = r#"^the coordinator logs an error naming the sidecar and the "(\w+)" aggregate$"#)]
+fn logs_refusal(w: &mut Coordinator, aggregate: String) {
+    let refused = w.logged.of(log::UPCASTER);
+    assert!(
+        refused.iter().any(|event| {
+            event.field(log::SIDECAR) == Some(sidecar_name(&aggregate).as_str())
+                && event.field(log::AGGREGATE) == Some(aggregate.as_str())
+        }),
+        "{refused:?}"
+    );
+}
+
+#[then(regex = r#"^no command for the "(\w+)" aggregate reaches business code$"#)]
+async fn no_command_reaches(w: &mut Coordinator, aggregate: String) {
+    let cover = w.order();
+    w.begin();
+    let book = w.command(&cover, "AddItem");
+    w.handle(book).await;
+    let (_, result) = w.handled.last().expect("handled");
+    assert!(result.is_err(), "{result:?}");
+    assert!(w.business(&aggregate).delivered().is_empty());
+}
+
+#[then(regex = r"^the sidecar is asked to upcast the page at sequence (\d+) only$")]
+fn asked_only(w: &mut Coordinator, sequence: u64) {
+    let requests = w.sidecar("order").requests.clone();
+    let asked: Vec<u64> = (requests.iter())
+        .flat_map(|request| match &request.input {
+            Some(upcast_request::Input::Pages(pages)) => pages.events.clone(),
+            _ => Vec::new(),
+        })
+        .map(|page| page.plain_sequence())
+        .collect();
+    assert!(!asked.is_empty(), "{requests:?}");
+    assert!(asked.iter().all(|at| *at == sequence), "{asked:?}");
+}
+
+#[then(
+    regex = r"^business code receives an (\w+) event at sequence (\d+), then the (\w+) event at sequence (\d+)$"
+)]
+fn receives_then(w: &mut Coordinator, first: String, at: u64, second: String, then: u64) {
+    let delivered = w.business("order").delivered().pop().expect("delivered");
+    let pages = delivered
+        .history()
+        .map(|e| e.pages.clone())
+        .unwrap_or_default();
+    let got: Vec<(u64, String)> = (pages.iter())
+        .map(|p| {
+            let event = angzarr_embedded::angzarr_router::page_event(p).map(bare);
+            (p.plain_sequence(), event.unwrap_or_default())
+        })
+        .collect();
+    assert_eq!(got, [(at, first), (then, second)]);
+}
+
+#[then(regex = r#"^the "(\w+)" upcaster sidecar is not called$"#)]
+fn not_called(w: &mut Coordinator, aggregate: String) {
+    let requests = w.sidecar(&aggregate).requests.clone();
+    assert!(requests.is_empty(), "{requests:?}");
 }

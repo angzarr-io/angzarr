@@ -54,7 +54,7 @@ fn log() -> Vec<EventPage> {
 }
 
 fn replay(pages: &[EventPage]) -> Result<Stream<Account>, KernelError> {
-    Stream::replay(cover("account", 1), pages, &registry())
+    Stream::replay(cover("account", 1), pages, &registry()).ready()
 }
 
 #[test]
@@ -192,7 +192,9 @@ fn replay_refuses_a_log_that_does_not_hold_together() {
     }
 
     assert_eq!(
-        Stream::<Account>::replay(cover("ledger", 1), &log(), &registry()).err(),
+        Stream::<Account>::replay(cover("ledger", 1), &log(), &registry())
+            .ready()
+            .err(),
         Some(KernelError::Replay(ReplayError::WrongAggregate {
             found: "ledger".to_string(),
             expected: "account"
@@ -216,6 +218,7 @@ fn a_stream_resumes_from_a_snapshot_and_holds_only_what_follows_it() {
     };
     let resumed =
         Stream::<Account>::resume(cover("account", 1), &snapshot, None, &pages[2..], &registry)
+            .ready()
             .unwrap();
     assert_eq!(resumed.first(), 2);
     assert_eq!(resumed.len(), 3);
@@ -237,6 +240,7 @@ fn a_stream_resumes_from_a_snapshot_and_holds_only_what_follows_it() {
         &pages[2..],
         &registry,
     )
+    .ready()
     .err();
     assert_eq!(
         floor,
@@ -250,6 +254,7 @@ fn a_stream_resumes_from_a_snapshot_and_holds_only_what_follows_it() {
         ..snapshot.clone()
     };
     let error = Stream::<Account>::resume(cover("account", 1), &foreign, None, &[], &registry)
+        .ready()
         .err()
         .unwrap();
     assert!(
@@ -265,7 +270,7 @@ fn a_stream_resumes_from_a_snapshot_and_holds_only_what_follows_it() {
         ..snapshot
     };
     assert!(matches!(
-        Stream::<Account>::resume(cover("account", 1), &garbled, None, &[], &registry),
+        Stream::<Account>::resume(cover("account", 1), &garbled, None, &[], &registry).ready(),
         Err(KernelError::Unreadable { .. })
     ));
 }
@@ -386,7 +391,7 @@ fn golden_fixtures_replay_through_the_upcaster_and_name_every_failure() {
         log: old.clone(),
         states: vec![(0, state(0)), (1, state(200))],
     };
-    assert_replay_fixtures::<Account>(&registry, std::slice::from_ref(&good));
+    assert_replay_fixtures::<Account>(&registry, std::slice::from_ref(&good)).ready();
 
     let drifted = ReplayFixture {
         name: "drifted",
@@ -399,7 +404,9 @@ fn golden_fixtures_replay_through_the_upcaster_and_name_every_failure() {
         log: old,
         states: vec![],
     };
-    let failures = check_replay_fixtures::<Account>(&registry, &[drifted]).unwrap_err();
+    let failures = check_replay_fixtures::<Account>(&registry, &[drifted])
+        .ready()
+        .unwrap_err();
     assert_eq!(
         failures.len(),
         2,
@@ -411,8 +418,9 @@ fn golden_fixtures_replay_through_the_upcaster_and_name_every_failure() {
         failures[0]
     );
     assert_eq!(failures[1], "drifted: no event 5");
-    let failures =
-        check_replay_fixtures::<Account>(&crate::toys::registry(), &[unreadable]).unwrap_err();
+    let failures = check_replay_fixtures::<Account>(&crate::toys::registry(), &[unreadable])
+        .ready()
+        .unwrap_err();
     assert_eq!(failures.len(), 1);
     assert!(failures[0].starts_with("unreadable: "), "{}", failures[0]);
     assert!(
@@ -428,7 +436,7 @@ fn golden_fixtures_replay_through_the_upcaster_and_name_every_failure() {
         states: vec![(3, state(0))],
     };
     assert_eq!(
-        check_replay_fixtures::<Account>(&registry, &[missing]),
+        check_replay_fixtures::<Account>(&registry, &[missing]).ready(),
         Err(vec!["missing: no event 3".to_string()])
     );
 }
@@ -442,7 +450,7 @@ fn assert_replay_fixtures_panics_with_every_failure() {
         log: vec![],
         states: vec![(0, account::AccountState::default())],
     };
-    assert_replay_fixtures::<Account>(&registry(), &[fixture]);
+    assert_replay_fixtures::<Account>(&registry(), &[fixture]).ready();
 }
 
 /// Each error says how to recover, as itself and as the kernel's failure.
@@ -915,7 +923,9 @@ fn an_aggregate_the_registry_lacks_cannot_be_replayed_or_snapshotted() {
         aggregate: "account".to_string(),
     });
     assert_eq!(
-        Stream::<Account>::replay(cover("account", 1), &log(), &empty).err(),
+        Stream::<Account>::replay(cover("account", 1), &log(), &empty)
+            .ready()
+            .err(),
         unknown
     );
     let book = crate::v1::EventBook {
@@ -961,7 +971,9 @@ fn a_facts_events_read_back_with_its_origin() {
     )
     .unwrap();
     let pages = pages(&store, &cover("account", 1));
-    let stream = Stream::<Account>::replay(cover("account", 1), &pages, &registry).unwrap();
+    let stream = Stream::<Account>::replay(cover("account", 1), &pages, &registry)
+        .ready()
+        .unwrap();
     assert_eq!(stream.events()[0].fact().unwrap().external_id, "pi_r");
     assert!(!stream.is_empty());
     assert!(Stream::<Account>::new(root(9), None).unwrap().is_empty());
@@ -991,6 +1003,7 @@ fn a_resumed_stream_decides_against_its_snapshot_and_the_events_after_it() {
         &[page(2, pack(&account::Deposited { cents: 50 }))],
         &registry,
     )
+    .ready()
     .unwrap();
     let withdraw = command(cover("account", 1), AccountCmd::Withdraw(149).to_any()).id(9);
     let executed = stream.execute(withdraw, &registry, &at(9), &log).ready();
