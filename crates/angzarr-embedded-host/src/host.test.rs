@@ -9,17 +9,16 @@ use angzarr_router::router::CommandHandler;
 
 use super::*;
 use crate::config::ComponentConfig;
-use crate::fake_child::{self, aggregate, config, mode};
+use crate::fake_child::{self, aggregate, config, mode, SOCKETS};
 use crate::remote::is_retryable;
 use test_dir::{OnPanic, TestDir, TestFile};
 
-/// A [`TestDir`] for a host's sockets: under the host's default socket
-/// directory (`$XDG_RUNTIME_DIR`, else `/tmp`), not the temporary one, so it
-/// is short enough to hold the host's socket names whatever `$TMPDIR` is.
+/// A [`TestDir`] for a host's sockets, given to its host as an
+/// application's host gives its own: under the tests' socket directory
+/// ([`SOCKETS`]), not the temporary one, so it is short enough to hold the
+/// host's socket names whatever `$TMPDIR` is.
 fn for_sockets(prefix: &str) -> TestDir {
-    let base = runtime_socket_dir(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET_DIR));
-    TestDir::under(&base, prefix, OnPanic::from_env())
+    TestDir::under(Path::new(SOCKETS), prefix, OnPanic::from_env())
 }
 
 fn command(aggregate: &str, type_url: &str) -> cpb::HandleRequest {
@@ -211,7 +210,8 @@ fn a_handler_reaches_its_child_as_soon_as_start_returns() {
         reported_up: Some(hold.clone()),
         ..Hooks::default()
     };
-    let host = Host::start_with(config(vec![player(mode::SERVE)]), hooks).expect("the host starts");
+    let host = Host::start_with(config(vec![player(mode::SERVE)]), Path::new(SOCKETS), hooks)
+        .expect("the host starts");
     let answered = host
         .handler("player")
         .unwrap()
@@ -333,14 +333,28 @@ fn stdout_ending_is_not_the_child_ending() {
     );
 }
 
-/// F5: the host reads no environment for its sockets: with none
-/// configured they go in `/tmp`, short whatever `$TMPDIR` is. The runtime
-/// directory a caller reads (`$XDG_RUNTIME_DIR`, which `run` fills an
-/// unset directory with) is taken when it is absolute and fits.
+/// The owner's ruling (2026-12-12): the library reads no environment and
+/// knows no well-known path for its sockets. They go where the host is
+/// told: the directory its config names, the operator's word for the
+/// deployment, else the one its host gives, the application's choice.
+/// Neither is `/tmp` or `$XDG_RUNTIME_DIR` unless someone said so.
 #[test]
-fn the_default_socket_dir_is_short() {
-    assert_eq!(socket_dir(None), Ok(PathBuf::from("/tmp")));
-    assert_eq!(DEFAULT_SOCKET_DIR, "/tmp");
+fn the_sockets_go_in_the_configured_directory_else_the_given_one() {
+    let (configured, given) = (Path::new("/run/a"), Path::new("/run/b"));
+    assert_eq!(socket_dir(None, given), Ok(given.to_path_buf()));
+    assert_eq!(
+        socket_dir(Some(configured), given),
+        Ok(configured.to_path_buf())
+    );
+}
+
+/// The runtime directory the application's host reads
+/// (`$XDG_RUNTIME_DIR`) is a socket directory only when it is absolute and
+/// short enough to hold the socket names: a deep one is passed over, so
+/// the generated `main.rs` falls back to its short `/tmp` (F5's intent: a
+/// socket path that fits, whatever the environment says).
+#[test]
+fn a_runtime_directory_too_deep_for_a_socket_is_passed_over() {
     let xdg = PathBuf::from("/run/user/1000");
     assert_eq!(runtime_socket_dir(Some(xdg.clone())), Some(xdg));
     assert_eq!(runtime_socket_dir(None), None);
@@ -354,38 +368,71 @@ fn the_default_socket_dir_is_short() {
     assert!(path.as_os_str().len() <= MAX_SOCKET_PATH);
 }
 
-/// A configured directory is used as given, up to the longest that holds
-/// the host's socket names, and refused past it.
+/// A directory, configured or given, is used as given, up to the longest
+/// that holds the host's socket names, and refused past it.
 #[test]
-fn a_configured_socket_dir_too_long_is_refused() {
+fn a_socket_dir_too_long_is_refused() {
     let max = MAX_SOCKET_PATH - MAX_SOCKET_NAME;
     let fits = PathBuf::from(format!("/{}", "d".repeat(max - 1)));
-    assert_eq!(socket_dir(Some(&fits)), Ok(fits.clone()));
+    assert_eq!(socket_dir(Some(&fits), Path::new("/run")), Ok(fits.clone()));
+    assert_eq!(socket_dir(None, &fits), Ok(fits.clone()));
     let worst = fits.join(format!("angzarr-{}-{}.sock", 4_194_304, u64::MAX));
     assert!(worst.as_os_str().len() <= MAX_SOCKET_PATH);
     let long = PathBuf::from(format!("/{}", "d".repeat(max)));
-    assert_eq!(
-        socket_dir(Some(&long)),
-        Err(HostError::SocketDirTooLong {
-            dir: long.display().to_string(),
-            max_bytes: max as u64,
-        })
-    );
+    let too_long = Err(HostError::SocketDirTooLong {
+        dir: long.display().to_string(),
+        max_bytes: max as u64,
+    });
+    assert_eq!(socket_dir(Some(&long), Path::new("/run")), too_long);
+    assert_eq!(socket_dir(None, &long), too_long);
 }
 
-/// The refusal comes at start, before any child is launched.
+/// The refusal comes at start, before any child is launched, whether the
+/// config named the directory or the host gave it.
 #[test]
 fn start_refuses_a_socket_dir_too_long() {
-    let mut config = config(vec![player(mode::SERVE)]);
     let long = PathBuf::from(format!("/{}", "d".repeat(100)));
-    config.supervision.socket_dir = Some(long.clone());
+    let too_long = Some(HostError::SocketDirTooLong {
+        dir: long.display().to_string(),
+        max_bytes: (MAX_SOCKET_PATH - MAX_SOCKET_NAME) as u64,
+    });
+    let mut configured = config(vec![player(mode::SERVE)]);
+    configured.supervision.socket_dir = Some(long.clone());
+    assert_eq!(Host::start_blocking(configured).err(), too_long);
+    let given = Host::launcher(config(vec![player(mode::SERVE)]), &long).start();
+    assert_eq!(fake_child::runtime().block_on(given).err(), too_long);
+}
+
+/// A child's socket is made in the directory the host was given, when its
+/// config names none: the argument is where the sockets go, not a hint.
+#[test]
+fn a_childs_socket_is_in_the_directory_the_host_was_given() {
+    let given = for_sockets("angzarr-given");
+    let started = Host::launcher(config(vec![player(mode::SERVE)]), &*given).start();
+    let host = fake_child::runtime()
+        .block_on(started)
+        .expect("the host starts");
+    assert_eq!(files_in(&given), 1, "its socket");
+    host.shutdown_blocking();
+}
+
+/// One rule, the config over the host: a directory angzarr.yaml names
+/// takes the children's sockets, and the one the host gave takes none.
+#[test]
+fn a_configured_socket_dir_overrides_the_given_one() {
+    let (configured, given) = (for_sockets("angzarr-conf"), for_sockets("angzarr-given"));
+    let mut config = config(vec![player(mode::SERVE)]);
+    config.supervision.socket_dir = Some(configured.to_path_buf());
+    let started = Host::launcher(config, &*given).start();
+    let host = fake_child::runtime()
+        .block_on(started)
+        .expect("the host starts");
     assert_eq!(
-        Host::start_blocking(config).err(),
-        Some(HostError::SocketDirTooLong {
-            dir: long.display().to_string(),
-            max_bytes: (MAX_SOCKET_PATH - MAX_SOCKET_NAME) as u64,
-        })
+        (files_in(&configured), files_in(&given)),
+        (1, 0),
+        "its socket where the config said"
     );
+    host.shutdown_blocking();
 }
 
 /// The real Python player (client-python's harness, examples-python's
@@ -590,7 +637,7 @@ fn dropping_the_host_does_not_wait_for_its_children() {
         .build()
         .unwrap();
     let host = runtime
-        .block_on(Host::start(config))
+        .block_on(Host::start(config, SOCKETS))
         .expect("the host starts");
     let pid = pid_of(&host.handler("player").unwrap());
     let dropping = Instant::now();
@@ -635,7 +682,7 @@ fn host_on_the_callers_runtime() {
         .unwrap();
     let threads_before = threads();
     let exits = runtime.block_on(async {
-        let host = Host::launcher(config(vec![player(mode::SERVE)]))
+        let host = Host::launcher(config(vec![player(mode::SERVE)]), SOCKETS)
             .on(tokio::runtime::Handle::current())
             .start()
             .await
@@ -660,7 +707,7 @@ fn host_on_the_callers_runtime() {
 /// to run its supervisors: refused, before any child starts.
 #[test]
 fn a_host_with_no_runtime_is_refused() {
-    let refused = polled_outside_tokio(Host::start(config(vec![player(mode::SERVE)])));
+    let refused = polled_outside_tokio(Host::start(config(vec![player(mode::SERVE)]), SOCKETS));
     assert_eq!(refused.err(), Some(HostError::NoRuntime));
 }
 
@@ -704,7 +751,7 @@ fn a_childs_output_goes_where_the_host_routes_it() {
     let output = fake_child::Captured::default();
     let host = fake_child::runtime()
         .block_on(
-            Host::launcher(config(vec![player(mode::NOISY)]))
+            Host::launcher(config(vec![player(mode::NOISY)]), SOCKETS)
                 .output(Arc::new(output.clone()))
                 .start(),
         )
@@ -1205,7 +1252,8 @@ fn a_described_child_is_up_only_while_its_health_reports_serving() {
         applied: Some(applied),
         ..Hooks::default()
     };
-    let host = Host::start_with(config(vec![player]), hooks).expect("the host starts");
+    let host =
+        Host::start_with(config(vec![player]), Path::new(SOCKETS), hooks).expect("the host starts");
     let (mut fake, _) = control.accept().unwrap();
     let _ = std::fs::remove_file(&socket);
     let handler = host.handler("player").unwrap();
@@ -1287,7 +1335,6 @@ impl OnTheClock {
     fn resetting(player: ComponentConfig, limit: u32, reset: Duration) -> OnTheClock {
         let sockets = for_sockets("angzarr-sockets");
         let mut config = config(vec![player]);
-        config.supervision.socket_dir = Some(sockets.to_path_buf());
         config.supervision.unhealthy_reset_ms = reset.as_millis() as u64;
         config.supervision.health_check_interval_ms = INTERVAL.as_millis() as u64;
         config.supervision.health_check_deadline_ms = DEADLINE.as_millis() as u64;
@@ -1300,7 +1347,7 @@ impl OnTheClock {
             judged: Some(judge),
             ..Hooks::default()
         };
-        let host = Host::start_with(config, hooks).expect("the host starts");
+        let host = Host::start_with(config, &sockets, hooks).expect("the host starts");
         OnTheClock {
             host,
             clock,
@@ -1634,7 +1681,7 @@ fn start_seeing(
 ) -> (Result<Host, HostError>, TestDir) {
     let sockets = for_sockets("angzarr-start");
     let mut config = config(vec![player]);
-    config.supervision.socket_dir = Some(sockets.to_path_buf());
+    let dir = sockets.to_path_buf();
     config.supervision.handshake_timeout_ms = START_LIMIT_MS;
     config.supervision.health_check_interval_ms = INTERVAL.as_millis() as u64;
     config.supervision.health_check_deadline_ms = DEADLINE.as_millis() as u64;
@@ -1647,7 +1694,7 @@ fn start_seeing(
     };
     let (answer, answered) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = answer.send(Host::start_with(config, hooks));
+        let _ = answer.send(Host::start_with(config, &dir, hooks));
     });
     if let Some(first) = first {
         assert_eq!(seen.recv_timeout(Duration::from_secs(20)), Ok(first));

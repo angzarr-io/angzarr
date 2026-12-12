@@ -17,10 +17,20 @@ include!(concat!(env!("OUT_DIR"), "/angzarr-app.rs"));
 pub mod default_cart;
 pub mod driver;
 
+/// Where the host puts its children's sockets when angzarr.yaml names no
+/// `supervision.socket_dir`: the runtime directory (`$XDG_RUNTIME_DIR`)
+/// when it is absolute and short enough for a socket's path, else
+/// `/tmp`, short whatever `$TMPDIR` is. The host's choice, not
+/// the library's, which reads no environment.
+fn socket_dir() -> std::path::PathBuf {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+    angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| "/tmp".into())
+}
+
 /// Runs the application, then its driver, on tokio's runtime (the App is
 /// async, on the caller's). Dropping the application stops the children.
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app = angzarr_embedded_host::run("angzarr.yaml", register).await?;
+    let app = angzarr_embedded_host::run("angzarr.yaml", socket_dir(), register).await?;
     driver::drive(&app).await
 }

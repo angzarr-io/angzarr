@@ -12,7 +12,7 @@ use coded_diagnostic::{code, Diagnostic};
 use super::*;
 use crate::config::{ComponentConfig, ComponentKindConfig, Languages};
 use crate::fake_child::{
-    aggregate, config, health, kind, mode, HEALTH_ENV, INPUT_ENV, KIND_ENV, TARGET_ENV,
+    aggregate, config, health, kind, mode, HEALTH_ENV, INPUT_ENV, KIND_ENV, SOCKETS, TARGET_ENV,
 };
 
 fn any(type_url: &str) -> Any {
@@ -52,6 +52,7 @@ fn probed(component: ComponentConfig, input: Input) -> Probed {
         &component,
         &Languages::builtin(),
         &supervision,
+        Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
         input,
     ))
@@ -117,6 +118,7 @@ async fn the_probe_runs_on_the_callers_runtime() {
         &aggregate("player", "player", mode::SERVE),
         &Languages::builtin(),
         &supervision,
+        Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
         command("player", any("/examples.blackjack.SitDown")),
     )
@@ -326,6 +328,7 @@ fn client_pythons_child_shim_passes_every_step() {
         &player,
         &Languages::builtin(),
         &supervision,
+        Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
         command(
             "player",

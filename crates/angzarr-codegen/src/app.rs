@@ -889,6 +889,11 @@ fn driver(name: &str) -> String {
     )
 }
 
+/// The socket directory the generated `main.rs` gives the host when the
+/// runtime directory will not do: short, as a Unix socket's path must be
+/// (at most 103 bytes), whatever `$TMPDIR` is.
+pub(crate) const SOCKET_FALLBACK: &str = "/tmp";
+
 /// The user's main, written once: the application's generated layer
 /// (`angzarr-app.rs`, [`app_layer`]), a module per in-process component's
 /// implementation (each listed one the protos declare), the driver, and an
@@ -921,11 +926,21 @@ fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String 
          \n\
          {modules}\
          \n\
+         /// Where the host puts its children's sockets when angzarr.yaml names no\n\
+         /// `supervision.socket_dir`: the runtime directory (`$XDG_RUNTIME_DIR`)\n\
+         /// when it is absolute and short enough for a socket's path, else\n\
+         /// `{SOCKET_FALLBACK}`, short whatever `$TMPDIR` is. The host's choice, not\n\
+         /// the library's, which reads no environment.\n\
+         fn socket_dir() -> std::path::PathBuf {{\n    \
+             let runtime = std::env::var_os(\"XDG_RUNTIME_DIR\").map(std::path::PathBuf::from);\n    \
+             angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| \"{SOCKET_FALLBACK}\".into())\n\
+         }}\n\
+         \n\
          /// Runs the application, then its driver, on tokio's runtime (the App is\n\
          /// async, on the caller's). Dropping the application stops the children.\n\
          #[tokio::main]\n\
          async fn main() -> Result<(), Box<dyn std::error::Error>> {{\n    \
-             let app = angzarr_embedded_host::run(\"angzarr.yaml\", register).await?;\n    \
+             let app = angzarr_embedded_host::run(\"angzarr.yaml\", socket_dir(), register).await?;\n    \
              driver::drive(&app).await\n\
          }}\n",
     )

@@ -37,6 +37,7 @@ async fn runner(channel: Channel) -> App<OneStore<MemoryStore>> {
         })
         .start()
         .await
+        .expect("the app starts")
 }
 
 fn sampled(n: u8) -> Sampled {
@@ -193,7 +194,8 @@ async fn a_command_sent_remotely_and_handled_locally_records_and_refuses_alike()
     let remote = runner(served.channel().await).await;
     let local = App::builder(OneStore::new(MemoryStore::new()), table_registry())
         .start()
-        .await;
+        .await
+        .expect("the app starts");
     let payloads = |pages: Vec<angzarr_embedded::v1::EventPage>| -> Vec<(String, Vec<u8>)> {
         (pages.iter())
             .filter_map(angzarr_embedded::angzarr_router::page_event)

@@ -9,7 +9,7 @@ use coded_diagnostic::Report;
 
 use super::*;
 use crate::config::HostConfig;
-use crate::fake_child::{aggregate, config, mode, noted};
+use crate::fake_child::{aggregate, config, mode, noted, SOCKETS};
 use test_dir::TestDir;
 
 /// `body` stamped at the current version, written as `angzarr.yaml` into
@@ -25,7 +25,7 @@ async fn run_config(
     config: &HostConfig,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<App, HostError> {
-    run_with(config.clone(), Languages::builtin(), register).await
+    run_with(config.clone(), SOCKETS, Languages::builtin(), register).await
 }
 
 /// A player aggregate served by the fake child.
@@ -319,11 +319,11 @@ async fn the_kernel_follows_the_configs_policy_setting() {
     use angzarr_embedded::OnPolicyBug;
     let dir = TestDir::new("angzarr-host-app");
     let path = written(&dir, "store:\n  in_memory: true\n");
-    let app = run(&path, nothing).await.unwrap();
+    let app = run(&path, SOCKETS, nothing).await.unwrap();
     assert_eq!(app.kernel().policy_bug(), OnPolicyBug::MovePast);
     drop(app);
     let path = written(&dir, "store:\n  in_memory: true\npolicy:\n  on_bug: stay\n");
-    let app = run(&path, nothing).await.unwrap();
+    let app = run(&path, SOCKETS, nothing).await.unwrap();
     assert_eq!(app.kernel().policy_bug(), OnPolicyBug::Stay);
     drop(app);
 }
@@ -337,7 +337,7 @@ async fn the_kernel_follows_the_configs_retry_setting() {
     use std::time::Duration;
     let dir = TestDir::new("angzarr-host-app");
     let path = written(&dir, "store:\n  in_memory: true\n");
-    let app = run(&path, nothing).await.unwrap();
+    let app = run(&path, SOCKETS, nothing).await.unwrap();
     assert_eq!(app.kernel().retryable(), OnRetryable::default());
     drop(app);
     let path = written(
@@ -345,7 +345,7 @@ async fn the_kernel_follows_the_configs_retry_setting() {
         "store:\n  in_memory: true\nretry:\n  max_retries: 5\n  max_race_runs: 4\n  \
          initial_backoff_ms: 50\n  multiplier: 3.0\n  max_backoff_ms: 1000\n  jitter: 0.5\n",
     );
-    let app = run(&path, nothing).await.unwrap();
+    let app = run(&path, SOCKETS, nothing).await.unwrap();
     assert_eq!(
         app.kernel().retryable(),
         OnRetryable {
@@ -368,7 +368,7 @@ async fn the_kernel_follows_the_configs_snapshot_setting() {
     use std::num::NonZeroU64;
     let dir = TestDir::new("angzarr-host-app");
     let path = written(&dir, "store:\n  in_memory: true\n");
-    let app = run(&path, nothing).await.unwrap();
+    let app = run(&path, SOCKETS, nothing).await.unwrap();
     assert_eq!(app.kernel().snapshots(), &SnapshotPolicy::default());
     drop(app);
     let path = written(
@@ -376,7 +376,7 @@ async fn the_kernel_follows_the_configs_snapshot_setting() {
         "store:\n  in_memory: true\n  snapshots:\n    every: 3\n    aggregate:\n      \
          table:\n        every: 7\n",
     );
-    let app = run(&path, nothing).await.unwrap();
+    let app = run(&path, SOCKETS, nothing).await.unwrap();
     let n = |events: u64| NonZeroU64::new(events).unwrap();
     assert_eq!(
         app.kernel().snapshots(),
@@ -390,7 +390,7 @@ async fn a_missing_config_is_unreadable() {
     let dir = TestDir::new("angzarr-host-app");
     let path = dir.join("angzarr.yaml");
     assert_eq!(
-        run(&path, nothing).await.err(),
+        run(&path, SOCKETS, nothing).await.err(),
         Some(HostError::ConfigUnreadable {
             path: path.display().to_string(),
             kind: "NotFound".to_string(),
@@ -405,7 +405,7 @@ async fn a_missing_config_is_unreadable() {
 async fn an_invalid_config_is_refused_where_it_goes_wrong() {
     let dir = TestDir::new("angzarr-host-app");
     let path = written(&dir, "store:\n  in_memory: true\n  lanuch: 1\n");
-    let refused = run(&path, nothing).await.err();
+    let refused = run(&path, SOCKETS, nothing).await.err();
     assert!(
         matches!(
             &refused,
@@ -420,7 +420,7 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
         std::fs::write(&path, text).unwrap();
         assert!(
             matches!(
-                run(&path, nothing).await.err(),
+                run(&path, SOCKETS, nothing).await.err(),
                 Some(HostError::ConfigInvalid { .. })
             ),
             "{text:?}"
@@ -436,7 +436,7 @@ async fn a_config_in_hand_runs_as_its_file_does() {
     let path = written(&dir, "store:\n  in_memory: true\npolicy:\n  on_bug: stay\n");
     let text = std::fs::read_to_string(&path).unwrap();
     let config = crate::config::parse(&text, "angzarr.yaml").unwrap();
-    let from_file = run(&path, nothing).await.unwrap();
+    let from_file = run(&path, SOCKETS, nothing).await.unwrap();
     let in_hand = run_config(&config, nothing).await.unwrap();
     assert_eq!(in_hand.kernel().policy_bug(), OnPolicyBug::Stay);
     assert_eq!(
@@ -459,7 +459,7 @@ async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
         "component:\n  - name: table\n    kind: aggregate\n    language: rustacean\n\
          store:\n  in_memory: true\n",
     );
-    let refused = run(&path, nothing).await.err();
+    let refused = run(&path, SOCKETS, nothing).await.err();
     assert_eq!(
         refused,
         Some(HostError::UnknownLanguage {
@@ -469,7 +469,7 @@ async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
         })
     );
     let languages = Languages::builtin().with(Language::in_process("rustacean"));
-    let app = run_with_languages(&path, languages, |registry: &mut Registry| {
+    let app = run_with_languages(&path, SOCKETS, languages, |registry: &mut Registry| {
         registry.command_handler("table", NoHandler, fixtures::descriptor("table"))?;
         Ok(())
     })
@@ -803,6 +803,7 @@ mod concurrency {
         let meeting = rendezvous.clone();
         let app = run(
             in_memory(&dir, &["left", "right"]),
+            SOCKETS,
             move |registry: &mut Registry| {
                 for aggregate in ["left", "right"] {
                     registry.command_handler(
@@ -850,6 +851,7 @@ mod concurrency {
         let meeting = rendezvous.clone();
         let app = run(
             in_memory(&dir, &["left"]),
+            SOCKETS,
             move |registry: &mut Registry| {
                 registry.command_handler("left", Meeting(meeting), descriptor("left"))?;
                 Ok(())
@@ -1723,7 +1725,8 @@ mod parts {
         meeting(&mut registry, "left");
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         let handled = app.handle(meet("left", 1), &sampled(1)).await;
         assert!(
             matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
@@ -1781,7 +1784,8 @@ mod parts {
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .snapshot_policy(angzarr_embedded::SnapshotPolicy::every(every_second))
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         let stream = cover("stated", 1);
         let mut stored = Vec::new();
         for n in 1..=3 {
@@ -1821,7 +1825,10 @@ mod parts {
     async fn an_app_keyed_by_project_handles_each_call_in_its_projects_store() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
-        let app = App::builder(Projects::default(), registry).start().await;
+        let app = App::builder(Projects::default(), registry)
+            .start()
+            .await
+            .expect("the app starts");
         let (a, b) = ("a".to_string(), "b".to_string());
         app.handle_in(&a, meet("left", 1), &sampled(1))
             .await
@@ -1862,7 +1869,8 @@ mod parts {
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .dead_letter_log(log.clone())
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         let failure = app
             .handle(meet("left", 1), &sampled(1))
             .await
@@ -1907,7 +1915,8 @@ mod parts {
             .unwrap();
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         for n in 1..=2 {
             app.handle(meet("left", n), &sampled(n)).await.unwrap();
         }
@@ -1929,7 +1938,8 @@ mod parts {
             .unwrap();
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         let named = ["counted".to_string(), "counted".to_string()];
         let answer = app.handle_sync(meet("left", 1), &named, &sampled(1)).await;
         let synced = match answer.expect("handled") {
@@ -1998,7 +2008,10 @@ mod parts {
                     }),
             )
             .unwrap();
-        let app = App::builder(projects, registry).start().await;
+        let app = App::builder(projects, registry)
+            .start()
+            .await
+            .expect("the app starts");
         let ok = app.events_in(&"ok".to_string(), &cover("right", 1)).await;
         assert_eq!(ok.unwrap().len(), 1, "resumed before any command");
         let resumed: Vec<&String> = app.resumed().iter().map(|(key, _)| key).collect();
@@ -2066,7 +2079,7 @@ mod hosted {
     async fn a_host_bringing_its_own_store_keeps_the_configs_checks() {
         let listed =
             configured("component:\n  - name: table\n    kind: aggregate\n    language: rust\n");
-        let host = Host::start(listed.clone()).await.unwrap();
+        let host = Host::start(listed.clone(), SOCKETS).await.unwrap();
         let refused = App::from_config(&listed, &Languages::builtin(), host, nothing).await;
         assert_eq!(
             refused.err().map(|e| e.to_string()),
@@ -2079,13 +2092,14 @@ mod hosted {
             )
         );
         let retrying = configured("retry:\n  max_retries: 5\n");
-        let host = Host::start(retrying.clone()).await.unwrap();
+        let host = Host::start(retrying.clone(), SOCKETS).await.unwrap();
         let app = App::from_config(&retrying, &Languages::builtin(), host, nothing)
             .await
             .expect("the config holds")
             .stores(OneStore::new(MemoryStore::new()))
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         assert_eq!(app.kernel().retryable().max_retries, 5);
     }
 
@@ -2096,7 +2110,7 @@ mod hosted {
     #[tokio::test(flavor = "multi_thread")]
     async fn every_kernel_seam_reaches_the_apps_kernel() {
         let config = player_config();
-        let host = Host::start(config.clone()).await.unwrap();
+        let host = Host::start(config.clone(), SOCKETS).await.unwrap();
         let published = Arc::new(Published::default());
         let metrics = Arc::new(Recorder::new());
         let app = App::from_config(&config, &Languages::builtin(), host, nothing)
@@ -2108,7 +2122,8 @@ mod hosted {
             .sync_within(Some(Duration::from_secs(7)))
             .window_cap(3)
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         assert!(matches!(
             app.handle(sit_down(1), &sampled(1)).await,
             Ok(Answer::Accepted(_))
@@ -2141,7 +2156,7 @@ mod hosted {
             .unwrap();
         let config = player_config();
         let app = runtime.block_on(async {
-            let host = Host::launcher(config.clone())
+            let host = Host::launcher(config.clone(), SOCKETS)
                 .output(Arc::new(Silent))
                 .start()
                 .await
@@ -2153,6 +2168,7 @@ mod hosted {
                 .business_may_block(may_block)
                 .start()
                 .await
+                .expect("the app starts")
         });
         let app = Arc::new(app);
         let handling = app.clone();
@@ -2188,7 +2204,7 @@ mod hosted {
             mark.display().to_string(),
         );
         let config = config(vec![player]);
-        let host = Host::start(config.clone()).await.unwrap();
+        let host = Host::start(config.clone(), SOCKETS).await.unwrap();
         let closed = Arc::new(AtomicBool::new(false));
         let child_gone_first = Arc::new(AtomicBool::new(false));
         let (closing, gone, eof) = (closed.clone(), child_gone_first.clone(), mark.to_path_buf());
@@ -2202,7 +2218,8 @@ mod hosted {
             .unwrap()
             .stores(stores)
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         let shutdown = app.shutdown().await;
         assert_eq!(
             shutdown.children,

@@ -18,6 +18,7 @@
 //! rules are checked against its component's once it is registered,
 //! decision 14.155), and takes no input: that step is not run for it.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -156,15 +157,17 @@ const STEPS: [Step; 5] = [
 
 /// Probe `component`, launched as its language in `languages` launches it
 /// (its `launch`, else its language's default and its `entry`), under
-/// `supervision`'s time limits (its sockets in its `socket_dir`, else
-/// [`DEFAULT_SOCKET_DIR`](crate::host::DEFAULT_SOCKET_DIR)), its output
-/// routed by `output`, handing it `input`. Awaited on the
+/// `supervision`'s time limits (its socket in `supervision`'s
+/// `socket_dir` when it names one, else in `socket_dir`, as the host's
+/// are: [`crate::Host::launcher`]), its output routed by `output`,
+/// handing it `input`. Awaited on the
 /// caller's tokio runtime, with its timer, until the child has ended: it
 /// starts no runtime and no thread of its own.
 pub async fn probe(
     component: &ComponentConfig,
     languages: &Languages,
     supervision: &Supervision,
+    socket_dir: &Path,
     output: Arc<dyn ChildOutput>,
     input: Input,
 ) -> Probed {
@@ -172,7 +175,7 @@ pub async fn probe(
     let mut ran = |step: Step, outcome: Result<(), Report>| {
         steps.push((step, outcome.err().map_or(Outcome::Passed, Outcome::Failed)));
     };
-    let supervisor = match supervisor(component, languages, supervision, output) {
+    let supervisor = match supervisor(component, languages, supervision, socket_dir, output) {
         Ok(supervisor) => supervisor,
         Err(refused) => {
             ran(Step::Launch, Err(Report::of(&refused)));
@@ -282,6 +285,7 @@ fn supervisor(
     component: &ComponentConfig,
     languages: &Languages,
     supervision: &Supervision,
+    given: &Path,
     output: Arc<dyn ChildOutput>,
 ) -> Result<Supervisor, HostError> {
     let language =
@@ -298,7 +302,7 @@ fn supervisor(
             language: component.language.clone(),
         });
     };
-    let socket_dir = socket_dir(supervision.socket_dir.as_deref())?;
+    let socket_dir = socket_dir(supervision.socket_dir.as_deref(), given)?;
     Ok(Supervisor {
         aggregate: component.name.clone(),
         kind: component.kind,

@@ -62,7 +62,7 @@
 //! let app = App::builder(OneStore::new(store), registry)
 //!     .bus_over(nats, subscriptions) // publishes each commit, pulls each feed
 //!     .start()
-//!     .await;
+//!     .await?; // a subscription the bus refuses fails the start
 //! ```
 //!
 //! [`AppBuilder::bus_from_store`] serves it from the store itself.
@@ -104,7 +104,7 @@ pub use config::{
 pub use coordinator::{BearerNotText, RemoteCoordinator};
 pub use error::{Embedded, HostError};
 pub use exposure::{Arrival, NotExposed, Unserved};
-pub use host::{ChildExit, Host, Launcher};
+pub use host::{runtime_socket_dir, ChildExit, Host, Launcher};
 pub use output::{ChildOutput, Route, Stream, ToStderr};
 pub use probe::{probe, Input, Outcome, Probed, Step, PROBE_ROOT};
 pub use remote::{

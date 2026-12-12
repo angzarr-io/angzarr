@@ -94,10 +94,17 @@ async fn managed<P: ProcessManager + Default>(app: &App, correlation: Uuid) -> P
     state
 }
 
+/// Where the host puts its children's sockets, as the generated `main.rs`
+/// chooses: the runtime directory when it fits a socket's path, else `/tmp`.
+fn socket_dir() -> std::path::PathBuf {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+    angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| "/tmp".into())
+}
+
 #[tokio::main]
 async fn main() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/angzarr.yaml");
-    let app = angzarr_embedded_host::run(config, register)
+    let app = angzarr_embedded_host::run(config, socket_dir(), register)
         .await
         .expect("the app runs");
 

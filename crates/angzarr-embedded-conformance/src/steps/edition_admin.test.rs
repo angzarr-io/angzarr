@@ -63,7 +63,8 @@ fn end_through(
     runtime.block_on(async {
         let app = App::builder(OneStore::new(store.clone()), registry)
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         let served = ServedApp::new(Arc::new(app), move || sampled.clone());
         let edge = edge(served, NoReads, Allowed(allowlist));
         let request = Request::new(EndEditionRequest {

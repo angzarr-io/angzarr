@@ -220,7 +220,8 @@ pub async fn serve() -> Coordinated {
     let app = App::builder(OneStore::new(store.clone()), table_registry())
         .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())
         .start()
-        .await;
+        .await
+        .expect("the app starts");
     let app = Arc::new(app);
     let minted = AtomicU64::new(0);
     let commands = angzarr_embedded_serve::ServedApp::new(Arc::clone(&app), move || {

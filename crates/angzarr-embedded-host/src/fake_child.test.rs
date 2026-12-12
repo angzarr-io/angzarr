@@ -304,23 +304,32 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
+/// The socket directory the tests give their hosts, as an application's
+/// host gives its own ([`Host::launcher`](crate::host::Host::launcher)):
+/// short whatever `$TMPDIR` is, as a Unix socket's path must be. A test
+/// that counts its sockets gives a directory of its own under it.
+pub(crate) const SOCKETS: &str = "/tmp";
+
 /// A host started and stopped from a test's own thread, on the tests'
 /// [`runtime`].
 impl crate::host::Host {
     /// [`Host::start`](crate::host::Host::start), awaited on the tests'
-    /// runtime.
+    /// runtime, its sockets in [`SOCKETS`].
     pub(crate) fn start_blocking(
         config: HostConfig,
     ) -> Result<crate::host::Host, crate::error::HostError> {
-        runtime().block_on(crate::host::Host::start(config))
+        runtime().block_on(crate::host::Host::start(config, SOCKETS))
     }
 
-    /// [`Host::start_blocking`], its supervisors held at `hooks`' points.
+    /// [`Host::start_blocking`], its sockets in `sockets` and its
+    /// supervisors held at `hooks`' points.
     pub(crate) fn start_with(
         config: HostConfig,
+        sockets: &std::path::Path,
         hooks: crate::host::Hooks,
     ) -> Result<crate::host::Host, crate::error::HostError> {
-        runtime().block_on(crate::host::Host::launcher(config).hooks(hooks).start())
+        let launcher = crate::host::Host::launcher(config, sockets);
+        runtime().block_on(launcher.hooks(hooks).start())
     }
 
     /// [`Host::shutdown`](crate::host::Host::shutdown), awaited on the

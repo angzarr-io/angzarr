@@ -51,10 +51,17 @@ async fn stream(app: &App, aggregate: &str, n: u8) -> String {
     format!("{aggregate} {n}: {}", types.join(" "))
 }
 
+/// Where the host puts its children's sockets, as the generated `main.rs`
+/// chooses: the runtime directory when it fits a socket's path, else `/tmp`.
+fn socket_dir() -> std::path::PathBuf {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+    angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| "/tmp".into())
+}
+
 #[tokio::main]
 async fn main() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/angzarr.yaml");
-    let app = angzarr_embedded_host::run(config, |registry| {
+    let app = angzarr_embedded_host::run(config, socket_dir(), |registry| {
         angzarr_build_wiring_approvals_app::register(registry)?;
         angzarr_build_wiring_scheduler_app::register(registry)?;
         angzarr_build_wiring_app::register(registry)

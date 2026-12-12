@@ -15,8 +15,8 @@
 //!
 //! **Lifecycle.** [`AppBuilder::start`](crate::AppBuilder::start) resumes
 //! the inline work owed first, then builds the bus over the App's one
-//! store and kernel, subscribes every subscription (a refusal leaves the
-//! App with no bus: [`App::bus_refused`](crate::App::bus_refused)) and
+//! store and kernel, subscribes every subscription (a refusal fails the
+//! start with the bus's `Misconfigured`, the App stopped again) and
 //! spawns its serve on the host's tokio runtime (the one `start` is
 //! awaited on, unless [`AppBuilder::bus_on`](crate::AppBuilder::bus_on)
 //! names another): no thread or runtime of its own, and no connection: the

@@ -240,7 +240,8 @@ fn an_apps_simple_call_timed() {
         registry.handler_projector(&["meeting"], Silent).unwrap();
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         let before = threads();
         let projectors = ["silent".to_string()];
         let at = sampled();
