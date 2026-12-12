@@ -802,9 +802,11 @@ async fn a_process_manager_in_two_processes_steps_once_when_one_loses_the_write(
     );
     assert_eq!(clean(&served_b), 1);
     assert_eq!(clean(&served_a), 1, "A's covered step is done, not failed");
-    // A's write loses the race on its instance's stream first: it may be
-    // run again on the new head before its covered position ends it.
-    assert!(usher_a.reacted.load(Ordering::SeqCst) >= 1);
+    assert_eq!(
+        usher_a.reacted.load(Ordering::SeqCst),
+        1,
+        "A's lost race ends covered, not run again on the new head"
+    );
     assert_eq!(usher_b.reacted.load(Ordering::SeqCst), 1);
 
     let noted = pages(&a, &instance(&a).await).await;

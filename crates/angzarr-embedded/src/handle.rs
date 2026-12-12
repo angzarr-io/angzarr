@@ -111,8 +111,10 @@ use super::policy::{
 use super::registry::{PolicyEntry, ProjectorEntry, Registry};
 use super::route::{self, Rejected};
 use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
+#[cfg(feature = "purge")]
+use super::store::StreamRef;
 use super::store::{
-    write_owned_letters, Advance, DeadLetter, Port, Store, StoreError, StorePort, StreamRef, Write,
+    write_owned_letters, Advance, DeadLetter, Port, Store, StoreError, StorePort, Write,
 };
 use super::stream::{Envelope, Stream};
 use super::sync::Waited;

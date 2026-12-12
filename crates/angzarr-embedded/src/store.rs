@@ -105,29 +105,55 @@ pub(crate) enum Stepped {
 ///   (the greatest `next` of the write's marks): another instance did the
 ///   step, [`Stepped::Covered`]. The step's dead letters are its own
 ///   failures still, so they are kept in a write of their own;
+/// - refused [`StoreError::Conflict`] on the step's events (a process
+///   manager's, appended at a length another write moved) while the
+///   position, read after the refusal, is at that next or past: another
+///   instance did the step whole, [`Stepped::Covered`] as above. The store
+///   checks the append before the mark, so the step's events lose the race
+///   first; running the step again on the new head would only reach the
+///   same answer;
 /// - refused otherwise, a [`StoreError::PositionMoved`] short of the next
-///   included: the error, for the caller to re-read and run again or to
-///   answer ([`StoreError::Conflict`] on the step's events is the caller's
-///   to retry).
-pub(crate) async fn step_write<S: EventStore>(
+///   or a [`StoreError::Conflict`] whose position is short of it included:
+///   the error, for the caller to re-read and run again or to answer.
+pub(crate) async fn step_write<S: EventStore + PositionStore>(
     store: &S,
     write: Write<'_>,
 ) -> Result<Stepped, StoreError> {
-    let next = write.marks.iter().map(|mark| mark.next).max();
-    match store.write(write).await {
-        Ok(_written) => Ok(Stepped::Landed),
-        Err(moved) if next.is_some_and(|next| moved.covers_mark(next)) => {
-            write_owned_letters(store, write.dead_letters).await?;
-            Ok(Stepped::Covered)
-        }
-        Err(refused) => Err(refused),
+    let last = write.marks.iter().max_by_key(|mark| mark.next);
+    let refused = match store.write(write).await {
+        Ok(_written) => return Ok(Stepped::Landed),
+        Err(refused) => refused,
+    };
+    let covered = match (&refused, last) {
+        (StoreError::Conflict { .. }, Some(mark)) => mark_covered(store, write.owner, mark).await?,
+        (refused, Some(mark)) => refused.covers_mark(mark.next),
+        (_, None) => false,
+    };
+    if !covered {
+        return Err(refused);
     }
+    write_owned_letters(store, write.dead_letters).await?;
+    Ok(Stepped::Covered)
+}
+
+/// Whether `owner`'s position on `mark`'s stream, as the store holds it
+/// now, is at `mark`'s next or past: another instance did the step.
+async fn mark_covered<S: PositionStore>(
+    store: &S,
+    owner: &str,
+    mark: &Mark<'_>,
+) -> Result<bool, StoreError> {
+    let key = PositionKey {
+        handler: owner,
+        stream: mark.stream,
+    };
+    Ok(store.position(key).await? >= mark.next)
 }
 
 /// `advance`'s mark alone, as `advance.handler`'s step write
 /// ([`step_write`]): a reader's position past an event it is never called
 /// for (a framework meta-event, a tombstone).
-pub(crate) async fn step_mark<S: EventStore>(
+pub(crate) async fn step_mark<S: EventStore + PositionStore>(
     store: &S,
     advance: &Advance<'_>,
 ) -> Result<Stepped, StoreError> {
