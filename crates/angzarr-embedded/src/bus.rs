@@ -62,8 +62,8 @@ use super::projector::project_request;
 use super::registry::{PolicyEntry, ProcessManagerEntry};
 use super::route::Rejected;
 use super::store::{
-    CommitNotify, Mark, Outbox, PositionKey, Processed, ReadStore, Store, StoreError, StreamRef,
-    Watch, Write,
+    step_mark, Advance, CommitNotify, Outbox, PositionKey, Processed, ReadStore, Store, StoreError,
+    StreamRef, Watch,
 };
 
 /// A policy or a process manager a bus serves, never the registry: a
@@ -536,24 +536,15 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         // A tombstone is no event a policy is called for: its position
         // moves past it, alone.
         if tombstone::is(page) {
-            let next = item.sequence + 1;
-            let moved = match StreamRef::try_from(item.stream) {
-                Ok(stream) => {
-                    let position = [Mark {
-                        stream,
-                        expected: item.recorded,
-                        next,
-                    }];
-                    match self.store.write(Write::marks(name, &position)).await {
-                        // Another instance moved the position there or past.
-                        Err(moved) if moved.covers_mark(next) => Ok(()),
-                        written => written.map(drop),
-                    }
-                }
-                Err(error) => Err(error),
+            let position = Advance {
+                handler: name,
+                stream: item.stream,
+                held: item.recorded,
+                next: item.sequence + 1,
             };
-            return match moved {
-                Ok(()) => Answer::Handled,
+            // Landed or covered, the item is handled.
+            return match step_mark(self.store, &position).await {
+                Ok(_) => Answer::Handled,
                 Err(error) => Answer::Held(Report::of(&KernelError::Store(error))),
             };
         }

@@ -25,6 +25,7 @@ use crate::policy::{
     depth_of, page_of, refusal_answered, Order, OutputBody,
 };
 use crate::registry::ProcessManagerEntry;
+use crate::store::Stepped;
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::v1::AngzarrReason;
 
@@ -225,8 +226,9 @@ impl Run<'_> {
                 )
                 .await;
             match wrote {
-                Ok(()) => {}
-                Err(moved) if moved.covers_mark(next) => return Ok(()),
+                Ok(Stepped::Landed) => {}
+                // Another instance did the step: none of this one's relayed.
+                Ok(Stepped::Covered) => return Ok(()),
                 Err(StoreError::Conflict { .. }) if races < self.retry.max_race_runs.get() => {
                     let backoff = self.retry.backoff(races - 1, self.wait.draw());
                     self.wait.wait(backoff).await;
@@ -578,7 +580,7 @@ impl Run<'_> {
                 .write_managed(&manager.name, events, None, &entries)
                 .await
             {
-                Ok(()) => {}
+                Ok(_landed) => {}
                 Err(StoreError::Conflict { .. }) if races < self.retry.max_race_runs.get() => {
                     let backoff = self.retry.backoff(races - 1, self.wait.draw());
                     self.wait.wait(backoff).await;

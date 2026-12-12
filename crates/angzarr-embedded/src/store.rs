@@ -11,7 +11,9 @@
 //! policy's own write, after its step's, conditional on the mark it read
 //! ([`StoreError::PositionMoved`] when another instance moved it).
 //! A race is caught by that length ([`StoreError::Conflict`]); nothing is
-//! held open between a step's reads and its write. A step's dedup lookup
+//! held open between a step's reads and its write. Every write that moves
+//! a reader's position (a policy's, a process manager's) is made through
+//! [`step_write`], which holds the one rule for a refused mark. A step's dedup lookup
 //! comes before its write; a snapshot is its own call.
 //!
 //! **What the kernel needs of a store** is the base ports, [`Store`]: it
@@ -66,6 +68,69 @@ pub(crate) struct Advance<'a> {
     pub(crate) stream: &'a Cover,
     pub(crate) held: u64,
     pub(crate) next: u64,
+}
+
+impl<'a> Advance<'a> {
+    /// The store's mark of this advance: from `held` to `next` on its
+    /// stream (a malformed one is [`StoreError::MalformedStream`]).
+    pub(crate) fn mark(&self) -> Result<Mark<'a>, StoreError> {
+        Ok(Mark {
+            stream: StreamRef::try_from(self.stream)?,
+            expected: self.held,
+            next: self.next,
+        })
+    }
+}
+
+/// What a reader's step write came to ([`step_write`]).
+#[derive(Debug)]
+pub(crate) enum Stepped {
+    /// The write landed whole.
+    Landed,
+    /// Another instance moved the position to the write's next or past
+    /// ([`StoreError::covers_mark`]): it did the step. Nothing of the
+    /// write landed but its dead letters, and its outputs are owed to no
+    /// one: the caller relays none of them.
+    Covered,
+}
+
+/// A reader's step write (a policy's or a process manager's: its events,
+/// its marks, its outbox entries, its dead letters, all `write.owner`'s),
+/// with the one rule for a refused mark:
+///
+/// - landed: [`Stepped::Landed`];
+/// - refused [`StoreError::PositionMoved`] at the marks' next or past
+///   (the greatest `next` of the write's marks): another instance did the
+///   step, [`Stepped::Covered`]. The step's dead letters are its own
+///   failures still, so they are kept in a write of their own;
+/// - refused otherwise, a [`StoreError::PositionMoved`] short of the next
+///   included: the error, for the caller to re-read and run again or to
+///   answer ([`StoreError::Conflict`] on the step's events is the caller's
+///   to retry).
+pub(crate) async fn step_write<S: EventStore>(
+    store: &S,
+    write: Write<'_>,
+) -> Result<Stepped, StoreError> {
+    let next = write.marks.iter().map(|mark| mark.next).max();
+    match store.write(write).await {
+        Ok(_written) => Ok(Stepped::Landed),
+        Err(moved) if next.is_some_and(|next| moved.covers_mark(next)) => {
+            write_owned_letters(store, write.dead_letters).await?;
+            Ok(Stepped::Covered)
+        }
+        Err(refused) => Err(refused),
+    }
+}
+
+/// `advance`'s mark alone, as `advance.handler`'s step write
+/// ([`step_write`]): a reader's position past an event it is never called
+/// for (a framework meta-event, a tombstone).
+pub(crate) async fn step_mark<S: EventStore>(
+    store: &S,
+    advance: &Advance<'_>,
+) -> Result<Stepped, StoreError> {
+    let marks = [advance.mark()?];
+    step_write(store, Write::marks(advance.handler, &marks)).await
 }
 
 /// The store operations a step makes, keyed by the wire `Cover` the kernel
@@ -147,15 +212,17 @@ pub(crate) trait Port {
     /// events `pages` appended to its instance's stream at `expected`, its
     /// position moved as `mark` says (conditional on the position its run
     /// holds; none for its refusal callback's answer, whose trigger it is
-    /// already past) and its outputs put in the outbox, all of it or none;
-    /// once it lands, the pages published (when the kernel publishes).
+    /// already past) and its outputs put in the outbox, all of it or none,
+    /// as [`step_write`] makes it ([`Stepped::Covered`] when another
+    /// instance did the step); once it lands, the pages published (when
+    /// the kernel publishes).
     fn write_managed(
         &mut self,
         owner: &str,
         events: (&Cover, u64, &[EventPage]),
         mark: Option<&Advance<'_>>,
         outbox: &[OutboxEntry],
-    ) -> impl Future<Output = Result<(), StoreError>>;
+    ) -> impl Future<Output = Result<Stepped, StoreError>>;
 
     /// Clear `owner`'s outbox entry `id`, its step done, with the dead
     /// letters the step raised, placed at `trigger` where a letter names no
@@ -189,14 +256,6 @@ pub(crate) async fn write_owned_letters<S: EventStore>(
         store.write(write).await?;
     }
     Ok(())
-}
-
-/// Whether `refused`, a handler's write of `run`'s marks, is covered:
-/// another instance moved the position to the run's next or past (as
-/// angzarr-bus's reference does for a write of several marks).
-fn covered(refused: &StoreError, run: &[Advance<'_>]) -> bool {
-    let next = run.iter().map(|advance| advance.next).max();
-    next.is_some_and(|next| refused.covers_mark(next))
 }
 
 /// An angzarr-ports store as the kernel's [`Port`]: each `Cover` as a
@@ -304,22 +363,15 @@ impl<S: Store> Port for StorePort<'_, S> {
     /// Each handler's positions in a write of its own, conditional on the
     /// positions its run holds, with the step's letters of that handler;
     /// the step's other letters each in their component's own write. A
-    /// handler's write refused because another instance moved a position
-    /// to its next or past is covered: that instance wrote it. Its letters
-    /// went with the refused write, so they are kept on their own.
+    /// handler's write is a step write ([`step_write`]): covered, its
+    /// letters are kept on their own.
     async fn write_positions(&mut self, positions: &[Advance<'_>]) -> Result<(), StoreError> {
         let mut letters = self.placed(positions);
         for run in positions.chunk_by(|a, b| a.handler == b.handler) {
             let handler = run[0].handler;
             let marks = run
                 .iter()
-                .map(|advance| {
-                    Ok(Mark {
-                        stream: StreamRef::try_from(advance.stream)?,
-                        expected: advance.held,
-                        next: advance.next,
-                    })
-                })
+                .map(Advance::mark)
                 .collect::<Result<Vec<_>, StoreError>>()?;
             let (own, others) = letters
                 .into_iter()
@@ -330,10 +382,7 @@ impl<S: Store> Port for StorePort<'_, S> {
                 dead_letters: &own,
                 ..Write::by(handler)
             };
-            match self.store.write(write).await {
-                Err(moved) if covered(&moved, run) => write_owned_letters(self.store, &own).await?,
-                written => drop(written?),
-            }
+            step_write(self.store, write).await?;
         }
         write_owned_letters(self.store, &letters).await
     }
@@ -352,13 +401,9 @@ impl<S: Store> Port for StorePort<'_, S> {
         (stream, expected, pages): (&Cover, u64, &[EventPage]),
         mark: Option<&Advance<'_>>,
         outbox: &[OutboxEntry],
-    ) -> Result<(), StoreError> {
+    ) -> Result<Stepped, StoreError> {
         let marks = match mark {
-            Some(mark) => vec![Mark {
-                stream: StreamRef::try_from(mark.stream)?,
-                expected: mark.held,
-                next: mark.next,
-            }],
+            Some(mark) => vec![mark.mark()?],
             None => Vec::new(),
         };
         let events = match pages.is_empty() {
@@ -375,12 +420,13 @@ impl<S: Store> Port for StorePort<'_, S> {
             outbox,
             ..Write::by(owner)
         };
-        self.store.write(write).await?;
-        if let (Some(publish), false) = (self.publish, pages.is_empty()) {
+        let stepped = step_write(self.store, write).await?;
+        if let (Stepped::Landed, Some(publish), false) = (&stepped, self.publish, pages.is_empty())
+        {
             // Committed: a publish that fails loses nothing (crate::publish).
             let _taken = publish.publish_committed(stream, pages).await;
         }
-        Ok(())
+        Ok(stepped)
     }
 
     async fn clear_entry(
@@ -411,3 +457,7 @@ impl<S: Store> Port for StorePort<'_, S> {
             .collect())
     }
 }
+
+#[cfg(test)]
+#[path = "store.test.rs"]
+mod tests;
