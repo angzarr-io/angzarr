@@ -579,3 +579,99 @@ fn an_in_process_upcaster_of_another_aggregate_is_refused() {
     );
     assert_eq!(registry.check(), Ok(crate::UpcastersChecked::default()));
 }
+
+/// A process manager named `name`, of the aggregate `instances-{name}`,
+/// reading the account.
+fn manager_named(name: &str) -> angzarr_proto::v1::ComponentDescriptor {
+    let instances = format!("instances-{name}");
+    let mut descriptor = named(
+        name,
+        process_manager_of(&instances, Some(base_state()), &[]),
+    );
+    if let Some(angzarr_proto::v1::component_descriptor::Kind::ProcessManager(pm)) =
+        &mut descriptor.kind
+    {
+        pm.input_aggregates = vec!["account".to_string()];
+    }
+    descriptor
+}
+
+/// A policy named `name`, of the account, sending to the ledger.
+fn policy_named(name: &str) -> angzarr_router::policy::PolicyDispatch {
+    angzarr_router::policy::PolicyDispatch::new(name, "ledger").on_event(
+        "account",
+        "toy.account.v1.Opened",
+        |_, _| Ok(vec![]),
+    )
+}
+
+/// The kinds of reader, each keeping positions under its name.
+const READERS: [&str; 3] = ["policy", "projector", "manager"];
+
+/// A reader of `kind` named `reader` registered on `registry`.
+fn register_reader(registry: &mut Registry, kind: &str) -> Result<(), Misconfigured> {
+    match kind {
+        "policy" => registry.dispatch_policy(policy_named("reader")).map(drop),
+        "projector" => registry
+            .handler_projector(&["account"], Named("reader"))
+            .map(drop),
+        _ => registry
+            .described_process_manager(manager_named("reader"), Idle)
+            .map(drop),
+    }
+}
+
+/// Registered as `first`, then each of the other kinds under the same
+/// name: what each of those registrations answered.
+fn others_after(first: &str) -> Vec<Result<(), Misconfigured>> {
+    let mut registry = Registry::new();
+    register_reader(&mut registry, first).unwrap();
+    (READERS.iter())
+        .filter(|kind| **kind != first)
+        .map(|kind| register_reader(&mut registry, kind))
+        .collect()
+}
+
+/// The owner's ruling (detect at build): a reader's position is keyed by
+/// its name, so a policy, a projector and a process manager registered
+/// under one name would share one position, each skipping the events the
+/// other handled. A reader of a name another reader holds, of whatever
+/// kind, is refused, naming it.
+#[test]
+fn a_reader_of_a_name_another_kind_of_reader_holds_is_refused() {
+    let refused = || {
+        Err(Misconfigured::ComponentRegistered {
+            component: "reader".to_string(),
+        })
+    };
+    for first in READERS {
+        assert_eq!(
+            others_after(first),
+            [refused(), refused()],
+            "after a {first}"
+        );
+    }
+}
+
+/// Readers of distinct names are each registered: the check refuses a
+/// shared name only, never a second reader.
+#[test]
+fn readers_of_distinct_names_are_registered() {
+    let mut registry = Registry::new();
+    registry.dispatch_policy(policy_named("audit")).unwrap();
+    registry
+        .handler_projector(&["account"], Named("view"))
+        .unwrap();
+    registry
+        .described_process_manager(manager_named("onboard"), Idle)
+        .unwrap();
+    assert_eq!(
+        registry.catalog().policy_names().collect::<Vec<_>>(),
+        ["audit"]
+    );
+    assert_eq!(
+        registry.catalog().projector_names().collect::<Vec<_>>(),
+        ["view"]
+    );
+    assert_eq!(registry.all_managers().count(), 1);
+}

@@ -364,6 +364,32 @@ async fn a_subscription_the_bus_refuses_leaves_the_app_without_a_bus() {
     assert!(app.shutdown().await.bus.is_none());
 }
 
+/// The owner's ruling (detect at build): a bus projector named as a
+/// projector the registry runs inline would share its position, each
+/// skipping what the other handled. Building the App refuses it: the App
+/// starts with no bus, the refusal its to read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bus_projector_named_as_an_inline_projector_leaves_the_app_without_a_bus() {
+    use crate::described::Described as _;
+    let mut registry = registry();
+    registry
+        .handler_projector(&["table"], Seen::default())
+        .unwrap();
+    let (seen, usher) = (Seen::default(), Usher::default());
+    let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+        .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
+        .start()
+        .await;
+    assert_eq!(
+        app.bus_refused(),
+        Some(&Misconfigured::ComponentRegistered {
+            component: "projector-table-seen".to_string()
+        })
+    );
+    assert!(app.caught_up().is_none());
+    assert!(app.shutdown().await.bus.is_none());
+}
+
 /// Dropping the App is a stop, not a leak: the serve is told to stop and
 /// ends, releasing the store it held.
 #[tokio::test(flavor = "multi_thread")]

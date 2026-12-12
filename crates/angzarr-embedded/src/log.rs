@@ -25,9 +25,22 @@
 //!   sidecar, its aggregate and the reason; the sidecar counts as
 //!   unreachable until a description passes.
 //!
+//! - a store write refused for contention: another write moved the
+//!   stream's length ([`StoreError::Conflict`]) or the reader's position
+//!   ([`StoreError::PositionMoved`]) between the step's read and its write,
+//!   as when two processes run the same component on one store. Logged
+//!   under [`CONTENTION`] at each refusal, naming the component that lost,
+//!   the stream, the sequence it expected, the one the store holds, the
+//!   refusal's code and what became of the step (`covered`: another
+//!   instance did it and this one's result is discarded; `answered`: handed
+//!   to the step's caller, which runs it again under the race re-run cap
+//!   or answers it; `rerun`: run again on the new head; `given_up`: at the
+//!   race re-run cap): at warn, `given_up` at error.
+//!
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
+use angzarr_ports::StoreError;
 use angzarr_proto::v1::Cover;
 use coded_diagnostic::Diagnostic;
 
@@ -43,6 +56,8 @@ pub const FACT: &str = "angzarr_embedded::fact";
 pub const PROCESS_MANAGER: &str = "angzarr_embedded::process_manager";
 /// The target of an upcaster sidecar's description refused.
 pub const UPCASTER: &str = "angzarr_embedded::upcaster";
+/// The target of a store write refused for contention.
+pub const CONTENTION: &str = "angzarr_embedded::contention";
 
 /// The field naming a stream: `aggregate/root`, `@edition` after it in an
 /// edition.
@@ -70,6 +85,40 @@ pub const EVENT_TYPE: &str = "event_type";
 pub const SIDECAR: &str = "sidecar";
 /// The field naming an aggregate.
 pub const AGGREGATE: &str = "aggregate";
+/// The field naming what the store held where a refused write expected
+/// [`EXPECTED`]: the stream's length, or the reader's position.
+pub const ACTUAL: &str = "actual";
+/// The field naming what became of a step whose write was refused:
+/// `covered`, `answered`, `rerun` or `given_up`.
+pub const OUTCOME: &str = "outcome";
+
+/// What became of a step whose write another write beat ([`contention`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Lost {
+    /// Another instance did the step: this one's result is discarded
+    /// (`covered`).
+    Covered,
+    /// The refusal is handed to the step's caller, which re-reads and runs
+    /// the step again under the race re-run cap, or answers it
+    /// (`answered`).
+    Answered,
+    /// The step runs again on the new head (`rerun`).
+    Rerun,
+    /// The step is given up at the race re-run cap (`given_up`).
+    GivenUp,
+}
+
+impl Lost {
+    /// The [`OUTCOME`] field's value.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Lost::Covered => "covered",
+            Lost::Answered => "answered",
+            Lost::Rerun => "rerun",
+            Lost::GivenUp => "given_up",
+        }
+    }
+}
 
 /// A stale COMMUTATIVE command on `stream`, expecting `expected`, accepted
 /// at `head` because each of `pairs` (a window event's type and an
@@ -128,5 +177,48 @@ pub(crate) fn upcaster_refused(sidecar: &str, aggregate: &str, refusal: &dyn Dia
         aggregate = %aggregate,
         reason = %refusal.code(),
         "an upcaster sidecar's description refused",
+    );
+}
+
+/// `component`'s write `refused` for contention (a [`StoreError::Conflict`]
+/// or a [`StoreError::PositionMoved`]; any other refusal logs nothing),
+/// its step come to `lost`: at error when given up, at warn otherwise.
+pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
+    let (stream, expected, actual) = match refused {
+        StoreError::Conflict {
+            stream,
+            expected,
+            actual,
+        }
+        | StoreError::PositionMoved {
+            stream,
+            expected,
+            actual,
+            ..
+        } => (cover_text(stream), *expected, *actual),
+        _ => return,
+    };
+    if lost == Lost::GivenUp {
+        tracing::error!(
+            target: CONTENTION,
+            component = %component,
+            stream = %stream,
+            expected,
+            actual,
+            reason = %refused.code(),
+            outcome = lost.as_str(),
+            "a store write refused for contention",
+        );
+        return;
+    }
+    tracing::warn!(
+        target: CONTENTION,
+        component = %component,
+        stream = %stream,
+        expected,
+        actual,
+        reason = %refused.code(),
+        outcome = lost.as_str(),
+        "a store write refused for contention",
     );
 }

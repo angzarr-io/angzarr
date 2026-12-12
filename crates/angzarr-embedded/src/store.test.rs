@@ -287,3 +287,99 @@ fn a_clear_keeps_its_owners_letters_and_others_first() {
     let last = store.writes().pop().unwrap();
     assert_eq!(last.letters.len(), 1, "the clear holds its owner's letter");
 }
+
+/// What `stepped` came to, run under a [`crate::testing::Logged`]: its
+/// answer and the contention refusals it logged.
+fn logged_step<T>(
+    stepped: impl std::future::Future<Output = T>,
+) -> (T, Vec<crate::toys::Contended>) {
+    let logged = crate::testing::Logged::new();
+    let answer = tracing::dispatcher::with_default(&logged.dispatch(), || {
+        crate::testing::block_on_ready(stepped)
+    });
+    (answer, crate::toys::contended(&logged))
+}
+
+const POSITION_MOVED: &str = "angzarr-ports-store-position-moved";
+const CONFLICT: &str = "angzarr-ports-store-conflict";
+
+/// The owner's ruling: a write refused for contention is logged at warn.
+/// A mark another instance covered is the loser's result discarded: it
+/// must say who lost, on which stream, what it expected and that it was
+/// covered, or two processes doing the same work leave no trace.
+#[test]
+fn a_covered_mark_is_logged_at_warn() {
+    let store = store_at(1);
+    let account = cover("account", 1);
+    let (stepped, logged) = logged_step(step_mark(&store, &advance(&account, 0, 1)));
+    assert!(matches!(stepped, Ok(Stepped::Covered)), "{stepped:?}");
+    let covered =
+        crate::toys::Contended::warned(READER, &account, (0, 1), POSITION_MOVED, "covered");
+    assert_eq!(logged, [covered]);
+}
+
+/// A mark moved short of the step's next is answered to the caller, which
+/// runs the step again or fails: the refusal is logged at warn as
+/// answered, never silent.
+#[test]
+fn an_answered_mark_refusal_is_logged_at_warn() {
+    let store = store_at(1);
+    let account = cover("account", 1);
+    let (stepped, logged) = logged_step(step_mark(&store, &advance(&account, 0, 2)));
+    assert!(stepped.is_err(), "{stepped:?}");
+    let answered =
+        crate::toys::Contended::warned(READER, &account, (0, 1), POSITION_MOVED, "answered");
+    assert_eq!(logged, [answered]);
+}
+
+/// A stale append another instance covered (a process manager's step done
+/// by another process) is logged at warn as covered, naming the stream
+/// appended to and the length it expected.
+#[test]
+fn a_covered_stale_append_is_logged_at_warn() {
+    let store = store_at(1);
+    let account = cover("account", 1);
+    let stream = StreamRef::try_from(&account).unwrap();
+    let pages = crate::toys::pages(&store, &account);
+    let marks = [advance(&account, 0, 1).mark().unwrap()];
+    let write = Write {
+        events: Some(Append {
+            stream,
+            expected: 0,
+            pages: &pages[..1],
+        }),
+        marks: &marks,
+        ..Write::by(READER)
+    };
+    let (stepped, logged) = logged_step(step_write(&store, write));
+    assert!(matches!(stepped, Ok(Stepped::Covered)), "{stepped:?}");
+    let covered = crate::toys::Contended::warned(READER, &account, (0, 2), CONFLICT, "covered");
+    assert_eq!(logged, [covered]);
+}
+
+/// A stale append nobody covered is answered to the caller, which runs it
+/// again under the race re-run cap: logged at warn as answered.
+#[test]
+fn an_answered_stale_append_is_logged_at_warn() {
+    let store = store_at(0);
+    let account = cover("account", 1);
+    let stream = StreamRef::try_from(&account).unwrap();
+    let pages = crate::toys::pages(&store, &account);
+    let write = Write::append("account", stream, 0, &pages[..1]);
+    let (stepped, logged) = logged_step(step_write(&store, write));
+    assert!(stepped.is_err(), "{stepped:?}");
+    let answered =
+        crate::toys::Contended::warned("account", &account, (0, 2), CONFLICT, "answered");
+    assert_eq!(logged, [answered]);
+}
+
+/// A write that lands logs no contention: the warning is for a lost race
+/// only, or it would drown the ones that matter.
+#[test]
+fn a_landed_write_logs_no_contention() {
+    let store = store_at(0);
+    let account = cover("account", 1);
+    let (stepped, logged) = logged_step(step_mark(&store, &advance(&account, 0, 1)));
+    assert!(matches!(stepped, Ok(Stepped::Landed)), "{stepped:?}");
+    assert_eq!(logged, []);
+}

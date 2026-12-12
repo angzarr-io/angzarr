@@ -463,6 +463,7 @@ impl Registry {
         dispatch: Box<dyn DynPolicyComponent>,
         output_aggregate: String,
     ) -> Result<&mut Self, Misconfigured> {
+        self.reader_free(dispatch.name())?;
         let declared = super::policy::Declared {
             name: dispatch.name(),
             output_aggregate: &output_aggregate,
@@ -514,6 +515,7 @@ impl Registry {
         handler: impl router::ProcessManagerHandler + 'static,
     ) -> Result<&mut Self, Misconfigured> {
         let entry = ProcessManagerEntry::new(&descriptor, Box::new(handler))?;
+        self.reader_free(&entry.name)?;
         if entry.sources.is_empty() {
             return Err(Misconfigured::NoInputAggregate {
                 component: entry.name,
@@ -539,6 +541,29 @@ impl Registry {
         self.managers
             .iter()
             .filter(move |entry| entry.sources.iter().any(|d| d == source))
+    }
+
+    /// Whether a reader is registered as `name`: a policy, a projector or
+    /// a process manager, whose positions are keyed by its name.
+    pub(crate) fn reads_as(&self, name: &str) -> bool {
+        let catalog = &self.catalog;
+        (catalog.policy_names())
+            .chain(catalog.projector_names())
+            .chain(self.managers.iter().map(|entry| entry.name.as_str()))
+            .any(|reader| reader == name)
+    }
+
+    /// Refused when a reader of any kind is registered as `name` already
+    /// ([`Misconfigured::ComponentRegistered`]): a reader's position is
+    /// keyed by its name, so two readers of one name would share one
+    /// position, each skipping the events the other handled.
+    fn reader_free(&self, name: &str) -> Result<(), Misconfigured> {
+        match self.reads_as(name) {
+            true => Err(Misconfigured::ComponentRegistered {
+                component: name.to_string(),
+            }),
+            false => Ok(()),
+        }
     }
 
     /// Every registered process manager, in registration order.
@@ -608,6 +633,7 @@ impl Registry {
     ) -> Result<&mut Self, Misconfigured> {
         let (described, sources) = DescribedProjector::new(descriptor, projector)?;
         let name = router::ProjectorHandler::name(&described).to_string();
+        self.reader_free(&name)?;
         let listed: Vec<&str> = sources.iter().map(String::as_str).collect();
         self.catalog.list_projector(&name, &listed)?;
         self.projectors.push(ProjectorEntry {

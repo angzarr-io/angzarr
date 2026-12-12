@@ -475,7 +475,14 @@ one lists and keeps nothing, and none panics. One validator decides it
 registration's and a child's alike (the host calls it on every Describe),
 to 14.42's rules (a rules version, a state type, an input aggregate, a
 policy's output aggregate), and the catalog adds its own (a name registered
-twice, an upcaster for another aggregate or none, a remote source). Each
+twice, an upcaster for another aggregate or none, a remote source). A
+reader's position is keyed by its name, so a policy, a projector and a
+process manager share one name space: a reader of a name any reader holds,
+of whatever kind, inline or on the application's bus, is refused
+(`ANGZARR_REASON_DUPLICATE_COMPONENT`), since two readers of one name would
+share one position, each skipping what the other handled. Only the readers
+one registry and its bus hold are checked: a `CatchUp` built outside them,
+another registry's kernel and another process are not seen. Each
 refusal is a spec key, verbatim (the descriptor rules' `ANGZARR_REASON_*`
 readiness keys, `ANGZARR_REASON_DUPLICATE_COMPONENT`).
 
@@ -1009,8 +1016,9 @@ reads the predecessors from the store and hands them first.
   or a policy (`BusPolicy`, over its input aggregate, its instances, one
   event of a stream at a time); several subscriptions share one `Bus`,
   each its own pool, its name the component's (it keys its positions).
-  A policy the registry runs inline is refused (never both), and so is a
-  remote source.
+  A subscription named as any reader the registry runs inline (a policy,
+  a projector, a process manager) is refused (never both, and never two
+  readers of one name), and so is a remote source.
 - **One event per instance.** When an instance returns handled, the bus
   records the event and hands that instance the next owed event of any
   stream of its scope. No order crosses streams.
@@ -1102,6 +1110,27 @@ reads and its write; a race is caught by the expected length
 (`StoreError::Conflict`: the step runs again under its cap, and its dedup
 lookup finds the winner's events if it was the same command). Stores take
 `&self`, so one handle is shared.
+
+**Several processes on one store do the same work.** Two processes
+running the same policy, process manager or projector on one store (two
+copies of an application on one SQLite file, say) take no lease and no
+claim: each reads the events owed it and does the step, and the store
+decides which result stands. Every reader's position moves by a mark
+conditional on the position its run read (`StoreError::PositionMoved` when
+another instance moved it), in the step's one write with its events and
+its outbox entries (`step_write`), and every append is conditional on the
+length its step loaded (`StoreError::Conflict`). The loser's step is
+covered when the winner moved the position to its next or past (nothing
+of it lands but its dead letters, and none of its outputs is relayed);
+otherwise the refusal is the step's caller's, which runs the step again on
+what the store now holds (an aggregate's command and a process manager's
+step under the race re-run cap) or answers it. Each process may relay the
+outbox's pending entries, so one entry may be relayed by both; its input's
+id is derived (`ids::reaction_id`), so the target finds the first relay's
+events and answers the second DUPLICATE.
+Correctness rests on the conditional appends and marks and on that
+derived-id dedupe, never on one process holding a component. Every
+refusal for contention is logged at warn (*The log seam*).
 
 **Absent is empty.** A stream with no events reads as an empty `Slice` at
 0, so a snapshot whose stream has no events is never used.
@@ -1319,8 +1348,18 @@ its stream, the mode, the expected sequence, the head and the pairs matched
 is logged under `angzarr_embedded::fact` at each failure, naming its
 stream, its type, its `fact_id` and the reason: a client's fact its sender
 retries (C-0492, C-0786), a policy's fact held and sent again (C-0977,
-C-1051), and one refused because its edition ended, skipped (C-1067). The
-test support's `Logged` captures them, with no subscriber crate.
+C-1051), and one refused because its edition ended, skipped (C-1067). A
+store write refused for contention (`StoreError::Conflict` on an append,
+`StoreError::PositionMoved` on a reader's mark: another process or call
+wrote first) is logged under `angzarr_embedded::contention` at each
+refusal, naming the component that lost, the stream, the sequence it
+expected, the one the store held, the refusal's code and its outcome:
+`covered` (another instance did the step; this one's result is
+discarded), `answered` (handed to the reader's caller, which runs it again
+or answers it), `rerun` (an aggregate's command run again on the new head)
+at warn, and `given_up` (at the race re-run cap) at error. The test
+support's `Logged` captures them, their level with them, with no
+subscriber crate.
 
 ## Retrying, capped, then dead-lettered
 

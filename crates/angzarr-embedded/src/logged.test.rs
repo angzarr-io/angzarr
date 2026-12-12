@@ -44,3 +44,20 @@ fn an_events_fields_are_captured_as_text() {
     assert_eq!(events[0].field("debugged"), Some("\"c\""));
     assert_eq!(events[0].field("message"), Some("said"));
 }
+
+/// Its events carry their level: a test holding the kernel to a level (a
+/// contention refusal at warn, say) reads it here, and an event at the
+/// wrong level fails it.
+#[test]
+fn an_events_level_is_captured() {
+    let logged = Logged::new();
+    tracing::dispatcher::with_default(&logged.dispatch(), || {
+        tracing::warn!(target: "angzarr_embedded::logged_test::level", "warned");
+        tracing::error!(target: "angzarr_embedded::logged_test::level", "erred");
+    });
+    let levels: Vec<tracing::Level> = (logged.of("angzarr_embedded::logged_test::level"))
+        .iter()
+        .map(|event| event.level)
+        .collect();
+    assert_eq!(levels, [tracing::Level::WARN, tracing::Level::ERROR]);
+}

@@ -806,6 +806,38 @@ mod races {
         assert_eq!(position(store.inner(), NAME, &cover("account", 1)), 1);
     }
 
+    /// The owner's ruling: a write refused for contention is logged at warn
+    /// or above. Two processes running one process manager race on its
+    /// instance's stream; the loser's refused append, which it runs again,
+    /// is logged at warn naming the process manager, the instance's stream
+    /// and the length it expected.
+    #[test]
+    fn a_process_managers_lost_race_is_logged_at_warn() {
+        let (registry, _handed) = registered(OPENED, Answers::default());
+        let store = FaultyStore::new(MemoryStore::new());
+        let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+        store.fail(losing(1));
+        let logged = crate::testing::Logged::new();
+        let answered = tracing::dispatcher::with_default(&logged.dispatch(), || {
+            handled(
+                &store,
+                &registry,
+                (&log, &waits),
+                capped(3),
+                AccountCmd::Open,
+            )
+        });
+        assert!(answered.is_ok(), "{:?}", answered.err());
+        let answered = crate::toys::Contended::warned(
+            NAME,
+            &instance(None),
+            (0, 1),
+            "angzarr-ports-store-conflict",
+            "answered",
+        );
+        assert_eq!(crate::toys::contended(&logged), [answered]);
+    }
+
     /// A process manager's write losing every race is run at most the race
     /// re-run cap's times (decision 14.84), backing off between runs by
     /// the run's own backoff, then given up: never run once only, never

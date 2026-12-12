@@ -1753,15 +1753,15 @@ fn failure_class(failure: &Failure<Rejected>) -> Option<Class> {
     }
 }
 
-/// Whether `failure` is a write lost to another write to the same stream
-/// (the store's conflict: it landed between the step's load and its
-/// write): run again on the new head, for any caller (optimistic
+/// The store's refusal, when `failure` is a write lost to another write to
+/// the same stream (the store's conflict: it landed between the step's
+/// load and its write): run again on the new head, for any caller (optimistic
 /// concurrency, per stream only; docs/design/pipeline.md §4).
-fn raced(failure: &Failure<Rejected>) -> bool {
-    matches!(
-        failure,
-        Failure::Kernel(KernelError::Store(StoreError::Conflict { .. }))
-    )
+fn raced(failure: &Failure<Rejected>) -> Option<&StoreError> {
+    match failure {
+        Failure::Kernel(KernelError::Store(refused @ StoreError::Conflict { .. })) => Some(refused),
+        _ => None,
+    }
 }
 
 /// How often one command's step has been run again: retries of a
@@ -1845,6 +1845,45 @@ impl<'k> Run<'k> {
         }
     }
 
+    /// `command`'s step, its write `refused` for a race lost, after
+    /// `tries`: run again (`Ok(true)`) once its backoff is waited out, under
+    /// the race re-run cap; at the cap given up,
+    /// [`KernelError::RetryCapExhausted`] (`Err`), dead-lettered when no
+    /// caller is left. Either way the refusal is logged
+    /// ([`log::contention`]), the aggregate named as the component that
+    /// lost.
+    async fn race_lost(
+        &mut self,
+        refused: &StoreError,
+        caller: Caller,
+        tries: &mut Tries,
+        command: &Identified,
+    ) -> Result<bool, Failure<Rejected>> {
+        tries.races += 1;
+        let cap = self.retry.max_race_runs.get();
+        if tries.races >= cap {
+            log::contention(command.aggregate(), refused, log::Lost::GivenUp);
+            let given_up = KernelError::RetryCapExhausted {
+                stream: command.cover().clone(),
+                attempts: tries.races,
+                cap,
+            };
+            if Self::callerless(caller, command) {
+                dead_letter::write_command(
+                    self.letters,
+                    self.registry.catalog(),
+                    command,
+                    &given_up,
+                );
+            }
+            return Err(Failure::Kernel(given_up));
+        }
+        log::contention(command.aggregate(), refused, log::Lost::Rerun);
+        let backoff = self.retry.backoff(tries.races - 1, self.wait.draw());
+        self.wait.wait(backoff).await;
+        Ok(true)
+    }
+
     /// Whether `command`'s step, failed with `failure` after `tries`, runs
     /// again (`Ok(true)`): once its backoff is waited out, `tries` one
     /// more. A failure that is retried but has had all its retries is not
@@ -1866,28 +1905,8 @@ impl<'k> Run<'k> {
         tries: &mut Tries,
         command: &Identified,
     ) -> Result<bool, Failure<Rejected>> {
-        if raced(failure) {
-            tries.races += 1;
-            let cap = self.retry.max_race_runs.get();
-            if tries.races >= cap {
-                let given_up = KernelError::RetryCapExhausted {
-                    stream: command.cover().clone(),
-                    attempts: tries.races,
-                    cap,
-                };
-                if Self::callerless(caller, command) {
-                    dead_letter::write_command(
-                        self.letters,
-                        self.registry.catalog(),
-                        command,
-                        &given_up,
-                    );
-                }
-                return Err(Failure::Kernel(given_up));
-            }
-            let backoff = self.retry.backoff(tries.races - 1, self.wait.draw());
-            self.wait.wait(backoff).await;
-            return Ok(true);
+        if let Some(refused) = raced(failure) {
+            return self.race_lost(refused, caller, tries, command).await;
         }
         let parked = Self::parked(failure, caller, command);
         if !parked && !self.retried(failure, caller) {

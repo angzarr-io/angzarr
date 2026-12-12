@@ -655,3 +655,72 @@ fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
         "past the trigger"
     );
 }
+
+/// The owner's ruling: a write refused for contention is logged at warn or
+/// above. A command that loses the race at its write and runs again is
+/// logged at warn as a re-run, naming the aggregate that lost, the stream,
+/// the length it expected and the one the store held; a race lost in
+/// silence hides two writers on one stream.
+#[test]
+fn a_race_lost_and_run_again_is_logged_at_warn() {
+    let store = store_at_three();
+    let orders = Orders::racing(Some(&store), 1);
+    let registry = registry_of(orders);
+    let log = MemoryDeadLetters::new();
+    let waits = Waits::default();
+    let logged = crate::testing::Logged::new();
+    let handled = tracing::dispatcher::with_default(&logged.dispatch(), || {
+        kernel(&registry, &log, &waits, OnRetryable::default())
+            .handle_any(&store, add_item(1), &at(1))
+            .ready()
+    });
+    assert!(handled.is_ok(), "{:?}", handled.err());
+    let rerun = crate::toys::Contended::warned(
+        "order",
+        &order(),
+        (3, 4),
+        "angzarr-ports-store-conflict",
+        "rerun",
+    );
+    assert_eq!(crate::toys::contended(&logged), [rerun]);
+}
+
+/// A command losing every race is logged at warn at each re-run and at
+/// error when given up at the cap: the give-up is a failure, and an
+/// operator alerting on errors must see it.
+#[test]
+fn a_race_given_up_at_the_cap_is_logged_at_error() {
+    let store = store_at_three();
+    let orders = Orders::racing(Some(&store), ALWAYS);
+    let registry = registry_of(orders);
+    let log = MemoryDeadLetters::new();
+    let waits = Waits::default();
+    let retry = OnRetryable {
+        max_race_runs: runs(3),
+        ..OnRetryable::default()
+    };
+    let logged = crate::testing::Logged::new();
+    let failed = tracing::dispatcher::with_default(&logged.dispatch(), || {
+        kernel(&registry, &log, &waits, retry)
+            .handle_any(&store, add_item(1), &at(1))
+            .ready()
+    });
+    assert!(failed.is_err(), "given up at the cap");
+    let lost = |(expected, actual), outcome| {
+        crate::toys::Contended::warned(
+            "order",
+            &order(),
+            (expected, actual),
+            "angzarr-ports-store-conflict",
+            outcome,
+        )
+    };
+    let given_up = crate::toys::Contended {
+        level: tracing::Level::ERROR,
+        ..lost((5, 6), "given_up")
+    };
+    assert_eq!(
+        crate::toys::contended(&logged),
+        [lost((3, 4), "rerun"), lost((4, 5), "rerun"), given_up]
+    );
+}

@@ -10,12 +10,13 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
 
-/// One event captured: its target and its fields, each as text (a field
-/// written `%value` as its `Display`, any other as its `Debug`), the
-/// message under `message`.
+/// One event captured: its target, its level and its fields, each as
+/// text (a field written `%value` as its `Display`, any other as its
+/// `Debug`), the message under `message`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct LoggedEvent {
     pub target: String,
+    pub level: tracing::Level,
     pub fields: BTreeMap<String, String>,
 }
 
@@ -110,6 +111,7 @@ impl Subscriber for Capture {
         event.record(&mut fields);
         let captured = LoggedEvent {
             target: event.metadata().target().to_string(),
+            level: *event.metadata().level(),
             fields: fields.0,
         };
         let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());

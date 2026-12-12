@@ -358,11 +358,12 @@ where
     type Refused = Misconfigured;
     type Error = KernelError;
 
-    /// Refused for a name another subscription on the bus has
+    /// Refused for a name another subscription on the bus has, or a reader
+    /// the kernel's registry runs inline has (a policy, a projector or a
+    /// process manager: never both, and never two readers of one name)
     /// ([`Misconfigured::ComponentRegistered`]: the name keys its
     /// positions), and for a remote source ([`Misconfigured::RemoteSource`]:
-    /// its events are its coordinator's); a policy also for a name the
-    /// kernel's registry runs inline (never both). A policy whose positions
+    /// its events are its coordinator's). A policy whose positions
     /// are kept in memory is refused too
     /// ([`Misconfigured::EphemeralPolicy`]): its position moves with its
     /// outputs in the store's one write. A projector may keep its positions
@@ -396,7 +397,15 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         &self,
         handler: &Handler<Self::Projector, BusPolicy>,
     ) -> Result<Admitted, Misconfigured> {
-        let catalog = self.kernel.registry().catalog();
+        let registry = self.kernel.registry();
+        let catalog = registry.catalog();
+        let name = match handler {
+            Handler::Projector { projector, .. } => projector.name(),
+            Handler::Policy(policy) => policy.name(),
+        };
+        if registry.reads_as(name) {
+            return Err(self.taken(name));
+        }
         let admitted = match handler {
             Handler::Projector { scope, projector } => Admitted {
                 name: projector.name().to_string(),
@@ -404,13 +413,6 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             },
             Handler::Policy(policy) => {
                 let name = policy.name().to_string();
-                let registry = self.kernel.registry();
-                let inline = (catalog.policy_names())
-                    .chain(registry.all_managers().map(|entry| entry.name.as_str()))
-                    .any(|inline| inline == name);
-                if inline {
-                    return Err(Misconfigured::ComponentRegistered { component: name });
-                }
                 if let Served::Manager(entry) = &policy.served {
                     let owned = &entry.aggregate;
                     if catalog.is_here(owned) || catalog.is_remote(owned) {
