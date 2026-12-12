@@ -1,42 +1,41 @@
-# crate	group	what	review (empty when the group follows from the rule; else why)
-# A = AGPL-3.0-only (the service side) | B = AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception (shared runtime code) | C = Apache-2.0 OR BSD-3-Clause (client-linked)
-angzarr-coordinator	A	the coordinators' edge and gate, transport-free	
-angzarr-coordinator-base	A	the coordinators' shared vocabulary	
-angzarr-coordinator-grpc	A	the coordinators' tonic server	Owner's set. Its Cargo.toml says it is shared by the embedded and distributed runtimes, but no B crate depends on it today.
-angzarr-reads	A	the coordinators' read engine	
-angzarr-store-sqlite	C	SQLite adapter of the storage ports	Owner 2026-11-20: not at risk of being served in a real capacity.
-sqlite-store-opener	C	places and opens a project's SQLite event store under a caller-chosen file name	Moved in from rust-support, which licensed it Apache-2.0 OR BSD-3-Clause: unchanged. Depends on angzarr-ports (B), covered by the runtime exception, and on rust-support's os and file-system (C).
-angzarr-embedded	B	the in-process runtime (kernel)	
-angzarr-embedded-serve	A	serves an embedded kernel over the coordinator edges	Owner 2026-12-10: group A, its row before its code. It links angzarr-coordinator and -coordinator-grpc (A) and angzarr-embedded (B); no B or C crate may depend on it.
-angzarr-embedded-host	B	hosts remote components as child processes	
-angzarr-embedded-host-config	C	the schema and loader of angzarr.yaml	Owner 2026-11-20: borderline crate, permissive.
-angzarr-embedded-runner	B	an application's use cases' way to run a command	
-angzarr-embedded-catalog-check	B	test-only: error codes against Fluent catalogs	Test-only, never linked into an application. Follows its family.
-angzarr-embedded-conformance	B	test-only: the coordinator-contract tier on the kernel	Test-only, never linked into an application. Follows its family.
-angzarr-ports	B	the shared storage contract and its conformance suite	Shared by the distributed runtime and embedded: the owner's example of why the exception exists. Also a dependency of angzarr-router (C).
-angzarr-bus	B	the bus interface and its conformance kit	
-angzarr-sealed	C	a Sealed protobuf message and its HPKE seal/open and data-key wrap helpers	Client-linked by the rule: reusable by any process that carries a secret in a message. Depends on no angzarr crate.
-angzarr-yaml	C	a strict YAML subset	Owner 2026-11-27: relicensed permissive (Apache-2.0 OR BSD-3-Clause) to move into rust-support as the suite's YAML reader. Depends only on coded-diagnostic (C) and serde.
-angzarr-store-transfer	B	a store carried across a proto generation	
-angzarr-proto	C	prost types of the wire contract	
-angzarr-proto-component	C	the component contract's tonic stubs	
-angzarr-proto-transport-embedded	C	the local-process transport's constants and keys	
-angzarr-proto-transport-distributed	C	the distributed transport's stubs and envelopes	
-angzarr-router	C	the shared client router	Client-linked by the rule, but it depends on angzarr-ports (B): an application linking the router links B code, which the exception covers. If the exception is not signed off for ports, the router is not permissive in practice.
-angzarr-router-conformance	C	test-only: the router's conformance features	Follows the router.
-angzarr-build	C	build.rs helpers	
-angzarr-codegen	C	the generator core	Depends on -embedded-host-config and -proto (B and C), and on rust-support's coded-diagnostic (C): covered by the exception.
-angzarr-build-buyin-app	C	test-only: the buy-in fixture app, generated and run by angzarr-embedded-host	Code generated for an application, which the application may license as it chooses; test-only, never linked into one.
-angzarr-build-kinds-app	C	test-only: the kinds fixture app, generated and run, with components written by hand	Code generated for an application, which the application may license as it chooses; test-only, never linked into one.
-angzarr-build-surface-app	C	test-only: the authoring surface, components declared in the app's own protos	Code generated for an application, which the application may license as it chooses; test-only, never linked into one.
-angzarr-build-wiring-approvals-app	C	test-only: the wiring fixture's approvals aggregate, a crate of its own	Code generated for an application, which the application may license as it chooses; test-only, never linked into one.
-angzarr-build-wiring-scheduler-app	C	test-only: the wiring fixture's scheduler aggregate, a crate of its own	Code generated for an application, which the application may license as it chooses; test-only, never linked into one.
-angzarr-build-wiring-app	C	test-only: the wiring fixture's policies, generated alone in a wiring crate, and run	Code generated for an application, which the application may license as it chooses; test-only, never linked into one.
-angzarr-build-reactors-orders-app	C	test-only: the reactors fixture's orders aggregate, a crate of its own	Code generated for an application, which the application may license as it chooses; test-only, never linked into one.
-angzarr-build-reactors-payments-app	C	test-only: the reactors fixture's payments aggregate, a crate of its own	Code generated for an application, which the application may license as it chooses; test-only, never linked into one.
-angzarr-build-reactors-fulfillment-app	C	test-only: the reactors fixture's process manager, generated alone in a crate of its own	Code generated for an application, which the application may license as it chooses; test-only, never linked into one.
-angzarr-build-reactors-app	C	test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of four crates, run	Code generated for an application, which the application may license as it chooses; test-only, never linked into one.
-archlint	C	module-level architecture rules for a workspace	A development tool, not linked into anything; C by the rule for build tooling. Not named in it.
-angzarr-store-remote	B	the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams	Shared runtime code that ends up in a subscriber's process; depends on no A crate outside dev-dependencies.
-angzarr-bus-nats	B	the NATS JetStream adapter of the bus transport port (native only)	Owner 2026-12-09 (review C4/C7-8): group B, its row before its code.
-angzarr-coordination	B	the pipeline rules: conflict modes, caps, declaration checks, the edition-ended skip	Owner ruling R7 2026-12-09: group B, named angzarr-coordination; embedded uses it now, the coordinators later.
+# crate	what (the README crate table). Every crate is Apache-2.0 OR BSD-3-Clause; scripts/licences.sh applies it.
+angzarr-coordinator	the coordinators' edge and gate, transport-free
+angzarr-coordinator-base	the coordinators' shared vocabulary
+angzarr-coordinator-grpc	the coordinators' tonic server
+angzarr-reads	the coordinators' read engine
+angzarr-store-sqlite	SQLite adapter of the storage ports
+sqlite-store-opener	places and opens a project's SQLite event store under a caller-chosen file name
+angzarr-embedded	the in-process runtime (kernel)
+angzarr-embedded-serve	serves an embedded kernel over the coordinator edges
+angzarr-embedded-host	hosts remote components as child processes
+angzarr-embedded-host-config	the schema and loader of angzarr.yaml
+angzarr-embedded-runner	an application's use cases' way to run a command
+angzarr-embedded-catalog-check	test-only: error codes against Fluent catalogs
+angzarr-embedded-conformance	test-only: the coordinator-contract tier on the kernel
+angzarr-ports	the shared storage contract and its conformance suite
+angzarr-bus	the bus interface and its conformance kit
+angzarr-sealed	a Sealed protobuf message and its HPKE seal/open and data-key wrap helpers
+angzarr-yaml	a strict YAML subset
+angzarr-store-transfer	a store carried across a proto generation
+angzarr-proto	prost types of the wire contract
+angzarr-proto-component	the component contract's tonic stubs
+angzarr-proto-transport-embedded	the local-process transport's constants and keys
+angzarr-proto-transport-distributed	the distributed transport's stubs and envelopes
+angzarr-router	the shared client router
+angzarr-router-conformance	test-only: the router's conformance features
+angzarr-build	build.rs helpers
+angzarr-codegen	the generator core
+angzarr-build-buyin-app	test-only: the buy-in fixture app, generated and run by angzarr-embedded-host
+angzarr-build-kinds-app	test-only: the kinds fixture app, generated and run, with components written by hand
+angzarr-build-surface-app	test-only: the authoring surface, components declared in the app's own protos
+angzarr-build-wiring-approvals-app	test-only: the wiring fixture's approvals aggregate, a crate of its own
+angzarr-build-wiring-scheduler-app	test-only: the wiring fixture's scheduler aggregate, a crate of its own
+angzarr-build-wiring-app	test-only: the wiring fixture's policies, generated alone in a wiring crate, and run
+angzarr-build-reactors-orders-app	test-only: the reactors fixture's orders aggregate, a crate of its own
+angzarr-build-reactors-payments-app	test-only: the reactors fixture's payments aggregate, a crate of its own
+angzarr-build-reactors-fulfillment-app	test-only: the reactors fixture's process manager, generated alone in a crate of its own
+angzarr-build-reactors-app	test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of four crates, run
+archlint	module-level architecture rules for a workspace
+angzarr-store-remote	the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams
+angzarr-bus-nats	the NATS JetStream adapter of the bus transport port (native only)
+angzarr-coordination	the pipeline rules: conflict modes, caps, declaration checks, the edition-ended skip

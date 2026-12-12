@@ -65,29 +65,16 @@ runtime is retired and to be brought back (README, "Retired").
 
 ## Licences: the table is `licences.tsv`
 
-Three groups, per crate, by the linking boundary (the owner's rule, 2026-11-20):
-
-- **A**, `AGPL-3.0-only WITH AdditionRef-angzarr-grpc-api-permission`: the service
-  side (the coordinators and the read engine).
-- **B**, `AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception`: shared
-  runtime code that can end up in a user's process. `LICENSE-EXCEPTION` frees
-  an application that links it.
-- **C**, `Apache-2.0 OR BSD-3-Clause`: client-linked code (protos, router,
-  codegen and its fixture apps), the SQLite store and its opener. Files
-  outside crates/ are C too.
-
-Rules a change must not break:
+Every crate, and every file outside crates/ that does not say otherwise, is
+`Apache-2.0 OR BSD-3-Clause`.
 
 - A new crate gets a row in `licences.tsv` **before** it gets code, and states
   its own `license` (nothing is inherited from the workspace). Then
-  `scripts/licences.sh apply`, which writes the Cargo field, the `LICENSE-*`
-  files, deny.toml's exception and the README table; `just licence-check` (part
-  of `just lint`) fails on any disagreement. Never edit those four by hand.
-- A crate of group B or C never depends (outside dev-dependencies) on a group A
-  crate: the exception cannot reach what it links.
-- README, `LICENSE-*` files and Cargo `license` fields never disagree.
-- Licence text is the owner's: do not paraphrase `LICENSE-EXCEPTION` or
-  `LICENSE-GRPC-PERMISSION`, and do not call truncating history a revocation.
+  `scripts/licences.sh apply`, which writes the Cargo field, the crate's
+  `LICENSE-APACHE` and `LICENSE-BSD` and the README table; `just licence-check`
+  (part of `just lint`) fails on any disagreement. Never edit those three by hand.
+- Licence text is the owner's: do not paraphrase it, and do not call truncating
+  history a revocation.
 
 ## Gates
 
@@ -128,8 +115,8 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
   suite every store runs; `angzarr-bus` the bus's; the spec's features run under
   cucumber (`angzarr-router-conformance`, `angzarr-embedded-conformance`).
 - The generator's end-to-end apps run in two places. `angzarr-build-buyin-app`,
-  `-kinds-app` and `-surface-app` are test-only workspace members (group C, in
-  the `build` mutation group) on path dependencies: their tests run in
+  `-kinds-app` and `-surface-app` are test-only workspace members (in the
+  `build` mutation group) on path dependencies: their tests run in
   `test-pkg`, the hooks and `check` against this tree. angzarr-build's
   `tests/local` apps (blackjack, bare, shapes, json, anchors) build at the
   pinned revs, as an application outside this repository does, and are

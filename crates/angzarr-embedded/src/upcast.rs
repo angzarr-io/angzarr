@@ -39,6 +39,10 @@
 //! refuse a chain that cannot finish (a duplicate source, rules out of
 //! order, a dead end) before anything is read.
 
+use std::any::Any as AnyType;
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use angzarr_ports::tombstone;
 use angzarr_proto::v1::EventPage;
 use angzarr_proto::Any;
@@ -113,9 +117,58 @@ pub(crate) async fn upcast_pages(
     aggregate: &str,
     pages: &[EventPage],
 ) -> Result<Vec<EventPage>, UpcastError> {
-    match pages_request(aggregate, pages) {
-        None => Ok(pages.to_vec()),
-        Some(request) => spliced(pages, port.upcast(&request).await?),
+    let Some(request) = pages_request(aggregate, pages) else {
+        return Ok(pages.to_vec());
+    };
+    let answer = port.upcast(&request).await?;
+    let events = match request.input {
+        Some(upcast_request::Input::Pages(sent)) => sent.events,
+        _ => Vec::new(),
+    };
+    let upcast = spliced(&events, answer)?;
+    Ok(in_place(pages.iter().map(Cow::Borrowed), sent, upcast))
+}
+
+/// What an aggregate's payloads are upcast through, as the kernel holds it:
+/// the port, and, when the port is an in-process [`Upcaster`], its rules,
+/// so a page no rule names is never copied to be sent.
+#[derive(Clone)]
+pub(crate) struct Upcasting {
+    port: Arc<dyn UpcastPort>,
+    rules: Option<Arc<Upcaster>>,
+}
+
+impl Upcasting {
+    /// Through `port`; its rules are known when it is an [`Upcaster`].
+    pub(crate) fn of<P: UpcastPort + 'static>(port: Arc<P>) -> Upcasting {
+        let shared: Arc<dyn AnyType + Send + Sync> = port.clone();
+        Upcasting {
+            port,
+            rules: shared.downcast::<Upcaster>().ok(),
+        }
+    }
+
+    /// The port, as [`UpcastPort`] answers it.
+    pub(crate) fn port(&self) -> &dyn UpcastPort {
+        &*self.port
+    }
+
+    /// `pages` of an `aggregate` stream upcast, as [`upcast_pages`] answers
+    /// them. Through an in-process [`Upcaster`], only the pages its rules
+    /// name are copied and run; every other page is handed back as it came,
+    /// moved, and `pages` whole when no rule names any of them (an upcaster
+    /// of another aggregate names none of its pages, as its
+    /// [`dispatch`](Upcaster::dispatch) answers them unchanged).
+    pub(crate) async fn pages(
+        &self,
+        aggregate: &str,
+        pages: Vec<EventPage>,
+    ) -> Result<Vec<EventPage>, UpcastError> {
+        match &self.rules {
+            Some(rules) if rules.aggregate() == aggregate => rules.upcast_owned(pages),
+            Some(_) => Ok(pages),
+            None => upcast_pages(self.port(), aggregate, &pages).await,
+        }
     }
 }
 
@@ -135,29 +188,36 @@ fn pages_request(aggregate: &str, pages: &[EventPage]) -> Option<UpcastRequest> 
     })
 }
 
-/// `answer` put in the place of the event pages of `pages`, through
+/// `answer` put in the place of `events`, the pages sent, through
 /// angzarr-proto's [`splice`](angzarr_proto::split::splice): each page
 /// keeps its sequence and its `EventMeta`, its event replaced by the
 /// payload its sequence is answered with, or by its split's parts, (n, 0)
-/// carrying the count, consecutive and in part order (decision 14.123). A
-/// page not sent is kept. An answer whose keys are not exactly the sent
-/// pages' (each once, a split whole) is the rule's bug (C-0821,
-/// [`UpcastError::AnswerKeys`]).
-fn spliced(pages: &[EventPage], answer: UpcastResponse) -> Result<Vec<EventPage>, UpcastError> {
+/// carrying the count, consecutive and in part order (decision 14.123). An
+/// answer whose keys are not exactly the sent pages' (each once, a split
+/// whole) is the rule's bug (C-0821, [`UpcastError::AnswerKeys`]).
+fn spliced(events: &[EventPage], answer: UpcastResponse) -> Result<Vec<EventPage>, UpcastError> {
     let keyed = (answer.pages.into_iter())
         .map(|answer| match (answer.key, answer.payload) {
             (Some(upcasted::Key::Sequence(at)), Some(payload)) => Ok((at, payload)),
             _ => Err(UpcastError::AnswerKeys),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let events: Vec<EventPage> = pages.iter().filter(|page| sent(page)).cloned().collect();
-    let parts =
-        angzarr_proto::split::splice(&events, keyed).map_err(|_| UpcastError::AnswerKeys)?;
-    let mut parts = parts.into_iter().peekable();
-    let mut out = Vec::with_capacity(pages.len());
+    angzarr_proto::split::splice(events, keyed).map_err(|_| UpcastError::AnswerKeys)
+}
+
+/// `pages` in order, each page `was_sent` replaced by `upcast`'s pages of
+/// its sequence (its parts, in order), every other page kept: moved when
+/// owned, copied only when borrowed.
+fn in_place<'p>(
+    pages: impl IntoIterator<Item = Cow<'p, EventPage>>,
+    was_sent: impl Fn(&EventPage) -> bool,
+    upcast: Vec<EventPage>,
+) -> Vec<EventPage> {
+    let mut parts = upcast.into_iter().peekable();
+    let mut out = Vec::new();
     for page in pages {
-        if !sent(page) {
-            out.push(page.clone());
+        if !was_sent(&page) {
+            out.push(page.into_owned());
             continue;
         }
         let at = page.plain_sequence();
@@ -165,7 +225,7 @@ fn spliced(pages: &[EventPage], answer: UpcastResponse) -> Result<Vec<EventPage>
             out.push(part);
         }
     }
-    Ok(out)
+    out
 }
 
 /// One split: a stored event's payload to its parts, in order (decision
@@ -340,12 +400,73 @@ impl Upcaster {
 
     /// `pages` of a stream of its aggregate through the rule chain, as
     /// [`upcast_pages`] has a port's answer: each page's event replaced by
-    /// its payload, or by its split's parts in its place.
-    pub(crate) fn upcast_stored(&self, pages: &[EventPage]) -> Result<Vec<EventPage>, UpcastError> {
-        match pages_request(&self.aggregate, pages) {
-            None => Ok(pages.to_vec()),
-            Some(request) => spliced(pages, self.dispatch(&request)?),
+    /// its payload, or by its split's parts in its place. `pages` as they
+    /// are, borrowed, when no rule names any of them.
+    pub(crate) fn upcast_stored<'p>(
+        &self,
+        pages: &'p [EventPage],
+    ) -> Result<Cow<'p, [EventPage]>, UpcastError> {
+        match pages.iter().any(|page| self.names(page)) {
+            false => Ok(Cow::Borrowed(pages)),
+            true => self.upcast_owned(pages.to_vec()).map(Cow::Owned),
         }
+    }
+
+    /// `pages` of a stream of its aggregate through the rule chain, as
+    /// [`upcast_stored`](Upcaster::upcast_stored): only the pages a rule
+    /// names are copied and run, every other page moved through as it came.
+    pub(crate) fn upcast_owned(
+        &self,
+        pages: Vec<EventPage>,
+    ) -> Result<Vec<EventPage>, UpcastError> {
+        let named: Vec<EventPage> = (pages.iter())
+            .filter(|page| self.names(page))
+            .cloned()
+            .collect();
+        if named.is_empty() {
+            return Ok(pages);
+        }
+        let answer = UpcastResponse {
+            pages: self.answered(true, &named)?,
+        };
+        let upcast = spliced(&named, answer)?;
+        Ok(in_place(
+            pages.into_iter().map(Cow::Owned),
+            |page| self.names(page),
+            upcast,
+        ))
+    }
+
+    /// Whether a rule names `page`'s event: a page sent to be upcast whose
+    /// type is some rule's source. A page no rule names comes through the
+    /// chain unchanged.
+    fn names(&self, page: &EventPage) -> bool {
+        let Some(event) = angzarr_router::page_event(page).filter(|_| sent(page)) else {
+            return false;
+        };
+        let name = type_name(&event.type_url);
+        self.rules.iter().any(|rule| rule.source == name)
+    }
+
+    /// Each of `events`' event through the rule chain when `mine`, else as
+    /// it is, keyed by its sequence ([`keyed_parts`]).
+    fn answered(
+        &self,
+        mine: bool,
+        events: &[EventPage],
+    ) -> Result<Vec<cpb::Upcasted>, UpcastError> {
+        let mut answered = Vec::with_capacity(events.len());
+        for page in events {
+            let Some(event) = angzarr_router::page_event(page) else {
+                continue;
+            };
+            let parts = match mine {
+                true => self.upcast_parts(event)?,
+                false => vec![event.clone()],
+            };
+            answered.extend(keyed_parts(page.plain_sequence(), parts));
+        }
+        Ok(answered)
     }
 
     /// `UpcasterService.Upcast`'s body: each page's event through the rule
@@ -364,20 +485,7 @@ impl Upcaster {
                     false => payload.clone(),
                 }),
             }],
-            Some(upcast_request::Input::Pages(pages)) => {
-                let mut answered = Vec::with_capacity(pages.events.len());
-                for page in &pages.events {
-                    let Some(event) = angzarr_router::page_event(page) else {
-                        continue;
-                    };
-                    let parts = match mine {
-                        true => self.upcast_parts(event)?,
-                        false => vec![event.clone()],
-                    };
-                    answered.extend(keyed_parts(page.plain_sequence(), parts));
-                }
-                answered
-            }
+            Some(upcast_request::Input::Pages(pages)) => self.answered(mine, &pages.events)?,
         };
         Ok(UpcastResponse { pages })
     }

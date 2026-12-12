@@ -109,7 +109,6 @@ use super::store::{
 use super::stream::{Envelope, Stream};
 use super::sync::Waited;
 use super::target::Target;
-use super::upcast::upcast_pages;
 #[cfg(feature = "opentelemetry")]
 use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
@@ -1894,10 +1893,8 @@ impl<'k> Run<'k> {
         page: &EventPage,
         path: &[Step],
     ) -> Result<Vec<EventPage>, Failed> {
-        let Some(sidecar) = self.registry.catalog().upcast_port(&source.aggregate) else {
-            return Ok(vec![page.clone()]);
-        };
-        upcast_pages(sidecar, &source.aggregate, std::slice::from_ref(page))
+        (self.registry.catalog())
+            .upcast_pages(&source.aggregate, vec![page.clone()])
             .await
             .map_err(|error| {
                 let error = KernelError::Upcast {

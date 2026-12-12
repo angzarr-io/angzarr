@@ -3,7 +3,7 @@ name = "angzarr-coordination"
 version = "0.1.0"
 description = "angzarr's pipeline rules, runtime-free: a command's conflict mode against its stream's head and window, the race and window caps, the checks of an answer against its component's declarations, and the edition-ended skip. angzarr-embedded's kernel judges by them, and the distributed coordinators are to."
 edition = "2021"
-license = "AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"
+license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
 # angzarr-proto's (uuid 1.28 needs 1.89), as angzarr-embedded's.
 rust-version = "1.89"

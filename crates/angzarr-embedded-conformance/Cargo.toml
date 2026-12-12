@@ -3,7 +3,7 @@ name = "angzarr-embedded-conformance"
 version = "0.1.0"
 description = "Test-only: angzarr's coordinator-contract tier (the spec's .feature files, read through the angzarr-project package) run against angzarr-embedded's kernel, and the handler-contract tier's compensation.feature against its markup's compensation tooling. Part of angzarr-embedded, angzarr's in-app runtime (embedded in your application, not a microcontroller); for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
 edition = "2021"
-license = "AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"
+license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
 # It runs angzarr-embedded's kernel, so it needs what angzarr-embedded needs.
 rust-version = "1.89"
@@ -33,10 +33,9 @@ prost = "0.14"
 # EndEdition (C-1085) are served as an embedded application serves them:
 # angzarr-embedded-serve's edge (its reads, and EndEdition by its ServedApp
 # over angzarr-embedded-host's App on the kernel's store, behind
-# angzarr-coordinator-grpc's services), driven in process. Group A, dev-only, so the licence boundary holds
-# (nothing here is linked into an application).
+# angzarr-coordinator-grpc's services), driven in process.
 angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
-# The App ServedApp serves (group B).
+# The App ServedApp serves.
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }

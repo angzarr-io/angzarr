@@ -104,9 +104,9 @@ _lint:
     cargo clippy "${terse[@]}" --workspace --all-targets ${features[@]+"${features[@]}"} -- -D warnings
     just licence-check
 
-# Hold every crate's licence to licences.tsv: its Cargo `license`, its LICENSE-*
-# files, deny.toml's exception and the README's table (scripts/licences.sh;
-# `scripts/licences.sh apply` writes them from the table).
+# Hold every crate to licences.tsv: its Cargo `license` (Apache-2.0 OR
+# BSD-3-Clause), its LICENSE-APACHE and LICENSE-BSD and the README's crate
+# table (scripts/licences.sh; `scripts/licences.sh apply` writes them).
 [no-exit-message]
 licence-check:
     @scripts/licences.sh check

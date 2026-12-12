@@ -31,8 +31,8 @@ sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runti
 
 # The conformance suite, run on this store under tokio; and the coordinators'
 # read engine (angzarr-reads), run over it (`reads_engine.test.rs`): a store
-# without `EditionKnown` cannot serve it. A dev-dependency only, so nothing
-# of the engine's licence group is linked by the store.
+# without `EditionKnown` cannot serve it. A dev-dependency only: nothing of
+# the engine is linked by the store.
 [dev-dependencies]
 angzarr-ports = { path = "../angzarr-ports", features = ["contract"] }
 angzarr-reads = { path = "../angzarr-reads" }

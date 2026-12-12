@@ -2,7 +2,7 @@
 name = "angzarr-store-remote"
 version = "0.1.0"
 edition = "2021"
-license = "AGPL-3.0-only WITH AdditionRef-angzarr-runtime-exception"
+license = "Apache-2.0 OR BSD-3-Clause"
 description = "The broker-free Subscribe client: angzarr-bus's push Transport over EventStreamService.Subscribe, and EventRead and ListStreams over EventQueryService, so a bus runs unchanged against a writer in another process"
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
@@ -29,8 +29,8 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 # the tests always build it, and run its purge check.
 angzarr-bus = { path = "../angzarr-bus", features = ["contract", "purge"] }
 # The writer the suite subscribes to: the coordinators' own edge
-# (`ListStreams`, `GetEvents`, `Subscribe`) over an in-memory store. Group A,
-# a dev-dependency only: nothing of it is linked into this crate.
+# (`ListStreams`, `GetEvents`, `Subscribe`) over an in-memory store.
+# A dev-dependency only: nothing of it is linked into this crate.
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", features = ["subscribe"] }
 angzarr-reads = { path = "../angzarr-reads" }

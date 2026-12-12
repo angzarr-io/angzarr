@@ -72,6 +72,7 @@ its config is `.cargo/mutants.toml`.
 
 ## Licence
 
-Each crate's licence is in the root README's licence table, generated from
-`licences.tsv`; `just licence-check`, part of `just lint`, fails when a crate's
-`license` field, its `LICENSE-*` files or that table disagree with it.
+Every crate is `Apache-2.0 OR BSD-3-Clause` (the root README's licence
+section). `licences.tsv` lists the crates; `just licence-check`, part of
+`just lint`, fails when a crate's `license` field, its `LICENSE-*` files or the
+README's crate table disagree with it.

@@ -100,6 +100,10 @@ struct Spy {
     in_flight: AtomicUsize,
     /// The next this many dead letters cannot be kept.
     letter_fails: AtomicUsize,
+    /// Subscriptions whose calls wait, unanswered, until released.
+    stalled: Mutex<Vec<String>>,
+    /// Rung at each release.
+    released: angzarr_ports::CommitSignal,
 }
 
 impl Spy {
@@ -114,6 +118,28 @@ impl Spy {
             .iter()
             .map(|(_, marker)| marker.clone())
             .collect()
+    }
+
+    /// Subscription `name`'s calls wait until it is released.
+    fn stall(&self, name: &str) {
+        self.stalled.lock().unwrap().push(name.to_string());
+    }
+
+    /// Subscription `name`'s calls go on.
+    fn release(&self, name: &str) {
+        self.stalled.lock().unwrap().retain(|held| held != name);
+        self.released.notify();
+    }
+
+    /// Wait while subscription `name` is stalled.
+    async fn unless_stalled(&self, name: &str) {
+        loop {
+            let rung = self.released.wait();
+            if !self.stalled.lock().unwrap().iter().any(|held| held == name) {
+                return;
+            }
+            rung.await;
+        }
     }
 
     fn letters(&self) -> Vec<(u64, u64)> {
@@ -212,7 +238,8 @@ impl Dispatch for SpyDispatch {
         Ok(())
     }
 
-    async fn project<'a>(&'a self, _: &'a String, _: &'a str, item: Item<'a>) -> Answer {
+    async fn project<'a>(&'a self, _: &'a String, name: &'a str, item: Item<'a>) -> Answer {
+        self.0.unless_stalled(name).await;
         self.0.handle(item).await
     }
 
@@ -1666,4 +1693,94 @@ async fn following_a_random_history_by_the_feed_or_by_a_full_scan_hands_the_same
             "seed {seed}: the same events in the same order"
         );
     }
+}
+
+// ---------------------------------------------------------------- caught up
+
+/// Why: a host reports a subscription SERVING once the hub has caught it up
+/// from the store, and each subscription is ready on its own. One whose
+/// handler is still working through the store's backlog must not be
+/// reported ready because another, beside it on the same hub, is done.
+#[tokio::test(start_paused = true)]
+async fn a_subscription_caught_up_is_signalled_while_another_still_catching_up_is_not() {
+    let rig = Rig::with(2).await;
+    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
+    rig.project(&mut hub, "fast", 1);
+    rig.project(&mut hub, "slow", 1);
+    rig.spy.stall("slow");
+    let caught = hub.caught_up();
+    let spy = rig.spy.clone();
+    let mut slow_when_fast = None;
+    serve(&mut hub, || {
+        if slow_when_fast.is_none() && caught.is("fast") {
+            slow_when_fast = Some(caught.is("slow"));
+            spy.release("slow");
+        }
+        caught.is("slow")
+    })
+    .await;
+    assert_eq!(
+        slow_when_fast,
+        Some(false),
+        "fast was caught up, and slow, still catching up, was not"
+    );
+    assert_eq!(
+        rig.position("slow").await,
+        2,
+        "slow caught up once released"
+    );
+}
+
+/// Why: SERVING means the subscription has been caught up in a serve that
+/// is running. Before its first serve nothing has caught it up, and once
+/// its serve has ended nothing serves it: a host must not report it ready
+/// in either case.
+#[tokio::test(start_paused = true)]
+async fn a_subscription_is_not_caught_up_before_its_serve_nor_after_it() {
+    let rig = Rig::with(2).await;
+    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
+    let caught = hub.caught_up();
+    rig.project(&mut hub, "projector", 1);
+    assert!(!caught.is("projector"), "subscribed, not yet served");
+    let during = caught.clone();
+    serve(&mut hub, move || during.is("projector")).await;
+    assert!(!caught.is("projector"), "its serve has ended");
+}
+
+/// Why: a host reports SERVING when the catch-up ends, woken by it, with
+/// no polling loop of its own (a `grpc.health.v1` watch streams the
+/// change); and only once what the store held is handled, so a sync read
+/// of the projection after it sees every event committed before the serve.
+#[tokio::test(start_paused = true)]
+async fn a_host_waiting_on_a_subscription_is_woken_once_its_backlog_is_handled() {
+    let rig = Rig::with(2).await;
+    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
+    rig.project(&mut hub, "projector", 1);
+    let caught = hub.caught_up();
+    let (handle, stopped) = stop();
+    let host = async {
+        caught.wait("projector").await;
+        let handed = rig.spy.handed();
+        handle.fire();
+        handed
+    };
+    let serving = hub.serve(stopped, |_: &Reported<'_>| {});
+    let mut both = std::pin::pin!(async { tokio::join!(serving, host) });
+    let mut deadline = hang();
+    let ended = std::future::poll_fn(|cx| {
+        if let Poll::Ready(ended) = both.as_mut().poll(cx) {
+            return Poll::Ready(Some(ended));
+        }
+        deadline.as_mut().poll(cx).map(|()| None)
+    })
+    .await;
+    let Some((served, handed_when_woken)) = ended else {
+        panic!("the host was never woken");
+    };
+    assert!(served.is_ok());
+    assert_eq!(
+        handed_when_woken,
+        [0, 1],
+        "woken once the backlog was handled"
+    );
 }
