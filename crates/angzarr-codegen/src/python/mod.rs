@@ -1,10 +1,9 @@
 //! The Python scaffold: one component's uv project, served to
 //! angzarr-embedded as a child process through angzarr-client-python's
 //! harness (`angzarr_client.child`). The component is an aggregate, a
-//! policy, or a projector over one or more source aggregates (decision
-//! 14.50). A process manager is refused
-//! ([`UseError::PythonProcessManager`]): it handles events only, and the
-//! client's process manager takes commands and facts.
+//! policy, a process manager (an event handler with its own state and
+//! stream, decision 14.118), or a projector over one or more source
+//! aggregates (decision 14.50).
 //!
 //! The project is split so that the user never edits a generated file and
 //! a run never rewrites the user's (decision item S):
@@ -51,11 +50,9 @@ use std::collections::BTreeSet;
 
 use prost_reflect::{EnumDescriptor, Kind, MessageDescriptor};
 
-use crate::common::{
-    Arm, local_name, sent, sent_refusal_messages, sent_refusals, snake, wire_name,
-};
+use crate::common::{Arm, local_name, managed_refusals, sent, sent_refusals, snake, wire_name};
 use crate::error::{CodegenError, ProtoError, UseError};
-use crate::model::{self, ALL_KINDS, Component, ComponentKind};
+use crate::model::{self, ALL_KINDS, Component, ComponentKind, Input};
 use crate::scaffold::{Owner, ScaffoldFile};
 use dispatch::dispatch;
 use domain::domain_py;
@@ -96,8 +93,9 @@ pub(crate) const GENERATED: &str = concat!(
 /// gate of a project excludes.
 const GEN: &str = "_gen";
 /// The names `domain.py` gives the harness's types beyond the shared
-/// [`model::RESERVED`]: a reaction's and a projection's context.
-const PYTHON_RESERVED: &[&str] = &["PageContext"];
+/// [`model::RESERVED`]: a reaction's and a projection's context, a refusal
+/// callback's, and a process manager's answer.
+const PYTHON_RESERVED: &[&str] = &["PageContext", "RefusalContext", "Reaction"];
 
 /// Where `buf generate` reads the aggregate's protos from.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -139,42 +137,63 @@ struct Unit {
     component: Component,
     /// Its name in an application: its `component_name`.
     name: String,
-    /// A policy's target's commands: what its reactions send as commands.
+    /// What a policy's reactions send its target: each command and fact of
+    /// the target its `sends` lists (decision 14.126), in the target's
+    /// order.
+    reacts_with: Vec<MessageDescriptor>,
+    /// What a policy's refusal callback, when it has one, or a process
+    /// manager's handlers and refusal callback, answer (decision 14.140):
+    /// each command and fact its `sends` lists, of any aggregate, in the
+    /// order it lists them.
+    answers_with: Vec<MessageDescriptor>,
+    /// Every command its outputs may carry, each once: what the dispatch
+    /// sends in the command arm.
     commands: Vec<MessageDescriptor>,
-    /// A policy's target's facts: what its reactions send as facts, the
-    /// arm the target declares (decision 14.69).
+    /// Every fact its outputs may carry, each once: what the dispatch sends
+    /// in the fact arm (decision 14.69).
     sent_facts: Vec<MessageDescriptor>,
     /// A projector's source aggregates.
     sources: Vec<String>,
-    /// A policy's one refusal callback, when its target has a command that
-    /// can refuse and its source takes facts to answer with (decisions
-    /// 14.89, 14.99); none otherwise.
+    /// A policy's or process manager's one refusal callback, when a command
+    /// it sends can refuse (decisions 14.89, 14.140); none otherwise.
     refusal: Option<RefusalPath>,
-    /// A policy's source's facts: what its refusal callback answers with.
-    facts: Vec<MessageDescriptor>,
 }
 
-/// What a policy's refusal callback is handed: the commands of its target
-/// that can be refused, and the typed refusals they name, each once, in the
-/// order of the commands. The callback takes the choice of the target's
+/// What an event handler's refusal callback is handed: the commands it
+/// sends that can be refused, and the typed refusals they name, each once,
+/// in the order of the commands. The callback takes the choice of these
 /// commands and of these refusals (decision 14.95: typed only).
 struct RefusalPath {
-    /// The commands of the target that name a refusal: the ones whose
-    /// refusal reaches the policy.
+    /// The commands it sends that name a refusal: the ones whose refusal
+    /// reaches it.
     refusable: Vec<MessageDescriptor>,
     /// The refusal messages those commands name, each once.
     refusals: Vec<MessageDescriptor>,
 }
 
+impl RefusalPath {
+    /// The path of `refusable`, the inputs whose refusal reaches the
+    /// callback; none when there is none.
+    fn of<'a>(refusable: impl Iterator<Item = &'a Input>) -> Option<RefusalPath> {
+        let mut path = RefusalPath {
+            refusable: Vec::new(),
+            refusals: Vec::new(),
+        };
+        for input in refusable {
+            path.refusable.push(input.message.clone());
+            for refusal in &input.refuses {
+                if !path.refusals.contains(refusal) {
+                    path.refusals.push(refusal.clone());
+                }
+            }
+        }
+        (!path.refusable.is_empty()).then_some(path)
+    }
+}
+
 impl Unit {
     fn kind(&self) -> ComponentKind {
         self.component.kind
-    }
-
-    /// An aggregate: an aggregate or a process manager, deciding inputs and
-    /// folding its events.
-    fn is_aggregate(&self) -> bool {
-        self.kind().is_stateful()
     }
 }
 
@@ -194,12 +213,6 @@ pub fn scaffold_python(
     if components.is_empty() {
         return Err(UseError::PythonNoAggregate {
             aggregate: app.aggregate.clone(),
-        }
-        .into());
-    }
-    if let Some(manager) = (components.iter()).find(|c| c.kind == ComponentKind::ProcessManager) {
-        return Err(UseError::PythonProcessManager {
-            component: manager.component_name.clone(),
         }
         .into());
     }
@@ -412,42 +425,43 @@ impl<'a> Project<'a> {
 }
 
 /// `component` with what its kind needs beside it, from the descriptor
-/// set's `pool`: the commands and facts a policy sends its target (refused
-/// when no aggregate or process manager of the set owns its
-/// `output_aggregate`), exactly its `sends` (decision 14.126), and, when a
-/// command it sends can refuse and its source takes facts, its refusal
-/// path; a projector's sources.
+/// set's `pool`: what a policy's reactions send its target (refused when no
+/// aggregate or process manager of the set owns its `output_aggregate`),
+/// exactly its `sends` (decision 14.126), what its refusal callback
+/// answers, and, when a command it sends can refuse, its refusal path; a
+/// process manager's sends and refusal path; a projector's sources.
 fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> {
-    let mut commands = Vec::new();
-    let mut sent_facts = Vec::new();
+    let mut reacts_with = Vec::new();
+    let mut answers_with = Vec::new();
     let mut refusal = None;
-    let mut facts = Vec::new();
-    if component.kind == ComponentKind::Policy {
-        let target = component.target(pool)?;
-        let sent_in = |arm: Arm| {
-            sent(&component, target)
-                .filter(move |i| Arm::of(i) == arm)
-                .map(|i| i.message.clone())
-                .collect::<Vec<_>>()
-        };
-        commands = sent_in(Arm::Command);
-        sent_facts = sent_in(Arm::Fact);
-        if let Some(source) = model::owner(pool, &component.input_aggregate) {
-            facts = source
-                .inputs
-                .iter()
-                .filter(|i| i.fact)
+    match component.kind {
+        ComponentKind::Policy => {
+            let target = component.target(pool)?;
+            reacts_with = sent(&component, target)
                 .map(|i| i.message.clone())
                 .collect();
+            refusal = RefusalPath::of(sent_refusals(&component, target));
+            answers_with = all_sends(&component, pool);
         }
-        let refusable: Vec<MessageDescriptor> = sent_refusals(&component, target)
-            .map(|i| i.message.clone())
-            .collect();
-        if !refusable.is_empty() && !facts.is_empty() {
-            refusal = Some(RefusalPath {
-                refusable,
-                refusals: sent_refusal_messages(&component, target),
-            });
+        ComponentKind::ProcessManager => {
+            answers_with = all_sends(&component, pool);
+            refusal = RefusalPath::of(managed_refusals(&component, pool));
+        }
+        ComponentKind::Aggregate | ComponentKind::Projector => {}
+    }
+    let mut commands: Vec<MessageDescriptor> = Vec::new();
+    let mut sent_facts: Vec<MessageDescriptor> = Vec::new();
+    for message in reacts_with.iter().chain(&answers_with) {
+        let arm = (aggregate_inputs(pool))
+            .find(|i| i.message == *message)
+            .map(Arm::of);
+        let into = if arm == Some(Arm::Fact) {
+            &mut sent_facts
+        } else {
+            &mut commands
+        };
+        if !into.contains(message) {
+            into.push(message.clone());
         }
     }
     let sources = if component.kind == ComponentKind::Projector {
@@ -458,21 +472,41 @@ fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> 
     Ok(Unit {
         name: component.component_name.clone(),
         component,
+        reacts_with,
+        answers_with,
         commands,
         sent_facts,
         sources,
         refusal,
-        facts,
     })
+}
+
+/// Every input of the aggregates of `pool`: what an event handler may send.
+fn aggregate_inputs(pool: &[Component]) -> impl Iterator<Item = &Input> {
+    (pool.iter())
+        .filter(|c| c.kind == ComponentKind::Aggregate)
+        .flat_map(|c| &c.inputs)
+}
+
+/// Each command and fact `sender`'s `sends` lists that an aggregate of
+/// `pool` takes, in the order it lists them: what its refusal callback, or
+/// a process manager, may answer (decision 14.140).
+fn all_sends(sender: &Component, pool: &[Component]) -> Vec<MessageDescriptor> {
+    (sender.sends.iter())
+        .filter_map(|sends| {
+            aggregate_inputs(pool)
+                .find(|i| i.message.full_name() == sends)
+                .map(|i| i.message.clone())
+        })
+        .collect()
 }
 
 /// What the project serves, for its docs: `the player aggregate`, `the
 /// policy-table-player policy`.
 fn served(app: &PythonApp, unit: &Unit) -> String {
     match unit.kind() {
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => {
-            format!("the {} aggregate", app.aggregate)
-        }
+        ComponentKind::Aggregate => format!("the {} aggregate", app.aggregate),
+        ComponentKind::ProcessManager => format!("the {} process manager", unit.name),
         ComponentKind::Policy => format!("the {} policy", unit.name),
         ComponentKind::Projector => format!("the {} projector", unit.name),
     }
@@ -551,9 +585,10 @@ fn alias(message: &MessageDescriptor) -> String {
 }
 
 /// The messages the plain types start from: an aggregate's state, inputs,
-/// what they emit and refuse, and its events; a policy's events and its
-/// target's inputs, commands and facts; a projector's projection and its
-/// events.
+/// what they emit and refuse, and its events; a process manager's state,
+/// its own events and those it handles; a policy's events; an event
+/// handler's commands and facts it sends and the refusals its callback is
+/// handed; a projector's projection and its events.
 fn roots(unit: &Unit) -> Vec<MessageDescriptor> {
     let component = &unit.component;
     let mut roots = Vec::new();
@@ -566,12 +601,12 @@ fn roots(unit: &Unit) -> Vec<MessageDescriptor> {
         roots.extend(input.refuses.iter().cloned());
     }
     roots.extend(component.events.iter().cloned());
+    roots.extend(component.handles.iter().cloned());
     roots.extend(unit.commands.iter().cloned());
     roots.extend(unit.sent_facts.iter().cloned());
     if let Some(path) = &unit.refusal {
         roots.extend(path.refusals.iter().cloned());
     }
-    roots.extend(unit.facts.iter().cloned());
     roots
 }
 
