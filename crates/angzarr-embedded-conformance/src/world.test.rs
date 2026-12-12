@@ -145,6 +145,9 @@ pub(crate) struct Coordinator {
     /// The last ForkStream's stream, and what it came to: the store's
     /// refusal, if any.
     pub(crate) forked: Option<(Cover, Result<(), angzarr_embedded::StoreError>)>,
+    /// The projectors served on a bus, not the registry: each its name,
+    /// its source and how its handler answers.
+    pub(crate) on_bus: Vec<crate::tests::bus_delivery::OnBus>,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -298,6 +301,7 @@ impl Coordinator {
             listing: None,
             admin: None,
             forked: None,
+            on_bus: Vec::new(),
         }
     }
 

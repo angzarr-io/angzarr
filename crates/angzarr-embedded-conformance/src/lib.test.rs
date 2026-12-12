@@ -35,6 +35,8 @@ mod world;
 
 #[path = "steps/answer_declarations.test.rs"]
 mod answer_declarations;
+#[path = "steps/bus_delivery.test.rs"]
+pub(crate) mod bus_delivery;
 #[path = "steps/catch_up.test.rs"]
 pub(crate) mod catch_up;
 #[path = "steps/conflict.test.rs"]

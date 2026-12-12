@@ -208,7 +208,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0996", IN_PROCESS_CHAIN),
     ("C-0738", IN_PROCESS_CHAIN),
     ("C-0744", IN_PROCESS_CHAIN),
-    ("C-0445", UNBOUND),
     ("C-0447", NO_CLAIM_CHECK),
     ("C-0732", IN_PROCESS_CHAIN),
     ("C-0733", IN_PROCESS_CHAIN),
